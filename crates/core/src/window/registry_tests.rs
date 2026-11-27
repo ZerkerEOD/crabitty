@@ -422,6 +422,7 @@ fn on_workspace(name: &str, number: Option<i32>) -> super::DesktopPlace {
         floating: Some(true),
         position: Some((40, -20)),
         pixel_size: Some((800, 600)),
+        state: None,
     }
 }
 
@@ -464,6 +465,35 @@ fn the_place_a_shell_tells_is_recorded_and_a_change_of_it_is_written() {
     let w = r.only();
     assert_eq!((w.monitor, w.workspace, w.desktop), (None, None, None));
     assert_eq!((w.floating, w.position, w.pixel_size), (None, None, None));
+}
+
+#[test]
+fn the_state_a_desktop_reads_is_recorded_in_place_of_the_toolkits() {
+    let mut r = Rig::new(&["echo ready; exec cat".into()]);
+    let first = r.w.focused_pane();
+    r.ready(first, "ready");
+    // Hyprland tells the toolkit that every window is maximised.
+    r.w.set_maximized(&mut r.host, true);
+    assert!(r.due());
+    assert_eq!(r.only().state, WindowState::Maximized);
+    // Its adapter says the window is neither: that is recorded.
+    r.w.set_desktop_place(Some(super::DesktopPlace {
+        state: Some(WindowState::Normal),
+        ..on_workspace("3", Some(3))
+    }));
+    assert!(r.due());
+    assert_eq!(r.only().state, WindowState::Normal);
+    r.w.set_desktop_place(Some(super::DesktopPlace {
+        state: Some(WindowState::Maximized),
+        ..on_workspace("3", Some(3))
+    }));
+    assert!(r.due());
+    assert_eq!(r.only().state, WindowState::Maximized);
+    // An adapter that reads no state leaves the toolkit's word.
+    r.w.set_maximized(&mut r.host, false);
+    r.w.set_desktop_place(Some(on_workspace("3", Some(3))));
+    assert!(r.due());
+    assert_eq!(r.only().state, WindowState::Normal);
 }
 
 /// What a desktop says goes into a record a later start reads and sends

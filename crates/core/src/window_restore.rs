@@ -594,6 +594,9 @@ pub struct Place {
     pub position: Option<(i32, i32)>,
     /// The size of a floating window in pixels.
     pub pixel_size: Option<(u32, u32)>,
+    /// The window was maximised, and the desktop (not the toolkit) is
+    /// asked to maximise it again ([`state_from_desktop`]).
+    pub maximized: bool,
 }
 
 impl Place {
@@ -601,8 +604,17 @@ impl Place {
     /// asks and is not given all of it is counted in the summary.
     #[must_use]
     pub const fn asks(&self) -> bool {
-        self.workspace.is_some() || self.floating
+        self.workspace.is_some() || self.floating || self.maximized
     }
+}
+
+/// Whether a window's maximised state on `desktop` is the desktop's to
+/// tell and to set, not the toolkit's: on Hyprland the toolkit is told
+/// that every window is maximised, tiled or floating, and a toolkit's
+/// request to maximise or not can toggle the desktop's own state.
+#[must_use]
+pub fn state_from_desktop(desktop: Option<Desktop>) -> bool {
+    desktop == Some(Desktop::Hyprland)
 }
 
 /// The shape and the place for `record` under `restore.placement`.
@@ -617,6 +629,12 @@ impl Place {
 pub fn placed(record: &WindowRecord, setting: RestorePlacement, here: Here<'_>) -> (Shape, Place) {
     let mut shape = shape(record, setting);
     let mut place = Place::default();
+    // Never maximised through the toolkit where the desktop owns that
+    // state: the adapter is asked below, when it is asked anything.
+    let maximized = shape.state == WindowState::Maximized;
+    if state_from_desktop(here.desktop) && maximized {
+        shape.state = WindowState::Normal;
+    }
     if setting != RestorePlacement::Full {
         return (shape, place);
     }
@@ -627,8 +645,13 @@ pub fn placed(record: &WindowRecord, setting: RestorePlacement, here: Here<'_>) 
         .filter(|c| place_name_ok(c) && here.monitors.iter().any(|m| m == c));
     let gone = record.monitor.is_some() && there.is_none();
     if gone && shape.state == WindowState::Fullscreen {
-        shape.state = WindowState::Maximized;
+        shape.state = if state_from_desktop(here.desktop) {
+            WindowState::Normal
+        } else {
+            WindowState::Maximized
+        };
     }
+    let maximized = maximized || (gone && record.state == WindowState::Fullscreen);
     place.monitor = there.map(str::to_owned);
     if record.desktop.is_none() || record.desktop != here.desktop {
         return (shape, place);
@@ -637,7 +660,8 @@ pub fn placed(record: &WindowRecord, setting: RestorePlacement, here: Here<'_>) 
         .workspace
         .clone()
         .filter(|w| place_name_ok(&w.name) && w.number.is_none_or(|n| n >= 1));
-    if shape.state == WindowState::Normal && record.floating == Some(true) {
+    place.maximized = maximized && state_from_desktop(here.desktop);
+    if !maximized && shape.state == WindowState::Normal && record.floating == Some(true) {
         place.floating = true;
         place.position = record.position.filter(|_| !gone);
         let pixels = 1..=MAX_PIXELS;

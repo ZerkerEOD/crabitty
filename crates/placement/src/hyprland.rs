@@ -12,9 +12,15 @@
 //! on screen, with `follow = false`, so the visible workspace does not
 //! change and the focus is not asked for.
 //!
-//! Setting the workspace before a window shows (a rule that waits for the
-//! window's first title) is written here and switched off: nothing in
-//! this crate turns it on.
+//! A window that is about to be shown with a workspace wanted and a first
+//! title that ends in a token of this start gets a rule first: a named
+//! window rule, from a pool of eight names, that matches exactly that
+//! first title and opens the window on its workspace without the view
+//! following. The rule is switched off again once the window was found,
+//! not found, or will not be shown; redefining a name replaces its rule,
+//! so at most eight exist, and a reload of the desktop's configuration
+//! removes them. The move after show stays for every window the rule did
+//! not reach.
 
 use std::collections::VecDeque;
 use std::path::PathBuf;
@@ -26,7 +32,7 @@ use crate::socket::{self, Events, Guard};
 use crate::{
     BIND_WAIT, Cap, Caps, Change, Desktop, DesktopKind, Done, Env, Expect, Facts, HYPRLAND_MINIMUM,
     Handle, Limit, MAX_FAILURES, Part, PlaceError, Placement, Placer, REQUEST_DEADLINE, SetWhen,
-    Ticket, Version, What, Workspace,
+    Shown, Ticket, Version, What, Workspace,
 };
 
 /// The request for the version, with JSON output.
@@ -44,7 +50,18 @@ const MAX_CANDIDATES: usize = 16;
 /// How long an `openwindow` event that nobody asked about is kept.
 const CANDIDATE_AGE: Duration = Duration::from_secs(10);
 
-/// The number of rule names the switched-off first step takes turns with.
+/// A window of this application the desktop said has opened.
+#[derive(Debug)]
+struct Candidate {
+    address: u64,
+    seen: Instant,
+    /// The title it opened with, kept only when it could be the first
+    /// title of a window that has a rule ([`rule_title_ok`]): any other
+    /// title is the word of the program in the window and is not needed.
+    title: Option<String>,
+}
+
+/// The number of rule names the adapter takes turns with.
 const RULES: usize = 8;
 
 #[derive(Debug)]
@@ -75,14 +92,20 @@ pub(crate) struct Hyprland {
     /// How many windows in a row did not announce themselves in time.
     missed: u8,
     off: bool,
-    candidates: VecDeque<(u64, Instant)>,
+    candidates: VecDeque<Candidate>,
     bound: Vec<Bound>,
+    /// An event said that a bound window may sit elsewhere or have
+    /// another state without naming what changed: the list is read again
+    /// and only what differs is reported.
+    look_again: bool,
     changes: Vec<Change>,
     next: u64,
-    /// The switch of the first step. Nothing sets it outside this
-    /// crate's tests.
+    /// Whether a rule is set before a window shows; on, and switched off
+    /// only by tests of the move after show.
     pub(crate) rule_before_show: bool,
     next_rule: usize,
+    /// The rule that waits for a window that was not found yet.
+    pending_rule: Option<usize>,
 }
 
 fn ok_reply(bytes: &[u8]) -> Result<(), PlaceError> {
@@ -110,12 +133,46 @@ fn same_workspace(now: Option<&Workspace>, want: &Workspace) -> bool {
     })
 }
 
+/// The one window among `unbound` (this process's windows no ticket has
+/// bound) that a ticket is for: exactly one with the ticket's title,
+/// compared byte for byte; else, exactly one window at all. Anything else
+/// is not guessed at.
+fn one_of(mut unbound: Vec<Client>, title: Option<&str>) -> Result<Client, PlaceError> {
+    if let Some(title) = title {
+        let same: Vec<usize> = unbound
+            .iter()
+            .enumerate()
+            .filter(|(_, c)| c.title.as_deref() == Some(title))
+            .map(|(i, _)| i)
+            .collect();
+        if let [at] = same[..] {
+            return Ok(unbound.swap_remove(at));
+        }
+    }
+    if unbound.len() == 1 {
+        Ok(unbound.remove(0))
+    } else {
+        Err(PlaceError::NotFound)
+    }
+}
+
 fn rule_name(app_id: &str, slot: usize) -> String {
     format!("{app_id}-restore-{}", slot + 1)
 }
 
+/// Whether `title` may be matched by a rule: letters, digits, `-` and `_`
+/// only, so that no character of the pattern means more than itself, and
+/// within the length of a name.
+fn rule_title_ok(title: &str) -> bool {
+    name_ok(title)
+        && title
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
 /// The request that sets a rule for the window whose first title is
-/// `title`: it opens on `workspace` without the view following.
+/// `title`, matched as a whole: it opens on `workspace` without the view
+/// following.
 fn rule_request(
     app_id: &str,
     slot: usize,
@@ -124,7 +181,10 @@ fn rule_request(
     version: Version,
 ) -> Option<String> {
     let name = literal(&rule_name(app_id, slot))?;
-    let title = literal(title)?;
+    if !rule_title_ok(title) {
+        return None;
+    }
+    let title = quote(format!("^{title}$").as_bytes());
     let target = workspace_target(workspace, version)?;
     let effect = quote(format!("{target} silent").as_bytes());
     Some(format!(
@@ -192,18 +252,45 @@ impl Hyprland {
             off: false,
             candidates: VecDeque::new(),
             bound: Vec::new(),
+            look_again: false,
             changes: Vec::new(),
             next: 1,
-            rule_before_show: false,
+            rule_before_show: true,
             next_rule: 0,
+            pending_rule: None,
         })
     }
 
     fn turn_off(&mut self) {
+        // A rule that waits for a window is switched off even now.
+        if let Some(slot) = self.pending_rule.take() {
+            self.rule_off(slot);
+        }
         self.off = true;
         self.events = None;
         self.candidates.clear();
         self.bound.clear();
+    }
+
+    /// Switches the rule in `slot` off. Sent even when the adapter takes
+    /// no other request any more, and not counted as a failure: a rule
+    /// left on matches only a title nobody else has, until the desktop's
+    /// next reload.
+    fn rule_off(&mut self, slot: usize) {
+        if let Some(request) = rule_off_request(&self.app_id, slot) {
+            let _ = socket::request(&self.request, self.guard, request.as_bytes(), self.deadline);
+        }
+    }
+
+    /// The rule of `t` is of no more use: switched off, unless that was
+    /// done already (the adapter turned itself off meanwhile).
+    fn rule_done(&mut self, t: &Ticket) {
+        if let Some(slot) = t.rule
+            && self.pending_rule == Some(slot)
+        {
+            self.pending_rule = None;
+            self.rule_off(slot);
+        }
     }
 
     /// One request, and its reply read by `read`. A request that the
@@ -284,19 +371,27 @@ impl Hyprland {
             self.on_event(line, now);
         }
         self.candidates
-            .retain(|(_, seen)| now.duration_since(*seen) < CANDIDATE_AGE);
+            .retain(|c| now.duration_since(c.seen) < CANDIDATE_AGE);
     }
 
     fn on_event(&mut self, line: &str, now: Instant) {
         match reply::event(line) {
-            Some(Event::Opened { address, class }) if class == self.app_id => {
+            Some(Event::Opened {
+                address,
+                class,
+                title,
+            }) if class == self.app_id => {
                 if self.candidates.len() >= MAX_CANDIDATES {
                     self.candidates.pop_front();
                 }
-                self.candidates.push_back((address, now));
+                self.candidates.push_back(Candidate {
+                    address,
+                    seen: now,
+                    title: rule_title_ok(title).then(|| title.to_owned()),
+                });
             }
             Some(Event::Closed { address }) => {
-                self.candidates.retain(|(a, _)| *a != address);
+                self.candidates.retain(|c| c.address != address);
                 if let Some(i) = self.bound.iter().position(|b| b.address == address) {
                     let gone = self.bound.swap_remove(i);
                     self.changes.push(Change {
@@ -324,6 +419,27 @@ impl Hyprland {
                     b.reread |= floating;
                 }
             }
+            // Which window's state changed is not said: every bound one is
+            // read again.
+            Some(Event::Fullscreen) if !self.bound.is_empty() => {
+                for b in &mut self.bound {
+                    b.reread = true;
+                }
+                self.look_again = true;
+            }
+            // A floating window that was moved or resized by hand sends no
+            // event; a change of focus usually follows. Only while a bound
+            // window floats is the list read again, once per change.
+            Some(Event::Active { .. }) => {
+                let mut any = false;
+                for b in &mut self.bound {
+                    if b.facts.floating == Some(true) {
+                        b.reread = true;
+                        any = true;
+                    }
+                }
+                self.look_again |= any;
+            }
             _ => {}
         }
     }
@@ -331,7 +447,8 @@ impl Hyprland {
     /// Tells the shell about the windows that events changed, after one
     /// reading of the window list where a position is wanted.
     fn report_changes(&mut self) {
-        if !self.bound.iter().any(|b| b.changed) {
+        let look_again = std::mem::take(&mut self.look_again);
+        if !look_again && !self.bound.iter().any(|b| b.changed) {
             return;
         }
         let list = if self.bound.iter().any(|b| b.reread) {
@@ -340,16 +457,19 @@ impl Hyprland {
             None
         };
         for b in &mut self.bound {
-            if !b.changed {
-                continue;
-            }
+            let mut differs = false;
             if b.reread
                 && let Some(c) = list.iter().flatten().find(|c| c.address == b.address)
+                && c.facts != b.facts
             {
                 b.facts = c.facts.clone();
+                differs = true;
+            }
+            b.reread = false;
+            if !b.changed && !differs {
+                continue;
             }
             b.changed = false;
-            b.reread = false;
             self.changes.push(Change {
                 window: b.window,
                 what: What::Moved(b.facts.clone()),
@@ -357,11 +477,23 @@ impl Hyprland {
         }
     }
 
+    /// Where in the list of opened windows the one for `t` is: the first
+    /// that opened since the ticket was taken. With `exact`, a ticket
+    /// that has a rule takes only the window that opened with its first
+    /// title, so that another window of this process that opens while
+    /// this one is held back is not taken for it.
+    fn candidate(&self, t: &Ticket, exact: bool) -> Option<usize> {
+        self.candidates.iter().position(|c| {
+            c.seen >= t.since && (!exact || t.first_title.is_none() || c.title == t.first_title)
+        })
+    }
+
     /// The window a ticket is for: the first window of this application
-    /// that opened since the ticket was taken, confirmed as this
+    /// that opened since the ticket was taken (for a window with a rule,
+    /// the one that opened with its first title), confirmed as this
     /// process's by the window list. When no such event came in time, or
-    /// the window was on screen already, the window list alone decides:
-    /// exactly one window of this process that is not known yet.
+    /// the window was on screen already, the window list alone decides
+    /// ([`one_of`]).
     fn find(&mut self, t: &Ticket) -> Result<Client, PlaceError> {
         if self.off {
             return Err(PlaceError::Off);
@@ -369,23 +501,23 @@ impl Hyprland {
         let mut address = None;
         if !t.mapped {
             let until = t.since + self.bind_wait;
-            loop {
+            let at = loop {
                 self.pump();
-                if let Some(i) = self
-                    .candidates
-                    .iter()
-                    .position(|(_, seen)| *seen >= t.since)
-                {
-                    address = self.candidates.remove(i).map(|c| c.0);
-                    break;
+                if let Some(i) = self.candidate(t, true) {
+                    break Some(i);
                 }
                 let Some(events) = &self.events else {
                     return Err(PlaceError::Off);
                 };
                 if !events.wait(until) {
-                    break;
+                    // A window that was not announced with its first
+                    // title is looked for as one without a rule is.
+                    break self.candidate(t, false);
                 }
-            }
+            };
+            address = at
+                .and_then(|i| self.candidates.remove(i))
+                .map(|c| c.address);
             if address.is_some() {
                 self.missed = 0;
             } else {
@@ -406,11 +538,7 @@ impl Hyprland {
                 .ok_or(PlaceError::NotOurs),
             None => {
                 list.retain(|c| self.bound.iter().all(|b| b.address != c.address));
-                if list.len() == 1 {
-                    Ok(list.remove(0))
-                } else {
-                    Err(PlaceError::NotFound)
-                }
+                one_of(list, t.title_now.as_deref())
             }
         }
     }
@@ -422,6 +550,8 @@ impl Hyprland {
         let mut old = false;
         // A call for the workspace was sent and taken.
         let mut moved = false;
+        // A call to maximise was sent and taken.
+        let mut maximized = false;
         let version = self.version;
 
         if let Some(workspace) = &want.workspace {
@@ -491,9 +621,31 @@ impl Hyprland {
             }
         }
 
+        // Maximised is asked of the desktop, and only when its list says
+        // the window is not: the call toggles.
+        if want.state == Some(Shown::Maximized) {
+            done.state = if done.facts.state == Some(Shown::Maximized) {
+                Part::Applied
+            } else if self
+                .dispatch(&format!(
+                    "hl.dsp.window.fullscreen({{ window = {window}, mode = \"maximized\" }})"
+                ))
+                .is_ok()
+            {
+                old = true;
+                maximized = true;
+                Part::Applied
+            } else {
+                Part::Failed
+            };
+        }
+
         if old && let Some(facts) = self.reread(address) {
             done.facts = facts;
             old = false;
+        }
+        if maximized && !old && done.facts.state != Some(Shown::Maximized) {
+            done.state = Part::Failed;
         }
         // `ok` says the call was taken, not where the window went. When
         // the window list was read after the call and has the window on
@@ -524,10 +676,10 @@ impl Placer for Hyprland {
             return Caps::NONE;
         }
         let mut caps = Caps::hyprland();
-        if self.rule_before_show {
+        if !self.rule_before_show {
             caps.workspace = Cap {
                 read: true,
-                set: SetWhen::BeforeShow,
+                set: SetWhen::AfterShow,
             };
         }
         caps
@@ -547,7 +699,9 @@ impl Placer for Hyprland {
             return Err(PlaceError::BadName);
         }
         let mut rule = None;
+        // A window on screen already opened long ago: no rule can reach it.
         if self.rule_before_show
+            && !w.mapped
             && let (Some(title), Some(workspace)) = (&w.title, &want.workspace)
             && let Some(request) =
                 rule_request(&self.app_id, self.next_rule, title, workspace, self.version)
@@ -556,20 +710,19 @@ impl Placer for Hyprland {
             self.next_rule = (slot + 1) % RULES;
             if self.exchange(&request, ok_reply).is_ok() {
                 rule = Some(slot);
+                self.pending_rule = Some(slot);
             }
         }
         Ok(Ticket {
-            since: w.since,
-            mapped: w.mapped,
             rule,
+            first_title: rule.and(w.title.clone()),
+            ..Ticket::of(w)
         })
     }
 
     fn after_show(&mut self, t: Ticket, want: &Placement) -> Result<Done, PlaceError> {
         let found = self.find(&t);
-        if let Some(request) = t.rule.and_then(|slot| rule_off_request(&self.app_id, slot)) {
-            let _ = self.exchange(&request, ok_reply);
-        }
+        self.rule_done(&t);
         let client = found?;
         let window = Handle(self.next);
         self.next += 1;
@@ -581,6 +734,7 @@ impl Placer for Hyprland {
             position: Part::NotAsked,
             size: Part::NotAsked,
             facts: client.facts,
+            state: Part::NotAsked,
         };
         self.bound.push(Bound {
             window,
@@ -606,6 +760,10 @@ impl Placer for Hyprland {
 
     fn forget(&mut self, w: Handle) {
         self.bound.retain(|b| b.window != w);
+    }
+
+    fn cancel(&mut self, t: Ticket) {
+        self.rule_done(&t);
     }
 
     fn events(&self) -> Option<std::os::fd::BorrowedFd<'_>> {
@@ -648,7 +806,7 @@ mod tests {
         assert_eq!(
             rule_request(app, 0, "t-1a2b3c", &ws("3", Some(3)), v).as_deref(),
             Some(
-                "/eval _G[\"test.app.Terminal-restore-1\"] = hl.window_rule({ name = \"test.app.Terminal-restore-1\", match = { initial_title = \"t-1a2b3c\" }, workspace = \"3 silent\" })"
+                "/eval _G[\"test.app.Terminal-restore-1\"] = hl.window_rule({ name = \"test.app.Terminal-restore-1\", match = { initial_title = \"^t-1a2b3c$\" }, workspace = \"3 silent\" })"
             )
         );
         assert_eq!(
@@ -659,6 +817,15 @@ mod tests {
         );
         assert_eq!(rule_request(app, 0, "a title", &ws("3", Some(3)), v), None);
         assert_eq!(rule_request(app, 0, "t\"x", &ws("3", Some(3)), v), None);
+        // A character a pattern reads as more than itself is not matched.
+        for title in ["t.x", "t+x", "t:x", "t*x", "^t", "t$", ""] {
+            assert_eq!(
+                rule_request(app, 0, title, &ws("3", Some(3)), v),
+                None,
+                "{title}"
+            );
+        }
+        assert!(rule_request(app, 0, "crab_1-ff", &ws("3", Some(3)), v).is_some());
         assert_eq!(rule_request(app, 0, "t", &ws("my mail", None), v), None);
         assert_eq!(rule_request("an app", 0, "t", &ws("3", Some(3)), v), None);
     }

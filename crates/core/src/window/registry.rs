@@ -47,6 +47,10 @@ pub struct DesktopPlace {
     pub position: Option<(i32, i32)>,
     /// Size in pixels.
     pub pixel_size: Option<(u32, u32)>,
+    /// Maximised, full screen or neither, when the desktop's adapter reads
+    /// it. Where it does, its word is recorded instead of the toolkit's
+    /// (Hyprland tells the toolkit that every window is maximised).
+    pub state: Option<WindowState>,
 }
 
 /// What a window knows of its place on the desktop.
@@ -319,6 +323,9 @@ impl TerminalWindow {
         };
         snap.monitor = self.place.monitor.clone();
         if let Some(place) = &self.place.desktop {
+            if let Some(state) = place.state {
+                snap.state = state;
+            }
             snap.workspace = place.workspace.clone();
             snap.floating = place.floating;
             snap.position = place.position;

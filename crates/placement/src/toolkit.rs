@@ -38,11 +38,7 @@ impl Placer for Toolkit {
     }
 
     fn before_show(&mut self, w: &Expect, _want: &Placement) -> Result<Ticket, PlaceError> {
-        Ok(Ticket {
-            since: w.since,
-            mapped: w.mapped,
-            rule: None,
-        })
+        Ok(Ticket::of(w))
     }
 
     /// Answers at once. A wanted workspace, a wanted floating state and a
@@ -59,6 +55,7 @@ impl Placer for Toolkit {
             position: failed_if(want.position.is_some()),
             size: Part::NotAsked,
             facts: Facts::default(),
+            state: Part::NotAsked,
         })
     }
 
@@ -101,6 +98,7 @@ mod tests {
             floating: Some(true),
             position: Some((10, 20)),
             size: Some((640, 480)),
+            state: None,
         };
         let ticket = adapter.before_show(&Expect::now(), &want).unwrap();
         let second = adapter.after_show(ticket, &want).unwrap();

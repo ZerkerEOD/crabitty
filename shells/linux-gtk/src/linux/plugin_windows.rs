@@ -175,6 +175,7 @@ fn place_of(want: &WindowWant, session: bool, monitors: &[String]) -> Place {
         floating,
         position: want.position.filter(|_| floating),
         pixel_size: None,
+        maximized: false,
     }
 }
 

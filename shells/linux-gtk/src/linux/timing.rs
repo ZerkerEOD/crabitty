@@ -5,8 +5,9 @@
 //! smoke-test driver can report the split. Nothing is printed in normal
 //! runs.
 
+use std::cell::Cell;
 use std::fmt::Write as _;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 /// Where `first_frame_presented` came from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -16,6 +17,82 @@ pub(crate) enum PresentSource {
     Feedback,
     /// No feedback: the first frame-clock tick after the frame.
     Swap,
+    /// No tick at all: the frame clock did not run (a desktop that does
+    /// not draw the window sends no frame callback), and the watch ended
+    /// by its timer. Not a presentation.
+    Timer,
+}
+
+impl PresentSource {
+    /// The source as the startup trace names it.
+    pub(crate) const fn trace_name(self, wayland: bool) -> &'static str {
+        match (self, wayland) {
+            (Self::Feedback, true) => "wp_presentation",
+            (Self::Feedback, false) => "x11_frame_timings",
+            (Self::Swap, _) => "swap",
+            (Self::Timer, _) => "timer",
+        }
+    }
+}
+
+/// A tick gives up waiting for complete frame timings after this long and
+/// takes the tick's own time.
+pub(crate) const PRESENT_GIVE_UP: Duration = Duration::from_millis(500);
+
+/// The watch of a first presentation ends by the clock this long after it
+/// was armed when no tick ended it: twice [`PRESENT_GIVE_UP`], so that on a
+/// desktop that draws the window a tick has ended it first.
+pub(crate) const PRESENT_TIMER: Duration = Duration::from_secs(1);
+
+/// A window that has been mapped this long without having reported its
+/// first frame reports it all the same (GTK's documents do not say that a
+/// first frame is drawn for a window the desktop never asks to draw).
+pub(crate) const MAPPED_GUARD: Duration = Duration::from_secs(5);
+
+/// How a watch of a first presentation ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Ending {
+    /// A tick found the frame's timings complete.
+    Complete,
+    /// A tick came after [`PRESENT_GIVE_UP`] without complete timings.
+    GaveUp,
+    /// No tick ended it before [`PRESENT_TIMER`].
+    Timer,
+}
+
+/// The decision of one watch: the first of a tick with complete timings,
+/// a tick after the give-up, and the timer, exactly once.
+#[derive(Debug, Default)]
+pub(crate) struct PresentWatch {
+    ended: Cell<bool>,
+}
+
+impl PresentWatch {
+    /// Whether the watch has ended.
+    pub(crate) fn ended(&self) -> bool {
+        self.ended.get()
+    }
+
+    /// A tick, `elapsed` after the watch was armed.
+    pub(crate) fn tick(&self, elapsed: Duration, complete: bool) -> Option<Ending> {
+        if self.ended.get() {
+            return None;
+        }
+        let ending = if complete {
+            Ending::Complete
+        } else if elapsed > PRESENT_GIVE_UP {
+            Ending::GaveUp
+        } else {
+            return None;
+        };
+        self.ended.set(true);
+        Some(ending)
+    }
+
+    /// The timer fired.
+    pub(crate) fn timer(&self) -> Option<Ending> {
+        (!self.ended.replace(true)).then_some(Ending::Timer)
+    }
 }
 
 /// Instants of the startup stages, all on the monotonic clock.
@@ -101,6 +178,7 @@ impl Stages {
                     match src {
                         PresentSource::Feedback => " feedback",
                         PresentSource::Swap => " swap",
+                        PresentSource::Timer => " timer",
                     },
                 );
             }
@@ -130,5 +208,67 @@ mod tests {
             "stage toolkit_init 7.00\nstage first_frame_presented 40.00 swap\n"
         );
         assert_eq!(Stages::default().summary(), "");
+    }
+
+    #[test]
+    fn a_watch_ended_by_its_timer_says_so_in_the_summary() {
+        let t0 = Instant::now();
+        let s = Stages {
+            run: Some(t0),
+            first_frame_presented: Some((t0 + Duration::from_secs(1), PresentSource::Timer)),
+            ..Stages::default()
+        };
+        assert_eq!(s.summary(), "stage first_frame_presented 1000.00 timer\n");
+        assert_eq!(PresentSource::Timer.trace_name(true), "timer");
+        assert_eq!(PresentSource::Timer.trace_name(false), "timer");
+        assert_eq!(PresentSource::Swap.trace_name(true), "swap");
+        assert_eq!(PresentSource::Feedback.trace_name(true), "wp_presentation");
+        assert_eq!(
+            PresentSource::Feedback.trace_name(false),
+            "x11_frame_timings"
+        );
+    }
+
+    #[test]
+    fn complete_timings_end_the_watch_at_once_and_only_once() {
+        let w = PresentWatch::default();
+        assert_eq!(
+            w.tick(Duration::from_millis(16), true),
+            Some(Ending::Complete)
+        );
+        assert!(w.ended());
+        assert_eq!(w.tick(Duration::from_millis(32), true), None);
+        assert_eq!(w.timer(), None);
+    }
+
+    #[test]
+    fn a_tick_after_the_give_up_ends_the_watch() {
+        let w = PresentWatch::default();
+        assert_eq!(w.tick(Duration::from_millis(16), false), None);
+        assert_eq!(w.tick(PRESENT_GIVE_UP, false), None);
+        assert!(!w.ended());
+        assert_eq!(
+            w.tick(PRESENT_GIVE_UP + Duration::from_millis(1), false),
+            Some(Ending::GaveUp)
+        );
+        assert_eq!(w.timer(), None);
+    }
+
+    #[test]
+    fn without_a_tick_the_timer_ends_the_watch_once() {
+        let w = PresentWatch::default();
+        assert_eq!(w.timer(), Some(Ending::Timer));
+        assert_eq!(w.timer(), None);
+        // A tick that comes late changes nothing.
+        assert_eq!(w.tick(Duration::from_secs(3), true), None);
+    }
+
+    #[test]
+    fn the_timer_comes_after_any_tick_that_could_report_a_presentation() {
+        // On a desktop that draws, ticks come every frame; a tick after
+        // the give-up ends the watch, so the timer must be later than it.
+        assert!(PRESENT_TIMER >= PRESENT_GIVE_UP * 2);
+        // The guard on a mapped window comes after the timer.
+        assert!(MAPPED_GUARD > PRESENT_TIMER);
     }
 }

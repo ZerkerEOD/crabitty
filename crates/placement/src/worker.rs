@@ -15,7 +15,7 @@ use std::sync::mpsc::{self, Receiver, Sender};
 
 use rustix::event::{PollFd, PollFlags};
 
-use crate::{Caps, Change, Desktop, Done, Expect, Handle, PlaceError, Placement, Placer};
+use crate::{Caps, Change, Desktop, Done, Expect, Handle, PlaceError, Placement, Placer, Ticket};
 
 /// What the thread tells the shell.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -34,6 +34,15 @@ pub enum Report {
         /// What the window was given and where it is.
         done: Done,
     },
+    /// What was set up before the window under `key` shows is in place
+    /// (`set`: a rule waits for it), or nothing could be (`set` false).
+    /// Either way the shell may show the window now.
+    Ruled {
+        /// The key the shell gave with the window.
+        key: u64,
+        /// Whether the desktop took a rule for the window.
+        set: bool,
+    },
     /// The window shown under `key` was not placed.
     Unplaced {
         /// The key the shell gave with the window.
@@ -46,11 +55,17 @@ pub enum Report {
 }
 
 enum Command {
+    Rule {
+        key: u64,
+        expect: Expect,
+        want: Placement,
+    },
     Place {
         key: u64,
         expect: Expect,
         want: Placement,
     },
+    Cancel(u64),
     Forget(Handle),
     Refresh,
     Stop,
@@ -67,7 +82,9 @@ pub struct Worker {
 impl std::fmt::Debug for Command {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(match self {
+            Self::Rule { .. } => "Rule",
             Self::Place { .. } => "Place",
+            Self::Cancel(_) => "Cancel",
             Self::Forget(_) => "Forget",
             Self::Refresh => "Refresh",
             Self::Stop => "Stop",
@@ -119,6 +136,24 @@ impl Worker {
         self.send(Command::Place { key, expect, want });
     }
 
+    /// A window is about to be shown under `key` and should go to `want`;
+    /// `expect` carries its first title. The adapter sets up what it can
+    /// before the window shows and answers [`Report::Ruled`]; the shell
+    /// shows the window then (or after a wait of its own) and calls
+    /// [`Worker::place`] with the same key when the window is on screen.
+    /// The `want` given here is the one that counts.
+    pub fn rule(&self, key: u64, expect: Expect, want: Placement) {
+        self.send(Command::Rule { key, expect, want });
+    }
+
+    /// The window under `key`, for which [`Worker::rule`] was called, will
+    /// not be shown after all: what was set up for it is undone, and the
+    /// answer is a [`Report::Unplaced`] for `key` (a second answer, when
+    /// the window was handed over with [`Worker::place`] already).
+    pub fn cancel(&self, key: u64) {
+        self.send(Command::Cancel(key));
+    }
+
     /// The window closed.
     pub fn forget(&self, window: Handle) {
         self.send(Command::Forget(window));
@@ -164,6 +199,12 @@ fn run(
     notify: &dyn Fn(),
 ) {
     let mut caps = placer.caps();
+    // The ticket of a window that was set up before it shows, with its key
+    // and its wanted place, until the window is on screen.
+    let mut kept: Option<(u64, Ticket, Placement)> = None;
+    // The window whose set-up before show was refused, and why: it hears
+    // the same when it is on screen.
+    let mut refused: Option<(u64, PlaceError)> = None;
     let state = |placer: &dyn Placer, caps| Report::State {
         desktop: placer.desktop(),
         caps,
@@ -181,18 +222,70 @@ fn run(
         let mut out = Vec::new();
         loop {
             match inbox.try_recv() {
+                Ok(Command::Rule { key, expect, want }) => {
+                    // One window at a time: a ticket left from before is
+                    // given up first.
+                    if let Some((_, ticket, _)) = kept.take() {
+                        placer.cancel(ticket);
+                    }
+                    refused = None;
+                    let set = match placer.before_show(&expect, &want) {
+                        Ok(ticket) => {
+                            let set = ticket.rule.is_some();
+                            kept = Some((key, ticket, want));
+                            set
+                        }
+                        // The window is handed over when it is on screen,
+                        // and hears the same error then.
+                        Err(error) => {
+                            refused = Some((key, error));
+                            false
+                        }
+                    };
+                    out.push(Report::Ruled { key, set });
+                }
                 Ok(Command::Place { key, expect, want }) => {
-                    let result = placer
-                        .before_show(&expect, &want)
-                        .and_then(|ticket| placer.after_show(ticket, &want));
+                    let early = refused.take().filter(|(k, _)| *k == key);
+                    let result = match (early, kept.take()) {
+                        (Some((_, error)), _) => Err(error),
+                        (None, Some((k, ticket, want))) if k == key => {
+                            placer.after_show(ticket, &want)
+                        }
+                        (None, other) => {
+                            if let Some((_, ticket, _)) = other {
+                                placer.cancel(ticket);
+                            }
+                            placer
+                                .before_show(&expect, &want)
+                                .and_then(|ticket| placer.after_show(ticket, &want))
+                        }
+                    };
                     out.push(match result {
                         Ok(done) => Report::Placed { key, done },
                         Err(error) => Report::Unplaced { key, error },
                     });
                 }
+                Ok(Command::Cancel(key)) => {
+                    if kept.as_ref().is_some_and(|(k, _, _)| *k == key)
+                        && let Some((_, ticket, _)) = kept.take()
+                    {
+                        placer.cancel(ticket);
+                    }
+                    // Always an answer: a shell that already had one for
+                    // this key passes over a second.
+                    out.push(Report::Unplaced {
+                        key,
+                        error: PlaceError::NotFound,
+                    });
+                }
                 Ok(Command::Forget(window)) => placer.forget(window),
                 Ok(Command::Refresh) => {}
-                Ok(Command::Stop) | Err(mpsc::TryRecvError::Disconnected) => return,
+                Ok(Command::Stop) | Err(mpsc::TryRecvError::Disconnected) => {
+                    if let Some((_, ticket, _)) = kept.take() {
+                        placer.cancel(ticket);
+                    }
+                    return;
+                }
                 Err(mpsc::TryRecvError::Empty) => break,
             }
         }
@@ -207,6 +300,9 @@ fn run(
         }
         for report in out {
             if outbox.send(report).is_err() {
+                if let Some((_, ticket, _)) = kept.take() {
+                    placer.cancel(ticket);
+                }
                 return;
             }
         }

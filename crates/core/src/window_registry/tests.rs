@@ -251,7 +251,7 @@ fn every_field_survives_a_round_trip() {
     };
     let bytes = encode(&doc).unwrap();
     assert_eq!(&bytes[..8], b"WINDOWRG");
-    assert_eq!(bytes[8..12], 2u32.to_le_bytes());
+    assert_eq!(bytes[8..12], 3u32.to_le_bytes());
     let back = decode(&bytes).unwrap();
     assert_eq!(back, doc);
     assert_eq!(encode(&back).unwrap(), bytes);
@@ -582,8 +582,8 @@ fn the_reader_refuses_what_is_not_a_record() {
     assert_eq!(malformed(&b), "the version");
 
     let mut b = good.clone();
-    b[8..12].copy_from_slice(&3u32.to_le_bytes());
-    assert_eq!(decode(&b), Err(Refusal::Newer(3)));
+    b[8..12].copy_from_slice(&4u32.to_le_bytes());
+    assert_eq!(decode(&b), Err(Refusal::Newer(4)));
 
     // The mark is one byte, 0 or 1; another value is not a record.
     let mut body = good[HEADER_LEN..].to_vec();
@@ -660,6 +660,46 @@ fn a_record_of_the_first_version_reads_as_one_whose_process_did_not_quit() {
         decode(&frame(body).unwrap()),
         Err(Refusal::Malformed("the body"))
     );
+}
+
+#[test]
+fn a_hyprland_window_of_an_older_version_is_not_maximised_by_its_record() {
+    let mut hypr = plain("h", &[&[1]]);
+    hypr.desktop = Some(Desktop::Hyprland);
+    hypr.state = WindowState::Maximized;
+    let mut full = plain("f", &[&[2]]);
+    full.desktop = Some(Desktop::Hyprland);
+    full.state = WindowState::Fullscreen;
+    let mut sway = plain("s", &[&[3]]);
+    sway.desktop = Some(Desktop::Sway);
+    sway.state = WindowState::Maximized;
+    let mut none = plain("n", &[&[4]]);
+    none.state = WindowState::Maximized;
+    let doc = document(id(1), vec![hypr, full, sway, none]);
+    let now = encode(&doc).unwrap();
+    // This version keeps every state: on Hyprland it is the desktop's.
+    assert_eq!(decode(&now).unwrap(), doc);
+    // The version before it had the toolkit's word, which on Hyprland is
+    // maximised for every window: read as normal there, and only there.
+    let older = frame_as(VERSION_TOOLKIT_STATE, &now[HEADER_LEN..]).unwrap();
+    let read = decode(&older).unwrap();
+    let states: Vec<WindowState> = read.windows.iter().map(|w| w.state).collect();
+    assert_eq!(
+        states,
+        [
+            WindowState::Normal,
+            WindowState::Fullscreen,
+            WindowState::Maximized,
+            WindowState::Maximized
+        ]
+    );
+    // The first version too.
+    let first = frame_as(VERSION_NO_MARK, &now[HEADER_LEN..now.len() - 1]).unwrap();
+    assert_eq!(
+        decode(&first).unwrap().windows[0].state,
+        WindowState::Normal
+    );
+    assert_eq!(VERSION, 3);
 }
 
 #[test]
@@ -872,17 +912,17 @@ mod files {
         let dir = scratch("newer");
         let store = Store::open(&dir).unwrap();
         let mut b = good(id(7));
-        b[8..12].copy_from_slice(&3u32.to_le_bytes());
+        b[8..12].copy_from_slice(&4u32.to_le_bytes());
         put(&reg(&store, id(7)), &b, 0o600);
         for _ in 0..2 {
             let scan = store.scan(NOW).unwrap();
             assert!(scan.orphans.is_empty());
-            assert_eq!(scan.refused, [Refusal::Newer(3)]);
+            assert_eq!(scan.refused, [Refusal::Newer(4)]);
             assert_eq!(fs::read(reg(&store, id(7))).unwrap(), b, "left alone");
         }
         age(&reg(&store, id(7)), Duration::from_secs(31 * 24 * 60 * 60));
         let scan = store.scan(NOW).unwrap();
-        assert_eq!(scan.refused, [Refusal::Newer(3)]);
+        assert_eq!(scan.refused, [Refusal::Newer(4)]);
         assert!(!reg(&store, id(7)).exists());
         assert!(!lock(&store, id(7)).exists());
     }
@@ -1188,7 +1228,7 @@ fn seeds() -> Vec<(&'static str, Vec<u8>)> {
     // The same record as the first version wrote it: no mark.
     let old = frame_as(VERSION_NO_MARK, &good[HEADER_LEN..good.len() - 1]).unwrap();
     let mut newer = good.clone();
-    newer[8] = 3;
+    newer[8] = 4;
     let mut damaged = good.clone();
     *damaged.last_mut().unwrap() ^= 0x40;
     vec![
@@ -1217,7 +1257,7 @@ fn the_seeds_of_the_fuzz_target_are_what_this_version_writes() {
             "empty" | "plain" | "kinds" | "quit" | "old" => {
                 assert!(read.is_ok(), "{name}: {read:?}");
             }
-            "newer" => assert_eq!(read, Err(Refusal::Newer(3))),
+            "newer" => assert_eq!(read, Err(Refusal::Newer(4))),
             _ => assert!(matches!(read, Err(Refusal::Malformed(_))), "{name}"),
         }
     }

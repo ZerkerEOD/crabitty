@@ -113,8 +113,15 @@ mod tests {
     #[test]
     fn hyprland_is_described_by_what_it_can_do_now() {
         let working = desktop(DesktopKind::Hyprland, None);
+        // The workspace is set before the window shows.
         assert_eq!(
             describe(&working, &Caps::hyprland()),
+            "On Hyprland a window comes back on its workspace, and a floating window also at its position and size."
+        );
+        let mut after = Caps::hyprland();
+        after.workspace.set = SetWhen::AfterShow;
+        assert_eq!(
+            describe(&working, &after),
             "On Hyprland a window is put back on its workspace, and a floating window also at its position and size. A window is moved after it appears, so it can show on the current workspace for a moment."
         );
         // The adapter turned itself off.

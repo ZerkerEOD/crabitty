@@ -332,6 +332,51 @@ impl<'de> Deserialize<'de> for Val {
     }
 }
 
+/// A node's `name` as it is: any text up to [`MAX_TEXT_BYTES`]. A view's
+/// name is its title, which is kept only to tell this process's windows
+/// apart; the checked [`Val`] of the same text serves workspaces and
+/// outputs.
+struct NameText(Option<String>);
+
+impl<'de> Deserialize<'de> for NameText {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        struct V;
+        impl<'de> Visitor<'de> for V {
+            type Value = NameText;
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("any value")
+            }
+            fn visit_str<E>(self, v: &str) -> Result<NameText, E> {
+                Ok(NameText((v.len() <= MAX_TEXT_BYTES).then(|| v.to_owned())))
+            }
+            fn visit_bool<E>(self, _: bool) -> Result<NameText, E> {
+                Ok(NameText(None))
+            }
+            fn visit_i64<E>(self, _: i64) -> Result<NameText, E> {
+                Ok(NameText(None))
+            }
+            fn visit_u64<E>(self, _: u64) -> Result<NameText, E> {
+                Ok(NameText(None))
+            }
+            fn visit_f64<E>(self, _: f64) -> Result<NameText, E> {
+                Ok(NameText(None))
+            }
+            fn visit_unit<E>(self) -> Result<NameText, E> {
+                Ok(NameText(None))
+            }
+            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<NameText, A::Error> {
+                while seq.next_element::<IgnoredAny>()?.is_some() {}
+                Ok(NameText(None))
+            }
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<NameText, A::Error> {
+                while map.next_entry::<IgnoredAny, IgnoredAny>()?.is_some() {}
+                Ok(NameText(None))
+            }
+        }
+        d.deserialize_any(V)
+    }
+}
+
 /// A node's `rect`: `x`, `y`, `width`, `height`. A value that is not an
 /// object, or misses one of the four whole numbers, is `None`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -434,6 +479,9 @@ pub struct View {
     pub output: Option<String>,
     /// Where it is.
     pub facts: Facts,
+    /// Its title (sway: the view's `name`), when at most
+    /// [`MAX_TEXT_BYTES`] long. Only compared, never sent or logged.
+    pub title: Option<String>,
 }
 
 /// A part that the node's ancestors fill in. Keys of an object can come
@@ -467,6 +515,7 @@ struct Found {
     output: Slot<String>,
     floating: bool,
     rect: Option<Rect>,
+    title: Option<String>,
 }
 
 struct Ctx {
@@ -549,6 +598,7 @@ impl<'de> Visitor<'de> for NodeSeed<'_> {
             Val::Other,
         );
         let mut rect = None;
+        let mut title = None;
         while let Some(key) = map.next_key::<Key>()? {
             match key {
                 Key::Nodes | Key::FloatingNodes => {
@@ -556,7 +606,13 @@ impl<'de> Visitor<'de> for NodeSeed<'_> {
                     push_all(&mut found, kids, key == Key::FloatingNodes);
                 }
                 Key::Id => id = map.next_value()?,
-                Key::Name => name = map.next_value()?,
+                Key::Name => {
+                    title = map.next_value::<NameText>()?.0;
+                    name = match &title {
+                        Some(t) if name_ok(t) => Val::Text(t.clone()),
+                        _ => Val::Other,
+                    };
+                }
                 Key::Type => ty = map.next_value()?,
                 Key::Pid => pid = map.next_value()?,
                 Key::Window => window = map.next_value()?,
@@ -578,6 +634,7 @@ impl<'de> Visitor<'de> for NodeSeed<'_> {
                 output: Slot::Unset,
                 floating: floats(&ty, &floating) == Some(true),
                 rect,
+                title,
             });
         }
         if ty.is("workspace") {
@@ -663,6 +720,7 @@ pub fn tree(bytes: &[u8], owner: Owner) -> Result<Vec<View>, PlaceError> {
             .and_then(|r| i32::try_from(r.x).ok().zip(i32::try_from(r.y).ok()));
         let size = f.rect.and_then(|r| pixels(r.width).zip(pixels(r.height)));
         out.push(View {
+            title: f.title,
             id: f.id,
             output: f.output.get(),
             facts: Facts {
@@ -670,6 +728,7 @@ pub fn tree(bytes: &[u8], owner: Owner) -> Result<Vec<View>, PlaceError> {
                 floating: Some(f.floating),
                 position: position.filter(|_| f.floating),
                 size: size.filter(|_| f.floating),
+                state: None,
             },
         });
     }

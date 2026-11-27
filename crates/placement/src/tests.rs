@@ -15,7 +15,7 @@ use crate::hyprland::Hyprland;
 use crate::socket::Guard;
 use crate::{
     Caps, Change, Desktop, DesktopKind, Env, Expect, Facts, Limit, MAX_REPLY_BYTES, Part,
-    PlaceError, Placement, Placer, Report, Version, What, Worker, Workspace,
+    PlaceError, Placement, Placer, Report, Shown, Version, What, Worker, Workspace,
 };
 
 const APP: &str = "test.app.Terminal";
@@ -225,6 +225,9 @@ struct Win {
     floating: bool,
     at: (i32, i32),
     size: (u32, u32),
+    title: String,
+    /// `fullscreen` in the list: 0 neither, 1 maximised, 2 full screen.
+    fullscreen: u8,
 }
 
 impl Win {
@@ -236,7 +239,19 @@ impl Win {
             floating: false,
             at: (20, 60),
             size: (1200, 800),
+            title: "sh".to_owned(),
+            fullscreen: 0,
         }
+    }
+
+    fn shown(mut self, fullscreen: u8) -> Self {
+        self.fullscreen = fullscreen;
+        self
+    }
+
+    fn titled(mut self, title: &str) -> Self {
+        self.title = title.to_owned();
+        self
     }
 
     fn on(mut self, id: i32, name: &'static str) -> Self {
@@ -264,7 +279,7 @@ fn clients(wins: &[Win]) -> String {
         .iter()
         .map(|w| {
             format!(
-                r#"{{"address":"0x{:x}","mapped":true,"hidden":false,"at":[{},{}],"size":[{},{}],"workspace":{{"id":{},"name":"{}"}},"floating":{},"monitor":0,"class":"{APP}","title":"sh","initialClass":"{APP}","initialTitle":"sh","pid":{},"xwayland":false,"pinned":false,"fullscreen":0,"grouped":[],"tags":[],"swallowing":"0x0","focusHistoryID":0}}"#,
+                r#"{{"address":"0x{:x}","mapped":true,"hidden":false,"at":[{},{}],"size":[{},{}],"workspace":{{"id":{},"name":"{}"}},"floating":{},"monitor":0,"class":"{APP}","title":{},"initialClass":"{APP}","initialTitle":"sh","pid":{},"xwayland":false,"pinned":false,"fullscreen":{},"fullscreenClient":{},"grouped":[],"tags":[],"swallowing":"0x0","focusHistoryID":0}}"#,
                 w.address,
                 w.at.0,
                 w.at.1,
@@ -273,7 +288,10 @@ fn clients(wins: &[Win]) -> String {
                 w.workspace.0,
                 w.workspace.1,
                 w.floating,
-                w.pid
+                serde_json::to_string(&w.title).unwrap(),
+                w.pid,
+                w.fullscreen,
+                w.fullscreen
             )
         })
         .collect();
@@ -373,6 +391,7 @@ fn a_window_is_found_and_moved_to_its_workspace() {
             floating: Some(false),
             position: None,
             size: None,
+            state: Some(Shown::Normal),
         }
     );
     assert_eq!(
@@ -833,59 +852,305 @@ fn three_refused_calls_in_a_row_turn_the_adapter_off() {
     );
 }
 
-#[test]
-fn the_rule_before_the_window_shows_stays_switched_off() {
-    let fake = Fake::start(world(vec![Win::ours(ADDR)], |wins, request| {
-        if request.contains("workspace = \"3\"") {
-            wins[0].workspace = (3, "3");
-        }
-        ok()
-    }));
-    let mut adapter = fake.connect();
-    assert!(!adapter.rule_before_show);
-    assert!(!adapter.caps().sets_before_show());
-    assert!(!Caps::hyprland().sets_before_show());
+const TOKEN_TITLE: &str = "app-0123456789abcdef0123456789abcdef";
 
-    // Even a window that comes with a title for a rule gets none.
-    let want = want_workspace(3);
-    let expect = Expect {
-        title: Some("t-1a2b3c".to_owned()),
+/// A window about to be shown with a first title that ends in a token.
+fn titled_now() -> Expect {
+    Expect {
+        title: Some(TOKEN_TITLE.to_owned()),
         ..Expect::now()
-    };
-    let ticket = adapter.before_show(&expect, &want).unwrap();
-    assert!(ticket.rule.is_none());
-    fake.emit(&opened(ADDR, APP));
-    let done = adapter.after_show(ticket, &want).unwrap();
-    assert_eq!(done.workspace, Part::Applied);
-    for request in fake.requests() {
-        assert!(!request.contains("eval"), "{request}");
-        assert!(!request.contains("window_rule"), "{request}");
     }
 }
 
-/// The switched-off code does what it is written for when a test turns
-/// it on, so the test above does not pass by accident.
+fn is_rule(request: &str) -> bool {
+    request.starts_with("/eval ") && request.contains("hl.window_rule(")
+}
+
+fn is_rule_off(request: &str) -> bool {
+    request.starts_with("/eval ") && request.contains("set_enabled(false)")
+}
+
 #[test]
-fn the_rule_is_sent_only_when_a_test_switches_it_on() {
-    let fake = Fake::with_clients(&clients(&[Win::ours(ADDR).on(3, "3")]));
-    let mut adapter = fake.connect();
-    adapter.rule_before_show = true;
+fn the_rule_before_the_window_shows_is_on_for_hyprland() {
+    let fake = Fake::with_clients(&clients(&[Win::ours(ADDR)]));
+    let adapter = fake.connect();
+    assert!(adapter.rule_before_show);
     assert!(adapter.caps().sets_before_show());
-    let want = want_workspace(3);
-    let expect = Expect {
-        title: Some("t-1a2b3c".to_owned()),
-        ..Expect::now()
-    };
-    let ticket = adapter.before_show(&expect, &want).unwrap();
+    assert!(Caps::hyprland().sets_before_show());
+    assert_eq!(Caps::hyprland().workspace.set, crate::SetWhen::BeforeShow);
+    // The other parts are still set after show.
+    assert_eq!(Caps::hyprland().floating.set, crate::SetWhen::AfterShow);
+}
+
+#[test]
+fn a_restored_window_gets_its_rule_then_shows_then_the_rule_goes() {
+    // The desktop obeys the rule: the window opens on workspace 4.
+    let fake = Fake::with_clients(&clients(&[Win::ours(ADDR).on(4, "4")]));
+    let mut adapter = fake.connect();
+    let want = want_workspace(4);
+    let ticket = adapter.before_show(&titled_now(), &want).unwrap();
     assert_eq!(ticket.rule, Some(0));
-    fake.emit(&opened(ADDR, APP));
+    let requests = fake.requests();
+    assert_eq!(requests.len(), 2, "{requests:?}");
+    assert_eq!(
+        requests[1],
+        format!(
+            "/eval _G[\"{APP}-restore-1\"] = hl.window_rule({{ name = \"{APP}-restore-1\", match = {{ initial_title = \"^{TOKEN_TITLE}$\" }}, workspace = \"4 silent\" }})"
+        )
+    );
+    fake.emit(&format!("openwindow>>{ADDR:x},4,{APP},{TOKEN_TITLE}"));
     let done = adapter.after_show(ticket, &want).unwrap();
     assert_eq!(done.workspace, Part::Applied);
     let requests = fake.requests();
     assert_eq!(requests.len(), 4, "{requests:?}");
-    assert!(requests[1].starts_with("/eval ") && requests[1].contains("\"3 silent\""));
     assert_eq!(requests[2], "j/clients");
-    assert!(requests[3].starts_with("/eval ") && requests[3].contains("set_enabled(false)"));
+    assert!(is_rule_off(&requests[3]), "{}", requests[3]);
+    assert!(requests[3].contains(&format!("{APP}-restore-1")));
+    // The window was where it should be: no move.
+    assert!(requests.iter().all(|r| !r.contains("dispatch")));
+}
+
+#[test]
+fn a_rule_the_window_did_not_meet_is_followed_by_the_move_after_show() {
+    let fake = Fake::start(obeys(vec![Win::ours(ADDR)]));
+    let mut adapter = fake.connect();
+    let want = want_workspace(4);
+    let ticket = adapter.before_show(&titled_now(), &want).unwrap();
+    fake.emit(&format!("openwindow>>{ADDR:x},1,{APP},{TOKEN_TITLE}"));
+    let done = adapter.after_show(ticket, &want).unwrap();
+    assert_eq!(done.workspace, Part::Applied);
+    let requests = fake.requests();
+    assert!(is_rule(&requests[1]));
+    assert!(is_rule_off(&requests[3]));
+    assert_eq!(requests[4], move_to(ADDR, "4"));
+}
+
+#[test]
+fn another_window_that_opens_while_one_is_held_back_is_not_taken_for_it() {
+    // The window with the rule is held back; one the user opened in the
+    // meantime is announced first, with a title of its own.
+    let fake = Fake::with_clients(&clients(&[
+        Win::ours(OTHER).on(1, "1").titled("sh"),
+        Win::ours(ADDR).on(4, "4").titled(TOKEN_TITLE),
+    ]));
+    let mut adapter = fake.connect();
+    let want = want_workspace(4);
+    let ticket = adapter.before_show(&titled_now(), &want).unwrap();
+    assert_eq!(ticket.first_title.as_deref(), Some(TOKEN_TITLE));
+    fake.emit(&opened(OTHER, APP));
+    fake.emit(&format!("openwindow>>{ADDR:x},4,{APP},{TOKEN_TITLE}"));
+    let done = adapter.after_show(ticket, &want).unwrap();
+    assert_eq!(done.workspace, Part::Applied);
+    assert_eq!(done.facts.workspace, Some(ws("4", Some(4))));
+    // The window that was on its workspace already was not moved, and
+    // the other one was not touched.
+    assert!(fake.requests().iter().all(|r| !r.contains("dispatch")));
+    // The other window is still there to be found, by its own ticket.
+    let ticket = adapter
+        .before_show(&on_screen("sh"), &Placement::default())
+        .unwrap();
+    let other = adapter.after_show(ticket, &Placement::default()).unwrap();
+    assert_eq!(other.facts.workspace, Some(ws("1", Some(1))));
+    assert_ne!(other.window, done.window);
+}
+
+#[test]
+fn a_window_with_a_rule_that_opens_under_another_title_is_still_found() {
+    let fake = Fake::start(obeys(vec![Win::ours(ADDR)]));
+    let mut adapter = fake.connect();
+    adapter.bind_wait = Duration::from_millis(120);
+    let want = want_workspace(4);
+    let ticket = adapter.before_show(&titled_now(), &want).unwrap();
+    fake.emit(&opened(ADDR, APP));
+    let done = adapter.after_show(ticket, &want).unwrap();
+    assert_eq!(done.workspace, Part::Applied);
+    assert!(fake.requests().contains(&move_to(ADDR, "4")));
+}
+
+#[test]
+fn the_rule_is_switched_off_when_the_window_is_not_found() {
+    let fake = Fake::with_clients("[]");
+    let mut adapter = fake.connect();
+    adapter.bind_wait = Duration::from_millis(80);
+    let want = want_workspace(4);
+    let ticket = adapter.before_show(&titled_now(), &want).unwrap();
+    assert_eq!(adapter.after_show(ticket, &want), Err(PlaceError::NotFound));
+    let requests = fake.requests();
+    assert!(is_rule(&requests[1]));
+    assert!(is_rule_off(requests.last().unwrap()), "{requests:?}");
+}
+
+#[test]
+fn the_rule_is_switched_off_when_the_window_will_not_show() {
+    let fake = Fake::with_clients(&clients(&[Win::ours(ADDR)]));
+    let mut adapter = fake.connect();
+    let ticket = adapter
+        .before_show(&titled_now(), &want_workspace(4))
+        .unwrap();
+    adapter.cancel(ticket);
+    let requests = fake.requests();
+    assert_eq!(requests.len(), 3, "{requests:?}");
+    assert!(is_rule(&requests[1]));
+    assert!(is_rule_off(&requests[2]));
+}
+
+#[test]
+fn the_rule_is_switched_off_when_the_adapter_turns_itself_off() {
+    let fake = Fake::with_clients(&clients(&[Win::ours(ADDR)]));
+    let mut adapter = fake.connect();
+    let want = want_workspace(4);
+    let ticket = adapter.before_show(&titled_now(), &want).unwrap();
+    // The event stream ends while the window is looked for.
+    fake.hang_up();
+    assert!(adapter.after_show(ticket, &want).is_err());
+    assert_eq!(adapter.caps(), Caps::NONE);
+    let requests = fake.requests();
+    assert!(is_rule_off(requests.last().unwrap()), "{requests:?}");
+    assert_eq!(requests.iter().filter(|r| is_rule_off(r)).count(), 1);
+}
+
+#[test]
+fn no_rule_without_a_wanted_workspace_a_token_title_or_a_name_that_may_be_sent() {
+    let fake = Fake::with_clients(&clients(&[Win::ours(ADDR)]));
+    let mut adapter = fake.connect();
+    // No workspace wanted.
+    let ticket = adapter
+        .before_show(&titled_now(), &Placement::default())
+        .unwrap();
+    assert!(ticket.rule.is_none());
+    // No first title of ours.
+    let ticket = adapter
+        .before_show(&Expect::now(), &want_workspace(4))
+        .unwrap();
+    assert!(ticket.rule.is_none());
+    // A title a pattern would read as more than itself.
+    let odd = Expect {
+        title: Some("app.x".to_owned()),
+        ..Expect::now()
+    };
+    assert!(
+        adapter
+            .before_show(&odd, &want_workspace(4))
+            .unwrap()
+            .rule
+            .is_none()
+    );
+    // A workspace name that may not be sent: nothing at all.
+    let bad = Placement {
+        workspace: Some(ws("two words", None)),
+        ..Placement::default()
+    };
+    assert_eq!(
+        adapter.before_show(&titled_now(), &bad).err(),
+        Some(PlaceError::BadName)
+    );
+    assert!(fake.requests().iter().all(|r| !r.contains("eval")));
+}
+
+#[test]
+fn the_pool_of_rule_names_goes_round() {
+    let fake = Fake::with_clients(&clients(&[Win::ours(ADDR)]));
+    let mut adapter = fake.connect();
+    for slot in 0..10 {
+        let ticket = adapter
+            .before_show(&titled_now(), &want_workspace(4))
+            .unwrap();
+        assert_eq!(ticket.rule, Some(slot % 8));
+        adapter.cancel(ticket);
+    }
+    let names: std::collections::BTreeSet<String> = fake
+        .requests()
+        .iter()
+        .filter(|r| is_rule(r))
+        .filter_map(|r| r.split('"').nth(1).map(str::to_owned))
+        .collect();
+    assert_eq!(names.len(), 8);
+}
+
+#[test]
+fn the_worker_sets_the_rule_before_the_window_shows_and_keeps_its_ticket() {
+    let fake = Fake::with_clients(&clients(&[Win::ours(ADDR).on(4, "4")]));
+    let env = fake.env.clone();
+    let (woke, wakes) = std::sync::mpsc::channel();
+    let worker = Worker::start(
+        move || {
+            let adapter: Box<dyn Placer + Send> = Box::new(
+                Hyprland::connect_within(&env, Guard::current(), PID, APP, PATIENT).unwrap(),
+            );
+            adapter
+        },
+        move || {
+            let _ = woke.send(());
+        },
+    )
+    .unwrap();
+    let next = |worker: &Worker| -> Vec<Report> {
+        loop {
+            wakes
+                .recv_timeout(PATIENT)
+                .expect("the worker wakes the shell");
+            let got = worker.reports();
+            if !got.is_empty() {
+                return got;
+            }
+        }
+    };
+    let first = next(&worker);
+    assert!(matches!(&first[..], [Report::State { caps, .. }] if caps.sets_before_show()));
+
+    worker.rule(1, titled_now(), want_workspace(4));
+    assert_eq!(next(&worker), [Report::Ruled { key: 1, set: true }]);
+    // On screen: the ticket that was kept is used; no second rule.
+    worker.place(1, Expect::now(), Placement::default());
+    fake.emit(&format!("openwindow>>{ADDR:x},4,{APP},{TOKEN_TITLE}"));
+    let placed = next(&worker);
+    let [Report::Placed { key: 1, done }] = &placed[..] else {
+        panic!("{placed:?}");
+    };
+    assert_eq!(done.workspace, Part::Applied);
+    let requests = fake.requests();
+    assert_eq!(requests.iter().filter(|r| is_rule(r)).count(), 1);
+    assert_eq!(requests.iter().filter(|r| is_rule_off(r)).count(), 1);
+
+    // A window that closes before it is on screen.
+    worker.rule(2, titled_now(), want_workspace(4));
+    assert_eq!(next(&worker), [Report::Ruled { key: 2, set: true }]);
+    worker.cancel(2);
+    assert_eq!(
+        next(&worker),
+        [Report::Unplaced {
+            key: 2,
+            error: PlaceError::NotFound
+        }]
+    );
+    assert_eq!(fake.requests().iter().filter(|r| is_rule_off(r)).count(), 2);
+
+    // A workspace name that may not be sent: no rule, and the window hears
+    // why once it is on screen.
+    let bad = Placement {
+        workspace: Some(ws("two words", None)),
+        ..Placement::default()
+    };
+    worker.rule(4, titled_now(), bad);
+    assert_eq!(next(&worker), [Report::Ruled { key: 4, set: false }]);
+    worker.place(4, Expect::now(), Placement::default());
+    assert_eq!(
+        next(&worker),
+        [Report::Unplaced {
+            key: 4,
+            error: PlaceError::BadName
+        }]
+    );
+
+    // The shell gives the adapter up while a rule waits: the stop undoes it.
+    worker.rule(3, titled_now(), want_workspace(4));
+    assert_eq!(next(&worker), [Report::Ruled { key: 3, set: true }]);
+    drop(worker);
+    let until = Instant::now() + PATIENT;
+    while fake.requests().iter().filter(|r| is_rule_off(r)).count() < 3 {
+        assert!(Instant::now() < until, "the rule was left on");
+        std::thread::sleep(Duration::from_millis(5));
+    }
 }
 
 #[test]
@@ -952,6 +1217,7 @@ fn a_floating_window_gets_its_position_and_size() {
         floating: Some(true),
         position: Some((310, -40)),
         size: Some((900, 500)),
+        state: None,
     };
     let ticket = adapter.before_show(&Expect::now(), &want).unwrap();
     fake.emit(&opened(ADDR, APP));
@@ -967,6 +1233,7 @@ fn a_floating_window_gets_its_position_and_size() {
             floating: Some(true),
             position: Some((310, -40)),
             size: Some((900, 500)),
+            state: Some(Shown::Normal),
         }
     );
     let window = format!("\"address:0x{ADDR:x}\"");
@@ -1055,6 +1322,7 @@ fn events_tell_where_a_window_went() {
                 floating: Some(false),
                 position: None,
                 size: None,
+                state: Some(Shown::Normal),
             }),
         }]
     );
@@ -1104,6 +1372,7 @@ fn a_window_that_starts_to_float_is_read_again() {
                 floating: Some(true),
                 position: Some((40, 50)),
                 size: Some((640, 480)),
+                state: Some(Shown::Normal),
             }),
         }]
     );
@@ -1319,4 +1588,355 @@ fn the_worker_serves_a_desktop_without_a_socket_too() {
         panic!("{got:?}");
     };
     assert_eq!(done.workspace, Part::Failed);
+}
+
+// ------------------------------------------- windows on screen already
+
+/// A ticket for a window that is on screen already, with its title now.
+fn on_screen(title: &str) -> Expect {
+    Expect {
+        title_now: Some(title.to_owned()),
+        ..Expect::mapped()
+    }
+}
+
+/// A script over a window list the test changes while it runs.
+fn shared(wins: Vec<Win>) -> (Script, Arc<Mutex<Vec<Win>>>) {
+    let list = Arc::new(Mutex::new(wins));
+    let held = list.clone();
+    let script: Script = Box::new(move |request| match request {
+        "j/version" => text(VERSION_057),
+        "j/clients" => text(&clients(&held.lock().unwrap())),
+        _ => ok(),
+    });
+    (script, list)
+}
+
+const THIRD: u64 = 0x55d0_c0ab_cd00;
+
+/// No request carries a title, whatever the titles were.
+fn no_title_sent(fake: &Fake) {
+    for request in fake.requests() {
+        assert!(
+            request == "j/version" || request == "j/clients" || request.starts_with("/dispatch "),
+            "{request}"
+        );
+        assert!(
+            !request.contains("one") && !request.contains("two"),
+            "{request}"
+        );
+    }
+}
+
+#[test]
+fn two_windows_on_screen_are_each_bound_by_their_title() {
+    let fake = Fake::with_clients(&clients(&[
+        Win::ours(ADDR).on(2, "2").titled("one"),
+        Win::ours(OTHER).on(3, "3").titled("two"),
+    ]));
+    let mut adapter = fake.connect();
+    let want = Placement::default();
+    let ticket = adapter.before_show(&on_screen("two"), &want).unwrap();
+    let two = adapter.after_show(ticket, &want).unwrap();
+    assert_eq!(two.facts.workspace, Some(ws("3", Some(3))));
+    let ticket = adapter.before_show(&on_screen("one"), &want).unwrap();
+    let one = adapter.after_show(ticket, &want).unwrap();
+    assert_eq!(one.facts.workspace, Some(ws("2", Some(2))));
+    assert_ne!(one.window, two.window);
+    no_title_sent(&fake);
+}
+
+#[test]
+fn three_windows_on_screen_are_each_bound_by_their_title() {
+    let fake = Fake::with_clients(&clients(&[
+        Win::ours(ADDR).on(1, "1").titled("~/src: vim"),
+        Win::ours(OTHER).on(2, "2").titled("~/src: make"),
+        Win::ours(THIRD).on(3, "3").titled("~/src"),
+    ]));
+    let mut adapter = fake.connect();
+    let want = Placement::default();
+    for (title, number) in [("~/src", 3), ("~/src: vim", 1), ("~/src: make", 2)] {
+        let ticket = adapter.before_show(&on_screen(title), &want).unwrap();
+        let done = adapter.after_show(ticket, &want).unwrap();
+        assert_eq!(
+            done.facts.workspace,
+            Some(ws(&number.to_string(), Some(number))),
+            "{title}"
+        );
+    }
+}
+
+#[test]
+fn two_windows_with_one_title_are_bound_only_when_one_is_left() {
+    let (script, list) = shared(vec![
+        Win::ours(ADDR).on(2, "2").titled("same"),
+        Win::ours(OTHER).on(3, "3").titled("same"),
+        Win::ours(THIRD).on(4, "4").titled("else"),
+    ]);
+    let fake = Fake::start(script);
+    let mut adapter = fake.connect();
+    let want = Placement::default();
+    // Neither is guessed at.
+    let ticket = adapter.before_show(&on_screen("same"), &want).unwrap();
+    assert_eq!(adapter.after_show(ticket, &want), Err(PlaceError::NotFound));
+
+    // The program in one of them sets another title; that one is bound.
+    list.lock().unwrap()[1].title = "renamed".to_owned();
+    let ticket = adapter.before_show(&on_screen("renamed"), &want).unwrap();
+    let renamed = adapter.after_show(ticket, &want).unwrap();
+    assert_eq!(renamed.facts.workspace, Some(ws("3", Some(3))));
+
+    // Tried again: one window with the title is left among the unbound.
+    let ticket = adapter.before_show(&on_screen("same"), &want).unwrap();
+    let same = adapter.after_show(ticket, &want).unwrap();
+    assert_eq!(same.facts.workspace, Some(ws("2", Some(2))));
+}
+
+#[test]
+fn a_window_with_a_shared_title_is_bound_after_the_other_closes() {
+    let (script, list) = shared(vec![
+        Win::ours(ADDR).on(2, "2").titled("same"),
+        Win::ours(OTHER).on(3, "3").titled("same"),
+    ]);
+    let fake = Fake::start(script);
+    let mut adapter = fake.connect();
+    let want = Placement::default();
+    let ticket = adapter.before_show(&on_screen("same"), &want).unwrap();
+    assert_eq!(adapter.after_show(ticket, &want), Err(PlaceError::NotFound));
+    list.lock().unwrap().remove(1);
+    fake.emit(&format!("closewindow>>{OTHER:x}"));
+    let ticket = adapter.before_show(&on_screen("same"), &want).unwrap();
+    let done = adapter.after_show(ticket, &want).unwrap();
+    assert_eq!(done.facts.workspace, Some(ws("2", Some(2))));
+}
+
+#[test]
+fn a_hostile_title_does_no_harm() {
+    let hostile = "a\"; os.exit() --[[ \u{1}\u{1b}[2J\n\r\u{7f} \"]] \\";
+    let huge = format!("{}\"", "x\"\u{2}".repeat(3_334));
+    assert!(huge.len() >= 10_000);
+    let fake = Fake::with_clients(&clients(&[
+        Win::ours(ADDR).on(2, "2").titled(hostile),
+        Win::ours(OTHER).on(3, "3").titled(&huge),
+    ]));
+    let mut adapter = fake.connect();
+    adapter.rule_before_show = true;
+    let want = want_workspace(5);
+
+    // The short one is compared byte for byte and found.
+    let ticket = adapter.before_show(&on_screen(hostile), &want).unwrap();
+    assert!(ticket.rule.is_none());
+    let done = adapter.after_show(ticket, &want).unwrap();
+    assert_eq!(done.facts.workspace, Some(ws("2", Some(2))));
+
+    // The long one is not used on either side; the window is found as the
+    // one window left.
+    let expect = Expect {
+        title: Some(huge.clone()),
+        ..on_screen(&huge)
+    };
+    let ticket = adapter.before_show(&expect, &want).unwrap();
+    assert!(ticket.title_now.is_none());
+    assert!(ticket.rule.is_none());
+    let done = adapter.after_show(ticket, &want).unwrap();
+    assert_eq!(done.facts.workspace, Some(ws("3", Some(3))));
+
+    for request in fake.requests() {
+        assert!(!request.contains("os.exit"), "{request}");
+        assert!(!request.contains("window_rule"), "{request}");
+        assert!(request.len() < 256, "{request}");
+        assert!(!request.bytes().any(|b| b < 0x20), "{request}");
+    }
+}
+
+#[test]
+fn a_window_on_screen_gets_no_rule_even_with_a_first_title() {
+    let fake = Fake::with_clients(&clients(&[Win::ours(ADDR).on(3, "3")]));
+    let mut adapter = fake.connect();
+    adapter.rule_before_show = true;
+    let want = want_workspace(3);
+    let expect = Expect {
+        title: Some("t-1a2b3c".to_owned()),
+        ..on_screen("sh")
+    };
+    let ticket = adapter.before_show(&expect, &want).unwrap();
+    assert!(ticket.rule.is_none());
+    adapter.after_show(ticket, &want).unwrap();
+    assert!(fake.requests().iter().all(|r| !r.contains("eval")));
+}
+
+// ---------------------------------------------- the state, from the desktop
+
+fn want_maximized(number: i32) -> Placement {
+    Placement {
+        state: Some(Shown::Maximized),
+        ..want_workspace(number)
+    }
+}
+
+fn fullscreen_calls(fake: &Fake) -> usize {
+    fake.requests()
+        .iter()
+        .filter(|r| r.contains("hl.dsp.window.fullscreen"))
+        .count()
+}
+
+#[test]
+fn a_maximised_record_is_maximised_by_the_desktop_once() {
+    let fake = Fake::start(world(vec![Win::ours(ADDR).on(3, "3")], |wins, request| {
+        if request.contains("hl.dsp.window.fullscreen") && request.contains("\"maximized\"") {
+            wins[0].fullscreen = 1;
+        }
+        ok()
+    }));
+    let mut adapter = fake.connect();
+    assert_eq!(adapter.caps().state.set, crate::SetWhen::AfterShow);
+    let want = want_maximized(3);
+    let ticket = adapter.before_show(&Expect::now(), &want).unwrap();
+    fake.emit(&opened(ADDR, APP));
+    let done = adapter.after_show(ticket, &want).unwrap();
+    assert_eq!(done.state, Part::Applied);
+    assert_eq!(done.facts.state, Some(Shown::Maximized));
+    assert_eq!(fullscreen_calls(&fake), 1);
+    assert!(fake.requests().contains(&format!(
+        "/dispatch hl.dsp.window.fullscreen({{ window = \"address:0x{ADDR:x}\", mode = \"maximized\" }})"
+    )));
+}
+
+#[test]
+fn a_window_the_desktop_has_maximised_already_is_not_asked_again() {
+    let fake = Fake::with_clients(&clients(&[Win::ours(ADDR).on(3, "3").shown(1)]));
+    let mut adapter = fake.connect();
+    let want = want_maximized(3);
+    let ticket = adapter.before_show(&Expect::now(), &want).unwrap();
+    fake.emit(&opened(ADDR, APP));
+    let done = adapter.after_show(ticket, &want).unwrap();
+    assert_eq!(done.state, Part::Applied);
+    assert_eq!(fullscreen_calls(&fake), 0);
+}
+
+#[test]
+fn a_maximise_the_list_does_not_show_fails_its_part() {
+    let fake = Fake::with_clients(&clients(&[Win::ours(ADDR).on(3, "3")]));
+    let mut adapter = fake.connect();
+    let want = want_maximized(3);
+    let ticket = adapter.before_show(&Expect::now(), &want).unwrap();
+    fake.emit(&opened(ADDR, APP));
+    let done = adapter.after_show(ticket, &want).unwrap();
+    assert_eq!(done.state, Part::Failed);
+    assert!(!done.complete());
+}
+
+#[test]
+fn a_floating_record_floats_and_is_never_maximised() {
+    let fake = Fake::start(world(vec![Win::ours(ADDR).on(2, "2")], |wins, request| {
+        if request.contains("hl.dsp.window.float(") {
+            wins[0].floating = true;
+        }
+        ok()
+    }));
+    let mut adapter = fake.connect();
+    let want = Placement {
+        floating: Some(true),
+        position: Some((10, 20)),
+        size: Some((640, 480)),
+        ..want_workspace(2)
+    };
+    let ticket = adapter.before_show(&Expect::now(), &want).unwrap();
+    fake.emit(&opened(ADDR, APP));
+    adapter.after_show(ticket, &want).unwrap();
+    let requests = fake.requests();
+    assert!(requests.iter().any(|r| r.contains("hl.dsp.window.float(")));
+    assert!(requests.iter().any(|r| r.contains("x = 10, y = 20")));
+    assert!(requests.iter().any(|r| r.contains("hl.dsp.window.resize(")));
+    assert_eq!(fullscreen_calls(&fake), 0);
+}
+
+#[test]
+fn each_fullscreen_value_gives_its_state() {
+    let fake = Fake::with_clients(&clients(&[
+        Win::ours(ADDR).titled("a"),
+        Win::ours(OTHER).titled("b").shown(1),
+        Win::ours(THIRD).titled("c").shown(2),
+    ]));
+    let mut adapter = fake.connect();
+    let want = Placement::default();
+    for (title, state) in [
+        ("a", Shown::Normal),
+        ("b", Shown::Maximized),
+        ("c", Shown::Fullscreen),
+    ] {
+        let ticket = adapter.before_show(&on_screen(title), &want).unwrap();
+        let done = adapter.after_show(ticket, &want).unwrap();
+        assert_eq!(done.facts.state, Some(state), "{title}");
+    }
+}
+
+#[test]
+fn a_fullscreen_event_has_every_bound_window_read_again() {
+    let (script, list) = shared(vec![Win::ours(ADDR).on(2, "2")]);
+    let fake = Fake::start(script);
+    let mut adapter = fake.connect();
+    let want = Placement::default();
+    let ticket = adapter.before_show(&Expect::mapped(), &want).unwrap();
+    let done = adapter.after_show(ticket, &want).unwrap();
+    list.lock().unwrap()[0].fullscreen = 1;
+    fake.emit("fullscreen>>1");
+    let got = changes(&mut adapter);
+    let [
+        Change {
+            window,
+            what: What::Moved(facts),
+        },
+    ] = &got[..]
+    else {
+        panic!("{got:?}");
+    };
+    assert_eq!(*window, done.window);
+    assert_eq!(facts.state, Some(Shown::Maximized));
+}
+
+#[test]
+fn a_change_of_focus_reads_the_list_again_only_while_a_window_floats() {
+    let (script, list) = shared(vec![Win::ours(ADDR).on(2, "2")]);
+    let fake = Fake::start(script);
+    let mut adapter = fake.connect();
+    let want = Placement::default();
+    let ticket = adapter.before_show(&Expect::mapped(), &want).unwrap();
+    adapter.after_show(ticket, &want).unwrap();
+    let asked = |fake: &Fake| fake.requests().iter().filter(|r| *r == "j/clients").count();
+    let before = asked(&fake);
+    // A tiled window: a change of focus costs nothing.
+    fake.emit(&format!("activewindowv2>>{OTHER:x}"));
+    fake.emit("configreloaded>>");
+    std::thread::sleep(Duration::from_millis(100));
+    assert!(adapter.poll().is_empty());
+    assert_eq!(asked(&fake), before);
+
+    // It floats, and is then moved by hand: no event says so, the next
+    // change of focus has it read again.
+    {
+        let mut wins = list.lock().unwrap();
+        wins[0].floating = true;
+        wins[0].at = (5, 6);
+        wins[0].size = (300, 200);
+    }
+    fake.emit(&format!("changefloatingmode>>{ADDR:x},1"));
+    let got = changes(&mut adapter);
+    assert!(
+        matches!(&got[..], [Change { what: What::Moved(f), .. }] if f.position == Some((5, 6)))
+    );
+    list.lock().unwrap()[0].at = (70, 80);
+    fake.emit(&format!("activewindowv2>>{OTHER:x}"));
+    let got = changes(&mut adapter);
+    assert!(
+        matches!(&got[..], [Change { what: What::Moved(f), .. }] if f.position == Some((70, 80))),
+        "{got:?}"
+    );
+    // Nothing differs at the next change: nothing is reported.
+    let after = asked(&fake);
+    fake.emit(&format!("activewindowv2>>{ADDR:x}"));
+    std::thread::sleep(Duration::from_millis(100));
+    assert!(adapter.poll().is_empty());
+    assert_eq!(asked(&fake), after + 1);
 }

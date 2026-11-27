@@ -81,6 +81,10 @@ pub const MAX_REPLY_BYTES: usize = 4 << 20;
 /// The deepest nesting of a reply that is read.
 pub const MAX_DEPTH: usize = 32;
 
+/// The longest window title that is compared to tell windows apart; a
+/// longer one is not used, on either side.
+pub const MAX_TITLE_BYTES: usize = reply::MAX_TEXT_BYTES;
+
 /// So many failed requests in a row turn an adapter off.
 pub const MAX_FAILURES: u8 = 3;
 
@@ -166,6 +170,17 @@ pub enum SetWhen {
     BeforeShow,
 }
 
+/// A window's state as a desktop has it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Shown {
+    /// Neither maximised nor full screen.
+    Normal,
+    /// Maximised.
+    Maximized,
+    /// Full screen.
+    Fullscreen,
+}
+
 /// What an adapter can do with one part of a window's place.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Cap {
@@ -200,6 +215,10 @@ pub struct Caps {
     pub size: Cap,
     /// Whether the window floats.
     pub floating: Cap,
+    /// Whether it is maximised or full screen, where the desktop's own
+    /// word is better than the toolkit's (Hyprland tells the toolkit that
+    /// every window is maximised).
+    pub state: Cap,
 }
 
 impl Caps {
@@ -210,6 +229,7 @@ impl Caps {
         position: Cap::NONE,
         size: Cap::NONE,
         floating: Cap::NONE,
+        state: Cap::NONE,
     };
 
     /// What the toolkit alone offers: it tells the monitor and the size,
@@ -222,13 +242,35 @@ impl Caps {
             position: Cap::NONE,
             size: Cap::new(true, SetWhen::BeforeShow),
             floating: Cap::NONE,
+            state: Cap::NONE,
         }
     }
 
-    /// What the Hyprland adapter offers: every part is read, and set once
-    /// the window is on screen.
+    /// What the Hyprland adapter offers: every part is read; the workspace
+    /// is set before the window shows (a rule that waits for the window's
+    /// first title), the rest once the window is on screen, the state too
+    /// (maximised; full screen is left to the toolkit, whose word on it
+    /// Hyprland keeps right).
     #[must_use]
     pub const fn hyprland() -> Self {
+        let after = Cap::new(true, SetWhen::AfterShow);
+        Self {
+            workspace: Cap::new(true, SetWhen::BeforeShow),
+            monitor: after,
+            position: after,
+            size: after,
+            floating: after,
+            state: after,
+        }
+    }
+
+    /// What the sway adapter offers: every part but the state is read,
+    /// and set once the window is on screen. Nothing is set before:
+    /// sway(5) says a `for_window` rule runs when a window "appears", not
+    /// that this is before it is drawn, and a rule added at run time stays
+    /// until the configuration is reloaded.
+    #[must_use]
+    pub const fn sway() -> Self {
         let after = Cap::new(true, SetWhen::AfterShow);
         Self {
             workspace: after,
@@ -236,17 +278,8 @@ impl Caps {
             position: after,
             size: after,
             floating: after,
+            state: Cap::NONE,
         }
-    }
-
-    /// What the sway adapter offers: every part is read, and set once the
-    /// window is on screen. Nothing is set before: sway(5) says a
-    /// `for_window` rule runs when a window "appears", not that this is
-    /// before it is drawn, and a rule added at run time stays until the
-    /// configuration is reloaded.
-    #[must_use]
-    pub const fn sway() -> Self {
-        Self::hyprland()
     }
 
     /// What the i3 adapter offers: the workspace, the monitor, floating
@@ -262,6 +295,7 @@ impl Caps {
             position: Cap::NONE,
             size: after,
             floating: after,
+            state: Cap::NONE,
         }
     }
 
@@ -316,6 +350,9 @@ pub struct Placement {
     pub position: Option<(i32, i32)>,
     /// The size of a floating window in pixels.
     pub size: Option<(u32, u32)>,
+    /// The state, for an adapter whose [`Caps::state`] is set; only
+    /// [`Shown::Maximized`] is acted on.
+    pub state: Option<Shown>,
 }
 
 impl Placement {
@@ -337,8 +374,14 @@ pub struct Expect {
     pub mapped: bool,
     /// The title the window starts with, when it ends in a token of this
     /// start. Only an adapter that sets a place before the window shows
-    /// uses it.
+    /// uses it, and never for a window that is on screen already.
     pub title: Option<String>,
+    /// For a window that is on screen already: its title as the toolkit
+    /// has it now. An adapter that finds such a window in the desktop's
+    /// list uses it to tell this process's windows apart, byte for byte.
+    /// It is text a program in the terminal chose: it is never sent to a
+    /// desktop and never logged.
+    pub title_now: Option<String>,
     /// The window's X11 id, when the toolkit's display is an X11 display
     /// and the window is realized. Only the toolkit gives it, for a
     /// surface of this process; it is never read from anywhere else.
@@ -353,6 +396,7 @@ impl Expect {
             since: Instant::now(),
             mapped: false,
             title: None,
+            title_now: None,
             xid: None,
         }
     }
@@ -364,6 +408,7 @@ impl Expect {
             since: Instant::now(),
             mapped: true,
             title: None,
+            title_now: None,
             xid: None,
         }
     }
@@ -379,6 +424,30 @@ pub struct Ticket {
     /// The rule that waits for this window, for an adapter that set one
     /// before the window showed.
     pub(crate) rule: Option<usize>,
+    /// The first title of a window that has a rule: the desktop announces
+    /// the window with it, which tells it from another window of this
+    /// process that opens in the meantime.
+    pub(crate) first_title: Option<String>,
+    /// The title of a window that is on screen already, within
+    /// [`MAX_TITLE_BYTES`].
+    pub(crate) title_now: Option<String>,
+}
+
+impl Ticket {
+    /// The ticket for `w`, with no rule.
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    pub(crate) fn of(w: &Expect) -> Self {
+        Self {
+            since: w.since,
+            mapped: w.mapped,
+            rule: None,
+            first_title: None,
+            title_now: w
+                .title_now
+                .clone()
+                .filter(|t| w.mapped && !t.is_empty() && t.len() <= MAX_TITLE_BYTES),
+        }
+    }
 }
 
 /// A window an adapter has found.
@@ -407,6 +476,8 @@ pub struct Facts {
     pub position: Option<(i32, i32)>,
     /// The size in pixels; kept only for a floating window.
     pub size: Option<(u32, u32)>,
+    /// Maximised, full screen or neither, where the desktop tells.
+    pub state: Option<Shown>,
 }
 
 /// A window was found; which parts of the wanted place it was given, and
@@ -425,6 +496,8 @@ pub struct Done {
     pub position: Part,
     /// The size.
     pub size: Part,
+    /// The state.
+    pub state: Part,
     /// Where the window is now.
     pub facts: Facts,
 }
@@ -439,6 +512,7 @@ impl Done {
             self.floating,
             self.position,
             self.size,
+            self.state,
         ]
         .iter()
         .all(|p| *p != Part::Failed)
@@ -525,6 +599,13 @@ pub trait Placer {
 
     /// The window closed.
     fn forget(&mut self, w: Handle);
+
+    /// The window a ticket is for will not be shown after all (it closed
+    /// before it was mapped, or the shell gave up on it): whatever was set
+    /// up for it before show is undone.
+    fn cancel(&mut self, t: Ticket) {
+        let _ = t;
+    }
 
     /// A descriptor that is readable when [`poll`](Self::poll) has
     /// something to report, for an adapter that listens to the desktop.
