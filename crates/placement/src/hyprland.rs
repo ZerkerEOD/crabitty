@@ -599,21 +599,24 @@ impl Hyprland {
                 old = false;
             }
             done.floating = if floats { Part::Applied } else { Part::Failed };
-            if let Some((x, y)) = want.position {
-                done.position = if floats {
-                    old = true;
-                    applied(self.dispatch(&format!(
-                        "hl.dsp.window.move({{ window = {window}, x = {x}, y = {y}, relative = false }})"
-                    )))
-                } else {
-                    Part::Failed
-                };
-            }
+            // The size first: a resize keeps the window's centre, a move
+            // puts its top left corner where asked. A size that was not
+            // given does not hold the position back.
             if let Some((w, h)) = want.size {
                 done.size = if floats {
                     old = true;
                     applied(self.dispatch(&format!(
                         "hl.dsp.window.resize({{ window = {window}, x = {w}, y = {h}, relative = false }})"
+                    )))
+                } else {
+                    Part::Failed
+                };
+            }
+            if let Some((x, y)) = want.position {
+                done.position = if floats {
+                    old = true;
+                    applied(self.dispatch(&format!(
+                        "hl.dsp.window.move({{ window = {window}, x = {x}, y = {y}, relative = false }})"
                     )))
                 } else {
                     Part::Failed

@@ -1195,21 +1195,51 @@ fn a_version_that_cannot_be_read_gets_the_adapter_without_a_socket() {
     }
 }
 
-#[test]
-fn a_floating_window_gets_its_position_and_size() {
-    let fake = Fake::start(world(vec![Win::ours(ADDR)], |wins, request| {
+/// The number after `key = ` in a request.
+fn number_after(request: &str, key: &str) -> Option<i64> {
+    let rest = request.split_once(&format!("{key} = "))?.1;
+    let end = rest
+        .find(|c: char| c != '-' && !c.is_ascii_digit())
+        .unwrap_or(rest.len());
+    rest[..end].parse().ok()
+}
+
+/// A desktop whose resize keeps the window's centre and whose move puts
+/// the top left corner where asked, as Hyprland 0.57 was measured to do.
+fn keeps_the_centre(wins: Vec<Win>) -> Script {
+    world(wins, |wins, request| {
         let w = &mut wins[0];
+        let x = number_after(request, "x");
+        let y = number_after(request, "y");
         if request.contains("workspace = \"4\"") {
             w.workspace = (4, "4");
         } else if request.contains(".float(") {
             w.floating = true;
-        } else if request.contains(".resize(") {
-            w.size = (900, 500);
-        } else if request.contains("x = 310") {
-            w.at = (310, -40);
+        } else if request.contains(".resize(")
+            && let (Some(width), Some(height)) = (x, y)
+        {
+            let (width, height) = (
+                u32::try_from(width).unwrap(),
+                u32::try_from(height).unwrap(),
+            );
+            let half = |old: u32, new: u32| (i64::from(old) - i64::from(new)) / 2;
+            w.at = (
+                w.at.0 + i32::try_from(half(w.size.0, width)).unwrap(),
+                w.at.1 + i32::try_from(half(w.size.1, height)).unwrap(),
+            );
+            w.size = (width, height);
+        } else if let (Some(x), Some(y)) = (x, y) {
+            w.at = (i32::try_from(x).unwrap(), i32::try_from(y).unwrap());
         }
         ok()
-    }));
+    })
+}
+
+#[test]
+fn a_floating_window_gets_its_size_then_its_position() {
+    // Formerly the position went first; a desktop that keeps the centre
+    // on a resize then put the window elsewhere.
+    let fake = Fake::start(keeps_the_centre(vec![Win::ours(ADDR)]));
     let mut adapter = fake.connect();
     let want = Placement {
         workspace: Some(ws("4", Some(4))),
@@ -1246,14 +1276,94 @@ fn a_floating_window_gets_its_position_and_size() {
             format!("/dispatch hl.dsp.window.float({{ window = {window}, action = \"enable\" }})"),
             "j/clients".to_owned(),
             format!(
-                "/dispatch hl.dsp.window.move({{ window = {window}, x = 310, y = -40, relative = false }})"
+                "/dispatch hl.dsp.window.resize({{ window = {window}, x = 900, y = 500, relative = false }})"
             ),
             format!(
-                "/dispatch hl.dsp.window.resize({{ window = {window}, x = 900, y = 500, relative = false }})"
+                "/dispatch hl.dsp.window.move({{ window = {window}, x = 310, y = -40, relative = false }})"
             ),
             "j/clients".to_owned(),
         ]
     );
+}
+
+#[test]
+fn the_measured_window_lands_where_it_was_recorded() {
+    // 24.7: a window at 100,100 of 1903x1020 resized to 500x300 alone
+    // would be at 802,460; with the move after the resize it is where the
+    // record says.
+    let fake = Fake::start(keeps_the_centre(vec![
+        Win::ours(ADDR).floating((100, 100), (1903, 1020)),
+    ]));
+    let mut adapter = fake.connect();
+    let want = Placement {
+        floating: Some(true),
+        position: Some((310, 205)),
+        size: Some((500, 300)),
+        ..Placement::default()
+    };
+    let ticket = adapter.before_show(&Expect::now(), &want).unwrap();
+    fake.emit(&opened(ADDR, APP));
+    let done = adapter.after_show(ticket, &want).unwrap();
+    assert!(done.complete());
+    assert_eq!(done.facts.position, Some((310, 205)));
+    assert_eq!(done.facts.size, Some((500, 300)));
+}
+
+#[test]
+fn a_size_the_desktop_refuses_does_not_hold_the_position_back() {
+    let fake = Fake::start(world(
+        vec![Win::ours(ADDR).floating((5, 5), (300, 200))],
+        |wins, request| {
+            if request.contains(".resize(") {
+                return text("error: no");
+            }
+            if request.contains("x = 40") {
+                wins[0].at = (40, 50);
+            }
+            ok()
+        },
+    ));
+    let mut adapter = fake.connect();
+    let want = Placement {
+        floating: Some(true),
+        position: Some((40, 50)),
+        size: Some((640, 480)),
+        ..Placement::default()
+    };
+    let ticket = adapter.before_show(&Expect::now(), &want).unwrap();
+    fake.emit(&opened(ADDR, APP));
+    let done = adapter.after_show(ticket, &want).unwrap();
+    assert_eq!(
+        (done.floating, done.size, done.position),
+        (Part::Applied, Part::Failed, Part::Applied)
+    );
+    assert_eq!(done.facts.position, Some((40, 50)));
+    let requests = fake.requests();
+    let resize = requests.iter().position(|r| r.contains(".resize("));
+    let moved = requests.iter().position(|r| r.contains("x = 40"));
+    assert!(
+        resize.is_some() && moved.is_some() && resize < moved,
+        "{requests:?}"
+    );
+}
+
+#[test]
+fn a_position_without_a_size_is_still_sent() {
+    let fake = Fake::start(keeps_the_centre(vec![
+        Win::ours(ADDR).floating((5, 5), (300, 200)),
+    ]));
+    let mut adapter = fake.connect();
+    let want = Placement {
+        floating: Some(true),
+        position: Some((70, 80)),
+        ..Placement::default()
+    };
+    let ticket = adapter.before_show(&Expect::now(), &want).unwrap();
+    fake.emit(&opened(ADDR, APP));
+    let done = adapter.after_show(ticket, &want).unwrap();
+    assert_eq!((done.size, done.position), (Part::NotAsked, Part::Applied));
+    assert_eq!(done.facts.position, Some((70, 80)));
+    assert!(fake.requests().iter().all(|r| !r.contains(".resize(")));
 }
 
 #[test]
