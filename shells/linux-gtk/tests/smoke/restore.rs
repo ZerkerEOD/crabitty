@@ -6,7 +6,9 @@
 //! first run builds windows and ends as a crash does, the later runs start
 //! with what it left in the private state folder. The record files of the
 //! first run are kept aside and put back before every run that needs them
-//! untouched, so each case starts from the same crash.
+//! untouched, so each case starts from the same crash. A later run that
+//! ends by quitting leaves a second set, kept aside the same way, for the
+//! cases that start after a quit.
 //!
 //! Every check of a chain is collected and reported at its end: one run of
 //! the test shows every case that fails, not only the first.
@@ -26,7 +28,9 @@ use crabitty_brand::DIR_NAME;
 use crabitty_core::window_registry::{
     Document, WindowKind, WindowRecord, WindowState, decode, encode,
 };
-use crabitty_core::window_restore::{OFFER_BODY, OFFER_FAILED, offer_title};
+use crabitty_core::window_restore::{
+    OFFER_BODY, OFFER_FAILED, OFFER_NEVER_CRASH, OFFER_NEVER_QUIT, crash_offer_title, offer_title,
+};
 
 use super::{
     CAGE, Command, Run, XVFB, check_common, run_child_in, scratch, skip_unless, wayland_env,
@@ -199,11 +203,15 @@ impl Chain {
         }
     }
 
-    /// Writes the user's configuration file for the next run.
-    fn config(&self, windows: &str, placement: Option<&str>) {
+    /// Writes the user's configuration file for the next run, with
+    /// `restore.after_crash` and `restore.after_quit`.
+    fn config(&self, after_crash: &str, after_quit: &str, placement: Option<&str>) {
         let folder = self.dir.join("config").join(DIR_NAME);
         std::fs::create_dir_all(&folder).expect("config folder");
-        let mut text = format!("[cursor]\nblink = false\n\n[restore]\nwindows = \"{windows}\"\n");
+        let mut text = format!(
+            "[cursor]\nblink = false\n\n[restore]\nafter_crash = \"{after_crash}\"\n\
+             after_quit = \"{after_quit}\"\n"
+        );
         if let Some(p) = placement {
             text.push_str(&format!("placement = \"{p}\"\n"));
         }
@@ -407,9 +415,10 @@ impl Chain {
         out
     }
 
-    /// Keeps the record files of the first run aside.
-    fn keep(&self) {
-        let kept = self.dir.join("kept");
+    /// Keeps the record files of the state folder aside as the set
+    /// `name`.
+    fn keep(&self, name: &str) {
+        let kept = self.dir.join(name);
         let _ = std::fs::remove_dir_all(&kept);
         std::fs::create_dir_all(&kept).expect("the folder for the kept records");
         if let Ok(dir) = std::fs::read_dir(self.registry()) {
@@ -422,6 +431,11 @@ impl Chain {
     /// Makes the state folder what the first run left: its record files
     /// and nothing else.
     fn put_back(&self) {
+        self.put_back_set("kept");
+    }
+
+    /// Makes the state folder hold the kept set `name` and nothing else.
+    fn put_back_set(&self, name: &str) {
         let registry = self.registry();
         let _ = std::fs::remove_dir_all(&registry);
         std::fs::DirBuilder::new()
@@ -430,7 +444,7 @@ impl Chain {
             .create(&registry)
             .expect("the records' folder");
         let _ = std::fs::set_permissions(&registry, std::fs::Permissions::from_mode(0o700));
-        if let Ok(dir) = std::fs::read_dir(self.dir.join("kept")) {
+        if let Ok(dir) = std::fs::read_dir(self.dir.join(name)) {
             for e in dir.flatten() {
                 std::fs::copy(e.path(), registry.join(e.file_name())).expect("put a record back");
             }
@@ -554,6 +568,7 @@ fn seed(c: &mut Chain, want: &[&str], more: &[(&'static str, &str)]) -> Option<S
     let recorded: Vec<String> = want.iter().map(|w| w.replace('|', ",")).collect();
     c.same("the windows in the record", &c.texts(doc), &recorded);
     c.same("the record's attempts", &doc.attempts, &0);
+    c.same("the record has the mark of a quit", &doc.quit, &false);
     // The first run had a program in one pane; the record holds folders
     // and names no program.
     let programs = doc
@@ -571,7 +586,7 @@ fn seed(c: &mut Chain, want: &[&str], more: &[(&'static str, &str)]) -> Option<S
         !rec.bytes.windows(5).any(|w| w == b"sleep"),
         "the record does not name the program that ran in a pane",
     );
-    c.keep();
+    c.keep("kept");
     Some(rec.name)
 }
 
@@ -612,15 +627,15 @@ fn no_summary(c: &mut Chain, run: &Run) {
     c.same("sentences over the windows", &banners(run), &Vec::new());
 }
 
-/// A run that asks first: the question is on screen, and until it is
-/// answered there is the one window the run started with and the record
-/// of the first run is as it was.
-fn asked(c: &mut Chain, run: &Run, windows: usize) {
+/// A run that asks first: the question is on screen with `title`, and
+/// until it is answered there is the one window the run started with and
+/// the record of the first run is as it was.
+fn asked(c: &mut Chain, run: &Run, title: &str) {
     c.line(run, "offer_shown", "true");
     let text = run.line("offer_text").unwrap_or_default();
     c.check(
-        text.contains(&offer_title(windows)),
-        format!("the question names {windows} windows: {text:?}"),
+        text.contains(title),
+        format!("the question begins {title:?}: {text:?}"),
     );
     c.check(
         text.contains(OFFER_BODY),
@@ -659,24 +674,38 @@ fn drop_strays(c: &Chain, seeded: &str) -> usize {
     n
 }
 
+/// The configuration file says `key = "value"` on a line of its own.
+fn says(c: &mut Chain, key: &str, value: &str) {
+    let text = c.config_text();
+    let line = format!("{key} = \"{value}\"");
+    c.check(
+        text.lines().any(|l| l.trim() == line),
+        format!("the configuration file says {line}: {text:?}"),
+    );
+}
+
 fn restore_chain(name: &'static str, wayland: bool) {
     let mut c = Chain::new(name, "restore", wayland);
+    let crash_title = crash_offer_title(2);
+    let quit_title = offer_title(2);
 
-    // 1. `always`: windows, a split, tabs, folders, a program; a crash.
-    c.config("always", None);
+    // 1. The defaults: windows, a split, tabs, folders, a program; a
+    //    crash.
+    c.config("restore", "ask", None);
     let Some(seeded) = seed(&mut c, &TWO, &[]) else {
         c.fail("no record after the first run: nothing else can be checked");
         c.finish();
         return;
     };
 
-    // 2. `ask`, answered "Not now": nothing comes back, the record stays.
-    c.config("ask", None);
+    // 2. After a crash `ask`, answered "Not now": nothing comes back, the
+    //    record stays.
+    c.config("ask", "ask", None);
     let run = c.run("ask-later", "ask", &[("SMOKE_ANSWER", "later")]);
     c.common(&run);
-    asked(&mut c, &run, 2);
+    asked(&mut c, &run, &crash_title);
     c.line(&run, "offer_gone", "true");
-    c.line(&run, "setting", "Ask");
+    c.line(&run, "setting", "Ask Ask");
     c.line(&run, "glue_records", "true");
     c.line(
         &run,
@@ -703,7 +732,8 @@ fn restore_chain(name: &'static str, wayland: bool) {
         c.put_back();
     }
 
-    // 3. `ask`, answered "Restore", on the record "Not now" kept.
+    // 3. After a crash `ask`, answered "Restore", on the record "Not now"
+    //    kept.
     let before: BTreeMap<String, String> = c
         .records()
         .iter()
@@ -712,7 +742,7 @@ fn restore_chain(name: &'static str, wayland: bool) {
         .map(|w| (c.text(w), format!("{}x{}", w.cols, w.rows)))
         .collect();
     let run = c.run("ask-restore", "ask", &[("SMOKE_ANSWER", "restore")]);
-    asked(&mut c, &run, 2);
+    asked(&mut c, &run, &crash_title);
     came_back(&mut c, &run, &TWO, 4);
     no_summary(&mut c, &run);
     let after: BTreeMap<String, String> = values(&run, "record")
@@ -732,34 +762,53 @@ fn restore_chain(name: &'static str, wayland: bool) {
         );
     }
 
-    // 4. `ask`, answered "Don't ask again": the key is off, the records go.
+    // 4. After a crash `ask`, answered with the third button: the key for
+    //    a crash is off, the other is as it was, the record goes and the
+    //    open windows are still recorded.
     c.put_back();
-    c.config("ask", None);
+    c.config("ask", "ask", None);
     let run = c.run("ask-never", "ask", &[("SMOKE_ANSWER", "never")]);
     c.common(&run);
-    asked(&mut c, &run, 2);
+    asked(&mut c, &run, &crash_title);
+    c.line(&run, "answer", &format!("{OFFER_NEVER_CRASH:?} found=true"));
     c.line(&run, "records_gone", "true");
-    c.line(&run, "setting", "Off");
-    c.line(&run, "glue_records", "false");
+    c.line(&run, "setting", "Off Ask");
+    c.line(&run, "glue_records", "true");
     c.line(
         &run,
         "after_answer",
-        "windows=1 tabs=1 panes=1 old_records=0 old_attempts=0 recording=false bar=false",
+        "windows=1 tabs=1 panes=1 old_records=0 old_attempts=0 recording=true bar=false",
     );
-    let text = c.config_text();
-    c.check(
-        text.lines().any(|l| l.trim() == "windows = \"off\""),
-        format!("the configuration file says off: {text:?}"),
-    );
+    says(&mut c, "after_crash", "off");
+    says(&mut c, "after_quit", "ask");
     c.same(
-        "record files after \"Don't ask again\"",
+        "record files after the third button",
         &c.records().len(),
         &0,
     );
 
-    // 5. `off`: nothing comes back and no record is left.
+    // 5. After a crash `off`, after a quit `ask`: nothing comes back, the
+    //    record of the crash goes, the open windows are recorded.
     c.put_back();
-    c.config("off", None);
+    c.config("off", "ask", None);
+    let run = c.run("crash-off", "off", &[]);
+    c.common(&run);
+    c.line(&run, "prompt", "true");
+    c.line(&run, "records_gone", "true");
+    c.line(
+        &run,
+        "after",
+        "windows=1 tabs=1 panes=1 recording=true bar=false",
+    );
+    c.same(
+        "record files after a start with the key for a crash off",
+        &c.records().len(),
+        &0,
+    );
+
+    // 6. Both keys `off`: nothing comes back and no record is kept.
+    c.put_back();
+    c.config("off", "off", None);
     let run = c.run("off", "off", &[]);
     c.common(&run);
     c.line(&run, "prompt", "true");
@@ -770,15 +819,16 @@ fn restore_chain(name: &'static str, wayland: bool) {
         "windows=1 tabs=1 panes=1 recording=false bar=false",
     );
     c.same(
-        "record files after a start with the setting off",
+        "record files after a start with both keys off",
         &c.records().len(),
         &0,
     );
 
-    // 6. `always`: the windows come back without a question; a window
-    //    recorded as maximised comes back maximised.
+    // 7. The defaults after a crash: the windows come back without a
+    //    question; a window recorded as maximised comes back maximised.
+    //    The run then quits, which keeps its windows with the mark.
     c.put_back();
-    c.config("always", None);
+    c.config("restore", "ask", None);
     let states: Vec<WindowState> = c
         .records()
         .iter()
@@ -803,9 +853,10 @@ fn restore_chain(name: &'static str, wayland: bool) {
             }
         });
     }
-    let run = c.run("always", "check", &[]);
+    let run = c.run("always", "check", &[("SMOKE_LEAVE", "quit")]);
     came_back(&mut c, &run, &TWO, 4);
     no_summary(&mut c, &run);
+    c.line(&run, "exiting", "quit");
     if tell {
         c.same(
             "the window recorded as maximised is maximised, the other is not",
@@ -834,9 +885,20 @@ fn restore_chain(name: &'static str, wayland: bool) {
              other than normal ({states:?}), so this display cannot tell"
         );
     }
-    c.show_records("after the restore");
+    c.show_records("after the restore and the quit");
+    let quit = c.records();
+    let marked = quit.len() == 1
+        && quit[0]
+            .doc
+            .as_ref()
+            .is_some_and(|d| d.quit && d.attempts == 0 && c.texts(d) == owned(&["a,b", "c / d"]));
+    c.check(
+        marked,
+        "the quit keeps the two windows in one record with the mark of a quit",
+    );
+    c.keep("quit");
 
-    // 7. A record whose restore was tried twice does not come back on
+    // 8. A record whose restore was tried twice does not come back on
     //    its own, whatever the setting: it is offered, and the question
     //    says why.
     c.put_back();
@@ -855,7 +917,7 @@ fn restore_chain(name: &'static str, wayland: bool) {
     );
     came_back(&mut c, &run, &TWO, 4);
 
-    // 8. A pane whose folder is gone starts in the home folder and says so.
+    // 9. A pane whose folder is gone starts in the home folder and says so.
     c.put_back();
     let _ = std::fs::remove_dir_all(c.work.join("d"));
     let run = c.run("folder-gone", "check", &[]);
@@ -877,6 +939,71 @@ fn restore_chain(name: &'static str, wayland: bool) {
         "OBSERVED: {name}: sentences over the windows when a folder is gone: {:?}",
         banners(&run)
     );
+    std::fs::create_dir_all(c.work.join("d")).expect("work folder");
+
+    if !marked {
+        c.fail("no record of a quit: the cases after a quit cannot be checked");
+        c.finish();
+        return;
+    }
+
+    // 10. The defaults after a quit: the question asks, as for any record
+    //     of a quit, and "Not now" keeps the record.
+    c.put_back_set("quit");
+    c.config("restore", "ask", None);
+    let run = c.run("quit-ask", "ask", &[("SMOKE_ANSWER", "later")]);
+    c.common(&run);
+    asked(&mut c, &run, &quit_title);
+    let text = run.line("offer_text").unwrap_or_default();
+    c.check(
+        !text.contains(&crash_title),
+        format!("the question does not speak of a crash: {text:?}"),
+    );
+    c.line(&run, "offer_gone", "true");
+    c.line(&run, "setting", "Restore Ask");
+
+    // 11. After a quit `restore`: the windows come back without a
+    //     question.
+    c.put_back_set("quit");
+    c.config("ask", "restore", None);
+    let run = c.run("quit-restore", "check", &[]);
+    came_back(&mut c, &run, &TWO, 4);
+    no_summary(&mut c, &run);
+    c.check(
+        run.line("offer_shown").is_none(),
+        "no question after a quit with its key on restore",
+    );
+
+    // 12. After a quit `off`: nothing comes back, the record goes, the
+    //     open windows are recorded.
+    c.put_back_set("quit");
+    c.config("restore", "off", None);
+    let run = c.run("quit-off", "off", &[]);
+    c.common(&run);
+    c.line(&run, "records_gone", "true");
+    c.line(
+        &run,
+        "after",
+        "windows=1 tabs=1 panes=1 recording=true bar=false",
+    );
+    c.same(
+        "record files after a start with the key for a quit off",
+        &c.records().len(),
+        &0,
+    );
+
+    // 13. The third button of the question after a quit turns the key
+    //     for a quit off and leaves the key for a crash alone.
+    c.put_back_set("quit");
+    c.config("restore", "ask", None);
+    let run = c.run("quit-never", "ask", &[("SMOKE_ANSWER", "never")]);
+    c.common(&run);
+    asked(&mut c, &run, &quit_title);
+    c.line(&run, "answer", &format!("{OFFER_NEVER_QUIT:?} found=true"));
+    c.line(&run, "records_gone", "true");
+    c.line(&run, "setting", "Restore Off");
+    says(&mut c, "after_crash", "restore");
+    says(&mut c, "after_quit", "off");
 
     c.finish();
 }
@@ -903,7 +1030,7 @@ fn placement_chain(name: &'static str, wayland: bool) {
     let mut c = Chain::new(name, "placement", wayland);
 
     // The first run: three windows, arranged by the user on the desktop.
-    c.config("always", Some("full"));
+    c.config("restore", "ask", Some("full"));
     let Some(seeded) = seed(&mut c, &THREE, &[("SMOKE_HYPR", "ok")]) else {
         c.fail("no record after the first run: nothing else can be checked");
         c.finish();
@@ -953,7 +1080,7 @@ fn placement_chain(name: &'static str, wayland: bool) {
                 w.state = WindowState::Normal;
             }
         });
-        c.keep();
+        c.keep("kept");
     }
 
     // The desktop obeys: every window is put where its record says.
@@ -1084,7 +1211,7 @@ fn placement_chain(name: &'static str, wayland: bool) {
 
     // `restore.placement = "state"`: the desktop is not asked anything.
     c.put_back();
-    c.config("always", Some("state"));
+    c.config("restore", "ask", Some("state"));
     let run = c.run("state", "check", &[("SMOKE_HYPR", "ok")]);
     c.line(&run, "hypr_install", "ok");
     came_back(&mut c, &run, &THREE, 5);
