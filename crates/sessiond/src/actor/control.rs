@@ -513,14 +513,6 @@ impl Actor {
             matches!(info.peer.kind, PeerKind::Tls | PeerKind::Broker) && !self.peer_is_admin(conn);
         let ceiling = control::ceiling(info.peer.role_ceiling, paired_not_admin);
         let rights = control::granted(ceiling, grant, want);
-        if rights.is_empty() {
-            return refuse(
-                self,
-                ErrorCode::Forbidden,
-                "none of the rights asked for is allowed for this connection",
-                about,
-            );
-        }
         let no_write = control::no_write(control::NoWrite {
             guest,
             role: info.peer.role_ceiling,
@@ -529,6 +521,16 @@ impl Actor {
             grant,
             want,
         });
+        if rights.is_empty() {
+            // A program that asked to type and nothing else (`send`, `run`)
+            // is told why it may not, in the words its writes would get.
+            let m = if want.has(Rights::WRITE) {
+                no_write
+            } else {
+                "none of the rights asked for is allowed for this connection"
+            };
+            return refuse(self, ErrorCode::Forbidden, m, about);
+        }
         // Other accounts' attachments have a pool of their own, so that
         // they never take a place the owner's programs need; the owner's
         // pool counts the owner's own.

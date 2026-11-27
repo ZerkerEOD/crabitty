@@ -1224,7 +1224,9 @@ fn clients_that_negotiated_the_calls_see_the_list_and_others_do_not() {
     // A guest and a client without the bit never hear of it.
     assert!(notices(&old.drain(QUIET)).is_empty());
     assert!(notices(&guest.drain(QUIET)).is_empty());
-    // A guest cannot open one either.
+    // A guest attached as a client cannot open one on that connection
+    // (its programs open their own connection; see the tests of other
+    // accounts' programs below).
     guest.send(ControlMsg::ControlOpen {
         session: SessionTarget::Name("work".into()),
         token: None,
@@ -1236,7 +1238,7 @@ fn clients_that_negotiated_the_calls_see_the_list_and_others_do_not() {
     else {
         unreachable!()
     };
-    assert_eq!(code, ErrorCode::Forbidden);
+    assert_eq!(code, ErrorCode::Invalid);
 
     // Closing it empties the list.
     c.close();
@@ -1663,7 +1665,11 @@ fn a_token_on_another_accounts_connection_is_refused_before_anything_else() {
         assert_eq!(code, ErrorCode::Forbidden);
         assert_eq!(message, GUEST_TOKEN);
     }
-    assert!(log.of(AccessAction::ControlOpen).is_empty());
+    assert!(
+        log.of(AccessAction::ControlOpen)
+            .iter()
+            .all(|(r, _)| r.uid != Some(DANA))
+    );
     // And a guest makes, lists and ends no token.
     for m in [
         ControlMsg::TokenList,
