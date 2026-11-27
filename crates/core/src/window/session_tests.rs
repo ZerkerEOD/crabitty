@@ -1570,7 +1570,10 @@ fn a_guest_whose_access_ended_is_told_in_one_sentence() {
         "detached by another client".into(),
     )));
     w.on_wake(&mut host, Instant::now());
-    assert_eq!(w.banner(), Some("alex ended your access to this session."));
+    assert_eq!(
+        w.banner(),
+        Some("alex disconnected you from this session or changed your access to it.")
+    );
     // One's own session keeps its sentence.
     let (mut w, mut host, link, _, _) = attached();
     link.push(SessionUpdate::Detached { by_other: true });

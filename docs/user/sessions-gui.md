@@ -153,7 +153,7 @@ changes:
 | Disconnected: … | the window gave up; the reason follows |
 | The session ended (exit code N). Close the window. | the last pane exited |
 | Detached by another client. The session lives on. | someone ran `attach -d` or `detach -s` |
-| NAME ended your access to this session. | in a window on another account's session: that account disconnected you, took you off its list, or lowered what you may do; the window does not reconnect |
+| NAME disconnected you from this session or changed your access to it. | in a window on another account's session: that account disconnected you, took you or this session off its list, lowered you to watching, or turned sharing off. The window cannot tell which, and does not reconnect |
 
 While another account of this machine is attached to the session ([Sharing](sharing.md)), a
 pill after the chip reads `shared`, or `shared · can type` when that account may type. Click it
@@ -324,7 +324,7 @@ A window on another account's session:
   shell;
 - is not brought back when the application starts again, and is not written into a layout file;
 - reconnects after a lost connection to the same account's socket only, with the same checks.
-  When the owner ends your access, the window says "NAME ended your access to this session." and
-  does not reconnect.
+  When the owner disconnects you or changes your access, the window says "NAME disconnected you
+  from this session or changed your access to it." and does not reconnect.
 
 Another account's sessions are not offered on Windows or macOS.
