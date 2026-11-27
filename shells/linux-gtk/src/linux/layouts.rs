@@ -94,6 +94,12 @@ enum Answer {
         /// Its call.
         token: u64,
     },
+    /// A project's layout file opened from its bar: what did not open is
+    /// said over the window that showed the bar.
+    Bar {
+        /// That window.
+        shell: Weak<Shell>,
+    },
 }
 
 /// How far an apply is.
@@ -320,6 +326,15 @@ pub(crate) fn serve(app: &Rc<App>, incoming: IncomingLayout) {
 /// another launch, and the answer goes to the plugin.
 pub(crate) fn request_of_plugin(app: &Rc<App>, plugin: String, token: u64, apply: ApplyLayout) {
     request(app, apply, Answer::Plugin { plugin, token });
+}
+
+/// A project's layout file whose bar said "Open", with the hash of the
+/// bytes that were read (and shown, when it was not trusted). The file is
+/// admitted and opened as for another launch; the window that showed the
+/// bar stays as it is.
+pub(crate) fn request_from_bar(app: &Rc<App>, apply: ApplyLayout, shell: Option<&Rc<Shell>>) {
+    let shell = shell.map_or_else(Weak::new, Rc::downgrade);
+    request(app, apply, Answer::Bar { shell });
 }
 
 /// The open windows as the text of a layout file that starts no program,
@@ -735,6 +750,11 @@ fn give(app: &Rc<App>, answer: Answer, report: LayoutReport) {
         Answer::Peer(replier) => replier.reply(Response::LayoutApplied(report)),
         Answer::Plugin { plugin, token } => {
             super::plugin_windows::layout_applied(app, &plugin, token, &report);
+        }
+        Answer::Bar { shell } => {
+            if report.outcome != LayoutOutcome::Done {
+                super::project::apply_failed(app, shell.upgrade(), &report);
+            }
         }
         Answer::Print { json } => {
             let (out, err) = plan::report_output(&report, json);

@@ -65,6 +65,10 @@ mod plugin_e2e;
 /// consent, the Plugins page) against a fake bridge.
 #[path = "smoke_plugins.rs"]
 mod plugins;
+/// A project's layout file offered in a bar, the dialog before an
+/// untrusted file opens, and the answers.
+#[path = "smoke_project.rs"]
+mod project;
 /// Windows that come back at the next start, and a pretend desktop that
 /// puts them back where they were.
 #[path = "smoke_restore.rs"]
@@ -1089,7 +1093,8 @@ pub(crate) fn run_from_env() -> Result<Vec<String>, String> {
     };
     // The restore scenarios start as the product does: from the files in
     // the private folders, with the decision about last time's windows.
-    let (options, prepared, restore) = match restoring::start(&plan, &waker) {
+    let started = restoring::start(&plan, &waker).or_else(|| project::start(&plan, &waker));
+    let (options, prepared, restore) = match started {
         Some(start) => start,
         None => {
             let prepared = bridge::prepare(&options, &[], waker.clone());
@@ -1145,6 +1150,7 @@ pub(crate) fn run_from_env() -> Result<Vec<String>, String> {
                 "window_style" => ctx.spawn_local(style::scenario(shell, plan, lines)),
                 "theme_chooser" => ctx.spawn_local(theme_chooser::scenario(shell, plan, lines)),
                 "restore" | "placement" => ctx.spawn_local(restoring::scenario(shell, plan, lines)),
+                "project" => ctx.spawn_local(project::scenario(shell, plan, lines)),
                 _ => ctx.spawn_local(shell_scenario(shell, plan, frames, lines)),
             };
         })),

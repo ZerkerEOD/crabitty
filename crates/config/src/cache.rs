@@ -46,12 +46,12 @@ pub const SNAPSHOT_MAGIC: [u8; 8] = *b"CRBTCF01";
 /// 19: that switch removed, the right `write` in place of the right that
 /// typed after a person allowed it, and under `[restore]` the keys
 /// `after_crash`, `after_quit` and `persist_scrollback` in place of
-/// `windows`.
+/// `windows`. 20: `[layouts]`.
 /// Version 5 and 6 snapshots are migrated (the `v5` and `v6` modules: the
-/// new keys take their defaults); a version 7 to 18 snapshot is not
+/// new keys take their defaults); a version 7 to 19 snapshot is not
 /// migrated and is simply not used (the header also names the build, so it
 /// only ever served starts of the same build).
-pub const SNAPSHOT_VERSION: u32 = 19;
+pub const SNAPSHOT_VERSION: u32 = 20;
 
 /// Snapshots larger than this are not decoded.
 const MAX_SNAPSHOT_BYTES: usize = 4 << 20;
@@ -343,6 +343,7 @@ mod v5 {
                 parking: c.parking,
                 jobs: c.jobs,
                 restore: m::Restore::default(),
+                layouts: m::Layouts::default(),
                 plugins: c.plugins,
                 plugin: c.plugin,
                 keybinds: c.keybinds,
@@ -501,6 +502,7 @@ mod v6 {
                 parking: c.parking,
                 jobs: c.jobs,
                 restore: m::Restore::default(),
+                layouts: m::Layouts::default(),
                 plugins: c.plugins,
                 plugin: c.plugin,
                 keybinds: c.keybinds,

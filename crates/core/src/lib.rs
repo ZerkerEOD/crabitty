@@ -81,6 +81,8 @@ mod plugin_runtime;
 pub mod plugin_ui;
 pub mod plugins;
 pub mod profile;
+#[cfg(target_os = "linux")]
+pub mod project_layout;
 pub mod restore;
 pub mod search;
 pub mod selection;

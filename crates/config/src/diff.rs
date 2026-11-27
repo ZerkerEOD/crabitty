@@ -51,6 +51,8 @@ pub enum Section {
     Jobs,
     /// `[restore]` (window restore).
     Restore,
+    /// `[layouts]` (a project's layout file).
+    Layouts,
     /// `[session]` (Phase 5) and `[sessions]`.
     Session,
     /// `[sessiond]`, `[sessiond.limits]` (Phase 5), `[sessiond.listen]`
@@ -132,6 +134,7 @@ fn section_of(path: &str) -> Option<Section> {
         "parking" => Section::Parking,
         "jobs" => Section::Jobs,
         "restore" => Section::Restore,
+        "layouts" => Section::Layouts,
         "session" | "sessions" => Section::Session,
         "sessiond" => Section::Sessiond,
         "client" => Section::Client,
@@ -255,6 +258,7 @@ fn differs(path: &str, a: &Config, b: &Config) -> Option<bool> {
         "restore.placement" => field!(restore.placement),
         "restore.max_windows" => field!(restore.max_windows),
         "restore.persist_scrollback" => field!(restore.persist_scrollback),
+        "layouts.offer_project" => field!(layouts.offer_project),
         "plugins.enabled" => field!(plugins.enabled),
         "plugins.allow_untrusted" => field!(plugins.allow_untrusted),
         "plugins.disabled" => field!(plugins.disabled),

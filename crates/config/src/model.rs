@@ -23,7 +23,8 @@
 //! section 19) adds `[sessiond.listen]`, `[broker]`, `[services]`,
 //! `[sync]` (the types live in [`crate::services`]) and
 //! `notify.accept_managed`. Window restore adds `[restore]`. Session
-//! sharing adds `[sharing]` (the types live in [`crate::sharing`]).
+//! sharing adds `[sharing]` (the types live in [`crate::sharing`]). A
+//! project's layout file adds `[layouts]`.
 
 use std::collections::BTreeMap;
 
@@ -102,6 +103,8 @@ pub struct Config {
     pub jobs: Jobs,
     /// Bringing back the windows of the last run.
     pub restore: Restore,
+    /// Layout files of projects.
+    pub layouts: Layouts,
     /// Plugins (`docs/specs/plugins.md` section 9.3).
     pub plugins: Plugins,
     /// Each plugin's settings, `[plugin."<plugin id>"]`: the keys its
@@ -163,6 +166,7 @@ impl Default for Config {
             parking: Parking::default(),
             jobs: Jobs::default(),
             restore: Restore::default(),
+            layouts: Layouts::default(),
             plugins: Plugins::default(),
             plugin: BTreeMap::new(),
             keybinds: BTreeMap::new(),
@@ -1184,6 +1188,24 @@ impl Default for Restore {
             placement: RestorePlacement::default(),
             max_windows: 16,
             persist_scrollback: false,
+        }
+    }
+}
+
+/// `[layouts]`: layout files of projects.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+pub struct Layouts {
+    /// When a new window opens inside a project that has its own layout
+    /// file, offer to open it; nothing in the file runs before you choose
+    /// Open.
+    pub offer_project: bool,
+}
+
+impl Default for Layouts {
+    fn default() -> Self {
+        Self {
+            offer_project: true,
         }
     }
 }

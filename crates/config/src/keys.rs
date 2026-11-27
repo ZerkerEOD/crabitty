@@ -372,6 +372,7 @@ pub(crate) const KINDS: &[(&str, Kind)] = &[
     ("restore.placement", Kind::Enum(&["full", "state", "off"])),
     ("restore.max_windows", Int { min: 1, max: 64 }),
     ("restore.persist_scrollback", Bool),
+    ("layouts.offer_project", Bool),
     ("plugins.enabled", Bool),
     ("plugins.allow_untrusted", Bool),
     ("plugins.disabled", StrList),

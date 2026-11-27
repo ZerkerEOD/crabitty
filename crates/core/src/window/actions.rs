@@ -242,7 +242,7 @@ impl TerminalWindow {
                 host.request_redraw();
             }
             ("new_window", ActionArg::Profile(p)) => {
-                host.request_window(WindowRequest {
+                host.request_new_window(WindowRequest {
                     // A persistent profile's window is a session window
                     // (remote-sessions 10.2).
                     session: crate::instance::persistent_session(&self.config, p.as_deref()),

@@ -98,6 +98,8 @@ pub(crate) struct App {
     pub(crate) restore: super::restore::State,
     /// The layout files this process was asked to open.
     pub(crate) layouts: super::layouts::State,
+    /// The layout files of projects offered in a bar.
+    pub(crate) project: super::project::State,
     /// Windows opened for plugins whose answer is not given yet.
     pub(crate) plugin_windows: super::plugin_windows::State,
 }
@@ -140,6 +142,7 @@ impl App {
             hooks: RefCell::new(AppHooks::default()),
             restore: super::restore::State::default(),
             layouts: super::layouts::State::default(),
+            project: super::project::State::default(),
             plugin_windows: super::plugin_windows::State::default(),
         });
         let weak = Rc::downgrade(&app);
@@ -198,6 +201,7 @@ impl App {
     pub(crate) fn window_closed(&self, shell: &Rc<Shell>) {
         self.shells.borrow_mut().retain(|s| !Rc::ptr_eq(s, shell));
         super::restore::window_closed(self, shell);
+        super::project::window_closed(self, shell);
         if let Some(id) = shell.window_id() {
             self.instance.borrow_mut().remove_window(id);
         }
@@ -232,10 +236,12 @@ impl App {
             {
                 super::window_style::changed(&config.colors, apply::window_look(&config.window));
                 super::restore::config_reloaded(self, config);
+                super::project::config_reloaded(self, config);
             }
         }
         super::restore::on_wake(self);
         super::layouts::on_wake(self);
+        super::project::on_wake(self);
         self.serve_requests();
     }
 
@@ -246,9 +252,12 @@ impl App {
     /// the first frame).
     pub(crate) fn first_frame_presented(self: &Rc<Self>, shell: &Rc<Shell>) {
         if self.started.replace(true) {
+            super::project::first_frame(self, shell);
             return;
         }
         super::restore::after_first_frame(self);
+        // After the restore's turn: a restore question it shows wins.
+        super::project::first_frame(self, shell);
         // A start that opens a layout keeps its first window hidden: the
         // facts are that window's.
         let Some((info, config, faces)) = super::layouts::first_facts(self).or_else(|| {
@@ -546,11 +555,15 @@ impl App {
                     f(&shell, now);
                 }
             }
-            None => {
-                if let Err(e) = self.open_window(&request) {
-                    eprintln!("{}: cannot open a window: {e}", crabitty_brand::BINARY_NAME);
+            None => match self.open_window(&request) {
+                // A window another launch asked for, with no command and
+                // no session: a project's layout file may be offered in it.
+                Ok(shell) if request.command.is_empty() && request.session.is_none() => {
+                    super::project::mark(self, &shell);
                 }
-            }
+                Ok(_) => {}
+                Err(e) => eprintln!("{}: cannot open a window: {e}", crabitty_brand::BINARY_NAME),
+            },
         }
     }
 

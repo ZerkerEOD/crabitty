@@ -1827,6 +1827,24 @@ impl Host for HostRef<'_> {
         });
     }
 
+    /// The `new_window` action: as [`request_window`](Self::request_window),
+    /// and a window with no command and no session may be offered a
+    /// project's layout file.
+    fn request_new_window(&mut self, request: WindowRequest) {
+        self.shell.record(|| "request_window".into());
+        let s = self.shell.clone();
+        glib::idle_add_local_once(move || {
+            let Some(app) = s.app() else { return };
+            match app.open_window(&request) {
+                Ok(shell) if request.command.is_empty() && request.session.is_none() => {
+                    super::project::mark(&app, &shell);
+                }
+                Ok(_) => {}
+                Err(e) => eprintln!("{}: cannot open a window: {e}", crabitty_brand::BINARY_NAME),
+            }
+        });
+    }
+
     // ------------------------------------------------------------ Phase 4
 
     /// A plugin panel: a GTK window of the process built from the model

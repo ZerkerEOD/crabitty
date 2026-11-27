@@ -36,6 +36,7 @@ use gtk4::{gdk, glib};
 
 use super::app::App;
 use super::bridge;
+use super::offer_bar::{Act, OfferBar};
 use super::timing::Stages;
 use super::window::{ExitWhen, Hooks, Shell};
 
@@ -197,12 +198,6 @@ struct Running {
     then_offer: bool,
 }
 
-/// The question, while it shows.
-struct Offer {
-    popover: gtk4::Popover,
-    shell: Weak<Shell>,
-}
-
 /// The process's part of restore (one per [`App`]).
 #[derive(Default)]
 pub(crate) struct State {
@@ -212,7 +207,7 @@ pub(crate) struct State {
     policy: Cell<Policy>,
     after: Cell<After>,
     run: RefCell<Option<Running>>,
-    offer: RefCell<Option<Offer>>,
+    offer: RefCell<Option<OfferBar>>,
     /// Counts the windows a restore has opened: a window that is mapped
     /// after its wait ran out does not start the next one twice.
     step: Cell<u64>,
@@ -237,6 +232,22 @@ impl State {
     /// The part that knows where the windows are on the desktop.
     pub(crate) fn place(&self) -> &super::placement::State {
         &self.place
+    }
+
+    /// Whether the question shows or a restore is under way: a project's
+    /// layout file is not offered then.
+    pub(crate) fn busy(&self) -> bool {
+        self.offer.try_borrow().map_or(true, |o| o.is_some())
+            || self.run.try_borrow().map_or(true, |r| r.is_some())
+    }
+
+    /// Whether this start restores, or looks at the records once more
+    /// later: its first window is not offered a project's layout file.
+    pub(crate) fn claims_start(&self) -> bool {
+        matches!(
+            self.after.get(),
+            After::LookLater | After::Run | After::Continue
+        )
     }
 }
 
@@ -568,82 +579,35 @@ fn show_offer(app: &Rc<App>, question: Question) {
     else {
         return;
     };
-    super::window_style::ensure_for(app);
-    let popover = gtk4::Popover::new();
-    popover.set_parent(&shell.area);
-    popover.add_css_class(super::window_style::MENU_CLASS);
-    popover.set_autohide(false);
-    popover.set_has_arrow(false);
-    popover.set_position(gtk4::PositionType::Bottom);
-    popover.set_focusable(false);
-
-    let column = gtk4::Box::new(gtk4::Orientation::Vertical, 6);
-    column.set_margin_top(8);
-    column.set_margin_bottom(8);
-    column.set_margin_start(10);
-    column.set_margin_end(10);
+    // The restore question wins: a project's layout offer goes.
+    super::project::restore_asks(app);
     let mut lines = vec![question.title(), plan::OFFER_BODY.to_owned()];
     if question.failed_before {
         lines.push(plan::OFFER_FAILED.to_owned());
     }
-    for line in &lines {
-        // Plain text: a label of ours reads no markup.
-        let label = gtk4::Label::new(Some(line));
-        label.set_xalign(0.0);
-        label.set_wrap(true);
-        label.set_max_width_chars(56);
-        label.set_selectable(false);
-        column.append(&label);
-    }
-    let row = gtk4::Box::new(gtk4::Orientation::Horizontal, 6);
-    row.set_halign(gtk4::Align::End);
-    type Act = Rc<dyn Fn(&Rc<App>, Option<Rc<Shell>>)>;
-    let button = |text: &str, act: Act| {
-        let b = gtk4::Button::with_label(text);
-        b.set_focusable(false);
-        b.set_focus_on_click(false);
-        let (app, shell) = (Rc::downgrade(app), Rc::downgrade(&shell));
-        b.connect_clicked(move |_| {
-            let (app, shell, act) = (app.clone(), shell.clone(), act.clone());
-            // From a fresh turn: the bar is closed by what follows.
-            glib::idle_add_local_once(move || {
-                if let Some(app) = app.upgrade() {
-                    act(&app, shell.upgrade());
-                }
-            });
-        });
-        row.append(&b);
-    };
     let restore: Act = Rc::new(|app: &Rc<App>, shell: Option<Rc<Shell>>| {
         begin(app, shell.as_ref(), Reading::Asked);
     });
     let later: Act = Rc::new(|app: &Rc<App>, _: Option<Rc<Shell>>| dismiss_offer(app));
     let turn_off: Act = Rc::new(move |app: &Rc<App>, _: Option<Rc<Shell>>| never(app, question));
-    button(plan::OFFER_RESTORE, restore);
-    button(plan::OFFER_LATER, later);
-    button(question.never_label(), turn_off);
-    column.append(&row);
-    popover.set_child(Some(&column));
-    popover.set_pointing_to(Some(&gdk::Rectangle::new(
-        (shell.area.width() / 2).max(1),
-        0,
-        1,
-        1,
-    )));
-    popover.popup();
-    // The terminal keeps the keyboard.
-    shell.area.grab_focus();
-    *app.restore.offer.borrow_mut() = Some(Offer {
-        popover,
-        shell: Rc::downgrade(&shell),
-    });
+    let bar = OfferBar::show(
+        app,
+        &shell,
+        &lines,
+        vec![
+            (plan::OFFER_RESTORE, restore),
+            (plan::OFFER_LATER, later),
+            (question.never_label(), turn_off),
+        ],
+    );
+    *app.restore.offer.borrow_mut() = Some(bar);
 }
 
 /// Takes the question away. The records stay.
 pub(crate) fn dismiss_offer(app: &App) {
-    if let Some(offer) = app.restore.offer.borrow_mut().take() {
-        offer.popover.popdown();
-        offer.popover.unparent();
+    let taken = app.restore.offer.borrow_mut().take();
+    if let Some(bar) = taken {
+        bar.dismiss();
     }
 }
 
@@ -664,7 +628,7 @@ pub(crate) fn window_closed(app: &App, shell: &Rc<Shell>) {
         .offer
         .borrow()
         .as_ref()
-        .is_some_and(|o| o.shell.upgrade().is_some_and(|s| Rc::ptr_eq(&s, shell)));
+        .is_some_and(|o| o.is_in(shell));
     if here {
         dismiss_offer(app);
     }
