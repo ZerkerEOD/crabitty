@@ -41,14 +41,18 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use crabitty_config::remote::Resurrect;
 use crabitty_core::session_layout::{IdentityIds, SessionLayout};
 use crabitty_crypto::KeyStore;
+use crabitty_session_proto::Limits;
+#[cfg(test)]
+use crabitty_session_proto::compress_body;
 use crabitty_session_proto::ids::{PaneId, SessionId};
 use crabitty_session_proto::layout::LayoutDoc;
 use crabitty_session_proto::msg::SessionInfo;
-use crabitty_session_proto::snapshot::{self, Decoded, EncodeOptions};
+use crabitty_session_proto::scrollback_file::{self, FileError};
+#[cfg(test)]
+use crabitty_session_proto::snapshot::{self, EncodeOptions};
 use crabitty_session_proto::text::{
     ARG_MAX, ARGV_MAX, MESSAGE_MAX, NAME_MAX, PATH_MAX, TITLE_MAX, is_clean, sanitize,
 };
-use crabitty_session_proto::{Limits, compress_body, decompress_bounded};
 use crabitty_vt_core::EngineParams;
 use crabitty_vt_core::snapshot::SavedState;
 use serde::{Deserialize, Serialize};
@@ -57,18 +61,20 @@ use crate::access_log::{self, AccessLog};
 use crate::msg::{AccessRecord, LaunchFacts, Persist};
 
 /// Version of the layout and scrollback file formats. A file of another
-/// version is refused (and so stays until its dormant period ends).
-pub const FORMAT_VERSION: u32 = 1;
+/// version is refused (and so stays until its dormant period ends). The
+/// frame and the scrollback format live in `session_proto::scrollback_file`,
+/// which the GUI's kept window text shares.
+pub const FORMAT_VERSION: u32 = scrollback_file::FORMAT_VERSION;
 /// First bytes of a layout file.
 pub const LAYOUT_MAGIC: [u8; 8] = *b"SDLAYOUT";
 /// First bytes of a scrollback file.
-pub const SNAP_MAGIC: [u8; 8] = *b"SDSCROLL";
+pub const SNAP_MAGIC: [u8; 8] = scrollback_file::SNAP_MAGIC;
 /// Largest layout file read (a 1 MiB document plus launch facts of at most
 /// 1024 panes of at most about 9 KiB each).
 pub const LAYOUT_FILE_MAX: usize = 16 << 20;
 /// Largest scrollback file read (compressed); the decompressed container is
 /// capped by `Limits::snapshot_bytes` (32 MiB, spec 6.13).
-pub const SNAP_FILE_MAX: usize = 32 << 20;
+pub const SNAP_FILE_MAX: usize = scrollback_file::SNAP_FILE_MAX;
 /// Total bytes of one pane's saved `argv` (it is shown in the "was
 /// running" banner only, never run again).
 pub const ARGV_TOTAL_MAX: usize = MESSAGE_MAX;
@@ -375,38 +381,23 @@ fn remove_if_present(path: &Path) -> Result<(), PersistError> {
 
 /// Header: magic (8), version (u32 LE), body length (u32 LE), SHA-256 of
 /// the body (32).
-const HEADER_LEN: usize = 8 + 4 + 4 + 32;
+const HEADER_LEN: usize = scrollback_file::HEADER_LEN;
+
+impl From<FileError> for PersistError {
+    fn from(e: FileError) -> Self {
+        match e {
+            FileError::Invalid(w) => Self::Invalid(w),
+            FileError::TooLarge => Self::TooLarge,
+        }
+    }
+}
 
 fn frame(magic: [u8; 8], body: &[u8]) -> Vec<u8> {
-    let mut out = Vec::with_capacity(HEADER_LEN + body.len());
-    out.extend_from_slice(&magic);
-    out.extend_from_slice(&FORMAT_VERSION.to_le_bytes());
-    out.extend_from_slice(&u32::try_from(body.len()).unwrap_or(u32::MAX).to_le_bytes());
-    out.extend_from_slice(&crabitty_crypto::sha256(body));
-    out.extend_from_slice(body);
-    out
+    scrollback_file::frame(magic, body)
 }
 
 fn unframe(magic: [u8; 8], b: &[u8]) -> Result<&[u8], PersistError> {
-    if b.len() < HEADER_LEN {
-        return Err(PersistError::Invalid("truncated header"));
-    }
-    if b[..8] != magic {
-        return Err(PersistError::Invalid("magic"));
-    }
-    let version = u32::from_le_bytes([b[8], b[9], b[10], b[11]]);
-    if version != FORMAT_VERSION {
-        return Err(PersistError::Invalid("format version"));
-    }
-    let len = u32::from_le_bytes([b[12], b[13], b[14], b[15]]) as usize;
-    let body = &b[HEADER_LEN..];
-    if body.len() != len {
-        return Err(PersistError::Invalid("truncated or extended body"));
-    }
-    if crabitty_crypto::sha256(body)[..] != b[16..48] {
-        return Err(PersistError::Invalid("checksum"));
-    }
-    Ok(body)
+    scrollback_file::unframe(magic, b).map_err(PersistError::from)
 }
 
 /// The launch facts of one pane as saved (spec 5.10): sanitised on save,
@@ -628,7 +619,8 @@ fn is_temp_name(name: &str) -> bool {
 
 /// Scrollback header after the common frame: session (u64 LE), pane (u64
 /// LE), saved time (u64 LE).
-const SNAP_META_LEN: usize = 24;
+#[cfg(test)]
+const SNAP_META_LEN: usize = scrollback_file::SNAP_META_LEN;
 
 /// Encodes a pane's saved state as a scrollback file (spec 5.10): the
 /// attach-protocol snapshot container with inline images, zstd. History is
@@ -640,52 +632,12 @@ pub fn encode_scrollback(
     state: &SavedState,
     params: &EngineParams,
 ) -> Result<Vec<u8>, PersistError> {
-    let cap = Limits::default().snapshot_bytes;
-    let mut rows: Option<usize> = None;
-    let container = loop {
-        let enc = snapshot::encode(
-            state,
-            params,
-            &EncodeOptions {
-                history_rows: rows,
-                inline_images: true,
-                seq: 0,
-                input_ack: 0,
-            },
-        )
-        .map_err(|_| PersistError::Invalid("snapshot"))?;
-        if enc.bytes.len() <= cap {
-            break enc.bytes;
-        }
-        let have = rows.unwrap_or(state.primary.history.len());
-        if have == 0 {
-            return Err(PersistError::TooLarge);
-        }
-        rows = Some(have / 2);
-    };
-    let mut body = Vec::with_capacity(SNAP_META_LEN + container.len() / 4);
-    body.extend_from_slice(&session.0.to_le_bytes());
-    body.extend_from_slice(&pane.0.to_le_bytes());
-    body.extend_from_slice(&saved_ms.to_le_bytes());
-    body.extend_from_slice(&compress_body(&container));
-    if body.len() + HEADER_LEN > SNAP_FILE_MAX {
-        return Err(PersistError::TooLarge);
-    }
-    Ok(frame(SNAP_MAGIC, &body))
+    scrollback_file::encode_scrollback(session, pane, saved_ms, state, params)
+        .map_err(PersistError::from)
 }
 
 /// A scrollback file read back.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct SavedScrollback {
-    /// Session.
-    pub session: SessionId,
-    /// Pane.
-    pub pane: PaneId,
-    /// When it was saved (ms).
-    pub saved_ms: u64,
-    /// The decoded snapshot (images inline, so none `Deferred`).
-    pub snapshot: Decoded,
-}
+pub use scrollback_file::SavedScrollback;
 
 /// Decodes and validates a scrollback file: frame, ids (equal to `expect`
 /// when given), zstd bounded by `Limits::snapshot_bytes`, and the snapshot
@@ -694,42 +646,7 @@ pub fn decode_scrollback(
     b: &[u8],
     expect: Option<(SessionId, PaneId)>,
 ) -> Result<SavedScrollback, PersistError> {
-    if b.len() > SNAP_FILE_MAX {
-        return Err(PersistError::TooLarge);
-    }
-    let body = unframe(SNAP_MAGIC, b)?;
-    if body.len() < SNAP_META_LEN {
-        return Err(PersistError::Invalid("truncated scrollback header"));
-    }
-    let u = |i: usize| {
-        let mut a = [0u8; 8];
-        a.copy_from_slice(&body[i..i + 8]);
-        u64::from_le_bytes(a)
-    };
-    let (session, pane, saved_ms) = (SessionId(u(0)), PaneId(u(8)), u(16));
-    if expect.is_some_and(|e| e != (session, pane)) {
-        return Err(PersistError::Invalid("ids differ from the file name"));
-    }
-    let limits = Limits::default();
-    let mut container = Vec::new();
-    decompress_bounded(
-        &body[SNAP_META_LEN..],
-        limits.snapshot_bytes,
-        u32::MAX,
-        &mut container,
-    )
-    .map_err(|_| PersistError::Invalid("compression"))?;
-    let snapshot =
-        snapshot::decode(&container, &limits).map_err(|_| PersistError::Invalid("snapshot"))?;
-    if !snapshot.blobs.is_empty() {
-        return Err(PersistError::Invalid("snapshot refers to blobs"));
-    }
-    Ok(SavedScrollback {
-        session,
-        pane,
-        saved_ms,
-        snapshot,
-    })
+    scrollback_file::decode_scrollback(b, expect).map_err(PersistError::from)
 }
 
 // ------------------------------------------------------------------ store

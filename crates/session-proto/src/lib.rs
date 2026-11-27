@@ -10,7 +10,8 @@
 //! [`intent`], [`layout`], [`msg`], [`records::append`], [`text`] and
 //! [`Limits`] (what the core crate and through it the Linux launcher use).
 //! With it: the frame [`Decoder`] and [`Encoder`], zstd, the [`snapshot`]
-//! container and [`records::RecordReader`].
+//! container, the saved-scrollback file of [`scrollback_file`] and
+//! [`records::RecordReader`].
 //!
 //! # Ownership (spec 26)
 //! Items the spec marks **complete** were written by WP-0 and stay as they
@@ -41,6 +42,8 @@ pub mod token;
 
 #[cfg(feature = "codec")]
 mod codec;
+#[cfg(feature = "codec")]
+pub mod scrollback_file;
 #[cfg(feature = "codec")]
 pub mod snapshot;
 
