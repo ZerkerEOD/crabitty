@@ -359,6 +359,97 @@ fn the_daemons_layout_replaces_the_model() {
     assert_eq!(w.session_size(), Some((80, 24)));
 }
 
+/// A forged mapping: the daemon's ids land in the window's own range (the
+/// range its view tabs take ids from) for panes, tabs or both.
+struct Forged {
+    panes: u64,
+    tabs: u64,
+}
+
+impl crate::session_layout::WireIds for Forged {
+    fn pane(&mut self, w: u64) -> PaneId {
+        PaneId(self.panes | w)
+    }
+    fn tab(&mut self, w: u64) -> TabId {
+        TabId(self.tabs | w)
+    }
+    fn wire_pane(&self, p: PaneId) -> u64 {
+        p.0 & !self.panes
+    }
+    fn wire_tab(&self, t: TabId) -> u64 {
+        t.0 & !self.tabs
+    }
+}
+
+/// A layout document of the split session whose ids are forged.
+fn forged_update(panes: u64, tabs: u64, rev: u64) -> SessionUpdate {
+    use crate::session_layout::IdentityIds;
+    let (l, _, _) = split_layout();
+    let facts = |p: PaneId| crabitty_session_proto::layout::PaneFacts {
+        pane: crabitty_session_proto::ids::PaneId(p.0),
+        instance: crabitty_session_proto::ids::Instance(0),
+        profile: None,
+        program: "forged".into(),
+        integrated: false,
+        exited: None,
+        command_since_ms: None,
+        program_running: None,
+        monitor_activity: false,
+        monitor_silence_s: 0,
+    };
+    let mut doc = l.to_doc(&IdentityIds, &facts);
+    doc.name = "work".into();
+    doc.cols = 80;
+    doc.rows = 24;
+    let mut ids = Forged { panes, tabs };
+    let layout = SessionLayout::from_doc(&doc, &mut ids).expect("a valid document");
+    let facts = doc
+        .panes
+        .iter()
+        .map(|f| (PaneId(panes | f.pane.0), f.clone()))
+        .collect();
+    SessionUpdate::Layout(Box::new(LayoutView {
+        name: "work".into(),
+        layout,
+        rev,
+        facts,
+        daemon_now_ms: 0,
+        received: Instant::now(),
+    }))
+}
+
+/// A session service cannot name a pane or a tab in the range the window
+/// keeps for its own view tabs: such a layout is not applied, and the
+/// window says so once.
+#[test]
+fn a_layout_naming_the_windows_own_ids_is_refused_once() {
+    let (mut w, mut host, link, a, b) = attached();
+    let high = crate::layout::RESERVE_IDS_MAX;
+    let tab = w.active_tab();
+    link.push(forged_update(high, 0, 2));
+    w.on_wake(&mut host, Instant::now());
+    assert_eq!(w.tab_panes(w.active_tab()), vec![a, b], "the layout stays");
+    assert_eq!(w.active_tab(), tab);
+    assert!(w.pane_ids().iter().all(|p| p.0 < high));
+    assert!(w.panes.keys().all(|p| p.0 < high), "no pane state was made");
+    assert_eq!(
+        w.banner(),
+        Some("This session sent a layout this window cannot show.")
+    );
+    // Once per link: a later forged document is refused quietly.
+    w.banner = None;
+    link.push(forged_update(0, high | (1 << 61), 3));
+    w.on_wake(&mut host, Instant::now());
+    assert_eq!(w.active_tab(), tab, "a forged tab id is refused too");
+    assert_eq!(w.tab_panes(tab), vec![a, b]);
+    assert_eq!(w.banner(), None);
+    // A good document still applies.
+    let (l, c, d) = split_layout();
+    link.push(layout_update(l, 4));
+    w.on_wake(&mut host, Instant::now());
+    assert_eq!(w.tab_panes(w.active_tab()), vec![c, d]);
+}
+
 #[test]
 fn panes_lay_out_in_cells_and_the_rest_is_letterboxed() {
     let (w, _, _, a, b) = attached();

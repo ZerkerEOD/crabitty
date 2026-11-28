@@ -176,6 +176,9 @@ pub(super) struct SessionView {
     /// The pane to focus once the first layout arrives (the overview);
     /// taken by that layout, so it is applied once.
     pub(super) focus_hint: Option<crate::launch::FocusHint>,
+    /// A layout naming an id of the window's own range was refused and
+    /// said so (once per link).
+    refused_reserved: bool,
 }
 
 impl std::fmt::Debug for SessionView {
@@ -213,6 +216,7 @@ impl SessionView {
             controls: Vec::new(),
             controlled: false,
             controlled_at: None,
+            refused_reserved: false,
             target: None,
             focus_hint: None,
         }
@@ -414,6 +418,20 @@ pub(super) fn placeholder_pane(config: &Config, text: &str, waker: Arc<dyn Waker
 /// "only"/"picker" itself.
 fn wire_axis(a: Axis) -> pi::Axis {
     super::actions::wire_axis(a)
+}
+
+/// The banner of a layout that named an id of the window's own range.
+pub(super) const RESERVED_LAYOUT: &str = "This session sent a layout this window cannot show.";
+
+/// Whether a layout names a tab or pane id at or above
+/// [`crate::layout::RESERVE_IDS_MAX`] (the window's own range).
+fn names_reserved_ids(view: &crate::session::LayoutView) -> bool {
+    let max = crate::layout::RESERVE_IDS_MAX;
+    let l = &view.layout;
+    l.tabs().iter().any(|t| t.id().0 >= max)
+        || l.pane_ids().iter().any(|p| p.0 >= max)
+        || l.tray().iter().any(|c| c.from_tab().0 >= max)
+        || view.facts.iter().any(|(p, _)| p.0 >= max)
 }
 
 /// An intent's text for a refusal banner.
@@ -1320,6 +1338,16 @@ impl TerminalWindow {
         view: crate::session::LayoutView,
         now: Instant,
     ) {
+        // The window's view tabs take ids above the counter's range: a
+        // layout naming one would hide a view's pane. It is not applied.
+        if names_reserved_ids(&view) {
+            if let Some(s) = self.session.as_mut()
+                && !std::mem::replace(&mut s.refused_reserved, true)
+            {
+                self.show_banner(RESERVED_LAYOUT.to_owned(), BannerKind::Warning);
+            }
+            return;
+        }
         let before = self.focused_pane();
         let before_tab = self.active_tab();
         // A window that has just become this session keeps its panes'
