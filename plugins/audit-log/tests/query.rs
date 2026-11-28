@@ -804,9 +804,8 @@ fn details_carry_a_proof_to_the_next_signature() {
 }
 
 /// The scale the design assumed: 450 000 commands in 90 days. Run once in
-/// release on the CI host (`cargo test --release -p
-/// crabitty-plugin-audit-log --test query -- --ignored --nocapture`); it
-/// prints the times and the peak memory.
+/// release on the CI host (this package's `query` test, `--release`,
+/// `-- --ignored --nocapture`); it prints the times and the peak memory.
 #[test]
 #[ignore = "a measurement: release build, about a minute"]
 fn search_at_scale() {
