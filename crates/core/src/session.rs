@@ -346,6 +346,26 @@ pub enum ChannelCloseCause {
     Error,
 }
 
+impl ChannelCloseCause {
+    /// Why the channel ended, for the plugin's `closed` handler (spec
+    /// 6.12): the daemon's `ChannelClose` reasons map one to one; the link
+    /// itself ending means the client is gone (`detached`); a refusal is
+    /// `refused`; an error naming the channel is `refused` before the
+    /// daemon accepted the channel (`opened`), else `normal`.
+    pub fn plugin_end(self, opened: bool) -> crate::plugins::ChannelEnd {
+        use crate::plugins::ChannelEnd as E;
+        match self {
+            Self::Normal => E::Normal,
+            Self::PluginGone => E::PluginGone,
+            Self::Limit => E::Limit,
+            Self::Detached | Self::LinkEnded => E::Detached,
+            Self::Refused => E::Refused,
+            Self::Error if !opened => E::Refused,
+            Self::Error => E::Normal,
+        }
+    }
+}
+
 /// The window's answer to a prompt from the link.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ClientAnswer {
@@ -583,6 +603,52 @@ pub trait SessionConnector: Send + Sync {
         view: ViewMode,
         waker: Arc<dyn Waker>,
     ) -> Result<Box<dyn SessionLink>, String>;
+    /// Opens channel `name` of the daemon plugin `plugin` on a connection
+    /// that attaches no session (`channels3.open-host`), to the local
+    /// daemon (`None`, never started for it) or to the host with this SSH
+    /// alias. Returns at once; the outcome arrives as the link's updates
+    /// after `waker` wakes. `Err` is a refusal that needs no connection (a
+    /// bad alias). Default: refused (a connector without such channels).
+    fn open_channel(
+        &self,
+        host: Option<&str>,
+        plugin: &str,
+        name: &str,
+        waker: Arc<dyn Waker>,
+    ) -> Result<Box<dyn ChannelLink>, String> {
+        let _ = (host, plugin, name, waker);
+        Err("channels to a host are not available in this build".into())
+    }
+}
+
+/// What happened on a [`ChannelLink`], in order.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ChannelUpdate {
+    /// The daemon accepted the channel.
+    Opened,
+    /// A message from the daemon's plugin (untrusted).
+    Data(Vec<u8>),
+    /// The channel ended or was never opened. Nothing follows.
+    Closed {
+        /// Why, as a type (mapped to the plugin's `ChannelEnd` as an
+        /// attached channel's).
+        cause: ChannelCloseCause,
+        /// Why, as one cleaned sentence for the plugin's log.
+        reason: String,
+    },
+}
+
+/// One plugin channel on a connection without an attached session
+/// ([`SessionConnector::open_channel`]). Every method returns at once.
+pub trait ChannelLink: Send {
+    /// Everything that happened since the last call, in order.
+    fn take_updates(&self) -> Vec<ChannelUpdate>;
+    /// Sends one message (at most 64 KiB; dropped before `Opened` and
+    /// after `Closed`).
+    fn send(&self, bytes: Vec<u8>);
+    /// Closes the channel; the daemon's plugin is told. No
+    /// [`ChannelUpdate::Closed`] follows. Dropping the link closes it too.
+    fn close(&self);
 }
 
 /// An event a local (direct-PTY) pane raised (spec 12.2, 12.3), for the GUI

@@ -362,7 +362,9 @@ impl PaneRegistry {
                             continue;
                         }
                     },
-                    RemoteRequest::ChannelOpened { .. } | RemoteRequest::Emit { .. } => continue,
+                    RemoteRequest::ChannelOpened { .. }
+                    | RemoteRequest::OpenHostChannel { .. }
+                    | RemoteRequest::Emit { .. } => continue,
                 };
                 let inbox = i.remote.inbox.entry(target).or_default();
                 if inbox.len() >= MAX_REMOTE_INBOX && matches!(r, RemoteRequest::ChannelData { .. })

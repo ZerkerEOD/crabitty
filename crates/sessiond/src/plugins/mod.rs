@@ -638,7 +638,7 @@ impl DaemonPlugins {
                 }
             }
             // GUI side only.
-            RemoteRequest::OpenRemoteChannel { .. } => {}
+            RemoteRequest::OpenRemoteChannel { .. } | RemoteRequest::OpenHostChannel { .. } => {}
         }
     }
 
