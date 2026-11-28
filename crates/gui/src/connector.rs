@@ -2390,6 +2390,15 @@ mod host_channel_tests {
         let e = ClientError::Transport(TransportError::Ssh(SshFailure::PermissionDenied));
         assert_eq!(dial_failure(Some("prox1"), &e), sentence(&text(&e)));
         assert_eq!(
+            dial_failure(Some("prox1"), &e),
+            "ssh failed: permission denied (no usable key in the agent; passwords cannot be asked here)."
+        );
+        // The overview's host row says the picker's words.
+        assert_eq!(
+            overview_text(&OverviewTarget::Ssh("prox1".into()), &e),
+            "Cannot list sessions: ssh failed: permission denied (no usable key in the agent; passwords cannot be asked here)"
+        );
+        assert_eq!(
             open_failure(
                 Some("prox1"),
                 &ClientError::Daemon {
