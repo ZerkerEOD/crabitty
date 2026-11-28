@@ -420,7 +420,7 @@ fn no_op_writes_but_access() {
         panic!()
     };
     let row = h.rows[0].clone();
-    let reqs = vec![
+    let reqs = [
         Request::Hello(vec![1]),
         Request::Timeline {
             run: row.run.clone(),
