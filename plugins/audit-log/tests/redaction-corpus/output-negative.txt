@@ -1,0 +1,10 @@
+# Command output that must be stored unchanged, written for this test.
+# Escapes as in output-positive.txt.
+total 48\ndrwxr-xr-x  2 user user 4096 Nov 28 13:00 .\n
+\e[01;34msrc\e[0m  \e[01;32mbuild.sh\e[0m  README.md\n
+Compiling app v0.1.0\r\n    Finished `dev` profile [unoptimized] target(s) in 3.2s\r\n
+[=====>     ] 45%\r[==========>] 100%\r\n
+PWD=/home/u/src\n
+error: token expected after `=`\n
+\e]0;user@host: ~\x07\e]133;D;0\x07$ \n
+\xff\xfe\xfd not text\n
