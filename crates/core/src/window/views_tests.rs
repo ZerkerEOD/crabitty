@@ -509,6 +509,28 @@ fn a_view_tab_is_not_in_the_layout_the_registry_or_the_window_record() {
     }
     // Nor does a daemon's presence report.
     assert!(!t.w.visible_panes().contains(&pane));
+    // Nor the overview: the window is listed with its layout tabs only.
+    let layout_tabs = t.w.tabs();
+    let me = t.w.id();
+    let listed = t.w.overview_windows();
+    let mine = listed
+        .iter()
+        .find(|w| w.id == me)
+        .expect("this window is listed");
+    let ids: Vec<crate::layout::TabId> = mine.tabs.iter().map(|lt| lt.id).collect();
+    assert_eq!(ids, layout_tabs);
+    assert_ne!(mine.active_tab, Some(tab));
+    for w in &listed {
+        assert!(w.tabs.iter().all(|lt| lt.id != tab), "{listed:?}");
+        assert!(
+            w.tabs
+                .iter()
+                .flat_map(|lt| &lt.panes)
+                .chain(&w.parked)
+                .all(|p| p.id != pane),
+            "{listed:?}"
+        );
+    }
     // Send text from a plugin cannot reach it.
     t.push(PluginRequest::SendText {
         plugin: PLUGIN.into(),
