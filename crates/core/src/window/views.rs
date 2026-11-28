@@ -141,12 +141,15 @@ impl PaneSource for ViewSource {
     }
 }
 
+/// A prepared page and the name of the thread that made it.
+type PreparedSlot = Arc<Mutex<Option<(Prepared, Option<String>)>>>;
+
 /// A timeline page being prepared on its own thread.
 struct Job {
     /// The model's request id.
     request: u64,
     /// The result and the name of the thread that made it.
-    slot: Arc<Mutex<Option<(Prepared, Option<String>)>>>,
+    slot: PreparedSlot,
 }
 
 /// One view tab.
