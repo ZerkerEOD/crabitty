@@ -4141,6 +4141,9 @@ pub struct Phase6Wiring {
     /// The configuration files (for the managed rules' explicit host
     /// scalars at a reload).
     pub sources: Option<crabitty_config::Sources>,
+    /// The headless plugin host, for `[plugins]` and `[plugin."<id>"]` at
+    /// a reload.
+    pub plugins: Option<Arc<crate::plugins::DaemonPlugins>>,
 }
 
 impl std::fmt::Debug for Phase6Wiring {
@@ -4219,8 +4222,10 @@ const RELOAD_SYNC: Duration = Duration::from_secs(2);
 /// and `[notifications]` (rules with invalid entries keep the previous
 /// set; the problems are logged), then the actor re-checks the trigger
 /// taps ([`ActorMsg::ConfigReloaded`]). The relay agent takes `[relay]`
-/// (`RelayPort::reconfigure`). Runs on the watcher's thread, so the actor
-/// never waits for the bus. Other keys take effect for new daemons only.
+/// (`RelayPort::reconfigure`); the plugin host takes `[plugins]` and
+/// `[plugin."<id>"]` (`DaemonPlugins::reconfigure`). Runs on the watcher's
+/// thread, so the actor never waits for the bus. Other keys take effect
+/// for new daemons only.
 /// `None` (logged) when the files cannot be watched.
 #[allow(clippy::too_many_arguments)] // the services a reload reaches, one each
 pub fn watch_config(
@@ -4242,6 +4247,7 @@ pub fn watch_config(
     let sync = phase6.sync.clone();
     let managed = phase6.managed.clone();
     let managed_sources = sources.clone();
+    let plugins = phase6.plugins.clone();
     let on_event = Box::new(move |ev: crabitty_config::ReloadEvent| match ev {
         crabitty_config::ReloadEvent::Applied { config, .. } => {
             if let Some(r) = &relay {
@@ -4305,6 +4311,12 @@ pub fn watch_config(
                 &late,
                 crate::control::ControlSettings::from_config(&config.sessiond.control),
             );
+            // `[plugins]` and `[plugin."<id>"]` are live: plugins switched
+            // on and off, settings handed over; stopping the whole host
+            // waits here, not in the actor.
+            if let Some(p) = &plugins {
+                p.reconfigure(crabitty_core::plugins::PluginsConfig::of(&config));
+            }
             if let Some(h) = late.get() {
                 h.post(ActorMsg::ConfigReloaded);
             }
@@ -4647,6 +4659,7 @@ pub fn daemon_ports(
     };
     let mut phase6 = Phase6Wiring {
         keys: Some(Arc::clone(&keys)),
+        plugins: Some(Arc::clone(&plugins)),
         ..Phase6Wiring::default()
     };
     let service_keys = Arc::clone(&keys);
