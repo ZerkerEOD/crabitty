@@ -15,7 +15,7 @@ use crate::clock::{self, Clock};
 use crate::describe::GapReason;
 use crate::keys::KeyState;
 use crate::log::AuditLog;
-use crate::record::{Body, body, clip};
+use crate::record::{self, Body, body, body2, clip};
 use crate::redact::{Redactor, Rejected};
 use crate::settings::Settings;
 use crate::store::Store;
@@ -79,6 +79,10 @@ pub struct Recorder {
     signing: Option<String>,
     /// Sequence number of this session's `session start` record.
     started: Option<u64>,
+    /// Who writes this run (version 2 records).
+    who: body2::Identity,
+    /// Commands per pane in this run (bounded like the pane table).
+    cmds: BTreeMap<u64, u64>,
     /// Counters.
     pub stats: Stats,
 }
@@ -99,6 +103,25 @@ pub fn host_of(cwd: &str) -> Option<String> {
     (!host.is_empty()).then(|| clip(host, 256))
 }
 
+/// The `session` identity fields of a run.
+pub fn identity(
+    run: &crate::runinfo::RunInfo,
+    instance: &crate::folder::Instance,
+) -> body2::Identity {
+    body2::Identity {
+        run: run.run.clone(),
+        host_kind: run.host_kind.as_str().to_owned(),
+        machine: run.machine.clone(),
+        user: run.user.clone(),
+        uid: run.uid,
+        pid: run.pid,
+        exe: run.exe.clone(),
+        dev_build: run.dev_build,
+        instance: instance.as_str().to_owned(),
+        holder: instance.holder().map(str::to_owned),
+    }
+}
+
 impl Recorder {
     /// A recorder writing `log` and recordings into `recs`.
     pub fn new(log: AuditLog, recs: Box<dyn Store>, clock: Box<dyn Clock>, s: Settings) -> Self {
@@ -116,6 +139,11 @@ impl Recorder {
             unwritten: 0,
             signing: None,
             started: None,
+            who: identity(
+                &crate::runinfo::run_info(),
+                &crate::folder::Instance::Primary,
+            ),
+            cmds: BTreeMap::new(),
             stats: Stats::default(),
         };
         let days = r.settings.retention_days;
@@ -126,6 +154,52 @@ impl Recorder {
     /// The effective settings.
     pub fn settings(&self) -> &Settings {
         &self.settings
+    }
+
+    /// Who writes this run (before [`Recorder::start`]).
+    pub fn set_identity(&mut self, who: body2::Identity) {
+        self.who = who;
+    }
+
+    /// Who writes this run.
+    pub fn identity(&self) -> &body2::Identity {
+        &self.who
+    }
+
+    fn v2(&self) -> bool {
+        self.log.version() == record::V2
+    }
+
+    fn session_body(&self, event: &str, api: &str) -> Body {
+        let ct = self.settings.command_text;
+        if self.v2() {
+            body2::session(event, api, crate::VERSION, ct, &self.who)
+        } else {
+            body::session(event, api, crate::VERSION, ct)
+        }
+    }
+
+    fn pane_body(
+        &self,
+        event: &str,
+        pane: u64,
+        tab: Option<u64>,
+        window: Option<u64>,
+        profile: Option<&str>,
+    ) -> Body {
+        if self.v2() {
+            body2::pane(event, &self.who.run, pane, tab, window, profile)
+        } else {
+            body::pane(event, pane, tab, window, profile)
+        }
+    }
+
+    /// The key came back: signing resumes (a `key` record and a signed
+    /// checkpoint) and the log is no longer reported unsigned.
+    pub fn resume_signing(&mut self, signer: crate::chain::Signer) -> io::Result<()> {
+        self.log.resume_signing(signer)?;
+        self.signing = None;
+        Ok(())
     }
 
     /// User patterns that were refused.
@@ -218,9 +292,9 @@ impl Recorder {
         if self.log.record_recovery(recovery).is_err() {
             self.unwritten += 1;
         }
-        let ct = self.settings.command_text;
         self.started = Some(self.log.next_seq());
-        self.put(&body::session("start", api, crate::VERSION, ct));
+        let sb = self.session_body("start", api);
+        self.put(&sb);
         let sb = self.settings_body();
         self.put(&sb);
         match key {
@@ -305,21 +379,54 @@ impl Recorder {
             r.text
         });
         let host = c.cwd.as_deref().and_then(host_of);
-        let rec = body::Command {
-            pane: c.pane,
-            tab: c.tab,
-            window: c.window,
-            command,
-            redacted: rules,
-            cwd,
-            host,
-            profile: meta.profile,
-            exit: c.exit_code.map(i64::from),
-            started: c.started,
-            finished: c.finished,
-            duration_ms: c.duration_ms,
-        };
-        self.put(&body::command(&rec));
+        if self.v2() {
+            if !self.cmds.contains_key(&c.pane) && self.cmds.len() >= MAX_PANES {
+                self.cmds.pop_first();
+            }
+            let n = self.cmds.entry(c.pane).or_insert(0);
+            *n += 1;
+            let begin = body2::Begin {
+                run: self.who.run.clone(),
+                pane: c.pane,
+                tab: c.tab,
+                window: c.window,
+                cmd: *n,
+                command,
+                redacted: rules,
+                cwd,
+                host,
+                profile: meta.profile,
+                started: c
+                    .started
+                    .unwrap_or_else(|| c.finished.saturating_sub(c.duration_ms.unwrap_or(0))),
+                ..body2::Begin::default()
+            };
+            let end = body2::End {
+                state: "finished".to_owned(),
+                exit: c.exit_code.map(i64::from),
+                finished: c.finished,
+                duration_ms: c.duration_ms,
+                ..body2::End::default()
+            };
+            let b = body2::command(&begin, &end, &body2::OutRef::off());
+            self.put(&b);
+        } else {
+            let rec = body::Command {
+                pane: c.pane,
+                tab: c.tab,
+                window: c.window,
+                command,
+                redacted: rules,
+                cwd,
+                host,
+                profile: meta.profile,
+                exit: c.exit_code.map(i64::from),
+                started: c.started,
+                finished: c.finished,
+                duration_ms: c.duration_ms,
+            };
+            self.put(&body::command(&rec));
+        }
         self.stats.commands += 1;
     }
 
@@ -478,13 +585,14 @@ impl Recorder {
                 Event::PaneOpened(p) => {
                     self.remember(p);
                     let profile = p.profile.as_deref().map(|x| clip(x, 256));
-                    self.put(&body::pane(
+                    let b = self.pane_body(
                         "opened",
                         p.id,
                         Some(p.tab),
                         Some(p.window),
                         profile.as_deref(),
-                    ));
+                    );
+                    self.put(&b);
                     if profile
                         .as_ref()
                         .is_some_and(|x| self.settings.recording_profiles.contains(x))
@@ -500,13 +608,15 @@ impl Recorder {
                     }
                     self.on.remove(id);
                     let m = self.panes.remove(id);
-                    self.put(&body::pane(
+                    self.cmds.remove(id);
+                    let b = self.pane_body(
                         "closed",
                         *id,
                         m.as_ref().map(|m| m.tab),
                         m.as_ref().map(|m| m.window),
                         m.as_ref().and_then(|m| m.profile.as_deref()),
-                    ));
+                    );
+                    self.put(&b);
                 }
                 Event::CommandFinished(c) => self.command(c),
                 Event::Lost(k, n) => {
@@ -568,8 +678,8 @@ impl Recorder {
         for p in panes {
             self.stop_recording(p);
         }
-        let ct = self.settings.command_text;
-        self.put(&body::session("end", api, crate::VERSION, ct));
+        let sb = self.session_body("end", api);
+        self.put(&sb);
         if switched_off {
             self.put(&body::gap(
                 GapReason::PluginDisabled.as_str(),

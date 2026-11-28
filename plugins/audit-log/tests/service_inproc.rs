@@ -106,6 +106,7 @@ fn service_handles_every_export() {
         assert!(matches!(r, Ok(Err(_))));
         for e in [
             UiEvent::Button("log".into(), "refresh".into()),
+            UiEvent::Row("log".into(), "local|log2|0|1".into(), "details".into()),
             UiEvent::Row("log".into(), "seq:1".into(), "details".into()),
             UiEvent::Submitted(
                 "filter".into(),
@@ -135,7 +136,7 @@ fn service_handles_every_export() {
         ));
         returned(svc.handle(&mut host, "guest.deactivate", &[]));
         let rep = verify::verify_path(&dir, &Options::default()).unwrap();
-        assert!(rep.ok() && rep.sealed, "{rep}");
+        assert!(rep.ok() && rep.primary().sealed, "{rep}");
     }
     // Two sessions with two keys (each fake host made its own): the second
     // logged a key record, so the log verifies as one.

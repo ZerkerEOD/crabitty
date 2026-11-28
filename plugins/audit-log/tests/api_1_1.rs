@@ -112,7 +112,7 @@ fn the_record_action_switches_the_hosts_recording() {
         .to_bytes();
     returned(svc.handle(&mut host, "terminal2-guest.on-terminal-events", &batch));
     returned(svc.handle(&mut host, "guest.deactivate", &[]));
-    let log = std::fs::read_dir(dir.join("log"))
+    let log = std::fs::read_dir(dir.join("log2"))
         .unwrap()
         .map(|e| std::fs::read_to_string(e.unwrap().path()).unwrap())
         .collect::<String>();
@@ -162,7 +162,7 @@ fn command(pane: u64, line: &str) -> audit_wit::Event {
 
 fn logged(dir: &std::path::Path) -> String {
     let mut out = String::new();
-    if let Ok(rd) = std::fs::read_dir(dir.join("log")) {
+    if let Ok(rd) = std::fs::read_dir(dir.join("log2")) {
         for e in rd.flatten() {
             out.push_str(&String::from_utf8_lossy(
                 &std::fs::read(e.path()).unwrap_or_default(),

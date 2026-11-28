@@ -125,7 +125,7 @@ fn status_text(kit: &Testkit) -> Option<String> {
 }
 
 fn commands_logged(kit: &Testkit) -> usize {
-    all_bytes(&data_dir(kit).join("log"))
+    all_bytes(&data_dir(kit).join("log2"))
         .split(|&b| b == b'\n')
         .filter(|l| contains(l, "\"kind\":\"command\""))
         .count()
@@ -237,9 +237,9 @@ fn bundled_audit_log_records_commands_from_the_event_stream_and_verifies() {
     kit.wait_for("active again", |k| k.state() == Some(PluginState::Active));
     kit.fake.commands.push(command("after", 0));
     kit.wait_for("the record after", |k| {
-        contains(&all_bytes(&data_dir(k).join("log")), "\"after\"")
+        contains(&all_bytes(&data_dir(k).join("log2")), "\"after\"")
     });
-    let log = all_bytes(&data_dir(&kit).join("log"));
+    let log = all_bytes(&data_dir(&kit).join("log2"));
     assert!(contains(&log, "\"kind\":\"gap\""), "a gap record");
     assert!(!contains(&log, "while-disabled"));
     drop(kit);
@@ -257,8 +257,9 @@ fn bundled_audit_log_without_a_keychain_continues_unsigned() {
     });
     kit.shutdown();
     let rep = verify::verify_path(&data_dir(&kit), &Options::default()).unwrap();
-    assert!(rep.ok() && rep.signed == 0 && rep.unsigned > 0, "{rep}");
-    assert_eq!(rep.gaps.get("signing-unavailable"), Some(&1), "{rep}");
+    let p = rep.primary();
+    assert!(rep.ok() && p.signed == 0 && p.unsigned > 0, "{rep}");
+    assert_eq!(p.gaps.get("signing-unavailable"), Some(&1), "{rep}");
     assert!(!contains(&all_bytes(&data_dir(&kit)), "ed25519:"));
     drop(kit);
     let _ = std::fs::remove_dir_all(&r);

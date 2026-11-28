@@ -6,8 +6,10 @@
 //!   it is the service: the working directory is its data directory.
 //! - `audit-log verify <dir|export> [--pubkey HEX|--pubkey-file FILE]
 //!   [--anchor SEQ:HASH] [--require-signed]` checks a log offline (FORMAT.md
-//!   section 5) and exits 0 when it verifies, 1 at a break, 2 on a usage or
-//!   read error.
+//!   section 5): an export, one chain's folder, or a data folder with every
+//!   chain in it and the links between them (the anchor applies to the
+//!   main chain). It prints one result per chain and exits 0 when all
+//!   verify, 1 at a break (a fork included), 2 on a usage or read error.
 
 #![forbid(unsafe_code)]
 

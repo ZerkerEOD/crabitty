@@ -8,6 +8,7 @@
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
+use std::time::{Duration, Instant};
 
 use crabitty_plugin_rpc::api::{ActivateArgs, RunActionArgs, WitError};
 use crabitty_plugin_rpc::call::Response;
@@ -17,14 +18,16 @@ use crabitty_plugin_rpc::value::{Reader, Value};
 use crate::chain::{self, Hash};
 use crate::clock::{self, Clock, LocalTime, SystemClock};
 use crate::describe::{self, GapReason};
+use crate::folder::{self, Instance};
 use crate::keys::{self, KeyState, KeyStore};
 use crate::log::{AuditLog, LogConfig};
-use crate::pager::{self, PAGE_ROWS, Pos, ScanState, View};
+use crate::pager::{self, Cursor, PAGE_ROWS, RowId, View};
 use crate::record::{self, Record};
-use crate::recorder::Recorder;
+use crate::recorder::{self, Recorder};
+use crate::runinfo::{self, HostKind};
 use crate::settings::Settings;
-use crate::store::DirStore;
-use crate::verify::{self, Options};
+use crate::store::{DirStore, Store};
+use crate::verify::{self, FolderReport, LinkState, Options, Place};
 use crate::wit::{self, Button, Event, Field, FieldKind, ListRow, Status, Tone, UiEvent};
 
 /// Calls into the host.
@@ -131,7 +134,7 @@ pub fn parse_time(s: &str, end: bool) -> Option<u64> {
 impl Filter {
     /// Whether a record passes.
     pub fn accepts(&self, r: &Record) -> bool {
-        if !self.checkpoints && matches!(r.kind.as_str(), "checkpoint" | "segment") {
+        if !self.checkpoints && matches!(r.kind.as_str(), "checkpoint" | "segment" | "chain") {
             return false;
         }
         if self.from.is_some_and(|f| r.t < f) || self.to.is_some_and(|t| r.t >= t) {
@@ -171,6 +174,10 @@ impl Filter {
 /// Largest export.
 pub const MAX_EXPORT: usize = 64 << 20;
 
+/// The least time between two tries of the keyring while signing is
+/// unavailable.
+pub const KEY_RETRY: Duration = Duration::from_secs(30);
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Pending {
     Export,
@@ -186,6 +193,14 @@ fn unsigned_because(why: &str) -> &'static str {
     } else {
         "because no signing key could be made"
     }
+}
+
+/// The notification when signing is unavailable, once a run.
+pub fn unsigned_notice(why: &str) -> String {
+    format!(
+        "The audit log cannot sign its records {}. It keeps logging and will sign again when the keyring is back.",
+        unsigned_because(why)
+    )
 }
 
 /// The status item: text, tone and a plain tooltip.
@@ -402,6 +417,9 @@ pub fn verify_summary(r: &verify::Report) -> String {
         None => {
             "The log is intact. No record was changed, removed or put out of order.\n".to_owned()
         }
+        Some(b) if b.kind == verify::BreakKind::Forked => {
+            "Two processes wrote this log at the same time. Apart from that, no record was changed, removed or put out of order.\n".to_owned()
+        }
         Some(b) => format!(
             "The log was changed or damaged. {} in {}, line {}.\n",
             b.kind.words(),
@@ -409,6 +427,21 @@ pub fn verify_summary(r: &verify::Report) -> String {
             b.line
         ),
     };
+    for f in &r.forks {
+        let o = f.foreign();
+        let lines = if o.first.segment == o.last.segment {
+            format!(
+                "{}, lines {} to {}",
+                o.first.segment, o.first.line, o.last.line
+            )
+        } else {
+            format!("{} to {}", o.first, o.last)
+        };
+        t.push_str(&format!(
+            "From record {}, records {} to {} ({lines}) were written by a second process at the same time. The log goes on from the other branch.\n",
+            f.seq, o.first_seq, o.last_seq
+        ));
+    }
     t.push_str(&format!(
         "{} record{} in {} file{}. ",
         r.records,
@@ -445,6 +478,48 @@ pub fn verify_summary(r: &verify::Report) -> String {
     t
 }
 
+/// A chain's name in words.
+fn chain_title(name: &str) -> &'static str {
+    match name {
+        folder::V1_CHAIN => "The log kept before this version",
+        folder::V2_CHAIN => "The current log",
+        _ => "The log of a second audit log process",
+    }
+}
+
+/// The check panel's text for a whole data folder, in words.
+pub fn folder_summary(f: &FolderReport) -> String {
+    if f.chains.len() == 1 && f.links.is_empty() {
+        return verify_summary(f.primary());
+    }
+    let mut t = if f.ok() {
+        "Every log in the folder is intact.\n".to_owned()
+    } else {
+        "Something in the log folder needs attention. Each log is described below.\n".to_owned()
+    };
+    for c in &f.chains {
+        t.push('\n');
+        t.push_str(chain_title(&c.name));
+        t.push('\n');
+        t.push_str(&verify_summary(&c.report));
+    }
+    for l in &f.links {
+        t.push('\n');
+        t.push_str(match l.state {
+            LinkState::Matches => {
+                "The current log starts where the older log ends, and that last older record is unchanged.\n"
+            }
+            LinkState::Differs { .. } => {
+                "The current log names a last record of the older log that is not there any more: the older log was changed after the current log started.\n"
+            }
+            LinkState::Absent => {
+                "The older log that the current log follows is no longer in the folder. It was removed after the time set for keeping logs, or deleted.\n"
+            }
+        });
+    }
+    t
+}
+
 /// The service.
 pub struct Service {
     data: PathBuf,
@@ -474,17 +549,33 @@ pub struct Service {
     /// of rows before it; the last is the page on screen.
     pages: Vec<PageStart>,
     /// Where the next older page starts, if there is one.
-    older: Option<(Option<Pos>, ScanState)>,
-    /// First sequence number of segments read (by index).
+    older: Option<Cursor>,
+    /// First sequence number of the own chain's segments read (by index).
     first_seqs: BTreeMap<u64, u64>,
     /// Rows on the page on screen.
     shown: usize,
+    /// The data folder's lock (or the secondary chain's), held while the
+    /// log is open.
+    lock: Option<folder::Lock>,
+    /// The chain this instance writes.
+    chain: String,
+    /// Primary or secondary.
+    instance: Instance,
+    /// The sealed version 1 log's anchor (`anchor-v1`).
+    anchor_v1: Option<(u64, Hash)>,
+    /// Where the forks' foreign branches of the sealed log are, found once.
+    foreign_v1: Option<Vec<(Place, Place)>>,
+    /// The least time between two tries of the keyring.
+    key_retry: Duration,
+    /// The last try.
+    key_tried: Option<Instant>,
+    /// The person was told this run that signing is unavailable.
+    told_unsigned: bool,
 }
 
 #[derive(Clone, Debug)]
 struct PageStart {
-    pos: Option<Pos>,
-    state: ScanState,
+    cursor: Option<Cursor>,
     rows_before: usize,
 }
 
@@ -526,7 +617,44 @@ impl Service {
             older: None,
             first_seqs: BTreeMap::new(),
             shown: 0,
+            lock: None,
+            chain: folder::V2_CHAIN.to_owned(),
+            instance: Instance::Primary,
+            anchor_v1: None,
+            foreign_v1: None,
+            key_retry: KEY_RETRY,
+            key_tried: None,
+            told_unsigned: false,
         }
+    }
+
+    /// Tries the keyring again after `d` at the soonest (tests).
+    pub fn with_key_retry(mut self, d: Duration) -> Self {
+        self.key_retry = d;
+        self
+    }
+
+    /// The chain this instance writes (folder name).
+    pub fn chain(&self) -> &str {
+        &self.chain
+    }
+
+    /// Primary or secondary.
+    pub fn instance(&self) -> &Instance {
+        &self.instance
+    }
+
+    /// The row id of the last record written.
+    pub fn last_row_id(&self) -> Option<String> {
+        let (seg, line) = self.rec.as_ref()?.log.last_position()?;
+        Some(
+            RowId {
+                chain: self.chain.clone(),
+                seg,
+                line,
+            }
+            .to_id(),
+        )
     }
 
     /// Whether this instance runs in the GUI: the session daemon answers
@@ -679,8 +807,13 @@ impl Service {
         };
         if let Some(a) = rec.log.last_signed() {
             self.anchor = Some(a);
-            if self.stored_anchor != Some(a) && self.public.is_some() {
-                keys::store_anchor(&mut RpcSecrets(host), a.0, &a.1);
+            // A secondary instance's chain has no anchor in the keyring:
+            // the entry belongs to the main chain.
+            if self.stored_anchor != Some(a)
+                && self.public.is_some()
+                && self.instance == Instance::Primary
+            {
+                keys::store_anchor(&mut RpcSecrets(host), keys::ANCHOR_V2_NAME, a.0, &a.1);
                 self.stored_anchor = Some(a);
             }
         }
@@ -699,17 +832,34 @@ impl Service {
         if self.rec.is_some() {
             return Ok(());
         }
+        // Which host this is, asked once (the probe clears the status
+        // segment, which is set at the end).
+        let gui = self.in_gui(host);
         let settings = Self::settings(host);
         let key = keys::load_or_create(&mut RpcSecrets(host));
         if let KeyState::Unavailable(why) = &key {
             Self::log_line(host, 3, &format!("checkpoints will be unsigned: {why}"));
         }
-        self.stored_anchor = if key.signer().is_some() {
-            keys::load_anchor(&mut RpcSecrets(host))
+        let mut info = runinfo::run_info();
+        info.host_kind = if gui { HostKind::Gui } else { HostKind::Daemon };
+        let now = SystemClock::default().now_ms();
+        let opened = folder::open(&self.data, &info.run, now)
+            .map_err(|e| format!("Could not open the audit log folder: {e}"))?;
+        self.instance = opened.instance.clone();
+        self.chain = opened.chain.clone();
+        let primary = self.instance == Instance::Primary;
+        self.stored_anchor = if key.signer().is_some() && primary {
+            keys::load_anchor(&mut RpcSecrets(host), keys::ANCHOR_V2_NAME)
+        } else {
+            None
+        };
+        self.anchor_v1 = if key.signer().is_some() {
+            keys::load_anchor(&mut RpcSecrets(host), keys::ANCHOR_NAME)
         } else {
             None
         };
         self.anchor = self.stored_anchor;
+        self.foreign_v1 = None;
         let signer = key.signer();
         self.public = signer.as_ref().map(chain::Signer::public_hex);
         let mut cfg = self.log_cfg.clone().unwrap_or_default();
@@ -717,23 +867,28 @@ impl Service {
             cfg.segment_max = settings.segment_max_mb << 20;
         }
         cfg.retention_days = settings.retention_days;
-        let store = DirStore::new(self.data.join("log"))
-            .map_err(|e| format!("Could not open the audit log folder: {e}"))?;
-        let recs = DirStore::new(self.data.join("recordings"))
+        cfg.version = record::V2;
+        let recs = DirStore::new(self.data.join(folder::RECORDINGS))
             .map_err(|e| format!("Could not open the recordings folder: {e}"))?;
-        let (log, recovery) = AuditLog::open(
-            Box::new(store),
+        let (mut log, recovery) = AuditLog::open_with(
+            Box::new(opened.store),
             Box::new(SystemClock::default()),
             cfg,
             signer,
+            &opened.link,
         )
         .map_err(|e| format!("Could not open the audit log: {e}"))?;
+        if let Some(sealed) = opened.sealed {
+            log.set_sealed(Box::new(sealed));
+        }
+        self.lock = Some(opened.lock);
         let mut rec = Recorder::new(
             log,
             Box::new(recs),
             Box::new(SystemClock::default()),
             settings,
         );
+        rec.set_identity(recorder::identity(&info, &self.instance));
         rec.start(&self.api, &recovery, &key);
         for r in rec.rejected() {
             Self::log_line(
@@ -741,6 +896,16 @@ impl Service {
                 3,
                 &format!("redaction pattern {} refused: {}", r.index + 1, r.reason),
             );
+        }
+        if let Some(why) = rec.unsigned_reason() {
+            self.key_tried = Some(Instant::now());
+            if !self.told_unsigned {
+                self.told_unsigned = true;
+                let _ = host.call(
+                    "ui.notify",
+                    &wit::notify("Audit log", &unsigned_notice(why)),
+                );
+            }
         }
         self.rec = Some(rec);
         let bits =
@@ -773,11 +938,40 @@ impl Service {
             );
         }
         self.save_anchor(host);
-        // Which host this is, asked once (the probe clears the status
-        // segment the next line sets).
-        self.in_gui(host);
         self.status(host);
         Ok(())
+    }
+
+    /// While signing is unavailable: tries the keyring again, at most
+    /// every [`Service::with_key_retry`] (30 s); when it answers, signing
+    /// resumes with a `key` record and a signed checkpoint.
+    fn retry_signing<H: Host>(&mut self, host: &mut H) {
+        let Some(rec) = &self.rec else { return };
+        if rec.unsigned_reason().is_none() {
+            return;
+        }
+        if self.key_tried.is_some_and(|t| t.elapsed() < self.key_retry) {
+            return;
+        }
+        self.key_tried = Some(Instant::now());
+        let key = keys::load_or_create(&mut RpcSecrets(host));
+        let Some(signer) = key.signer() else { return };
+        let public = signer.public_hex();
+        let Some(rec) = &mut self.rec else { return };
+        match rec.resume_signing(signer) {
+            Ok(()) => {
+                self.public = Some(public);
+                if self.instance == Instance::Primary {
+                    self.stored_anchor =
+                        keys::load_anchor(&mut RpcSecrets(host), keys::ANCHOR_V2_NAME);
+                }
+                self.anchor_v1 = keys::load_anchor(&mut RpcSecrets(host), keys::ANCHOR_NAME);
+                Self::log_line(host, 2, "the keyring answers again: checkpoints are signed");
+                self.save_anchor(host);
+                self.status(host);
+            }
+            Err(e) => Self::log_line(host, 3, &format!("could not resume signing: {e}")),
+        }
     }
 
     /// Ends the session because the host deactivated the plugin (the
@@ -789,6 +983,7 @@ impl Service {
         }
         self.save_anchor(host);
         self.rec = None;
+        self.lock = None;
     }
 
     /// Ends the session because the host is quitting: it sent `Shutdown`
@@ -800,6 +995,7 @@ impl Service {
         }
         self.save_anchor(host);
         self.rec = None;
+        self.lock = None;
     }
 
     /// Ends the session without a host (the channel is gone).
@@ -808,6 +1004,7 @@ impl Service {
             let _ = rec.end(&self.api, true);
         }
         self.rec = None;
+        self.lock = None;
     }
 
     fn local(&mut self) -> LocalTime {
@@ -841,29 +1038,74 @@ impl Service {
         Some(rec.log.next_seq().saturating_sub(first))
     }
 
+    /// Where the sealed log's foreign branches are (verified once per
+    /// activation, bounded like the link at the first start).
+    fn foreign_v1(&mut self) -> Vec<(Place, Place)> {
+        if let Some(f) = &self.foreign_v1 {
+            return f.clone();
+        }
+        let dir = self.data.join(folder::V1_CHAIN);
+        let found = DirStore::open_existing(&dir)
+            .ok()
+            .and_then(|st| {
+                let segs = crate::log::segments(&st).ok()?;
+                let mut total = 0u64;
+                let mut all = Vec::new();
+                for s in segs {
+                    let d = st.read(&s.file()).ok()?;
+                    total += d.len() as u64;
+                    if total > folder::MAX_BRIDGE_BYTES {
+                        return None;
+                    }
+                    all.push((s.file(), d));
+                }
+                Some(
+                    verify::verify_segments(&all, verify::Mode::Directory, &Options::default())
+                        .foreign(),
+                )
+            })
+            .unwrap_or_default();
+        self.foreign_v1 = Some(found.clone());
+        found
+    }
+
     /// Reads the page on top of [`Self::pages`].
     fn read_page(&mut self, now: u64) -> Vec<ListRow> {
         let local = self.local();
+        let foreign = self.foreign_v1();
         let Some(rec) = &self.rec else {
             return Vec::new();
         };
         let Some(start) = self.pages.last().cloned() else {
             return Vec::new();
         };
+        let names = folder::chains(&self.data).unwrap_or_default();
+        let stores: Vec<(String, DirStore)> = names
+            .into_iter()
+            .filter_map(|n| {
+                let st = DirStore::open_existing(&self.data.join(&n)).ok()?;
+                Some((n, st))
+            })
+            .collect();
+        let chains: Vec<pager::Chain<'_>> = stores
+            .iter()
+            .map(|(n, st)| pager::Chain {
+                name: n,
+                store: st,
+                foreign: if n == folder::V1_CHAIN {
+                    foreign.as_slice()
+                } else {
+                    &[]
+                },
+            })
+            .collect();
         let view = View {
             filter: &self.filter,
             local: &local,
             now,
-            running: rec.started_seq(),
+            running: rec.started_seq().map(|s| (self.chain.as_str(), s)),
         };
-        match pager::page(
-            rec.log.store(),
-            start.pos.as_ref(),
-            start.state,
-            &view,
-            PAGE_ROWS,
-            &mut self.first_seqs,
-        ) {
+        match pager::page(&chains, start.cursor.as_ref(), &view, PAGE_ROWS) {
             Ok(p) => {
                 self.older = p.next;
                 p.rows
@@ -878,8 +1120,7 @@ impl Service {
     /// The newest page.
     fn show_list<H: Host>(&mut self, host: &mut H) {
         self.pages = vec![PageStart {
-            pos: None,
-            state: ScanState::default(),
+            cursor: None,
             rows_before: 0,
         }];
         self.show_page(host);
@@ -922,7 +1163,7 @@ impl Service {
 
     /// The next older page.
     fn show_older<H: Host>(&mut self, host: &mut H) {
-        let Some((pos, state)) = self.older.take() else {
+        let Some(cursor) = self.older.take() else {
             return self.show_page(host);
         };
         let before = self.pages.last().map_or(0, |p| p.rows_before) + self.shown;
@@ -930,8 +1171,7 @@ impl Service {
             self.pages.remove(1);
         }
         self.pages.push(PageStart {
-            pos,
-            state,
+            cursor: Some(cursor),
             rows_before: before,
         });
         self.show_page(host);
@@ -1086,73 +1326,14 @@ impl Service {
         }
     }
 
-    /// The details view of the record `seq`.
-    pub fn details_text(&mut self, seq: u64) -> String {
-        let local = self.local();
-        let now = SystemClock::default().now_ms();
-        let folder = self.data.join("log");
-        let Some(rec) = &self.rec else {
-            return "The audit log is not running.".into();
-        };
-        let store = rec.log.store();
-        let segs = crate::log::segments(store).unwrap_or_default();
-        let open = segs.last().map(|s| s.index);
-        for s in segs.iter().rev() {
-            if self.first_seqs.get(&s.index).is_some_and(|f| *f > seq) {
-                continue;
-            }
-            let Ok(data) = store.read(&s.file()) else {
-                continue;
-            };
-            let lines: Vec<&[u8]> = data.split(|&b| b == b'\n').collect();
-            if let Some(first) = lines.first().and_then(|l| record::parse_line(l).ok()) {
-                self.first_seqs.insert(s.index, first.seq);
-                if first.seq > seq {
-                    continue;
-                }
-            }
-            for (i, l) in lines.iter().enumerate() {
-                let Ok(r) = record::parse_line(l) else {
-                    continue;
-                };
-                if r.seq != seq {
-                    continue;
-                }
-                let prev = (r.kind == "settings")
-                    .then(|| {
-                        lines[..i].iter().rev().find_map(|l| {
-                            record::parse_line(l).ok().filter(|p| p.kind == "settings")
-                        })
-                    })
-                    .flatten();
-                let covered = if record::is_signed(&r.kind) {
-                    Coverage::Itself(r.str("sig").is_some())
-                } else {
-                    lines[i + 1..]
-                        .iter()
-                        .filter_map(|l| record::parse_line(l).ok())
-                        .find(|n| record::is_signed(&n.kind))
-                        .map_or(Coverage::NotYet(Some(s.index) == open), |n| {
-                            Coverage::By(n.str("sig").is_some(), n.t)
-                        })
-                };
-                let file = folder.join(s.file());
-                return details(&Located {
-                    r: &r,
-                    line: l,
-                    prev: prev.as_ref(),
-                    covered,
-                    file: &file.display().to_string(),
-                    line_no: i + 1,
-                    folder: &folder.display().to_string(),
-                    local: &local,
-                    now,
-                });
-            }
-        }
+    fn gone(&self, folder: &std::path::Path) -> String {
+        let days = self
+            .rec
+            .as_ref()
+            .map_or(crate::log::RETENTION_DAYS, |r| r.settings().retention_days);
         format!(
             "This record is no longer in the log. Old log files are removed after {}.\n\nLog folder: {}",
-            match rec.settings().retention_days {
+            match days {
                 1 => "1 day".to_owned(),
                 d => format!("{d} days"),
             },
@@ -1160,11 +1341,91 @@ impl Service {
         )
     }
 
-    fn show_details<H: Host>(&mut self, host: &mut H, id: &str) {
-        let Some(seq) = id.strip_prefix("seq:").and_then(|s| s.parse::<u64>().ok()) else {
-            return;
+    /// The details view of the record a row id names (its position).
+    pub fn details_text(&mut self, id: &str) -> String {
+        let local = self.local();
+        let now = SystemClock::default().now_ms();
+        if self.rec.is_none() {
+            return "The audit log is not running.".into();
+        }
+        let Some(at) = RowId::parse(id) else {
+            return "This row does not name a record of the log.".into();
         };
-        let text = self.details_text(seq);
+        let folder = self.data.join(&at.chain);
+        let Ok(store) = DirStore::open_existing(&folder) else {
+            return self.gone(&folder);
+        };
+        let segs = crate::log::segments(&store).unwrap_or_default();
+        let Some(s) = segs.iter().find(|s| s.index == at.seg) else {
+            return self.gone(&folder);
+        };
+        let open = at.chain == self.chain && segs.last().is_some_and(|l| l.index == s.index);
+        let Ok(data) = store.read(&s.file()) else {
+            return self.gone(&folder);
+        };
+        // Complete lines only: a torn end is not a record.
+        let complete = data.iter().rposition(|&b| b == b'\n').map_or(0, |p| p + 1);
+        let lines: Vec<&[u8]> = data[..complete].split(|&b| b == b'\n').collect();
+        let i = (at.line - 1) as usize;
+        let Some(l) = lines.get(i).filter(|_| i + 1 < lines.len()) else {
+            return self.gone(&folder);
+        };
+        let Ok(r) = record::parse_line(l) else {
+            return format!(
+                "This line of the log cannot be read as a record.\n\nFile: {}, line {}",
+                folder.join(s.file()).display(),
+                at.line
+            );
+        };
+        let foreign = at.chain == folder::V1_CHAIN && {
+            let spans = self.foreign_v1();
+            let key = (s.file(), at.line);
+            spans.iter().any(|(a, b)| {
+                (a.segment.as_str(), a.line as u64) <= (key.0.as_str(), key.1)
+                    && (key.0.as_str(), key.1) <= (b.segment.as_str(), b.line as u64)
+            })
+        };
+        let prev = (r.kind == "settings")
+            .then(|| {
+                lines[..i]
+                    .iter()
+                    .rev()
+                    .find_map(|l| record::parse_line(l).ok().filter(|p| p.kind == "settings"))
+            })
+            .flatten();
+        let covered = if record::is_signed(&r.kind) {
+            Coverage::Itself(r.str("sig").is_some())
+        } else {
+            lines[i + 1..]
+                .iter()
+                .filter_map(|l| record::parse_line(l).ok())
+                .find(|n| record::is_signed(&n.kind))
+                .map_or(Coverage::NotYet(open), |n| {
+                    Coverage::By(n.str("sig").is_some(), n.t)
+                })
+        };
+        let file = folder.join(s.file());
+        let mut text = details(&Located {
+            r: &r,
+            line: l,
+            prev: prev.as_ref(),
+            covered,
+            file: &file.display().to_string(),
+            line_no: i + 1,
+            folder: &folder.display().to_string(),
+            local: &local,
+            now,
+        });
+        if foreign {
+            if let Some(end) = text.find('\n') {
+                text.insert_str(end + 1, &format!("{}.\n", pager::FOREIGN));
+            }
+        }
+        text
+    }
+
+    fn show_details<H: Host>(&mut self, host: &mut H, id: &str) {
+        let text = self.details_text(id);
         let args = wit::show_text_panel("detail", "Record details", &text, &[]);
         let _ = call_result::<(), H>(host, "ui.show-text-panel", &args);
     }
@@ -1176,15 +1437,23 @@ impl Service {
             return "The audit log is not running.".into();
         };
         let _ = rec.log.checkpoint("verify");
-        let opts = Options {
-            expected_key: self.public.as_deref().and_then(chain::unhex::<32>),
-            anchor: self.anchor,
+        let key = self.public.as_deref().and_then(chain::unhex::<32>);
+        let (own, anchor, anchor_v1) = (self.chain.clone(), self.anchor, self.anchor_v1);
+        let opts_for = |name: &str| Options {
+            expected_key: key,
+            anchor: if name == own {
+                anchor
+            } else if name == folder::V1_CHAIN {
+                anchor_v1
+            } else {
+                None
+            },
             require_signed: false,
         };
-        let report = verify::verify_store(rec.log.store(), &opts);
+        let report = verify::verify_folder(&self.data, &opts_for);
         self.save_anchor(host);
         let mut text = match &report {
-            Ok(r) => verify_summary(r),
+            Ok(r) => folder_summary(r),
             Err(e) => format!("Could not read the log: {e}\n"),
         };
         text.push('\n');
@@ -1450,6 +1719,7 @@ impl Service {
                 if let Some(rec) = &mut self.rec {
                     let _ = rec.tick();
                 }
+                self.retry_signing(host);
                 self.save_anchor(host);
                 nothing()
             }
