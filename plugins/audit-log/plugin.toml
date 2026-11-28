@@ -160,9 +160,12 @@ description = "Output older than this is removed. The commands stay in the log."
 key = "output_fullscreen"
 type = "choice"
 default = "\"marker\""
-choices = ["marker", "keep"]
+choices = [
+    { value = "marker", label = "Only how long it ran" },
+    { value = "keep", label = "Everything it drew" },
+]
 title = "Full-screen programs (vim, htop)"
-description = "marker: only how long a full-screen program ran and how much it wrote are stored. keep: everything it drew is stored."
+description = "Only how long a full-screen program ran and how much it wrote are stored, or everything it drew."
 
 [[settings]]
 key = "output_unmarked"

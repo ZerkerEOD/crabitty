@@ -666,8 +666,9 @@ pub enum PluginSettingKind {
     },
     /// A string.
     String,
-    /// One of these strings.
-    Choice(Vec<String>),
+    /// One of these values, each with the words the settings card shows
+    /// (value, label).
+    Choice(Vec<(String, String)>),
     /// A list of strings.
     StringList,
 }
@@ -681,7 +682,7 @@ impl PluginSetting {
                 (*min..=*max).contains(i)
             }
             (PluginSettingKind::String, PluginValue::String(_)) => true,
-            (PluginSettingKind::Choice(c), PluginValue::String(s)) => c.contains(s),
+            (PluginSettingKind::Choice(c), PluginValue::String(s)) => c.iter().any(|(v, _)| v == s),
             (PluginSettingKind::StringList, PluginValue::StringList(_)) => true,
             _ => false,
         }
@@ -1784,7 +1785,10 @@ mod tests {
                     key: "mode".into(),
                     title: "Mode".into(),
                     description: String::new(),
-                    kind: PluginSettingKind::Choice(vec!["a".into(), "b".into()]),
+                    kind: PluginSettingKind::Choice(vec![
+                        ("a".into(), "A".into()),
+                        ("b".into(), "B".into()),
+                    ]),
                     default: "\"a\"".into(),
                 },
             ],

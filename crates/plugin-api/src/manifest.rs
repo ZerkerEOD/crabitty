@@ -357,9 +357,77 @@ pub struct SettingDecl {
     pub min: Option<i64>,
     /// Integer bounds.
     pub max: Option<i64>,
-    /// Choice values.
+    /// Choice values, each with the words the settings card shows for it.
     #[serde(default)]
-    pub choices: Vec<String>,
+    pub choices: Vec<SettingChoice>,
+}
+
+/// One value of a choice setting. In a manifest it is written as a string
+/// (the value is its own label) or as a table `{ value = "keep", label =
+/// "Everything it drew" }`. The label is cleaned of control and
+/// bidirectional-formatting characters and cut to [`MAX_TITLE`]
+/// characters; an empty label is the value. The value keeps the rules of
+/// a choice (the default names one; at most [`MAX_TITLE`] bytes).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct SettingChoice {
+    /// The value written in the config file.
+    pub value: String,
+    /// What the settings card shows.
+    pub label: String,
+}
+
+impl SettingChoice {
+    /// A choice whose label is cleaned and bounded (see the type).
+    #[must_use]
+    pub fn new(value: String, label: &str) -> Self {
+        let label: String = label
+            .chars()
+            .filter(|c| !is_hidden_char(*c))
+            .take(MAX_TITLE)
+            .collect();
+        let label = label.trim();
+        let label = if label.is_empty() {
+            value.clone()
+        } else {
+            label.to_owned()
+        };
+        Self { value, label }
+    }
+}
+
+impl<'de> Deserialize<'de> for SettingChoice {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Table {
+            value: String,
+            label: String,
+        }
+        struct Written;
+        impl<'de> serde::de::Visitor<'de> for Written {
+            type Value = Table;
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("a string or a table { value, label }")
+            }
+            fn visit_str<E: serde::de::Error>(self, v: &str) -> Result<Table, E> {
+                Ok(Table {
+                    value: v.to_owned(),
+                    label: v.to_owned(),
+                })
+            }
+            fn visit_map<A: serde::de::MapAccess<'de>>(self, m: A) -> Result<Table, A::Error> {
+                Table::deserialize(serde::de::value::MapAccessDeserializer::new(m))
+            }
+        }
+        // A manifest (TOML) takes either form; the index (a binary
+        // encoding without self-description) holds the table.
+        let t = if d.is_human_readable() {
+            d.deserialize_any(Written)?
+        } else {
+            Table::deserialize(d)?
+        };
+        Ok(Self::new(t.value, &t.label))
+    }
 }
 
 /// A contributed theme file (the core's theme format).
@@ -879,11 +947,14 @@ impl Manifest {
             if !keys.insert(s.key.as_str()) {
                 return inv(format!("setting {:?} declared twice", s.key));
             }
-            if s.choices.len() > MAX_LIST || s.choices.iter().any(|c| c.len() > MAX_TITLE) {
+            if s.choices.len() > MAX_LIST || s.choices.iter().any(|c| c.value.len() > MAX_TITLE) {
                 return inv(format!("setting {:?}: at most 64 choices", s.key));
             }
             if s.kind == SettingType::Choice
-                && !s.choices.iter().any(|c| format!("{c:?}") == s.default)
+                && !s
+                    .choices
+                    .iter()
+                    .any(|c| format!("{:?}", c.value) == s.default)
             {
                 return inv(format!("setting {:?}: the default is not a choice", s.key));
             }
@@ -1145,6 +1216,13 @@ fn clip_owned(s: &str, max: usize) -> String {
     s[..end].to_owned()
 }
 
+/// A control character (a line feed too: a label is one line) or a
+/// bidirectional-formatting one.
+fn is_hidden_char(c: char) -> bool {
+    c.is_control()
+        || matches!(c, '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+}
+
 /// Plain display text: bounded, no control or bidirectional-formatting
 /// characters.
 fn text(what: &str, s: &str, max: usize, may_be_empty: bool) -> Result<(), ManifestError> {
@@ -1312,6 +1390,72 @@ keys = ["ctrl+alt+h"]
         assert!(nesting_ok(
             "a = \"[[[[[[[[[[[[[[[[[[[[[[[\" # [[[[[[[[[[[[[[[[[[[[["
         ));
+    }
+
+    /// A choice setting's values written plainly and as tables with words.
+    pub(crate) fn with_choices(choices: &str) -> String {
+        format!(
+            "{HELLO}\n[[settings]]\nkey = \"mode\"\ntype = \"choice\"\ndefault = \"\\\"marker\\\"\"\n\
+             title = \"Mode\"\nchoices = {choices}\n"
+        )
+    }
+
+    /// A choice is a string (its own label) or a table with a label; an
+    /// old manifest parses unchanged.
+    #[test]
+    fn choices_take_labels() {
+        let m = Manifest::parse(with_choices(r#"["marker", "keep"]"#).as_bytes()).unwrap();
+        let c = &m.settings[0].choices;
+        assert_eq!(c[0], SettingChoice::new("marker".into(), "marker"));
+        assert_eq!((c[1].value.as_str(), c[1].label.as_str()), ("keep", "keep"));
+        let m = Manifest::parse(
+            with_choices(
+                r#"[{ value = "marker", label = "Only how long it ran" }, "keep", { value = "all", label = "" }]"#,
+            )
+            .as_bytes(),
+        )
+        .unwrap();
+        let c: Vec<(&str, &str)> = m.settings[0]
+            .choices
+            .iter()
+            .map(|c| (c.value.as_str(), c.label.as_str()))
+            .collect();
+        assert_eq!(
+            c,
+            [
+                ("marker", "Only how long it ran"),
+                ("keep", "keep"),
+                ("all", "all")
+            ]
+        );
+    }
+
+    /// A label is cleaned of control and bidirectional-formatting
+    /// characters and cut to the title's length; a value keeps its rules.
+    #[test]
+    fn choice_labels_are_cleaned_and_bounded() {
+        let long = "x".repeat(MAX_TITLE + 50);
+        let text = with_choices(&format!(
+            r#"[{{ value = "marker", label = "Only\u001b[31m how\u202e long\n" }}, {{ value = "keep", label = "{long}" }}]"#
+        ));
+        let m = Manifest::parse(text.as_bytes()).unwrap();
+        let c = &m.settings[0].choices;
+        assert_eq!(c[0].label, "Only[31m how long");
+        assert_eq!(c[1].label.chars().count(), MAX_TITLE);
+        // Values: the default names one, none is over the title's length,
+        // a table needs both fields and no others.
+        for bad in [
+            r#"["keep"]"#.to_owned(),
+            format!(r#"["marker", "{long}"]"#),
+            r#"["marker", { value = "keep" }]"#.to_owned(),
+            r#"["marker", { value = "keep", label = "K", hint = "h" }]"#.to_owned(),
+            r#"["marker", 5]"#.to_owned(),
+        ] {
+            assert!(
+                Manifest::parse(with_choices(&bad).as_bytes()).is_err(),
+                "{bad}"
+            );
+        }
     }
 
     /// A daemon-side plugin using every API 1.1 declaration.

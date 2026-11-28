@@ -105,7 +105,12 @@ pub fn settings_page(
                         max: d.max.unwrap_or(i64::MAX),
                     },
                     SettingType::String => PluginSettingKind::String,
-                    SettingType::Choice => PluginSettingKind::Choice(d.choices.clone()),
+                    SettingType::Choice => PluginSettingKind::Choice(
+                        d.choices
+                            .iter()
+                            .map(|c| (c.value.clone(), c.label.clone()))
+                            .collect(),
+                    ),
                     SettingType::StringList => PluginSettingKind::StringList,
                 },
                 default: d.default.clone(),

@@ -663,7 +663,10 @@ fn plugin_pages_write_their_table() {
                 key: "mode".into(),
                 title: "Mode".into(),
                 description: String::new(),
-                kind: PluginSettingKind::Choice(vec!["fast".into(), "slow".into()]),
+                kind: PluginSettingKind::Choice(vec![
+                    ("fast".into(), "As soon as it can".into()),
+                    ("slow".into(), "slow".into()),
+                ]),
                 default: "\"fast\"".into(),
             },
         ],
@@ -692,8 +695,16 @@ fn plugin_pages_write_their_table() {
         "99 does not fit: the default"
     );
     let mode = m.row("plugin.com.example.tool.mode").unwrap();
-    assert!(matches!(mode.widget, Widget::Choice(_)));
+    assert_eq!(
+        mode.widget,
+        Widget::Choice(vec!["fast".into(), "slow".into()])
+    );
     assert_eq!(mode.source, ValueSource::Default);
+    // The control shows the labels and writes the values.
+    assert_eq!(mode.choice_labels(), ["As soon as it can", "slow"]);
+    let picked = edit::apply_edits(base, &[mode.set(Value::String("slow".into()))]).unwrap();
+    assert!(picked.contains("mode = \"slow\""), "{picked}");
+    assert!(!picked.contains("As soon"), "{picked}");
     // The rows are shown in the plugin's card, not on a page of their own.
     assert_eq!(m.plugin_page_title(count.page), Some("Tool"));
     assert!(!m.pages().iter().any(|p| p.id.starts_with("plugin:")));
