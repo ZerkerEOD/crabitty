@@ -140,9 +140,10 @@ commands typed there are not marked one by one; the host name, the command line 
 status are what the shell reported, and a program in the pane can forge them; Windows marks
 nothing.
 
-`typed_by` (session daemon only) lists who wrote to the pane between the previous command's
-end and this command's start, at most 8, in the order they first wrote: `local`, `ssh`,
-`shared:<account>`, `device:<name>`, `plugin:<id>`.
+`typed_by` (session daemon only) lists who wrote to the pane from the previous command's
+start until this command ended, at most 8, in the order they first wrote: `local`, `ssh`,
+`shared:<account>`, `device:<name>`, `plugin:<id>`. What is typed while a command runs can be
+that command's input or the next command's line, so it is listed in both records.
 
 On an older terminal the writer keeps what it did before: `command` records only, made from the
 terminal's finished commands, with the fields it does not know null, `state` `finished` and

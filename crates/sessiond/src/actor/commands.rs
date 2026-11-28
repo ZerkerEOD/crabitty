@@ -39,7 +39,7 @@ pub(super) struct PaneRecords {
     output: Option<Instant>,
     /// The running command as plugins see it (capture `begin` to `end`).
     running: Option<Box<crabitty_core::events::RunningCommand>>,
-    /// Who wrote to the pane since the last command ended.
+    /// Who wrote to the pane since the last command started.
     pub(super) typed_by: Arc<TypedBy>,
     /// Who had written when the running command started.
     typed_at_start: Vec<String>,
@@ -59,7 +59,7 @@ pub const TYPED_BY_MAX: usize = 8;
 /// Longest client name in `typed_by`, in bytes.
 pub const TYPED_LABEL_MAX: usize = 64;
 
-/// The clients that wrote to one pane since its last command ended, in
+/// The clients that wrote to one pane since its last command started, in
 /// the order they first wrote. Noted where the bytes go (a connection's
 /// reader thread, the actor's control and plugin writes): one lock and a
 /// comparison per write.
@@ -88,6 +88,28 @@ impl TypedBy {
             .iter()
             .map(|l| l.to_string())
             .collect()
+    }
+
+    /// `before` and then who wrote since, each once, [`TYPED_BY_MAX`] at
+    /// most; nobody is forgotten. A command's end: what a client types
+    /// while a command runs may be that command's input or the next
+    /// command's line (the shell reads it when the command ends), so it
+    /// is named in both records. Forgetting it here would let a client
+    /// type its command unnamed while another one runs.
+    pub(crate) fn with(&self, mut before: Vec<String>) -> Vec<String> {
+        let v = self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        for l in v.iter() {
+            if before.len() >= TYPED_BY_MAX {
+                break;
+            }
+            if !before.iter().any(|b| **b == **l) {
+                before.push(l.to_string());
+            }
+        }
+        before
     }
 }
 
@@ -236,10 +258,9 @@ impl Actor {
             PromptKind::CommandStart => None,
         };
         if let Some((r, state)) = ended {
-            let typed = std::mem::take(&mut rec.typed_at_start);
+            // Who typed while it ran stays noted for the next command.
+            let typed = rec.typed_by.with(std::mem::take(&mut rec.typed_at_start));
             let record = r.close(state, exit_code, now, typed);
-            // What was typed while it ran is no one's start.
-            rec.typed_by.take();
             if state == EndState::Finished {
                 host.command_finished(record.clone());
                 logged = true;
@@ -485,8 +506,10 @@ impl Actor {
         };
         // Plugins: a command still running ends with its pane.
         let ended = st.records.running.take().map(|r| {
-            let typed = std::mem::take(&mut st.records.typed_at_start);
-            st.records.typed_by.take();
+            let typed = st
+                .records
+                .typed_by
+                .with(std::mem::take(&mut st.records.typed_at_start));
             r.close(EndState::PaneExited, None, Instant::now(), typed)
         });
         self.record_events(p, out);

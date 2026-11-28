@@ -139,6 +139,14 @@ pub fn elevator_of(command: &str) -> Option<&'static str> {
     ELEVATORS.iter().copied().find(|e| *e == name)
 }
 
+/// Whether `name` is the program name of one of [`ELEVATORS`].
+fn is_elevator(name: &str) -> bool {
+    ELEVATORS.contains(&name)
+}
+
+/// Most children of an elevator followed to find the command it runs.
+const MAX_ELEVATOR_STEPS: u8 = 3;
+
 /// The `requested` mark of a command line that starts with a program
 /// that changes the user.
 pub fn requested(command: &str) -> Option<Mark> {
@@ -217,9 +225,21 @@ pub fn look(src: &Sources, shell: u32, own_uid: u32) -> Option<Mark> {
     }
     let name = comm_of(src, tpgid);
     let leader = euid_of(src, tpgid)?;
-    let euid = if name.as_deref().is_some_and(|n| ELEVATORS.contains(&n)) {
-        // It runs set-uid: the command it started says who it became.
-        euid_of(src, first_child(src, tpgid)?)?
+    let euid = if name.as_deref().is_some_and(is_elevator) {
+        // It runs set-uid: the command it started says who it became. With
+        // a terminal of its own for the command (sudo's default), sudo's
+        // child is a second sudo that watches the command: follow first
+        // children while they are still the elevator, a few steps at most.
+        let mut pid = first_child(src, tpgid)?;
+        let mut steps = 0;
+        while comm_of(src, pid).as_deref().is_some_and(is_elevator) {
+            steps += 1;
+            if steps > MAX_ELEVATOR_STEPS {
+                return None;
+            }
+            pid = first_child(src, pid)?;
+        }
+        euid_of(src, pid)?
     } else {
         leader
     };
@@ -566,6 +586,22 @@ mod tests {
                 by: Some("sudo".into())
             })
         );
+        // sudo with a terminal of its own for the command: its child is
+        // a second sudo (as root) that watches the command, and that
+        // one's child is the command, as postgres. The command says who.
+        f.process(201, "sudo", 201, 200, 0);
+        f.process(202, "psql", 202, 202, 120);
+        f.children(201, "202");
+        assert_eq!(
+            look(&f.src(), 100, 1000),
+            Some(Mark {
+                how: "user:postgres".into(),
+                by: Some("sudo".into())
+            })
+        );
+        // The watcher exists and the command does not yet: no claim.
+        f.children(201, "");
+        assert_eq!(look(&f.src(), 100, 1000), None);
         // sudo still asking for the password: no child yet, no claim.
         f.children(200, "");
         assert_eq!(look(&f.src(), 100, 1000), None);

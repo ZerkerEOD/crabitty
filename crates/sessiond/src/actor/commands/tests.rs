@@ -852,6 +852,49 @@ fn daemon_record_has_session_name_and_typed_by() {
     assert!(e[0].outcome.typed_by.is_empty(), "{:?}", e[0].outcome);
 }
 
+/// What a client types while a command runs may be that command's input
+/// or the next command's line: it is named in both records, never in none.
+#[test]
+fn typing_while_a_command_runs_is_named_in_both_records() {
+    let td = daemon();
+    let log = td
+        .ports()
+        .host
+        .as_ref()
+        .expect("the plugin host")
+        .command_log();
+    log.attach();
+    let c = td.connect();
+    let (sid, p) = session(&c, "build-box");
+    let g = td.connect_guest(ClientKind::Test, Role::ReadWrite, &["build-box"]);
+    g.send(ControlMsg::Attach {
+        target: SessionTarget::Id(sid),
+        params: attach_params(80, 24),
+    });
+    g.expect("Attached", |m| matches!(m, ControlMsg::Attached { .. }));
+    eventually("the owner's route", || c.type_in(p, b"sleep 9\r"));
+    out(&td, p, &format!("{A}$ {B}sleep 9\r\n{C}"));
+    let got = capture_until(&log, 1);
+    assert_eq!(begins_ends(&got).0.len(), 1, "{got:?}");
+    // The other account types its command ahead, while `sleep` runs.
+    eventually("the guest's route", || g.type_in(p, b"rm -r build\r"));
+    out(&td, p, D0);
+    out(&td, p, &format!("{A}$ {B}rm -r build\r\n{C}{D0}"));
+    let got = capture_until(&log, 3);
+    let (b, e) = begins_ends(&got);
+    assert_eq!(b.len(), 1, "{got:?}");
+    assert_eq!(e.len(), 2, "{got:?}");
+    assert_eq!(e[0].command.as_deref(), Some("sleep 9"));
+    assert_eq!(e[0].outcome.typed_by, ["local", "shared:guest"]);
+    assert_eq!(e[1].command.as_deref(), Some("rm -r build"));
+    assert_eq!(e[1].outcome.typed_by, ["shared:guest"]);
+    // Nobody typed since: the next one names nobody.
+    out(&td, p, &format!("{A}$ {B}ls\r\n{C}{D0}"));
+    let got = capture_until(&log, 2);
+    let (_, e) = begins_ends(&got);
+    assert!(e[0].outcome.typed_by.is_empty(), "{:?}", e[0].outcome);
+}
+
 #[test]
 fn superseded_command_is_logged() {
     use crabitty_core::events::EndState;
