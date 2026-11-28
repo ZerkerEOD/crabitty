@@ -898,8 +898,18 @@ impl OvState {
     }
 
     fn answer(&mut self, link: u64, a: crabitty_core::session::OverviewAnswer) {
+        use crabitty_core::session::OverviewAnswer as A;
         // A link dropped meanwhile gets nothing.
         if let Some(l) = self.links.get_mut(&link) {
+            // The newest answer of a kind stands for the older ones a window
+            // has not taken (a peek holds a whole screen): at most one tree
+            // and one peek wait, however long the window stays away.
+            l.answers.retain(|old| {
+                !matches!(
+                    (old, &a),
+                    (A::Tree(_), A::Tree(_)) | (A::Peek { .. }, A::Peek { .. })
+                )
+            });
             l.answers.push(a);
             l.waker.wake();
         }
@@ -1572,6 +1582,53 @@ impl SessionLink for PendingLink {
     fn control_kick(&self, control: u64) -> bool {
         // Nothing to ask before the connection is made.
         self.with(|s| s.link.as_ref().is_some_and(|l| l.control_kick(control)))
+    }
+}
+
+#[cfg(test)]
+mod overview_answer_tests {
+    use super::*;
+    use crabitty_core::session::OverviewAnswer;
+    use crabitty_session_proto::ids::{PaneId, SessionId};
+
+    struct Quiet;
+    impl Waker for Quiet {
+        fn wake(&self) {}
+    }
+
+    /// A window that stays away is kept at most one tree and one peek.
+    #[test]
+    fn the_newest_answer_of_a_kind_replaces_the_one_not_taken() {
+        let mut st = OvState::default();
+        st.links.insert(
+            1,
+            OvLink {
+                tree: None,
+                peek: None,
+                answers: Vec::new(),
+                waker: Arc::new(Quiet),
+            },
+        );
+        for n in 0..50u64 {
+            st.answer(1, OverviewAnswer::Tree(Err(format!("tree {n}"))));
+            st.answer(
+                1,
+                OverviewAnswer::Peek {
+                    session: SessionId(1),
+                    pane: PaneId(n),
+                    result: Err(format!("peek {n}")),
+                },
+            );
+        }
+        let got = &st.links[&1].answers;
+        assert_eq!(got.len(), 2, "{got:?}");
+        assert!(matches!(&got[0], OverviewAnswer::Tree(Err(t)) if t == "tree 49"));
+        assert!(
+            matches!(&got[1], OverviewAnswer::Peek { pane, .. } if *pane == PaneId(49)),
+            "{got:?}"
+        );
+        // A link that is gone gets nothing.
+        st.answer(2, OverviewAnswer::Tree(Err("x".into())));
     }
 }
 
