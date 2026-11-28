@@ -59,3 +59,32 @@ Sections that open with a click (they stay open while you work on the page):
   session service is not shown here.
 - **About**: the plugin's identifier (each part's, for a plugin in two parts) and **Open plugin
   folder**.
+
+## A plugin's view in a tab
+
+Some plugins show what they keep (the audit log's command history, for example) as a view: a tab
+of the terminal window, drawn in the terminal's own style. Open it from the palette: it is listed
+under its title. A view tab sits after the window's other tabs and has a magnifier before its
+title. You select, cycle and close it like any other tab; a window shows at most 8 views.
+
+A view has three screens, one after the other, and goes back the same way:
+
+- **Search**: the line at the top is the query. Type to search; the results follow as you type.
+  Each result is two lines: the command, then where and when it ran, with the matching line.
+- **Timeline**: Enter on a result shows that pane's commands in order with their output, as the
+  terminal showed them (colours included, but nothing the output asked the terminal to do: no
+  title, no clipboard, no links it made, no bell). The line at the top shows where you are.
+  Scrolling up or down loads earlier or later commands.
+- **Details**: Enter on a command shows its details, and the actions the plugin offers: press the
+  number in front of one to run it.
+
+Keys in a view: Up and Down move the selection, Page Up and Page Down move it by ten, Home and End
+go to the first and the last; Enter opens what is selected (Alt+Enter opens a command's details);
+Esc or Alt+Left goes back. Esc in a search with text clears it; Esc on an empty search closes the
+tab. A click selects a result or a command, a double click opens it. The line at the bottom says
+how many results or commands there are, whether more are loading, and any problem.
+
+Copy, Select All, the search bar (Ctrl+Shift+F) and jumping between commands work in a view as in
+a terminal pane. A view is the window's own: it is not saved with the window, not restored at the
+next start, not part of a session, and nothing typed into it reaches a program. Closing the window
+closes its views. Views are not available on Windows yet.
