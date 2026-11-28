@@ -1,0 +1,603 @@
+//! Who runs a command: the account this process runs as, and whether a
+//! command was seen running with other rights (the `elevated` mark of the
+//! audit log's command records).
+//!
+//! A look reads the pane's shell and the terminal's foreground process
+//! group through the proc file system: the shell's effective uid (a shell
+//! that runs as root marks everything `root-shell`), then the foreground
+//! group leader's effective uid and program name. A leader that changes
+//! the user (`sudo`, `doas`, `pkexec`, `su`, `run0`) runs set-uid itself,
+//! so its first direct child is looked at instead. Every read can fail
+//! (the process ended, or the system hides it): then nothing is claimed.
+//!
+//! Looks are cheap (a few small reads) and are taken by the caller from
+//! its own wake: never on a pane's reader thread. [`Sampler`] says when.
+//! Everything read here is what programs made of themselves: a mark is a
+//! claim for the log, never a decision.
+//!
+//! Linux only: elsewhere [`look_pane`] reports nothing. The parsing and
+//! [`look`] take the folder they read, so tests give them a fake one.
+
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+/// Programs that run a command as another user. A command line whose
+/// first word is one of them is marked `requested` until more is seen.
+pub const ELEVATORS: [&str; 5] = ["sudo", "doas", "pkexec", "su", "run0"];
+
+/// Most looks taken for one command.
+pub const MAX_LOOKS: u8 = 10;
+
+/// Longest account or program name kept, in bytes.
+pub const MAX_NAME: usize = 64;
+
+/// Longest machine name kept, in bytes.
+pub const MAX_MACHINE: usize = 255;
+
+/// Most bytes read from one proc or passwd file.
+const MAX_READ: u64 = 1 << 20;
+
+/// `how` of a command line that asks for another user, nothing seen.
+pub const REQUESTED: &str = "requested";
+/// `how` of a command seen running as root.
+pub const ROOT: &str = "root";
+/// `how` of a command in a pane whose own shell runs as root.
+pub const ROOT_SHELL: &str = "root-shell";
+
+/// Where a look reads: the proc folder and the passwd file.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Sources {
+    /// The proc file system (`/proc`).
+    pub proc: PathBuf,
+    /// The accounts file (`/etc/passwd`).
+    pub passwd: PathBuf,
+}
+
+impl Sources {
+    /// This system's.
+    pub fn system() -> Self {
+        Self {
+            proc: PathBuf::from("/proc"),
+            passwd: PathBuf::from("/etc/passwd"),
+        }
+    }
+}
+
+/// One elevated mark: `root`, `user:<name>`, `requested` or `root-shell`,
+/// and the program that changed the user when it was seen.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Mark {
+    /// What was seen.
+    pub how: String,
+    /// The program that changed the user (`sudo`, …), when known.
+    pub by: Option<String>,
+}
+
+impl Mark {
+    /// How strong the mark is: `requested` < `user:<name>` < `root` <
+    /// `root-shell`.
+    pub fn rank(&self) -> u8 {
+        match self.how.as_str() {
+            REQUESTED => 1,
+            ROOT => 3,
+            ROOT_SHELL => 4,
+            h if h.starts_with("user:") => 2,
+            _ => 0,
+        }
+    }
+}
+
+/// Text without control characters, trimmed and cut to `max` bytes on a
+/// character boundary; `None` when nothing is left.
+pub fn clean(s: &str, max: usize) -> Option<String> {
+    let mut out = String::new();
+    for c in s.trim().chars().filter(|c| !c.is_control()) {
+        if out.len() + c.len_utf8() > max {
+            break;
+        }
+        out.push(c);
+    }
+    let out = out.trim().to_owned();
+    (!out.is_empty()).then_some(out)
+}
+
+/// The effective uid of a `/proc/<pid>/status` text: the second number of
+/// its `Uid:` line.
+pub fn status_euid(status: &str) -> Option<u32> {
+    status
+        .lines()
+        .find_map(|l| l.strip_prefix("Uid:"))?
+        .split_whitespace()
+        .nth(1)?
+        .parse()
+        .ok()
+}
+
+/// The fields of a `/proc/<pid>/stat` text after the program name, which
+/// may hold spaces and brackets: the text after the last `)`.
+fn stat_fields(stat: &str) -> Option<Vec<&str>> {
+    let rest = &stat[stat.rfind(')')? + 1..];
+    Some(rest.split_whitespace().collect())
+}
+
+/// The terminal's foreground process group of a `/proc/<pid>/stat` text
+/// (field 8, `tpgid`).
+pub fn stat_tpgid(stat: &str) -> Option<i64> {
+    stat_fields(stat)?.get(5)?.parse().ok()
+}
+
+/// The process group of a `/proc/<pid>/stat` text (field 5).
+pub fn stat_pgrp(stat: &str) -> Option<i64> {
+    stat_fields(stat)?.get(2)?.parse().ok()
+}
+
+/// The program `command` starts with, when it is one of [`ELEVATORS`]:
+/// its first word, without a folder.
+pub fn elevator_of(command: &str) -> Option<&'static str> {
+    let first = command.split_whitespace().next()?;
+    let name = first.rsplit('/').next().unwrap_or(first);
+    ELEVATORS.iter().copied().find(|e| *e == name)
+}
+
+/// The `requested` mark of a command line that starts with a program
+/// that changes the user.
+pub fn requested(command: &str) -> Option<Mark> {
+    elevator_of(command).map(|by| Mark {
+        how: REQUESTED.to_owned(),
+        by: Some(by.to_owned()),
+    })
+}
+
+fn read(path: &Path) -> Option<String> {
+    use std::io::Read;
+    let f = std::fs::File::open(path).ok()?;
+    let mut s = String::new();
+    f.take(MAX_READ).read_to_string(&mut s).ok()?;
+    Some(s)
+}
+
+fn proc_file(src: &Sources, pid: i64, name: &str) -> PathBuf {
+    src.proc.join(pid.to_string()).join(name)
+}
+
+fn euid_of(src: &Sources, pid: i64) -> Option<u32> {
+    status_euid(&read(&proc_file(src, pid, "status"))?)
+}
+
+fn comm_of(src: &Sources, pid: i64) -> Option<String> {
+    clean(&read(&proc_file(src, pid, "comm"))?, MAX_NAME)
+}
+
+fn first_child(src: &Sources, pid: i64) -> Option<i64> {
+    let path = src
+        .proc
+        .join(pid.to_string())
+        .join("task")
+        .join(pid.to_string())
+        .join("children");
+    read(&path)?
+        .split_whitespace()
+        .find_map(|c| c.parse::<i64>().ok().filter(|c| *c > 0))
+}
+
+/// The name of account `uid` in a passwd text, when it is a plain name.
+fn passwd_name(text: &str, uid: u32) -> Option<String> {
+    let name = crabitty_config::sharing::passwd_name(text, uid)?;
+    let plain = name
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-' | '$'));
+    (plain && !name.is_empty())
+        .then(|| clean(name, MAX_NAME))
+        .flatten()
+}
+
+/// The name of account `uid` from `src`'s passwd file, else the number.
+fn account_of(src: &Sources, uid: u32) -> String {
+    read(&src.passwd)
+        .and_then(|t| passwd_name(&t, uid))
+        .unwrap_or_else(|| uid.to_string())
+}
+
+/// One look at a pane whose shell is `shell`, for a process that runs as
+/// `own_uid`: what is seen now, or `None` (nothing other than the pane's
+/// own account, or a read failed).
+pub fn look(src: &Sources, shell: u32, own_uid: u32) -> Option<Mark> {
+    let shell = i64::from(shell);
+    if euid_of(src, shell)? == 0 {
+        return Some(Mark {
+            how: ROOT_SHELL.to_owned(),
+            by: None,
+        });
+    }
+    let stat = read(&proc_file(src, shell, "stat"))?;
+    let tpgid = stat_tpgid(&stat)?;
+    let own_group = stat_pgrp(&stat)?;
+    if tpgid <= 0 || tpgid == own_group || tpgid == shell {
+        return None;
+    }
+    let name = comm_of(src, tpgid);
+    let leader = euid_of(src, tpgid)?;
+    let euid = if name.as_deref().is_some_and(|n| ELEVATORS.contains(&n)) {
+        // It runs set-uid: the command it started says who it became.
+        euid_of(src, first_child(src, tpgid)?)?
+    } else {
+        leader
+    };
+    if euid == 0 {
+        Some(Mark {
+            how: ROOT.to_owned(),
+            by: name,
+        })
+    } else if euid != own_uid {
+        Some(Mark {
+            how: format!("user:{}", account_of(src, euid)),
+            by: name,
+        })
+    } else {
+        None
+    }
+}
+
+/// [`look`] at this system's pane `shell` (Linux); `None` elsewhere.
+pub fn look_pane(shell: u32) -> Option<Mark> {
+    #[cfg(target_os = "linux")]
+    {
+        look(&Sources::system(), shell, own_uid()?)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = shell;
+        None
+    }
+}
+
+/// The uid this process runs as: the owner of `/proc/self` (no `unsafe`
+/// needed). `None` where that cannot be read.
+pub fn own_uid() -> Option<u32> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        static UID: std::sync::OnceLock<Option<u32>> = std::sync::OnceLock::new();
+        *UID.get_or_init(|| std::fs::metadata("/proc/self").ok().map(|m| m.uid()))
+    }
+    #[cfg(not(unix))]
+    {
+        None
+    }
+}
+
+/// The account this process runs as, which owns its panes: the passwd
+/// name of [`own_uid`], else the login name the environment gives.
+/// Cleaned and cut to [`MAX_NAME`] bytes.
+pub fn local_account() -> Option<String> {
+    static NAME: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+    NAME.get_or_init(|| {
+        let from_passwd = own_uid()
+            .and_then(|uid| read(&Sources::system().passwd).and_then(|t| passwd_name(&t, uid)));
+        from_passwd.or_else(|| {
+            ["USER", "LOGNAME", "USERNAME"]
+                .iter()
+                .find_map(|v| std::env::var(v).ok().and_then(|s| clean(&s, MAX_NAME)))
+        })
+    })
+    .clone()
+}
+
+/// This machine's name, cleaned and cut to [`MAX_MACHINE`] bytes.
+pub fn machine_name() -> Option<String> {
+    static NAME: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+    NAME.get_or_init(|| {
+        ["/proc/sys/kernel/hostname", "/etc/hostname"]
+            .iter()
+            .find_map(|p| read(Path::new(p)).and_then(|s| clean(&s, MAX_MACHINE)))
+            .or_else(|| {
+                ["COMPUTERNAME", "HOSTNAME"]
+                    .iter()
+                    .find_map(|v| std::env::var(v).ok().and_then(|s| clean(&s, MAX_MACHINE)))
+            })
+    })
+    .clone()
+}
+
+/// When to look at a running command, and the strongest mark seen: at
+/// its start, 150 ms, 1 s and 5 s after it, then every 5 s, at most
+/// [`MAX_LOOKS`] looks.
+#[derive(Clone, Debug)]
+pub struct Sampler {
+    start: Instant,
+    looks: u8,
+    best: Option<Mark>,
+}
+
+impl Sampler {
+    /// A command that started at `start` with `command` (its line): the
+    /// sampler, and the `requested` mark when the line asks for another
+    /// user (to be told at once; a mark seen later replaces it).
+    pub fn new(start: Instant, command: Option<&str>) -> (Self, Option<Mark>) {
+        let first = command.and_then(requested);
+        (
+            Self {
+                start,
+                looks: 0,
+                best: first.clone(),
+            },
+            first,
+        )
+    }
+
+    fn offset(n: u8) -> Duration {
+        match n {
+            0 => Duration::ZERO,
+            1 => Duration::from_millis(150),
+            2 => Duration::from_secs(1),
+            n => Duration::from_secs(5 * u64::from(n - 2)),
+        }
+    }
+
+    /// When the next look is due; `None` after the last.
+    pub fn due(&self) -> Option<Instant> {
+        (self.looks < MAX_LOOKS).then(|| self.start + Self::offset(self.looks))
+    }
+
+    /// Counts one look that saw `seen`: the mark to tell when it is
+    /// stronger than every mark before.
+    pub fn record(&mut self, seen: Option<Mark>) -> Option<Mark> {
+        self.looks = self.looks.saturating_add(1);
+        let seen = seen?;
+        if self.best.as_ref().is_some_and(|b| b.rank() >= seen.rank()) {
+            return None;
+        }
+        self.best = Some(seen.clone());
+        Some(seen)
+    }
+
+    /// No more looks (no process to look at).
+    pub fn stop(&mut self) {
+        self.looks = MAX_LOOKS;
+    }
+
+    /// The strongest mark seen (or the `requested` one).
+    pub fn strongest(&self) -> Option<&Mark> {
+        self.best.as_ref()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A fake proc folder and passwd file.
+    struct Fake {
+        root: PathBuf,
+    }
+
+    impl Fake {
+        fn new(tag: &str) -> Self {
+            let root = std::env::temp_dir().join(format!(
+                "elevation-{tag}-{}-{:?}",
+                std::process::id(),
+                std::thread::current().id()
+            ));
+            let _ = std::fs::remove_dir_all(&root);
+            std::fs::create_dir_all(root.join("proc")).unwrap();
+            std::fs::write(
+                root.join("passwd"),
+                "root:x:0:0:root:/root:/bin/bash\n\
+                 me:x:1000:1000::/home/me:/bin/bash\n\
+                 postgres:x:120:120::/var/lib/postgresql:/bin/sh\n",
+            )
+            .unwrap();
+            Self { root }
+        }
+
+        fn src(&self) -> Sources {
+            Sources {
+                proc: self.root.join("proc"),
+                passwd: self.root.join("passwd"),
+            }
+        }
+
+        /// Process `pid` named `comm`, in group `pgrp`, terminal group
+        /// `tpgid`, effective uid `euid`.
+        fn process(&self, pid: i64, comm: &str, pgrp: i64, tpgid: i64, euid: u32) {
+            let d = self.root.join("proc").join(pid.to_string());
+            std::fs::create_dir_all(&d).unwrap();
+            std::fs::write(
+                d.join("stat"),
+                format!("{pid} ({comm}) S 1 {pgrp} {pgrp} 34816 {tpgid} 4194560 0 0 0"),
+            )
+            .unwrap();
+            std::fs::write(d.join("comm"), format!("{comm}\n")).unwrap();
+            std::fs::write(
+                d.join("status"),
+                format!("Name:\t{comm}\nUmask:\t0022\nUid:\t1000\t{euid}\t{euid}\t{euid}\nGid:\t1000\t1000\t1000\t1000\n"),
+            )
+            .unwrap();
+        }
+
+        fn children(&self, pid: i64, kids: &str) {
+            let d = self
+                .root
+                .join("proc")
+                .join(pid.to_string())
+                .join("task")
+                .join(pid.to_string());
+            std::fs::create_dir_all(&d).unwrap();
+            std::fs::write(d.join("children"), kids).unwrap();
+        }
+    }
+
+    impl Drop for Fake {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.root);
+        }
+    }
+
+    #[test]
+    fn status_uid_line_parsed() {
+        let s = "Name:\tbash\nUid:\t1000\t0\t0\t0\nGid:\t1\t1\t1\t1\n";
+        assert_eq!(
+            status_euid(s),
+            Some(0),
+            "the second number is the effective uid"
+        );
+        assert_eq!(status_euid("Uid:\t1000\t1001\t1\t1\n"), Some(1001));
+        assert_eq!(status_euid("Name:\tx\n"), None);
+        assert_eq!(status_euid("Uid:\t1000\n"), None);
+        assert_eq!(status_euid("Uid:\t1000\tx\n"), None);
+    }
+
+    #[test]
+    fn foreground_group_read_from_stat() {
+        // A program name with spaces and brackets cannot shift the fields.
+        let s = "4242 (my (odd) prog) name) S 1 4242 4242 34816 5150 4194560 0";
+        assert_eq!(stat_tpgid(s), Some(5150));
+        assert_eq!(stat_pgrp(s), Some(4242));
+        assert_eq!(stat_tpgid("4242 bash S 1"), None, "no program name");
+        assert_eq!(stat_tpgid("4242 (bash) S 1 2"), None, "too short");
+        let f = Fake::new("stat");
+        f.process(100, "ba sh)(", 100, 200, 1000);
+        f.process(200, "top", 200, 200, 1000);
+        assert_eq!(look(&f.src(), 100, 1000), None, "same account");
+        f.process(200, "top", 200, 200, 0);
+        assert_eq!(
+            look(&f.src(), 100, 1000),
+            Some(Mark {
+                how: ROOT.into(),
+                by: Some("top".into())
+            })
+        );
+        // The shell itself in the foreground: nothing runs.
+        f.process(100, "bash", 100, 100, 1000);
+        assert_eq!(look(&f.src(), 100, 1000), None);
+    }
+
+    #[test]
+    fn sudo_text_marks_requested() {
+        for line in [
+            "sudo ls",
+            "  /usr/bin/sudo -u x ls",
+            "doas sh",
+            "run0 id",
+            "su -",
+        ] {
+            let m = requested(line).unwrap_or_else(|| panic!("{line}"));
+            assert_eq!(m.how, REQUESTED);
+        }
+        assert_eq!(requested("sudo apt").unwrap().by.as_deref(), Some("sudo"));
+        assert_eq!(requested("sudoku"), None);
+        assert_eq!(requested("echo sudo"), None);
+        assert_eq!(requested(""), None);
+        // Seen as root later: the stronger mark replaces it; a weaker one
+        // after that changes nothing.
+        let t = Instant::now();
+        let (mut s, first) = Sampler::new(t, Some("sudo make install"));
+        assert_eq!(first.as_ref().map(|m| m.how.as_str()), Some(REQUESTED));
+        assert_eq!(s.record(None), None);
+        let root = Mark {
+            how: ROOT.into(),
+            by: Some("sudo".into()),
+        };
+        assert_eq!(s.record(Some(root.clone())), Some(root.clone()));
+        assert_eq!(s.record(Some(root.clone())), None, "no change, no event");
+        let user = Mark {
+            how: "user:x".into(),
+            by: None,
+        };
+        assert_eq!(s.record(Some(user)), None);
+        assert_eq!(s.strongest(), Some(&root));
+        // The schedule: start, 150 ms, 1 s, 5 s, then every 5 s; ten looks.
+        let (mut s, none) = Sampler::new(t, Some("ls"));
+        assert!(none.is_none());
+        let mut at = Vec::new();
+        while let Some(d) = s.due() {
+            at.push(d.duration_since(t).as_millis());
+            s.record(None);
+        }
+        assert_eq!(
+            at,
+            [
+                0, 150, 1000, 5000, 10_000, 15_000, 20_000, 25_000, 30_000, 35_000
+            ]
+        );
+    }
+
+    #[test]
+    fn own_shell_root_is_root_shell() {
+        let f = Fake::new("rootshell");
+        f.process(100, "bash", 100, 100, 0);
+        assert_eq!(
+            look(&f.src(), 100, 1000),
+            Some(Mark {
+                how: ROOT_SHELL.into(),
+                by: None
+            })
+        );
+        // Whatever runs in it.
+        f.process(100, "bash", 100, 300, 0);
+        f.process(300, "ls", 300, 300, 1000);
+        assert_eq!(look(&f.src(), 100, 1000).unwrap().how, ROOT_SHELL);
+    }
+
+    #[test]
+    fn another_account_is_user_name() {
+        let f = Fake::new("user");
+        f.process(100, "bash", 100, 200, 1000);
+        // sudo runs set-uid root; its child is the command, as postgres.
+        f.process(200, "sudo", 200, 200, 0);
+        f.process(201, "psql", 200, 200, 120);
+        f.children(200, "201 ");
+        assert_eq!(
+            look(&f.src(), 100, 1000),
+            Some(Mark {
+                how: "user:postgres".into(),
+                by: Some("sudo".into())
+            })
+        );
+        // An account without a passwd entry: its number.
+        f.process(201, "psql", 200, 200, 4321);
+        assert_eq!(look(&f.src(), 100, 1000).unwrap().how, "user:4321");
+        // The child runs as root.
+        f.process(201, "make", 200, 200, 0);
+        assert_eq!(
+            look(&f.src(), 100, 1000),
+            Some(Mark {
+                how: ROOT.into(),
+                by: Some("sudo".into())
+            })
+        );
+        // sudo still asking for the password: no child yet, no claim.
+        f.children(200, "");
+        assert_eq!(look(&f.src(), 100, 1000), None);
+        // A program that is no elevator running as another account.
+        f.process(200, "daemon", 200, 200, 120);
+        assert_eq!(look(&f.src(), 100, 1000).unwrap().how, "user:postgres");
+    }
+
+    #[test]
+    fn a_vanished_process_claims_nothing() {
+        let f = Fake::new("gone");
+        assert_eq!(look(&f.src(), 100, 1000), None, "no shell");
+        f.process(100, "bash", 100, 200, 1000);
+        assert_eq!(look(&f.src(), 100, 1000), None, "no leader");
+        f.process(200, "sudo", 200, 200, 0);
+        assert_eq!(look(&f.src(), 100, 1000), None, "no children file");
+        f.children(200, "201");
+        assert_eq!(look(&f.src(), 100, 1000), None, "the child is gone");
+        // A status without a Uid line.
+        std::fs::write(f.root.join("proc/100/status"), "Name:\tbash\n").unwrap();
+        assert_eq!(look(&f.src(), 100, 1000), None);
+    }
+
+    #[test]
+    fn names_are_cleaned_and_bounded() {
+        assert_eq!(clean("  a\x1b[1mb\n", 64).as_deref(), Some("a[1mb"));
+        assert_eq!(clean("\x07", 64), None);
+        assert_eq!(clean(&"é".repeat(100), 5).as_deref(), Some("éé"));
+        assert_eq!(passwd_name("e\x1bvil:x:5:5::/:/bin/sh\n", 5), None);
+        assert_eq!(
+            passwd_name("me:x:1000:1000::/home/me:/bin/sh\n", 1000).as_deref(),
+            Some("me")
+        );
+    }
+}

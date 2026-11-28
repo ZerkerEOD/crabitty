@@ -269,6 +269,9 @@ struct PromptTiming {
     input_row: Option<RowId>,
     /// The command line (B..C), once `C` arrived.
     command: Option<String>,
+    /// The command running since `C`, for plugins' capture events; kept
+    /// across `B` (only `A`, `C`, `D` or the pane's end close it).
+    running: Option<Box<crate::instance::RunningCommand>>,
 }
 
 /// One pane and everything the window keeps about it.

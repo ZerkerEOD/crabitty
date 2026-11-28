@@ -124,6 +124,8 @@ fn record(exit: i32) -> CommandRecord {
         exit_code: Some(exit),
         cwd: Some("/tmp".into()),
         command: Some("make test".into()),
+        facts: Default::default(),
+        outcome: Default::default(),
     }
 }
 

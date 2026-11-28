@@ -18,10 +18,14 @@ use super::{
     ACTIVITY_GRACE, BannerKind, DISCOVERY_OVERDUE, DISCOVERY_POLL, PromptTiming, TerminalWindow,
 };
 use crate::chrome::TabProgress;
-use crate::instance::CommandRecord;
+use crate::instance::{
+    CommandFacts, CommandOutcome, CommandRecord, EndState, MAX_FACT, MAX_HOST, RunningCommand,
+    clean_fact,
+};
 use crate::layout::PaneId;
 use crate::notify::Trigger;
 use crate::osc52::{self, ReadAction};
+use crate::plugins::{CaptureEvent, CommandElevated};
 use crate::startup::banner_text;
 use crate::{Host, PaneEvent, PointerShape, ProgramPointer, apply, trace};
 
@@ -139,6 +143,7 @@ impl TerminalWindow {
             }
         }
         redraw |= self.fallback_wake(host, now);
+        self.elevation_wake(host, now);
         if self.foreground_wake(host, now) {
             self.update_title(host);
             host.chrome_changed();
@@ -248,6 +253,9 @@ impl TerminalWindow {
                     signal: status.as_ref().and_then(|s| s.signal),
                 },
             );
+        }
+        if matches!(ev, PaneEvent::Exited(_) | PaneEvent::Failed(_)) {
+            self.command_pane_exited(id, now);
         }
         match ev {
             PaneEvent::Engine(e) => self.engine_event(host, id, e, now),
@@ -541,10 +549,25 @@ impl TerminalWindow {
         // sessions spec 16.5): neither the command log nor
         // `command-started` here.
         let capture = self.plugin_capture_hooks();
+        // The titles as they are before this mark: a start mark names the
+        // tab after its command (`update_title` after this call).
+        let titles = (capture && kind == PromptKind::OutputStart)
+            .then(|| (self.title.clone(), self.tab_title(tab)));
+        let log = std::sync::Arc::clone(&self.commands);
         let Some(st) = self.panes.get_mut(&id) else {
             return;
         };
         let cwd = st.cwd.as_ref().map(|w| w.path.clone());
+        // Capture events of this mark, in order (`CommandLog::push_capture`).
+        let mut events: Vec<CaptureEvent> = Vec::new();
+        // A command still running when a prompt (A) or another command
+        // (C) starts lost its end mark (session-control spec 2.3).
+        if matches!(kind, PromptKind::PromptStart | PromptKind::OutputStart)
+            && let Some(r) = st.prompt.running.take()
+        {
+            let record = r.close(EndState::Superseded, None, now, Vec::new());
+            events.push(CaptureEvent::End(Box::new(record)));
+        }
         // The jobs gate follows the marks (background-tasks spec 7.2); a
         // B mark's position is where the empty command line starts.
         let input_at = (kind == PromptKind::CommandStart)
@@ -566,12 +589,15 @@ impl TerminalWindow {
         match kind {
             PromptKind::PromptStart => st.prompt = PromptTiming::default(),
             PromptKind::CommandStart => {
+                // A running command stays running (only A, C, D close it).
+                let running = st.prompt.running.take();
                 st.prompt = PromptTiming {
                     input: Some(now),
                     output: None,
                     cwd,
                     input_row: Some(row),
                     command: None,
+                    running,
                 };
             }
             PromptKind::OutputStart => {
@@ -586,40 +612,181 @@ impl TerminalWindow {
                     st.prompt.command = crate::pane_access::command_line(&t, b, row);
                 }
                 st.jobs.set_command(st.prompt.command.clone());
+                // Who and where (API 1.3 capture), for plugins only.
+                let facts = match &titles {
+                    Some((window_title, tab_title)) => {
+                        let size = st.pane.lock().size();
+                        CommandFacts {
+                            capture: log.next_capture(),
+                            cmd: log.next_cmd(id),
+                            host: st
+                                .cwd
+                                .as_ref()
+                                .and_then(|w| w.host.as_deref())
+                                .and_then(|h| clean_fact(h, MAX_HOST)),
+                            profile: st.profile.as_deref().and_then(|p| clean_fact(p, MAX_FACT)),
+                            session: None,
+                            session_name: None,
+                            window_title: clean_fact(window_title, MAX_FACT),
+                            tab_title: tab_title.as_deref().and_then(|t| clean_fact(t, MAX_FACT)),
+                            user: crate::elevation::local_account(),
+                            cols: size.cols,
+                            rows: size.rows,
+                        }
+                    }
+                    None => CommandFacts::default(),
+                };
                 // The `terminal2` kind `command-started` (plugins spec 6.5;
                 // remote-sessions 26.3.1), after the pane's borrow ends.
-                started = Some(crate::plugins::CommandStart {
+                let start = crate::plugins::CommandStart {
                     window,
                     tab,
                     pane: id,
                     command_line: st.prompt.command.clone(),
                     cwd: st.prompt.cwd.clone(),
                     started_at: SystemTime::now(),
-                });
+                    facts,
+                };
+                if capture {
+                    let (elevation, requested) =
+                        crate::elevation::Sampler::new(now, start.command_line.as_deref());
+                    events.push(CaptureEvent::Begin(Box::new(start.clone())));
+                    if let Some(m) = requested {
+                        events.push(CaptureEvent::Elevated(CommandElevated {
+                            capture: start.facts.capture,
+                            pane: id,
+                            how: m.how,
+                            by: m.by,
+                        }));
+                    }
+                    st.prompt.running = Some(Box::new(RunningCommand {
+                        start: start.clone(),
+                        input_started: st.prompt.input,
+                        output_started: now,
+                        elevation,
+                    }));
+                }
+                started = Some(start);
             }
             PromptKind::CommandEnd => {
-                let p = std::mem::take(&mut st.prompt);
+                let mut p = std::mem::take(&mut st.prompt);
                 if !capture {
                     return;
                 }
-                self.commands.push(CommandRecord {
-                    window,
-                    tab,
-                    pane: id,
-                    input_started: p.input,
-                    output_started: p.output,
-                    finished: now,
-                    duration: p.output.map(|o| now.saturating_duration_since(o)),
-                    finished_at: SystemTime::now(),
-                    exit_code,
-                    cwd: p.cwd.or(cwd),
-                    command: p.command,
-                });
+                let record = match p.running.take() {
+                    Some(r) => {
+                        let mut record = r.close(EndState::Finished, exit_code, now, Vec::new());
+                        if record.cwd.is_none() {
+                            record.cwd = cwd;
+                        }
+                        events.push(CaptureEvent::End(Box::new(record.clone())));
+                        record
+                    }
+                    // A `D` without a start (an empty command line): the
+                    // 1.0 log only, as before.
+                    None => CommandRecord {
+                        window,
+                        tab,
+                        pane: id,
+                        input_started: p.input,
+                        output_started: p.output,
+                        finished: now,
+                        duration: p.output.map(|o| now.saturating_duration_since(o)),
+                        finished_at: SystemTime::now(),
+                        exit_code,
+                        cwd: p.cwd.or(cwd),
+                        command: p.command,
+                        facts: CommandFacts::default(),
+                        outcome: CommandOutcome::default(),
+                    },
+                };
+                log.push(record);
             }
+        }
+        for e in events {
+            log.push_capture(e);
+        }
+        if kind == PromptKind::OutputStart {
+            // The first look for elevated rights, when the mark is handled.
+            self.elevation_look(id, now);
         }
         if let Some(start) = started.filter(|_| capture) {
             self.process
                 .with_plugin_bridge(|b| b.command_started(start));
+        }
+    }
+
+    /// The program of pane `id` ended: a command still running in it ends
+    /// as `pane-exited` (session-control spec 2.3).
+    fn command_pane_exited(&mut self, id: PaneId, now: Instant) {
+        let Some(r) = self
+            .panes
+            .get_mut(&id)
+            .and_then(|st| st.prompt.running.take())
+        else {
+            return;
+        };
+        let record = r.close(EndState::PaneExited, None, now, Vec::new());
+        self.commands
+            .push_capture(CaptureEvent::End(Box::new(record)));
+    }
+
+    /// One look for elevated rights at pane `id`'s running command, when
+    /// one is due; a stronger mark than before is told as `elevated`. Off
+    /// the pty thread: called from the wake and the start mark. Looks only
+    /// while a plugin listens to commands.
+    fn elevation_look(&mut self, id: PaneId, now: Instant) {
+        let listening = self.commands.is_attached();
+        let Some(st) = self.panes.get_mut(&id) else {
+            return;
+        };
+        let pid = st.pane.process_id();
+        let Some(r) = st.prompt.running.as_mut() else {
+            return;
+        };
+        if r.elevation.due().is_none_or(|d| d > now) {
+            return;
+        }
+        let Some(pid) = pid.filter(|_| listening) else {
+            // Nothing to look at: no more looks for this command.
+            r.elevation.stop();
+            return;
+        };
+        let seen = crate::elevation::look_pane(pid);
+        if let Some(m) = r.elevation.record(seen) {
+            let e = CaptureEvent::Elevated(CommandElevated {
+                capture: r.start.facts.capture,
+                pane: id,
+                how: m.how,
+                by: m.by,
+            });
+            self.commands.push_capture(e);
+        }
+    }
+
+    /// The looks for elevated rights that are due (from the wake, as
+    /// `foreground_wake`), and the wake for the next one.
+    pub(super) fn elevation_wake(&mut self, host: &mut dyn Host, now: Instant) {
+        let running: Vec<PaneId> = self
+            .panes
+            .iter()
+            .filter(|(_, st)| st.prompt.running.is_some())
+            .map(|(id, _)| *id)
+            .collect();
+        let mut next: Option<Instant> = None;
+        for id in running {
+            self.elevation_look(id, now);
+            let due = self
+                .panes
+                .get(&id)
+                .and_then(|st| st.prompt.running.as_ref())
+                .and_then(|r| r.elevation.due());
+            if let Some(d) = due {
+                next = Some(next.map_or(d, |n| n.min(d)));
+            }
+        }
+        if let Some(n) = next {
+            host.schedule_wake(n);
         }
     }
 

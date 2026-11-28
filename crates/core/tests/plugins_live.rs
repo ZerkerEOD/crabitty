@@ -808,3 +808,177 @@ fn panes_open_for_plugins_and_events_reach_the_host() {
             .contains(&CoreEvent::PaneClosed(pane))
     );
 }
+
+// ------------------------------------------------------------ who and where
+
+/// The capture events of the window's command log since the last call.
+fn captured(h: &Harness) -> Vec<crabitty_core::plugins::CaptureEvent> {
+    h.window.command_log().drain_capture().events
+}
+
+/// The `begin` and `end` of the captured events, in order.
+fn begins_and_ends(
+    events: &[crabitty_core::plugins::CaptureEvent],
+) -> (
+    Vec<crabitty_core::plugins::CommandStart>,
+    Vec<crabitty_core::events::CommandRecord>,
+) {
+    use crabitty_core::plugins::CaptureEvent as C;
+    let mut b = Vec::new();
+    let mut e = Vec::new();
+    for x in events {
+        match x {
+            C::Begin(s) => b.push((**s).clone()),
+            C::End(r) => e.push((**r).clone()),
+            C::Elevated(_) => {}
+        }
+    }
+    (b, e)
+}
+
+#[test]
+fn command_record_carries_the_host_the_shell_reported() {
+    let (mut h, _f) = started(config());
+    h.window.command_log().attach();
+    h.output(b"\x1b]7;file://web1.example/srv/app\x07");
+    h.output(b"\x1b]133;A\x07$ \x1b]133;B\x07ls\r\n\x1b]133;C\x07\x1b]133;D;0\x07");
+    let (b, e) = begins_and_ends(&captured(&h));
+    assert_eq!(b.len(), 1, "{b:?}");
+    assert_eq!(b[0].facts.host.as_deref(), Some("web1.example"));
+    assert_eq!(b[0].cwd.as_deref(), Some("/srv/app"), "the path, as before");
+    assert_eq!(b[0].facts.cmd, 1);
+    assert!(b[0].facts.capture > 0);
+    assert_eq!(
+        b[0].facts.user,
+        crabitty_core::elevation::local_account(),
+        "the account that owns the pane"
+    );
+    assert_eq!(e.len(), 1, "{e:?}");
+    assert_eq!(e[0].facts, b[0].facts, "the end names the same command");
+    assert_eq!(
+        e[0].outcome.state,
+        crabitty_core::events::EndState::Finished
+    );
+    assert_eq!(e[0].exit_code, Some(0));
+    // The 1.0 log has the record too, with its facts.
+    let old = h.window.command_log().drain();
+    let host = old.iter().find_map(|x| match x {
+        crabitty_core::events::CommandEvent::Finished(r) => r.facts.host.clone(),
+        crabitty_core::events::CommandEvent::Gap { .. } => None,
+    });
+    assert_eq!(host.as_deref(), Some("web1.example"));
+    // A second command counts on.
+    h.output(b"\x1b]133;A\x07$ \x1b]133;B\x07pwd\r\n\x1b]133;C\x07\x1b]133;D;0\x07");
+    let (b, _) = begins_and_ends(&captured(&h));
+    assert_eq!(b[0].facts.cmd, 2);
+    assert_eq!(b[0].facts.host.as_deref(), Some("web1.example"));
+}
+
+#[test]
+fn profile_known_for_panes_opened_before_the_plugin() {
+    let mut cfg = config();
+    cfg.profile.insert(
+        "work".into(),
+        crabitty_config::model::Profile {
+            title: Some("Work".into()),
+            program: Some("/bin/sh".into()),
+            ..Default::default()
+        },
+    );
+    let shared: Shared = Arc::new(Mutex::new(Fake {
+        full: contributions(),
+        ..Fake::default()
+    }));
+    let mut h = Harness::with_config(40, 6, cfg);
+    let spawned = support::record_spawns(&mut h.window, h.waker.clone());
+    // The pane opens before the plugin host starts.
+    h.window
+        .perform(&mut h.host, &ActionRef::parse("new_tab:work").unwrap())
+        .unwrap();
+    let pane = h.window.focused_pane();
+    assert_eq!(h.window.pane_profile(pane), Some("work"));
+    h.window
+        .process_state()
+        .set_plugin_factory(Arc::new(FakeFactory(shared.clone())));
+    crabitty_core::trace::mark_at(crabitty_core::trace::FIRST_FRAME_MARK, 1, "test");
+    h.render();
+    h.window.first_frame_presented(&mut h.host);
+    assert!(
+        shared.lock().unwrap().started > 0,
+        "the host started after the pane"
+    );
+    h.window.command_log().attach();
+    spawned.lock().unwrap()[0]
+        .input
+        .feed(b"\x1b]133;A\x07$ \x1b]133;B\x07id\r\n\x1b]133;C\x07\x1b]133;D;0\x07");
+    h.wake();
+    let (b, e) = begins_and_ends(&captured(&h));
+    assert_eq!(b.len(), 1, "{b:?}");
+    assert_eq!(b[0].pane, pane);
+    assert_eq!(b[0].facts.profile.as_deref(), Some("work"));
+    assert_eq!(e[0].facts.profile.as_deref(), Some("work"));
+}
+
+#[test]
+fn titles_as_known_at_command_start() {
+    let (mut h, _f) = started(config());
+    h.window.command_log().attach();
+    let tab = h.window.active_tab();
+    h.output(b"\x1b]2;deploy box\x07\x1b]133;A\x07$ \x1b]133;B\x07make\r\n");
+    let tab_before = h.window.tab_title(tab);
+    let window_before = h.host.titles.last().cloned();
+    assert!(tab_before.is_some() && window_before.is_some());
+    h.output(b"\x1b]133;C\x07");
+    // The program renames itself while it runs; the record keeps the
+    // titles of its start.
+    h.output(b"\x1b]2;something else\x07\x1b]133;D;2\x07");
+    let (b, e) = begins_and_ends(&captured(&h));
+    assert_eq!(b[0].facts.tab_title, tab_before);
+    assert_eq!(b[0].facts.window_title, window_before);
+    assert_eq!(e[0].facts.tab_title, tab_before);
+    assert_eq!(e[0].exit_code, Some(2));
+    assert_ne!(
+        h.window.tab_title(tab),
+        tab_before,
+        "the tab title moved on"
+    );
+    assert!(b[0].facts.cols > 0 && b[0].facts.rows > 0);
+}
+
+#[test]
+fn a_superseded_command_and_an_exited_pane_end_their_commands() {
+    use crabitty_core::events::EndState;
+    let (mut h, _f) = started(config());
+    h.window.command_log().attach();
+    // A start without an end mark, then the next prompt: superseded.
+    h.output(b"\x1b]133;A\x07$ \x1b]133;B\x07sleep 1\r\n\x1b]133;C\x07");
+    h.output(b"\x1b]133;A\x07$ ");
+    // A start, then another start without a prompt between: superseded
+    // too; B alone changes nothing.
+    h.output(b"\x1b]133;B\x07vi\r\n\x1b]133;C\x07");
+    h.output(b"\x1b]133;B\x07\x1b]133;C\x07");
+    let (b, e) = begins_and_ends(&captured(&h));
+    assert_eq!(b.len(), 3, "{b:?}");
+    assert_eq!(e.len(), 2, "{e:?}");
+    assert!(e.iter().all(|r| r.outcome.state == EndState::Superseded));
+    assert!(e.iter().all(|r| r.exit_code.is_none()));
+    assert_eq!(e[0].facts.capture, b[0].facts.capture);
+    assert_eq!(e[1].facts.capture, b[1].facts.capture);
+    assert_eq!(e[0].command.as_deref(), Some("sleep 1"));
+    // No 1.0 record for them: `command-finished` stays as it was.
+    assert!(
+        !h.window
+            .command_log()
+            .drain()
+            .iter()
+            .any(|x| matches!(x, crabitty_core::events::CommandEvent::Finished(_)))
+    );
+    // The program of the pane ends while the third command runs.
+    h.input.post(crabitty_core::PaneEvent::Exited(None));
+    h.wake();
+    let (b2, e2) = begins_and_ends(&captured(&h));
+    assert!(b2.is_empty());
+    assert_eq!(e2.len(), 1, "{e2:?}");
+    assert_eq!(e2[0].outcome.state, EndState::PaneExited);
+    assert_eq!(e2[0].facts.capture, b[2].facts.capture);
+}
