@@ -322,7 +322,10 @@ fn every_palette_entry_runs() {
     let entries = reg.entries();
     let ids: BTreeSet<_> = entries.iter().map(|e| e.action.id().to_owned()).collect();
     for spec in BUILTIN_ACTIONS {
-        if spec.id == "none" {
+        // `restore_parked_split` is another name of `restore_parked`, kept
+        // for key bindings: one palette row is enough.
+        if spec.id == "none" || spec.id == "restore_parked_split" {
+            assert!(!ids.contains(spec.id), "{}", spec.id);
             continue;
         }
         assert!(ids.contains(spec.id), "{} has no palette entry", spec.id);
