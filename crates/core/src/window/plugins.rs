@@ -65,17 +65,7 @@ pub(crate) fn channel_end_of(
     cause: crate::session::ChannelCloseCause,
     opened: bool,
 ) -> crate::plugins::ChannelEnd {
-    use crate::plugins::ChannelEnd as E;
-    use crate::session::ChannelCloseCause as C;
-    match cause {
-        C::Normal => E::Normal,
-        C::PluginGone => E::PluginGone,
-        C::Limit => E::Limit,
-        C::Detached | C::LinkEnded => E::Detached,
-        C::Refused => E::Refused,
-        C::Error if !opened => E::Refused,
-        C::Error => E::Normal,
-    }
+    cause.plugin_end(opened)
 }
 
 pub use crate::plugins::PluginSession;
@@ -686,6 +676,10 @@ impl TerminalWindow {
             }
             _ => true,
         });
+        // Channels to a host (`channels3.open-host`): the process's, not a
+        // window's; what their links reported goes to the host here too.
+        self.process.host_channel_requests(&mut drained);
+        self.process.host_channel_poll();
         let epoch = self.process.plugin_rt().epoch();
         let routed = self
             .process
@@ -753,7 +747,10 @@ impl TerminalWindow {
                     }
                     reg.remove_chan(chan);
                 }
-                RemoteRequest::ChannelOpened { .. } | RemoteRequest::Emit { .. } => {}
+                // Channels to a host were taken out in `route_remote`.
+                RemoteRequest::ChannelOpened { .. }
+                | RemoteRequest::OpenHostChannel { .. }
+                | RemoteRequest::Emit { .. } => {}
             }
         }
         let mut rest = Vec::with_capacity(updates.len());
