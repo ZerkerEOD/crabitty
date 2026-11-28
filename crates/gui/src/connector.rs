@@ -34,6 +34,7 @@ use crabitty_core::session::{
     AttachTarget, ChannelId, ClientAnswer, ConnectionState, IntentId, Presence, Role,
     SessionConnector, SessionInfo, SessionInfoView, SessionLink, SessionUpdate, ViewMode,
 };
+use crabitty_core::session::{OverviewLink, OverviewTarget};
 use crabitty_session_client::{
     AttachKind, AttachRequest, BlobCache, ClientError, Connection, Dialer, HelloOptions, Timing,
 };
@@ -187,6 +188,8 @@ pub struct Connector {
     /// looked up (`None`: the system's, `share::base()` and `/etc/passwd`;
     /// tests give their own).
     share: Option<Arc<Share>>,
+    /// The overview's connections, one per daemon, shared by its links.
+    overviews: Arc<Mutex<Overviews>>,
 }
 
 /// Other accounts' sockets and names as a test gives them.
@@ -258,6 +261,7 @@ impl Connector {
             endpoint: None,
             session_binary: session_binary(),
             share: None,
+            overviews: Arc::default(),
         }
     }
 
@@ -275,6 +279,7 @@ impl Connector {
             endpoint: None,
             session_binary: session_binary(),
             share: None,
+            overviews: Arc::default(),
         }
     }
 
@@ -823,6 +828,385 @@ fn text(e: &ClientError) -> String {
     }
 }
 
+// ------------------------------------------------------------ overview
+
+/// Least time between two tree requests on one connection (the daemon
+/// answers at most 2 a second).
+const TREE_SPACING: Duration = Duration::from_millis(500);
+
+/// Least time between two peeks on one connection (the daemon answers at
+/// most 10 a second).
+const PEEK_SPACING: Duration = Duration::from_millis(100);
+
+/// The overview's connections: one per daemon, while a link to it lives.
+#[derive(Default)]
+pub(crate) struct Overviews {
+    by_target: std::collections::HashMap<OverviewTarget, std::sync::Weak<OvShared>>,
+}
+
+/// One daemon's connection as its links and its thread share it.
+#[derive(Default)]
+pub(crate) struct OvShared {
+    st: Mutex<OvState>,
+    cv: std::sync::Condvar,
+}
+
+#[derive(Default)]
+struct OvState {
+    /// Each link's waiting requests and answers.
+    links: std::collections::BTreeMap<u64, OvLink>,
+    next: u64,
+    /// The last link was dropped: the thread ends and the connection
+    /// closes.
+    gone: bool,
+}
+
+struct OvLink {
+    tree: Option<bool>,
+    peek: Option<(
+        crabitty_session_proto::ids::SessionId,
+        crabitty_session_proto::ids::PaneId,
+    )>,
+    answers: Vec<crabitty_core::session::OverviewAnswer>,
+    waker: Arc<dyn Waker>,
+}
+
+/// A request the thread carries out for link `.0`.
+enum OvJob {
+    Tree(u64, bool),
+    Peek(
+        u64,
+        crabitty_session_proto::ids::SessionId,
+        crabitty_session_proto::ids::PaneId,
+    ),
+}
+
+impl OvState {
+    /// The next request: trees first, then peeks, oldest link first.
+    fn take(&mut self) -> Option<OvJob> {
+        for (id, l) in &mut self.links {
+            if let Some(d) = l.tree.take() {
+                return Some(OvJob::Tree(*id, d));
+            }
+        }
+        for (id, l) in &mut self.links {
+            if let Some((s, p)) = l.peek.take() {
+                return Some(OvJob::Peek(*id, s, p));
+            }
+        }
+        None
+    }
+
+    fn answer(&mut self, link: u64, a: crabitty_core::session::OverviewAnswer) {
+        // A link dropped meanwhile gets nothing.
+        if let Some(l) = self.links.get_mut(&link) {
+            l.answers.push(a);
+            l.waker.wake();
+        }
+    }
+}
+
+/// The overview's link to one daemon ([`SessionConnector::overview`]).
+pub struct OverviewHandle {
+    shared: Arc<OvShared>,
+    id: u64,
+}
+
+impl std::fmt::Debug for OverviewHandle {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("OverviewHandle")
+            .field("id", &self.id)
+            .finish_non_exhaustive()
+    }
+}
+
+impl OverviewHandle {
+    fn with<R>(&self, f: impl FnOnce(&mut OvState) -> R) -> R {
+        let r = f(&mut lock(&self.shared.st));
+        self.shared.cv.notify_all();
+        r
+    }
+}
+
+impl OverviewLink for OverviewHandle {
+    fn ask_tree(&mut self, dormant: bool) {
+        let id = self.id;
+        self.with(|st| {
+            if let Some(l) = st.links.get_mut(&id) {
+                l.tree = Some(dormant);
+            }
+        });
+    }
+
+    fn ask_peek(
+        &mut self,
+        session: crabitty_session_proto::ids::SessionId,
+        pane: crabitty_session_proto::ids::PaneId,
+    ) {
+        let id = self.id;
+        self.with(|st| {
+            if let Some(l) = st.links.get_mut(&id) {
+                l.peek = Some((session, pane));
+            }
+        });
+    }
+
+    fn take_answers(&mut self) -> Vec<crabitty_core::session::OverviewAnswer> {
+        let id = self.id;
+        let mut st = lock(&self.shared.st);
+        st.links
+            .get_mut(&id)
+            .map(|l| std::mem::take(&mut l.answers))
+            .unwrap_or_default()
+    }
+}
+
+impl Drop for OverviewHandle {
+    fn drop(&mut self) {
+        let id = self.id;
+        self.with(|st| {
+            st.links.remove(&id);
+            if st.links.is_empty() {
+                st.gone = true;
+            }
+        });
+    }
+}
+
+/// Why a tree or a peek failed, as the overview says it: the session
+/// picker's sentences for the same failures.
+fn overview_text(target: &OverviewTarget, e: &ClientError) -> String {
+    match (target, e) {
+        (OverviewTarget::Local, ClientError::Transport(TransportError::NotRunning)) => {
+            crabitty_core::session::OVERVIEW_NOT_RUNNING.to_owned()
+        }
+        (OverviewTarget::Account(owner), _) => crabitty_session_client::guest::refusal(owner),
+        _ => format!("Cannot list sessions: {}", text(e)),
+    }
+}
+
+/// Whether the connection is still worth using after `e`.
+fn overview_keeps(e: &ClientError) -> bool {
+    matches!(e, ClientError::Daemon { .. } | ClientError::Unsupported(_))
+}
+
+impl Connector {
+    /// A copy for a thread of its own, sharing the configuration, the
+    /// caches and the overview's connections.
+    fn overview_copy(&self) -> Connector {
+        Connector {
+            config: self.config.clone(),
+            launch: self.launch.clone(),
+            blobs: self.blobs.clone(),
+            endpoint: self.endpoint.clone(),
+            session_binary: self.session_binary.clone(),
+            share: self.share.clone(),
+            overviews: self.overviews.clone(),
+        }
+    }
+
+    /// [`SessionConnector::overview`]: a new link on the daemon's shared
+    /// connection, made (with its thread) when no link to it lives.
+    fn overview_link(
+        &self,
+        target: OverviewTarget,
+        waker: Arc<dyn Waker>,
+    ) -> Result<Box<dyn OverviewLink>, String> {
+        if let OverviewTarget::Ssh(a) = &target {
+            crabitty_session_transport::validate_alias(a)
+                .map_err(|e| format!("not an SSH alias: {e:?}"))?;
+            crabitty_core::instance::set_askpass_waker(waker.clone());
+        }
+        // Joined under the state's lock, so that the last link cannot end
+        // the connection between the look and the join.
+        let join = |shared: Arc<OvShared>, waker: Arc<dyn Waker>| {
+            let mut st = lock(&shared.st);
+            if st.gone {
+                return Err(waker);
+            }
+            st.next += 1;
+            let id = st.next;
+            st.links.insert(
+                id,
+                OvLink {
+                    tree: None,
+                    peek: None,
+                    answers: Vec::new(),
+                    waker,
+                },
+            );
+            drop(st);
+            Ok(Box::new(OverviewHandle { shared, id }) as Box<dyn OverviewLink>)
+        };
+        let mut all = lock(&self.overviews);
+        let live = all
+            .by_target
+            .get(&target)
+            .and_then(std::sync::Weak::upgrade);
+        let waker = match live.map(|s| join(s, waker.clone())) {
+            Some(Ok(link)) => return Ok(link),
+            Some(Err(w)) => w,
+            None => waker,
+        };
+        let s = Arc::new(OvShared::default());
+        let me = self.overview_copy();
+        let (t, run) = (target.clone(), s.clone());
+        std::thread::Builder::new()
+            .name("session-overview".into())
+            .spawn(move || me.overview_run(&t, &run))
+            .map_err(|e| e.to_string())?;
+        all.by_target.retain(|_, w| w.strong_count() > 0);
+        all.by_target.insert(target, Arc::downgrade(&s));
+        join(s, waker).map_err(|_| "the overview's connection ended".to_owned())
+    }
+
+    /// An unattached connection to `target`'s daemon; the local daemon is
+    /// never started for it.
+    fn overview_connection(&self, target: &OverviewTarget) -> Result<Connection, String> {
+        let dial = |d: Result<Arc<dyn Dialer>, String>| -> Result<Connection, String> {
+            Connection::dial(d?, self.hello(Purpose::Other), Timing::default())
+                .map(|c| self.prepared(c))
+                .map_err(|e| overview_text(target, &e))
+        };
+        match target {
+            OverviewTarget::Local => dial(self.dialer(None, false)),
+            OverviewTarget::Ssh(a) => dial(self.dialer(Some(a), false)),
+            OverviewTarget::Paired { sel, via, .. } => {
+                let (t, _) = self.paired_target(sel, *via)?;
+                dial(self.paired_dialer(t))
+            }
+            OverviewTarget::Account(owner) => self.guest_connection(owner),
+        }
+    }
+
+    /// The thread of one daemon's overview connection: connects on the
+    /// first request, carries the requests out one at a time within the
+    /// daemon's rates, and ends (closing the connection) when the last
+    /// link is dropped.
+    fn overview_run(&self, target: &OverviewTarget, shared: &OvShared) {
+        use crabitty_core::session::{OverviewAnswer, OverviewPeek, OverviewTree};
+        use crabitty_session_client::TreeAnswer;
+        let mut conn: Option<Connection> = None;
+        let mut last_tree: Option<Instant> = None;
+        let mut last_peek: Option<Instant> = None;
+        // A guest never sees dormant sessions.
+        let guest = matches!(target, OverviewTarget::Account(_));
+        loop {
+            let job = {
+                let mut st = lock(&shared.st);
+                loop {
+                    if st.gone {
+                        return;
+                    }
+                    if let Some(j) = st.take() {
+                        break j;
+                    }
+                    st = shared
+                        .cv
+                        .wait(st)
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                }
+            };
+            if conn.is_none() {
+                match self.overview_connection(target) {
+                    Ok(c) => conn = Some(c),
+                    Err(why) => {
+                        // Every request waiting now fails with it; the next
+                        // one connects again.
+                        let why = crabitty_core::notify::sanitize(&why, 256);
+                        let mut st = lock(&shared.st);
+                        let mut first = Some(job);
+                        while let Some(j) = first.take().or_else(|| st.take()) {
+                            let (link, a) = match j {
+                                OvJob::Tree(l, _) => (l, OverviewAnswer::Tree(Err(why.clone()))),
+                                OvJob::Peek(l, session, pane) => (
+                                    l,
+                                    OverviewAnswer::Peek {
+                                        session,
+                                        pane,
+                                        result: Err(why.clone()),
+                                    },
+                                ),
+                            };
+                            st.answer(link, a);
+                        }
+                        continue;
+                    }
+                }
+            }
+            let Some(c) = conn.as_mut() else {
+                continue;
+            };
+            let (link, answer, keep) = match job {
+                OvJob::Tree(link, dormant) => {
+                    pace(&mut last_tree, TREE_SPACING);
+                    let r = c.tree(dormant && !guest);
+                    let keep = r.as_ref().err().is_none_or(overview_keeps);
+                    let a = r
+                        .map(|t| match t {
+                            TreeAnswer::Tree(sessions, truncated) => OverviewTree::Tree {
+                                sessions,
+                                truncated,
+                            },
+                            TreeAnswer::Flat(list) => OverviewTree::Flat(list),
+                        })
+                        .map_err(|e| overview_text(target, &e));
+                    (link, OverviewAnswer::Tree(a), keep)
+                }
+                OvJob::Peek(link, session, pane) => {
+                    pace(&mut last_peek, PEEK_SPACING);
+                    let r = c.peek(session, pane);
+                    let keep = r.as_ref().err().is_none_or(overview_keeps);
+                    let result = match r {
+                        Ok(p) => crabitty_session_client::mirror::preview_terminal(
+                            &p.container,
+                            c.engine_config(),
+                            &crabitty_session_proto::Limits::default(),
+                        )
+                        .map(|terminal| OverviewPeek {
+                            cols: p.cols,
+                            rows: p.rows,
+                            terminal: Box::new(terminal),
+                        })
+                        .map_err(|e| format!("No preview: {e}")),
+                        Err(ClientError::Unsupported(_)) => {
+                            Err(crabitty_core::overview_model::NO_PREVIEW_OLDER.to_owned())
+                        }
+                        Err(ClientError::Daemon { message, .. }) => {
+                            Err(format!("No preview: {message}"))
+                        }
+                        Err(e) => Err(format!("No preview: {}", text(&e))),
+                    };
+                    (
+                        link,
+                        OverviewAnswer::Peek {
+                            session,
+                            pane,
+                            result: result.map_err(|e| crabitty_core::notify::sanitize(&e, 256)),
+                        },
+                        keep,
+                    )
+                }
+            };
+            if !keep {
+                conn = None;
+            }
+            lock(&shared.st).answer(link, answer);
+        }
+    }
+}
+
+/// Waits until `spacing` has passed since `last`, then marks now.
+fn pace(last: &mut Option<Instant>, spacing: Duration) {
+    if let Some(t) = *last {
+        let since = t.elapsed();
+        if since < spacing {
+            std::thread::sleep(spacing - since);
+        }
+    }
+    *last = Some(Instant::now());
+}
+
 impl SessionConnector for Connector {
     fn list(&self, host: Option<&str>) -> Result<Vec<SessionInfo>, String> {
         let mut conn = self.connection(host, false)?;
@@ -854,6 +1238,14 @@ impl SessionConnector for Connector {
         let mut conn = self.guest_connection(owner)?;
         conn.list(false)
             .map_err(|_| crabitty_session_client::guest::refusal(owner))
+    }
+
+    fn overview(
+        &self,
+        target: OverviewTarget,
+        waker: Arc<dyn Waker>,
+    ) -> Result<Box<dyn OverviewLink>, String> {
+        self.overview_link(target, waker)
     }
 
     fn kill_idle(
@@ -946,6 +1338,7 @@ impl SessionConnector for Connector {
             endpoint: self.endpoint.clone(),
             session_binary: self.session_binary.clone(),
             share: self.share.clone(),
+            overviews: self.overviews.clone(),
         };
         std::thread::Builder::new()
             .name("session-connect".into())
