@@ -437,16 +437,27 @@ pub const BUILTIN_ACTIONS: &[ActionSpec] = &[
         K::None,
         &["ctrl+shift+b"],
     ),
+    // Beside the focused pane, along its longer side.
     a(
         "restore_parked",
-        "Restore Parked Task Here",
+        "Restore Parked Task",
         C::Pane,
         K::Parked,
         &["ctrl+shift+j"],
     ),
+    // The same as `restore_parked`, kept for existing key bindings; not
+    // listed in the palette.
     a(
         "restore_parked_split",
-        "Restore Parked Task in a Split",
+        "Restore Parked Task Beside",
+        C::Pane,
+        K::Parked,
+        &[],
+    ),
+    // Swaps with the focused pane, which goes to the tray.
+    a(
+        "restore_parked_here",
+        "Restore Parked Task Here (Swap)",
         C::Pane,
         K::Parked,
         &[],
@@ -894,6 +905,8 @@ impl ActionRegistry {
                     Cow::Borrowed("Go to Last Tab"),
                 ),
                 ArgKind::Theme => {}
+                // An alias of `restore_parked`: one palette row is enough.
+                ArgKind::Parked if spec.id == "restore_parked_split" => {}
                 ArgKind::Parked => {
                     push(spec.id, Cow::Borrowed(spec.title));
                     if spec.id == "restore_parked" {
