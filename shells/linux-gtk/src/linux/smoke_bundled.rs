@@ -131,16 +131,25 @@ fn audit_log_text() -> String {
     let Some(data) = std::env::var_os("XDG_DATA_HOME") else {
         return String::new();
     };
-    let dir = Path::new(&data)
+    let data = Path::new(&data)
         .join(crabitty_brand::DIR_NAME)
         .join("plugins")
         .join(AUDIT)
-        .join("data")
-        .join("log");
+        .join("data");
+    // Every log folder of the plugin's data folder (the current log, an
+    // older one, one of a second process).
     let mut out = String::new();
-    if let Ok(rd) = std::fs::read_dir(dir) {
-        for e in rd.flatten() {
-            out.push_str(&std::fs::read_to_string(e.path()).unwrap_or_default());
+    let Ok(folders) = std::fs::read_dir(data) else {
+        return out;
+    };
+    for f in folders.flatten() {
+        if !f.file_name().to_string_lossy().starts_with("log") {
+            continue;
+        }
+        if let Ok(rd) = std::fs::read_dir(f.path()) {
+            for e in rd.flatten() {
+                out.push_str(&std::fs::read_to_string(e.path()).unwrap_or_default());
+            }
         }
     }
     out
