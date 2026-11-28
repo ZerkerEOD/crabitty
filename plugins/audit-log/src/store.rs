@@ -50,6 +50,57 @@ fn check_name(name: &str) -> io::Result<()> {
     }
 }
 
+/// Creates `dir` (and missing parents) as a private folder: 0700 on Unix,
+/// and tightens it when it exists with wider rights.
+pub fn private_dir(dir: &Path) -> io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        std::fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(dir)?;
+    }
+    #[cfg(not(unix))]
+    std::fs::create_dir_all(dir)?;
+    tighten(dir)
+}
+
+/// On Unix: a folder to 0700 and a file to 0600 when any group or other
+/// right is set (owner rights are left as they are). A symbolic link is
+/// left alone. Elsewhere nothing.
+pub fn tighten(path: &Path) -> io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let m = std::fs::symlink_metadata(path)?;
+        let ft = m.file_type();
+        if ft.is_symlink() {
+            return Ok(());
+        }
+        let mode = m.permissions().mode() & 0o7777;
+        let want = if ft.is_dir() { 0o700 } else { 0o600 };
+        if mode & 0o077 != 0 || mode & 0o7000 != 0 {
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(want))?;
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = path;
+    Ok(())
+}
+
+/// A file for appending, created 0600 on Unix.
+fn open_append(path: &Path) -> io::Result<File> {
+    let mut o = OpenOptions::new();
+    o.create(true).append(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        o.mode(0o600);
+    }
+    o.open(path)
+}
+
 /// A real directory.
 #[derive(Debug)]
 pub struct DirStore {
@@ -58,10 +109,18 @@ pub struct DirStore {
 }
 
 impl DirStore {
-    /// Over `dir`, created when missing.
+    /// Over `dir`, created when missing. On Unix the folder is private
+    /// (0700) and so is every file in it (0600): existing ones are
+    /// tightened here.
     pub fn new(dir: impl Into<PathBuf>) -> io::Result<Self> {
         let dir = dir.into();
-        std::fs::create_dir_all(&dir)?;
+        private_dir(&dir)?;
+        for e in std::fs::read_dir(&dir)? {
+            let e = e?;
+            if e.file_type()?.is_file() {
+                tighten(&e.path())?;
+            }
+        }
         Ok(Self { dir, open: None })
     }
 
@@ -84,10 +143,7 @@ impl DirStore {
     fn file(&mut self, name: &str) -> io::Result<&mut File> {
         check_name(name)?;
         if self.open.as_ref().is_none_or(|(n, _)| n != name) {
-            let f = OpenOptions::new()
-                .create(true)
-                .append(true)
-                .open(self.dir.join(name))?;
+            let f = open_append(&self.dir.join(name))?;
             self.open = Some((name.to_owned(), f));
         }
         match &mut self.open {
