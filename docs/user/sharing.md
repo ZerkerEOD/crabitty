@@ -193,6 +193,10 @@ The daemon's access log ([Security notes](security.md#the-access-log)) records:
   the session ended, or the daemon stopped;
 - a listed account asking for something it may not have, such as a session outside its list,
   at most once a minute per connection with a count;
+- another account's overview showing the screen of one of your panes, with its account, the
+  session and the pane: one record when it starts looking at a pane, and at most one a minute
+  while it keeps looking (looking at a pane is not attaching to it, so it adds nobody to the
+  list of who is there);
 - connections from accounts that are not listed, as one summary a minute at most with the
   accounts that tried most often.
 
