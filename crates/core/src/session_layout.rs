@@ -1871,15 +1871,6 @@ impl SessionLayout {
         }
     }
 
-    /// The last Ctrl+Z park as (parked pane, its replacement), for a park
-    /// that started a replacement only; kept for existing callers. Prefer
-    /// [`undo_parked`](Self::undo_parked) and
-    /// [`undo_replacement`](Self::undo_replacement).
-    #[must_use]
-    pub fn undo_slot(&self) -> Option<(PaneId, PaneId)> {
-        self.undo_parked().zip(self.undo_replacement())
-    }
-
     /// Clears one parked task's unseen marker (a desktop notification about
     /// it was clicked; background-tasks 4.3). Returns whether it changed.
     pub fn mark_card_seen(&mut self, pane: PaneId) -> bool {
@@ -4977,7 +4968,6 @@ mod tests {
         let r = park(&mut l, p1, ParkReason::CtrlZ);
         assert_eq!(l.undo_parked(), Some(p1));
         assert_eq!(l.undo_replacement(), Some(r));
-        assert_eq!(l.undo_slot(), Some((p1, r)));
         let fx = l
             .apply(&Intent::UndoPark { pane: wp(p1) }, &ctx(80, 24))
             .unwrap();
@@ -5016,7 +5006,6 @@ mod tests {
         assert!(fx.iter().all(|e| !matches!(e, Effect::Spawn { .. })));
         assert_eq!(l.undo_parked(), Some(p2));
         assert_eq!(l.undo_replacement(), None);
-        assert_eq!(l.undo_slot(), None);
         l.apply(
             &Intent::DragDivider {
                 tab: wt(tab),

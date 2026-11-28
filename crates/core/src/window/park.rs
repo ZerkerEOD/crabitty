@@ -15,7 +15,7 @@ use crabitty_session_proto::intent::{
 };
 use crabitty_vt_core::Screen;
 use crabitty_vt_core::grid::PromptKind;
-use crabitty_vt_core::input::{Key, KeyEvent, Modifiers, MouseButton, MouseTracking};
+use crabitty_vt_core::input::{Key, KeyEvent, KeyEventKind, Modifiers, MouseButton, MouseTracking};
 
 use super::actions::intent_text;
 use super::model::{spawned, wp};
@@ -25,7 +25,7 @@ use crate::chrome::{ChromeColors, px};
 use crate::input::{MouseInput, MouseInputKind};
 use crate::instance::PaneRequest;
 use crate::jobs::{JobState, TypingFacts};
-use crate::layout::{Axis, LayoutError, PaneId, Rect, TabId};
+use crate::layout::{PaneId, Rect, TabId};
 use crate::notify::Trigger;
 use crate::palette::PaletteMode;
 use crate::park::{
@@ -36,15 +36,38 @@ use crate::profile::is_wsl;
 use crate::tray::{TaskView, TrayHit, TrayLayout, TrayView, band_height, tray_items};
 use crate::{ConfirmRequest, Host, MenuItem, PointerShape, PromptId};
 
-/// Where a restored pane goes (spec 5).
+/// Where a restored pane goes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum RestoreTarget {
-    /// Into the focused pane's place.
+    /// Beside the focused pane, along its longer side; when there is no
+    /// room, a new tab (the layout decides).
+    Beside,
+    /// Into the focused pane's place; that pane goes to the tray.
     Here,
-    /// As a split right of the focused pane.
-    Split,
     /// As a new tab.
     Tab,
+}
+
+/// The intent that restores `parked` to `target`.
+pub(super) fn restore_intent(parked: PaneId, target: RestoreTarget) -> Intent {
+    Intent::RestoreParked {
+        selector: WireSelector::Pane(wp(parked)),
+        how: match target {
+            RestoreTarget::Beside => RestoreHow::Split,
+            RestoreTarget::Here => RestoreHow::Replace,
+            RestoreTarget::Tab => RestoreHow::Tab,
+        },
+    }
+}
+
+/// What a park did: the pane that went to the tray and, when it was the
+/// last pane of its tab, the shell started in its place. A session
+/// window knows neither until the daemon's document arrives; it reports
+/// the pane it asked to park.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Parked {
+    pub pane: PaneId,
+    pub repl: Option<PaneId>,
 }
 
 /// Rows the panes keep at least before the expanded band collapses, and
@@ -65,9 +88,10 @@ pub(super) struct TrayUi {
     pub hover: Option<TrayHit>,
     /// What a left press started on.
     pub pressed: Option<TrayHit>,
-    /// The last Ctrl+Z that parked: when, the parked pane, its
-    /// replacement (spec 8, double press).
-    pub ctrl_z: Option<(Instant, PaneId, PaneId)>,
+    /// The last Ctrl+Z that parked: when, the parked pane, and the pane
+    /// that had the focus right after the park (`None` in a session
+    /// window, where the daemon decides).
+    pub ctrl_z: Option<(Instant, PaneId, Option<PaneId>)>,
     /// When the elapsed times are redrawn next.
     pub tick: Option<Instant>,
 }
@@ -302,13 +326,14 @@ impl TerminalWindow {
         task
     }
 
-    /// `park_pane` (spec 3): the focused pane goes into the tray and a new
-    /// shell of its profile takes its place. Returns the replacement, or
-    /// `None` when parking was refused (the banner says why).
+    /// `park_pane`: the focused pane goes into the tray; its neighbours
+    /// take its space, or a new shell of its profile takes its place when
+    /// it is the last pane of its tab. Returns what was parked, or `None`
+    /// when parking was refused (the banner says why).
     pub(super) fn park_focused(
         &mut self,
         host: &mut dyn Host,
-    ) -> Result<Option<PaneId>, ActionError> {
+    ) -> Result<Option<Parked>, ActionError> {
         self.park_with(host, ParkReason::User)
     }
 
@@ -317,20 +342,26 @@ impl TerminalWindow {
         &mut self,
         host: &mut dyn Host,
         reason: ParkReason,
-    ) -> Result<Option<PaneId>, ActionError> {
+    ) -> Result<Option<Parked>, ActionError> {
         let id = self.focused_pane();
         if self.is_session() {
-            // The daemon parks and starts the replacement (remote-sessions
-            // 5.7); the tray follows its next document.
+            // The daemon parks (remote-sessions 5.7); the tray follows its
+            // next document. A window that may not park (an adopted tmux
+            // session, a read-only attachment) asks nothing.
+            if !self.can_park() {
+                return Ok(None);
+            }
             let park = Intent::Park {
                 pane: wp(id),
                 reason,
             };
             self.session_intent(park, Instant::now());
-            if self.can_park() {
-                self.first_park_hint();
-            }
-            return Ok(None);
+            self.first_park_hint();
+            host.request_redraw();
+            return Ok(Some(Parked {
+                pane: id,
+                repl: None,
+            }));
         }
         if self.tray.is_full() {
             self.show_banner(TrayError::Full.to_string(), BannerKind::Warning);
@@ -348,6 +379,7 @@ impl TerminalWindow {
         if !self.model.active_tab().tree().is_single() {
             return Ok(self.park_closing_slot(host, id, reason));
         }
+        // The last pane of its tab: a new shell takes its place.
         let profile = self.state(id).profile.clone();
         let (profile, config) = self.profile_config(profile.as_deref())?;
         // The replacement's size: the parked pane's rectangle once the
@@ -415,28 +447,24 @@ impl TerminalWindow {
             ));
         };
         self.insert_pane(new, pane, &req);
-        self.adopt_task(&task, now);
-        self.leave_view(id);
-        if self.focused {
-            self.send_focus(id, false);
-            self.send_focus(new, true);
-        }
-        self.reset_blink(host);
-        self.first_park_hint();
-        self.chrome_update(host);
-        Ok(Some(new))
+        self.after_park(host, &task, now);
+        Ok(Some(Parked {
+            pane: id,
+            repl: Some(new),
+        }))
     }
 
     /// Parks `id`, a pane of a tab of several: the layout closes its slot
-    /// and starts nothing; the pane focused before it takes the focus.
-    /// Returns that pane, or `None` when the layout refused (the banner
-    /// says why).
+    /// and starts nothing; the neighbours take its space and the pane
+    /// focused before it takes the focus. The caller checked the tray's
+    /// room and the pane's program. `None` when the layout refused (the
+    /// banner says why).
     fn park_closing_slot(
         &mut self,
         host: &mut dyn Host,
         id: PaneId,
         reason: ParkReason,
-    ) -> Option<PaneId> {
+    ) -> Option<Parked> {
         let now = Instant::now();
         let tab = self.active_tab();
         let task = self.new_task(id, tab, now);
@@ -449,8 +477,21 @@ impl TerminalWindow {
             host.request_redraw();
             return None;
         }
+        self.after_park(host, &task, now);
+        Some(Parked {
+            pane: id,
+            repl: None,
+        })
+    }
+
+    /// What follows a park in a local window, whichever pane took the
+    /// focus: the card gets the window's facts, the parked pane leaves the
+    /// view, focus reports move to the pane focused now, the blink
+    /// restarts, the first park says how to come back, the chrome follows.
+    fn after_park(&mut self, host: &mut dyn Host, task: &ParkedTask, now: Instant) {
+        let id = task.pane;
         let next = self.focused_pane();
-        self.adopt_task(&task, now);
+        self.adopt_task(task, now);
         self.leave_view(id);
         if self.focused {
             self.send_focus(id, false);
@@ -459,7 +500,6 @@ impl TerminalWindow {
         self.reset_blink(host);
         self.first_park_hint();
         self.chrome_update(host);
-        Some(next)
     }
 
     /// Whether `park_pane` can work in this window now: the tray has room,
@@ -490,8 +530,13 @@ impl TerminalWindow {
             .ok()
             .and_then(|a| self.keymap.chord_for(&a))
             .map_or_else(
-                || "Click its card in the tray to bring it back.".to_owned(),
-                |c| format!("Press {c} or click its card to bring it back."),
+                || {
+                    "Click its card in the tray to bring it back beside the focused pane."
+                        .to_owned()
+                },
+                |c| {
+                    format!("Press {c} or click its card to bring it back beside the focused pane.")
+                },
             )
     }
 
@@ -540,8 +585,11 @@ impl TerminalWindow {
         }
     }
 
-    /// `restore_parked`, `restore_parked_split`, `restore_parked_tab`
-    /// (spec 5).
+    /// `restore_parked` (and its alias `restore_parked_split`),
+    /// `restore_parked_here`, `restore_parked_tab`.
+    ///
+    /// A session window only sends the intent: the daemon restores, and the
+    /// tray, the pane states and the focus follow its next document.
     pub(super) fn restore_parked(
         &mut self,
         host: &mut dyn Host,
@@ -551,56 +599,36 @@ impl TerminalWindow {
         let Some(parked) = self.resolve_task(host, sel)? else {
             return Ok(());
         };
+        if self.is_session() {
+            self.session_intent(restore_intent(parked, target), Instant::now());
+            host.request_redraw();
+            return Ok(());
+        }
         match target {
             RestoreTarget::Here => {
                 let place = self.focused_pane();
                 self.swap_in(host, parked, place);
             }
-            RestoreTarget::Split => {
-                // The minimum size is the window's, in pixels (`model`).
-                let bounds = self.content_bounds_for(self.tray.len() - 1);
-                let params = self.layout_params();
-                let at = self.focused_pane();
-                let mut probe = self.model.active_tab().tree().clone();
-                match probe.split(at, Axis::Horizontal, parked, bounds, &params) {
-                    Ok(()) => {}
-                    Err(LayoutError::TooSmall) => {
-                        self.show_banner(LayoutError::TooSmall.to_string(), BannerKind::Warning);
-                        host.request_redraw();
-                        return Ok(());
-                    }
-                    Err(_) => {
-                        return Err(ActionError::Unavailable("the focused pane cannot split"));
-                    }
-                }
-                let restore = Intent::RestoreParked {
-                    selector: WireSelector::Pane(wp(parked)),
-                    how: RestoreHow::Split,
-                };
-                // The layout picks the side in the window's pixels.
-                if let Err(e) = self.apply_intent_in(&restore, Instant::now()) {
-                    self.show_banner(intent_text(&e), BannerKind::Warning);
-                    host.request_redraw();
-                    return Ok(());
-                }
-                self.focus_changed(host, at, parked);
-            }
-            RestoreTarget::Tab => {
+            RestoreTarget::Beside | RestoreTarget::Tab => {
                 let now = Instant::now();
                 let old = self.focused_pane();
                 let old_tab = self.active_tab();
-                // The model places and selects the tab
-                // (`tabs.new_tab_position`).
-                let restore = Intent::RestoreParked {
-                    selector: WireSelector::Pane(wp(parked)),
-                    how: RestoreHow::Tab,
-                };
-                if let Err(e) = self.apply_intent(&restore, now) {
+                // Beside: the layout picks the side, the other side, then a
+                // new tab, in the window's pixels and with the area the
+                // panes have once the card has left the tray. A new tab is
+                // placed and selected by `tabs.new_tab_position`.
+                let bounds = self.content_bounds_for(self.tray.len().saturating_sub(1));
+                let restore = restore_intent(parked, target);
+                if let Err(e) = self.apply_intent_within(&restore, now, bounds) {
                     self.show_banner(intent_text(&e), BannerKind::Warning);
                     host.request_redraw();
                     return Ok(());
                 }
-                self.tab_shown(host, old, old_tab, now);
+                if self.active_tab() == old_tab {
+                    self.focus_changed(host, old, parked);
+                } else {
+                    self.tab_shown(host, old, old_tab, now);
+                }
             }
         }
         if let Some(st) = self.panes.get_mut(&parked) {
@@ -630,10 +658,7 @@ impl TerminalWindow {
         if !self.model.is_parked(parked) || place != self.focused_pane() {
             return;
         }
-        let restore = Intent::RestoreParked {
-            selector: WireSelector::Pane(wp(parked)),
-            how: RestoreHow::Replace,
-        };
+        let restore = restore_intent(parked, RestoreTarget::Here);
         if self.apply_intent(&restore, now).is_err() {
             return;
         }
@@ -743,10 +768,20 @@ impl TerminalWindow {
         Ok(())
     }
 
-    /// Ends a parked pane now.
+    /// Ends a parked pane now. A session window only asks the daemon; the
+    /// pane's state goes when the daemon's next document no longer names
+    /// it.
     pub(super) fn dismiss_now(&mut self, host: &mut dyn Host, id: PaneId) {
+        if !self.model.is_parked(id) {
+            return;
+        }
         let dismiss = Intent::DismissParked { pane: wp(id) };
-        if !self.model.is_parked(id) || self.apply_intent(&dismiss, Instant::now()).is_err() {
+        if self.is_session() {
+            self.session_intent(dismiss, Instant::now());
+            host.request_redraw();
+            return;
+        }
+        if self.apply_intent(&dismiss, Instant::now()).is_err() {
             return;
         }
         if let Some(st) = self.panes.remove(&id) {
@@ -1026,9 +1061,11 @@ impl TerminalWindow {
 
     // ---------------------------------------------------------- Ctrl+Z
 
-    /// Ctrl+Z on a running command (spec 8, on by default). Returns whether the key was consumed
-    /// (the pane was parked); `false` passes it on to the focused pane,
-    /// which after an undo is the restored one.
+    /// Ctrl+Z on a running command (on by default). Returns whether the
+    /// key was consumed: the pane was parked (or, in a session window, the
+    /// daemon was asked to park it), or it was the second press, which
+    /// undoes the park and sends the Ctrl+Z to the parked pane itself.
+    /// `false` passes it on to the focused pane.
     pub(super) fn ctrl_z(&mut self, host: &mut dyn Host, ev: &KeyEvent) -> bool {
         let key = ev.base_layout.map(Key::Char).unwrap_or(ev.key);
         if ev.mods != Modifiers::CTRL || !matches!(key, Key::Char('z' | 'Z')) {
@@ -1036,10 +1073,15 @@ impl TerminalWindow {
         }
         let id = self.focused_pane();
         let now = Instant::now();
-        let double = self.tray_ui.ctrl_z.is_some_and(|(at, parked, repl)| {
-            repl == id
-                && self.tray.contains(parked)
-                && now.saturating_duration_since(at) < CTRL_Z_DOUBLE
+        // In a local window the focus must still be where the park left
+        // it; in a session window the daemon decides whether the undo
+        // still applies.
+        let double = self.tray_ui.ctrl_z.is_some_and(|(at, parked, after)| {
+            now.saturating_duration_since(at) < CTRL_Z_DOUBLE
+                && match after {
+                    Some(f) => f == id && self.tray.contains(parked),
+                    None => self.is_session(),
+                }
         });
         let st = self.state(id);
         let modes = st.pane.lock().input_modes();
@@ -1062,44 +1104,94 @@ impl TerminalWindow {
                 false
             }
             CtrlZ::Park => match self.park_with(host, ParkReason::CtrlZ) {
-                Ok(Some(new)) => {
-                    self.tray_ui.ctrl_z = Some((now, id, new));
+                Ok(Some(p)) => {
+                    // A replacement shell has the focus; else the pane
+                    // focused before the parked one.
+                    let after =
+                        (!self.is_session()).then(|| p.repl.unwrap_or_else(|| self.focused_pane()));
+                    self.tray_ui.ctrl_z = Some((now, p.pane, after));
                     true
                 }
                 _ => false,
             },
             CtrlZ::Undo => {
-                if let Some((_, parked, repl)) = self.tray_ui.ctrl_z.take() {
-                    self.undo_park(host, parked, repl, now);
+                if let Some((_, parked, _)) = self.tray_ui.ctrl_z.take() {
+                    self.undo_park(host, parked, now);
                 }
-                false
+                true
             }
         }
     }
 
-    /// The second Ctrl+Z (spec 8): the parked pane comes back and its
-    /// replacement closes, with the daemon's `UndoPark` (a closed slot is
-    /// put back instead). When the model no longer holds that undo slot
-    /// (an earlier copy of the model was put back, for instance), the two
-    /// are swapped as a restore in place does.
-    fn undo_park(&mut self, host: &mut dyn Host, parked: PaneId, repl: PaneId, now: Instant) {
-        if self
-            .apply_intent(&Intent::UndoPark { pane: wp(parked) }, now)
-            .is_ok()
-        {
-            if self.model.index_of_pane(repl).is_some() {
-                // A closed slot came back: `repl` is the neighbour that
-                // had the focus, and it stays.
-                if let Some(st) = self.panes.get_mut(&parked) {
-                    st.last_drawn = None;
-                }
-                self.focus_changed(host, repl, parked);
-            } else {
-                self.swapped(host, parked, repl, now);
-            }
-        } else {
-            self.swap_in(host, parked, repl);
+    /// The second Ctrl+Z: `UndoPark` for `parked`, then the Ctrl+Z goes to
+    /// `parked` (the classic suspend). A replaced pane's shell ends; a
+    /// closed slot comes back and its neighbours stay. An undo that cannot
+    /// be made changes nothing and passes the key to no program. A session
+    /// window sends the intent; the Ctrl+Z follows the daemon's answer
+    /// (`session`).
+    fn undo_park(&mut self, host: &mut dyn Host, parked: PaneId, now: Instant) {
+        if self.is_session() {
+            self.session_undo_park(parked, now);
+            host.request_redraw();
+            return;
         }
+        if self.model.layout().undo_parked() != Some(parked) {
+            self.nothing_to_undo(host);
+            return;
+        }
+        let before = self.focused_pane();
+        let fx = match self.apply_intent(&Intent::UndoPark { pane: wp(parked) }, now) {
+            Ok(fx) => fx,
+            Err(_) => {
+                self.nothing_to_undo(host);
+                return;
+            }
+        };
+        // A replacement shell ends; nothing else does.
+        for p in super::model::ended(&fx) {
+            self.leave_view(p);
+            if let Some(st) = self.panes.remove(&p) {
+                st.pane.terminate();
+            }
+            self.forget_pane(p);
+        }
+        if let Some(st) = self.panes.get_mut(&parked) {
+            st.last_drawn = None;
+        }
+        let after = self.focused_pane();
+        self.focus_changed(host, before, after);
+        self.chrome_update(host);
+        self.suspend_parked(parked);
+        self.after_typing(host);
+    }
+
+    /// Writes Ctrl+Z to `pane`, encoded with that pane's own key modes:
+    /// the suspend an undone Ctrl+Z park gives its program.
+    pub(super) fn suspend_parked(&self, pane: PaneId) {
+        let Some(st) = self.panes.get(&pane) else {
+            return;
+        };
+        let ev = KeyEvent {
+            key: Key::Char('z'),
+            mods: Modifiers::CTRL,
+            kind: KeyEventKind::Press,
+            shifted: None,
+            base_layout: None,
+            text: String::new(),
+        };
+        let mut out = Vec::new();
+        if st.with_term(|t| t.encode_key(&ev, &mut out)) && !out.is_empty() {
+            st.write(out);
+        }
+    }
+
+    /// The second Ctrl+Z found nothing to undo; the key goes nowhere.
+    pub(super) fn nothing_to_undo(&mut self, host: &mut dyn Host) {
+        self.show_banner(
+            "Nothing to undo. Click a card in the tray to bring a parked pane back.".into(),
+            BannerKind::Warning,
+        );
+        host.request_redraw();
     }
 
     // ----------------------------------------------------------- pointer
@@ -1149,8 +1241,8 @@ impl TerminalWindow {
                 if let TrayHit::Card(id) | TrayHit::Close(id) = hit {
                     let k = id.0;
                     let items = vec![
-                        menu_item("Restore Here", format!("restore_parked:id={k}")),
-                        menu_item("Restore in a Split", format!("restore_parked_split:id={k}")),
+                        menu_item("Restore Beside", format!("restore_parked:id={k}")),
+                        menu_item("Restore Here (Swap)", format!("restore_parked_here:id={k}")),
                         menu_item("Restore in a New Tab", format!("restore_parked_tab:id={k}")),
                         MenuItem::Separator,
                         menu_item("Dismiss", format!("dismiss_parked:id={k}")),
@@ -1175,7 +1267,7 @@ impl TerminalWindow {
                 Ok(())
             }
             TrayHit::Card(id) => {
-                self.restore_parked(host, TaskSelector::Id(id.0), RestoreTarget::Here)
+                self.restore_parked(host, TaskSelector::Id(id.0), RestoreTarget::Beside)
             }
             TrayHit::Close(id) => self.dismiss_parked(host, TaskSelector::Id(id.0)),
             TrayHit::Band | TrayHit::None => Ok(()),
@@ -1188,8 +1280,8 @@ impl TerminalWindow {
 
     // ---------------------------------------------------- palette rows
 
-    /// The parked picker's rows (spec 5): restore here, in a split, in a
-    /// new tab, dismiss, per task.
+    /// The parked picker's rows: restore beside, here (a swap), in a new
+    /// tab, dismiss, per task.
     pub(super) fn parked_entries(&self) -> Vec<Entry> {
         let now = Instant::now();
         let mut out = Vec::new();
@@ -1197,8 +1289,11 @@ impl TerminalWindow {
             let k = t.pane.0;
             let status = t.status(now);
             for (id, verb) in [
-                ("restore_parked", "Restore here"),
-                ("restore_parked_split", "Restore in a split"),
+                ("restore_parked", "Restore beside"),
+                (
+                    "restore_parked_here",
+                    "Restore here, swapping with this pane",
+                ),
                 ("restore_parked_tab", "Restore in a new tab"),
                 ("dismiss_parked", "Unpark and close"),
             ] {
