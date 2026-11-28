@@ -19,6 +19,11 @@
 //! - [`describe`]: every record kind and gap reason in plain words.
 //! - [`pager`]: the record list a page at a time, one row per app run.
 //! - [`service`]: the RPC side and the UI.
+//! - [`index`]: the rebuildable index beside each chain.
+//! - [`query`]: search, timelines, details with proof, output pages.
+//! - [`reader`]: the thread that answers questions off the main loop.
+//! - [`proto`]: the `audit` protocol and serving it.
+//! - [`remote`]: reading this log, the session service's and hosts'.
 
 #![forbid(unsafe_code)]
 
@@ -29,12 +34,17 @@ pub mod describe;
 pub mod folder;
 #[doc(hidden)]
 pub mod fuzz;
+pub mod index;
 pub mod keys;
 pub mod log;
 pub mod pager;
+pub mod proto;
+pub mod query;
+pub mod reader;
 pub mod record;
 pub mod recorder;
 pub mod redact;
+pub mod remote;
 pub mod runinfo;
 pub mod service;
 pub mod settings;

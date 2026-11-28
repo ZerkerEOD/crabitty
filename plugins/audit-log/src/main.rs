@@ -114,6 +114,9 @@ fn serve() -> ExitCode {
                 args,
             }) => {
                 let resp = svc.handle(&mut conn, &name, &args);
+                // The reader thread keeps the index of this log up to date
+                // while idle.
+                svc.audit_grew();
                 if conn.reply(channel, &resp).is_err() {
                     svc.close_without_host();
                     return ExitCode::SUCCESS;

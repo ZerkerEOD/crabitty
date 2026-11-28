@@ -1,0 +1,726 @@
+//! The `audit` channel in-process: the serving side behind the service's
+//! channel exports (who may read, `access` records, the limits, malformed
+//! requests), and the reading side against a server that lies.
+
+mod common;
+
+use std::collections::BTreeMap;
+use std::time::{Duration, Instant};
+
+use crabitty_plugin_audit_log::proto::{
+    self, Code, HelloInfo, MAX_ANSWER, Reply, Request, WireDetails,
+};
+use crabitty_plugin_audit_log::query::{Filter, Hits, ProofState};
+use crabitty_plugin_audit_log::record::Record;
+use crabitty_plugin_audit_log::remote::{QueryApi, SourceState};
+use crabitty_plugin_audit_log::service::{Host, Service};
+use crabitty_plugin_audit_log::wit::{self, Event};
+use crabitty_plugin_rpc::api::WitError;
+use crabitty_plugin_rpc::remote::{
+    ChannelEvent, ChannelOpened, ChannelPeer, ClientRole, CloseReason, names,
+};
+use crabitty_plugin_rpc::value::{Bytes, Value};
+
+/// A host that remembers what the plugin sent and closed.
+#[derive(Default)]
+struct Fake {
+    secrets: BTreeMap<String, String>,
+    sent: Vec<(u64, Vec<u8>)>,
+    closed: Vec<u64>,
+    timers: BTreeMap<u64, u32>,
+    next_timer: u64,
+    /// Sends refused `limited` before one goes through.
+    limited: usize,
+    next_chan: u64,
+    opened_hosts: Vec<Option<String>>,
+    close_detail: Option<String>,
+}
+
+impl Fake {
+    fn fast_timer(&self) -> Option<u64> {
+        self.timers
+            .iter()
+            .find(|(_, d)| **d == 100)
+            .map(|(id, _)| *id)
+    }
+
+    /// The messages sent on `chan`, decoded.
+    fn replies(&self, chan: u64) -> Vec<(u32, Reply)> {
+        self.sent
+            .iter()
+            .filter(|(c, _)| *c == chan)
+            .map(|(_, b)| proto::decode_reply(b).expect("a valid answer"))
+            .collect()
+    }
+}
+
+impl Host for Fake {
+    fn call(&mut self, name: &str, args: &[u8]) -> Result<Vec<u8>, String> {
+        let ok = || Ok::<(), WitError>(()).to_bytes();
+        Ok(match name {
+            "secrets.get" => {
+                let n = String::from_bytes(args).unwrap();
+                Ok::<Option<String>, WitError>(self.secrets.get(&n).cloned()).to_bytes()
+            }
+            "secrets.set" => {
+                let (n, v) = <(String, String)>::from_bytes(args).unwrap();
+                self.secrets.insert(n, v);
+                ok()
+            }
+            "settings.get-all" => {
+                let mut w = vec![0u8];
+                wit::encode_key_values(&[], &mut w);
+                w
+            }
+            "timers.start" => {
+                let (d, _) = <(u32, bool)>::from_bytes(args).unwrap();
+                self.next_timer += 1;
+                self.timers.insert(self.next_timer, d);
+                Ok::<u64, WitError>(self.next_timer).to_bytes()
+            }
+            "timers.cancel" => {
+                let (id,) = <(u64,)>::from_bytes(args).unwrap();
+                self.timers.remove(&id);
+                Vec::new()
+            }
+            n if n == names::CHANNELS_SEND => {
+                let (c, Bytes(b)) = <(u64, Bytes)>::from_bytes(args).unwrap();
+                assert!(b.len() <= 64 << 10, "a channel message is at most 64 KiB");
+                if self.limited > 0 {
+                    self.limited -= 1;
+                    return Ok(Err::<(), WitError>(WitError::Limited).to_bytes());
+                }
+                self.sent.push((c, b));
+                ok()
+            }
+            n if n == names::CHANNELS_CLOSE => {
+                let (c,) = <(u64,)>::from_bytes(args).unwrap();
+                self.closed.push(c);
+                Vec::new()
+            }
+            "channels3.open-host" => {
+                let (h, _, _) = <(Option<String>, String, String)>::from_bytes(args).unwrap();
+                self.opened_hosts.push(h);
+                self.next_chan += 1;
+                Ok::<u64, WitError>(700 + self.next_chan).to_bytes()
+            }
+            "channels3.close-detail" => self.close_detail.take().to_bytes(),
+            "log.write" => Vec::new(),
+            _ => ok(),
+        })
+    }
+}
+
+const CHAN: u64 = 41;
+
+/// An activated service over `dir` with `n` logged commands (long lines
+/// when `long`).
+fn service(tag: &str, n: u64, long: bool) -> (Service, Fake, std::path::PathBuf) {
+    let dir = common::temp_dir(tag);
+    let mut host = Fake::default();
+    let mut svc = Service::new(&dir);
+    svc.handle(&mut host, "guest.activate", &common::activation());
+    let events: Vec<Event> = (0..n)
+        .map(|i| {
+            let line = if long {
+                format!("echo {i} {}", "lorem ipsum ".repeat(250))
+            } else {
+                format!("make target-{i}")
+            };
+            Event::CommandFinished(wit::Command {
+                pane: 1 + i % 3,
+                command_line: Some(line),
+                started: Some(common::T0 + i * 10),
+                finished: common::T0 + i * 10 + 5,
+                exit_code: Some(0),
+                ..Default::default()
+            })
+        })
+        .collect();
+    for chunk in events.chunks(100) {
+        svc.handle(&mut host, "guest.on-events", &wit::encode_batch(chunk));
+    }
+    (svc, host, dir)
+}
+
+fn peer(svc: &mut Service, host: &mut Fake, chan: u64, admin: bool) {
+    svc.handle(
+        host,
+        names::ON_CHANNEL_PEER,
+        &(ChannelPeer { chan, admin },).to_bytes(),
+    );
+}
+
+fn event(svc: &mut Service, host: &mut Fake, e: ChannelEvent) {
+    svc.handle(host, names::ON_CHANNEL, &(e,).to_bytes());
+}
+
+fn open(svc: &mut Service, host: &mut Fake, chan: u64, role: ClientRole) {
+    event(
+        svc,
+        host,
+        ChannelEvent::Opened(ChannelOpened {
+            chan,
+            client: 9,
+            role,
+            name: "audit".into(),
+        }),
+    );
+}
+
+fn ask(svc: &mut Service, host: &mut Fake, chan: u64, id: u32, req: &Request) {
+    event(
+        svc,
+        host,
+        ChannelEvent::Data(chan, proto::encode_request(id, req)),
+    );
+}
+
+/// Ticks the fast timer until `done` (at most 20 s).
+fn pump(svc: &mut Service, host: &mut Fake, done: impl Fn(&Fake) -> bool) {
+    let until = Instant::now() + Duration::from_secs(20);
+    while !done(host) {
+        assert!(Instant::now() < until, "no answer in time");
+        if let Some(t) = host.fast_timer() {
+            svc.handle(host, "guest.on-timer", &t.to_bytes());
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+fn access(dir: &std::path::Path) -> Vec<Record> {
+    common::chain_records(&dir.join("log2"))
+        .into_iter()
+        .filter(|r| r.kind == "access")
+        .collect()
+}
+
+fn search(limit: u32) -> Request {
+    Request::Search {
+        filter: Filter::default(),
+        cursor: None,
+        limit,
+    }
+}
+
+#[test]
+fn non_admin_peer_refused() {
+    let (mut svc, mut host, dir) = service("ch-nonadmin", 3, false);
+    peer(&mut svc, &mut host, CHAN, false);
+    open(&mut svc, &mut host, CHAN, ClientRole::ReadWrite);
+    let r = host.replies(CHAN);
+    assert_eq!(r.len(), 1);
+    match &r[0].1 {
+        Reply::Error(Code::Refused, s) => {
+            assert!(
+                s.starts_with("Only an administrator connection can read the audit log of "),
+                "{s}"
+            );
+        }
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(host.closed, vec![CHAN]);
+    // A read-only admin is refused too (the host's `readonly = "deny"`
+    // already keeps it away).
+    peer(&mut svc, &mut host, CHAN + 1, true);
+    open(&mut svc, &mut host, CHAN + 1, ClientRole::ReadOnly);
+    assert_eq!(host.closed, vec![CHAN, CHAN + 1]);
+    // Its requests are never answered.
+    ask(&mut svc, &mut host, CHAN, 1, &search(5));
+    assert_eq!(host.replies(CHAN).len(), 1);
+    svc.handle(&mut host, "guest.deactivate", &[]);
+    let a = access(&dir);
+    assert_eq!(a.len(), 4);
+    assert_eq!(a[0].str("peer"), Some("not-admin"));
+    assert_eq!(a[1].str("ended"), Some("refused"));
+}
+
+#[test]
+fn no_peer_call_means_refused() {
+    let (mut svc, mut host, dir) = service("ch-nopeer", 1, false);
+    // An older host sends no `on-channel-peer`.
+    open(&mut svc, &mut host, CHAN, ClientRole::ReadWrite);
+    assert!(matches!(
+        host.replies(CHAN)[0].1,
+        Reply::Error(Code::Refused, _)
+    ));
+    assert_eq!(host.closed, vec![CHAN]);
+    svc.handle(&mut host, "guest.deactivate", &[]);
+    let a = access(&dir);
+    assert_eq!(a[0].str("peer"), Some("unknown"));
+    assert_eq!(a[0].get("admin"), Some(&record_b(false)));
+}
+
+fn record_b(b: bool) -> crabitty_plugin_audit_log::record::Val {
+    crabitty_plugin_audit_log::record::Val::B(b)
+}
+
+#[test]
+fn access_record_written_on_open_and_close() {
+    let (mut svc, mut host, dir) = service("ch-access", 5, false);
+    peer(&mut svc, &mut host, CHAN, true);
+    open(&mut svc, &mut host, CHAN, ClientRole::ReadWrite);
+    ask(&mut svc, &mut host, CHAN, 1, &Request::Hello(vec![1]));
+    let r = host.replies(CHAN);
+    match &r[0] {
+        (1, Reply::Hello(h)) => {
+            assert_eq!(h.proto, 1);
+            assert!(h.public_key.is_some());
+            assert!(h.chains.contains(&"log2".to_owned()));
+        }
+        other => panic!("{other:?}"),
+    }
+    ask(&mut svc, &mut host, CHAN, 2, &search(10));
+    pump(&mut svc, &mut host, |h| h.replies(CHAN).len() >= 2);
+    event(
+        &mut svc,
+        &mut host,
+        ChannelEvent::Closed(CHAN, CloseReason::Normal),
+    );
+    svc.handle(&mut host, "guest.deactivate", &[]);
+    let a = access(&dir);
+    assert_eq!(a.len(), 2);
+    assert_eq!(a[0].str("event"), Some("opened"));
+    assert_eq!(a[0].str("peer"), Some("admin"));
+    assert_eq!(
+        a[0].get("ended"),
+        Some(&crabitty_plugin_audit_log::record::Val::Null)
+    );
+    assert_eq!(a[1].str("event"), Some("closed"));
+    assert_eq!(a[1].u64("requests"), Some(2));
+    let sent: u64 = host.sent.iter().map(|(_, b)| b.len() as u64).sum();
+    assert_eq!(a[1].u64("bytes"), Some(sent));
+    assert_eq!(a[1].str("ended"), Some("normal"));
+}
+
+#[test]
+fn unknown_op_unsupported() {
+    let (mut svc, mut host, _dir) = service("ch-unknown", 1, false);
+    peer(&mut svc, &mut host, CHAN, true);
+    open(&mut svc, &mut host, CHAN, ClientRole::ReadWrite);
+    let mut m = Vec::new();
+    m.extend_from_slice(&[proto::MAGIC, proto::PROTO]);
+    7u32.encode(&mut m);
+    m.push(0x33);
+    event(&mut svc, &mut host, ChannelEvent::Data(CHAN, m));
+    assert!(matches!(
+        host.replies(CHAN)[0],
+        (7, Reply::Error(Code::Unsupported, _))
+    ));
+    // The channel stays open and answers.
+    ask(&mut svc, &mut host, CHAN, 8, &Request::Hello(vec![1]));
+    assert!(matches!(host.replies(CHAN)[1], (8, Reply::Hello(_))));
+    assert!(host.closed.is_empty());
+}
+
+#[test]
+fn page_never_exceeds_48k() {
+    let (mut svc, mut host, _dir) = service("ch-48k", 120, true);
+    peer(&mut svc, &mut host, CHAN, true);
+    open(&mut svc, &mut host, CHAN, ClientRole::ReadWrite);
+    let mut cursor = None;
+    let mut seen = Vec::new();
+    let mut id = 0;
+    loop {
+        id += 1;
+        let n = host.replies(CHAN).len();
+        ask(
+            &mut svc,
+            &mut host,
+            CHAN,
+            id,
+            &Request::Search {
+                filter: Filter::default(),
+                cursor: cursor.clone(),
+                limit: 500,
+            },
+        );
+        pump(&mut svc, &mut host, |h| h.replies(CHAN).len() > n);
+        let (_, b) = host.sent.last().unwrap();
+        assert!(b.len() <= MAX_ANSWER, "{}", b.len());
+        let Reply::Hits(Hits { rows, next, .. }) = host.replies(CHAN).pop().unwrap().1 else {
+            panic!("not hits");
+        };
+        assert!(rows.len() < 120, "a page holds what fits");
+        seen.extend(rows.into_iter().map(|r| r.id));
+        match next {
+            Some(n) => cursor = Some(n),
+            None => break,
+        }
+    }
+    let mut u = seen.clone();
+    u.sort();
+    u.dedup();
+    assert_eq!(u.len(), seen.len(), "no row twice");
+    assert_eq!(seen.len(), 120, "every row once");
+    // A details answer of a long record fits too, with its proof.
+    ask(
+        &mut svc,
+        &mut host,
+        CHAN,
+        900,
+        &Request::Details(seen[0].clone()),
+    );
+    pump(&mut svc, &mut host, |h| {
+        h.replies(CHAN).iter().any(|(i, _)| *i == 900)
+    });
+    assert!(host.sent.iter().all(|(_, b)| b.len() <= MAX_ANSWER));
+}
+
+#[test]
+fn fifth_request_is_busy() {
+    let (mut svc, mut host, _dir) = service("ch-busy", 200, false);
+    peer(&mut svc, &mut host, CHAN, true);
+    open(&mut svc, &mut host, CHAN, ClientRole::ReadWrite);
+    // The answers cannot leave: four stay open.
+    host.limited = usize::MAX;
+    for id in 1..=5 {
+        ask(&mut svc, &mut host, CHAN, id, &search(1));
+    }
+    host.limited = 0;
+    pump(&mut svc, &mut host, |h| h.replies(CHAN).len() >= 5);
+    let r = host.replies(CHAN);
+    assert!(
+        r.iter()
+            .any(|x| matches!(x, (5, Reply::Error(Code::Busy, _)))),
+        "{r:?}"
+    );
+    for id in 1..=4 {
+        assert!(
+            r.iter()
+                .any(|(i, a)| *i == id && matches!(a, Reply::Hits(_))),
+            "{id}"
+        );
+    }
+    // A request id that is open is not asked twice.
+    host.limited = usize::MAX;
+    ask(&mut svc, &mut host, CHAN, 50, &search(1));
+    ask(&mut svc, &mut host, CHAN, 50, &search(1));
+    host.limited = 0;
+    pump(&mut svc, &mut host, |h| {
+        h.replies(CHAN).iter().filter(|(i, _)| *i == 50).count() >= 2
+    });
+    assert!(
+        host.replies(CHAN)
+            .iter()
+            .any(|x| matches!(x, (50, Reply::Error(Code::Malformed, _))))
+    );
+}
+
+#[test]
+fn no_op_writes_but_access() {
+    let (mut svc, mut host, dir) = service("ch-readonly", 20, false);
+    let before = common::chain_records(&dir.join("log2")).len();
+    let settings_before = std::fs::read_dir(&dir).unwrap().count();
+    peer(&mut svc, &mut host, CHAN, true);
+    open(&mut svc, &mut host, CHAN, ClientRole::ReadWrite);
+    ask(&mut svc, &mut host, CHAN, 1, &search(5));
+    pump(&mut svc, &mut host, |h| !h.replies(CHAN).is_empty());
+    let Reply::Hits(h) = host.replies(CHAN)[0].1.clone() else {
+        panic!()
+    };
+    let row = h.rows[0].clone();
+    let reqs = vec![
+        Request::Hello(vec![1]),
+        Request::Timeline {
+            run: row.run.clone(),
+            pane: row.pane,
+            at: crabitty_plugin_audit_log::query::At::Newest,
+            before: 5,
+            after: 0,
+        },
+        Request::Details(row.id.clone()),
+        Request::Output {
+            row: row.id.clone(),
+            from: 0,
+            max: 1000,
+        },
+        Request::Panes {
+            from: None,
+            to: None,
+        },
+        Request::Verify,
+        Request::Cancel(99),
+    ];
+    for (i, r) in reqs.iter().enumerate() {
+        let n = host.replies(CHAN).len();
+        ask(&mut svc, &mut host, CHAN, 10 + i as u32, r);
+        pump(&mut svc, &mut host, |h| h.replies(CHAN).len() > n);
+    }
+    event(
+        &mut svc,
+        &mut host,
+        ChannelEvent::Closed(CHAN, CloseReason::Detached),
+    );
+    let after = common::chain_records(&dir.join("log2"));
+    let added: Vec<&str> = after[before..].iter().map(|r| r.kind.as_str()).collect();
+    assert!(
+        added.iter().all(|k| *k == "access"),
+        "only access records: {added:?}"
+    );
+    assert_eq!(added.len(), 2);
+    // Nothing new in the data folder but the index of the reader.
+    let now: Vec<String> = std::fs::read_dir(&dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    assert!(now.len() <= settings_before + 1, "{now:?}");
+}
+
+#[test]
+fn malformed_requests_close_the_channel() {
+    let (mut svc, mut host, dir) = service("ch-malformed", 1, false);
+    peer(&mut svc, &mut host, CHAN, true);
+    open(&mut svc, &mut host, CHAN, ClientRole::ReadWrite);
+    let mut bad_details = proto::encode_request(3, &Request::Details("x".into()));
+    bad_details.push(0);
+    for m in [vec![0u8, 1, 2], vec![0x41, 1, 2, 4, 0xff], bad_details] {
+        event(&mut svc, &mut host, ChannelEvent::Data(CHAN, m));
+    }
+    let r = host.replies(CHAN);
+    assert_eq!(r.len(), 3);
+    assert!(
+        r.iter()
+            .all(|(_, a)| matches!(a, Reply::Error(Code::Malformed, _)))
+    );
+    assert_eq!(host.closed, vec![CHAN]);
+    // Two in a row then a good one: the count starts again.
+    peer(&mut svc, &mut host, CHAN + 1, true);
+    open(&mut svc, &mut host, CHAN + 1, ClientRole::ReadWrite);
+    for _ in 0..2 {
+        event(&mut svc, &mut host, ChannelEvent::Data(CHAN + 1, vec![9]));
+    }
+    ask(&mut svc, &mut host, CHAN + 1, 1, &Request::Hello(vec![1]));
+    event(&mut svc, &mut host, ChannelEvent::Data(CHAN + 1, vec![9]));
+    assert_eq!(host.closed, vec![CHAN]);
+    svc.handle(&mut host, "guest.deactivate", &[]);
+    let a = access(&dir);
+    assert_eq!(a[1].str("ended"), Some("malformed"));
+}
+
+// ------------------------------------------------- the reading side
+
+/// A client with one host whose channel is open and greeted.
+fn client(tag: &str) -> (QueryApi, Fake, std::path::PathBuf, u64) {
+    let dir = common::temp_dir(tag);
+    let mut host = Fake::default();
+    let mut api = QueryApi::new(&dir);
+    api.add_host(&mut host, "prox1").unwrap();
+    let chan = 700 + host.next_chan;
+    api.on_channel(
+        &mut host,
+        &ChannelEvent::Opened(ChannelOpened {
+            chan,
+            client: 0,
+            role: ClientRole::ReadWrite,
+            name: "audit".into(),
+        }),
+    );
+    // The client said hello.
+    let (_, b) = host.sent.last().unwrap();
+    assert!(matches!(
+        proto::decode_request(b),
+        Ok((_, Request::Hello(_)))
+    ));
+    (api, host, dir, chan)
+}
+
+fn hello(key: &[u8; 32], machine: &str) -> Vec<u8> {
+    proto::encode_reply(
+        0,
+        &Reply::Hello(HelloInfo {
+            proto: 1,
+            plugin_version: "0.2.0".into(),
+            machine: Some(machine.into()),
+            user: Some("root".into()),
+            chains: vec!["log2".into()],
+            public_key: Some(crabitty_plugin_audit_log::chain::hex(key)),
+            anchor: None,
+            can: vec![],
+        }),
+    )
+}
+
+#[test]
+fn a_hostile_server_cannot_make_the_client_misbehave() {
+    let (mut api, mut host, dir, chan) = client("ch-hostile");
+    api.on_channel(
+        &mut host,
+        &ChannelEvent::Data(chan, hello(&[3; 32], "\x1b]0;pwn\x07../../etc\u{202e}x")),
+    );
+    let src = api
+        .sources()
+        .into_iter()
+        .find(|s| s.id == "host:prox1")
+        .unwrap();
+    assert_eq!(src.state, SourceState::Ready);
+    let m = src.machine.unwrap();
+    assert!(
+        !m.chars().any(|c| c.is_control() || c == '\u{202e}'),
+        "{m:?}"
+    );
+    // Only the pin was written, under a name the alias cannot shape.
+    let pins: Vec<String> = std::fs::read_dir(dir.join("remotes"))
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(pins.len(), 1);
+    assert!(pins[0].len() == 68 && pins[0].ends_with(".pin"), "{pins:?}");
+    let sources = vec!["host:prox1".to_owned()];
+    // Ask a search; find the request id the client used.
+    let page = api.search(&mut host, &sources, &Filter::default(), None, 10);
+    assert!(page.pending);
+    let (_, b) = host.sent.last().unwrap();
+    let (rid, _) = proto::decode_request(b).unwrap();
+    // 1: an answer to a request never made is ignored.
+    let fine = proto::encode_reply(
+        rid + 1000,
+        &Reply::Hits(Hits {
+            rows: vec![],
+            next: None,
+            done: true,
+            note: None,
+        }),
+    );
+    api.on_channel(&mut host, &ChannelEvent::Data(chan, fine));
+    assert!(
+        api.search(&mut host, &sources, &Filter::default(), None, 10)
+            .pending
+    );
+    // 2: a row whose id is a path, a count over the bound, a string over
+    // its bound: none decodes, and three in a row end the source.
+    let mut row = crabitty_plugin_audit_log::query::Row {
+        id: "local|log2|0|5".into(),
+        kind: crabitty_plugin_audit_log::query::RowKind::Command,
+        at: 1,
+        ended: Some(2),
+        exit: Some(0),
+        run: String::new(),
+        pane: 1,
+        cmd: 1,
+        state: None,
+        command: Some("ls \x1b]52;c;ZXZpbA==\x07\u{202e}x".into()),
+        cwd: None,
+        host: None,
+        user: None,
+        session_name: None,
+        window_title: None,
+        tab_title: None,
+        elevated: None,
+        elevated_by: None,
+        out: None,
+        text: None,
+        excerpt: None,
+    };
+    let enc = |rows: Vec<crabitty_plugin_audit_log::query::Row>| {
+        proto::encode_reply(
+            rid,
+            &Reply::Hits(Hits {
+                rows,
+                next: None,
+                done: true,
+                note: None,
+            }),
+        )
+    };
+    let mut path = row.clone();
+    path.id = "local|../../x|0|5".into();
+    let mut long = row.clone();
+    long.host = Some("h".repeat(300));
+    let mut count = enc(vec![row.clone()]);
+    // The row count says 501 (one byte of LEB128 before it: the magic,
+    // version, id and op come first).
+    let at = 2 + rid.to_bytes().len() + 1;
+    count[at] = 0xf5;
+    count.insert(at + 1, 0x03);
+    for bad in [enc(vec![path]), enc(vec![long]), count] {
+        assert!(proto::decode_reply(&bad).is_err());
+        api.on_channel(&mut host, &ChannelEvent::Data(chan, bad));
+    }
+    let src = api
+        .sources()
+        .into_iter()
+        .find(|s| s.id == "host:prox1")
+        .unwrap();
+    assert!(
+        matches!(&src.state, SourceState::Failed(s) if s.contains("could not be read")),
+        "{:?}",
+        src.state
+    );
+    assert!(host.closed.contains(&chan));
+    // A fresh client: a row with control characters is cleaned before
+    // anyone sees it; an answer with junk after it is refused.
+    let (mut api, mut host, _dir, chan) = client("ch-hostile2");
+    api.on_channel(&mut host, &ChannelEvent::Data(chan, hello(&[3; 32], "m")));
+    api.search(&mut host, &sources, &Filter::default(), None, 10);
+    let (_, b) = host.sent.last().unwrap();
+    let (rid, _) = proto::decode_request(b).unwrap();
+    let mut junk = proto::encode_reply(
+        rid,
+        &Reply::Hits(Hits {
+            rows: vec![],
+            next: None,
+            done: true,
+            note: None,
+        }),
+    );
+    junk.push(0);
+    assert!(proto::decode_reply(&junk).is_err());
+    row.id = "local|log2|0|5".into();
+    let good = proto::encode_reply(
+        rid,
+        &Reply::Hits(Hits {
+            rows: vec![row],
+            next: None,
+            done: true,
+            note: Some("\x1b[2Jnote".into()),
+        }),
+    );
+    api.on_channel(&mut host, &ChannelEvent::Data(chan, good));
+    let page = api.search(&mut host, &sources, &Filter::default(), None, 10);
+    assert_eq!(page.rows.len(), 1);
+    let c = page.rows[0].1.command.clone().unwrap();
+    assert!(
+        !c.chars().any(|x| x.is_control() || x == '\u{202e}'),
+        "{c:?}"
+    );
+    // 3: a details answer whose proof does not link is not verified, and
+    // what is shown comes from the proof's own first line.
+    let d = WireDetails {
+        id: "local|log2|0|5".into(),
+        seq: 4,
+        lines: vec!["{\"not\":\"a record\"}".into()],
+        state: ProofState::NotSignedYet,
+    };
+    assert!(crabitty_plugin_audit_log::remote::details_view(&d, Some(&[3; 32]), "x").is_err());
+}
+
+/// The `proto` fuzz target's seeds (and regressions), each cut short at
+/// every length and with bytes flipped: never a panic, every answer within
+/// 48 KiB and readable by the reading side.
+#[test]
+fn proto_fuzz_seeds_replay() {
+    let base = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("fuzz");
+    let mut n = 0;
+    for dir in ["seeds/proto", "regressions/proto"] {
+        let Ok(rd) = std::fs::read_dir(base.join(dir)) else {
+            continue;
+        };
+        for e in rd {
+            let b = std::fs::read(e.unwrap().path()).unwrap();
+            n += 1;
+            crabitty_plugin_audit_log::fuzz::proto(&b);
+            for cut in 0..b.len() {
+                crabitty_plugin_audit_log::fuzz::proto(&b[..cut]);
+            }
+            for i in 0..b.len() {
+                for x in [0x01u8, 0x80, 0xff] {
+                    let mut m = b.clone();
+                    m[i] ^= x;
+                    crabitty_plugin_audit_log::fuzz::proto(&m);
+                }
+            }
+        }
+    }
+    assert!(n >= 10, "the seeds are there");
+}

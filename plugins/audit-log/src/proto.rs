@@ -1,0 +1,1549 @@
+//! The `audit` protocol, version 1 (PROTOCOL.md; plugins spec 29.4), and
+//! the serving side of the channel in the session service.
+//!
+//! A message is `0x41`, the version byte, the request id (u32), an op byte
+//! and the body, in the plugin RPC's value encoding. The client sends
+//! requests; the server answers each with one message of at most
+//! [`MAX_ANSWER`] bytes. Everything decoded is checked against the bounds
+//! here on both ends: a decoder never trusts a count, a length or an id.
+//! No request writes anything; opening and closing write `access` records.
+
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
+
+use crabitty_plugin_rpc::remote::{ChannelEvent, ChannelPeer, ClientRole, CloseReason};
+use crabitty_plugin_rpc::value::{Reader, Value, ValueError, Writer};
+
+use crate::index;
+use crate::pager::RowId;
+use crate::query::{
+    self, At, ChainVerify, ExitFilter, Filter, Hits, OutEvent, OutPage, OutSummary, PaneSummary,
+    ProofState, QueryError, Row, RowKind, Timeline, VerifySummary,
+};
+use crate::reader::{Answer, Ask, Ticket};
+use crate::record::{Body, body2};
+
+/// First byte of every message.
+pub const MAGIC: u8 = 0x41;
+/// The protocol version this side speaks.
+pub const PROTO: u8 = 1;
+/// The channel's name.
+pub const CHANNEL: &str = "audit";
+/// Largest answer.
+pub const MAX_ANSWER: usize = 48 << 10;
+/// Largest request.
+pub const MAX_REQUEST: usize = 8 << 10;
+/// Requests open per channel.
+pub const MAX_OPEN: usize = 4;
+/// Malformed messages in a row that close the channel.
+pub const MAX_BAD: u8 = 3;
+/// Most output data asked per page.
+pub const MAX_OUTPUT: usize = 48 << 10;
+/// Bytes of rows in a search answer (room for the cursor, the note and
+/// the framing).
+pub const ROWS_BUDGET: usize = MAX_ANSWER - 2048;
+/// Output data the server asks the store for (room for event framing).
+pub const OUTPUT_BUDGET: usize = 32 << 10;
+/// Channels served at once.
+pub const MAX_CHANNELS: usize = 16;
+/// Peers remembered before their `opened`.
+pub const MAX_PEERS: usize = 64;
+/// Versions in a `Hello`.
+pub const MAX_VERSIONS: usize = 8;
+/// Chains named in a `Hello`.
+pub const MAX_HELLO_CHAINS: usize = 64;
+/// Events in an output page.
+pub const MAX_EVENTS: usize = 4096;
+/// Longest excerpt (bytes).
+pub const MAX_EXCERPT_BYTES: usize = 2048;
+/// Longest sentence of an error.
+pub const MAX_SENTENCE: usize = 512;
+/// Server tickets have this bit (the local asks of the same reader do not).
+pub const SERVER_TICKET: u64 = 1 << 63;
+
+/// Ops.
+pub mod op {
+    /// `Hello { versions }`.
+    pub const HELLO: u8 = 1;
+    /// `Search`.
+    pub const SEARCH: u8 = 2;
+    /// `Timeline`.
+    pub const TIMELINE: u8 = 3;
+    /// `Details`.
+    pub const DETAILS: u8 = 4;
+    /// `Output`.
+    pub const OUTPUT: u8 = 5;
+    /// `Panes`.
+    pub const PANES: u8 = 6;
+    /// `Verify`.
+    pub const VERIFY: u8 = 7;
+    /// `Cancel { id }`.
+    pub const CANCEL: u8 = 8;
+    /// An answer has the request's op with this bit.
+    pub const ANSWER: u8 = 0x80;
+    /// An error answer.
+    pub const ERROR: u8 = 0xFF;
+}
+
+/// Error codes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Code {
+    /// The op is not known.
+    Unsupported = 1,
+    /// Four requests are open already.
+    Busy = 2,
+    /// The message could not be read.
+    Malformed = 3,
+    /// This connection may not read the log.
+    Refused = 4,
+    /// Cancelled (by the asker, or for a newer search).
+    Cancelled = 5,
+    /// The entry is not in the log (or no longer).
+    Gone = 6,
+    /// Anything else; the sentence says.
+    Failed = 7,
+}
+
+impl Code {
+    fn from_u8(b: u8) -> Option<Self> {
+        Some(match b {
+            1 => Self::Unsupported,
+            2 => Self::Busy,
+            3 => Self::Malformed,
+            4 => Self::Refused,
+            5 => Self::Cancelled,
+            6 => Self::Gone,
+            7 => Self::Failed,
+            _ => return None,
+        })
+    }
+}
+
+/// What a server says about itself.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct HelloInfo {
+    /// The version it chose.
+    pub proto: u8,
+    /// Its plugin version.
+    pub plugin_version: String,
+    /// The machine's name.
+    pub machine: Option<String>,
+    /// The account it runs as.
+    pub user: Option<String>,
+    /// Its chains.
+    pub chains: Vec<String>,
+    /// Its audit public key (64 hex digits).
+    pub public_key: Option<String>,
+    /// Its newest signed record (seq, hash hex).
+    pub anchor: Option<(u64, String)>,
+    /// What it can do (op names).
+    pub can: Vec<String>,
+}
+
+/// A request.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Request {
+    /// The versions the client speaks.
+    Hello(Vec<u8>),
+    /// A search.
+    Search {
+        /// Filter.
+        filter: Filter,
+        /// Cursor.
+        cursor: Option<String>,
+        /// Most rows.
+        limit: u32,
+    },
+    /// A timeline page.
+    Timeline {
+        /// Run.
+        run: String,
+        /// Pane.
+        pane: u64,
+        /// Anchor.
+        at: At,
+        /// Rows before.
+        before: u32,
+        /// Rows after.
+        after: u32,
+    },
+    /// Details.
+    Details(String),
+    /// Output.
+    Output {
+        /// Row.
+        row: String,
+        /// From.
+        from: u64,
+        /// Most bytes.
+        max: u32,
+    },
+    /// Panes.
+    Panes {
+        /// From.
+        from: Option<u64>,
+        /// To.
+        to: Option<u64>,
+    },
+    /// Verify.
+    Verify,
+    /// Cancel a request.
+    Cancel(u32),
+}
+
+impl Request {
+    fn op(&self) -> u8 {
+        match self {
+            Self::Hello(_) => op::HELLO,
+            Self::Search { .. } => op::SEARCH,
+            Self::Timeline { .. } => op::TIMELINE,
+            Self::Details(_) => op::DETAILS,
+            Self::Output { .. } => op::OUTPUT,
+            Self::Panes { .. } => op::PANES,
+            Self::Verify => op::VERIFY,
+            Self::Cancel(_) => op::CANCEL,
+        }
+    }
+}
+
+/// A details answer: the proof's first line is the record; the client
+/// builds what it shows from that line.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WireDetails {
+    /// The row id asked.
+    pub id: String,
+    /// The record's sequence number.
+    pub seq: u64,
+    /// The proof.
+    pub lines: Vec<String>,
+    /// How far it reaches.
+    pub state: ProofState,
+}
+
+/// A panes answer.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PanesPage {
+    /// Newest first.
+    pub panes: Vec<PaneSummary>,
+    /// Some did not fit.
+    pub cut: bool,
+}
+
+/// An answer.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Reply {
+    /// To `Hello`.
+    Hello(HelloInfo),
+    /// To `Search`.
+    Hits(Hits),
+    /// To `Timeline`.
+    Timeline(Timeline),
+    /// To `Details`.
+    Details(Box<WireDetails>),
+    /// To `Output`.
+    Output(OutPage),
+    /// To `Panes`.
+    Panes(PanesPage),
+    /// To `Verify`.
+    Verify(VerifySummary),
+    /// To `Cancel`.
+    Cancelled,
+    /// An error.
+    Error(Code, String),
+}
+
+impl Reply {
+    fn op(&self) -> u8 {
+        match self {
+            Self::Hello(_) => op::HELLO | op::ANSWER,
+            Self::Hits(_) => op::SEARCH | op::ANSWER,
+            Self::Timeline(_) => op::TIMELINE | op::ANSWER,
+            Self::Details(_) => op::DETAILS | op::ANSWER,
+            Self::Output(_) => op::OUTPUT | op::ANSWER,
+            Self::Panes(_) => op::PANES | op::ANSWER,
+            Self::Verify(_) => op::VERIFY | op::ANSWER,
+            Self::Cancelled => op::CANCEL | op::ANSWER,
+            Self::Error(..) => op::ERROR,
+        }
+    }
+}
+
+// ----------------------------------------------------------------- bounds
+
+fn bad(m: &'static str) -> ValueError {
+    ValueError(m)
+}
+
+fn s_max(r: &mut Reader<'_>, max: usize) -> Result<String, ValueError> {
+    let s = r.string()?;
+    if s.len() > max {
+        return Err(bad("string over its bound"));
+    }
+    Ok(s)
+}
+
+fn os_max(r: &mut Reader<'_>, max: usize) -> Result<Option<String>, ValueError> {
+    Ok(if r.option_tag()? {
+        Some(s_max(r, max)?)
+    } else {
+        None
+    })
+}
+
+fn ou(r: &mut Reader<'_>) -> Result<Option<u64>, ValueError> {
+    Option::<u64>::decode(r)
+}
+
+fn list_len(r: &mut Reader<'_>, max: usize) -> Result<usize, ValueError> {
+    let n = r.len(1)?;
+    if n > max {
+        return Err(bad("list over its bound"));
+    }
+    Ok(n)
+}
+
+fn row_id_ok(id: &str) -> bool {
+    id.len() <= query::MAX_ROW_ID && RowId::parse(id).is_some()
+}
+
+fn run_ok(run: &str) -> bool {
+    run.is_empty() || crate::runinfo::is_run_id(run)
+}
+
+fn w_os(w: &mut Vec<u8>, s: &Option<String>) {
+    s.encode(w);
+}
+
+// ------------------------------------------------------------------ codec
+
+impl Value for Filter {
+    fn encode(&self, w: &mut Vec<u8>) {
+        self.words.encode(w);
+        w.bool(self.output);
+        self.from.encode(w);
+        self.to.encode(w);
+        match self.exit {
+            ExitFilter::Any => w.uleb(0),
+            ExitFilter::Ok => w.uleb(1),
+            ExitFilter::Failed => w.uleb(2),
+            ExitFilter::Code(c) => {
+                w.uleb(3);
+                c.encode(w);
+            }
+        }
+        for f in [
+            &self.session,
+            &self.window,
+            &self.tab,
+            &self.host,
+            &self.user,
+        ] {
+            w_os(w, f);
+        }
+        self.pane.encode(w);
+        w.bool(self.elevated);
+        w.bool(self.running);
+    }
+    fn decode(r: &mut Reader<'_>) -> Result<Self, ValueError> {
+        let n = list_len(r, query::MAX_WORDS)?;
+        let mut words = Vec::with_capacity(n);
+        for _ in 0..n {
+            words.push(s_max(r, query::MAX_WORD)?);
+        }
+        let output = r.bool()?;
+        let from = ou(r)?;
+        let to = ou(r)?;
+        let exit = match r.case(4)? {
+            0 => ExitFilter::Any,
+            1 => ExitFilter::Ok,
+            2 => ExitFilter::Failed,
+            _ => ExitFilter::Code(r.s32()?),
+        };
+        let mut f = [None, None, None, None, None];
+        for x in &mut f {
+            *x = os_max(r, query::MAX_FIELD_FILTER)?;
+        }
+        let pane = if r.option_tag()? {
+            let run = s_max(r, 16)?;
+            if !run_ok(&run) {
+                return Err(bad("bad run"));
+            }
+            Some((run, r.u64()?))
+        } else {
+            None
+        };
+        let [session, window, tab, host, user] = f;
+        Ok(Self {
+            words,
+            output,
+            from,
+            to,
+            exit,
+            session,
+            window,
+            tab,
+            host,
+            user,
+            pane,
+            elevated: r.bool()?,
+            running: r.bool()?,
+        })
+    }
+}
+
+impl Value for At {
+    fn encode(&self, w: &mut Vec<u8>) {
+        match self {
+            Self::Newest => w.uleb(0),
+            Self::Row(id) => {
+                w.uleb(1);
+                w.string(id);
+            }
+            Self::Time(t) => {
+                w.uleb(2);
+                t.encode(w);
+            }
+        }
+    }
+    fn decode(r: &mut Reader<'_>) -> Result<Self, ValueError> {
+        Ok(match r.case(3)? {
+            0 => Self::Newest,
+            1 => {
+                let id = s_max(r, query::MAX_ROW_ID)?;
+                if !row_id_ok(&id) {
+                    return Err(bad("bad row id"));
+                }
+                Self::Row(id)
+            }
+            _ => Self::Time(r.u64()?),
+        })
+    }
+}
+
+impl Value for OutSummary {
+    fn encode(&self, w: &mut Vec<u8>) {
+        w.string(&self.state);
+        self.bytes.encode(w);
+        self.stored.encode(w);
+        self.cut.encode(w);
+        self.lost.encode(w);
+    }
+    fn decode(r: &mut Reader<'_>) -> Result<Self, ValueError> {
+        Ok(Self {
+            state: s_max(r, 16)?,
+            bytes: ou(r)?,
+            stored: ou(r)?,
+            cut: ou(r)?,
+            lost: ou(r)?,
+        })
+    }
+}
+
+impl Value for Row {
+    fn encode(&self, w: &mut Vec<u8>) {
+        w.string(&self.id);
+        w.byte(match self.kind {
+            RowKind::Command => 0,
+            RowKind::Running => 1,
+            RowKind::Session => 2,
+            RowKind::Gap => 3,
+        });
+        self.at.encode(w);
+        self.ended.encode(w);
+        self.exit.encode(w);
+        w.string(&self.run);
+        self.pane.encode(w);
+        self.cmd.encode(w);
+        for s in [
+            &self.state,
+            &self.command,
+            &self.cwd,
+            &self.host,
+            &self.user,
+            &self.session_name,
+            &self.window_title,
+            &self.tab_title,
+            &self.elevated,
+            &self.elevated_by,
+        ] {
+            w_os(w, s);
+        }
+        self.out.encode(w);
+        w_os(w, &self.text);
+        w_os(w, &self.excerpt);
+    }
+    fn decode(r: &mut Reader<'_>) -> Result<Self, ValueError> {
+        let id = s_max(r, query::MAX_ROW_ID)?;
+        if !row_id_ok(&id) {
+            return Err(bad("bad row id"));
+        }
+        let kind = match r.byte()? {
+            0 => RowKind::Command,
+            1 => RowKind::Running,
+            2 => RowKind::Session,
+            3 => RowKind::Gap,
+            _ => return Err(bad("bad row kind")),
+        };
+        let at = r.u64()?;
+        let ended = ou(r)?;
+        let exit = Option::<i32>::decode(r)?;
+        let run = s_max(r, 16)?;
+        if !run_ok(&run) {
+            return Err(bad("bad run"));
+        }
+        let pane = r.u64()?;
+        let cmd = r.u64()?;
+        let state = os_max(r, 32)?;
+        let command = os_max(r, index::MAX_COMMAND)?;
+        let mut f: [Option<String>; 8] = Default::default();
+        for x in &mut f {
+            *x = os_max(r, index::MAX_FIELD)?;
+        }
+        let [
+            cwd,
+            host,
+            user,
+            session_name,
+            window_title,
+            tab_title,
+            elevated,
+            elevated_by,
+        ] = f;
+        Ok(Self {
+            id,
+            kind,
+            at,
+            ended,
+            exit,
+            run,
+            pane,
+            cmd,
+            state,
+            command,
+            cwd,
+            host,
+            user,
+            session_name,
+            window_title,
+            tab_title,
+            elevated,
+            elevated_by,
+            out: Option::<OutSummary>::decode(r)?,
+            text: os_max(r, index::MAX_FIELD)?,
+            excerpt: os_max(r, MAX_EXCERPT_BYTES)?,
+        })
+    }
+}
+
+fn rows_decode(r: &mut Reader<'_>) -> Result<Vec<Row>, ValueError> {
+    let n = list_len(r, query::MAX_LIMIT)?;
+    let mut v = Vec::with_capacity(n.min(64));
+    for _ in 0..n {
+        v.push(Row::decode(r)?);
+    }
+    Ok(v)
+}
+
+impl Value for Hits {
+    fn encode(&self, w: &mut Vec<u8>) {
+        self.rows.encode(w);
+        self.next.encode(w);
+        w.bool(self.done);
+        self.note.encode(w);
+    }
+    fn decode(r: &mut Reader<'_>) -> Result<Self, ValueError> {
+        Ok(Self {
+            rows: rows_decode(r)?,
+            next: os_max(r, query::MAX_CURSOR)?,
+            done: r.bool()?,
+            note: os_max(r, MAX_SENTENCE)?,
+        })
+    }
+}
+
+impl Value for Timeline {
+    fn encode(&self, w: &mut Vec<u8>) {
+        self.rows.encode(w);
+        self.prev.encode(w);
+        self.next.encode(w);
+    }
+    fn decode(r: &mut Reader<'_>) -> Result<Self, ValueError> {
+        let rows = rows_decode(r)?;
+        if rows.len() > 2 * query::MAX_AROUND + 1 {
+            return Err(bad("too many rows"));
+        }
+        let id = |r: &mut Reader<'_>| -> Result<Option<String>, ValueError> {
+            let v = os_max(r, query::MAX_ROW_ID)?;
+            if v.as_deref().is_some_and(|i| !row_id_ok(i)) {
+                return Err(bad("bad row id"));
+            }
+            Ok(v)
+        };
+        Ok(Self {
+            rows,
+            prev: id(r)?,
+            next: id(r)?,
+        })
+    }
+}
+
+impl Value for WireDetails {
+    fn encode(&self, w: &mut Vec<u8>) {
+        w.string(&self.id);
+        self.seq.encode(w);
+        self.lines.encode(w);
+        match &self.state {
+            ProofState::Signed(k) => {
+                w.uleb(0);
+                w.string(k);
+            }
+            ProofState::NotSignedYet => w.uleb(1),
+            ProofState::TooLong => w.uleb(2),
+        }
+    }
+    fn decode(r: &mut Reader<'_>) -> Result<Self, ValueError> {
+        let id = s_max(r, query::MAX_ROW_ID)?;
+        if !row_id_ok(&id) {
+            return Err(bad("bad row id"));
+        }
+        let seq = r.u64()?;
+        let n = list_len(r, query::MAX_PROOF_LINES)?;
+        if n == 0 {
+            return Err(bad("empty proof"));
+        }
+        let mut lines = Vec::with_capacity(n.min(64));
+        let mut total = 0usize;
+        for _ in 0..n {
+            let l = s_max(r, crate::record::MAX_LINE)?;
+            total += l.len();
+            if total > MAX_ANSWER {
+                return Err(bad("proof over its bound"));
+            }
+            lines.push(l);
+        }
+        let state = match r.case(3)? {
+            0 => {
+                let k = s_max(r, 64)?;
+                if crate::chain::unhex::<32>(&k).is_none() {
+                    return Err(bad("bad key"));
+                }
+                ProofState::Signed(k)
+            }
+            1 => ProofState::NotSignedYet,
+            _ => ProofState::TooLong,
+        };
+        Ok(Self {
+            id,
+            seq,
+            lines,
+            state,
+        })
+    }
+}
+
+impl Value for OutEvent {
+    fn encode(&self, w: &mut Vec<u8>) {
+        match self {
+            Self::Data { ms, bytes } => {
+                w.uleb(0);
+                ms.encode(w);
+                w.bytes(bytes);
+            }
+            Self::Cut { skipped, sgr } => {
+                w.uleb(1);
+                skipped.encode(w);
+                w.bytes(sgr);
+            }
+            Self::Fullscreen { ms, bytes } => {
+                w.uleb(2);
+                ms.encode(w);
+                bytes.encode(w);
+            }
+            Self::Resize { cols, rows } => {
+                w.uleb(3);
+                cols.encode(w);
+                rows.encode(w);
+            }
+            Self::Lost { bytes } => {
+                w.uleb(4);
+                bytes.encode(w);
+            }
+            Self::End { exit } => {
+                w.uleb(5);
+                exit.encode(w);
+            }
+        }
+    }
+    fn decode(r: &mut Reader<'_>) -> Result<Self, ValueError> {
+        Ok(match r.case(6)? {
+            0 => Self::Data {
+                ms: r.u32()?,
+                bytes: r.bytes()?,
+            },
+            1 => {
+                let skipped = r.u64()?;
+                let sgr = r.bytes()?;
+                if sgr.len() > 256 {
+                    return Err(bad("sgr over its bound"));
+                }
+                Self::Cut { skipped, sgr }
+            }
+            2 => Self::Fullscreen {
+                ms: r.u64()?,
+                bytes: r.u64()?,
+            },
+            3 => Self::Resize {
+                cols: r.u16()?,
+                rows: r.u16()?,
+            },
+            4 => Self::Lost { bytes: r.u64()? },
+            _ => Self::End {
+                exit: Option::<i32>::decode(r)?,
+            },
+        })
+    }
+}
+
+impl Value for OutPage {
+    fn encode(&self, w: &mut Vec<u8>) {
+        self.events.encode(w);
+        self.next.encode(w);
+        self.total.encode(w);
+    }
+    fn decode(r: &mut Reader<'_>) -> Result<Self, ValueError> {
+        let n = list_len(r, MAX_EVENTS)?;
+        let mut events = Vec::with_capacity(n.min(64));
+        for _ in 0..n {
+            events.push(OutEvent::decode(r)?);
+        }
+        Ok(Self {
+            events,
+            next: ou(r)?,
+            total: r.u64()?,
+        })
+    }
+}
+
+impl Value for PaneSummary {
+    fn encode(&self, w: &mut Vec<u8>) {
+        w.string(&self.run);
+        self.pane.encode(w);
+        for s in [
+            &self.session_name,
+            &self.window_title,
+            &self.tab_title,
+            &self.host,
+        ] {
+            w_os(w, s);
+        }
+        self.first.encode(w);
+        self.last.encode(w);
+        self.count.encode(w);
+    }
+    fn decode(r: &mut Reader<'_>) -> Result<Self, ValueError> {
+        let run = s_max(r, 16)?;
+        if !run_ok(&run) {
+            return Err(bad("bad run"));
+        }
+        Ok(Self {
+            run,
+            pane: r.u64()?,
+            session_name: os_max(r, index::MAX_FIELD)?,
+            window_title: os_max(r, index::MAX_FIELD)?,
+            tab_title: os_max(r, index::MAX_FIELD)?,
+            host: os_max(r, index::MAX_FIELD)?,
+            first: r.u64()?,
+            last: r.u64()?,
+            count: r.u64()?,
+        })
+    }
+}
+
+impl Value for PanesPage {
+    fn encode(&self, w: &mut Vec<u8>) {
+        self.panes.encode(w);
+        w.bool(self.cut);
+    }
+    fn decode(r: &mut Reader<'_>) -> Result<Self, ValueError> {
+        let n = list_len(r, query::MAX_PANES)?;
+        let mut panes = Vec::with_capacity(n.min(64));
+        for _ in 0..n {
+            panes.push(PaneSummary::decode(r)?);
+        }
+        Ok(Self {
+            panes,
+            cut: r.bool()?,
+        })
+    }
+}
+
+impl Value for ChainVerify {
+    fn encode(&self, w: &mut Vec<u8>) {
+        w.string(&self.name);
+        w.bool(self.ok);
+        self.records.encode(w);
+        self.signed.encode(w);
+        self.unsigned_tail.encode(w);
+        self.broken.encode(w);
+        self.forks.encode(w);
+        self.key.encode(w);
+    }
+    fn decode(r: &mut Reader<'_>) -> Result<Self, ValueError> {
+        let name = s_max(r, 32)?;
+        if !crate::folder::is_chain_name(&name) {
+            return Err(bad("bad chain name"));
+        }
+        Ok(Self {
+            name,
+            ok: r.bool()?,
+            records: r.u64()?,
+            signed: r.u64()?,
+            unsigned_tail: r.u64()?,
+            broken: os_max(r, index::MAX_FIELD)?,
+            forks: r.u64()?,
+            key: os_max(r, 64)?,
+        })
+    }
+}
+
+impl Value for VerifySummary {
+    fn encode(&self, w: &mut Vec<u8>) {
+        w.bool(self.ok);
+        self.chains.encode(w);
+        w.string(&self.text);
+    }
+    fn decode(r: &mut Reader<'_>) -> Result<Self, ValueError> {
+        let ok = r.bool()?;
+        let n = list_len(r, MAX_HELLO_CHAINS)?;
+        let mut chains = Vec::with_capacity(n.min(16));
+        for _ in 0..n {
+            chains.push(ChainVerify::decode(r)?);
+        }
+        Ok(Self {
+            ok,
+            chains,
+            text: s_max(r, 4096)?,
+        })
+    }
+}
+
+impl Value for HelloInfo {
+    fn encode(&self, w: &mut Vec<u8>) {
+        w.byte(self.proto);
+        w.string(&self.plugin_version);
+        self.machine.encode(w);
+        self.user.encode(w);
+        self.chains.encode(w);
+        self.public_key.encode(w);
+        self.anchor.encode(w);
+        self.can.encode(w);
+    }
+    fn decode(r: &mut Reader<'_>) -> Result<Self, ValueError> {
+        let proto = r.byte()?;
+        let plugin_version = s_max(r, 64)?;
+        let machine = os_max(r, 255)?;
+        let user = os_max(r, 255)?;
+        let n = list_len(r, MAX_HELLO_CHAINS)?;
+        let mut chains = Vec::with_capacity(n.min(16));
+        for _ in 0..n {
+            let c = s_max(r, 32)?;
+            if !crate::folder::is_chain_name(&c) {
+                return Err(bad("bad chain name"));
+            }
+            chains.push(c);
+        }
+        let public_key = os_max(r, 64)?;
+        if public_key
+            .as_deref()
+            .is_some_and(|k| crate::chain::unhex::<32>(k).is_none())
+        {
+            return Err(bad("bad key"));
+        }
+        let anchor = if r.option_tag()? {
+            let seq = r.u64()?;
+            let h = s_max(r, 64)?;
+            if crate::chain::unhex::<32>(&h).is_none() {
+                return Err(bad("bad anchor"));
+            }
+            Some((seq, h))
+        } else {
+            None
+        };
+        let n = list_len(r, 16)?;
+        let mut can = Vec::with_capacity(n);
+        for _ in 0..n {
+            can.push(s_max(r, 16)?);
+        }
+        Ok(Self {
+            proto,
+            plugin_version,
+            machine,
+            user,
+            chains,
+            public_key,
+            anchor,
+            can,
+        })
+    }
+}
+
+fn header(w: &mut Vec<u8>, id: u32, op: u8) {
+    w.byte(MAGIC);
+    w.byte(PROTO);
+    id.encode(w);
+    w.byte(op);
+}
+
+/// A request message.
+pub fn encode_request(id: u32, req: &Request) -> Vec<u8> {
+    let mut w = Vec::new();
+    header(&mut w, id, req.op());
+    match req {
+        Request::Hello(v) => w.bytes(v),
+        Request::Search {
+            filter,
+            cursor,
+            limit,
+        } => {
+            filter.encode(&mut w);
+            cursor.encode(&mut w);
+            limit.encode(&mut w);
+        }
+        Request::Timeline {
+            run,
+            pane,
+            at,
+            before,
+            after,
+        } => {
+            w.string(run);
+            pane.encode(&mut w);
+            at.encode(&mut w);
+            before.encode(&mut w);
+            after.encode(&mut w);
+        }
+        Request::Details(row) => w.string(row),
+        Request::Output { row, from, max } => {
+            w.string(row);
+            from.encode(&mut w);
+            max.encode(&mut w);
+        }
+        Request::Panes { from, to } => {
+            from.encode(&mut w);
+            to.encode(&mut w);
+        }
+        Request::Verify => {}
+        Request::Cancel(id) => id.encode(&mut w),
+    }
+    w
+}
+
+/// Why a request could not be read.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RequestError {
+    /// Malformed (the id, when it could be read).
+    Malformed(Option<u32>),
+    /// An op this version does not know.
+    Unsupported(u32),
+}
+
+/// Reads a request with every field bounded.
+pub fn decode_request(b: &[u8]) -> Result<(u32, Request), RequestError> {
+    if b.len() > MAX_REQUEST {
+        return Err(RequestError::Malformed(None));
+    }
+    let mut r = Reader::new(b);
+    let head = (|| -> Result<(u32, u8), ValueError> {
+        if r.byte()? != MAGIC || r.byte()? != PROTO {
+            return Err(bad("not an audit message"));
+        }
+        Ok((r.u32()?, r.byte()?))
+    })();
+    let Ok((id, o)) = head else {
+        return Err(RequestError::Malformed(None));
+    };
+    let body = (|| -> Result<Option<Request>, ValueError> {
+        Ok(Some(match o {
+            op::HELLO => {
+                let v = r.bytes()?;
+                if v.len() > MAX_VERSIONS {
+                    return Err(bad("too many versions"));
+                }
+                Request::Hello(v)
+            }
+            op::SEARCH => Request::Search {
+                filter: Filter::decode(&mut r)?,
+                cursor: os_max(&mut r, query::MAX_CURSOR)?,
+                limit: r.u32()?,
+            },
+            op::TIMELINE => {
+                let run = s_max(&mut r, 16)?;
+                if !run_ok(&run) {
+                    return Err(bad("bad run"));
+                }
+                Request::Timeline {
+                    run,
+                    pane: r.u64()?,
+                    at: At::decode(&mut r)?,
+                    before: r.u32()?,
+                    after: r.u32()?,
+                }
+            }
+            op::DETAILS => {
+                let row = s_max(&mut r, query::MAX_ROW_ID)?;
+                if !row_id_ok(&row) {
+                    return Err(bad("bad row id"));
+                }
+                Request::Details(row)
+            }
+            op::OUTPUT => {
+                let row = s_max(&mut r, query::MAX_ROW_ID)?;
+                if !row_id_ok(&row) {
+                    return Err(bad("bad row id"));
+                }
+                Request::Output {
+                    row,
+                    from: r.u64()?,
+                    max: r.u32()?,
+                }
+            }
+            op::PANES => Request::Panes {
+                from: ou(&mut r)?,
+                to: ou(&mut r)?,
+            },
+            op::VERIFY => Request::Verify,
+            op::CANCEL => Request::Cancel(r.u32()?),
+            _ => return Ok(None),
+        }))
+    })();
+    match body {
+        Ok(Some(req)) if r.finish().is_ok() => Ok((id, req)),
+        Ok(None) => Err(RequestError::Unsupported(id)),
+        _ => Err(RequestError::Malformed(Some(id))),
+    }
+}
+
+/// An answer message.
+pub fn encode_reply(id: u32, reply: &Reply) -> Vec<u8> {
+    let mut w = Vec::new();
+    header(&mut w, id, reply.op());
+    match reply {
+        Reply::Hello(h) => h.encode(&mut w),
+        Reply::Hits(h) => h.encode(&mut w),
+        Reply::Timeline(t) => t.encode(&mut w),
+        Reply::Details(d) => d.encode(&mut w),
+        Reply::Output(o) => o.encode(&mut w),
+        Reply::Panes(p) => p.encode(&mut w),
+        Reply::Verify(v) => v.encode(&mut w),
+        Reply::Cancelled => {}
+        Reply::Error(c, s) => {
+            w.byte(*c as u8);
+            w.string(&crate::record::clip(s, MAX_SENTENCE));
+        }
+    }
+    w
+}
+
+/// Reads an answer with every field bounded (the client side: the server
+/// is not trusted).
+pub fn decode_reply(b: &[u8]) -> Result<(u32, Reply), ValueError> {
+    if b.len() > MAX_ANSWER {
+        return Err(bad("answer over its bound"));
+    }
+    let mut r = Reader::new(b);
+    if r.byte()? != MAGIC || r.byte()? != PROTO {
+        return Err(bad("not an audit message"));
+    }
+    let id = r.u32()?;
+    let reply = match r.byte()? {
+        o if o == op::HELLO | op::ANSWER => Reply::Hello(HelloInfo::decode(&mut r)?),
+        o if o == op::SEARCH | op::ANSWER => Reply::Hits(Hits::decode(&mut r)?),
+        o if o == op::TIMELINE | op::ANSWER => Reply::Timeline(Timeline::decode(&mut r)?),
+        o if o == op::DETAILS | op::ANSWER => {
+            Reply::Details(Box::new(WireDetails::decode(&mut r)?))
+        }
+        o if o == op::OUTPUT | op::ANSWER => Reply::Output(OutPage::decode(&mut r)?),
+        o if o == op::PANES | op::ANSWER => Reply::Panes(PanesPage::decode(&mut r)?),
+        o if o == op::VERIFY | op::ANSWER => Reply::Verify(VerifySummary::decode(&mut r)?),
+        o if o == op::CANCEL | op::ANSWER => Reply::Cancelled,
+        op::ERROR => {
+            let c = Code::from_u8(r.byte()?).ok_or(bad("unknown error code"))?;
+            Reply::Error(c, s_max(&mut r, MAX_SENTENCE)?)
+        }
+        _ => return Err(bad("unknown answer")),
+    };
+    r.finish()?;
+    Ok((id, reply))
+}
+
+/// The encoded size of a row (what a page of rows costs).
+pub fn row_size(r: &Row) -> usize {
+    r.to_bytes().len()
+}
+
+// ----------------------------------------------------------------- server
+
+/// What the serving instance knows about itself (for `Hello`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ServeInfo {
+    /// The plugin's version.
+    pub version: String,
+    /// The machine's name.
+    pub machine: Option<String>,
+    /// The account.
+    pub user: Option<String>,
+    /// The audit public key (hex).
+    pub public_key: Option<String>,
+    /// The newest signed record.
+    pub anchor: Option<(u64, String)>,
+    /// The chains of the data folder.
+    pub chains: Vec<String>,
+}
+
+/// What the server needs done (the service does it with host calls, the
+/// reader and the log).
+pub trait ServerIo {
+    /// `channels.send`: `Err(true)` when `limited` (try again later),
+    /// `Err(false)` when the channel is gone.
+    fn send(&mut self, chan: u64, bytes: &[u8]) -> Result<(), bool>;
+    /// `channels.close`.
+    fn close(&mut self, chan: u64);
+    /// Asks the reader thread.
+    fn ask(&mut self, t: Ticket, a: Ask);
+    /// Drops a waiting ask; whether it waited.
+    fn cancel(&mut self, t: Ticket) -> bool;
+    /// Writes a record (`access`).
+    fn access(&mut self, b: &Body);
+    /// Who this instance is.
+    fn info(&mut self) -> ServeInfo;
+}
+
+#[derive(Debug, Default)]
+struct Chan {
+    client: u64,
+    peer: &'static str,
+    admin: bool,
+    /// Request ids open (asked, or answered and not sent yet).
+    open: BTreeSet<u32>,
+    outbox: VecDeque<(Option<u32>, Vec<u8>)>,
+    requests: u64,
+    bytes: u64,
+    bad: u8,
+    closing: Option<&'static str>,
+}
+
+#[derive(Debug)]
+struct Job {
+    chan: u64,
+    id: u32,
+    cancelled: bool,
+}
+
+/// The serving side of every `audit` channel of this instance.
+#[derive(Debug, Default)]
+pub struct Server {
+    chans: BTreeMap<u64, Chan>,
+    peers: VecDeque<(u64, bool)>,
+    jobs: HashMap<Ticket, Job>,
+    next: u64,
+}
+
+fn reason_word(r: CloseReason) -> &'static str {
+    match r {
+        CloseReason::Normal => "normal",
+        CloseReason::Refused => "refused",
+        CloseReason::PluginGone => "plugin-gone",
+        CloseReason::Limit => "limit",
+        CloseReason::Detached => "detached",
+    }
+}
+
+/// The sentence a connection that may not read gets.
+pub fn not_admin_sentence(machine: &str) -> String {
+    format!("Only an administrator connection can read the audit log of {machine}.")
+}
+
+impl Server {
+    /// A new server.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Requests asked and not answered, or answers not sent.
+    pub fn busy(&self) -> bool {
+        !self.jobs.is_empty() || self.chans.values().any(|c| !c.outbox.is_empty())
+    }
+
+    /// Channels open.
+    pub fn channels(&self) -> usize {
+        self.chans.len()
+    }
+
+    /// `channels2-guest.on-channel-peer`: before the channel's `opened`.
+    pub fn on_peer(&mut self, p: ChannelPeer) {
+        self.peers.retain(|(c, _)| *c != p.chan);
+        self.peers.push_back((p.chan, p.admin));
+        while self.peers.len() > MAX_PEERS {
+            self.peers.pop_front();
+        }
+    }
+
+    /// `channels-guest.on-channel`.
+    pub fn on_event(&mut self, io: &mut dyn ServerIo, e: ChannelEvent) {
+        match e {
+            ChannelEvent::Opened(o) => {
+                if o.name != CHANNEL {
+                    return;
+                }
+                let admin = self
+                    .peers
+                    .iter()
+                    .position(|(c, _)| *c == o.chan)
+                    .and_then(|i| self.peers.remove(i))
+                    .map(|(_, a)| a);
+                let peer = match admin {
+                    Some(true) => "admin",
+                    Some(false) => "not-admin",
+                    None => "unknown",
+                };
+                let ok = admin == Some(true)
+                    && o.role == ClientRole::ReadWrite
+                    && self.chans.len() < MAX_CHANNELS;
+                io.access(&body2::access(
+                    "opened",
+                    o.client,
+                    peer,
+                    admin == Some(true),
+                    0,
+                    0,
+                    None,
+                ));
+                if !ok {
+                    let machine = io.info().machine.unwrap_or_else(|| "this machine".into());
+                    let m = encode_reply(
+                        0,
+                        &Reply::Error(Code::Refused, not_admin_sentence(&machine)),
+                    );
+                    let sent = io.send(o.chan, &m).is_ok();
+                    io.close(o.chan);
+                    io.access(&body2::access(
+                        "closed",
+                        o.client,
+                        peer,
+                        admin == Some(true),
+                        0,
+                        if sent { m.len() as u64 } else { 0 },
+                        Some("refused"),
+                    ));
+                    return;
+                }
+                self.chans.insert(
+                    o.chan,
+                    Chan {
+                        client: o.client,
+                        peer,
+                        admin: true,
+                        ..Chan::default()
+                    },
+                );
+            }
+            ChannelEvent::Data(chan, bytes) => self.on_data(io, chan, &bytes),
+            ChannelEvent::Closed(chan, why) => self.end(io, chan, reason_word(why), false),
+        }
+    }
+
+    fn end(&mut self, io: &mut dyn ServerIo, chan: u64, why: &str, close: bool) {
+        let Some(c) = self.chans.remove(&chan) else {
+            return;
+        };
+        let mine: Vec<Ticket> = self
+            .jobs
+            .iter()
+            .filter(|(_, j)| j.chan == chan)
+            .map(|(t, _)| *t)
+            .collect();
+        for t in mine {
+            io.cancel(t);
+            self.jobs.remove(&t);
+        }
+        if close {
+            io.close(chan);
+        }
+        io.access(&body2::access(
+            "closed",
+            c.client,
+            c.peer,
+            c.admin,
+            c.requests,
+            c.bytes,
+            Some(why),
+        ));
+    }
+
+    fn reply(&mut self, chan: u64, id: Option<u32>, r: &Reply) {
+        let m = encode_reply(id.unwrap_or(0), r);
+        let m = if m.len() > MAX_ANSWER {
+            encode_reply(
+                id.unwrap_or(0),
+                &Reply::Error(Code::Failed, "The answer was too large.".into()),
+            )
+        } else {
+            m
+        };
+        if let Some(c) = self.chans.get_mut(&chan) {
+            c.outbox.push_back((id, m));
+        }
+    }
+
+    fn on_data(&mut self, io: &mut dyn ServerIo, chan: u64, bytes: &[u8]) {
+        let Some(c) = self.chans.get_mut(&chan) else {
+            return;
+        };
+        if c.closing.is_some() {
+            return;
+        }
+        match decode_request(bytes) {
+            Err(RequestError::Malformed(id)) => {
+                c.bad += 1;
+                let close = c.bad >= MAX_BAD;
+                self.reply(
+                    chan,
+                    id,
+                    &Reply::Error(Code::Malformed, "The request could not be read.".into()),
+                );
+                if close && let Some(c) = self.chans.get_mut(&chan) {
+                    c.closing = Some("malformed");
+                }
+            }
+            Err(RequestError::Unsupported(id)) => {
+                c.requests += 1;
+                self.reply(
+                    chan,
+                    Some(id),
+                    &Reply::Error(Code::Unsupported, "This request is not known here.".into()),
+                );
+            }
+            Ok((id, Request::Cancel(target))) => {
+                c.bad = 0;
+                c.requests += 1;
+                let t = self
+                    .jobs
+                    .iter_mut()
+                    .find(|(_, j)| j.chan == chan && j.id == target);
+                if let Some((t, j)) = t {
+                    j.cancelled = true;
+                    let t = *t;
+                    if io.cancel(t) {
+                        self.jobs.remove(&t);
+                        if let Some(c) = self.chans.get_mut(&chan) {
+                            c.open.remove(&target);
+                        }
+                        self.reply(
+                            chan,
+                            Some(target),
+                            &Reply::Error(Code::Cancelled, "Cancelled.".into()),
+                        );
+                    }
+                }
+                self.reply(chan, Some(id), &Reply::Cancelled);
+            }
+            Ok((id, req)) => {
+                c.bad = 0;
+                c.requests += 1;
+                if c.open.contains(&id) {
+                    self.reply(
+                        chan,
+                        Some(id),
+                        &Reply::Error(Code::Malformed, "That request is open already.".into()),
+                    );
+                    return;
+                }
+                if c.open.len() >= MAX_OPEN {
+                    self.reply(
+                        chan,
+                        Some(id),
+                        &Reply::Error(
+                            Code::Busy,
+                            "Four requests are open; wait for an answer.".into(),
+                        ),
+                    );
+                    return;
+                }
+                c.open.insert(id);
+                let ask = match req {
+                    Request::Hello(_) => {
+                        let i = io.info();
+                        let h = HelloInfo {
+                            proto: PROTO,
+                            plugin_version: crate::record::clip(&i.version, 64),
+                            machine: i.machine.map(|m| crate::record::clip(&m, 255)),
+                            user: i.user.map(|m| crate::record::clip(&m, 255)),
+                            chains: i.chains.into_iter().take(MAX_HELLO_CHAINS).collect(),
+                            public_key: i.public_key,
+                            anchor: i.anchor,
+                            can: ["search", "timeline", "details", "output", "panes", "verify"]
+                                .iter()
+                                .map(|s| (*s).to_owned())
+                                .collect(),
+                        };
+                        self.reply(chan, Some(id), &Reply::Hello(h));
+                        return;
+                    }
+                    Request::Search {
+                        filter,
+                        cursor,
+                        limit,
+                    } => Ask::Search {
+                        filter: filter.bounded(),
+                        cursor,
+                        limit: (limit as usize).clamp(1, query::MAX_LIMIT),
+                        bytes: ROWS_BUDGET,
+                    },
+                    Request::Timeline {
+                        run,
+                        pane,
+                        at,
+                        before,
+                        after,
+                    } => Ask::Timeline {
+                        run,
+                        pane,
+                        at,
+                        before: (before as usize).min(query::MAX_AROUND),
+                        after: (after as usize).min(query::MAX_AROUND),
+                    },
+                    Request::Details(row) => Ask::Details { row },
+                    Request::Output { row, from, max } => Ask::Output {
+                        row,
+                        from,
+                        max: (max as usize).clamp(1, MAX_OUTPUT).min(OUTPUT_BUDGET),
+                    },
+                    Request::Panes { from, to } => Ask::Panes { from, to },
+                    Request::Verify => Ask::Verify,
+                    Request::Cancel(_) => return,
+                };
+                self.next += 1;
+                let t = SERVER_TICKET | self.next;
+                self.jobs.insert(
+                    t,
+                    Job {
+                        chan,
+                        id,
+                        cancelled: false,
+                    },
+                );
+                io.ask(t, ask);
+            }
+        }
+    }
+
+    /// An answer of the reader thread to one of this server's tickets.
+    pub fn on_answer(&mut self, t: Ticket, a: Answer) {
+        let Some(j) = self.jobs.remove(&t) else {
+            return;
+        };
+        if j.cancelled {
+            self.reply(
+                j.chan,
+                Some(j.id),
+                &Reply::Error(Code::Cancelled, "Cancelled.".into()),
+            );
+            return;
+        }
+        let r = match a {
+            // The engine stopped the page at [`ROWS_BUDGET`]; an answer
+            // still too large is refused whole by `reply` (never cut: its
+            // cursor would skip what was cut).
+            Answer::Hits(h) => Reply::Hits(h),
+            Answer::Timeline(mut tl) => {
+                // Too large: drop rows from the older end; the page then
+                // starts after the newest dropped one.
+                while tl.rows.len() > 1
+                    && encode_reply(j.id, &Reply::Timeline(tl.clone())).len() > MAX_ANSWER
+                {
+                    let d = tl.rows.remove(0);
+                    tl.prev = Some(d.id);
+                }
+                Reply::Timeline(tl)
+            }
+            Answer::Details(d) => Reply::Details(Box::new(WireDetails {
+                id: d.row.id.clone(),
+                seq: d.seq,
+                lines: d.proof.lines,
+                state: d.proof.state,
+            })),
+            Answer::Output(o) => Reply::Output(o),
+            Answer::Panes(mut p) => {
+                let mut cut = false;
+                while !p.is_empty()
+                    && encode_reply(
+                        j.id,
+                        &Reply::Panes(PanesPage {
+                            panes: p.clone(),
+                            cut: true,
+                        }),
+                    )
+                    .len()
+                        > MAX_ANSWER
+                {
+                    p.truncate(p.len() * 3 / 4);
+                    cut = true;
+                }
+                Reply::Panes(PanesPage { panes: p, cut })
+            }
+            Answer::Verify(v) => Reply::Verify(v),
+            Answer::Failed(e) => error_of(&e),
+        };
+        self.reply(j.chan, Some(j.id), &r);
+    }
+
+    /// Sends what waits, as far as the channels take it; closes channels
+    /// that asked to be closed once their last message is out.
+    pub fn flush(&mut self, io: &mut dyn ServerIo) {
+        let chans: Vec<u64> = self.chans.keys().copied().collect();
+        for chan in chans {
+            loop {
+                let Some(c) = self.chans.get_mut(&chan) else {
+                    break;
+                };
+                let Some((id, m)) = c.outbox.front().cloned() else {
+                    break;
+                };
+                match io.send(chan, &m) {
+                    Ok(()) => {
+                        c.outbox.pop_front();
+                        c.bytes += m.len() as u64;
+                        if let Some(id) = id
+                            && !self.jobs.values().any(|j| j.chan == chan && j.id == id)
+                        {
+                            c.open.remove(&id);
+                        }
+                    }
+                    // `limited`: on the next tick.
+                    Err(true) => break,
+                    Err(false) => {
+                        self.end(io, chan, "detached", false);
+                        break;
+                    }
+                }
+            }
+            if let Some(c) = self.chans.get(&chan)
+                && c.outbox.is_empty()
+                && let Some(why) = c.closing
+            {
+                self.end(io, chan, why, true);
+            }
+        }
+    }
+}
+
+/// The error answer of a failed question.
+pub fn error_of(e: &QueryError) -> Reply {
+    let code = match e {
+        QueryError::NoSuchRow | QueryError::Removed => Code::Gone,
+        QueryError::Cancelled => Code::Cancelled,
+        QueryError::Busy => Code::Busy,
+        QueryError::Invalid(_) => Code::Malformed,
+        _ => Code::Failed,
+    };
+    Reply::Error(code, e.sentence())
+}
