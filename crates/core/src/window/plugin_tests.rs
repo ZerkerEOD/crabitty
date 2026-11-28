@@ -1242,7 +1242,7 @@ fn a_shell_without_view_tabs_refuses_a_view_with_a_banner() {
     use crate::views::ViewStart;
     let (mut w, fake) = window();
     let mut host = Rec::default();
-    assert!(!host.view_tabs(), "no shell shows view tabs yet");
+    assert!(!host.view_tabs(), "a shell without view tabs (Windows)");
     fake.contributions.lock().unwrap().plugins = vec![summary(false)];
     fake.requests.lock().unwrap().push(PluginRequest::OpenView {
         plugin: PLUGIN.into(),
@@ -1257,10 +1257,10 @@ fn a_shell_without_view_tabs_refuses_a_view_with_a_banner() {
         Some("Audit Log: this view is not available on this platform yet")
     );
     // Not shown, so the host is told it closed (and does not keep the
-    // plugin loaded for it); nothing reached the view hook.
+    // plugin loaded for it); no tab opened.
     assert_eq!(fake.log(), ["view dev.example.audit history Closed"]);
-    assert_eq!(w.plugin_view_events(), 0);
-    // The rest goes to the hook, which drops it until view tabs exist.
+    assert!(w.view_tabs().is_empty());
+    // The rest finds no tab: nothing happens.
     {
         let mut r = fake.requests.lock().unwrap();
         r.push(PluginRequest::InvalidateView {
@@ -1274,7 +1274,9 @@ fn a_shell_without_view_tabs_refuses_a_view_with_a_banner() {
         });
     }
     w.on_wake(&mut host, Instant::now());
-    assert_eq!(w.plugin_view_events(), 2);
+    assert!(w.view_tabs().is_empty());
+    assert_eq!(fake.log().len(), 1, "{:?}", fake.log());
+    assert_eq!(w.chrome_model().tabs.len(), 1);
     w.shutdown();
 }
 

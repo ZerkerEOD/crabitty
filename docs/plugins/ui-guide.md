@@ -26,9 +26,30 @@ show (no title, clipboard, links, bell or answers to queries). The terminal asks
 answers each call within its call deadline, and is started for it when it is not running. A
 plugin that does not export `views-guest` gets a sentence saying so in its view instead of
 answers. `views.invalidate` is limited to 4 calls a second per view; more are joined into one, so
-the last change always arrives. In this version no window shows a view in a tab yet: opening one
-shows a banner saying the view is not available on this platform yet. In the session daemon the
-view calls answer `unsupported`.
+the last change always arrives.
+
+On Linux a view opens as a tab of the window the call names (or the window used last), after the
+window's own tabs, marked with a magnifier and titled with the view's `title`. Opening a view that
+is already open selects its tab and starts it again where the call says. A window shows at most 8
+views; a ninth is refused with a banner and its `on-view-closed` is called. The tab belongs to the
+window: it is never saved, restored, moved to another window or shown to a session, and no plugin
+can read it or write to it. When the person closes it (or the window), `on-view-closed` is called;
+`close-view` closes it without that call. Times are shown in the person's local time. An error you
+return is shown under the view as you wrote it, on its own: write one full sentence that says
+what failed. On Windows a view is not shown yet: opening one shows a banner saying the view is
+not available on this platform yet. In the session daemon the view calls answer `unsupported`.
+
+How your answers look:
+
+- A hit is two rows: its `title` in bold (in the colour of its `tone`) with its badges in
+  brackets, then a dim row with the `detail`, the time and the `excerpt`. With an empty query,
+  return one hit per source (a pane's history), so the person can pick one.
+- A block of a timeline is a header row (the start time, dim; the `command` in bold in the
+  colour of its `tone`; then, dim, the exit status when it is not 0, the duration, the badges in
+  brackets and the `detail`), then its body: the stored output replayed at its own width, plain
+  lines, or the sentence of a missing body, dim. Blocks are given oldest first.
+- Details are the `title` in bold, then one "label: value" row a field (times in local time,
+  durations, an exit status as its number), then the actions numbered 1 to 8.
 
 ## Notifications
 

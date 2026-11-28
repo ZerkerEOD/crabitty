@@ -116,8 +116,6 @@ pub(super) struct WindowPlugins {
     published_session: Option<SessionSnapshot>,
     /// Plugin writes refused (read-only attachment).
     refused_writes: u64,
-    /// View events that reached [`TerminalWindow::plugin_view_event`].
-    view_events: u64,
 }
 
 fn clip_chars(s: &str, max: usize) -> String {
@@ -186,6 +184,9 @@ impl TerminalWindow {
         if let Some(next) = self.plugin.writes.values().min() {
             host.schedule_wake(*next + PLUGIN_WRITE_INDICATOR);
         }
+        // View tabs: answers prepared off the UI thread, debounced
+        // searches, their panes (`views`).
+        redraw |= self.views_wake(host, now);
         redraw | (before != self.plugin.writes.len())
     }
 
@@ -298,6 +299,9 @@ impl TerminalWindow {
 
     /// Runs a plugin action through the host (spec 9.1).
     pub(super) fn run_plugin_action(&mut self, action: &ActionRef) -> Result<(), ActionError> {
+        // The person asked a plugin for something: a view it opens now may
+        // show at once (`views`).
+        self.views.person_asked();
         let context = Invocation {
             window: Some(self.id),
             pane: Some(self.focused_pane()),
@@ -347,7 +351,7 @@ impl TerminalWindow {
     }
 
     /// A plugin's display name.
-    fn plugin_name(&self, id: &str) -> String {
+    pub(super) fn plugin_name(&self, id: &str) -> String {
         self.plugin
             .contributions
             .plugins
@@ -1030,20 +1034,34 @@ impl TerminalWindow {
         id
     }
 
-    /// Where the window's view tabs take `OpenView` (on a shell with view
-    /// tabs), `CloseView`, `InvalidateView` and `ViewAnswer`. There are no
-    /// view tabs yet: they are counted and dropped. Returns whether a
-    /// redraw is needed.
+    /// Where the window's view tabs (`views`) take `OpenView` (on a shell
+    /// with view tabs), `CloseView`, `InvalidateView` and `ViewAnswer`.
+    /// Returns whether a redraw is needed.
     fn plugin_view_event(&mut self, host: &mut dyn Host, request: PluginRequest) -> bool {
-        let _ = (host, request);
-        self.plugin.view_events += 1;
-        false
-    }
-
-    /// How many view events reached this window (they are dropped until
-    /// view tabs exist).
-    pub fn plugin_view_events(&self) -> u64 {
-        self.plugin.view_events
+        match request {
+            PluginRequest::OpenView {
+                plugin,
+                view,
+                title,
+                start,
+                ..
+            } => self.open_view_tab(host, &plugin, &view, &title, start),
+            PluginRequest::CloseView { plugin, view } => {
+                self.close_view_tabs_of(host, &plugin, &view)
+            }
+            PluginRequest::InvalidateView {
+                plugin,
+                view,
+                source,
+            } => self.invalidate_view_tabs(host, &plugin, &view, source.as_deref()),
+            PluginRequest::ViewAnswer {
+                plugin,
+                view,
+                id,
+                answer,
+            } => self.view_answered(host, plugin, view, id, answer),
+            _ => false,
+        }
     }
 
     /// A plugin notification through the core's policy and limiter (spec

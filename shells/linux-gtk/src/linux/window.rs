@@ -1954,6 +1954,11 @@ impl Host for HostRef<'_> {
         true
     }
 
+    /// Plugins' views open as tabs of the window, drawn by the core.
+    fn view_tabs(&self) -> bool {
+        true
+    }
+
     fn close_plugin_panel(&mut self, plugin: &str, panel: &str) {
         if let Some(app) = self.shell.app() {
             super::plugin_panel::close(&app, plugin, panel);

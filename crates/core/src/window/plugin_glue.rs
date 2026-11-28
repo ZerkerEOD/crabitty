@@ -173,6 +173,7 @@ impl TerminalWindow {
             host.request_redraw();
             return;
         }
+        self.views.person_asked();
         let invocation = Invocation {
             window: Some(self.id),
             pane: Some(self.focused_pane()),

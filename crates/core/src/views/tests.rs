@@ -1012,14 +1012,12 @@ fn a_stale_answer_is_dropped() {
             .is_empty()
     );
     assert!(!nav.is_current(b));
-    // An error is cleaned and named by the caller.
+    // An error is cleaned and shown alone (the host's sentences name the
+    // plugin already).
     let (c, _, _) = asked(&nav.key(ViewKey::Char('c')));
     let _ = nav.answer(c, ViewAnswer::Hits(Err("\x1b[31mno index\u{202E}".into())));
     assert_eq!(nav.status(), Status::Error("[31mno index".into()));
-    assert_eq!(
-        nav.status().text("Audit\x07 log"),
-        "Audit log: [31mno index"
-    );
+    assert_eq!(nav.status().text(), "[31mno index");
     // Leaving a screen forgets its requests.
     let (d, _, _) = asked(&nav.key(ViewKey::Char('d')));
     let _ = nav.answer(d, ViewAnswer::Hits(Ok(two_hits())));

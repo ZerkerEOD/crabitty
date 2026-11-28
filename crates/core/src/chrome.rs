@@ -131,6 +131,9 @@ pub struct TabChrome {
     pub panes: u16,
     /// A pane is zoomed.
     pub zoomed: bool,
+    /// A plugin's view, not a terminal tab: drawn with the magnifier
+    /// before its title.
+    pub view: bool,
 }
 
 /// A plugin's status segment as the strip shows it (already sanitised by
@@ -894,9 +897,10 @@ fn badge_width(tab: &TabChrome, scale: f32, text_width: &dyn Fn(&str) -> u32) ->
     })
 }
 
-/// Width of a tab's bell and activity markers.
+/// Width of a tab's view, bell and activity markers.
 fn markers_width(tab: &TabChrome, scale: f32) -> u32 {
-    px(metrics::MARKER_WIDTH, scale) * (u32::from(tab.bell) + u32::from(tab.activity))
+    px(metrics::MARKER_WIDTH, scale)
+        * (u32::from(tab.view) + u32::from(tab.bell) + u32::from(tab.activity))
 }
 
 /// `text` cut in the middle with `…` so it measures at most `room`; the
@@ -1021,6 +1025,7 @@ pub fn strip_items(
         );
         let mut text_x = r[0] + pad;
         for (on, icon) in [
+            (tab.view, ChromeIcon::Search),
             (tab.bell, ChromeIcon::Bell),
             (tab.activity, ChromeIcon::Activity),
         ] {
@@ -1483,6 +1488,7 @@ mod tests {
             progress: None,
             panes: 1,
             zoomed: false,
+            view: false,
         }
     }
 

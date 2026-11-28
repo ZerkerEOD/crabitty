@@ -80,6 +80,9 @@ mod style;
 /// The theme chooser: opening, choosing, dark and light, the settings row.
 #[path = "smoke_theme_chooser.rs"]
 mod theme_chooser;
+/// A plugin's view as a tab, through the real plugin host.
+#[path = "smoke_views.rs"]
+mod views;
 
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Plan {
@@ -1068,7 +1071,7 @@ pub(crate) fn run_from_env() -> Result<Vec<String>, String> {
     if plan.scenario == "plugin_e2e" {
         plugin_e2e::install_host();
     }
-    if plan.scenario == "bundled" {
+    if plan.scenario == "bundled" || plan.scenario == "view_tab" {
         bundled::install_host();
     }
     startup::set_identity();
@@ -1146,6 +1149,7 @@ pub(crate) fn run_from_env() -> Result<Vec<String>, String> {
                 "park" => ctx.spawn_local(park::park_scenario(shell, plan, lines)),
                 "plugin_e2e" => ctx.spawn_local(plugin_e2e::scenario(shell, plan, lines)),
                 "bundled" => ctx.spawn_local(bundled::scenario(shell, plan, lines)),
+                "view_tab" => ctx.spawn_local(views::scenario(shell, plan, lines)),
                 "images" => ctx.spawn_local(images::scenario(shell, plan, lines)),
                 "window_style" => ctx.spawn_local(style::scenario(shell, plan, lines)),
                 "theme_chooser" => ctx.spawn_local(theme_chooser::scenario(shell, plan, lines)),

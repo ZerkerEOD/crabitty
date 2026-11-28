@@ -97,6 +97,11 @@ impl TerminalWindow {
     /// later (a failure is a banner).
     pub fn perform(&mut self, host: &mut dyn Host, action: &ActionRef) -> Result<(), ActionError> {
         let arg = self.registry.resolve(action)?;
+        // Tab cycling over view tabs, and what runs while one is shown
+        // (`views`).
+        if let Some(r) = self.view_perform(host, action, &arg) {
+            return r;
+        }
         if let Some(a) = action.builtin_phase2() {
             self.action(host, a);
             return Ok(());
@@ -389,9 +394,9 @@ impl TerminalWindow {
 
     /// Scrolls the pane so the previous (older) or next OSC 133 prompt
     /// above or below the view's top row is at the top.
-    fn jump_to_prompt(&mut self, id: PaneId, previous: bool) -> Result<(), ActionError> {
+    pub(super) fn jump_to_prompt(&mut self, id: PaneId, previous: bool) -> Result<(), ActionError> {
         use crabitty_vt_core::grid::{PromptKind, RowId};
-        let st = self.panes.get_mut(&id).expect("pane");
+        let st = self.pane_state_mut(id).expect("pane");
         let target = {
             let t = st.pane.lock();
             let g = t.grid();
@@ -429,9 +434,9 @@ impl TerminalWindow {
     /// Selects the output of the last command whose output started (OSC
     /// 133 C) at or above the view's bottom: from its C mark to its D mark,
     /// or to the cursor while it runs.
-    fn select_command_output(&mut self, id: PaneId) -> Result<(), ActionError> {
+    pub(super) fn select_command_output(&mut self, id: PaneId) -> Result<(), ActionError> {
         use crabitty_vt_core::grid::{PromptKind, RowId};
-        let st = self.panes.get_mut(&id).expect("pane");
+        let st = self.pane_state_mut(id).expect("pane");
         let sel = {
             let t = st.pane.lock();
             let g = t.grid();
@@ -636,7 +641,24 @@ impl TerminalWindow {
 
     // ------------------------------------------------------------ tabs
 
+    /// A pane's state, in the layout's panes or a view tab's (`views`).
+    pub(super) fn pane_state(&self, id: PaneId) -> Option<&PaneState> {
+        self.panes.get(&id).or_else(|| self.views.state(id))
+    }
+
+    /// [`pane_state`](Self::pane_state), mutable.
+    pub(super) fn pane_state_mut(&mut self, id: PaneId) -> Option<&mut PaneState> {
+        if self.panes.contains_key(&id) {
+            self.panes.get_mut(&id)
+        } else {
+            self.views.state_mut(id)
+        }
+    }
+
     pub(super) fn select_tab_id(&mut self, host: &mut dyn Host, id: TabId) {
+        if self.select_view_tab(host, id) {
+            return;
+        }
         if let Some(i) = self.model.index_of(id) {
             self.select_tab(host, i);
         }
@@ -645,6 +667,9 @@ impl TerminalWindow {
     /// Selects tab `i`: focus reports move, the old tab starts its
     /// activity grace, the new one's markers clear.
     pub(super) fn select_tab(&mut self, host: &mut dyn Host, i: usize) {
+        if self.leave_view_tab(host) && i == self.model.active() {
+            return;
+        }
         if i >= self.model.len() || i == self.model.active() {
             return;
         }
@@ -667,6 +692,7 @@ impl TerminalWindow {
         old_tab: TabId,
         now: Instant,
     ) {
+        self.views.hide();
         self.model.set_hidden(old_tab, Some(now));
         let tab = self.active_tab();
         self.model.set_hidden(tab, None);
@@ -1051,6 +1077,11 @@ impl TerminalWindow {
 
     /// Closes `target`, asking first when `tabs.confirm_close` says so.
     pub(super) fn request_close(&mut self, host: &mut dyn Host, target: CloseTarget) {
+        if let CloseTarget::Tab(t) = target
+            && self.close_view_tab(host, t)
+        {
+            return;
+        }
         if self.session_close(host, target) {
             return;
         }

@@ -58,6 +58,8 @@ impl TerminalWindow {
         // The toast under them too: it never covers a field that has the
         // keyboard.
         out.extend(self.toast_items());
+        // A view tab's own lines (`views`).
+        out.extend(self.view_line_items());
         out.extend(self.search_and_palette_items());
         // The high-risk indicator when there is no strip to carry it:
         // floating top right, drawn last (plugins spec 7.2).
@@ -77,14 +79,18 @@ impl TerminalWindow {
     }
 
     fn search_and_palette_items(&self) -> Vec<ChromeItem> {
-        let any_search = self.panes.values().any(|s| s.search.is_some());
+        let any_search = self
+            .panes
+            .values()
+            .chain(self.views.states())
+            .any(|s| s.search.is_some());
         if self.palette.is_none() && !any_search {
             return Vec::new();
         }
         let m = self.overlay_metrics();
         let style = self.overlay_style();
         let preedit = self.preedit.as_ref().map(|p| p.text.as_str());
-        let focused = self.focused_pane();
+        let focused = self.key_pane();
         let mut out = Vec::new();
         if any_search {
             let rects: Vec<(PaneId, [u32; 4])> = if self.single_view() {
@@ -94,7 +100,7 @@ impl TerminalWindow {
                 self.layout().panes
             };
             for (id, r) in rects {
-                if let Some(bar) = self.panes.get(&id).and_then(|s| s.search.as_ref()) {
+                if let Some(bar) = self.pane_state(id).and_then(|s| s.search.as_ref()) {
                     let pre = if id == focused && self.palette.is_none() {
                         preedit
                     } else {
@@ -341,6 +347,9 @@ impl TerminalWindow {
     pub(super) fn apply_colors_of(&mut self, c: &crabitty_config::Config, all: bool) {
         let window = apply::default_colors(c);
         let sources = self.process.config().sources();
+        for st in self.views.states() {
+            st.with_term(|t| t.set_default_colors(window.clone()));
+        }
         for st in self.panes.values() {
             let colors = match (&st.profile, all) {
                 (Some(p), false)
@@ -369,15 +378,13 @@ impl TerminalWindow {
     pub(super) fn search_has_keyboard(&self) -> bool {
         self.palette.is_none()
             && self
-                .panes
-                .get(&self.focused_pane())
+                .pane_state(self.key_pane())
                 .is_some_and(|s| s.search.is_some())
     }
 
     /// The query of a pane's open search bar.
     pub fn search_query(&self, pane: PaneId) -> Option<&str> {
-        self.panes
-            .get(&pane)?
+        self.pane_state(pane)?
             .search
             .as_ref()
             .map(|b| b.query.as_str())
@@ -385,18 +392,18 @@ impl TerminalWindow {
 
     /// A pane's search bar (tests and the count shown).
     pub fn search_bar(&self, pane: PaneId) -> Option<&SearchBar> {
-        self.panes.get(&pane)?.search.as_ref()
+        self.pane_state(pane)?.search.as_ref()
     }
 
     /// `search`: opens the focused pane's bar (or keeps it), with the
     /// selection as the query when it is one line (our choice).
     pub(super) fn open_search(&mut self, host: &mut dyn Host, now: Instant) {
-        let id = self.focused_pane();
+        let id = self.key_pane();
         let initial = self
             .selection_text_of(id)
             .filter(|t| !t.contains('\n') && t.len() <= crate::search::MAX_QUERY_BYTES);
         let search = self.config.search.clone();
-        let Some(st) = self.panes.get_mut(&id) else {
+        let Some(st) = self.pane_state_mut(id) else {
             return;
         };
         if st.search.is_none() {
@@ -413,7 +420,7 @@ impl TerminalWindow {
 
     /// Closes a pane's bar: highlights go, the selection stays.
     pub(super) fn close_search(&mut self, host: &mut dyn Host, id: PaneId) {
-        if let Some(st) = self.panes.get_mut(&id)
+        if let Some(st) = self.pane_state_mut(id)
             && st.search.take().is_some()
         {
             host.request_redraw();
@@ -422,8 +429,8 @@ impl TerminalWindow {
 
     /// A key for the focused pane's bar.
     pub(super) fn search_key(&mut self, host: &mut dyn Host, key: &KeyEvent, now: Instant) {
-        let id = self.focused_pane();
-        let Some(bar) = self.panes.get_mut(&id).and_then(|s| s.search.as_mut()) else {
+        let id = self.key_pane();
+        let Some(bar) = self.pane_state_mut(id).and_then(|s| s.search.as_mut()) else {
             return;
         };
         let outcome = bar.key(key, now);
@@ -432,8 +439,8 @@ impl TerminalWindow {
 
     /// Committed text for the focused pane's bar.
     pub(super) fn search_text(&mut self, host: &mut dyn Host, text: &str, now: Instant) {
-        let id = self.focused_pane();
-        let Some(bar) = self.panes.get_mut(&id).and_then(|s| s.search.as_mut()) else {
+        let id = self.key_pane();
+        let Some(bar) = self.pane_state_mut(id).and_then(|s| s.search.as_mut()) else {
             return;
         };
         let outcome = bar.insert_text(text, now);
@@ -450,8 +457,7 @@ impl TerminalWindow {
         match outcome {
             SearchBarOutcome::Open => {
                 if let Some(at) = self
-                    .panes
-                    .get(&id)
+                    .pane_state(id)
                     .and_then(|s| s.search.as_ref())
                     .and_then(SearchBar::deadline)
                 {
@@ -468,7 +474,7 @@ impl TerminalWindow {
     /// `search_next` / `search_previous`: moves the current match, scrolls
     /// it to the middle of the view and selects it (spec 5.1).
     pub(super) fn search_step(&mut self, host: &mut dyn Host, id: PaneId, forward: bool) {
-        let Some(st) = self.panes.get_mut(&id) else {
+        let Some(st) = self.pane_state_mut(id) else {
             return;
         };
         let Some(bar) = st.search.as_mut() else {
@@ -492,7 +498,7 @@ impl TerminalWindow {
 
     /// Scrolls `m` to the middle of the pane's view and selects it.
     fn reveal_match(&mut self, id: PaneId, m: Match) {
-        let Some(st) = self.panes.get_mut(&id) else {
+        let Some(st) = self.pane_state_mut(id) else {
             return;
         };
         let top = {
@@ -525,7 +531,8 @@ impl TerminalWindow {
     pub(super) fn search_wake(&mut self, host: &mut dyn Host, now: Instant) -> bool {
         let visible = self.visible_panes();
         let mut redraw = false;
-        for (id, st) in &mut self.panes {
+        let shown = self.views.shown_pane();
+        for (id, st) in self.panes.iter_mut().chain(self.views.states_mut()) {
             let Some(bar) = st.search.as_mut() else {
                 continue;
             };
@@ -542,7 +549,7 @@ impl TerminalWindow {
                 bar.refresh();
             }
             changed |= bar.poll();
-            redraw |= changed && visible.contains(id);
+            redraw |= changed && (visible.contains(id) || shown == Some(*id));
         }
         redraw
     }
