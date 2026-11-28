@@ -567,14 +567,15 @@ fn a_window_has_a_name_from_its_first_moment() {
 
 #[test]
 fn detaching_gives_every_pane_to_the_daemon_and_closes_the_window() {
-    // Two tabs, two splits in the second, and a parked pane (parking
-    // starts a new program in the pane's place).
+    // Two tabs, three splits in the second, and a parked pane (its slot
+    // closes: the other panes of the tab take its space).
     let mut r = Rig::bare(Plan::default(), &[ECHO, TICK, TICK, TICK, TICK]);
     let first = r.w.focused_pane();
     r.ready(first, "ready");
     r.run("new_tab").expect("a tab");
     r.run("split_right").expect("a split");
     r.run("split_down").expect("a split");
+    r.run("split_right").expect("a split");
     r.run("park_pane").expect("parks the focused pane");
     assert_eq!(r.w.tabs().len(), 2);
     assert_eq!(r.w.pane_ids().len(), 4);

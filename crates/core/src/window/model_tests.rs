@@ -165,21 +165,23 @@ fn parking_lives_in_the_model() {
     let mut w = window();
     run(&mut w, "split_right");
     let first = w.focused_pane();
+    // Its slot closes; the other pane takes the tab.
     run(&mut w, "park_pane");
     assert_agrees(&w);
     assert_eq!(w.parked_panes(), vec![first]);
-    let replacement = w.focused_pane();
+    let other = w.focused_pane();
+    // The last pane of its tab: a shell takes its place.
     run(&mut w, "park_pane");
     assert_agrees(&w);
-    assert_eq!(w.parked_panes(), vec![first, replacement]);
+    assert_eq!(w.parked_panes(), vec![first, other]);
     run(&mut w, &format!("restore_parked_split:id={}", first.0));
     assert_agrees(&w);
     run(&mut w, "restore_parked_tab:last");
     assert_agrees(&w);
     assert!(w.parked_panes().is_empty());
-    // Restoring here parks the shell it replaces (not an idle shell).
+    // Restoring here parks the shell it replaces.
     run(&mut w, "park_pane");
-    run(&mut w, "restore_parked:last");
+    run(&mut w, "restore_parked_here:last");
     assert_agrees(&w);
     assert_eq!(w.parked_panes().len(), 1);
     run(&mut w, "dismiss_parked");
@@ -190,6 +192,8 @@ fn parking_lives_in_the_model() {
 #[test]
 fn moving_a_divider_keeps_the_rest_of_the_model() {
     let mut w = window();
+    // Three panes: parking one closes its slot and leaves a divider.
+    run(&mut w, "split_right");
     run(&mut w, "split_right");
     run(&mut w, "park_pane");
     let tab = w.active_tab();

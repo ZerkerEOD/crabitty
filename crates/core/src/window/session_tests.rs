@@ -1583,3 +1583,449 @@ fn a_guest_whose_access_ended_is_told_in_one_sentence() {
         Some("Detached by another client. The session lives on.")
     );
 }
+
+// ------------------------------------------- parking in a session window
+
+/// What a session pane's program was sent.
+#[derive(Debug, Default)]
+struct Typed(Mutex<Vec<u8>>);
+
+impl Typed {
+    fn take(&self) -> Vec<u8> {
+        std::mem::take(&mut *self.0.lock().unwrap())
+    }
+}
+
+impl crate::PaneSource for Typed {
+    fn write(&self, bytes: Vec<u8>) {
+        self.0.lock().unwrap().extend(bytes);
+    }
+    fn resize(&self, _: crate::WinSize) {}
+    fn terminate(&self) {}
+    fn engine_role(&self) -> crabitty_vt_core::config::EngineRole {
+        crabitty_vt_core::config::EngineRole::Mirror
+    }
+    fn owns_geometry(&self) -> bool {
+        false
+    }
+}
+
+/// A mirror of `pane` whose input is recorded, and its feed.
+fn typed_mirror(link: &FakeLink, pane: PaneId) -> (Arc<Typed>, crate::PaneInput) {
+    let c = Config::default();
+    let engine = crate::apply::engine_config(&c, crabitty_vt_core::Size::new(40, 24));
+    let typed = Arc::new(Typed::default());
+    let (mirror, input) = Pane::from_source(
+        crabitty_vt_core::Terminal::new(engine),
+        typed.clone(),
+        Arc::new(NoWake),
+    );
+    link.push(SessionUpdate::PaneAdded {
+        pane,
+        handle: Box::new(mirror),
+    });
+    (typed, input)
+}
+
+fn wire(p: PaneId) -> crabitty_session_proto::ids::PaneId {
+    crabitty_session_proto::ids::PaneId(p.0)
+}
+
+/// A document whose panes `integrated` run under shell integration.
+fn layout_with_facts(l: SessionLayout, rev: u64, integrated: &[PaneId]) -> SessionUpdate {
+    let facts = integrated
+        .iter()
+        .map(|p| {
+            (
+                *p,
+                crabitty_session_proto::layout::PaneFacts {
+                    pane: wire(*p),
+                    instance: crabitty_session_proto::ids::Instance(0),
+                    profile: None,
+                    program: "bash".into(),
+                    integrated: true,
+                    exited: None,
+                    command_since_ms: None,
+                    program_running: Some(true),
+                    monitor_activity: false,
+                    monitor_silence_s: 0,
+                },
+            )
+        })
+        .collect();
+    SessionUpdate::Layout(Box::new(LayoutView {
+        name: "work".into(),
+        layout: l,
+        rev,
+        facts,
+        daemon_now_ms: 0,
+        received: Instant::now(),
+    }))
+}
+
+fn park_in(l: &mut SessionLayout, p: PaneId, reason: crabitty_session_proto::intent::ParkReason) {
+    ctx_apply(
+        l,
+        &Intent::Park {
+            pane: wire(p),
+            reason,
+        },
+    );
+}
+
+/// The split session with `b` parked (its slot closed: `a` alone has the
+/// tab), shown at 80 × 24 in a window with `config`.
+fn parked_session(
+    config: Config,
+) -> (
+    TerminalWindow,
+    TestHost,
+    FakeLink,
+    SessionLayout,
+    PaneId,
+    PaneId,
+) {
+    let link = FakeLink::default();
+    let (mut w, mut host) = window_with(config, &link);
+    let (mut l, a, b) = split_layout();
+    park_in(&mut l, b, crabitty_session_proto::intent::ParkReason::User);
+    link.push(layout_update(l.clone(), 1));
+    link.push(SessionUpdate::Size {
+        cols: 80,
+        rows: 24,
+        policy: SizePolicy::Smallest,
+    });
+    w.on_wake(&mut host, Instant::now());
+    assert_eq!(w.parked_panes(), [b]);
+    assert_eq!(w.focused_pane(), a);
+    (w, host, link, l, a, b)
+}
+
+fn padless() -> Config {
+    let mut c = Config::default();
+    c.window.padding = 0;
+    c
+}
+
+fn click(
+    w: &mut TerminalWindow,
+    host: &mut TestHost,
+    b: crabitty_vt_core::input::MouseButton,
+    x: u32,
+    y: u32,
+) {
+    for kind in [
+        crate::MouseInputKind::Press(b),
+        crate::MouseInputKind::Release(b),
+    ] {
+        w.handle_input(
+            host,
+            crate::InputEvent::Mouse(crate::MouseInput {
+                kind,
+                x: f64::from(x),
+                y: f64::from(y),
+                mods: crabitty_vt_core::input::Modifiers::NONE,
+                clicks: 1,
+            }),
+        );
+    }
+}
+
+fn press_ctrl_z(w: &mut TerminalWindow, host: &mut TestHost) {
+    use crabitty_vt_core::input::{Key, KeyEvent, KeyEventKind, Modifiers};
+    for kind in [KeyEventKind::Press, KeyEventKind::Release] {
+        w.handle_input(
+            host,
+            crate::InputEvent::Key(crate::KeyInput {
+                event: KeyEvent {
+                    key: Key::Char('z'),
+                    mods: Modifiers::CTRL,
+                    kind,
+                    shifted: None,
+                    base_layout: None,
+                    text: String::new(),
+                },
+                physical: None,
+            }),
+        );
+    }
+}
+
+fn screen_text(w: &TerminalWindow, p: PaneId) -> String {
+    let t = w.pane_by_id(p).unwrap().lock();
+    (0..t.size().rows)
+        .filter_map(|r| t.grid().active_row(r).map(|r| r.text()))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// The intents sent since `from`, without the tray's "seen" marker.
+fn sent_since(link: &FakeLink, from: usize) -> Vec<Intent> {
+    link.intents()
+        .into_iter()
+        .skip(from)
+        .filter(|i| !matches!(i, Intent::ToggleTraySeen))
+        .collect()
+}
+
+/// A click on a card in a session window asks the daemon to restore the
+/// task beside the focused pane, and nothing else happens until its
+/// document arrives: the pane that had the focus keeps its mirror (it
+/// used to be dropped as if it had been swapped out and closed).
+#[test]
+fn a_tray_click_in_a_session_window_sends_one_intent_and_keeps_the_mirror() {
+    let (mut w, mut host, link, mut l, a, b) = parked_session(padless());
+    link.push(SessionUpdate::PaneAdded {
+        pane: a,
+        handle: Box::new(mirror("from the daemon")),
+    });
+    w.on_wake(&mut host, Instant::now());
+    let (_, card, _) = w.tray_layout().expect("the band shows").cards[0];
+    let from = link.intents().len();
+    click(
+        &mut w,
+        &mut host,
+        crabitty_vt_core::input::MouseButton::Left,
+        card[0] + 20,
+        card[1] + 5,
+    );
+    let restore = Intent::RestoreParked {
+        selector: crabitty_session_proto::intent::TaskSelector::Pane(wire(b)),
+        how: crabitty_session_proto::intent::RestoreHow::Split,
+    };
+    assert_eq!(sent_since(&link, from), [restore.clone()]);
+    // Nothing changed before the daemon's answer.
+    assert_eq!(w.focused_pane(), a);
+    assert_eq!(w.parked_panes(), [b]);
+    assert!(screen_text(&w, a).contains("from the daemon"));
+    // The daemon's document: b beside a, with the focus; a keeps its
+    // mirror.
+    ctx_apply(&mut l, &restore);
+    link.push(layout_update(l, 2));
+    w.on_wake(&mut host, Instant::now());
+    assert_eq!(w.tab_panes(w.active_tab()), [a, b]);
+    assert_eq!(w.focused_pane(), b);
+    assert!(w.parked_panes().is_empty());
+    assert!(screen_text(&w, a).contains("from the daemon"));
+}
+
+/// Dismissing a parked task in a session window (the close button with
+/// its question, a middle click) only asks the daemon; the pane's state
+/// goes when the document no longer names it.
+#[test]
+fn dismiss_in_a_session_window_waits_for_the_daemon() {
+    let mut c = padless();
+    c.tabs.confirm_close = crabitty_config::model::ConfirmClose::Always;
+    let (mut w, mut host, link, mut l, _a, b) = parked_session(c);
+    let (_, card, close) = w.tray_layout().expect("the band shows").cards[0];
+    let dismiss = Intent::DismissParked { pane: wire(b) };
+    let from = link.intents().len();
+    click(
+        &mut w,
+        &mut host,
+        crabitty_vt_core::input::MouseButton::Left,
+        close[0] + 2,
+        close[1] + 2,
+    );
+    let (pid, _) = host.confirms.pop().expect("asked first");
+    assert!(sent_since(&link, from).is_empty(), "not before the answer");
+    w.answer_prompt(&mut host, pid, true);
+    assert_eq!(sent_since(&link, from), [dismiss.clone()]);
+    assert_eq!(w.parked_panes(), [b], "until the daemon's document");
+    assert!(w.pane_by_id(b).is_some());
+    // A middle click takes the same path.
+    w.handle_input(
+        &mut host,
+        crate::InputEvent::Mouse(crate::MouseInput {
+            kind: crate::MouseInputKind::Press(crabitty_vt_core::input::MouseButton::Middle),
+            x: f64::from(card[0] + 20),
+            y: f64::from(card[1] + 5),
+            mods: crabitty_vt_core::input::Modifiers::NONE,
+            clicks: 1,
+        }),
+    );
+    let (pid, _) = host.confirms.pop().expect("asked again");
+    w.answer_prompt(&mut host, pid, true);
+    assert_eq!(sent_since(&link, from), [dismiss.clone(), dismiss.clone()]);
+    assert!(w.pane_by_id(b).is_some());
+    // The document without b.
+    ctx_apply(&mut l, &dismiss);
+    link.push(layout_update(l, 2));
+    w.on_wake(&mut host, Instant::now());
+    assert!(w.parked_panes().is_empty());
+    assert!(w.pane_by_id(b).is_none());
+}
+
+/// The split session at 80 × 24, both panes under shell integration with
+/// recorded input, `b` focused and running a command.
+struct Running {
+    w: TerminalWindow,
+    host: TestHost,
+    link: FakeLink,
+    l: SessionLayout,
+    a: PaneId,
+    typed_a: Arc<Typed>,
+    b: PaneId,
+    typed_b: Arc<Typed>,
+    /// The panes' feeds, kept open.
+    _feeds: Vec<crate::PaneInput>,
+}
+
+fn running_session() -> Running {
+    let link = FakeLink::default();
+    let (mut w, mut host) = window(&link);
+    let (l, a, b) = split_layout();
+    link.push(layout_with_facts(l.clone(), 1, &[a, b]));
+    link.push(SessionUpdate::Size {
+        cols: 80,
+        rows: 24,
+        policy: SizePolicy::Smallest,
+    });
+    let (typed_a, input_a) = typed_mirror(&link, a);
+    let (typed_b, mut input_b) = typed_mirror(&link, b);
+    w.on_wake(&mut host, Instant::now());
+    input_b.feed(b"\x1b]133;A\x07$ \x1b]133;B\x07scan\r\n\x1b]133;C\x07");
+    w.on_wake(&mut host, Instant::now());
+    assert_eq!(w.focused_pane(), b);
+    Running {
+        w,
+        host,
+        link,
+        l,
+        a,
+        typed_a,
+        b,
+        typed_b,
+        _feeds: vec![input_a, input_b],
+    }
+}
+
+/// Ctrl+Z on a running command in a session window asks the daemon to
+/// park the pane and consumes the key (the program used to get ^Z as
+/// well), and arms the double press: the next Ctrl+Z within the second is
+/// the undo, whichever pane has the focus by then.
+#[test]
+fn ctrl_z_in_a_session_window_consumes_the_key_and_arms_the_undo() {
+    use crabitty_session_proto::intent::ParkReason;
+    let Running {
+        mut w,
+        mut host,
+        link,
+        mut l,
+        a,
+        typed_a,
+        b,
+        typed_b,
+        _feeds,
+    } = running_session();
+    press_ctrl_z(&mut w, &mut host);
+    assert_eq!(
+        link.intents(),
+        [Intent::Park {
+            pane: wire(b),
+            reason: ParkReason::CtrlZ,
+        }]
+    );
+    assert!(typed_b.take().is_empty(), "the program saw nothing");
+    // The daemon's document: b parked, its slot closed, a focused.
+    park_in(&mut l, b, ParkReason::CtrlZ);
+    link.push(layout_with_facts(l, 2, &[a, b]));
+    w.on_wake(&mut host, Instant::now());
+    assert_eq!(w.focused_pane(), a);
+    assert_eq!(w.parked_panes(), [b]);
+    // The second press is the undo, sent for b; a's program sees nothing.
+    press_ctrl_z(&mut w, &mut host);
+    assert_eq!(
+        link.intents().last(),
+        Some(&Intent::UndoPark { pane: wire(b) })
+    );
+    assert!(typed_a.take().is_empty());
+    assert!(typed_b.take().is_empty(), "not before the daemon's answer");
+}
+
+/// The undo's Ctrl+Z goes to the parked pane once the daemon applied the
+/// undo, even before its document arrives; a refused undo sends ^Z to no
+/// program and says there was nothing to undo.
+#[test]
+fn the_undo_ctrl_z_goes_to_the_parked_pane() {
+    let Running {
+        mut w,
+        mut host,
+        link,
+        typed_a,
+        b,
+        typed_b,
+        _feeds,
+        ..
+    } = running_session();
+    press_ctrl_z(&mut w, &mut host);
+    press_ctrl_z(&mut w, &mut host);
+    assert_eq!(
+        link.intents().last(),
+        Some(&Intent::UndoPark { pane: wire(b) })
+    );
+    link.push(SessionUpdate::IntentResult {
+        id: link.last_id(),
+        outcome: IntentOutcome::Applied { rev: 3 },
+    });
+    w.on_wake(&mut host, Instant::now());
+    assert_eq!(typed_b.take(), b"\x1a");
+    assert!(typed_a.take().is_empty());
+    // Refused: nothing is typed anywhere.
+    press_ctrl_z(&mut w, &mut host);
+    press_ctrl_z(&mut w, &mut host);
+    assert_eq!(
+        link.intents().last(),
+        Some(&Intent::UndoPark { pane: wire(b) })
+    );
+    link.push(SessionUpdate::IntentResult {
+        id: link.last_id(),
+        outcome: IntentOutcome::Failed("nothing to undo".into()),
+    });
+    w.on_wake(&mut host, Instant::now());
+    assert!(typed_b.take().is_empty());
+    assert!(typed_a.take().is_empty());
+    assert_eq!(
+        w.banner(),
+        Some("Nothing to undo. Click a card in the tray to bring a parked pane back.")
+    );
+}
+
+/// The restore actions in a session window: `restore_parked` and its old
+/// name `restore_parked_split` beside the focused pane, `restore_parked_here`
+/// a swap, `restore_parked_tab` a new tab.
+#[test]
+fn restore_actions_in_a_session_window_map_to_beside_here_tab() {
+    use crabitty_session_proto::intent::{RestoreHow, TaskSelector};
+    let (mut w, mut host, link, _l, _a, b) = parked_session(padless());
+    let from = link.intents().len();
+    for id in [
+        "restore_parked",
+        "restore_parked_split",
+        "restore_parked_here",
+        "restore_parked_tab",
+    ] {
+        run(&mut w, &mut host, &format!("{id}:id={}", b.0));
+    }
+    let how: Vec<RestoreHow> = sent_since(&link, from)
+        .into_iter()
+        .map(|i| match i {
+            Intent::RestoreParked { selector, how } => {
+                assert_eq!(selector, TaskSelector::Pane(wire(b)));
+                how
+            }
+            other => panic!("{other:?}"),
+        })
+        .collect();
+    assert_eq!(
+        how,
+        [
+            RestoreHow::Split,
+            RestoreHow::Split,
+            RestoreHow::Replace,
+            RestoreHow::Tab
+        ]
+    );
+    // Nothing changes before the daemon's document.
+    assert_eq!(w.parked_panes(), [b]);
+}
