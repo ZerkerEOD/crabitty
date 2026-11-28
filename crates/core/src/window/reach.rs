@@ -350,9 +350,27 @@ struct Claim {
     requests: Vec<WindowRequest>,
 }
 
-/// Another window asked this one to become a session.
+/// Another window asked this one to become a session (the flag), or to
+/// focus one of its panes (the overview's Enter).
 #[derive(Debug, Default)]
-struct Asked(AtomicBool);
+struct Asked(AtomicBool, std::sync::Mutex<Option<FocusAsk>>);
+
+/// What another window's overview asks this one to focus.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum FocusAsk {
+    /// A pane of a tab of this window.
+    Local {
+        /// The tab.
+        tab: crate::layout::TabId,
+        /// The pane.
+        pane: crate::layout::PaneId,
+    },
+    /// A parked pane of this window: restored beside the focused pane.
+    Parked(crate::layout::PaneId),
+    /// A pane of this session window by the daemon's ids; `None`: the
+    /// window only.
+    Session(Option<crate::launch::FocusHint>),
+}
 
 /// What the windows of one process know of each other: the Sessions list
 /// of any of them shows the plain ones.
@@ -418,6 +436,25 @@ impl Board {
             return false;
         };
         asked.0.store(true, Ordering::Release);
+        waker.wake();
+        true
+    }
+
+    /// Asks window `id` to focus what `ask` names and come to the front on
+    /// its next wake (the overview's Enter). `false` when it is gone.
+    pub(super) fn ask_focus(&self, id: WindowId, ask: FocusAsk) -> bool {
+        let Some((asked, waker)) = self
+            .seats
+            .iter()
+            .find(|s| s.line.id == id)
+            .and_then(|s| Some((s.place.upgrade()?, s.waker.clone())))
+        else {
+            return false;
+        };
+        *asked
+            .1
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(ask);
         waker.wake();
         true
     }
@@ -580,9 +617,22 @@ impl TerminalWindow {
         if asked {
             self.reach_become_session(host);
         }
+        // Another window's overview asked for one of this window's panes;
+        // this window's own overview takes its answers and timers.
+        let focus = self
+            .reach
+            .asked
+            .1
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take();
+        if let Some(ask) = focus {
+            self.focus_asked(host, ask, true);
+        }
+        let overview = self.overview_wake(host, Instant::now());
         let claimed = self.reach_claim_wake(host);
         self.reach_sync();
-        asked || claimed
+        asked || claimed || focus.is_some() || overview
     }
 
     /// A request to show a session in a window named this plain window
@@ -850,9 +900,9 @@ impl TerminalWindow {
     }
 
     /// A session window's daemon and session, when the window knows its
-    /// daemon: another account's, a host's over SSH, else the local one.
-    /// A tmux server in control mode has no daemon. A paired daemon's
-    /// window cannot be told from a local one here and is taken as local.
+    /// daemon: another account's, a host's over SSH, a paired daemon's (the
+    /// attach target the window keeps), else the local one. A tmux server
+    /// in control mode has no daemon.
     fn overview_session(&self) -> Option<super::overview_model::SessionKey> {
         use crate::session::OverviewTarget;
         let s = self.session.as_ref()?;
@@ -861,10 +911,21 @@ impl TerminalWindow {
         if name.is_empty() || (i.tmux && !i.name.starts_with("tmux:")) {
             return None;
         }
-        let daemon = match (s.guest_of(), &i.alias) {
-            (Some(owner), _) => OverviewTarget::Account(owner),
-            (None, Some(a)) => OverviewTarget::Ssh(a.clone()),
-            (None, None) => OverviewTarget::Local,
+        let paired = s
+            .target
+            .as_ref()
+            .and_then(|t| Some((t.paired.clone()?, t.via)));
+        let daemon = match (s.guest_of(), &i.alias, paired) {
+            (Some(owner), _, _) => OverviewTarget::Account(owner),
+            (None, Some(a), _) => OverviewTarget::Ssh(a.clone()),
+            // The name the window knows; the overview lists the daemon
+            // under its known name (`overview`).
+            (None, None, Some((sel, via))) => OverviewTarget::Paired {
+                name: crate::notify::sanitize(&i.host, super::overview_model::TITLE_CHARS),
+                sel,
+                via,
+            },
+            (None, None, None) => OverviewTarget::Local,
         };
         Some(super::overview_model::SessionKey {
             daemon,

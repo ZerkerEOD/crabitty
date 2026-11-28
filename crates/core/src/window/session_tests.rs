@@ -1141,7 +1141,8 @@ fn parking_block(items: &[crate::MenuItem]) -> Vec<String> {
 }
 
 /// The new-tab drop-down ends with the session pickers after a
-/// separator (greyed out when this build has no sessions).
+/// separator (greyed out when this build has no sessions) and the
+/// overview (always there: it lists this process's windows too).
 fn check_new_tab_menu(w: &TerminalWindow) {
     let rows = menu_rows(&w.profile_menu());
     assert_eq!(
@@ -1150,14 +1151,22 @@ fn check_new_tab_menu(w: &TerminalWindow) {
     );
     let n = rows.len();
     let sessions = crate::instance::session_connector().is_some();
-    assert_eq!(rows[n - 5], None, "{rows:?}");
+    assert_eq!(rows[n - 6], None, "{rows:?}");
     assert_eq!(
-        rows[n - 4],
+        rows[n - 5],
         Some(("New Session\u{2026}".to_owned(), sessions, None))
     );
     assert_eq!(
-        rows[n - 3],
+        rows[n - 4],
         Some(("Sessions\u{2026}".to_owned(), sessions, None))
+    );
+    assert_eq!(
+        rows[n - 3],
+        Some((
+            "Overview\u{2026}".to_owned(),
+            true,
+            Some("Ctrl+Shift+Space".to_owned())
+        ))
     );
     // Making a session of the window and detaching it: only where a way
     // to the session daemon is installed, or (detaching) in a session

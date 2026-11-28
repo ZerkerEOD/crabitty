@@ -44,6 +44,10 @@ impl TerminalWindow {
     pub fn handle_input(&mut self, host: &mut dyn Host, event: InputEvent) {
         self.plugin_ui_busy();
         self.record_input(&event);
+        // The overview takes keys, text and the pointer (`overview`).
+        if self.overview_input(host, &event) {
+            return;
+        }
         // A key that was held down when the window opened comes up here.
         self.touched |= match &event {
             InputEvent::Key(k) => k.event.kind != KeyEventKind::Release,
@@ -571,7 +575,7 @@ impl TerminalWindow {
     }
 
     /// Pointer events on the strip; returns whether they were the strip's.
-    fn strip_mouse(&mut self, host: &mut dyn Host, m: &MouseInput) -> bool {
+    pub(super) fn strip_mouse(&mut self, host: &mut dyn Host, m: &MouseInput) -> bool {
         if let Some(dragged) = self.mouse.tab_drag {
             match m.kind {
                 MouseInputKind::Motion => {
@@ -745,6 +749,7 @@ impl TerminalWindow {
             MenuItem::Separator,
             self.keyed("New Session\u{2026}", "open_palette:session_new", sessions),
             self.keyed("Sessions\u{2026}", "open_palette:sessions", sessions),
+            self.keyed("Overview\u{2026}", "open_overview", true),
             self.keyed(
                 "Make This Window a Session",
                 "session_promote",

@@ -845,7 +845,11 @@ impl TerminalWindow {
                     host.request_redraw();
                     return;
                 }
-                self.start_listing(Purpose::Picker(Daemon::Ssh(text.to_owned())));
+                // The overview asked: the host joins its tree instead.
+                let to = crate::session::OverviewTarget::Ssh(text.to_owned());
+                if !self.overview_daemon_chosen(host, to) {
+                    self.start_listing(Purpose::Picker(Daemon::Ssh(text.to_owned())));
+                }
             }
             TextPrompt::SessionAccount => {
                 // The form first: nothing is looked up or connected for a
@@ -861,7 +865,10 @@ impl TerminalWindow {
                     host.request_redraw();
                     return;
                 }
-                self.start_listing(Purpose::Picker(Daemon::Account(text.to_owned())));
+                let to = crate::session::OverviewTarget::Account(text.to_owned());
+                if !self.overview_daemon_chosen(host, to) {
+                    self.start_listing(Purpose::Picker(Daemon::Account(text.to_owned())));
+                }
             }
             TextPrompt::SessionName { host: h, paired } => {
                 if !text.is_empty() && !name_ok(text) {

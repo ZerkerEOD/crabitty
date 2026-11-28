@@ -367,6 +367,7 @@ impl TerminalWindow {
                 self.job_action(host, n, action.id() == "job_background")?;
             }
             ("session_end_idle", _) => self.end_idle_sessions_action(host),
+            ("open_overview", _) => self.toggle_overview(host),
             ("session_kill" | "session_follow", _) => {
                 return Err(ActionError::Unavailable("this window shows no session"));
             }
