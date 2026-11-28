@@ -6,7 +6,9 @@
 //! the plugin tool's sandbox launcher in their bands, and the scenario
 //! checks: their palette entries and status segments appear; the SSH host
 //! list panel opens from the action; a command run in a bash pane with
-//! shell integration reaches the audit log's files; the high-risk indicator
+//! shell integration reaches the audit log's files; the audit log's history
+//! tab opens from the palette, its search finds the command and Enter shows
+//! the pane's timeline with it; the high-risk indicator
 //! stays dark (the audit log receives command lines, `terminal.commands`,
 //! which is a bundled plugin's declared work); a running task is parked;
 //! the settings window shows the two halves of Agents in one card and the
@@ -25,11 +27,13 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use crabitty_config::ActionRef;
+use crabitty_core::input::{Key, Modifiers, NamedKey};
 use gtk4::prelude::*;
 
 use super::super::window::Shell;
 use super::{
-    Lines, Plan, check_frame, grid, patient, say, sleep, tool, type_line, wait, x11_window,
+    Lines, Plan, check_frame, grid, key_event, patient, say, sleep, tool, type_line, wait,
+    x11_window,
 };
 
 /// The SSH manager's id.
@@ -220,6 +224,74 @@ async fn settings_cards(shell: &Rc<Shell>) -> (bool, String) {
     (one_card, running)
 }
 
+/// Whether the strip shows a view tab, and whether it is the selected one.
+fn view_tab(shell: &Rc<Shell>) -> (bool, bool) {
+    shell
+        .with_term(|t, _| {
+            let m = t.chrome_model();
+            let at = m.tabs.iter().position(|t| t.view);
+            (at.is_some(), at == Some(m.active))
+        })
+        .unwrap_or((false, false))
+}
+
+/// The rows of the pane shown (the view tab's while it is selected).
+fn shown(shell: &Rc<Shell>) -> String {
+    shell
+        .with_term(|t, _| {
+            let Some((id, _)) = t.layout().panes.first().copied() else {
+                return String::new();
+            };
+            let Some(p) = t.pane_by_id(id) else {
+                return String::new();
+            };
+            let p = p.lock();
+            let g = p.grid();
+            (0..p.size().rows)
+                .filter_map(|r| g.active_row(r).map(|row| row.text().trim_end().to_owned()))
+                .collect::<Vec<_>>()
+                .join("\n")
+        })
+        .unwrap_or_default()
+}
+
+/// The audit log's history tab: opened from the palette's entry, a search
+/// for `marker` finds its command, Enter shows that pane's timeline with the
+/// command as a block, three Esc close the tab again. The block's body is
+/// the sentence the host's output gives (this host passes no output on
+/// yet: "Not stored").
+async fn history(shell: &Rc<Shell>, marker: &str) -> String {
+    let open = format!("plugin_view.open:{AUDIT}/history");
+    let entry = wait(patient(20), || listed(shell, &open)).await;
+    let ran = perform(shell, &open);
+    let opened = wait(patient(20), || view_tab(shell) == (true, true)).await;
+    for c in marker.chars() {
+        key_event(shell, Key::Char(c), Modifiers::NONE, &c.to_string());
+    }
+    let command = format!("echo {marker}");
+    let found = wait(patient(20), || shown(shell).contains(&command)).await;
+    key_event(shell, Key::Named(NamedKey::Enter), Modifiers::NONE, "");
+    let timeline = wait(patient(20), || {
+        let t = shown(shell);
+        t.contains(&command) && (t.contains("Not stored") || t.matches(marker).count() > 1)
+    })
+    .await;
+    let body = if shown(shell).contains("Not stored") {
+        "not-stored"
+    } else {
+        "output"
+    };
+    for _ in 0..3 {
+        key_event(shell, Key::Named(NamedKey::Escape), Modifiers::NONE, "");
+        sleep(300).await;
+    }
+    let closed = wait(patient(10), || view_tab(shell) == (false, false)).await;
+    format!(
+        "entry={entry} ran={ran} opened={opened} found={found} timeline={timeline} \
+         body={body} closed={closed}"
+    )
+}
+
 fn parked(shell: &Rc<Shell>) -> usize {
     shell.with_term(|t, _| t.parked_panes().len()).unwrap_or(0)
 }
@@ -318,6 +390,10 @@ pub(crate) async fn scenario(shell: Rc<Shell>, plan: Plan, lines: Lines) {
         format!(" diag: audit state {state:?}")
     };
     say(&lines, "audit_logged", format!("{logged}{diag}"));
+    say(&lines, "history", history(&shell, &marker).await);
+    if let Some(id) = &x11 {
+        let _ = tool("xdotool", &["windowfocus", "--sync", id]).await;
+    }
     // The indicator stays dark: a bundled plugin reading commands is its
     // declared work. Long enough for the host's report to have arrived.
     sleep(1500).await;
