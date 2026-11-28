@@ -4,7 +4,7 @@
 //! at most 5 % slower on plain text and 10 % on escape-heavy output with
 //! capture on). Ignored by default; run in release:
 //!
-//!     cargo test --release -p crabitty-core --test capture_throughput -- --ignored --nocapture
+//!     cargo test --release -p <the core crate> --test capture_throughput -- --ignored --nocapture
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
