@@ -199,6 +199,7 @@ mod tests {
             grants,
             Arc::new(PluginLog::default()),
             Limits::default(),
+            1,
             env,
         )))
     }
