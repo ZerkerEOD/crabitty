@@ -71,8 +71,9 @@ plugin-template:
 #   new crates only session-client, session-proto, session-transport and
 #   notify; no aws-lc-sys, ring, rustls, openssl, native-tls or ureq.
 # - The session executable (crabitty-session) links no gtk4, gio or wgpu.
-# - Only crypto, relay-client, sessiond and the session executable reach
-#   aws-lc-rs; no new crate reaches a TLS stack.
+# - Only crypto, relay-client, sessiond, the session executable and the
+#   audit log plugin (a sandboxed process of its own, which seals stored
+#   command output) reach aws-lc-rs; no new crate reaches a TLS stack.
 # Phase 6 (docs/specs/supporter-services.md 3.5): the GUI may link the QR
 # encoder and no other Phase 6 crate; rustls is linked directly only by
 # session-tls and broker-client, with aws-lc-rs (no ring, tls12 or

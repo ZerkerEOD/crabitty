@@ -35,7 +35,8 @@ if grep -E '^(gtk4|gtk4-sys|gio|gio-sys|glib|wgpu|wgpu-core|wgpu-hal)$' <<<"$dae
     echo 'the session executable links GTK, GIO or wgpu'; exit 1
 fi
 # aws-lc-rs: the Phase 5 crates and the Phase 6 crates that use
-# crabitty-crypto; never the QR encoder. In the workspace graph Cargo
+# crabitty-crypto, and the audit log plugin (its own sandboxed process: it
+# seals stored command output); never the QR encoder. In the workspace graph Cargo
 # unifies rustls's features, so every rustls user (notify-email and the
 # plugin registry with ring) shows an aws-lc-rs edge it does not have on
 # its own: each candidate's own graph decides.
@@ -48,7 +49,7 @@ for u in $candidates; do
     fi
 done
 for u in $users; do
-    [[ "$u" =~ ^crabitty-(crypto|relay-client|sessiond|session|session-tls|ws|broker-client|grant|pairing|sync|mobile-core|mobile-push|mobile-net|device-agent)$ ]] \
+    [[ "$u" =~ ^crabitty-(crypto|relay-client|sessiond|session|session-tls|ws|broker-client|grant|pairing|sync|mobile-core|mobile-push|mobile-net|device-agent|plugin-audit-log)$ ]] \
         || { echo "aws-lc-rs reaches $u"; exit 1; }
 done
 # rustls is linked directly only by session-tls and broker-client (and the
