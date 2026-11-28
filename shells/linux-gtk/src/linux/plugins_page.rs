@@ -1,17 +1,21 @@
 //! The installed-plugins part of the settings window's **Plugins** page
 //! (`docs/specs/plugins.md` 9.5, 7.2, 4.8), built from
-//! `crabitty_plugin_ui::page`: per plugin its name, version, trust badge
-//! and state, an enable switch, the indicator note while it uses a
-//! high-risk capability, problems, its grants with how and when they were
-//! given and **Revoke**, its settings (a "Settings (n)" section with the
-//! same rows as every other setting), the last lines of its log (read
-//! only while the Log section is open), and "Open plugin folder". The
-//! `[plugins]` keys follow as ordinary settings rows.
+//! `crabitty_plugin_ui::page`: one card per plugin, the parts of a plugin
+//! (its half in the background session service) inside the card of the
+//! plugin they belong to. A card shows the name, the version and where
+//! the plugin comes from, what it is doing (beside the switch), the
+//! indicator note while it uses a high-risk capability, problems, and
+//! sections that open: its settings ("Settings (n)", the same rows as
+//! every other setting), its permissions with how and when they were
+//! given and **Revoke** where a grant can be revoked, the last lines of
+//! its log (read only while the Log section is open), and About (the
+//! identifiers and "Open plugin folder"). The `[plugins]` keys follow as
+//! ordinary settings rows.
 //!
 //! The section keeps a handle per card ([`Card`]): while the page is
 //! open, a change of plugin state updates the cards in place
 //! ([`Section::update`]); the settings window builds the section again
-//! only when the plugins themselves change.
+//! only when the cards themselves change.
 //!
 //! **Install from file…** stages a package with the same installer path
 //! as `+plugin install FILE` (`crabitty_plugin_ui::install`): the
@@ -20,19 +24,21 @@
 //! plugin at once (`PluginBridge::grants_changed` also re-reads the
 //! index). A stopped plugin offers **Restart**.
 //!
-//! The switch writes `plugins.disabled` through the lossless editor (the
-//! config watcher then reaches every window) and tells the bridge at once;
-//! a revoke rewrites the grants through the process's `PluginAdmin` and
-//! reloads the plugin through the bridge (disable, enable: spec 7.2 "the
-//! plugin is deactivated and re-activated with the smaller set").
+//! The switch writes `plugins.disabled` for every member of the card
+//! through the lossless editor (the config watcher then reaches every
+//! window) and tells the bridge at once; a revoke rewrites the grants
+//! through the process's `PluginAdmin` and reloads the plugin through the
+//! bridge (disable, enable: spec 7.2 "the plugin is deactivated and
+//! re-activated with the smaller set").
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
 use std::rc::Rc;
 
 use crabitty_config::edit::{Edit, Value};
+use crabitty_core::plugins::{Contributions, PluginState};
 use crabitty_plugin_api::Risk;
-use crabitty_plugin_ui::page::{self, PluginEntry};
+use crabitty_plugin_ui::page::{self, PermissionRow, PluginCard};
 use gtk4::prelude::*;
 use gtk4::{gio, glib};
 
@@ -65,24 +71,35 @@ pub(crate) struct Section {
     /// Controls are being set from the host's state: no writes.
     filling: Rc<Cell<bool>>,
     expanded: Rc<RefCell<HashSet<String>>>,
+    /// Rebuilds the page (Revoke).
+    refresh: Rc<dyn Fn()>,
 }
 
-/// The parts of a plugin's card that follow its state.
+/// The parts of a card that follow the state of its plugins.
 pub(crate) struct Card {
-    /// The plugin's id.
+    /// The primary's id.
     pub(crate) id: String,
-    /// Its state in words.
+    /// Every member's id, the primary first.
+    pub(crate) members: Vec<String>,
+    /// What the primary is doing.
     pub(crate) state: gtk4::Label,
-    /// The enable switch.
+    /// What each part is doing, in the order of the parts.
+    pub(crate) parts: Vec<gtk4::Label>,
+    /// The enable switch (every member).
     pub(crate) switch: gtk4::Switch,
-    /// **Restart**, shown while the plugin is stopped.
+    /// **Restart**, shown while a member is stopped.
     pub(crate) restart: gtk4::Button,
-    /// The note shown while it uses a high-risk capability.
+    /// The note shown while a member uses a high-risk capability.
     pub(crate) high_risk: gtk4::Label,
-    /// Its problem lines.
+    /// The problem lines.
     pub(crate) problems: gtk4::Box,
-    /// The Log section; its lines are read only while it is open.
-    pub(crate) log: gtk4::Expander,
+    /// The Permissions section's rows.
+    pub(crate) permissions: gtk4::Box,
+    /// The rows the permissions box shows, by member.
+    shown: RefCell<Vec<(String, PermissionRow)>>,
+    /// The Log section (none when no member runs in the window); its
+    /// lines are read only while it is open.
+    pub(crate) log: Option<gtk4::Expander>,
     /// The Log section's lines.
     pub(crate) log_lines: gtk4::Label,
 }
@@ -94,26 +111,28 @@ impl Section {
     }
 
     /// Brings the cards to the host's current state in place. `false`
-    /// when the plugins or their order changed: the section must be
-    /// built again.
+    /// when the cards, their order or their members changed: the section
+    /// must be built again.
     pub(crate) fn update(&self, app: &Rc<App>) -> bool {
         let process = app.instance.borrow().process_state().clone();
         let Some(contributions) = process.with_plugin_bridge(|b| b.contributions()) else {
             return self.generation.get().is_none();
         };
-        if self.generation.get().is_none()
-            || self.cards.len() != contributions.plugins.len()
+        if self.generation.get().is_none() {
+            return false;
+        }
+        let cards = cards_of(app, &contributions, &self.expanded);
+        if self.cards.len() != cards.len()
             || self
                 .cards
                 .iter()
-                .zip(&contributions.plugins)
-                .any(|(c, p)| c.id != p.id)
+                .zip(&cards)
+                .any(|(c, n)| c.id != n.primary.id || c.members != n.members)
         {
             return false;
         }
-        let entries = entries_of(app, &contributions.plugins, &self.expanded);
-        for (card, e) in self.cards.iter().zip(&entries) {
-            card.update(e, &self.filling);
+        for (card, c) in self.cards.iter().zip(&cards) {
+            card.update(app, c, &self.filling, &self.refresh);
         }
         self.generation.set(Some(contributions.generation));
         true
@@ -121,40 +140,60 @@ impl Section {
 }
 
 impl Card {
-    fn update(&self, e: &PluginEntry, filling: &Cell<bool>) {
-        self.state.set_text(&e.state);
-        if self.switch.is_active() != e.enabled {
+    fn update(&self, app: &Rc<App>, c: &PluginCard, filling: &Cell<bool>, refresh: &Rc<dyn Fn()>) {
+        self.state.set_text(&c.primary.activity);
+        for (label, part) in self.parts.iter().zip(&c.parts) {
+            label.set_text(&part_line(c, part));
+        }
+        if self.switch.is_active() != c.primary.enabled {
             filling.set(true);
-            self.switch.set_active(e.enabled);
+            self.switch.set_active(c.primary.enabled);
             filling.set(false);
         }
-        self.restart.set_visible(e.restartable);
-        self.high_risk.set_visible(e.high_risk_active);
-        while let Some(c) = self.problems.first_child() {
-            self.problems.remove(&c);
+        self.restart.set_visible(c.all().any(|e| e.restartable));
+        self.high_risk
+            .set_visible(c.all().any(|e| e.high_risk_active));
+        while let Some(w) = self.problems.first_child() {
+            self.problems.remove(&w);
         }
-        fill_problems(&self.problems, &e.problems);
-        if self.log.is_expanded() {
-            show_log(&self.log, &self.log_lines, &e.log);
+        fill_problems(&self.problems, &problems_of(c));
+        // First-use answers change during a session; the rows are drawn
+        // again only when they changed, so a focused Revoke stays.
+        let rows = permission_rows(c);
+        if *self.shown.borrow() != rows {
+            fill_permissions(app, &self.permissions, c, &rows, refresh);
+            *self.shown.borrow_mut() = rows;
+        }
+        if let Some(log) = &self.log
+            && log.is_expanded()
+        {
+            show_log(log, &self.log_lines, &window_log(c));
         }
     }
 }
 
-/// The page's entries; a plugin's log is read only while its Log section
-/// is open.
-fn entries_of(
+/// The page's cards; a plugin's log is read only while the Log section
+/// of its card is open.
+fn cards_of(
     app: &Rc<App>,
-    plugins: &[crabitty_core::plugins::PluginSummary],
+    contributions: &Contributions,
     expanded: &RefCell<HashSet<String>>,
-) -> Vec<PluginEntry> {
+) -> Vec<PluginCard> {
     let process = app.instance.borrow().process_state().clone();
     let disabled = app
         .config_in_force()
         .map(|c| c.plugins.disabled)
         .unwrap_or_default();
     let admin = app.plugin_admin.borrow();
+    let details = &contributions.details;
     let logs = |id: &str| {
-        if expanded.borrow().contains(&log_key(id)) {
+        // The card's key is its primary's; a part is read with its card.
+        let card = details
+            .iter()
+            .find(|d| d.id == id)
+            .and_then(|d| d.part_of.as_deref())
+            .unwrap_or(id);
+        if expanded.borrow().contains(&log_key(card)) {
             process
                 .with_plugin_bridge(|b| b.log_tail(id))
                 .unwrap_or_default()
@@ -166,23 +205,54 @@ fn entries_of(
         inner: admin.as_ref(),
         logs: &logs,
     };
-    page::entries(plugins, &disabled, &view)
+    let entries = page::entries_with(&contributions.plugins, details, &disabled, &view);
+    page::cards(entries, details)
 }
 
-/// The log lines of one plugin as the page shows them.
+/// The log lines of the card of `id` as the page shows them.
 fn log_of(app: &Rc<App>, id: &str) -> Vec<String> {
     let process = app.instance.borrow().process_state().clone();
     let Some(contributions) = process.with_plugin_bridge(|b| b.contributions()) else {
         return Vec::new();
     };
-    let Some(p) = contributions.plugins.iter().find(|p| p.id == id) else {
-        return Vec::new();
-    };
     let open = RefCell::new(HashSet::from([log_key(id)]));
-    entries_of(app, std::slice::from_ref(p), &open)
-        .pop()
-        .map(|e| e.log)
+    cards_of(app, &contributions, &open)
+        .iter()
+        .find(|c| c.primary.id == id)
+        .map(window_log)
         .unwrap_or_default()
+}
+
+/// The log of the members that run in the window's plugin host, in
+/// member order (the background session service's log is not read from
+/// here).
+fn window_log(c: &PluginCard) -> Vec<String> {
+    c.all()
+        .filter(|e| !e.background_only)
+        .flat_map(|e| e.log.iter().cloned())
+        .collect()
+}
+
+/// A part's line under the heading: what it is doing, after its name
+/// when that differs from the card's.
+fn part_line(c: &PluginCard, part: &page::PluginEntry) -> String {
+    if part.name == c.primary.name {
+        part.activity.clone()
+    } else {
+        format!("{}: {}", part.name, part.activity)
+    }
+}
+
+/// Every member's problem lines.
+fn problems_of(c: &PluginCard) -> Vec<String> {
+    c.all().flat_map(|e| e.problems.iter().cloned()).collect()
+}
+
+/// Every member's permissions, by member id.
+fn permission_rows(c: &PluginCard) -> Vec<(String, PermissionRow)> {
+    c.all()
+        .flat_map(|e| e.permissions.iter().map(|p| (e.id.clone(), p.clone())))
+        .collect()
 }
 
 fn log_key(id: &str) -> String {
@@ -216,14 +286,30 @@ fn fill_problems(into: &gtk4::Box, problems: &[String]) {
 
 /// Keeps `key` in the window's open sections while `expander` is open.
 fn remember(expander: &gtk4::Expander, expanded: &Rc<RefCell<HashSet<String>>>, key: String) {
-    expander.set_expanded(expanded.borrow().contains(&key));
+    remember_any(expander, expanded, vec![key]);
+}
+
+/// [`remember`] for a section that several keys open (a card's Settings:
+/// "Show in Plugins" names the member whose row it shows). Opening keeps
+/// the first key; closing forgets them all.
+fn remember_any(
+    expander: &gtk4::Expander,
+    expanded: &Rc<RefCell<HashSet<String>>>,
+    keys: Vec<String>,
+) {
+    expander.set_expanded(keys.iter().any(|k| expanded.borrow().contains(k)));
     let expanded = Rc::downgrade(expanded);
     expander.connect_expanded_notify(move |x| {
         if let Some(set) = expanded.upgrade() {
+            let mut set = set.borrow_mut();
             if x.is_expanded() {
-                set.borrow_mut().insert(key.clone());
+                if !keys.iter().any(|k| set.contains(k)) {
+                    set.insert(keys[0].clone());
+                }
             } else {
-                set.borrow_mut().remove(&key);
+                for k in &keys {
+                    set.remove(k);
+                }
             }
         }
     });
@@ -250,9 +336,10 @@ pub(crate) fn section(app: &Rc<App>, host: &Host) -> Section {
             cards: Vec::new(),
             filling,
             expanded: host.expanded.clone(),
+            refresh: host.refresh.clone(),
         };
     };
-    let entries = entries_of(app, &contributions.plugins, &host.expanded);
+    let built = cards_of(app, &contributions, &host.expanded);
     let install = gtk4::Button::with_label("Install from file\u{2026}");
     install.set_widget_name("plugins-install-file");
     install.set_halign(gtk4::Align::Start);
@@ -264,12 +351,12 @@ pub(crate) fn section(app: &Rc<App>, host: &Host) -> Section {
         }
     });
     col.append(&install);
-    if entries.is_empty() {
+    if built.is_empty() {
         col.append(&dim("No plugins are installed."));
     }
-    let mut cards = Vec::with_capacity(entries.len());
-    for e in entries {
-        let (widget, card) = entry_widget(app, &e, host, &filling);
+    let mut cards = Vec::with_capacity(built.len());
+    for c in &built {
+        let (widget, card) = entry_widget(app, c, host, &filling);
         col.append(&widget);
         cards.push(card);
     }
@@ -287,6 +374,7 @@ pub(crate) fn section(app: &Rc<App>, host: &Host) -> Section {
         cards,
         filling,
         expanded: host.expanded.clone(),
+        refresh: host.refresh.clone(),
     }
 }
 
@@ -301,11 +389,12 @@ fn dim(text: &str) -> gtk4::Label {
 
 fn entry_widget(
     app: &Rc<App>,
-    e: &PluginEntry,
+    c: &PluginCard,
     host: &Host,
     filling: &Rc<Cell<bool>>,
 ) -> (gtk4::Widget, Card) {
     let refresh = &host.refresh;
+    let e = &c.primary;
     let frame = gtk4::Frame::new(None);
     frame.set_widget_name(&format!("plugin:{}", e.id));
     let col = gtk4::Box::new(gtk4::Orientation::Vertical, 6);
@@ -313,40 +402,62 @@ fn entry_widget(
     col.set_margin_bottom(12);
     col.set_margin_start(14);
     col.set_margin_end(14);
-    // Name, version, badge, state, switch.
+    // Name and, under it, the version and where it comes from; on the
+    // right what it is doing, Restart and the switch.
     let head = gtk4::Box::new(gtk4::Orientation::Horizontal, 10);
-    let name = gtk4::Label::new(Some(&format!("{} {}", e.name, e.version)));
+    let title = gtk4::Box::new(gtk4::Orientation::Vertical, 2);
+    title.set_hexpand(true);
+    let name = gtk4::Label::new(Some(&e.name));
     name.set_xalign(0.0);
     name.add_css_class("heading");
-    head.append(&name);
-    if let Some(b) = &e.badge {
-        let l = gtk4::Label::new(Some(&format!("\u{26a0} {b}")));
+    title.append(&name);
+    let trust_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 6);
+    if e.badge.is_some() {
+        let l = gtk4::Label::new(Some("\u{26a0}"));
         l.set_widget_name("plugin-badge");
         l.add_css_class("warning");
-        head.append(&l);
-    } else {
-        let l = gtk4::Label::new(Some(&e.trust));
-        l.add_css_class("dim-label");
-        head.append(&l);
+        l.set_tooltip_text(Some(&e.trust_line));
+        trust_row.append(&l);
     }
-    let state = gtk4::Label::new(Some(&e.state));
+    let trust = gtk4::Label::new(Some(&e.trust_line));
+    trust.set_widget_name("plugin-trust");
+    trust.set_xalign(0.0);
+    trust.set_wrap(true);
+    trust.add_css_class("dim-label");
+    trust.add_css_class("caption");
+    if e.badge.is_some() {
+        trust.add_css_class("warning");
+    }
+    trust_row.append(&trust);
+    title.append(&trust_row);
+    head.append(&title);
+    let state = gtk4::Label::new(Some(&e.activity));
     state.set_widget_name("plugin-state");
-    state.set_hexpand(true);
     state.set_xalign(1.0);
+    state.set_wrap(true);
+    state.set_max_width_chars(36);
+    state.set_valign(gtk4::Align::Center);
     state.add_css_class("dim-label");
     head.append(&state);
     // Spec 4.7: a stopped plugin offers Restart (and Disable, the
     // switch); "Enable again" after repeated failures is the same. Built
-    // for every card and shown while the plugin is stopped.
+    // for every card and shown while a member is stopped.
     let restart = gtk4::Button::with_label("Restart");
     restart.set_widget_name(&format!("restart:{}", e.id));
     restart.set_valign(gtk4::Align::Center);
-    restart.set_visible(e.restartable);
-    let (weak, id, r) = (Rc::downgrade(app), e.id.clone(), refresh.clone());
+    restart.set_visible(c.all().any(|m| m.restartable));
+    let (weak, members, r) = (Rc::downgrade(app), c.members.clone(), refresh.clone());
     restart.connect_clicked(move |_| {
         if let Some(app) = weak.upgrade() {
             let process = app.instance.borrow().process_state().clone();
-            process.with_plugin_bridge(|b| b.resume(&id));
+            process.with_plugin_bridge(|b| {
+                let now = b.contributions();
+                for p in now.plugins.iter().filter(|p| members.contains(&p.id)) {
+                    if matches!(p.state, PluginState::Failed(_)) {
+                        b.resume(&p.id);
+                    }
+                }
+            });
             let r = r.clone();
             glib::idle_add_local_once(move || r());
         }
@@ -356,9 +467,9 @@ fn entry_widget(
     switch.set_widget_name(&format!("enable:{}", e.id));
     switch.set_active(e.enabled);
     switch.set_valign(gtk4::Align::Center);
-    let (weak, id, r, guard) = (
+    let (weak, members, r, guard) = (
         Rc::downgrade(app),
-        e.id.clone(),
+        c.members.clone(),
         refresh.clone(),
         filling.clone(),
     );
@@ -372,7 +483,7 @@ fn entry_widget(
                 .config_in_force()
                 .map(|c| c.plugins.disabled)
                 .unwrap_or_default();
-            set_enabled(&app, &id, &disabled, on);
+            set_enabled(&app, &members, &disabled, on);
             let r = r.clone();
             glib::idle_add_local_once(move || r());
         }
@@ -380,145 +491,225 @@ fn entry_widget(
     });
     head.append(&switch);
     col.append(&head);
-    col.append(&dim(&e.id));
+    // What each part is doing, quietly, under the heading.
+    let mut parts = Vec::with_capacity(c.parts.len());
+    for part in &c.parts {
+        let l = dim(&part_line(c, part));
+        l.set_widget_name(&format!("plugin-part-state:{}", part.id));
+        col.append(&l);
+        parts.push(l);
+    }
+    let mut background: Vec<&String> = Vec::new();
+    for line in c.all().filter_map(|m| m.background_line.as_ref()) {
+        if !background.contains(&line) {
+            background.push(line);
+        }
+    }
+    for line in background {
+        col.append(&dim(line));
+    }
     let high_risk = gtk4::Label::new(Some(
         "Using a high-risk capability now (the red indicator in the tab bar).",
     ));
     high_risk.set_xalign(0.0);
     high_risk.add_css_class("error");
-    high_risk.set_visible(e.high_risk_active);
+    high_risk.set_visible(c.all().any(|m| m.high_risk_active));
     col.append(&high_risk);
     let problems = gtk4::Box::new(gtk4::Orientation::Vertical, 6);
-    fill_problems(&problems, &e.problems);
+    fill_problems(&problems, &problems_of(c));
     col.append(&problems);
-    // Settings, drawn like every other setting.
-    let rows = (host.setting_rows)(&e.id);
-    if !rows.is_empty() {
-        let settings = gtk4::Expander::new(Some(&format!("Settings ({})", rows.len())));
-        settings.set_widget_name(&settings_key(&e.id));
-        let list = gtk4::Box::new(gtk4::Orientation::Vertical, 8);
-        list.set_margin_top(6);
+    // Settings of every member, drawn like every other setting; those of
+    // a member that runs only in the background session service under a
+    // caption.
+    let list = gtk4::Box::new(gtk4::Orientation::Vertical, 8);
+    list.set_margin_top(6);
+    let mut count = 0;
+    for m in c.all() {
+        let rows = (host.setting_rows)(&m.id);
+        if rows.is_empty() {
+            continue;
+        }
+        count += rows.len();
+        if m.background_only {
+            let l = dim("These apply to the background session service.");
+            l.set_widget_name(&format!("background-settings:{}", m.id));
+            list.append(&l);
+        }
         for w in rows {
             list.append(&w);
         }
+    }
+    if count > 0 {
+        let settings = gtk4::Expander::new(Some(&format!("Settings ({count})")));
+        settings.set_widget_name(&settings_key(&e.id));
         settings.set_child(Some(&list));
-        remember(&settings, &host.expanded, settings_key(&e.id));
+        remember_any(
+            &settings,
+            &host.expanded,
+            c.members.iter().map(|m| settings_key(m)).collect(),
+        );
         col.append(&settings);
     }
-    // Grants.
-    let grants = gtk4::Grid::new();
-    grants.set_column_spacing(12);
-    grants.set_row_spacing(8);
-    grants.set_margin_top(4);
-    for (y, g) in e.grants.iter().enumerate() {
-        let what = gtk4::Label::new(Some(&g.text));
-        what.set_xalign(0.0);
-        what.set_wrap(true);
-        what.set_max_width_chars(48);
-        if g.risk == Risk::High {
-            what.add_css_class("warning");
-        }
-        let meta = gtk4::Label::new(Some(&format!(
-            "{} \u{b7} {} \u{b7} {}",
-            g.code, g.how, g.when
-        )));
-        meta.set_xalign(0.0);
-        meta.set_wrap(true);
-        meta.set_max_width_chars(48);
-        meta.add_css_class("dim-label");
-        meta.add_css_class("caption");
-        let text = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
-        text.set_hexpand(true);
-        text.append(&what);
-        text.append(&meta);
-        grants.attach(&text, 0, y as i32, 1, 1);
-        let b = gtk4::Button::with_label("Revoke");
-        b.set_widget_name(&format!("revoke:{}:{}", e.id, g.code));
-        b.set_valign(gtk4::Align::Center);
-        b.set_sensitive(g.revocable);
-        if !g.revocable {
-            b.set_tooltip_text(Some("Declared by the plugin: disable the plugin instead"));
-        }
-        let (weak, id, cap, r, enabled) = (
-            Rc::downgrade(app),
-            e.id.clone(),
-            g.capability.clone(),
-            refresh.clone(),
-            e.enabled,
-        );
-        b.connect_clicked(move |_| {
-            if let Some(app) = weak.upgrade() {
-                revoke(&app, &id, &cap, enabled);
-                r();
-            }
-        });
-        grants.attach(&b, 1, y as i32, 1, 1);
-    }
-    if e.grants.is_empty() {
-        col.append(&dim("No capabilities granted."));
-    } else {
-        col.append(&grants);
-    }
-    // Log: read when opened (and while open, on every update).
-    let log = gtk4::Expander::new(Some("Log"));
-    log.set_widget_name(&log_key(&e.id));
+    // Permissions of every member.
+    let permissions = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
+    permissions.set_margin_top(6);
+    let rows = permission_rows(c);
+    fill_permissions(app, &permissions, c, &rows, refresh);
+    let section = gtk4::Expander::new(Some("Permissions"));
+    section.set_widget_name(&format!("permissions:{}", e.id));
+    section.set_child(Some(&permissions));
+    remember(&section, &host.expanded, format!("permissions:{}", e.id));
+    col.append(&section);
+    // Log of the members that run in the window: read when opened (and
+    // while open, on every update).
     let lines = gtk4::Label::new(None);
     lines.set_xalign(0.0);
     lines.set_selectable(true);
     lines.add_css_class("monospace");
-    let scroll = gtk4::ScrolledWindow::builder()
-        .child(&lines)
-        .max_content_height(200)
-        .propagate_natural_height(true)
-        .build();
-    log.set_child(Some(&scroll));
-    remember(&log, &host.expanded, log_key(&e.id));
-    if log.is_expanded() {
-        show_log(&log, &lines, &e.log);
-    }
-    let (weak, id, l) = (Rc::downgrade(app), e.id.clone(), lines.clone());
-    log.connect_expanded_notify(move |x| {
-        if let Some(app) = weak.upgrade() {
-            if x.is_expanded() {
-                show_log(x, &l, &log_of(&app, &id));
-            } else {
-                x.set_label(Some("Log"));
-            }
+    let log = c.all().any(|m| !m.background_only).then(|| {
+        let log = gtk4::Expander::new(Some("Log"));
+        log.set_widget_name(&log_key(&e.id));
+        let scroll = gtk4::ScrolledWindow::builder()
+            .child(&lines)
+            .max_content_height(200)
+            .propagate_natural_height(true)
+            .build();
+        log.set_child(Some(&scroll));
+        remember(&log, &host.expanded, log_key(&e.id));
+        if log.is_expanded() {
+            show_log(&log, &lines, &window_log(c));
         }
-    });
-    col.append(&log);
-    let folder = app.plugin_admin.borrow().folder(&e.id);
-    if let Some(path) = folder {
-        let b = gtk4::Button::with_label("Open plugin folder");
-        b.set_halign(gtk4::Align::Start);
-        b.connect_clicked(move |b| {
-            let parent = b.root().and_then(|r| r.downcast::<gtk4::Window>().ok());
-            gtk4::FileLauncher::new(Some(&gio::File::for_path(&path))).launch(
-                parent.as_ref(),
-                None::<&gio::Cancellable>,
-                |_| {},
-            );
+        let (weak, id, l) = (Rc::downgrade(app), e.id.clone(), lines.clone());
+        log.connect_expanded_notify(move |x| {
+            if let Some(app) = weak.upgrade() {
+                if x.is_expanded() {
+                    show_log(x, &l, &log_of(&app, &id));
+                } else {
+                    x.set_label(Some("Log"));
+                }
+            }
         });
-        col.append(&b);
+        col.append(&log);
+        log
+    });
+    // About: the identifiers and the folders.
+    let about = gtk4::Expander::new(Some("About"));
+    about.set_widget_name(&format!("about:{}", e.id));
+    let inner = gtk4::Box::new(gtk4::Orientation::Vertical, 6);
+    inner.set_margin_top(6);
+    for m in c.all() {
+        let row = gtk4::Box::new(gtk4::Orientation::Horizontal, 10);
+        let id = gtk4::Label::new(Some(&m.id));
+        id.set_widget_name(&format!("plugin-id:{}", m.id));
+        id.set_xalign(0.0);
+        id.set_hexpand(true);
+        id.set_selectable(true);
+        id.add_css_class("monospace");
+        row.append(&id);
+        if let Some(path) = app.plugin_admin.borrow().folder(&m.id) {
+            let b = gtk4::Button::with_label("Open plugin folder");
+            b.set_valign(gtk4::Align::Center);
+            b.connect_clicked(move |b| {
+                let parent = b.root().and_then(|r| r.downcast::<gtk4::Window>().ok());
+                gtk4::FileLauncher::new(Some(&gio::File::for_path(&path))).launch(
+                    parent.as_ref(),
+                    None::<&gio::Cancellable>,
+                    |_| {},
+                );
+            });
+            row.append(&b);
+        }
+        inner.append(&row);
     }
+    about.set_child(Some(&inner));
+    remember(&about, &host.expanded, format!("about:{}", e.id));
+    col.append(&about);
     frame.set_child(Some(&col));
     let card = Card {
         id: e.id.clone(),
+        members: c.members.clone(),
         state,
+        parts,
         switch,
         restart,
         high_risk,
         problems,
+        permissions,
+        shown: RefCell::new(rows),
         log,
         log_lines: lines,
     };
     (frame.upcast(), card)
 }
 
-/// Switches a plugin on or off: `plugins.disabled` in the user file, and
-/// the bridge at once.
-fn set_enabled(app: &Rc<App>, id: &str, disabled: &[String], on: bool) {
-    let list = page::disabled_after(disabled, id, on);
+/// Fills a card's Permissions section: per permission what it allows,
+/// how (and when) it was given, the code as tooltip, and **Revoke** where
+/// the grant can be revoked.
+fn fill_permissions(
+    app: &Rc<App>,
+    into: &gtk4::Box,
+    c: &PluginCard,
+    rows: &[(String, PermissionRow)],
+    refresh: &Rc<dyn Fn()>,
+) {
+    while let Some(w) = into.first_child() {
+        into.remove(&w);
+    }
+    if rows.is_empty() {
+        into.append(&dim("Needs no permissions."));
+        return;
+    }
+    let grid = gtk4::Grid::new();
+    grid.set_column_spacing(12);
+    grid.set_row_spacing(8);
+    for (y, (member, p)) in rows.iter().enumerate() {
+        let what = gtk4::Label::new(Some(&p.sentence));
+        what.set_xalign(0.0);
+        what.set_wrap(true);
+        what.set_max_width_chars(56);
+        what.set_tooltip_text(Some(&p.tooltip));
+        if p.risk == Some(Risk::High) {
+            what.add_css_class("warning");
+        }
+        let how = match &p.when {
+            Some(when) => format!("{} \u{b7} {when}", p.caption),
+            None => p.caption.clone(),
+        };
+        let meta = gtk4::Label::new(Some(&how));
+        meta.set_xalign(0.0);
+        meta.set_wrap(true);
+        meta.set_max_width_chars(56);
+        meta.set_tooltip_text(Some(&p.tooltip));
+        meta.add_css_class("dim-label");
+        meta.add_css_class("caption");
+        let text = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
+        text.set_hexpand(true);
+        text.append(&what);
+        text.append(&meta);
+        grid.attach(&text, 0, y as i32, 1, 1);
+        let Some(cap) = p.capability.clone().filter(|_| p.revocable) else {
+            continue;
+        };
+        let b = gtk4::Button::with_label("Revoke");
+        b.set_widget_name(&format!("revoke:{member}:{}", p.tooltip));
+        b.set_valign(gtk4::Align::Center);
+        let enabled = c.all().any(|m| m.id == *member && m.enabled);
+        let (weak, id, r) = (Rc::downgrade(app), member.clone(), refresh.clone());
+        b.connect_clicked(move |_| {
+            if let Some(app) = weak.upgrade() {
+                revoke(&app, &id, &cap, enabled);
+                r();
+            }
+        });
+        grid.attach(&b, 1, y as i32, 1, 1);
+    }
+    into.append(&grid);
+}
+
+/// Switches the members of a card on or off: `plugins.disabled` in the
+/// user file in one edit, and the bridge at once for each.
+fn set_enabled(app: &Rc<App>, members: &[String], disabled: &[String], on: bool) {
+    let list = page::disabled_after_all(disabled, members, on);
     let value = Value::Array(list.into_iter().map(Value::String).collect());
     let result = app
         .instance
@@ -528,7 +719,9 @@ fn set_enabled(app: &Rc<App>, id: &str, disabled: &[String], on: bool) {
         report(app, &format!("Not saved: {e}"));
     }
     let process = app.instance.borrow().process_state().clone();
-    process.with_plugin_bridge(|b| b.set_enabled(id, on));
+    for id in members {
+        process.with_plugin_bridge(|b| b.set_enabled(id, on));
+    }
 }
 
 fn revoke(app: &Rc<App>, id: &str, cap: &crabitty_plugin_api::Capability, enabled: bool) {
