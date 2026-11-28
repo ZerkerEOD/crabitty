@@ -912,6 +912,7 @@ dependencies = [
  "crabitty-plugin-api",
  "crabitty-plugin-package",
  "crabitty-plugin-rpc",
+ "crabitty-plugin-ui",
  "crabitty-session-transport",
  "getrandom 0.2.17",
  "rustix",

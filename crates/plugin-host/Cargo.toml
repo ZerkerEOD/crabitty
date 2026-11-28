@@ -21,6 +21,9 @@ crabitty-core = { version = "0.0.0", path = "../core" }
 crabitty-plugin-api = { version = "0.0.0", path = "../plugin-api" }
 crabitty-plugin-package = { version = "0.0.0", path = "../plugin-package" }
 crabitty-plugin-rpc = { version = "0.0.0", path = "../plugin-rpc" }
+# The permission sentences the plugins page shows (`wording::describe`),
+# published with each plugin's details. Text only: no toolkit, no runtime.
+crabitty-plugin-ui = { version = "0.0.0", path = "../plugin-ui" }
 # The askpass endpoint of brokered programs (`service_askpass`, re-exported
 # from the transport crate, where the session executable shares it).
 crabitty-session-transport = { version = "0.0.0", path = "../session-transport" }
