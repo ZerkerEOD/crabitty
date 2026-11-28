@@ -573,8 +573,10 @@ impl HostCalls for ServiceHostCalls {
         let mut ctx = PluginCtx::new(self.shared.clone());
         match dispatch(&mut ctx, name, args) {
             Some(r) => Some(r),
-            // API 1.1 (`plugin_rpc::remote::names::HOST_1_1`).
-            None => crate::remote::dispatch(&mut ctx, name, args),
+            // API 1.1 (`plugin_rpc::remote::names::HOST_1_1`), then API
+            // 1.3 (`plugin_rpc::views::names::HOST`, `capture::names::HOST`).
+            None => crate::remote::dispatch(&mut ctx, name, args)
+                .or_else(|| crate::calls_1_3::dispatch(&mut ctx, name, args)),
         }
     }
 }

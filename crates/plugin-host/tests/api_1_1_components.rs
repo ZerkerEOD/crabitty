@@ -6,6 +6,8 @@
 //! The host now binds `plugin-ext2` (API 1.2), which includes `plugin-ext`:
 //! the same components load unchanged, and so does the template built by
 //! the 1.2 SDK (`sdk-1.2-template.wasm`), which exports `windows-guest`.
+//! Since API 1.3 the host binds `plugin-ext3`, which includes
+//! `plugin-ext2`: the same components load unchanged again.
 //! Each instance runs on a real plugin worker, so a hook call
 //! goes through the same path as in the session daemon.
 
