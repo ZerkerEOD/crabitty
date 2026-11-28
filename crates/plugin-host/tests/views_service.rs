@@ -15,7 +15,9 @@ use std::time::{Duration, Instant};
 
 use crabitty_core::events::CommandLog;
 use crabitty_core::plugins::{Contributions, PluginRequest, PluginState};
-use crabitty_core::views::{Body, Hits, ViewAnswer, ViewRequest};
+#[cfg(target_os = "linux")]
+use crabitty_core::views::{Body, Hits};
+use crabitty_core::views::{ViewAnswer, ViewRequest};
 use crabitty_plugin_api::TrustLevel;
 use crabitty_plugin_api::index::{FileStamp, IndexEntry, ManifestIndex};
 use crabitty_plugin_host::env::{HostEnv, HostServices, RequestQueue};
@@ -225,6 +227,7 @@ impl Drop for Fx {
     }
 }
 
+#[cfg(target_os = "linux")]
 fn search(query: &str) -> ViewRequest {
     ViewRequest::Search {
         query: query.into(),
