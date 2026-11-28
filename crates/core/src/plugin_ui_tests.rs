@@ -516,3 +516,181 @@ fn panel_window_title_drops_a_repeated_name() {
     );
     assert_eq!(panel_window_title("Anything", ""), "Anything");
 }
+
+fn summary_in(state: PluginState, trust: &'static str) -> PluginSummary {
+    PluginSummary {
+        id: "dev.example.p".into(),
+        name: "P".into(),
+        version: "1.0.0".into(),
+        trust,
+        untrusted: trust != "bundled" && trust != "trusted",
+        state,
+        high_risk_active: false,
+        high_risk_capability: None,
+    }
+}
+
+fn detail(starts: Vec<StartWhen>) -> PluginDetail {
+    PluginDetail {
+        id: "dev.example.p".into(),
+        part_of: None,
+        gui: true,
+        daemon: false,
+        starts,
+        at_startup: crate::plugins::StartupBand::NotAtStartup,
+        ran_this_session: false,
+        startup_pending: false,
+        permissions: Vec::new(),
+        problems: Vec::new(),
+    }
+}
+
+#[test]
+fn activity_text_says_what_the_plugin_is_doing() {
+    let product = crabitty_brand::PRODUCT_NAME;
+    let d = detail(vec![StartWhen::Command]);
+    let say =
+        |state: PluginState, d: &PluginDetail| activity_text(&summary_in(state, "bundled"), d);
+    assert_eq!(say(PluginState::Disabled, &d), "Off");
+    let mut daemon_only = d.clone();
+    daemon_only.gui = false;
+    daemon_only.daemon = true;
+    assert_eq!(
+        say(
+            PluginState::Unavailable("runs only in session daemons".into()),
+            &daemon_only
+        ),
+        "Runs in the background session service"
+    );
+    // Switched off wins over where it runs.
+    assert_eq!(say(PluginState::Disabled, &daemon_only), "Off");
+    assert_eq!(
+        say(PluginState::Unavailable("needs plugin API ^2.0".into()), &d),
+        format!("Cannot start: needs a newer version of {product}")
+    );
+    assert_eq!(
+        say(
+            PluginState::Unavailable("untrusted plugins are switched off\u{202E}".into()),
+            &d
+        ),
+        "Cannot start: untrusted plugins are switched off"
+    );
+    assert_eq!(
+        say(PluginState::Failed("timed out".into()), &d),
+        "Stopped: timed out"
+    );
+    assert_eq!(say(PluginState::Activating, &d), "Starting\u{2026}");
+    assert_eq!(say(PluginState::Active, &d), "Running");
+    let mut pending = d.clone();
+    pending.startup_pending = true;
+    pending.ran_this_session = true;
+    assert_eq!(say(PluginState::Idle, &pending), "Starts in a moment");
+    let mut ran = d.clone();
+    ran.ran_this_session = true;
+    assert_eq!(
+        say(PluginState::Idle, &ran),
+        "Not running now; starts again when needed"
+    );
+    // Triggers: one, two, many; repeated sentences once.
+    assert_eq!(
+        say(PluginState::Idle, &d),
+        "Starts when needed: when you use one of its commands"
+    );
+    assert_eq!(
+        say(
+            PluginState::Idle,
+            &detail(vec![
+                StartWhen::NotifyKind,
+                StartWhen::NotifyKind,
+                StartWhen::Uri("ssh".into())
+            ])
+        ),
+        "Starts when needed: when a notification is sent through it or when you open a ssh: link"
+    );
+    assert_eq!(
+        say(
+            PluginState::Idle,
+            &detail(vec![
+                StartWhen::Command,
+                StartWhen::View,
+                StartWhen::Event("commands".into()),
+                StartWhen::Event("panes".into()),
+                StartWhen::Event("bell".into()),
+                StartWhen::BusEvent,
+                StartWhen::Hook,
+                StartWhen::Channel,
+                StartWhen::Session,
+            ])
+        ),
+        "Starts when needed: when you use one of its commands, when you open one of its \
+         windows, when a command runs, when a pane opens or closes, when a terminal rings its \
+         bell, when something it listens for happens, when a program it works with calls it, \
+         when another part of it connects or when a session starts or is attached"
+    );
+    assert_eq!(
+        say(PluginState::Idle, &detail(Vec::new())),
+        "Not running now"
+    );
+    // The second line, only for a plugin of both hosts.
+    assert_eq!(background_line(&d), None);
+    assert_eq!(background_line(&daemon_only), None);
+    let mut both = d.clone();
+    both.daemon = true;
+    assert_eq!(
+        background_line(&both).as_deref(),
+        Some("Also runs in the background session service, for your sessions.")
+    );
+}
+
+#[test]
+fn trust_text_has_no_internal_words() {
+    let product = crabitty_brand::PRODUCT_NAME;
+    let text = |t| trust_text(&summary_in(PluginState::Idle, t));
+    assert_eq!(text("bundled"), format!("Comes with {product}"));
+    assert_eq!(text("trusted"), "From a trusted publisher");
+    assert_eq!(
+        text("signed (not endorsed)"),
+        "Signed by a publisher you have not trusted"
+    );
+    assert_eq!(text("unsigned"), "Not signed");
+    assert_eq!(text("something new"), "Not signed");
+    for t in ["bundled", "trusted", "signed (not endorsed)", "unsigned"] {
+        let s = text(t).to_lowercase();
+        for word in ["bundled", "endorsed", "unsigned", "trust level", "("] {
+            assert!(!s.contains(word), "{s:?} says {word:?}");
+        }
+    }
+}
+
+#[test]
+fn permission_captions() {
+    let product = crabitty_brand::PRODUCT_NAME;
+    assert_eq!(
+        permission_caption(&PermissionHow::Bundled),
+        format!("Comes with {product}")
+    );
+    assert_eq!(
+        permission_caption(&PermissionHow::Declared),
+        "Allowed by its declaration"
+    );
+    assert_eq!(
+        permission_caption(&PermissionHow::Stored { at_ms: Some(1) }),
+        "Allowed when installed"
+    );
+    assert_eq!(
+        permission_caption(&PermissionHow::Stored { at_ms: None }),
+        "Allowed when installed"
+    );
+    assert_eq!(
+        permission_caption(&PermissionHow::AsksFirst),
+        "Asks the first time"
+    );
+    assert_eq!(
+        permission_caption(&PermissionHow::AllowedThisSession),
+        "Allowed this session"
+    );
+    assert_eq!(
+        permission_caption(&PermissionHow::RefusedThisSession),
+        "Refused this session"
+    );
+}

@@ -30,8 +30,8 @@ use std::time::{Duration, Instant};
 use crate::host::ConfirmRequest;
 use crate::layout::WindowId;
 use crate::plugins::{
-    FieldKind, FormField, PanelContent, PanelModel, PanelRow, PluginState, PluginSummary,
-    StatusSegment, Tone,
+    FieldKind, FormField, PanelContent, PanelModel, PanelRow, PermissionHow, PluginDetail,
+    PluginState, PluginSummary, StartWhen, StatusSegment, Tone,
 };
 
 /// Size limits the UI enforces (the WIT documentation's limits, plus
@@ -1023,6 +1023,101 @@ pub fn state_text(state: &PluginState) -> String {
         PluginState::Unavailable(why) => {
             format!("Unavailable: {}", sanitize_line(why, limits::HELP))
         }
+    }
+}
+
+/// What a plugin is doing, in one line beside its switch on the plugins
+/// page (`summary` and `detail` of the same plugin). Plugin-supplied
+/// reasons are sanitised and cut.
+pub fn activity_text(summary: &PluginSummary, detail: &PluginDetail) -> String {
+    match &summary.state {
+        PluginState::Disabled => "Off".into(),
+        PluginState::Unavailable(_) if detail.daemon && !detail.gui => {
+            "Runs in the background session service".into()
+        }
+        PluginState::Unavailable(why) => {
+            let why = if why.starts_with("needs plugin API") {
+                format!("needs a newer version of {}", crabitty_brand::PRODUCT_NAME)
+            } else {
+                sanitize_line(why, limits::HELP)
+            };
+            format!("Cannot start: {why}")
+        }
+        PluginState::Failed(why) => format!("Stopped: {}", sanitize_line(why, limits::HELP)),
+        PluginState::Activating => "Starting\u{2026}".into(),
+        PluginState::Active => "Running".into(),
+        PluginState::Idle if detail.startup_pending => "Starts in a moment".into(),
+        PluginState::Idle if detail.ran_this_session => {
+            "Not running now; starts again when needed".into()
+        }
+        PluginState::Idle => {
+            let mut triggers: Vec<String> = Vec::new();
+            for s in &detail.starts {
+                let t = trigger_text(s);
+                if !triggers.contains(&t) {
+                    triggers.push(t);
+                }
+            }
+            match triggers.split_last() {
+                None => "Not running now".into(),
+                Some((last, [])) => format!("Starts when needed: {last}"),
+                Some((last, rest)) => {
+                    format!("Starts when needed: {} or {last}", rest.join(", "))
+                }
+            }
+        }
+    }
+}
+
+/// One thing that starts a plugin, as the end of "Starts when needed: …".
+fn trigger_text(when: &StartWhen) -> String {
+    match when {
+        StartWhen::Command => "when you use one of its commands".into(),
+        StartWhen::View => "when you open one of its windows".into(),
+        StartWhen::Uri(scheme) => format!("when you open a {}: link", sanitize_line(scheme, 32)),
+        StartWhen::Event(kind) => match kind.as_str() {
+            "commands" => "when a command runs".into(),
+            "panes" => "when a pane opens or closes".into(),
+            "bell" => "when a terminal rings its bell".into(),
+            _ => "when something it listens for happens".into(),
+        },
+        StartWhen::BusEvent => "when something it listens for happens".into(),
+        StartWhen::NotifyKind => "when a notification is sent through it".into(),
+        StartWhen::Hook => "when a program it works with calls it".into(),
+        StartWhen::Channel => "when another part of it connects".into(),
+        StartWhen::Session => "when a session starts or is attached".into(),
+    }
+}
+
+/// A second, quiet line for a plugin that runs in the window and in the
+/// background session service.
+pub fn background_line(detail: &PluginDetail) -> Option<String> {
+    (detail.gui && detail.daemon)
+        .then(|| "Also runs in the background session service, for your sessions.".into())
+}
+
+/// Where a plugin comes from, after its version on the plugins page
+/// ("Version 0.1.0 · Comes with …"). A trust label it does not know reads
+/// as not signed.
+pub fn trust_text(summary: &PluginSummary) -> String {
+    match summary.trust {
+        "bundled" => format!("Comes with {}", crabitty_brand::PRODUCT_NAME),
+        "trusted" => "From a trusted publisher".into(),
+        t if t.starts_with("signed") => "Signed by a publisher you have not trusted".into(),
+        _ => "Not signed".into(),
+    }
+}
+
+/// How a plugin came to hold a permission, under the permission's
+/// sentence on the plugins page.
+pub fn permission_caption(how: &PermissionHow) -> String {
+    match how {
+        PermissionHow::Bundled => format!("Comes with {}", crabitty_brand::PRODUCT_NAME),
+        PermissionHow::Declared => "Allowed by its declaration".into(),
+        PermissionHow::Stored { .. } => "Allowed when installed".into(),
+        PermissionHow::AsksFirst => "Asks the first time".into(),
+        PermissionHow::AllowedThisSession => "Allowed this session".into(),
+        PermissionHow::RefusedThisSession => "Refused this session".into(),
     }
 }
 

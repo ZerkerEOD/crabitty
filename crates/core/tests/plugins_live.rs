@@ -20,9 +20,10 @@ use crabitty_core::action::{Category, Entry};
 use crabitty_core::layout::PaneId;
 use crabitty_core::plugins::{
     BridgeError, BridgeFactory, BridgeStart, Contributions, CoreEvent, Invocation,
-    MenuContribution, MenuPlace, PaneAccess, PluginBridge, PluginRequest, PluginSetting,
-    PluginSettingKind, PluginSettingsPage, PluginState, PluginSummary, PluginsConfig,
-    ProfileContribution, StatusSegment, Tone, UiEvent,
+    MenuContribution, MenuPlace, PaneAccess, Permission, PermissionHow, PluginBridge, PluginDetail,
+    PluginRequest, PluginSetting, PluginSettingKind, PluginSettingsPage, PluginState,
+    PluginSummary, PluginsConfig, ProfileContribution, StartWhen, StartupBand, StatusSegment, Tone,
+    UiEvent,
 };
 use crabitty_core::{ConfirmRequest, InputEvent, KeyInput, MenuItem, MouseInput, MouseInputKind};
 use crabitty_vt_core::input::{Key, KeyEvent, KeyEventKind, Modifiers, MouseButton, NamedKey};
@@ -200,6 +201,18 @@ fn contributions() -> Contributions {
             state: PluginState::Idle,
             high_risk_active: false,
             high_risk_capability: None,
+        }],
+        details: vec![PluginDetail {
+            id: ID.into(),
+            part_of: None,
+            gui: true,
+            daemon: false,
+            starts: vec![StartWhen::Command],
+            at_startup: StartupBand::NotAtStartup,
+            ran_this_session: false,
+            startup_pending: false,
+            permissions: Vec::new(),
+            problems: Vec::new(),
         }],
         settings: vec![PluginSettingsPage {
             plugin: ID.into(),
@@ -465,6 +478,112 @@ fn plugin_settings_reach_the_host_and_the_settings_model() {
             .iter()
             .any(|p| p.title == "Plugins → Demo" && p.id == row.page)
     );
+}
+
+/// The details the host publishes reach the window unchanged, and the
+/// page's sentences come from them: parts, hosts, permissions.
+#[test]
+fn details_carry_parts_hosts_and_permissions() {
+    use crabitty_core::plugin_ui::{activity_text, background_line, permission_caption};
+    let (mut h, shared) = started(config());
+    {
+        let mut f = shared.lock().unwrap();
+        let whole = f.full.details[0].clone();
+        let mut part = whole.clone();
+        part.id = "com.example.demo-daemon".into();
+        part.part_of = Some(ID.into());
+        part.gui = true;
+        part.daemon = true;
+        part.starts = vec![StartWhen::Session];
+        part.permissions = vec![
+            Permission {
+                capability: "terminal.info".into(),
+                describe: "See your terminals".into(),
+                how: PermissionHow::Bundled,
+                revocable: false,
+            },
+            Permission {
+                capability: "ui.notify".into(),
+                describe: "Show desktop notifications".into(),
+                how: PermissionHow::Stored {
+                    at_ms: Some(1_794_821_400_000),
+                },
+                revocable: true,
+            },
+        ];
+        let mut summary = f.full.plugins[0].clone();
+        summary.id = part.id.clone();
+        summary.trust = "bundled";
+        f.full.plugins.push(summary);
+        f.full.details = vec![whole, part];
+    }
+    shared.lock().unwrap().publish();
+    h.wake();
+    let c = h.window.plugin_contributions();
+    assert_eq!(c.details, shared.lock().unwrap().full.details);
+    let (summary, part) = (&c.plugins[1], &c.details[1]);
+    assert_eq!(part.part_of.as_deref(), Some(ID));
+    assert_eq!(
+        activity_text(summary, part),
+        "Starts when needed: when a session starts or is attached"
+    );
+    assert_eq!(
+        background_line(part).as_deref(),
+        Some("Also runs in the background session service, for your sessions.")
+    );
+    let captions: Vec<String> = part
+        .permissions
+        .iter()
+        .map(|p| permission_caption(&p.how))
+        .collect();
+    assert_eq!(
+        captions,
+        [
+            format!("Comes with {}", crabitty_brand::PRODUCT_NAME),
+            "Allowed when installed".to_owned()
+        ]
+    );
+    assert!(part.permissions[1].revocable && !part.permissions[0].revocable);
+    assert_eq!(background_line(&c.details[0]), None);
+}
+
+/// A plugin that runs only in the session daemon has its settings in the
+/// model like any other, and says where it runs.
+#[test]
+fn a_plugin_that_cannot_run_here_still_publishes_its_settings() {
+    let cfg = config();
+    let (mut h, shared) = started(cfg.clone());
+    {
+        let mut f = shared.lock().unwrap();
+        f.full.plugins[0].state = PluginState::Unavailable("runs only in session daemons".into());
+        f.full.details[0].gui = false;
+        f.full.details[0].daemon = true;
+        // Not usable here: nothing it contributes to the window.
+        f.full.palette.clear();
+        f.full.keybinds.clear();
+        f.full.menus.clear();
+        f.full.status.clear();
+        f.full.profiles.clear();
+    }
+    shared.lock().unwrap().publish();
+    h.wake();
+    let c = h.window.plugin_contributions();
+    assert_eq!(
+        crabitty_core::plugin_ui::activity_text(&c.plugins[0], &c.details[0]),
+        "Runs in the background session service"
+    );
+    let pages = c.settings.clone();
+    assert_eq!(pages.len(), 1);
+    let model = crabitty_core::settings::SettingsModel::build_with_plugins(
+        &cfg,
+        &Default::default(),
+        &pages,
+    );
+    let row = model
+        .row("plugin.com.example.demo.label")
+        .expect("the row of a plugin that runs elsewhere");
+    assert_eq!(row.plugin(), Some(ID));
+    assert!(row.editable);
 }
 
 #[test]
