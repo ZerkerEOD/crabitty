@@ -1,0 +1,6 @@
+# request payload: channels3.open-host(some("prox1"), "dev.example.audit", "audit")
+# 51 bytes
+13 63 68 61 6e 6e 65 6c 73 33 2e 6f 70 65 6e 2d
+68 6f 73 74 01 05 70 72 6f 78 31 11 64 65 76 2e
+65 78 61 6d 70 6c 65 2e 61 75 64 69 74 05 61 75
+64 69 74

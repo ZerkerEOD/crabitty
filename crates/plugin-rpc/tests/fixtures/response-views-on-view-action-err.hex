@@ -1,0 +1,4 @@
+# response payload: returned err("the record is gone") (result<_, string>)
+# 21 bytes
+00 01 12 74 68 65 20 72 65 63 6f 72 64 20 69 73
+20 67 6f 6e 65

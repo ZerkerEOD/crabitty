@@ -23,6 +23,7 @@ use crabitty_plugin_rpc::remote::{
 };
 use crabitty_plugin_rpc::value::{Bytes, Value};
 use crabitty_plugin_rpc::{Control, Frame, flags};
+use crabitty_plugin_rpc::{capture, views};
 
 fn dir() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures")
@@ -99,6 +100,7 @@ fn command() -> Command {
 fn fixtures() -> Vec<(&'static str, &'static str, Vec<u8>)> {
     let mut v = fixtures_1_0();
     v.extend(fixtures_1_1().into_iter().map(|(n, t, b, _)| (n, t, b)));
+    v.extend(fixtures_1_3().into_iter().map(|(n, t, b, _)| (n, t, b)));
     v
 }
 
@@ -569,6 +571,428 @@ fn fixtures_1_1_decode() {
     let events = read("request-on-terminal-events");
     let (_, a) = crabitty_plugin_rpc::call::parse_request(&events).unwrap();
     assert_eq!(<(Vec<TerminalEvent>,)>::from_bytes(a).unwrap().0.len(), 4);
+}
+
+/// The API 1.3 calls (WIRE.md 5.6): one request and one response of each
+/// function, with how each decodes back.
+#[allow(clippy::too_many_lines)]
+fn fixtures_1_3() -> Vec<(&'static str, &'static str, Vec<u8>, Back)> {
+    use capture::{
+        CaptureEvent, CaptureOptions, CommandBegin, CommandEnd, Elevation, EndState,
+        FullscreenMode, FullscreenSpan, HostKind, LostOutput, OutputCut, OutputData, PaneResize,
+        RunDetails, SliceBegin, SliceFinish,
+    };
+    use views::{
+        Block, BlockDetails, Body, Direction, FieldValue, Hit, Hits, Output, OutputTail, Page,
+        Tone, ViewStart,
+    };
+    let unsupported = |why: &str| Err::<(), WitError>(WitError::Unsupported(why.into())).to_bytes();
+    let list = vec![
+        (
+            "request-views-open-view",
+            "request payload: views.open-view(\"history\", some(1), timeline((\"pane-7\", some(\"b-12\"))))",
+            req(
+                views::names::OPEN_VIEW,
+                (
+                    "history".to_owned(),
+                    Some(1u64),
+                    ViewStart::Timeline("pane-7".into(), Some("b-12".into())),
+                )
+                    .to_bytes(),
+            ),
+        ),
+        (
+            "response-views-open-view-unsupported",
+            "response payload: returned err(error.unsupported(\"views are not available in this version yet\"))",
+            ret(unsupported("views are not available in this version yet")),
+        ),
+        (
+            "request-views-close-view",
+            "request payload: views.close-view(\"history\")",
+            req(views::names::CLOSE_VIEW, ("history".to_owned(),).to_bytes()),
+        ),
+        (
+            "request-views-invalidate",
+            "request payload: views.invalidate(\"history\", none)",
+            req(
+                views::names::INVALIDATE,
+                ("history".to_owned(), None::<String>).to_bytes(),
+            ),
+        ),
+        (
+            "response-views-invalidate-denied",
+            "response payload: returned err(error.denied(\"ui.view\"))",
+            ret(Err::<(), WitError>(WitError::Denied("ui.view".into())).to_bytes()),
+        ),
+        (
+            "request-views-search",
+            "request payload: views-guest.search(\"history\", \"make\", none, 500)",
+            req(
+                views::names::SEARCH,
+                (
+                    "history".to_owned(),
+                    "make".to_owned(),
+                    None::<String>,
+                    500u32,
+                )
+                    .to_bytes(),
+            ),
+        ),
+        (
+            "response-views-search",
+            "response payload: returned ok({hits: [one hit], next: some(\"p2\"), note: none, pending: false})",
+            ret(Ok::<Hits, String>(Hits {
+                hits: vec![Hit {
+                    source: "pane-7".into(),
+                    block: Some("b-12".into()),
+                    title: "make release".into(),
+                    detail: Some("work · window 1 · pane 7".into()),
+                    excerpt: Some("error: missing file".into()),
+                    badges: vec!["root".into()],
+                    tone: Tone::Error,
+                    at: Some(1_700_000_000_000),
+                }],
+                next: Some("p2".into()),
+                note: None,
+                pending: false,
+            })
+            .to_bytes()),
+        ),
+        (
+            "request-views-timeline",
+            "request payload: views-guest.timeline(\"history\", \"pane-7\", some(\"b-12\"), around, 50)",
+            req(
+                views::names::TIMELINE,
+                (
+                    "history".to_owned(),
+                    "pane-7".to_owned(),
+                    Some("b-12".to_owned()),
+                    Direction::Around,
+                    50u32,
+                )
+                    .to_bytes(),
+            ),
+        ),
+        (
+            "response-views-timeline",
+            "response payload: returned ok(page of three blocks: output with a tail, lines, missing)",
+            ret(Ok::<Page, String>(Page {
+                title: "work · pane 7".into(),
+                blocks: vec![
+                    Block {
+                        id: "b-12".into(),
+                        command: "make release".into(),
+                        detail: Some("/srv/app".into()),
+                        badges: vec![],
+                        tone: Tone::Normal,
+                        started: Some(1_700_000_000_000),
+                        ended: Some(1_700_000_001_500),
+                        exit: Some(2),
+                        body: Body::Output(Output {
+                            bytes: b"\x1b[31merror\x1b[0m\r\n".to_vec(),
+                            cols: 120,
+                            cut_before: 0,
+                            tail: Some(OutputTail {
+                                skipped: 1_048_576,
+                                bytes: b"\x1b[31mdone\r\n".to_vec(),
+                            }),
+                        }),
+                    },
+                    Block {
+                        id: "b-13".into(),
+                        command: "ls".into(),
+                        detail: None,
+                        badges: vec![],
+                        tone: Tone::Accent,
+                        started: None,
+                        ended: None,
+                        exit: None,
+                        body: Body::Lines(vec!["a".into(), "b".into()]),
+                    },
+                    Block {
+                        id: "b-14".into(),
+                        command: "vim".into(),
+                        detail: None,
+                        badges: vec!["full screen".into()],
+                        tone: Tone::Warning,
+                        started: None,
+                        ended: None,
+                        exit: Some(0),
+                        body: Body::Missing("a full-screen program".into()),
+                    },
+                ],
+                older: true,
+                newer: false,
+                note: None,
+                pending: true,
+            })
+            .to_bytes()),
+        ),
+        (
+            "request-views-details",
+            "request payload: views-guest.details(\"history\", \"pane-7\", \"b-12\")",
+            req(
+                views::names::DETAILS,
+                ("history".to_owned(), "pane-7".to_owned(), "b-12".to_owned()).to_bytes(),
+            ),
+        ),
+        (
+            "response-views-details",
+            "response payload: returned ok({title, fields: text, time, duration-ms, exit; actions: [(\"copy\", \"Copy\")]})",
+            ret(Ok::<BlockDetails, String>(BlockDetails {
+                title: "make release".into(),
+                fields: vec![
+                    ("Folder".into(), FieldValue::Text("/srv/app".into())),
+                    ("Started".into(), FieldValue::Time(1_700_000_000_000)),
+                    ("Took".into(), FieldValue::DurationMs(1500)),
+                    ("Exit".into(), FieldValue::Exit(-2)),
+                ],
+                actions: vec![("copy".into(), "Copy".into())],
+            })
+            .to_bytes()),
+        ),
+        (
+            "request-views-on-view-action",
+            "request payload: views-guest.on-view-action(\"history\", \"pane-7\", \"b-12\", \"copy\")",
+            req(
+                views::names::ON_VIEW_ACTION,
+                (
+                    "history".to_owned(),
+                    "pane-7".to_owned(),
+                    "b-12".to_owned(),
+                    "copy".to_owned(),
+                )
+                    .to_bytes(),
+            ),
+        ),
+        (
+            "response-views-on-view-action-err",
+            "response payload: returned err(\"the record is gone\") (result<_, string>)",
+            ret(Err::<(), String>("the record is gone".into()).to_bytes()),
+        ),
+        (
+            "request-views-on-view-closed",
+            "request payload: views-guest.on-view-closed(\"history\")",
+            req(
+                views::names::ON_VIEW_CLOSED,
+                ("history".to_owned(),).to_bytes(),
+            ),
+        ),
+        (
+            "request-capture-run-info",
+            "request payload: capture.run-info()",
+            req(capture::names::RUN_INFO, ().to_bytes()),
+        ),
+        (
+            "response-capture-run-info",
+            "response payload: returned ok({run: \"0123456789abcdef\", host: daemon, machine, user, uid: some(1000), pid: 4242, exe, dev-build: false})",
+            ret(Ok::<RunDetails, WitError>(RunDetails {
+                run: "0123456789abcdef".into(),
+                host: HostKind::Daemon,
+                machine: "prox1".into(),
+                user: "ops".into(),
+                uid: Some(1000),
+                pid: 4242,
+                exe: "/usr/bin/example-sessiond".into(),
+                dev_build: false,
+            })
+            .to_bytes()),
+        ),
+        (
+            "request-capture-set-capture",
+            "request payload: capture.set-capture(true, {head-bytes: 524288, tail-bytes: 524288, fullscreen: marker, unmarked: true})",
+            req(
+                capture::names::SET_CAPTURE,
+                (
+                    true,
+                    CaptureOptions {
+                        head_bytes: 524_288,
+                        tail_bytes: 524_288,
+                        fullscreen: FullscreenMode::Marker,
+                        unmarked: true,
+                    },
+                )
+                    .to_bytes(),
+            ),
+        ),
+        (
+            "response-capture-set-capture-unsupported",
+            "response payload: returned err(error.unsupported(\"capture of command output is not available in this version yet\"))",
+            ret(unsupported(
+                "capture of command output is not available in this version yet",
+            )),
+        ),
+        (
+            "request-channels3-open-host",
+            "request payload: channels3.open-host(some(\"prox1\"), \"dev.example.audit\", \"audit\")",
+            req(
+                capture::names::OPEN_HOST,
+                (
+                    Some("prox1".to_owned()),
+                    "dev.example.audit".to_owned(),
+                    "audit".to_owned(),
+                )
+                    .to_bytes(),
+            ),
+        ),
+        (
+            "response-channels3-open-host",
+            "response payload: returned ok(12)",
+            ret(Ok::<u64, WitError>(12).to_bytes()),
+        ),
+        (
+            "request-on-capture-events",
+            "request payload: capture-guest.on-capture-events([every case once])",
+            req(
+                capture::names::ON_CAPTURE_EVENTS,
+                (vec![
+                    CaptureEvent::Begin(CommandBegin {
+                        capture: 1,
+                        run: "0123456789abcdef".into(),
+                        pane: 7,
+                        tab: 3,
+                        window: 1,
+                        cmd: 12,
+                        session: Some(2),
+                        session_name: Some("work".into()),
+                        window_title: Some("main".into()),
+                        tab_title: Some("build".into()),
+                        command: Some("make release".into()),
+                        cwd: Some("/srv/app".into()),
+                        host: Some("prox1".into()),
+                        profile: None,
+                        user: Some("ops".into()),
+                        started: 1_700_000_000_000,
+                        cols: 120,
+                        rows: 40,
+                    }),
+                    CaptureEvent::Data(OutputData {
+                        capture: 1,
+                        pane: 7,
+                        ms: 15,
+                        bytes: b"\x1b[31merror\r\n".to_vec(),
+                    }),
+                    CaptureEvent::Cut(OutputCut {
+                        capture: 1,
+                        pane: 7,
+                        skipped: 4096,
+                        sgr: b"\x1b[31m".to_vec(),
+                    }),
+                    CaptureEvent::Fullscreen(FullscreenSpan {
+                        capture: 1,
+                        pane: 7,
+                        ms: 900,
+                        bytes: 20_000,
+                    }),
+                    CaptureEvent::Resize(PaneResize {
+                        capture: 1,
+                        pane: 7,
+                        cols: 100,
+                        rows: 30,
+                    }),
+                    CaptureEvent::Elevated(Elevation {
+                        capture: 1,
+                        pane: 7,
+                        how: "root".into(),
+                        by: Some("sudo".into()),
+                    }),
+                    CaptureEvent::End(CommandEnd {
+                        capture: 1,
+                        pane: 7,
+                        state: EndState::Finished,
+                        exit: Some(2),
+                        finished: 1_700_000_001_500,
+                        total_bytes: 24_111,
+                        typed_by: vec!["local".into()],
+                    }),
+                    CaptureEvent::Slice(SliceBegin {
+                        capture: 2,
+                        pane: 8,
+                        run: "0123456789abcdef".into(),
+                        started: 1_700_000_002_000,
+                        cols: 80,
+                        rows: 24,
+                    }),
+                    CaptureEvent::SliceEnd(SliceFinish {
+                        capture: 2,
+                        pane: 8,
+                        finished: 1_700_000_003_000,
+                        total_bytes: 10,
+                    }),
+                    CaptureEvent::Lost(LostOutput {
+                        pane: 8,
+                        capture: None,
+                        bytes: 65_536,
+                    }),
+                ],)
+                    .to_bytes(),
+            ),
+        ),
+    ];
+    list.into_iter()
+        .map(|(n, t, (bytes, back))| (n, t, bytes, back))
+        .collect()
+}
+
+/// Every 1.3 fixture decodes back into the arguments and result it was
+/// made from, and every 1.3 function has a request fixture.
+#[test]
+fn fixtures_1_3_decode() {
+    let mut requested = std::collections::BTreeSet::new();
+    for (name, _, bytes, back) in fixtures_1_3() {
+        let on_disk =
+            parse_hex(&std::fs::read_to_string(dir().join(format!("{name}.hex"))).unwrap());
+        assert_eq!(on_disk, bytes, "{name}");
+        match back {
+            Back::Request(fname, args) => {
+                let (n, a) = crabitty_plugin_rpc::call::parse_request(&on_disk).unwrap();
+                assert_eq!((n.as_str(), a), (fname, args.as_slice()), "{name}");
+                requested.insert(fname);
+            }
+            Back::Returned(result) => {
+                assert_eq!(
+                    Response::parse(&on_disk).unwrap(),
+                    Response::Returned(result),
+                    "{name}"
+                );
+            }
+        }
+    }
+    for f in views::names::HOST
+        .iter()
+        .chain(views::names::GUEST)
+        .chain(capture::names::HOST)
+        .chain(capture::names::GUEST)
+    {
+        assert!(requested.contains(f), "no request fixture for {f}");
+    }
+    // Typed decoding beyond byte equality.
+    let read =
+        |n: &str| parse_hex(&std::fs::read_to_string(dir().join(format!("{n}.hex"))).unwrap());
+    let bytes = read("request-on-capture-events");
+    let (_, a) = crabitty_plugin_rpc::call::parse_request(&bytes).unwrap();
+    assert_eq!(
+        <capture::OnCaptureEventsArgs>::from_bytes(a)
+            .unwrap()
+            .0
+            .len(),
+        10
+    );
+    let Response::Returned(r) = Response::parse(&read("response-views-timeline")).unwrap() else {
+        panic!("failed")
+    };
+    let page = <views::TimelineResult>::from_bytes(&r).unwrap().unwrap();
+    assert_eq!(page.blocks.len(), 3);
+    let views::Body::Output(o) = &page.blocks[0].body else {
+        panic!("not output")
+    };
+    assert_eq!(o.tail.as_ref().unwrap().skipped, 1_048_576);
+    let bytes = read("request-channels3-open-host");
+    let (_, a) = crabitty_plugin_rpc::call::parse_request(&bytes).unwrap();
+    assert_eq!(
+        <capture::OpenHostArgs>::from_bytes(a).unwrap().0.as_deref(),
+        Some("prox1")
+    );
 }
 
 fn fixtures_1_0() -> Vec<(&'static str, &'static str, Vec<u8>)> {

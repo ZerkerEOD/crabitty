@@ -1,0 +1,6 @@
+# request payload: views-guest.on-view-action("history", "pane-7", "b-12", "copy")
+# 52 bytes
+1a 76 69 65 77 73 2d 67 75 65 73 74 2e 6f 6e 2d
+76 69 65 77 2d 61 63 74 69 6f 6e 07 68 69 73 74
+6f 72 79 06 70 61 6e 65 2d 37 04 62 2d 31 32 04
+63 6f 70 79

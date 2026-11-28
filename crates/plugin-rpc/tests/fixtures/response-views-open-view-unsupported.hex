@@ -1,0 +1,5 @@
+# response payload: returned err(error.unsupported("views are not available in this version yet"))
+# 47 bytes
+00 01 06 2b 76 69 65 77 73 20 61 72 65 20 6e 6f
+74 20 61 76 61 69 6c 61 62 6c 65 20 69 6e 20 74
+68 69 73 20 76 65 72 73 69 6f 6e 20 79 65 74

@@ -1,0 +1,6 @@
+# response payload: returned ok({run: "0123456789abcdef", host: daemon, machine, user, uid: some(1000), pid: 4242, exe, dev-build: false})
+# 62 bytes
+00 00 10 30 31 32 33 34 35 36 37 38 39 61 62 63
+64 65 66 01 05 70 72 6f 78 31 03 6f 70 73 01 e8
+07 92 21 19 2f 75 73 72 2f 62 69 6e 2f 65 78 61
+6d 70 6c 65 2d 73 65 73 73 69 6f 6e 64 00

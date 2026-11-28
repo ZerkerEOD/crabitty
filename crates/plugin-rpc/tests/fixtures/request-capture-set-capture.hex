@@ -1,0 +1,4 @@
+# request payload: capture.set-capture(true, {head-bytes: 524288, tail-bytes: 524288, fullscreen: marker, unmarked: true})
+# 29 bytes
+13 63 61 70 74 75 72 65 2e 73 65 74 2d 63 61 70
+74 75 72 65 01 80 80 20 80 80 20 00 01
