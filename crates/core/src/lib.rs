@@ -128,6 +128,10 @@ pub use startup::Startup;
 pub use crabitty_pty::ExitStatus;
 pub use crabitty_pty::WinSize;
 pub use crabitty_text::Scale;
+/// The overview's model: this process's windows and the daemons'
+/// sessions, tabs and panes as rows.
+#[cfg(feature = "desktop")]
+pub use window::overview_model;
 /// The session picker's entries for paired daemons (supporter-services
 /// spec 15; WP-GUI6).
 #[cfg(feature = "desktop")]
