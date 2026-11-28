@@ -131,6 +131,7 @@ fn probe_manifest(version: &str, startup: bool) -> String {
 }
 
 /// The test service's manifest at `version`, started at start-up.
+#[cfg(target_os = "linux")]
 fn service_manifest(version: &str) -> String {
     let mut m = format!(
         "manifest = 1\nid = \"dev.example.svc\"\nname = \"Service Probe\"\n\
