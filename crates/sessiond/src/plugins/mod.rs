@@ -125,7 +125,8 @@ impl std::fmt::Debug for PluginSend {
 pub struct DaemonPluginsOptions {
     /// Creates the headless host.
     pub factory: Arc<dyn BridgeFactory>,
-    /// `[plugins]` and `[plugin."<id>"]` of the daemon's config.
+    /// `[plugins]` and `[plugin."<id>"]` of the daemon's config at its
+    /// start (a reload replaces them: [`DaemonPlugins::reconfigure`]).
     pub config: PluginsConfig,
     /// The daemon's panes for plugins (`PaneAccess` over its sessions;
     /// `sessions`, `pane_pid` and `host_label` filled).
@@ -215,6 +216,9 @@ struct Asked {
 pub struct DaemonPlugins {
     options: DaemonPluginsOptions,
     bridge: Mutex<Option<Box<dyn PluginBridge>>>,
+    /// The `[plugins]` and `[plugin."<id>"]` in force. Locked after
+    /// `bridge` where both are held.
+    config: Mutex<PluginsConfig>,
     start_failed: Mutex<Option<String>>,
     hook_rate: Mutex<Rate>,
     channels: Mutex<Channels>,
@@ -252,6 +256,7 @@ impl DaemonPlugins {
         tree: Box<dyn verify::ProcTree + Send + Sync>,
     ) -> Self {
         Self {
+            config: Mutex::new(options.config.clone()),
             options,
             bridge: Mutex::new(None),
             start_failed: Mutex::new(None),
@@ -302,7 +307,8 @@ impl DaemonPlugins {
     fn host(&self) -> MutexGuard<'_, Option<Box<dyn PluginBridge>>> {
         let mut b = lock(&self.bridge);
         if b.is_none() && lock(&self.start_failed).is_none() {
-            let mut host = self.options.factory.create(&self.options.config);
+            let config = lock(&self.config).clone();
+            let mut host = self.options.factory.create(&config);
             let start = BridgeStart {
                 waker: self.options.waker.clone(),
                 panes: self.options.panes.clone(),
@@ -310,7 +316,7 @@ impl DaemonPlugins {
             };
             match host.start(start) {
                 Ok(()) => {
-                    host.configure(&self.options.config);
+                    host.configure(&config);
                     *b = Some(host);
                 }
                 Err(e) => {
@@ -467,10 +473,15 @@ impl DaemonPlugins {
 
     /// Serves what the host asked for (call on `RequestsReady`).
     pub fn serve(&self, clients: &dyn DaemonClients) {
-        if let Some(why) = lock(&self.start_failed).take() {
+        // Logged once; still remembered as failed (empty): no second start
+        // until a reload changes the plugins' settings. One lock, so a
+        // reload's reset is never undone here.
+        let failed = match lock(&self.start_failed).as_mut() {
+            Some(why) if !why.is_empty() => Some(std::mem::take(why)),
+            _ => None,
+        };
+        if let Some(why) = failed {
             clients.log(&format!("plugins could not start: {why}"));
-            // Remembered as failed: no second start this run.
-            *lock(&self.start_failed) = Some(String::new());
         }
         for (conn, m) in std::mem::take(&mut *lock(&self.outbox)) {
             clients.send(conn, m);
@@ -662,6 +673,60 @@ impl DaemonPlugins {
                 message: message.into(),
             }),
         ));
+        self.options.waker.wake();
+    }
+
+    /// A configuration reload: the daemon's plugins follow `[plugins]` and
+    /// `[plugin."<id>"]` as the window's do. A running host gets
+    /// [`apply_reload`](crabitty_core::plugins::apply_reload) when they
+    /// changed and the `ConfigReloaded` event either way; `plugins.enabled
+    /// = false` stops it (its channels close for their clients); a host
+    /// that does not run starts with `after` at the next need. Never blocks
+    /// on the host except to stop it, which happens outside its lock.
+    pub fn reconfigure(&self, after: PluginsConfig) {
+        let stopped = {
+            let mut b = lock(&self.bridge);
+            let before = std::mem::replace(&mut *lock(&self.config), after.clone());
+            let changed = before != after;
+            if !after.plugins.enabled {
+                b.take()
+            } else {
+                match b.as_mut() {
+                    Some(h) => {
+                        if changed {
+                            crabitty_core::plugins::apply_reload(h.as_mut(), &before, &after);
+                        }
+                        h.core_event(crabitty_core::plugins::CoreEvent::ConfigReloaded);
+                    }
+                    // Tried again at the next need.
+                    None if changed => *lock(&self.start_failed) = None,
+                    None => {}
+                }
+                None
+            }
+        };
+        let Some(mut host) = stopped else { return };
+        host.shutdown();
+        drop(host);
+        // Nobody serves the channels and questions of the stopped host.
+        let routes: Vec<Route> = {
+            let mut c = lock(&self.channels);
+            c.by_client.clear();
+            c.by_id.drain().map(|(_, r)| r).collect()
+        };
+        lock(&self.asked).clear();
+        if routes.is_empty() {
+            return;
+        }
+        lock(&self.outbox).extend(routes.into_iter().map(|r| {
+            (
+                r.conn,
+                Message::Plugin(ProtoPluginMsg::ChannelClose {
+                    chan: r.chan,
+                    reason: ChannelCloseReason::PluginGone,
+                }),
+            )
+        }));
         self.options.waker.wake();
     }
 

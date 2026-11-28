@@ -147,6 +147,12 @@ event_rate = 100
 `"16MiB"` to `"4GiB"` (default `"1GiB"`). No single pane may hold more, so a pane frees images
 before it reaches the budget; an image that does not fit is shown as failed.
 
+The daemon's plugins follow the `[plugins]` and `[plugin."<id>"]` settings while it runs: when
+the file is saved, a plugin switched off stops, a plugin switched on again starts the next time it
+is needed, and changed settings reach the plugins at once. `plugins.enabled = false` stops all of
+the daemon's plugins; switched back on, they start the next time one is needed. A file that does
+not load changes nothing.
+
 ## Upgrades
 
 After installing a new version, the running daemon keeps serving. A client whose protocol it
