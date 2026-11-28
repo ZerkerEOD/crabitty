@@ -136,6 +136,7 @@ fn fixture_with(
         grants,
         Arc::new(PluginLog::default()),
         Limits::default(),
+        1,
         env.clone(),
     ));
     Fixture {

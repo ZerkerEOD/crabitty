@@ -78,6 +78,7 @@ impl PluginShared {
         if lights_indicator(self.trust, &self.manifest.capabilities, cap) {
             let _ = self.env.tx.send(HostMsg::HighRisk {
                 plugin: self.id.clone(),
+                generation: self.generation,
                 capability: cap.to_owned(),
             });
         }
@@ -562,6 +563,7 @@ impl profiles::Host for PluginCtx {
         self.used("profiles", "");
         let _ = self.shared.env.tx.send(HostMsg::Profiles {
             plugin: self.shared.id.clone(),
+            generation: self.shared.generation,
             profiles: out,
         });
         Ok(())
@@ -595,6 +597,7 @@ impl events::Host for PluginCtx {
         }
         let _ = self.shared.env.tx.send(HostMsg::Subscribed {
             plugin: self.shared.id.clone(),
+            generation: self.shared.generation,
         });
         Ok(())
     }
@@ -649,6 +652,7 @@ impl ui::Host for PluginCtx {
         self.rate()?;
         let _ = self.shared.env.tx.send(HostMsg::Status {
             plugin: self.shared.id.clone(),
+            generation: self.shared.generation,
             item,
             window,
             status,
@@ -729,6 +733,7 @@ impl ui::Host for PluginCtx {
             });
             let _ = self.shared.env.tx.send(HostMsg::Cancelled {
                 plugin: plugin.clone(),
+                generation: self.shared.generation,
                 prompt: old,
             });
         }
@@ -748,6 +753,7 @@ impl ui::Host for PluginCtx {
         });
         let _ = self.shared.env.tx.send(HostMsg::Cancelled {
             plugin: self.shared.id.clone(),
+            generation: self.shared.generation,
             prompt: id,
         });
         Ok(())
@@ -969,6 +975,7 @@ impl palette::Host for PluginCtx {
         self.rate()?;
         let _ = self.shared.env.tx.send(HostMsg::Palette {
             plugin: self.shared.id.clone(),
+            generation: self.shared.generation,
             entries: out,
         });
         Ok(())
@@ -1232,6 +1239,7 @@ impl timers::Host for PluginCtx {
         }
         let _ = self.shared.env.tx.send(HostMsg::TimerStart {
             plugin: self.shared.id.clone(),
+            generation: self.shared.generation,
             id,
             delay: Duration::from_millis(u64::from(delay_ms)),
             repeat,

@@ -342,6 +342,11 @@ pub struct PluginShared {
     pub log: Arc<PluginLog>,
     /// Limits for this instance.
     pub limits: Limits,
+    /// This instance's generation: no earlier instance of the plugin's
+    /// slot had it. Every message the instance sends the host thread
+    /// carries it, and the host thread drops one whose generation is not
+    /// the slot's current one.
+    pub generation: u64,
     /// The environment.
     pub env: Arc<HostEnv>,
     /// UI and log call limiter.
@@ -397,6 +402,7 @@ impl PluginShared {
         grants: Arc<GrantSet>,
         log: Arc<PluginLog>,
         limits: Limits,
+        generation: u64,
         env: Arc<HostEnv>,
     ) -> Self {
         let id = manifest.id.to_string();
@@ -409,6 +415,7 @@ impl PluginShared {
             grants,
             log,
             limits,
+            generation,
             env,
             ui_limiter: Mutex::new(RateLimiter::new(UI_CALLS_PER_SECOND)),
             storage: Mutex::new(storage),
