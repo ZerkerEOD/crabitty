@@ -63,8 +63,9 @@ fn mutate(rng: &mut Rng, seed: &[u8]) -> Vec<u8> {
     v
 }
 
-fn seeds() -> Vec<Vec<u8>> {
-    let (store, _) = build(12, small());
+/// A log of `v` as one export and as segments joined by `\x00`.
+fn log_and_dir(v: u64) -> (Vec<u8>, Vec<u8>) {
+    let (store, _) = build(12, small_v(v));
     let segs = segs(&store);
     let log: Vec<u8> = segs.iter().flat_map(|(_, d)| d.clone()).collect();
     let mut dir = Vec::new();
@@ -74,6 +75,12 @@ fn seeds() -> Vec<Vec<u8>> {
         }
         dir.extend_from_slice(d);
     }
+    (log, dir)
+}
+
+fn seeds() -> Vec<Vec<u8>> {
+    let (log, dir) = log_and_dir(1);
+    let (log2, dir2) = log_and_dir(2);
     let batch = wit::encode_batch(&[
         Event::Lost(wit::kinds::COMMANDS, 3),
         Event::CommandFinished(wit::Command {
@@ -102,6 +109,11 @@ fn seeds() -> Vec<Vec<u8>> {
             5,
             b"curl -u a:b https://x:y@h -H 'Authorization: Bearer t' GITHUB_TOKEN=x",
         ),
+        sel(0, &log2),
+        sel(1, &log2),
+        sel(2, &dir2),
+        sel(6, &dir),
+        sel(6, &dir2),
     ]
 }
 
@@ -122,7 +134,7 @@ fn mutated_logs_never_panic() {
         }
     }
     // Pathological inputs.
-    for sel in 0u8..6 {
+    for sel in 0u8..7 {
         fuzz::records(&[sel]);
         let mut big = vec![sel];
         big.extend(std::iter::repeat_n(b'{', 70_000));
@@ -135,7 +147,7 @@ fn mutated_logs_never_panic() {
         fuzz::records(&lines);
     }
     println!("{runs} mutated inputs");
-    assert!(runs >= 4_900);
+    assert!(runs >= 9_000);
 }
 
 fn files(dir: &str) -> Vec<(PathBuf, Vec<u8>)> {
@@ -171,8 +183,41 @@ fn fuzz_seeds_and_regressions_replay() {
 fn write_seeds() {
     let d = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("fuzz/seeds/records");
     std::fs::create_dir_all(&d).unwrap();
-    let names = ["parse", "export", "directory", "events", "ui", "redact"];
+    let names = [
+        "parse",
+        "export",
+        "directory",
+        "events",
+        "ui",
+        "redact",
+        "parse-v2",
+        "export-v2",
+        "directory-v2",
+        "forks",
+        "forks-v2",
+    ];
     for (n, s) in names.iter().zip(seeds()) {
         std::fs::write(d.join(n), s).unwrap();
     }
+}
+
+/// The committed version 2 and fork seeds are what they claim: a sound
+/// version 2 log, and a version 1 log two writers forked.
+#[test]
+fn committed_v2_and_fork_seeds_verify_as_written() {
+    use crabitty_plugin_audit_log::verify::{BreakKind, Mode, Options, verify_segments};
+    let d = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("fuzz/seeds/records");
+    let dir = |name: &str| -> Vec<(String, Vec<u8>)> {
+        let data = std::fs::read(d.join(name)).unwrap();
+        data[1..]
+            .split(|&b| b == 0)
+            .enumerate()
+            .map(|(i, s)| (format!("seg-{i:010}-20261116.jsonl"), s.to_vec()))
+            .collect()
+    };
+    let r = verify_segments(&dir("directory-v2"), Mode::Directory, &Options::default());
+    assert!(r.ok() && r.sealed && r.version == Some(2), "{r}");
+    let r = verify_segments(&dir("directory-fork"), Mode::Directory, &Options::default());
+    assert_eq!(r.broken.map(|b| b.kind), Some(BreakKind::Forked));
+    assert_eq!(r.forks.len(), 1);
 }
