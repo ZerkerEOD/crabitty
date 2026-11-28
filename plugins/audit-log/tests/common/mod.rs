@@ -246,3 +246,102 @@ pub fn chain_records(dir: &std::path::Path) -> Vec<record::Record> {
     }
     out
 }
+
+/// [`FakeHost`] as a host of plugin API 1.3 that says it is run `run`.
+pub struct Writer13 {
+    pub inner: FakeHost,
+    pub run: String,
+}
+
+impl crabitty_plugin_audit_log::service::Host for Writer13 {
+    fn call(&mut self, name: &str, args: &[u8]) -> Result<Vec<u8>, String> {
+        use crabitty_plugin_rpc::api::WitError;
+        use crabitty_plugin_rpc::capture::{HostKind, RunDetails, names};
+        use crabitty_plugin_rpc::value::Value;
+        if name == names::RUN_INFO {
+            return Ok(Ok::<RunDetails, WitError>(RunDetails {
+                run: self.run.clone(),
+                host: HostKind::Daemon,
+                machine: "box2".into(),
+                user: "me".into(),
+                uid: Some(1000),
+                pid: 9,
+                exe: "/usr/bin/term".into(),
+                dev_build: false,
+            })
+            .to_bytes());
+        }
+        self.inner.call(name, args)
+    }
+}
+
+/// Commands with output written into the data folder `data` by a second
+/// instance of the plugin running as `run` (another instance holds the
+/// folder, so this one writes its own chain and output folder), from
+/// capture events as the host sends them: `(pane, command line, output)`.
+/// Its keyring holds `output_key` (the value the keyring keeps), else it is
+/// down and output is stored unencrypted.
+pub fn second_writer(
+    data: &std::path::Path,
+    run: &str,
+    output_key: Option<&str>,
+    commands: &[(u64, &str, &[u8])],
+) {
+    use crabitty_plugin_rpc::capture::{
+        CaptureEvent, CommandBegin, CommandEnd, EndState, OutputData, names,
+    };
+    use crabitty_plugin_rpc::value::Value;
+    let mut h = Writer13 {
+        inner: FakeHost::default(),
+        run: run.to_owned(),
+    };
+    match output_key {
+        Some(k) => {
+            h.inner
+                .secrets
+                .insert(crabitty_plugin_audit_log::okey::KEY_NAME.into(), k.into());
+        }
+        None => h.inner.keyring_down = true,
+    }
+    let mut svc = crabitty_plugin_audit_log::service::Service::new(data);
+    let _ = svc.handle(&mut h, "guest.activate", &activation());
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as u64);
+    for (i, (pane, line, out)) in commands.iter().enumerate() {
+        let capture = i as u64 + 1;
+        let mut batch = vec![CaptureEvent::Begin(Box::new(CommandBegin {
+            capture,
+            run: run.into(),
+            pane: *pane,
+            tab: 1,
+            window: 1,
+            cmd: capture,
+            command: Some((*line).into()),
+            cwd: Some("/srv".into()),
+            started: now + capture,
+            cols: 80,
+            rows: 24,
+            ..CommandBegin::default()
+        }))];
+        for c in out.chunks(32 << 10) {
+            batch.push(CaptureEvent::Data(OutputData {
+                capture,
+                pane: *pane,
+                ms: 1,
+                bytes: c.to_vec(),
+            }));
+        }
+        batch.push(CaptureEvent::End(CommandEnd {
+            capture,
+            pane: *pane,
+            state: EndState::Finished,
+            exit: Some(0),
+            finished: now + capture + 1,
+            total_bytes: out.len() as u64,
+            typed_by: vec![],
+        }));
+        let _ = svc.handle(&mut h, names::ON_CAPTURE_EVENTS, &(batch,).to_bytes());
+    }
+    svc.quit(&mut h);
+}

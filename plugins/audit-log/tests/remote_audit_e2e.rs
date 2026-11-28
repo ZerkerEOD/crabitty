@@ -3,7 +3,9 @@
 //! supervisor, the sandbox launcher) and serves its log; a window-side
 //! instance of the plugin (in this process) opens the channel through the
 //! daemon's own channel routing, as the window's connection to the local
-//! service does, and searches and reads a timeline. The open writes
+//! service does, and searches and reads a timeline, also as the history
+//! view asks (a command written with output into the service's folder by a
+//! second instance: its output comes back over the channel). The open writes
 //! `access` records into the service's log. A paired device and an account
 //! the owner shares sessions with cannot open it.
 //!
@@ -307,6 +309,87 @@ fn the_window_reads_the_service_log_over_the_channel() {
             }
         }
     }
+
+    // The history view of the window: a command with output, written into
+    // the service's folder by a second instance from capture events (the
+    // daemon passes no output on yet), found by a search across the
+    // window's sources and replayed from the service's stored output.
+    let service_data = walk(&root)
+        .into_iter()
+        .find(|p| {
+            p.ends_with("log2")
+                && p.to_string_lossy().contains(ID)
+                && p.to_string_lossy().contains("sessiond")
+        })
+        .and_then(|p| p.parent().map(Path::to_path_buf))
+        .expect("the service's data folder");
+    common::second_writer(
+        &service_data,
+        "00000000000000cc",
+        None,
+        &[(5, "e2e-history-marker", b"\x1b[33mamber\x1b[0m\r\n")],
+    );
+    let ask = |svc: &mut Service, b: &mut Bridge, name: &str, args: Vec<u8>| -> Vec<u8> {
+        match svc.handle(b, name, &args) {
+            crabitty_plugin_rpc::call::Response::Returned(v) => v,
+            other => panic!("{other:?}"),
+        }
+    };
+    use crabitty_plugin_rpc::views::{self as vw, names as vn};
+    let until = Instant::now() + SLOW;
+    let hits = loop {
+        assert!(Instant::now() < until, "no view search answer");
+        let a = (
+            "history".to_owned(),
+            "e2e-history-marker".to_owned(),
+            None::<String>,
+            50u32,
+        )
+            .to_bytes();
+        let h = vw::SearchResult::from_bytes(&ask(&mut svc, &mut b, vn::SEARCH, a))
+            .unwrap()
+            .expect("hits");
+        if !h.pending && !h.hits.is_empty() {
+            break h;
+        }
+        let _ = deliver(&mut svc, &mut b, Duration::from_millis(100));
+    };
+    assert_eq!(
+        hits.hits[0].source, "service|00000000000000cc|5",
+        "{hits:?}"
+    );
+    let until = Instant::now() + SLOW;
+    let page = loop {
+        assert!(Instant::now() < until, "no view timeline answer");
+        let a = (
+            "history".to_owned(),
+            hits.hits[0].source.clone(),
+            hits.hits[0].block.clone(),
+            vw::Direction::Around,
+            50u32,
+        )
+            .to_bytes();
+        let p = vw::TimelineResult::from_bytes(&ask(&mut svc, &mut b, vn::TIMELINE, a))
+            .unwrap()
+            .expect("a page");
+        if !p.pending {
+            break p;
+        }
+        let _ = deliver(&mut svc, &mut b, Duration::from_millis(100));
+    };
+    let block = page
+        .blocks
+        .iter()
+        .find(|x| x.command == "e2e-history-marker")
+        .expect("the command");
+    let vw::Body::Output(o) = &block.body else {
+        panic!("{:?}", block.body)
+    };
+    assert!(
+        o.bytes.windows(5).any(|w| w == b"amber"),
+        "{:?}",
+        String::from_utf8_lossy(&o.bytes)
+    );
 
     // A paired device (TLS) and an account the owner shares sessions
     // with: refused before the plugin hears of them.
