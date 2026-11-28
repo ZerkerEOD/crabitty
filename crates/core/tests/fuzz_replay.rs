@@ -21,6 +21,7 @@ const TARGETS: &[(&str, Body)] = &[
         crabitty_core::launch::control::fuzz::ctl_cursor,
     ),
     ("view_replay", crabitty_core::views::fuzz::view_replay),
+    ("capture_scan", crabitty_core::capture::fuzz::capture_scan),
 ];
 
 #[test]

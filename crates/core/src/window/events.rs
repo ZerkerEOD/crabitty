@@ -636,6 +636,11 @@ impl TerminalWindow {
                     }
                     None => CommandFacts::default(),
                 };
+                // The output captured from this mark is this command's
+                // (plugins spec 26.4).
+                if titles.is_some() {
+                    st.pane.bind_capture(row, facts.capture);
+                }
                 // The `terminal2` kind `command-started` (plugins spec 6.5;
                 // remote-sessions 26.3.1), after the pane's borrow ends.
                 let start = crate::plugins::CommandStart {

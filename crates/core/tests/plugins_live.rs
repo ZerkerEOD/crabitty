@@ -830,7 +830,7 @@ fn begins_and_ends(
         match x {
             C::Begin(s) => b.push((**s).clone()),
             C::End(r) => e.push((**r).clone()),
-            C::Elevated(_) => {}
+            _ => {}
         }
     }
     (b, e)
@@ -981,4 +981,107 @@ fn a_superseded_command_and_an_exited_pane_end_their_commands() {
     assert_eq!(e2.len(), 1, "{e2:?}");
     assert_eq!(e2[0].outcome.state, EndState::PaneExited);
     assert_eq!(e2[0].facts.capture, b[2].facts.capture);
+}
+
+// ------------------------------------------------------------ captured output
+
+struct NoReady;
+impl crabitty_core::plugins::CaptureSink for NoReady {}
+
+/// Capture switched on for the window's pane, with `head` and `tail`.
+fn capture_on(h: &mut Harness, head: u32, tail: u32) -> Arc<crabitty_core::capture::PaneCapture> {
+    use crabitty_core::capture::{CaptureHub, CaptureOptions};
+    h.wake();
+    let hub = CaptureHub::new(
+        CaptureOptions {
+            head_bytes: head,
+            tail_bytes: tail,
+            keep_fullscreen: false,
+            unmarked: false,
+        },
+        Arc::new(NoReady),
+    );
+    let reg = h.window.process_state().plugin_panes();
+    reg.capture_output(h.window.focused_pane(), Some(&hub))
+        .expect("a window's own pane is captured")
+}
+
+/// Everything the pane's capture has, every command counted as begun.
+fn take_all(c: &crabitty_core::capture::PaneCapture) -> crabitty_core::capture::Taken {
+    let mut b = crabitty_core::capture::Budget {
+        bytes: usize::MAX,
+        events: 100_000,
+    };
+    c.take(&mut b, &|_| true, &mut || 1)
+}
+
+#[test]
+fn a_commands_output_arrives_between_begin_and_end() {
+    use crabitty_core::plugins::CaptureEvent as C;
+    let (mut h, _f) = started(config());
+    h.window.command_log().attach();
+    let c = capture_on(&mut h, 64 * 1024, 4096);
+    h.output(b"\x1b]133;A\x07$ \x1b]133;B\x07ls\r\n\x1b]133;C\x07");
+    h.output(b"a.txt\r\n\x1b[1mb.txt\x1b[m\r\n");
+    let (b, _) = begins_and_ends(&captured(&h));
+    let id = b[0].facts.capture;
+    // While it runs its output is there, bound to its command.
+    let t = take_all(&c);
+    let data: Vec<u8> = t
+        .events
+        .iter()
+        .filter_map(|e| match e {
+            C::Data { capture, bytes, .. } if *capture == id => Some(bytes.clone()),
+            _ => None,
+        })
+        .flatten()
+        .collect();
+    assert_eq!(data, b"a.txt\r\n\x1b[1mb.txt\x1b[m\r\n");
+    // The end mark: the end comes, with every byte counted.
+    h.output(b"\x1b]133;D;0\x07\x1b]133;A\x07$ ");
+    let (_, e) = begins_and_ends(&captured(&h));
+    assert_eq!(e[0].facts.capture, id);
+    let t = take_all(&c);
+    assert_eq!(t.finished, vec![(id, 21)]);
+    // The next prompt is not kept.
+    assert!(t.events.iter().all(|e| !matches!(e, C::Data { .. })));
+}
+
+#[test]
+fn total_bytes_counts_what_was_not_kept() {
+    use crabitty_core::plugins::CaptureEvent as C;
+    let (mut h, _f) = started(config());
+    h.window.command_log().attach();
+    let c = capture_on(&mut h, 4096, 4096);
+    let mut out = Vec::new();
+    for i in 0..5000 {
+        out.extend_from_slice(format!("build step {i:05}\r\n").as_bytes());
+    }
+    h.output(b"\x1b]133;A\x07$ \x1b]133;B\x07make\r\n\x1b]133;C\x07");
+    for chunk in out.chunks(4000) {
+        h.output(chunk);
+    }
+    h.output(b"\x1b]133;D;0\x07");
+    let (b, _) = begins_and_ends(&captured(&h));
+    let id = b[0].facts.capture;
+    let t = take_all(&c);
+    let kept: usize = t
+        .events
+        .iter()
+        .map(|e| match e {
+            C::Data { bytes, .. } => bytes.len(),
+            _ => 0,
+        })
+        .sum();
+    let skipped: u64 = t
+        .events
+        .iter()
+        .map(|e| match e {
+            C::Cut { skipped, .. } => *skipped,
+            _ => 0,
+        })
+        .sum();
+    assert!(kept <= 8192, "{kept}");
+    assert_eq!(kept as u64 + skipped, out.len() as u64);
+    assert_eq!(t.finished, vec![(id, out.len() as u64)]);
 }

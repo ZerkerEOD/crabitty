@@ -301,6 +301,12 @@ pub struct PaneInput {
     replies: Box<dyn FnMut(Vec<u8>) + Send>,
     reply_buf: Vec<u8>,
     event_buf: Vec<crabitty_vt_core::Event>,
+    /// The engine's prompt marks of the chunk being fed, for capture
+    /// (reused).
+    marks: Vec<(
+        crabitty_vt_core::grid::PromptKind,
+        crabitty_vt_core::grid::RowId,
+    )>,
     seen_output: bool,
     /// Inline-image decode jobs (`crate::images`).
     images: crate::images::ImageGlue,
@@ -361,8 +367,15 @@ impl PaneInput {
         if tapped {
             self.shared.tap.record(chunk);
         }
-        let lines = {
+        let (lines, capture) = {
             let mut t = lock(&self.terminal);
+            // Read under this lock hold: capture switched on in between
+            // started from the engine's state after the previous chunk.
+            let capture = if tapped {
+                self.shared.tap.capture_handle().map(|c| (c, t.size()))
+            } else {
+                None
+            };
             if let Some(s) = &self.stream {
                 s.append(&Record::Data(chunk));
             }
@@ -384,13 +397,23 @@ impl PaneInput {
                     s.append(&Record::Digest(t.digest()));
                 }
             }
-            if tapped {
+            let lines = if tapped {
                 self.shared.tap.collect(&t)
             } else {
                 (Vec::new(), 0)
-            }
+            };
+            (lines, capture)
         };
         self.shared.tap.deliver(&lines);
+        if let Some((c, size)) = capture {
+            self.marks.clear();
+            for e in &self.event_buf {
+                if let crabitty_vt_core::Event::PromptMark { kind, row, .. } = e {
+                    self.marks.push((*kind, *row));
+                }
+            }
+            c.feed(chunk, (size.cols, size.rows), &self.marks);
+        }
         self.images.dispatch();
         // Set after parsing, so a frame that sees the flag shows output.
         self.shared.had_output.store(true, Ordering::Release);
@@ -978,6 +1001,7 @@ impl Pane {
             replies,
             reply_buf: Vec::new(),
             event_buf: Vec::new(),
+            marks: Vec::new(),
             seen_output: false,
             images,
             stream: stream.clone(),
@@ -1322,6 +1346,26 @@ impl Pane {
     /// ([`RecordSink::ended`]).
     pub fn set_record_output(&self, id: PaneId, sink: Option<Arc<dyn RecordSink>>) {
         self.shared.tap.set_record(id, sink);
+    }
+
+    /// Starts (with a hub) or stops capture of this pane's command
+    /// output under the id `id` (API 1.3 `capture.set-capture`, plugins
+    /// spec 26). The scanner starts from the engine's state now.
+    pub fn set_capture_output(
+        &self,
+        id: PaneId,
+        hub: Option<&Arc<crate::capture::CaptureHub>>,
+    ) -> Option<Arc<crate::capture::PaneCapture>> {
+        let t = lock(&self.terminal);
+        self.shared.tap.set_capture(id, hub, &t)
+    }
+
+    /// The engine side made capture id `capture` for the output start
+    /// mark on `row` (plugins spec 26.4): binds that mark's captured
+    /// output to the command. `false` when capture is off or nothing was
+    /// captured for that mark.
+    pub fn bind_capture(&self, row: crabitty_vt_core::grid::RowId, capture: u64) -> bool {
+        self.shared.tap.bind_capture(row, capture)
     }
 
     /// The plugin output taps (lines and recording) of this pane.

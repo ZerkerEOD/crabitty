@@ -17,6 +17,10 @@
 //!   drops and counts: [`BoundedOutput`](crate::plugins::BoundedOutput)).
 //! - **recording**: the chunk's raw bytes, before parsing, with their
 //!   running offset; output only, never input.
+//! - **capture** (`crate::capture`, plugins spec 26): the chunk's raw bytes
+//!   to the pane's [`PaneCapture`], after parsing, with the engine's prompt
+//!   marks of the chunk; the handle is read under the chunk's terminal
+//!   lock hold, so a chunk is scanned wholly or not at all.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -24,6 +28,7 @@ use std::sync::{Arc, Mutex};
 use crabitty_vt_core::Terminal;
 use crabitty_vt_core::grid::RowId;
 
+use crate::capture::{CaptureHub, EngineView, PaneCapture};
 use crate::layout::PaneId;
 use crate::plugins::{OUTPUT_LINE_BYTES, OutputSink, RecordSink, clip_to};
 
@@ -53,6 +58,7 @@ pub(crate) struct TakenOver {
 pub(crate) struct Tap {
     lines_on: AtomicBool,
     record_on: AtomicBool,
+    capture_on: AtomicBool,
     inner: Mutex<TapInner>,
 }
 
@@ -61,6 +67,7 @@ impl std::fmt::Debug for Tap {
         f.debug_struct("Tap")
             .field("lines", &self.lines_on.load(Ordering::Relaxed))
             .field("record", &self.record_on.load(Ordering::Relaxed))
+            .field("capture", &self.capture_on.load(Ordering::Relaxed))
             .finish()
     }
 }
@@ -77,6 +84,8 @@ struct TapInner {
     next: Option<(u64, RowId)>,
     /// Bytes recorded so far.
     offset: u64,
+    /// Capture of command output (plugins spec 26).
+    capture: Option<Arc<PaneCapture>>,
 }
 
 fn lock(m: &Mutex<TapInner>) -> std::sync::MutexGuard<'_, TapInner> {
@@ -86,7 +95,67 @@ fn lock(m: &Mutex<TapInner>) -> std::sync::MutexGuard<'_, TapInner> {
 impl Tap {
     /// Whether any tap is on (one atomic load per chunk).
     pub(crate) fn active(&self) -> bool {
-        self.lines_on.load(Ordering::Acquire) || self.record_on.load(Ordering::Acquire)
+        self.lines_on.load(Ordering::Acquire)
+            || self.record_on.load(Ordering::Acquire)
+            || self.capture_on.load(Ordering::Acquire)
+    }
+
+    /// Starts (with a hub) or stops capture of this pane's output. The
+    /// caller holds the terminal lock `t`: the scanner starts from the
+    /// engine's state now. Attaching to the hub it is attached to already
+    /// keeps the capture as it is. Stopping closes the open segment with
+    /// what it has. Returns the pane's capture.
+    pub(crate) fn set_capture(
+        &self,
+        pane: PaneId,
+        hub: Option<&Arc<CaptureHub>>,
+        t: &Terminal,
+    ) -> Option<Arc<PaneCapture>> {
+        let mut i = lock(&self.inner);
+        i.pane = Some(pane);
+        match hub {
+            Some(hub) => {
+                if let Some(c) = &i.capture
+                    && Arc::ptr_eq(c.hub(), hub)
+                    && !c.ended()
+                {
+                    return Some(c.clone());
+                }
+                if let Some(old) = i.capture.take() {
+                    old.close();
+                }
+                let c = PaneCapture::new(pane, hub.clone(), &EngineView::of(t));
+                i.capture = Some(c.clone());
+                self.capture_on.store(true, Ordering::Release);
+                Some(c)
+            }
+            None => {
+                self.capture_on.store(false, Ordering::Release);
+                if let Some(old) = i.capture.take() {
+                    old.close();
+                }
+                None
+            }
+        }
+    }
+
+    /// The pane's capture, read by the reader thread under the chunk's
+    /// terminal lock hold.
+    pub(crate) fn capture_handle(&self) -> Option<Arc<PaneCapture>> {
+        if !self.capture_on.load(Ordering::Acquire) {
+            return None;
+        }
+        lock(&self.inner).capture.clone()
+    }
+
+    /// The engine side made capture id `capture` for the C mark on `row`
+    /// (plugins spec 26.4). `false` when no segment was bound.
+    pub(crate) fn bind_capture(&self, row: RowId, capture: u64) -> bool {
+        if !self.capture_on.load(Ordering::Acquire) {
+            return false;
+        }
+        let c = lock(&self.inner).capture.clone();
+        c.is_some_and(|c| c.bind(row, capture))
     }
 
     /// Starts or stops the plugin host's line delivery. Lines start at the
@@ -156,6 +225,12 @@ impl Tap {
         let mut i = lock(&self.inner);
         self.lines_on.store(false, Ordering::Release);
         self.record_on.store(false, Ordering::Release);
+        self.capture_on.store(false, Ordering::Release);
+        // Capture does not follow a pane to its new engine: the segment
+        // in flight ends as a loss (plugins spec 26.5).
+        if let Some(c) = i.capture.take() {
+            c.abandon();
+        }
         let recording = i.record.take().is_some();
         TakenOver {
             lines: i.lines.take(),
@@ -185,6 +260,10 @@ impl Tap {
         i.core_lines = None;
         self.lines_on.store(false, Ordering::Release);
         self.record_on.store(false, Ordering::Release);
+        self.capture_on.store(false, Ordering::Release);
+        if let Some(c) = i.capture.take() {
+            c.close();
+        }
     }
 
     /// Raw bytes of one chunk, before parsing (recording).

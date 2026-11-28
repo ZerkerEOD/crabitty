@@ -53,6 +53,7 @@
 pub mod action;
 pub mod apply;
 pub mod cache;
+pub mod capture;
 pub mod chrome;
 #[cfg(feature = "desktop")]
 pub mod devices_ui;
