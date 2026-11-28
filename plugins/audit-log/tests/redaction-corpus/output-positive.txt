@@ -1,0 +1,18 @@
+# Command output with secrets, written for this test (not taken from any
+# other corpus). Format: <rule>	<output>, each secret between « and ».
+# Escapes: \e is ESC, \r and \n are CR and LF, \xHH is one byte; | marks
+# where the terminal split the output into two events (the result must be
+# the same as unsplit). The test checks that no secret is left, that the
+# named rule fired, and that the text before the first secret is unchanged.
+env-assignment	export GITHUB_TOKEN=«abcdef0123456789»\n
+env-assignment	TOKEN=\e[1m«ab»\e[0m«cd» done\n
+env-assignment	TOKEN=«ab|cd» done\n
+env-assignment	downloading 10%\rdownloading 99%\rAPI_KEY=«s3cr3tvalue»\r\n
+env-assignment	\xff\xfe PGPASSWORD=«hunter2» \xc3(\n
+auth-header	> Authorization: Bearer «eyJhbGciOiJIUzI1NiJ9xyz»\r\n
+url-password	Cloning into 'x'... https://bob:«pa55word»@git.example.com/x.git\n
+token	your token is «ghp_0123456789abcdefghijklmnopqrstuvwxyzAB»\n
+token	aws_access_key_id = «AKIAIOSFODNN7EXAMPLE»\n
+secret-flag	  --password «PASSWORD»   the password to use\n
+env-assignment	Server=db1;Database=app;User Id=sa;Password=«Sup3r$ecret»;\n
+private-key	-----BEGIN OPENSSH PRIVATE KEY-----\n«b3BlbnNzaC1rZXktdjEAAAAABG5vbmUAAAAEbm9uZQAAAAAAAAABAAAAMwAAAAtzc2gtZW»\n«QyNTUxOQAAACDd»\n-----END OPENSSH PRIVATE KEY-----\n

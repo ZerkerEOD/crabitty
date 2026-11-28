@@ -212,7 +212,10 @@ fn v2_command_records_carry_where_and_who() {
     assert_eq!(x.str("elevated"), Some("root"), "the strongest seen");
     assert_eq!(x.str("elevated_by"), Some("sudo"));
     assert_eq!(x.list("typed_by"), ["local"]);
-    assert_eq!(x.str("out_state"), Some("off"));
+    // This host captures output (its `set-capture` answers): the command
+    // wrote nothing; the one whose start was not seen is not matched.
+    assert_eq!(x.str("out_state"), Some("none"));
+    assert_eq!(c[3].str("out_state"), Some("not-matched"));
     assert_eq!(c[1].str("state"), Some("superseded"));
     assert!(c[1].i64("exit").is_none());
     assert!(is_null(c[1], "elevated"));

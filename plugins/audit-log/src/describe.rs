@@ -80,6 +80,7 @@ impl GapReason {
             None => format!("Some {many}"),
         };
         let commands_only = kinds.len() == 1 && kinds[0] == "commands";
+        let output = kinds.len() == 1 && kinds[0] == "output";
         let was = if count == Some(1) { "was" } else { "were" };
         match self {
             Self::EventsLost => Text::new(format!("{} {was} lost", n("event", "events")))
@@ -96,6 +97,8 @@ impl GapReason {
                 "{} happened while the audit log was not running",
                 n("event", "events")
             )),
+            Self::HostLimit if output => Text::new("Command output was lost")
+                .more("The terminal could not keep it. The commands are still logged"),
             Self::HostLimit => Text::new(format!(
                 "{} {was} lost because the terminal hit a limit",
                 n("event", "events")
@@ -139,6 +142,8 @@ impl GapReason {
                     Text::new("A recording was cut short")
                 }
             }
+            Self::WriteFailed if output => Text::new("Command output could not be saved")
+                .more("The disk may be full. Commands are still logged without their output"),
             Self::WriteFailed => Text::new(format!(
                 "{} could not be saved to disk",
                 n("record", "records")
@@ -211,6 +216,91 @@ pub fn duration(ms: u64) -> String {
     }
 }
 
+/// A size as a person reads it: `512 bytes`, `12.0 KiB`, `3.4 MiB`.
+pub fn size(b: u64) -> String {
+    let f = |d: u64, unit: &str| {
+        let tenths = b.saturating_mul(10) / d;
+        format!("{}.{} {unit}", tenths / 10, tenths % 10)
+    };
+    if b < 1024 {
+        plural(b, "byte", "bytes")
+    } else if b < 1 << 20 {
+        f(1 << 10, "KiB")
+    } else if b < 1 << 30 {
+        f(1 << 20, "MiB")
+    } else {
+        f(1 << 30, "GiB")
+    }
+}
+
+/// A command's or slice's output, in one line for Details (`None` for a
+/// record without output fields).
+pub fn output_line(r: &Record) -> Option<String> {
+    let state = r.str("out_state")?;
+    let written = r.u64("out_bytes");
+    Some(match state {
+        "stored" => {
+            let mut s = String::from("Stored");
+            if let Some(w) = written {
+                s.push_str(&format!(", {} written", size(w)));
+            }
+            if let Some(c) = r.u64("out_cut").filter(|c| *c > 0) {
+                s.push_str(&format!(", {} in the middle not kept", size(c)));
+            }
+            if let Some(l) = r.u64("out_lost").filter(|l| *l > 0) {
+                s.push_str(&format!(", {} lost", size(l)));
+            }
+            if let Some(ms) = r.u64("out_fullscreen_ms").filter(|m| *m > 0) {
+                s.push_str(&format!(", a full-screen program for {}", duration(ms)));
+            }
+            let counts = r
+                .list("out_redacted")
+                .iter()
+                .filter_map(|x| {
+                    let (rule, n) = x.rsplit_once(':')?;
+                    Some((
+                        rule == crate::redact_stream::STRINGS,
+                        n.parse::<u64>().ok()?,
+                    ))
+                })
+                .collect::<Vec<_>>();
+            let hidden: u64 = counts.iter().filter(|c| !c.0).map(|c| c.1).sum();
+            let strings: u64 = counts.iter().filter(|c| c.0).map(|c| c.1).sum();
+            if hidden > 0 {
+                s.push_str(&format!(
+                    ". Recognised secrets were hidden {}",
+                    plural(hidden, "time", "times")
+                ));
+            }
+            if strings > 0 {
+                s.push_str(&format!(
+                    ". {} not stored",
+                    plural(strings, "control string was", "control strings were")
+                ));
+            }
+            s
+        }
+        "none" => "The command wrote nothing".to_owned(),
+        "off" => {
+            "Not stored: storing output was off, or this terminal cannot pass it on".to_owned()
+        }
+        "not-matched" => "Not stored: the audit log started while the command ran".to_owned(),
+        "lost" => "Not stored: the output could not be kept or saved".to_owned(),
+        "removed" => "Removed after the time or space set for keeping it".to_owned(),
+        _ => "Unknown".to_owned(),
+    })
+}
+
+/// A command's output in a few words for its list row (`None` when there
+/// is nothing worth saying).
+pub fn output_short(r: &Record) -> Option<String> {
+    match r.str("out_state")? {
+        "stored" => Some(format!("output {}", size(r.u64("out_bytes").unwrap_or(0)))),
+        "lost" => Some("output lost".to_owned()),
+        _ => None,
+    }
+}
+
 /// How a command was seen elevated, in words: "ran as root (sudo)",
 /// "ran as user postgres (sudo)", "asked for root (sudo), not seen", "in
 /// a root shell". `None` for no mark or one this version does not know.
@@ -271,6 +361,10 @@ fn flag(r: &Record, name: &str) -> bool {
 pub fn settings_text(cur: &Record, prev: Option<&Record>) -> String {
     let ct = flag(cur, "command_text");
     let days = cur.u64("retention_days").unwrap_or(0);
+    // Whether output is stored depends on the terminal too, so the first
+    // settings of a run do not claim it; changes to it are told.
+    let out = cur.get("output_capture").is_some();
+    let out_days = cur.u64("output_days").unwrap_or(0);
     let Some(prev) = prev else {
         return format!(
             "Command text {}, logs kept for {}",
@@ -306,6 +400,32 @@ pub fn settings_text(cur: &Record, prev: Option<&Record>) -> String {
     let mb = cur.u64("recording_max_mb").unwrap_or(0);
     if Some(mb) != prev.u64("recording_max_mb") {
         parts.push(format!("recordings now stop at {mb} MiB"));
+    }
+    if out
+        && prev.get("output_capture").is_some()
+        && flag(cur, "output_capture") != flag(prev, "output_capture")
+    {
+        parts.push(if flag(cur, "output_capture") {
+            "storing output switched on".to_owned()
+        } else {
+            "storing output switched off".to_owned()
+        });
+    }
+    if out && Some(out_days) != prev.u64("output_days") && prev.get("output_days").is_some() {
+        parts.push(format!(
+            "output now kept for {}",
+            plural(out_days, "day", "days")
+        ));
+    }
+    if out
+        && prev.get("output_encrypt").is_some()
+        && flag(cur, "output_encrypt") != flag(prev, "output_encrypt")
+    {
+        parts.push(if flag(cur, "output_encrypt") {
+            "output encrypted".to_owned()
+        } else {
+            "output no longer encrypted".to_owned()
+        });
     }
     let rejected = cur.u64("rejected_patterns").unwrap_or(0);
     if rejected > 0 && Some(rejected) != prev.u64("rejected_patterns") {
@@ -386,18 +506,26 @@ pub fn describe(r: &Record, prev_settings: Option<&Record>) -> Description {
             || "A command started".to_owned(),
             |c| format!("Started: {c}"),
         )),
-        "output" => Text::new(format!("Output of pane {}", r.u64("pane").unwrap_or(0))),
+        "output" => {
+            let t = Text::new(format!("Output of pane {}", r.u64("pane").unwrap_or(0)));
+            match output_line(r) {
+                Some(l) => t.more(l),
+                None => t,
+            }
+        }
         "output-retention" => {
             let n = r.u64("files").unwrap_or(0);
             Text::new(format!(
                 "{} of stored output removed",
                 plural(n, "file", "files")
             ))
-            .more(if r.str("reason") == Some("budget") {
-                "The space for stored output was full"
-            } else {
-                "The output was older than the time set for keeping it"
-            })
+            .more(
+                match (r.str("folder").is_some(), r.str("reason") == Some("budget")) {
+                    (true, _) => "It was stored by a second audit log process that has ended",
+                    (false, true) => "The space for stored output was full",
+                    (false, false) => "The output was older than the time set for keeping it",
+                },
+            )
         }
         "access" => Text::new(if r.str("event") == Some("closed") {
             "A program stopped reading the log"
@@ -453,6 +581,19 @@ pub fn describe(r: &Record, prev_settings: Option<&Record>) -> Description {
             tone = Tone::Warning;
             Text::new("The signing key changed")
                 .more("Later checkpoints are signed with a new key. Save its public key.")
+        }
+        "retention" if r.str("log").is_some_and(|l| l != "log") => {
+            Text::new("The log of an ended second audit log process was removed").more(format!(
+                "Its newest records were older than the {} set for keeping logs",
+                plural(r.u64("days").unwrap_or(0), "day", "days")
+            ))
+        }
+        "retention" if r.str("log").is_some() => {
+            Text::new("The older log was removed").more(format!(
+                "Its {} were past the {} set for keeping logs",
+                plural(r.u64("segments").unwrap_or(0), "file", "files"),
+                plural(r.u64("days").unwrap_or(0), "day", "days")
+            ))
         }
         "retention" => {
             let n = r.u64("segments").unwrap_or(0);

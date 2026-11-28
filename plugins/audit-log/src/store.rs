@@ -24,6 +24,15 @@ pub trait Store: Send {
     fn read(&self, name: &str) -> io::Result<Vec<u8>>;
     /// A file's length.
     fn len(&self, name: &str) -> io::Result<u64>;
+    /// At most `len` bytes of a file from `offset` (fewer at its end).
+    fn read_at(&self, name: &str, offset: u64, len: u64) -> io::Result<Vec<u8>> {
+        let d = self.read(name)?;
+        let start = usize::try_from(offset).unwrap_or(usize::MAX).min(d.len());
+        let end = start
+            .saturating_add(usize::try_from(len).unwrap_or(usize::MAX))
+            .min(d.len());
+        Ok(d[start..end].to_vec())
+    }
     /// Appends (creating the file).
     fn append(&mut self, name: &str, data: &[u8]) -> io::Result<()>;
     /// Cuts a file to `len` bytes.
@@ -177,6 +186,18 @@ impl Store for DirStore {
     fn len(&self, name: &str) -> io::Result<u64> {
         check_name(name)?;
         Ok(std::fs::metadata(self.dir.join(name))?.len())
+    }
+
+    fn read_at(&self, name: &str, offset: u64, len: u64) -> io::Result<Vec<u8>> {
+        use std::io::{Read, Seek, SeekFrom};
+        check_name(name)?;
+        let mut f = File::open(self.dir.join(name))?;
+        let size = f.metadata()?.len();
+        let len = len.min(size.saturating_sub(offset));
+        f.seek(SeekFrom::Start(offset.min(size)))?;
+        let mut out = Vec::with_capacity(usize::try_from(len).unwrap_or(0));
+        f.take(len).read_to_end(&mut out)?;
+        Ok(out)
     }
 
     fn append(&mut self, name: &str, data: &[u8]) -> io::Result<()> {

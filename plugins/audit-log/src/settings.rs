@@ -18,6 +18,47 @@ pub struct Settings {
     pub recording_max_mb: u64,
     /// Segment size, MiB.
     pub segment_max_mb: u64,
+    /// Store command output.
+    pub output_capture: bool,
+    /// Output kept per command, KiB (half head, half tail).
+    pub output_command_kb: u64,
+    /// Space for all stored output, MiB.
+    pub output_budget_mb: u64,
+    /// Days stored output is kept.
+    pub output_days: u64,
+    /// Full-screen programs: `marker` or `keep`.
+    pub output_fullscreen: String,
+    /// Panes without shell integration are stored as slices.
+    pub output_unmarked: bool,
+    /// Encrypt stored output (keyring).
+    pub output_encrypt: bool,
+}
+
+impl Settings {
+    /// Whether output is to be captured: storing it is on and so is
+    /// command text (metadata only stays metadata only).
+    pub fn capture_wanted(&self) -> bool {
+        self.output_capture && self.command_text
+    }
+
+    /// The output settings a `settings` record of version 2 carries.
+    pub fn output_record(&self) -> crate::record::body2::OutputSettings {
+        crate::record::body2::OutputSettings {
+            capture: self.output_capture,
+            command_kb: self.output_command_kb,
+            budget_mb: self.output_budget_mb,
+            days: self.output_days,
+            fullscreen: self.output_fullscreen.clone(),
+            unmarked: self.output_unmarked,
+            encrypt: self.output_encrypt,
+        }
+    }
+
+    /// Bytes kept from the start and from the end of a command's output.
+    pub fn head_tail(&self) -> (u32, u32) {
+        let half = (self.output_command_kb.clamp(16, 16_384) * 1024 / 2) as u32;
+        (half, half)
+    }
 }
 
 impl Default for Settings {
@@ -29,6 +70,13 @@ impl Default for Settings {
             recording_profiles: Vec::new(),
             recording_max_mb: 64,
             segment_max_mb: 8,
+            output_capture: true,
+            output_command_kb: 1024,
+            output_budget_mb: 2048,
+            output_days: 90,
+            output_fullscreen: "marker".to_owned(),
+            output_unmarked: true,
+            output_encrypt: true,
         }
     }
 }
@@ -41,6 +89,13 @@ fn value(text: &str) -> Option<toml::Value> {
 fn int(text: &str, min: i64, max: i64) -> Option<u64> {
     match value(text)? {
         toml::Value::Integer(i) => Some(i.clamp(min, max) as u64),
+        _ => None,
+    }
+}
+
+fn boolean(text: &str) -> Option<bool> {
+    match value(text)? {
+        toml::Value::Boolean(b) => Some(b),
         _ => None,
     }
 }
@@ -95,6 +150,43 @@ impl Settings {
                         s.segment_max_mb = n;
                     }
                 }
+                "output_capture" => {
+                    if let Some(b) = boolean(v) {
+                        s.output_capture = b;
+                    }
+                }
+                "output_command_kb" => {
+                    if let Some(n) = int(v, 16, 16_384) {
+                        s.output_command_kb = n;
+                    }
+                }
+                "output_budget_mb" => {
+                    if let Some(n) = int(v, 64, 1_048_576) {
+                        s.output_budget_mb = n;
+                    }
+                }
+                "output_days" => {
+                    if let Some(n) = int(v, 1, 3650) {
+                        s.output_days = n;
+                    }
+                }
+                "output_fullscreen" => {
+                    if let Some(toml::Value::String(c)) = value(v)
+                        && matches!(c.as_str(), "marker" | "keep")
+                    {
+                        s.output_fullscreen = c;
+                    }
+                }
+                "output_unmarked" => {
+                    if let Some(b) = boolean(v) {
+                        s.output_unmarked = b;
+                    }
+                }
+                "output_encrypt" => {
+                    if let Some(b) = boolean(v) {
+                        s.output_encrypt = b;
+                    }
+                }
                 _ => {}
             }
         }
@@ -123,5 +215,24 @@ mod tests {
         assert_eq!(s.recording_profiles, vec!["prod"]);
         assert_eq!(s.recording_max_mb, 64);
         assert_eq!(Settings::from_pairs(&[]), Settings::default());
+        let s = Settings::from_pairs(&[
+            p("output_capture", "false"),
+            p("output_command_kb", "1"),
+            p("output_budget_mb", "99999999"),
+            p("output_days", "0"),
+            p("output_fullscreen", "\"keep\""),
+            p("output_unmarked", "false"),
+            p("output_encrypt", "false"),
+        ]);
+        assert!(!s.output_capture && !s.output_unmarked && !s.output_encrypt);
+        assert_eq!(
+            (s.output_command_kb, s.output_budget_mb, s.output_days),
+            (16, 1_048_576, 1)
+        );
+        assert_eq!(s.output_fullscreen, "keep");
+        assert_eq!(s.head_tail(), (8192, 8192));
+        let s = Settings::from_pairs(&[p("output_fullscreen", "\"all\"")]);
+        assert_eq!(s.output_fullscreen, "marker");
+        assert!(!Settings::from_pairs(&[p("log_command_text", "false")]).capture_wanted());
     }
 }

@@ -44,7 +44,8 @@ fn keyring_back_mid_session_resumes_signing() {
     host.keyring_down = false;
     svc.handle(&mut host, "guest.on-timer", &[]);
     assert_eq!(svc.recorder().unwrap().unsigned_reason(), None);
-    assert!(host.called_with("ui.set-status", "Audit on"));
+    // Back to the normal status of a host that passes no output.
+    assert!(host.called_with("ui.set-status", "Audit: commands only"));
     svc.handle(&mut host, "guest.on-events", &one_command("after"));
     // Switched off and on again in the same run: not told again.
     svc.handle(&mut host, "guest.deactivate", &[]);

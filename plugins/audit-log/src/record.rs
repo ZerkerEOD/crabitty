@@ -96,6 +96,22 @@ const RETENTION: Fields = &[
     ("segments", Ty::U),
     ("days", Ty::U),
 ];
+/// Version 2 `retention`: `log` names the previous log when that log was
+/// removed whole (null: the chain's own segments).
+const RETENTION_V2: [(&str, Ty); 5] = concat(&[RETENTION, &[("log", Ty::OptS)]]);
+/// Version 2 `settings`: the output settings in force follow.
+const SETTINGS_V2: [(&str, Ty); 13] = concat(&[
+    SETTINGS,
+    &[
+        ("output_capture", Ty::B),
+        ("output_command_kb", Ty::U),
+        ("output_budget_mb", Ty::U),
+        ("output_days", Ty::U),
+        ("output_fullscreen", Ty::S),
+        ("output_unmarked", Ty::B),
+        ("output_encrypt", Ty::B),
+    ],
+]);
 const RECORDING: Fields = &[
     ("event", Ty::S),
     ("pane", Ty::U),
@@ -204,6 +220,7 @@ const OUT: Fields = &[
     ("out_cut", Ty::OptU),
     ("out_lost", Ty::OptU),
     ("out_fullscreen_ms", Ty::OptU),
+    ("out_redacted", Ty::L),
 ];
 
 const fn concat<const N: usize>(parts: &[Fields]) -> [(&'static str, Ty); N] {
@@ -223,8 +240,8 @@ const fn concat<const N: usize>(parts: &[Fields]) -> [(&'static str, Ty); N] {
     out
 }
 
-const COMMAND_V2: [(&str, Ty); 33] = concat(&[BEGIN, END, OUT]);
-const OUTPUT_V2: [(&str, Ty); 14] = concat(&[
+const COMMAND_V2: [(&str, Ty); 34] = concat(&[BEGIN, END, OUT]);
+const OUTPUT_V2: [(&str, Ty); 15] = concat(&[
     &[
         ("run", Ty::S),
         ("pane", Ty::U),
@@ -267,7 +284,7 @@ pub const KINDS_V2: &[(&str, Fields)] = &[
             ("previous_state", Ty::S),
         ],
     ),
-    ("settings", SETTINGS),
+    ("settings", &SETTINGS_V2),
     ("begin", BEGIN),
     ("command", &COMMAND_V2),
     ("output", &OUTPUT_V2),
@@ -278,6 +295,7 @@ pub const KINDS_V2: &[(&str, Fields)] = &[
             ("through_file", Ty::S),
             ("bytes", Ty::U),
             ("reason", Ty::S),
+            ("folder", Ty::OptS),
         ],
     ),
     (
@@ -304,7 +322,7 @@ pub const KINDS_V2: &[(&str, Fields)] = &[
     ),
     ("gap", GAP),
     ("key", KEY),
-    ("retention", RETENTION),
+    ("retention", &RETENTION_V2),
     ("recording", RECORDING),
 ];
 
@@ -1077,6 +1095,8 @@ pub mod body2 {
         pub lost: Option<u64>,
         /// Time on the alternate screen, ms.
         pub fullscreen_ms: Option<u64>,
+        /// Redaction rules that fired on the output, as `<rule>:<count>`.
+        pub redacted: Vec<String>,
     }
 
     impl OutRef {
@@ -1094,6 +1114,15 @@ pub mod body2 {
                 cut: None,
                 lost: None,
                 fullscreen_ms: None,
+                redacted: Vec::new(),
+            }
+        }
+
+        /// No output stored, for `state` (`none`, `not-matched`, `lost`).
+        pub fn state(state: &str) -> Self {
+            Self {
+                state: state.to_owned(),
+                ..Self::off()
             }
         }
 
@@ -1109,6 +1138,7 @@ pub mod body2 {
                 ou(self.cut),
                 ou(self.lost),
                 ou(self.fullscreen_ms),
+                Val::L(self.redacted.clone()),
             ]
         }
     }
@@ -1142,13 +1172,83 @@ pub mod body2 {
     }
 
     /// `output-retention`: whole output files removed (`reason`: `budget`
-    /// or `age`).
-    pub fn output_retention(files: u64, through_file: &str, bytes: u64, reason: &str) -> Body {
+    /// or `age`); `folder` is null for the chain's own output folder, else
+    /// the folder of an ended secondary instance.
+    pub fn output_retention(
+        files: u64,
+        through_file: &str,
+        bytes: u64,
+        reason: &str,
+        folder: Option<&str>,
+    ) -> Body {
         Body::new_v(
             V2,
             "output-retention",
-            vec![Val::U(files), s(through_file), Val::U(bytes), s(reason)],
+            vec![
+                Val::U(files),
+                s(through_file),
+                Val::U(bytes),
+                s(reason),
+                os(folder),
+            ],
         )
+    }
+
+    /// `retention` of version 2: `log` is null for the chain's own
+    /// segments, or the folder of the previous log removed whole.
+    pub fn retention(
+        through_seq: u64,
+        through_hash: &str,
+        segments: u64,
+        days: u64,
+        log: Option<&str>,
+    ) -> Body {
+        Body::new_v(
+            V2,
+            "retention",
+            vec![
+                Val::U(through_seq),
+                s(through_hash),
+                Val::U(segments),
+                Val::U(days),
+                os(log),
+            ],
+        )
+    }
+
+    /// The output settings a `settings` record of version 2 adds.
+    #[derive(Clone, Debug, PartialEq, Eq)]
+    pub struct OutputSettings {
+        /// Store command output.
+        pub capture: bool,
+        /// KiB kept per command.
+        pub command_kb: u64,
+        /// MiB for all stored output.
+        pub budget_mb: u64,
+        /// Days output is kept.
+        pub days: u64,
+        /// `marker` or `keep`.
+        pub fullscreen: String,
+        /// Panes without shell integration are stored as slices.
+        pub unmarked: bool,
+        /// Encrypt stored output.
+        pub encrypt: bool,
+    }
+
+    /// `settings` of version 2: the version 1 fields of `base` (a
+    /// [`super::body::settings`] body), then `o`.
+    pub fn settings(base: &Body, o: &OutputSettings) -> Body {
+        let mut v = base.values.clone();
+        v.extend([
+            Val::B(o.capture),
+            Val::U(o.command_kb),
+            Val::U(o.budget_mb),
+            Val::U(o.days),
+            s(&o.fullscreen),
+            Val::B(o.unmarked),
+            Val::B(o.encrypt),
+        ]);
+        Body::new_v(V2, "settings", v)
     }
 
     /// `access` (`event`: `opened` or `closed`).
@@ -1247,16 +1347,27 @@ mod tests {
             body2::begin(&begin),
             body2::command(&begin, &end, &out),
             body2::output("0123456789abcdef", 3, 1, 2, &body2::OutRef::off()),
-            body2::output_retention(2, "out-0001", 9, "age"),
+            body2::output_retention(2, "out-0001", 9, "age", None),
             body2::access("opened", 1, "local", false, 0, 0),
+            body2::retention(1, &"00".repeat(32), 1, 90, Some("log")),
+            body2::settings(
+                &body::settings(true, 90, 0, 0, 64, 0),
+                &body2::OutputSettings {
+                    capture: true,
+                    command_kb: 1024,
+                    budget_mb: 2048,
+                    days: 90,
+                    fullscreen: "marker".into(),
+                    unmarked: true,
+                    encrypt: true,
+                },
+            ),
         ];
         for shared in [
             body::segment(0, "start", None),
             body::checkpoint("seal", 1, None),
-            body::settings(true, 90, 0, 0, 64, 0),
             body::gap("x", None, vec![], ""),
             body::key(None, None),
-            body::retention(1, &"00".repeat(32), 1, 90),
             body::recording("stop", 1, "a.cast", 3),
         ] {
             bodies.push(shared.at(V2).expect("shared kind"));
@@ -1274,6 +1385,8 @@ mod tests {
         // Kinds whose fields differ between the versions do not convert.
         assert!(body::session("start", "a", "b", true).at(V2).is_none());
         assert!(body::command(&body::Command::default()).at(V2).is_none());
+        assert!(body::settings(true, 1, 0, 0, 1, 0).at(V2).is_none());
+        assert!(body::retention(1, &"00".repeat(32), 1, 1).at(V2).is_none());
         assert!(schema_v(V2, "capability").is_none());
     }
 

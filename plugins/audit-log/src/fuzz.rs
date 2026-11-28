@@ -1,6 +1,7 @@
-//! The body of the cargo-fuzz target `records` (`fuzz/`), shared with the
-//! stable mutation test (`tests/record_mutation.rs`), which also replays the
-//! fuzz project's seeds and regressions.
+//! The bodies of the cargo-fuzz targets (`fuzz/`): `records`, shared with
+//! the stable mutation test (`tests/record_mutation.rs`), which also replays
+//! the fuzz project's seeds and regressions; `frames` and `stream_redact`,
+//! replayed by `tests/output_fuzz.rs`.
 //!
 //! The first byte selects what the rest is fed to:
 //! 0: lines to the strict parser (a parsed record must re-encode to its
@@ -105,4 +106,94 @@ fn forks(rest: &[u8]) {
         assert!(r.broken.is_some(), "a fork is a break");
     }
     assert!(r.state_words().len() <= 512);
+}
+
+/// The body of the cargo-fuzz target `frames`: any bytes as an output
+/// file, as a frame, as an event sequence and as a spool file. Never a
+/// panic; memory bounded by the reader's limits.
+pub fn frames(data: &[u8]) {
+    use crate::frames::{self, FrameRef};
+    use crate::okey::OutputKey;
+    use crate::outstore::OutStore;
+    use crate::store::{MemStore, Store};
+
+    let key = OutputKey::from_bytes([0x42; 32]);
+    if let Ok(ev) = frames::decode_events(data) {
+        assert!(ev.len() <= data.len() / 5 + 1);
+    }
+    let _ = frames::decompress_events(data);
+    let _ = frames::parse_file_header(data);
+    // As a file: every frame it holds, read as a record would name it.
+    let files = MemStore::new();
+    let name = "out-0000000000-20261116.bin";
+    files.put(name, data.to_vec());
+    let mut at = frames::FILE_HEADER;
+    for _ in 0..64 {
+        let Some(rest) = data.get(at..) else { break };
+        let Ok((raw, n)) = frames::parse_frame(rest) else {
+            break;
+        };
+        let hash = frames::hex(&frames::out_hash(&raw.id, &[0; frames::BLIND], &[]));
+        let f = FrameRef {
+            file: name.into(),
+            offset: at as u64,
+            stored: n as u64,
+            frame: frames::hex(&raw.id),
+            hash,
+        };
+        for k in [None, Some(&key)] {
+            let _ = frames::read_frame(&files, &f, k);
+            let _ = frames::read_frame_limited(&files, &f, k, 4096);
+        }
+        at += n;
+    }
+    // As a spool file.
+    let spool = MemStore::new();
+    spool.put("x.part", data.to_vec());
+    if let Ok(st) = OutStore::open(
+        Box::new(MemStore::new()),
+        Box::new(spool),
+        "0123456789abcdef",
+    ) {
+        for k in [None, Some(&key)] {
+            if let Ok(s) = st.spool_read("x.part", k) {
+                assert!(s.events.len() <= data.len());
+            }
+        }
+    }
+    let _ = files.len(name);
+}
+
+/// The body of the cargo-fuzz target `stream_redact`: the first byte
+/// gives how many split points follow (one byte each, positions scaled to
+/// the rest); the rest is output. Any split gives the same redacted
+/// output as none, and the output stays within its bound.
+pub fn stream_redact(data: &[u8]) {
+    use crate::redact::Redactor;
+    use crate::redact_stream::{MAX_MARK, StreamRedactor, redact_all};
+
+    static R: std::sync::OnceLock<Redactor> = std::sync::OnceLock::new();
+    let r = R.get_or_init(Redactor::builtin);
+    let Some((&n, rest)) = data.split_first() else {
+        return;
+    };
+    let n = usize::from(n % 8).min(rest.len());
+    let (points, input) = rest.split_at(n);
+    let (whole, fired) = redact_all(r, input);
+    assert!(whole.len() <= MAX_MARK * input.len() + MAX_MARK);
+    let mut cuts: Vec<usize> = points
+        .iter()
+        .map(|&p| usize::from(p) * input.len() / 255)
+        .collect();
+    cuts.sort_unstable();
+    let mut s = StreamRedactor::new();
+    let mut out = Vec::new();
+    let mut at = 0;
+    for c in cuts.into_iter().chain(std::iter::once(input.len())) {
+        s.push(r, &input[at..c], &mut out);
+        at = c;
+    }
+    s.finish(r, &mut out);
+    assert_eq!(out, whole, "a split changed the output");
+    assert_eq!(s.fired(), fired.as_slice());
 }

@@ -414,6 +414,48 @@ impl Redactor {
         self.rules.is_empty()
     }
 
+    /// The name of rule `i` (as [`Found`] numbers them).
+    pub fn rule_name(&self, i: usize) -> &str {
+        self.rules.get(i).map_or("", |r| r.name.as_str())
+    }
+
+    /// Where the rules match in `text` (any length: the caller bounds it):
+    /// the merged spans, sorted and at least one byte apart, each with the
+    /// rule of its earliest match (the marker's name), and how often each
+    /// rule matched, in order of its first match.
+    pub fn find(&self, text: &str) -> Found {
+        let mut spans: Vec<(Range<usize>, usize)> = Vec::new();
+        for (ri, rule) in self.rules.iter().enumerate() {
+            for c in rule.re.captures_iter(text) {
+                if let Some(r) = (rule.pick)(text, &c)
+                    && !r.is_empty()
+                {
+                    spans.push((r, ri));
+                }
+            }
+        }
+        spans.sort_by_key(|(r, ri)| (r.start, *ri));
+        // Overlapping (and touching) spans merge; the marker names the rule
+        // of the earliest span, the record lists every rule that matched.
+        let mut merged: Vec<(Range<usize>, usize)> = Vec::new();
+        let mut fired: Vec<(usize, u64)> = Vec::new();
+        for (r, ri) in spans {
+            let name = &self.rules[ri].name;
+            match fired.iter_mut().find(|(i, _)| self.rules[*i].name == *name) {
+                Some((_, n)) => *n += 1,
+                None => fired.push((ri, 1)),
+            }
+            match merged.last_mut() {
+                Some((m, _)) if r.start <= m.end => m.end = m.end.max(r.end),
+                _ => merged.push((r, ri)),
+            }
+        }
+        Found {
+            spans: merged,
+            fired,
+        }
+    }
+
     /// Redacts `text` (cut to [`MAX_INPUT`] bytes first).
     pub fn redact(&self, text: &str) -> Redacted {
         let text = if text.len() > MAX_INPUT {
@@ -421,40 +463,21 @@ impl Redactor {
         } else {
             text.to_owned()
         };
-        let mut spans: Vec<(Range<usize>, usize)> = Vec::new();
-        for (ri, rule) in self.rules.iter().enumerate() {
-            for c in rule.re.captures_iter(&text) {
-                if let Some(r) = (rule.pick)(&text, &c)
-                    && !r.is_empty()
-                {
-                    spans.push((r, ri));
-                }
-            }
-        }
-        if spans.is_empty() {
+        let found = self.find(&text);
+        if found.spans.is_empty() {
             return Redacted {
                 text,
                 rules: Vec::new(),
             };
         }
-        spans.sort_by_key(|(r, ri)| (r.start, *ri));
-        // Overlapping spans merge; the marker names the rule of the
-        // earliest span, the record lists every rule that matched.
-        let mut merged: Vec<(Range<usize>, usize)> = Vec::new();
-        let mut rules: Vec<String> = Vec::new();
-        for (r, ri) in spans {
-            let name = &self.rules[ri].name;
-            if !rules.contains(name) {
-                rules.push(name.clone());
-            }
-            match merged.last_mut() {
-                Some((m, _)) if r.start <= m.end => m.end = m.end.max(r.end),
-                _ => merged.push((r, ri)),
-            }
-        }
+        let rules = found
+            .fired
+            .iter()
+            .map(|(i, _)| self.rules[*i].name.clone())
+            .collect();
         let mut out = String::with_capacity(text.len());
         let mut at = 0;
-        for (r, ri) in merged {
+        for (r, ri) in found.spans {
             out.push_str(&text[at..r.start]);
             out.push_str(MARK_PREFIX);
             out.push_str(&self.rules[ri].name);
@@ -464,6 +487,17 @@ impl Redactor {
         out.push_str(&text[at..]);
         Redacted { text: out, rules }
     }
+}
+
+/// What [`Redactor::find`] found.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Found {
+    /// Merged spans (byte ranges of the text) with the rule named in the
+    /// marker.
+    pub spans: Vec<(Range<usize>, usize)>,
+    /// Each rule that matched (by its first index) and how often, in order
+    /// of first match.
+    pub fired: Vec<(usize, u64)>,
 }
 
 /// Redacts with the built-in rules only (compiled once).

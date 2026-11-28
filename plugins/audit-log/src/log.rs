@@ -136,6 +136,10 @@ pub struct AuditLog {
     /// A sealed chain before this one (version 1 `log/`) that retention
     /// trims first.
     sealed: Option<Box<dyn Store>>,
+    /// The chain's id (its `chain` record), when known.
+    chain_id: Option<String>,
+    /// The previous log's last record as the `chain` record names it.
+    previous: Option<(u64, String)>,
 }
 
 impl std::fmt::Debug for AuditLog {
@@ -235,6 +239,44 @@ pub fn sealed_at(store: &dyn Store, seq: u64, hash: &Hash) -> io::Result<bool> {
     Ok(false)
 }
 
+/// Whether every segment of a sealed chain is past `days` (so
+/// [`sealed_retention`] removes it whole); false when it has none.
+pub fn sealed_all_expired(store: &dyn Store, days: u64, now_ms: u64) -> io::Result<bool> {
+    let segs = segments(store)?;
+    let today = clock::day_of(now_ms);
+    Ok(!segs.is_empty() && segs.iter().all(|s| s.day + days.max(1) < today))
+}
+
+/// A chain's id and the previous log's last record (seq, hash) as its
+/// `chain` record names them.
+pub type ChainRecord = (String, Option<(u64, String)>);
+
+/// The `chain` record of a version 2 chain (seq 1, the second line of
+/// segment 0), when segment 0 is still there: (id, previous seq and hash).
+pub fn chain_record(store: &dyn Store) -> io::Result<Option<ChainRecord>> {
+    let first = SegmentName { index: 0, day: 0 };
+    let Some(seg) = segments(store)?
+        .into_iter()
+        .find(|s| s.index == first.index)
+    else {
+        return Ok(None);
+    };
+    let head = store.read_at(&seg.file(), 0, 2 * (record::MAX_LINE as u64 + 1))?;
+    let Some(line) = head.split(|&b| b == b'\n').nth(1) else {
+        return Ok(None);
+    };
+    let Ok(r) = record::parse_line(line) else {
+        return Ok(None);
+    };
+    if r.kind != "chain" || r.v != record::V2 {
+        return Ok(None);
+    }
+    let prev = r
+        .u64("previous_seq")
+        .zip(r.str("previous_hash").map(str::to_owned));
+    Ok(r.str("id").map(|id| (id.to_owned(), prev)))
+}
+
 /// Retention of a sealed version 1 chain (FORMAT.md section 6): whole
 /// segments older than `days` are removed from the oldest end after a
 /// version 1 `retention` record is appended to the newest segment and
@@ -331,6 +373,13 @@ impl AuditLog {
             log.write_raw(&body2::chain(&id, link))?;
             log.sync_now()?;
             rec.chained = true;
+            log.chain_id = Some(id);
+            log.previous = link.previous_seq.zip(link.previous_hash.clone());
+        } else if log.version == record::V2
+            && let Ok(Some((id, prev))) = chain_record(log.store.as_ref())
+        {
+            log.chain_id = Some(id);
+            log.previous = prev;
         }
         Ok((log, rec))
     }
@@ -373,6 +422,8 @@ impl AuditLog {
             version,
             seg_lines: 0,
             sealed: None,
+            chain_id: None,
+            previous: None,
         };
         let Some(last) = segs.last().cloned() else {
             log.store = store;
@@ -504,6 +555,18 @@ impl AuditLog {
     /// (from 1); `None` before the first record of the segment.
     pub fn last_position(&self) -> Option<(u64, u64)> {
         (self.seg_lines > 0).then_some((self.seg.index, self.seg_lines))
+    }
+
+    /// The chain's id (its `chain` record), when known: version 2 chains
+    /// whose first segment is still there.
+    pub fn chain_id(&self) -> Option<&str> {
+        self.chain_id.as_deref()
+    }
+
+    /// Makes what was written durable now (a record that must be on disk
+    /// before what it announces happens, such as `output-retention`).
+    pub fn sync(&mut self) -> io::Result<()> {
+        self.sync_now()
     }
 
     /// Gives retention a sealed chain to trim before this one.
@@ -737,13 +800,42 @@ impl AuditLog {
         Ok(())
     }
 
+    /// Retention of the sealed chain; `whole`: every segment goes, and a
+    /// version 2 `retention` record naming the old log (`log`) is written
+    /// and synced first.
+    fn trim_sealed(&mut self, sealed: &mut dyn Store, whole: bool, now: u64) -> io::Result<u64> {
+        let days = self.cfg.retention_days;
+        if whole {
+            let named = match self.previous.clone() {
+                Some(p) => Some(p),
+                None => last_record(sealed)?.map(|(r, h)| (r.seq, chain::hex(&h))),
+            };
+            if let Some((seq, hash)) = named {
+                let n = segments(sealed)?.len() as u64;
+                self.write_raw(&body2::retention(seq, &hash, n, days, Some("log")))?;
+                self.sync_now()?;
+            }
+        }
+        sealed_retention(sealed, days, now)
+    }
+
     /// Removes segments older than the retention from the oldest end
     /// (never the open one), after appending and syncing a `retention`
     /// record. Returns how many were removed.
     pub fn apply_retention(&mut self) -> io::Result<u64> {
         let now = self.clock.now_ms();
-        if let Some(sealed) = self.sealed.as_mut() {
-            sealed_retention(sealed.as_mut(), self.cfg.retention_days, now)?;
+        let days = self.cfg.retention_days;
+        if let Some(mut sealed) = self.sealed.take() {
+            // The sealed log goes whole: the chain says so first (the v2
+            // `retention` kind with `log`), synced, then it is removed.
+            let whole = self.version == record::V2
+                && sealed_all_expired(sealed.as_ref(), days, now).unwrap_or(false);
+            let r = self.trim_sealed(sealed.as_mut(), whole, now);
+            // Nothing is left of a sealed log removed whole.
+            if !(whole && r.is_ok()) {
+                self.sealed = Some(sealed);
+            }
+            r?;
         }
         let today = clock::day_of(now);
         let segs = segments(self.store.as_ref())?;
@@ -762,13 +854,12 @@ impl AuditLog {
         let Some((r, h)) = tail.last else {
             return Ok(0);
         };
-        let days = self.cfg.retention_days;
-        self.write_raw(&body::retention(
-            r.seq,
-            &chain::hex(&h),
-            doomed.len() as u64,
-            days,
-        ))?;
+        let b = if self.version == record::V2 {
+            body2::retention(r.seq, &chain::hex(&h), doomed.len() as u64, days, None)
+        } else {
+            body::retention(r.seq, &chain::hex(&h), doomed.len() as u64, days)
+        };
+        self.write_raw(&b)?;
         self.sync_now()?;
         for s in &doomed {
             self.store.remove(&s.file())?;

@@ -553,14 +553,19 @@ fn the_service_writes_the_gap_on_deactivate_and_not_on_a_quit() {
 }
 
 #[test]
-fn status_texts_and_tooltip() {
+fn status_texts_and_tooltip_without_an_output_store() {
     let clock = ManualClock::new(T0 + 1000);
     let mut r = start(&MemStore::new(), &clock, LogConfig::default(), &loaded());
     let st = status_of(&r);
-    assert_eq!((st.text.as_str(), st.tone), ("Audit on", Tone::Normal));
+    assert_eq!(
+        (st.text.as_str(), st.tone),
+        ("Audit: commands only", Tone::Normal)
+    );
     assert_eq!(
         st.tooltip.as_deref(),
-        Some("0 commands logged since the app started. Command text is stored.")
+        Some(
+            "0 commands logged since the app started. Command text is stored. Output is not stored: this terminal cannot pass it on."
+        )
     );
     r.on_events(&[cmd(&clock, 0, 0)]);
     r.apply_settings(Settings {
@@ -603,7 +608,7 @@ fn status_texts_and_tooltip() {
     assert_eq!(
         st.tooltip.as_deref(),
         Some(
-            "0 commands logged since the app started. Command text is stored. Checkpoints are not signed because the keyring could not be reached."
+            "0 commands logged since the app started. Command text is stored. Output is not stored: this terminal cannot pass it on. Checkpoints are not signed because the keyring could not be reached."
         )
     );
 }

@@ -24,6 +24,7 @@ use crabitty_core::plugins::{PanelContent, PluginRequest, PluginState, UiEvent};
 use crabitty_plugin_api::TrustLevel;
 use crabitty_plugin_audit_log::chain;
 use crabitty_plugin_audit_log::keys::KEY_NAME;
+use crabitty_plugin_audit_log::okey::KEY_NAME as OUTPUT_KEY_NAME;
 use crabitty_plugin_audit_log::verify::{self, Mode, Options};
 use crabitty_plugin_host::seams::SecretStore;
 use crabitty_plugin_testkit::{FakePanes, Testkit};
@@ -165,6 +166,31 @@ fn bundled_audit_log_records_commands_from_the_event_stream_and_verifies() {
     kit.wait_for("the status segment", |k| {
         status_text(k).is_some_and(|t| t.starts_with("Audit"))
     });
+    // Output encryption on, in the real sandbox: the output key was made
+    // and kept in the keychain, sealing works in the plugin's process
+    // (its self-test), and the key never reaches a file.
+    let output_key = {
+        let s = kit.fake.secrets.0.lock().unwrap();
+        s.iter()
+            .find_map(|((_, name), v)| (name == OUTPUT_KEY_NAME).then(|| v.clone()))
+            .expect("the output key is in the keychain")
+    };
+    assert!(output_key.starts_with("chacha20poly1305:"), "{output_key}");
+    assert!(
+        !kit.log().iter().any(|l| l.contains("not encrypted")),
+        "{:?}",
+        kit.log()
+    );
+    let out = data_dir(&kit).join("out");
+    assert!(
+        out.join("spool").is_dir(),
+        "the output folder and its spool"
+    );
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(&out).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o700);
+    }
     // The core's command log, as a pane with shell integration feeds it.
     log_command(&kit, &format!("export GITHUB_TOKEN={SECRET}"), 0);
     log_command(&kit, "deploy internal-4242 --force", 1);
@@ -253,6 +279,10 @@ fn bundled_audit_log_records_commands_from_the_event_stream_and_verifies() {
     assert!(
         !contains(&everything, &key_hex),
         "the signing key reached a file"
+    );
+    assert!(
+        !contains(&everything, &output_key["chacha20poly1305:".len()..]),
+        "the output key reached a file"
     );
     // Records while disabled are a gap the next session reports first.
     log_command(&kit, "while-disabled", 0);
