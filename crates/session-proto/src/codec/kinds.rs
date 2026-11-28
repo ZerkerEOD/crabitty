@@ -104,6 +104,9 @@ pub(crate) const CONTROL: &[(u8, &str, Cap)] = &[
     (0x1A, "KillServer", Cap::Control),
     (0x1B, "Resurrect", Cap::Control),
     (0x1C, "KillIdleSession", Cap::Control),
+    // The overview (feature OVERVIEW): the tree of sessions.
+    (0x1D, "TreeRequest", Cap::Control),
+    (0x1E, "SessionTree", Cap::LargeControl),
     (0x20, "Intent", Cap::Control),
     (0x21, "IntentResult", Cap::Control),
     (0x22, "LayoutUpdate", Cap::LargeControl),
@@ -120,6 +123,9 @@ pub(crate) const CONTROL: &[(u8, &str, Cap)] = &[
     (0x35, "HistoryRequest", Cap::Control),
     (0x36, "ResyncRequest", Cap::Control),
     (0x37, "BlobRequest", Cap::Control),
+    // The overview (feature OVERVIEW): a peek at one pane.
+    (0x38, "PanePeek", Cap::Control),
+    (0x39, "PanePeeked", Cap::LargeControl),
     (0x40, "ClipboardWrite", Cap::LargeControl),
     (0x41, "ClipboardRead", Cap::Control),
     (0x42, "ClipboardAnswer", Cap::LargeControl),
@@ -612,6 +618,8 @@ mod tests {
                 "PaneRows",
                 "PaneRan",
                 "TokenListed",
+                "SessionTree",
+                "PanePeeked",
             ]
             .contains(name);
             assert_eq!(*cap == Cap::LargeControl, large, "{name}");

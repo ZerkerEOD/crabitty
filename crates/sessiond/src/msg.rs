@@ -622,6 +622,11 @@ pub enum AccessAction {
     /// Connections to the shared socket from accounts that are not listed,
     /// summarised at most once a minute.
     ShareRefused,
+    /// A peer from another account looked at a pane's screen without
+    /// attaching (the overview's preview, remote-sessions 28): the session,
+    /// and in the detail the account's name and the pane. At most one record
+    /// a minute for each connection and pane.
+    Peek,
 }
 
 /// What an access-log record about a control attachment says beyond the

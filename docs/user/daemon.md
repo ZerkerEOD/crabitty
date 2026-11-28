@@ -102,8 +102,10 @@ The access log ([Security notes](security.md#the-access-log)) writes these value
 `at start:`), `share_deny` (it lost one; the old user id, what changed and how many connections
 closed), `share_socket` (the shared socket was opened, removed, or could not be made, and why),
 `share_refused` (connections from accounts that are not listed, at most one record a minute),
-and `attach`, `detach` and `refused` with the transport `shared` for another account's
-connections.
+`attach`, `detach` and `refused` with the transport `shared` for another account's
+connections, and `peek` when another account's overview shows the screen of one of your panes
+(the session, and the account and pane in the detail; at most one record a minute for each pane
+it looks at).
 
 ## After a restart: dormant sessions
 

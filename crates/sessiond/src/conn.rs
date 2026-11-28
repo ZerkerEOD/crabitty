@@ -530,7 +530,10 @@ pub fn client_may_send(m: &Message) -> bool {
             | ControlMsg::TokenList
             | ControlMsg::TokenRevoke { .. }
             // The owner asks for the state of sharing with other accounts.
-            | ControlMsg::SharingStatusRequest => true,
+            | ControlMsg::SharingStatusRequest
+            // The overview: the tree of sessions and a peek at a pane.
+            | ControlMsg::TreeRequest { .. }
+            | ControlMsg::PanePeek { .. } => true,
             // Phase 6 requests (supporter-services spec 6.4); the actor
             // applies their transport and role rules (`actor::phase6`).
             ControlMsg::PairRequest { .. }
@@ -599,7 +602,9 @@ pub fn client_may_send(m: &Message) -> bool {
             | ControlMsg::TokenListed { .. }
             | ControlMsg::ControlNotice { .. }
             | ControlMsg::SharingStatus { .. }
-            | ControlMsg::Roster { .. } => false,
+            | ControlMsg::Roster { .. }
+            | ControlMsg::SessionTree { .. }
+            | ControlMsg::PanePeeked { .. } => false,
             ControlMsg::Paired { .. }
             | ControlMsg::Invitation { .. }
             | ControlMsg::Proof { .. }
@@ -658,9 +663,10 @@ pub fn client_may_send(m: &Message) -> bool {
 /// offered, whatever it asks for: compression, images, screen mode, input
 /// acknowledgements, tray previews, its own view, command records of the
 /// session it is attached to, the control calls on the sessions it was
-/// given (with the role of its entry as their ceiling, never a token), and
-/// who else is attached to it. A feature added later is not here until
-/// somebody decides that it is for guests.
+/// given (with the role of its entry as their ceiling, never a token), who
+/// else is attached to it, and the overview of the sessions it was given. A
+/// feature added later is not here until somebody decides that it is for
+/// guests.
 pub const GUEST_FEATURES: u64 = features::ZSTD
     | features::IMAGES
     | features::SCREEN_MODE
@@ -669,6 +675,7 @@ pub const GUEST_FEATURES: u64 = features::ZSTD
     | features::INDEPENDENT_VIEW
     | features::COMMANDS
     | features::CONTROL
+    | features::OVERVIEW
     | features::ROSTER;
 
 /// The answer to a request that a client may make and a peer from another
@@ -722,7 +729,12 @@ pub fn guest_may_send_control(c: &ControlMsg) -> bool {
         | ControlMsg::PaneRead { .. }
         | ControlMsg::PaneWait { .. }
         | ControlMsg::PaneRun { .. }
-        | ControlMsg::CallCancel { .. } => true,
+        | ControlMsg::CallCancel { .. }
+        // The tree of the sessions of its scope and a peek at one of their
+        // panes (the actor answers within the scope; a peek is not an
+        // attachment and is written to the owner's log).
+        | ControlMsg::TreeRequest { .. }
+        | ControlMsg::PanePeek { .. } => true,
         // Creating, ending and managing sessions and the daemon.
         ControlMsg::NewSession { .. }
         | ControlMsg::DetachClients { .. }
@@ -844,6 +856,8 @@ pub fn guest_may_send_control(c: &ControlMsg) -> bool {
         | ControlMsg::ControlNotice { .. }
         | ControlMsg::SharingStatus { .. }
         | ControlMsg::Roster { .. }
+        | ControlMsg::SessionTree { .. }
+        | ControlMsg::PanePeeked { .. }
         | ControlMsg::PairedVia { .. }
         | ControlMsg::PairViaCheck { .. }
         | ControlMsg::DaemonKeyRotation { .. }
@@ -945,6 +959,9 @@ pub fn control_may_send_control(c: &ControlMsg) -> bool {
         | ControlMsg::TmuxPane { .. }
         | ControlMsg::WhereAmI
         | ControlMsg::ControlKick { .. }
+        // The overview: a program reads a pane with `PaneCapture`.
+        | ControlMsg::TreeRequest { .. }
+        | ControlMsg::PanePeek { .. }
         // A token cannot make, list or end a token.
         | ControlMsg::TokenMint { .. }
         | ControlMsg::TokenList
@@ -1030,6 +1047,8 @@ pub fn control_may_send_control(c: &ControlMsg) -> bool {
         | ControlMsg::ControlNotice { .. }
         | ControlMsg::SharingStatus { .. }
         | ControlMsg::Roster { .. }
+        | ControlMsg::SessionTree { .. }
+        | ControlMsg::PanePeeked { .. }
         | ControlMsg::PairedVia { .. }
         | ControlMsg::PairViaCheck { .. }
         | ControlMsg::DaemonKeyRotation { .. }
@@ -1144,7 +1163,10 @@ pub fn guest_may_receive(m: &Message) -> bool {
             | ControlMsg::PaneRan { .. }
             // Who is attached to its session; a paired device is named
             // by the owner's account there, never by its own name.
-            | ControlMsg::Roster { .. } => true,
+            | ControlMsg::Roster { .. }
+            // The overview of the sessions of its scope, and its peeks.
+            | ControlMsg::SessionTree { .. }
+            | ControlMsg::PanePeeked { .. } => true,
             // The owner's clipboard, notifications, questions and events.
             ControlMsg::ClipboardWrite { .. }
             | ControlMsg::ClipboardRead { .. }
@@ -1253,6 +1275,8 @@ pub fn guest_may_receive(m: &Message) -> bool {
             | ControlMsg::TokenList
             | ControlMsg::TokenRevoke { .. }
             | ControlMsg::SharingStatusRequest
+            | ControlMsg::TreeRequest { .. }
+            | ControlMsg::PanePeek { .. }
             | ControlMsg::PairRequest { .. }
             | ControlMsg::InviteCreate { .. }
             | ControlMsg::InviteCancel { .. }
@@ -2134,7 +2158,17 @@ struct Reader {
     /// [`CONTROL_REFUSED`] (at most [`GUEST_REFUSALS_PER_SEC`] times, all
     /// within the last second).
     guest_refusals: VecDeque<Instant>,
+    /// The overview's requests: `TreeRequest` ([`TREES_PER_SEC`]) and
+    /// `PanePeek` ([`PEEKS_PER_SEC`]).
+    overview: (crate::credits::Rate, crate::credits::Rate),
 }
+
+/// `TreeRequest`s a connection may make each second; over that the reader
+/// answers `Error{Limited}`.
+pub const TREES_PER_SEC: u32 = 2;
+/// `PanePeek`s a connection may make each second (as the capture calls,
+/// [`crate::control::CAPTURES_PER_SEC`]).
+pub const PEEKS_PER_SEC: u32 = crate::control::CAPTURES_PER_SEC;
 
 fn protocol(e: impl std::fmt::Display) -> CloseReason {
     CloseReason::Protocol(e.to_string())
@@ -2155,6 +2189,10 @@ impl Reader {
             guest: false,
             control: false,
             guest_refusals: VecDeque::new(),
+            overview: (
+                crate::credits::Rate::per_second(TREES_PER_SEC),
+                crate::credits::Rate::per_second(PEEKS_PER_SEC),
+            ),
         }
     }
 
@@ -2517,6 +2555,13 @@ impl Reader {
                             name: crabitty_session_proto::command::Refusal::Limited,
                             message: "command record requests over their rate".into(),
                         });
+                    }
+                    // The overview's rates (remote-sessions 28).
+                    ControlMsg::TreeRequest { .. } if !self.overview.0.try_take(now, 1) => {
+                        self.limited(ErrorAbout::Request, "tree requests");
+                    }
+                    ControlMsg::PanePeek { pane, .. } if !self.overview.1.try_take(now, 1) => {
+                        self.limited(ErrorAbout::Pane(pane), "pane previews");
                     }
                     ControlMsg::Intent { id: intent, .. }
                         if !self.rates.intents.try_take(now, 1) =>
@@ -4494,6 +4539,75 @@ mod tests {
         assert_eq!(count_errors(&mut r.c, ErrorCode::Limited, 2), 2);
     }
 
+    /// The overview's rates: 2 trees and 10 peeks a second per connection;
+    /// over that the reader answers `Error{Limited}` and the actor never
+    /// sees the request.
+    #[test]
+    fn tree_and_peek_are_rate_limited() {
+        let t0 = Instant::now();
+        let mut r = rig_with(features::OFFERED, |c| c.rate_clock = Arc::new(move || t0));
+        for _ in 0..5 {
+            r.c.control(ControlMsg::TreeRequest { dormant: false });
+        }
+        for call in 0..12 {
+            r.c.control(ControlMsg::PanePeek {
+                call,
+                session: crabitty_session_proto::ids::SessionId(1),
+                pane: PaneId(7),
+            });
+        }
+        let mut limited = Vec::new();
+        while limited.len() < 5 {
+            match r.c.recv(T) {
+                Some(Message::Control(ControlMsg::Error {
+                    code: ErrorCode::Limited,
+                    about,
+                    ..
+                })) => limited.push(about),
+                m => panic!("{m:?}"),
+            }
+        }
+        assert_eq!(
+            limited,
+            [
+                ErrorAbout::Request,
+                ErrorAbout::Request,
+                ErrorAbout::Request,
+                ErrorAbout::Pane(PaneId(7)),
+                ErrorAbout::Pane(PaneId(7)),
+            ]
+        );
+        let (mut trees, mut peeks) = (0, 0);
+        while let Ok(m) = r.actor.try_recv() {
+            match m {
+                ActorMsg::Control(_, ControlMsg::TreeRequest { .. }) => trees += 1,
+                ActorMsg::Control(_, ControlMsg::PanePeek { .. }) => peeks += 1,
+                _ => {}
+            }
+        }
+        assert_eq!((trees, peeks), (2, 10));
+        assert_eq!(r.h.stats().rate_limited, 5);
+    }
+
+    /// A connection that did not negotiate the overview may not send its
+    /// kinds: the decoder refuses them as any kind of a feature that was
+    /// not negotiated, and the connection closes.
+    #[test]
+    fn a_daemon_without_the_bit_refuses_the_kinds() {
+        for m in [
+            ControlMsg::TreeRequest { dormant: true },
+            ControlMsg::PanePeek {
+                call: 1,
+                session: crabitty_session_proto::ids::SessionId(1),
+                pane: PaneId(1),
+            },
+        ] {
+            let mut r = rig_with(features::OFFERED & !features::OVERVIEW, |_| {});
+            r.c.control(m.clone());
+            assert!(matches!(closed_with(&r), CloseReason::Protocol(_)), "{m:?}");
+        }
+    }
+
     #[test]
     fn command_record_calls_share_the_history_rate_and_are_refused_by_name() {
         use crabitty_session_proto::command::Refusal;
@@ -4864,6 +4978,8 @@ mod tests {
         assert_eq!(got & features::CONTROL, features::CONTROL);
         // Who else is attached is for guests too, where the build has it.
         assert_eq!(got & features::ROSTER, features::ROSTER_OFFERED);
+        // The overview of the sessions it was given too.
+        assert_eq!(got & features::OVERVIEW, features::OVERVIEW);
         assert!(!admin);
         let peer = r.h.peer();
         assert_eq!(peer.kind, PeerKind::Shared);

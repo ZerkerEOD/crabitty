@@ -44,6 +44,7 @@ use std::time::{Duration, Instant};
 use crabitty_core::{Pane, PaneInput};
 use crabitty_session_proto::ids::Instance;
 use crabitty_session_proto::msg::SnapshotMode;
+use crabitty_session_proto::overview::PEEK_CONTAINER_MAX;
 use crabitty_session_proto::records::{Record, RecordReader};
 use crabitty_session_proto::snapshot::{self, BlobRef, Decoded};
 use crabitty_session_proto::{Limits, ProtoError};
@@ -313,6 +314,42 @@ fn restore(d: &Decoded, local: &Config, mode: SnapshotMode) -> Result<Restored, 
     let terminal = Terminal::restore_state_mode(&d.state, config, RestoreMode::Display)
         .map_err(MirrorError::Restore)?;
     Ok(Restored { terminal, screen })
+}
+
+/// A terminal for display only, from the container of a peek
+/// (`PanePeeked.container`: the visible screens of a pane in screen mode,
+/// no history rows): the overview's preview.
+///
+/// `local` is the configuration a mirror uses (this client's own); the
+/// engine is restored in the mirror's role, which sends no reply, for
+/// display ([`RestoreMode::Display`]), with clipboard reads and writes
+/// refused whatever `local` says. Nothing is fed to it afterwards, so no
+/// program reaches it. The container is decoded under `limits` with its
+/// size held to [`PEEK_CONTAINER_MAX`], which also bounds the cells it may
+/// expand to (half the container's cap). Images it names stay
+/// placeholders: a peek sends no blob.
+///
+/// # Errors
+/// [`MirrorError::Protocol`] for a container over its cap or malformed,
+/// [`MirrorError::Restore`] when the engine refuses the state.
+pub fn preview_terminal(
+    container: &[u8],
+    local: &Config,
+    limits: &Limits,
+) -> Result<Terminal, MirrorError> {
+    let capped = Limits {
+        snapshot_bytes: limits.snapshot_bytes.min(PEEK_CONTAINER_MAX),
+        ..limits.clone()
+    };
+    let d = snapshot::decode(container, &capped).map_err(MirrorError::Protocol)?;
+    let local = Config {
+        clipboard: crabitty_vt_core::config::ClipboardPolicy {
+            write: crabitty_vt_core::config::ClipboardAccess::Deny,
+            read: crabitty_vt_core::config::ClipboardAccess::Deny,
+        },
+        ..local.clone()
+    };
+    restore(&d, &local, SnapshotMode::Screens).map(|r| r.terminal)
 }
 
 /// Puts the rows of `old`'s scrollback older than `new`'s oldest row (and

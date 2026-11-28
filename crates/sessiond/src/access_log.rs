@@ -125,6 +125,7 @@ enum ActionJson {
     ShareDeny,
     ShareSocket,
     ShareRefused,
+    Peek,
 }
 
 impl From<AccessAction> for ActionJson {
@@ -168,6 +169,7 @@ impl From<AccessAction> for ActionJson {
             AccessAction::ShareDeny => Self::ShareDeny,
             AccessAction::ShareSocket => Self::ShareSocket,
             AccessAction::ShareRefused => Self::ShareRefused,
+            AccessAction::Peek => Self::Peek,
         }
     }
 }
