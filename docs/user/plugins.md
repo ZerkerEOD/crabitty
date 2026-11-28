@@ -45,7 +45,8 @@ Sections that open with a click (they stay open while you work on the page):
 
 - **Settings (n)**: the plugin's settings, the same controls as every other setting. For a plugin in
   two parts, the settings of the part in the background session service come under "These apply to
-  the background session service." A search in the settings window finds them by their title or by
+  the background session service." A change reaches the service at once; it needs no restart.
+  A search in the settings window finds them by their title or by
   the plugin's name; **Show in Plugins** on a result opens the card at that setting.
 - **Permissions**: what the plugin may do, in words, each with how it was given: "Comes with
   Crabitty" (a plugin that comes with the terminal), "Allowed by its declaration" (a low-risk
