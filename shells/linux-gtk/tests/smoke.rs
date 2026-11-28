@@ -1741,6 +1741,10 @@ fn check_park(run: &Run) {
         "zoomed_before=true stays_zoomed=true on_neighbour=true panes=2"
     );
     assert_eq!(run.want("restore_split"), "ok panes=true unzoomed=true");
+    assert_eq!(
+        run.want("overview"),
+        "opened=true preview=true listed=true closed=true"
+    );
     let confirm = run.want("close_confirmation");
     assert!(
         confirm.starts_with("asked=true named=true cancel=true"),
@@ -1759,6 +1763,7 @@ fn check_park(run: &Run) {
         "park_ended_dark",
         "park_two_light",
         "park_split_dark",
+        "overview_dark",
     ] {
         run.frame_ok(name);
     }

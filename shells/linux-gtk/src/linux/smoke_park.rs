@@ -21,8 +21,8 @@ use gtk4::prelude::*;
 
 use super::super::window::Shell;
 use super::daily::{
-    answer_dialog, clear_events, ctrl_shift, dialogs, enter, has_event, keys, labels, panes,
-    type_text,
+    answer_dialog, clear_events, ctrl_shift, dialogs, enter, escape, has_event, keys, labels,
+    panes, type_text,
 };
 use super::{
     Lines, Plan, check_frame, grid, patient, say, sleep, tool, type_line, wait, x11_window,
@@ -263,6 +263,38 @@ pub(crate) async fn park_scenario(shell: Rc<Shell>, plan: Plan, lines: Lines) {
     sleep(400).await;
     check_frame(&shell, &plan, &lines, "park_split_dark").await;
 
+    // ---- the overview: its chord opens it, it lists every pane of this
+    // window (parked ones too) with a preview, Esc closes it
+    focus(x11.clone()).await;
+    let overview = |shell: &Rc<Shell>| shell.with_term(|t, _| t.overview_open()).unwrap_or(false);
+    keys(
+        &shell,
+        &plan,
+        "ctrl+shift+space",
+        Key::Char(' '),
+        ctrl_shift(),
+    )
+    .await;
+    let opened = wait(patient(3), || overview(&shell)).await;
+    let preview = wait(patient(5), || {
+        shell
+            .with_term(|t, _| t.overview_preview_cells().is_some())
+            .unwrap_or(false)
+    })
+    .await;
+    let listed = shell
+        .with_term(|t, _| overview_lists_panes(t))
+        .unwrap_or(false);
+    sleep(400).await;
+    check_overview_frame(&shell, &plan, &lines, "overview_dark").await;
+    escape(&shell, &plan).await;
+    let closed = wait(patient(3), || !overview(&shell)).await;
+    say(
+        &lines,
+        "overview",
+        format!("opened={opened} preview={preview} listed={listed} closed={closed}"),
+    );
+
     // ---- the window's close confirmation names the running parked task
     perform(&shell, "focus_pane:left");
     sleep(200).await;
@@ -323,6 +355,75 @@ pub(crate) async fn park_scenario(shell: Rc<Shell>, plan: Plan, lines: Lines) {
     wait(patient(3), || !dialogs(&shell).is_empty()).await;
     answer_dialog(&shell, "Close").await;
     let _ = Modifiers::NONE;
+}
+
+/// Whether the open overview lists every pane of `t`'s window, its
+/// parked panes too.
+fn overview_lists_panes(t: &crabitty_core::TerminalWindow) -> bool {
+    use crabitty_core::overview_model::{NodeKind, PaneSource};
+    let Some(o) = t.overview() else {
+        return false;
+    };
+    let id = t.id();
+    let mut want = t.pane_ids();
+    want.extend(t.parked_panes());
+    !want.is_empty()
+        && want.iter().all(|p| {
+            o.rows().iter().any(|r| {
+                matches!(&r.kind, NodeKind::Pane { source: PaneSource::Local { window, pane }, .. }
+                    if *window == id && pane == p)
+            })
+        })
+}
+
+/// The overview's frame, judged as the others are: the previewed pane's
+/// cells where the preview draws them (ink where the pane has a
+/// character, none where it has a blank). Nothing is stored to compare
+/// with; the screenshot is saved with the others.
+async fn check_overview_frame(shell: &Rc<Shell>, plan: &Plan, lines: &Lines, name: &str) {
+    let mut last = None;
+    let mut error = None;
+    for attempt in 1..=8 {
+        let cells = shell.with_term(|t, _| t.overview_preview_cells()).flatten();
+        match (super::readback(&shell.area), cells) {
+            (Ok(rb), Some((g, cells, cursor))) => {
+                let pane = super::PaneCells { g, cells, cursor };
+                let mut notes = Vec::new();
+                let (judged, bad) = super::structural_pane(&pane, false, &rb, &mut notes);
+                let good = judged > 0 && bad * 100 <= judged;
+                last = Some((rb, judged, bad, notes.join(" "), attempt));
+                if good {
+                    break;
+                }
+            }
+            (Ok(_), None) => error = Some("no preview is shown".to_owned()),
+            (Err(e), _) => error = Some(e),
+        }
+        sleep(150).await;
+    }
+    let Some((rb, judged, bad, notes, attempts)) = last else {
+        if let Some(e) = error {
+            say(lines, &format!("frame_{name}_error"), e);
+        }
+        return;
+    };
+    say(
+        lines,
+        &format!("frame_{name}"),
+        format!(
+            "size={}x{} colours={} judged={judged} mismatched={bad} attempts={attempts} {notes}",
+            rb.width,
+            rb.height,
+            super::colours(&rb)
+        ),
+    );
+    if let Some(dir) = &plan.shots {
+        let path = dir.join(format!("{name}.png"));
+        match rb.texture.save_to_png(&path) {
+            Ok(()) => say(lines, &format!("shot_{name}"), path.display()),
+            Err(e) => say(lines, &format!("shot_{name}_error"), e),
+        }
+    }
 }
 
 /// The widget named `name` under `w`.
