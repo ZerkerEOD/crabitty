@@ -102,16 +102,14 @@ pub enum Status {
 }
 
 impl Status {
-    /// The text to show; an error is put after the plugin's name.
+    /// The text to show. An error is the plugin's sentence alone: the tab
+    /// is the plugin's own, and the host's sentences name the plugin
+    /// already.
     #[must_use]
-    pub fn text(&self, plugin: &str) -> String {
+    pub fn text(&self) -> String {
         match self {
             Self::Loading => "Loading…".to_owned(),
-            Self::Text(t) => t.clone(),
-            Self::Error(e) => format!(
-                "{}: {e}",
-                sanitize_line(plugin, crate::plugin_ui::limits::NAME)
-            ),
+            Self::Text(t) | Self::Error(t) => t.clone(),
         }
     }
 }
