@@ -100,6 +100,7 @@ mod tap;
 pub mod trace;
 #[cfg(feature = "desktop")]
 pub mod tray;
+pub mod views;
 #[cfg(feature = "desktop")]
 mod window;
 pub mod window_registry;
