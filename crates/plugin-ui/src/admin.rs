@@ -14,7 +14,9 @@
 use std::collections::BTreeMap;
 use std::io::Read as _;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, PoisonError};
 
+use crabitty_plugin_api::index::FileStamp;
 use crabitty_plugin_api::{Capability, PluginId};
 use crabitty_plugin_package::grants::{Grant, Grants};
 
@@ -49,18 +51,27 @@ pub trait PluginAdmin: std::fmt::Debug {
     }
 }
 
-/// Grants in `grants.toml`.
+/// Grants in `grants.toml`, parsed again only when the file's stamp
+/// (length and modification time) changed: the plugins page asks for the
+/// grants of every plugin each time it is drawn.
 #[derive(Clone, Debug)]
 pub struct GrantsFile {
     path: PathBuf,
     /// The store, when opened on it: revokes go through its installer.
     layout: Option<crabitty_plugin_package::store::Layout>,
+    /// The last parse and the stamp it was read under (`None`: the file
+    /// was missing). Shared by clones, which read the same file.
+    cache: Arc<Mutex<Option<(Option<FileStamp>, Grants)>>>,
 }
 
 impl GrantsFile {
     /// The file at `path`.
     pub fn new(path: PathBuf) -> Self {
-        Self { path, layout: None }
+        Self {
+            path,
+            layout: None,
+            cache: Arc::default(),
+        }
     }
 
     /// The store's grants file (`Layout::platform`), revoking through the
@@ -70,6 +81,7 @@ impl GrantsFile {
         Some(Self {
             path: layout.grants_file(),
             layout: Some(layout),
+            cache: Arc::default(),
         })
     }
 
@@ -97,8 +109,29 @@ impl GrantsFile {
         toml::from_str(&text).unwrap_or_default()
     }
 
+    /// `f` of the grants as [`load`](Self::load) reads them, from the
+    /// cache while the file's stamp is the one it was parsed under.
+    fn with_cached<R>(&self, f: impl FnOnce(&Grants) -> R) -> R {
+        let stamp = FileStamp::of(&self.path).ok();
+        let mut cache = self.cache.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some((at, grants)) = cache.as_ref()
+            && *at == stamp
+        {
+            return f(grants);
+        }
+        let (_, grants) = cache.insert((stamp, self.load()));
+        f(grants)
+    }
+
+    /// Forgets the cached parse (after a write of ours: a rewrite within
+    /// the clock's resolution can keep both the length and the time).
+    fn forget(&self) {
+        *self.cache.lock().unwrap_or_else(PoisonError::into_inner) = None;
+    }
+
     /// Writes the file: a sibling temporary file renamed over it.
     pub fn save(&self, grants: &Grants) -> Result<(), String> {
+        self.forget();
         let text = toml::to_string(grants).map_err(|e| e.to_string())?;
         let dir = self
             .path
@@ -119,11 +152,12 @@ impl PluginAdmin for GrantsFile {
         let Ok(id) = PluginId::parse(plugin) else {
             return Vec::new();
         };
-        self.load().plugin.remove(&id).unwrap_or_default()
+        self.with_cached(|g| g.plugin.get(&id).cloned().unwrap_or_default())
     }
 
     fn revoke(&mut self, plugin: &str, cap: &Capability) -> Result<bool, String> {
         let id = PluginId::parse(plugin).map_err(|e| e.to_string())?;
+        self.forget();
         if let Some(layout) = &self.layout {
             let mut inst = crabitty_plugin_package::installer::FsInstaller::open(layout.clone())
                 .map_err(|e| e.to_string())?;
@@ -242,6 +276,58 @@ mod tests {
         assert_eq!(left.len(), 1);
         assert_eq!(left[0].capability, Capability::UiStatus);
         assert!(f.grants("../escape").is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn grants_are_cached_until_the_file_changes() {
+        let dir = std::env::temp_dir().join(format!("plugin-ui-cache-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let path = dir.join("plugins").join("grants.toml");
+        let f = GrantsFile::new(path.clone());
+        let id = PluginId::parse("dev.example.p").unwrap();
+        let grant = |cap| Grant {
+            capability: cap,
+            how: GrantHow::Individual,
+            at: 5,
+        };
+        let mut g = Grants::default();
+        g.plugin
+            .entry(id.clone())
+            .or_default()
+            .push(grant(Capability::UiStatus));
+        f.save(&g).unwrap();
+        assert_eq!(f.grants("dev.example.p").len(), 1);
+        // Unreadable text under the same stamp (same length, same time):
+        // the cached parse is used, the file is not read again.
+        let text = std::fs::read(&path).unwrap();
+        let mtime = std::fs::metadata(&path).unwrap().modified().unwrap();
+        std::fs::write(&path, vec![b'#'; text.len()]).unwrap();
+        std::fs::File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(mtime)
+            .unwrap();
+        assert_eq!(FileStamp::of(&path).unwrap().len, text.len() as u64);
+        assert_eq!(f.grants("dev.example.p").len(), 1, "from the cache");
+        assert_eq!(
+            f.clone().grants("dev.example.p").len(),
+            1,
+            "clones share it"
+        );
+        // Another writer changes the file: read again.
+        g.plugin
+            .entry(id.clone())
+            .or_default()
+            .push(grant(Capability::ScrollbackRead));
+        std::fs::write(&path, toml::to_string(&g).unwrap()).unwrap();
+        assert_eq!(f.grants("dev.example.p").len(), 2);
+        // Gone: no grants (and that is cached too until it comes back).
+        std::fs::remove_file(&path).unwrap();
+        assert!(f.grants("dev.example.p").is_empty());
+        f.save(&g).unwrap();
+        assert_eq!(f.grants("dev.example.p").len(), 2);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
