@@ -1793,7 +1793,7 @@ fn a_tray_click_in_a_session_window_sends_one_intent_and_keeps_the_mirror() {
         selector: crabitty_session_proto::intent::TaskSelector::Pane(wire(b)),
         how: crabitty_session_proto::intent::RestoreHow::Split,
     };
-    assert_eq!(sent_since(&link, from), [restore.clone()]);
+    assert_eq!(sent_since(&link, from), std::slice::from_ref(&restore));
     // Nothing changed before the daemon's answer.
     assert_eq!(w.focused_pane(), a);
     assert_eq!(w.parked_panes(), [b]);
@@ -1830,7 +1830,7 @@ fn dismiss_in_a_session_window_waits_for_the_daemon() {
     let (pid, _) = host.confirms.pop().expect("asked first");
     assert!(sent_since(&link, from).is_empty(), "not before the answer");
     w.answer_prompt(&mut host, pid, true);
-    assert_eq!(sent_since(&link, from), [dismiss.clone()]);
+    assert_eq!(sent_since(&link, from), std::slice::from_ref(&dismiss));
     assert_eq!(w.parked_panes(), [b], "until the daemon's document");
     assert!(w.pane_by_id(b).is_some());
     // A middle click takes the same path.
