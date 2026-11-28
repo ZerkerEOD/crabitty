@@ -55,3 +55,10 @@ path = "fuzz_targets/ctl_cursor.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "view_replay"
+path = "fuzz_targets/view_replay.rs"
+test = false
+doc = false
+bench = false
