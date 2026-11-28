@@ -24,6 +24,13 @@
 //!   <chan>`) and data is echoed back with `channels.send`; it does not
 //!   export `channels2-guest.on-channel-peer` (answered `failed`, as every
 //!   unknown function), which is what the compatibility tests rely on.
+//! - `views-guest` (API 1.3) is answered from its arguments, so a test can
+//!   tell the answers apart: `search` gives one hit titled with the query,
+//!   `timeline` one block of stored output, `details` one field and one
+//!   action, `on-view-action` the error `no action <id>`, and
+//!   `on-view-closed` is reported with a `log.write` line
+//!   (`on-view-closed <view>`). The view `unanswered` answers `failed`, as
+//!   a plugin without the export does.
 //! - Its file name selects a misbehaviour for the handshake tests: a name
 //!   containing `silent` never answers the hello, `bad-nonce` answers with
 //!   another nonce, `old-protocol` with protocol 9, `garbage` sends bytes
@@ -284,6 +291,105 @@ fn on_channel(conn: &mut PluginConn, args: &[u8]) -> Result<Response, ConnError>
     Ok(Response::Returned(Vec::new()))
 }
 
+/// `views-guest` (see the module docs); `None` for another name.
+fn views_guest(
+    conn: &mut PluginConn,
+    name: &str,
+    args: &[u8],
+) -> Result<Option<Response>, ConnError> {
+    use crate::views::{self as v, names as n};
+    let bad = || Ok(Some(Response::Failed("bad arguments".into())));
+    let ret = |b: Vec<u8>| Ok(Some(Response::Returned(b)));
+    match name {
+        n::SEARCH => {
+            let Ok((view, query, next, max)) = v::SearchArgs::from_bytes(args) else {
+                return bad();
+            };
+            if view == "unanswered" {
+                return Ok(Some(Response::Failed("no export".into())));
+            }
+            let hit = v::Hit {
+                source: "pane-1".into(),
+                block: Some("b-1".into()),
+                title: query,
+                detail: Some(format!("{view} {max} {next:?}")),
+                ..v::Hit::default()
+            };
+            ret(v::SearchResult::Ok(v::Hits {
+                hits: vec![hit],
+                next: None,
+                note: Some("from the test service".into()),
+                pending: false,
+            })
+            .to_bytes())
+        }
+        n::TIMELINE => {
+            let Ok((view, source, anchor, _, _)) = v::TimelineArgs::from_bytes(args) else {
+                return bad();
+            };
+            if view == "unanswered" {
+                return Ok(Some(Response::Failed("no export".into())));
+            }
+            let block = v::Block {
+                id: anchor.unwrap_or_else(|| "b-1".into()),
+                command: "make".into(),
+                detail: None,
+                badges: Vec::new(),
+                tone: v::Tone::Error,
+                started: Some(1),
+                ended: Some(2),
+                exit: Some(2),
+                body: v::Body::Output(v::Output {
+                    bytes: b"\x1b[31mred\x1b[0m\r\n".to_vec(),
+                    cols: 80,
+                    cut_before: 0,
+                    tail: None,
+                }),
+            };
+            ret(v::TimelineResult::Ok(v::Page {
+                title: source,
+                blocks: vec![block],
+                ..v::Page::default()
+            })
+            .to_bytes())
+        }
+        n::DETAILS => {
+            let Ok((view, _, block)) = v::DetailsArgs::from_bytes(args) else {
+                return bad();
+            };
+            if view == "unanswered" {
+                return Ok(Some(Response::Failed("no export".into())));
+            }
+            ret(v::DetailsResult::Ok(v::BlockDetails {
+                title: block,
+                fields: vec![("Exit".into(), v::FieldValue::Exit(2))],
+                actions: vec![("copy".into(), "Copy".into())],
+            })
+            .to_bytes())
+        }
+        n::ON_VIEW_ACTION => {
+            let Ok((view, _, _, action)) = v::OnViewActionArgs::from_bytes(args) else {
+                return bad();
+            };
+            if view == "unanswered" {
+                return Ok(Some(Response::Failed("no export".into())));
+            }
+            ret(v::OnViewActionResult::Err(format!("no action {action}")).to_bytes())
+        }
+        n::ON_VIEW_CLOSED => {
+            let Ok((view,)) = v::OnViewClosedArgs::from_bytes(args) else {
+                return bad();
+            };
+            if view == "unanswered" {
+                return Ok(Some(Response::Failed("no export".into())));
+            }
+            host_log(conn, &format!("on-view-closed {view}"))?;
+            ret(Vec::new())
+        }
+        _ => Ok(None),
+    }
+}
+
 fn misbehave(name: &str) -> Option<ExitCode> {
     if name.contains("silent") {
         std::thread::sleep(std::time::Duration::from_secs(60));
@@ -462,7 +568,14 @@ pub fn main() -> ExitCode {
                 };
                 Response::Returned(GuestResult::Err(outcome).to_bytes())
             }
-            other => Response::Failed(format!("no export {other}")),
+            other => match views_guest(&mut conn, other, &args) {
+                Ok(Some(r)) => r,
+                Ok(None) => Response::Failed(format!("no export {other}")),
+                Err(e) => {
+                    eprintln!("test service: {e}");
+                    return ExitCode::from(1);
+                }
+            },
         };
         if conn.reply(channel, &response).is_err() {
             return ExitCode::from(1);
