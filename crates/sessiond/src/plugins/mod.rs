@@ -1022,5 +1022,15 @@ impl Waker for NoWake {
     fn wake(&self) {}
 }
 
+/// The plugins' settings as the daemon's plugin host gets them, at the
+/// daemon's start and at every reload: `[plugins]` and `[plugin."<id>"]`
+/// of `config`, with all of the daemon's plugins off when
+/// `sessiond.plugins` is off (the setting "Run plugins for sessions").
+pub fn config_of(config: &crabitty_config::Config) -> PluginsConfig {
+    let mut p = PluginsConfig::of(config);
+    p.plugins.enabled = p.plugins.enabled && config.sessiond.plugins;
+    p
+}
+
 #[cfg(test)]
 mod tests;

@@ -4325,7 +4325,7 @@ pub fn watch_config(
             // on and off, settings handed over; stopping the whole host
             // waits here, not in the actor.
             if let Some(p) = &plugins {
-                p.reconfigure(crabitty_core::plugins::PluginsConfig::of(&config));
+                p.reconfigure(crate::plugins::config_of(&config));
             }
             if let Some(h) = late.get() {
                 h.post(ActorMsg::ConfigReloaded);
@@ -4618,7 +4618,7 @@ pub fn daemon_ports(
                     None => Arc::new(f),
                 }
             },
-            config: crabitty_core::plugins::PluginsConfig::of(config),
+            config: crate::plugins::config_of(config),
             panes: panes_view.clone(),
             commands: Arc::new(crabitty_core::events::CommandLog::new()),
             waker: Arc::new(services::PluginWaker(Arc::clone(late))),

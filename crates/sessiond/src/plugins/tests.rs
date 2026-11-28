@@ -808,3 +808,19 @@ fn a_plugins_write_goes_to_the_actor_with_its_id_and_its_token() {
     // Its text never goes into a debug print.
     assert!(!format!("{:?}", w[0]).contains("make"));
 }
+
+/// "Run plugins for sessions" off switches the daemon's plugins off as a
+/// whole; on, `[plugins]` decides as in the window.
+#[test]
+fn run_plugins_for_sessions_off_switches_the_daemons_plugins_off() {
+    let mut config = crabitty_config::Config::default();
+    assert!(config.sessiond.plugins && config.plugins.enabled);
+    assert!(config_of(&config).plugins.enabled);
+    config.sessiond.plugins = false;
+    let p = config_of(&config);
+    assert!(!p.plugins.enabled);
+    assert_eq!(p.tables, PluginsConfig::of(&config).tables);
+    config.sessiond.plugins = true;
+    config.plugins.enabled = false;
+    assert!(!config_of(&config).plugins.enabled);
+}
