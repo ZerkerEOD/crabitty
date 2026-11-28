@@ -1007,6 +1007,10 @@ const POLL_QUIET: Duration = Duration::from_millis(250);
 /// Longest failure sentence (characters).
 const MAX_SENTENCE: usize = 256;
 
+/// Most bytes of one channel's data that wait for the window (four times
+/// what may be in flight on a channel).
+const MAX_QUEUED: usize = 1024 * 1024;
+
 /// The connections that carry channels to a host: one per host (the alias
 /// exactly as given; `None` for the local daemon), each served by its own
 /// thread. An open is sent to a thread only while this map is locked, and
@@ -1037,6 +1041,8 @@ enum HostOp {
 /// What a [`HostLink`] and its connection's thread share.
 struct LinkShared {
     updates: Mutex<Vec<ChannelUpdate>>,
+    /// Bytes of data waiting in `updates` for the window.
+    queued: std::sync::atomic::AtomicUsize,
     /// The window closed it: nothing more is reported or opened.
     closed: std::sync::atomic::AtomicBool,
     waker: Arc<dyn Waker>,
@@ -1045,8 +1051,26 @@ struct LinkShared {
 impl LinkShared {
     fn push(&self, u: ChannelUpdate) {
         if !self.closed.load(Ordering::SeqCst) {
-            lock(&self.updates).push(u);
+            let mut q = lock(&self.updates);
+            if let ChannelUpdate::Data(b) = &u {
+                self.queued.fetch_add(b.len(), Ordering::SeqCst);
+            }
+            q.push(u);
         }
+    }
+
+    /// Whether more data may be read for the window: what the other side
+    /// sent waits here until the window takes it, and a window that does
+    /// not must not let a host fill this process's memory. While there is
+    /// no room the channel is not read, so the sender runs out of credit.
+    fn has_room(&self) -> bool {
+        self.queued.load(Ordering::SeqCst) < MAX_QUEUED
+    }
+
+    fn take(&self) -> Vec<ChannelUpdate> {
+        let mut q = lock(&self.updates);
+        self.queued.store(0, Ordering::SeqCst);
+        std::mem::take(&mut *q)
     }
 
     fn fail(&self, cause: ChannelCloseCause, reason: String) {
@@ -1064,7 +1088,7 @@ struct HostLink {
 
 impl ChannelLink for HostLink {
     fn take_updates(&self) -> Vec<ChannelUpdate> {
-        std::mem::take(&mut *lock(&self.shared.updates))
+        self.shared.take()
     }
 
     fn send(&self, bytes: Vec<u8>) {
@@ -1078,7 +1102,7 @@ impl ChannelLink for HostLink {
 
     fn close(&self) {
         if !self.shared.closed.swap(true, Ordering::SeqCst) {
-            lock(&self.shared.updates).clear();
+            drop(self.shared.take());
             let _ = self.tx.send(HostOp::Close { key: self.key });
         }
     }
@@ -1203,6 +1227,7 @@ impl Connector {
         let key = NEXT.fetch_add(1, Ordering::Relaxed);
         let shared = Arc::new(LinkShared {
             updates: Mutex::new(Vec::new()),
+            queued: std::sync::atomic::AtomicUsize::new(0),
             closed: std::sync::atomic::AtomicBool::new(false),
             waker,
         });
@@ -1345,7 +1370,7 @@ impl Connector {
             let mut ended = Vec::new();
             for (key, (c, link)) in &mut chans {
                 let mut got = false;
-                loop {
+                while link.has_room() {
                     match c.recv(Duration::ZERO) {
                         Ok(Some(b)) => {
                             link.push(ChannelUpdate::Data(b));
@@ -1862,6 +1887,32 @@ mod host_channel_tests {
         let f = hello_for(Purpose::Other).features;
         let need = features::PLUGIN_CHANNELS | features::CHANNELS_UNATTACHED;
         assert_eq!(f & need, need);
+    }
+
+    /// What a host sends waits for the window up to a bound; beyond it the
+    /// channel is not read until the window took what waits.
+    #[test]
+    fn data_waiting_for_the_window_is_bounded() {
+        let l = LinkShared {
+            updates: Mutex::new(Vec::new()),
+            queued: std::sync::atomic::AtomicUsize::new(0),
+            closed: std::sync::atomic::AtomicBool::new(false),
+            waker: Arc::new(Wake),
+        };
+        let mut pushed = 0;
+        while l.has_room() {
+            l.push(ChannelUpdate::Data(vec![0; 64 * 1024]));
+            pushed += 64 * 1024;
+            assert!(pushed <= MAX_QUEUED + 64 * 1024);
+        }
+        assert_eq!(pushed, MAX_QUEUED);
+        // A close is still reported while data waits.
+        l.push(ChannelUpdate::Closed {
+            cause: ChannelCloseCause::Normal,
+            reason: String::new(),
+        });
+        assert_eq!(l.take().len(), 17);
+        assert!(l.has_room());
     }
 
     /// An alias is checked as the session picker checks it, before any

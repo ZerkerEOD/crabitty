@@ -258,7 +258,9 @@ interface channels3 {
     /// alias that is not one is `invalid`. In the session daemon:
     /// `unsupported`. Capability: a `[[channel]]` entry with this `name`
     /// and `plugin = "<plugin>"` in this plugin's manifest, as for
-    /// `channels.open`.
+    /// `channels.open`. A host by ssh alias is only for plugins that come
+    /// with the terminal (`denied` for any other): it makes the terminal
+    /// connect out.
     open-host: func(host: option<string>, plugin: string, name: string) -> result<u64, error>;
 
     /// Why a channel opened with `open-host` closed or could not be opened,

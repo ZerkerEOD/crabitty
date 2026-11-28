@@ -46,7 +46,9 @@ opened with `open` and `open-host` together (`limited` beyond); an
 alias that is not one is `invalid`. In the session daemon:
 `unsupported`. Capability: a `[[channel]]` entry with this `name`
 and `plugin = "<plugin>"` in this plugin's manifest, as for
-`channels.open`.
+`channels.open`. A host by ssh alias is only for plugins that come
+with the terminal (`denied` for any other): it makes the terminal
+connect out.
 
 ### `close-detail`
 

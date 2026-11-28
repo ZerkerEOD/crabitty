@@ -34,6 +34,11 @@ pub const CAPTURE_UNSUPPORTED: &str =
 pub const OPEN_HOST_UNSUPPORTED: &str =
     "in the session daemon, channels to a host are opened from the terminal window";
 
+/// What `channels3.open-host` answers a plugin that does not come with the
+/// terminal when it names a host.
+pub const OPEN_HOST_BUNDLED_ONLY: &str =
+    "a channel to a host by SSH alias: only for plugins that come with the terminal";
+
 impl PluginCtx {
     /// The grant of `cap`, never asked at first use.
     fn need_1_3(&self, cap: Capability) -> R<()> {
@@ -87,6 +92,13 @@ impl PluginCtx {
                 crate::sanitize::line(name, 64),
                 crate::sanitize::line(plugin, 64)
             )));
+        }
+        // A host by alias makes this process run `ssh` to it: a connection
+        // out that no network grant covers, to whatever name the plugin
+        // gives. Only plugins that come with the terminal may ask for it.
+        if host.is_some() && self.shared.trust != crabitty_plugin_api::TrustLevel::Bundled {
+            self.shared.env.tally.denied(&self.shared.id, "channels");
+            return Err(Error::Denied(OPEN_HOST_BUNDLED_ONLY.into()));
         }
         if self.shared.env.mode.is_headless() {
             return Err(Error::Unsupported(OPEN_HOST_UNSUPPORTED.into()));
@@ -430,6 +442,36 @@ mod tests {
         ));
         assert!(rx.try_recv().is_err(), "nothing was sent");
         assert!(crate::env::lock(&c.shared.ext.channels).is_empty());
+    }
+
+    /// A plugin that does not come with the terminal cannot make it run
+    /// `ssh`: a host by alias is refused whatever its manifest declares,
+    /// in the window and in the daemon; the local service stays open to it.
+    #[test]
+    fn open_host_by_alias_is_for_bundled_plugins_only() {
+        for trust in [
+            TrustLevel::Trusted,
+            TrustLevel::Signed,
+            TrustLevel::Unsigned,
+        ] {
+            for mode in [HostMode::Gui, HostMode::Headless] {
+                let (mut c, rx) = ctx_in(trust, &[], mode);
+                match c.open_host(
+                    Some("prox1".into()),
+                    "dev.example.audit-daemon".into(),
+                    "audit".into(),
+                ) {
+                    Err(Error::Denied(why)) => assert_eq!(why, OPEN_HOST_BUNDLED_ONLY),
+                    other => panic!("{trust:?}: {other:?}"),
+                }
+                assert!(rx.try_recv().is_err(), "nothing was sent");
+                assert!(crate::env::lock(&c.shared.ext.channels).is_empty());
+            }
+            let (mut c, rx) = ctx_in(trust, &[], HostMode::Gui);
+            c.open_host(None, "dev.example.audit-daemon".into(), "audit".into())
+                .expect("the local service needs no more than the declaration");
+            assert!(rx.try_recv().is_ok());
+        }
     }
 
     /// An alias that is not one is refused before anything is sent: no
