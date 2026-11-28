@@ -146,7 +146,7 @@ fn limits() {
 /// manifest's shape).
 #[test]
 fn sync_survives_the_index() {
-    assert_eq!(INDEX_VERSION, 4);
+    assert_eq!(INDEX_VERSION, 5);
     let m = parse(r#"sync = ["hosts.toml"]"#).unwrap();
     let idx = ManifestIndex {
         api_version: "x".into(),

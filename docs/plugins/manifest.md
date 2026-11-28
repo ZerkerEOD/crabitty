@@ -204,6 +204,7 @@ name = "agents"
 schema = 1
 readonly = "observe"     # "deny" (default): read-only clients cannot open it;
                          # "observe": they receive, and what they send is dropped
+peers = ["local", "ssh"] # optional: which kinds of connection may open it
 
 [[channel_kind]]         # a notification channel kind (notify-channel)
 id = "ntfy"              # not desktop, log or test
@@ -233,6 +234,10 @@ Rules the host checks (a manifest that breaks one does not load):
 - A served `[[channel]]` (no `plugin`) needs `"daemon"` in `hosts`; an opened one (with
   `plugin`) needs `"gui"` and may not set `readonly`. `schema` is 1 to 65535 (default 1): the
   version of your message format, for the other side's information.
+- `peers` (served channels only) lists the kinds of connection that may open the channel:
+  `"local"` (a client on this machine's own socket), `"ssh"` (a client over ssh), `"device"` (a
+  paired device); without it every kind may. Any other kind is refused before your plugin hears
+  of the channel, and the list may not be empty or name a kind twice.
 - `[[channel_kind]]` may be declared by a component or a service plugin, in either host. An
   option with `choices` must have `type = "choice"`, and a `"choice"` option must list them.
   During each `deliver` call in the session daemon, your plugin may also reach the channel's
