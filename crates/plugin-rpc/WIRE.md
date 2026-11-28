@@ -350,6 +350,7 @@ to 4 changes and `protocol` stays 1 (section 8). The Rust shapes are `plugin_rpc
 | `capture.run-info` | plugin | (none) | `result<run-details, error>` | `request-capture-run-info`, `response-capture-run-info` |
 | `capture.set-capture` | plugin | `on: bool`, `options: capture-options` | `result<_, error>` | `request-capture-set-capture`, `response-capture-set-capture-unsupported` |
 | `channels3.open-host` | plugin | `host: option<string>`, `plugin: string`, `name: string` | `result<u64, error>` | `request-channels3-open-host`, `response-channels3-open-host` |
+| `channels3.close-detail` | plugin | `chan: u64` | `option<string>` | `request-channels3-close-detail`, `response-channels3-close-detail` |
 | `views-guest.search` | host | `view: string`, `query: string`, `next: option<string>`, `max: u32` | `result<hits, string>` | `request-views-search`, `response-views-search` |
 | `views-guest.timeline` | host | `view: string`, `source: string`, `anchor: option<string>`, `direction: direction`, `max: u32` | `result<page, string>` | `request-views-timeline`, `response-views-timeline` |
 | `views-guest.details` | host | `view: string`, `source: string`, `block: string` | `result<block-details, string>` | `request-views-details`, `response-views-details` |
@@ -361,9 +362,12 @@ The host-called functions are optional exports: a service that does not implemen
 status 1 (`failed`), and the host treats that as "not provided" (a view without answers shows
 nothing; capture events are not delivered). The channel `channels3.open-host` answers is used
 with `channels.send`, `channels.close` and `channels-guest.on-channel` exactly as one from
-`channels.open`. Hosts of this version answer the six plugin-called functions, once the grant
-is checked (`denied` without it), with `error.unsupported`: views, capture and channels to a
-host are declared here before they are built.
+`channels.open`; `channels3.close-detail` then gives, once, the sentence that says why such a
+channel closed or could not be opened (`none` when there is none, or for a channel the plugin did
+not open). In the terminal window `channels3.open-host` opens the channel; in the session daemon
+it answers `error.unsupported`. Hosts of this version answer the other plugin-called functions
+of views and capture, once the grant is checked (`denied` without it), with
+`error.unsupported` until they are built.
 
 Types (case indices from 0 in declaration order):
 

@@ -841,6 +841,20 @@ fn fixtures_1_3() -> Vec<(&'static str, &'static str, Vec<u8>, Back)> {
             ret(Ok::<u64, WitError>(12).to_bytes()),
         ),
         (
+            "request-channels3-close-detail",
+            "request payload: channels3.close-detail(12)",
+            req(capture::names::CLOSE_DETAIL, (12u64,).to_bytes()),
+        ),
+        (
+            "response-channels3-close-detail",
+            "response payload: returned some(\"prox1 did not accept the connection: the plugin serves no such channel.\")",
+            ret(Some(
+                "prox1 did not accept the connection: the plugin serves no such channel."
+                    .to_owned(),
+            )
+            .to_bytes()),
+        ),
+        (
             "request-on-capture-events",
             "request payload: capture-guest.on-capture-events([every case once])",
             req(
@@ -992,6 +1006,19 @@ fn fixtures_1_3_decode() {
     assert_eq!(
         <capture::OpenHostArgs>::from_bytes(a).unwrap().0.as_deref(),
         Some("prox1")
+    );
+    let bytes = read("request-channels3-close-detail");
+    let (name, a) = crabitty_plugin_rpc::call::parse_request(&bytes).unwrap();
+    assert_eq!(name, capture::names::CLOSE_DETAIL);
+    assert_eq!(<capture::CloseDetailArgs>::from_bytes(a).unwrap(), (12,));
+    let Response::Returned(r) = Response::parse(&read("response-channels3-close-detail")).unwrap()
+    else {
+        panic!("failed")
+    };
+    assert!(
+        <capture::CloseDetailResult>::from_bytes(&r)
+            .unwrap()
+            .is_some_and(|s| s.starts_with("prox1 did not accept"))
     );
 }
 

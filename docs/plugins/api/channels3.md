@@ -33,10 +33,33 @@ open-host: func(host: option<string>, plugin: string, name: string) -> result<u6
 
 Opens channel `name` of the daemon plugin `plugin` on the local
 session daemon (`host` `none`) or on the host with this ssh alias.
-It never starts a session daemon on the other side. The channel can
-be used at once; `channels-guest` reports `opened` when the daemon
-accepted it and `closed` when it refused or could not be reached.
-In the session daemon: `unsupported`. Capability: a `[[channel]]`
-entry with this `name` and `plugin = "<plugin>"` in this plugin's
-manifest, as for `channels.open`.
+The local session daemon is only connected to: one that does not
+run is not started. A host is reached as listing its sessions
+reaches it (ssh, with any password or passphrase asked in a
+window); its session daemon may be started for it and ends again by
+its own idle rule. One connection per host carries every channel
+opened to it and closes with the last one. The channel can be used
+at once; `channels-guest` reports `opened` when the daemon accepted
+it and `closed` when it refused, could not be reached or the
+connection was lost (why: `close-detail`). At most 16 channels
+opened with `open` and `open-host` together (`limited` beyond); an
+alias that is not one is `invalid`. In the session daemon:
+`unsupported`. Capability: a `[[channel]]` entry with this `name`
+and `plugin = "<plugin>"` in this plugin's manifest, as for
+`channels.open`.
+
+### `close-detail`
+
+```wit
+close-detail: func(chan: u64) -> option<string>;
+```
+
+Why a channel opened with `open-host` closed or could not be opened,
+as one sentence for people, when the host has one (for example
+that the session service there is not running, or what the daemon
+said when it refused). Kept until the plugin asks or the instance
+ends: at most 16 are kept, each at most 256 characters; asking
+forgets it. Call it when `channels-guest` reports `closed`.
+Capability: the channel is one this plugin opened; another
+plugin's channel answers `none`.
 
