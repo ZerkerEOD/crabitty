@@ -1416,10 +1416,8 @@ impl Service {
             local: &local,
             now,
         });
-        if foreign {
-            if let Some(end) = text.find('\n') {
-                text.insert_str(end + 1, &format!("{}.\n", pager::FOREIGN));
-            }
+        if foreign && let Some(end) = text.find('\n') {
+            text.insert_str(end + 1, &format!("{}.\n", pager::FOREIGN));
         }
         text
     }
