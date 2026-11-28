@@ -1,0 +1,17 @@
+manifest = 1
+id = "dev.example.audit"
+name = "A"
+version = "0.1.0"
+api = "1.0"
+kind = "component"
+part_of = "dev.example.audit-daemon"
+activation = ["onView:history"]
+capabilities = ["ui.view", "terminal.capture"]
+[entry]
+component = "m.wasm"
+[[views]]
+id = "history"
+title = "History"
+[[panels]]
+id = "verify"
+title = "Verify"

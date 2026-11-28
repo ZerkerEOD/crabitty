@@ -30,6 +30,11 @@
 //! [`MAX_SYNC_FILES`] files inside the plugin's data directory that travel
 //! with the user's synced settings ([`sync_path`] says which paths are
 //! accepted). A manifest without it parses unchanged.
+//!
+//! API 1.3 adds `[[views]]` (tabs the host draws from the plugin's answers;
+//! a view needs the capability `ui.view`) and `part_of` (this plugin is a
+//! part of another one, shown with it). A manifest without them parses
+//! unchanged.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -95,7 +100,8 @@ pub enum ActivationEvent {
     StartupFinished,
     /// `onCommand:<action>`: one of its actions ran.
     Command(ActionName),
-    /// `onView:<panel>`: the user opened one of its panels from a menu.
+    /// `onView:<id>`: the user opened one of its panels from a menu, or
+    /// one of its views (API 1.3).
     View(String),
     /// `onUri:<scheme>`: a link with this scheme was opened.
     Uri(String),
@@ -299,6 +305,18 @@ pub struct PanelDecl {
     /// Id used by `ui.show-*-panel` and `onView:`.
     pub id: String,
     /// Window title and menu label.
+    pub title: String,
+}
+
+/// A contributed view (API 1.3): a tab of a terminal window that the host
+/// draws from the plugin's answers (`views.open-view`, `views-guest`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ViewDecl {
+    /// Id used by `views.open-view` and `onView:` (the rule of panel ids;
+    /// unique across status items, panels and views).
+    pub id: String,
+    /// The tab's title.
     pub title: String,
 }
 
@@ -556,6 +574,13 @@ pub struct Manifest {
     /// (`sync = ["hosts.toml"]`; supporter-services spec 11.5): relative
     /// paths, at most [`MAX_SYNC_FILES`], each accepted by [`sync_path`].
     pub sync: Vec<String>,
+    /// Views (`[[views]]`, API 1.3).
+    pub views: Vec<ViewDecl>,
+    /// The plugin this one is a part of (`part_of`, API 1.3): a
+    /// well-formed id other than this plugin's own. Nothing else is checked
+    /// here; the Plugins page shows a part in the card of the plugin it
+    /// names when that plugin is installed with the same trust.
+    pub part_of: Option<PluginId>,
 }
 
 #[derive(Deserialize)]
@@ -610,6 +635,10 @@ struct Raw {
     channel_kinds: Vec<ChannelKindDecl>,
     #[serde(default)]
     sync: Vec<String>,
+    #[serde(default)]
+    views: Vec<ViewDecl>,
+    #[serde(default)]
+    part_of: Option<PluginId>,
 }
 
 /// Why a manifest was rejected.
@@ -727,6 +756,8 @@ impl Manifest {
             channels: raw.channels,
             channel_kinds: raw.channel_kinds,
             sync: raw.sync,
+            views: raw.views,
+            part_of: raw.part_of,
         };
         m.validate()?;
         Ok(m)
@@ -752,6 +783,7 @@ impl Manifest {
             ("menus", self.menus.len(), MAX_LIST),
             ("status", self.status.len(), MAX_LIST),
             ("panels", self.panels.len(), MAX_LIST),
+            ("views", self.views.len(), MAX_LIST),
             ("settings", self.settings.len(), MAX_SETTINGS),
             ("themes", self.themes.len(), MAX_LIST),
         ];
@@ -830,8 +862,9 @@ impl Manifest {
             .iter()
             .map(|s| (&s.id, &s.title))
             .chain(self.panels.iter().map(|p| (&p.id, &p.title)))
+            .chain(self.views.iter().map(|v| (&v.id, &v.title)))
         {
-            key("status or panel id", id)?;
+            key("status, panel or view id", id)?;
             text("title", title, MAX_TITLE, false)?;
             if !ids.insert(id.as_str()) {
                 return inv(format!("id {:?} declared twice", clip(id)));
@@ -860,7 +893,29 @@ impl Manifest {
             // the trust level is known (spec 4.1).
         }
         self.validate_api_1_1()?;
+        self.validate_api_1_3()?;
         self.validate_sync()
+    }
+
+    /// The API 1.3 fields: a view needs `ui.view`; `part_of` names another
+    /// plugin. (Ids and titles of views are checked with the panels'.)
+    fn validate_api_1_3(&self) -> Result<(), ManifestError> {
+        if !self.views.is_empty() && !self.capabilities.contains(&Capability::UiView) {
+            return Err(ManifestError::Invalid(
+                "[[views]] needs the capability ui.view".into(),
+            ));
+        }
+        if self.part_of.as_ref() == Some(&self.id) {
+            return Err(ManifestError::Invalid(
+                "part_of names the plugin itself".into(),
+            ));
+        }
+        Ok(())
+    }
+
+    /// The view declared with this id.
+    pub fn view(&self, id: &str) -> Option<&ViewDecl> {
+        self.views.iter().find(|v| v.id == id)
     }
 
     /// `sync` (supporter-services spec 11.5): at most [`MAX_SYNC_FILES`]
@@ -1478,6 +1533,105 @@ plugin = "dev.example.agents"
         // Both hosts in either order are fine.
         for v in ["[\"gui\", \"daemon\"]", "[\"daemon\", \"gui\"]"] {
             Manifest::parse(hosts(v).as_bytes()).unwrap();
+        }
+    }
+
+    /// HELLO with `ui.view` granted and two views, one of them its
+    /// activation event.
+    fn with_views(views: &str) -> String {
+        HELLO
+            .replace(
+                "capabilities = [\"ui.notify\"]",
+                "capabilities = [\"ui.notify\", \"ui.view\"]",
+            )
+            .replace(
+                "activation = [\"onCommand:greet\"]",
+                "activation = [\"onCommand:greet\", \"onView:history\"]",
+            )
+            + views
+    }
+
+    #[test]
+    fn views_parse_and_need_ui_view() {
+        let two = "\n[[views]]\nid = \"history\"\ntitle = \"History\"\n\n[[views]]\nid = \
+                   \"search-all\"\ntitle = \"Search everything\"\n";
+        let m = Manifest::parse(with_views(two).as_bytes()).unwrap();
+        assert_eq!(m.views.len(), 2);
+        assert_eq!(m.view("history").unwrap().title, "History");
+        assert_eq!(m.view("search-all").unwrap().title, "Search everything");
+        assert!(m.view("other").is_none());
+        assert!(
+            m.activation
+                .contains(&ActivationEvent::View("history".into()))
+        );
+        // A manifest without views has none.
+        assert!(Manifest::parse(HELLO.as_bytes()).unwrap().views.is_empty());
+        // Without the capability, refused.
+        let text = with_views(two).replace(", \"ui.view\"", "");
+        let e = Manifest::parse(text.as_bytes()).unwrap_err();
+        assert!(e.to_string().contains("ui.view"), "{e}");
+        // Ids and titles follow the panel rules; unknown keys are refused.
+        for bad in [
+            "\n[[views]]\nid = \"History\"\ntitle = \"H\"\n",
+            "\n[[views]]\nid = \"a.b\"\ntitle = \"H\"\n",
+            "\n[[views]]\nid = \"\"\ntitle = \"H\"\n",
+            "\n[[views]]\nid = \"h\"\ntitle = \"\"\n",
+            "\n[[views]]\nid = \"h\"\ntitle = \"a\\u202eb\"\n",
+            "\n[[views]]\nid = \"h\"\n",
+            "\n[[views]]\nid = \"h\"\ntitle = \"H\"\nicon = \"x\"\n",
+        ] {
+            assert!(
+                Manifest::parse(with_views(bad).as_bytes()).is_err(),
+                "{bad}"
+            );
+        }
+        let many: String = (0..=MAX_LIST)
+            .map(|i| format!("\n[[views]]\nid = \"v{i}\"\ntitle = \"V\"\n"))
+            .collect();
+        assert!(Manifest::parse(with_views(&many).as_bytes()).is_err());
+    }
+
+    #[test]
+    fn view_and_panel_ids_do_not_collide() {
+        let view = "\n[[views]]\nid = \"history\"\ntitle = \"History\"\n";
+        for other in [
+            "\n[[panels]]\nid = \"history\"\ntitle = \"Panel\"\n",
+            "\n[[status]]\nid = \"history\"\ntitle = \"Status\"\n",
+            "\n[[views]]\nid = \"history\"\ntitle = \"Again\"\n",
+        ] {
+            let e = Manifest::parse(with_views(&format!("{view}{other}")).as_bytes()).unwrap_err();
+            assert!(e.to_string().contains("declared twice"), "{other}: {e}");
+        }
+        // Different ids live side by side.
+        let ok = format!("{view}\n[[panels]]\nid = \"filter\"\ntitle = \"Filter\"\n");
+        let m = Manifest::parse(with_views(&ok).as_bytes()).unwrap();
+        assert_eq!((m.views.len(), m.panels.len()), (1, 1));
+    }
+
+    #[test]
+    fn part_of_parses_and_rejects_itself() {
+        let with = |v: &str| {
+            HELLO.replace(
+                "kind = \"component\"\n",
+                &format!("kind = \"component\"\npart_of = {v}\n"),
+            )
+        };
+        assert_eq!(Manifest::parse(HELLO.as_bytes()).unwrap().part_of, None);
+        let m = Manifest::parse(with("\"dev.example.agents\"").as_bytes()).unwrap();
+        assert_eq!(
+            m.part_of.as_ref().map(PluginId::as_str),
+            Some("dev.example.agents")
+        );
+        let e = Manifest::parse(with("\"dev.example.hello\"").as_bytes()).unwrap_err();
+        assert!(e.to_string().contains("itself"), "{e}");
+        for bad in [
+            "\"x\"",
+            "\"Dev.Example.X\"",
+            "\"\"",
+            "1",
+            "[\"dev.example.a\"]",
+        ] {
+            assert!(Manifest::parse(with(bad).as_bytes()).is_err(), "{bad}");
         }
     }
 }

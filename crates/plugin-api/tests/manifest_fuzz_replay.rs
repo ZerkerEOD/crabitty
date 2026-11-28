@@ -10,6 +10,10 @@ use std::path::{Path, PathBuf};
 /// The API 1.1 seed (`seeds/manifest/remote.toml`): every new declaration.
 const REMOTE_SEED: &str = "manifest = 1\nid = \"dev.example.agents\"\nname = \"Agents\"\nversion = \"0.1.0\"\napi = \"1.0\"\nkind = \"service\"\nhosts = [\"daemon\", \"gui\"]\nactivation = [\"onHook:claude\", \"onChannel:agents\", \"onSession\", \"onEvent:plugin:dev.example.agents/*\", \"onNotifyKind:ntfy\"]\ncapabilities = [\"terminal.processes\", \"events.emit\", \"events.read:plugin:dev.example.agents/*\", \"net.connect:smtp.example.com:587\"]\n[entry]\nlinux = \"bin/agents\"\n[[hook]]\nname = \"claude\"\ntimeout_s = 600\n[[channel]]\nname = \"agents\"\nreadonly = \"observe\"\n[[channel]]\nname = \"agents\"\nplugin = \"dev.example.agents\"\n[[channel_kind]]\nid = \"ntfy\"\ntitle = \"ntfy\"\n[[channel_kind.options]]\nkey = \"topic\"\ntype = \"string\"\ntitle = \"Topic\"\nrequired = true\n";
 
+/// The API 1.3 seed (`seeds/manifest/views.toml`): a view, `part_of` and
+/// the two new capabilities.
+const VIEWS_SEED: &str = "manifest = 1\nid = \"dev.example.audit\"\nname = \"A\"\nversion = \"0.1.0\"\napi = \"1.0\"\nkind = \"component\"\npart_of = \"dev.example.audit-daemon\"\nactivation = [\"onView:history\"]\ncapabilities = [\"ui.view\", \"terminal.capture\"]\n[entry]\ncomponent = \"m.wasm\"\n[[views]]\nid = \"history\"\ntitle = \"History\"\n[[panels]]\nid = \"verify\"\ntitle = \"Verify\"\n";
+
 /// The settings sync seed (`seeds/manifest/sync.toml`).
 const SYNC_SEED: &str = "manifest = 1\nid = \"dev.example.ssh\"\nname = \"SSH\"\nversion = \"0.1.0\"\napi = \"1.0\"\nkind = \"component\"\nsync = [\"hosts.toml\", \"inventory/groups.toml\"]\n[entry]\ncomponent = \"m.wasm\"\n";
 
@@ -27,6 +31,15 @@ fn the_api_1_1_seed_parses() {
     assert_eq!(m.hooks.len(), 1);
     let on_disk = std::fs::read(fuzz_dir().join("seeds/manifest/remote.toml")).unwrap();
     assert_eq!(on_disk, REMOTE_SEED.as_bytes(), "run write_fuzz_seeds");
+}
+
+#[test]
+fn the_api_1_3_seed_parses() {
+    let m = crabitty_plugin_api::Manifest::parse(VIEWS_SEED.as_bytes()).unwrap();
+    assert_eq!(m.views.len(), 1);
+    assert!(m.part_of.is_some());
+    let on_disk = std::fs::read(fuzz_dir().join("seeds/manifest/views.toml")).unwrap();
+    assert_eq!(on_disk, VIEWS_SEED.as_bytes(), "run write_fuzz_seeds");
 }
 
 fn fuzz_dir() -> PathBuf {
@@ -73,6 +86,9 @@ fn write_fuzz_seeds() {
         // Settings sync (supporter-services spec 11.5).
         ("sync.toml", SYNC_SEED.as_bytes()),
         ("sync-hostile.toml", b"manifest = 1\nid = \"dev.example.s\"\nname = \"S\"\nversion = \"0.1.0\"\napi = \"1.0\"\nkind = \"component\"\nsync = [\"../x\", \"/etc/passwd\", \"C:\\\\x\", \"nul.toml\", \".git/config\", \"a//b\", \"a\", \"A\", \"1\", \"2\", \"3\", \"4\", \"5\", \"6\", \"7\"]\n[entry]\ncomponent = \"m.wasm\"\n"),
+        // API 1.3: views and part_of.
+        ("views.toml", VIEWS_SEED.as_bytes()),
+        ("views-hostile.toml", b"manifest = 1\nid = \"dev.example.v\"\nname = \"V\"\nversion = \"0.1.0\"\napi = \"1.0\"\nkind = \"component\"\npart_of = \"dev.example.v\"\n[entry]\ncomponent = \"m.wasm\"\n[[views]]\nid = \"h\"\ntitle = \"H\"\n[[panels]]\nid = \"h\"\ntitle = \"P\"\n"),
         ("hosts-hostile.toml", b"manifest = 1\nid = \"dev.example.h\"\nname = \"H\"\nversion = \"0.1.0\"\napi = \"1.0\"\nkind = \"component\"\nhosts = [\"daemon\", \"daemon\", \"cloud\", \"\"]\n[entry]\ncomponent = \"m.wasm\"\n[[hook]]\nname = \"x\"\ntimeout_s = 601\n"),
     ];
     for (name, bytes) in seeds {
