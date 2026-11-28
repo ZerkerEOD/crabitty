@@ -136,6 +136,13 @@ impl PluginCtx {
         }
         Ok(chan)
     }
+
+    /// `channels3.close-detail`: why a channel this instance opened with
+    /// `open-host` closed, once. Only the opener's instance keeps it, so
+    /// another plugin's channel answers `none`.
+    pub(crate) fn channel_close_detail(&mut self, chan: u64) -> Option<String> {
+        self.shared.ext.take_close_detail(chan)
+    }
 }
 
 impl views::Host for PluginCtx {
@@ -183,6 +190,10 @@ impl channels3::Host for PluginCtx {
     fn open_host(&mut self, host: Option<String>, plugin: String, name: String) -> R<u64> {
         self.channel_open_host(host, &plugin, &name)
     }
+
+    fn close_detail(&mut self, chan: u64) -> Option<String> {
+        self.channel_close_detail(chan)
+    }
 }
 
 fn run<A: Value, T: Value>(name: &str, args: &[u8], f: impl FnOnce(A) -> T) -> Response {
@@ -206,6 +217,9 @@ pub fn dispatch(c: &mut PluginCtx, name: &str, args: &[u8]) -> Option<Response> 
         cn::SET_CAPTURE => run(name, args, |_: rc::SetCaptureArgs| c.capture_set()),
         cn::OPEN_HOST => run(name, args, |(h, p, n): rc::OpenHostArgs| {
             c.channel_open_host(h, &p, &n)
+        }),
+        cn::CLOSE_DETAIL => run(name, args, |(ch,): rc::CloseDetailArgs| {
+            c.channel_close_detail(ch)
         }),
         _ => return None,
     })
@@ -446,6 +460,42 @@ mod tests {
         assert!(crate::env::lock(&c.shared.ext.channels).is_empty());
     }
 
+    /// The sentence of a channel to a host is given once, to its opener
+    /// only, cleaned and bounded; at most 16 are kept.
+    #[test]
+    fn close_detail_answers_once_for_the_openers_channel() {
+        use crate::remote::{MAX_CLOSE_DETAIL, MAX_CLOSE_DETAILS};
+        let (mut c, _rx) = ctx_in(TrustLevel::Bundled, &[], HostMode::Gui);
+        let (mut other, _orx) = ctx_in(TrustLevel::Bundled, &[], HostMode::Gui);
+        let chan = c
+            .open_host(None, "dev.example.audit-daemon".into(), "audit".into())
+            .unwrap();
+        assert_eq!(c.close_detail(chan), None);
+        c.shared
+            .ext
+            .keep_close_detail(chan, "The background session service is not running.");
+        // Another instance's channel of the same number: nothing.
+        assert_eq!(other.close_detail(chan), None);
+        assert_eq!(
+            c.close_detail(chan).as_deref(),
+            Some("The background session service is not running.")
+        );
+        assert_eq!(c.close_detail(chan), None, "given once");
+        // Cleaned and bounded.
+        c.shared
+            .ext
+            .keep_close_detail(chan, &format!("a\u{1b}[2J\n{}", "x".repeat(400)));
+        let d = c.close_detail(chan).unwrap();
+        assert!(d.chars().count() <= MAX_CLOSE_DETAIL);
+        assert!(!d.chars().any(char::is_control), "{d:?}");
+        // At most 16 kept, the oldest goes first.
+        for i in 0..=MAX_CLOSE_DETAILS as u64 {
+            c.shared.ext.keep_close_detail(100 + i, "gone");
+        }
+        assert_eq!(c.close_detail(100), None);
+        assert_eq!(c.close_detail(101).as_deref(), Some("gone"));
+    }
+
     /// Channels to a host and channels into a session count together
     /// against the limit of channels a GUI plugin opens.
     #[test]
@@ -554,6 +604,14 @@ mod tests {
             assert_eq!(bytes, want, "{name}");
             served.push(name);
         }
+        // `close-detail` has no error case: nothing kept is `none`.
+        let Some(Response::Returned(bytes)) =
+            dispatch(&mut c, rc::names::CLOSE_DETAIL, &(5u64,).to_bytes())
+        else {
+            panic!("close-detail not served")
+        };
+        assert_eq!(bytes, None::<String>.to_bytes());
+        served.push(rc::names::CLOSE_DETAIL);
         for n in rv::names::HOST.iter().chain(rc::names::HOST) {
             assert!(served.contains(n), "{n} not tested");
         }

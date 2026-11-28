@@ -91,9 +91,7 @@ struct HostChannels {
 struct HostChan {
     link: Box<dyn ChannelLink>,
     opened: bool,
-    /// The alias as given, the daemon plugin and the channel's name (the
-    /// log line and the `opened` event).
-    host: Option<String>,
+    /// The daemon plugin and the channel's name (the `opened` event).
     plugin: String,
     name: String,
 }
@@ -353,13 +351,14 @@ enum Deliver {
     End(u64, ChannelEnd, Option<String>),
 }
 
-/// The plugin's log line for a channel to a host that failed or was lost.
-fn failure_line(name: &str, host: Option<&str>, reason: &str) -> String {
-    let at = host.map_or_else(
-        || "the local session service".to_owned(),
-        |h| crate::notify::sanitize(h, 255),
-    );
-    crate::notify::sanitize(&format!("channel {name} to {at}: {reason}"), 512)
+/// Longest sentence handed to the host for a channel to a host
+/// (`channels3.close-detail` gives at most this many characters).
+const MAX_SENTENCE: usize = 256;
+
+/// Why a channel to a host failed or was lost, as the host gets it: one
+/// cleaned sentence (the connector's words name the host).
+fn failure_sentence(reason: &str) -> String {
+    crate::notify::sanitize(reason, MAX_SENTENCE)
 }
 
 impl HostChannels {
@@ -434,14 +433,13 @@ impl ProcessState {
                                     HostChan {
                                         link,
                                         opened: false,
-                                        host,
                                         plugin,
                                         name,
                                     },
                                 );
                             }
                             Err(why) => {
-                                refused.push((chan, failure_line(&name, host.as_deref(), &why)));
+                                refused.push((chan, failure_sentence(&why)));
                             }
                         }
                     }
@@ -516,7 +514,7 @@ impl ProcessState {
                         ChannelUpdate::Closed { cause, reason } => {
                             let opened = c.opened;
                             let why = (!opened || cause == ChannelCloseCause::LinkEnded)
-                                .then(|| failure_line(&c.name, c.host.as_deref(), &reason));
+                                .then(|| failure_sentence(&reason));
                             h.chans.remove(&id);
                             out.push(Deliver::End(id, cause.plugin_end(opened), why));
                             break;

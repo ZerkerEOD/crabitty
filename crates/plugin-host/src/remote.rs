@@ -54,6 +54,11 @@ pub const CHANNEL_CREDIT: usize = 256 << 10;
 pub const MAX_PLUGIN_CHANNELS: usize = 256;
 /// Channels one GUI plugin may open (spec 6.12).
 pub const MAX_OPENED_CHANNELS: usize = 16;
+/// Sentences `channels3.close-detail` keeps for one instance at most (the
+/// oldest goes first), and their length in characters.
+pub const MAX_CLOSE_DETAILS: usize = 16;
+/// Longest sentence `channels3.close-detail` gives (characters).
+pub const MAX_CLOSE_DETAIL: usize = 256;
 /// `events2.emit` rate (spec 16.2).
 pub const EMITS_PER_SECOND: u32 = 10;
 /// Largest bus envelope delivered (spec 16.2).
@@ -351,6 +356,9 @@ pub struct ExtState {
     /// Windows (API 1.2): rate limits, the windows the plugin opened, and
     /// its window events.
     pub windows: crate::window_calls::PluginWindows,
+    /// Why channels to a host closed (`channels3.close-detail`), oldest
+    /// first, at most [`MAX_CLOSE_DETAILS`].
+    pub close_details: Mutex<std::collections::VecDeque<(u64, String)>>,
 }
 
 impl Default for ExtState {
@@ -368,6 +376,7 @@ impl Default for ExtState {
             no_bus_export: AtomicBool::new(false),
             no_t2_export: AtomicBool::new(false),
             windows: crate::window_calls::PluginWindows::default(),
+            close_details: Mutex::default(),
         }
     }
 }
@@ -415,6 +424,25 @@ impl ExtState {
             }),
             r::Kinds2::DETAILED_LOSS,
         );
+    }
+
+    /// Keeps why channel `chan` closed for `channels3.close-detail` (cleaned,
+    /// at most [`MAX_CLOSE_DETAIL`] characters; the oldest kept goes when
+    /// [`MAX_CLOSE_DETAILS`] are kept).
+    pub fn keep_close_detail(&self, chan: u64, why: &str) {
+        let mut d = lock(&self.close_details);
+        d.retain(|(c, _)| *c != chan);
+        if d.len() >= MAX_CLOSE_DETAILS {
+            d.pop_front();
+        }
+        d.push_back((chan, crate::sanitize::line(why, MAX_CLOSE_DETAIL)));
+    }
+
+    /// The sentence kept for `chan`, forgotten as it is given.
+    pub fn take_close_detail(&self, chan: u64) -> Option<String> {
+        let mut d = lock(&self.close_details);
+        let i = d.iter().position(|(c, _)| *c == chan)?;
+        d.remove(i).map(|(_, s)| s)
     }
 
     /// Ends every pending hook call with "no decision" and forgets the
