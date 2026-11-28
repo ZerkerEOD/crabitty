@@ -35,10 +35,41 @@ use crabitty_text::{FontConfig, FontSystem, Hinting};
 
 const T: Duration = Duration::from_secs(20);
 
-struct NoWake;
+/// Counts wakes of the window (and so of everything the process's
+/// plugin routing wakes: channel updates, `ssh`'s questions).
+#[derive(Default)]
+struct CountWaker(std::sync::atomic::AtomicU64);
 
-impl Waker for NoWake {
-    fn wake(&self) {}
+impl Waker for CountWaker {
+    fn wake(&self) {
+        self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+impl CountWaker {
+    fn count(&self) -> u64 {
+        self.0.load(std::sync::atomic::Ordering::SeqCst)
+    }
+}
+
+/// A stand-in for `ssh` (no test reaches a real host): it writes its
+/// arguments to `args` beside it and fails as `ssh` does. For the alias
+/// `bare1` as a shell that has no such program (exit 127), for any other
+/// as refused authentication (exit 255), which is also what a cancelled
+/// password question gives.
+fn stand_in_ssh(dir: &std::path::Path) -> std::path::PathBuf {
+    use std::os::unix::fs::PermissionsExt as _;
+    let p = dir.join("ssh");
+    std::fs::write(
+        &p,
+        format!(
+            "#!/bin/sh\nprintf '%s\\n' \"$@\" >> '{}'\ncase \" $* \" in\n  *' bare1 '*) echo 'sh: 1: program: not found' >&2; exit 127;;\nesac\necho 'user@prox1: Permission denied (publickey,password).' >&2\nexit 255\n",
+            dir.join("args").display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o700)).unwrap();
+    p
 }
 
 #[derive(Default)]
@@ -221,6 +252,9 @@ struct Gui {
     host: TestHost,
     plugins: FakeHost,
     connector: Arc<Connector>,
+    waker: Arc<CountWaker>,
+    /// The stand-in `ssh`'s folder (its `args`).
+    ssh_dir: std::path::PathBuf,
 }
 
 impl Gui {
@@ -244,13 +278,23 @@ impl Gui {
             height: 600,
             scale: Scale(1.0),
         };
-        let pane = TerminalWindow::session_placeholder(&config, "", Arc::new(NoWake));
+        let waker = Arc::new(CountWaker::default());
+        let pane = TerminalWindow::session_placeholder(&config, "", waker.clone());
         let renderer = Renderer::new(
             fonts,
             crabitty_core::apply::render_options(&config),
             surface,
         );
-        let connector = Arc::new(Connector::new(&config).with_endpoint(endpoint));
+        static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let ssh_dir = empty_folder(&format!(
+            "ssh{}",
+            N.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        ));
+        let connector = Arc::new(
+            Connector::new(&config)
+                .with_endpoint(endpoint)
+                .with_ssh_program(stand_in_ssh(&ssh_dir)),
+        );
         let mut window = TerminalWindow::new(config, pane, renderer);
         window.disable_discovery();
         let plugins = FakeHost::default();
@@ -265,6 +309,8 @@ impl Gui {
             host: TestHost,
             plugins,
             connector,
+            waker,
+            ssh_dir,
         }
     }
 
@@ -391,7 +437,7 @@ fn open_host_reaches_the_local_daemon_without_a_session() {
     assert_eq!(
         why.as_deref(),
         Some(
-            "channel nope to the local session service: The background session service did not accept the connection: the plugin serves no such channel."
+            "The background session service did not accept the connection: the plugin serves no such channel."
         )
     );
 }
@@ -409,9 +455,7 @@ fn open_host_without_a_running_daemon_says_so_and_starts_none() {
     assert_eq!(end, ChannelEnd::Refused);
     assert_eq!(
         why.as_deref(),
-        Some(
-            "channel audit to the local session service: The background session service is not running."
-        )
+        Some("The background session service is not running.")
     );
     assert!(gui.plugins.with(|s| s.opened.is_empty()));
     assert!(!socket.exists(), "a daemon was started");
@@ -436,19 +480,11 @@ fn open_host_refuses_a_bad_alias() {
         let (end, why) = gui.plugins.ended(chan).unwrap();
         assert_eq!(end, ChannelEnd::Refused);
         let why = why.unwrap();
-        assert!(why.ends_with("this is not an SSH alias"), "{why:?}");
-        assert!(!why.chars().any(char::is_control), "{why:?}");
+        assert_eq!(why, "This is not an SSH alias.");
     }
-    // A valid alias is not dialled this round: one sentence, no `ssh`.
-    gui.open_host(3, Some("prox1"), "dev.example.daemon", "audit");
-    gui.until("refused", |g| g.plugins.ended(3).is_some());
-    assert_eq!(
-        gui.plugins.ended(3).unwrap().1.as_deref(),
-        Some(
-            "channel audit to prox1: Connecting to prox1 without a session is not available in this version yet."
-        )
-    );
+    // Nothing ran: no connection, no `ssh`.
     assert_eq!(gui.connector.host_connections(), 0);
+    assert!(!gui.ssh_dir.join("args").exists(), "ssh ran");
     assert_eq!(gui.window.process_state().host_channels(), 0);
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -495,4 +531,71 @@ fn the_connection_closes_with_its_last_channel() {
         .next_back()
         .unwrap();
     assert_ne!(last, opens[0], "the old connection was reused");
+}
+
+/// An alias is reached as listing its sessions reaches it: `ssh` with
+/// the alias after `--` and the bridge's words. Its questions are asked
+/// through the windows (the channel's thread points the askpass broker at
+/// them), and a refused or cancelled `ssh` gives the session picker's
+/// sentence; a host without the program gives its own. The stand-in
+/// fails, so the channel never opens and the connection's thread leaves.
+#[test]
+fn open_host_over_ssh_runs_the_listings_bridge_and_says_why_it_failed() {
+    let dir = empty_folder("viassh");
+    let mut gui = Gui::open(crabitty_session_transport::Endpoint {
+        path: dir.join("app").join("sessiond.sock"),
+    });
+    gui.open_host(21, Some("prox1"), "dev.example.daemon", "audit");
+    gui.until("the plugin is told", |g| g.plugins.ended(21).is_some());
+    let (end, why) = gui.plugins.ended(21).unwrap();
+    assert_eq!(end, ChannelEnd::Refused);
+    let why = why.unwrap();
+    // The picker's words for a refused `ssh` (the connector's error text
+    // for that dial), as one sentence.
+    assert!(why.contains("PermissionDenied"), "{why:?}");
+    assert!(why.ends_with('.'), "{why:?}");
+    let args = std::fs::read_to_string(gui.ssh_dir.join("args")).unwrap();
+    let words: Vec<&str> = args.lines().collect();
+    let at = words
+        .iter()
+        .position(|w| *w == "--")
+        .unwrap_or_else(|| panic!("no -- before the alias: {words:?}"));
+    assert_eq!(words[at + 1], "prox1", "{words:?}");
+    assert_eq!(
+        &words[words.len() - 2..],
+        ["sessiond", "--stdio"],
+        "the bridge's words: {words:?}"
+    );
+    gui.until("the connection's thread left", |g| {
+        g.connector.host_connections() == 0
+    });
+
+    // The program is missing on the host.
+    gui.open_host(22, Some("bare1"), "dev.example.daemon", "audit");
+    gui.until("the plugin is told", |g| g.plugins.ended(22).is_some());
+    assert_eq!(
+        gui.plugins.ended(22).unwrap().1.as_deref(),
+        Some(
+            format!(
+                "bare1 has no {} session service.",
+                crabitty_brand::PRODUCT_NAME
+            )
+            .as_str()
+        )
+    );
+
+    // `ssh`'s questions go to the windows: the channel's thread pointed
+    // the askpass broker at this process's windows before it dialled.
+    let before = gui.waker.count();
+    std::thread::spawn(|| {
+        // Never answered: the test ends first (a question waits 300 s).
+        let _ = crabitty_core::instance::askpass_ask(
+            "Password:",
+            crabitty_core::instance::AskpassKind::Text { secret: true },
+        );
+    });
+    eventually("the window was woken for the question", || {
+        gui.waker.count() > before
+    });
+    let _ = std::fs::remove_dir_all(&dir);
 }
