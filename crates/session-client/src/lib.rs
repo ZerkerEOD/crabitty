@@ -32,11 +32,12 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use crabitty_core::Waker;
-use crabitty_session_proto::ids::SessionId;
+use crabitty_session_proto::ids::{Instance, PaneId, SessionId};
 use crabitty_session_proto::intent::Launch;
 use crabitty_session_proto::msg::{
     Area, AttachParams, ClientKind, ControlMsg, SessionInfo, SessionTarget,
 };
+use crabitty_session_proto::overview::TreeSession;
 use crabitty_session_proto::sharing::ShareSocket;
 use crabitty_session_proto::{Message, features, text};
 use crabitty_session_transport::{Transport, TransportError};
@@ -163,6 +164,51 @@ impl HelloOptions {
         }
     }
 }
+
+/// What [`Connection::tree`] found.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum TreeAnswer {
+    /// The daemon's tree (feature `OVERVIEW`): every session the
+    /// connection may list with its tabs, panes and parked panes, and
+    /// whether parts were left out to fit. Every string is cleaned.
+    Tree(Vec<TreeSession>, bool),
+    /// A daemon without the overview: its session list, as
+    /// [`Connection::list`] gives it.
+    Flat(Vec<SessionInfo>),
+}
+
+/// The answer to [`Connection::peek`]: the visible screens of one pane, as
+/// a snapshot container for [`mirror::preview_terminal`].
+#[derive(Clone, PartialEq, Eq)]
+pub struct Peeked {
+    /// The pane.
+    pub pane: PaneId,
+    /// Its instance now.
+    pub instance: Instance,
+    /// Its columns.
+    pub cols: u16,
+    /// Its rows.
+    pub rows: u16,
+    /// The container (at most
+    /// [`crabitty_session_proto::overview::PEEK_CONTAINER_MAX`] bytes).
+    pub container: Vec<u8>,
+}
+
+impl std::fmt::Debug for Peeked {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // The screen may hold anything a program printed.
+        f.debug_struct("Peeked")
+            .field("pane", &self.pane)
+            .field("instance", &self.instance)
+            .field("cols", &self.cols)
+            .field("rows", &self.rows)
+            .field("container", &self.container.len())
+            .finish()
+    }
+}
+
+/// Why [`Connection::peek`] cannot ask a daemon without the overview.
+pub const NO_PREVIEW: &str = "the background session service is older and shows no preview";
 
 /// A control-only request of spec 6.4 (a [`ControlMsg`] request variant).
 pub type ControlRequest = ControlMsg;
@@ -304,6 +350,8 @@ pub struct Connection {
     /// The reader of a connection that carries plugin channels without an
     /// attachment (mobile spec 18.1); `None` until the first one opens.
     pump: Option<phase7::Pump>,
+    /// The call number of the last `PanePeek`.
+    peek_call: u32,
 }
 
 impl std::fmt::Debug for Connection {
@@ -357,6 +405,7 @@ impl Connection {
             unpaired: false,
             notices: Vec::new(),
             pump: None,
+            peek_call: 0,
         })
     }
 
@@ -434,6 +483,90 @@ impl Connection {
             _ => Err(ClientError::Protocol(
                 crabitty_session_proto::ProtoError::Malformed("reply"),
             )),
+        }
+    }
+
+    /// The tree of the sessions this connection may list, with their tabs,
+    /// panes and parked panes (`TreeRequest`, feature `OVERVIEW`); from a
+    /// daemon without the overview, its flat list (`ListSessions`).
+    /// `dormant` includes dormant sessions (a daemon gives a connection
+    /// from another account none). Works before an attachment, as
+    /// [`Connection::list`] does. Every string is cleaned of control and
+    /// bidirectional characters.
+    ///
+    /// # Errors
+    /// The daemon's `Error` ([`ClientError::Daemon`]: `Limited` over its
+    /// rate of 2 a second), or what [`Connection::control`] returns.
+    pub fn tree(&mut self, dormant: bool) -> Result<TreeAnswer, ClientError> {
+        if self.server.features & features::OVERVIEW == 0 {
+            return self.list(dormant).map(TreeAnswer::Flat);
+        }
+        match self.control(ControlMsg::TreeRequest { dormant })? {
+            ControlMsg::SessionTree {
+                mut sessions,
+                truncated,
+            } => {
+                for s in &mut sessions {
+                    s.sanitize();
+                }
+                Ok(TreeAnswer::Tree(sessions, truncated))
+            }
+            _ => Err(ClientError::Protocol(
+                crabitty_session_proto::ProtoError::Malformed("reply"),
+            )),
+        }
+    }
+
+    /// The visible screens of `pane` of `session`, without attaching
+    /// (`PanePeek`, feature `OVERVIEW`); [`mirror::preview_terminal`]
+    /// turns the container into a terminal to show. Works before an
+    /// attachment.
+    ///
+    /// # Errors
+    /// [`ClientError::Unsupported`] with [`NO_PREVIEW`] from a daemon
+    /// without the overview (nothing is sent); the daemon's `Error`
+    /// ([`ClientError::Daemon`]: `NotFound` for a pane or session this
+    /// connection may not see, `Limited` over 10 a second, `Limit` for a
+    /// screen too large to send); a protocol error for an answer about
+    /// another call or pane.
+    pub fn peek(&mut self, session: SessionId, pane: PaneId) -> Result<Peeked, ClientError> {
+        if self.server.features & features::OVERVIEW == 0 {
+            return Err(ClientError::Unsupported(NO_PREVIEW));
+        }
+        self.peek_call = self.peek_call.wrapping_add(1);
+        let call = self.peek_call;
+        let mut answer = self.control(ControlMsg::PanePeek {
+            call,
+            session,
+            pane,
+        })?;
+        // The late answer of an earlier peek that timed out here is not
+        // this call's: it is skipped.
+        let deadline = Instant::now() + self.opts.timing.request;
+        while matches!(answer, ControlMsg::PanePeeked { call: got, .. } if got != call) {
+            answer = self.await_reply(|m| matches!(m, ControlMsg::PanePeeked { .. }), deadline)?;
+        }
+        match answer {
+            ControlMsg::PanePeeked {
+                call: got,
+                pane: shown,
+                instance,
+                cols,
+                rows,
+                container,
+            } if got == call && shown == pane => Ok(Peeked {
+                pane,
+                instance,
+                cols,
+                rows,
+                container,
+            }),
+            _ => {
+                let e = crabitty_session_proto::ProtoError::Malformed("a peek of another pane");
+                // A reply nobody here asked about breaks the protocol.
+                self.wire.violation(&e);
+                Err(ClientError::Protocol(e))
+            }
         }
     }
 
@@ -519,6 +652,16 @@ impl Connection {
         deadline: Instant,
     ) -> Result<ControlMsg, ClientError> {
         self.wire.control(c);
+        self.await_reply(expect, deadline)
+    }
+
+    /// Waits until `deadline` for the reply `expect` accepts, as
+    /// [`Connection::exchange`] does after sending.
+    fn await_reply(
+        &mut self,
+        expect: fn(&ControlMsg) -> bool,
+        deadline: Instant,
+    ) -> Result<ControlMsg, ClientError> {
         loop {
             let m = self.next(deadline)?;
             let Message::Control(m) = m else { continue };
@@ -762,6 +905,8 @@ pub(crate) fn reply_of(c: &ControlMsg) -> Option<fn(&ControlMsg) -> bool> {
         C::TmuxPane { .. } => |m| matches!(m, C::TmuxPaneIs { .. }),
         C::WhereAmI => |m| matches!(m, C::Here { .. } | C::Nowhere),
         C::SharingStatusRequest => |m| matches!(m, C::SharingStatus { .. }),
+        C::TreeRequest { .. } => |m| matches!(m, C::SessionTree { .. }),
+        C::PanePeek { .. } => |m| matches!(m, C::PanePeeked { .. }),
         C::DetachClients { .. }
         | C::KillSession { .. }
         | C::KillIdleSession { .. }
@@ -840,6 +985,8 @@ fn is_reply(m: &ControlMsg) -> bool {
             | C::Here { .. }
             | C::Nowhere
             | C::SharingStatus { .. }
+            | C::SessionTree { .. }
+            | C::PanePeeked { .. }
             | C::Done
             | C::Attached { .. }
             // Phase 6.
