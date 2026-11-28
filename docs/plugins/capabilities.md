@@ -51,10 +51,15 @@ may appear more than once; scopes are merged. At most 64 capabilities, 512 bytes
 `terminal.record` also covers `terminal2.set-recording` (switch a pane's recording on or off, as
 the user's "record this pane" does; a repeated request changes nothing) and the
 `recording-resized` events; `terminal.commands` also covers `command-started`. `terminal.info`
-also covers `capture.run-info` (what this process run is). `channels3.open-host` (API 1.3: a
+also covers `capture.run-info` (what this process run is). `terminal.commands` also covers
+the capture events `begin`, `elevated` and `end` (API 1.3, `capture-guest.on-capture-events`):
+a plugin that holds it, subscribes to `commands` and exports `capture-guest` is told when a
+command starts (where it ran, the titles, the pane's profile and the account that owns the
+pane), when it is seen running with other rights, and when it ends (with its end mark, when
+the next command started without one, or with its pane). `channels3.open-host` (API 1.3: a
 channel to the local session daemon or to a host by its ssh alias, without attaching a session)
 needs the same `[[channel]]` declaration as `channels.open` and no capability. In this version
-the API 1.3 functions check their capability or declaration and then answer `unsupported`: the
+the other API 1.3 functions check their capability or declaration and then answer `unsupported`: the
 types and names are fixed, the behaviour comes later. Hooks, served
 channels and notification channel kinds need no capability but a manifest declaration
 ([manifest](manifest.md)); in the session daemon, `ui.*` (except `ui.notify`, delivered as a
