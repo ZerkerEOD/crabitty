@@ -4,11 +4,12 @@
 //! arguments. `capture.run-info` answers who and where this process is;
 //! `channels3.open-host` opens a channel to a host in the window process
 //! (remote-sessions spec 29; in the session daemon it answers
-//! `unsupported`) and `channels3.close-detail` says why one closed; the
-//! others answer `unsupported` until they are built. The same answers
-//! reach components (through the `Host` traits) and service plugins
-//! (through [`dispatch`]). `capture-guest` is delivered by the workers
-//! (`guest_ext::deliver_ext`); `views-guest` is not called yet.
+//! `unsupported`) and `channels3.close-detail` says why one closed;
+//! `capture.set-capture` answers `unsupported` until it is built. Views
+//! pass their checks here and are carried on by [`crate::view_calls`].
+//! The same answers reach components (through the `Host` traits) and
+//! service plugins (through [`dispatch`]). `capture-guest` is delivered by
+//! the workers (`guest_ext::deliver_ext`).
 //!
 //! Later work replaces the `unsupported` answers; the checks before them
 //! stay.
@@ -25,8 +26,6 @@ use crate::ctx::PluginCtx;
 type Error = types::Error;
 type R<T> = Result<T, Error>;
 
-/// What `views.*` answers until views are built.
-pub const VIEWS_UNSUPPORTED: &str = "views are not available in this version yet";
 /// What `capture.*` answers until capture is built.
 pub const CAPTURE_UNSUPPORTED: &str =
     "capture of command output is not available in this version yet";
@@ -53,10 +52,21 @@ impl PluginCtx {
         }
     }
 
-    /// `views.open-view`, `views.close-view`, `views.invalidate`.
-    pub(crate) fn view_call(&mut self) -> R<()> {
+    /// The checks of `views.open-view`, `views.close-view` and
+    /// `views.invalidate` before the rest of each
+    /// ([`crate::view_calls`]): the grant, the view declared in the
+    /// manifest, a host with a user interface (the session daemon answers
+    /// `unsupported`).
+    pub(crate) fn view_call(&mut self, view: &str) -> R<()> {
         self.need_1_3(Capability::UiView)?;
-        Err(Error::Unsupported(VIEWS_UNSUPPORTED.into()))
+        if self.shared.manifest.view(view).is_none() {
+            self.shared.env.tally.denied(&self.shared.id, "ui.view");
+            return Err(Error::Denied(format!(
+                "the view {:?} is not declared in the manifest's [[views]]",
+                crate::sanitize::line(view, 64)
+            )));
+        }
+        self.no_ui()
     }
 
     /// `capture.run-info`: the same for every instance of every plugin of
@@ -162,19 +172,19 @@ impl PluginCtx {
 impl views::Host for PluginCtx {
     fn open_view(
         &mut self,
-        _view: String,
-        _window: Option<types::WindowId>,
-        _start: views::ViewStart,
+        view: String,
+        window: Option<types::WindowId>,
+        start: views::ViewStart,
     ) -> R<()> {
-        self.view_call()
+        crate::view_calls::open(self, view, window, crate::view_calls::start_of_wit(start))
     }
 
-    fn close_view(&mut self, _view: String) -> R<()> {
-        self.view_call()
+    fn close_view(&mut self, view: String) -> R<()> {
+        crate::view_calls::close(self, view)
     }
 
-    fn invalidate(&mut self, _view: String, _source: Option<String>) -> R<()> {
-        self.view_call()
+    fn invalidate(&mut self, view: String, source: Option<String>) -> R<()> {
+        crate::view_calls::invalidate(self, view, source)
     }
 }
 
@@ -251,9 +261,15 @@ pub fn dispatch(c: &mut PluginCtx, name: &str, args: &[u8]) -> Option<Response> 
     use rc::names as cn;
     use rv::names as vn;
     Some(match name {
-        vn::OPEN_VIEW => run(name, args, |_: rv::OpenViewArgs| c.view_call()),
-        vn::CLOSE_VIEW => run(name, args, |_: rv::CloseViewArgs| c.view_call()),
-        vn::INVALIDATE => run(name, args, |_: rv::InvalidateArgs| c.view_call()),
+        vn::OPEN_VIEW => run(name, args, |(v, w, s): rv::OpenViewArgs| {
+            crate::view_calls::open(c, v, w, crate::view_calls::start_of_rpc(s))
+        }),
+        vn::CLOSE_VIEW => run(name, args, |(v,): rv::CloseViewArgs| {
+            crate::view_calls::close(c, v)
+        }),
+        vn::INVALIDATE => run(name, args, |(v, s): rv::InvalidateArgs| {
+            crate::view_calls::invalidate(c, v, s)
+        }),
         cn::RUN_INFO => run(name, args, |()| c.capture_run_info()),
         cn::SET_CAPTURE => run(name, args, |_: rc::SetCaptureArgs| c.capture_set()),
         cn::OPEN_HOST => run(name, args, |(h, p, n): rc::OpenHostArgs| {
@@ -371,19 +387,6 @@ mod tests {
         let mut c = ctx(
             TrustLevel::Bundled,
             &["ui.view", "terminal.info", "terminal.capture"],
-        );
-        unsupported(
-            c.open_view(
-                "v".into(),
-                Some(1),
-                views::ViewStart::Timeline(("s".into(), None)),
-            ),
-            VIEWS_UNSUPPORTED,
-        );
-        unsupported(c.close_view("v".into()), VIEWS_UNSUPPORTED);
-        unsupported(
-            c.invalidate("v".into(), Some("s".into())),
-            VIEWS_UNSUPPORTED,
         );
         let info = c.run_info().expect("run-info answers with the grant");
         assert_eq!(info.run.len(), 16, "{}", info.run);
@@ -604,7 +607,12 @@ mod tests {
     fn capture_is_refused_to_a_plugin_that_is_not_bundled() {
         let mut c = ctx(TrustLevel::Trusted, &["terminal.capture", "ui.view"]);
         denied(c.capture_set());
-        unsupported(c.view_call(), VIEWS_UNSUPPORTED);
+        // The grant is there; the view is not declared.
+        denied(c.view_call("v"));
+        assert!(matches!(
+            c.shared.grants.check(&Capability::UiView),
+            Check::Granted
+        ));
     }
 
     /// Services get the same answers through the RPC names; a malformed
@@ -617,27 +625,8 @@ mod tests {
             &["ui.view", "terminal.info", "terminal.capture"],
             HostMode::Headless,
         );
+        // The view functions: `remote_tests::service_dispatch_serves_the_view_functions`.
         let answers = [
-            (
-                rv::names::OPEN_VIEW,
-                (
-                    "v".to_owned(),
-                    None::<u64>,
-                    rv::ViewStart::Search("q".into()),
-                )
-                    .to_bytes(),
-                VIEWS_UNSUPPORTED,
-            ),
-            (
-                rv::names::CLOSE_VIEW,
-                ("v".to_owned(),).to_bytes(),
-                VIEWS_UNSUPPORTED,
-            ),
-            (
-                rv::names::INVALIDATE,
-                ("v".to_owned(), None::<String>).to_bytes(),
-                VIEWS_UNSUPPORTED,
-            ),
             (
                 rc::names::SET_CAPTURE,
                 (
@@ -688,7 +677,7 @@ mod tests {
         };
         assert_eq!(bytes, None::<String>.to_bytes());
         served.push(rc::names::CLOSE_DETAIL);
-        for n in rv::names::HOST.iter().chain(rc::names::HOST) {
+        for n in rc::names::HOST {
             assert!(served.contains(n), "{n} not tested");
         }
         assert!(matches!(

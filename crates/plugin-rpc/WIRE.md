@@ -359,15 +359,18 @@ to 4 changes and `protocol` stays 1 (section 8). The Rust shapes are `plugin_rpc
 | `capture-guest.on-capture-events` | host | `events: list<capture-event>` | (none) | `request-on-capture-events`, `response-unit` |
 
 The host-called functions are optional exports: a service that does not implement one answers
-status 1 (`failed`), and the host treats that as "not provided" (a view without answers shows
-nothing; capture events are not delivered). The channel `channels3.open-host` answers is used
+status 1 (`failed`), and the host treats that as "not provided" (a view's request is answered
+with a sentence saying the plugin does not answer it; capture events are not delivered). The channel `channels3.open-host` answers is used
 with `channels.send`, `channels.close` and `channels-guest.on-channel` exactly as one from
 `channels.open`; `channels3.close-detail` then gives, once, the sentence that says why such a
 channel closed or could not be opened (`none` when there is none, or for a channel the plugin did
-not open). In the terminal window `channels3.open-host` opens the channel; in the session daemon
-it answers `error.unsupported`. Hosts of this version answer the other plugin-called functions
-of views and capture, once the grant is checked (`denied` without it), with
-`error.unsupported` until they are built.
+not open). In the terminal window `channels3.open-host` opens the channel (a host by its ssh
+alias only for plugins that come with the terminal); in the session daemon it answers
+`error.unsupported`. Hosts of this version answer the three view functions `ok` once the grant and
+the view's `[[views]]` declaration are checked (`denied` without either); the session daemon
+answers them `error.unsupported`. `capture.run-info` answers what this process run is;
+`capture.set-capture` answers, once the grant is checked (`denied` without it),
+`error.unsupported` until capture of output is built.
 
 Types (case indices from 0 in declaration order):
 

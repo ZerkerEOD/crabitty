@@ -580,6 +580,11 @@ impl DaemonPlugins {
                 | PluginRequest::ClosePrompt { .. }
                 | PluginRequest::ShowPanel(_)
                 | PluginRequest::ClosePanel { .. }
+                // Views answer `unsupported` in the daemon: never made.
+                | PluginRequest::OpenView { .. }
+                | PluginRequest::CloseView { .. }
+                | PluginRequest::InvalidateView { .. }
+                | PluginRequest::ViewAnswer { .. }
                 | PluginRequest::Focus(_)
                 | PluginRequest::SetClipboard(_) => {}
             }

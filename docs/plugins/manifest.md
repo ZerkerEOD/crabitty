@@ -153,7 +153,10 @@ Declares a status-bar segment the plugin fills with `ui.set-status` (empty until
 API 1.3. A view is a tab of a terminal window that the terminal draws from the plugin's answers:
 search, then one source's timeline of commands, then one command's details
 (`views.open-view`; the plugin answers through `views-guest`). A manifest with a view must list
-the capability `ui.view`. In this version `views.open-view` answers `unsupported`.
+the capability `ui.view`. Each declared view is listed in the command palette under its title;
+choosing it starts the plugin (`onView:<id>`) and opens the view. In this version no window shows
+a view in a tab yet: opening one shows a banner saying the view is not available on this platform
+yet. In the session daemon the view calls answer `unsupported`.
 
 | Field | Rules |
 |---|---|

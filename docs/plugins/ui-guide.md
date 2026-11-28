@@ -22,8 +22,13 @@ asynchronously, as UI events (`on_ui` / `OnUI`).
 A view is drawn by the terminal itself, in the window's terminal style: search, then one source's
 timeline of commands with their stored output, then one command's details, with Back. Output bytes
 a plugin gives are replayed in a terminal with nothing connected, so only their text and colours
-show (no title, clipboard, links, bell or answers to queries). In this version `views.open-view`
-answers `unsupported`; the answer types are fixed in `views.wit`.
+show (no title, clipboard, links, bell or answers to queries). The terminal asks; the plugin
+answers each call within its call deadline, and is started for it when it is not running. A
+plugin that does not export `views-guest` gets a sentence saying so in its view instead of
+answers. `views.invalidate` is limited to 4 calls a second per view; more are joined into one, so
+the last change always arrives. In this version no window shows a view in a tab yet: opening one
+shows a banner saying the view is not available on this platform yet. In the session daemon the
+view calls answer `unsupported`.
 
 ## Notifications
 

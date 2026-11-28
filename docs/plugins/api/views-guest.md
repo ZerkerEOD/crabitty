@@ -223,6 +223,7 @@ timeline: func(view: string, source: string, anchor: option<string>, direction: 
 
 A page of `source`'s timeline. `anchor` `none`: the newest blocks.
 `around`: blocks on both sides of the anchor, the anchor included.
+A page's blocks are oldest first, whatever direction was asked.
 
 ### `details`
 

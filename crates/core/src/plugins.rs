@@ -150,6 +150,23 @@ pub trait PluginBridge: Send {
         let _ = event;
     }
 
+    /// A window asks a plugin's view (plugin API 1.3, spec 25.2): `id` is
+    /// unique in the process. `Some` is the answer given at once; `None`
+    /// means it arrives later as [`PluginRequest::ViewAnswer`] with the same
+    /// `id`. A [`ViewRequest::Closed`](crate::views::ViewRequest::Closed)
+    /// is a notification and never answered. Default: "not available", at
+    /// once.
+    fn view_request(
+        &self,
+        plugin: &str,
+        view: &str,
+        id: u64,
+        request: crate::views::ViewRequest,
+    ) -> Option<crate::views::ViewAnswer> {
+        let _ = (plugin, view, id);
+        view_failure(&request, VIEWS_NOT_HERE)
+    }
+
     /// The grants file changed in this process (the plugins page revoked
     /// or granted something): the host re-reads it now; a running plugin
     /// whose grants changed restarts with the new set (spec 7.2). Changes
@@ -1158,6 +1175,49 @@ pub enum PluginRequest {
         /// Panel id.
         panel: String,
     },
+    /// Open a plugin's declared view as a tab, or bring its tab to the
+    /// front (plugin API 1.3).
+    OpenView {
+        /// Plugin.
+        plugin: String,
+        /// View id (declared in the manifest).
+        view: String,
+        /// The tab's title: the manifest's.
+        title: String,
+        /// The window named by the plugin (else the focused one).
+        window: Option<WindowId>,
+        /// Where the view starts.
+        start: crate::views::ViewStart,
+    },
+    /// Close a view's tabs.
+    CloseView {
+        /// Plugin.
+        plugin: String,
+        /// View id.
+        view: String,
+    },
+    /// What a view shows changed: its tabs ask again (`source` `None`:
+    /// everything, else what shows that source).
+    InvalidateView {
+        /// Plugin.
+        plugin: String,
+        /// View id.
+        view: String,
+        /// The source that changed.
+        source: Option<String>,
+    },
+    /// The plugin's answer to [`PluginBridge::view_request`] `id`, as the
+    /// plugin gave it: the window's `crate::views` clamps and cleans it.
+    ViewAnswer {
+        /// Plugin.
+        plugin: String,
+        /// View id.
+        view: String,
+        /// The request's id.
+        id: u64,
+        /// The answer.
+        answer: crate::views::ViewAnswer,
+    },
     /// Ask for a file (answered with [`UiEvent::FileChosen`]).
     ChooseFile {
         /// Plugin.
@@ -1215,6 +1275,56 @@ pub enum PluginRequest {
         /// What happened, plain text.
         message: String,
     },
+}
+
+/// The action of the palette entry that opens a plugin's view:
+/// `plugin_view.open:<plugin id>/<view id>`. A namespaced id of two words,
+/// which no plugin action has (a plugin id has at least three parts).
+pub const OPEN_VIEW_ACTION: &str = "plugin_view.open";
+
+/// The answer a bridge without views gives ([`PluginBridge::view_request`]).
+pub const VIEWS_NOT_HERE: &str = "Views are not available here.";
+
+/// The palette entry that opens view `view` of `plugin` (titled `title`,
+/// found by the plugin's name too). `None` when the ids do not fit an
+/// action argument.
+#[must_use]
+pub fn view_palette_entry(plugin: &str, name: &str, view: &str, title: &str) -> Option<Entry> {
+    let action = ActionRef::parse(&format!("{OPEN_VIEW_ACTION}:{plugin}/{view}")).ok()?;
+    let mut e = Entry::new(action, title.to_owned(), crate::action::Category::Plugin);
+    e.keywords = name.to_owned().into();
+    Some(e)
+}
+
+/// The plugin and view a [`view_palette_entry`]'s action opens.
+#[must_use]
+pub fn view_action_target(action: &ActionRef) -> Option<(&str, &str)> {
+    if action.id() != OPEN_VIEW_ACTION {
+        return None;
+    }
+    action
+        .arg()?
+        .split_once('/')
+        .filter(|(p, v)| !p.is_empty() && !v.is_empty())
+}
+
+/// The answer that fails `request` with the sentence `why`; `None` for
+/// [`ViewRequest::Closed`](crate::views::ViewRequest::Closed), which is
+/// never answered.
+#[must_use]
+pub fn view_failure(
+    request: &crate::views::ViewRequest,
+    why: &str,
+) -> Option<crate::views::ViewAnswer> {
+    use crate::views::{ViewAnswer as A, ViewRequest as R};
+    let e = why.to_owned();
+    Some(match request {
+        R::Search { .. } => A::Hits(Err(e)),
+        R::Timeline { .. } => A::Page(Err(e)),
+        R::Details { .. } => A::Details(Err(e)),
+        R::Action { .. } => A::Done(Err(e)),
+        R::Closed => return None,
+    })
 }
 
 /// A panel (a native window per platform, rendered from this model like

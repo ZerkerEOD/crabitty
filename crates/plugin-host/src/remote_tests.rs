@@ -583,6 +583,176 @@ fn ui_interfaces_answer_unsupported_in_the_daemon() {
     ));
 }
 
+// ------------------------------------------------------------- views (1.3)
+
+const VIEWS: &str = "[[views]]\nid = \"history\"\ntitle = \"Command History\"\n";
+
+/// Each view call: an undeclared view is refused even with the grant (the
+/// declaration needs the grant in the manifest, so there is no view
+/// without it); a declared one reaches the host thread with the
+/// instance's generation; ids are checked.
+#[test]
+fn views_need_ui_view_and_a_declared_view() {
+    use crate::bindings::plugin::crabitty::plugin::views::{Host as _, ViewStart};
+    use crate::view_calls::ViewMsg;
+    let mut f = fixture(HostMode::Gui, "", &[]);
+    denied(
+        f.ctx
+            .open_view("history".into(), None, ViewStart::Search(String::new())),
+    );
+    let mut f = fixture(HostMode::Gui, "", &["ui.view"]);
+    let r = f.ctx.close_view("history".into());
+    assert_r!(
+        r,
+        "Err(Error::Denied(\"the view \\\"history\\\" is not declared in the manifest's [[views]]\"))"
+    );
+    denied(f.ctx.invalidate("history".into(), None));
+    assert!(f.rx.try_recv().is_err(), "nothing reached the host thread");
+
+    let mut f = fixture(HostMode::Gui, VIEWS, &["ui.view"]);
+    f.ctx
+        .open_view(
+            "history".into(),
+            Some(4),
+            ViewStart::Timeline(("pane-7".into(), Some("b-1".into()))),
+        )
+        .unwrap();
+    f.ctx
+        .invalidate("history".into(), Some("pane-7".into()))
+        .unwrap();
+    f.ctx.close_view("history".into()).unwrap();
+    let got: Vec<String> = std::iter::from_fn(|| f.rx.try_recv().ok())
+        .map(|m| match m {
+            HostMsg::View(ViewMsg::Open {
+                plugin,
+                generation,
+                view,
+                window,
+                start,
+            }) => format!("open {plugin} {generation} {view} {window:?} {start:?}"),
+            HostMsg::View(ViewMsg::Invalidate {
+                view,
+                source,
+                generation,
+                ..
+            }) => format!("invalidate {generation} {view} {source:?}"),
+            HostMsg::View(ViewMsg::Close { view, .. }) => format!("close {view}"),
+            other => format!("{other:?}"),
+        })
+        .collect();
+    assert_eq!(
+        got,
+        [
+            "open dev.example.remote 1 history Some(4) Timeline(\"pane-7\", Some(\"b-1\"))",
+            "invalidate 1 history Some(\"pane-7\")",
+            "close history",
+        ]
+    );
+    // Ids and the start query are bounded.
+    let long = "x".repeat(257);
+    for r in [
+        f.ctx.open_view(
+            "history".into(),
+            None,
+            ViewStart::Timeline((long.clone(), None)),
+        ),
+        f.ctx.open_view(
+            "history".into(),
+            None,
+            ViewStart::Timeline(("s".into(), Some("a\nb".into()))),
+        ),
+        f.ctx
+            .open_view("history".into(), None, ViewStart::Search(long.repeat(2))),
+        f.ctx.invalidate("history".into(), Some(String::new())),
+    ] {
+        assert!(matches!(r, Err(Error::Invalid(_))), "{r:?}");
+    }
+    assert!(f.rx.try_recv().is_err());
+}
+
+#[test]
+fn views_answer_unsupported_in_the_daemon() {
+    use crate::bindings::plugin::crabitty::plugin::views::{Host as _, ViewStart};
+    let mut f = fixture(HostMode::Headless, VIEWS, &["ui.view"]);
+    let why =
+        "Err(Error::Unsupported(\"not available in the session daemon (no user interface)\"))";
+    assert_r!(
+        f.ctx
+            .open_view("history".into(), None, ViewStart::Search(String::new())),
+        why
+    );
+    assert_r!(f.ctx.close_view("history".into()), why);
+    assert_r!(f.ctx.invalidate("history".into(), None), why);
+    assert!(f.rx.try_recv().is_err());
+    // Still: the grant and the declaration are checked first.
+    let mut f = fixture(HostMode::Headless, "", &["ui.view"]);
+    denied(f.ctx.close_view("history".into()));
+}
+
+/// A service's view calls run through the same checks (RPC names of
+/// WIRE.md 5.6); a malformed argument fails the call.
+#[test]
+fn service_dispatch_serves_the_view_functions() {
+    use crabitty_plugin_rpc::api::WitError;
+    use crabitty_plugin_rpc::call::Response;
+    use crabitty_plugin_rpc::value::Value;
+    use crabitty_plugin_rpc::views as rv;
+    let mut f = fixture(HostMode::Gui, VIEWS, &["ui.view"]);
+    let calls = [
+        (
+            rv::names::OPEN_VIEW,
+            (
+                "history".to_owned(),
+                Some(2u64),
+                rv::ViewStart::Search("make".into()),
+            )
+                .to_bytes(),
+        ),
+        (
+            rv::names::INVALIDATE,
+            ("history".to_owned(), None::<String>).to_bytes(),
+        ),
+        (rv::names::CLOSE_VIEW, ("history".to_owned(),).to_bytes()),
+    ];
+    for (name, args) in &calls {
+        let Some(Response::Returned(b)) = crate::calls_1_3::dispatch(&mut f.ctx, name, args) else {
+            panic!("{name} not served")
+        };
+        assert_eq!(rv::ViewResult::from_bytes(&b), Ok(Ok(())), "{name}");
+    }
+    assert_eq!(
+        std::iter::from_fn(|| f.rx.try_recv().ok()).count(),
+        3,
+        "each reached the host thread"
+    );
+    for n in rv::names::HOST {
+        assert!(calls.iter().any(|(c, _)| c == n), "{n} not tested");
+    }
+    // An undeclared view, through the RPC: `denied`.
+    let Some(Response::Returned(b)) = crate::calls_1_3::dispatch(
+        &mut f.ctx,
+        rv::names::CLOSE_VIEW,
+        &("other".to_owned(),).to_bytes(),
+    ) else {
+        panic!("served")
+    };
+    assert!(matches!(
+        rv::ViewResult::from_bytes(&b),
+        Ok(Err(WitError::Denied(_)))
+    ));
+    assert!(matches!(
+        crate::calls_1_3::dispatch(&mut f.ctx, rv::names::OPEN_VIEW, &[0xff]),
+        Some(Response::Failed(_))
+    ));
+    // The guest names are the host's to call, never served to a plugin.
+    for n in rv::names::GUEST {
+        assert!(
+            crate::calls_1_3::dispatch(&mut f.ctx, n, &[]).is_none(),
+            "{n}"
+        );
+    }
+}
+
 #[test]
 fn the_tally_counts_high_risk_uses_and_every_refusal() {
     let t = crate::remote::Tally::default();

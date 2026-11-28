@@ -19,7 +19,7 @@ use crate::aot::{AotCache, AotError, AotKey};
 use crate::bindings::plugin::crabitty::plugin::{events as ev, ui};
 use crate::bindings::plugin::exports::crabitty::plugin::{
     capture_guest, channels_guest, events2_guest, guest, hooks_guest, links, notify_channel,
-    terminal2_guest, windows_guest,
+    terminal2_guest, views_guest, windows_guest,
 };
 use crate::ctx::PluginCtx;
 use crate::env::{PluginShared, lock};
@@ -79,6 +79,16 @@ pub enum Call {
         net: Box<crate::net::CallNet>,
         /// The answer.
         reply: Reply<Result<rr::Delivered, rr::DeliveryError>>,
+    },
+    /// `views-guest` (API 1.3): a window's request for one of the plugin's
+    /// views, answered with [`WorkerEvent::View`] instead of `Done`.
+    View {
+        /// View.
+        view: String,
+        /// The request's id.
+        id: u64,
+        /// What it asks.
+        request: crabitty_core::views::ViewRequest,
     },
 }
 
@@ -154,6 +164,13 @@ pub enum WorkerEvent {
     },
     /// The instance ended after `Stop` (with the saved state).
     Stopped(Option<Vec<u8>>),
+    /// A [`Call::View`] finished: its answer (`None` for `Closed`).
+    View {
+        /// The request's id.
+        id: u64,
+        /// The answer, as the plugin gave it.
+        answer: Option<crabitty_core::views::ViewAnswer>,
+    },
 }
 
 /// A linked component: ready to instantiate, with the indices of its
@@ -182,6 +199,7 @@ struct ExtIndices {
     windows: Option<windows_guest::GuestIndices>,
     /// API 1.3.
     capture: Option<capture_guest::GuestIndices>,
+    views: Option<views_guest::GuestIndices>,
 }
 
 /// The API 1.1 exports of one instance.
@@ -196,6 +214,7 @@ pub struct ExtExports {
     windows: Option<windows_guest::Guest>,
     /// API 1.3.
     capture: Option<capture_guest::Guest>,
+    views: Option<views_guest::Guest>,
 }
 
 impl ExtExports {
@@ -226,6 +245,7 @@ impl Linked {
             terminal2: terminal2_guest::GuestIndices::new(&pre).ok(),
             windows: windows_guest::GuestIndices::new(&pre).ok(),
             capture: capture_guest::GuestIndices::new(&pre).ok(),
+            views: views_guest::GuestIndices::new(&pre).ok(),
         };
         Ok(Self {
             pre,
@@ -290,6 +310,10 @@ impl Linked {
                 .and_then(|i| i.load(&mut *store, &instance).ok()),
             capture: x
                 .capture
+                .as_ref()
+                .and_then(|i| i.load(&mut *store, &instance).ok()),
+            views: x
+                .views
                 .as_ref()
                 .and_then(|i| i.load(&mut *store, &instance).ok()),
         };
@@ -580,11 +604,13 @@ fn run_call(inst: &mut Instance, call: &Call) -> Result<Option<String>, Failure>
             let r = inst.call("on-uri", timeout, move |s, _| l.call_on_uri(s, uri))?;
             Ok(r.err().map(|m| crate::sanitize::line(&m, 256)))
         }
-        // API 1.1 calls run through `guest_ext::run_ext`.
+        // API 1.1 calls run through `guest_ext::run_ext`, views through
+        // `view_calls::run`.
         Call::Hook(_)
         | Call::Channel(_)
         | Call::NotifyValidate { .. }
-        | Call::NotifyDeliver { .. } => Ok(None),
+        | Call::NotifyDeliver { .. }
+        | Call::View { .. } => Ok(None),
     }
 }
 
@@ -690,6 +716,17 @@ pub(crate) trait Guest {
     ) -> Result<bool, Failure> {
         let _ = batch;
         Ok(false)
+    }
+
+    /// `views-guest` (API 1.3): the answer to `request` for `view`;
+    /// `None` without the export, and for `Closed`.
+    fn view_call(
+        &mut self,
+        view: &str,
+        request: &crabitty_core::views::ViewRequest,
+    ) -> Result<Option<crabitty_core::views::ViewAnswer>, Failure> {
+        let _ = (view, request);
+        Ok(None)
     }
 
     /// `notify-channel.validate`; `None` without the export.
@@ -814,6 +851,21 @@ impl Guest for Instance {
         Ok(true)
     }
 
+    fn view_call(
+        &mut self,
+        view: &str,
+        request: &crabitty_core::views::ViewRequest,
+    ) -> Result<Option<crabitty_core::views::ViewAnswer>, Failure> {
+        let Some(g) = self.ext.views.clone() else {
+            return Ok(None);
+        };
+        let timeout = self.store.data().shared.limits.call_timeout;
+        let export = crate::view_calls::export_name(request);
+        self.call(export, timeout, move |s, _| {
+            crate::view_calls::component_call(&g, s, view, request)
+        })
+    }
+
     fn notify_validate(
         &mut self,
         kind: &str,
@@ -926,6 +978,16 @@ pub(crate) fn serve(
             },
         };
         let want_events = match msg {
+            Some(WorkerMsg::Call(Call::View { view, id, request })) => {
+                match crate::view_calls::run(shared, inst, &view, &request) {
+                    Ok(answer) => report(WorkerEvent::View { id, answer }),
+                    Err(f) => {
+                        report(WorkerEvent::Failed(f));
+                        return;
+                    }
+                }
+                due.is_some()
+            }
             Some(WorkerMsg::Call(call)) => {
                 let r = match &call {
                     Call::Hook(_)

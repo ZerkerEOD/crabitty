@@ -47,6 +47,7 @@ use crate::runtime::{Limits, Runtime};
 use crate::worker::{self, Call, PreCache, WorkerEvent, WorkerMsg};
 
 pub mod remote_loop;
+mod view_loop;
 mod window_loop;
 
 /// Calls queued while a plugin activates (spec 4.2).
@@ -349,6 +350,8 @@ pub enum HostMsg {
         /// `Call::NotifyValidate` or `Call::NotifyDeliver`.
         call: Call,
     },
+    /// Views (API 1.3): a plugin's call, or a window's request.
+    View(crate::view_calls::ViewMsg),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -551,6 +554,9 @@ pub struct HostLoop {
     /// API 1.1 state of the thread (channels, hook deadlines,
     /// recordings, the capability summary).
     pub(crate) remote: remote_loop::LoopRemote,
+    /// Views (API 1.3): open views, requests out and waiting, joined
+    /// invalidations.
+    views: view_loop::LoopViews,
 }
 
 /// The stored consents of plugin `id`, with when each was given (seconds
@@ -604,6 +610,7 @@ impl HostLoop {
             next_command_poll: Instant::now(),
             shutting_down: None,
             remote: remote_loop::LoopRemote::new(cfg.published.clone()),
+            views: view_loop::LoopViews::default(),
         };
         me.load_index(index);
         me
@@ -947,6 +954,7 @@ impl HostLoop {
         s.starting_shown = false;
         s.timers_in_flight.clear();
         self.timers.retain(|_, t| t.plugin != id);
+        self.views_end(&id, view_loop::End::Replaced);
         self.update_subscriptions();
         self.dirty = true;
     }
@@ -1155,6 +1163,7 @@ impl HostLoop {
             let _ = t.send(false);
         }
         self.timers.retain(|_, t| t.plugin != id);
+        self.views_end(id, view_loop::End::Stopped);
         self.update_subscriptions();
         self.dirty = true;
     }
@@ -1180,6 +1189,7 @@ impl HostLoop {
         };
         let message = self.slots[i].failed.clone().unwrap_or_default();
         let _ = suspended;
+        self.views_end(id, view_loop::End::Failed(&failure));
         self.teardown(id);
         self.env.requests.push(PluginRequest::Problem {
             plugin: id.to_owned(),
@@ -1235,6 +1245,11 @@ impl HostLoop {
     }
 
     fn run_action(&mut self, action: ActionRef, context: Invocation) {
+        if let Some((plugin, view)) = crabitty_core::plugins::view_action_target(&action) {
+            let (plugin, view) = (plugin.to_owned(), view.to_owned());
+            self.view_open_by_user(&plugin, &view, context);
+            return;
+        }
         let Some((plugin, name)) = crabitty_plugin_api::id::split_action(action.id()) else {
             return;
         };
@@ -1634,6 +1649,7 @@ impl HostLoop {
             }
             self.slots[i].status.clear();
             self.timers.retain(|_, t| t.plugin != id);
+            self.views_end(id, view_loop::End::SwitchedOff);
             self.update_subscriptions();
             self.check_availability();
         }
@@ -1689,6 +1705,7 @@ impl HostLoop {
                 }
                 self.dirty = true;
                 self.window_started(id);
+                self.views_pump(id);
             }
             WorkerEvent::Failed(f) => {
                 let stopping = self.slots[i].state == SlotState::Stopping;
@@ -1733,6 +1750,10 @@ impl HostLoop {
                 self.teardown(id);
                 self.after_stop(id);
             }
+            WorkerEvent::View {
+                id: request,
+                answer,
+            } => self.view_answered(id, request, answer),
         }
     }
 
@@ -1750,6 +1771,7 @@ impl HostLoop {
                 self.activate(id, reason, restored);
             }
         }
+        self.views_pump(id);
         if let Some(t) = &self.shutting_down
             && self
                 .slots
@@ -1862,6 +1884,7 @@ impl HostLoop {
                     && s.busy == 0
                     && now.saturating_duration_since(s.last_call) >= crate::activation::IDLE_UNLOAD
                     && s.shared.as_ref().is_some_and(|sh| !sh.pinned())
+                    && !self.views.pins(s.id())
             })
             .map(|s| s.id().to_owned())
             .collect();
@@ -2091,6 +2114,14 @@ impl HostLoop {
                     c.keybinds.push((k.clone(), r.clone()));
                 }
             }
+            for v in &s.manifest.views {
+                c.palette.extend(crabitty_core::plugins::view_palette_entry(
+                    id,
+                    &s.manifest.name,
+                    &v.id,
+                    &v.title,
+                ));
+            }
             for p in &s.entry.palette {
                 let text = match &p.argument {
                     Some(arg) => format!("{id}.{}:{arg}", p.action),
@@ -2304,6 +2335,9 @@ impl HostLoop {
         if let Some(r) = self.remote_wake() {
             t = t.min(r);
         }
+        if let Some(v) = self.views.next_due() {
+            t = t.min(v);
+        }
         t
     }
 
@@ -2358,6 +2392,7 @@ impl HostLoop {
             self.check_stamps();
         }
         self.remote_tick(now);
+        self.views_tick(now);
     }
 
     fn handle(&mut self, msg: HostMsg) -> bool {
@@ -2608,6 +2643,7 @@ impl HostLoop {
             }
             HostMsg::RecordingEnded { pane } => self.recording_ended(pane),
             HostMsg::Notify { kind, call } => self.notify(&kind, call),
+            HostMsg::View(m) => self.view_msg(m),
         }
         true
     }

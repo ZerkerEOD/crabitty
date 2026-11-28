@@ -23,9 +23,11 @@
 //!   every window. The first window to wake drains them and files each
 //!   under the window it is for: the window it names, else the window of
 //!   the pane it names, else the most recently focused window; other
-//!   windows are woken to take theirs.
+//!   windows are woken to take theirs. A view's answer goes to the window
+//!   that asked (by its process-unique id), a view's close and
+//!   invalidation to every window.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -42,6 +44,10 @@ use crate::session::{ChannelCloseCause, ChannelLink, ChannelUpdate, SessionConne
 /// Most requests waiting for one window (our choice; the host rate-limits
 /// UI calls far below this).
 const MAX_INBOX: usize = 1024;
+
+/// Most view requests whose answer is awaited, process-wide (our choice;
+/// the host answers each one, so this bounds only a host that stopped).
+const MAX_VIEW_ASKS: usize = 4096;
 
 /// The windows' wakers, shared with the waker the host holds.
 type Wakers = Arc<Mutex<HashMap<WindowId, Arc<dyn Waker>>>>;
@@ -108,6 +114,10 @@ struct State {
     focus: Vec<WindowId>,
     /// A factory for this process only (tests); else the global one.
     factory: Option<Arc<dyn BridgeFactory>>,
+    /// View requests awaiting an answer: the window that asked.
+    view_asks: BTreeMap<u64, WindowId>,
+    /// The last view request id given out.
+    view_seq: u64,
 }
 
 impl std::fmt::Debug for PluginRuntime {
@@ -159,6 +169,7 @@ impl ProcessState {
             let mut st = lock(&self.plugin_rt().state);
             st.inbox.remove(&id);
             st.focus.retain(|w| *w != id);
+            st.view_asks.retain(|_, w| *w != id);
         }
         self.plugin_rt().panes.remove_window(id);
     }
@@ -262,6 +273,26 @@ impl ProcessState {
         (epoch, self.with_plugin_bridge(|b| b.contributions()))
     }
 
+    /// A process-unique id for a view request of `window`; when `answered`
+    /// (every request but `Closed`), its answer is filed under `window`.
+    pub(crate) fn plugin_view_id(&self, window: WindowId, answered: bool) -> u64 {
+        let mut st = lock(&self.plugin_rt().state);
+        st.view_seq += 1;
+        let id = st.view_seq;
+        if answered {
+            if st.view_asks.len() >= MAX_VIEW_ASKS {
+                st.view_asks.pop_first();
+            }
+            st.view_asks.insert(id, window);
+        }
+        id
+    }
+
+    /// View request `id` was answered at once (no answer will be filed).
+    pub(crate) fn plugin_view_answered(&self, id: u64) {
+        lock(&self.plugin_rt().state).view_asks.remove(&id);
+    }
+
     /// The requests for `window`: drains the host, files every request
     /// under its window (see the module docs), wakes the other windows
     /// that got some, and returns this window's.
@@ -295,6 +326,25 @@ impl ProcessState {
                         | PluginRequest::Pick { window, .. }
                         | PluginRequest::OpenPane { window, .. } => pick(*window),
                         PluginRequest::ShowPanel(m) => pick(m.window),
+                        PluginRequest::OpenView { window, .. } => pick(*window),
+                        // The window that asked; none when it closed.
+                        PluginRequest::ViewAnswer { id, .. } => {
+                            match st.view_asks.remove(id).filter(|w| known.contains(w)) {
+                                Some(w) => w,
+                                None => continue,
+                            }
+                        }
+                        // Any window may show the view.
+                        PluginRequest::CloseView { .. } | PluginRequest::InvalidateView { .. } => {
+                            for w in known.iter().copied().filter(|w| *w != window) {
+                                let inbox = st.inbox.entry(w).or_default();
+                                if inbox.len() < MAX_INBOX {
+                                    inbox.push(r.clone());
+                                }
+                                wake.insert(w);
+                            }
+                            window
+                        }
                         PluginRequest::Focus(p) | PluginRequest::SendText { pane: p, .. } => {
                             pick(rt.panes.window_of(*p))
                         }

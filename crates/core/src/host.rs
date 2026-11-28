@@ -521,6 +521,12 @@ pub trait Host {
         let _ = (plugin, panel);
     }
 
+    /// Whether this shell shows plugin views as tabs of the window (plugin
+    /// API 1.3). Without them the core refuses a view with a banner.
+    fn view_tabs(&self) -> bool {
+        false
+    }
+
     /// Asks the user for a file on a plugin's behalf (the platform file
     /// dialog, titled with the plugin's name); answered with
     /// `TerminalWindow::plugin_ui_event(UiEvent::FileChosen | Cancelled)`.
