@@ -1089,13 +1089,17 @@ impl HostLoop {
     }
 
     /// Closes what an instance left open (panels, prompts, timers,
-    /// subscriptions) and forgets the instance.
+    /// subscriptions, status items) and forgets the instance.
     fn teardown(&mut self, id: &str) {
         let Some(i) = self.slot_idx(id) else { return };
         let s = &mut self.slots[i];
         s.worker = None;
         s.busy = 0;
         s.timers_in_flight.clear();
+        // Its items leave the tab bar with it (a stopped, failed or
+        // unloaded plugin shows nothing there).
+        s.status.clear();
+        s.status_pending.clear();
         if let Some(sh) = s.shared.take() {
             *lock(&sh.worker) = None;
             for p in lock(&sh.panels).drain() {
@@ -1728,6 +1732,11 @@ impl HostLoop {
     fn status(&mut self, id: &str, item: String, window: Option<u64>, status: Option<StatusValue>) {
         let now = Instant::now();
         let Some(s) = self.slot(id) else { return };
+        // An instance that has been torn down keeps its generation until
+        // the next one starts: what it sent after its end is dropped.
+        if s.shared.is_none() {
+            return;
+        }
         let lim = s
             .status_limit
             .entry(item.clone())
@@ -3203,6 +3212,42 @@ mod generation_tests {
         h.first_band_done = true;
         let c = published(&mut h);
         assert!(!detail_of(&c, "dev.example.both").startup_pending);
+    }
+
+    /// A plugin that stops, fails or is unloaded takes its status items
+    /// with it, and nothing its ended instance sends puts one back.
+    #[test]
+    fn status_items_go_when_a_plugin_stops() {
+        let (mut h, _worker, _sh) = host(Arc::new(Panes::default()));
+        h.handle(status(CURRENT));
+        assert_eq!(slot(&h).status.len(), 1);
+        let i = h.slot_idx(ID).unwrap();
+        h.slots[i].state = SlotState::Stopping;
+        h.handle(HostMsg::Worker {
+            plugin: ID.into(),
+            generation: CURRENT,
+            event: WorkerEvent::Stopped(None),
+        });
+        assert_eq!(slot(&h).state, SlotState::Idle);
+        assert!(slot(&h).status.is_empty(), "stopped");
+        // A late item of the same instance after its end.
+        h.handle(status(CURRENT));
+        h.flush_status(Instant::now() + Duration::from_secs(5));
+        assert!(slot(&h).status.is_empty(), "after its end");
+        assert!(
+            !published(&mut h).status.iter().any(|s| s.plugin == ID),
+            "nothing in the tab bar"
+        );
+
+        // A failure.
+        let (mut h, _worker, _sh) = host(Arc::new(Panes::default()));
+        h.handle(status(CURRENT));
+        h.handle(HostMsg::Worker {
+            plugin: ID.into(),
+            generation: CURRENT,
+            event: WorkerEvent::Failed(Failure::Trap("boom".into())),
+        });
+        assert!(slot(&h).status.is_empty(), "failed");
     }
 
     /// The host records when it has started the `idle` band.
