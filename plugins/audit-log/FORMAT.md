@@ -2,8 +2,10 @@
 
 The on-disk format of the bundled audit-log plugin. Written so that someone can build a verifier
 from this page alone. The Rust implementation is `src/record.rs` (writing and parsing),
-`src/chain.rs` (hashes and signatures), `src/folder.rs` (the data folder and its lock) and
-`src/verify.rs` (the checks below). Where the code and this page disagree, the code is a bug.
+`src/chain.rs` (hashes and signatures), `src/folder.rs` (the data folder and its lock),
+`src/verify.rs` (the checks below), and for stored command output `src/frames.rs`,
+`src/outstore.rs`, `src/okey.rs` and `src/redact_stream.rs` (section 9). Where the code and this
+page disagree, the code is a bug.
 
 Version 2 adds a lock, several chains in one folder, a link from a new chain to the log before
 it, and more fields about who ran a command and where its output is. Logs written in version 1
@@ -20,6 +22,9 @@ The plugin's data folder holds:
 | `log2/seg-<index>-<day>.jsonl` | the main version 2 chain |
 | `log2@<run>/seg-<index>-<day>.jsonl`, `log2@<run>/LOCK` | the chain of a second instance that could not take the lock (`<run>`: 16 lower-case hex digits) |
 | `recordings/*.cast` | session recordings, asciicast v2 (section 7). Not chained. |
+| `out/out-<index>-<day>.bin` | stored command output of the main chain: frames (section 9). Not chained; the records that name the frames are. |
+| `out/spool/<run>-<pane>-<capture>.part` | the output of a command that is still running (section 9.4) |
+| `out@<run>/…` | the same for a secondary instance's chain `log2@<run>` |
 
 `<index>`: 10 decimal digits, from 0, one more per segment. `<day>`: the UTC date the segment
 was opened, `YYYYMMDD`. A **chain** is the segments of one folder in index order; each chain has
@@ -86,10 +91,10 @@ digits); a type with `?` may also be `null`.
 |---|---|
 | `segment` | `index` (u64), `reason` (`start`, `size`, `day`, `recovered`: written again after a crash while the segment was being opened; then unsigned), `key`, `sig` (section 3.4) |
 | `checkpoint` | `reason` (`periodic`, `seal`, `shutdown`, `export`, `verify`), `records` (u64: records since the previous signed record, not counting either), `key`, `sig` |
-| `settings` | `command_text` (bool), `retention_days` (u64), `redact_patterns` (u64: how many user patterns are active; never the patterns), `recording_profiles` (u64), `recording_max_mb` (u64), `rejected_patterns` (u64) |
+| `settings` | `command_text` (bool), `retention_days` (u64), `redact_patterns` (u64: how many user patterns are active; never the patterns), `recording_profiles` (u64), `recording_max_mb` (u64), `rejected_patterns` (u64); version 2 adds the output settings in force: `output_capture` (bool), `output_command_kb`, `output_budget_mb`, `output_days` (u64), `output_fullscreen` (`marker` or `keep`), `output_unmarked`, `output_encrypt` (bool) |
 | `gap` | `reason` (string, section 4), `count` (u64?), `kinds` (list), `detail` (string) |
 | `key` | `previous` (hex?), `current` (hex?): the signing key changes from here on; `previous` is null when the chain was not signed before |
-| `retention` | `removed_through_seq` (u64), `removed_through_hash` (hash), `segments` (u64: removed by this pass), `days` (u64) |
+| `retention` | `removed_through_seq` (u64), `removed_through_hash` (hash), `segments` (u64: removed by this pass), `days` (u64); version 2 adds `log` (string?, section 6) |
 | `recording` | `event` (`start`, `stop`, `truncated`), `pane` (u64), `file` (string), `bytes` (u64) |
 
 ### 3.2 Kinds of version 2
@@ -105,13 +110,31 @@ digits); a type with `?` may also be `null`.
 | `output-retention` | `files` (u64), `through_file` (string), `bytes` (u64), `reason` (`budget` or `age`) |
 | `access` | `event` (`opened`, `closed`), `client` (u64), `peer` (string), `admin` (bool), `requests`, `bytes` (u64) |
 
-The **output fields**, in order: `out_state` (`stored`, `none`, `off`, `not-matched`, `lost`,
-`removed`), `out_frame` (string?), `out_hash` (hash?), `out_file` (string?), `out_offset`,
-`out_stored`, `out_bytes`, `out_cut`, `out_lost`, `out_fullscreen_ms` (u64?).
+The **output fields**, in order: `out_state` (string), `out_frame` (string?: the frame id,
+32 hex digits), `out_hash` (hash?), `out_file` (string?: the output file's name), `out_offset`
+(u64?: where the frame starts in it), `out_stored` (u64?: the frame's bytes in the file),
+`out_bytes` (u64?: what the program wrote, kept or not, as the terminal counted it), `out_cut`
+(u64?: bytes not kept in the middle), `out_lost` (u64?: bytes the terminal could not keep),
+`out_fullscreen_ms` (u64?: time a full-screen program ran), `out_redacted` (list: the rules
+that hid something in the output, each `<rule>:<count>`). `out_state`:
 
-The current writer fills `session`, `chain`, `pane`, `begin` and `command`, with `out_state`
-`off` (output is not stored by this version). The kinds `output`, `output-retention` and
-`access` are defined for later writers.
+- `stored`: the frame is in `out_file` at `out_offset` (section 9);
+- `none`: output was being stored and the command wrote nothing;
+- `off`: output was not stored (switched off, command text off, or the terminal cannot pass it
+  on);
+- `not-matched`: the audit log did not see the command start (it started while the command ran),
+  so its output was not attached;
+- `lost`: nothing could be kept (the terminal lost it, or writing failed: then a `write-failed`
+  gap with kinds `["output"]`);
+- `removed`: never written; what a reader reports when retention removed the frame's file.
+
+`out_hash` is SHA-256 over the 16 bytes of the frame id followed by the frame's events
+uncompressed and unencrypted (section 9.2), so the chain covers the output and an export with
+output can be checked; the id makes equal output hash differently.
+
+The current writer fills `session`, `chain`, `pane`, `begin`, `command`, `output` (slices of
+panes without shell integration), `output-retention` and `settings`. `access` is defined for a
+later writer.
 
 Where the facts come from. On a terminal whose plugin interface can say who and where it is
 (API 1.3), the terminal gives them: the `run` and the identity fields of `session` (the session
@@ -258,9 +281,9 @@ reported with its segment, line number (from 1), and `seq` when known.
    exported public key.
 6. **Start.** The first record either has `seq` 0 and the all-zero `prev`, or is a
    `segment` record and then: in directory mode the chain must contain a `retention` record
-   whose `removed_through_seq` is at least that `seq` − 1 and, when equal, whose
-   `removed_through_hash` equals that `prev` (`removed-segment` otherwise); in export mode
-   the start is accepted and reported.
+   (one without `log`, or with `log` null) whose `removed_through_seq` is at least that
+   `seq` − 1 and, when equal, whose `removed_through_hash` equals that `prev`
+   (`removed-segment` otherwise); in export mode the start is accepted and reported.
 7. **Anchor.** With an anchor, a record with the anchor's `seq` must exist and one such
    record must hash to it (`truncated` when the chain ends before it, `tampered` when none
    does).
@@ -301,8 +324,8 @@ Not detected from the files alone:
   not know: its signature is then not checked, and the chain is reported as not sealed with
   an unsigned tail (the anchor catches it).
 - **A secondary chain removed whole**: nothing links to it.
-- **The version 1 log removed whole**: the link check reports it absent, which retention also
-  causes (section 6).
+- **The version 1 log removed whole** by hand: the link check reports it absent. When
+  retention removed it, the chain says so (section 6) and the link check reports when.
 - Anything written before the plugin saw it: the terminal side supplies command text,
   directories and exit codes, and a program can forge shell integration marks and the folder
   it reports.
@@ -312,8 +335,10 @@ Not detected from the files alone:
 For every version 2 chain whose `chain` record names a `previous` folder, the verifier reads
 that folder's last record by position (as in section 3.3) and compares it with
 `previous_seq` and `previous_hash`: **matches**, **differs** (the old log was changed after the
-link was written: a failure), or **absent** (the folder is gone or empty: reported, not a
-failure). A data folder verifies when every chain verifies and no link differs.
+link was written: a failure), **removed** (the folder is gone or empty and the chain holds a
+`retention` record whose `log` names it: reported with that record's time), or **absent** (the
+folder is gone or empty and nothing says why: reported, not a failure). A data folder verifies
+when every chain verifies and no link differs.
 
 ## 6. Retention
 
@@ -326,7 +351,21 @@ The holder of the lock applies retention to the sealed version 1 chain first, by
 with a version 1 `retention` record appended to its newest segment, which stays while any
 segment stays. When every segment of the version 1 chain is past the period, all of them are
 removed. Nothing is appended to a version 1 chain whose newest segment does not end in a
-complete, valid record. Then the main chain. A secondary instance trims only its own chain.
+complete, valid record. When every segment of the version 1 chain goes, the holder first appends
+to the main chain a version 2 `retention` record with `log` = `"log"`, `removed_through_seq` and
+`removed_through_hash` = the version 1 log's last record as the `chain` record names it (else as
+read before removing), `segments` and `days`, syncs it, then removes the segments. Then the main
+chain. A secondary instance trims only its own chain.
+
+**Output** (section 9) has its own limits: `output_budget_mb` (default 2048) and `output_days`
+(default 90). On every timer tick (30 s), after a new output file was started, and at start:
+while the instance's output folder (its files and its spool) holds more than the budget, or its
+oldest file's day is more than `output_days` days back, the writer appends an
+`output-retention` record (`files`: how many, `through_file`: the newest removed, `bytes`,
+`reason` `age` or `budget`), syncs it, then removes those whole files, oldest first. By budget
+it never removes the file new frames go to. The records that name removed frames stay and still
+verify; a reader reports their output `removed`, with the time of the `output-retention` record
+whose `through_file` is that file or a later one.
 
 ## 7. Recordings
 
@@ -346,3 +385,116 @@ signed record, after every gap record, at rotation, retention and shutdown, and 
 at the end of an event batch at most once per second; new and removed segment files are
 followed by a folder `fsync` on Unix. A crash can lose at most the records of the last
 second and leave one torn line, which the next start cuts off and records as `torn-record`.
+
+## 9. Stored command output
+
+On a terminal that can pass command output to plugins (API 1.3), with "Store command output"
+and "Log command text" on, the plugin stores what each command wrote between the shell's
+"command starts" and "command ends" marks, as the terminal kept it: the first and last part
+(half of `output_command_kb` each), the middle replaced by a `cut`; a full-screen program as a
+marker unless `output_fullscreen` is `keep`; panes without shell integration as slices (an
+`output` record each) when `output_unmarked` is on. The prompt and the echo of the command line
+are not stored.
+
+### 9.1 Redaction first
+
+Output is redacted before any byte of it reaches the disk, spool included. It is best effort:
+the rules (`src/redact.rs`, the same as for command lines, plus the user's patterns) recognise
+common secrets; a secret they do not recognise is stored, and rules written for command lines
+also fire on help pages that show options such as `--password X`.
+
+- Lines end at `\n` or `\r` outside escape sequences. Each line is matched as it reads on the
+  screen: escape sequences (CSI, OSC, DCS, SOS, PM, APC and the other `ESC` forms) and control
+  characters other than tab are skipped, invalid UTF-8 bytes read as U+FFFD. A match replaces
+  the bytes from its first character to its last, escape sequences inside included, by
+  `[REDACTED:<rule>]`; every other byte is stored as the program wrote it.
+- A line longer than 4 KiB of text (or 16 KiB with its escape sequences) is matched in windows
+  of 4 KiB that overlap by 512 bytes. A secret split across `\r` updates of a progress line,
+  drawn with cursor movement, or longer than a window may not be recognised.
+- A private key block (`-----BEGIN … PRIVATE KEY-----` to `-----END`) is replaced line by
+  line as a whole.
+- Clipboard writes (`OSC 52`) are dropped whole and counted as rule `clipboard`.
+- At a `cut` the line state starts again.
+- `out_redacted` lists each rule with how many markers it wrote.
+
+### 9.2 Events
+
+A frame holds one command's (or slice's) stored output as a sequence of events. Each event is
+a tag byte, a little-endian `u32` length of the value, then the value; all integers are
+little-endian:
+
+| Tag | Event | Value |
+|---|---|---|
+| 1 | `data` | `ms` (u32: milliseconds since the command started), then the redacted bytes (at most 65 536) |
+| 2 | `cut` | `skipped` (u64: bytes not kept here), then the colour state to apply after the cut (at most 256 bytes) |
+| 3 | `fullscreen` | `ms` (u64: how long a full-screen program ran), `bytes` (u64: how much it wrote) |
+| 4 | `resize` | `cols` (u16), `rows` (u16) |
+| 5 | `lost` | `bytes` (u64: output the terminal could not keep) |
+| 6 | `end` | one byte, 1 when the exit status is known, then the exit status (i32; 0 when not known) |
+
+The last event of a frame is `end`. A `cut` with an empty colour state and `skipped` > 0 just
+before `end` counts redacted output dropped over the per-command cap (2 × `output_command_kb`
+KiB + 64 KiB).
+
+### 9.3 Files and frames
+
+An output file starts with a 32-byte header: the 8 ASCII bytes `auditout`, the version byte 1,
+the id of the chain whose records name its frames (the `chain` record's `id`, 16 ASCII hex
+digits), and 7 zero bytes. Then frames, one after another:
+
+```
+u32 length (little-endian: the bytes after this field) | 16-byte frame id | flags | payload
+```
+
+`flags` bit 0: the payload is encrypted; the other bits are 0. The payload is the events
+compressed as one zstd frame (RFC 8878). Encrypted, it is that zstd frame sealed with
+ChaCha20-Poly1305 (RFC 8439) as `0x01 ‖ 12-byte nonce ‖ ciphertext ‖ 16-byte tag`, under the
+key `HKDF-SHA256(ikm = output key, salt = empty, info = "audit-log output frame v1" ‖ 0x00 ‖
+frame id)` (RFC 5869, 32 bytes), with associated data `"audit-log output v1" ‖ 0x00 ‖ chain id
+(16 ASCII) ‖ frame id`. Every frame has its own key. The output key is 32 random bytes kept in
+the system keyring (the plugin's entry `output-key-v1`); it never reaches a file. Without a
+keyring frames are written unencrypted. Losing the key makes the frames sealed with it
+unreadable; their records still verify.
+
+A file is closed before it would pass 64 MiB, and at a new UTC day. The writer appends a frame,
+syncs the file, and only then appends the record that names it. A crash in between leaves an
+**unnamed frame** that no record names: at the next start the writer cuts the newest output
+file back to the end of the last frame a record of the chain's two newest segments names
+(or to its header, when that record names an older file); otherwise unnamed frames go with
+their file under retention.
+
+### 9.4 The spool
+
+While a command runs its redacted output is appended, once per batch of events, to
+`out/spool/<run>-<pane>-<capture>.part` as chunks: `u32` length (the bytes after it), a flag
+byte (bit 0 sealed, bit 1 the first chunk), the payload. The first chunk is a JSON object that
+says what the command was (its `begin` fields, already redacted), or for a slice `run`, `pane`
+and `from`; the others are events (9.2). Sealed chunks use ChaCha20-Poly1305 under
+`HKDF-SHA256(output key, empty, "audit-log output spool v1" ‖ 0x00 ‖ file name)` with
+associated data `"audit-log output spool v1" ‖ 0x00 ‖ file name ‖ chunk number (u32)`. When the
+command ends the frame is written from the spool and the spool file removed. At the next start a
+spool file left by a crash becomes a frame of a `command` record (an `output` record for a
+slice) with `state` `interrupted`; a torn last chunk is dropped; a spool whose chunks cannot be
+opened (sealed, the key not in the keyring) is left for a later start.
+
+### 9.5 Reading
+
+Everything read back is untrusted. A reader (`frames::read_frame`) refuses: a file without the
+header; a record's `out_offset` before the header or `out_stored` out of bounds; a frame whose
+length differs from `out_stored` or whose id differs from `out_frame`; flags other than bit 0;
+a payload that does not open; a zstd frame with a window over 8 MiB, trailing bytes, or more
+than 48 MiB (or more than 32 768 times its own size plus 1 MiB) of events; more than 1 048 576
+events, an event larger than 65 552 bytes, or an unknown tag; and events whose `out_hash` does
+not match. A missing file is `removed`. A frame that cannot be opened reads as stored but not
+readable: its key is not in the keyring.
+
+### 9.6 Export with output
+
+"Export with output" writes one line `{"audit_export":2,"chain":<folder>,"frames":<n>,
+"cut":<bool>}`, then the chain's lines exactly as a plain export (section 1), then one line per
+frame its records name: `{"frame":"<id>","hash":"<out_hash>","data_b64":"<base64 (RFC 4648,
+padded) of the events, decrypted and uncompressed>"}`. The whole file is at most 64 MiB; frames
+that do not fit, or that cannot be read, are left out and `cut` is true. `audit-log verify` of
+such a file verifies the chain lines in export mode and checks every frame line: a record of
+the export names the frame, its `out_hash` equals the line's `hash`, and SHA-256 of the frame
+id and the decoded bytes equals it. The file holds the output unencrypted.
