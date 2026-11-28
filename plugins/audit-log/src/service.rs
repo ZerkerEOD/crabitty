@@ -613,6 +613,89 @@ pub fn folder_summary_at(f: &FolderReport, local: &LocalTime) -> String {
     t
 }
 
+/// Output retention of an ended secondary's folder `out_dir` (named
+/// `name`): its files by age and budget, then spool files older than the
+/// days (a crash nobody recovers); each pass named in an
+/// `output-retention` record of the primary's chain first. The folder
+/// goes when nothing is left in it.
+fn trim_ended_output(
+    rec: &mut Recorder,
+    out_dir: &std::path::Path,
+    name: &str,
+    s: &Settings,
+    now_ms: u64,
+) {
+    let spool_dir = out_dir.join(outstore::SPOOL);
+    let (Ok(files), spool) = (
+        DirStore::open_existing(out_dir),
+        DirStore::open_existing(&spool_dir),
+    ) else {
+        return;
+    };
+    let spool_box: Box<dyn Store> = match spool {
+        Ok(sp) => Box::new(sp),
+        Err(_) => Box::new(crate::store::MemStore::new()),
+    };
+    let Ok(mut st) = OutStore::open(Box::new(files), spool_box, "0000000000000000") else {
+        return;
+    };
+    let budget = s.output_budget_mb.saturating_mul(1 << 20);
+    for _ in 0..8 {
+        let Ok(Some(plan)) = st.plan(budget, s.output_days, now_ms) else {
+            break;
+        };
+        let Some(through) = plan.files.last().cloned() else {
+            break;
+        };
+        let b = record::body2::output_retention(
+            plan.files.len() as u64,
+            &through,
+            plan.bytes,
+            plan.reason,
+            Some(name),
+        );
+        if rec.record_synced(&b).is_err() || st.remove(&plan.files).is_err() {
+            return;
+        }
+    }
+    // Spool files a crash of that instance left, past the days.
+    let max_age = Duration::from_millis(s.output_days.saturating_mul(clock::DAY_MS));
+    let now = std::time::UNIX_EPOCH + Duration::from_millis(now_ms);
+    let old: Vec<(std::path::PathBuf, u64)> = std::fs::read_dir(&spool_dir)
+        .map(|rd| {
+            rd.flatten()
+                .filter_map(|e| {
+                    let m = e.metadata().ok()?;
+                    let age = now.duration_since(m.modified().ok()?).ok()?;
+                    (m.is_file() && age > max_age).then(|| (e.path(), m.len()))
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    if let Some((last, _)) = old.last() {
+        let b = record::body2::output_retention(
+            old.len() as u64,
+            &last
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default(),
+            old.iter().map(|o| o.1).sum(),
+            "age",
+            Some(&format!("{name}/{}", outstore::SPOOL)),
+        );
+        if rec.record_synced(&b).is_ok() {
+            for (p, _) in &old {
+                let _ = std::fs::remove_file(p);
+            }
+        }
+    }
+    // Nothing left: the folder goes (a folder that is not empty stays).
+    if outstore::files(st.files_store()).is_ok_and(|f| f.is_empty()) {
+        let _ = std::fs::remove_dir(&spool_dir);
+        let _ = std::fs::remove_dir(out_dir);
+    }
+}
+
 /// The service.
 pub struct Service {
     data: PathBuf,
@@ -1026,6 +1109,7 @@ impl Service {
         self.rec = Some(rec);
         self.asked_capture = None;
         self.apply_capture(host);
+        self.trim_secondaries(now);
         let bits =
             wit::kinds::PANES | wit::kinds::COMMANDS | wit::kinds::RECORDING | wit::kinds::SETTINGS;
         if let Err(e) = call_result::<(), H>(host, "events.subscribe", &wit::subscribe(bits)) {
@@ -1179,6 +1263,46 @@ impl Service {
         }
         if let Some(rec) = &mut self.rec {
             rec.set_capture_active(active);
+        }
+    }
+
+    /// The primary's pass over secondary instances that have ended (their
+    /// chain folder's lock can be taken): their output folder follows the
+    /// output age and budget, their chain the log age (whole, once its
+    /// newest segment is past the days, as nothing is appended to it any
+    /// more). Each removal is named in a record of this chain, synced,
+    /// before the files go. A folder whose writer lives is never touched.
+    pub fn trim_secondaries(&mut self, now_ms: u64) {
+        if self.instance != Instance::Primary {
+            return;
+        }
+        let Some(rec) = &mut self.rec else { return };
+        let Ok(ended) = folder::ended_secondaries(&self.data, &self.chain) else {
+            return;
+        };
+        let s = rec.settings().clone();
+        for (name, lock) in ended {
+            let run = name.trim_start_matches("log2@");
+            let out_name = format!("{}@{run}", outstore::OUT);
+            let out_dir = self.data.join(&out_name);
+            if out_dir.is_dir() {
+                trim_ended_output(rec, &out_dir, &out_name, &s, now_ms);
+            }
+            let dir = self.data.join(&name);
+            if let Ok(st) = DirStore::open_existing(&dir)
+                && crate::log::sealed_all_expired(&st, s.retention_days, now_ms).unwrap_or(false)
+            {
+                let n = crate::log::segments(&st).map_or(0, |v| v.len() as u64);
+                let (seq, hash) = crate::log::last_record(&st)
+                    .ok()
+                    .flatten()
+                    .map_or((0, chain::hex(&[0; 32])), |(r, h)| (r.seq, chain::hex(&h)));
+                let b = record::body2::retention(seq, &hash, n, s.retention_days, Some(&name));
+                if rec.record_synced(&b).is_ok() {
+                    let _ = folder::remove_chain_folder(&dir);
+                }
+            }
+            drop(lock);
         }
     }
 
@@ -1817,12 +1941,15 @@ impl Service {
                 }
                 match frames::read_plain(store.files_store(), &f, rec.output_key()) {
                     Ok(plain) => {
-                        // Hex and base64 only: nothing to escape.
+                        // Hex and base64 only: nothing to escape. The
+                        // blind lets a reader without the key check the
+                        // output against the chain.
                         let line = format!(
-                            "{{\"frame\":\"{}\",\"hash\":\"{}\",\"data_b64\":\"{}\"}}",
+                            "{{\"frame\":\"{}\",\"hash\":\"{}\",\"blind_b64\":\"{}\",\"data_b64\":\"{}\"}}",
                             f.frame,
                             f.hash,
-                            frames::b64::encode(&plain)
+                            frames::b64::encode(&plain.blind),
+                            frames::b64::encode(&plain.events)
                         );
                         if size + line.len() + 1 > MAX_EXPORT {
                             left += 1;
@@ -2139,6 +2266,7 @@ impl Service {
                 }
                 self.retry_signing(host);
                 self.retry_output_key(host);
+                self.trim_secondaries(SystemClock::default().now_ms());
                 if self.rec.as_ref().is_some_and(|r| r.output_status().failed) != failed {
                     self.status(host);
                 }

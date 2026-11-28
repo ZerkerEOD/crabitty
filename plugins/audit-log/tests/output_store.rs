@@ -329,7 +329,7 @@ fn budget_eviction_writes_output_retention_and_keeps_the_chain_verifying() {
         Err(ReadError::Removed { at: None })
     ));
     assert_eq!(
-        outstore::removed_on(&rig.log, &first.file).unwrap(),
+        outstore::removed_on(&rig.log, None, &first.file).unwrap(),
         Some(ret[0].t)
     );
     // The newest output still reads, and the chain verifies.
@@ -806,6 +806,14 @@ fn export_with_output_verifies() {
     let rep = verify::verify_path(&file, &Options::default()).unwrap();
     assert!(!rep.ok(), "{rep}");
     assert_eq!(rep.frames.as_ref().map(|f| f.bad_count), Some(1));
+    // The right data with another blind fails too.
+    let blind = j["blind_b64"].as_str().unwrap();
+    let mut other = frames::b64::decode(blind, 32).unwrap();
+    other[0] ^= 1;
+    let reblinded = line.replace(blind, &frames::b64::encode(&other));
+    std::fs::write(&file, text.replace(line, &reblinded)).unwrap();
+    let rep = verify::verify_path(&file, &Options::default()).unwrap();
+    assert_eq!(rep.frames.as_ref().map(|f| f.bad_count), Some(1), "{rep}");
     svc.handle(&mut h, "guest.deactivate", &[]);
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -861,5 +869,172 @@ fn the_sealed_log_going_is_on_the_chain() {
         text.contains("was removed on 17 Nov 2026 after the time set for keeping logs"),
         "{text}"
     );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_hash_without_the_blind_confirms_nothing() {
+    let rig = Rig::new();
+    let mut r = rig.recorder(Settings::default(), None);
+    command(&mut r, 1, b"1234\n");
+    command(&mut r, 2, b"1234\n");
+    let c = rig.kind("command");
+    let (a, b) = (FrameRef::of(&c[0]).unwrap(), FrameRef::of(&c[1]).unwrap());
+    assert_ne!(a.hash, b.hash, "the same output hashes differently");
+    // A guess of the events with the frame id alone confirms nothing.
+    let plain = frames::read_plain(&rig.files, &a, None).unwrap();
+    let id = frames::parse_id(&a.frame).unwrap();
+    let guess = sha2_of(&id, &plain.events);
+    assert_ne!(frames::hex(&guess), a.hash);
+    assert_eq!(
+        frames::hex(&frames::out_hash(&id, &plain.blind, &plain.events)),
+        a.hash
+    );
+    // The frame rebuilt with another blind does not verify.
+    let mut blind = plain.blind;
+    blind[0] ^= 1;
+    let mut payload = blind.to_vec();
+    payload.extend_from_slice(&plain.events);
+    let mut file = frames::file_header("0123456789abcdef").to_vec();
+    let offset = file.len() as u64;
+    file.extend(frames::encode_frame(
+        &id,
+        0,
+        &frames::compress_events(&payload),
+    ));
+    let other = MemStore::new();
+    other.put(&a.file, file.clone());
+    let forged = FrameRef {
+        offset,
+        stored: file.len() as u64 - offset,
+        ..a.clone()
+    };
+    assert!(matches!(
+        frames::read_frame(&other, &forged, None),
+        Err(ReadError::Damaged(_))
+    ));
+}
+
+fn sha2_of(id: &[u8; 16], events: &[u8]) -> [u8; 32] {
+    // SHA-256(id ‖ events), the hash without a blind.
+    let mut b = id.to_vec();
+    b.extend_from_slice(events);
+    crabitty_plugin_audit_log::chain::hash(&b)
+}
+
+#[test]
+fn a_spool_nobody_can_open_ends_as_lost() {
+    let rig = Rig::new();
+    let mut r = rig.recorder(Settings::default(), Some(key()));
+    r.on_capture(&[begin(3, 1, "cat secrets"), data(3, 1, b"sealed lines\n")]);
+    assert!(!rig.spool.list().unwrap().is_empty());
+    drop(r);
+    // Restarted without the key: nothing of the spool can be opened.
+    let _r = rig.recorder(Settings::default(), None);
+    assert!(rig.spool.list().unwrap().is_empty(), "the spool goes");
+    let c = last_command(&rig);
+    assert_eq!(c.str("state"), Some("interrupted"));
+    assert_eq!(c.str("out_state"), Some("lost"));
+    assert_eq!(
+        crabitty_plugin_audit_log::describe::output_line(&c).as_deref(),
+        Some("Not stored: the output could not be kept or saved")
+    );
+    // A damaged spool likewise.
+    let rig = Rig::new();
+    let mut r = rig.recorder(Settings::default(), None);
+    r.on_capture(&[begin(4, 1, "x"), data(4, 1, b"y\n")]);
+    drop(r);
+    for n in rig.spool.list().unwrap() {
+        rig.spool.put(&n, vec![0xff; 9]);
+    }
+    let _r = rig.recorder(Settings::default(), None);
+    assert!(rig.spool.list().unwrap().is_empty());
+    assert_eq!(last_command(&rig).str("out_state"), Some("lost"));
+}
+
+fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as u64
+}
+
+#[test]
+fn an_ended_secondarys_output_and_log_age_out() {
+    let dir = temp_dir("out-ended");
+    let mut h1 = host13(false);
+    let mut h2 = host13(false);
+    let mut a = Service::new(&dir);
+    let mut b = Service::new(&dir);
+    a.handle(&mut h1, "guest.activate", &activation());
+    b.handle(&mut h2, "guest.activate", &activation());
+    send(
+        &mut b,
+        &mut h2,
+        vec![begin(1, 1, "b"), data(1, 1, b"from b\n"), end(1, 7)],
+    );
+    b.handle(&mut h2, "guest.deactivate", &[]);
+    let (log_b, out_b) = (
+        dir.join(format!("log2@{RUN}")),
+        dir.join(format!("out@{RUN}")),
+    );
+    // Ended but young: kept.
+    a.trim_secondaries(now_ms());
+    assert!(log_b.is_dir() && out_b.is_dir());
+    // Past both ages: gone, each removal named in the main chain first.
+    a.trim_secondaries(now_ms() + 100 * DAY_MS);
+    assert!(!log_b.exists() && !out_b.exists());
+    let main = chain_records(&dir.join("log2"));
+    let ret = main
+        .iter()
+        .find(|r| r.kind == "retention" && r.str("log").is_some())
+        .expect("the chain's removal is recorded");
+    assert_eq!(ret.str("log"), Some(format!("log2@{RUN}").as_str()));
+    let out = main
+        .iter()
+        .find(|r| r.kind == "output-retention")
+        .expect("the output's removal is recorded");
+    assert_eq!(out.str("folder"), Some(format!("out@{RUN}").as_str()));
+    assert_eq!(out.str("reason"), Some("age"));
+    a.handle(&mut h1, "guest.deactivate", &[]);
+    let rep = verify::verify_path(&dir, &Options::default()).unwrap();
+    assert!(rep.ok(), "{rep}");
+    assert!(rep.links.is_empty(), "the main chain's link is not touched");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_live_secondary_is_left_alone() {
+    let dir = temp_dir("out-live");
+    let mut h1 = host13(false);
+    let mut h2 = host13(false);
+    let mut a = Service::new(&dir);
+    let mut b = Service::new(&dir);
+    a.handle(&mut h1, "guest.activate", &activation());
+    b.handle(&mut h2, "guest.activate", &activation());
+    send(
+        &mut b,
+        &mut h2,
+        vec![begin(1, 1, "b"), data(1, 1, b"from b\n"), end(1, 7)],
+    );
+    a.trim_secondaries(now_ms() + 100 * DAY_MS);
+    assert!(dir.join(format!("log2@{RUN}")).is_dir());
+    assert!(dir.join(format!("out@{RUN}")).is_dir());
+    let main = chain_records(&dir.join("log2"));
+    assert!(
+        !main
+            .iter()
+            .any(|r| r.str("log").is_some() || r.str("folder").is_some()),
+        "nothing about it in the main chain"
+    );
+    // It keeps writing.
+    send(
+        &mut b,
+        &mut h2,
+        vec![begin(2, 1, "b2"), data(2, 1, b"more\n"), end(2, 5)],
+    );
+    assert_eq!(b.recorder().unwrap().stats.commands, 2);
+    a.handle(&mut h1, "guest.deactivate", &[]);
+    b.handle(&mut h2, "guest.deactivate", &[]);
     let _ = std::fs::remove_dir_all(&dir);
 }

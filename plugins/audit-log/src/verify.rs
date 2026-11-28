@@ -848,7 +848,17 @@ impl State<'_> {
         }
         match r.kind.as_str() {
             "key" => self.pending_key = r.str("current").and_then(chain::unhex::<32>),
-            "retention" if r.str("log").is_some() => self.report.previous_removed = Some(r.t),
+            "retention"
+                if r.str("log").is_some()
+                    && r.str("log")
+                        == self
+                            .report
+                            .chain
+                            .as_ref()
+                            .and_then(|c| c.previous.as_deref()) =>
+            {
+                self.report.previous_removed = Some(r.t);
+            }
             "gap" => {
                 *self
                     .report
@@ -1404,6 +1414,9 @@ pub fn verify_export_with_output(data: &[u8], opts: &Options) -> FolderReport {
         };
         let get = |k: &str| j.get(k).and_then(serde_json::Value::as_str).unwrap_or("");
         let (id, hash, data) = (get("frame"), get("hash"), get("data_b64"));
+        let blind: Option<[u8; crate::frames::BLIND]> =
+            crate::frames::b64::decode(get("blind_b64"), crate::frames::BLIND)
+                .and_then(|b| b.try_into().ok());
         let Some(idb) = crate::frames::parse_id(id) else {
             bad(&mut check, "(a frame line without a valid frame id)".into());
             continue;
@@ -1426,7 +1439,14 @@ pub fn verify_export_with_output(data: &[u8], opts: &Options) -> FolderReport {
             bad(&mut check, format!("{id}: its data is not valid base64"));
             continue;
         };
-        if crate::frames::hex(&crate::frames::out_hash(&idb, &plain)) != *rh {
+        let Some(blind) = blind else {
+            bad(
+                &mut check,
+                format!("{id}: its blind is missing or not 32 bytes"),
+            );
+            continue;
+        };
+        if crate::frames::hex(&crate::frames::out_hash(&idb, &blind, &plain)) != *rh {
             bad(
                 &mut check,
                 format!("{id}: its output does not match its record's out_hash"),

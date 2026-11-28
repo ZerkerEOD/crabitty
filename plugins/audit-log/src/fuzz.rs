@@ -133,7 +133,7 @@ pub fn frames(data: &[u8]) {
         let Ok((raw, n)) = frames::parse_frame(rest) else {
             break;
         };
-        let hash = frames::hex(&frames::out_hash(&raw.id, &[]));
+        let hash = frames::hex(&frames::out_hash(&raw.id, &[0; frames::BLIND], &[]));
         let f = FrameRef {
             file: name.into(),
             offset: at as u64,

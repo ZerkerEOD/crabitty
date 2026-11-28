@@ -298,12 +298,48 @@ pub fn new_id() -> std::io::Result<[u8; ID_LEN]> {
     Ok(id)
 }
 
-/// `out_hash`: SHA-256 of the frame id followed by the plain events.
-pub fn out_hash(id: &[u8; ID_LEN], plain: &[u8]) -> [u8; 32] {
+/// Bytes of a frame's blind.
+pub const BLIND: usize = 32;
+
+/// 32 random bytes for a frame's blind.
+pub fn new_blind() -> std::io::Result<[u8; BLIND]> {
+    let mut b = [0u8; BLIND];
+    getrandom::getrandom(&mut b).map_err(|e| std::io::Error::other(e.to_string()))?;
+    Ok(b)
+}
+
+/// `out_hash`: SHA-256 of the frame id, the frame's blind and the plain
+/// events. The blind is secret (inside the seal when the frame is sealed;
+/// never in the record), so the hash in the log confirms no guess of the
+/// output to someone without the frame.
+pub fn out_hash(id: &[u8; ID_LEN], blind: &[u8; BLIND], events: &[u8]) -> [u8; 32] {
     let mut h = Sha256::new();
     h.update(id);
-    h.update(plain);
+    h.update(blind);
+    h.update(events);
     h.finalize().into()
+}
+
+/// A frame's plain payload: its blind, then its events.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Plain {
+    /// The blind (32 random bytes).
+    pub blind: [u8; BLIND],
+    /// The events.
+    pub events: Vec<u8>,
+}
+
+impl Plain {
+    /// Splits a decompressed payload: the first 32 bytes are the blind.
+    pub fn split(mut p: Vec<u8>) -> Result<Self, ReadError> {
+        if p.len() < BLIND {
+            return Err(damaged("the output is shorter than its blind"));
+        }
+        let mut blind = [0u8; BLIND];
+        blind.copy_from_slice(&p[..BLIND]);
+        p.drain(..BLIND);
+        Ok(Self { blind, events: p })
+    }
 }
 
 /// Lower-case hex.
@@ -419,16 +455,21 @@ pub fn encode_frame(id: &[u8; ID_LEN], flags: u8, payload: &[u8]) -> Vec<u8> {
     f
 }
 
-/// Builds a frame from plain events: (frame bytes, `out_hash`). Sealed
-/// with a key derived for the frame when `key` is given.
+/// Builds a frame from plain events: (frame bytes, `out_hash`). A new
+/// blind goes in front of the events, inside the compression (and the
+/// seal); sealed with a key derived for the frame when `key` is given.
 pub fn build_frame(
     id: &[u8; ID_LEN],
-    plain: &[u8],
+    events: &[u8],
     chain_id: &str,
     key: Option<&OutputKey>,
 ) -> std::io::Result<(Vec<u8>, [u8; 32])> {
-    let hash = out_hash(id, plain);
-    let z = compress_events(plain);
+    let blind = new_blind()?;
+    let hash = out_hash(id, &blind, events);
+    let mut plain = Vec::with_capacity(BLIND + events.len());
+    plain.extend_from_slice(&blind);
+    plain.extend_from_slice(events);
+    let z = compress_events(&plain);
     let (flags, payload) = match key {
         Some(k) => {
             let sealed = k.seal_frame(id, &frame_aad(chain_id, id), &z);
@@ -566,16 +607,16 @@ pub fn load(
 }
 
 /// Reads the output a record names and checks it against the record's
-/// hash: the plain events (an export writes them).
+/// hash: the blind and the plain events (an export writes both).
 pub fn read_plain(
     files: &dyn crate::store::Store,
     f: &FrameRef,
     key: Option<&OutputKey>,
-) -> Result<Vec<u8>, ReadError> {
+) -> Result<Plain, ReadError> {
     let (raw, chain_id) = load(files, f)?;
     let z = open_payload(&raw, &chain_id, key)?;
-    let plain = decompress_events(&z)?;
-    if hex(&out_hash(&raw.id, &plain)) != f.hash {
+    let plain = Plain::split(decompress_events(&z)?)?;
+    if hex(&out_hash(&raw.id, &plain.blind, &plain.events)) != f.hash {
         return Err(damaged("the output does not match the record's hash"));
     }
     Ok(plain)
@@ -588,7 +629,7 @@ pub fn read_frame(
     f: &FrameRef,
     key: Option<&OutputKey>,
 ) -> Result<Vec<OutEvent>, ReadError> {
-    decode_events(&read_plain(files, f, key)?)
+    decode_events(&read_plain(files, f, key)?.events)
 }
 
 /// Reads the output a record names up to `budget` bytes of `data`: the
@@ -606,6 +647,7 @@ pub fn read_frame_limited(
     let mut src = z.as_slice();
     let mut buf: Vec<u8> = Vec::new();
     let mut all: Vec<u8> = Vec::new();
+    let mut blind: Option<[u8; BLIND]> = None;
     let mut events = Vec::new();
     let mut data = 0usize;
     let mut produced = 0usize;
@@ -624,7 +666,19 @@ pub fn read_frame_limited(
                 return Err(damaged("the output is larger than allowed"));
             }
             buf.extend_from_slice(&chunk[..n]);
-            all.extend_from_slice(&chunk[..n]);
+            if blind.is_none() {
+                // The blind comes first.
+                if buf.len() < BLIND {
+                    continue;
+                }
+                let mut b = [0u8; BLIND];
+                b.copy_from_slice(&buf[..BLIND]);
+                blind = Some(b);
+                buf.drain(..BLIND);
+                all.extend_from_slice(&buf);
+            } else {
+                all.extend_from_slice(&chunk[..n]);
+            }
             let mut at = 0;
             while let Some((e, k)) = decode_one(&buf[at..])? {
                 if let OutEvent::Data { bytes, .. } = &e {
@@ -645,7 +699,10 @@ pub fn read_frame_limited(
     if !src.is_empty() || !buf.is_empty() {
         return Err(damaged("the output ends in the middle of an event"));
     }
-    if hex(&out_hash(&raw.id, &all)) != f.hash {
+    let Some(blind) = blind else {
+        return Err(damaged("the output is shorter than its blind"));
+    };
+    if hex(&out_hash(&raw.id, &blind, &all)) != f.hash {
         return Err(damaged("the output does not match the record's hash"));
     }
     Ok((events, false))
