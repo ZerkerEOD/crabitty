@@ -11,8 +11,11 @@ use crate::chain::{self, Signer};
 /// Keychain entry of the signing key: `ed25519:<64 hex digits of the
 /// seed>`.
 pub const KEY_NAME: &str = "signing-key-v1";
-/// Keychain entry of the latest checkpoint: `<seq>:<hash>`.
+/// Keychain entry of the version 1 log's latest checkpoint:
+/// `<seq>:<hash>` (kept for checking the sealed `log/`).
 pub const ANCHOR_NAME: &str = "anchor-v1";
+/// Keychain entry of the main version 2 chain's latest checkpoint.
+pub const ANCHOR_V2_NAME: &str = "anchor-v2";
 
 /// A keychain scoped to this plugin.
 pub trait KeyStore {
@@ -96,17 +99,18 @@ pub fn load_or_create(ks: &mut dyn KeyStore) -> KeyState {
     }
 }
 
-/// Reads the stored anchor.
-pub fn load_anchor(ks: &mut dyn KeyStore) -> Option<(u64, chain::Hash)> {
-    ks.get(ANCHOR_NAME)
+/// Reads the anchor stored under `name`.
+pub fn load_anchor(ks: &mut dyn KeyStore, name: &str) -> Option<(u64, chain::Hash)> {
+    ks.get(name)
         .ok()
         .flatten()
         .and_then(|v| crate::verify::parse_anchor(&v))
 }
 
-/// Stores the anchor; failures are ignored (the keychain may be gone).
-pub fn store_anchor(ks: &mut dyn KeyStore, seq: u64, hash: &chain::Hash) {
-    let _ = ks.set(ANCHOR_NAME, &format!("{seq}:{}", chain::hex(hash)));
+/// Stores the anchor under `name`; failures are ignored (the keychain may
+/// be gone).
+pub fn store_anchor(ks: &mut dyn KeyStore, name: &str, seq: u64, hash: &chain::Hash) {
+    let _ = ks.set(name, &format!("{seq}:{}", chain::hex(hash)));
 }
 
 #[cfg(test)]
@@ -131,9 +135,10 @@ mod tests {
         ));
         ks.fail = Some("no secret service".into());
         assert!(matches!(load_or_create(&mut ks), KeyState::Unavailable(_)));
-        store_anchor(&mut ks, 1, &[0; 32]);
+        store_anchor(&mut ks, ANCHOR_V2_NAME, 1, &[0; 32]);
         ks.fail = None;
-        store_anchor(&mut ks, 5, &[1; 32]);
-        assert_eq!(load_anchor(&mut ks), Some((5, [1; 32])));
+        store_anchor(&mut ks, ANCHOR_V2_NAME, 5, &[1; 32]);
+        assert_eq!(load_anchor(&mut ks, ANCHOR_V2_NAME), Some((5, [1; 32])));
+        assert_eq!(load_anchor(&mut ks, ANCHOR_NAME), None);
     }
 }

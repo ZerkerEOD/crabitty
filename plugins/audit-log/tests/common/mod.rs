@@ -5,7 +5,7 @@
 use crabitty_plugin_audit_log::chain::Signer;
 use crabitty_plugin_audit_log::clock::{DAY_MS, ManualClock};
 use crabitty_plugin_audit_log::log::{AuditLog, LogConfig, segments};
-use crabitty_plugin_audit_log::record::body;
+use crabitty_plugin_audit_log::record::{self, Body, body, body2};
 use crabitty_plugin_audit_log::store::{MemStore, Store};
 use crabitty_plugin_audit_log::verify::{self, Mode, Options, Report};
 
@@ -43,6 +43,60 @@ pub fn small() -> LogConfig {
     }
 }
 
+/// Both format versions, for tests that run on each.
+pub const VERSIONS: [u64; 2] = [record::V1, record::V2];
+
+/// The default writer settings for a chain of version `v`.
+pub fn cfg_v(v: u64) -> LogConfig {
+    LogConfig {
+        version: v,
+        ..LogConfig::default()
+    }
+}
+
+/// [`small`] for a chain of version `v`.
+pub fn small_v(v: u64) -> LogConfig {
+    LogConfig {
+        version: v,
+        ..small()
+    }
+}
+
+/// A command record of version `v`.
+pub fn cmd_body(i: u64, v: u64) -> Body {
+    let c = command(i);
+    if v == record::V1 {
+        return body::command(&c);
+    }
+    let begin = body2::Begin {
+        run: "00000000000000aa".into(),
+        pane: c.pane,
+        tab: c.tab,
+        window: c.window,
+        cmd: i + 1,
+        command: c.command.clone(),
+        cwd: c.cwd.clone(),
+        started: c.started.unwrap_or(0),
+        ..Default::default()
+    };
+    let end = body2::End {
+        state: "finished".into(),
+        exit: c.exit,
+        finished: c.finished,
+        duration_ms: c.duration_ms,
+        ..Default::default()
+    };
+    body2::command(&begin, &end, &body2::OutRef::off())
+}
+
+/// The index of a named field of a parsed record.
+pub fn field(r: &record::Record, name: &str) -> usize {
+    r.fields
+        .iter()
+        .position(|(n, _)| n == name)
+        .expect("a field of the kind")
+}
+
 pub fn open(store: &MemStore, clock: &ManualClock, cfg: LogConfig, s: Option<Signer>) -> AuditLog {
     AuditLog::open(Box::new(store.clone()), Box::new(clock.clone()), cfg, s)
         .expect("open")
@@ -68,10 +122,10 @@ pub fn command(i: u64) -> body::Command {
 pub fn build(n: u64, cfg: LogConfig) -> (MemStore, ManualClock) {
     let store = MemStore::new();
     let clock = ManualClock::new(T0 + 1000);
-    let mut log = open(&store, &clock, cfg, Some(signer()));
+    let mut log = open(&store, &clock, cfg.clone(), Some(signer()));
     for i in 0..n {
         clock.advance(7);
-        log.append(&body::command(&command(i))).unwrap();
+        log.append(&cmd_body(i, cfg.version)).unwrap();
         if i % 9 == 0 {
             log.end_batch().unwrap();
         }
@@ -106,6 +160,89 @@ pub fn join(lines: &[Vec<u8>]) -> Vec<u8> {
     for l in lines {
         out.extend_from_slice(l);
         out.push(b'\n');
+    }
+    out
+}
+
+/// A host for the service in-process: a keyring that can be down, the
+/// default settings, and every call remembered.
+#[derive(Default)]
+pub struct FakeHost {
+    pub secrets: std::collections::BTreeMap<String, String>,
+    pub keyring_down: bool,
+    pub calls: Vec<(String, Vec<u8>)>,
+}
+
+impl FakeHost {
+    /// Whether a call to `name` had `needle` in its arguments.
+    pub fn called_with(&self, name: &str, needle: &str) -> bool {
+        self.calls
+            .iter()
+            .any(|(n, a)| n == name && a.windows(needle.len()).any(|w| w == needle.as_bytes()))
+    }
+}
+
+impl crabitty_plugin_audit_log::service::Host for FakeHost {
+    fn call(&mut self, name: &str, args: &[u8]) -> Result<Vec<u8>, String> {
+        use crabitty_plugin_rpc::api::WitError;
+        use crabitty_plugin_rpc::value::Value;
+        self.calls.push((name.to_owned(), args.to_vec()));
+        let down = || Err::<(), WitError>(WitError::Unsupported("no keyring".into())).to_bytes();
+        Ok(match name {
+            "secrets.get" | "secrets.set" if self.keyring_down => down(),
+            "secrets.get" => {
+                let n = String::from_bytes(args).map_err(|e| e.to_string())?;
+                Ok::<Option<String>, WitError>(self.secrets.get(&n).cloned()).to_bytes()
+            }
+            "secrets.set" => {
+                let (n, v) = <(String, String)>::from_bytes(args).map_err(|e| e.to_string())?;
+                self.secrets.insert(n, v);
+                Ok::<(), WitError>(()).to_bytes()
+            }
+            "settings.get-all" => {
+                let mut w = vec![0u8];
+                crabitty_plugin_audit_log::wit::encode_key_values(&[], &mut w);
+                w
+            }
+            "timers.start" => Ok::<u64, WitError>(3).to_bytes(),
+            "log.write" => Vec::new(),
+            _ => Ok::<(), WitError>(()).to_bytes(),
+        })
+    }
+}
+
+/// A fresh folder under the system's temporary folder for one test.
+pub fn temp_dir(tag: &str) -> std::path::PathBuf {
+    let d = std::env::temp_dir().join(format!(
+        "audit-{tag}-{}-{}",
+        std::process::id(),
+        crabitty_plugin_audit_log::runinfo::random_id()
+    ));
+    let _ = std::fs::remove_dir_all(&d);
+    d
+}
+
+/// The activation call's arguments.
+pub fn activation() -> Vec<u8> {
+    use crabitty_plugin_rpc::value::Value;
+    (crabitty_plugin_rpc::api::Activation::default(),).to_bytes()
+}
+
+/// Every record of a chain folder, in file order.
+pub fn chain_records(dir: &std::path::Path) -> Vec<record::Record> {
+    let mut files: Vec<_> = std::fs::read_dir(dir)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .filter(|p| p.extension().is_some_and(|x| x == "jsonl"))
+        .collect();
+    files.sort();
+    let mut out = Vec::new();
+    for f in files {
+        for l in std::fs::read(f).unwrap().split(|&b| b == b'\n') {
+            if let Ok(r) = record::parse_line(l) {
+                out.push(r);
+            }
+        }
     }
     out
 }

@@ -1,5 +1,8 @@
-//! The offline verifier (FORMAT.md section 5): checks a log directory or
-//! an export and reports the first break with its position.
+//! The offline verifier (FORMAT.md section 5): checks a chain (a log
+//! folder or an export), or every chain of a data folder and the link
+//! between them, and reports the first break with its position. Two
+//! writers on one chain are reported as a fork with both branches, and
+//! the verification goes on.
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -7,9 +10,16 @@ use std::io;
 use std::path::Path;
 
 use crate::chain::{self, GENESIS, Hash};
+use crate::folder;
 use crate::log::{SegmentName, segments};
 use crate::record::{self, ParseError, Record};
 use crate::store::{DirStore, Store};
+
+/// How many records back a fork is recognised (older ones are reported as
+/// out of order).
+pub const FORK_WINDOW: usize = 1 << 16;
+/// Branches followed at once.
+pub const MAX_BRANCHES: usize = 16;
 
 /// What kind of break.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -37,6 +47,8 @@ pub enum BreakKind {
     Truncated,
     /// An unsigned checkpoint where signatures are required.
     Unsigned,
+    /// Two writers continued the chain from the same record.
+    Forked,
 }
 
 impl BreakKind {
@@ -54,6 +66,7 @@ impl BreakKind {
             Self::WrongKey => "wrong-key",
             Self::Truncated => "truncated",
             Self::Unsigned => "unsigned",
+            Self::Forked => "forked",
         }
     }
 }
@@ -73,6 +86,7 @@ impl BreakKind {
             Self::WrongKey => "A checkpoint is signed by another key",
             Self::Truncated => "The end of the log was cut off",
             Self::Unsigned => "A checkpoint is not signed",
+            Self::Forked => "Two processes wrote the log at the same time",
         }
     }
 }
@@ -112,6 +126,86 @@ pub enum Mode {
     Export,
 }
 
+/// Where a record is.
+#[derive(Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Place {
+    /// Segment file (or `export`).
+    pub segment: String,
+    /// Line, from 1.
+    pub line: usize,
+}
+
+impl fmt::Display for Place {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{} line {}", self.segment, self.line)
+    }
+}
+
+/// One side of a fork, from the fork's sequence number on.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Branch {
+    /// First and last sequence numbers.
+    pub first_seq: u64,
+    /// See `first_seq`.
+    pub last_seq: u64,
+    /// Where its first and last records are.
+    pub first: Place,
+    /// See `first`.
+    pub last: Place,
+    /// Records (by sequence numbers).
+    pub records: u64,
+}
+
+/// Two branches from one record.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Fork {
+    /// The sequence number both branches start with.
+    pub seq: u64,
+    /// The branch that was there first.
+    pub existing: Branch,
+    /// The branch that went back to `seq`.
+    pub new: Branch,
+    /// The log's last record continues the new branch (else the existing
+    /// one).
+    pub new_continues: bool,
+}
+
+impl Fork {
+    /// The branch the end of the log does not continue: written by
+    /// another process.
+    pub fn foreign(&self) -> &Branch {
+        if self.new_continues {
+            &self.existing
+        } else {
+            &self.new
+        }
+    }
+
+    /// The branch the end of the log continues.
+    pub fn main(&self) -> &Branch {
+        if self.new_continues {
+            &self.new
+        } else {
+            &self.existing
+        }
+    }
+}
+
+/// A version 2 chain's `chain` record.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ChainStart {
+    /// The chain's id.
+    pub id: String,
+    /// The previous log's folder.
+    pub previous: Option<String>,
+    /// Its last record's sequence number and hash.
+    pub previous_seq: Option<u64>,
+    /// See `previous_seq` (hex).
+    pub previous_hash: Option<String>,
+    /// Its state as the writer found it.
+    pub previous_state: String,
+}
+
 /// The outcome.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Report {
@@ -142,14 +236,62 @@ pub struct Report {
     pub starts_after: Option<u64>,
     /// The last signed record (seq, hash): the anchor to keep.
     pub last_signed: Option<(u64, String)>,
-    /// The first break, if any.
+    /// The last record (seq, hash).
+    pub last: Option<(u64, String)>,
+    /// The first break, if any (a fork only when nothing else broke).
     pub broken: Option<Break>,
+    /// Forks, in the order they were found.
+    pub forks: Vec<Fork>,
+    /// The chain's format version.
+    pub version: Option<u64>,
+    /// A version 2 chain's `chain` record.
+    pub chain: Option<ChainStart>,
 }
 
 impl Report {
     /// No break.
     pub fn ok(&self) -> bool {
         self.broken.is_none()
+    }
+
+    /// Where the records of the branches the log's end does not continue
+    /// are (first and last place of each).
+    pub fn foreign(&self) -> Vec<(Place, Place)> {
+        self.forks
+            .iter()
+            .map(|f| (f.foreign().first.clone(), f.foreign().last.clone()))
+            .collect()
+    }
+
+    /// The state of this chain in a few machine-readable words, for the
+    /// `chain` record of the chain after it: `ok`, or what is wrong.
+    pub fn state_words(&self) -> String {
+        let mut parts = Vec::new();
+        if let Some(f) = self.forks.first() {
+            parts.push(format!(
+                "forked at {}: {} records by a second writer",
+                f.seq,
+                f.foreign().records
+            ));
+            if self.forks.len() > 1 {
+                parts.push(format!("{} more forks", self.forks.len() - 1));
+            }
+        }
+        if let Some(b) = &self.broken
+            && b.kind != BreakKind::Forked
+        {
+            parts.push(format!(
+                "{} at {} line {}",
+                b.kind.name(),
+                b.segment,
+                b.line
+            ));
+        }
+        if parts.is_empty() {
+            "ok".to_owned()
+        } else {
+            record::clip(&parts.join("; "), 512)
+        }
     }
 }
 
@@ -166,6 +308,36 @@ impl fmt::Display for Report {
                 b.seq.map(|s| format!(" (seq {s})")).unwrap_or_default(),
                 b.detail
             )?,
+        }
+        for k in &self.forks {
+            for (b, which) in [(&k.existing, "first"), (&k.new, "second")] {
+                let note = if std::ptr::eq(b, k.foreign()) {
+                    "written by a second process at the same time"
+                } else {
+                    "continued by the end of the log"
+                };
+                writeln!(
+                    f,
+                    "fork at seq {}, {which} branch: seq {} to {}, {} to {} ({} records; {note})",
+                    k.seq, b.first_seq, b.last_seq, b.first, b.last, b.records
+                )?;
+            }
+        }
+        if let Some(v) = self.version {
+            writeln!(f, "format version: {v}")?;
+        }
+        if let Some(c) = &self.chain {
+            match (&c.previous, c.previous_seq, &c.previous_hash) {
+                (Some(p), Some(s), Some(h)) => writeln!(
+                    f,
+                    "follows {p} at seq {s} ({h}); its state then: {}",
+                    c.previous_state
+                )?,
+                (Some(p), _, _) => {
+                    writeln!(f, "follows {p}; its state then: {}", c.previous_state)?;
+                }
+                _ => writeln!(f, "starts a new log")?,
+            }
         }
         writeln!(f, "records: {}, segments: {}", self.records, self.segments)?;
         if let (Some(a), Some(b)) = (self.first_seq, self.last_seq) {
@@ -230,19 +402,58 @@ fn lines(data: &[u8]) -> (Vec<&[u8]>, bool) {
     (v, torn)
 }
 
+#[derive(Clone, Debug)]
+struct Seen {
+    hash: Hash,
+    branch: usize,
+    seg: usize,
+    line: usize,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct Head {
+    next: u64,
+    hash: Hash,
+    branch: usize,
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+struct Track {
+    last_seq: u64,
+    seg: usize,
+    line: usize,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct ForkAt {
+    seq: u64,
+    old: usize,
+    old_first: (usize, usize),
+    new: usize,
+    new_first: (usize, usize),
+}
+
 struct State<'a> {
     opts: &'a Options,
     mode: Mode,
     report: Report,
-    expected: Option<u64>,
-    prev: Option<Hash>,
+    started: bool,
+    genesis: bool,
+    heads: Vec<Head>,
+    cur: usize,
+    tracks: Vec<Track>,
+    recent: BTreeMap<u64, Vec<Seen>>,
+    seg_names: Vec<String>,
+    forks: Vec<ForkAt>,
     current_key: Option<[u8; 32]>,
     pending_key: Option<[u8; 32]>,
     last_index: Option<u64>,
     retained_through: Option<(u64, Hash)>,
     referenced: BTreeMap<u64, Hash>,
-    seen: BTreeMap<u64, Hash>,
+    seen: BTreeMap<u64, Vec<Hash>>,
     anchor_found: bool,
+    anchor_mismatch: Option<(String, usize, u64)>,
+    max_seq: u64,
     last: Option<Record>,
 }
 
@@ -257,6 +468,143 @@ impl State<'_> {
                 detail: d,
             });
         }
+    }
+
+    fn place(&self, (seg, line): (usize, usize)) -> Place {
+        Place {
+            segment: self.seg_names.get(seg).cloned().unwrap_or_default(),
+            line,
+        }
+    }
+
+    fn remember(&mut self, seq: u64, s: Seen) {
+        let v = self.recent.entry(seq).or_default();
+        if v.len() < MAX_BRANCHES {
+            v.push(s);
+        }
+        while self.recent.len() > FORK_WINDOW {
+            self.recent.pop_first();
+        }
+    }
+
+    /// The chain rules (4, 5 and the fork): false stops.
+    fn link(&mut self, r: &Record, h: Hash, seg: &str, n: usize, ls: &[&[u8]], i: usize) -> bool {
+        let seq = Some(r.seq);
+        let at = (self.seg_names.len() - 1, n);
+        if !self.started {
+            self.started = true;
+            self.heads.push(Head {
+                next: r.seq.saturating_add(1),
+                hash: h,
+                branch: 0,
+            });
+            self.tracks.push(Track {
+                last_seq: r.seq,
+                seg: at.0,
+                line: at.1,
+            });
+            self.cur = 0;
+            self.remember(
+                r.seq,
+                Seen {
+                    hash: h,
+                    branch: 0,
+                    seg: at.0,
+                    line: at.1,
+                },
+            );
+            return true;
+        }
+        let branch = if let Some(k) = self
+            .heads
+            .iter()
+            .position(|hd| hd.next == r.seq && hd.hash == r.prev)
+        {
+            self.cur = k;
+            self.heads[k].branch
+        } else {
+            let dup = self
+                .recent
+                .get(&r.seq)
+                .is_some_and(|v| v.iter().any(|x| x.hash == h));
+            let parent = (!dup && r.seq > 0)
+                .then(|| self.recent.get(&(r.seq - 1)))
+                .flatten()
+                .and_then(|v| v.iter().find(|x| x.hash == r.prev))
+                .cloned();
+            let existing = self.recent.get(&r.seq).and_then(|v| v.first()).cloned();
+            match (parent, existing) {
+                (Some(_), Some(old)) if self.heads.len() < MAX_BRANCHES => {
+                    let b = self.tracks.len();
+                    self.tracks.push(Track::default());
+                    self.heads.push(Head {
+                        next: r.seq,
+                        hash: r.prev,
+                        branch: b,
+                    });
+                    self.cur = self.heads.len() - 1;
+                    self.forks.push(ForkAt {
+                        seq: r.seq,
+                        old: old.branch,
+                        old_first: (old.seg, old.line),
+                        new: b,
+                        new_first: at,
+                    });
+                    b
+                }
+                _ => {
+                    let want = self.heads[self.cur].next;
+                    if self.heads.iter().any(|hd| hd.next == r.seq) {
+                        self.brk(
+                            BreakKind::Tampered,
+                            seg,
+                            n,
+                            seq,
+                            format!(
+                                "prev does not match the hash of the previous record (seq {}): that record or this one was changed",
+                                r.seq.saturating_sub(1)
+                            ),
+                        );
+                        return false;
+                    }
+                    let later = ls[i + 1..]
+                        .iter()
+                        .filter_map(|l| record::parse_line(l).ok())
+                        .any(|x| x.seq == want);
+                    let (kind, what) = if r.seq < want || later {
+                        (BreakKind::Reordered, "out of order")
+                    } else {
+                        (BreakKind::Removed, "missing")
+                    };
+                    self.brk(
+                        kind,
+                        seg,
+                        n,
+                        seq,
+                        format!("expected seq {want}, found {}: records {what}", r.seq),
+                    );
+                    return false;
+                }
+            }
+        };
+        let k = self.cur;
+        self.heads[k].next = r.seq.saturating_add(1);
+        self.heads[k].hash = h;
+        self.tracks[branch] = Track {
+            last_seq: r.seq,
+            seg: at.0,
+            line: at.1,
+        };
+        self.remember(
+            r.seq,
+            Seen {
+                hash: h,
+                branch,
+                seg: at.0,
+                line: at.1,
+            },
+        );
+        true
     }
 
     /// Checks one record; false stops.
@@ -282,6 +630,21 @@ impl State<'_> {
             }
         };
         let seq = Some(r.seq);
+        // One version per chain.
+        match self.report.version {
+            None => self.report.version = Some(r.v),
+            Some(v) if v != r.v => {
+                self.brk(
+                    BreakKind::Version,
+                    seg,
+                    n,
+                    seq,
+                    format!("a version {} record in a version {v} log", r.v),
+                );
+                return false;
+            }
+            Some(_) => {}
+        }
         // Segment structure (rule 3).
         if r.kind == "segment" {
             let idx = r.u64("index").unwrap_or(u64::MAX);
@@ -325,77 +688,73 @@ impl State<'_> {
             return false;
         }
         let h = chain::hash(line);
-        match self.expected {
-            None => {
-                // Rule 7: the start.
-                let genesis = r.seq == 0 && r.prev == GENESIS;
-                if genesis {
-                    // The very first record.
-                } else if r.kind != "segment" {
-                    self.brk(
-                        BreakKind::Malformed,
-                        seg,
-                        n,
-                        seq,
-                        "the log neither starts at seq 0 nor with a segment header".into(),
-                    );
-                    return false;
-                } else {
-                    self.report.starts_after = Some(r.seq);
-                    if self.mode == Mode::Directory {
-                        let ok = match self.retained_through {
-                            Some((s, hh)) => s + 1 > r.seq || (s + 1 == r.seq && hh == r.prev),
-                            None => false,
-                        };
-                        if !ok {
-                            self.brk(
-                                BreakKind::RemovedSegment,
-                                seg,
-                                n,
-                                seq,
-                                format!(
-                                    "records before seq {} are missing and no retention record accounts for them",
-                                    r.seq
-                                ),
-                            );
-                            return false;
-                        }
-                    }
-                }
-            }
-            Some(want) if r.seq != want => {
-                let later = ls[i + 1..]
-                    .iter()
-                    .filter_map(|l| record::parse_line(l).ok())
-                    .any(|x| x.seq == want);
-                let (kind, what) = if r.seq < want || later {
-                    (BreakKind::Reordered, "out of order")
-                } else {
-                    (BreakKind::Removed, "missing")
-                };
+        if !self.started {
+            // Rule 7: the start.
+            let genesis = r.seq == 0 && r.prev == GENESIS;
+            if genesis {
+                // The very first record.
+                self.genesis = true;
+            } else if r.kind != "segment" {
                 self.brk(
-                    kind,
+                    BreakKind::Malformed,
                     seg,
                     n,
                     seq,
-                    format!("expected seq {want}, found {}: records {what}", r.seq),
+                    "the log neither starts at seq 0 nor with a segment header".into(),
+                );
+                return false;
+            } else {
+                self.report.starts_after = Some(r.seq);
+                if self.mode == Mode::Directory {
+                    let ok = match self.retained_through {
+                        Some((s, hh)) => s + 1 > r.seq || (s + 1 == r.seq && hh == r.prev),
+                        None => false,
+                    };
+                    if !ok {
+                        self.brk(
+                            BreakKind::RemovedSegment,
+                            seg,
+                            n,
+                            seq,
+                            format!(
+                                "records before seq {} are missing and no retention record accounts for them",
+                                r.seq
+                            ),
+                        );
+                        return false;
+                    }
+                }
+            }
+        }
+        if !self.link(&r, h, seg, n, ls, i) {
+            return false;
+        }
+        // A version 2 chain starts with its segment header and its
+        // `chain` record.
+        if r.v == record::V2 {
+            let second = self.genesis && r.seq == 1;
+            if (r.kind == "chain") != second {
+                self.brk(
+                    BreakKind::Malformed,
+                    seg,
+                    n,
+                    seq,
+                    if second {
+                        "the second record of a version 2 log is not its chain record".into()
+                    } else {
+                        "a chain record after the start of the log".into()
+                    },
                 );
                 return false;
             }
-            Some(_) => {
-                if Some(r.prev) != self.prev {
-                    self.brk(
-                        BreakKind::Tampered,
-                        seg,
-                        n,
-                        seq,
-                        format!(
-                            "prev does not match the hash of the previous record (seq {}): that record or this one was changed",
-                            r.seq.saturating_sub(1)
-                        ),
-                    );
-                    return false;
-                }
+            if r.kind == "chain" {
+                self.report.chain = Some(ChainStart {
+                    id: r.str("id").unwrap_or("").to_owned(),
+                    previous: r.str("previous").map(str::to_owned),
+                    previous_seq: r.u64("previous_seq"),
+                    previous_hash: r.str("previous_hash").map(str::to_owned),
+                    previous_state: r.str("previous_state").unwrap_or("").to_owned(),
+                });
             }
         }
         // Signatures and keys (rule 6).
@@ -496,29 +855,26 @@ impl State<'_> {
             _ if !r.known() => self.report.unknown_kinds += 1,
             _ => {}
         }
+        // Rule 8: with a fork two records can have the anchor's seq; one
+        // of them must hash to it (checked at the end).
         if let Some((s, ah)) = self.opts.anchor
             && s == r.seq
         {
-            if ah != h {
-                self.brk(
-                    BreakKind::Tampered,
-                    seg,
-                    n,
-                    seq,
-                    "the record at the anchor's seq does not hash to the anchor".into(),
-                );
-                return false;
+            if ah == h {
+                self.anchor_found = true;
+            } else {
+                self.anchor_mismatch
+                    .get_or_insert((seg.to_owned(), n, r.seq));
             }
-            self.anchor_found = true;
         }
         if self.referenced.contains_key(&r.seq) {
-            self.seen.insert(r.seq, h);
+            self.seen.entry(r.seq).or_default().push(h);
         }
         self.report.records += 1;
         self.report.first_seq.get_or_insert(r.seq);
         self.report.last_seq = Some(r.seq);
-        self.expected = Some(r.seq + 1);
-        self.prev = Some(h);
+        self.max_seq = self.max_seq.max(r.seq);
+        self.report.last = Some((r.seq, chain::hex(&h)));
         self.last = Some(r);
         true
     }
@@ -530,8 +886,14 @@ pub fn verify_segments(segs: &[(String, Vec<u8>)], mode: Mode, opts: &Options) -
         opts,
         mode,
         report: Report::default(),
-        expected: None,
-        prev: None,
+        started: false,
+        genesis: false,
+        heads: Vec::new(),
+        cur: 0,
+        tracks: Vec::new(),
+        recent: BTreeMap::new(),
+        seg_names: Vec::new(),
+        forks: Vec::new(),
         current_key: None,
         pending_key: None,
         last_index: None,
@@ -539,6 +901,8 @@ pub fn verify_segments(segs: &[(String, Vec<u8>)], mode: Mode, opts: &Options) -
         referenced: BTreeMap::new(),
         seen: BTreeMap::new(),
         anchor_found: false,
+        anchor_mismatch: None,
+        max_seq: 0,
         last: None,
     };
     // Pre-pass: retention records (rule 7).
@@ -593,6 +957,7 @@ pub fn verify_segments(segs: &[(String, Vec<u8>)], mode: Mode, opts: &Options) -
             }
             Mode::Export => None,
         };
+        st.seg_names.push(name.clone());
         let (ls, torn) = lines(data);
         if ls.is_empty() {
             st.brk(
@@ -626,7 +991,7 @@ pub fn verify_segments(segs: &[(String, Vec<u8>)], mode: Mode, opts: &Options) -
     if st.report.broken.is_none() {
         for (s, h) in &st.referenced {
             if let Some(seen) = st.seen.get(s)
-                && seen != h
+                && !seen.contains(h)
             {
                 st.brk(
                     BreakKind::Tampered,
@@ -640,9 +1005,21 @@ pub fn verify_segments(segs: &[(String, Vec<u8>)], mode: Mode, opts: &Options) -
         }
     }
     if st.report.broken.is_none()
+        && !st.anchor_found
+        && let Some((seg, line, seq)) = st.anchor_mismatch.clone()
+    {
+        st.brk(
+            BreakKind::Tampered,
+            &seg,
+            line,
+            Some(seq),
+            "the record at the anchor's seq does not hash to the anchor".into(),
+        );
+    }
+    if st.report.broken.is_none()
         && let Some((s, _)) = opts.anchor
         && !st.anchor_found
-        && st.report.last_seq.is_none_or(|l| l < s)
+        && (st.report.last_seq.is_none() || st.max_seq < s)
     {
         st.brk(
             BreakKind::Truncated,
@@ -654,6 +1031,41 @@ pub fn verify_segments(segs: &[(String, Vec<u8>)], mode: Mode, opts: &Options) -
                 st.report
                     .last_seq
                     .map_or_else(|| "(none)".into(), |l| l.to_string())
+            ),
+        );
+    }
+    let main = st.heads.get(st.cur).map_or(0, |h| h.branch);
+    for f in std::mem::take(&mut st.forks) {
+        let side = |first: (usize, usize), b: usize| {
+            let t = st.tracks.get(b).copied().unwrap_or_default();
+            Branch {
+                first_seq: f.seq,
+                last_seq: t.last_seq.max(f.seq),
+                first: st.place(first),
+                last: st.place((t.seg, t.line)),
+                records: t.last_seq.saturating_sub(f.seq).saturating_add(1),
+            }
+        };
+        let fork = Fork {
+            seq: f.seq,
+            existing: side(f.old_first, f.old),
+            new: side(f.new_first, f.new),
+            new_continues: f.new == main,
+        };
+        st.report.forks.push(fork);
+    }
+    if st.report.broken.is_none()
+        && let Some(f) = st.report.forks.first().cloned()
+    {
+        let other = f.foreign();
+        st.brk(
+            BreakKind::Forked,
+            &f.new.first.segment,
+            f.new.first.line,
+            Some(f.seq),
+            format!(
+                "records from seq {} were written twice: seq {} to {} at {} to {} were written by a second process at the same time",
+                f.seq, other.first_seq, other.last_seq, other.first, other.last
             ),
         );
     }
@@ -677,23 +1089,220 @@ pub fn verify_store(store: &dyn Store, opts: &Options) -> io::Result<Report> {
     Ok(verify_segments(&segs, Mode::Directory, opts))
 }
 
-/// Verifies a path: a data directory (with `log/`), a `log/` directory,
-/// or an export file.
-pub fn verify_path(path: &Path, opts: &Options) -> io::Result<Report> {
-    if path.is_dir() {
-        let dir = if path.join("log").is_dir() {
-            path.join("log")
-        } else {
-            path.to_path_buf()
+/// How a version 2 chain's link to the log before it checks out.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum LinkState {
+    /// The previous log's last record is the one the link names.
+    Matches,
+    /// It is not: the previous log changed after the link was written.
+    Differs {
+        /// What the previous log ends with now (seq, hash), if anything.
+        now: Option<(u64, String)>,
+    },
+    /// The previous log is not there (removed after the retention
+    /// period, or deleted).
+    Absent,
+}
+
+/// The link check of one chain.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LinkCheck {
+    /// The chain that links.
+    pub chain: String,
+    /// The folder it names.
+    pub previous: String,
+    /// Its result.
+    pub state: LinkState,
+}
+
+/// One chain's result in a data folder.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ChainReport {
+    /// Folder name (`log`, `log2`, `log2@<run>`), or the file name of an
+    /// export or a folder given directly.
+    pub name: String,
+    /// The result.
+    pub report: Report,
+}
+
+/// The result of a path: one chain, or every chain of a data folder and
+/// their links.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FolderReport {
+    /// The chains, in folder order (`log`, `log2`, then `log2@…`).
+    pub chains: Vec<ChainReport>,
+    /// The link checks.
+    pub links: Vec<LinkCheck>,
+}
+
+impl FolderReport {
+    /// Every chain verifies and no link differs.
+    pub fn ok(&self) -> bool {
+        self.chains.iter().all(|c| c.report.ok())
+            && !self
+                .links
+                .iter()
+                .any(|l| matches!(l.state, LinkState::Differs { .. }))
+    }
+
+    /// The primary chain: `log2`, else the first.
+    ///
+    /// # Panics
+    /// Never for a report [`verify_path`] returned (it has a chain).
+    pub fn primary(&self) -> &Report {
+        &self
+            .chains
+            .iter()
+            .find(|c| c.name == folder::V2_CHAIN)
+            .or(self.chains.first())
+            .expect("at least one chain")
+            .report
+    }
+
+    /// A chain by folder name.
+    pub fn chain(&self, name: &str) -> Option<&Report> {
+        self.chains
+            .iter()
+            .find(|c| c.name == name)
+            .map(|c| &c.report)
+    }
+}
+
+impl fmt::Display for FolderReport {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if self.chains.len() == 1 && self.links.is_empty() {
+            return write!(f, "{}", self.chains[0].report);
+        }
+        writeln!(
+            f,
+            "{}: {} chain{}",
+            if self.ok() { "OK" } else { "BROKEN" },
+            self.chains.len(),
+            if self.chains.len() == 1 { "" } else { "s" }
+        )?;
+        for c in &self.chains {
+            writeln!(f, "\n== {} ==", c.name)?;
+            write!(f, "{}", c.report)?;
+        }
+        for l in &self.links {
+            match &l.state {
+                LinkState::Matches => writeln!(
+                    f,
+                    "\nlink: {} follows the last record of {}: it matches",
+                    l.chain, l.previous
+                )?,
+                LinkState::Differs { now } => writeln!(
+                    f,
+                    "\nlink: BROKEN: {} names a last record of {} that is not there (it ends with {})",
+                    l.chain,
+                    l.previous,
+                    now.as_ref().map_or_else(
+                        || "nothing readable".to_owned(),
+                        |(s, h)| format!("seq {s}, {h}")
+                    )
+                )?,
+                LinkState::Absent => writeln!(
+                    f,
+                    "\nlink: {} follows {}, which is not there any more (removed after the retention period, or deleted)",
+                    l.chain, l.previous
+                )?,
+            }
+        }
+        Ok(())
+    }
+}
+
+fn link_state(data: &Path, previous: &str, c: &ChainStart) -> io::Result<LinkState> {
+    let dir = data.join(previous);
+    if !folder::is_chain_name(previous) || !dir.is_dir() {
+        return Ok(LinkState::Absent);
+    }
+    let store = DirStore::open_existing(&dir)?;
+    if segments(&store)?.is_empty() {
+        return Ok(LinkState::Absent);
+    }
+    let now = crate::log::last_record(&store)?.map(|(r, h)| (r.seq, chain::hex(&h)));
+    let named = c.previous_seq.zip(c.previous_hash.clone());
+    if now.is_some() && now == named {
+        return Ok(LinkState::Matches);
+    }
+    // Retention of the sealed log appends its own records after the one
+    // the link names; they do not change what was sealed.
+    if let Some((seq, hex)) = &named
+        && let Some(hash) = chain::unhex::<32>(hex)
+        && crate::log::sealed_at(&store, *seq, &hash)?
+    {
+        return Ok(LinkState::Matches);
+    }
+    Ok(LinkState::Differs { now })
+}
+
+/// Verifies every chain of a data folder (`opts_for` gives each chain's
+/// options by folder name) and the links of its version 2 chains.
+pub fn verify_folder(data: &Path, opts_for: &dyn Fn(&str) -> Options) -> io::Result<FolderReport> {
+    let mut out = FolderReport {
+        chains: Vec::new(),
+        links: Vec::new(),
+    };
+    for name in folder::chains(data)? {
+        let store = DirStore::open_existing(&data.join(&name))?;
+        let report = match verify_store(&store, &opts_for(&name)) {
+            Ok(r) => r,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+            Err(e) => return Err(e),
         };
-        let store = DirStore::open_existing(&dir)?;
-        verify_store(&store, opts)
+        if let Some(c) = &report.chain
+            && let Some(p) = &c.previous
+        {
+            out.links.push(LinkCheck {
+                chain: name.clone(),
+                previous: p.clone(),
+                state: link_state(data, p, c)?,
+            });
+        }
+        out.chains.push(ChainReport { name, report });
+    }
+    if out.chains.is_empty() {
+        return Err(io::Error::new(io::ErrorKind::NotFound, "no log segments"));
+    }
+    Ok(out)
+}
+
+/// Verifies a path: a data folder (every chain and the links; the anchor
+/// applies to the primary chain only), a chain's folder, or an export
+/// file.
+pub fn verify_path(path: &Path, opts: &Options) -> io::Result<FolderReport> {
+    let single = |name: &str, report: Report| FolderReport {
+        chains: vec![ChainReport {
+            name: name.to_owned(),
+            report,
+        }],
+        links: Vec::new(),
+    };
+    if path.is_dir() {
+        let names = folder::chains(path)?;
+        if !names.is_empty() {
+            let primary = if names.iter().any(|n| n == folder::V2_CHAIN) {
+                folder::V2_CHAIN
+            } else {
+                names[0].as_str()
+            }
+            .to_owned();
+            return verify_folder(path, &|name| Options {
+                anchor: if name == primary { opts.anchor } else { None },
+                ..opts.clone()
+            });
+        }
+        let store = DirStore::open_existing(path)?;
+        let name = path
+            .file_name()
+            .map_or_else(|| "log".to_owned(), |n| n.to_string_lossy().into_owned());
+        Ok(single(&name, verify_store(&store, opts)?))
     } else {
         let data = std::fs::read(path)?;
-        Ok(verify_segments(
-            &[("export".into(), data)],
-            Mode::Export,
-            opts,
+        Ok(single(
+            "export",
+            verify_segments(&[("export".into(), data)], Mode::Export, opts),
         ))
     }
 }

@@ -1,6 +1,8 @@
 //! Chain and checkpoint properties, and every tamper kind of FORMAT.md
 //! section 5 with its reported position; also what is *not* detectable
-//! (section 5.1), asserted so the limits stay as documented.
+//! (section 5.1), asserted so the limits stay as documented. Every case
+//! runs on a chain of each format version; a fork (two writers) is
+//! reported with both branches.
 
 mod common;
 
@@ -13,8 +15,8 @@ fn kind(r: &crabitty_plugin_audit_log::verify::Report) -> Option<BreakKind> {
     r.broken.as_ref().map(|b| b.kind)
 }
 
-fn one_segment(n: u64) -> Vec<(String, Vec<u8>)> {
-    let (store, _) = build(n, crabitty_plugin_audit_log::log::LogConfig::default());
+fn one_segment(n: u64, v: u64) -> Vec<(String, Vec<u8>)> {
+    let (store, _) = build(n, cfg_v(v));
     let s = segs(&store);
     assert_eq!(s.len(), 1);
     s
@@ -22,7 +24,13 @@ fn one_segment(n: u64) -> Vec<(String, Vec<u8>)> {
 
 #[test]
 fn a_sealed_log_verifies_and_reports_its_shape() {
-    let s = one_segment(100);
+    for v in VERSIONS {
+        sealed_log_shape(v);
+    }
+}
+
+fn sealed_log_shape(v: u64) {
+    let s = one_segment(100, v);
     let r = check(&s, &Options::default());
     assert!(r.ok(), "{r}");
     assert!(r.sealed);
@@ -34,6 +42,8 @@ fn a_sealed_log_verifies_and_reports_its_shape() {
     // shutdown.
     assert!(r.records >= 102, "{r}");
     assert!(r.signed >= 2);
+    assert_eq!(r.version, Some(v));
+    assert_eq!(r.chain.is_some(), v == record::V2, "{r}");
     let with_key = Options {
         expected_key: Some(signer().public()),
         ..Options::default()
@@ -43,7 +53,13 @@ fn a_sealed_log_verifies_and_reports_its_shape() {
 
 #[test]
 fn every_single_byte_change_of_a_sealed_log_is_detected() {
-    let s = one_segment(60);
+    for v in VERSIONS {
+        every_byte(v);
+    }
+}
+
+fn every_byte(v: u64) {
+    let s = one_segment(60, v);
     let data = &s[0].1;
     // The verifier is given the anchor (the shutdown checkpoint, as the
     // plugin keeps it in the keychain): without it, a change that turns
@@ -84,12 +100,18 @@ fn every_single_byte_change_of_a_sealed_log_is_detected() {
         });
         *kinds.entry(k.name()).or_insert(0) += 1;
     }
-    println!("detected as: {kinds:?}");
+    println!("version {v}: detected as: {kinds:?}");
 }
 
 #[test]
 fn modified_record_is_reported_at_the_next_record() {
-    let s = one_segment(20);
+    for v in VERSIONS {
+        modified_record(v);
+    }
+}
+
+fn modified_record(v: u64) {
+    let s = one_segment(20, v);
     let mut ls = lines(&s[0].1);
     // Line 6 (seq 5) is a command; change its exit status.
     let l5 = String::from_utf8(ls[5].clone()).unwrap();
@@ -107,9 +129,15 @@ fn modified_record_is_reported_at_the_next_record() {
 
 #[test]
 fn a_record_re_hashed_into_the_chain_still_breaks_the_next_signature() {
+    for v in VERSIONS {
+        re_hashed(v);
+    }
+}
+
+fn re_hashed(v: u64) {
     // An editor who also fixes every later `prev` changes the bytes the
     // next signature covers.
-    let s = one_segment(20);
+    let s = one_segment(20, v);
     let mut ls = lines(&s[0].1);
     let mut prev = chain::GENESIS;
     for (i, l) in ls.iter_mut().enumerate() {
@@ -141,7 +169,13 @@ fn a_record_re_hashed_into_the_chain_still_breaks_the_next_signature() {
 
 #[test]
 fn removed_reordered_and_duplicated_records() {
-    let s = one_segment(20);
+    for v in VERSIONS {
+        removed_reordered_duplicated(v);
+    }
+}
+
+fn removed_reordered_duplicated(v: u64) {
+    let s = one_segment(20, v);
     let base = lines(&s[0].1);
     let name = s[0].0.clone();
     let mut removed = base.clone();
@@ -165,26 +199,43 @@ fn removed_reordered_and_duplicated_records() {
         .unwrap();
     assert_eq!((b.kind, b.line), (BreakKind::Reordered, 10), "{b:?}");
 
-    // A record inserted with a forged seq and prev still breaks the next
-    // record's prev.
+    // A record inserted with a forged seq and prev: the record after it
+    // goes back to seq 9 from record 8, which is a fork of one record, and
+    // the forged record is the branch the log does not continue.
     let mut ins = base.clone();
     let fake = Record::new(
         9,
         T0,
         chain::hash(&base[8]),
-        &record::body::gap("x", None, vec![], ""),
+        &record::body::gap("x", None, vec![], "").at(v).unwrap(),
     )
     .to_line();
     ins.insert(9, fake.into_bytes());
-    let b = check(&[(name, join(&ins))], &Options::default())
-        .broken
-        .unwrap();
-    assert_eq!((b.kind, b.line), (BreakKind::Reordered, 11), "{b:?}");
+    let r = check(&[(name, join(&ins))], &Options::default());
+    let b = r.broken.clone().unwrap();
+    assert_eq!((b.kind, b.line), (BreakKind::Forked, 11), "{b:?}");
+    let f = &r.forks[0];
+    assert!(f.new_continues, "{r}");
+    assert_eq!(
+        (
+            f.foreign().first_seq,
+            f.foreign().last_seq,
+            f.foreign().first.line
+        ),
+        (9, 9, 10),
+        "{r}"
+    );
 }
 
 #[test]
 fn truncation_at_the_tail() {
-    let (store, _) = build(30, crabitty_plugin_audit_log::log::LogConfig::default());
+    for v in VERSIONS {
+        truncation(v);
+    }
+}
+
+fn truncation(v: u64) {
+    let (store, _) = build(30, cfg_v(v));
     let s = segs(&store);
     let base = lines(&s[0].1);
     let last = base.last().unwrap();
@@ -229,7 +280,13 @@ fn truncation_at_the_tail() {
 
 #[test]
 fn removed_segments() {
-    let (store, _) = build(400, small());
+    for v in VERSIONS {
+        removed_segments_in(v);
+    }
+}
+
+fn removed_segments_in(v: u64) {
+    let (store, _) = build(400, small_v(v));
     let s = segs(&store);
     assert!(s.len() >= 5, "{} segments", s.len());
     assert!(check(&s, &Options::default()).ok());
@@ -323,7 +380,13 @@ fn resign_all(s: &[(String, Vec<u8>)], with: &Signer) -> Vec<(String, Vec<u8>)> 
 
 #[test]
 fn wrong_key() {
-    let (store, _) = build(40, small());
+    for v in VERSIONS {
+        wrong_key_in(v);
+    }
+}
+
+fn wrong_key_in(v: u64) {
+    let (store, _) = build(40, small_v(v));
     let s = segs(&store);
     let forged = resign_all(&s, &other_signer());
     // Internally consistent: verifies without an expected key...
@@ -375,22 +438,45 @@ fn wrong_key() {
 
 #[test]
 fn malformed_and_version() {
-    let s = one_segment(5);
+    for v in VERSIONS {
+        malformed_and_version_in(v);
+    }
+}
+
+fn malformed_and_version_in(v: u64) {
+    let s = one_segment(5, v);
     let mut ls = lines(&s[0].1);
     ls[2] = b"not json".to_vec();
     let b = check(&[(s[0].0.clone(), join(&ls))], &Options::default())
         .broken
         .unwrap();
     assert_eq!((b.kind, b.line), (BreakKind::Malformed, 3), "{b:?}");
+    // A version this verifier does not know.
     let mut ls = lines(&s[0].1);
     ls[2] = String::from_utf8(ls[2].clone())
         .unwrap()
-        .replace("{\"v\":1", "{\"v\":2")
+        .replace(&format!("{{\"v\":{v}"), "{\"v\":3")
         .into_bytes();
     let b = check(&[(s[0].0.clone(), join(&ls))], &Options::default())
         .broken
         .unwrap();
     assert_eq!((b.kind, b.line), (BreakKind::Version, 3), "{b:?}");
+    // A record of the other version in the chain (a kind both share).
+    let other = if v == record::V1 {
+        record::V2
+    } else {
+        record::V1
+    };
+    let mut ls = lines(&s[0].1);
+    let n = ls.len();
+    ls[n - 1] = String::from_utf8(ls[n - 1].clone())
+        .unwrap()
+        .replace(&format!("{{\"v\":{v}"), &format!("{{\"v\":{other}"))
+        .into_bytes();
+    let b = check(&[(s[0].0.clone(), join(&ls))], &Options::default())
+        .broken
+        .unwrap();
+    assert_eq!((b.kind, b.line), (BreakKind::Version, n), "{b:?}");
     let r = check(
         &[(s[0].0.clone(), s[0].1.clone())],
         &Options {
@@ -403,11 +489,17 @@ fn malformed_and_version() {
 
 #[test]
 fn unsigned_logs_verify_as_chains_only() {
+    for v in VERSIONS {
+        unsigned_logs(v);
+    }
+}
+
+fn unsigned_logs(v: u64) {
     let store = crabitty_plugin_audit_log::store::MemStore::new();
     let clock = crabitty_plugin_audit_log::clock::ManualClock::new(T0);
-    let mut log = open(&store, &clock, small(), None);
+    let mut log = open(&store, &clock, small_v(v), None);
     for i in 0..30 {
-        log.append(&record::body::command(&command(i))).unwrap();
+        log.append(&cmd_body(i, v)).unwrap();
     }
     log.close().unwrap();
     let s = segs(&store);
@@ -434,7 +526,8 @@ fn unsigned_logs_verify_as_chains_only() {
                 let mut r = record::parse_line(&l).unwrap();
                 r.prev = prev;
                 if r.kind == "command" {
-                    r.fields[3].1 = record::Val::S("rewritten".into());
+                    let i = field(&r, "command");
+                    r.fields[i].1 = record::Val::S("rewritten".into());
                 }
                 let line = r.to_line();
                 prev = chain::hash(line.as_bytes());
@@ -449,15 +542,21 @@ fn unsigned_logs_verify_as_chains_only() {
 
 #[test]
 fn key_change_with_a_key_record_is_accepted() {
+    for v in VERSIONS {
+        key_change(v);
+    }
+}
+
+fn key_change(v: u64) {
     let store = crabitty_plugin_audit_log::store::MemStore::new();
     let clock = crabitty_plugin_audit_log::clock::ManualClock::new(T0);
-    let mut log = open(&store, &clock, small(), Some(signer()));
-    log.append(&record::body::command(&command(1))).unwrap();
+    let mut log = open(&store, &clock, small_v(v), Some(signer()));
+    log.append(&cmd_body(1, v)).unwrap();
     log.close().unwrap();
     drop(log);
     // The keychain lost the key: a new one.
-    let mut log = open(&store, &clock, small(), Some(other_signer()));
-    log.append(&record::body::command(&command(2))).unwrap();
+    let mut log = open(&store, &clock, small_v(v), Some(other_signer()));
+    log.append(&cmd_body(2, v)).unwrap();
     log.close().unwrap();
     let s = segs(&store);
     let r = check(&s, &Options::default());
@@ -474,4 +573,121 @@ fn key_change_with_a_key_record_is_accepted() {
     .broken
     .unwrap();
     assert_eq!(b.kind, BreakKind::WrongKey);
+}
+
+/// A chain continued by two writers from the same record, as when a
+/// second process opened the log while the first was writing: the first
+/// writer's records come after the second's, going back to the same seq.
+/// Returns the segment and the line counts (trunk, second writer, first
+/// writer's continuation).
+fn forked(v: u64) -> ((String, Vec<u8>), usize, usize, usize) {
+    use crabitty_plugin_audit_log::clock::ManualClock;
+    use crabitty_plugin_audit_log::store::{MemStore, Store};
+    let a = MemStore::new();
+    let clock = ManualClock::new(T0 + 1000);
+    let mut first = open(&a, &clock, cfg_v(v), Some(signer()));
+    for i in 0..12 {
+        clock.advance(5);
+        first.append(&cmd_body(i, v)).unwrap();
+    }
+    let name = segs(&a)[0].0.clone();
+    let trunk = a.read(&name).unwrap();
+    let b = MemStore::new();
+    b.put(&name, trunk.clone());
+    let mut second = open(&b, &clock, cfg_v(v), None);
+    for i in 100..130 {
+        clock.advance(5);
+        second.append(&cmd_body(i, v)).unwrap();
+        if i % 10 == 0 {
+            second.checkpoint("periodic").unwrap();
+        }
+    }
+    for i in 12..20 {
+        clock.advance(5);
+        first.append(&cmd_body(i, v)).unwrap();
+    }
+    first.close().unwrap();
+    let second_part = b.read(&name).unwrap()[trunk.len()..].to_vec();
+    let first_part = a.read(&name).unwrap()[trunk.len()..].to_vec();
+    let mut data = trunk.clone();
+    data.extend_from_slice(&second_part);
+    data.extend_from_slice(&first_part);
+    (
+        (name, data),
+        lines(&trunk).len(),
+        lines(&second_part).len(),
+        lines(&first_part).len(),
+    )
+}
+
+#[test]
+fn fork_reported_with_both_branches() {
+    for v in VERSIONS {
+        let ((name, data), trunk, second, first) = forked(v);
+        let r = check(&[(name.clone(), data.clone())], &Options::default());
+        let b = r.broken.clone().unwrap();
+        assert_eq!(b.kind, BreakKind::Forked, "{r}");
+        assert_eq!(r.forks.len(), 1, "{r}");
+        let f = &r.forks[0];
+        let at = trunk as u64;
+        assert_eq!(f.seq, at, "{r}");
+        // The second writer's branch: right after the trunk.
+        assert_eq!(
+            (
+                f.existing.first.line,
+                f.existing.last.line,
+                f.existing.first_seq,
+                f.existing.last_seq
+            ),
+            (trunk + 1, trunk + second, at, at + second as u64 - 1),
+            "{r}"
+        );
+        // The first writer's continuation: after it, and the log's end.
+        assert_eq!(
+            (f.new.first.line, f.new.last.line),
+            (trunk + second + 1, trunk + second + first),
+            "{r}"
+        );
+        assert!(f.new_continues);
+        assert_eq!(f.foreign(), &f.existing);
+        assert_eq!(b.line, trunk + second + 1);
+        assert_eq!(
+            r.state_words(),
+            format!("forked at {at}: {second} records by a second writer")
+        );
+        // Both branches were verified to the end: all records counted, the
+        // log sealed by the first writer's shutdown checkpoint.
+        assert_eq!(r.records as usize, trunk + second + first, "{r}");
+        assert!(r.sealed, "{r}");
+        assert_eq!(r.foreign().len(), 1);
+        let text = r.to_string();
+        assert!(
+            text.contains("written by a second process at the same time"),
+            "{text}"
+        );
+
+        // A change after the fork is still found, and reported before the
+        // fork.
+        let mut ls = lines(&data);
+        let k = trunk + second + 2;
+        ls[k] = String::from_utf8(ls[k].clone())
+            .unwrap()
+            .replacen("\"cwd\":\"/home/u/src\"", "\"cwd\":\"/tmp\"", 1)
+            .into_bytes();
+        let r = check(&[(name.clone(), join(&ls))], &Options::default());
+        let b = r.broken.clone().unwrap();
+        assert_eq!((b.kind, b.line), (BreakKind::Tampered, k + 2), "{r}");
+        assert_eq!(r.forks.len(), 1, "{r}");
+        // The anchor of the first writer's end is found on its branch.
+        let last = lines(&data).pop().unwrap();
+        let anchor = Some((record::parse_line(&last).unwrap().seq, chain::hash(&last)));
+        let r = check(
+            &[(name, data)],
+            &Options {
+                anchor,
+                ..Options::default()
+            },
+        );
+        assert_eq!(r.broken.unwrap().kind, BreakKind::Forked);
+    }
 }

@@ -8,7 +8,7 @@ use std::time::Duration;
 use crate::chain::{self, GENESIS, Hash, Signer};
 use crate::clock::{self, Clock};
 use crate::describe::GapReason;
-use crate::record::{self, Body, Record, Val, body};
+use crate::record::{self, Body, Record, Val, body, body2};
 use crate::store::Store;
 
 /// Writer settings.
@@ -27,6 +27,9 @@ pub struct LogConfig {
     /// Wall and monotonic clocks drifting apart by more than this is a
     /// clock jump.
     pub clock_jump: Duration,
+    /// The format version of a new chain (an existing chain keeps its
+    /// own).
+    pub version: u64,
 }
 
 /// Default segment size: 8 MiB.
@@ -43,6 +46,7 @@ impl Default for LogConfig {
             sync_interval: Duration::from_secs(1),
             retention_days: RETENTION_DAYS,
             clock_jump: Duration::from_secs(120),
+            version: record::VERSION,
         }
     }
 }
@@ -100,6 +104,9 @@ pub struct Recovery {
     pub unclean: bool,
     /// Segments present.
     pub segments: usize,
+    /// The `chain` record was written by this open (a new version 2
+    /// chain, or one whose first start stopped before it).
+    pub chained: bool,
 }
 
 /// The writer.
@@ -122,11 +129,19 @@ pub struct AuditLog {
     /// The key of the last signed record that had one (FORMAT.md 5 rule 6).
     log_key: Option<String>,
     writing: bool,
+    /// The chain's format version.
+    version: u64,
+    /// Complete lines in the open segment.
+    seg_lines: u64,
+    /// A sealed chain before this one (version 1 `log/`) that retention
+    /// trims first.
+    sealed: Option<Box<dyn Store>>,
 }
 
 impl std::fmt::Debug for AuditLog {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("AuditLog")
+            .field("version", &self.version)
             .field("segment", &self.seg)
             .field("next_seq", &self.next_seq)
             .finish_non_exhaustive()
@@ -136,6 +151,7 @@ impl std::fmt::Debug for AuditLog {
 /// The last valid record of a segment and the clean length up to it.
 struct Tail {
     valid_len: u64,
+    lines: u64,
     last: Option<(Record, Hash)>,
     last_key: Option<String>,
 }
@@ -159,6 +175,7 @@ fn scan_tail(data: &[u8]) -> Tail {
         lines.pop();
     }
     let valid_len = lines.last().map_or(0, |(s, l)| (s + l.len() + 1) as u64);
+    let n = lines.len() as u64;
     let last_key = lines.iter().rev().find_map(|(_, l)| {
         let r = record::parse_line(l).ok()?;
         match r.kind.as_str() {
@@ -172,9 +189,117 @@ fn scan_tail(data: &[u8]) -> Tail {
         .and_then(|(_, l)| record::parse_line(l).ok().map(|r| (r, chain::hash(l))));
     Tail {
         valid_len,
+        lines: n,
         last,
         last_key,
     }
+}
+
+/// The last complete, readable record of the newest segment that has one,
+/// with its hash; nothing is changed (the link to a sealed log).
+pub fn last_record(store: &dyn Store) -> io::Result<Option<(Record, Hash)>> {
+    for s in segments(store)?.iter().rev() {
+        let data = store.read(&s.file())?;
+        if let Some(l) = scan_tail(&data).last {
+            return Ok(Some(l));
+        }
+    }
+    Ok(None)
+}
+
+/// Whether the record `seq` with hash `hash` is in the chain of `store`
+/// and nothing follows it but version 1 `retention` records. Those are
+/// what the keeper of a sealed log appends ([`sealed_retention`]), so a
+/// sealed log that ends like this has not changed since it was sealed at
+/// that record. A complete line that is not a record, or any other record
+/// after it, answers no; an unfinished last line is not looked at.
+pub fn sealed_at(store: &dyn Store, seq: u64, hash: &Hash) -> io::Result<bool> {
+    for s in segments(store)?.iter().rev() {
+        let data = store.read(&s.file())?;
+        // Up to the last line end, without it.
+        let Some(end) = data.iter().rposition(|&b| b == b'\n') else {
+            continue;
+        };
+        for line in data[..end].split(|&b| b == b'\n').rev() {
+            let Ok(r) = record::parse_line(line) else {
+                return Ok(false);
+            };
+            if r.seq == seq && chain::hash(line) == *hash {
+                return Ok(true);
+            }
+            if r.v != record::V1 || r.kind != "retention" {
+                return Ok(false);
+            }
+        }
+    }
+    Ok(false)
+}
+
+/// Retention of a sealed version 1 chain (FORMAT.md section 6): whole
+/// segments older than `days` are removed from the oldest end after a
+/// version 1 `retention` record is appended to the newest segment and
+/// synced; the newest segment stays while any segment is kept. When every
+/// segment is past the period, all are removed (no record is left to say
+/// so). Nothing is written when the newest segment ends in an unreadable
+/// line: the sealed log is never cut. Returns the segments removed.
+pub fn sealed_retention(store: &mut dyn Store, days: u64, now_ms: u64) -> io::Result<u64> {
+    let segs = segments(store)?;
+    let Some(newest) = segs.last().cloned() else {
+        return Ok(0);
+    };
+    let today = clock::day_of(now_ms);
+    let expired = |s: &SegmentName| s.day + days.max(1) < today;
+    if segs.iter().all(expired) {
+        for s in &segs {
+            store.remove(&s.file())?;
+        }
+        store.sync_dir()?;
+        return Ok(segs.len() as u64);
+    }
+    let doomed: Vec<SegmentName> = segs
+        .iter()
+        .take_while(|s| expired(s) && s.index < newest.index)
+        .cloned()
+        .collect();
+    let Some(last_doomed) = doomed.last() else {
+        return Ok(0);
+    };
+    let data = store.read(&newest.file())?;
+    let tail = scan_tail(&data);
+    let (Some((head, head_hash)), true) = (tail.last, tail.valid_len == data.len() as u64) else {
+        return Ok(0);
+    };
+    if head.v != record::V1 {
+        return Ok(0);
+    }
+    let dd = store.read(&last_doomed.file())?;
+    let Some((through, through_hash)) = scan_tail(&dd).last else {
+        return Ok(0);
+    };
+    let r = Record::new(
+        head.seq + 1,
+        now_ms,
+        head_hash,
+        &body::retention(
+            through.seq,
+            &chain::hex(&through_hash),
+            doomed.len() as u64,
+            days,
+        ),
+    );
+    let mut line = r.to_line().into_bytes();
+    line.push(b'\n');
+    let name = newest.file();
+    if let Err(e) = store.append(&name, &line) {
+        let _ = store.truncate(&name, data.len() as u64);
+        return Err(e);
+    }
+    store.sync(&name)?;
+    for s in &doomed {
+        store.remove(&s.file())?;
+    }
+    store.sync_dir()?;
+    Ok(doomed.len() as u64)
 }
 
 impl AuditLog {
@@ -183,6 +308,34 @@ impl AuditLog {
     /// [`Recovery`]; the caller writes the gap records with
     /// [`AuditLog::record_recovery`]).
     pub fn open(
+        store: Box<dyn Store>,
+        clock: Box<dyn Clock>,
+        cfg: LogConfig,
+        signer: Option<Signer>,
+    ) -> io::Result<(Self, Recovery)> {
+        Self::open_with(store, clock, cfg, signer, &body2::Link::none())
+    }
+
+    /// As [`AuditLog::open`]; a new version 2 chain links the log before
+    /// it with `link` in its `chain` record.
+    pub fn open_with(
+        store: Box<dyn Store>,
+        clock: Box<dyn Clock>,
+        cfg: LogConfig,
+        signer: Option<Signer>,
+        link: &body2::Link,
+    ) -> io::Result<(Self, Recovery)> {
+        let (mut log, mut rec) = Self::open_inner(store, clock, cfg, signer)?;
+        if log.version == record::V2 && log.next_seq == 1 {
+            let id = crate::runinfo::random_id();
+            log.write_raw(&body2::chain(&id, link))?;
+            log.sync_now()?;
+            rec.chained = true;
+        }
+        Ok((log, rec))
+    }
+
+    fn open_inner(
         mut store: Box<dyn Store>,
         clock: Box<dyn Clock>,
         cfg: LogConfig,
@@ -195,6 +348,7 @@ impl AuditLog {
             segments: segs.len(),
             ..Recovery::default()
         };
+        let version = cfg.version;
         let mut log = Self {
             store: Box::new(crate::store::MemStore::new()),
             clock,
@@ -216,6 +370,9 @@ impl AuditLog {
             last_signed: None,
             log_key: None,
             writing: false,
+            version,
+            seg_lines: 0,
+            sealed: None,
         };
         let Some(last) = segs.last().cloned() else {
             log.store = store;
@@ -239,10 +396,12 @@ impl AuditLog {
         }
         log.seg = last.clone();
         log.seg_len = tail.valid_len;
+        log.seg_lines = tail.lines;
         log.log_key = tail.last_key;
         match tail.last {
             Some((r, h)) => {
                 rec.unclean = !(r.kind == "checkpoint" && r.str("reason") == Some("shutdown"));
+                log.version = r.v;
                 log.next_seq = r.seq + 1;
                 log.head = h;
                 log.store = store;
@@ -256,6 +415,7 @@ impl AuditLog {
                     let pd = store.read(&prev.file())?;
                     let pt = scan_tail(&pd);
                     if let Some((r, h)) = pt.last {
+                        log.version = r.v;
                         log.next_seq = r.seq + 1;
                         log.head = h;
                     }
@@ -265,6 +425,7 @@ impl AuditLog {
                 }
                 log.store = store;
                 log.seg_len = 0;
+                log.seg_lines = 0;
                 // Written unsigned: a segment's first record must be its
                 // header, so a key change (which needs a `key` record
                 // first) waits for the next record.
@@ -334,6 +495,47 @@ impl AuditLog {
         &self.seg
     }
 
+    /// The chain's format version.
+    pub fn version(&self) -> u64 {
+        self.version
+    }
+
+    /// Where the last record is: the open segment's index and its line
+    /// (from 1); `None` before the first record of the segment.
+    pub fn last_position(&self) -> Option<(u64, u64)> {
+        (self.seg_lines > 0).then_some((self.seg.index, self.seg_lines))
+    }
+
+    /// Gives retention a sealed chain to trim before this one.
+    pub fn set_sealed(&mut self, store: Box<dyn Store>) {
+        self.sealed = Some(store);
+    }
+
+    /// Whether checkpoints are signed now.
+    pub fn signing(&self) -> bool {
+        self.signer.is_some()
+    }
+
+    /// Signing starts (again) with `signer`: a `key` record from the key
+    /// the chain last used (or none) to this one, then a signed checkpoint,
+    /// synced. Nothing is written when it already signs with that key.
+    pub fn resume_signing(&mut self, signer: Signer) -> io::Result<()> {
+        let current = signer.public_hex();
+        if self.public_key().as_deref() == Some(current.as_str()) {
+            return Ok(());
+        }
+        self.signer = Some(signer);
+        if self.log_key.is_none() {
+            // The chain was never signed: say from where it is.
+            self.append(&body::key(None, Some(&current)))?;
+            self.log_key = Some(current);
+        }
+        // Another key than the chain's last one: the checkpoint's append
+        // writes the `key` record first (`note_key`).
+        self.checkpoint("periodic")?;
+        Ok(())
+    }
+
     /// The store (read access for the UI and export).
     pub fn store(&self) -> &dyn Store {
         self.store.as_ref()
@@ -349,7 +551,15 @@ impl AuditLog {
     /// Appends one record line; no rotation, no clock checks.
     fn write_raw(&mut self, b: &Body) -> io::Result<u64> {
         let now = self.clock.now_ms();
-        let mut b = b.clone();
+        let Some(mut b) = b.at(self.version) else {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!(
+                    "a version {} {} record does not fit a version {} chain",
+                    b.v, b.kind, self.version
+                ),
+            ));
+        };
         let signed = record::is_signed(b.kind);
         let key = self.public_key();
         if signed {
@@ -373,6 +583,7 @@ impl AuditLog {
         }
         let seq = self.next_seq;
         self.seg_len += bytes.len() as u64;
+        self.seg_lines += 1;
         self.next_seq += 1;
         self.head = h;
         self.unsynced = true;
@@ -394,6 +605,7 @@ impl AuditLog {
     fn start_segment(&mut self, name: SegmentName, reason: &str) -> io::Result<()> {
         self.seg = name;
         self.seg_len = 0;
+        self.seg_lines = 0;
         self.write_raw(&body::segment(self.seg.index, reason, None))?;
         self.sync_now()?;
         self.store.sync_dir()
@@ -529,7 +741,11 @@ impl AuditLog {
     /// (never the open one), after appending and syncing a `retention`
     /// record. Returns how many were removed.
     pub fn apply_retention(&mut self) -> io::Result<u64> {
-        let today = clock::day_of(self.clock.now_ms());
+        let now = self.clock.now_ms();
+        if let Some(sealed) = self.sealed.as_mut() {
+            sealed_retention(sealed.as_mut(), self.cfg.retention_days, now)?;
+        }
+        let today = clock::day_of(now);
         let segs = segments(self.store.as_ref())?;
         let mut doomed = Vec::new();
         for s in &segs {

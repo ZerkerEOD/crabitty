@@ -1,26 +1,51 @@
-# Audit log record format, version 1
+# Audit log record format, version 2
 
-The on-disk format of the bundled audit-log plugin (`docs/specs/plugins.md` 12.2, owner spec
-5.7). Written so that someone can build a verifier from this page alone. The Rust
-implementation is `src/record.rs` (writing and parsing), `src/chain.rs` (hashes and
-signatures) and `src/verify.rs` (the checks below). Where the code and this page disagree,
-the code is a bug.
+The on-disk format of the bundled audit-log plugin. Written so that someone can build a verifier
+from this page alone. The Rust implementation is `src/record.rs` (writing and parsing),
+`src/chain.rs` (hashes and signatures), `src/folder.rs` (the data folder and its lock) and
+`src/verify.rs` (the checks below). Where the code and this page disagree, the code is a bug.
+
+Version 2 adds a lock, several chains in one folder, a link from a new chain to the log before
+it, and more fields about who ran a command and where its output is. Logs written in version 1
+stay as they are: they are read and verified by the version 1 rules, which this page keeps.
 
 ## 1. Files
 
-The plugin's data directory holds:
+The plugin's data folder holds:
 
 | Path | What |
 |---|---|
-| `log/seg-<index>-<day>.jsonl` | log segments. `<index>`: 10 decimal digits, from 0, one more per segment. `<day>`: the UTC date the segment was opened, `YYYYMMDD`. |
+| `LOCK` | the lock of the main chain (section 1.1) |
+| `log/seg-<index>-<day>.jsonl` | a version 1 chain, if the plugin ran before version 2. Sealed: only version 1 `retention` records are ever appended to it. |
+| `log2/seg-<index>-<day>.jsonl` | the main version 2 chain |
+| `log2@<run>/seg-<index>-<day>.jsonl`, `log2@<run>/LOCK` | the chain of a second instance that could not take the lock (`<run>`: 16 lower-case hex digits) |
 | `recordings/*.cast` | session recordings, asciicast v2 (section 7). Not chained. |
+
+`<index>`: 10 decimal digits, from 0, one more per segment. `<day>`: the UTC date the segment
+was opened, `YYYYMMDD`. A **chain** is the segments of one folder in index order; each chain has
+its own sequence numbers, hashes and format version.
 
 A segment holds records of one UTC day and at most `segment_max_mb` (default 8 MiB). A new
 segment is opened when the next record would pass the size, or when the UTC day changes.
 Retention (section 6) deletes whole segments from the oldest end only.
 
-An **export** is the concatenation of the retained segments in index order, written by the
-plugin to a file the user chose; it verifies with the same rules (section 5, "export mode").
+On Unix every folder is created with mode 0700 and every file with 0600; a writer that finds
+wider rights on these folders or files narrows them when it opens the folder.
+
+An **export** is the concatenation of one chain's retained segments in index order, written to
+a file the user chose; it verifies with the same rules (section 5, "export mode").
+
+### 1.1 The lock
+
+The writer of the main chain holds an exclusive advisory lock (`flock` on Linux, a file lock on
+Windows) on `LOCK` for as long as it writes; the operating system releases it when the process
+ends, however it ends. The file's text (process id and start time) is for a person reading it
+and is never trusted.
+
+A writer takes the lock before it reads the end of any chain. One that cannot take it (another
+process holds it) does not touch `log2/`: it writes its own chain in `log2@<run>/`, holding the
+`LOCK` in that folder, and its `session` records say `"instance":"secondary"` and name the
+holder as the data folder's `LOCK` file names it.
 
 ## 2. Lines
 
@@ -31,15 +56,15 @@ A line is at most 65 536 bytes without its line feed.
 The writer emits the fields in this order, always, with no white space:
 
 ```
-{"v":1,"seq":<u64>,"t":<u64>,"prev":"<hash>","kind":"<kind>", ...fields of the kind...}
+{"v":<version>,"seq":<u64>,"t":<u64>,"prev":"<hash>","kind":"<kind>", ...fields of the kind...}
 ```
 
 | Field | Meaning |
 |---|---|
-| `v` | format version, `1` |
-| `seq` | sequence number. The very first record ever written has 0; every record has the previous record's `seq` + 1, across segments. |
+| `v` | format version: `1` or `2`. Every record of a chain has the same version. |
+| `seq` | sequence number. The first record of a chain has 0; every record has the previous record's `seq` + 1, across segments. |
 | `t` | wall-clock time of writing, milliseconds since the Unix epoch. Informational: it can jump (section 4, `clock-jump`); verification does not use it. |
-| `prev` | the **hash** of the previous record (64 lower-case hex digits). The first record ever written has 64 `0` digits. |
+| `prev` | the **hash** of the previous record (64 lower-case hex digits). The first record of a chain has 64 `0` digits. |
 | `kind` | the record kind (section 3) |
 
 **Hash** of a record: SHA-256 (FIPS 180-4) over the bytes of its line **without** the line
@@ -47,29 +72,75 @@ feed, written as 64 lower-case hex digits.
 
 Values: integers are JSON numbers without fraction or exponent (`u64`, or `i64` where said);
 strings are JSON strings; `null` where a field is optional. All text in records came from
-the terminal side (OSC 7, OSC 133, profiles) and is untrusted: display it as plain text.
+the terminal side (shell integration, the shell's reported folder, profiles) and is untrusted:
+display it as plain text.
 
 ## 3. Kinds
 
+Field types: `u64`, `i64`, `string`, `bool`, `list` (of strings), `hash` (64 lower-case hex
+digits); a type with `?` may also be `null`.
+
+### 3.1 Kinds of both versions
+
 | Kind | Fields after `kind`, in order |
 |---|---|
-| `segment` | `index` (u64), `reason` (`start`, `size`, `day`, `recovered`: written again after a crash while the segment was being opened; then unsigned), `key`, `sig` (section 2.1) |
+| `segment` | `index` (u64), `reason` (`start`, `size`, `day`, `recovered`: written again after a crash while the segment was being opened; then unsigned), `key`, `sig` (section 3.4) |
 | `checkpoint` | `reason` (`periodic`, `seal`, `shutdown`, `export`, `verify`), `records` (u64: records since the previous signed record, not counting either), `key`, `sig` |
-| `session` | `event` (`start`, `end`), `api` (string: the host's API version), `version` (string: the plugin's), `command_text` (bool) |
 | `settings` | `command_text` (bool), `retention_days` (u64), `redact_patterns` (u64: how many user patterns are active; never the patterns), `recording_profiles` (u64), `recording_max_mb` (u64), `rejected_patterns` (u64) |
-| `command` | `pane`, `tab`, `window` (u64), `command` (string or null: the command line **after redaction**; null when command-text logging is off or the terminal saw none), `redacted` (list of rule names that matched; empty when none), `cwd` (string or null), `host` (string or null: from an OSC 7 `file://host/...` directory), `profile` (string or null), `exit` (i64 or null), `started` (u64 or null: ms), `finished` (u64: ms), `duration_ms` (u64 or null) |
-| `pane` | `event` (`opened`, `closed`), `pane` (u64), `tab`, `window` (u64 or null), `profile` (string or null) |
-| `gap` | `reason` (string, section 4), `count` (u64 or null), `kinds` (list of strings), `detail` (string) |
-| `key` | `previous` (hex or null), `current` (hex or null): the signing key changes from here on |
+| `gap` | `reason` (string, section 4), `count` (u64?), `kinds` (list), `detail` (string) |
+| `key` | `previous` (hex?), `current` (hex?): the signing key changes from here on; `previous` is null when the chain was not signed before |
 | `retention` | `removed_through_seq` (u64), `removed_through_hash` (hash), `segments` (u64: removed by this pass), `days` (u64) |
 | `recording` | `event` (`start`, `stop`, `truncated`), `pane` (u64), `file` (string), `bytes` (u64) |
-| `capability` | `plugin`, `capability` (strings), `count` (u64), `first`, `last` (u64 ms) |
-| `attach`, `detach` | reserved for session attach and detach (Phase 5); fields to be defined |
+
+### 3.2 Kinds of version 2
+
+| Kind | Fields after `kind`, in order |
+|---|---|
+| `session` | `event` (`start`, `end`), `api` (string: the host's API version), `version` (string: the plugin's), `command_text` (bool), `run` (string: 16 hex digits, one per process), `host_kind` (`gui` or `daemon`), `machine` (string?), `user` (string?), `uid` (u64?), `pid` (u64?), `exe` (string?), `dev_build` (bool: a development build of the plugin), `instance` (`primary` or `secondary`), `holder` (string?: a secondary's lock holder) |
+| `chain` | `id` (string: 16 hex digits), `previous` (string?: the folder name of the log before this chain), `previous_seq` (u64?), `previous_hash` (hash?), `previous_state` (string, section 3.3) |
+| `pane` | `event` (`opened`, `closed`), `run` (string), `pane` (u64), `tab`, `window` (u64?), `profile` (string?) |
+| `begin` | `run` (string), `pane`, `tab`, `window` (u64), `cmd` (u64: the pane's command count in this run, from 1), `session` (u64?), `session_name`, `window_title`, `tab_title` (string?: as known when the command started), `command` (string?: the command line **after redaction**; null when command-text logging is off or the terminal saw none), `redacted` (list of rule names that matched), `cwd`, `host`, `profile`, `user` (string?), `started` (u64: ms) |
+| `command` | the `begin` fields, then `state` (`finished`, `superseded`, `pane-exited`, `interrupted`), `exit` (i64?), `finished` (u64: ms), `duration_ms` (u64?), `elevated` (string?: `root`, `user:<name>`, `requested`, `root-shell`), `elevated_by` (string?), `typed_by` (list), then the output fields |
+| `output` | `run` (string), `pane`, `from`, `to` (u64: ms), then the output fields |
+| `output-retention` | `files` (u64), `through_file` (string), `bytes` (u64), `reason` (`budget` or `age`) |
+| `access` | `event` (`opened`, `closed`), `client` (u64), `peer` (string), `admin` (bool), `requests`, `bytes` (u64) |
+
+The **output fields**, in order: `out_state` (`stored`, `none`, `off`, `not-matched`, `lost`,
+`removed`), `out_frame` (string?), `out_hash` (hash?), `out_file` (string?), `out_offset`,
+`out_stored`, `out_bytes`, `out_cut`, `out_lost`, `out_fullscreen_ms` (u64?).
+
+The current writer fills `session`, `chain`, `pane` and `command`; it leaves the fields it does
+not know yet null, writes `state` `finished`, `typed_by` empty and `out_state` `off`. The kinds
+`begin`, `output`, `output-retention` and `access` are defined for later writers.
+
+Version 1 kinds that differ (read in version 1 chains only):
+
+| Kind | Fields after `kind`, in order |
+|---|---|
+| `session` | `event` (`start`, `end`), `api`, `version` (strings), `command_text` (bool) |
+| `command` | `pane`, `tab`, `window` (u64), `command` (string?), `redacted` (list), `cwd`, `host`, `profile` (string?), `exit` (i64?), `started` (u64?), `finished` (u64), `duration_ms` (u64?) |
+| `pane` | `event` (`opened`, `closed`), `pane` (u64), `tab`, `window` (u64?), `profile` (string?) |
+| `capability` | `plugin`, `capability` (strings), `count` (u64), `first`, `last` (u64 ms); defined, never written |
 
 A verifier accepts kinds it does not know (it still checks their chain) and reports how
 many it saw.
 
-### 2.1 Signed records
+### 3.3 The chain record
+
+The second record of every version 2 chain (seq 1, right after the first `segment` record) is
+its `chain` record, and no other record is. It links the chain to the log before it without
+changing that log:
+
+- `previous`: `log` when a version 1 log was in the folder when the chain was started, else
+  null (a new folder, an empty log, or a secondary instance's chain).
+- `previous_seq`, `previous_hash`: that log's last record, by position: the last complete line
+  of its newest segment that is a valid record, and its hash.
+- `previous_state`: `none` without a previous log; `ok` when it verified; else a short
+  description of what the verifier found, such as `forked at 943: 1324 records by a second
+  writer` (section 5, rule 4a) or `tampered at <segment file> line <n>`; `not checked: <n> MiB
+  is over the limit` when it was too large to read at the start (256 MiB).
+
+### 3.4 Signed records
 
 `segment` and `checkpoint` records end with `"key":K,"sig":S}`:
 
@@ -79,13 +150,14 @@ many it saw.
 - The **unsigned form** of the line is the line with `S` replaced by `null` (cut the line
   after `,"sig":` and append `null}`).
 - The signed message is the 24 ASCII bytes `audit-log checkpoint v1` followed by one line
-  feed, then the 32 raw bytes of SHA-256 over the unsigned form.
+  feed, then the 32 raw bytes of SHA-256 over the unsigned form (in both versions).
 - `S` is a pure Ed25519 signature of that message by `K`; verify strictly (reject
   non-canonical `S` and small-order keys).
 
 `K` and `S` are both `null` when no signing key was available (section 4,
 `signing-unavailable`): the record is an **unsigned checkpoint** and proves nothing beyond
-the chain.
+the chain. When the key becomes available again during a run, the writer appends a `key`
+record (its `previous` is the key the chain last used, or null) and a signed checkpoint.
 
 A segment's first record is always its `segment` record, signed like a checkpoint, so a
 segment can be verified on its own from its first line when the segments before it were
@@ -93,98 +165,132 @@ removed by retention.
 
 ## 4. Gaps
 
-The log never has silent gaps (owner spec 5.7). Each of these writes a `gap` record:
+The log never has silent gaps. Each of these writes a `gap` record:
 
 | `reason` | When | `count` |
 |---|---|---|
 | `events-lost` | the host reported dropped events (queue full, the plugin too slow, or commands recorded while the plugin was disabled); `kinds` names them | events lost |
-| `queue-full` | (API 1.1 hosts, which give the reason) the host dropped events because the plugin did not keep up; `kinds` names them | events lost |
-| `plugin-inactive` | (API 1.1) events happened while the plugin was disabled, unloaded or restarting; `kinds` names them | events lost |
-| `host-limit` | (API 1.1) the host could not produce events (a recording failed, or a limit); `kinds` names them | events lost |
+| `queue-full` | (hosts that give the reason) the host dropped events because the plugin did not keep up; `kinds` names them | events lost |
+| `plugin-inactive` | (hosts that give the reason) events happened while the plugin was disabled, unloaded or restarting; `kinds` names them | events lost |
+| `host-limit` | (hosts that give the reason) the host could not produce events (a recording failed, or a limit); `kinds` names them | events lost |
 | `unclean-shutdown` | at start, the last record was not a `shutdown` checkpoint: events between the last durable record and the crash may be missing | null |
 | `torn-record` | at start, the last segment ended in an incomplete or unreadable line; it was cut off | bytes removed |
 | `clock-jump` | the wall clock moved more than 120 s away from the monotonic clock since the last record; `detail` gives the jump in ms | null |
-| `signing-unavailable` | the keychain could not be read or written: checkpoints are unsigned from here until a later session finds the key; `detail` says why | null |
-| `plugin-disabled` | written right after the `session` `end` record when the host deactivates the plugin (the user switched it off; hosts that deactivate every plugin before quitting also take this path): commands from now until the next `session` `start` are not logged here (the core counts them and reports them as `events-lost` or `plugin-inactive` when logging resumes). Not written when the host ends the service with `Shutdown` alone, which means the app is quitting. A verifier treats logs with and without it alike. | null |
+| `signing-unavailable` | the keychain could not be read or written: checkpoints are unsigned until the keychain answers again (the writer tries again at most every 30 s) or a later run finds the key; `detail` says why | null |
+| `plugin-disabled` | written right after the `session` `end` record when the host deactivates the plugin: commands from now until the next `session` `start` are not logged here (the host counts them and reports them as `events-lost` or `plugin-inactive` when logging resumes). Not written when the host ends the plugin because the application quits. A verifier treats logs with and without it alike. | null |
 | `recording-truncated` | a recording reached its size limit; `detail` names the file | bytes dropped |
 | `write-failed` | records could not be written (disk full, I/O error) and were dropped; written as soon as writing works again | records dropped |
 
 ## 5. Verification
 
-Input: the segment files of a `log/` directory in index order (directory mode), or one
-export file (export mode). Options: an expected public key (`--pubkey`), and an **anchor**
-`<seq>:<hash>` (the latest checkpoint known from outside the log). The first failing rule
-is reported with its segment, line number (from 1), and `seq` when known.
+Input: the segment files of one chain's folder in index order (directory mode), or one export
+file (export mode), or a data folder: each chain in it, then the links (section 5.2). Options:
+an expected public key, and an **anchor** `<seq>:<hash>` (the latest checkpoint known from
+outside the log; for a data folder it applies to the main chain). The first failing rule is
+reported with its segment, line number (from 1), and `seq` when known.
 
 1. Every line ends with a line feed. A last line without one is `torn`.
-2. Every line parses as a JSON object of at most 65 536 bytes with `v` = 1 (`version`
+2. Every line parses as a JSON object of at most 65 536 bytes with `v` = 1 or 2 (`version`
    otherwise), `seq` and `t` u64, `prev` a 64-digit lower-case hex string and `kind` a
-   string; a known kind has exactly its fields with their types, and is in **canonical
-   form**: writing its values in the order of section 3 with no white space, integers in
-   decimal, strings escaped as `serde_json` escapes them (`\"`, `\\`, `\n`, `\r`, `\t`,
-   `\b`, `\f`, other characters below U+0020 as `\u00XX` lower-case, everything else as
-   UTF-8) gives the line's bytes exactly. A kind not in section 3 must have the canonical
-   header `{"v":1,"seq":..,"t":..,"prev":"..","kind":".."` followed by `,`
-   (`malformed` otherwise).
+   string; a known kind of its version has exactly its fields with their types, and is in
+   **canonical form**: writing its values in the order of section 3 with no white space,
+   integers in decimal, strings escaped as `serde_json` escapes them (`\"`, `\\`, `\n`, `\r`,
+   `\t`, `\b`, `\f`, other characters below U+0020 as `\u00XX` lower-case, everything else as
+   UTF-8) gives the line's bytes exactly. A kind not in section 3 for its version must have
+   the canonical header `{"v":..,"seq":..,"t":..,"prev":"..","kind":".."` followed by `,`
+   (`malformed` otherwise). A record whose `v` differs from the chain's first record is
+   `version`.
 3. Directory mode: segment indices are consecutive (`removed-segment` otherwise); each
    file's first record is a `segment` record with the file's index, and no other line of
    it is a `segment` record. Export mode: `segment` records have consecutive indices.
-4. `seq` increases by exactly 1 from record to record. If the expected `seq` appears later
-   in the same segment, or the `seq` is lower than expected, the records were `reordered`;
-   otherwise records were `removed`.
-5. `prev` equals the hash of the previous record (`tampered`: the previous record was
-   changed or this `prev` was).
-6. A signed record's signature verifies with its own `key` (`bad-signature` otherwise). With
+   Version 2: in a chain that starts at seq 0, the record with seq 1 is the `chain` record,
+   and no other record is a `chain` record (`malformed`).
+4. `seq` increases by exactly 1 from record to record, and `prev` equals the hash of the
+   previous record. A record that does not continue the chain this way is, in this order:
+   a. a **fork** when its `prev` is the hash of an earlier record with `seq` one less (among
+      the last 65 536 records) and it is not a copy of the record already at its `seq`: a
+      second writer continued the chain from the same record. The verifier keeps both
+      branches (a record continues whichever branch it fits) and goes on;
+   b. `tampered` when a branch expects its `seq` (the previous record was changed or this
+      `prev` was);
+   c. `reordered` when its `seq` is lower than expected or the expected `seq` appears later in
+      the same segment (a copied record is reordered); else `removed`.
+5. A signed record's signature verifies with its own `key` (`bad-signature` otherwise). With
    an expected key, every signed record must carry it (`wrong-key`). Without one, the key
    may change only after a `key` record whose `current` is the new key (`wrong-key`
    otherwise); the first key seen is reported so the reader can compare it with the
    exported public key.
-7. **Start.** The first record either has `seq` 0 and the all-zero `prev`, or is a
-   `segment` record and then: in directory mode the log must contain a `retention` record
+6. **Start.** The first record either has `seq` 0 and the all-zero `prev`, or is a
+   `segment` record and then: in directory mode the chain must contain a `retention` record
    whose `removed_through_seq` is at least that `seq` − 1 and, when equal, whose
    `removed_through_hash` equals that `prev` (`removed-segment` otherwise); in export mode
    the start is accepted and reported.
-8. **Anchor.** With an anchor, a record with the anchor's `seq` must exist and hash to it
-   (`truncated` when the log ends before it, `tampered` when it differs).
+7. **Anchor.** With an anchor, a record with the anchor's `seq` must exist and one such
+   record must hash to it (`truncated` when the chain ends before it, `tampered` when none
+   does).
+8. A chain with a fork and no other break is reported as `forked`, naming for each fork the
+   two branches from the fork's `seq` on: their `seq` ranges, the segment and line of their
+   first and last records, and which branch the chain's last record continues (the other was
+   written by a second process at the same time).
 
 Reported besides the first break: number of records and segments, first and last `seq`,
 signed and unsigned checkpoints, the key, gap counts by reason, the number of records after
-the last signed record (**unsigned tail**), and whether the log ends with a `shutdown` or
-`export` checkpoint (**sealed**).
+the last signed record (**unsigned tail**), whether the chain ends with a `shutdown` or
+`export` checkpoint (**sealed**), the format version, the forks, and a version 2 chain's link.
 
 ### 5.1 What is and is not detectable
 
 Detected: a change of any byte of a record that a later record's `prev` or a later
-signature covers; removal, insertion, duplication or reordering of records inside the log;
-removal of a segment in the middle; removal of leading segments beyond what a `retention`
-record accounts for; truncation of the last line (torn); a checkpoint signed by another key
-(with `--pubkey`, or a key change without a `key` record); truncation of the tail **back
-past the anchor** (with `--anchor`).
+signature covers; removal, insertion, duplication or reordering of records inside a chain
+(an inserted record whose `seq` and `prev` fit is reported as a fork of one record); removal of
+a segment in the middle; removal of leading segments beyond what a `retention` record
+accounts for; truncation of the last line (torn); a checkpoint signed by another key
+(with an expected key, or a key change without a `key` record); truncation of the tail
+**back past the anchor** (with an anchor); a change to the end of the version 1 log after the
+version 2 chain linked it (the link check).
 
 Not detected from the files alone:
 - **Tail truncation after the last checkpoint or anchor.** Removing whole records from the
   end leaves a valid, shorter chain. Signed checkpoints are written at least every 256
   records and every 30 s while records arrive, at every rotation and at shutdown, and the
-  plugin keeps the latest checkpoint as the anchor in the keychain and shows it in the
-  verify panel; only records written after the newest anchor the verifier is given can
-  be cut without a trace. A sealed log (ends with a `shutdown` or `export` checkpoint)
+  plugin keeps the main chain's latest checkpoint as its anchor in the keychain and shows it
+  in the check panel; only records written after the newest anchor the verifier is given can
+  be cut without a trace. A sealed chain (ends with a `shutdown` or `export` checkpoint)
   shows the writer finished it; an unsealed one is reported.
 - **Wholesale rewriting by someone holding the signing key**, or rewriting of an unsigned
-  log: chains can be recomputed. Signatures prove origin only against a public key obtained
-  out of band (the exported key; `--pubkey`).
+  chain: chains can be recomputed. Signatures prove origin only against a public key obtained
+  out of band (the exported key).
 - **Changes to the last record when it is not signed** (no later `prev` covers it).
   This includes a last signed record whose `kind` was changed to a kind the verifier does
-  not know: its signature is then not checked, and the log is reported as not sealed with
+  not know: its signature is then not checked, and the chain is reported as not sealed with
   an unsigned tail (the anchor catches it).
+- **A secondary chain removed whole**: nothing links to it.
+- **The version 1 log removed whole**: the link check reports it absent, which retention also
+  causes (section 6).
 - Anything written before the plugin saw it: the terminal side supplies command text,
-  directories and exit codes, and a program can forge OSC 133 and OSC 7.
+  directories and exit codes, and a program can forge shell integration marks and the folder
+  it reports.
+
+### 5.2 Links
+
+For every version 2 chain whose `chain` record names a `previous` folder, the verifier reads
+that folder's last record by position (as in section 3.3) and compares it with
+`previous_seq` and `previous_hash`: **matches**, **differs** (the old log was changed after the
+link was written: a failure), or **absent** (the folder is gone or empty: reported, not a
+failure). A data folder verifies when every chain verifies and no link differs.
 
 ## 6. Retention
 
 Segments whose day is older than `retention_days` (default 90) are removed from the oldest
-end, never the open segment. Before deleting anything the plugin appends a `retention`
+end, never the open segment. Before deleting anything the writer appends a `retention`
 record naming the last removed `seq` and its hash, and syncs it; a crash between the record
-and the deletions leaves extra segments, which rule 7 accepts.
+and the deletions leaves extra segments, which rule 6 accepts.
+
+The holder of the lock applies retention to the sealed version 1 chain first, by the same rule,
+with a version 1 `retention` record appended to its newest segment, which stays while any
+segment stays. When every segment of the version 1 chain is past the period, all of them are
+removed. Nothing is appended to a version 1 chain whose newest segment does not end in a
+complete, valid record. Then the main chain. A secondary instance trims only its own chain.
 
 ## 7. Recordings
 
@@ -202,5 +308,5 @@ written (rules of `src/redact.rs`, line-buffered: a secret split across a pause 
 Each record is one `write` of the whole line. Segments are `fsync`ed (data) after every
 signed record, after every gap record, at rotation, retention and shutdown, and otherwise
 at the end of an event batch at most once per second; new and removed segment files are
-followed by a directory `fsync` on Unix. A crash can lose at most the records of the last
+followed by a folder `fsync` on Unix. A crash can lose at most the records of the last
 second and leave one torn line, which the next start cuts off and records as `torn-record`.

@@ -7,8 +7,12 @@ use serde_json::Value as Json;
 
 use crate::chain::{self, Hash};
 
-/// Format version.
-pub const VERSION: u64 = 1;
+/// Format version 1 (`log/`; sealed, read and verified only).
+pub const V1: u64 = 1;
+/// Format version 2 (`log2/`, `log2@<run>/`).
+pub const V2: u64 = 2;
+/// The version new chains are written in.
+pub const VERSION: u64 = V2;
 /// Longest line, without its line feed.
 pub const MAX_LINE: usize = 64 * 1024;
 
@@ -31,6 +35,8 @@ pub enum Ty {
     L,
     /// 64 hex digits.
     Hash,
+    /// 64 hex digits or null (a hash).
+    OptHash,
     /// 64 hex digits or null (a public key).
     Key,
     /// 128 hex digits or null (a signature); always the last field.
@@ -54,26 +60,53 @@ pub enum Val {
     Null,
 }
 
-/// Every kind of FORMAT.md section 3 with its fields in order.
-pub const KINDS: &[(&str, &[(&str, Ty)])] = &[
-    (
-        "segment",
-        &[
-            ("index", Ty::U),
-            ("reason", Ty::S),
-            ("key", Ty::Key),
-            ("sig", Ty::Sig),
-        ],
-    ),
-    (
-        "checkpoint",
-        &[
-            ("reason", Ty::S),
-            ("records", Ty::U),
-            ("key", Ty::Key),
-            ("sig", Ty::Sig),
-        ],
-    ),
+/// A kind's fields in order.
+pub type Fields = &'static [(&'static str, Ty)];
+
+const SEGMENT: Fields = &[
+    ("index", Ty::U),
+    ("reason", Ty::S),
+    ("key", Ty::Key),
+    ("sig", Ty::Sig),
+];
+const CHECKPOINT: Fields = &[
+    ("reason", Ty::S),
+    ("records", Ty::U),
+    ("key", Ty::Key),
+    ("sig", Ty::Sig),
+];
+const SETTINGS: Fields = &[
+    ("command_text", Ty::B),
+    ("retention_days", Ty::U),
+    ("redact_patterns", Ty::U),
+    ("recording_profiles", Ty::U),
+    ("recording_max_mb", Ty::U),
+    ("rejected_patterns", Ty::U),
+];
+const GAP: Fields = &[
+    ("reason", Ty::S),
+    ("count", Ty::OptU),
+    ("kinds", Ty::L),
+    ("detail", Ty::S),
+];
+const KEY: Fields = &[("previous", Ty::Key), ("current", Ty::Key)];
+const RETENTION: Fields = &[
+    ("removed_through_seq", Ty::U),
+    ("removed_through_hash", Ty::Hash),
+    ("segments", Ty::U),
+    ("days", Ty::U),
+];
+const RECORDING: Fields = &[
+    ("event", Ty::S),
+    ("pane", Ty::U),
+    ("file", Ty::S),
+    ("bytes", Ty::U),
+];
+
+/// Every kind of version 1 (FORMAT.md section 3) with its fields in order.
+pub const KINDS: &[(&str, Fields)] = &[
+    ("segment", SEGMENT),
+    ("checkpoint", CHECKPOINT),
     (
         "session",
         &[
@@ -83,17 +116,7 @@ pub const KINDS: &[(&str, &[(&str, Ty)])] = &[
             ("command_text", Ty::B),
         ],
     ),
-    (
-        "settings",
-        &[
-            ("command_text", Ty::B),
-            ("retention_days", Ty::U),
-            ("redact_patterns", Ty::U),
-            ("recording_profiles", Ty::U),
-            ("recording_max_mb", Ty::U),
-            ("rejected_patterns", Ty::U),
-        ],
-    ),
+    ("settings", SETTINGS),
     (
         "command",
         &[
@@ -121,34 +144,10 @@ pub const KINDS: &[(&str, &[(&str, Ty)])] = &[
             ("profile", Ty::OptS),
         ],
     ),
-    (
-        "gap",
-        &[
-            ("reason", Ty::S),
-            ("count", Ty::OptU),
-            ("kinds", Ty::L),
-            ("detail", Ty::S),
-        ],
-    ),
-    ("key", &[("previous", Ty::Key), ("current", Ty::Key)]),
-    (
-        "retention",
-        &[
-            ("removed_through_seq", Ty::U),
-            ("removed_through_hash", Ty::Hash),
-            ("segments", Ty::U),
-            ("days", Ty::U),
-        ],
-    ),
-    (
-        "recording",
-        &[
-            ("event", Ty::S),
-            ("pane", Ty::U),
-            ("file", Ty::S),
-            ("bytes", Ty::U),
-        ],
-    ),
+    ("gap", GAP),
+    ("key", KEY),
+    ("retention", RETENTION),
+    ("recording", RECORDING),
     (
         "capability",
         &[
@@ -161,9 +160,171 @@ pub const KINDS: &[(&str, &[(&str, Ty)])] = &[
     ),
 ];
 
-/// The fields of a known kind.
-pub fn schema(kind: &str) -> Option<&'static [(&'static str, Ty)]> {
-    KINDS.iter().find(|(k, _)| *k == kind).map(|(_, f)| *f)
+/// The fields a command shares with its `begin` record (version 2).
+const BEGIN: Fields = &[
+    ("run", Ty::S),
+    ("pane", Ty::U),
+    ("tab", Ty::U),
+    ("window", Ty::U),
+    ("cmd", Ty::U),
+    ("session", Ty::OptU),
+    ("session_name", Ty::OptS),
+    ("window_title", Ty::OptS),
+    ("tab_title", Ty::OptS),
+    ("command", Ty::OptS),
+    ("redacted", Ty::L),
+    ("cwd", Ty::OptS),
+    ("host", Ty::OptS),
+    ("profile", Ty::OptS),
+    ("user", Ty::OptS),
+    ("started", Ty::U),
+];
+
+/// The end of a command (version 2), between the `begin` fields and the
+/// output reference.
+const END: Fields = &[
+    ("state", Ty::S),
+    ("exit", Ty::OptI),
+    ("finished", Ty::U),
+    ("duration_ms", Ty::OptU),
+    ("elevated", Ty::OptS),
+    ("elevated_by", Ty::OptS),
+    ("typed_by", Ty::L),
+];
+
+/// Where a command's or a slice's output is (version 2).
+const OUT: Fields = &[
+    ("out_state", Ty::S),
+    ("out_frame", Ty::OptS),
+    ("out_hash", Ty::OptHash),
+    ("out_file", Ty::OptS),
+    ("out_offset", Ty::OptU),
+    ("out_stored", Ty::OptU),
+    ("out_bytes", Ty::OptU),
+    ("out_cut", Ty::OptU),
+    ("out_lost", Ty::OptU),
+    ("out_fullscreen_ms", Ty::OptU),
+];
+
+const fn concat<const N: usize>(parts: &[Fields]) -> [(&'static str, Ty); N] {
+    let mut out = [("", Ty::U); N];
+    let mut n = 0;
+    let mut p = 0;
+    while p < parts.len() {
+        let mut i = 0;
+        while i < parts[p].len() {
+            out[n] = parts[p][i];
+            n += 1;
+            i += 1;
+        }
+        p += 1;
+    }
+    assert!(n == N, "field count");
+    out
+}
+
+const COMMAND_V2: [(&str, Ty); 33] = concat(&[BEGIN, END, OUT]);
+const OUTPUT_V2: [(&str, Ty); 14] = concat(&[
+    &[
+        ("run", Ty::S),
+        ("pane", Ty::U),
+        ("from", Ty::U),
+        ("to", Ty::U),
+    ],
+    OUT,
+]);
+
+/// Every kind of version 2 with its fields in order.
+pub const KINDS_V2: &[(&str, Fields)] = &[
+    ("segment", SEGMENT),
+    ("checkpoint", CHECKPOINT),
+    (
+        "session",
+        &[
+            ("event", Ty::S),
+            ("api", Ty::S),
+            ("version", Ty::S),
+            ("command_text", Ty::B),
+            ("run", Ty::S),
+            ("host_kind", Ty::S),
+            ("machine", Ty::OptS),
+            ("user", Ty::OptS),
+            ("uid", Ty::OptU),
+            ("pid", Ty::OptU),
+            ("exe", Ty::OptS),
+            ("dev_build", Ty::B),
+            ("instance", Ty::S),
+            ("holder", Ty::OptS),
+        ],
+    ),
+    (
+        "chain",
+        &[
+            ("id", Ty::S),
+            ("previous", Ty::OptS),
+            ("previous_seq", Ty::OptU),
+            ("previous_hash", Ty::OptHash),
+            ("previous_state", Ty::S),
+        ],
+    ),
+    ("settings", SETTINGS),
+    ("begin", BEGIN),
+    ("command", &COMMAND_V2),
+    ("output", &OUTPUT_V2),
+    (
+        "output-retention",
+        &[
+            ("files", Ty::U),
+            ("through_file", Ty::S),
+            ("bytes", Ty::U),
+            ("reason", Ty::S),
+        ],
+    ),
+    (
+        "access",
+        &[
+            ("event", Ty::S),
+            ("client", Ty::U),
+            ("peer", Ty::S),
+            ("admin", Ty::B),
+            ("requests", Ty::U),
+            ("bytes", Ty::U),
+        ],
+    ),
+    (
+        "pane",
+        &[
+            ("event", Ty::S),
+            ("run", Ty::S),
+            ("pane", Ty::U),
+            ("tab", Ty::OptU),
+            ("window", Ty::OptU),
+            ("profile", Ty::OptS),
+        ],
+    ),
+    ("gap", GAP),
+    ("key", KEY),
+    ("retention", RETENTION),
+    ("recording", RECORDING),
+];
+
+/// The kinds table of a version.
+pub fn kinds(v: u64) -> Option<&'static [(&'static str, Fields)]> {
+    match v {
+        V1 => Some(KINDS),
+        V2 => Some(KINDS_V2),
+        _ => None,
+    }
+}
+
+/// The fields of a known kind of version 1.
+pub fn schema(kind: &str) -> Option<Fields> {
+    schema_v(V1, kind)
+}
+
+/// The fields of a known kind of version `v`.
+pub fn schema_v(v: u64, kind: &str) -> Option<Fields> {
+    kinds(v)?.iter().find(|(k, _)| *k == kind).map(|(_, f)| *f)
 }
 
 /// Whether records of `kind` are signed.
@@ -174,6 +335,8 @@ pub fn is_signed(kind: &str) -> bool {
 /// One record.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Record {
+    /// Format version.
+    pub v: u64,
     /// Sequence number.
     pub seq: u64,
     /// Wall clock, ms.
@@ -189,30 +352,50 @@ pub struct Record {
 /// A record's content before the chain fields are known.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Body {
-    /// Kind (one of [`KINDS`]).
+    /// Format version.
+    pub v: u64,
+    /// Kind (one of [`KINDS`] or [`KINDS_V2`], by `v`).
     pub kind: &'static str,
     /// Values in schema order.
     pub values: Vec<Val>,
 }
 
 impl Body {
-    /// A body of `kind` from values in schema order.
+    /// A version 1 body of `kind` from values in schema order.
     ///
     /// # Panics
     /// When `kind` is unknown or the values do not fit its schema: a bug
     /// in this crate, never input.
     pub fn new(kind: &'static str, values: Vec<Val>) -> Self {
-        let s = schema(kind).expect("known kind");
+        Self::new_v(V1, kind, values)
+    }
+
+    /// A body of `kind` in version `v` from values in schema order.
+    ///
+    /// # Panics
+    /// As [`Body::new`].
+    pub fn new_v(v: u64, kind: &'static str, values: Vec<Val>) -> Self {
+        let s = schema_v(v, kind).expect("known kind");
         assert_eq!(s.len(), values.len(), "{kind}: field count");
-        for ((name, ty), v) in s.iter().zip(&values) {
-            assert!(fits(*ty, v), "{kind}.{name}: {v:?} is not {ty:?}");
+        for ((name, ty), x) in s.iter().zip(&values) {
+            assert!(fits(*ty, x), "{kind}.{name}: {x:?} is not {ty:?}");
         }
-        Self { kind, values }
+        Self { v, kind, values }
+    }
+
+    /// The same body in version `v`, when its kind has the same fields
+    /// there (the kinds both versions share).
+    pub fn at(&self, v: u64) -> Option<Self> {
+        if v == self.v {
+            return Some(self.clone());
+        }
+        (schema_v(v, self.kind)? == schema_v(self.v, self.kind)?)
+            .then(|| Self { v, ..self.clone() })
     }
 
     /// The value of a field.
     pub fn get(&self, name: &str) -> Option<&Val> {
-        let s = schema(self.kind)?;
+        let s = schema_v(self.v, self.kind)?;
         s.iter()
             .position(|(n, _)| *n == name)
             .and_then(|i| self.values.get(i))
@@ -225,9 +408,8 @@ fn fits(ty: Ty, v: &Val) -> bool {
         (Ty::OptU, Val::U(_) | Val::Null)
         | (Ty::OptI, Val::I(_) | Val::Null)
         | (Ty::OptS, Val::S(_) | Val::Null) => true,
-        (Ty::Hash, Val::S(s)) => chain::unhex::<32>(s).is_some(),
-        (Ty::Key, Val::Null) | (Ty::Sig, Val::Null) => true,
-        (Ty::Key, Val::S(s)) => chain::unhex::<32>(s).is_some(),
+        (Ty::Hash | Ty::OptHash | Ty::Key, Val::S(s)) => chain::unhex::<32>(s).is_some(),
+        (Ty::OptHash | Ty::Key | Ty::Sig, Val::Null) => true,
         (Ty::Sig, Val::S(s)) => chain::unhex::<64>(s).is_some(),
         _ => false,
     }
@@ -259,10 +441,10 @@ fn push_val(out: &mut String, v: &Val) {
     }
 }
 
-fn header(seq: u64, t: u64, prev: &Hash, kind: &str) -> String {
+fn header(v: u64, seq: u64, t: u64, prev: &Hash, kind: &str) -> String {
     let mut out = String::with_capacity(160);
     out.push_str("{\"v\":");
-    out.push_str(&VERSION.to_string());
+    out.push_str(&v.to_string());
     out.push_str(",\"seq\":");
     out.push_str(&seq.to_string());
     out.push_str(",\"t\":");
@@ -277,8 +459,9 @@ fn header(seq: u64, t: u64, prev: &Hash, kind: &str) -> String {
 impl Record {
     /// A record of `body` at `seq`, `t`, chained to `prev`.
     pub fn new(seq: u64, t: u64, prev: Hash, body: &Body) -> Self {
-        let s = schema(body.kind).unwrap_or(&[]);
+        let s = schema_v(body.v, body.kind).unwrap_or(&[]);
         Self {
+            v: body.v,
             seq,
             t,
             prev,
@@ -293,7 +476,7 @@ impl Record {
 
     /// The line, without its line feed.
     pub fn to_line(&self) -> String {
-        let mut out = header(self.seq, self.t, &self.prev, &self.kind);
+        let mut out = header(self.v, self.seq, self.t, &self.prev, &self.kind);
         for (n, v) in &self.fields {
             out.push_str(",\"");
             out.push_str(n);
@@ -342,9 +525,9 @@ impl Record {
         }
     }
 
-    /// Whether the kind is one of [`KINDS`].
+    /// Whether the kind is one of its version's kinds.
     pub fn known(&self) -> bool {
-        schema(&self.kind).is_some()
+        schema_v(self.v, &self.kind).is_some()
     }
 }
 
@@ -356,7 +539,7 @@ pub enum ParseError {
     /// Not a JSON object, a field missing, extra or of the wrong type, or
     /// not in canonical form.
     Malformed(String),
-    /// `v` is not [`VERSION`].
+    /// `v` is neither [`V1`] nor [`V2`].
     Version(Json),
 }
 
@@ -379,10 +562,12 @@ fn bad(m: impl Into<String>) -> ParseError {
 fn to_val(ty: Ty, name: &str, j: &Json) -> Result<Val, ParseError> {
     let wrong = || bad(format!("{name} has the wrong type"));
     let v = match (ty, j) {
-        (Ty::OptU | Ty::OptI | Ty::OptS | Ty::Key | Ty::Sig, Json::Null) => Val::Null,
+        (Ty::OptU | Ty::OptI | Ty::OptS | Ty::OptHash | Ty::Key | Ty::Sig, Json::Null) => Val::Null,
         (Ty::U | Ty::OptU, Json::Number(n)) => Val::U(n.as_u64().ok_or_else(wrong)?),
         (Ty::OptI, Json::Number(n)) => Val::I(n.as_i64().ok_or_else(wrong)?),
-        (Ty::S | Ty::OptS | Ty::Hash | Ty::Key | Ty::Sig, Json::String(s)) => Val::S(s.clone()),
+        (Ty::S | Ty::OptS | Ty::Hash | Ty::OptHash | Ty::Key | Ty::Sig, Json::String(s)) => {
+            Val::S(s.clone())
+        }
         (Ty::B, Json::Bool(b)) => Val::B(*b),
         (Ty::L, Json::Array(a)) => Val::L(
             a.iter()
@@ -406,10 +591,11 @@ pub fn parse_line(line: &[u8]) -> Result<Record, ParseError> {
     let Json::Object(map) = j else {
         return Err(bad("not an object"));
     };
-    let v = map.get("v").ok_or_else(|| bad("no v"))?;
-    if v.as_u64() != Some(VERSION) {
-        return Err(ParseError::Version(v.clone()));
-    }
+    let vj = map.get("v").ok_or_else(|| bad("no v"))?;
+    let v = match vj.as_u64() {
+        Some(v @ (V1 | V2)) => v,
+        _ => return Err(ParseError::Version(vj.clone())),
+    };
     let num = |k: &str| {
         map.get(k)
             .and_then(Json::as_u64)
@@ -427,7 +613,7 @@ pub fn parse_line(line: &[u8]) -> Result<Record, ParseError> {
         .and_then(Json::as_str)
         .ok_or_else(|| bad("kind missing"))?
         .to_owned();
-    let rec = match schema(&kind) {
+    let rec = match schema_v(v, &kind) {
         Some(s) => {
             if map.len() != 5 + s.len() {
                 return Err(bad(format!("{kind}: wrong set of fields")));
@@ -440,6 +626,7 @@ pub fn parse_line(line: &[u8]) -> Result<Record, ParseError> {
                 fields.push(((*name).to_owned(), to_val(*ty, name, j)?));
             }
             let r = Record {
+                v,
                 seq,
                 t,
                 prev,
@@ -453,11 +640,12 @@ pub fn parse_line(line: &[u8]) -> Result<Record, ParseError> {
         }
         None => {
             // An unknown kind: the header must still be canonical.
-            let h = header(seq, t, &prev, &kind);
+            let h = header(v, seq, t, &prev, &kind);
             if !line.starts_with(h.as_bytes()) || line.get(h.len()) != Some(&b',') {
                 return Err(bad("header not in canonical form"));
             }
             Record {
+                v,
                 seq,
                 t,
                 prev,
@@ -654,6 +842,339 @@ pub mod body {
     }
 }
 
+/// Builders for the bodies of version 2 (FORMAT.md section 3). The kinds
+/// both versions share are built with [`body`] and written into a version 2
+/// chain as they are ([`Body::at`]).
+pub mod body2 {
+    use super::{Body, V2, Val};
+
+    fn s(v: &str) -> Val {
+        Val::S(v.to_owned())
+    }
+
+    fn os(v: Option<&str>) -> Val {
+        v.map_or(Val::Null, s)
+    }
+
+    fn ou(v: Option<u64>) -> Val {
+        v.map_or(Val::Null, Val::U)
+    }
+
+    /// Who wrote a run: the `session` fields after `command_text`.
+    #[derive(Clone, Debug, Default, PartialEq, Eq)]
+    pub struct Identity {
+        /// The run id (16 hex digits).
+        pub run: String,
+        /// `gui` or `daemon`.
+        pub host_kind: String,
+        /// The machine's name.
+        pub machine: Option<String>,
+        /// The local account.
+        pub user: Option<String>,
+        /// Its uid.
+        pub uid: Option<u64>,
+        /// The host process.
+        pub pid: Option<u64>,
+        /// The host program.
+        pub exe: Option<String>,
+        /// A debug build of the plugin.
+        pub dev_build: bool,
+        /// `primary` or `secondary`.
+        pub instance: String,
+        /// The lock holder as its lock file names it (secondary only).
+        pub holder: Option<String>,
+    }
+
+    /// `session`.
+    pub fn session(
+        event: &str,
+        api: &str,
+        version: &str,
+        command_text: bool,
+        who: &Identity,
+    ) -> Body {
+        Body::new_v(
+            V2,
+            "session",
+            vec![
+                s(event),
+                s(api),
+                s(version),
+                Val::B(command_text),
+                s(&who.run),
+                s(&who.host_kind),
+                os(who.machine.as_deref()),
+                os(who.user.as_deref()),
+                ou(who.uid),
+                ou(who.pid),
+                os(who.exe.as_deref()),
+                Val::B(who.dev_build),
+                s(&who.instance),
+                os(who.holder.as_deref()),
+            ],
+        )
+    }
+
+    /// The link of a new chain to the log before it.
+    #[derive(Clone, Debug, Default, PartialEq, Eq)]
+    pub struct Link {
+        /// The previous log's folder name.
+        pub previous: Option<String>,
+        /// Its last record's sequence number.
+        pub previous_seq: Option<u64>,
+        /// Its last record's hash (hex).
+        pub previous_hash: Option<String>,
+        /// `ok`, `none`, or a short description of what is wrong with it.
+        pub previous_state: String,
+    }
+
+    impl Link {
+        /// No log before this chain.
+        pub fn none() -> Self {
+            Self {
+                previous_state: "none".to_owned(),
+                ..Self::default()
+            }
+        }
+    }
+
+    /// `chain`.
+    pub fn chain(id: &str, l: &Link) -> Body {
+        Body::new_v(
+            V2,
+            "chain",
+            vec![
+                s(id),
+                os(l.previous.as_deref()),
+                ou(l.previous_seq),
+                os(l.previous_hash.as_deref()),
+                s(&l.previous_state),
+            ],
+        )
+    }
+
+    /// `pane`.
+    pub fn pane(
+        event: &str,
+        run: &str,
+        pane: u64,
+        tab: Option<u64>,
+        window: Option<u64>,
+        profile: Option<&str>,
+    ) -> Body {
+        Body::new_v(
+            V2,
+            "pane",
+            vec![
+                s(event),
+                s(run),
+                Val::U(pane),
+                ou(tab),
+                ou(window),
+                os(profile),
+            ],
+        )
+    }
+
+    /// What is known when a command starts: the `begin` record, and the
+    /// first part of the `command` record.
+    #[derive(Clone, Debug, Default, PartialEq, Eq)]
+    pub struct Begin {
+        /// The run id.
+        pub run: String,
+        /// Pane, tab, window.
+        pub pane: u64,
+        /// See `pane`.
+        pub tab: u64,
+        /// See `pane`.
+        pub window: u64,
+        /// The pane's command count in this run, from 1.
+        pub cmd: u64,
+        /// The session's number, for a session pane.
+        pub session: Option<u64>,
+        /// Names as known when the command started.
+        pub session_name: Option<String>,
+        /// See `session_name`.
+        pub window_title: Option<String>,
+        /// See `session_name`.
+        pub tab_title: Option<String>,
+        /// The command line after redaction.
+        pub command: Option<String>,
+        /// Rules that matched.
+        pub redacted: Vec<String>,
+        /// Directory.
+        pub cwd: Option<String>,
+        /// Host as the shell reported it.
+        pub host: Option<String>,
+        /// Profile.
+        pub profile: Option<String>,
+        /// The local account that owns the pane.
+        pub user: Option<String>,
+        /// Start, ms.
+        pub started: u64,
+    }
+
+    fn begin_values(b: &Begin) -> Vec<Val> {
+        vec![
+            s(&b.run),
+            Val::U(b.pane),
+            Val::U(b.tab),
+            Val::U(b.window),
+            Val::U(b.cmd),
+            ou(b.session),
+            os(b.session_name.as_deref()),
+            os(b.window_title.as_deref()),
+            os(b.tab_title.as_deref()),
+            os(b.command.as_deref()),
+            Val::L(b.redacted.clone()),
+            os(b.cwd.as_deref()),
+            os(b.host.as_deref()),
+            os(b.profile.as_deref()),
+            os(b.user.as_deref()),
+            Val::U(b.started),
+        ]
+    }
+
+    /// How a command ended.
+    #[derive(Clone, Debug, Default, PartialEq, Eq)]
+    pub struct End {
+        /// `finished`, `superseded`, `pane-exited` or `interrupted`.
+        pub state: String,
+        /// Exit status.
+        pub exit: Option<i64>,
+        /// End, ms.
+        pub finished: u64,
+        /// Duration.
+        pub duration_ms: Option<u64>,
+        /// `root`, `user:<name>`, `requested` or `root-shell`.
+        pub elevated: Option<String>,
+        /// The program seen running elevated.
+        pub elevated_by: Option<String>,
+        /// Which clients typed into the pane before it started.
+        pub typed_by: Vec<String>,
+    }
+
+    /// Where the output is.
+    #[derive(Clone, Debug, PartialEq, Eq)]
+    pub struct OutRef {
+        /// `stored`, `none`, `off`, `not-matched`, `lost` or `removed`.
+        pub state: String,
+        /// The frame's id.
+        pub frame: Option<String>,
+        /// The salted hash of the output (64 hex digits).
+        pub hash: Option<String>,
+        /// The output file.
+        pub file: Option<String>,
+        /// Offset in it.
+        pub offset: Option<u64>,
+        /// Bytes stored.
+        pub stored: Option<u64>,
+        /// Bytes the command wrote.
+        pub bytes: Option<u64>,
+        /// Bytes cut between head and tail.
+        pub cut: Option<u64>,
+        /// Bytes lost.
+        pub lost: Option<u64>,
+        /// Time on the alternate screen, ms.
+        pub fullscreen_ms: Option<u64>,
+    }
+
+    impl OutRef {
+        /// No output stored because storing is off (all this version
+        /// writes).
+        pub fn off() -> Self {
+            Self {
+                state: "off".to_owned(),
+                frame: None,
+                hash: None,
+                file: None,
+                offset: None,
+                stored: None,
+                bytes: None,
+                cut: None,
+                lost: None,
+                fullscreen_ms: None,
+            }
+        }
+
+        fn values(&self) -> Vec<Val> {
+            vec![
+                s(&self.state),
+                os(self.frame.as_deref()),
+                os(self.hash.as_deref()),
+                os(self.file.as_deref()),
+                ou(self.offset),
+                ou(self.stored),
+                ou(self.bytes),
+                ou(self.cut),
+                ou(self.lost),
+                ou(self.fullscreen_ms),
+            ]
+        }
+    }
+
+    /// `begin` (written when a command starts).
+    pub fn begin(b: &Begin) -> Body {
+        Body::new_v(V2, "begin", begin_values(b))
+    }
+
+    /// `command`.
+    pub fn command(b: &Begin, e: &End, o: &OutRef) -> Body {
+        let mut v = begin_values(b);
+        v.extend([
+            s(&e.state),
+            e.exit.map_or(Val::Null, Val::I),
+            Val::U(e.finished),
+            ou(e.duration_ms),
+            os(e.elevated.as_deref()),
+            os(e.elevated_by.as_deref()),
+            Val::L(e.typed_by.clone()),
+        ]);
+        v.extend(o.values());
+        Body::new_v(V2, "command", v)
+    }
+
+    /// `output`: a slice of a pane without shell integration.
+    pub fn output(run: &str, pane: u64, from: u64, to: u64, o: &OutRef) -> Body {
+        let mut v = vec![s(run), Val::U(pane), Val::U(from), Val::U(to)];
+        v.extend(o.values());
+        Body::new_v(V2, "output", v)
+    }
+
+    /// `output-retention`: whole output files removed (`reason`: `budget`
+    /// or `age`).
+    pub fn output_retention(files: u64, through_file: &str, bytes: u64, reason: &str) -> Body {
+        Body::new_v(
+            V2,
+            "output-retention",
+            vec![Val::U(files), s(through_file), Val::U(bytes), s(reason)],
+        )
+    }
+
+    /// `access` (`event`: `opened` or `closed`).
+    pub fn access(
+        event: &str,
+        client: u64,
+        peer: &str,
+        admin: bool,
+        requests: u64,
+        bytes: u64,
+    ) -> Body {
+        Body::new_v(
+            V2,
+            "access",
+            vec![
+                s(event),
+                Val::U(client),
+                s(peer),
+                Val::B(admin),
+                Val::U(requests),
+                Val::U(bytes),
+            ],
+        )
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -691,6 +1212,72 @@ mod tests {
     }
 
     #[test]
+    fn writes_and_parses_every_kind_of_version_2() {
+        let begin = body2::Begin {
+            run: "0123456789abcdef".into(),
+            pane: 3,
+            tab: 1,
+            window: 2,
+            cmd: 1,
+            command: Some("sudo -i".into()),
+            started: 5,
+            ..Default::default()
+        };
+        let end = body2::End {
+            state: "finished".into(),
+            exit: Some(0),
+            finished: 9,
+            ..Default::default()
+        };
+        let out = body2::OutRef {
+            hash: Some("ab".repeat(32)),
+            ..body2::OutRef::off()
+        };
+        let who = body2::Identity {
+            run: "0123456789abcdef".into(),
+            host_kind: "gui".into(),
+            instance: "secondary".into(),
+            holder: Some("pid 7".into()),
+            ..Default::default()
+        };
+        let mut bodies = vec![
+            body2::session("start", "1.2.0", "0.1.0", true, &who),
+            body2::chain("fedcba9876543210", &body2::Link::default()),
+            body2::pane("opened", "0123456789abcdef", 3, Some(1), None, None),
+            body2::begin(&begin),
+            body2::command(&begin, &end, &out),
+            body2::output("0123456789abcdef", 3, 1, 2, &body2::OutRef::off()),
+            body2::output_retention(2, "out-0001", 9, "age"),
+            body2::access("opened", 1, "local", false, 0, 0),
+        ];
+        for shared in [
+            body::segment(0, "start", None),
+            body::checkpoint("seal", 1, None),
+            body::settings(true, 90, 0, 0, 64, 0),
+            body::gap("x", None, vec![], ""),
+            body::key(None, None),
+            body::retention(1, &"00".repeat(32), 1, 90),
+            body::recording("stop", 1, "a.cast", 3),
+        ] {
+            bodies.push(shared.at(V2).expect("shared kind"));
+        }
+        let seen: Vec<&str> = bodies.iter().map(|b| b.kind).collect();
+        for (k, _) in KINDS_V2 {
+            assert!(seen.contains(k), "{k} has no builder");
+        }
+        for b in bodies {
+            let r = Record::new(42, 1_700_000_000_000, [1; 32], &b);
+            let line = r.to_line();
+            assert!(line.starts_with("{\"v\":2,"), "{line}");
+            assert_eq!(parse_line(line.as_bytes()), Ok(r.clone()), "{line}");
+        }
+        // Kinds whose fields differ between the versions do not convert.
+        assert!(body::session("start", "a", "b", true).at(V2).is_none());
+        assert!(body::command(&body::Command::default()).at(V2).is_none());
+        assert!(schema_v(V2, "capability").is_none());
+    }
+
+    #[test]
     fn rejects_non_canonical_and_wrong_shapes() {
         let r = Record::new(0, 1, chain::GENESIS, &body::gap("x", None, vec![], ""));
         let line = r.to_line();
@@ -704,7 +1291,7 @@ mod tests {
             line.replace("}", ",\"seq\":0}"),
             line.replace("}", ",\"extra\":1}"),
             line.replace("\"count\":null", "\"count\":-1"),
-            line.replace("\"v\":1", "\"v\":2"),
+            line.replace("\"v\":1", "\"v\":3"),
             line.replace("\"prev\":\"00", "\"prev\":\"0"),
             "[]".into(),
             "{".into(),
@@ -712,9 +1299,20 @@ mod tests {
             assert!(parse_line(bad_line.as_bytes()).is_err(), "{bad_line}");
         }
         assert!(matches!(
-            parse_line(line.replace("\"v\":1", "\"v\":2").as_bytes()),
+            parse_line(line.replace("\"v\":1", "\"v\":3").as_bytes()),
             Err(ParseError::Version(_))
         ));
+        // A version 2 record of a kind both versions share reads as such.
+        let v2 = parse_line(line.replace("\"v\":1", "\"v\":2").as_bytes()).unwrap();
+        assert_eq!((v2.v, v2.kind.as_str()), (V2, "gap"));
+        // A version 2 command needs the version 2 fields.
+        let c1 = Record::new(
+            0,
+            1,
+            chain::GENESIS,
+            &body::command(&body::Command::default()),
+        );
+        assert!(parse_line(c1.to_line().replace("\"v\":1", "\"v\":2").as_bytes()).is_err());
         // Unknown kinds: canonical header only.
         let unknown = format!(
             "{{\"v\":1,\"seq\":1,\"t\":2,\"prev\":\"{}\",\"kind\":\"later\",\"x\":1}}",

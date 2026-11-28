@@ -5,6 +5,8 @@
 //! - [`record`]: records as lines (writing, strict parsing).
 //! - [`chain`]: the hash chain and checkpoint signatures.
 //! - [`store`]: file access inside the plugin's data directory.
+//! - [`folder`]: the data folder: private files, the lock, the chains.
+//! - [`runinfo`]: the run id and who wrote a run.
 //! - [`log`]: the append-only writer (rotation, checkpoints, retention,
 //!   gaps, crash recovery, fsync policy).
 //! - [`verify`]: the offline verifier.
@@ -24,6 +26,7 @@ pub mod cast;
 pub mod chain;
 pub mod clock;
 pub mod describe;
+pub mod folder;
 #[doc(hidden)]
 pub mod fuzz;
 pub mod keys;
@@ -32,6 +35,7 @@ pub mod pager;
 pub mod record;
 pub mod recorder;
 pub mod redact;
+pub mod runinfo;
 pub mod service;
 pub mod settings;
 pub mod store;

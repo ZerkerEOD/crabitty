@@ -1,19 +1,28 @@
 //! Rotation by size and day, retention that removes whole segments while
 //! the log stays verifiable from the first retained segment, and clock
-//! jumps (FORMAT.md sections 1, 4 and 6).
+//! jumps (FORMAT.md sections 1, 4 and 6), on chains of both versions; and
+//! retention across a sealed version 1 chain and the version 2 chain after
+//! it.
 
 mod common;
 
 use common::*;
+use crabitty_plugin_audit_log::chain;
 use crabitty_plugin_audit_log::clock::{DAY_MS, ManualClock};
-use crabitty_plugin_audit_log::log::{LogConfig, SegmentName, segments};
-use crabitty_plugin_audit_log::record::{self, body};
+use crabitty_plugin_audit_log::log::{AuditLog, LogConfig, SegmentName, segments};
+use crabitty_plugin_audit_log::record::{self, body2};
 use crabitty_plugin_audit_log::store::{MemStore, Store};
 use crabitty_plugin_audit_log::verify::{BreakKind, Options};
 
 #[test]
 fn rotates_by_size_and_every_segment_starts_with_its_header() {
-    let (store, _) = build(500, small());
+    for v in VERSIONS {
+        rotates_by_size(v);
+    }
+}
+
+fn rotates_by_size(v: u64) {
+    let (store, _) = build(500, small_v(v));
     let s = segs(&store);
     assert!(s.len() > 5, "{}", s.len());
     for (i, (name, data)) in s.iter().enumerate() {
@@ -55,22 +64,28 @@ fn rotates_by_size_and_every_segment_starts_with_its_header() {
 
 #[test]
 fn rotates_at_the_day_change_and_retention_keeps_the_log_verifiable() {
+    for v in VERSIONS {
+        day_change(v);
+    }
+}
+
+fn day_change(v: u64) {
     let store = MemStore::new();
     let clock = ManualClock::new(T0 + 1000);
     let cfg = LogConfig {
         retention_days: 3,
-        ..LogConfig::default()
+        ..cfg_v(v)
     };
     let mut log = open(&store, &clock, cfg.clone(), Some(signer()));
     for day in 0..10u64 {
         for i in 0..5 {
-            log.append(&body::command(&command(day * 10 + i))).unwrap();
+            log.append(&cmd_body(day * 10 + i, v)).unwrap();
             clock.advance(60_000);
         }
         // Into the next day, slowly (the monotonic clock follows).
         clock.advance(DAY_MS - 5 * 60_000);
     }
-    log.append(&body::command(&command(999))).unwrap();
+    log.append(&cmd_body(999, v)).unwrap();
     log.close().unwrap();
     let names = segments(&store).unwrap();
     // Day rotation: one segment per day; retention keeps today and the 3
@@ -96,19 +111,25 @@ fn rotates_at_the_day_change_and_retention_keeps_the_log_verifiable() {
 
 #[test]
 fn a_crash_between_the_retention_record_and_the_deletions_still_verifies() {
+    for v in VERSIONS {
+        crash_between(v);
+    }
+}
+
+fn crash_between(v: u64) {
     let store = MemStore::new();
     let clock = ManualClock::new(T0);
     let cfg = LogConfig {
         retention_days: 1,
-        ..LogConfig::default()
+        ..cfg_v(v)
     };
     let mut log = open(&store, &clock, cfg, Some(signer()));
     for i in 0..4 {
-        log.append(&body::command(&command(i))).unwrap();
+        log.append(&cmd_body(i, v)).unwrap();
         clock.advance(DAY_MS);
     }
     let before = segs(&store);
-    log.append(&body::command(&command(9))).unwrap();
+    log.append(&cmd_body(9, v)).unwrap();
     log.close().unwrap();
     let after = segs(&store);
     assert!(after.len() < before.len() + 1, "retention removed nothing");
@@ -130,17 +151,23 @@ fn a_crash_between_the_retention_record_and_the_deletions_still_verifies() {
 
 #[test]
 fn clock_jumps_are_gap_records() {
+    for v in VERSIONS {
+        clock_jumps(v);
+    }
+}
+
+fn clock_jumps(v: u64) {
     let store = MemStore::new();
     let clock = ManualClock::new(T0 + 3_600_000);
-    let mut log = open(&store, &clock, LogConfig::default(), Some(signer()));
-    log.append(&body::command(&command(1))).unwrap();
+    let mut log = open(&store, &clock, cfg_v(v), Some(signer()));
+    log.append(&cmd_body(1, v)).unwrap();
     clock.advance(1000);
     // The wall clock goes back an hour.
     clock.jump_wall(T0 + 1000);
-    log.append(&body::command(&command(2))).unwrap();
+    log.append(&cmd_body(2, v)).unwrap();
     // And forward by a day, without monotonic time passing.
     clock.jump_wall(T0 + DAY_MS + 5000);
-    log.append(&body::command(&command(3))).unwrap();
+    log.append(&cmd_body(3, v)).unwrap();
     log.close().unwrap();
     let s = segs(&store);
     let r = check(&s, &Options::default());
@@ -155,10 +182,132 @@ fn clock_jumps_are_gap_records() {
     assert!(text.contains("wall clock moved -3600000 ms"), "{text}");
     // Small drift is not a jump.
     let store2 = MemStore::new();
-    let mut log = open(&store2, &clock, LogConfig::default(), None);
+    let mut log = open(&store2, &clock, cfg_v(v), None);
     clock.advance(10);
-    log.append(&body::command(&command(4))).unwrap();
+    log.append(&cmd_body(4, v)).unwrap();
     assert!(store2.read(&segments(&store2).unwrap()[0].file()).is_ok());
     let r = check(&segs(&store2), &Options::default());
     assert!(r.gaps.is_empty(), "{r}");
+}
+
+/// A version 1 chain written over five days, one segment a day.
+fn sealed_v1(clock: &ManualClock) -> MemStore {
+    let v1 = MemStore::new();
+    let mut log = open(&v1, clock, cfg_v(record::V1), Some(signer()));
+    for day in 0..5u64 {
+        if day > 0 {
+            clock.advance(DAY_MS - 3 * 60_000);
+        }
+        for i in 0..3 {
+            log.append(&cmd_body(day * 10 + i, record::V1)).unwrap();
+            clock.advance(60_000);
+        }
+    }
+    log.close().unwrap();
+    v1
+}
+
+#[test]
+fn retention_trims_the_sealed_v1_chain_then_the_v2_chain() {
+    let clock = ManualClock::new(T0 + 1000);
+    let v1 = sealed_v1(&clock);
+    let before = segs(&v1);
+    assert_eq!(before.len(), 5, "one segment a day");
+    let (last, last_hash) = {
+        let l = lines(&before[4].1).pop().unwrap();
+        (
+            record::parse_line(&l).unwrap().seq,
+            chain::hex(&chain::hash(&l)),
+        )
+    };
+    let link = body2::Link {
+        previous: Some("log".into()),
+        previous_seq: Some(last),
+        previous_hash: Some(last_hash.clone()),
+        previous_state: "ok".into(),
+    };
+    let v2 = MemStore::new();
+    let cfg = LogConfig {
+        retention_days: 3,
+        ..cfg_v(record::V2)
+    };
+    let (mut log, rec) = AuditLog::open_with(
+        Box::new(v2.clone()),
+        Box::new(clock.clone()),
+        cfg,
+        Some(signer()),
+        &link,
+    )
+    .unwrap();
+    assert!(rec.fresh && rec.chained);
+    log.set_sealed(Box::new(v1.clone()));
+    // Two days later, three of the five days are past the three days
+    // kept.
+    clock.advance(2 * DAY_MS);
+    log.append(&cmd_body(1, record::V2)).unwrap();
+    log.apply_retention().unwrap();
+    let after = segs(&v1);
+    assert_eq!(
+        after.len(),
+        2,
+        "{:?}",
+        after.iter().map(|s| &s.0).collect::<Vec<_>>()
+    );
+    // Kept segments are untouched but for the retention record appended
+    // to the newest one.
+    assert_eq!(after[0], before[3]);
+    assert!(after[1].1.starts_with(&before[4].1));
+    let added = lines(&after[1].1[before[4].1.len()..]);
+    assert_eq!(added.len(), 1);
+    let r = record::parse_line(&added[0]).unwrap();
+    assert_eq!(
+        (r.v, r.kind.as_str(), r.seq),
+        (record::V1, "retention", last + 1)
+    );
+    let rep = check(&after, &Options::default());
+    assert!(rep.ok() && rep.starts_after.is_some(), "{rep}");
+    assert_eq!(rep.version, Some(record::V1));
+    // The v2 chain's link names the record that was last before the
+    // retention record; the v2 chain is its own and verifies.
+    let rep2 = check(&segs(&v2), &Options::default());
+    assert!(rep2.ok(), "{rep2}");
+    assert_eq!(
+        rep2.chain.as_ref().and_then(|c| c.previous_hash.clone()),
+        Some(last_hash)
+    );
+    // Much later: every v1 segment is past the period and the whole old
+    // chain goes; the v2 chain is trimmed by its own days and verifies
+    // from its first retained segment.
+    for _ in 0..10 {
+        clock.advance(DAY_MS);
+        log.append(&cmd_body(2, record::V2)).unwrap();
+    }
+    log.close().unwrap();
+    assert!(segs(&v1).is_empty(), "the old chain is gone");
+    let names = segments(&v2).unwrap();
+    assert!(names[0].index > 0, "{names:?}");
+    let rep2 = check(&segs(&v2), &Options::default());
+    assert!(rep2.ok() && rep2.starts_after.is_some(), "{rep2}");
+}
+
+#[test]
+fn a_sealed_chain_with_an_unreadable_end_is_not_written_to() {
+    let clock = ManualClock::new(T0 + 1000);
+    let v1 = sealed_v1(&clock);
+    let mut before = segs(&v1);
+    // A torn last line in the newest segment.
+    let (name, data) = before.last_mut().unwrap();
+    data.extend_from_slice(b"{\"v\":1,\"seq\":");
+    v1.put(name, data.clone());
+    let mut st = v1.clone();
+    clock.advance(DAY_MS);
+    let removed =
+        crabitty_plugin_audit_log::log::sealed_retention(&mut st, 3, clock_now(&clock)).unwrap();
+    assert_eq!(removed, 0);
+    assert_eq!(segs(&v1), before, "nothing changed");
+}
+
+fn clock_now(c: &ManualClock) -> u64 {
+    use crabitty_plugin_audit_log::clock::Clock;
+    c.now_ms()
 }

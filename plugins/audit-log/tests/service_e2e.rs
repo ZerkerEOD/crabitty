@@ -20,7 +20,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use crabitty_plugin_audit_log::chain;
-use crabitty_plugin_audit_log::keys::{ANCHOR_NAME, KEY_NAME};
+use crabitty_plugin_audit_log::keys::{ANCHOR_V2_NAME, KEY_NAME};
 use crabitty_plugin_audit_log::record;
 use crabitty_plugin_audit_log::verify::{self, Mode, Options};
 use crabitty_plugin_audit_log::wit::{self, Event, PaneInfo, UiEvent};
@@ -376,14 +376,16 @@ fn service_logs_commands_over_rpc_and_the_log_verifies() {
     // Shut down: the session ends with a shutdown checkpoint.
     let exit = h.shutdown();
     println!("exit: {exit:?}");
-    let anchor = host.secrets.lock().unwrap()[ANCHOR_NAME].clone();
+    let anchor = host.secrets.lock().unwrap()[ANCHOR_V2_NAME].clone();
     let opts = Options {
         expected_key: Some(public),
         anchor: verify::parse_anchor(&anchor),
         require_signed: true,
     };
-    let rep = verify::verify_path(&f.data(), &opts).unwrap();
-    assert!(rep.ok() && rep.sealed, "{rep}");
+    let folder = verify::verify_path(&f.data(), &opts).unwrap();
+    assert!(folder.ok(), "{folder}");
+    let rep = folder.primary();
+    assert!(rep.sealed, "{folder}");
     // The anchor kept in the keyring is the shutdown checkpoint itself:
     // the host still answers the plugin while it shuts it down.
     assert_eq!(
@@ -406,7 +408,7 @@ fn service_logs_commands_over_rpc_and_the_log_verifies() {
         .collect();
     assert_eq!(recs.len(), 1);
     // The command records.
-    let seg = std::fs::read_dir(f.data().join("log"))
+    let seg = std::fs::read_dir(f.data().join("log2"))
         .unwrap()
         .flatten()
         .next()
@@ -478,12 +480,13 @@ fn killed_mid_flood_the_next_start_recovers_and_the_log_verifies() {
     let mut h = f.start(host.clone());
     send(&h, &[command(1, "after the crash", 0)]);
     h.shutdown();
-    let rep = verify::verify_path(&f.data(), &Options::default()).unwrap();
-    assert!(rep.ok() && rep.sealed, "{rep}");
-    assert_eq!(rep.gaps.get("unclean-shutdown"), Some(&1), "{rep}");
+    let folder = verify::verify_path(&f.data(), &Options::default()).unwrap();
+    let rep = folder.primary();
+    assert!(folder.ok() && rep.sealed, "{folder}");
+    assert_eq!(rep.gaps.get("unclean-shutdown"), Some(&1), "{folder}");
     // Everything the killed session handled before its last sync is there:
     // at most a second of records can be lost.
-    let text: Vec<u8> = all_bytes(&f.data().join("log"));
+    let text: Vec<u8> = all_bytes(&f.data().join("log2"));
     let n = text
         .split(|&b| b == b'\n')
         .filter(|l| contains(l, "\"kind\":\"command\""))
@@ -505,9 +508,13 @@ fn without_a_keychain_the_log_continues_unsigned_and_says_so() {
     let st = host.last("ui.set-status").unwrap();
     assert!(contains(&st, "Audit not signed"));
     h.shutdown();
-    let rep = verify::verify_path(&f.data(), &Options::default()).unwrap();
-    assert!(rep.ok() && rep.signed == 0 && rep.unsigned > 0, "{rep}");
-    assert_eq!(rep.gaps.get("signing-unavailable"), Some(&1), "{rep}");
+    let folder = verify::verify_path(&f.data(), &Options::default()).unwrap();
+    let rep = folder.primary();
+    assert!(
+        folder.ok() && rep.signed == 0 && rep.unsigned > 0,
+        "{folder}"
+    );
+    assert_eq!(rep.gaps.get("signing-unavailable"), Some(&1), "{folder}");
     let everything = all_bytes(&f.data());
     assert!(!contains(&everything, "ed25519:"));
     assert!(host.secrets.lock().unwrap().is_empty());

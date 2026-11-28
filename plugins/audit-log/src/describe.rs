@@ -282,6 +282,25 @@ pub fn settings_text(cur: &Record, prev: Option<&Record>) -> String {
     s
 }
 
+/// A `chain` record in words.
+fn chain_text(r: &Record) -> Text {
+    let state = r.str("previous_state").unwrap_or("");
+    if r.str("previous").is_none() {
+        return Text::new("A new log was started");
+    }
+    let t = Text::new("The log continues in a new format");
+    match state {
+        "ok" => t.more("It follows on from the older log, which was found intact"),
+        s if s.starts_with("forked") => t.more(
+            "It follows on from the older log, in which two processes wrote at the same time",
+        ),
+        s if s.starts_with("not checked") => {
+            t.more("It follows on from the older log, which was too large to check at the start")
+        }
+        _ => t.more("It follows on from the older log, which was found damaged"),
+    }
+}
+
 /// What a record says. `prev_settings` is the settings record before a
 /// `settings` record, when known.
 pub fn describe(r: &Record, prev_settings: Option<&Record>) -> Description {
@@ -305,10 +324,43 @@ pub fn describe(r: &Record, prev_settings: Option<&Record>) -> Description {
             _ => "Regular checkpoint",
         })
         .more(if signed { "Signed" } else { "Not signed" }),
-        "session" => Text::new(if r.str("event") == Some("end") {
-            "Audit log stopped"
+        "session" => {
+            let t = Text::new(if r.str("event") == Some("end") {
+                "Audit log stopped"
+            } else {
+                "Audit log started"
+            });
+            if r.str("instance") == Some("secondary") {
+                tone = Tone::Warning;
+                t.more(
+                    "Another process was writing the main log, so this one kept a log of its own",
+                )
+            } else {
+                t
+            }
+        }
+        "chain" => chain_text(r),
+        "begin" => Text::new(r.str("command").map_or_else(
+            || "A command started".to_owned(),
+            |c| format!("Started: {c}"),
+        )),
+        "output" => Text::new(format!("Output of pane {}", r.u64("pane").unwrap_or(0))),
+        "output-retention" => {
+            let n = r.u64("files").unwrap_or(0);
+            Text::new(format!(
+                "{} of stored output removed",
+                plural(n, "file", "files")
+            ))
+            .more(if r.str("reason") == Some("budget") {
+                "The space for stored output was full"
+            } else {
+                "The output was older than the time set for keeping it"
+            })
+        }
+        "access" => Text::new(if r.str("event") == Some("closed") {
+            "A program stopped reading the log"
         } else {
-            "Audit log started"
+            "A program started reading the log"
         }),
         "settings" => Text::new(settings_text(r, prev_settings)),
         "command" => {
@@ -346,6 +398,9 @@ pub fn describe(r: &Record, prev_settings: Option<&Record>) -> Description {
                 Some(g) => g.text(r.u64("count"), r.list("kinds"), detail),
                 None => Text::new("Part of the log is missing"),
             }
+        }
+        "key" if r.get("previous") == Some(&Val::Null) => {
+            Text::new("Signing started").more("Checkpoints are signed from here on")
         }
         "key" => {
             tone = Tone::Warning;
@@ -388,10 +443,10 @@ pub fn describe(r: &Record, prev_settings: Option<&Record>) -> Description {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::record::{Body, KINDS, Ty};
+    use crate::record::{Body, KINDS, KINDS_V2, Ty, V1, V2};
 
-    fn sample(kind: &'static str) -> Record {
-        let s = crate::record::schema(kind).unwrap();
+    fn sample(v: u64, kind: &'static str) -> Record {
+        let s = crate::record::schema_v(v, kind).unwrap();
         let values = s
             .iter()
             .map(|(_, ty)| match ty {
@@ -400,20 +455,22 @@ mod tests {
                 Ty::S | Ty::OptS => Val::S("x".into()),
                 Ty::B => Val::B(true),
                 Ty::L => Val::L(vec![]),
-                Ty::Hash => Val::S("00".repeat(32)),
+                Ty::Hash | Ty::OptHash => Val::S("00".repeat(32)),
                 Ty::Key | Ty::Sig => Val::Null,
             })
             .collect();
-        Record::new(1, 2, [0; 32], &Body::new(kind, values))
+        Record::new(1, 2, [0; 32], &Body::new_v(v, kind, values))
     }
 
     /// Fails when a kind is added to the format without a sentence.
     #[test]
     fn every_kind_has_a_sentence() {
-        for (kind, _) in KINDS {
-            let d = describe(&sample(kind), None);
-            assert_ne!(d.text.title, UNKNOWN, "{kind}");
-            assert!(!d.text.title.is_empty(), "{kind}");
+        for (v, table) in [(V1, KINDS), (V2, KINDS_V2)] {
+            for (kind, _) in table {
+                let d = describe(&sample(v, kind), None);
+                assert_ne!(d.text.title, UNKNOWN, "{kind}");
+                assert!(!d.text.title.is_empty(), "{kind}");
+            }
         }
     }
 

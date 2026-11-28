@@ -4,14 +4,13 @@
 
 mod common;
 
-use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
 use common::*;
 use crabitty_plugin_audit_log::clock::{LocalTime, ManualClock};
 use crabitty_plugin_audit_log::keys::KeyState;
 use crabitty_plugin_audit_log::log::{AuditLog, LogConfig};
-use crabitty_plugin_audit_log::pager::{self, PAGE_ROWS, Pos, ScanState, View};
+use crabitty_plugin_audit_log::pager::{self, Chain, Cursor, PAGE_ROWS, View};
 use crabitty_plugin_audit_log::recorder::Recorder;
 use crabitty_plugin_audit_log::service::{Filter, Host, Service, list_title, status_of};
 use crabitty_plugin_audit_log::settings::Settings;
@@ -68,21 +67,21 @@ fn rows(store: &MemStore, filter: &Filter, running: Option<u64>, now: u64) -> Ve
         filter,
         local: &local,
         now,
-        running,
+        running: running.map(|s| ("log2", s)),
     };
-    let mut seqs = BTreeMap::new();
+    let chains = [Chain {
+        name: "log2",
+        store,
+        foreign: &[],
+    }];
     let mut out = Vec::new();
-    let mut at: Option<Pos> = None;
-    let mut state = ScanState::default();
+    let mut at: Option<Cursor> = None;
     loop {
-        let p = pager::page(store, at.as_ref(), state, &view, PAGE_ROWS, &mut seqs).unwrap();
+        let p = pager::page(&chains, at.as_ref(), &view, PAGE_ROWS).unwrap();
         assert!(p.rows.len() <= PAGE_ROWS);
         out.extend(p.rows);
         match p.next {
-            Some((pos, st)) => {
-                at = pos;
-                state = st;
-            }
+            Some(c) => at = Some(c),
             None => return out,
         }
     }
@@ -351,17 +350,20 @@ fn three_thousand_records_page_by_page_with_and_without_a_filter() {
         filter: &filter,
         local: &local,
         now,
-        running,
+        running: running.map(|s| ("log2", s)),
     };
-    let mut seqs = BTreeMap::new();
-    let mut at = None;
-    let mut state = ScanState::default();
+    let chains = [Chain {
+        name: "log2",
+        store: &counting,
+        foreign: &[],
+    }];
+    let mut at: Option<Cursor> = None;
     let mut all = Vec::new();
     let mut pages = 0;
     let newest = segs.last().unwrap().file();
     loop {
         reads.lock().unwrap().clear();
-        let p = pager::page(&counting, at.as_ref(), state, &view, PAGE_ROWS, &mut seqs).unwrap();
+        let p = pager::page(&chains, at.as_ref(), &view, PAGE_ROWS).unwrap();
         pages += 1;
         let read = reads.lock().unwrap().clone();
         if pages > 1 {
@@ -371,10 +373,9 @@ fn three_thousand_records_page_by_page_with_and_without_a_filter() {
         // A page plus a peek: never the whole log.
         assert!(read.len() < segs.len(), "page {pages}: {read:?}");
         match p.next {
-            Some((pos, st)) => {
+            Some(c) => {
                 assert_eq!(p.rows.len(), PAGE_ROWS);
-                at = pos;
-                state = st;
+                at = Some(c);
                 all.extend(p.rows);
             }
             None => {
@@ -481,7 +482,7 @@ impl Host for Fake {
 
 fn kinds_of(dir: &std::path::Path) -> Vec<String> {
     let mut out = Vec::new();
-    let mut files: Vec<_> = std::fs::read_dir(dir.join("log"))
+    let mut files: Vec<_> = std::fs::read_dir(dir.join("log2"))
         .unwrap()
         .map(|e| e.unwrap().path())
         .collect();
@@ -535,10 +536,10 @@ fn the_service_writes_the_gap_on_deactivate_and_not_on_a_quit() {
     );
     assert!(!k[n..].iter().any(|x| x == "gap:plugin-disabled"), "{k:?}");
     let rep = verify::verify_path(&dir, &Options::default()).unwrap();
-    assert!(rep.ok() && rep.sealed, "{rep}");
+    assert!(rep.ok() && rep.primary().sealed, "{rep}");
     // The verifier reads a log of both in export mode too.
     let mut all = Vec::new();
-    let mut files: Vec<_> = std::fs::read_dir(dir.join("log"))
+    let mut files: Vec<_> = std::fs::read_dir(dir.join("log2"))
         .unwrap()
         .map(|e| e.unwrap().path())
         .collect();
@@ -630,8 +631,9 @@ fn details_are_a_labelled_list_then_the_raw_record() {
         ..Default::default()
     })]);
     svc.handle(&mut host, "guest.on-events", &batch);
-    let seq = svc.recorder().unwrap().log.next_seq() - 1;
-    let text = svc.details_text(seq);
+    let id = svc.last_row_id().unwrap();
+    assert!(id.starts_with("local|log2|0|"), "{id}");
+    let text = svc.details_text(&id);
     for want in [
         "false\n",
         "UTC",
