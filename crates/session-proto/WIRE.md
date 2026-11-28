@@ -150,6 +150,8 @@ Caps: H = hello (4 KiB), L = large control (1 MiB), K = hook (1 MiB + 16 ×
 | 0x1A | `KillServer` | C | `confirm: bool` |
 | 0x1B | `Resurrect` | C | `target: SessionTarget` |
 | 0x1C | `KillIdleSession` | C | `target: SessionTarget` (ended only if idle and detached when handled; `Done`, or `Error{Invalid}` naming why it was kept) |
+| 0x1D | `TreeRequest` | C | `dormant: bool` (include dormant sessions; feature `OVERVIEW`) |
+| 0x1E | `SessionTree` | L | `sessions: Vec<TreeSession>`, `truncated: bool` (parts were left out to fit 1 MiB; feature `OVERVIEW`) |
 | 0x20 | `Intent` | C | `id: u64`, `rev: u64`, `intent: Intent` |
 | 0x21 | `IntentResult` | C | `id: u64`, `outcome: IntentOutcome` |
 | 0x22 | `LayoutUpdate` | L | `doc: LayoutDoc` |
@@ -166,6 +168,8 @@ Caps: H = hello (4 KiB), L = large control (1 MiB), K = hook (1 MiB + 16 ×
 | 0x35 | `HistoryRequest` | C | `pane: PaneId`, `epoch: u64`, `before_row: u64`, `max_rows: u32` (≤ 2000) |
 | 0x36 | `ResyncRequest` | C | `pane: PaneId` |
 | 0x37 | `BlobRequest` | C | `hash: [u8; 32]` (feature `IMAGES`) |
+| 0x38 | `PanePeek` | C | `call: u32`, `session: SessionId`, `pane: PaneId` (feature `OVERVIEW`) |
+| 0x39 | `PanePeeked` | L | `call: u32`, `pane: PaneId`, `instance: Instance`, `cols: u16`, `rows: u16`, `container: Vec<u8>` (section 8, screen mode, no history rows; ≤ 983 040 bytes; feature `OVERVIEW`) |
 | 0x40 | `ClipboardWrite` | L | `pane: PaneId`, `kind: ClipboardKind`, `data: Vec<u8>` (≤ 1 MiB) |
 | 0x41 | `ClipboardRead` | C | `id: u64`, `pane: PaneId`, `kind: ClipboardKind` |
 | 0x42 | `ClipboardAnswer` | L | `id: u64`, `data: Option<Vec<u8>>` (≤ 1 MiB) |
@@ -197,6 +201,25 @@ Caps: H = hello (4 KiB), L = large control (1 MiB), K = hook (1 MiB + 16 ×
 | 0x60 | `SetSizePolicy` | C | `target: SessionTarget`, `policy: SizePolicy` |
 | 0x61 | `TmuxPane` | C | `pane: u32` (the tmux pane number of `TMUX_PANE`) |
 | 0x62 | `TmuxPaneIs` | C | `session: Option<SessionId>`, `pane: Option<PaneId>` (both `None` or both set) |
+
+**The overview** (feature `OVERVIEW`, bit 18). `TreeRequest` is sent by a
+client, attached or not, and answered `SessionTree`: the sessions the
+connection may list (as `ListSessions`: a peer from another account gets
+the sessions it was given only, never a dormant one or a tmux mirror), each
+with its tabs, its panes in layout order and its parked panes (section 6).
+When the answer would be over 1 MiB the daemon leaves out the dormant
+sessions first, then every pane's folder and program name, then whole
+sessions from the end, and sets `truncated`. `PanePeek` is sent by a
+client, attached or not, and answered `PanePeeked` with the visible screens
+of the pane as a snapshot container (section 8) in screen mode with no
+history rows; image placements name their blobs, whose bytes are never
+sent for a peek. A peek is not an attachment: it adds no client and no
+roster entry. A session the connection may not see, a dormant session and
+a pane outside the named session are answered `Error{NotFound}` about the
+pane; a screen over 983 040 bytes `Error{Limit}`. The daemon answers at most
+2 `TreeRequest` and 10 `PanePeek` a second on each connection, and
+`Error{Limited}` beyond. A control connection may send neither. A kind
+received from the wrong side is a protocol error.
 
 **Phase 6 kinds** (`docs/specs/supporter-services.md` 6.4; additive, each
 behind its feature bit of section 10; no version-1 struct changes). Keys
@@ -493,7 +516,7 @@ until somebody places it.
 
 - Its `ServerHello` has `admin = false`, and of the features it asked for
   it is granted at most `ZSTD`, `IMAGES`, `SCREEN_MODE`, `INPUT_ACKS`,
-  `TRAY_PREVIEW`, `INDEPENDENT_VIEW`, `COMMANDS`, `CONTROL` and `ROSTER`. A message of any
+  `TRAY_PREVIEW`, `INDEPENDENT_VIEW`, `COMMANDS`, `CONTROL`, `OVERVIEW` and `ROSTER`. A message of any
   other feature is, as for every client, a message of a feature that was
   not negotiated: a protocol error.
 - It may send `Ping`, `Pong`, `Bye`, `Error`, `ListSessions`, `Attach`,
@@ -501,7 +524,7 @@ until somebody places it.
   `IndependentFocus`, `Subscribe`, `Unsubscribe`, `Ack`, `HistoryRequest`,
   `ResyncRequest`, `BlobRequest`, `CommandsRequest`, `ControlOpen`,
   `PaneSend`, `PaneCapture`, `PaneRead`, `PaneWait`, `PaneRun`,
-  `CallCancel` and, on lane 1, `Input`. It never sends `ControlKick`,
+  `CallCancel`, `TreeRequest`, `PanePeek` and, on lane 1, `Input`. It never sends `ControlKick`,
   `EventsSubscribe` or a token request. Once it sent `ControlOpen`, the
   short list of a control connection applies on top: what is on both. Any other client kind is answered `Error{Forbidden}` and the
   connection stays open; more than ten such answers within one second
@@ -512,7 +535,8 @@ until somebody places it.
   `SessionList`, `Attached`, `LayoutUpdate`, `SessionSize`, `PaneMeta`,
   `TrayPreview`, `IntentResult`, `CommandsReply`, `CallError`,
   `ControlOpened`, `PaneSent`, `PaneCaptured`, `PaneRows`, `PaneWaited`,
-  `PaneRan`, `Roster`, and everything of lanes 2 and 3. It is never sent a
+  `PaneRan`, `Roster`, `SessionTree`, `PanePeeked`, and everything of
+  lanes 2 and 3. It is never sent a
   clipboard request, a notification, a confirmation, an event, the list
   of programs that control a session, a token or anything of lane 4.
 - It sees the sessions the owner named for it and no others. `SessionList`
@@ -747,6 +771,14 @@ shown, no window size, no process, account number, address or device key.
 A label is another party's text; a client removes control and
 bidirectional formatting characters before it shows one.
 
+**The overview** (feature `OVERVIEW`). Every string is another party's
+text (a pane's program sets its title and reports its folder); a client
+removes control and bidirectional formatting characters before it shows
+one:
+- `TreeSession`: `info: SessionInfo` (the session's `SessionList` entry), `tabs: Vec<TreeTab>` (in order; ≤ 512), `parked: Vec<TreePane>` (oldest first; ≤ 16); ≤ 1024 panes over the tabs and the parked ones together
+- `TreeTab`: `tab: TabId`, `name: Option<String>` (≤ 1024; the tab's own name, when it has one), `active: bool`, `panes: Vec<TreePane>` (layout order: the split tree, first to second)
+- `TreePane`: `pane: PaneId`, `title: String` (≤ 1024), `cwd: Option<String>` (≤ 4096; the folder the daemon keeps for the pane), `program: String` (≤ 64), `cols: u16`, `rows: u16` (0 unknown), `focused: bool` (the focused pane of its tab), `running: Option<bool>` (a program other than the shell runs; `None` unknown), `exited: bool`, `command_since_ms: Option<u64>`
+
 When a capture has to leave rows out, `Tail` and `Command` drop the oldest
 and `Rows` drops the newest, and `truncated` is set. `Screen` returns the
 alternate screen when the pane shows it; the other three always read the
@@ -800,7 +832,7 @@ answered.
 `secret`, `uri`, `proof`, `wrap`, `ticket`, `grant`, `token`, `k_notify`,
 `resume_token`, `recovery_code`, `short_code`, `SecretSet.value`,
 `PaneSend.bytes`, `PaneCaptured.rows`, `PaneRows.rows`, `PaneRows.tail`,
-`PaneRun.command`, `PaneRan.output`, or a `url`
+`PaneRun.command`, `PaneRan.output`, `PanePeeked.container`, or a `url`
 field holding userinfo (`crabitty_session_proto::redact`); the wire is not
 affected.
 
@@ -982,11 +1014,12 @@ rows ≤ `history_rows` (2000); over either the page is refused.
 | 15 | `PROMOTE` (window hand-over: the daemon has the local endpoint through which a window of the same user hands its running panes over; allows `WhereAmI`, `Here` and `Nowhere`) |
 | 16 | `COMMANDS` (command records: allows `CommandsRequest`, `CommandsReply` and `CallError`; a client granted it also receives the events `shell.prompt`, `shell.command_started` and `shell.command_ended` when its event filter names them or `shell.*`) |
 | 17 | `CONTROL` (the control calls: allows `ControlOpen`, `ControlOpened`, `PaneSend`, `PaneSent`, `PaneCapture`, `PaneCaptured`, `PaneRead`, `PaneRows`, `PaneWait`, `PaneWaited`, `PaneRun`, `PaneRan`, `CallCancel`, `ControlNotice`, `ControlKick`, `TokenMint`, `TokenMinted`, `TokenList`, `TokenListed` and `TokenRevoke`, and `CallError` as their answer; a daemon whose owner turned the control calls off does not grant it.) |
+| 18 | `OVERVIEW` (the overview: allows `TreeRequest`, `SessionTree`, `PanePeek` and `PanePeeked`; granted to peers from other accounts too) |
 | 24 | `SHARING` (sharing with other accounts: allows `SharingStatusRequest` and `SharingStatus`; never granted to a peer from another account) |
 | 25 | `ROSTER` (who is attached: allows `Roster`; granted to peers from other accounts too) |
 
 `features::ALL_V1` stays bits 0 to 9. This build offers bits 0 to 14,
-bit 16 and bit 17 on every platform, bit 15 on Linux only, where the
+bits 16 to 18 on every platform, bit 15 on Linux only, where the
 hand-over endpoint exists, and bits 24 and 25 on Linux only, where the
 shared socket exists (`features::OFFERED`). Bit 14 allows `NotifyEpochAck`. Bit 13 adds no kind: a connection granted it may send
 `ChannelOpen` (lane 4) with no attachment, and the daemon gives it a

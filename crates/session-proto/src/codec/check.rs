@@ -17,6 +17,7 @@ use crate::msg::{
     AttachParams, BrokerState, BulkMsg, ControlMsg, DialTarget, InputMsg, Message, OwnKeyOutcome,
     PairTarget, PluginMsg, Presence, SessionTarget, StreamMsg, WatchGranted,
 };
+use crate::overview::PEEK_CONTAINER_MAX;
 use crate::sharing::{
     ROSTER_ENTRIES_MAX, ROSTER_LABEL_MAX, SHARE_ACCOUNTS_MAX, SHARE_ATTACHED_MAX, SHARE_PATH_MAX,
     SHARE_REASON_MAX, SHARE_SESSION_MAX, ShareSocket,
@@ -836,5 +837,15 @@ fn control(c: &ControlMsg, l: &Limits) -> Result<(), ProtoError> {
             }
             Ok(())
         }
+        // The overview (feature OVERVIEW). The request's numbers are the
+        // daemon's to answer; the tree and the screen have their caps.
+        C::TreeRequest { .. } | C::PanePeek { .. } => Ok(()),
+        C::SessionTree { sessions, .. } => {
+            for x in sessions {
+                x.check(l)?;
+            }
+            Ok(())
+        }
+        C::PanePeeked { container, .. } => n("peek container", container.len(), PEEK_CONTAINER_MAX),
     }
 }

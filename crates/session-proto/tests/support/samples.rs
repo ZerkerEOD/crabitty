@@ -19,6 +19,7 @@ use crabitty_session_proto::layout::{
     TaskStateDoc, TrayDoc,
 };
 use crabitty_session_proto::msg::*;
+use crabitty_session_proto::overview::{TreePane, TreeSession, TreeTab};
 use crabitty_session_proto::sharing::{
     RosterEntry, RosterWho, ShareAccount, ShareAttachment, ShareSocket,
 };
@@ -482,6 +483,7 @@ pub fn all() -> Vec<Message> {
         }),
     ];
     v.extend(phase6().into_iter().map(c));
+    v.extend(overview().into_iter().map(c));
     v.extend([
         Message::Input(InputMsg::Input {
             pane: PaneId(1),
@@ -551,6 +553,91 @@ pub fn all() -> Vec<Message> {
         }),
     ]);
     v
+}
+
+/// The overview's kinds (feature `OVERVIEW`).
+fn overview() -> Vec<ControlMsg> {
+    use ControlMsg as C;
+    vec![
+        C::TreeRequest { dormant: true },
+        C::SessionTree {
+            sessions: vec![TreeSession {
+                info: SessionInfo {
+                    id: SessionId(7),
+                    name: "work".into(),
+                    tabs: 1,
+                    panes: 3,
+                    cols: 120,
+                    rows: 40,
+                    policy: SizePolicy::Active,
+                    clients: 2,
+                    created_ms: 1_763_000_000_000,
+                    last_attached_ms: Some(1_763_300_000_000),
+                    dormant: false,
+                    tmux: false,
+                    last_active_ms: Some(1_763_300_900_000),
+                    running: true,
+                },
+                tabs: vec![TreeTab {
+                    tab: TabId(10),
+                    name: Some("build".into()),
+                    active: true,
+                    panes: vec![
+                        TreePane {
+                            pane: PaneId(1),
+                            title: "make -j8".into(),
+                            cwd: Some("/srv/app".into()),
+                            program: "make".into(),
+                            cols: 60,
+                            rows: 40,
+                            focused: false,
+                            running: Some(true),
+                            exited: false,
+                            command_since_ms: Some(1_763_300_100_000),
+                        },
+                        TreePane {
+                            pane: PaneId(2),
+                            title: "vim notes".into(),
+                            cwd: None,
+                            program: "vim".into(),
+                            cols: 59,
+                            rows: 40,
+                            focused: true,
+                            running: None,
+                            exited: false,
+                            command_since_ms: None,
+                        },
+                    ],
+                }],
+                parked: vec![TreePane {
+                    pane: PaneId(4),
+                    title: "tail -f log".into(),
+                    cwd: Some("/var/log".into()),
+                    program: "tail".into(),
+                    cols: 120,
+                    rows: 39,
+                    focused: false,
+                    running: Some(false),
+                    exited: true,
+                    command_since_ms: None,
+                }],
+            }],
+            truncated: true,
+        },
+        C::PanePeek {
+            call: 5,
+            session: SessionId(7),
+            pane: PaneId(2),
+        },
+        C::PanePeeked {
+            call: 5,
+            pane: PaneId(2),
+            instance: Instance(3),
+            cols: 59,
+            rows: 40,
+            container: b"HMSS\x01".to_vec(),
+        },
+    ]
 }
 
 fn key(b: u8) -> Vec<u8> {

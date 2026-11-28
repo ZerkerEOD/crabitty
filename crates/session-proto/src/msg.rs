@@ -27,6 +27,7 @@ use crate::ids::{
 };
 use crate::intent::{Intent, IntentOutcome, Launch, SizePolicy};
 use crate::layout::{LayoutDoc, PaneMetaDoc};
+use crate::overview::TreeSession;
 use crate::sharing::{RosterEntry, ShareAccount, ShareSocket};
 use crate::token::TokenValue;
 
@@ -2126,6 +2127,50 @@ pub enum ControlMsg {
         /// Its attachments, at most 24.
         entries: Vec<RosterEntry>,
     },
+    // ------------------------------------------------------------ Overview
+    /// Client → daemon: every session the connection may list, with its
+    /// tabs, panes and parked panes (feature `OVERVIEW`). Answered
+    /// `SessionTree`.
+    TreeRequest {
+        /// Include dormant sessions (never for a peer from another
+        /// account).
+        dormant: bool,
+    },
+    /// The answer to `TreeRequest` (feature `OVERVIEW`; at most 1 MiB).
+    SessionTree {
+        /// The sessions, live ones first.
+        sessions: Vec<TreeSession>,
+        /// Parts were left out to fit the cap: dormant sessions first,
+        /// then folders and program names, then whole sessions.
+        truncated: bool,
+    },
+    /// Client → daemon: the visible screens of one pane, without attaching
+    /// (feature `OVERVIEW`). Answered `PanePeeked`, or `Error` about the
+    /// pane.
+    PanePeek {
+        /// The caller's id for this call; the answer repeats it.
+        call: u32,
+        /// The session the pane belongs to.
+        session: SessionId,
+        /// The pane.
+        pane: PaneId,
+    },
+    /// The answer to `PanePeek` (feature `OVERVIEW`).
+    PanePeeked {
+        /// The request's `call`.
+        call: u32,
+        /// The pane.
+        pane: PaneId,
+        /// The pane's instance now.
+        instance: Instance,
+        /// The pane's size: columns.
+        cols: u16,
+        /// The pane's size: rows.
+        rows: u16,
+        /// A screen-mode snapshot container without scrollback rows (at
+        /// most [`crate::overview::PEEK_CONTAINER_MAX`] bytes).
+        container: Vec<u8>,
+    },
 }
 
 /// What `PairVia` pairs with (supporter-services 7.2, 7.6; J2).
@@ -2392,6 +2437,10 @@ impl Message {
                     features::SHARING
                 }
                 ControlMsg::Roster { .. } => features::ROSTER,
+                ControlMsg::TreeRequest { .. }
+                | ControlMsg::SessionTree { .. }
+                | ControlMsg::PanePeek { .. }
+                | ControlMsg::PanePeeked { .. } => features::OVERVIEW,
                 c => c.phase6_feature(),
             },
             Self::Input(_) => 0,
@@ -2461,6 +2510,8 @@ impl ControlMsg {
                 | Self::PaneRows { .. }
                 | Self::PaneRan { .. }
                 | Self::TokenListed { .. }
+                | Self::SessionTree { .. }
+                | Self::PanePeeked { .. }
         )
     }
 

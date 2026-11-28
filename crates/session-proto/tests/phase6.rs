@@ -1314,6 +1314,7 @@ fn the_phase6_bits_extend_version_1_without_changing_it() {
             | features::HANDOVER
             | features::COMMANDS
             | features::CONTROL
+            | features::OVERVIEW
             | features::SHARE
             | features::ROSTER_OFFERED
     );

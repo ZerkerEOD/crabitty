@@ -30,6 +30,7 @@ pub mod intent;
 pub mod layout;
 mod limits;
 pub mod msg;
+pub mod overview;
 pub mod redact;
 pub mod sharing;
 
@@ -223,6 +224,11 @@ pub mod features {
     /// [`COMMANDS`]. A daemon whose owner turned the control calls off does
     /// not offer the bit.
     pub const CONTROL: u64 = 1 << 17;
+    /// The overview (remote-sessions 28): `TreeRequest` and its answer
+    /// `SessionTree` (every session the connection may list, with its
+    /// tabs, panes and parked panes), and `PanePeek` and its answer
+    /// `PanePeeked` (the visible screens of one pane, without attaching).
+    pub const OVERVIEW: u64 = 1 << 18;
     /// Sharing with other accounts of the same machine: the owner asks the
     /// daemon for the state of the shared socket and for the other
     /// accounts attached (`SharingStatusRequest`, answered
@@ -250,15 +256,23 @@ pub mod features {
     #[cfg(not(target_os = "linux"))]
     pub const ROSTER_OFFERED: u64 = 0;
     /// What this build offers in its hello: every version-1 bit, the
-    /// Phase 6 bits, the Phase 7 bits, command records, the control calls
-    /// and, on Linux, window hand-over, sharing and the roster.
+    /// Phase 6 bits, the Phase 7 bits, command records, the control calls,
+    /// the overview and, on Linux, window hand-over, sharing and the
+    /// roster.
     /// `ZSTD` is
     /// offered again since the linked ruzstd is 0.9.1, which fixes
     /// RUSTSEC-2026-0344 (a decompression bomb); decompression is bounded
     /// in any case (`codec::decompress_bounded`: the kind's cap and 1:256,
     /// checked before every append).
-    pub const OFFERED: u64 =
-        ALL_V1 | PHASE6 | PHASE7 | HANDOVER | COMMANDS | CONTROL | SHARE | ROSTER_OFFERED;
+    pub const OFFERED: u64 = ALL_V1
+        | PHASE6
+        | PHASE7
+        | HANDOVER
+        | COMMANDS
+        | CONTROL
+        | OVERVIEW
+        | SHARE
+        | ROSTER_OFFERED;
 }
 
 /// The 8-byte frame header, little-endian (spec 6.2). Complete: parsing
