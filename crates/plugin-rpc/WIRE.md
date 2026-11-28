@@ -358,12 +358,14 @@ to 4 changes and `protocol` stays 1 (section 8). The Rust shapes are `plugin_rpc
 | `capture-guest.on-capture-events` | host | `events: list<capture-event>` | (none) | `request-on-capture-events`, `response-unit` |
 
 The host-called functions are optional exports: a service that does not implement one answers
-status 1 (`failed`), and the host treats that as "not provided" (a view without answers shows
-nothing; capture events are not delivered). The channel `channels3.open-host` answers is used
+status 1 (`failed`), and the host treats that as "not provided" (a view's request is answered
+with a sentence saying the plugin does not answer it; capture events are not delivered). The channel `channels3.open-host` answers is used
 with `channels.send`, `channels.close` and `channels-guest.on-channel` exactly as one from
-`channels.open`. Hosts of this version answer the six plugin-called functions, once the grant
-is checked (`denied` without it), with `error.unsupported`: views, capture and channels to a
-host are declared here before they are built.
+`channels.open`. Hosts of this version answer the three view functions `ok` once the grant and
+the view's `[[views]]` declaration are checked (`denied` without either); the session daemon
+answers them `error.unsupported`. They answer the other three plugin-called functions, once the
+grant is checked (`denied` without it), with `error.unsupported`: capture and channels to a host
+are declared here before they are built.
 
 Types (case indices from 0 in declaration order):
 
