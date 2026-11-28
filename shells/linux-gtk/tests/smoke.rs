@@ -1694,10 +1694,10 @@ fn plugin_ui_under_headless_cage() {
 }
 
 /// The background-task scenario's checks (`docs/specs/background-tasks.md`
-/// sections 3 to 6): park by chord, a live preview, work in the new shell,
-/// the exit notice, the picker with two tasks, a zoomed pane, a split
-/// restore, the close confirmation, and the question a window asks when
-/// its programs could be kept running.
+/// sections 3 to 6): park by chord, a live preview, work in the new
+/// shell, the exit notice, the picker with two tasks, a zoomed pane whose
+/// slot closes, a restore beside, the close confirmation, and the question
+/// a window asks when its programs could be kept running.
 fn check_park(run: &Run) {
     check_common(run);
     assert_eq!(run.want("prompt"), "true");
@@ -1716,7 +1716,7 @@ fn check_park(run: &Run) {
     );
     assert_eq!(
         run.want("zoomed_park"),
-        "zoomed_before=true stays_zoomed=true on_replacement=true"
+        "zoomed_before=true stays_zoomed=true on_neighbour=true panes=2"
     );
     assert_eq!(run.want("restore_split"), "ok panes=true unzoomed=true");
     let confirm = run.want("close_confirmation");
