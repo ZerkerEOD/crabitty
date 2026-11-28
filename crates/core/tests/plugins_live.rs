@@ -25,6 +25,7 @@ use crabitty_core::plugins::{
     PluginSummary, PluginsConfig, ProfileContribution, StartWhen, StartupBand, StatusSegment, Tone,
     UiEvent,
 };
+use crabitty_core::views::{Hits, ViewAnswer, ViewRequest};
 use crabitty_core::{ConfirmRequest, InputEvent, KeyInput, MenuItem, MouseInput, MouseInputKind};
 use crabitty_vt_core::input::{Key, KeyEvent, KeyEventKind, Modifiers, MouseButton, NamedKey};
 use support::{Harness, config};
@@ -57,6 +58,7 @@ struct Fake {
     core: Vec<CoreEvent>,
     configured: Vec<PluginsConfig>,
     opened: Vec<(String, u64, Result<PaneId, String>)>,
+    views: Vec<(String, String, u64, ViewRequest)>,
 }
 
 type Shared = Arc<Mutex<Fake>>;
@@ -141,6 +143,24 @@ impl PluginBridge for FakeBridge {
             .unwrap()
             .opened
             .push((plugin.to_owned(), token, result));
+    }
+    fn view_request(
+        &self,
+        plugin: &str,
+        view: &str,
+        id: u64,
+        request: ViewRequest,
+    ) -> Option<ViewAnswer> {
+        self.0.lock().unwrap().views.push((
+            plugin.to_owned(),
+            view.to_owned(),
+            id,
+            request.clone(),
+        ));
+        // The view `now` is answered at once, the others later.
+        (view == "now")
+            .then(|| crabitty_core::plugins::view_failure(&request, "no such view"))
+            .flatten()
     }
 }
 
@@ -807,4 +827,60 @@ fn panes_open_for_plugins_and_events_reach_the_host() {
             .core
             .contains(&CoreEvent::PaneClosed(pane))
     );
+}
+
+#[test]
+fn a_view_request_round_trips_through_the_bridge() {
+    let (mut h, f) = started(config());
+    f.lock().unwrap().publish();
+    h.wake();
+    let search = ViewRequest::Search {
+        query: "make".into(),
+        next: None,
+        max: 50,
+    };
+    let id = h
+        .window
+        .plugin_view_request(&mut h.host, ID, "history", search.clone());
+    assert_eq!(
+        f.lock().unwrap().views,
+        [(ID.to_owned(), "history".to_owned(), id, search)]
+    );
+    assert_eq!(h.window.plugin_view_events(), 0, "the answer comes later");
+
+    // The host's answer reaches the window that asked, once.
+    let answer = PluginRequest::ViewAnswer {
+        plugin: ID.into(),
+        view: "history".into(),
+        id,
+        answer: ViewAnswer::Hits(Ok(Hits::default())),
+    };
+    f.lock().unwrap().request(answer.clone());
+    h.wake();
+    assert_eq!(h.window.plugin_view_events(), 1);
+    f.lock().unwrap().request(answer);
+    h.wake();
+    assert_eq!(
+        h.window.plugin_view_events(),
+        1,
+        "an answer nobody waits for is dropped"
+    );
+
+    // An answer given at once reaches the window at once; every request
+    // has its own id, a notification too.
+    let now = h.window.plugin_view_request(
+        &mut h.host,
+        ID,
+        "now",
+        ViewRequest::Details {
+            source: "s".into(),
+            block: "b".into(),
+        },
+    );
+    assert_eq!(h.window.plugin_view_events(), 2);
+    let closed = h
+        .window
+        .plugin_view_request(&mut h.host, ID, "history", ViewRequest::Closed);
+    assert!(id < now && now < closed);
+    assert_eq!(h.window.plugin_view_events(), 2, "closed is not answered");
 }

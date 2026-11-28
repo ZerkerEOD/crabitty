@@ -50,6 +50,7 @@ use crate::plugins::{
     RemoteRequest, SessionSnapshot, UiEvent,
 };
 use crate::session::{SessionLink, SessionUpdate};
+use crate::views::ViewRequest;
 use crate::{ClipboardKind, ConfirmRequest, Host, MenuItem, PromptId};
 
 /// Largest plugin channel message passed on (remote-sessions spec 6.12:
@@ -90,6 +91,9 @@ pub const PLUGIN_WRITE_INDICATOR: Duration = Duration::from_secs(10);
 /// Longest prompt label or dialog title a plugin supplies, in characters.
 const MAX_LABEL_CHARS: usize = 64;
 
+/// A view's answer when no plugin host runs.
+const NO_PLUGINS: &str = "Plugins are not running.";
+
 /// The plugin state of one window.
 #[derive(Debug, Default)]
 pub(super) struct WindowPlugins {
@@ -122,6 +126,8 @@ pub(super) struct WindowPlugins {
     published_session: Option<SessionSnapshot>,
     /// Plugin writes refused (read-only attachment).
     refused_writes: u64,
+    /// View events that reached [`TerminalWindow::plugin_view_event`].
+    view_events: u64,
 }
 
 fn clip_chars(s: &str, max: usize) -> String {
@@ -888,6 +894,21 @@ impl TerminalWindow {
                 host.close_plugin_panel(&plugin, &panel);
                 false
             }
+            PluginRequest::OpenView { plugin, view, .. } if !host.view_tabs() => {
+                let name = self.plugin_name(&plugin);
+                self.show_banner(
+                    format!("{name}: this view is not available on this platform yet"),
+                    BannerKind::Warning,
+                );
+                // Not shown, so not open: the plugin is told, and its host
+                // does not keep it loaded for the view.
+                self.plugin_view_request(host, &plugin, &view, ViewRequest::Closed);
+                true
+            }
+            r @ (PluginRequest::OpenView { .. }
+            | PluginRequest::CloseView { .. }
+            | PluginRequest::InvalidateView { .. }
+            | PluginRequest::ViewAnswer { .. }) => self.plugin_view_event(host, r),
             PluginRequest::ChooseFile {
                 plugin,
                 prompt,
@@ -973,6 +994,59 @@ impl TerminalWindow {
                 true
             }
         }
+    }
+
+    // --------------------------------------------------------------- views
+
+    /// Asks `plugin`'s view `view` (plugin API 1.3, spec 25.2) and returns
+    /// the request's id, unique in the process. The answer reaches
+    /// [`Self::plugin_view_event`] as a [`PluginRequest::ViewAnswer`] with
+    /// that id: at once when the host (or the lack of one) answers at once,
+    /// else on a later wake. `Closed` is never answered.
+    pub fn plugin_view_request(
+        &mut self,
+        host: &mut dyn Host,
+        plugin: &str,
+        view: &str,
+        request: ViewRequest,
+    ) -> u64 {
+        let id = self
+            .process
+            .plugin_view_id(self.id, !matches!(request, ViewRequest::Closed));
+        let failed = crate::plugins::view_failure(&request, NO_PLUGINS);
+        let now = self
+            .process
+            .with_plugin_bridge(|b| b.view_request(plugin, view, id, request))
+            .unwrap_or(failed);
+        if let Some(answer) = now {
+            self.process.plugin_view_answered(id);
+            self.plugin_view_event(
+                host,
+                PluginRequest::ViewAnswer {
+                    plugin: plugin.to_owned(),
+                    view: view.to_owned(),
+                    id,
+                    answer,
+                },
+            );
+        }
+        id
+    }
+
+    /// Where the window's view tabs take `OpenView` (on a shell with view
+    /// tabs), `CloseView`, `InvalidateView` and `ViewAnswer`. There are no
+    /// view tabs yet: they are counted and dropped. Returns whether a
+    /// redraw is needed.
+    fn plugin_view_event(&mut self, host: &mut dyn Host, request: PluginRequest) -> bool {
+        let _ = (host, request);
+        self.plugin.view_events += 1;
+        false
+    }
+
+    /// How many view events reached this window (they are dropped until
+    /// view tabs exist).
+    pub fn plugin_view_events(&self) -> u64 {
+        self.plugin.view_events
     }
 
     /// A plugin notification through the core's policy and limiter (spec

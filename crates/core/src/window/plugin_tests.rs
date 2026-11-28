@@ -71,6 +71,7 @@ impl Host for Rec {
 struct Fake {
     log: Arc<Mutex<Vec<String>>>,
     contributions: Arc<Mutex<Contributions>>,
+    requests: Arc<Mutex<Vec<PluginRequest>>>,
 }
 
 impl Fake {
@@ -103,9 +104,22 @@ impl PluginBridge for Fake {
     fn core_event(&mut self, _: CoreEvent) {}
     fn set_enabled(&mut self, _: &str, _: bool) {}
     fn take_requests(&mut self) -> Vec<PluginRequest> {
-        Vec::new()
+        std::mem::take(&mut *self.requests.lock().unwrap())
     }
     fn shutdown(&mut self) {}
+    fn view_request(
+        &self,
+        plugin: &str,
+        view: &str,
+        _: u64,
+        request: crate::views::ViewRequest,
+    ) -> Option<crate::views::ViewAnswer> {
+        self.log
+            .lock()
+            .unwrap()
+            .push(format!("view {plugin} {view} {request:?}"));
+        None
+    }
 }
 
 const PLUGIN: &str = "dev.example.audit";
@@ -1219,4 +1233,90 @@ mod session {
         assert!(link.sent.lock().unwrap().is_empty());
         assert!(f.host.log().is_empty());
     }
+}
+
+// ------------------------------------------------------------------- views
+
+#[test]
+fn a_shell_without_view_tabs_refuses_a_view_with_a_banner() {
+    use crate::views::ViewStart;
+    let (mut w, fake) = window();
+    let mut host = Rec::default();
+    assert!(!host.view_tabs(), "no shell shows view tabs yet");
+    fake.contributions.lock().unwrap().plugins = vec![summary(false)];
+    fake.requests.lock().unwrap().push(PluginRequest::OpenView {
+        plugin: PLUGIN.into(),
+        view: "history".into(),
+        title: "Command History".into(),
+        window: None,
+        start: ViewStart::Search(String::new()),
+    });
+    w.on_wake(&mut host, Instant::now());
+    assert_eq!(
+        w.banner(),
+        Some("Audit Log: this view is not available on this platform yet")
+    );
+    // Not shown, so the host is told it closed (and does not keep the
+    // plugin loaded for it); nothing reached the view hook.
+    assert_eq!(fake.log(), ["view dev.example.audit history Closed"]);
+    assert_eq!(w.plugin_view_events(), 0);
+    // The rest goes to the hook, which drops it until view tabs exist.
+    {
+        let mut r = fake.requests.lock().unwrap();
+        r.push(PluginRequest::InvalidateView {
+            plugin: PLUGIN.into(),
+            view: "history".into(),
+            source: None,
+        });
+        r.push(PluginRequest::CloseView {
+            plugin: PLUGIN.into(),
+            view: "history".into(),
+        });
+    }
+    w.on_wake(&mut host, Instant::now());
+    assert_eq!(w.plugin_view_events(), 2);
+    w.shutdown();
+}
+
+#[test]
+fn the_palette_lists_declared_views() {
+    let (mut w, fake) = window();
+    let mut host = Rec::default();
+    let entry =
+        crate::plugins::view_palette_entry(PLUGIN, "Audit Log", "history", "Command History")
+            .expect("an entry");
+    assert_eq!(
+        entry.action.as_str(),
+        "plugin_view.open:dev.example.audit/history"
+    );
+    assert_eq!(
+        crate::plugins::view_action_target(&entry.action),
+        Some((PLUGIN, "history"))
+    );
+    {
+        let mut c = fake.contributions.lock().unwrap();
+        c.plugins = vec![summary(false)];
+        c.palette = vec![entry.clone()];
+        c.generation = 1;
+    }
+    w.on_wake(&mut host, Instant::now());
+    let listed = w.registry().plugin_entries();
+    assert!(
+        listed
+            .iter()
+            .any(|e| e.title == "Command History" && e.keywords == "Audit Log"),
+        "{listed:?}"
+    );
+    // Choosing it asks the host to open the view in this window.
+    w.perform(&mut host, &entry.action).unwrap();
+    assert_eq!(
+        fake.log(),
+        ["run plugin_view.open:dev.example.audit/history window=true"]
+    );
+    // No plugin action can be mistaken for it.
+    for other in ["dev.example.audit.history", "plugin_view.open", "copy"] {
+        let a = ActionRef::parse(other).unwrap();
+        assert_eq!(crate::plugins::view_action_target(&a), None, "{other}");
+    }
+    w.shutdown();
 }
