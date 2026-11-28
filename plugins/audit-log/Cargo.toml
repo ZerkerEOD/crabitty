@@ -40,6 +40,14 @@ serde_json = "1.0.154"
 # Setting values arrive as TOML text of their declared type (WIT
 # `settings.get-all`).
 toml.workspace = true
+# Stored command output is compressed per frame (zstd at its fastest level;
+# MIT). The workspace's own choice, as in the session protocol and sync.
+ruzstd.workspace = true
+# Stored output is sealed per frame (ChaCha20-Poly1305 under an
+# HKDF-SHA256 key derived for the frame) with the workspace's cryptography
+# crate: aws-lc-rs enters this sandboxed plugin (ISC, Apache-2.0, MIT,
+# BSD-3-Clause, already in the product graph through the session daemon).
+crabitty-crypto = { version = "0.0.0", path = "../../crates/crypto" }
 
 [dev-dependencies]
 # The end-to-end test launches the service through the real supervisor and

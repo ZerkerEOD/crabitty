@@ -12,6 +12,9 @@
 //! - [`verify`]: the offline verifier.
 //! - [`redact`]: redaction before anything is written.
 //! - [`redact_stream`]: redaction of command output as it arrives.
+//! - [`frames`]: stored output frames and their bounded reader.
+//! - [`outstore`]: output files, the spool, output retention.
+//! - [`okey`]: the output key (keychain) and per-frame sealing.
 //! - [`cast`]: asciicast v2 session recordings.
 //! - [`keys`]: the signing key behind a small trait (keychain or memory).
 //! - [`wit`]: the WIT types this plugin exchanges over the service RPC.
@@ -28,10 +31,13 @@ pub mod chain;
 pub mod clock;
 pub mod describe;
 pub mod folder;
+pub mod frames;
 #[doc(hidden)]
 pub mod fuzz;
 pub mod keys;
 pub mod log;
+pub mod okey;
+pub mod outstore;
 pub mod pager;
 pub mod record;
 pub mod recorder;

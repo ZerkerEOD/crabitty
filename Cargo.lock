@@ -887,6 +887,7 @@ version = "0.0.0"
 dependencies = [
  "crabitty-brand",
  "crabitty-core",
+ "crabitty-crypto",
  "crabitty-notify",
  "crabitty-plugin-api",
  "crabitty-plugin-host",
@@ -896,6 +897,7 @@ dependencies = [
  "ed25519-dalek",
  "getrandom 0.2.17",
  "regex",
+ "ruzstd",
  "serde_json",
  "sha2 0.11.1",
  "toml",
