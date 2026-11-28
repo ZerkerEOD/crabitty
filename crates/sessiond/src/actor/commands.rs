@@ -220,7 +220,7 @@ impl Actor {
             })
             .flatten();
         self.record_events(p, out);
-        let logged = self.record_capture(sid, p, kind, exit_code, now, opened);
+        let logged = self.record_capture(sid, p, (kind, row), exit_code, now, opened);
         if let Some((cwd, command)) = finished.filter(|_| !logged) {
             self.record_logged(sid, p, times, now, exit_code, cwd, command);
         }
@@ -236,7 +236,7 @@ impl Actor {
         &mut self,
         sid: SessionId,
         p: PaneId,
-        kind: PromptKind,
+        (kind, row): (PromptKind, RowId),
         exit_code: Option<i32>,
         now: Instant,
         opened: Option<OpenedFacts>,
@@ -294,6 +294,11 @@ impl Actor {
                 cols: size.cols,
                 rows: size.rows,
             };
+            // The output captured from this mark is this command's
+            // (plugins spec 26.4).
+            if let Some(h) = self.h.panes().get(p) {
+                h.pane().bind_capture(row, facts.capture);
+            }
             let start = CommandStart {
                 window: WindowId(sid.0),
                 tab: CoreTab(tab.0),
