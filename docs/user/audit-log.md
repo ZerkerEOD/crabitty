@@ -1,0 +1,123 @@
+# The audit log's history
+
+The audit log (a plugin that comes with Crabitty) keeps a signed record of every command your panes
+run, with what each command printed. Its **History** tab lets you find a command across every
+pane, see one pane's commands in order with their output, and read one command's details. It
+reads the same way the log of your background session service, and the log of another computer
+you reach over ssh.
+
+## Opening it
+
+- Click the audit log's item in the status bar, or run **Audit Log** from the palette. Both open the
+  History tab of the window. **History** in the palette does the same.
+- **Audit Log: Open the Record List** opens the list of every record, with its **Filter…**,
+  **Verify**, **Export…** and **Export with output…** buttons, as before.
+- On Windows, where a window cannot show this kind of tab yet, the status item and **Audit Log**
+  open the record list.
+
+## Finding a command
+
+The tab opens on an empty search: one line per pane that ran commands, the most recent first,
+with how many commands it ran and when the last one started. A pane is named by its session, or
+by its window and tab title, then its number. A pane running a command now is marked
+**running**. After the panes come the other computers you added, then **Read another computer's
+audit log…**.
+
+Type to search. Every word must match the command line, its folder, the host, the account, the
+session name or the window or tab title, in any case. These words narrow the search; put them
+anywhere in the line:
+
+| Word | Finds |
+|---|---|
+| `exit:ok`, `exit:fail`, `exit:2` | commands that succeeded, failed, or ended with that status |
+| `host:web1` | commands whose host name contains `web1` |
+| `user:alice` | commands run by an account whose name contains `alice` |
+| `session:work`, `window:main`, `tab:build` | commands in that session, window or tab |
+| `elevated` | commands that ran as root or another account, or asked to (sudo and the like) |
+| `running` | commands still running |
+| `out:error` | commands whose stored output contains `error` (slower: the line at the bottom says "Still searching…" while it reads) |
+| `on:here`, `on:service`, `on:proxmox` | only this window's log, the session service's, or that computer's |
+| `since:30m`, `since:2h`, `since:3d`, `since:2026-11-28` | commands started after that (minutes, hours or days ago, or the start of that day, local time) |
+| `before:…` | the same, before that time |
+
+Double quotes keep spaces together: `"make test"`, `host:"my box"`. A word with a key the list
+does not know (`foo:bar`) is searched as it is written.
+
+Each result shows the command, then where it ran (session, window and tab, pane, host, account),
+when, and its folder (or, for an `out:` search, the line of output that matched).
+
+## A pane's play-by-play
+
+Enter (or a double click) on a result opens that pane's commands in order, scrolled to that
+command; on a pane's line it opens the pane's newest commands. Each command shows its start time,
+the command line, its exit status when it failed, how long it took, and what it printed, in the
+colours it printed them, at the width the pane had then. Scroll up for earlier commands.
+
+What you may see in place of output:
+
+- "The command wrote nothing."
+- "Not stored: storing output was off, or this terminal cannot pass it on." (**Store command
+  output** is off in the plugin's settings, or the terminal that ran the command could not pass
+  its output on.)
+- "Stored, but it cannot be read: its key is not in the keyring." Stored output is encrypted with
+  a key in your system keyring; without that key it cannot be read.
+- "The output was removed on <date> after the time set for keeping it."
+- "··· 3.0 MiB not stored ···" between the start and the end of a long output: the middle was
+  not kept (see **Output kept per command** in the plugin's settings). The same line marks output
+  the terminal could not keep up with.
+- "(a full-screen program was running: its screen is not shown)" after a program such as vim or
+  htop.
+- "Output not shown here: open the command's details." when a page holds too much output.
+
+A command still running is the last one, marked **running**; its output so far is shown for this
+window's own panes, and when it has ended for the others.
+
+## A command's details
+
+Enter (or a double click) on a command shows its details: the command, when it started and ended,
+how long it took, its exit status, its folder, host, account, session, window and tab, whether it
+ran elevated, who typed it, what redaction hid, a summary of its output, and its place in the log
+with whether that place is signed: "Verified: signed by this computer's audit key", "Not signed
+yet" (the next checkpoint will cover it), or "Could not be verified: …".
+
+Press the number in front of an action:
+
+1. **Show this pane's history**: that pane's commands, at this one.
+2. **Search this folder**, **Search this host**, **Search this session**, **Search this account**:
+   a search with that word filled in (each only when the command has that fact).
+
+## Your sessions and other computers
+
+Panes of session windows are recorded by the audit log of the background session service, not by
+the window's. The History tab reads that log too: its panes and commands are listed with the
+others, marked **session service**.
+
+To read the audit log of another computer you reach over ssh, run **Audit Log: Read Another
+Computer's Log…** from the palette, or open **Read another computer's audit log…** in the tab
+and press Enter, then 1. Type the computer's SSH alias, as your ssh configuration names it. Its
+panes and commands are then listed with yours, marked with its name. This works when Crabitty is
+installed on that computer: what you read is the log of its session service, so it holds only
+what ran in sessions of the session service there, not what ran in its other terminals. Reading
+may start that session service, which stops again by itself when idle, and leaves a record of
+your reading in that computer's log.
+
+The first time you read a computer's log, its audit key is remembered. If that key changes later,
+the computer's line says "The audit key of proxmox has changed." and its commands no longer read
+as verified; the action **Accept the new audit key** remembers the new one. Only that key is kept
+on disk: what you read from another computer stays in memory while the tab is open. The list of
+computers you added is not kept either: add them again after a restart.
+
+When a computer cannot be read, its line says why, for example "proxmox has no Crabitty session
+service, so it keeps no audit log." or "Only an administrator connection can read the audit log
+of proxmox." Its details offer **Stop reading this computer**.
+
+## What it does not do
+
+- Nothing in the tab shows a secret the audit log hid: command lines and output are shown as they
+  were stored, after redaction. Redaction is best effort; a secret its rules do not recognise is
+  stored and shown.
+- A plain `ssh` in a pane records nothing on the other computer. Only sessions of the session
+  service there are recorded.
+- A pane of another computer that is still running shows its output only when the command ends,
+  and a remote log is read again when you search or open a pane ten seconds or more after the
+  last time.

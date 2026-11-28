@@ -62,7 +62,8 @@ Sections that open with a click (they stay open while you work on the page):
 
 ## A plugin's view in a tab
 
-Some plugins show what they keep (the audit log's command history, for example) as a view: a tab
+Some plugins show what they keep (the audit log's command history, for example: see
+[The audit log's history](audit-log.md)) as a view: a tab
 of the terminal window, drawn in the terminal's own style. Open it from the palette: it is listed
 under its title. A view tab sits after the window's other tabs and has a magnifier before its
 title. You select, cycle and close it like any other tab; a window shows at most 8 views.
