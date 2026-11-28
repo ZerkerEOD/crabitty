@@ -2,7 +2,10 @@
 //! `channels3`): every call checks its grant first (`denied` without it;
 //! none of these is ever asked at first use) and the shape of its
 //! arguments. `capture.run-info` answers who and where this process is;
-//! the others answer `unsupported` until they are built. The same answers
+//! `channels3.open-host` opens a channel to a host in the window process
+//! (remote-sessions spec 29; in the session daemon it answers
+//! `unsupported`) and `channels3.close-detail` says why one closed; the
+//! others answer `unsupported` until they are built. The same answers
 //! reach components (through the `Host` traits) and service plugins
 //! (through [`dispatch`]). `capture-guest` is delivered by the workers
 //! (`guest_ext::deliver_ext`); `views-guest` is not called yet.
@@ -27,8 +30,15 @@ pub const VIEWS_UNSUPPORTED: &str = "views are not available in this version yet
 /// What `capture.*` answers until capture is built.
 pub const CAPTURE_UNSUPPORTED: &str =
     "capture of command output is not available in this version yet";
-/// What `channels3.open-host` answers until channels to a host are built.
-pub const OPEN_HOST_UNSUPPORTED: &str = "channels to a host are not available in this version yet";
+/// What `channels3.open-host` answers in the session daemon (the window
+/// opens channels to a host; remote-sessions spec 29).
+pub const OPEN_HOST_UNSUPPORTED: &str =
+    "in the session daemon, channels to a host are opened from the terminal window";
+
+/// What `channels3.open-host` answers a plugin that does not come with the
+/// terminal when it names a host.
+pub const OPEN_HOST_BUNDLED_ONLY: &str =
+    "a channel to a host by SSH alias: only for plugins that come with the terminal";
 
 impl PluginCtx {
     /// The grant of `cap`, never asked at first use.
@@ -62,9 +72,20 @@ impl PluginCtx {
         Err(Error::Unsupported(CAPTURE_UNSUPPORTED.into()))
     }
 
-    /// `channels3.open-host`: the manifest must declare the channel, as
-    /// for `channels.open`.
-    pub(crate) fn channel_open_host(&mut self, plugin: &str, name: &str) -> R<u64> {
+    /// `channels3.open-host` (remote-sessions spec 29.1): the manifest
+    /// must declare the channel, as for `channels.open`; the daemon's host
+    /// answers `unsupported`; an alias must pass the SSH alias rule; the
+    /// channel counts against the limit of `channels.open`. The id is
+    /// returned at once and the open goes to the host thread with this
+    /// instance's generation; the channel is then used like one from
+    /// `channels.open`.
+    pub(crate) fn channel_open_host(
+        &mut self,
+        host: Option<String>,
+        plugin: &str,
+        name: &str,
+    ) -> R<u64> {
+        use crate::remote::{ChanState, MAX_OPENED_CHANNELS};
         if !self.shared.manifest.may_open_channel(plugin, name) {
             // The same refusal as `channels.open`.
             self.shared.env.tally.denied(&self.shared.id, "channels");
@@ -74,7 +95,67 @@ impl PluginCtx {
                 crate::sanitize::line(plugin, 64)
             )));
         }
-        Err(Error::Unsupported(OPEN_HOST_UNSUPPORTED.into()))
+        // A host by alias makes this process run `ssh` to it: a connection
+        // out that no network grant covers, to whatever name the plugin
+        // gives. Only plugins that come with the terminal may ask for it.
+        if host.is_some() && self.shared.trust != crabitty_plugin_api::TrustLevel::Bundled {
+            self.shared.env.tally.denied(&self.shared.id, "channels");
+            return Err(Error::Denied(OPEN_HOST_BUNDLED_ONLY.into()));
+        }
+        if self.shared.env.mode.is_headless() {
+            return Err(Error::Unsupported(OPEN_HOST_UNSUPPORTED.into()));
+        }
+        if let Some(h) = &host
+            && crabitty_session_transport::validate_alias(h).is_err()
+        {
+            return Err(Error::Invalid(
+                "host: an SSH alias (at most 255 characters, not starting with '-')".into(),
+            ));
+        }
+        let chan = {
+            let mut chans = crate::env::lock(&self.shared.ext.channels);
+            if chans.values().filter(|c| c.opened_here).count() >= MAX_OPENED_CHANNELS {
+                return Err(Error::Limited);
+            }
+            let chan = self.shared.env.next_id();
+            chans.insert(
+                chan,
+                ChanState {
+                    name: name.to_owned(),
+                    client: 0,
+                    read_only: false,
+                    admin: false,
+                    opened_here: true,
+                    open: false,
+                },
+            );
+            chan
+        };
+        let target = match &host {
+            Some(h) => format!("{plugin}/{name}@{h}"),
+            None => format!("{plugin}/{name}"),
+        };
+        self.used("channels", &target);
+        let sent = self.shared.env.tx.send(crate::hostloop::HostMsg::OpenHost {
+            plugin: self.shared.id.clone(),
+            generation: self.shared.generation,
+            chan,
+            host,
+            serving: plugin.to_owned(),
+            name: name.to_owned(),
+        });
+        if sent.is_err() {
+            crate::env::lock(&self.shared.ext.channels).remove(&chan);
+            return Err(Error::Other("the plugin host stopped".into()));
+        }
+        Ok(chan)
+    }
+
+    /// `channels3.close-detail`: why a channel this instance opened with
+    /// `open-host` closed, once. Only the opener's instance keeps it, so
+    /// another plugin's channel answers `none`.
+    pub(crate) fn channel_close_detail(&mut self, chan: u64) -> Option<String> {
+        self.shared.ext.take_close_detail(chan)
     }
 }
 
@@ -120,8 +201,12 @@ impl capture::Host for PluginCtx {
 }
 
 impl channels3::Host for PluginCtx {
-    fn open_host(&mut self, _host: Option<String>, plugin: String, name: String) -> R<u64> {
-        self.channel_open_host(&plugin, &name)
+    fn open_host(&mut self, host: Option<String>, plugin: String, name: String) -> R<u64> {
+        self.channel_open_host(host, &plugin, &name)
+    }
+
+    fn close_detail(&mut self, chan: u64) -> Option<String> {
+        self.channel_close_detail(chan)
     }
 }
 
@@ -171,8 +256,11 @@ pub fn dispatch(c: &mut PluginCtx, name: &str, args: &[u8]) -> Option<Response> 
         vn::INVALIDATE => run(name, args, |_: rv::InvalidateArgs| c.view_call()),
         cn::RUN_INFO => run(name, args, |()| c.capture_run_info()),
         cn::SET_CAPTURE => run(name, args, |_: rc::SetCaptureArgs| c.capture_set()),
-        cn::OPEN_HOST => run(name, args, |(_, p, n): rc::OpenHostArgs| {
-            c.channel_open_host(&p, &n)
+        cn::OPEN_HOST => run(name, args, |(h, p, n): rc::OpenHostArgs| {
+            c.channel_open_host(h, &p, &n)
+        }),
+        cn::CLOSE_DETAIL => run(name, args, |(ch,): rc::CloseDetailArgs| {
+            c.channel_close_detail(ch)
         }),
         _ => return None,
     })
@@ -190,12 +278,23 @@ mod tests {
     use crate::bindings::plugin::crabitty::plugin::capture::Host as _;
     use crate::bindings::plugin::crabitty::plugin::channels3::Host as _;
     use crate::bindings::plugin::crabitty::plugin::views::Host as _;
+    use crate::bridge::HostMode;
     use crate::caps::GrantSet;
     use crate::env::{HostEnv, HostServices, PluginShared, RequestQueue};
+    use crate::hostloop::HostMsg;
     use crate::pluginlog::PluginLog;
     use crate::runtime::Limits;
 
     fn ctx(trust: TrustLevel, caps: &[&str]) -> PluginCtx {
+        ctx_in(trust, caps, HostMode::Gui).0
+    }
+
+    /// A context in `mode`, with the host thread's end of its channel.
+    fn ctx_in(
+        trust: TrustLevel,
+        caps: &[&str],
+        mode: HostMode,
+    ) -> (PluginCtx, std::sync::mpsc::Receiver<HostMsg>) {
         let list: Vec<String> = caps.iter().map(|c| format!("\"{c}\"")).collect();
         let text = format!(
             "manifest = 1\nid = \"dev.example.audit\"\nname = \"A\"\nversion = \"1.0.0\"\n\
@@ -206,8 +305,8 @@ mod tests {
         );
         let m = Arc::new(Manifest::parse(text.as_bytes()).unwrap());
         let base = std::env::temp_dir().join(format!("plugin-calls-1-3-{}", std::process::id()));
-        let (tx, _rx) = std::sync::mpsc::channel();
-        let env = Arc::new(HostEnv::new(
+        let (tx, rx) = std::sync::mpsc::channel();
+        let mut env = HostEnv::new(
             Arc::new(RequestQueue::default()),
             Arc::new(crabitty_core::plugins::NoPanes),
             HostServices::default(),
@@ -219,10 +318,12 @@ mod tests {
                 config: base.join("config"),
                 bundled: None,
             },
-        ));
+        );
+        env.mode = mode;
+        let env = Arc::new(env);
         // Everything the manifest names and its trust allows is granted.
         let grants = Arc::new(GrantSet::compute(&m, trust, &m.capabilities));
-        PluginCtx::new(Arc::new(PluginShared::new(
+        let c = PluginCtx::new(Arc::new(PluginShared::new(
             m,
             trust,
             grants,
@@ -230,7 +331,8 @@ mod tests {
             Limits::default(),
             1,
             env,
-        )))
+        )));
+        (c, rx)
     }
 
     fn unsupported<T: std::fmt::Debug>(r: R<T>, why: &str) {
@@ -265,7 +367,7 @@ mod tests {
     }
 
     #[test]
-    fn with_the_grant_every_call_answers_unsupported() {
+    fn with_the_grant_views_and_capture_answer_unsupported() {
         let mut c = ctx(
             TrustLevel::Bundled,
             &["ui.view", "terminal.info", "terminal.capture"],
@@ -297,14 +399,203 @@ mod tests {
             ),
             CAPTURE_UNSUPPORTED,
         );
+    }
+
+    /// In the window process the open returns a channel id at once and
+    /// goes to the host thread with the instance's generation; the channel
+    /// is one this plugin opened, like one from `channels.open`.
+    #[test]
+    fn open_host_opens_in_the_window_process_with_the_generation() {
+        let (mut c, rx) = ctx_in(TrustLevel::Bundled, &[], HostMode::Gui);
+        for host in [None, Some("prox1".to_owned())] {
+            let chan = c
+                .open_host(
+                    host.clone(),
+                    "dev.example.audit-daemon".into(),
+                    "audit".into(),
+                )
+                .unwrap();
+            match rx.try_recv() {
+                Ok(HostMsg::OpenHost {
+                    plugin,
+                    generation,
+                    chan: sent,
+                    host: h,
+                    serving,
+                    name,
+                }) => {
+                    assert_eq!(
+                        (plugin.as_str(), generation, sent, h, serving.as_str()),
+                        (
+                            "dev.example.audit",
+                            1,
+                            chan,
+                            host,
+                            "dev.example.audit-daemon"
+                        )
+                    );
+                    assert_eq!(name, "audit");
+                }
+                _ => panic!("no open was sent"),
+            }
+            let st = crate::env::lock(&c.shared.ext.channels)
+                .get(&chan)
+                .cloned()
+                .unwrap();
+            assert!(st.opened_here && !st.open && st.name == "audit");
+        }
+    }
+
+    /// The session daemon's host answers `unsupported` (the window opens
+    /// channels to a host), after the manifest check.
+    #[test]
+    fn open_host_answers_unsupported_in_the_session_daemon() {
+        let (mut c, rx) = ctx_in(TrustLevel::Bundled, &[], HostMode::Headless);
         unsupported(
-            c.open_host(
-                Some("prox1".into()),
-                "dev.example.audit-daemon".into(),
-                "audit".into(),
-            ),
+            c.open_host(None, "dev.example.audit-daemon".into(), "audit".into()),
             OPEN_HOST_UNSUPPORTED,
         );
+        denied(c.open_host(None, "dev.example.other".into(), "audit".into()));
+        assert!(rx.try_recv().is_err());
+        assert!(crate::env::lock(&c.shared.ext.channels).is_empty());
+    }
+
+    #[test]
+    fn open_host_needs_the_channel_declared() {
+        let (mut c, rx) = ctx_in(TrustLevel::Bundled, &[], HostMode::Gui);
+        denied(c.open_host(None, "dev.example.other".into(), "audit".into()));
+        denied(c.open_host(None, "dev.example.audit-daemon".into(), "other".into()));
+        denied(c.open_host(
+            Some("prox1".into()),
+            "dev.example.audit".into(),
+            "audit".into(),
+        ));
+        assert!(rx.try_recv().is_err(), "nothing was sent");
+        assert!(crate::env::lock(&c.shared.ext.channels).is_empty());
+    }
+
+    /// A plugin that does not come with the terminal cannot make it run
+    /// `ssh`: a host by alias is refused whatever its manifest declares,
+    /// in the window and in the daemon; the local service stays open to it.
+    #[test]
+    fn open_host_by_alias_is_for_bundled_plugins_only() {
+        for trust in [
+            TrustLevel::Trusted,
+            TrustLevel::Signed,
+            TrustLevel::Unsigned,
+        ] {
+            for mode in [HostMode::Gui, HostMode::Headless] {
+                let (mut c, rx) = ctx_in(trust, &[], mode);
+                match c.open_host(
+                    Some("prox1".into()),
+                    "dev.example.audit-daemon".into(),
+                    "audit".into(),
+                ) {
+                    Err(Error::Denied(why)) => assert_eq!(why, OPEN_HOST_BUNDLED_ONLY),
+                    other => panic!("{trust:?}: {other:?}"),
+                }
+                assert!(rx.try_recv().is_err(), "nothing was sent");
+                assert!(crate::env::lock(&c.shared.ext.channels).is_empty());
+            }
+            let (mut c, rx) = ctx_in(trust, &[], HostMode::Gui);
+            c.open_host(None, "dev.example.audit-daemon".into(), "audit".into())
+                .expect("the local service needs no more than the declaration");
+            assert!(rx.try_recv().is_ok());
+        }
+    }
+
+    /// An alias that is not one is refused before anything is sent: no
+    /// option, no control character, no endless name.
+    #[test]
+    fn open_host_refuses_a_bad_alias() {
+        let (mut c, rx) = ctx_in(TrustLevel::Bundled, &[], HostMode::Gui);
+        for bad in [
+            "-oProxyCommand=sh".to_owned(),
+            String::new(),
+            "host\nname".to_owned(),
+            "a b".to_owned(),
+            "x".repeat(256),
+        ] {
+            assert!(
+                matches!(
+                    c.open_host(
+                        Some(bad.clone()),
+                        "dev.example.audit-daemon".into(),
+                        "audit".into()
+                    ),
+                    Err(Error::Invalid(_))
+                ),
+                "{bad:?}"
+            );
+        }
+        assert!(rx.try_recv().is_err(), "nothing was sent");
+        assert!(crate::env::lock(&c.shared.ext.channels).is_empty());
+    }
+
+    /// The sentence of a channel to a host is given once, to its opener
+    /// only, cleaned and bounded; at most 16 are kept.
+    #[test]
+    fn close_detail_answers_once_for_the_openers_channel() {
+        use crate::remote::{MAX_CLOSE_DETAIL, MAX_CLOSE_DETAILS};
+        let (mut c, _rx) = ctx_in(TrustLevel::Bundled, &[], HostMode::Gui);
+        let (mut other, _orx) = ctx_in(TrustLevel::Bundled, &[], HostMode::Gui);
+        let chan = c
+            .open_host(None, "dev.example.audit-daemon".into(), "audit".into())
+            .unwrap();
+        assert_eq!(c.close_detail(chan), None);
+        c.shared
+            .ext
+            .keep_close_detail(chan, "The background session service is not running.");
+        // Another instance's channel of the same number: nothing.
+        assert_eq!(other.close_detail(chan), None);
+        assert_eq!(
+            c.close_detail(chan).as_deref(),
+            Some("The background session service is not running.")
+        );
+        assert_eq!(c.close_detail(chan), None, "given once");
+        // Cleaned and bounded.
+        c.shared
+            .ext
+            .keep_close_detail(chan, &format!("a\u{1b}[2J\n{}", "x".repeat(400)));
+        let d = c.close_detail(chan).unwrap();
+        assert!(d.chars().count() <= MAX_CLOSE_DETAIL);
+        assert!(!d.chars().any(char::is_control), "{d:?}");
+        // At most 16 kept, the oldest goes first.
+        for i in 0..=MAX_CLOSE_DETAILS as u64 {
+            c.shared.ext.keep_close_detail(100 + i, "gone");
+        }
+        assert_eq!(c.close_detail(100), None);
+        assert_eq!(c.close_detail(101).as_deref(), Some("gone"));
+    }
+
+    /// Channels to a host and channels into a session count together
+    /// against the limit of channels a GUI plugin opens.
+    #[test]
+    fn open_host_counts_against_the_channel_limit() {
+        use crate::bindings::plugin::crabitty::plugin::channels::Host as _;
+        use crate::remote::MAX_OPENED_CHANNELS;
+        let (mut c, _rx) = ctx_in(TrustLevel::Bundled, &[], HostMode::Gui);
+        let mut chans = Vec::new();
+        for i in 0..MAX_OPENED_CHANNELS {
+            let chan = if i % 2 == 0 {
+                c.open_host(None, "dev.example.audit-daemon".into(), "audit".into())
+            } else {
+                c.open(7, "dev.example.audit-daemon".into(), "audit".into())
+            };
+            chans.push(chan.unwrap());
+        }
+        assert!(matches!(
+            c.open_host(None, "dev.example.audit-daemon".into(), "audit".into()),
+            Err(Error::Limited)
+        ));
+        assert!(matches!(
+            c.open(7, "dev.example.audit-daemon".into(), "audit".into()),
+            Err(Error::Limited)
+        ));
+        // A close makes room again.
+        c.close(chans[0]);
+        c.open_host(None, "dev.example.audit-daemon".into(), "audit".into())
+            .unwrap();
     }
 
     /// A plugin that is not bundled never holds `terminal.capture`, even
@@ -320,9 +611,11 @@ mod tests {
     /// argument fails the call; another name is not served here.
     #[test]
     fn service_dispatch_serves_every_host_1_3_function() {
-        let mut c = ctx(
+        // The daemon's answers: `open-host` is `unsupported` there.
+        let (mut c, _rx) = ctx_in(
             TrustLevel::Bundled,
             &["ui.view", "terminal.info", "terminal.capture"],
+            HostMode::Headless,
         );
         let answers = [
             (
@@ -387,6 +680,14 @@ mod tests {
             assert_eq!(bytes, want, "{name}");
             served.push(name);
         }
+        // `close-detail` has no error case: nothing kept is `none`.
+        let Some(Response::Returned(bytes)) =
+            dispatch(&mut c, rc::names::CLOSE_DETAIL, &(5u64,).to_bytes())
+        else {
+            panic!("close-detail not served")
+        };
+        assert_eq!(bytes, None::<String>.to_bytes());
+        served.push(rc::names::CLOSE_DETAIL);
         for n in rv::names::HOST.iter().chain(rc::names::HOST) {
             assert!(served.contains(n), "{n} not tested");
         }
@@ -396,6 +697,23 @@ mod tests {
         ));
         assert!(dispatch(&mut c, rv::names::SEARCH, &[]).is_none());
         assert!(dispatch(&mut c, "views.nope", &[]).is_none());
+        // In the window process a service's open gives a channel id, its
+        // alias as given.
+        let (mut c, rx) = ctx_in(TrustLevel::Bundled, &[], HostMode::Gui);
+        let args = (
+            Some("prox1".to_owned()),
+            "dev.example.audit-daemon".to_owned(),
+            "audit".to_owned(),
+        )
+            .to_bytes();
+        let Some(Response::Returned(bytes)) = dispatch(&mut c, rc::names::OPEN_HOST, &args) else {
+            panic!("open-host not served")
+        };
+        assert_eq!(bytes[0], 0, "ok: {bytes:?}");
+        assert!(matches!(
+            rx.try_recv(),
+            Ok(HostMsg::OpenHost { host: Some(h), .. }) if h == "prox1"
+        ));
     }
 
     /// One run for the process: two instances of a plugin, and a later

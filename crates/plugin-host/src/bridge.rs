@@ -449,6 +449,14 @@ impl PluginBridge for PluginHost {
         self.send(HostMsg::ChannelClose { chan, reason });
     }
 
+    fn channel_failed(&mut self, chan: u64, reason: crabitty_core::plugins::ChannelEnd, why: &str) {
+        self.send(HostMsg::ChannelFailed {
+            chan,
+            reason,
+            why: why.to_owned(),
+        });
+    }
+
     fn bus_events(&mut self, events: &[BusEvent]) {
         if !events.is_empty() {
             self.send(HostMsg::Bus(events.to_vec()));

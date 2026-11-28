@@ -48,6 +48,9 @@ pub struct Published {
 /// How long a caller waits for a lazily started host's first publication.
 pub const FIRST_PUBLICATION: Duration = Duration::from_secs(10);
 
+/// Longest log line of a channel to a host that failed (characters).
+const MAX_FAILURE_LINE: usize = 512;
+
 impl Published {
     /// The manifest of a usable plugin.
     pub fn manifest(&self, id: &str) -> Option<Arc<Manifest>> {
@@ -667,6 +670,63 @@ impl HostLoop {
                 Call::Channel(rr::ChannelEvent::Closed(chan, reason)),
                 None,
             );
+        }
+    }
+
+    /// A channel to a host ended with why (remote-sessions spec 29.3): the
+    /// sentence goes to the opener's log and is kept for its
+    /// `channels3.close-detail`, then the channel closes as
+    /// [`channel_closed`](Self::channel_closed) closes it.
+    pub(super) fn channel_failed(&mut self, chan: u64, reason: ChannelEnd, why: &str) {
+        let owner = self
+            .remote
+            .chan_owner
+            .get(&chan)
+            .cloned()
+            .or_else(|| self.chan_owner_gui(chan));
+        if let Some(i) = owner.and_then(|o| self.slot_idx(&o)) {
+            let s = &self.slots[i];
+            let name = s
+                .shared
+                .as_ref()
+                .and_then(|sh| lock(&sh.ext.channels).get(&chan).map(|c| c.name.clone()))
+                .unwrap_or_default();
+            s.log.host(&crate::sanitize::line(
+                &format!("channel {name}: {why}"),
+                MAX_FAILURE_LINE,
+            ));
+            // Kept before `closed` is queued, so the plugin finds it.
+            if let Some(sh) = &s.shared {
+                sh.ext.keep_close_detail(chan, why);
+            }
+        }
+        self.channel_closed(chan, reason);
+    }
+
+    /// `channels3.open-host` of the current instance of `plugin` (GUI
+    /// side; the caller checked the generation): queued for the process
+    /// unless the plugin closed the channel meanwhile (remote-sessions spec
+    /// 29.1).
+    pub(super) fn open_host(
+        &mut self,
+        plugin: &str,
+        chan: u64,
+        host: Option<String>,
+        serving: String,
+        name: String,
+    ) {
+        let open = self
+            .slot_idx(plugin)
+            .and_then(|i| self.slots[i].shared.as_ref())
+            .is_some_and(|sh| lock(&sh.ext.channels).contains_key(&chan));
+        if open {
+            self.env.push_remote(RemoteRequest::OpenHostChannel {
+                chan,
+                opener: plugin.to_owned(),
+                host,
+                plugin: serving,
+                name,
+            });
         }
     }
 

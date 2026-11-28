@@ -218,6 +218,16 @@ pub trait PluginBridge: Send {
         self.channel_close(chan);
     }
 
+    /// [`channel_ended`](Self::channel_ended) of a channel to a host
+    /// ([`RemoteRequest::OpenHostChannel`]) with why, in one cleaned
+    /// sentence for the opening plugin's log (it could not be reached, the
+    /// daemon refused it, the connection was lost). Default:
+    /// [`channel_ended`](Self::channel_ended).
+    fn channel_failed(&mut self, chan: u64, reason: ChannelEnd, why: &str) {
+        let _ = why;
+        self.channel_ended(chan, reason);
+    }
+
     /// Bus events (spec 12) for plugins subscribed through `events2`, and
     /// for `onEvent:<pattern>` activation. Default: ignored.
     fn bus_events(&mut self, events: &[BusEvent]) {
@@ -362,6 +372,25 @@ pub enum RemoteRequest {
         opener: String,
         /// Session (`sessions.list-sessions` id).
         session: u64,
+        /// The daemon plugin.
+        plugin: String,
+        /// Channel name.
+        name: String,
+    },
+    /// A GUI plugin opens a daemon plugin's channel on a connection that
+    /// attaches no session (`channels3.open-host`, already checked against
+    /// its manifest, the alias against the SSH alias rule, and the
+    /// instance's generation): the process opens it through the session
+    /// connector and reports back as for
+    /// [`RemoteRequest::OpenRemoteChannel`], a failure with
+    /// [`PluginBridge::channel_failed`].
+    OpenHostChannel {
+        /// The channel id the GUI plugin got.
+        chan: u64,
+        /// The opening plugin.
+        opener: String,
+        /// SSH alias as the plugin gave it; `None`: the local daemon.
+        host: Option<String>,
         /// The daemon plugin.
         plugin: String,
         /// Channel name.

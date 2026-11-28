@@ -1,0 +1,7 @@
+# response payload: returned some("prox1 did not accept the connection: the plugin serves no such channel.")
+# 74 bytes
+00 01 47 70 72 6f 78 31 20 64 69 64 20 6e 6f 74
+20 61 63 63 65 70 74 20 74 68 65 20 63 6f 6e 6e
+65 63 74 69 6f 6e 3a 20 74 68 65 20 70 6c 75 67
+69 6e 20 73 65 72 76 65 73 20 6e 6f 20 73 75 63
+68 20 63 68 61 6e 6e 65 6c 2e

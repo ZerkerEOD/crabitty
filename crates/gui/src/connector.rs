@@ -31,8 +31,9 @@ use crabitty_core::Waker;
 use crabitty_core::instance::AskpassKind;
 use crabitty_core::layout::{PaneId, TabId};
 use crabitty_core::session::{
-    AttachTarget, ChannelId, ClientAnswer, ConnectionState, IntentId, Presence, Role,
-    SessionConnector, SessionInfo, SessionInfoView, SessionLink, SessionUpdate, ViewMode,
+    AttachTarget, ChannelCloseCause, ChannelId, ChannelLink, ChannelUpdate, ClientAnswer,
+    ConnectionState, IntentId, Presence, Role, SessionConnector, SessionInfo, SessionInfoView,
+    SessionLink, SessionUpdate, ViewMode,
 };
 use crabitty_session_client::{
     AttachKind, AttachRequest, BlobCache, ClientError, Connection, Dialer, HelloOptions, Timing,
@@ -187,6 +188,10 @@ pub struct Connector {
     /// looked up (`None`: the system's, `share::base()` and `/etc/passwd`;
     /// tests give their own).
     share: Option<Arc<Share>>,
+    /// The connections that carry channels to a host, one per host.
+    hosts: Arc<HostConns>,
+    /// How `ssh` runs (tests give a stand-in program).
+    ssh: SshOptions,
 }
 
 /// Other accounts' sockets and names as a test gives them.
@@ -258,6 +263,8 @@ impl Connector {
             endpoint: None,
             session_binary: session_binary(),
             share: None,
+            hosts: Arc::default(),
+            ssh: SshOptions::default(),
         }
     }
 
@@ -275,6 +282,23 @@ impl Connector {
             endpoint: None,
             session_binary: session_binary(),
             share: None,
+            hosts: Arc::default(),
+            ssh: SshOptions::default(),
+        }
+    }
+
+    /// The same connector for another thread (one configuration, blob
+    /// cache and set of host connections).
+    fn twin(&self) -> Connector {
+        Connector {
+            config: self.config.clone(),
+            launch: self.launch.clone(),
+            blobs: self.blobs.clone(),
+            endpoint: self.endpoint.clone(),
+            session_binary: self.session_binary.clone(),
+            share: self.share.clone(),
+            hosts: self.hosts.clone(),
+            ssh: self.ssh.clone(),
         }
     }
 
@@ -291,6 +315,15 @@ impl Connector {
     pub fn with_endpoint(mut self, endpoint: Endpoint) -> Self {
         self.endpoint = Some(endpoint);
         self.session_binary = None;
+        self
+    }
+
+    /// `ssh` is `program` instead of the system's (tests: a stand-in that
+    /// fails as `ssh` would, so no test reaches a real host).
+    #[doc(hidden)]
+    #[must_use]
+    pub fn with_ssh_program(mut self, program: PathBuf) -> Self {
+        self.ssh.program = Some(program);
         self
     }
 
@@ -385,7 +418,7 @@ impl Connector {
                 tool,
                 extra: Vec::new(),
             },
-            options: SshOptions::default(),
+            options: self.ssh.clone(),
             prompts,
         }))
     }
@@ -939,14 +972,7 @@ impl SessionConnector for Connector {
         });
         lock(&pending.shared).guest_of = guest_of;
         let shared = pending.shared.clone();
-        let me = Connector {
-            config: self.config.clone(),
-            launch: self.launch.clone(),
-            blobs: self.blobs.clone(),
-            endpoint: self.endpoint.clone(),
-            session_binary: self.session_binary.clone(),
-            share: self.share.clone(),
-        };
+        let me = self.twin();
         std::thread::Builder::new()
             .name("session-connect".into())
             .spawn(move || {
@@ -957,6 +983,449 @@ impl SessionConnector for Connector {
             })
             .map_err(|e| e.to_string())?;
         Ok(Box::new(pending))
+    }
+
+    fn open_channel(
+        &self,
+        host: Option<&str>,
+        plugin: &str,
+        name: &str,
+        waker: Arc<dyn Waker>,
+    ) -> Result<Box<dyn ChannelLink>, String> {
+        self.open_host_channel(host, plugin, name, waker)
+    }
+}
+
+// ------------------------------------------------- channels to a host
+
+/// How soon a host connection's thread looks at its channels again after
+/// traffic, and at most how long it waits while they are quiet (our
+/// choice, remote-sessions spec 29.2: the channel handle has no waker).
+const POLL_BUSY: Duration = Duration::from_millis(5);
+const POLL_QUIET: Duration = Duration::from_millis(250);
+
+/// Longest failure sentence (characters).
+const MAX_SENTENCE: usize = 256;
+
+/// Most bytes of one channel's data that wait for the window (four times
+/// what may be in flight on a channel).
+const MAX_QUEUED: usize = 1024 * 1024;
+
+/// The connections that carry channels to a host: one per host (the alias
+/// exactly as given; `None` for the local daemon), each served by its own
+/// thread. An open is sent to a thread only while this map is locked, and
+/// a thread leaves the map (under the same lock) only when it has no
+/// channel and nothing queued, so no open is ever lost.
+#[derive(Default)]
+struct HostConns {
+    map: Mutex<std::collections::HashMap<Option<String>, std::sync::mpsc::Sender<HostOp>>>,
+}
+
+/// What a host connection's thread is asked to do.
+enum HostOp {
+    Open {
+        key: u64,
+        plugin: String,
+        name: String,
+        link: Arc<LinkShared>,
+    },
+    Data {
+        key: u64,
+        bytes: Vec<u8>,
+    },
+    Close {
+        key: u64,
+    },
+}
+
+/// What a [`HostLink`] and its connection's thread share.
+struct LinkShared {
+    updates: Mutex<Vec<ChannelUpdate>>,
+    /// Bytes of data waiting in `updates` for the window.
+    queued: std::sync::atomic::AtomicUsize,
+    /// The window closed it: nothing more is reported or opened.
+    closed: std::sync::atomic::AtomicBool,
+    waker: Arc<dyn Waker>,
+}
+
+impl LinkShared {
+    fn push(&self, u: ChannelUpdate) {
+        if !self.closed.load(Ordering::SeqCst) {
+            let mut q = lock(&self.updates);
+            if let ChannelUpdate::Data(b) = &u {
+                self.queued.fetch_add(b.len(), Ordering::SeqCst);
+            }
+            q.push(u);
+        }
+    }
+
+    /// Whether more data may be read for the window: what the other side
+    /// sent waits here until the window takes it, and a window that does
+    /// not must not let a host fill this process's memory. While there is
+    /// no room the channel is not read, so the sender runs out of credit.
+    fn has_room(&self) -> bool {
+        self.queued.load(Ordering::SeqCst) < MAX_QUEUED
+    }
+
+    fn take(&self) -> Vec<ChannelUpdate> {
+        let mut q = lock(&self.updates);
+        self.queued.store(0, Ordering::SeqCst);
+        std::mem::take(&mut *q)
+    }
+
+    fn fail(&self, cause: ChannelCloseCause, reason: String) {
+        self.push(ChannelUpdate::Closed { cause, reason });
+        self.waker.wake();
+    }
+}
+
+/// A channel to a host ([`SessionConnector::open_channel`]).
+struct HostLink {
+    key: u64,
+    tx: std::sync::mpsc::Sender<HostOp>,
+    shared: Arc<LinkShared>,
+}
+
+impl ChannelLink for HostLink {
+    fn take_updates(&self) -> Vec<ChannelUpdate> {
+        self.shared.take()
+    }
+
+    fn send(&self, bytes: Vec<u8>) {
+        if !self.shared.closed.load(Ordering::SeqCst) {
+            let _ = self.tx.send(HostOp::Data {
+                key: self.key,
+                bytes,
+            });
+        }
+    }
+
+    fn close(&self) {
+        if !self.shared.closed.swap(true, Ordering::SeqCst) {
+            drop(self.shared.take());
+            let _ = self.tx.send(HostOp::Close { key: self.key });
+        }
+    }
+}
+
+impl Drop for HostLink {
+    fn drop(&mut self) {
+        self.close();
+    }
+}
+
+/// Who a failure sentence names: the alias as typed (cleaned), or the
+/// local daemon.
+fn host_words(host: Option<&str>) -> Option<String> {
+    host.map(|h| crabitty_core::notify::sanitize(h, 255))
+}
+
+/// One sentence, cleaned and bounded, ending with a full stop.
+fn sentence(s: &str) -> String {
+    let mut s = crabitty_core::notify::sanitize(s, MAX_SENTENCE);
+    if !s.ends_with(['.', '!', '?']) {
+        s.push('.');
+    }
+    s
+}
+
+/// A connection that could not be made, in words a person can act on
+/// (remote-sessions spec 29.3).
+fn dial_failure(host: Option<&str>, e: &ClientError) -> String {
+    use crabitty_session_transport::SshFailure;
+    let product = crabitty_brand::PRODUCT_NAME;
+    match (host_words(host), e) {
+        (None, ClientError::Transport(TransportError::NotRunning)) => {
+            "The background session service is not running.".into()
+        }
+        (Some(h), ClientError::Transport(TransportError::Ssh(SshFailure::CommandNotFound))) => {
+            format!("{h} has no {product} session service.")
+        }
+        // An `ssh` failure: the session picker's text for that host.
+        (Some(_), ClientError::Transport(TransportError::Ssh(_))) => sentence(&text(e)),
+        (None, e) => sentence(&format!(
+            "The background session service could not be reached: {}",
+            text(e)
+        )),
+        (Some(h), e) => sentence(&format!("{h} could not be reached: {}", text(e))),
+    }
+}
+
+/// The daemon there does not offer channels without an attachment.
+fn too_old(host: Option<&str>) -> String {
+    match host_words(host) {
+        // Locally the window is the newer side: the running service
+        // predates it.
+        None => "The background session service is older than this window; restart it.".into(),
+        Some(h) => format!(
+            "{} on {h} is too old for this; update it.",
+            crabitty_brand::PRODUCT_NAME
+        ),
+    }
+}
+
+/// The daemon refused the channel, with its reason.
+fn not_accepted(host: Option<&str>, reason: &str) -> String {
+    let who = host_words(host).unwrap_or_else(|| "The background session service".into());
+    sentence(&format!("{who} did not accept the connection: {reason}"))
+}
+
+/// What an open that failed after the hello means.
+fn open_failure(host: Option<&str>, e: &ClientError) -> String {
+    match e {
+        ClientError::Daemon { message, .. } => not_accepted(host, message),
+        ClientError::Unsupported(why) => not_accepted(host, why),
+        ClientError::Timeout => not_accepted(host, "it did not answer in time"),
+        other => dial_failure(host, other),
+    }
+}
+
+/// The text the session client gives a channel that closed (its handle
+/// reports closes as text only).
+const CLOSED_PREFIX: &str = "the channel is closed: ";
+
+/// Why an open channel ended: the daemon's close reasons by the session
+/// client's words for them; anything else is the connection ending.
+fn close_cause(e: &ClientError) -> ChannelCloseCause {
+    let t = e.to_string();
+    match t.strip_prefix(CLOSED_PREFIX) {
+        Some("the plugin stopped") => ChannelCloseCause::PluginGone,
+        Some("a channel limit was exceeded") => ChannelCloseCause::Limit,
+        Some("detached") => ChannelCloseCause::Detached,
+        Some(_) => ChannelCloseCause::Normal,
+        None => ChannelCloseCause::LinkEnded,
+    }
+}
+
+/// The sentence of an open channel's end.
+fn close_reason(host: Option<&str>, cause: ChannelCloseCause, e: &ClientError) -> String {
+    match cause {
+        ChannelCloseCause::LinkEnded => {
+            let who =
+                host_words(host).unwrap_or_else(|| "the background session service".to_owned());
+            sentence(&format!("The connection to {who} was lost: {}", text(e)))
+        }
+        _ => sentence(&e.to_string()),
+    }
+}
+
+impl Connector {
+    /// `SessionConnector::open_channel` (remote-sessions spec 29.2).
+    fn open_host_channel(
+        &self,
+        host: Option<&str>,
+        plugin: &str,
+        name: &str,
+        waker: Arc<dyn Waker>,
+    ) -> Result<Box<dyn ChannelLink>, String> {
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        // What needs no network is refused at once (spec 7.2's alias rule).
+        if let Some(h) = host {
+            crabitty_session_transport::validate_alias(h)
+                .map_err(|_| "This is not an SSH alias.".to_owned())?;
+        }
+        let key = NEXT.fetch_add(1, Ordering::Relaxed);
+        let shared = Arc::new(LinkShared {
+            updates: Mutex::new(Vec::new()),
+            queued: std::sync::atomic::AtomicUsize::new(0),
+            closed: std::sync::atomic::AtomicBool::new(false),
+            waker,
+        });
+        let host_key = host.map(str::to_owned);
+        let mut map = lock(&self.hosts.map);
+        let mut op = HostOp::Open {
+            key,
+            plugin: plugin.to_owned(),
+            name: name.to_owned(),
+            link: shared.clone(),
+        };
+        if let Some(tx) = map.get(&host_key) {
+            match tx.send(op) {
+                Ok(()) => {
+                    return Ok(Box::new(HostLink {
+                        key,
+                        tx: tx.clone(),
+                        shared,
+                    }));
+                }
+                // A thread that is gone without leaving the map: replaced.
+                Err(std::sync::mpsc::SendError(back)) => op = back,
+            }
+        }
+        let (tx, rx) = std::sync::mpsc::channel();
+        let _ = tx.send(op);
+        let me = self.twin();
+        let thread_host = host_key.clone();
+        let asker = shared.waker.clone();
+        std::thread::Builder::new()
+            .name("host-channels".into())
+            .spawn(move || me.serve_host(thread_host, asker, rx))
+            .map_err(|e| e.to_string())?;
+        map.insert(host_key, tx.clone());
+        drop(map);
+        Ok(Box::new(HostLink { key, tx, shared }))
+    }
+
+    /// The thread of one host's connection: dials (locally never starting
+    /// the daemon; over ssh as listing that host's sessions does, which may
+    /// start the daemon there), then opens, feeds and reads its channels
+    /// until the last one closed or the connection ended, and leaves the
+    /// map. `ssh`'s questions (a password, a passphrase, a host key) are
+    /// asked in the window `asker` wakes, as for an attachment.
+    fn serve_host(
+        self,
+        host: Option<String>,
+        asker: Arc<dyn Waker>,
+        rx: std::sync::mpsc::Receiver<HostOp>,
+    ) {
+        let h = host.as_deref();
+        if h.is_some() {
+            crabitty_core::instance::set_askpass_waker(asker);
+        }
+        let dialed = match self.dialer(h, false) {
+            Ok(d) => Connection::dial(d, self.hello(Purpose::Other), Timing::default())
+                .map(|c| self.prepared(c))
+                .map_err(|e| dial_failure(h, &e)),
+            Err(why) => Err(sentence(&why)),
+        };
+        let mut conn = match dialed {
+            Ok(c) => c,
+            Err(why) => return self.leave_host(&host, &rx, Some(&why)),
+        };
+        let need = crabitty_session_proto::features::PLUGIN_CHANNELS
+            | crabitty_session_proto::features::CHANNELS_UNATTACHED;
+        let old = conn.server().features & need != need;
+        let mut chans: std::collections::HashMap<
+            u64,
+            (crabitty_session_client::UnattachedChannel, Arc<LinkShared>),
+        > = std::collections::HashMap::new();
+        let mut wait = POLL_BUSY;
+        loop {
+            let op = if chans.is_empty() {
+                // Nothing open: leave unless something is queued (checked
+                // under the map's lock, so no open slips past).
+                let mut map = lock(&self.hosts.map);
+                match rx.try_recv() {
+                    Ok(op) => Some(op),
+                    Err(_) => {
+                        map.remove(&host);
+                        return;
+                    }
+                }
+            } else {
+                match rx.recv_timeout(wait) {
+                    Ok(op) => Some(op),
+                    Err(std::sync::mpsc::RecvTimeoutError::Timeout) => None,
+                    // Every link and the map let go: nothing more comes.
+                    Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                        return self.leave_host(&host, &rx, None);
+                    }
+                }
+            };
+            let mut busy = op.is_some();
+            match op {
+                Some(HostOp::Open {
+                    key,
+                    plugin,
+                    name,
+                    link,
+                }) => {
+                    if link.closed.load(Ordering::SeqCst) {
+                        // Closed before it was opened.
+                    } else if old {
+                        link.fail(ChannelCloseCause::Refused, too_old(h));
+                    } else {
+                        match conn.open_channel(&plugin, &name) {
+                            Ok(c) => {
+                                link.push(ChannelUpdate::Opened);
+                                link.waker.wake();
+                                chans.insert(key, (c, link));
+                            }
+                            Err(e) => {
+                                let cause = match e {
+                                    ClientError::Daemon { .. } => ChannelCloseCause::Refused,
+                                    _ => ChannelCloseCause::Error,
+                                };
+                                link.fail(cause, open_failure(h, &e));
+                            }
+                        }
+                    }
+                }
+                Some(HostOp::Data { key, bytes }) => {
+                    if let Some((c, link)) = chans.get_mut(&key)
+                        && let Err(e) = c.send(&bytes)
+                    {
+                        let cause = close_cause(&e);
+                        link.fail(cause, close_reason(h, cause, &e));
+                        chans.remove(&key);
+                    }
+                }
+                // Dropping the handle tells the daemon's plugin.
+                Some(HostOp::Close { key }) => {
+                    chans.remove(&key);
+                }
+                None => {}
+            }
+            // What arrived, and what ended.
+            let mut ended = Vec::new();
+            for (key, (c, link)) in &mut chans {
+                let mut got = false;
+                while link.has_room() {
+                    match c.recv(Duration::ZERO) {
+                        Ok(Some(b)) => {
+                            link.push(ChannelUpdate::Data(b));
+                            got = true;
+                        }
+                        Ok(None) => break,
+                        Err(e) => {
+                            let cause = close_cause(&e);
+                            link.push(ChannelUpdate::Closed {
+                                cause,
+                                reason: close_reason(h, cause, &e),
+                            });
+                            got = true;
+                            ended.push(*key);
+                            break;
+                        }
+                    }
+                }
+                if got {
+                    link.waker.wake();
+                    busy = true;
+                }
+            }
+            for key in ended {
+                chans.remove(&key);
+            }
+            wait = if busy {
+                POLL_BUSY
+            } else {
+                (wait * 2).min(POLL_QUIET)
+            };
+        }
+    }
+
+    /// Leaves the map; every open still queued fails with `why` (the
+    /// connection was never made), or is dropped.
+    fn leave_host(
+        &self,
+        host: &Option<String>,
+        rx: &std::sync::mpsc::Receiver<HostOp>,
+        why: Option<&str>,
+    ) {
+        let mut map = lock(&self.hosts.map);
+        map.remove(host);
+        drop(map);
+        while let Ok(op) = rx.try_recv() {
+            if let (HostOp::Open { link, .. }, Some(why)) = (op, why) {
+                link.fail(ChannelCloseCause::Error, why.to_owned());
+            }
+        }
+    }
+
+    /// The hosts that have a connection for channels now (tests).
+    pub fn host_connections(&self) -> usize {
+        lock(&self.hosts.map).len()
     }
 }
 
@@ -1391,6 +1860,231 @@ mod guest_tests {
         };
         assert_eq!(offered & features::CONTROL, 0);
         assert_ne!(offered & features::SHARE, 0, "the hello is the guest's");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
+mod host_channel_tests {
+    use super::*;
+    use crabitty_session_proto::msg::ErrorCode;
+    use crabitty_session_transport::SshFailure;
+
+    struct Wake;
+    impl Waker for Wake {
+        fn wake(&self) {}
+    }
+
+    fn product() -> &'static str {
+        crabitty_brand::PRODUCT_NAME
+    }
+
+    /// The hello of a channel connection offers channels without an
+    /// attachment (and every other offered bit but the control calls).
+    #[test]
+    fn a_host_connection_offers_channels_without_an_attachment() {
+        use crabitty_session_proto::features;
+        let f = hello_for(Purpose::Other).features;
+        let need = features::PLUGIN_CHANNELS | features::CHANNELS_UNATTACHED;
+        assert_eq!(f & need, need);
+    }
+
+    /// What a host sends waits for the window up to a bound; beyond it the
+    /// channel is not read until the window took what waits.
+    #[test]
+    fn data_waiting_for_the_window_is_bounded() {
+        let l = LinkShared {
+            updates: Mutex::new(Vec::new()),
+            queued: std::sync::atomic::AtomicUsize::new(0),
+            closed: std::sync::atomic::AtomicBool::new(false),
+            waker: Arc::new(Wake),
+        };
+        let mut pushed = 0;
+        while l.has_room() {
+            l.push(ChannelUpdate::Data(vec![0; 64 * 1024]));
+            pushed += 64 * 1024;
+            assert!(pushed <= MAX_QUEUED + 64 * 1024);
+        }
+        assert_eq!(pushed, MAX_QUEUED);
+        // A close is still reported while data waits.
+        l.push(ChannelUpdate::Closed {
+            cause: ChannelCloseCause::Normal,
+            reason: String::new(),
+        });
+        assert_eq!(l.take().len(), 17);
+        assert!(l.has_room());
+    }
+
+    /// An alias is checked as the session picker checks it, before any
+    /// connection: nothing is dialled or kept for a bad one.
+    #[test]
+    fn a_bad_alias_is_refused_before_any_connection() {
+        let c = Connector::new(&Config::default());
+        for bad in ["-oProxyCommand=sh", "", "a b", "host\nname"] {
+            let r = c.open_channel(Some(bad), "dev.example.d", "audit", Arc::new(Wake));
+            assert_eq!(
+                r.err().as_deref(),
+                Some("This is not an SSH alias."),
+                "{bad:?}"
+            );
+        }
+        let long = "x".repeat(256);
+        assert!(
+            c.open_channel(Some(&long), "p", "n", Arc::new(Wake))
+                .is_err()
+        );
+        assert_eq!(c.host_connections(), 0);
+    }
+
+    #[test]
+    fn failures_are_one_sentence_each() {
+        let p = product();
+        assert_eq!(
+            dial_failure(None, &ClientError::Transport(TransportError::NotRunning)),
+            "The background session service is not running."
+        );
+        assert_eq!(
+            dial_failure(
+                Some("prox1"),
+                &ClientError::Transport(TransportError::Ssh(SshFailure::CommandNotFound))
+            ),
+            format!("prox1 has no {p} session service.")
+        );
+        // An `ssh` failure: the picker's text for that host.
+        let e = ClientError::Transport(TransportError::Ssh(SshFailure::PermissionDenied));
+        assert_eq!(dial_failure(Some("prox1"), &e), sentence(&text(&e)));
+        assert_eq!(
+            open_failure(
+                Some("prox1"),
+                &ClientError::Daemon {
+                    code: ErrorCode::Failed,
+                    message: "no such plugin".into(),
+                }
+            ),
+            "prox1 did not accept the connection: no such plugin."
+        );
+        assert_eq!(
+            open_failure(
+                None,
+                &ClientError::Daemon {
+                    code: ErrorCode::Failed,
+                    message: "the plugin serves no such channel".into(),
+                }
+            ),
+            "The background session service did not accept the connection: the plugin serves no such channel."
+        );
+        // Cleaned: a hostile alias or reason cannot add lines.
+        let s = not_accepted(Some("h\u{1b}[2Jx"), "a\nb\u{202e}c");
+        assert!(
+            !s.chars().any(|c| c.is_control() || c == '\u{202e}'),
+            "{s:?}"
+        );
+        assert!(s.chars().count() <= MAX_SENTENCE + 1);
+    }
+
+    /// The test daemon offers every bit, so the sentence for one without
+    /// channels on unattached connections is pinned here.
+    #[test]
+    fn an_old_daemon_without_the_feature_gives_the_update_sentence() {
+        assert_eq!(
+            too_old(Some("prox1")),
+            format!("{} on prox1 is too old for this; update it.", product())
+        );
+        assert_eq!(
+            too_old(None),
+            "The background session service is older than this window; restart it."
+        );
+    }
+
+    #[test]
+    fn the_session_clients_close_words_map_to_causes() {
+        let closed = |why: &str| {
+            ClientError::Transport(TransportError::Io(std::io::Error::new(
+                std::io::ErrorKind::ConnectionAborted,
+                format!("{CLOSED_PREFIX}{why}"),
+            )))
+        };
+        assert_eq!(close_cause(&closed("closed")), ChannelCloseCause::Normal);
+        assert_eq!(
+            close_cause(&closed("the plugin stopped")),
+            ChannelCloseCause::PluginGone
+        );
+        assert_eq!(
+            close_cause(&closed("a channel limit was exceeded")),
+            ChannelCloseCause::Limit
+        );
+        assert_eq!(
+            close_cause(&closed("detached")),
+            ChannelCloseCause::Detached
+        );
+        let lost = ClientError::Transport(TransportError::Io(std::io::Error::new(
+            std::io::ErrorKind::ConnectionAborted,
+            "the background session service stopped answering",
+        )));
+        assert_eq!(close_cause(&lost), ChannelCloseCause::LinkEnded);
+        assert_eq!(
+            close_reason(None, ChannelCloseCause::LinkEnded, &lost),
+            "The connection to the background session service was lost: the background session service stopped answering."
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    fn closed(link: &dyn ChannelLink) -> (ChannelCloseCause, String) {
+        let end = Instant::now() + Duration::from_secs(20);
+        loop {
+            for u in link.take_updates() {
+                if let ChannelUpdate::Closed { cause, reason } = u {
+                    return (cause, reason);
+                }
+            }
+            assert!(Instant::now() < end, "the channel never closed");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    /// No daemon runs: the channel fails with the one sentence, the
+    /// executable that would start one is never run, and the connection's
+    /// thread leaves.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_local_daemon_is_never_started_for_a_channel() {
+        use std::os::unix::fs::{DirBuilderExt as _, PermissionsExt as _};
+        let dir = std::env::temp_dir().join(format!("hostch-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::DirBuilder::new().mode(0o700).create(&dir).unwrap();
+        let marker = dir.join("started");
+        let starter = dir.join("starter");
+        std::fs::write(
+            &starter,
+            format!("#!/bin/sh\ntouch '{}'\n", marker.display()),
+        )
+        .unwrap();
+        std::fs::set_permissions(&starter, std::fs::Permissions::from_mode(0o700)).unwrap();
+        // The socket's folder and the one above it are private, as the
+        // transport requires; no daemon serves the socket.
+        let app = dir.join("app");
+        std::fs::DirBuilder::new().mode(0o700).create(&app).unwrap();
+        let mut c = Connector::new(&Config::default()).with_endpoint(Endpoint {
+            path: app.join("sessiond.sock"),
+        });
+        // A connector that could start a daemon for an attach.
+        c.session_binary = Some(starter);
+        let link = c
+            .open_channel(None, "dev.example.d", "audit", Arc::new(Wake))
+            .unwrap();
+        let (cause, reason) = closed(&*link);
+        assert_eq!(reason, "The background session service is not running.");
+        assert_eq!(
+            cause.plugin_end(false),
+            crabitty_core::plugins::ChannelEnd::Refused
+        );
+        std::thread::sleep(Duration::from_millis(200));
+        assert!(!marker.exists(), "a daemon was started");
+        let end = Instant::now() + Duration::from_secs(10);
+        while c.host_connections() != 0 {
+            assert!(Instant::now() < end, "the connection's thread stayed");
+            std::thread::sleep(Duration::from_millis(10));
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -34,8 +34,10 @@ use crate::instance::{CommandLog, ProcessState};
 use crate::layout::WindowId;
 use crate::pane_access::PaneRegistry;
 use crate::plugins::{
-    BridgeError, BridgeFactory, BridgeStart, Contributions, PluginRequest, PluginsConfig,
+    BridgeError, BridgeFactory, BridgeStart, ChannelEnd, ChannelOpen, Contributions, PluginRequest,
+    PluginsConfig, RemoteRequest,
 };
+use crate::session::{ChannelCloseCause, ChannelLink, ChannelUpdate, SessionConnector};
 
 /// Most requests waiting for one window (our choice; the host rate-limits
 /// UI calls far below this).
@@ -68,6 +70,30 @@ pub(crate) struct PluginRuntime {
     state: Mutex<State>,
     /// Bumped whenever the host is installed or removed.
     epoch: AtomicU64,
+    /// Channels to a host without an attached session.
+    hosts: Mutex<HostChannels>,
+}
+
+/// Channels plugins opened with `channels3.open-host` (remote-sessions spec
+/// 29): the process owns them, not a window.
+#[derive(Default)]
+struct HostChannels {
+    /// The host's channel id → its link.
+    chans: HashMap<u64, HostChan>,
+    /// The host epoch the channels belong to.
+    epoch: u64,
+    /// A connector for this process only (tests); else the global one.
+    connector: Option<Arc<dyn SessionConnector>>,
+    /// Messages dropped (before `opened`, too large).
+    dropped: u64,
+}
+
+struct HostChan {
+    link: Box<dyn ChannelLink>,
+    opened: bool,
+    /// The daemon plugin and the channel's name (the `opened` event).
+    plugin: String,
+    name: String,
 }
 
 #[derive(Default)]
@@ -310,5 +336,222 @@ impl ProcessState {
             }
         }
         mine
+    }
+}
+
+// ------------------------------------------------- channels to a host
+
+/// Largest channel message passed on (remote-sessions spec 6.12).
+const MAX_HOST_MESSAGE: usize = 64 * 1024;
+
+/// What a poll hands the plugin host, outside the table's lock.
+enum Deliver {
+    Open(ChannelOpen),
+    Data(u64, Vec<u8>),
+    End(u64, ChannelEnd, Option<String>),
+}
+
+/// Longest sentence handed to the host for a channel to a host
+/// (`channels3.close-detail` gives at most this many characters).
+const MAX_SENTENCE: usize = 256;
+
+/// Why a channel to a host failed or was lost, as the host gets it: one
+/// cleaned sentence (the connector's words name the host).
+fn failure_sentence(reason: &str) -> String {
+    crate::notify::sanitize(reason, MAX_SENTENCE)
+}
+
+impl HostChannels {
+    /// The host was replaced or removed: the old one's channel ids mean
+    /// nothing now; their links close without telling it.
+    fn follow_epoch(&mut self, epoch: u64) {
+        if self.epoch != epoch {
+            self.epoch = epoch;
+            for (_, c) in self.chans.drain() {
+                c.link.close();
+            }
+        }
+    }
+}
+
+impl ProcessState {
+    /// Uses `connector` for this process's channels to a host instead of
+    /// the installed session connector (tests, embedders).
+    pub fn set_host_channel_connector(&self, connector: Arc<dyn SessionConnector>) {
+        lock(&self.plugin_rt().hosts).connector = Some(connector);
+    }
+
+    /// Channels to a host open now (tests, diagnostics).
+    pub fn host_channels(&self) -> usize {
+        lock(&self.plugin_rt().hosts).chans.len()
+    }
+
+    /// Messages of channels to a host dropped (sent before `opened`, over
+    /// 64 KiB) since the process started.
+    pub fn host_channel_drops(&self) -> u64 {
+        lock(&self.plugin_rt().hosts).dropped
+    }
+
+    /// Takes the requests about channels to a host out of `drained` and
+    /// carries them out (remote-sessions spec 29.2): an open goes to the
+    /// session connector, data and closes to the channel's link. The rest
+    /// is left for the windows' routing.
+    pub(crate) fn host_channel_requests(&self, drained: &mut Vec<RemoteRequest>) {
+        let rt = self.plugin_rt();
+        let mut refused: Vec<(u64, String)> = Vec::new();
+        {
+            let mut h = lock(&rt.hosts);
+            h.follow_epoch(rt.epoch());
+            let mut rest = Vec::with_capacity(drained.len());
+            for r in drained.drain(..) {
+                match r {
+                    RemoteRequest::OpenHostChannel {
+                        chan,
+                        host,
+                        plugin,
+                        name,
+                        ..
+                    } => {
+                        if h.chans.contains_key(&chan) {
+                            // The host's ids are unique while open: a
+                            // repeat is not opened twice.
+                            continue;
+                        }
+                        let connector = h
+                            .connector
+                            .clone()
+                            .or_else(crate::instance::session_connector);
+                        let waker: Arc<dyn Waker> = Arc::new(FanOut(rt.wakers.clone()));
+                        let link = match connector {
+                            Some(c) => c.open_channel(host.as_deref(), &plugin, &name, waker),
+                            None => Err("sessions are not available in this build".into()),
+                        };
+                        match link {
+                            Ok(link) => {
+                                h.chans.insert(
+                                    chan,
+                                    HostChan {
+                                        link,
+                                        opened: false,
+                                        plugin,
+                                        name,
+                                    },
+                                );
+                            }
+                            Err(why) => {
+                                refused.push((chan, failure_sentence(&why)));
+                            }
+                        }
+                    }
+                    RemoteRequest::ChannelData { chan, bytes } if h.chans.contains_key(&chan) => {
+                        let ok = h.chans.get(&chan).is_some_and(|c| c.opened)
+                            && bytes.len() <= MAX_HOST_MESSAGE;
+                        match h.chans.get(&chan) {
+                            Some(c) if ok => c.link.send(bytes),
+                            _ => h.dropped += 1,
+                        }
+                    }
+                    RemoteRequest::ChannelClosed { chan, .. } if h.chans.contains_key(&chan) => {
+                        // The plugin closed it or its instance stopped.
+                        if let Some(c) = h.chans.remove(&chan) {
+                            c.link.close();
+                        }
+                    }
+                    other => rest.push(other),
+                }
+            }
+            *drained = rest;
+        }
+        if !refused.is_empty() {
+            self.with_plugin_bridge(|b| {
+                for (chan, why) in &refused {
+                    b.channel_failed(*chan, ChannelEnd::Refused, why);
+                }
+            });
+        }
+    }
+
+    /// Hands what the links of channels to a host reported to the plugin
+    /// host: `opened` (a channel no plugin takes is closed again), data,
+    /// and the end, with the sentence for the plugin's log when it was
+    /// never opened or its connection was lost.
+    pub(crate) fn host_channel_poll(&self) {
+        let rt = self.plugin_rt();
+        let mut out = Vec::new();
+        {
+            let mut h = lock(&rt.hosts);
+            h.follow_epoch(rt.epoch());
+            if h.chans.is_empty() {
+                return;
+            }
+            let ids: Vec<u64> = h.chans.keys().copied().collect();
+            for id in ids {
+                let updates = match h.chans.get(&id) {
+                    Some(c) => c.link.take_updates(),
+                    None => continue,
+                };
+                for u in updates {
+                    let Some(c) = h.chans.get_mut(&id) else { break };
+                    match u {
+                        ChannelUpdate::Opened if !c.opened => {
+                            c.opened = true;
+                            out.push(Deliver::Open(ChannelOpen {
+                                chan: id,
+                                client: 0,
+                                read_only: false,
+                                // The window's own connection to its user's
+                                // daemon is an admin peer (mobile spec 9).
+                                admin: true,
+                                plugin: c.plugin.clone(),
+                                name: c.name.clone(),
+                            }));
+                        }
+                        ChannelUpdate::Opened => {}
+                        ChannelUpdate::Data(b) if c.opened && b.len() <= MAX_HOST_MESSAGE => {
+                            out.push(Deliver::Data(id, b));
+                        }
+                        ChannelUpdate::Data(_) => h.dropped += 1,
+                        ChannelUpdate::Closed { cause, reason } => {
+                            let opened = c.opened;
+                            let why = (!opened || cause == ChannelCloseCause::LinkEnded)
+                                .then(|| failure_sentence(&reason));
+                            h.chans.remove(&id);
+                            out.push(Deliver::End(id, cause.plugin_end(opened), why));
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+        if out.is_empty() {
+            return;
+        }
+        let unwanted = self
+            .with_plugin_bridge(|b| {
+                let mut unwanted = Vec::new();
+                for d in out {
+                    match d {
+                        Deliver::Open(o) => {
+                            let chan = o.chan;
+                            if b.channel_open(o).is_err() {
+                                unwanted.push(chan);
+                            }
+                        }
+                        Deliver::Data(chan, bytes) => b.channel_data(chan, bytes),
+                        Deliver::End(chan, end, Some(why)) => b.channel_failed(chan, end, &why),
+                        Deliver::End(chan, end, None) => b.channel_ended(chan, end),
+                    }
+                }
+                unwanted
+            })
+            .unwrap_or_default();
+        if !unwanted.is_empty() {
+            let mut h = lock(&rt.hosts);
+            for chan in unwanted {
+                if let Some(c) = h.chans.remove(&chan) {
+                    c.link.close();
+                }
+            }
+        }
     }
 }

@@ -58,7 +58,15 @@ command starts (where it ran, the titles, the pane's profile and the account tha
 pane), when it is seen running with other rights, and when it ends (with its end mark, when
 the next command started without one, or with its pane). `channels3.open-host` (API 1.3: a
 channel to the local session daemon or to a host by its ssh alias, without attaching a session)
-needs the same `[[channel]]` declaration as `channels.open` and no capability. In this version
+needs the same `[[channel]]` declaration as `channels.open` and no capability; it counts against
+the same limit of 16 channels a plugin opens, and in the session daemon answers `unsupported`. The
+local session service is only connected to, never started; a host named by its ssh alias is
+reached as listing its sessions reaches it, so its session service may be started for it and ends
+again by its own idle rule. A host by its ssh alias is only for plugins that come with the
+terminal (any other plugin is answered `denied`): it makes the terminal connect out, which no
+network capability of the plugin covers. Why such a channel could not be opened or was lost is one sentence:
+`channels3.close-detail` gives it once to the plugin that opened the channel, and the plugin's log
+keeps it. In this version
 the other API 1.3 functions check their capability or declaration and then answer `unsupported`: the
 types and names are fixed, the behaviour comes later. Hooks, served
 channels and notification channel kinds need no capability but a manifest declaration

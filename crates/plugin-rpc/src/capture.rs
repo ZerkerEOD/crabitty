@@ -26,12 +26,15 @@ pub mod names {
     /// used with `channels.send`, `channels.close` and
     /// `channels-guest.on-channel`, as one from `channels.open`.
     pub const OPEN_HOST: &str = "channels3.open-host";
+    /// `channels3.close-detail` (plugin → host): why a channel opened with
+    /// `open-host` closed, once.
+    pub const CLOSE_DETAIL: &str = "channels3.close-detail";
     /// `capture-guest.on-capture-events` (host → plugin).
     pub const ON_CAPTURE_EVENTS: &str = "capture-guest.on-capture-events";
 
     /// The capture and channel functions a service may call (WIRE.md 5.6),
     /// in WIT order.
-    pub const HOST: &[&str] = &[RUN_INFO, SET_CAPTURE, OPEN_HOST];
+    pub const HOST: &[&str] = &[RUN_INFO, SET_CAPTURE, OPEN_HOST, CLOSE_DETAIL];
 
     /// The optional capture export the host may call. A service that does
     /// not implement it answers `failed` (status 1), which the host treats
@@ -670,6 +673,11 @@ pub type SetCaptureResult = Result<(), WitError>;
 pub type OpenHostArgs = (Option<String>, String, String);
 /// Result of `channels3.open-host`: the channel.
 pub type OpenHostResult = Result<u64, WitError>;
+/// Arguments of `channels3.close-detail`: the channel.
+pub type CloseDetailArgs = (u64,);
+/// Result of `channels3.close-detail`: one sentence (at most 256
+/// characters), or `none`.
+pub type CloseDetailResult = Option<String>;
 /// Arguments of `capture-guest.on-capture-events` (no result).
 pub type OnCaptureEventsArgs = (Vec<CaptureEvent>,);
 
@@ -679,6 +687,18 @@ mod tests {
 
     fn rt<T: Value + PartialEq + std::fmt::Debug>(v: T) {
         assert_eq!(T::from_bytes(&v.to_bytes()), Ok(v));
+    }
+
+    /// `channels3.close-detail`: the channel there, a sentence or nothing
+    /// back; a truncated answer is refused.
+    #[test]
+    fn close_detail_round_trips() {
+        rt::<CloseDetailArgs>((12,));
+        rt::<CloseDetailResult>(Some("prox1 has no session service.".into()));
+        rt::<CloseDetailResult>(None);
+        let mut b = Some("x".to_owned()).to_bytes();
+        b.pop();
+        assert!(CloseDetailResult::from_bytes(&b).is_err());
     }
 
     #[test]
