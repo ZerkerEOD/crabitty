@@ -18,6 +18,7 @@ mod support;
 
 use crabitty_session_proto::ids::{PaneId, TabId};
 use crabitty_session_proto::intent::{Axis, Intent, IntentOutcome, Launch, ParkReason, SizePolicy};
+use crabitty_session_proto::layout::Node;
 use crabitty_session_proto::msg::{ClientKind, ControlMsg, SessionTarget};
 use crabitty_sessiond::testing::{TestDaemon, TestOptions};
 use support::{Client, assert_pane_equal, body, corpus_lines, daemon_doc, image};
@@ -104,11 +105,16 @@ fn reattach_is_exact_in_byte_mode() {
     assert!(applied(&o), "{o:?}");
     let p5 = last_started(&td);
     let c5 = a.core_of(p5);
+    let started = td.scripts().started().len();
     let o = a.intent(Intent::Park {
         pane: PaneId(c5.0),
         reason: ParkReason::User,
     });
     assert!(applied(&o), "{o:?}");
+    // A pane parked from a split tab leaves it: p4 takes the whole tab and
+    // no shell is started in p5's place.
+    assert_eq!(a.doc().tabs[1].root, Node::Leaf(p4));
+    assert_eq!(td.scripts().started().len(), started);
 
     // The corpus: long history in p1, colours and wide text everywhere,
     // an alternate screen in p3, images in p4.

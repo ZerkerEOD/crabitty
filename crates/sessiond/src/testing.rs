@@ -1856,6 +1856,92 @@ mod tests {
         assert_ne!(started[0], p);
     }
 
+    /// Restoring beside the focused pane splits along its longer side as
+    /// the clients see it: the session's cell size in pixels decides, and
+    /// an unknown size counts as cells twice as tall as wide. Parking a
+    /// pane of a split tab closes its slot and starts no shell.
+    #[test]
+    fn restore_beside_uses_the_sessions_cell_aspect() {
+        use crabitty_session_proto::intent::{ParkReason, RestoreHow, TaskSelector};
+        use crabitty_session_proto::layout::Node;
+        let td = scripted();
+        // 40 × 40 cells: square in cells, not on screen.
+        for (cell_px, want) in [
+            ((8, 16), Axis::Vertical),
+            ((20, 10), Axis::Horizontal),
+            ((0, 0), Axis::Vertical),
+        ] {
+            let c = td.connect();
+            let mut params = attach_params(40, 40);
+            params.cell_px = cell_px;
+            c.send(ControlMsg::NewSession {
+                name: None,
+                launch: Launch::default(),
+                size: None,
+                attach: Some(params),
+            });
+            let a = attached(&c);
+            let first = first_pane(&a.doc);
+            let out = intent(
+                &c,
+                1,
+                Intent::Split {
+                    pane: first,
+                    axis: Axis::Horizontal,
+                    launch: Launch::default(),
+                },
+            );
+            assert!(matches!(out, IntentOutcome::Applied { .. }), "{out:?}");
+            let doc = layout_update(&c);
+            let second = doc
+                .panes
+                .iter()
+                .map(|f| f.pane)
+                .find(|p| *p != first)
+                .unwrap();
+            let before = td.scripts().started().len();
+            let out = intent(
+                &c,
+                2,
+                Intent::Park {
+                    pane: second,
+                    reason: ParkReason::User,
+                },
+            );
+            assert!(matches!(out, IntentOutcome::Applied { .. }), "{out:?}");
+            let doc = layout_update(&c);
+            assert_eq!(doc.tabs.len(), 1);
+            assert_eq!(doc.tabs[0].root, Node::Leaf(first), "{cell_px:?}");
+            assert_eq!(doc.tray.len(), 1);
+            assert_eq!(doc.tray[0].pane, second);
+            assert_eq!(td.scripts().started().len(), before, "no shell started");
+            let out = intent(
+                &c,
+                3,
+                Intent::RestoreParked {
+                    selector: TaskSelector::Last,
+                    how: RestoreHow::Split,
+                },
+            );
+            assert!(matches!(out, IntentOutcome::Applied { .. }), "{out:?}");
+            let doc = layout_update(&c);
+            assert!(doc.tray.is_empty());
+            match &doc.tabs[0].root {
+                Node::Split {
+                    axis,
+                    first: left,
+                    second: right,
+                    ..
+                } => {
+                    assert_eq!(*axis, want, "{cell_px:?}");
+                    assert_eq!(**left, Node::Leaf(first));
+                    assert_eq!(**right, Node::Leaf(second));
+                }
+                other => panic!("{cell_px:?}: {other:?}"),
+            }
+        }
+    }
+
     #[test]
     fn read_only_clients_cannot_change_the_session() {
         let td = scripted();
