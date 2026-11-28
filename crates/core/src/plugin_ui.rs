@@ -1026,15 +1026,17 @@ pub fn state_text(state: &PluginState) -> String {
     }
 }
 
+/// What [`activity_text`] says of a plugin that runs only in the
+/// background session service and not in the window.
+pub const RUNS_IN_SERVICE: &str = "Runs in the background session service";
+
 /// What a plugin is doing, in one line beside its switch on the plugins
 /// page (`summary` and `detail` of the same plugin). Plugin-supplied
 /// reasons are sanitised and cut.
 pub fn activity_text(summary: &PluginSummary, detail: &PluginDetail) -> String {
     match &summary.state {
         PluginState::Disabled => "Off".into(),
-        PluginState::Unavailable(_) if detail.daemon && !detail.gui => {
-            "Runs in the background session service".into()
-        }
+        PluginState::Unavailable(_) if detail.daemon && !detail.gui => RUNS_IN_SERVICE.into(),
         PluginState::Unavailable(why) => {
             let why = if why.starts_with("needs plugin API") {
                 format!("needs a newer version of {}", crabitty_brand::PRODUCT_NAME)

@@ -234,12 +234,16 @@ fn window_log(c: &PluginCard) -> Vec<String> {
 }
 
 /// A part's line under the heading: what it is doing, after its name
-/// when that differs from the card's.
+/// when that differs from the card's. A part of the same name that runs
+/// in the background session service is said as a part, so the line does
+/// not read as a second state of the plugin beside the first.
 fn part_line(c: &PluginCard, part: &page::PluginEntry) -> String {
-    if part.name == c.primary.name {
-        part.activity.clone()
-    } else {
+    if part.name != c.primary.name {
         format!("{}: {}", part.name, part.activity)
+    } else if part.background_only && part.activity == crabitty_core::plugin_ui::RUNS_IN_SERVICE {
+        "A part of it runs in the background session service.".to_owned()
+    } else {
+        part.activity.clone()
     }
 }
 
@@ -248,11 +252,26 @@ fn problems_of(c: &PluginCard) -> Vec<String> {
     c.all().flat_map(|e| e.problems.iter().cloned()).collect()
 }
 
-/// Every member's permissions, by member id.
+/// Every member's permissions, by member id. A permission two members
+/// hold in the same way is listed once (under the first), unless it can
+/// be revoked: a consent is each member's own.
 fn permission_rows(c: &PluginCard) -> Vec<(String, PermissionRow)> {
-    c.all()
-        .flat_map(|e| e.permissions.iter().map(|p| (e.id.clone(), p.clone())))
-        .collect()
+    let mut out: Vec<(String, PermissionRow)> = Vec::new();
+    for e in c.all() {
+        for p in &e.permissions {
+            let listed = !p.revocable
+                && out.iter().any(|(_, q)| {
+                    !q.revocable
+                        && q.sentence == p.sentence
+                        && q.caption == p.caption
+                        && q.when == p.when
+                });
+            if !listed {
+                out.push((e.id.clone(), p.clone()));
+            }
+        }
+    }
+    out
 }
 
 fn log_key(id: &str) -> String {

@@ -1413,10 +1413,11 @@ async fn card_sections(w: &gtk4::Window) -> (bool, bool) {
     let mut texts = Vec::new();
     label_texts(&card, "", &mut texts);
     let comes = format!("Comes with {}", crabitty_brand::PRODUCT_NAME);
-    let listed = texts
-        .iter()
-        .any(|t| *t == crabitty_plugin_ui::wording::describe(&Capability::TerminalCommands))
-        && texts.iter().filter(|t| **t == comes).count() >= 3;
+    // The two halves both read commands: that permission is listed once,
+    // beside the one only the window half holds.
+    let commands = crabitty_plugin_ui::wording::describe(&Capability::TerminalCommands);
+    let listed = texts.iter().filter(|t| **t == commands).count() == 1
+        && texts.iter().filter(|t| **t == comes).count() == 2;
     let no_revoke = [AUDIT, AUDIT_PART].iter().all(|id| {
         ["terminal.commands", "ui.status"]
             .iter()

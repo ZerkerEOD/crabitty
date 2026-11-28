@@ -34,8 +34,10 @@ A card shows, from the top:
   | Cannot start: … | It cannot run here, with the reason (for example, it needs a newer version). |
   | Off | You switched it off. |
 
-  For a plugin in two parts, the line of the other part follows under the name. A plugin that runs
-  both in the window and in the background session service says so in a quiet line.
+  For a plugin in two parts, the line of the other part follows under the name; a part that runs
+  only in the background session service reads "A part of it runs in the background session
+  service." A plugin that runs both in the window and in the background session service says so in
+  a quiet line.
 - A red line while the plugin uses a high-risk permission (the red indicator in the tab bar is lit
   at the same time), and any problem the terminal found with the plugin.
 
