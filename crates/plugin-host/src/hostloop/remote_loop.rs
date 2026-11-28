@@ -120,6 +120,8 @@ pub struct LoopRemote {
     /// `recording-changed` is sent after it).
     stopped: Vec<u64>,
     next_summary: Instant,
+    /// Capture of command output (API 1.3; `crate::capture`).
+    pub(crate) capture: crate::capture::Pump,
 }
 
 impl LoopRemote {
@@ -132,6 +134,7 @@ impl LoopRemote {
             recordings: HashMap::new(),
             stopped: Vec::new(),
             next_summary: Instant::now() + SUMMARY_INTERVAL,
+            capture: crate::capture::Pump::new(),
         }
     }
 
@@ -149,6 +152,7 @@ impl LoopRemote {
         lock(&sh.ext.bus_patterns).clear();
         lock(&sh.ext.t2_events).clear();
         *lock(&sh.ext.t2) = Default::default();
+        self.capture.forget(id);
         let mut ended = Vec::new();
         for (pane, r) in &mut self.recordings {
             if r.plugins.remove(id) && r.plugins.is_empty() {
@@ -329,7 +333,8 @@ fn ms(t: std::time::SystemTime) -> u64 {
 
 /// A capture event of the core on the wire of `capture-guest`, with its
 /// pane: the run from the host, the command line and folder cut to
-/// 4 KiB, no bytes counted yet.
+/// 4 KiB; an `end`'s byte count is the pump's to fill (0 here); byte
+/// events as `crate::capture::event_of` makes them.
 pub(crate) fn capture_of(
     e: &crabitty_core::plugins::CaptureEvent,
     run: &str,
@@ -391,6 +396,14 @@ pub(crate) fn capture_of(
                 typed_by: r.outcome.typed_by.clone(),
             }),
         ),
+        other => crate::capture::event_of(other, run).unwrap_or((
+            0,
+            rc::CaptureEvent::Lost(rc::LostOutput {
+                pane: 0,
+                capture: None,
+                bytes: 0,
+            }),
+        )),
     }
 }
 
@@ -893,12 +906,86 @@ impl HostLoop {
                     lock(&sh.events).add_lost(drain.lost, cmd);
                 }
             }
-            for (pane, e) in &events {
-                if sub.wants(cmd, Some(*pane)) {
-                    sh.ext.push_capture(e.clone());
+            // While capture is on the pump gives them, in order with the
+            // bytes.
+            if !self.remote.capture.is_on() {
+                for (pane, e) in &events {
+                    if sub.wants(cmd, Some(*pane)) {
+                        sh.ext.push_capture(e.clone());
+                    }
                 }
             }
             sh.nudge();
+        }
+        if self.remote.capture.is_on() {
+            for (pane, e) in events {
+                self.remote.capture.hold(pane, e);
+            }
+            self.pump_capture(Instant::now());
+        }
+    }
+
+    /// `capture.set-capture` of `plugin`'s current instance `generation`
+    /// (on the host thread): its ask counts until it withdraws it or the
+    /// instance stops; the command log stays attached while anyone asks.
+    pub(super) fn set_capture(
+        &mut self,
+        plugin: &str,
+        generation: u64,
+        on: bool,
+        options: crabitty_core::capture::CaptureOptions,
+    ) {
+        let was = self.remote.capture.is_on();
+        self.remote.capture.ask(plugin, generation, on, options);
+        if was != self.remote.capture.is_on() {
+            self.update_subscriptions();
+        }
+        self.pump_capture(Instant::now());
+    }
+
+    /// One pass of the capture pump (`crate::capture`).
+    pub(super) fn pump_capture(&mut self, now: Instant) {
+        if self.remote.capture.wake().is_none() {
+            return;
+        }
+        let capture = crabitty_plugin_api::Capability::TerminalCapture;
+        let commands = crabitty_plugin_api::Capability::TerminalCommands;
+        let granted = |sh: &PluginShared, c: &crabitty_plugin_api::Capability| {
+            matches!(sh.grants.check(c), crate::caps::Check::Granted)
+        };
+        let targets: Vec<crate::capture::Target> = self
+            .slots
+            .iter()
+            .filter_map(|s| {
+                let sh = s.shared.clone()?;
+                // An instance being replaced gets nothing more.
+                (sh.generation == s.generation).then_some(sh)
+            })
+            .map(|sh| crate::capture::Target {
+                bytes: granted(&sh, &capture) && self.remote.capture.asked(&sh.id, sh.generation),
+                commands: granted(&sh, &commands),
+                shared: sh,
+            })
+            .collect();
+        let current: Vec<(String, u64)> = targets
+            .iter()
+            .filter(|t| granted(&t.shared, &capture))
+            .map(|t| (t.shared.id.clone(), t.shared.generation))
+            .collect();
+        let was = self.remote.capture.is_on();
+        let run = crabitty_core::instance::run_text(self.env.run);
+        let log = self.commands.clone();
+        self.remote.capture.run(
+            now,
+            self.env.panes.as_ref(),
+            &self.env.tx,
+            &targets,
+            &|p, g| current.iter().any(|c| c.0 == p && c.1 == g),
+            &mut || log.next_capture(),
+            &run,
+        );
+        if was != self.remote.capture.is_on() {
+            self.update_subscriptions();
         }
     }
 
@@ -1054,6 +1141,9 @@ impl HostLoop {
             let soon = Instant::now() + INDICATOR / 2;
             t = Some(t.map_or(soon, |x| x.min(soon)));
         }
+        if let Some(c) = self.remote.capture.wake() {
+            t = Some(t.map_or(c, |x| x.min(c)));
+        }
         t
     }
 
@@ -1061,6 +1151,9 @@ impl HostLoop {
     /// holders of `plugins.capability-log`), the recording indicator.
     pub(super) fn remote_tick(&mut self, now: Instant) {
         self.expire_hooks(now);
+        if self.remote.capture.wake().is_some_and(|t| t <= now) {
+            self.pump_capture(now);
+        }
         if now >= self.remote.next_summary {
             self.remote.next_summary = now + SUMMARY_INTERVAL;
             let list = self.env.tally.take();
@@ -1110,6 +1203,8 @@ mod tests {
     use crate::hostloop::LoopConfig;
     use crate::pluginlog::PluginLog;
     use crate::runtime::Limits;
+
+    mod capture_tests;
 
     /// Panes whose recording a test can drive.
     #[derive(Default)]

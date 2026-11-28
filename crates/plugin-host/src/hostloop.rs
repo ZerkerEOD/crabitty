@@ -337,6 +337,21 @@ pub enum HostMsg {
         /// The outcome.
         reply: Sender<Result<(), crate::bindings::plugin::crabitty::plugin::types::Error>>,
     },
+    /// `capture.set-capture` (API 1.3).
+    SetCapture {
+        /// Plugin.
+        plugin: String,
+        /// The sending instance's generation.
+        generation: u64,
+        /// On or off.
+        on: bool,
+        /// What is captured (clamped).
+        options: crabitty_core::capture::CaptureOptions,
+        /// The outcome.
+        reply: Sender<Result<(), crate::bindings::plugin::crabitty::plugin::types::Error>>,
+    },
+    /// A pane has captured output for the pump.
+    CaptureReady,
     /// A recorded pane's recording ended (the pane closed).
     RecordingEnded {
         /// Pane.
@@ -1513,7 +1528,8 @@ impl HostLoop {
         }
         let attach = subscribers
             .iter()
-            .any(|s| lock(&s.subscription).kinds & cmd != 0);
+            .any(|s| lock(&s.subscription).kinds & cmd != 0)
+            || self.remote.capture.is_on();
         if attach != self.commands_attached {
             if attach {
                 self.commands.attach();
@@ -2607,6 +2623,22 @@ impl HostLoop {
                 let _ = reply.send(r);
             }
             HostMsg::RecordingEnded { pane } => self.recording_ended(pane),
+            HostMsg::SetCapture {
+                plugin,
+                generation,
+                on,
+                options,
+                reply,
+            } => {
+                let r = if self.is_current(&plugin, generation) {
+                    self.set_capture(&plugin, generation, on, options);
+                    Ok(())
+                } else {
+                    Err(crate::bindings::plugin::crabitty::plugin::types::Error::Gone)
+                };
+                let _ = reply.send(r);
+            }
+            HostMsg::CaptureReady => self.pump_capture(Instant::now()),
             HostMsg::Notify { kind, call } => self.notify(&kind, call),
         }
         true

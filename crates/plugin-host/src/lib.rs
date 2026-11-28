@@ -30,6 +30,7 @@ pub mod aot;
 pub mod bindings;
 pub mod bridge;
 pub mod calls_1_3;
+pub mod capture;
 pub mod caps;
 pub mod ctx;
 pub mod env;

@@ -102,6 +102,14 @@ impl<E> EventQueue<E> {
         })
     }
 
+    /// Room left: events and bytes.
+    pub fn room(&self) -> (usize, usize) {
+        (
+            MAX_EVENTS.saturating_sub(self.queue.len()),
+            MAX_BYTES.saturating_sub(self.bytes),
+        )
+    }
+
     /// Queued events.
     pub fn len(&self) -> usize {
         self.queue.len()
