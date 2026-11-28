@@ -1968,7 +1968,39 @@ impl HostLoop {
             return Err("bundled plugins cannot be replaced in developer mode".into());
         }
         let stamps = dev_stamps(&dir, &entry.manifest);
-        self.deactivate(&id, AfterStop::Nothing);
+        self.install_dev(dir, stamps, entry);
+        Ok(id)
+    }
+
+    /// Puts a development copy in place of its plugin. A slot whose
+    /// instance is starting, running or stopping is replaced as
+    /// [`Self::reconcile`] does ([`Self::replace_running`]), so that
+    /// instance is torn down when it reports its end and the copy starts
+    /// only then; an idle or missing slot is replaced at once.
+    fn install_dev(&mut self, dir: PathBuf, stamps: (FileStamp, FileStamp), entry: IndexEntry) {
+        let id = entry.manifest.id.to_string();
+        let startup = entry
+            .manifest
+            .activation
+            .contains(&ActivationEvent::StartupFinished);
+        let running = self
+            .slot_idx(&id)
+            .filter(|&i| self.slots[i].state != SlotState::Idle);
+        if let Some(i) = running {
+            self.replace_running(i, entry);
+            let s = &mut self.slots[i];
+            s.dev = Some((dir, stamps.0, stamps.1));
+            s.log
+                .host("loaded from a development directory (unsigned, dev)");
+            self.check_availability();
+            if let Some(s) = self.slot(&id)
+                && startup
+                && s.usable()
+            {
+                s.after_stop = AfterStop::Reactivate("onStartupFinished".into());
+            }
+            return;
+        }
         self.add_entry(entry);
         if let Some(s) = self.slot(&id) {
             s.dev = Some((dir, stamps.0, stamps.1));
@@ -1976,14 +2008,9 @@ impl HostLoop {
                 .host("loaded from a development directory (unsigned, dev)");
         }
         self.check_availability();
-        if let Some(s) = self.slot(&id)
-            && s.manifest
-                .activation
-                .contains(&ActivationEvent::StartupFinished)
-        {
+        if startup {
             self.activate(&id, "onStartupFinished".into(), None);
         }
-        Ok(id)
     }
 
     /// Builds and publishes the contributions.
@@ -3248,6 +3275,53 @@ mod generation_tests {
             event: WorkerEvent::Failed(Failure::Trap("boom".into())),
         });
         assert!(slot(&h).status.is_empty(), "failed");
+    }
+
+    /// A development copy added over a running plugin waits for the old
+    /// instance to stop; that instance is torn down when it reports, and
+    /// the copy starts then when it starts at start-up.
+    #[test]
+    fn adding_a_development_copy_over_a_running_plugin_waits_for_it_to_stop() {
+        let (mut h, worker, sh) = host(Arc::new(Panes::default()));
+        h.config.allow_untrusted = true;
+        h.handle(status(CURRENT));
+        let base = slot(&h).entry.clone();
+        let copy = |startup: bool| {
+            let mut e = base.clone();
+            e.trust = TrustLevel::Unsigned;
+            e.manifest.version = "1.1.0".parse().unwrap();
+            if startup {
+                e.manifest.activation = vec![ActivationEvent::StartupFinished];
+                e.manifest.priority = Priority::PostFirstFrame;
+            }
+            e
+        };
+        let stamps = (FileStamp::default(), FileStamp::default());
+        h.install_dev("/nonexistent/dev".into(), stamps, copy(true));
+        assert!(matches!(worker.try_recv(), Ok(WorkerMsg::Stop { .. })));
+        let s = slot(&h);
+        assert_eq!(s.state, SlotState::Stopping);
+        assert_eq!(s.retiring, Some((CURRENT, true)));
+        assert_eq!(s.generation, CURRENT + 1, "a generation no instance had");
+        assert!(s.dev.is_some());
+        assert!(s.status.is_empty(), "its UI ended at once");
+        assert!(s.shared.as_ref().is_some_and(|x| Arc::ptr_eq(x, &sh)));
+        assert!(matches!(&s.after_stop, AfterStop::Reactivate(r) if r == "onStartupFinished"));
+        // A second copy that does not start at start-up, while it stops.
+        h.install_dev("/nonexistent/dev".into(), stamps, copy(false));
+        let s = slot(&h);
+        assert_eq!(s.retiring, Some((CURRENT, true)));
+        assert!(matches!(s.after_stop, AfterStop::Nothing));
+        // The old instance's end is acted on: torn down, idle.
+        h.handle(HostMsg::Worker {
+            plugin: ID.into(),
+            generation: CURRENT,
+            event: WorkerEvent::Stopped(None),
+        });
+        let s = slot(&h);
+        assert_eq!(s.state, SlotState::Idle);
+        assert_eq!(s.retiring, None);
+        assert!(s.shared.is_none() && s.worker.is_none(), "torn down");
     }
 
     /// The host records when it has started the `idle` band.
