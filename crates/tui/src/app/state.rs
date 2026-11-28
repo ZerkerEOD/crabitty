@@ -1516,8 +1516,9 @@ impl App {
                 }
                 match m.button {
                     Some(MouseButton::Left) => {
+                        // Beside the focused pane, as `restore_parked`.
                         self.tray_sel = i;
-                        self.tray_act(TrayAction::Restore(RestoreHow::Replace), i);
+                        self.tray_act(TrayAction::Restore(RestoreHow::Split), i);
                     }
                     Some(MouseButton::Middle | MouseButton::Right) => {
                         self.tray_act(TrayAction::Dismiss, i);
