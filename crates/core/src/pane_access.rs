@@ -781,3 +781,119 @@ pub(crate) fn read_rows_of(
     }
     out
 }
+
+/// A private copy of a pane's visible screens for the overview's preview,
+/// never its live terminal: drawing a terminal consumes its record of
+/// changed rows, after which the pane's own window may not redraw them.
+/// The engine is locked once to save the visible screens (no history row);
+/// the saved images are dropped (a preview shows no pictures), and the rest
+/// is restored for display as a mirror: it parses nothing, sends no reply,
+/// refuses the clipboard and knows no link scheme. No timer here: the
+/// caller asks at most twice a second per pane.
+pub fn preview_of(terminal: &Mutex<Terminal>) -> Option<Terminal> {
+    use crabitty_vt_core::config::{ClipboardAccess, ClipboardPolicy, EngineRole};
+    use crabitty_vt_core::snapshot::{RestoreMode, SaveOptions};
+    let (mut state, config) = {
+        let t = terminal
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        (
+            t.save_state(&SaveOptions {
+                history_rows: Some(0),
+            }),
+            t.config().clone(),
+        )
+    };
+    state.images = crabitty_vt_core::snapshot::SavedImages::default();
+    let config = crabitty_vt_core::Config {
+        role: EngineRole::Mirror,
+        clipboard: ClipboardPolicy {
+            write: ClipboardAccess::Deny,
+            read: ClipboardAccess::Deny,
+        },
+        hyperlink_schemes: Vec::new(),
+        ..config
+    };
+    Terminal::restore_state_mode(&state, config, RestoreMode::Display).ok()
+}
+
+impl PaneRegistry {
+    /// A preview of `pane` of any window of this process ([`preview_of`]);
+    /// `None` when the registry does not hold it (parked panes are not in
+    /// it) or its state does not restore.
+    pub fn preview(&self, pane: PaneId) -> Option<Terminal> {
+        preview_of(&self.handle(pane)?.terminal)
+    }
+}
+
+#[cfg(test)]
+mod preview_tests {
+    use super::*;
+    use crabitty_vt_core::grid::Color;
+
+    fn rows(t: &Terminal) -> Vec<String> {
+        (0..t.size().rows)
+            .filter_map(|r| t.grid().active_row(r).map(|row| row.text()))
+            .collect()
+    }
+
+    fn damaged(t: &Terminal) -> Vec<u16> {
+        t.damage().rows().collect()
+    }
+
+    #[test]
+    fn a_preview_does_not_take_the_panes_damage() {
+        let live = Mutex::new(Terminal::new(crabitty_vt_core::Config::default()));
+        {
+            let mut t = live.lock().unwrap();
+            t.advance(b"first\r\n");
+            t.clear_damage();
+            t.advance(b"second\r\nthird");
+        }
+        let before = damaged(&live.lock().unwrap());
+        assert!(!before.is_empty());
+        let p = preview_of(&live).unwrap();
+        // The live terminal's record of changed rows is as it was.
+        assert_eq!(damaged(&live.lock().unwrap()), before);
+        assert!(p.is_display_only());
+        assert!(rows(&p).iter().any(|r| r.contains("third")));
+        // A pane the registry does not hold has no preview.
+        assert!(PaneRegistry::default().preview(PaneId(7)).is_none());
+    }
+
+    #[test]
+    fn a_preview_shows_the_screen_with_colours() {
+        let live = Mutex::new(Terminal::new(crabitty_vt_core::Config::default()));
+        {
+            let mut t = live.lock().unwrap();
+            for i in 0..60 {
+                t.advance(format!("line {i}\r\n").as_bytes());
+            }
+            t.advance(b"\x1b[31mred words\x1b[0m and plain");
+        }
+        let p = preview_of(&live).unwrap();
+        let text = rows(&p);
+        let at = text
+            .iter()
+            .position(|r| r.contains("red words"))
+            .unwrap_or_else(|| panic!("{text:?}"));
+        let row = p.grid().active_row(u16::try_from(at).unwrap()).unwrap();
+        let red = row
+            .cells()
+            .find(|c| !c.cell().is_empty())
+            .map(|c| *c.style())
+            .unwrap();
+        assert_eq!(red.fg, Color::Palette(1));
+        // The visible screens only: no history row came along.
+        assert!(live.lock().unwrap().grid().history_len() > 0);
+        assert_eq!(p.grid().history_len(), 0);
+        assert!(!text.iter().any(|r| r.contains("line 0")));
+        assert_eq!(p.size(), live.lock().unwrap().size());
+        // A mirror: it would answer nobody and takes no clipboard.
+        assert_eq!(
+            p.config().role,
+            crabitty_vt_core::config::EngineRole::Mirror
+        );
+        assert!(p.config().hyperlink_schemes.is_empty());
+    }
+}
