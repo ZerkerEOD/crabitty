@@ -25,6 +25,14 @@ pub const MAX_OUT: usize = 4;
 pub const MAX_WAITING: usize = 16;
 /// `views.invalidate` calls a second per view; more are joined.
 pub const INVALIDATE_PER_SECOND: u32 = 4;
+/// The exports a view request calls (`crate::view_calls::export_name`).
+const VIEW_EXPORTS: &[&str] = &[
+    "search",
+    "timeline",
+    "details",
+    "on-view-action",
+    "on-view-closed",
+];
 
 /// How an instance's views end (see [`HostLoop::views_end`]).
 pub(super) enum End<'a> {
@@ -579,7 +587,10 @@ impl HostLoop {
         let name = s.manifest.name.clone();
         let out_why = match end {
             End::Replaced => Some(restarted(&name)),
-            End::Failed(Failure::Timeout { .. }) => Some(too_long(&name)),
+            // A view call of its own ran out of time.
+            End::Failed(Failure::Timeout { export }) if VIEW_EXPORTS.contains(&export.as_str()) => {
+                Some(too_long(&name))
+            }
             End::Failed(_) | End::Stopped => Some(stopped(&name)),
             // Its instance may still answer them while it stops.
             End::SwitchedOff => None,
@@ -587,7 +598,7 @@ impl HostLoop {
         let waiting_why = match end {
             End::Replaced => None,
             End::SwitchedOff => Some(switched_off(&name)),
-            End::Failed(_) => out_why.clone(),
+            End::Failed(_) => Some(stopped(&name)),
             End::Stopped if s.disabled => Some(switched_off(&name)),
             End::Stopped if s.unavailable.is_some() => Some(cannot_run(&name)),
             End::Stopped if s.lifecycle.suspended => Some(suspended(&name)),
