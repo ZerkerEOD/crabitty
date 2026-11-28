@@ -68,6 +68,28 @@ API 1.2 for service-tier plugins: `service-ext` plus everything
 - Imports (the host provides): [`types`](types.md), [`net-connect`](net-connect.md), [`fs`](fs.md), [`process`](process.md), [`log`](log.md), [`terminal`](terminal.md), [`profiles`](profiles.md), [`events`](events.md), [`ui`](ui.md), [`palette`](palette.md), [`storage`](storage.md), [`files`](files.md), [`secrets`](secrets.md), [`net`](net.md), [`clipboard`](clipboard.md), [`timers`](timers.md), [`settings`](settings.md), [`events2`](events2.md), [`hooks`](hooks.md), [`channels`](channels.md), [`sessions`](sessions.md), [`terminal2`](terminal2.md), [`windows`](windows.md), [`sessions2`](sessions2.md)
 - Exports (the plugin provides): [`guest`](guest.md), [`links`](links.md), [`events2-guest`](events2-guest.md), [`hooks-guest`](hooks-guest.md), [`channels-guest`](channels-guest.md), [`notify-channel`](notify-channel.md), [`terminal2-guest`](terminal2-guest.md), [`windows-guest`](windows-guest.md)
 
+## World `plugin-ext3`
+
+API 1.3: `plugin-ext2` plus views in a tab (`views`, answered through
+`views-guest`), capture of command output (`capture`, delivered through
+`capture-guest`) and channels to a host without an attached session
+(`channels3`). Each new import is gated by a capability or a manifest
+declaration; each new export has an SDK default and its own types, so
+a component built for this world still links on a host that serves an
+older world: it imports only what it calls. The SDKs build for this
+world; the older worlds stay exactly as they were.
+
+- Imports (the host provides): [`types`](types.md), [`views`](views.md), [`capture`](capture.md), [`channels3`](channels3.md), [`windows`](windows.md), [`sessions2`](sessions2.md), [`events2`](events2.md), [`hooks`](hooks.md), [`channels`](channels.md), [`terminal`](terminal.md), [`sessions`](sessions.md), [`terminal2`](terminal2.md), [`log`](log.md), [`profiles`](profiles.md), [`events`](events.md), [`ui`](ui.md), [`palette`](palette.md), [`storage`](storage.md), [`files`](files.md), [`secrets`](secrets.md), [`net`](net.md), [`clipboard`](clipboard.md), [`timers`](timers.md), [`settings`](settings.md)
+- Exports (the plugin provides): [`views-guest`](views-guest.md), [`capture-guest`](capture-guest.md), [`windows-guest`](windows-guest.md), [`events2-guest`](events2-guest.md), [`hooks-guest`](hooks-guest.md), [`channels-guest`](channels-guest.md), [`notify-channel`](notify-channel.md), [`terminal2-guest`](terminal2-guest.md), [`guest`](guest.md), [`links`](links.md)
+
+## World `service-ext3`
+
+API 1.3 for service-tier plugins: `service-ext2` plus everything
+`plugin-ext3` adds.
+
+- Imports (the host provides): [`types`](types.md), [`net-connect`](net-connect.md), [`fs`](fs.md), [`process`](process.md), [`log`](log.md), [`terminal`](terminal.md), [`profiles`](profiles.md), [`events`](events.md), [`ui`](ui.md), [`palette`](palette.md), [`storage`](storage.md), [`files`](files.md), [`secrets`](secrets.md), [`net`](net.md), [`clipboard`](clipboard.md), [`timers`](timers.md), [`settings`](settings.md), [`events2`](events2.md), [`hooks`](hooks.md), [`channels`](channels.md), [`sessions`](sessions.md), [`terminal2`](terminal2.md), [`windows`](windows.md), [`sessions2`](sessions2.md), [`views`](views.md), [`capture`](capture.md), [`channels3`](channels3.md)
+- Exports (the plugin provides): [`guest`](guest.md), [`links`](links.md), [`events2-guest`](events2-guest.md), [`hooks-guest`](hooks-guest.md), [`channels-guest`](channels-guest.md), [`notify-channel`](notify-channel.md), [`terminal2-guest`](terminal2-guest.md), [`windows-guest`](windows-guest.md), [`views-guest`](views-guest.md), [`capture-guest`](capture-guest.md)
+
 ## Interfaces
 
 | Interface | Summary |
@@ -76,6 +98,9 @@ API 1.2 for service-tier plugins: `service-ext` plus everything
 | [`channels2-guest`](channels2-guest.md) | Who is on the other end of a channel (mobile spec 18.3). |
 | [`notify-channel`](notify-channel.md) | Notification channel kinds a plugin provides (remote-sessions spec 14), such as `ntfy`, `slack` or `webhook`. |
 | [`types`](types.md) | Shared types. |
+| [`capture`](capture.md) | Capture of command output (API 1.3): the output of every command in every pane this host runs, cut and bounded by the host, delivered in order through `capture-guest.on-capture-events`. |
+| [`capture-guest`](capture-guest.md) | Delivery of captured output. |
+| [`channels3`](channels3.md) | Plugin channels to a host without an attached session (API 1.3): to the local session daemon or to a host by its ssh alias, on a connection that attaches no session. |
 | [`events2`](events2.md) | The event bus of the session daemon and the GUI (remote-sessions spec 12 and 16.2): the same events that notification rules see, as the stable JSON envelope of spec 12.1. |
 | [`events2-guest`](events2-guest.md) | Delivery of bus events. |
 | [`hooks`](hooks.md) | Replies to hook calls (remote-sessions spec 16.3). |
@@ -100,6 +125,8 @@ API 1.2 for service-tier plugins: `service-ext` plus everything
 | [`log`](log.md) | The plugin's own log, shown in the plugin details page and written to the plugin's log file (capped, rotated). |
 | [`ui`](ui.md) | What a plugin can show without native UI code (spec 6.6): notifications, status items, prompts, panels (text, list, form) and file dialogs. |
 | [`palette`](palette.md) | Dynamic palette entries (for example one per SSH host). |
+| [`views`](views.md) | Views of API 1.3: a tab of a terminal window that the host draws with its terminal renderer from what the plugin answers (search, one source's timeline of commands, one command's details). |
+| [`views-guest`](views-guest.md) | The plugin's answers for its views. |
 | [`windows`](windows.md) | Windows of API 1.2: what windows this process has, where the desktop lets a window be put, opening and placing windows, bringing back the windows of the last run, and the user's saved layouts.  Every function works on the windows of this process only. |
 | [`windows-guest`](windows-guest.md) | The plugin's handler for window events. |
 | [`sessions2`](sessions2.md) | Sessions of API 1.2: starting one. |

@@ -1,0 +1,255 @@
+package crabitty:plugin@1.0.0-draft.1;
+
+/// Capture of command output (API 1.3): the output of every command in
+/// every pane this host runs, cut and bounded by the host, delivered in
+/// order through `capture-guest.on-capture-events`. The pty is never
+/// held up for a plugin: output the host cannot keep becomes a `cut` or a
+/// `lost` event.
+interface capture {
+    use types.{error};
+
+    /// What kind of host this is.
+    enum host-kind {
+        /// The application window's process.
+        gui,
+        /// The session daemon.
+        daemon,
+    }
+
+    /// This process run.
+    record run-details {
+        /// 16 hexadecimal digits, one per process run; the session
+        /// daemon's survives a live upgrade. With it a pane id is
+        /// unambiguous.
+        run: string,
+        host: host-kind,
+        /// The machine's host name.
+        machine: string,
+        /// The local account the process runs as.
+        user: string,
+        /// Its user id, where the system has one.
+        uid: option<u32>,
+        /// The process id.
+        pid: u32,
+        /// The path of the running program.
+        exe: string,
+        /// A development build.
+        dev-build: bool,
+    }
+
+    /// How output of a full-screen program (one that switched to the
+    /// alternate screen) is captured.
+    enum fullscreen-mode {
+        /// A `fullscreen` event with its time and byte count, no bytes.
+        marker,
+        /// Its bytes, like any other output.
+        keep,
+    }
+
+    /// What is captured.
+    record capture-options {
+        /// Bytes kept from the start of each command's output.
+        head-bytes: u32,
+        /// Bytes kept from the end of each command's output.
+        tail-bytes: u32,
+        fullscreen: fullscreen-mode,
+        /// Panes without shell integration are captured as slices.
+        unmarked: bool,
+    }
+
+    /// This process run. Capability: `terminal.info`.
+    run-info: func() -> result<run-details, error>;
+
+    /// Switches capture on or off for every pane this host runs. Switching
+    /// on when it is on changes nothing but the options; options may be
+    /// changed by calling again. Capability: `terminal.capture` (high
+    /// risk; bundled plugins only).
+    set-capture: func(on: bool, options: capture-options) -> result<_, error>;
+}
+
+/// Delivery of captured output. Optional export: the SDKs provide an empty
+/// default. Its types are its own (or those of `types`), so a component
+/// exporting it links on hosts without `capture`.
+///
+/// The host delivers events in order per pane, in batches, only while the
+/// plugin's event queue has room. A `data` event carries at most 64 KiB;
+/// a batch holds at most 256 events and 1 MiB. Everything here came from
+/// the program side and is untrusted, the bytes above all.
+interface capture-guest {
+    use types.{pane-id, tab-id, window-id, timestamp-ms};
+
+    /// A command started (the shell's "command starts" mark).
+    record command-begin {
+        /// Names this command in the later events; unique in the run.
+        capture: u64,
+        /// The run (`capture.run-details.run`).
+        run: string,
+        pane: pane-id,
+        tab: tab-id,
+        window: window-id,
+        /// Counts the commands of the pane.
+        cmd: u64,
+        /// The session the pane belongs to, when it is a session pane.
+        session: option<u64>,
+        session-name: option<string>,
+        /// The titles as known when the command started.
+        window-title: option<string>,
+        tab-title: option<string>,
+        /// The command line.
+        command: option<string>,
+        /// The folder the shell reported.
+        cwd: option<string>,
+        /// The host the shell reported.
+        host: option<string>,
+        /// The pane's profile.
+        profile: option<string>,
+        /// The local account that owns the pane.
+        user: option<string>,
+        started: timestamp-ms,
+        cols: u16,
+        rows: u16,
+    }
+
+    /// Why a command's capture ended.
+    enum end-state {
+        /// The shell's "command ends" mark.
+        finished,
+        /// A new command started without an end mark.
+        superseded,
+        /// The pane's program exited.
+        pane-exited,
+    }
+
+    /// A command ended.
+    record command-end {
+        capture: u64,
+        pane: pane-id,
+        state: end-state,
+        exit: option<s32>,
+        finished: timestamp-ms,
+        /// Every byte the command wrote, kept or not.
+        total-bytes: u64,
+        /// Which clients sent input to the pane before the command started
+        /// (session daemon only).
+        typed-by: list<string>,
+    }
+
+    /// Output bytes of a command or a slice.
+    record output-data {
+        capture: u64,
+        pane: pane-id,
+        /// Milliseconds since the begin.
+        ms: u32,
+        /// At most 64 KiB, as the program wrote them.
+        bytes: list<u8>,
+    }
+
+    /// Bytes were not kept here (between head and tail, or because
+    /// delivery fell behind).
+    record output-cut {
+        capture: u64,
+        pane: pane-id,
+        /// How many bytes were not kept.
+        skipped: u64,
+        /// At most 256 bytes: the colour state to apply before what
+        /// follows.
+        sgr: list<u8>,
+    }
+
+    /// A full-screen program ran and was kept as a marker.
+    record fullscreen-span {
+        capture: u64,
+        pane: pane-id,
+        /// How long it ran.
+        ms: u64,
+        /// How many bytes it wrote.
+        bytes: u64,
+    }
+
+    /// The pane's size changed during a command or a slice.
+    record pane-resize {
+        capture: u64,
+        pane: pane-id,
+        cols: u16,
+        rows: u16,
+    }
+
+    /// The command was seen running with other rights.
+    record elevation {
+        capture: u64,
+        pane: pane-id,
+        /// `root`, `user:<name>`, `requested` (the line starts with a
+        /// program that changes the user and nothing was seen) or
+        /// `root-shell` (the pane's own shell is root).
+        how: string,
+        /// The program that changed the user (`sudo`, `doas`, `su`),
+        /// when known.
+        by: option<string>,
+    }
+
+    /// A slice of a pane without shell integration opened; `data` and
+    /// `cut` events follow until its `slice-end`.
+    record slice-begin {
+        capture: u64,
+        pane: pane-id,
+        /// The run (`capture.run-details.run`).
+        run: string,
+        started: timestamp-ms,
+        cols: u16,
+        rows: u16,
+    }
+
+    /// A slice closed.
+    record slice-finish {
+        capture: u64,
+        pane: pane-id,
+        finished: timestamp-ms,
+        /// Every byte of the slice, kept or not.
+        total-bytes: u64,
+    }
+
+    /// Output the host could not keep at all (its memory cap was
+    /// reached): a gap.
+    record lost-output {
+        pane: pane-id,
+        /// The command or slice it belonged to, when known.
+        capture: option<u64>,
+        bytes: u64,
+    }
+
+    /// One capture event.
+    variant capture-event {
+        begin(command-begin),
+        data(output-data),
+        cut(output-cut),
+        fullscreen(fullscreen-span),
+        resize(pane-resize),
+        end(command-end),
+        elevated(elevation),
+        slice(slice-begin),
+        slice-end(slice-finish),
+        lost(lost-output),
+    }
+
+    /// Captured events, in order per pane.
+    on-capture-events: func(events: list<capture-event>);
+}
+
+/// Plugin channels to a host without an attached session (API 1.3): to the
+/// local session daemon or to a host by its ssh alias, on a connection
+/// that attaches no session. The channel is used like one from
+/// `channels.open`: `channels.send`, `channels.close`, and the events of
+/// `channels-guest.on-channel`.
+interface channels3 {
+    use types.{error};
+
+    /// Opens channel `name` of the daemon plugin `plugin` on the local
+    /// session daemon (`host` `none`) or on the host with this ssh alias.
+    /// It never starts a session daemon on the other side. The channel can
+    /// be used at once; `channels-guest` reports `opened` when the daemon
+    /// accepted it and `closed` when it refused or could not be reached.
+    /// In the session daemon: `unsupported`. Capability: a `[[channel]]`
+    /// entry with this `name` and `plugin = "<plugin>"` in this plugin's
+    /// manifest, as for `channels.open`.
+    open-host: func(host: option<string>, plugin: string, name: string) -> result<u64, error>;
+}
