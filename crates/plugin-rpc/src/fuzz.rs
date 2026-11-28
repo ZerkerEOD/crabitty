@@ -105,6 +105,21 @@ fn values(data: &[u8]) {
     round_trip::<r::Terminal2SubscribeArgs>(data);
     round_trip::<r::OnTerminalEventsArgs>(data);
     round_trip::<r::NetConnectArgs>(data);
+    // API 1.3 (views, capture of command output, channels to a host).
+    use crate::capture as c;
+    use crate::views as v;
+    round_trip::<v::OpenViewArgs>(data);
+    round_trip::<v::InvalidateArgs>(data);
+    round_trip::<v::SearchArgs>(data);
+    round_trip::<v::SearchResult>(data);
+    round_trip::<v::TimelineArgs>(data);
+    round_trip::<v::TimelineResult>(data);
+    round_trip::<v::DetailsResult>(data);
+    round_trip::<v::OnViewActionArgs>(data);
+    round_trip::<c::RunInfoResult>(data);
+    round_trip::<c::SetCaptureArgs>(data);
+    round_trip::<c::OpenHostArgs>(data);
+    round_trip::<c::OnCaptureEventsArgs>(data);
 }
 
 /// Frames from the input driven through the call assembler of both sides.
