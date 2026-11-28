@@ -759,3 +759,140 @@ fn an_old_mark_seeds_the_jobs_state() {
         assert!(!j.command_ran);
     }
 }
+
+/// The capture events the daemon's command log holds, once at least `n`
+/// are there.
+fn capture_until(
+    log: &crabitty_core::events::CommandLog,
+    n: usize,
+) -> Vec<crabitty_core::plugins::CaptureEvent> {
+    let got = std::cell::RefCell::new(Vec::new());
+    eventually("capture events", || {
+        got.borrow_mut().extend(log.drain_capture().events);
+        got.borrow().len() >= n
+    });
+    got.into_inner()
+}
+
+fn begins_ends(
+    got: &[crabitty_core::plugins::CaptureEvent],
+) -> (
+    Vec<crabitty_core::plugins::CommandStart>,
+    Vec<crabitty_core::events::CommandRecord>,
+) {
+    use crabitty_core::plugins::CaptureEvent as Cap;
+    let mut b = Vec::new();
+    let mut e = Vec::new();
+    for x in got {
+        match x {
+            Cap::Begin(s) => b.push((**s).clone()),
+            Cap::End(r) => e.push((**r).clone()),
+            Cap::Elevated(_) => {}
+        }
+    }
+    (b, e)
+}
+
+#[test]
+fn daemon_record_has_session_name_and_typed_by() {
+    use crabitty_core::events::{CommandEvent, EndState};
+    let td = daemon();
+    let log = td
+        .ports()
+        .host
+        .as_ref()
+        .expect("the plugin host")
+        .command_log();
+    log.attach();
+    let c = td.connect();
+    let (sid, p) = session(&c, "build-box");
+    // Another account the owner shares the session with attaches too.
+    let g = td.connect_guest(ClientKind::Test, Role::ReadWrite, &["build-box"]);
+    g.send(ControlMsg::Attach {
+        target: SessionTarget::Id(sid),
+        params: attach_params(80, 24),
+    });
+    g.expect("Attached", |m| matches!(m, ControlMsg::Attached { .. }));
+    // Both type before the command starts: the owner first.
+    eventually("the owner's route", || c.type_in(p, b"m"));
+    eventually("the guest's route", || g.type_in(p, b"ake"));
+    assert!(c.type_in(p, b"\r"), "once each");
+    out(&td, p, "\x1b]7;file://web1/srv/app\x07");
+    out(&td, p, &format!("{A}$ {B}make\r\n{C}ok\r\n{D0}"));
+    let got = capture_until(&log, 2);
+    let (b, e) = begins_ends(&got);
+    assert_eq!(b.len(), 1, "{got:?}");
+    let f = &b[0].facts;
+    assert_eq!(f.session, Some(sid.0));
+    assert_eq!(f.session_name.as_deref(), Some("build-box"));
+    assert_eq!(f.host.as_deref(), Some("web1"));
+    assert_eq!(f.cmd, 1);
+    assert!(f.capture > 0);
+    assert_eq!(f.user, crabitty_core::elevation::local_account());
+    assert_eq!(f.window_title, None, "a session is no window");
+    assert_eq!(b[0].command_line.as_deref(), Some("make"));
+    assert_eq!(b[0].window, crabitty_core::layout::WindowId(sid.0));
+    assert_eq!(e.len(), 1, "{got:?}");
+    assert_eq!(e[0].facts.capture, f.capture);
+    assert_eq!(e[0].outcome.state, EndState::Finished);
+    assert_eq!(e[0].outcome.typed_by, ["local", "shared:guest"]);
+    assert_eq!(e[0].exit_code, Some(0));
+    // The 1.0 log has the same record, facts and all.
+    let old = log.drain();
+    let Some(CommandEvent::Finished(r)) = old.last() else {
+        panic!("{old:?}")
+    };
+    assert_eq!(r.outcome.typed_by, e[0].outcome.typed_by);
+    assert_eq!(r.facts.session_name.as_deref(), Some("build-box"));
+    // Nobody typed before the next one.
+    out(&td, p, &format!("{A}$ {B}ls\r\n{C}{D0}"));
+    let got = capture_until(&log, 2);
+    let (b, e) = begins_ends(&got);
+    assert_eq!(b[0].facts.cmd, 2);
+    assert!(e[0].outcome.typed_by.is_empty(), "{:?}", e[0].outcome);
+}
+
+#[test]
+fn superseded_command_is_logged() {
+    use crabitty_core::events::EndState;
+    let td = TestDaemon::start_with(TestOptions {
+        scripted: true,
+        services: true,
+        config_toml: "shell.on_exit = \"hold\"\n".into(),
+        ..TestOptions::default()
+    })
+    .unwrap();
+    let log = td
+        .ports()
+        .host
+        .as_ref()
+        .expect("the plugin host")
+        .command_log();
+    log.attach();
+    let c = td.connect();
+    let (_, p) = session(&c, "work");
+    // Closed by the next prompt.
+    out(&td, p, &format!("{A}$ {B}sleep 9\r\n{C}"));
+    out(&td, p, &format!("^C\r\n{A}$ "));
+    // Closed by the next start; B alone changes nothing.
+    out(&td, p, &format!("{B}vi\r\n{C}"));
+    out(&td, p, &format!("{B}top\r\n{C}"));
+    let got = capture_until(&log, 5);
+    let (b, e) = begins_ends(&got);
+    assert_eq!(b.len(), 3, "{got:?}");
+    assert_eq!(e.len(), 2, "{got:?}");
+    assert!(e.iter().all(|r| r.outcome.state == EndState::Superseded));
+    assert!(e.iter().all(|r| r.exit_code.is_none()));
+    assert_eq!(e[0].command.as_deref(), Some("sleep 9"));
+    assert_eq!(e[1].command.as_deref(), Some("vi"));
+    // Not in the 1.0 log: `command-finished` is for end marks only.
+    assert!(log.drain().is_empty());
+    // The pane's program ends while `top` runs.
+    td.scripts().exit(p, 3);
+    let got = capture_until(&log, 1);
+    let (_, e) = begins_ends(&got);
+    assert_eq!(e.len(), 1, "{got:?}");
+    assert_eq!(e[0].outcome.state, EndState::PaneExited);
+    assert_eq!(e[0].facts.capture, b[2].facts.capture);
+    assert_eq!(e[0].command.as_deref(), Some("top"));
+}

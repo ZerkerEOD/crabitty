@@ -223,12 +223,18 @@ struct StampedInput {
     last: Arc<AtomicU64>,
     stamps: Arc<AtomicU64>,
     nudge: ActorHandle,
+    /// The pane's note of who writes to it, and this connection's name
+    /// there (`typed_by` of command records).
+    typed: Option<(Arc<commands::TypedBy>, Arc<str>)>,
 }
 
 impl crate::stream::InputSink for StampedInput {
     fn write(&self, bytes: Vec<u8>) {
         let stamp = self.stamps.fetch_add(1, Ordering::Relaxed) + 1;
         let mine = self.last.swap(stamp, Ordering::Relaxed);
+        if let Some((typed, label)) = &self.typed {
+            typed.note(label);
+        }
         self.inner.write(bytes);
         self.nudge.input_seen();
         // Another connection typed since this one did (or this is its
@@ -675,6 +681,7 @@ impl Actor {
         d.extend(self.control_deadline());
         d.extend(self.share_deadline());
         d.extend(self.roster_deadline());
+        d.extend(self.elevation_deadline());
         if let (Some(after), Some(since)) = (self.cfg.exit_when_idle, self.idle_since) {
             d.push(since + after);
         }
@@ -1078,6 +1085,7 @@ impl Actor {
         let Some(info) = self.h.port(conn) else {
             return;
         };
+        let label = self.typed_label(&info.peer);
         let routes = match published {
             Some(r) => crate::conn::Routes {
                 client: Some(r.client),
@@ -1092,6 +1100,7 @@ impl Actor {
                                 last: Arc::clone(&r.last_input),
                                 stamps: Arc::clone(&self.h.0.stamps),
                                 nudge: self.h.clone(),
+                                typed: self.typed_by_of(*p).map(|t| (t, Arc::clone(&label))),
                             });
                             Some((*p, sink))
                         })
@@ -3531,6 +3540,7 @@ impl Actor {
         self.control_timers(now);
         self.share_timers(now);
         self.roster_timers(now);
+        self.elevation_timers(now);
         let due: Vec<SessionId> = self
             .resize_due
             .iter()
@@ -4568,7 +4578,8 @@ pub fn daemon_ports(
                 let mut f = crabitty_plugin_host::platform::PlatformFactory::daemon(
                     dirs.clone(),
                     &dirs.state,
-                );
+                )
+                .with_run(cfg.info.epoch);
                 if let Some(c) = &o.plugin_compiler {
                     f = f.with_compiler(c.clone());
                 }

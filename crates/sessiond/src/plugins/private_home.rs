@@ -49,6 +49,9 @@ impl PrivateHomeFactory {
     pub fn host(&self, config: &PluginsConfig) -> PluginHost {
         let mut options = HostOptions::new(self.layout.clone(), config.plugins.clone()).headless();
         options.services = self.services();
+        if let Some(run) = self.inner.run() {
+            options.run = run;
+        }
         PluginHost::new(options)
     }
 }

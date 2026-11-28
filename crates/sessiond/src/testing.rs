@@ -895,6 +895,7 @@ impl TestDaemon {
         let port = Arc::new(TestPort {
             tx: Mutex::new(tx),
             closed: AtomicBool::new(false),
+            routes: Mutex::new(None),
         });
         let id = self.handle.next_conn_id();
         self.handle.register(
@@ -988,9 +989,14 @@ pub enum TestEvent {
 struct TestPort {
     tx: Mutex<Sender<TestEvent>>,
     closed: AtomicBool,
+    /// The input routes the actor gave this connection.
+    routes: Mutex<Option<crate::conn::Routes>>,
 }
 
 impl ConnPort for TestPort {
+    fn set_routes(&self, r: crate::conn::Routes) {
+        *lock(&self.routes) = Some(r);
+    }
     fn send(&self, m: Message) -> bool {
         !self.closed.load(Ordering::Acquire) && lock(&self.tx).send(TestEvent::Msg(m)).is_ok()
     }
@@ -1035,6 +1041,22 @@ impl TestConn {
         self.h.note_input(self.id);
         p.write(bytes.to_vec());
         Ok(())
+    }
+
+    /// Input for a pane through the sink the actor routed to this
+    /// connection, as a connection's reader writes it; `false` when it has
+    /// none for the pane (not attached, read-only, another session).
+    pub fn type_in(&self, pane: PaneId, bytes: &[u8]) -> bool {
+        let sink = lock(&self.port.routes)
+            .as_ref()
+            .and_then(|r| r.panes.get(&pane).cloned());
+        match sink {
+            Some(s) => {
+                s.write(bytes.to_vec());
+                true
+            }
+            None => false,
+        }
     }
 
     /// The next event, waiting at most `timeout`.

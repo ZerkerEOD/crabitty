@@ -640,7 +640,7 @@ impl Actor {
     /// name of a peer from another account (from the owner's list), or the
     /// name the owner gave a paired device in the registry; cleaned and at
     /// most [`crabitty_session_proto::control::WHO_MAX`] bytes.
-    fn control_who(&self, p: &crabitty_session_transport::PeerInfo) -> Option<String> {
+    pub(super) fn control_who(&self, p: &crabitty_session_transport::PeerInfo) -> Option<String> {
         let raw = match p.kind {
             PeerKind::Shared => p.account.clone(),
             PeerKind::Tls | PeerKind::Broker => {

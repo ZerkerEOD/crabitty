@@ -6,7 +6,7 @@
 //! the same marks as a shell gets the same records. Nothing in this file
 //! decides a right, runs a record's text or opens a record's folder.
 
-use std::sync::OnceLock;
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Instant, SystemTime};
 
 use crabitty_core::layout::{TabId as CoreTab, WindowId};
@@ -19,6 +19,9 @@ use crabitty_vt_core::grid::{PromptKind, RowId};
 use super::{Actor, core_pane, now_ms};
 use crate::commands::{self, Clock, Outcome, rows};
 use crate::msg::ConnId;
+use crabitty_core::events::{CommandFacts, EndState};
+use crabitty_core::instance::{MAX_FACT, MAX_HOST, clean_fact};
+use crabitty_core::plugins::{CaptureEvent, CommandElevated, CommandStart};
 
 /// What the actor keeps for the command records of one pane.
 #[derive(Clone, Debug, Default)]
@@ -34,6 +37,58 @@ pub(super) struct PaneRecords {
     input: Option<Instant>,
     /// When the output of the running command started (C).
     output: Option<Instant>,
+    /// The running command as plugins see it (capture `begin` to `end`).
+    running: Option<Box<crabitty_core::events::RunningCommand>>,
+    /// Who wrote to the pane since the last command ended.
+    pub(super) typed_by: Arc<TypedBy>,
+    /// Who had written when the running command started.
+    typed_at_start: Vec<String>,
+}
+
+/// What the start of a command found: its line, its folder, the host the
+/// shell reported and the pane's size.
+type OpenedFacts = (
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    crabitty_vt_core::grid::Size,
+);
+
+/// Most clients named in one command's `typed_by`.
+pub const TYPED_BY_MAX: usize = 8;
+/// Longest client name in `typed_by`, in bytes.
+pub const TYPED_LABEL_MAX: usize = 64;
+
+/// The clients that wrote to one pane since its last command ended, in
+/// the order they first wrote. Noted where the bytes go (a connection's
+/// reader thread, the actor's control and plugin writes): one lock and a
+/// comparison per write.
+#[derive(Debug, Default)]
+pub(crate) struct TypedBy(Mutex<Vec<Arc<str>>>);
+
+impl TypedBy {
+    /// `label` wrote to the pane.
+    pub(crate) fn note(&self, label: &Arc<str>) {
+        let mut v = self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if v.len() < TYPED_BY_MAX && !v.iter().any(|l| l == label) {
+            v.push(Arc::clone(label));
+        }
+    }
+
+    /// Who wrote, and forget them.
+    pub(crate) fn take(&self) -> Vec<String> {
+        let mut v = self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        std::mem::take(&mut *v)
+            .iter()
+            .map(|l| l.to_string())
+            .collect()
+    }
 }
 
 /// The two clocks of now.
@@ -133,10 +188,227 @@ impl Actor {
                 r.and_then(|r| r.command.clone()),
             )
         });
+        let opened = (kind == PromptKind::OutputStart)
+            .then(|| {
+                let r = rec.ring.newest()?;
+                let pane = h.pane();
+                let t = pane.lock();
+                let host = t.working_directory().and_then(|w| w.host.clone());
+                Some((r.command.clone(), r.cwd.clone(), host, t.size()))
+            })
+            .flatten();
         self.record_events(p, out);
-        if let Some((cwd, command)) = finished {
+        let logged = self.record_capture(sid, p, kind, exit_code, now, opened);
+        if let Some((cwd, command)) = finished.filter(|_| !logged) {
             self.record_logged(sid, p, times, now, exit_code, cwd, command);
         }
+    }
+
+    /// The running command of pane `p` for plugins (plugins spec 24): a
+    /// start opens it (`begin`, and `requested` when the line asks for
+    /// another user) and closes the one before as `superseded`, as a
+    /// prompt start does; an end mark closes it as `finished`. Returns
+    /// whether that end went into the 1.0 command log here (with its
+    /// facts), so `record_logged` does not log it again.
+    fn record_capture(
+        &mut self,
+        sid: SessionId,
+        p: PaneId,
+        kind: PromptKind,
+        exit_code: Option<i32>,
+        now: Instant,
+        opened: Option<OpenedFacts>,
+    ) -> bool {
+        let Some(host) = self.ports.host.clone() else {
+            return false;
+        };
+        let Some(st) = self.panes.get_mut(&p) else {
+            return false;
+        };
+        let rec = &mut st.records;
+        let mut events = Vec::new();
+        let mut logged = false;
+        let ended = match kind {
+            PromptKind::PromptStart | PromptKind::OutputStart => {
+                rec.running.take().map(|r| (r, EndState::Superseded))
+            }
+            PromptKind::CommandEnd => rec.running.take().map(|r| (r, EndState::Finished)),
+            PromptKind::CommandStart => None,
+        };
+        if let Some((r, state)) = ended {
+            let typed = std::mem::take(&mut rec.typed_at_start);
+            let record = r.close(state, exit_code, now, typed);
+            // What was typed while it ran is no one's start.
+            rec.typed_by.take();
+            if state == EndState::Finished {
+                host.command_finished(record.clone());
+                logged = true;
+            }
+            events.push(CaptureEvent::End(Box::new(record)));
+        }
+        let session = self.sessions.get(&sid);
+        let tab = session.and_then(|s| s.layout.tab_of(core_pane(p)));
+        if let (Some((command, cwd, reported, size)), Some(tab)) = (opened, tab) {
+            let tab_title = session
+                .and_then(|s| s.layout.tab(tab))
+                .and_then(|t| t.name())
+                .filter(|n| !n.trim().is_empty())
+                .map(str::to_owned)
+                .or_else(|| (!st.title.is_empty()).then(|| st.title.clone()));
+            let log = host.command_log();
+            let facts = CommandFacts {
+                capture: log.next_capture(),
+                cmd: log.next_cmd(core_pane(p)),
+                host: reported.as_deref().and_then(|h| clean_fact(h, MAX_HOST)),
+                profile: st
+                    .launch
+                    .profile
+                    .as_deref()
+                    .and_then(|x| clean_fact(x, MAX_FACT)),
+                session: Some(sid.0),
+                session_name: session.and_then(|s| clean_fact(&s.name, MAX_FACT)),
+                window_title: None,
+                tab_title: tab_title.as_deref().and_then(|t| clean_fact(t, MAX_FACT)),
+                user: crabitty_core::elevation::local_account(),
+                cols: size.cols,
+                rows: size.rows,
+            };
+            let start = CommandStart {
+                window: WindowId(sid.0),
+                tab: CoreTab(tab.0),
+                pane: core_pane(p),
+                command_line: command,
+                cwd,
+                started_at: SystemTime::now(),
+                facts,
+            };
+            let (elevation, requested) =
+                crabitty_core::elevation::Sampler::new(now, start.command_line.as_deref());
+            events.push(CaptureEvent::Begin(Box::new(start.clone())));
+            if let Some(m) = requested {
+                events.push(CaptureEvent::Elevated(CommandElevated {
+                    capture: start.facts.capture,
+                    pane: start.pane,
+                    how: m.how,
+                    by: m.by,
+                }));
+            }
+            rec.typed_at_start = rec.typed_by.take();
+            rec.running = Some(Box::new(crabitty_core::events::RunningCommand {
+                start,
+                input_started: rec.input,
+                output_started: now,
+                elevation,
+            }));
+        }
+        for e in events {
+            host.capture(e);
+        }
+        if kind == PromptKind::OutputStart {
+            self.elevation_look(p, now);
+        }
+        logged
+    }
+
+    /// One look for elevated rights at pane `p`'s running command when one
+    /// is due (plugins spec 24.3); a stronger mark is told as `elevated`.
+    /// Only while a plugin listens to commands.
+    fn elevation_look(&mut self, p: PaneId, now: Instant) {
+        let Some(host) = self.ports.host.clone() else {
+            return;
+        };
+        let pid = self.h.panes().get(p).and_then(|h| h.pid());
+        let Some(r) = self
+            .panes
+            .get_mut(&p)
+            .and_then(|st| st.records.running.as_mut())
+        else {
+            return;
+        };
+        if r.elevation.due().is_none_or(|d| d > now) {
+            return;
+        }
+        let Some(pid) = pid.filter(|_| host.listening()) else {
+            r.elevation.stop();
+            return;
+        };
+        if let Some(m) = r.elevation.record(crabitty_core::elevation::look_pane(pid)) {
+            host.capture(CaptureEvent::Elevated(CommandElevated {
+                capture: r.start.facts.capture,
+                pane: r.start.pane,
+                how: m.how,
+                by: m.by,
+            }));
+        }
+    }
+
+    /// When the next look for elevated rights is due (`next_deadline`).
+    pub(super) fn elevation_deadline(&self) -> Option<Instant> {
+        self.panes
+            .values()
+            .filter_map(|st| st.records.running.as_ref()?.elevation.due())
+            .min()
+    }
+
+    /// The looks for elevated rights that are due (`timers`).
+    pub(super) fn elevation_timers(&mut self, now: Instant) {
+        let due: Vec<PaneId> = self
+            .panes
+            .iter()
+            .filter(|(_, st)| {
+                st.records
+                    .running
+                    .as_ref()
+                    .and_then(|r| r.elevation.due())
+                    .is_some_and(|d| d <= now)
+            })
+            .map(|(p, _)| *p)
+            .collect();
+        for p in due {
+            self.elevation_look(p, now);
+        }
+    }
+
+    /// Who a connection is in `typed_by`: `local`, `ssh`,
+    /// `shared:<account>` or `device:<name>` (the owner's name for the
+    /// device, else the first 16 digits of its key id); cleaned and cut.
+    pub(super) fn typed_label(&self, peer: &crabitty_session_transport::PeerInfo) -> Arc<str> {
+        use crabitty_session_transport::PeerKind;
+        let who = || self.control_who(peer);
+        let label = match peer.kind {
+            PeerKind::Local => "local".to_owned(),
+            PeerKind::Ssh => "ssh".to_owned(),
+            PeerKind::Shared => format!(
+                "shared:{}",
+                who()
+                    .or_else(|| peer.uid.map(|u| u.to_string()))
+                    .unwrap_or_default()
+            ),
+            PeerKind::Tls | PeerKind::Broker => format!(
+                "device:{}",
+                who()
+                    .or_else(|| peer
+                        .device
+                        .as_ref()
+                        .map(|d| d.key_id.chars().take(16).collect()))
+                    .unwrap_or_default()
+            ),
+        };
+        Arc::from(text::sanitize(&label, TYPED_LABEL_MAX).as_str())
+    }
+
+    /// `label` wrote to pane `p` (a control or plugin write).
+    pub(super) fn note_typed(&self, p: PaneId, label: &str) {
+        if let Some(st) = self.panes.get(&p) {
+            st.records.typed_by.note(&Arc::from(label));
+        }
+    }
+
+    /// Pane `p`'s note of who writes to it (an attached client's input).
+    pub(super) fn typed_by_of(&self, p: PaneId) -> Option<Arc<TypedBy>> {
+        self.panes
+            .get(&p)
+            .map(|st| Arc::clone(&st.records.typed_by))
     }
 
     /// The quiet events of one mark, to the bus.
@@ -182,6 +454,8 @@ impl Actor {
             exit_code,
             cwd,
             command,
+            facts: crabitty_core::events::CommandFacts::default(),
+            outcome: crabitty_core::events::CommandOutcome::default(),
         });
     }
 
@@ -209,7 +483,16 @@ impl Actor {
             let mut t = pane.lock();
             rows::exited(&mut st.records.ring, &mut t, at)
         };
+        // Plugins: a command still running ends with its pane.
+        let ended = st.records.running.take().map(|r| {
+            let typed = std::mem::take(&mut st.records.typed_at_start);
+            st.records.typed_by.take();
+            r.close(EndState::PaneExited, None, Instant::now(), typed)
+        });
         self.record_events(p, out);
+        if let (Some(record), Some(host)) = (ended, &self.ports.host) {
+            host.capture(CaptureEvent::End(Box::new(record)));
+        }
     }
 
     /// Pane `p` reported a folder: notes whether the report named another

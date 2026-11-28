@@ -241,6 +241,7 @@ fn the_host_starts_lazily() {
         command_line: None,
         cwd: None,
         started_at: std::time::SystemTime::UNIX_EPOCH,
+        facts: Default::default(),
     });
     p.serve(&Clients::default());
     assert!(!p.is_started(), "nothing that needs a plugin happened");
@@ -733,6 +734,8 @@ fn a_finished_command_goes_to_the_command_log_and_starts_nothing() {
         exit_code: Some(3),
         cwd: Some("/srv/app".into()),
         command: Some("make".into()),
+        facts: Default::default(),
+        outcome: Default::default(),
     };
     // Nobody reads the log: the record is counted, not kept.
     p.command_finished(record.clone());

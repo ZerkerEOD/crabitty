@@ -516,6 +516,11 @@ impl Actor {
         };
         let written = u32::try_from(built.out.len()).unwrap_or(u32::MAX);
         h.write(built.out);
+        // Who typed (`typed_by` of the next command record).
+        if let Some(port) = self.ctl.open.get(&id).and_then(|a| self.h.port(a.conn)) {
+            let label = self.typed_label(&port.peer);
+            self.note_typed(w.pane, &label);
+        }
         if let Some(att) = self.ctl.open.get_mut(&id) {
             att.writes = att.writes.saturating_add(1);
             att.last_write_ms = Some(now_ms());
