@@ -931,7 +931,7 @@ impl ChainIndex {
         f.seek(SeekFrom::Start(HEADER as u64 + from * ROW as u64))?;
         let mut b = vec![0u8; ((to - from) as usize) * ROW];
         f.read_exact(&mut b)?;
-        out.extend(b.chunks_exact(ROW).map(IRow::from_bytes));
+        out.extend(b.as_chunks::<ROW>().0.iter().map(|c| IRow::from_bytes(c)));
         Ok(())
     }
 

@@ -1147,7 +1147,7 @@ impl Engine {
                 break;
             }
             looked += 1;
-            if looked % 64 == 0 && Instant::now() >= deadline {
+            if looked.is_multiple_of(64) && Instant::now() >= deadline {
                 break;
             }
             // The chain whose next row is the newest.
@@ -1216,22 +1216,20 @@ impl Engine {
                     }
                 }
             }
-            if take {
-                if let Some((rec, _)) = self.record(&s.name, &r)? {
-                    let mut row = Row::from_record(Self::row_id(&s.name, &r), &rec, running);
-                    row.excerpt = excerpt;
-                    let cost = if budget == usize::MAX {
-                        0
-                    } else {
-                        crate::proto::row_size(&row)
-                    };
-                    if !rows.is_empty() && used.saturating_add(cost) > budget {
-                        // The page is full; this row starts the next one.
-                        break;
-                    }
-                    used += cost;
-                    rows.push(row);
+            if take && let Some((rec, _)) = self.record(&s.name, &r)? {
+                let mut row = Row::from_record(Self::row_id(&s.name, &r), &rec, running);
+                row.excerpt = excerpt;
+                let cost = if budget == usize::MAX {
+                    0
+                } else {
+                    crate::proto::row_size(&row)
+                };
+                if !rows.is_empty() && used.saturating_add(cost) > budget {
+                    // The page is full; this row starts the next one.
+                    break;
                 }
+                used += cost;
+                rows.push(row);
             }
             s.buf.pop();
             s.took = Some(r.pos());

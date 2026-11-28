@@ -1501,10 +1501,7 @@ impl Server {
     pub fn flush(&mut self, io: &mut dyn ServerIo) {
         let chans: Vec<u64> = self.chans.keys().copied().collect();
         for chan in chans {
-            loop {
-                let Some(c) = self.chans.get_mut(&chan) else {
-                    break;
-                };
+            while let Some(c) = self.chans.get_mut(&chan) {
                 let Some((id, m)) = c.outbox.front().cloned() else {
                     break;
                 };

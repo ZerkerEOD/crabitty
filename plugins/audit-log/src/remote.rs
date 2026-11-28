@@ -935,15 +935,16 @@ impl QueryApi {
                 p.panes
                     .into_iter()
                     .map(|mut x| {
-                        for s in [
+                        for v in [
                             &mut x.session_name,
                             &mut x.window_title,
                             &mut x.tab_title,
                             &mut x.host,
-                        ] {
-                            if let Some(v) = s {
-                                *v = query::clean(v, crate::index::MAX_FIELD);
-                            }
+                        ]
+                        .into_iter()
+                        .flatten()
+                        {
+                            *v = query::clean(v, crate::index::MAX_FIELD);
                         }
                         x
                     })
