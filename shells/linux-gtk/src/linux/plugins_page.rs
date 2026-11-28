@@ -38,13 +38,16 @@ use gtk4::{gio, glib};
 
 use super::app::App;
 
+/// Builds the rows of a plugin's settings, by plugin id.
+pub(crate) type SettingRows = Rc<dyn Fn(&str) -> Vec<gtk4::Widget>>;
+
 /// What the section needs from the settings window.
 pub(crate) struct Host {
     /// Rebuilds the page (open sections and the scroll place are kept).
     pub(crate) refresh: Rc<dyn Fn()>,
     /// The rows of a plugin's settings, drawn like every other setting
     /// (empty when it declares none).
-    pub(crate) setting_rows: Rc<dyn Fn(&str) -> Vec<gtk4::Widget>>,
+    pub(crate) setting_rows: SettingRows,
     /// The open sections, by key (`settings:<id>`, `log:<id>`), kept by
     /// the window across rebuilds.
     pub(crate) expanded: Rc<RefCell<HashSet<String>>>,

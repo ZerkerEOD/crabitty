@@ -536,7 +536,7 @@ impl Inner {
             }
         });
         let weak = Rc::downgrade(self);
-        let setting_rows: Rc<dyn Fn(&str) -> Vec<gtk4::Widget>> = Rc::new(move |id| {
+        let setting_rows: plugins_page::SettingRows = Rc::new(move |id| {
             let Some(inner) = weak.upgrade() else {
                 return Vec::new();
             };
