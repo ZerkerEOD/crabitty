@@ -348,6 +348,10 @@ pub struct ExtState {
     pub no_bus_export: AtomicBool,
     /// The plugin does not export `terminal2-guest`.
     pub no_t2_export: AtomicBool,
+    /// API 1.3 capture events waiting for `capture-guest.on-capture-events`.
+    pub capture: Mutex<EventQueue<crabitty_plugin_rpc::capture::CaptureEvent>>,
+    /// The plugin does not export `capture-guest` (stop queueing).
+    pub no_capture_export: AtomicBool,
     /// Windows (API 1.2): rate limits, the windows the plugin opened, and
     /// its window events.
     pub windows: crate::window_calls::PluginWindows,
@@ -367,6 +371,8 @@ impl Default for ExtState {
             net_call: Arc::default(),
             no_bus_export: AtomicBool::new(false),
             no_t2_export: AtomicBool::new(false),
+            capture: Mutex::new(EventQueue::default()),
+            no_capture_export: AtomicBool::new(false),
             windows: crate::window_calls::PluginWindows::default(),
         }
     }
@@ -401,6 +407,16 @@ impl ExtState {
             _ => 48,
         };
         lock(&self.t2_events).push_kind(e, size, kind);
+    }
+
+    /// Queues an API 1.3 capture event (dropped and counted when full;
+    /// the count is told as a `commands` loss at the next delivery).
+    pub fn push_capture(&self, e: crabitty_plugin_rpc::capture::CaptureEvent) {
+        if self.no_capture_export.load(Ordering::Acquire) {
+            return;
+        }
+        let size = crate::guest_ext::capture_size(&e);
+        lock(&self.capture).push(e, size);
     }
 
     /// Reports a loss of 1.0 kinds (`kinds` bits of `events.kinds`) in

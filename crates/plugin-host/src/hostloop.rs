@@ -912,6 +912,7 @@ impl HostLoop {
             lock(&sh.timers).clear();
             *lock(&sh.subscription) = Default::default();
             lock(&sh.events).clear();
+            lock(&sh.ext.capture).clear();
         }
         let s = &mut self.slots[i];
         s.status.clear();
@@ -1120,6 +1121,7 @@ impl HostLoop {
             lock(&sh.timers).clear();
             *lock(&sh.subscription) = Default::default();
             lock(&sh.events).clear();
+            lock(&sh.ext.capture).clear();
             self.remote.teardown_instance(&self.env, id, &sh);
         }
         let syncs = std::mem::take(&mut s.syncs);
@@ -1503,6 +1505,9 @@ impl HostLoop {
         if !self.commands_attached {
             return;
         }
+        // API 1.3 `begin`, `elevated`, `end` (`remote_loop::deliver_capture`).
+        let capture = self.commands.drain_capture();
+        self.deliver_capture(capture);
         let events = self.commands.drain();
         if events.is_empty() {
             return;

@@ -644,6 +644,7 @@ impl Actor {
                 .and_then(|s| s.cwd.as_ref())
                 .map(|c| c.to_string_lossy().into_owned()),
             started_at: SystemTime::now(),
+            facts: crabitty_core::events::CommandFacts::default(),
         });
     }
 

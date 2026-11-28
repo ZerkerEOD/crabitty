@@ -96,6 +96,10 @@ pub struct HostOptions {
     pub services: HostServices,
     /// GUI or session daemon.
     pub mode: HostMode,
+    /// The process run plugins are told (`capture.run-info`): the
+    /// process's own ([`crabitty_core::instance::process_run`]) by default;
+    /// the session daemon gives its epoch, which a live upgrade keeps.
+    pub run: u64,
 }
 
 impl HostOptions {
@@ -108,6 +112,7 @@ impl HostOptions {
             config,
             services: HostServices::default(),
             mode: HostMode::Gui,
+            run: crabitty_core::instance::process_run(),
         }
     }
 
@@ -251,6 +256,7 @@ impl PluginBridge for PluginHost {
             self.options.layout.clone(),
         );
         env.mode = self.options.mode;
+        env.run = self.options.run;
         env.remote = self.remote.clone();
         let env = Arc::new(env);
         let cfg = LoopConfig {

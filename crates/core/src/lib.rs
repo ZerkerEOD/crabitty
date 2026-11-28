@@ -56,6 +56,7 @@ pub mod cache;
 pub mod chrome;
 #[cfg(feature = "desktop")]
 pub mod devices_ui;
+pub mod elevation;
 pub mod env;
 mod error;
 mod host;
@@ -140,7 +141,10 @@ pub use window::{
 /// The in-process event list of finished commands (daily-driver spec
 /// section 20: the audit seam Phase 4 subscribes to).
 pub mod events {
-    pub use crate::instance::{CommandEvent, CommandLog, CommandRecord, MAX_COMMAND_EVENTS};
+    pub use crate::instance::{
+        CaptureDrain, CommandEvent, CommandFacts, CommandLog, CommandOutcome, CommandRecord,
+        EndState, MAX_COMMAND_EVENTS, RunningCommand,
+    };
 }
 
 /// Re-exported so shells depend on one crate for the renderer types they

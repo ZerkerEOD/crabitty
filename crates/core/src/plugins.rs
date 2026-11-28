@@ -414,6 +414,38 @@ pub struct CommandStart {
     pub cwd: Option<String>,
     /// Wall clock at C.
     pub started_at: std::time::SystemTime,
+    /// Who and where (API 1.3 capture `begin`).
+    pub facts: crate::instance::CommandFacts,
+}
+
+/// A command was seen running with other rights (API 1.3 capture
+/// `elevated`). A claim from the system's process table: logged and shown
+/// only.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CommandElevated {
+    /// The command ([`crate::instance::CommandFacts::capture`]).
+    pub capture: u64,
+    /// Its pane.
+    pub pane: PaneId,
+    /// `root`, `user:<name>`, `requested` or `root-shell`.
+    pub how: String,
+    /// The program that changed the user, when known.
+    pub by: Option<String>,
+}
+
+/// One capture event of a command (API 1.3 `capture-guest`), queued in
+/// the process's command log ([`crate::events::CommandLog::push_capture`])
+/// in the order they happened. The host turns them into
+/// `on-capture-events` for plugins that hold `terminal.commands`. Output
+/// bytes are not among them yet.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum CaptureEvent {
+    /// A command started (its capture id is in `facts`).
+    Begin(Box<CommandStart>),
+    /// It was seen running with other rights (each stronger mark once).
+    Elevated(CommandElevated),
+    /// It ended: finished, superseded or with its pane.
+    End(Box<crate::instance::CommandRecord>),
 }
 
 /// A session as plugins see it (`sessions.session-info`).

@@ -106,8 +106,8 @@ record command-end {
     finished: timestamp-ms,
     /// Every byte the command wrote, kept or not.
     total-bytes: u64,
-    /// Which clients sent input to the pane before the command started
-    /// (session daemon only).
+    /// Which clients sent input to the pane since the command before
+    /// this one started, until this one ended (session daemon only).
     typed-by: list<string>,
 }
 ```

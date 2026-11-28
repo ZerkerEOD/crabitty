@@ -381,6 +381,20 @@ impl Guest for ServiceGuest {
         self.unit("on-terminal-events", r).map(|()| had)
     }
 
+    fn on_capture_events(
+        &mut self,
+        batch: &[crabitty_plugin_rpc::capture::CaptureEvent],
+    ) -> Result<bool, Failure> {
+        let r = self.call(
+            crabitty_plugin_rpc::capture::names::ON_CAPTURE_EVENTS,
+            "on-capture-events",
+            &(batch.to_vec(),).to_bytes(),
+            SERVICE_CALL_TIMEOUT,
+        )?;
+        let had = r.is_some();
+        self.unit("on-capture-events", r).map(|()| had)
+    }
+
     fn notify_validate(
         &mut self,
         kind: &str,

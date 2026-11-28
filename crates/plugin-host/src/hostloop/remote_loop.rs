@@ -17,6 +17,7 @@ use crabitty_core::plugins::{
 };
 use crabitty_plugin_api::Manifest;
 use crabitty_plugin_api::manifest::{ActivationEvent, ChannelReadOnly, MAX_HOOK_TIMEOUT_S};
+use crabitty_plugin_rpc::capture as rc;
 use crabitty_plugin_rpc::remote as rr;
 
 use super::{HostLoop, HostMsg, SlotState};
@@ -316,6 +317,78 @@ impl NotifyKinds for HostNotify {
 
 fn clip_line(s: &str, max: usize) -> String {
     crabitty_core::plugins::clip_to(s, max)
+}
+
+fn ms(t: std::time::SystemTime) -> u64 {
+    t.duration_since(std::time::SystemTime::UNIX_EPOCH)
+        .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
+}
+
+/// A capture event of the core on the wire of `capture-guest`, with its
+/// pane: the run from the host, the command line and folder cut to
+/// 4 KiB, no bytes counted yet.
+pub(crate) fn capture_of(
+    e: &crabitty_core::plugins::CaptureEvent,
+    run: &str,
+) -> (u64, rc::CaptureEvent) {
+    use crabitty_core::events::EndState;
+    use crabitty_core::plugins::CaptureEvent as C;
+    match e {
+        C::Begin(c) => {
+            let f = &c.facts;
+            (
+                c.pane.0,
+                rc::CaptureEvent::Begin(Box::new(rc::CommandBegin {
+                    capture: f.capture,
+                    run: run.to_owned(),
+                    pane: c.pane.0,
+                    tab: c.tab.0,
+                    window: c.window.0,
+                    cmd: f.cmd,
+                    session: f.session,
+                    session_name: f.session_name.clone(),
+                    window_title: f.window_title.clone(),
+                    tab_title: f.tab_title.clone(),
+                    command: c
+                        .command_line
+                        .as_deref()
+                        .map(|l| clip_line(l, MAX_COMMAND_LINE)),
+                    cwd: c.cwd.as_deref().map(|d| clip_line(d, MAX_COMMAND_LINE)),
+                    host: f.host.clone(),
+                    profile: f.profile.clone(),
+                    user: f.user.clone(),
+                    started: ms(c.started_at),
+                    cols: f.cols,
+                    rows: f.rows,
+                })),
+            )
+        }
+        C::Elevated(x) => (
+            x.pane.0,
+            rc::CaptureEvent::Elevated(rc::Elevation {
+                capture: x.capture,
+                pane: x.pane.0,
+                how: x.how.clone(),
+                by: x.by.clone(),
+            }),
+        ),
+        C::End(r) => (
+            r.pane.0,
+            rc::CaptureEvent::End(rc::CommandEnd {
+                capture: r.facts.capture,
+                pane: r.pane.0,
+                state: match r.outcome.state {
+                    EndState::Finished => rc::EndState::Finished,
+                    EndState::Superseded => rc::EndState::Superseded,
+                    EndState::PaneExited => rc::EndState::PaneExited,
+                },
+                exit: r.exit_code,
+                finished: ms(r.finished_at),
+                total_bytes: 0,
+                typed_by: r.outcome.typed_by.clone(),
+            }),
+        ),
+    }
 }
 
 impl HostLoop {
@@ -720,6 +793,51 @@ impl HostLoop {
                 }),
                 rr::Kinds2::COMMAND_STARTED,
             );
+            sh.nudge();
+        }
+    }
+
+    // ------------------------------------------------ capture (API 1.3)
+
+    /// The capture events the command log held (`begin`, `elevated`,
+    /// `end`), to each current instance that holds `terminal.commands`,
+    /// listens to `commands` for the pane and has the `capture-guest`
+    /// export; what the log dropped is a `commands` loss for them.
+    pub(super) fn deliver_capture(&mut self, drain: crabitty_core::events::CaptureDrain) {
+        if drain.events.is_empty() && drain.lost == 0 {
+            return;
+        }
+        let run = crabitty_core::instance::run_text(self.env.run);
+        let events: Vec<(u64, rc::CaptureEvent)> =
+            drain.events.iter().map(|e| capture_of(e, &run)).collect();
+        let cmd = bit(Kinds::COMMANDS);
+        for s in &self.slots {
+            let Some(sh) = &s.shared else { continue };
+            // An instance being replaced gets nothing more.
+            if sh.generation != s.generation {
+                continue;
+            }
+            let granted = matches!(
+                sh.grants
+                    .check(&crabitty_plugin_api::Capability::TerminalCommands),
+                crate::caps::Check::Granted
+            );
+            let sub = lock(&sh.subscription).clone();
+            if !granted || sub.kinds & cmd == 0 {
+                continue;
+            }
+            if drain.lost > 0 {
+                if sh.ext.detailed_loss() {
+                    sh.ext.push_loss(cmd, drain.lost, rr::LossReason::QueueFull);
+                } else {
+                    lock(&sh.events).add_lost(drain.lost, cmd);
+                }
+            }
+            for (pane, e) in &events {
+                if sub.wants(cmd, Some(*pane)) {
+                    sh.ext.push_capture(e.clone());
+                }
+            }
             sh.nudge();
         }
     }
@@ -1446,6 +1564,7 @@ mod tests {
             command_line: Some("x".repeat(10_000)),
             cwd: Some("/tmp".into()),
             started_at: std::time::SystemTime::UNIX_EPOCH + Duration::from_secs(1),
+            facts: Default::default(),
         };
         h.command_started(start(8));
         assert!(lock(&a.ext.t2_events).is_empty());
@@ -1556,5 +1675,192 @@ mod tests {
             },
         );
         assert!(rx.try_recv().unwrap().is_err());
+    }
+
+    // ------------------------------------------------ capture (API 1.3)
+
+    fn subscribe_commands(sh: &PluginShared) {
+        *lock(&sh.subscription) = crate::env::Subscription {
+            kinds: bit(Kinds::COMMANDS),
+            panes: None,
+        };
+    }
+
+    /// A command's `begin` and `end` as the core queues them.
+    fn begin_end(pane: u64, capture: u64) -> crabitty_core::events::CaptureDrain {
+        use crabitty_core::events::{CommandFacts, CommandOutcome, CommandRecord, EndState};
+        use crabitty_core::plugins::{CaptureEvent, CommandElevated};
+        let facts = CommandFacts {
+            capture,
+            cmd: 1,
+            host: Some("web1".into()),
+            session: Some(4),
+            session_name: Some("build".into()),
+            user: Some("me".into()),
+            cols: 80,
+            rows: 24,
+            ..CommandFacts::default()
+        };
+        let start = CommandStart {
+            window: WindowId(4),
+            tab: TabId(2),
+            pane: PaneId(pane),
+            command_line: Some("x".repeat(10_000)),
+            cwd: Some("/srv".into()),
+            started_at: std::time::SystemTime::UNIX_EPOCH + Duration::from_secs(2),
+            facts: facts.clone(),
+        };
+        let now = Instant::now();
+        let end = CommandRecord {
+            window: WindowId(4),
+            tab: TabId(2),
+            pane: PaneId(pane),
+            input_started: None,
+            output_started: Some(now),
+            finished: now,
+            duration: Some(Duration::ZERO),
+            finished_at: std::time::SystemTime::UNIX_EPOCH + Duration::from_secs(3),
+            exit_code: Some(1),
+            cwd: Some("/srv".into()),
+            command: Some("make".into()),
+            facts,
+            outcome: CommandOutcome {
+                state: EndState::Superseded,
+                typed_by: vec!["local".into(), "ssh".into()],
+                ..CommandOutcome::default()
+            },
+        };
+        crabitty_core::events::CaptureDrain {
+            events: vec![
+                CaptureEvent::Begin(Box::new(start)),
+                CaptureEvent::Elevated(CommandElevated {
+                    capture,
+                    pane: PaneId(pane),
+                    how: "root".into(),
+                    by: Some("sudo".into()),
+                }),
+                CaptureEvent::End(Box::new(end)),
+            ],
+            lost: 0,
+        }
+    }
+
+    fn queued_capture(sh: &PluginShared) -> Vec<rc::CaptureEvent> {
+        lock(&sh.ext.capture)
+            .take_batch()
+            .map(|b| b.events)
+            .unwrap_or_default()
+    }
+
+    #[test]
+    fn capture_guest_begin_end_need_terminal_commands() {
+        let (mut h, _rx) = host(HostMode::Headless, Arc::default());
+        h.env = {
+            let mut env = HostEnv::new(
+                Arc::new(RequestQueue::default()),
+                Arc::new(Panes::default()),
+                HostServices::default(),
+                std::sync::mpsc::channel().0,
+                h.env.layout.clone(),
+            );
+            env.run = 0xfeed;
+            env.mode = HostMode::Headless;
+            Arc::new(env)
+        };
+        h.add_entry(entry(manifest(
+            "dev.example.a",
+            "\"daemon\"",
+            &["terminal.commands"],
+            "",
+        )));
+        h.add_entry(entry(manifest("dev.example.b", "\"daemon\"", &[], "")));
+        h.add_entry(entry(manifest(
+            "dev.example.c",
+            "\"daemon\"",
+            &["terminal.commands"],
+            "",
+        )));
+        h.check_availability();
+        let a = instance(&mut h, "dev.example.a");
+        let b = instance(&mut h, "dev.example.b");
+        let c = instance(&mut h, "dev.example.c");
+        subscribe_commands(&a);
+        // Without the capability, even with a subscription: nothing.
+        subscribe_commands(&b);
+        // With it, but not listening to commands: nothing.
+        let _ = &c;
+        h.deliver_capture(begin_end(7, 41));
+        let got = queued_capture(&a);
+        match got.as_slice() {
+            [
+                rc::CaptureEvent::Begin(x),
+                rc::CaptureEvent::Elevated(e),
+                rc::CaptureEvent::End(z),
+            ] => {
+                assert_eq!(x.capture, 41);
+                assert_eq!(x.run, "000000000000feed", "the host's run");
+                assert_eq!((x.pane, x.tab, x.window, x.cmd), (7, 2, 4, 1));
+                assert_eq!(x.command.as_ref().unwrap().len(), MAX_COMMAND_LINE);
+                assert_eq!(x.host.as_deref(), Some("web1"));
+                assert_eq!(x.session, Some(4));
+                assert_eq!(x.session_name.as_deref(), Some("build"));
+                assert_eq!(x.user.as_deref(), Some("me"));
+                assert_eq!(x.started, 2000);
+                assert_eq!((x.cols, x.rows), (80, 24));
+                assert_eq!(e.how, "root");
+                assert_eq!(e.by.as_deref(), Some("sudo"));
+                assert_eq!(z.capture, 41);
+                assert_eq!(z.state, rc::EndState::Superseded);
+                assert_eq!(z.exit, Some(1));
+                assert_eq!(z.finished, 3000);
+                assert_eq!(z.total_bytes, 0);
+                assert_eq!(z.typed_by, ["local", "ssh"]);
+            }
+            other => panic!("{other:?}"),
+        }
+        assert!(queued_capture(&b).is_empty(), "no terminal.commands");
+        assert!(queued_capture(&c).is_empty(), "not listening to commands");
+        // A pane filter applies; the log's own losses are told as a
+        // `commands` loss.
+        *lock(&a.subscription) = crate::env::Subscription {
+            kinds: bit(Kinds::COMMANDS),
+            panes: Some(vec![9]),
+        };
+        let mut d = begin_end(7, 42);
+        d.lost = 3;
+        h.deliver_capture(d);
+        assert!(queued_capture(&a).is_empty());
+        let lost = lock(&a.events).take_batch().unwrap();
+        assert_eq!((lost.lost, lost.lost_kinds), (3, bit(Kinds::COMMANDS)));
+        // A plugin found without the export is not queued for any more.
+        subscribe_commands(&a);
+        a.ext
+            .no_capture_export
+            .store(true, std::sync::atomic::Ordering::Release);
+        h.deliver_capture(begin_end(7, 43));
+        assert!(queued_capture(&a).is_empty());
+    }
+
+    #[test]
+    fn an_old_instance_gets_no_events() {
+        let (mut h, _rx) = host(HostMode::Gui, Arc::default());
+        h.add_entry(entry(manifest(
+            "dev.example.a",
+            "\"gui\"",
+            &["terminal.commands"],
+            "",
+        )));
+        h.check_availability();
+        let a = instance(&mut h, "dev.example.a");
+        subscribe_commands(&a);
+        h.deliver_capture(begin_end(7, 1));
+        assert_eq!(queued_capture(&a).len(), 3, "the current instance");
+        // The slot moves on to the next instance (its files changed): the
+        // instance still stopping is not the current one any more.
+        let i = h.slot_idx("dev.example.a").unwrap();
+        h.slots[i].generation += 1;
+        h.deliver_capture(begin_end(7, 2));
+        assert!(queued_capture(&a).is_empty());
+        assert!(lock(&a.events).take_batch().is_none());
     }
 }

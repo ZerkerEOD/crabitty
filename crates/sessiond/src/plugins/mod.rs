@@ -353,8 +353,20 @@ impl DaemonPlugins {
         self.options.commands.push(record);
     }
 
-    /// The daemon's command log.
-    #[cfg(test)]
+    /// A capture event of a daemon pane's command (API 1.3 `begin`,
+    /// `elevated`, `end`) for plugins that listen to commands; kept by the
+    /// command log only while its reader is attached.
+    pub fn capture(&self, event: crabitty_core::plugins::CaptureEvent) {
+        self.options.commands.push_capture(event);
+    }
+
+    /// Whether a plugin listens to commands now (the looks for elevated
+    /// rights are taken only then).
+    pub fn listening(&self) -> bool {
+        self.options.commands.is_attached()
+    }
+
+    /// The daemon's command log (capture ids and pane counts too).
     pub(crate) fn command_log(&self) -> Arc<crabitty_core::events::CommandLog> {
         Arc::clone(&self.options.commands)
     }

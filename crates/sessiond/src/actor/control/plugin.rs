@@ -306,6 +306,11 @@ impl Actor {
         };
         h.write(built.out.clone());
         self.pane_typed();
+        let label = format!("plugin:{}", w.send.plugin);
+        self.note_typed(
+            w.pane(),
+            &crabitty_session_proto::text::sanitize(&label, 64),
+        );
         if let (Some(t), Some(host)) = (w.send.reply, &self.ports.host) {
             host.text_sent(t, Ok(()));
         }

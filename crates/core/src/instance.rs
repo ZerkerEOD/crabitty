@@ -1349,13 +1349,174 @@ pub struct CommandRecord {
     /// when `C` arrives; `None` without both marks. It may hold secrets:
     /// only plugins granted `terminal.commands` ever see it.
     pub command: Option<String>,
+    /// Who and where, as known when it started (all empty for a `D`
+    /// without a start).
+    pub facts: CommandFacts,
+    /// How it ended, with the strongest elevated mark seen.
+    pub outcome: CommandOutcome,
 }
 
 /// Longest command line kept in a [`CommandRecord`] (plugins spec 6.5).
 pub const MAX_COMMAND_LINE: usize = 4096;
 
+/// Longest host name kept in [`CommandFacts::host`], in bytes.
+pub const MAX_HOST: usize = 255;
+
+/// Longest title or profile name kept in [`CommandFacts`], in bytes.
+pub const MAX_FACT: usize = 256;
+
+/// Who and where a command ran, as known when it started (the audit
+/// log's `begin` fields). Program-side text (host, titles) is cleaned
+/// and bounded; all of it is a claim, only ever logged and shown.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct CommandFacts {
+    /// Names the command in its capture events; unique in the process
+    /// run ([`CommandLog::next_capture`]). 0: not captured.
+    pub capture: u64,
+    /// The pane's command count in this run, from 1.
+    pub cmd: u64,
+    /// The host the shell reported (the host part of its OSC 7 report).
+    pub host: Option<String>,
+    /// The pane's profile.
+    pub profile: Option<String>,
+    /// The session (daemon panes).
+    pub session: Option<u64>,
+    /// Its name (daemon panes).
+    pub session_name: Option<String>,
+    /// The window's title when the command started.
+    pub window_title: Option<String>,
+    /// The tab's title when the command started.
+    pub tab_title: Option<String>,
+    /// The local account that owns the pane (the process's account).
+    pub user: Option<String>,
+    /// The pane's size at the start.
+    pub cols: u16,
+    /// See `cols`.
+    pub rows: u16,
+}
+
+/// How a command's record closed (session-control spec 2.3).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum EndState {
+    /// The shell's end mark.
+    #[default]
+    Finished,
+    /// A new prompt or a new command started without an end mark.
+    Superseded,
+    /// The pane's program ended first.
+    PaneExited,
+}
+
+impl EndState {
+    /// The name the audit log writes.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Finished => "finished",
+            Self::Superseded => "superseded",
+            Self::PaneExited => "pane-exited",
+        }
+    }
+}
+
+/// How a command ended, beyond its exit status.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct CommandOutcome {
+    /// Why its record closed.
+    pub state: EndState,
+    /// The strongest elevated mark seen (`root`, `user:<name>`,
+    /// `requested`, `root-shell`).
+    pub elevated: Option<String>,
+    /// The program that changed the user, when seen.
+    pub elevated_by: Option<String>,
+    /// Which clients typed into the pane before it started (the session
+    /// daemon only; at most 8).
+    pub typed_by: Vec<String>,
+}
+
+/// Cleans and bounds a fact (control characters removed, cut on a
+/// character boundary); `None` when nothing is left.
+pub fn clean_fact(s: &str, max: usize) -> Option<String> {
+    crate::elevation::clean(s, max)
+}
+
+/// This process's run: 64 random bits, made once (the session daemon
+/// gives its plugin host its daemon epoch instead, which survives a live
+/// upgrade). With it a pane id is unambiguous.
+pub fn process_run() -> u64 {
+    static RUN: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+    *RUN.get_or_init(|| {
+        let mut b = [0u8; 8];
+        if getrandom::getrandom(&mut b).is_err() {
+            let t = SystemTime::now()
+                .duration_since(SystemTime::UNIX_EPOCH)
+                .map_or(0, |d| d.as_nanos() as u64);
+            return t ^ u64::from(std::process::id()).rotate_left(32);
+        }
+        u64::from_le_bytes(b)
+    })
+}
+
+/// A run as plugins see it: 16 lower-case hex digits.
+pub fn run_text(run: u64) -> String {
+    format!("{run:016x}")
+}
+
+/// A command between its start mark and its end, as a window or the
+/// session daemon keeps it for plugins.
+#[derive(Clone, Debug)]
+pub struct RunningCommand {
+    /// What was known at the start (sent as the capture `begin`).
+    pub start: crate::plugins::CommandStart,
+    /// `OSC 133 ; B`, if seen.
+    pub input_started: Option<Instant>,
+    /// `OSC 133 ; C`.
+    pub output_started: Instant,
+    /// When to look for elevated rights, and what was seen.
+    pub elevation: crate::elevation::Sampler,
+}
+
+impl RunningCommand {
+    /// Its record, closed `state` at `now` with `exit_code`.
+    pub fn close(
+        self,
+        state: EndState,
+        exit_code: Option<i32>,
+        now: Instant,
+        typed_by: Vec<String>,
+    ) -> CommandRecord {
+        let best = self.elevation.strongest().cloned();
+        CommandRecord {
+            window: self.start.window,
+            tab: self.start.tab,
+            pane: self.start.pane,
+            input_started: self.input_started,
+            output_started: Some(self.output_started),
+            finished: now,
+            duration: Some(now.saturating_duration_since(self.output_started)),
+            finished_at: SystemTime::now(),
+            exit_code: if state == EndState::Finished {
+                exit_code
+            } else {
+                None
+            },
+            cwd: self.start.cwd,
+            command: self.start.command_line,
+            facts: self.start.facts,
+            outcome: CommandOutcome {
+                state,
+                elevated: best.as_ref().map(|m| m.how.clone()),
+                elevated_by: best.and_then(|m| m.by),
+                typed_by,
+            },
+        }
+    }
+}
+
 /// An entry of the [`CommandLog`].
 #[derive(Clone, Debug, PartialEq, Eq)]
+// The queue is bounded (`MAX_COMMAND_EVENTS`) and its records are taken
+// apart by pattern in several crates: kept unboxed.
+#[allow(clippy::large_enum_variant)]
 pub enum CommandEvent {
     /// A finished command.
     Finished(CommandRecord),
@@ -1384,6 +1545,30 @@ struct LogInner {
     attached: bool,
     queue: VecDeque<CommandEvent>,
     missed: u64,
+    /// Capture events (API 1.3), apart from the 1.0 queue.
+    capture: VecDeque<crate::plugins::CaptureEvent>,
+    /// Capture events dropped while attached (the queue was full).
+    capture_missed: u64,
+    /// The last capture id given; 0 before the first.
+    last_capture: u64,
+    /// Commands per pane in this run.
+    cmds: std::collections::BTreeMap<u64, u64>,
+}
+
+/// Most capture events a [`CommandLog`] holds; more are counted as lost.
+pub const MAX_CAPTURE_EVENTS: usize = 4096;
+
+/// Most panes whose command count a [`CommandLog`] keeps (the lowest id,
+/// the oldest pane, is forgotten first).
+pub const MAX_COUNTED_PANES: usize = 4096;
+
+/// Capture events taken from a [`CommandLog`].
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct CaptureDrain {
+    /// Oldest first.
+    pub events: Vec<crate::plugins::CaptureEvent>,
+    /// Events dropped because the queue was full, since the last drain.
+    pub lost: u64,
 }
 
 impl LogInner {
@@ -1415,6 +1600,9 @@ impl CommandLog {
         i.attached = false;
         i.missed += i.queue.len() as u64;
         i.queue.clear();
+        // The 1.0 gap covers them: capture events are only for listeners.
+        i.capture.clear();
+        i.capture_missed = 0;
     }
 
     /// Whether a subscriber is attached.
@@ -1447,6 +1635,61 @@ impl CommandLog {
             i.flush_gap();
         }
         out
+    }
+
+    /// Adds a capture event (API 1.3 `begin`, `elevated`, `end`): kept
+    /// only while a subscriber is attached, counted as lost when the
+    /// queue is full. `true` when it was kept.
+    pub fn push_capture(&self, event: crate::plugins::CaptureEvent) -> bool {
+        let mut i = lock(&self.inner);
+        if !i.attached {
+            return false;
+        }
+        if i.capture.len() >= MAX_CAPTURE_EVENTS {
+            i.capture_missed += 1;
+            return false;
+        }
+        i.capture.push_back(event);
+        true
+    }
+
+    /// The capture events queued, oldest first, and how many were lost.
+    pub fn drain_capture(&self) -> CaptureDrain {
+        let mut i = lock(&self.inner);
+        CaptureDrain {
+            events: i.capture.drain(..).collect(),
+            lost: std::mem::take(&mut i.capture_missed),
+        }
+    }
+
+    /// A new capture id, unique in this process run and, for the session
+    /// daemon's run, across a live upgrade: the ids start at the process's
+    /// start in milliseconds times 4096, so a later process starts above
+    /// the ids an earlier one gave unless that one gave more than 4096 a
+    /// millisecond of its life.
+    pub fn next_capture(&self) -> u64 {
+        let mut i = lock(&self.inner);
+        if i.last_capture == 0 {
+            let ms = SystemTime::now()
+                .duration_since(SystemTime::UNIX_EPOCH)
+                .map_or(0, |d| {
+                    u64::try_from(d.as_millis()).unwrap_or(u64::MAX >> 13)
+                });
+            i.last_capture = ms.saturating_mul(4096);
+        }
+        i.last_capture = i.last_capture.saturating_add(1);
+        i.last_capture
+    }
+
+    /// The next command count of `pane` in this run, from 1.
+    pub fn next_cmd(&self, pane: PaneId) -> u64 {
+        let mut i = lock(&self.inner);
+        if !i.cmds.contains_key(&pane.0) && i.cmds.len() >= MAX_COUNTED_PANES {
+            i.cmds.pop_first();
+        }
+        let n = i.cmds.entry(pane.0).or_insert(0);
+        *n += 1;
+        *n
     }
 }
 
@@ -1512,7 +1755,45 @@ mod tests {
             exit_code: Some(n),
             cwd: None,
             command: None,
+            facts: CommandFacts::default(),
+            outcome: CommandOutcome::default(),
         }
+    }
+
+    #[test]
+    fn capture_events_wait_for_a_listener_and_ids_rise() {
+        use crate::plugins::{CaptureEvent, CommandElevated};
+        let log = CommandLog::new();
+        let ev = |n: u64| {
+            CaptureEvent::Elevated(CommandElevated {
+                capture: n,
+                pane: PaneId(1),
+                how: "root".into(),
+                by: None,
+            })
+        };
+        assert!(!log.push_capture(ev(1)), "nobody attached");
+        log.attach();
+        assert!(log.push_capture(ev(2)));
+        for n in 0..MAX_CAPTURE_EVENTS as u64 {
+            log.push_capture(ev(n));
+        }
+        let d = log.drain_capture();
+        assert_eq!(d.events.len(), MAX_CAPTURE_EVENTS);
+        assert_eq!(d.events[0], ev(2));
+        assert_eq!(d.lost, 1);
+        assert_eq!(log.drain_capture(), CaptureDrain::default());
+        log.push_capture(ev(3));
+        log.detach();
+        assert!(log.drain_capture().events.is_empty(), "dropped at detach");
+        let a = log.next_capture();
+        assert!(a > 1 << 40, "{a}");
+        assert_eq!(log.next_capture(), a + 1);
+        assert_eq!(log.next_cmd(PaneId(7)), 1);
+        assert_eq!(log.next_cmd(PaneId(7)), 2);
+        assert_eq!(log.next_cmd(PaneId(8)), 1);
+        assert_eq!(run_text(0xab), "00000000000000ab");
+        assert_eq!(process_run(), process_run());
     }
 
     #[test]
