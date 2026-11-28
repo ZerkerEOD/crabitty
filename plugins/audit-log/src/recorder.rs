@@ -27,6 +27,55 @@ pub const MAX_PANES: usize = 4096;
 pub const MAX_RECORDINGS: usize = 16;
 /// Longest command line kept (the host clips at 4 KiB already).
 pub const MAX_COMMAND: usize = 4096;
+/// Commands whose `begin` was seen and whose `end` was not, at most; the
+/// oldest is forgotten first (its end is then written without a start).
+pub const MAX_RUNNING: usize = 4096;
+/// Most clients kept in a record's `typed_by`.
+pub const MAX_TYPED_BY: usize = 8;
+
+/// A command between its `begin` and `end` capture events.
+#[derive(Clone, Debug)]
+struct Running {
+    begin: body2::Begin,
+    /// The strongest elevated mark told: (strength, how, by).
+    elevated: Option<(u8, String, Option<String>)>,
+}
+
+/// How strong an elevated mark is (`requested` < `user:<name>` < `root` <
+/// `root-shell`); 0 for a value this version does not know (not kept).
+pub fn elevation_rank(how: &str) -> u8 {
+    match how {
+        "requested" => 1,
+        "root" => 3,
+        "root-shell" => 4,
+        h if h.starts_with("user:") && h.len() > 5 => 2,
+        _ => 0,
+    }
+}
+
+/// The pane a capture event is about.
+pub fn capture_pane(e: &crabitty_plugin_rpc::capture::CaptureEvent) -> u64 {
+    use crabitty_plugin_rpc::capture::CaptureEvent as C;
+    match e {
+        C::Begin(b) => b.pane,
+        C::Data(x) => x.pane,
+        C::Cut(x) => x.pane,
+        C::Fullscreen(x) => x.pane,
+        C::Resize(x) => x.pane,
+        C::End(x) => x.pane,
+        C::Elevated(x) => x.pane,
+        C::Slice(x) => x.pane,
+        C::SliceEnd(x) => x.pane,
+        C::Lost(x) => x.pane,
+    }
+}
+
+/// Host text kept in a record: control characters removed, cut.
+fn text(s: &str, max: usize) -> Option<String> {
+    let c: String = s.chars().filter(|c| !c.is_control()).collect();
+    let c = clip(c.trim(), max);
+    (!c.is_empty()).then_some(c)
+}
 
 #[derive(Clone, Debug, Default)]
 struct PaneMeta {
@@ -83,6 +132,8 @@ pub struct Recorder {
     who: body2::Identity,
     /// Commands per pane in this run (bounded like the pane table).
     cmds: BTreeMap<u64, u64>,
+    /// Commands started and not ended (capture events), by capture id.
+    running: BTreeMap<u64, Running>,
     /// Counters.
     pub stats: Stats,
 }
@@ -139,11 +190,9 @@ impl Recorder {
             unwritten: 0,
             signing: None,
             started: None,
-            who: identity(
-                &crate::runinfo::run_info(),
-                &crate::folder::Instance::Primary,
-            ),
+            who: identity(&crate::runinfo::local(), &crate::folder::Instance::Primary),
             cmds: BTreeMap::new(),
+            running: BTreeMap::new(),
             stats: Stats::default(),
         };
         let days = r.settings.retention_days;
@@ -430,6 +479,217 @@ impl Recorder {
         self.stats.commands += 1;
     }
 
+    /// The command line and folder of a capture `begin` after redaction,
+    /// with the rules that fired.
+    fn redacted(
+        &self,
+        command: Option<&str>,
+        cwd: Option<&str>,
+    ) -> (Option<String>, Option<String>, Vec<String>) {
+        let mut rules = Vec::new();
+        let command = if self.settings.command_text {
+            command.map(|t| {
+                let r = self.redactor.redact(&clip(t, MAX_COMMAND));
+                rules.extend(r.rules);
+                r.text
+            })
+        } else {
+            None
+        };
+        let cwd = cwd.map(|d| {
+            let r = self.redactor.redact(&clip(d, 4096));
+            for x in r.rules {
+                if !rules.contains(&x) {
+                    rules.push(x);
+                }
+            }
+            r.text
+        });
+        (command, cwd, rules)
+    }
+
+    /// Writes the `command` record of a capture `end` (or of a command
+    /// whose end cannot be seen any more).
+    fn write_end(&mut self, run: Running, end: body2::End) {
+        let mut end = end;
+        if end.duration_ms.is_none() && run.begin.started > 0 {
+            end.duration_ms = Some(end.finished.saturating_sub(run.begin.started));
+        }
+        if let Some((_, how, by)) = run.elevated {
+            end.elevated = Some(how);
+            end.elevated_by = by;
+        }
+        if self.v2() {
+            let b = body2::command(&run.begin, &end, &body2::OutRef::off());
+            self.put(&b);
+        } else {
+            // A version 1 log: its own command record.
+            let b = run.begin;
+            let started = (b.started > 0).then_some(b.started);
+            let rec = body::Command {
+                pane: b.pane,
+                tab: b.tab,
+                window: b.window,
+                command: b.command,
+                redacted: b.redacted,
+                cwd: b.cwd,
+                host: b.host,
+                profile: b.profile,
+                exit: end.exit,
+                started,
+                finished: end.finished,
+                duration_ms: end.duration_ms,
+            };
+            self.put(&body::command(&rec));
+        }
+        self.stats.commands += 1;
+    }
+
+    /// Ends the running commands `which` selects as `state` at `now`.
+    fn end_running(&mut self, which: impl Fn(&Running) -> bool, state: &str, now: u64) {
+        let ids: Vec<u64> = self
+            .running
+            .iter()
+            .filter(|(_, r)| which(r))
+            .map(|(k, _)| *k)
+            .collect();
+        for id in ids {
+            if let Some(r) = self.running.remove(&id) {
+                let end = body2::End {
+                    state: state.to_owned(),
+                    finished: now,
+                    ..body2::End::default()
+                };
+                self.write_end(r, end);
+            }
+        }
+    }
+
+    /// Handles a batch of capture events (API 1.3): `begin` writes a
+    /// `begin` record, `elevated` keeps the strongest mark, `end` writes
+    /// the `command` record with every field of format 2. Output events
+    /// are not stored by this version.
+    pub fn on_capture(&mut self, batch: &[crabitty_plugin_rpc::capture::CaptureEvent]) -> Outcome {
+        use crabitty_plugin_rpc::capture::{CaptureEvent as C, EndState};
+        for e in batch {
+            self.stats.events += 1;
+            match e {
+                C::Begin(b) => {
+                    let (command, cwd, redacted) =
+                        self.redacted(b.command.as_deref(), b.cwd.as_deref());
+                    let meta = self.panes.get(&b.pane).cloned().unwrap_or_default();
+                    let begin = body2::Begin {
+                        run: if crate::runinfo::is_run_id(&b.run) {
+                            b.run.clone()
+                        } else {
+                            self.who.run.clone()
+                        },
+                        pane: b.pane,
+                        tab: b.tab,
+                        window: b.window,
+                        cmd: b.cmd,
+                        session: b.session,
+                        session_name: b.session_name.as_deref().and_then(|x| text(x, 256)),
+                        window_title: b.window_title.as_deref().and_then(|x| text(x, 256)),
+                        tab_title: b.tab_title.as_deref().and_then(|x| text(x, 256)),
+                        command,
+                        redacted,
+                        cwd,
+                        host: b.host.as_deref().and_then(|x| text(x, 256)),
+                        profile: b
+                            .profile
+                            .as_deref()
+                            .and_then(|x| text(x, 256))
+                            .or(meta.profile),
+                        user: b.user.as_deref().and_then(|x| text(x, 64)),
+                        started: b.started,
+                    };
+                    if self.v2() {
+                        self.put(&body2::begin(&begin));
+                    }
+                    if self.running.len() >= MAX_RUNNING
+                        && let Some((_, old)) = self.running.pop_first()
+                    {
+                        // Forgotten: written now, its end unknown.
+                        let now = self.clock.now_ms();
+                        let end = body2::End {
+                            state: "interrupted".to_owned(),
+                            finished: now,
+                            ..body2::End::default()
+                        };
+                        self.write_end(old, end);
+                    }
+                    self.running.insert(
+                        b.capture,
+                        Running {
+                            begin,
+                            elevated: None,
+                        },
+                    );
+                }
+                C::Elevated(x) => {
+                    let rank = elevation_rank(&x.how);
+                    if let Some(r) = self.running.get_mut(&x.capture)
+                        && rank > r.elevated.as_ref().map_or(0, |e| e.0)
+                        && let Some(how) = text(&x.how, 128)
+                    {
+                        let by = x.by.as_deref().and_then(|b| text(b, 64));
+                        r.elevated = Some((rank, how, by));
+                    }
+                }
+                C::End(x) => {
+                    let run = self.running.remove(&x.capture).unwrap_or_else(|| {
+                        // Started before this instance listened.
+                        let meta = self.panes.get(&x.pane).cloned().unwrap_or_default();
+                        Running {
+                            begin: body2::Begin {
+                                run: self.who.run.clone(),
+                                pane: x.pane,
+                                tab: meta.tab,
+                                window: meta.window,
+                                profile: meta.profile,
+                                ..body2::Begin::default()
+                            },
+                            elevated: None,
+                        }
+                    });
+                    let end = body2::End {
+                        state: match x.state {
+                            EndState::Finished => "finished",
+                            EndState::Superseded => "superseded",
+                            EndState::PaneExited => "pane-exited",
+                        }
+                        .to_owned(),
+                        exit: x.exit.map(i64::from),
+                        finished: x.finished,
+                        duration_ms: None,
+                        elevated: None,
+                        elevated_by: None,
+                        typed_by: x
+                            .typed_by
+                            .iter()
+                            .filter_map(|t| text(t, 64))
+                            .take(MAX_TYPED_BY)
+                            .collect(),
+                    };
+                    self.write_end(run, end);
+                }
+                // Output is stored by a later version.
+                C::Data(_)
+                | C::Cut(_)
+                | C::Fullscreen(_)
+                | C::Resize(_)
+                | C::Slice(_)
+                | C::SliceEnd(_)
+                | C::Lost(_) => {}
+            }
+        }
+        if self.log.end_batch().is_err() {
+            self.stats.failed += 1;
+        }
+        Outcome::default()
+    }
+
     fn recording_name(&self, pane: u64) -> String {
         let ms = self.clock.now_ms();
         let s = (ms % clock::DAY_MS) / 1000;
@@ -602,6 +862,9 @@ impl Recorder {
                     }
                 }
                 Event::PaneClosed(id) => {
+                    // A command still running ends with its pane.
+                    let now = self.clock.now_ms();
+                    self.end_running(|r| r.begin.pane == *id, "pane-exited", now);
                     if self.recordings.contains_key(id) {
                         self.stop_recording(*id);
                         out.status_changed = true;
@@ -674,6 +937,10 @@ impl Recorder {
     /// plugin) adds the `plugin-disabled` gap between them; an app quit
     /// (the host ends the service without deactivating it) does not.
     pub fn end(&mut self, api: &str, switched_off: bool) -> io::Result<()> {
+        // Commands still running are written as interrupted: their end
+        // will not be seen by this instance.
+        let now = self.clock.now_ms();
+        self.end_running(|_| true, "interrupted", now);
         let panes: Vec<u64> = self.recordings.keys().copied().collect();
         for p in panes {
             self.stop_recording(p);

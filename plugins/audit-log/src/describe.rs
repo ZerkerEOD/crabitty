@@ -211,6 +211,48 @@ pub fn duration(ms: u64) -> String {
     }
 }
 
+/// How a command was seen elevated, in words: "ran as root (sudo)",
+/// "ran as user postgres (sudo)", "asked for root (sudo), not seen", "in
+/// a root shell". `None` for no mark or one this version does not know.
+pub fn elevated(how: Option<&str>, by: Option<&str>) -> Option<String> {
+    let by = by.map_or_else(String::new, |b| format!(" ({b})"));
+    Some(match how? {
+        "root" => format!("ran as root{by}"),
+        "requested" => format!("asked for root{by}, not seen"),
+        "root-shell" => "in a root shell".to_owned(),
+        h => format!(
+            "ran as user {}{by}",
+            h.strip_prefix("user:").filter(|n| !n.is_empty())?
+        ),
+    })
+}
+
+/// Who typed into the pane before a command, in words.
+pub fn typed_by(list: &[String]) -> Option<String> {
+    let words: Vec<String> = list
+        .iter()
+        .map(|t| match t.split_once(':') {
+            None if t == "local" => "this computer".to_owned(),
+            None if t == "ssh" => "a connection over SSH".to_owned(),
+            Some(("shared", a)) => format!("the account {a}"),
+            Some(("device", d)) => format!("the device {d}"),
+            Some(("plugin", _)) => "a plugin".to_owned(),
+            _ => t.clone(),
+        })
+        .collect();
+    (!words.is_empty()).then(|| words.join(", "))
+}
+
+/// How a command's record closed, in words; `None` for its end mark.
+pub fn end_state(state: Option<&str>) -> Option<&'static str> {
+    match state? {
+        "superseded" => Some("It ended without an end mark: the next command started"),
+        "pane-exited" => Some("It ended when the program in its pane ended"),
+        "interrupted" => Some("It was still running when the audit log stopped"),
+        _ => None,
+    }
+}
+
 /// A directory as written by the shell, without an OSC 7 `file://host`
 /// prefix.
 pub fn folder(cwd: &str) -> &str {
@@ -373,6 +415,11 @@ pub fn describe(r: &Record, prev_settings: Option<&Record>) -> Description {
             }
             if !r.list("redacted").is_empty() {
                 badges.push("Secret hidden".to_owned());
+            }
+            match r.str("elevated") {
+                Some("root" | "root-shell") => badges.push("Root".to_owned()),
+                Some(h) if h.starts_with("user:") => badges.push("Other account".to_owned()),
+                _ => {}
             }
             Text::new(
                 r.str("command")

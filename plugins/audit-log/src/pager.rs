@@ -499,7 +499,9 @@ impl<'a> Scanner<'a> {
                 if kind == "command" {
                     run.commands += 1;
                 }
-                if kind != "pane" && self.accepts(&r) {
+                // A command's start is in its `command` record; only the
+                // full list (housekeeping) shows `begin` rows.
+                if kind != "pane" && kind != "begin" && self.accepts(&r) {
                     let row = self.row(&r, None, at);
                     self.state.out.push_back(row);
                 }
@@ -660,6 +662,15 @@ pub fn record_row(r: &Record, prev: Option<&Record>, local: &LocalTime, now: u64
         }
         if let Some(h) = r.str("host") {
             detail.push(format!("on {h}"));
+        }
+        if let Some(e) = describe::elevated(r.str("elevated"), r.str("elevated_by")) {
+            detail.push(e);
+        }
+        if let Some(n) = r.str("session_name") {
+            detail.push(format!("session {n}"));
+        }
+        if let Some(t) = r.str("tab_title") {
+            detail.push(format!("tab {t}"));
         }
         if let Some(p) = r.u64("pane") {
             detail.push(format!("pane {p}"));

@@ -1,13 +1,17 @@
 //! Who and where a run is: the one place the run id and the identity
 //! fields of a `session` record come from.
 //!
-//! Today the plugin knows little about its host: the run id is a random
-//! 64-bit value made once per process, the host kind is set by the service
-//! after it asked the host, and the build kind comes from this build. The
-//! other fields stay empty until the host supplies them; when it does, only
-//! [`run_info`] changes.
+//! A host with plugin API 1.3 says it (`capture.run-info`): the run id is
+//! then the process's, the same for every instance of this plugin in that
+//! process and after a restart, and the machine, account, process and
+//! program are filled. An older host does not: the run id is then a
+//! random 64-bit value made once per process, the host kind is set by the
+//! service from its `ui` probe, the build kind comes from this build and
+//! the rest stays empty.
 
 use std::sync::OnceLock;
+
+use crabitty_plugin_rpc::capture::RunDetails;
 
 use crate::chain;
 
@@ -70,8 +74,51 @@ pub fn is_run_id(s: &str) -> bool {
     s.len() == 16 && chain::unhex::<8>(s).is_some()
 }
 
-/// What this run knows about itself (see the module text).
-pub fn run_info() -> RunInfo {
+/// What this run knows about itself: asked from the host when it can
+/// answer, else [`local`].
+pub fn run_info<H: crate::service::Host>(host: &mut H) -> RunInfo {
+    asked(host).map_or_else(local, |d| from_details(&d))
+}
+
+/// The host's answer to `capture.run-info`; `None` on a host without it
+/// (an unknown function, `unsupported`), without the grant, or when the
+/// answer is not usable (no run id of 16 hex digits).
+pub fn asked<H: crate::service::Host>(host: &mut H) -> Option<RunDetails> {
+    use crabitty_plugin_rpc::value::Value;
+    let b = host
+        .call(crabitty_plugin_rpc::capture::names::RUN_INFO, &[])
+        .ok()?;
+    let d = crabitty_plugin_rpc::capture::RunInfoResult::from_bytes(&b)
+        .ok()?
+        .ok()?;
+    is_run_id(&d.run).then_some(d)
+}
+
+/// The identity a host told, cleaned and bounded.
+pub fn from_details(d: &RunDetails) -> RunInfo {
+    let text = |s: &str, max: usize| {
+        let c: String = s.chars().filter(|c| !c.is_control()).collect();
+        let c = crate::record::clip(c.trim(), max);
+        (!c.is_empty()).then_some(c)
+    };
+    RunInfo {
+        run: d.run.clone(),
+        host_kind: match d.host {
+            crabitty_plugin_rpc::capture::HostKind::Gui => HostKind::Gui,
+            crabitty_plugin_rpc::capture::HostKind::Daemon => HostKind::Daemon,
+        },
+        machine: text(&d.machine, 256),
+        user: text(&d.user, 64),
+        uid: d.uid.map(u64::from),
+        pid: Some(u64::from(d.pid)),
+        exe: text(&d.exe, 4096),
+        // A development build of the host or of this plugin.
+        dev_build: d.dev_build || cfg!(debug_assertions),
+    }
+}
+
+/// What this run knows without the host (see the module text).
+pub fn local() -> RunInfo {
     static RUN: OnceLock<String> = OnceLock::new();
     RunInfo {
         run: RUN.get_or_init(random_id).clone(),
@@ -91,9 +138,9 @@ mod tests {
 
     #[test]
     fn one_run_id_per_process() {
-        let a = run_info();
+        let a = local();
         assert!(is_run_id(&a.run), "{}", a.run);
-        assert_eq!(run_info().run, a.run);
+        assert_eq!(local().run, a.run);
         assert_ne!(random_id(), random_id());
         assert!(!is_run_id("0123456789ABCDEF"));
         assert!(!is_run_id("0123"));

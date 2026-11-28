@@ -96,7 +96,7 @@ digits); a type with `?` may also be `null`.
 
 | Kind | Fields after `kind`, in order |
 |---|---|
-| `session` | `event` (`start`, `end`), `api` (string: the host's API version), `version` (string: the plugin's), `command_text` (bool), `run` (string: 16 hex digits, one per process), `host_kind` (`gui` or `daemon`), `machine` (string?), `user` (string?), `uid` (u64?), `pid` (u64?), `exe` (string?), `dev_build` (bool: a development build of the plugin), `instance` (`primary` or `secondary`), `holder` (string?: a secondary's lock holder) |
+| `session` | `event` (`start`, `end`), `api` (string: the host's API version), `version` (string: the plugin's), `command_text` (bool), `run` (string: 16 hex digits, one per process), `host_kind` (`gui` or `daemon`), `machine` (string?), `user` (string?), `uid` (u64?), `pid` (u64?), `exe` (string?), `dev_build` (bool: a development build of the terminal or of the plugin), `instance` (`primary` or `secondary`), `holder` (string?: a secondary's lock holder) |
 | `chain` | `id` (string: 16 hex digits), `previous` (string?: the folder name of the log before this chain), `previous_seq` (u64?), `previous_hash` (hash?), `previous_state` (string, section 3.3) |
 | `pane` | `event` (`opened`, `closed`), `run` (string), `pane` (u64), `tab`, `window` (u64?), `profile` (string?) |
 | `begin` | `run` (string), `pane`, `tab`, `window` (u64), `cmd` (u64: the pane's command count in this run, from 1), `session` (u64?), `session_name`, `window_title`, `tab_title` (string?: as known when the command started), `command` (string?: the command line **after redaction**; null when command-text logging is off or the terminal saw none), `redacted` (list of rule names that matched), `cwd`, `host`, `profile`, `user` (string?), `started` (u64: ms) |
@@ -109,9 +109,44 @@ The **output fields**, in order: `out_state` (`stored`, `none`, `off`, `not-matc
 `removed`), `out_frame` (string?), `out_hash` (hash?), `out_file` (string?), `out_offset`,
 `out_stored`, `out_bytes`, `out_cut`, `out_lost`, `out_fullscreen_ms` (u64?).
 
-The current writer fills `session`, `chain`, `pane` and `command`; it leaves the fields it does
-not know yet null, writes `state` `finished`, `typed_by` empty and `out_state` `off`. The kinds
-`begin`, `output`, `output-retention` and `access` are defined for later writers.
+The current writer fills `session`, `chain`, `pane`, `begin` and `command`, with `out_state`
+`off` (output is not stored by this version). The kinds `output`, `output-retention` and
+`access` are defined for later writers.
+
+Where the facts come from. On a terminal whose plugin interface can say who and where it is
+(API 1.3), the terminal gives them: the `run` and the identity fields of `session` (the session
+daemon's run stays the same across a live upgrade); a `begin` record when a command starts and
+a `command` record when it ends, with the session, the window and tab titles as they were at
+the start, the host the shell reported, the pane's profile, the local account (`user`) that
+owns the pane, and `state`:
+
+- `finished`: the shell's end mark arrived;
+- `superseded`: a new prompt or command started without an end mark;
+- `pane-exited`: the program in the pane ended first (or the pane was closed);
+- `interrupted`: the audit log stopped while it ran.
+
+`cmd` is 0 for a command that started before the audit log listened (the `command` record then
+has no command line and no start). After a live upgrade of the session daemon the counts of its
+panes start again from 1; `run` and `pane` stay.
+
+`elevated` is the strongest of what was seen while the command ran: `requested` (the command
+line starts with `sudo`, `doas`, `pkexec`, `su` or `run0`, and nothing more was seen),
+`user:<name>` (the command ran as another account), `root` (it ran as root), `root-shell` (the
+pane's own shell runs as root). `elevated_by` is the program that changed the user, when it was
+seen. The terminal looks at the pane's foreground processes when the command starts, after
+150 ms, 1 s and 5 s, then every 5 s, ten times at most. Limits: a short elevated command can
+end before it is seen (it stays `requested`); inside `sudo -i`, `su` or a plain `ssh` the
+commands typed there are not marked one by one; the host name, the command line and the exit
+status are what the shell reported, and a program in the pane can forge them; Windows marks
+nothing.
+
+`typed_by` (session daemon only) lists who wrote to the pane between the previous command's
+end and this command's start, at most 8, in the order they first wrote: `local`, `ssh`,
+`shared:<account>`, `device:<name>`, `plugin:<id>`.
+
+On an older terminal the writer keeps what it did before: `command` records only, made from the
+terminal's finished commands, with the fields it does not know null, `state` `finished` and
+`typed_by` empty.
 
 Version 1 kinds that differ (read in version 1 chains only):
 

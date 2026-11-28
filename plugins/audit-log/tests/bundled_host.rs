@@ -89,7 +89,34 @@ fn command(line: &str, exit: i32) -> CommandRecord {
         exit_code: Some(exit),
         cwd: Some("file://web1/home/u".into()),
         command: Some(line.into()),
+        facts: Default::default(),
+        outcome: Default::default(),
     }
+}
+
+/// One command as the core reports it when a pane's shell integration
+/// marks it: its start and its end as capture events (API 1.3), and the
+/// finished record of the 1.0 command log.
+fn log_command(kit: &Testkit, line: &str, exit: i32) {
+    use crabitty_core::plugins::{CaptureEvent, CommandStart};
+    let log = &kit.fake.commands;
+    let mut r = command(line, exit);
+    r.facts.capture = log.next_capture();
+    r.facts.cmd = log.next_cmd(r.pane);
+    r.facts.host = Some("web1".into());
+    r.cwd = Some("/home/u".into());
+    let start = CommandStart {
+        window: r.window,
+        tab: r.tab,
+        pane: r.pane,
+        command_line: r.command.clone(),
+        cwd: r.cwd.clone(),
+        started_at: SystemTime::now(),
+        facts: r.facts.clone(),
+    };
+    log.push_capture(CaptureEvent::Begin(Box::new(start)));
+    log.push_capture(CaptureEvent::End(Box::new(r.clone())));
+    log.push(r);
 }
 
 fn data_dir(kit: &Testkit) -> PathBuf {
@@ -139,13 +166,9 @@ fn bundled_audit_log_records_commands_from_the_event_stream_and_verifies() {
         status_text(k).is_some_and(|t| t.starts_with("Audit"))
     });
     // The core's command log, as a pane with shell integration feeds it.
-    kit.fake
-        .commands
-        .push(command(&format!("export GITHUB_TOKEN={SECRET}"), 0));
-    kit.fake
-        .commands
-        .push(command("deploy internal-4242 --force", 1));
-    kit.fake.commands.push(command("ls -la", 0));
+    log_command(&kit, &format!("export GITHUB_TOKEN={SECRET}"), 0);
+    log_command(&kit, "deploy internal-4242 --force", 1);
+    log_command(&kit, "ls -la", 0);
     kit.wait_for("three command records", |k| commands_logged(k) >= 3);
 
     // Verify through the action.
@@ -232,10 +255,10 @@ fn bundled_audit_log_records_commands_from_the_event_stream_and_verifies() {
         "the signing key reached a file"
     );
     // Records while disabled are a gap the next session reports first.
-    kit.fake.commands.push(command("while-disabled", 0));
+    log_command(&kit, "while-disabled", 0);
     kit.set_enabled(true);
     kit.wait_for("active again", |k| k.state() == Some(PluginState::Active));
-    kit.fake.commands.push(command("after", 0));
+    log_command(&kit, "after", 0);
     kit.wait_for("the record after", |k| {
         contains(&all_bytes(&data_dir(k).join("log2")), "\"after\"")
     });
@@ -250,7 +273,7 @@ fn bundled_audit_log_records_commands_from_the_event_stream_and_verifies() {
 fn bundled_audit_log_without_a_keychain_continues_unsigned() {
     let r = root("nokey");
     let mut kit = start(&r, Some(Arc::new(NoKeychain)));
-    kit.fake.commands.push(command("id", 0));
+    log_command(&kit, "id", 0);
     kit.wait_for("the record", |k| commands_logged(k) >= 1);
     kit.wait_for("the unsigned status", |k| {
         status_text(k).is_some_and(|t| t.contains("not signed"))

@@ -365,6 +365,34 @@ fn details(x: &Located<'_>) -> String {
         if !r.list("redacted").is_empty() {
             item("Hidden by redaction rules", r.list("redacted").join(", "));
         }
+        if let Some(e) = describe::elevated(r.str("elevated"), r.str("elevated_by")) {
+            item("Rights", e);
+        }
+        if let Some(t) = describe::end_state(r.str("state")) {
+            item("End", t.to_owned());
+        }
+    }
+    if matches!(r.kind.as_str(), "command" | "begin") {
+        if let Some(u) = r.str("user") {
+            item("Account", u.to_owned());
+        }
+        if let Some(t) = describe::typed_by(r.list("typed_by")) {
+            item("Typed by", t);
+        }
+        match (r.str("session_name"), r.u64("session")) {
+            (Some(n), _) => item("Session", n.to_owned()),
+            (None, Some(s)) => item("Session", format!("number {s}")),
+            _ => {}
+        }
+        if let Some(w) = r.str("window_title") {
+            item("Window title", w.to_owned());
+        }
+        if let Some(t) = r.str("tab_title") {
+            item("Tab title", t.to_owned());
+        }
+        if let Some(n) = r.u64("cmd").filter(|n| *n > 0) {
+            item("Command number in its pane", n.to_string());
+        }
     }
     if let Some(p) = r.u64("pane") {
         let mut v = p.to_string();
@@ -571,6 +599,10 @@ pub struct Service {
     key_tried: Option<Instant>,
     /// The person was told this run that signing is unavailable.
     told_unsigned: bool,
+    /// The host answered `capture.run-info` (API 1.3): command records
+    /// come from its capture events, and 1.0 `command-finished` events are
+    /// not logged again.
+    capture: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -625,6 +657,7 @@ impl Service {
             key_retry: KEY_RETRY,
             key_tried: None,
             told_unsigned: false,
+            capture: false,
         }
     }
 
@@ -840,8 +873,16 @@ impl Service {
         if let KeyState::Unavailable(why) = &key {
             Self::log_line(host, 3, &format!("checkpoints will be unsigned: {why}"));
         }
-        let mut info = runinfo::run_info();
-        info.host_kind = if gui { HostKind::Gui } else { HostKind::Daemon };
+        // Who and where: from the host when it says (API 1.3); an older
+        // host is told apart by its `ui` answers.
+        let asked = runinfo::asked(host);
+        self.capture = asked.is_some();
+        let mut info = asked
+            .as_ref()
+            .map_or_else(runinfo::local, runinfo::from_details);
+        if asked.is_none() {
+            info.host_kind = if gui { HostKind::Gui } else { HostKind::Daemon };
+        }
         let now = SystemClock::default().now_ms();
         let opened = folder::open(&self.data, &info.run, now)
             .map_err(|e| format!("Could not open the audit log folder: {e}"))?;
@@ -1622,6 +1663,33 @@ impl Service {
     }
 
     /// API 1.1 terminal events: recording resizes and losses with reasons.
+    /// Capture events (API 1.3 `begin`, `elevated`, `end`): the command
+    /// records of format 2. Ignored on a host that did not answer
+    /// `run-info` (it logs from `command-finished`), and for session panes
+    /// in the window process.
+    fn on_capture_events<H: Host>(
+        &mut self,
+        host: &mut H,
+        batch: Vec<crabitty_plugin_rpc::capture::CaptureEvent>,
+    ) {
+        if !self.capture || self.rec.is_none() {
+            return;
+        }
+        let mut keep = Vec::with_capacity(batch.len());
+        for e in batch {
+            let pane = recorder::capture_pane(&e);
+            if !self.session_pane(host, pane) {
+                keep.push(e);
+            }
+        }
+        if let Some(rec) = &mut self.rec {
+            let out = rec.on_capture(&keep);
+            if out.status_changed {
+                self.status(host);
+            }
+        }
+    }
+
     fn on_terminal_events<H: Host>(
         &mut self,
         host: &mut H,
@@ -1681,7 +1749,11 @@ impl Service {
                 Err(e) => Response::Failed(e.to_string()),
             },
             "guest.on-events" => match Vec::<Event>::from_bytes(args) {
-                Ok(batch) => {
+                Ok(mut batch) => {
+                    if self.capture {
+                        // The capture `end` writes these commands.
+                        batch.retain(|e| !matches!(e, Event::CommandFinished(_)));
+                    }
                     let batch = if self.rec.is_some() {
                         self.local_events(host, batch)
                     } else {
@@ -1708,6 +1780,15 @@ impl Service {
                 match crabitty_plugin_rpc::remote::OnTerminalEventsArgs::from_bytes(args) {
                     Ok((batch,)) => {
                         self.on_terminal_events(host, &batch);
+                        nothing()
+                    }
+                    Err(e) => Response::Failed(e.to_string()),
+                }
+            }
+            crabitty_plugin_rpc::capture::names::ON_CAPTURE_EVENTS => {
+                match crabitty_plugin_rpc::capture::OnCaptureEventsArgs::from_bytes(args) {
+                    Ok((batch,)) => {
+                        self.on_capture_events(host, batch);
                         nothing()
                     }
                     Err(e) => Response::Failed(e.to_string()),
