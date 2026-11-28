@@ -107,7 +107,7 @@ digits); a type with `?` may also be `null`.
 | `begin` | `run` (string), `pane`, `tab`, `window` (u64), `cmd` (u64: the pane's command count in this run, from 1), `session` (u64?), `session_name`, `window_title`, `tab_title` (string?: as known when the command started), `command` (string?: the command line **after redaction**; null when command-text logging is off or the terminal saw none), `redacted` (list of rule names that matched), `cwd`, `host`, `profile`, `user` (string?), `started` (u64: ms) |
 | `command` | the `begin` fields, then `state` (`finished`, `superseded`, `pane-exited`, `interrupted`), `exit` (i64?), `finished` (u64: ms), `duration_ms` (u64?), `elevated` (string?: `root`, `user:<name>`, `requested`, `root-shell`), `elevated_by` (string?), `typed_by` (list), then the output fields |
 | `output` | `run` (string), `pane`, `from`, `to` (u64: ms), then the output fields |
-| `output-retention` | `files` (u64), `through_file` (string), `bytes` (u64), `reason` (`budget` or `age`) |
+| `output-retention` | `files` (u64), `through_file` (string), `bytes` (u64), `reason` (`budget` or `age`), `folder` (string?: null for the chain's own output folder, else the output folder of an ended secondary instance, section 6) |
 | `access` | `event` (`opened`, `closed`), `client` (u64), `peer` (string), `admin` (bool), `requests`, `bytes` (u64) |
 
 The **output fields**, in order: `out_state` (string), `out_frame` (string?: the frame id,
@@ -128,9 +128,13 @@ that hid something in the output, each `<rule>:<count>`). `out_state`:
   gap with kinds `["output"]`);
 - `removed`: never written; what a reader reports when retention removed the frame's file.
 
-`out_hash` is SHA-256 over the 16 bytes of the frame id followed by the frame's events
-uncompressed and unencrypted (section 9.2), so the chain covers the output and an export with
-output can be checked; the id makes equal output hash differently.
+`out_hash` is SHA-256 over the 16 bytes of the frame id, the frame's 32-byte **blind** and the
+frame's events uncompressed and unencrypted (sections 9.2 and 9.3), so the chain covers the
+output and an export with output can be checked. The blind is 32 random bytes that live only
+inside the frame (inside its seal when it is sealed), never in a record: without it, someone who
+holds the log but not the key could test guesses of a short output (a PIN, a printed password)
+against `out_hash`; with it, the hash confirms nothing to anyone who cannot read the frame. Equal
+outputs hash differently.
 
 The current writer fills `session`, `chain`, `pane`, `begin`, `command`, `output` (slices of
 panes without shell integration), `output-retention` and `settings`. `access` is defined for a
@@ -355,7 +359,17 @@ complete, valid record. When every segment of the version 1 chain goes, the hold
 to the main chain a version 2 `retention` record with `log` = `"log"`, `removed_through_seq` and
 `removed_through_hash` = the version 1 log's last record as the `chain` record names it (else as
 read before removing), `segments` and `days`, syncs it, then removes the segments. Then the main
-chain. A secondary instance trims only its own chain.
+chain. A secondary instance trims only its own chain while it runs.
+
+**Ended secondary instances.** A secondary instance holds the `LOCK` in its chain folder
+`log2@<run>/` for the life of its writer. The holder of the main lock, on every timer tick and at
+start, takes that lock for each other `log2@<run>/` it can (the writer has ended); a folder whose
+lock is held is never touched. For one it took: its output folder `out@<run>/` follows the output
+rule below (`output-retention` records with `folder` = `out@<run>`, and spool files older than
+`output_days`, a crash nobody recovers, with `folder` = `out@<run>/spool`); its chain, once its
+newest segment is older than `retention_days`, is removed whole after a version 2 `retention`
+record in the main chain with `log` = `log2@<run>` naming that chain's last record. Each record is
+synced before the files go; empty folders are removed.
 
 **Output** (section 9) has its own limits: `output_budget_mb` (default 2048) and `output_days`
 (default 90). On every timer tick (30 s), after a new output file was started, and at start:
@@ -365,7 +379,7 @@ oldest file's day is more than `output_days` days back, the writer appends an
 `reason` `age` or `budget`), syncs it, then removes those whole files, oldest first. By budget
 it never removes the file new frames go to. The records that name removed frames stay and still
 verify; a reader reports their output `removed`, with the time of the `output-retention` record
-whose `through_file` is that file or a later one.
+whose `through_file` is that file or a later one (and whose `folder` names that folder).
 
 ## 7. Recordings
 
@@ -403,9 +417,16 @@ the rules (`src/redact.rs`, the same as for command lines, plus the user's patte
 common secrets; a secret they do not recognise is stored, and rules written for command lines
 also fire on help pages that show options such as `--password X`.
 
+- Only text and CSI sequences (colours, cursor movement) are stored. **Control strings** (OSC,
+  DCS, SOS, PM and APC: window titles, reported folders, link targets, clipboard writes, images)
+  are dropped whole with their terminator (BEL for OSC, ST as `ESC \` or the 8-bit 0x9C), also
+  when unterminated: up to CAN or SUB, or the `ESC` that starts the next sequence (which is
+  kept), or the end of the output. Their 8-bit introducers (0x90, 0x98, 0x9D, 0x9E, 0x9F) count
+  only where the byte is not part of a UTF-8 character, so text is never dropped. They are
+  counted in `out_redacted` as `strings:<n>`.
 - Lines end at `\n` or `\r` outside escape sequences. Each line is matched as it reads on the
-  screen: escape sequences (CSI, OSC, DCS, SOS, PM, APC and the other `ESC` forms) and control
-  characters other than tab are skipped, invalid UTF-8 bytes read as U+FFFD. A match replaces
+  screen: escape sequences and control characters other than tab are skipped, invalid UTF-8
+  bytes read as U+FFFD. A match replaces
   the bytes from its first character to its last, escape sequences inside included, by
   `[REDACTED:<rule>]`; every other byte is stored as the program wrote it.
 - A line longer than 4 KiB of text (or 16 KiB with its escape sequences) is matched in windows
@@ -413,9 +434,9 @@ also fire on help pages that show options such as `--password X`.
   drawn with cursor movement, or longer than a window may not be recognised.
 - A private key block (`-----BEGIN … PRIVATE KEY-----` to `-----END`) is replaced line by
   line as a whole.
-- Clipboard writes (`OSC 52`) are dropped whole and counted as rule `clipboard`.
 - At a `cut` the line state starts again.
-- `out_redacted` lists each rule with how many markers it wrote.
+- `out_redacted` lists each rule with how many markers it wrote, and `strings` with how many
+  control strings were dropped.
 
 ### 9.2 Events
 
@@ -446,8 +467,9 @@ digits), and 7 zero bytes. Then frames, one after another:
 u32 length (little-endian: the bytes after this field) | 16-byte frame id | flags | payload
 ```
 
-`flags` bit 0: the payload is encrypted; the other bits are 0. The payload is the events
-compressed as one zstd frame (RFC 8878). Encrypted, it is that zstd frame sealed with
+`flags` bit 0: the payload is encrypted; the other bits are 0. The plain payload is the frame's
+**blind** (32 random bytes from the system's generator, made for this frame; see `out_hash`,
+section 3.2) followed by its events; the payload is that compressed as one zstd frame (RFC 8878). Encrypted, it is that zstd frame sealed with
 ChaCha20-Poly1305 (RFC 8439) as `0x01 ‖ 12-byte nonce ‖ ciphertext ‖ 16-byte tag`, under the
 key `HKDF-SHA256(ikm = output key, salt = empty, info = "audit-log output frame v1" ‖ 0x00 ‖
 frame id)` (RFC 5869, 32 bytes), with associated data `"audit-log output v1" ‖ 0x00 ‖ chain id
@@ -474,8 +496,9 @@ and `from`; the others are events (9.2). Sealed chunks use ChaCha20-Poly1305 und
 associated data `"audit-log output spool v1" ‖ 0x00 ‖ file name ‖ chunk number (u32)`. When the
 command ends the frame is written from the spool and the spool file removed. At the next start a
 spool file left by a crash becomes a frame of a `command` record (an `output` record for a
-slice) with `state` `interrupted`; a torn last chunk is dropped; a spool whose chunks cannot be
-opened (sealed, the key not in the keyring) is left for a later start.
+slice) with `state` `interrupted` and a new blind; a torn last chunk is dropped; a spool nothing
+can be read from (sealed with a key not in the keyring, or damaged) gives that record with
+`out_state` `lost`, and is removed too.
 
 ### 9.5 Reading
 
@@ -483,7 +506,8 @@ Everything read back is untrusted. A reader (`frames::read_frame`) refuses: a fi
 header; a record's `out_offset` before the header or `out_stored` out of bounds; a frame whose
 length differs from `out_stored` or whose id differs from `out_frame`; flags other than bit 0;
 a payload that does not open; a zstd frame with a window over 8 MiB, trailing bytes, or more
-than 48 MiB (or more than 32 768 times its own size plus 1 MiB) of events; more than 1 048 576
+than 48 MiB (or more than 32 768 times its own size plus 1 MiB); a plain payload shorter than
+its 32-byte blind; more than 1 048 576
 events, an event larger than 65 552 bytes, or an unknown tag; and events whose `out_hash` does
 not match. A missing file is `removed`. A frame that cannot be opened reads as stored but not
 readable: its key is not in the keyring.
@@ -492,9 +516,11 @@ readable: its key is not in the keyring.
 
 "Export with output" writes one line `{"audit_export":2,"chain":<folder>,"frames":<n>,
 "cut":<bool>}`, then the chain's lines exactly as a plain export (section 1), then one line per
-frame its records name: `{"frame":"<id>","hash":"<out_hash>","data_b64":"<base64 (RFC 4648,
-padded) of the events, decrypted and uncompressed>"}`. The whole file is at most 64 MiB; frames
+frame its records name: `{"frame":"<id>","hash":"<out_hash>","blind_b64":"<base64 of the
+frame's blind>","data_b64":"<base64 (RFC 4648, padded) of the events, decrypted and
+uncompressed>"}`. The whole file is at most 64 MiB; frames
 that do not fit, or that cannot be read, are left out and `cut` is true. `audit-log verify` of
 such a file verifies the chain lines in export mode and checks every frame line: a record of
 the export names the frame, its `out_hash` equals the line's `hash`, and SHA-256 of the frame
-id and the decoded bytes equals it. The file holds the output unencrypted.
+id, the decoded blind and the decoded events equals it. The file holds the output (and the
+blinds) unencrypted.
