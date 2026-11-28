@@ -858,6 +858,12 @@ fn text(e: &ClientError) -> String {
         ClientError::Transport(TransportError::NotRunning) => {
             "the background session service is not running".into()
         }
+        // The window shows ssh's questions, so a password may have been
+        // asked: the in-terminal client's hint ("passwords cannot be asked
+        // here") would be wrong in a window.
+        ClientError::Transport(TransportError::Ssh(
+            crabitty_session_transport::SshFailure::PermissionDenied,
+        )) => "ssh failed: permission denied (no key or password was accepted)".into(),
         other => other.to_string(),
     }
 }
@@ -2391,12 +2397,12 @@ mod host_channel_tests {
         assert_eq!(dial_failure(Some("prox1"), &e), sentence(&text(&e)));
         assert_eq!(
             dial_failure(Some("prox1"), &e),
-            "ssh failed: permission denied (no usable key in the agent; passwords cannot be asked here)."
+            "ssh failed: permission denied (no key or password was accepted)."
         );
         // The overview's host row says the picker's words.
         assert_eq!(
             overview_text(&OverviewTarget::Ssh("prox1".into()), &e),
-            "Cannot list sessions: ssh failed: permission denied (no usable key in the agent; passwords cannot be asked here)"
+            "Cannot list sessions: ssh failed: permission denied (no key or password was accepted)"
         );
         assert_eq!(
             open_failure(

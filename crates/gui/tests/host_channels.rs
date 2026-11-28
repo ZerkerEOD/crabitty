@@ -554,7 +554,7 @@ fn open_host_over_ssh_runs_the_listings_bridge_and_says_why_it_failed() {
     // for that dial), as one sentence.
     assert_eq!(
         why,
-        "ssh failed: permission denied (no usable key in the agent; passwords cannot be asked here)."
+        "ssh failed: permission denied (no key or password was accepted)."
     );
     assert!(why.ends_with('.'), "{why:?}");
     let args = std::fs::read_to_string(gui.ssh_dir.join("args")).unwrap();
