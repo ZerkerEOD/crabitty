@@ -120,6 +120,7 @@ fn start_as(
         grants,
         Arc::new(PluginLog::default()),
         Limits::default(),
+        1,
         env,
     ));
     // A GUI-mode environment, so the fixtures' UI calls work as they did

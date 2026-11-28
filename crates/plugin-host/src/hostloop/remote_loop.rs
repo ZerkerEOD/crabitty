@@ -1045,6 +1045,7 @@ mod tests {
             Arc::new(GrantSet::compute(&s.manifest, TrustLevel::Bundled, &[])),
             Arc::new(PluginLog::default()),
             Limits::default(),
+            s.generation,
             env,
         ));
         s.shared = Some(sh.clone());

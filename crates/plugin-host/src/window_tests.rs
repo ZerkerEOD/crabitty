@@ -191,6 +191,7 @@ fn fx_as(tag: &str, mode: HostMode, trust: TrustLevel, caps: &[&str]) -> Fx {
         grants,
         Arc::new(PluginLog::default()),
         Limits::default(),
+        1,
         env.clone(),
     ));
     Fx {

@@ -178,6 +178,7 @@ fn call_overhead_and_memory() {
             grants.clone(),
             Arc::new(PluginLog::default()),
             Limits::default(),
+            1,
             env.clone(),
         ));
         let mut store = wasmtime::Store::new(&engine, PluginCtx::new(shared));

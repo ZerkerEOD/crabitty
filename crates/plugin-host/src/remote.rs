@@ -775,6 +775,7 @@ impl PluginCtx {
         let (tx, rx) = std::sync::mpsc::channel();
         let _ = self.shared.env.tx.send(HostMsg::SetRecording {
             plugin: self.shared.id.clone(),
+            generation: self.shared.generation,
             pane,
             on,
             reply: tx,
@@ -816,6 +817,7 @@ impl PluginCtx {
         }
         let _ = self.shared.env.tx.send(HostMsg::Subscribed {
             plugin: self.shared.id.clone(),
+            generation: self.shared.generation,
         });
         Ok(())
     }
