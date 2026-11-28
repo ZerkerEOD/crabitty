@@ -20,8 +20,12 @@ fn one_row_per_key_in_screen_order() {
     let m = model();
     let rows: Vec<_> = m.rows.iter().map(|r| r.path).collect();
     // `[plugin."<id>"]` tables have no row of their own: each plugin with
-    // settings gets a page (tests/plugin_settings.rs).
-    let settings: Vec<_> = SETTINGS.iter().filter(|s| s.path != "plugin").collect();
+    // settings gets a page (tests/plugin_settings.rs). Keys nothing reads
+    // any more have no row either.
+    let settings: Vec<_> = SETTINGS
+        .iter()
+        .filter(|s| s.path != "plugin" && !crabitty_core::settings::NOT_SHOWN.contains(&s.path))
+        .collect();
     let table: BTreeSet<_> = settings.iter().map(|s| s.path).collect();
     let unique: BTreeSet<_> = rows.iter().copied().collect();
     assert_eq!(unique.len(), rows.len());
