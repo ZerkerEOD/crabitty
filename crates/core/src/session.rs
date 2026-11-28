@@ -606,7 +606,8 @@ pub trait SessionConnector: Send + Sync {
     /// Opens channel `name` of the daemon plugin `plugin` on a connection
     /// that attaches no session (`channels3.open-host`), to the local
     /// daemon (`None`, never started for it) or to the host with this SSH
-    /// alias. Returns at once; the outcome arrives as the link's updates
+    /// alias (reached as [`list`](Self::list) reaches it, which may start
+    /// the daemon there). Returns at once; the outcome arrives as the link's updates
     /// after `waker` wakes. `Err` is a refusal that needs no connection (a
     /// bad alias). Default: refused (a connector without such channels).
     fn open_channel(

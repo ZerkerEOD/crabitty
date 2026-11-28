@@ -190,6 +190,8 @@ pub struct Connector {
     share: Option<Arc<Share>>,
     /// The connections that carry channels to a host, one per host.
     hosts: Arc<HostConns>,
+    /// How `ssh` runs (tests give a stand-in program).
+    ssh: SshOptions,
 }
 
 /// Other accounts' sockets and names as a test gives them.
@@ -262,6 +264,7 @@ impl Connector {
             session_binary: session_binary(),
             share: None,
             hosts: Arc::default(),
+            ssh: SshOptions::default(),
         }
     }
 
@@ -280,6 +283,7 @@ impl Connector {
             session_binary: session_binary(),
             share: None,
             hosts: Arc::default(),
+            ssh: SshOptions::default(),
         }
     }
 
@@ -294,6 +298,7 @@ impl Connector {
             session_binary: self.session_binary.clone(),
             share: self.share.clone(),
             hosts: self.hosts.clone(),
+            ssh: self.ssh.clone(),
         }
     }
 
@@ -310,6 +315,15 @@ impl Connector {
     pub fn with_endpoint(mut self, endpoint: Endpoint) -> Self {
         self.endpoint = Some(endpoint);
         self.session_binary = None;
+        self
+    }
+
+    /// `ssh` is `program` instead of the system's (tests: a stand-in that
+    /// fails as `ssh` would, so no test reaches a real host).
+    #[doc(hidden)]
+    #[must_use]
+    pub fn with_ssh_program(mut self, program: PathBuf) -> Self {
+        self.ssh.program = Some(program);
         self
     }
 
@@ -404,7 +418,7 @@ impl Connector {
                 tool,
                 extra: Vec::new(),
             },
-            options: SshOptions::default(),
+            options: self.ssh.clone(),
             prompts,
         }))
     }
@@ -1181,17 +1195,10 @@ impl Connector {
         waker: Arc<dyn Waker>,
     ) -> Result<Box<dyn ChannelLink>, String> {
         static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        // What needs no network is refused at once (spec 7.2's alias rule).
         if let Some(h) = host {
             crabitty_session_transport::validate_alias(h)
-                .map_err(|_| "this is not an SSH alias".to_owned())?;
-            // `sessiond --stdio` on the other side starts that host's
-            // daemon when none runs, and the daemon outlives the
-            // connection; a channel to a host must never start one, and no
-            // bridge that only connects exists yet (spec 29.2).
-            return Err(format!(
-                "Connecting to {} without a session is not available in this version yet.",
-                host_words(Some(h)).unwrap_or_default()
-            ));
+                .map_err(|_| "This is not an SSH alias.".to_owned())?;
         }
         let key = NEXT.fetch_add(1, Ordering::Relaxed);
         let shared = Arc::new(LinkShared {
@@ -1224,20 +1231,32 @@ impl Connector {
         let _ = tx.send(op);
         let me = self.twin();
         let thread_host = host_key.clone();
+        let asker = shared.waker.clone();
         std::thread::Builder::new()
             .name("host-channels".into())
-            .spawn(move || me.serve_host(thread_host, rx))
+            .spawn(move || me.serve_host(thread_host, asker, rx))
             .map_err(|e| e.to_string())?;
         map.insert(host_key, tx.clone());
         drop(map);
         Ok(Box::new(HostLink { key, tx, shared }))
     }
 
-    /// The thread of one host's connection: dials (never starting a
-    /// daemon), then opens, feeds and reads its channels until the last one
-    /// closed or the connection ended, and leaves the map.
-    fn serve_host(self, host: Option<String>, rx: std::sync::mpsc::Receiver<HostOp>) {
+    /// The thread of one host's connection: dials (locally never starting
+    /// the daemon; over ssh as listing that host's sessions does, which may
+    /// start the daemon there), then opens, feeds and reads its channels
+    /// until the last one closed or the connection ended, and leaves the
+    /// map. `ssh`'s questions (a password, a passphrase, a host key) are
+    /// asked in the window `asker` wakes, as for an attachment.
+    fn serve_host(
+        self,
+        host: Option<String>,
+        asker: Arc<dyn Waker>,
+        rx: std::sync::mpsc::Receiver<HostOp>,
+    ) {
         let h = host.as_deref();
+        if h.is_some() {
+            crabitty_core::instance::set_askpass_waker(asker);
+        }
         let dialed = match self.dialer(h, false) {
             Ok(d) => Connection::dial(d, self.hello(Purpose::Other), Timing::default())
                 .map(|c| self.prepared(c))
@@ -1846,16 +1865,15 @@ mod host_channel_tests {
     }
 
     /// An alias is checked as the session picker checks it, before any
-    /// connection; a valid one is not dialled this round (its bridge would
-    /// start the host's daemon). Nothing is kept for either.
+    /// connection: nothing is dialled or kept for a bad one.
     #[test]
-    fn an_alias_is_checked_and_a_host_is_not_dialled() {
+    fn a_bad_alias_is_refused_before_any_connection() {
         let c = Connector::new(&Config::default());
         for bad in ["-oProxyCommand=sh", "", "a b", "host\nname"] {
             let r = c.open_channel(Some(bad), "dev.example.d", "audit", Arc::new(Wake));
             assert_eq!(
                 r.err().as_deref(),
-                Some("this is not an SSH alias"),
+                Some("This is not an SSH alias."),
                 "{bad:?}"
             );
         }
@@ -1863,11 +1881,6 @@ mod host_channel_tests {
         assert!(
             c.open_channel(Some(&long), "p", "n", Arc::new(Wake))
                 .is_err()
-        );
-        let r = c.open_channel(Some("prox1"), "dev.example.d", "audit", Arc::new(Wake));
-        assert_eq!(
-            r.err().as_deref(),
-            Some("Connecting to prox1 without a session is not available in this version yet.")
         );
         assert_eq!(c.host_connections(), 0);
     }
