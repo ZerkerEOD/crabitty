@@ -162,8 +162,10 @@ the capability `ui.view`. In this version `views.open-view` answers `unsupported
 
 ## `[[settings]]` (at most 64)
 
-Each setting gets a row on the plugin's settings page; values live in the user's config file under
-`[plugin."<id>"]` and reach the plugin through `settings.get-all` as TOML text.
+Each setting gets a row in the plugin's card on the Plugins page of the settings window, under
+"Settings"; a search of the settings finds it by its title or by the plugin's name. Values live in
+the user's config file under `[plugin."<id>"]` and reach the plugin through `settings.get-all` as
+TOML text.
 
 | Field | Rules |
 |---|---|
