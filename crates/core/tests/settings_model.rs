@@ -690,7 +690,20 @@ fn plugin_pages_write_their_table() {
     let mode = m.row("plugin.com.example.tool.mode").unwrap();
     assert!(matches!(mode.widget, Widget::Choice(_)));
     assert_eq!(mode.source, ValueSource::Default);
-    assert!(m.pages().iter().any(|p| p.title == "Plugins → Tool"));
+    // The rows are shown in the plugin's card, not on a page of their own.
+    assert_eq!(m.plugin_page_title(count.page), Some("Tool"));
+    assert!(!m.pages().iter().any(|p| p.id.starts_with("plugin:")));
+    assert_eq!(
+        m.plugin_rows("com.example.tool")
+            .iter()
+            .map(|r| r.path)
+            .collect::<Vec<_>>(),
+        [
+            "plugin.com.example.tool.count",
+            "plugin.com.example.tool.mode"
+        ]
+    );
+    assert!(m.plugin_rows("com.example.other").is_empty());
 
     let out = edit::apply_edits(base, &[count.set(Value::Integer(5))]).unwrap();
     assert_eq!(out, base.replace("count = 99", "count = 5"));
@@ -701,4 +714,90 @@ fn plugin_pages_write_their_table() {
     let back = edit::apply_edits(&out, &[count.reset()]).unwrap();
     assert!(!back.contains("count"), "{back}");
     assert!(back.starts_with("# mine\n[font]\nsize = 13.0\n"), "{back}");
+}
+
+fn tool_page(id: &str, name: &str) -> crabitty_core::plugins::PluginSettingsPage {
+    use crabitty_core::plugins::{PluginSetting, PluginSettingKind, PluginSettingsPage};
+    PluginSettingsPage {
+        plugin: id.into(),
+        name: name.into(),
+        settings: vec![
+            PluginSetting {
+                key: "retention".into(),
+                title: "Keep records for".into(),
+                description: "Days.".into(),
+                kind: PluginSettingKind::Integer { min: 1, max: 365 },
+                default: "30".into(),
+            },
+            PluginSetting {
+                key: "redact".into(),
+                title: "Hide secrets".into(),
+                description: String::new(),
+                kind: PluginSettingKind::Bool,
+                default: "true".into(),
+            },
+        ],
+    }
+}
+
+/// A plugin's name finds every row of it, even when neither its id, nor
+/// a row's key or title, holds the word.
+#[test]
+fn search_finds_plugin_rows_by_plugin_name() {
+    let page = tool_page("dev.example.records", "Audit Log");
+    let m = SettingsModel::build_with_plugins(
+        &Config::default(),
+        &LayerValues::default(),
+        std::slice::from_ref(&page),
+    );
+    let hits: Vec<&str> = m
+        .search("audit")
+        .into_iter()
+        .filter(|r| r.plugin().is_some())
+        .map(|r| r.path)
+        .collect();
+    assert!(
+        hits.contains(&"plugin.dev.example.records.retention"),
+        "{hits:?}"
+    );
+    assert!(
+        hits.contains(&"plugin.dev.example.records.redact"),
+        "{hits:?}"
+    );
+    // The rows are where they were.
+    assert_eq!(m.plugin_rows("dev.example.records").len(), 2);
+    assert!(m.row("plugin.dev.example.records.redact").is_some());
+    // A name that matches nothing finds none of them.
+    assert!(m.search("zzqqx").into_iter().all(|r| r.plugin().is_none()));
+}
+
+/// The page list with plugins: the ordinary pages first, then one page
+/// per plugin with settings, titled with an arrow, in the plugins' order.
+#[test]
+fn pages_with_plugins_lists_them_as_before() {
+    let pages = [
+        tool_page("dev.example.records", "Audit Log"),
+        tool_page("dev.example.hosts", "Hosts"),
+    ];
+    let m = SettingsModel::build_with_plugins(&Config::default(), &LayerValues::default(), &pages);
+    let all = m.pages_with_plugins();
+    let plain = m.pages();
+    assert_eq!(all.len(), plain.len() + 2);
+    assert_eq!(&all[..plain.len()], &plain[..]);
+    let tail: Vec<(&str, &str)> = all[plain.len()..]
+        .iter()
+        .map(|p| (p.id, p.title.as_str()))
+        .collect();
+    assert_eq!(
+        tail,
+        [
+            ("plugin:dev.example.records", "Plugins → Audit Log"),
+            ("plugin:dev.example.hosts", "Plugins → Hosts"),
+        ]
+    );
+    assert_eq!(
+        m.plugin_page_title("plugin:dev.example.hosts"),
+        Some("Hosts")
+    );
+    assert_eq!(m.plugin_page_title("font"), None);
 }

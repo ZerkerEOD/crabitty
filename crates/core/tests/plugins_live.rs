@@ -459,12 +459,9 @@ fn plugin_settings_reach_the_host_and_the_settings_model() {
         .row("plugin.com.example.demo.label")
         .expect("plugin row");
     assert_eq!(row.plugin(), Some(ID));
-    assert!(
-        model
-            .pages()
-            .iter()
-            .any(|p| p.title == "Plugins → Demo" && p.id == row.page)
-    );
+    // Shown in the plugin's card: a plugin name, no page in the list.
+    assert_eq!(model.plugin_page_title(row.page), Some("Demo"));
+    assert!(!model.pages().iter().any(|p| p.id.starts_with("plugin:")));
 }
 
 #[test]

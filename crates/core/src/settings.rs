@@ -431,13 +431,13 @@ fn merge(base: &mut Table, over: Table) {
     }
 }
 
-/// Every row, in [`SETTINGS`] order, then one page per plugin with
+/// Every row, in [`SETTINGS`] order, then the rows of each plugin with
 /// settings ([`build_with_plugins`](Self::build_with_plugins)).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct SettingsModel {
     /// Rows.
     pub rows: Vec<SettingRow>,
-    /// Plugin pages: (page id, title).
+    /// Plugin pages: (page id, the plugin's cleaned name).
     plugin_pages: Vec<(&'static str, String)>,
 }
 
@@ -482,9 +482,9 @@ impl SettingsModel {
         Self::build_with_layers(config, &LayerValues::default())
     }
 
-    /// Builds the model with each value's source, plus one page per plugin
-    /// in `pages` (plugins spec 9.5: "Plugins → <name>", generated from
-    /// the manifest's `[[settings]]`): a row per declared setting with the
+    /// Builds the model with each value's source, plus the rows of each
+    /// plugin in `pages` (generated from the manifest's `[[settings]]`, on
+    /// the page `plugin:<id>`): a row per declared setting with the
     /// path `plugin.<id>.<key>`, its widget from the declared type, the
     /// manifest's default, and the value in force (the configured one when
     /// it fits the declaration, else the default). Writing a row edits
@@ -584,9 +584,7 @@ impl SettingsModel {
                 any = true;
             }
             if any {
-                model
-                    .plugin_pages
-                    .push((page_id, format!("Plugins → {}", clean(&page.name))));
+                model.plugin_pages.push((page_id, clean(&page.name)));
             }
         }
         model
@@ -664,25 +662,53 @@ impl SettingsModel {
         self.rows.iter().find(|r| r.path == path)
     }
 
-    /// The pages, in the order their first row appears.
+    /// The pages, in the order their first row appears, without plugin
+    /// pages: a plugin's rows are shown in its card on the Plugins page
+    /// ([`plugin_rows`](Self::plugin_rows)).
     pub fn pages(&self) -> Vec<Page> {
+        self.pages_with_plugins()
+            .into_iter()
+            .filter(|p| !p.id.starts_with("plugin:"))
+            .collect()
+    }
+
+    /// Every page, in the order its first row appears, plugin pages
+    /// included and titled "Plugins → <name>" (for a shell that shows a
+    /// plugin's settings on a page of their own).
+    pub fn pages_with_plugins(&self) -> Vec<Page> {
         let mut out: Vec<Page> = Vec::new();
         for r in &self.rows {
             if !out.iter().any(|p| p.id == r.page) {
                 let title = self
-                    .plugin_pages
-                    .iter()
-                    .find(|(id, _)| *id == r.page)
-                    .map_or_else(|| page_title(r.page), |(_, t)| t.clone());
+                    .plugin_page_title(r.page)
+                    .map_or_else(|| page_title(r.page), |t| format!("Plugins → {t}"));
                 out.push(Page { id: r.page, title });
             }
         }
         out
     }
 
+    /// The plugin's name for its page `page` (`plugin:<id>`), cleaned for
+    /// display; `None` for any other page.
+    pub fn plugin_page_title(&self, page: &str) -> Option<&str> {
+        self.plugin_pages
+            .iter()
+            .find(|(id, _)| *id == page)
+            .map(|(_, t)| t.as_str())
+    }
+
+    /// The rows of the plugin `plugin_id`, in manifest order.
+    pub fn plugin_rows(&self, plugin_id: &str) -> Vec<&SettingRow> {
+        self.rows
+            .iter()
+            .filter(|r| r.plugin() == Some(plugin_id))
+            .collect()
+    }
+
     /// Rows whose key, title or help text match `query` (the palette's
     /// fuzzy rule, spec section 6.4), best first: matches in the key or
     /// title before matches in the help text only; ties keep screen order.
+    /// A plugin's rows also match by the plugin's name, as a title does.
     /// An empty query returns every row.
     pub fn search(&self, query: &str) -> Vec<&SettingRow> {
         if query.trim().is_empty() {
@@ -696,8 +722,10 @@ impl SettingsModel {
             .iter()
             .enumerate()
             .filter_map(|(i, r)| {
-                let named = [r.path, r.title.as_str()]
+                let plugin = self.plugin_page_title(r.page).unwrap_or_default();
+                let named = [r.path, r.title.as_str(), plugin]
                     .into_iter()
+                    .filter(|c| !c.is_empty())
                     .filter_map(|c| fuzzy_score(query, c))
                     .max();
                 match named {
