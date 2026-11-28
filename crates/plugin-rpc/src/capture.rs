@@ -576,8 +576,8 @@ impl Value for LostOutput {
 /// `capture-guest.capture-event`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum CaptureEvent {
-    /// `begin(command-begin)`.
-    Begin(CommandBegin),
+    /// `begin(command-begin)` (boxed: by far the largest case).
+    Begin(Box<CommandBegin>),
     /// `data(output-data)`.
     Data(OutputData),
     /// `cut(output-cut)`.
@@ -645,7 +645,7 @@ impl Value for CaptureEvent {
     }
     fn decode(r: &mut Reader<'_>) -> Result<Self, ValueError> {
         Ok(match r.case(10)? {
-            0 => Self::Begin(CommandBegin::decode(r)?),
+            0 => Self::Begin(Box::new(CommandBegin::decode(r)?)),
             1 => Self::Data(OutputData::decode(r)?),
             2 => Self::Cut(OutputCut::decode(r)?),
             3 => Self::Fullscreen(FullscreenSpan::decode(r)?),
@@ -700,11 +700,11 @@ mod tests {
             unmarked: false,
         });
         let events = vec![
-            CaptureEvent::Begin(CommandBegin {
+            CaptureEvent::Begin(Box::new(CommandBegin {
                 capture: 1,
                 command: Some("ls".into()),
                 ..CommandBegin::default()
-            }),
+            })),
             CaptureEvent::Data(OutputData {
                 capture: 1,
                 pane: 2,

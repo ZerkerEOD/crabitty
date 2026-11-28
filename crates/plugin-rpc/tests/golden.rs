@@ -846,7 +846,7 @@ fn fixtures_1_3() -> Vec<(&'static str, &'static str, Vec<u8>, Back)> {
             req(
                 capture::names::ON_CAPTURE_EVENTS,
                 (vec![
-                    CaptureEvent::Begin(CommandBegin {
+                    CaptureEvent::Begin(Box::new(CommandBegin {
                         capture: 1,
                         run: "0123456789abcdef".into(),
                         pane: 7,
@@ -865,7 +865,7 @@ fn fixtures_1_3() -> Vec<(&'static str, &'static str, Vec<u8>, Back)> {
                         started: 1_700_000_000_000,
                         cols: 120,
                         rows: 40,
-                    }),
+                    })),
                     CaptureEvent::Data(OutputData {
                         capture: 1,
                         pane: 7,
