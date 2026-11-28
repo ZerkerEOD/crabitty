@@ -54,10 +54,12 @@ the user's "record this pane" does; a repeated request changes nothing) and the
 also covers `capture.run-info` (what this process run is). `channels3.open-host` (API 1.3: a
 channel to the local session daemon or to a host by its ssh alias, without attaching a session)
 needs the same `[[channel]]` declaration as `channels.open` and no capability; it counts against
-the same limit of 16 channels a plugin opens, only connects to a session service that runs (never
-starts one), and in the session daemon answers `unsupported`. In this version a host named by its
-ssh alias is refused when the channel opens (`closed` with `refused`), and why a channel to a host
-could not be opened or was lost is written to the plugin's log. In this version
+the same limit of 16 channels a plugin opens, and in the session daemon answers `unsupported`. The
+local session service is only connected to, never started; a host named by its ssh alias is
+reached as listing its sessions reaches it, so its session service may be started for it and ends
+again by its own idle rule. Why such a channel could not be opened or was lost is one sentence:
+`channels3.close-detail` gives it once to the plugin that opened the channel, and the plugin's log
+keeps it. In this version
 the other API 1.3 functions check their capability or declaration and then answer `unsupported`: the
 types and names are fixed, the behaviour comes later. Hooks, served
 channels and notification channel kinds need no capability but a manifest declaration

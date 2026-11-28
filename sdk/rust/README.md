@@ -12,8 +12,11 @@ methods `on_bus_events`, `on_hook`, `on_channel`, `validate_channel`, `deliver`,
 `sessions::create`; `Plugin` method `on_window_event` with a default) and the API 1.3 interfaces
 of views, capture of command output and channels to a host (`host::views`, `host::capture`,
 `host::channels3`; types in `view_answers` and `captured`; `Plugin` methods `search`, `timeline`,
-`details`, `on_view_action`, `on_view_closed`, `on_capture_events` with defaults). Hosts of this
-version answer the 1.3 calls "unsupported". A component imports only what it calls and the 1.1,
+`details`, `on_view_action`, `on_view_closed`, `on_capture_events` with defaults). In the terminal
+window, `channels3.open-host` opens a channel to the local session service or to a host by its ssh
+alias (whose session service may be started for it and ends again by its own idle rule), and
+`channels3.close-detail` says why one closed; the session daemon answers them "unsupported". The
+other 1.3 calls answer "unsupported" on hosts that do not have them yet. A component imports only what it calls and the 1.1,
 1.2 and 1.3 exports carry their own types, so a plugin that uses no newer interface also runs on
 hosts that serve only `plugin` (checked by `crates/plugin-api/tests/component_compat.rs`).
 
