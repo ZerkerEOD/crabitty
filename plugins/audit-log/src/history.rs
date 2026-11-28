@@ -576,6 +576,10 @@ struct Wanted {
     rows: Vec<Key>,
 }
 
+/// The output so far of a command still running in this window's own log
+/// (`run`, `pane`, `cmd`).
+pub type RunningOutput<'a> = &'a dyn Fn(&str, u64, u64) -> Option<Vec<OutEvent>>;
+
 /// What the service passes to every answer.
 pub struct Ctx<'a> {
     /// Now (ms).
@@ -584,7 +588,7 @@ pub struct Ctx<'a> {
     pub local: &'a LocalTime,
     /// A command still running in this window's own log: its output so far
     /// (`run`, `pane`, `cmd`).
-    pub running: &'a dyn Fn(&str, u64, u64) -> Option<Vec<OutEvent>>,
+    pub running: RunningOutput<'a>,
 }
 
 /// What an action asks the service to do.
