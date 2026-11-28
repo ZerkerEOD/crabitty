@@ -1964,6 +1964,7 @@ mod host_channel_tests {
         );
     }
 
+    #[cfg(target_os = "linux")]
     fn closed(link: &dyn ChannelLink) -> (ChannelCloseCause, String) {
         let end = Instant::now() + Duration::from_secs(20);
         loop {

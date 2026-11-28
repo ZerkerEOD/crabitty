@@ -492,7 +492,7 @@ fn the_connection_closes_with_its_last_channel() {
         .iter()
         .filter(|(_, s)| s.starts_with("open"))
         .map(|(c, _)| *c)
-        .last()
+        .next_back()
         .unwrap();
     assert_ne!(last, opens[0], "the old connection was reused");
 }
