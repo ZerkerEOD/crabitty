@@ -456,8 +456,20 @@ fn launch(spec: &ServiceSpec) -> Result<ServiceHandle, Failure> {
         ))
     })?;
     let data = sh.env.data_dir(&sh.manifest.id);
-    std::fs::create_dir_all(&data)
-        .map_err(|e| Failure::ActivateFailed(format!("its data directory: {e}")))?;
+    // What a plugin keeps (for the bundled audit log, the commands run) is
+    // the account's own: on Unix the folder is 0700, also when it existed.
+    #[cfg(unix)]
+    let made = {
+        use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+        std::fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(&data)
+            .and_then(|()| std::fs::set_permissions(&data, std::fs::Permissions::from_mode(0o700)))
+    };
+    #[cfg(not(unix))]
+    let made = std::fs::create_dir_all(&data);
+    made.map_err(|e| Failure::ActivateFailed(format!("its data directory: {e}")))?;
     let plan = LaunchPlan {
         program: spec.program.clone(),
         read_exec: vec![spec.dir.clone()],
