@@ -63,6 +63,28 @@ pub const MAX_PLUGIN_ID: usize = 255;
 /// when it opens a plugin channel, so it must not wait for the actor.
 pub type PeerAdmin = Arc<dyn Fn(ConnId) -> bool + Send + Sync>;
 
+/// The transport kind of a connection (its `PeerInfo.kind`), for a served
+/// channel's `peers`; `None` when it is not known. Called like
+/// [`PeerAdmin`].
+pub type PeerKindOf =
+    Arc<dyn Fn(ConnId) -> Option<crabitty_session_transport::PeerKind> + Send + Sync>;
+
+/// The kind a channel's host is told: `Tls` and `Broker` are paired
+/// devices; an unknown kind counts as the least trusted (a shared account),
+/// which no `peers` list admits.
+pub fn channel_peer(
+    kind: Option<crabitty_session_transport::PeerKind>,
+) -> crabitty_core::plugins::ChannelPeer {
+    use crabitty_core::plugins::ChannelPeer;
+    use crabitty_session_transport::PeerKind;
+    match kind {
+        Some(PeerKind::Local) => ChannelPeer::Local,
+        Some(PeerKind::Ssh) => ChannelPeer::Ssh,
+        Some(PeerKind::Tls | PeerKind::Broker) => ChannelPeer::Device,
+        Some(PeerKind::Shared) | None => ChannelPeer::Shared,
+    }
+}
+
 /// What the plugins need from the daemon's actor (implemented by it; all
 /// calls are made from [`DaemonPlugins::serve`] on the actor's thread, so
 /// none may block).
@@ -230,6 +252,8 @@ pub struct DaemonPlugins {
     tree: Box<dyn verify::ProcTree + Send + Sync>,
     /// [`DaemonPlugins::set_peer_admin`]; unset: nobody is admin.
     peer_admin: Mutex<Option<PeerAdmin>>,
+    /// [`DaemonPlugins::set_peer_kind`]; unset: every kind is unknown.
+    peer_kind: Mutex<Option<PeerKindOf>>,
 }
 
 impl std::fmt::Debug for DaemonPlugins {
@@ -268,6 +292,7 @@ impl DaemonPlugins {
             dropped_channel_messages: AtomicU64::new(0),
             tree,
             peer_admin: Mutex::new(None),
+            peer_kind: Mutex::new(None),
         }
     }
 
@@ -279,6 +304,18 @@ impl DaemonPlugins {
     /// every channel's client counts as not admin (fail closed).
     pub fn set_peer_admin(&self, f: PeerAdmin) {
         *lock(&self.peer_admin) = Some(f);
+    }
+
+    /// Sets how a channel open learns its connection's transport kind (a
+    /// served channel's `peers`). Until it is set every kind is unknown,
+    /// which a channel with `peers` refuses (fail closed).
+    pub fn set_peer_kind(&self, f: PeerKindOf) {
+        *lock(&self.peer_kind) = Some(f);
+    }
+
+    fn peer_kind_of(&self, conn: ConnId) -> Option<crabitty_session_transport::PeerKind> {
+        let f = lock(&self.peer_kind).clone();
+        f.and_then(|f| f(conn))
     }
 
     fn peer_is_admin(&self, conn: ConnId) -> bool {
@@ -867,6 +904,7 @@ impl PluginsPort for DaemonPlugins {
                 // Asked before the host's lock is taken (the lookup reads
                 // the connection registry).
                 let admin = self.peer_is_admin(conn);
+                let peer = channel_peer(self.peer_kind_of(conn));
                 let r = match self.host().as_mut() {
                     Some(h) => h.channel_open(ChannelOpen {
                         chan: id,
@@ -876,6 +914,7 @@ impl PluginsPort for DaemonPlugins {
                         admin,
                         plugin,
                         name,
+                        peer,
                     }),
                     None => Err("plugins are not running".into()),
                 };

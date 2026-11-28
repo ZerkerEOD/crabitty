@@ -8,7 +8,8 @@ use std::sync::mpsc::channel;
 use std::time::Duration;
 
 use crabitty_core::plugins::{
-    BridgeError, BridgeStart, ChannelOpen, HookReplier, HookRequest, NoPanes, PluginBridge,
+    BridgeError, BridgeStart, ChannelOpen, ChannelPeer, HookReplier, HookRequest, NoPanes,
+    PluginBridge,
 };
 use crabitty_plugin_host::runtime::{Runtime, RuntimeError};
 use crabitty_plugin_host::{HostMode, HostOptions, PluginHost};
@@ -103,6 +104,7 @@ fn the_headless_host_has_no_first_frame_gate_and_fails_open() {
             admin: false,
             plugin: "dev.example.none".into(),
             name: "agents".into(),
+            peer: ChannelPeer::Local,
         })
         .is_err()
     );
@@ -130,6 +132,7 @@ fn bundle(dir: &TempDir) -> std::path::PathBuf {
          api = \"1.0.0-draft.1\"\nkind = \"component\"\nhosts = [\"daemon\"]\n\
          capabilities = []\n[entry]\ncomponent = \"probe.wasm\"\n\
          [[channel]]\nname = \"agents\"\n\
+         [[channel]]\nname = \"guarded\"\npeers = [\"local\", \"ssh\"]\n\
          [[channel_kind]]\nid = \"probe\"\ntitle = \"Probe\"\n",
     )
     .unwrap();
@@ -172,6 +175,7 @@ fn the_first_calls_on_a_cold_headless_host_are_not_refused_for_its_plugins() {
                 admin: false,
                 plugin: "dev.example.cold".into(),
                 name: "agents".into(),
+                peer: ChannelPeer::Local,
             });
             assert_eq!(r, Ok(()), "the first open on a cold host");
             // Once published, the bridge's own checks apply: an undeclared
@@ -186,8 +190,26 @@ fn the_first_calls_on_a_cold_headless_host_are_not_refused_for_its_plugins() {
                 admin: false,
                 plugin: "dev.example.cold".into(),
                 name: "nope".into(),
+                peer: ChannelPeer::Local,
             });
             assert_eq!(r, Err("the plugin serves no such channel".into()));
+            // A channel with `peers`: another kind is refused with its
+            // sentence before anything is queued; a listed kind is not.
+            let guarded = |chan, peer| ChannelOpen {
+                chan,
+                client: 1,
+                read_only: false,
+                admin: true,
+                plugin: "dev.example.cold".into(),
+                name: "guarded".into(),
+                peer,
+            };
+            assert_eq!(
+                h.channel_open(guarded(3, ChannelPeer::Device)),
+                Err("Only a connection from this machine or over ssh can open this.".into())
+            );
+            assert!(h.channel_open(guarded(4, ChannelPeer::Shared)).is_err());
+            assert_eq!(h.channel_open(guarded(5, ChannelPeer::Ssh)), Ok(()));
         } else {
             let kinds = h.notify_kinds().expect("a running host").kinds();
             assert_eq!(

@@ -172,6 +172,7 @@ impl Harness {
                 admin,
                 plugin: ID.into(),
                 name: "agents".into(),
+                peer: crabitty_core::plugins::ChannelPeer::Local,
             })
             .unwrap();
     }

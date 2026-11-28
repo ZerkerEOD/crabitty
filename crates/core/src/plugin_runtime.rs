@@ -539,6 +539,7 @@ impl ProcessState {
                                 admin: true,
                                 plugin: c.plugin.clone(),
                                 name: c.name.clone(),
+                                peer: crate::plugins::ChannelPeer::Local,
                             }));
                         }
                         ChannelUpdate::Opened => {}

@@ -778,6 +778,7 @@ impl TerminalWindow {
                         admin: true,
                         plugin: route.plugin,
                         name: route.name,
+                        peer: crate::plugins::ChannelPeer::Local,
                     };
                     let accepted = self
                         .process

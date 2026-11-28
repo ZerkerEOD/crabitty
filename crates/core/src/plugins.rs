@@ -335,6 +335,24 @@ pub struct ChannelOpen {
     pub plugin: String,
     /// The channel's declared name.
     pub name: String,
+    /// What kind of connection the client came over (a served channel's
+    /// `peers` admits some kinds only). A window's own opens are
+    /// [`ChannelPeer::Local`].
+    pub peer: ChannelPeer,
+}
+
+/// The kind of connection a channel's client came over.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ChannelPeer {
+    /// The machine's own socket, the same account.
+    Local,
+    /// Through the SSH bridge.
+    Ssh,
+    /// A paired device (TLS or the broker).
+    Device,
+    /// Another account the owner shares sessions with: never listed in
+    /// `peers`, and without plugin channels at all.
+    Shared,
 }
 
 /// Why a channel closed (the `channels-guest.close-reason` cases).

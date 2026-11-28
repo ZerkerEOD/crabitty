@@ -274,6 +274,7 @@ fn the_component_talks_to_the_daemon_plugin_over_the_channel() {
             admin: false,
             plugin: "io.zerkersec.agents".into(),
             name: "agents".into(),
+            peer: crabitty_core::plugins::ChannelPeer::Local,
         })
         .unwrap();
     // The plugin's `opened` handler sends both itself (`channels.send`
