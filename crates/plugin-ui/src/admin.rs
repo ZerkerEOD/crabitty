@@ -61,8 +61,12 @@ pub struct GrantsFile {
     layout: Option<crabitty_plugin_package::store::Layout>,
     /// The last parse and the stamp it was read under (`None`: the file
     /// was missing). Shared by clones, which read the same file.
-    cache: Arc<Mutex<Option<(Option<FileStamp>, Grants)>>>,
+    cache: Arc<Mutex<Option<Parsed>>>,
 }
+
+/// A parse of the grants file and the stamp it was read under (`None`:
+/// the file was missing).
+type Parsed = (Option<FileStamp>, Grants);
 
 impl GrantsFile {
     /// The file at `path`.
