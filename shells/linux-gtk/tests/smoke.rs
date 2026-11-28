@@ -1661,6 +1661,12 @@ fn check_plugins(run: &Run) {
         "listed=true badge=true revoke_button=true revoked=true reloaded=true \
          disabled_written=true bridge_told=true"
     );
+    // A bundled plugin's permissions are listed with no Revoke; its id is
+    // shown only in About; the switch of a card with a part writes both.
+    assert_eq!(
+        run.want("plugins_card"),
+        "card_permissions=true card_about=true card_switch_covers_parts=true"
+    );
     // A plugin's settings are in its card, not in the page list; writing
     // one keeps its section open.
     assert_eq!(
@@ -2044,7 +2050,11 @@ fn bundled_run(theme: &str, theme_name: &str) {
     );
     assert_eq!(run.want("parked"), "ok true");
     run.frame_ok(&format!("bundled_{theme}"));
-    assert_eq!(run.want("bundled_listed"), "true []");
+    // The two halves of Agents are one card.
+    assert_eq!(run.want("bundled_listed"), "true [] agents_one_card=true");
+    // The start-up plugins are running after a fresh staging (they once
+    // sat at "not running" after a new build).
+    assert_eq!(run.want("bundled_running"), "true");
     assert_eq!(run.want("bundled_disabled"), "true []");
     let text = std::fs::read_to_string(&trace).unwrap_or_default();
     let _ = std::fs::remove_file(&trace);
