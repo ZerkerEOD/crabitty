@@ -1,0 +1,15 @@
+manifest = 1
+id = "dev.example.v"
+name = "V"
+version = "0.1.0"
+api = "1.0"
+kind = "component"
+part_of = "dev.example.v"
+[entry]
+component = "m.wasm"
+[[views]]
+id = "h"
+title = "H"
+[[panels]]
+id = "h"
+title = "P"

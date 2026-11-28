@@ -334,6 +334,75 @@ the *i*-th flag; a set bit beyond the type's flags is an error):
 | `capability-use` | `plugin: string`, `capability: string`, `used: u32`, `denied: u32`, `first: u64`, `last: u64` |
 | `terminal-event` (variant) | 0 `command-started(command-start)`, 1 `recording-resized(recording-resize)`, 2 `lost(lost-detail)`, 3 `capability-summary(list<capability-use>)` |
 
+### 5.6 Functions of API 1.3 (views, capture of command output, channels to a host)
+
+The world `service-ext3` (`crates/plugin-api/wit/worlds.wit`): everything of 5.5 plus the
+interfaces of `views.wit` and `capture.wit`. Same envelope, same encoding; nothing in sections 2
+to 4 changes and `protocol` stays 1 (section 8). The Rust shapes are `plugin_rpc::views` and
+`plugin_rpc::capture`; one request and one response of every function are pinned in
+`tests/fixtures/` (file names in the last column, without `.hex`).
+
+| Name | Called by | Arguments | Result | Fixtures |
+|---|---|---|---|---|
+| `views.open-view` | plugin | `view: string`, `window: option<u64>`, `start: view-start` | `result<_, error>` | `request-views-open-view`, `response-views-open-view-unsupported` |
+| `views.close-view` | plugin | `view: string` | `result<_, error>` | `request-views-close-view`, `response-ok` |
+| `views.invalidate` | plugin | `view: string`, `source: option<string>` | `result<_, error>` | `request-views-invalidate`, `response-views-invalidate-denied` |
+| `capture.run-info` | plugin | (none) | `result<run-details, error>` | `request-capture-run-info`, `response-capture-run-info` |
+| `capture.set-capture` | plugin | `on: bool`, `options: capture-options` | `result<_, error>` | `request-capture-set-capture`, `response-capture-set-capture-unsupported` |
+| `channels3.open-host` | plugin | `host: option<string>`, `plugin: string`, `name: string` | `result<u64, error>` | `request-channels3-open-host`, `response-channels3-open-host` |
+| `views-guest.search` | host | `view: string`, `query: string`, `next: option<string>`, `max: u32` | `result<hits, string>` | `request-views-search`, `response-views-search` |
+| `views-guest.timeline` | host | `view: string`, `source: string`, `anchor: option<string>`, `direction: direction`, `max: u32` | `result<page, string>` | `request-views-timeline`, `response-views-timeline` |
+| `views-guest.details` | host | `view: string`, `source: string`, `block: string` | `result<block-details, string>` | `request-views-details`, `response-views-details` |
+| `views-guest.on-view-action` | host | `view: string`, `source: string`, `block: string`, `action: string` | `result<_, string>` | `request-views-on-view-action`, `response-views-on-view-action-err` |
+| `views-guest.on-view-closed` | host | `view: string` | (none) | `request-views-on-view-closed`, `response-unit` |
+| `capture-guest.on-capture-events` | host | `events: list<capture-event>` | (none) | `request-on-capture-events`, `response-unit` |
+
+The host-called functions are optional exports: a service that does not implement one answers
+status 1 (`failed`), and the host treats that as "not provided" (a view without answers shows
+nothing; capture events are not delivered). The channel `channels3.open-host` answers is used
+with `channels.send`, `channels.close` and `channels-guest.on-channel` exactly as one from
+`channels.open`. Hosts of this version answer the six plugin-called functions, once the grant
+is checked (`denied` without it), with `error.unsupported`: views, capture and channels to a
+host are declared here before they are built.
+
+Types (case indices from 0 in declaration order):
+
+| Type | Layout |
+|---|---|
+| `view-start` (variant) | 0 `search(string)`, 1 `timeline(tuple<string, option<string>>)` |
+| `tone` (enum) | 0 `normal`, 1 `accent`, 2 `warning`, 3 `error` |
+| `hit` | `source: string`, `block: option<string>`, `title: string`, `detail: option<string>`, `excerpt: option<string>`, `badges: list<string>`, `tone: tone`, `at: option<u64>` |
+| `hits` | `hits: list<hit>`, `next: option<string>`, `note: option<string>`, `pending: bool` |
+| `output-tail` | `skipped: u64`, `bytes: list<u8>` |
+| `output` | `bytes: list<u8>`, `cols: u16`, `cut-before: u64`, `tail: option<output-tail>` |
+| `body` (variant) | 0 `output(output)`, 1 `lines(list<string>)`, 2 `missing(string)` |
+| `block` | `id: string`, `command: string`, `detail: option<string>`, `badges: list<string>`, `tone: tone`, `started: option<u64>`, `ended: option<u64>`, `exit: option<s32>`, `body: body` |
+| `direction` (enum) | 0 `older`, 1 `newer`, 2 `around` |
+| `page` | `title: string`, `blocks: list<block>`, `older: bool`, `newer: bool`, `note: option<string>`, `pending: bool` |
+| `field-value` (variant) | 0 `text(string)`, 1 `time(u64)`, 2 `duration-ms(u64)`, 3 `exit(s32)` |
+| `block-details` | `title: string`, `fields: list<tuple<string, field-value>>`, `actions: list<tuple<string, string>>` |
+| `host-kind` (enum) | 0 `gui`, 1 `daemon` |
+| `run-details` | `run: string`, `host: host-kind`, `machine: string`, `user: string`, `uid: option<u32>`, `pid: u32`, `exe: string`, `dev-build: bool` |
+| `fullscreen-mode` (enum) | 0 `marker`, 1 `keep` |
+| `capture-options` | `head-bytes: u32`, `tail-bytes: u32`, `fullscreen: fullscreen-mode`, `unmarked: bool` |
+| `command-begin` | `capture: u64`, `run: string`, `pane: u64`, `tab: u64`, `window: u64`, `cmd: u64`, `session: option<u64>`, `session-name: option<string>`, `window-title: option<string>`, `tab-title: option<string>`, `command: option<string>`, `cwd: option<string>`, `host: option<string>`, `profile: option<string>`, `user: option<string>`, `started: u64`, `cols: u16`, `rows: u16` |
+| `end-state` (enum) | 0 `finished`, 1 `superseded`, 2 `pane-exited` |
+| `command-end` | `capture: u64`, `pane: u64`, `state: end-state`, `exit: option<s32>`, `finished: u64`, `total-bytes: u64`, `typed-by: list<string>` |
+| `output-data` | `capture: u64`, `pane: u64`, `ms: u32`, `bytes: list<u8>` |
+| `output-cut` | `capture: u64`, `pane: u64`, `skipped: u64`, `sgr: list<u8>` |
+| `fullscreen-span` | `capture: u64`, `pane: u64`, `ms: u64`, `bytes: u64` |
+| `pane-resize` | `capture: u64`, `pane: u64`, `cols: u16`, `rows: u16` |
+| `elevation` | `capture: u64`, `pane: u64`, `how: string`, `by: option<string>` |
+| `slice-begin` | `capture: u64`, `pane: u64`, `run: string`, `started: u64`, `cols: u16`, `rows: u16` |
+| `slice-finish` | `capture: u64`, `pane: u64`, `finished: u64`, `total-bytes: u64` |
+| `lost-output` | `pane: u64`, `capture: option<u64>`, `bytes: u64` |
+| `capture-event` (variant) | 0 `begin(command-begin)`, 1 `data(output-data)`, 2 `cut(output-cut)`, 3 `fullscreen(fullscreen-span)`, 4 `resize(pane-resize)`, 5 `end(command-end)`, 6 `elevated(elevation)`, 7 `slice(slice-begin)`, 8 `slice-end(slice-finish)`, 9 `lost(lost-output)` |
+
+The limits the WIT states (a `data` event at most 64 KiB; a batch at most 256 events and 1 MiB;
+`sgr` at most 256 bytes; the view limits of `views-guest`) are kept by the side that produces a
+value and checked by the side that stores or shows it; the decoder itself accepts any length
+that fits in the message.
+
 ## 6. Worked examples
 
 `Hello{protocol 1, api "1.0.0-draft.1", granted ["fs.read:~/.ssh/config",
@@ -377,7 +446,8 @@ is pairs of hex digits with any whitespace between pairs. Each file is one
 byte string; its first comment line says what it encodes. `tests/golden.rs`
 checks the Rust encoder and decoder against them. Files: `control-*` (every
 control message), `frame-*` (whole frames), `request-*` and `response-*`
-(call payloads; the API 1.1 ones are listed in 5.5), `value-integers`.
+(call payloads; the API 1.1 ones are listed in 5.5, the API 1.3 ones in 5.6),
+`value-integers`.
 
 ## 8. Versioning
 

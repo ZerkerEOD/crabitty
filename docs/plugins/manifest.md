@@ -88,6 +88,7 @@ memory_mb = 32
 | `[entry]` | table | yes | `component = "x.wasm"` (component tier) or `linux = "bin/x"` and `windows = "bin/x.exe"` (service tier). Relative paths inside the package, without `.`, `..`, hidden, drive or backslash components. |
 | `[limits]` | table | no | `memory_mb`, `call_timeout_ms`: can only lower the user's configured limits (64 MiB and 1000 ms by default). |
 | `hosts` | list of strings | no | API 1.1. Where the plugin runs: `"gui"` (the default: the application window), `"daemon"` (the session daemon, headless: no user interface; hooks and served channels exist only there), or both. A plugin is unavailable in a host its `hosts` does not name. On one machine the daemon's instance has its own data directory and keychain namespace. |
+| `part_of` | string | no | API 1.3. The id of the plugin this one is a part of (for example the session daemon half of a plugin whose window half has another id). It must be a well-formed plugin id and not the plugin's own. The Plugins page shows a part inside the card of the plugin it names when that plugin is installed with the same trust and is not itself a part; otherwise the part gets a card of its own. |
 | `sync` | list of strings | no | Files in the plugin's data directory that settings sync carries to the user's other devices (encrypted on the device), for example `["hosts.toml"]`. At most 8 relative paths of at most 128 bytes in at most 4 components; each component 1 to 64 of letters, digits, `.`, `_`, `-`, not starting or ending with `.`; no `..`, absolute, drive, backslash, hidden or Windows device names (`con`, `nul.toml`); no path listed twice (compared without case). Each file is at most 1 MiB. Never list a file that holds a secret: secrets belong in the keychain. |
 
 ### Activation events
@@ -96,7 +97,7 @@ memory_mb = 32
 |---|---|
 | `onStartupFinished` | after start, in the plugin's `priority` band |
 | `onCommand:<action>` | that action runs (palette, key binding, menu entry, status-item click); implied for every declared action |
-| `onView:<panel>` | the user opens that declared panel from a menu |
+| `onView:<id>` | the user opens that declared panel from a menu, or that declared view (API 1.3) |
 | `onUri:<scheme>` | a link with that scheme is opened and nothing built in handles it; the link reaches the plugin's `on_uri` (Rust `Plugin::on_uri`, Go `Handlers.OnURI`; the default refuses it). `http`, `https`, `mailto`, `file` and `ftp` cannot be registered |
 | `onEvent:commands`, `onEvent:panes`, `onEvent:bell` | the first event of that kind happens |
 | `onEvent:<pattern>` (API 1.1) | a bus event whose type matches the pattern is raised (`command.*`, `plugin:dev.example.x/*`); needs an `events.read` grant covering the pattern |
@@ -146,6 +147,18 @@ Declares a status-bar segment the plugin fills with `ui.set-status` (empty until
 |---|---|
 | `id` | Used by `ui.show-*-panel` and `onView:`. |
 | `title` | Window title and menu label. |
+
+## `[[views]]` (at most 64)
+
+API 1.3. A view is a tab of a terminal window that the terminal draws from the plugin's answers:
+search, then one source's timeline of commands, then one command's details
+(`views.open-view`; the plugin answers through `views-guest`). A manifest with a view must list
+the capability `ui.view`. In this version `views.open-view` answers `unsupported`.
+
+| Field | Rules |
+|---|---|
+| `id` | `[a-z0-9_-]`, 1 to 32 bytes. Used by `views.open-view` and `onView:`. Unique across `[[status]]`, `[[panels]]` and `[[views]]`. |
+| `title` | The tab's title, 1 to 128 characters, plain text. |
 
 ## `[[settings]]` (at most 64)
 

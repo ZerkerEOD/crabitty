@@ -153,3 +153,28 @@ world service-ext2 {
     include service-ext;
     include plugin-ext2;
 }
+
+/// API 1.3: `plugin-ext2` plus views in a tab (`views`, answered through
+/// `views-guest`), capture of command output (`capture`, delivered through
+/// `capture-guest`) and channels to a host without an attached session
+/// (`channels3`). Each new import is gated by a capability or a manifest
+/// declaration; each new export has an SDK default and its own types, so
+/// a component built for this world still links on a host that serves an
+/// older world: it imports only what it calls. The SDKs build for this
+/// world; the older worlds stay exactly as they were.
+world plugin-ext3 {
+    include plugin-ext2;
+    import views;
+    import capture;
+    import channels3;
+
+    export views-guest;
+    export capture-guest;
+}
+
+/// API 1.3 for service-tier plugins: `service-ext2` plus everything
+/// `plugin-ext3` adds.
+world service-ext3 {
+    include service-ext2;
+    include plugin-ext3;
+}

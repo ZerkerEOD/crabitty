@@ -17,6 +17,13 @@ asynchronously, as UI events (`on_ui` / `OnUI`).
 | List panel | `ui.show-list-panel` | same | `row(panel, row, action)`, `button`, `panel-closed` |
 | Form panel | `ui.show-form-panel` | same | `submitted(panel, button, values)`, `panel-closed` |
 | File dialog | `ui.choose-file` | `ui.file-dialog` | `file-chosen(id, handle)` or `cancelled(id)` |
+| View in a tab (API 1.3) | `views.open-view` | `ui.view` + a `[[views]]` declaration | the terminal asks `views-guest.search`, `timeline`, `details`; `on-view-action`, `on-view-closed` |
+
+A view is drawn by the terminal itself, in the window's terminal style: search, then one source's
+timeline of commands with their stored output, then one command's details, with Back. Output bytes
+a plugin gives are replayed in a terminal with nothing connected, so only their text and colours
+show (no title, clipboard, links, bell or answers to queries). In this version `views.open-view`
+answers `unsupported`; the answer types are fixed in `views.wit`.
 
 ## Notifications
 

@@ -24,8 +24,8 @@ use crate::trust::TrustLevel;
 /// First bytes of the index file.
 pub const INDEX_MAGIC: [u8; 8] = *b"HTPLGIDX";
 /// Layout version; bumped whenever [`ManifestIndex`] or [`Manifest`]
-/// changes shape.
-pub const INDEX_VERSION: u32 = 3;
+/// changes shape (4: the manifest's `[[views]]` and `part_of`).
+pub const INDEX_VERSION: u32 = 4;
 /// Largest index file read (64 plugins at the manifest maximum plus
 /// dynamic entries fit comfortably).
 pub const MAX_INDEX_BYTES: u64 = 16 << 20;
@@ -223,5 +223,34 @@ mod tests {
         for cut in [0, 5, 12, bytes.len() / 2] {
             assert!(ManifestIndex::decode(&bytes[..cut]).is_err());
         }
+    }
+
+    /// An index written before the manifest gained `[[views]]` and
+    /// `part_of` (version 3) is stale: ignored and rebuilt, never decoded
+    /// with the new shape.
+    #[test]
+    fn index_version_4_rejects_3() {
+        assert_eq!(INDEX_VERSION, 4);
+        let manifest = Manifest::parse(crate::manifest::tests::HELLO.as_bytes()).unwrap();
+        let idx = ManifestIndex {
+            api_version: crate::API_VERSION.into(),
+            entries: vec![IndexEntry {
+                manifest,
+                trust: TrustLevel::Bundled,
+                enabled: true,
+                dir: PathBuf::from("/x"),
+                manifest_stamp: FileStamp::default(),
+                entry_sha256: [1; 32],
+                palette: vec![],
+                profiles: vec![],
+            }],
+        };
+        let mut bytes = idx.encode().unwrap();
+        assert_eq!(bytes[8..12], 4u32.to_le_bytes());
+        bytes[8..12].copy_from_slice(&3u32.to_le_bytes());
+        assert!(matches!(
+            ManifestIndex::decode(&bytes),
+            Err(IndexError::Stale("another version"))
+        ));
     }
 }

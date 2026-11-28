@@ -43,6 +43,15 @@
 //! [`sessions::create`], with a default in [`Plugin`] for window events.
 //! Again a plugin that calls none of them runs on older hosts.
 //!
+//! API 1.3 (WIT world `plugin-ext3`): views in a tab (`host::views`, with
+//! the answers in [`Plugin::search`], [`Plugin::timeline`],
+//! [`Plugin::details`], [`Plugin::on_view_action`] and
+//! [`Plugin::on_view_closed`]), capture of command output (`host::capture`,
+//! events in [`Plugin::on_capture_events`]) and channels to a host
+//! (`host::channels3`). Hosts of this version answer the calls
+//! `unsupported`; the types are fixed so plugins can be written against
+//! them. Defaults in [`Plugin`] answer nothing.
+//!
 //! Tests: build the component, then drive it from `cargo test` with the
 //! test kit in `crates/plugin-testkit` (the real host with fake panes and
 //! UI; `docs/plugins/testing.md`).
@@ -67,12 +76,13 @@
 mod generated {
     wit_bindgen::generate!({
         path: "../../crates/plugin-api/wit",
-        // API 1.2 (`plugin` plus the remote-sessions interfaces of 1.1
-        // and the windows interfaces of 1.2). A component imports only
-        // the interfaces it calls, and the 1.1 and 1.2 exports carry
-        // their own types, so a plugin that uses only 1.0 interfaces
-        // still runs on a host serving the 1.0 `plugin` world.
-        world: "plugin-ext2",
+        // API 1.3 (`plugin` plus the remote-sessions interfaces of 1.1,
+        // the windows interfaces of 1.2, and the views, capture and host
+        // channels of 1.3). A component imports only the interfaces it
+        // calls, and the 1.1, 1.2 and 1.3 exports carry their own types,
+        // so a plugin that uses only 1.0 interfaces still runs on a host
+        // serving the 1.0 `plugin` world.
+        world: "plugin-ext3",
         pub_export_macro: true,
         default_bindings_module: "crabitty_plugin_sdk::bindings",
     });
@@ -103,8 +113,8 @@ pub mod bindings {
             /// See [`crate::bindings`].
             pub mod plugin {
                 pub use crate::generated::exports::crabitty::plugin::{
-                    channels_guest, events2_guest, guest, hooks_guest, links, terminal2_guest,
-                    windows_guest,
+                    capture_guest, channels_guest, events2_guest, guest, hooks_guest, links,
+                    terminal2_guest, views_guest, windows_guest,
                 };
 
                 /// The `notify-channel` export functions; its `Delivery`
@@ -145,18 +155,37 @@ use generated::exports::crabitty::plugin::links as l;
 use generated::exports::crabitty::plugin::notify_channel as nc;
 use generated::exports::crabitty::plugin::terminal2_guest as tg;
 use generated::exports::crabitty::plugin::windows_guest as wg;
+use generated::exports::crabitty::plugin::{capture_guest as capg, views_guest as vg};
 
 /// The generated host interfaces as wit-bindgen produced them (each
 /// function's doc comment names the capability it needs). The modules at
 /// the crate root wrap these with the SDK's [`Error`] and builders.
 pub mod host {
     pub use crate::generated::crabitty::plugin::{
-        channels, clipboard, events, events2, files, hooks, log, net, palette, profiles, secrets,
-        sessions, sessions2, settings, storage, terminal, terminal2, timers, ui, windows,
+        capture, channels, channels3, clipboard, events, events2, files, hooks, log, net, palette,
+        profiles, secrets, sessions, sessions2, settings, storage, terminal, terminal2, timers, ui,
+        views, windows,
     };
 }
 
 pub use g::{ActionContext, Activation, Event, UiEvent};
+
+/// The types of the answers a plugin gives for its views (API 1.3, WIT
+/// interface `views-guest`): hits, timeline pages and details.
+pub mod view_answers {
+    pub use crate::generated::exports::crabitty::plugin::views_guest::{
+        Block, BlockDetails, Body, Direction, FieldValue, Hit, Hits, Output, OutputTail, Page, Tone,
+    };
+}
+
+/// The captured events a plugin receives (API 1.3, WIT interface
+/// `capture-guest`).
+pub mod captured {
+    pub use crate::generated::exports::crabitty::plugin::capture_guest::{
+        CaptureEvent, CommandBegin, CommandEnd, Elevation, EndState, FullscreenSpan, LostOutput,
+        OutputCut, OutputData, PaneResize, SliceBegin, SliceFinish,
+    };
+}
 pub use generated::crabitty::plugin::types;
 pub use generated::export;
 
@@ -244,6 +273,115 @@ pub trait Plugin {
     /// only with the capability `windows.read`.
     fn on_window_event(event: windows::WindowEvent) {
         let _ = event;
+    }
+    /// API 1.3: a search in one of the manifest's views (`[[views]]`). An
+    /// empty query asks for the sources, newest first. The default finds
+    /// nothing.
+    fn search(
+        view: String,
+        query: String,
+        next: Option<String>,
+        max: u32,
+    ) -> Result<view_answers::Hits, String> {
+        let _ = (view, query, next, max);
+        Ok(view_answers::Hits {
+            hits: Vec::new(),
+            next: None,
+            note: None,
+            pending: false,
+        })
+    }
+    /// API 1.3: a page of one source's timeline in a view. The default is
+    /// an empty page.
+    fn timeline(
+        view: String,
+        source: String,
+        anchor: Option<String>,
+        direction: view_answers::Direction,
+        max: u32,
+    ) -> Result<view_answers::Page, String> {
+        let _ = (view, anchor, direction, max);
+        Ok(view_answers::Page {
+            title: source,
+            blocks: Vec::new(),
+            older: false,
+            newer: false,
+            note: None,
+            pending: false,
+        })
+    }
+    /// API 1.3: the details of one block of a view. The default has none.
+    fn details(
+        view: String,
+        source: String,
+        block: String,
+    ) -> Result<view_answers::BlockDetails, String> {
+        let _ = (view, source, block);
+        Err("this plugin shows no details".into())
+    }
+    /// API 1.3: a details action of a view was chosen. The default does
+    /// nothing.
+    fn on_view_action(
+        view: String,
+        source: String,
+        block: String,
+        action: String,
+    ) -> Result<(), String> {
+        let _ = (view, source, block, action);
+        Ok(())
+    }
+    /// API 1.3: the last tab of a view closed.
+    fn on_view_closed(view: String) {
+        let _ = view;
+    }
+    /// API 1.3: captured command output, in order per pane. Arrives only
+    /// with the capability `terminal.capture` (bundled plugins only).
+    fn on_capture_events(events: Vec<captured::CaptureEvent>) {
+        let _ = events;
+    }
+}
+
+impl<T: Plugin> vg::Guest for T {
+    fn search(
+        view: String,
+        query: String,
+        next: Option<String>,
+        max: u32,
+    ) -> Result<view_answers::Hits, String> {
+        T::search(view, query, next, max)
+    }
+    fn timeline(
+        view: String,
+        source: String,
+        anchor: Option<String>,
+        direction: view_answers::Direction,
+        max: u32,
+    ) -> Result<view_answers::Page, String> {
+        T::timeline(view, source, anchor, direction, max)
+    }
+    fn details(
+        view: String,
+        source: String,
+        block: String,
+    ) -> Result<view_answers::BlockDetails, String> {
+        T::details(view, source, block)
+    }
+    fn on_view_action(
+        view: String,
+        source: String,
+        block: String,
+        action: String,
+    ) -> Result<(), String> {
+        T::on_view_action(view, source, block, action)
+    }
+    fn on_view_closed(view: String) {
+        T::on_view_closed(view);
+    }
+}
+
+impl<T: Plugin> capg::Guest for T {
+    fn on_capture_events(events: Vec<captured::CaptureEvent>) {
+        T::on_capture_events(events);
     }
 }
 

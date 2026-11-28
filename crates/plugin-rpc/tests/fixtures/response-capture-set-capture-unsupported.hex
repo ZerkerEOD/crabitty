@@ -1,0 +1,7 @@
+# response payload: returned err(error.unsupported("capture of command output is not available in this version yet"))
+# 66 bytes
+00 01 06 3e 63 61 70 74 75 72 65 20 6f 66 20 63
+6f 6d 6d 61 6e 64 20 6f 75 74 70 75 74 20 69 73
+20 6e 6f 74 20 61 76 61 69 6c 61 62 6c 65 20 69
+6e 20 74 68 69 73 20 76 65 72 73 69 6f 6e 20 79
+65 74

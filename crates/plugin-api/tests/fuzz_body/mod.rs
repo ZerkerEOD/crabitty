@@ -25,6 +25,7 @@ pub fn check(bytes: &[u8]) {
         .chain(m.actions.iter().map(|a| a.title.as_str()))
         .chain(m.status.iter().map(|s| s.title.as_str()))
         .chain(m.panels.iter().map(|p| p.title.as_str()))
+        .chain(m.views.iter().map(|v| v.title.as_str()))
         .chain(m.channel_kinds.iter().map(|k| k.title.as_str()))
         .chain(
             m.channel_kinds
@@ -67,6 +68,14 @@ pub fn check(bytes: &[u8]) {
             "{p:?}"
         );
     }
+    // API 1.3: a view only with `ui.view`; never a part of itself.
+    assert!(
+        m.views.is_empty()
+            || m.capabilities
+                .contains(&crabitty_plugin_api::Capability::UiView),
+        "a view without ui.view"
+    );
+    assert!(m.part_of.as_ref() != Some(&m.id), "part of itself");
     let idx = ManifestIndex {
         api_version: "x".into(),
         entries: vec![IndexEntry {

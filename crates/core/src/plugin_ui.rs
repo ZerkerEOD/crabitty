@@ -702,6 +702,7 @@ pub const ACTIVITY: &[(&str, &str)] = &[
     ("scrollback.read", "reading the screen"),
     ("terminal.commands", "reading commands"),
     ("terminal.record", "recording output"),
+    ("terminal.capture", "reading command output"),
     ("terminal.processes", "reading process ids"),
     ("pty.write", "typing in a terminal"),
     ("events.read", "reading events"),
