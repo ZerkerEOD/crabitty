@@ -62,9 +62,12 @@ pub enum TaskSelector {
 /// action (background-tasks spec 5), with that action's rules.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum RestoreHow {
-    /// In place of the focused pane.
+    /// In place of the focused pane, which is parked in its turn (the two
+    /// swap; no pane closes).
     Replace,
-    /// As a split of the focused pane.
+    /// Beside the focused pane, along its longer side as seen on screen;
+    /// when that does not fit, along the other side, then as a new tab.
+    /// An older daemon splits side by side.
     Split,
     /// As a new tab.
     Tab,

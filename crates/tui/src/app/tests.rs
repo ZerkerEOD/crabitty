@@ -1081,14 +1081,14 @@ fn tray_band_summary_and_area() {
     // The band's three rows are left out of the reported area (5.3).
     assert_eq!(h.s().areas.last(), Some(&(80, 20, (0, 0))));
     assert!(h.s().presence.last().is_some_and(|p| p.tray_expanded));
-    // A click on a card restores it.
+    // A click on a card restores it beside the focused pane.
     let row = (0..24).find(|r| h.row(*r).contains("[2] sleep")).unwrap();
     h.type_bytes(&sgr(0, 3, row, true));
     assert_eq!(
         h.last_sent(),
         Some(Cmd::RestoreParked {
             pane: PaneId(8),
-            how: RestoreHow::Replace
+            how: RestoreHow::Split
         })
     );
     // A right click dismisses.
@@ -1108,14 +1108,42 @@ fn restore_picker() {
         h.row(23)
     );
     h.type_bytes(b"\x1b[B\r");
+    // `restore_parked` (prefix J) puts the task beside the focused pane.
     assert_eq!(
         h.last_sent(),
         Some(Cmd::RestoreParked {
             pane: PaneId(8),
-            how: RestoreHow::Replace
+            how: RestoreHow::Split
         })
     );
     assert!(!h.app.tray_shown());
+}
+
+#[test]
+fn restore_here_swaps_and_restore_tab_opens_a_tab_from_the_palette() {
+    for (id, how) in [
+        ("restore_parked_here", RestoreHow::Replace),
+        ("restore_parked_split", RestoreHow::Split),
+        ("restore_parked_tab", RestoreHow::Tab),
+    ] {
+        let mut h = tray_session();
+        h.app.run_action(id, h.now);
+        h.frame();
+        assert!(
+            h.row(23).starts_with("restore which task?"),
+            "{id}: {:?}",
+            h.row(23)
+        );
+        h.type_bytes(b"\r");
+        assert_eq!(
+            h.last_sent(),
+            Some(Cmd::RestoreParked {
+                pane: PaneId(7),
+                how
+            }),
+            "{id}"
+        );
+    }
 }
 
 // ---------------------------------------------------------------- link prompts

@@ -587,7 +587,9 @@ Structs list their fields in order; enums list `index: Variant(fields)`.
 - `Axis`: 0 `Horizontal`, 1 `Vertical`
 - `Dir`: 0 `Left`, 1 `Right`, 2 `Up`, 3 `Down`
 - `ParkReason`: 0 `User`, 1 `CtrlZ`
-- `RestoreHow`: 0 `Replace`, 1 `Split`, 2 `Tab`
+- `RestoreHow`: 0 `Replace`, 1 `Split`, 2 `Tab`. `Replace` swaps the task with the focused
+  pane, which is parked in its turn; `Split` puts the task beside the focused pane, along its
+  longer side (an older daemon splits side by side); `Tab` opens it as a new tab
 - `Platform` (Phase 6): 0 `Linux`, 1 `Windows`, 2 `Macos`, 3 `Ios`, 4 `Android`, 5 `Other`
 - `DeviceRole` (Phase 6): 0 `ReadOnly`, 1 `ReadWrite`, 2 `Admin`
 - `ServiceKind` (Phase 6): 0 `Relay`, 1 `Sync`, 2 `Tunnel`

@@ -56,8 +56,9 @@ pub enum Action {
     ParkPane,
     /// `toggle_tray`.
     ToggleTray,
-    /// `restore_parked` (picker), `restore_parked_split`,
-    /// `restore_parked_tab`.
+    /// `restore_parked` and `restore_parked_split` (beside the focused
+    /// pane), `restore_parked_here` (swapped with it), `restore_parked_tab`;
+    /// each opens the picker.
     RestoreParked(super::link::RestoreHow),
     /// `dismiss_parked` (picker).
     DismissParked,
@@ -144,8 +145,10 @@ pub fn parse(action: &str) -> Option<Action> {
         "rename_session" => Action::RenameSession,
         "park_pane" => Action::ParkPane,
         "toggle_tray" => Action::ToggleTray,
-        "restore_parked" => Action::RestoreParked(super::link::RestoreHow::Replace),
-        "restore_parked_split" => Action::RestoreParked(super::link::RestoreHow::Split),
+        "restore_parked" | "restore_parked_split" => {
+            Action::RestoreParked(super::link::RestoreHow::Split)
+        }
+        "restore_parked_here" => Action::RestoreParked(super::link::RestoreHow::Replace),
         "restore_parked_tab" => Action::RestoreParked(super::link::RestoreHow::Tab),
         "dismiss_parked" => Action::DismissParked,
         "monitor_activity" => Action::MonitorActivity,
@@ -196,6 +199,7 @@ pub const PALETTE_IDS: &[&str] = &[
     "toggle_tray",
     "restore_parked",
     "restore_parked_split",
+    "restore_parked_here",
     "restore_parked_tab",
     "dismiss_parked",
     "monitor_activity",
@@ -280,6 +284,19 @@ mod tests {
             Some(Action::Unavailable("increase_font_size".into()))
         );
         assert_eq!(parse("some.plugin_action"), None);
+    }
+
+    #[test]
+    fn restore_actions_put_the_task_beside_unless_here_or_a_tab_is_asked() {
+        for (id, how) in [
+            ("restore_parked", RestoreHow::Split),
+            ("restore_parked_split", RestoreHow::Split),
+            ("restore_parked_here", RestoreHow::Replace),
+            ("restore_parked_tab", RestoreHow::Tab),
+        ] {
+            assert_eq!(parse(id), Some(Action::RestoreParked(how)), "{id}");
+            assert!(PALETTE_IDS.contains(&id), "{id}");
+        }
     }
 
     #[test]

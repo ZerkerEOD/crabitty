@@ -14,7 +14,7 @@ use std::time::Instant;
 
 use crabitty_core::jobs::TypingFacts;
 use crabitty_core::layout::PaneId as CorePane;
-use crabitty_core::session_layout::{Effect, IntentCtx, IntentError};
+use crabitty_core::session_layout::{Effect, IntentCtx, IntentError, LayoutRules};
 use crabitty_session_proto::ids::{IntentId, PaneId, SessionId};
 use crabitty_session_proto::intent::{Intent, IntentOutcome, RestoreHow};
 use crabitty_session_proto::msg::{ControlMsg, ErrorAbout, ErrorCode, ViewMode};
@@ -83,8 +83,20 @@ pub fn guest_intent_allowed(i: &Intent) -> bool {
     }
 }
 
+/// The cell aspect the layout splits by (width, height): the session's
+/// cell size in pixels, or (1, 2) when a component is not known (0).
+#[must_use]
+pub fn cell_aspect(cell_px: (u16, u16)) -> (u16, u16) {
+    if cell_px.0 == 0 || cell_px.1 == 0 {
+        (1, 2)
+    } else {
+        cell_px
+    }
+}
+
 /// The most panes an intent can add (for the daemon-wide limit, spec 4.5;
-/// checked before applying, so nothing is ever evicted).
+/// checked before applying, so nothing is ever evicted). A park adds a
+/// pane only when it parks the last pane of its tab; 1 is its bound.
 #[must_use]
 pub fn new_panes_upper_bound(i: &Intent, panes_in_tab: &dyn Fn(u64) -> usize) -> usize {
     match i {
@@ -266,6 +278,12 @@ impl Actor {
         let (cols, rows) = (s.size.cols, s.size.rows);
         // The layout is taken out while the context borrows the actor.
         let mut layout = std::mem::take(&mut s.layout);
+        // Restoring beside a pane splits along its longer side as clients
+        // see it: the session's cell size in pixels, (1, 2) when unknown.
+        layout.set_rules(LayoutRules {
+            cell_aspect: cell_aspect(s.size.cell_px),
+            ..layout.rules()
+        });
         let running = |p: CorePane| self.program_running_of(wire_pane(p));
         let facts = |p: CorePane| self.typing_facts(wire_pane(p));
         let ctx = IntentCtx {
@@ -425,5 +443,14 @@ mod tests {
             0
         );
         assert_eq!(new_panes_upper_bound(&Intent::ToggleTraySeen, &three), 0);
+    }
+
+    #[test]
+    fn the_cell_aspect_is_the_cell_size_or_one_to_two() {
+        assert_eq!(cell_aspect((9, 18)), (9, 18));
+        assert_eq!(cell_aspect((20, 10)), (20, 10));
+        assert_eq!(cell_aspect((0, 0)), (1, 2));
+        assert_eq!(cell_aspect((0, 18)), (1, 2));
+        assert_eq!(cell_aspect((9, 0)), (1, 2));
     }
 }

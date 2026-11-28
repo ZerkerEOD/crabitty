@@ -7,7 +7,7 @@
 use std::time::{Duration, Instant};
 
 use crabitty_config::ActionRef;
-use crabitty_config::model::{ConfirmClose, RestoreReplaces};
+use crabitty_config::model::ConfirmClose;
 use crabitty_pty::{ExitStatus, WinSize};
 use crabitty_render::{ChromeItem, ChromeText, RectKind, TextAlign};
 use crabitty_session_proto::intent::{
@@ -345,6 +345,9 @@ impl TerminalWindow {
             host.request_redraw();
             return Ok(None);
         }
+        if !self.model.active_tab().tree().is_single() {
+            return Ok(self.park_closing_slot(host, id, reason));
+        }
         let profile = self.state(id).profile.clone();
         let (profile, config) = self.profile_config(profile.as_deref())?;
         // The replacement's size: the parked pane's rectangle once the
@@ -422,6 +425,41 @@ impl TerminalWindow {
         self.first_park_hint();
         self.chrome_update(host);
         Ok(Some(new))
+    }
+
+    /// Parks `id`, a pane of a tab of several: the layout closes its slot
+    /// and starts nothing; the pane focused before it takes the focus.
+    /// Returns that pane, or `None` when the layout refused (the banner
+    /// says why).
+    fn park_closing_slot(
+        &mut self,
+        host: &mut dyn Host,
+        id: PaneId,
+        reason: ParkReason,
+    ) -> Option<PaneId> {
+        let now = Instant::now();
+        let tab = self.active_tab();
+        let task = self.new_task(id, tab, now);
+        let park = Intent::Park {
+            pane: wp(id),
+            reason,
+        };
+        if let Err(e) = self.apply_intent(&park, now) {
+            self.show_banner(intent_text(&e), BannerKind::Warning);
+            host.request_redraw();
+            return None;
+        }
+        let next = self.focused_pane();
+        self.adopt_task(&task, now);
+        self.leave_view(id);
+        if self.focused {
+            self.send_focus(id, false);
+            self.send_focus(next, true);
+        }
+        self.reset_blink(host);
+        self.first_park_hint();
+        self.chrome_update(host);
+        Some(next)
     }
 
     /// Whether `park_pane` can work in this window now: the tray has room,
@@ -516,9 +554,7 @@ impl TerminalWindow {
         match target {
             RestoreTarget::Here => {
                 let place = self.focused_pane();
-                let close = self.config.parking.restore_replaces == RestoreReplaces::CloseIdle
-                    && self.idle_shell(place);
-                self.swap_in(host, parked, place, close);
+                self.swap_in(host, parked, place);
             }
             RestoreTarget::Split => {
                 // The minimum size is the window's, in pixels (`model`).
@@ -541,7 +577,8 @@ impl TerminalWindow {
                     selector: WireSelector::Pane(wp(parked)),
                     how: RestoreHow::Split,
                 };
-                if let Err(e) = self.apply_intent(&restore, Instant::now()) {
+                // The layout picks the side in the window's pixels.
+                if let Err(e) = self.apply_intent_in(&restore, Instant::now()) {
                     self.show_banner(intent_text(&e), BannerKind::Warning);
                     host.request_redraw();
                     return Ok(());
@@ -586,36 +623,18 @@ impl TerminalWindow {
         ]
     }
 
-    /// An idle shell (spec 5): shell integration reports a prompt, the
-    /// platform reports no program in it, it has no live jobs.
-    fn idle_shell(&self, id: PaneId) -> bool {
-        self.panes.get(&id).is_some_and(|st| {
-            st.exited.is_none()
-                && st.integrated
-                && st.jobs.at_prompt
-                && st.prompt.output.is_none()
-                && st.pane.program_running() != Some(true)
-                && st.jobs.live().next().is_none()
-        })
-    }
-
     /// `parked` takes the place of `place`, the selected tab's focused
-    /// pane; `place` is closed (`close`) or parked.
-    fn swap_in(&mut self, host: &mut dyn Host, parked: PaneId, place: PaneId, close: bool) {
+    /// pane; `place` is parked in its turn.
+    fn swap_in(&mut self, host: &mut dyn Host, parked: PaneId, place: PaneId) {
         let now = Instant::now();
         if !self.model.is_parked(parked) || place != self.focused_pane() {
             return;
-        }
-        // Whether `place` is an idle shell is the window's decision
-        // (`Model::set_restore_idle`, for this intent only).
-        if close {
-            self.model.set_restore_idle(place, true);
         }
         let restore = Intent::RestoreParked {
             selector: WireSelector::Pane(wp(parked)),
             how: RestoreHow::Replace,
         };
-        if self.apply_intent_with(&restore, now, close).is_err() {
+        if self.apply_intent(&restore, now).is_err() {
             return;
         }
         self.swapped(host, parked, place, now);
@@ -1059,18 +1078,27 @@ impl TerminalWindow {
     }
 
     /// The second Ctrl+Z (spec 8): the parked pane comes back and its
-    /// replacement closes, with the daemon's `UndoPark`. When the model no
-    /// longer holds that undo slot (an earlier copy of the model was put
-    /// back, for instance), the same swap is made as a restore that closes
-    /// the replacement.
+    /// replacement closes, with the daemon's `UndoPark` (a closed slot is
+    /// put back instead). When the model no longer holds that undo slot
+    /// (an earlier copy of the model was put back, for instance), the two
+    /// are swapped as a restore in place does.
     fn undo_park(&mut self, host: &mut dyn Host, parked: PaneId, repl: PaneId, now: Instant) {
         if self
             .apply_intent(&Intent::UndoPark { pane: wp(parked) }, now)
             .is_ok()
         {
-            self.swapped(host, parked, repl, now);
+            if self.model.index_of_pane(repl).is_some() {
+                // A closed slot came back: `repl` is the neighbour that
+                // had the focus, and it stays.
+                if let Some(st) = self.panes.get_mut(&parked) {
+                    st.last_drawn = None;
+                }
+                self.focus_changed(host, repl, parked);
+            } else {
+                self.swapped(host, parked, repl, now);
+            }
         } else {
-            self.swap_in(host, parked, repl, true);
+            self.swap_in(host, parked, repl);
         }
     }
 

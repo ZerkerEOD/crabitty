@@ -507,9 +507,12 @@ pub struct PaneRecord {
 pub struct LayoutRules {
     /// `tabs.new_tab_position = "after_current"` (default: end).
     pub new_tab_after_current: bool,
-    /// `parking.restore_replaces = "close_idle"` (default): restoring in
-    /// place closes the replaced pane when it is an idle shell.
-    pub restore_close_idle: bool,
+    /// A cell's width and height in the units intents are applied in
+    /// (default (1, 2): a session's cells, when their pixel size is not
+    /// known; a local window in pixels uses (1, 1)). Restoring beside the
+    /// focused pane splits along its longer side as seen on screen: side
+    /// by side when `w·aw ≥ h·ah`. A component of 0 counts as 1.
+    pub cell_aspect: (u16, u16),
     /// Most tabs (spec 4.5; at most `Limits::layout_tabs`).
     pub max_tabs: usize,
     /// Most panes, tabs and tray together (at most `Limits::layout_panes`).
@@ -523,7 +526,7 @@ impl Default for LayoutRules {
         let l = crabitty_session_proto::Limits::default();
         Self {
             new_tab_after_current: false,
-            restore_close_idle: true,
+            cell_aspect: (1, 2),
             max_tabs: l.layout_tabs,
             max_panes: l.layout_panes,
             max_depth: l.layout_depth,
@@ -537,6 +540,37 @@ enum Loc {
     Tab(usize),
     Tray(usize),
     Gone,
+}
+
+/// The last Ctrl+Z park, which `UndoPark` can reverse.
+#[derive(Clone, Debug, PartialEq)]
+enum Undo {
+    /// A fresh shell `repl` took the leaf of `parked`, the last pane of
+    /// its tab.
+    Replaced { parked: PaneId, repl: PaneId },
+    /// `parked` left tab `tab`, whose tree was `before` (ratios, focus,
+    /// zoom and focus history).
+    Closed {
+        parked: PaneId,
+        tab: TabId,
+        before: SplitTree,
+    },
+}
+
+impl Undo {
+    fn parked(&self) -> PaneId {
+        match self {
+            Self::Replaced { parked, .. } | Self::Closed { parked, .. } => *parked,
+        }
+    }
+
+    /// Whether the slot names `p` (so it cannot outlive that pane).
+    fn names(&self, p: PaneId) -> bool {
+        match self {
+            Self::Replaced { parked, repl } => *parked == p || *repl == p,
+            Self::Closed { parked, before, .. } => *parked == p || before.contains(p),
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -556,11 +590,8 @@ pub struct SessionLayout {
     panes: BTreeMap<PaneId, PaneRecord>,
     /// Shell jobs tables (daemon only; travel as `PaneMeta`).
     jobs: BTreeMap<PaneId, PaneJobs>,
-    /// The last Ctrl+Z park: (parked, replacement).
-    undo: Option<(PaneId, PaneId)>,
-    /// The owner's answer to "is this pane an idle shell" for the next
-    /// intent only ([`set_restore_idle`](Self::set_restore_idle)).
-    restore_idle: Option<(PaneId, bool)>,
+    /// The last Ctrl+Z park.
+    undo: Option<Undo>,
     rules: LayoutRules,
 }
 
@@ -588,7 +619,6 @@ impl SessionLayout {
             panes,
             jobs: BTreeMap::new(),
             undo: None,
-            restore_idle: None,
             rules: LayoutRules::default(),
         }
     }
@@ -617,7 +647,6 @@ impl SessionLayout {
             panes,
             jobs: BTreeMap::new(),
             undo: None,
-            restore_idle: None,
             rules: LayoutRules::default(),
         }
     }
@@ -650,13 +679,15 @@ impl SessionLayout {
     }
 
     /// Sets the rules (from the owner's configuration). Limits are capped
-    /// at the protocol's (`Limits::default()`), so documents stay valid.
+    /// at the protocol's (`Limits::default()`), so documents stay valid; a
+    /// cell aspect component of 0 becomes 1.
     pub fn set_rules(&mut self, r: LayoutRules) {
         let d = LayoutRules::default();
         self.rules = LayoutRules {
             max_tabs: r.max_tabs.min(d.max_tabs).max(1),
             max_panes: r.max_panes.min(d.max_panes).max(1),
             max_depth: r.max_depth.min(d.max_depth).max(1),
+            cell_aspect: (r.cell_aspect.0.max(1), r.cell_aspect.1.max(1)),
             ..r
         };
     }
@@ -864,9 +895,14 @@ impl SessionLayout {
         if self.jobs.keys().any(|p| !seen.contains(p)) {
             return Err("jobs of an unknown pane".into());
         }
-        if let Some((parked, repl)) = self.undo
-            && (!seen.contains(&parked) || !seen.contains(&repl))
-        {
+        let stale = match &self.undo {
+            Some(Undo::Replaced { parked, repl }) => !seen.contains(parked) || !seen.contains(repl),
+            Some(Undo::Closed { parked, before, .. }) => {
+                !seen.contains(parked) || before.panes().iter().any(|p| !seen.contains(p))
+            }
+            None => false,
+        };
+        if stale {
             return Err("stale undo slot".into());
         }
         Ok(())
@@ -1078,10 +1114,9 @@ impl SessionLayout {
     /// `params.cell`), `DragDivider` (`pos` in the units of `bounds`) and
     /// the minimum size of `Split` and of `RestoreParked { how: Split }`.
     /// Spawn and resize sizes in the effects stay in `ctx`'s cells.
-    ///
-    /// An idleness answer set with
-    /// [`set_restore_idle`](Self::set_restore_idle) is used by this call
-    /// and then forgotten, whatever the outcome.
+    /// `RestoreParked { how: Split }` also takes the focused pane's
+    /// rectangle in these units, with [`LayoutRules::cell_aspect`], to
+    /// pick the longer side.
     pub fn apply_in(
         &mut self,
         i: &Intent,
@@ -1089,18 +1124,13 @@ impl SessionLayout {
         bounds: Rect,
         params: &LayoutParams,
     ) -> Result<Vec<Effect>, IntentError> {
-        let idle = self.restore_idle.take();
         if self.tabs.is_empty() {
             return Err(refused("the session has ended"));
         }
         let sizes = self.pane_sizes(ctx.cols, ctx.rows);
         let focus = self.focused_pane();
         let mut fx = Vec::new();
-        let geo = Geo {
-            bounds,
-            params,
-            idle,
-        };
+        let geo = Geo { bounds, params };
         self.apply_inner(i, ctx, geo, &mut fx)?;
         debug_assert_eq!(self.check(), Ok(()));
         Ok(self.finish(fx, &sizes, focus, ctx))
@@ -1270,19 +1300,29 @@ impl SessionLayout {
             }
             Intent::UndoPark { pane } => {
                 let p = core_pane(*pane);
-                match self.undo {
-                    Some((parked, repl))
-                        if parked == p
-                            && matches!(self.locate(parked), Loc::Tray(_))
-                            && matches!(self.locate(repl), Loc::Tab(_)) =>
-                    {
-                        self.undo = None;
-                        self.swap_in(parked, repl, true, ctx, fx);
-                        Ok(())
+                if self.undo_parked() != Some(p) {
+                    if !self.panes.contains_key(&p) {
+                        return Err(IntentError::Stale);
                     }
-                    _ if !self.panes.contains_key(&p) => Err(IntentError::Stale),
-                    _ => Err(refused("nothing to undo")),
+                    return Err(refused("nothing to undo"));
                 }
+                match self.undo.take() {
+                    Some(Undo::Replaced { parked, repl }) => {
+                        self.swap_in(parked, repl, true, ctx, fx);
+                    }
+                    Some(Undo::Closed {
+                        parked,
+                        tab,
+                        before,
+                    }) => {
+                        if let Ok(i) = self.tab_index(tab) {
+                            self.tray.retain(|c| c.pane != parked);
+                            self.tabs[i].tree = before;
+                        }
+                    }
+                    None => {}
+                }
+                Ok(())
             }
             Intent::ToggleTraySeen => {
                 for c in &mut self.tray {
@@ -1481,7 +1521,7 @@ impl SessionLayout {
     fn forget(&mut self, p: PaneId) {
         self.panes.remove(&p);
         self.jobs.remove(&p);
-        if self.undo.is_some_and(|(a, b)| a == p || b == p) {
+        if self.undo.as_ref().is_some_and(|u| u.names(p)) {
             self.undo = None;
         }
     }
@@ -1706,9 +1746,31 @@ impl SessionLayout {
                 "The program in this pane has ended; close the pane instead",
             ));
         }
-        self.room_for(0, 1)?;
         let tab = self.tabs[i].id;
         let card = self.fresh_card(pane, tab, ctx);
+        if !self.tabs[i].tree.is_single() {
+            // The slot closes: the neighbours take its space and focus
+            // returns to the pane focused before (`remove` follows the
+            // focus history). A zoom stays a zoom, on that pane.
+            let before = self.tabs[i].tree.clone();
+            let tree = &mut self.tabs[i].tree;
+            if tree.remove(pane).is_err() {
+                return Err(refused("this pane cannot be parked"));
+            }
+            if before.zoomed().is_some() && !tree.is_single() {
+                tree.toggle_zoom();
+            }
+            self.tray.push(card);
+            if reason == ParkReason::CtrlZ {
+                self.undo = Some(Undo::Closed {
+                    parked: pane,
+                    tab,
+                    before,
+                });
+            }
+            return Ok(());
+        }
+        self.room_for(0, 1)?;
         let size = self.size_of(pane, ctx);
         let new = PaneId::next();
         if self.tabs[i].tree.replace(pane, new).is_err() {
@@ -1724,7 +1786,10 @@ impl SessionLayout {
         );
         self.tray.push(card);
         if reason == ParkReason::CtrlZ {
-            self.undo = Some((pane, new));
+            self.undo = Some(Undo::Replaced {
+                parked: pane,
+                repl: new,
+            });
         }
         fx.push(Effect::Spawn {
             pane: new,
@@ -1770,41 +1835,49 @@ impl SessionLayout {
         }
     }
 
-    /// An idle shell (background-tasks 5): its shell reports a prompt, no
-    /// program runs in it, it has no live jobs. The prompt-and-jobs part is
-    /// the owner's answer when it gave one for `p` (`owner`), else the
-    /// layout's jobs table; an ended pane or one running a program is never
-    /// idle.
-    fn idle_shell(&self, p: PaneId, ctx: &IntentCtx<'_>, owner: Option<(PaneId, bool)>) -> bool {
-        let shell_idle = match owner {
-            Some((q, idle)) if q == p => idle,
-            _ => self
-                .jobs
-                .get(&p)
-                .is_some_and(|j| j.token.is_some() && j.at_prompt && j.live().next().is_none()),
+    /// The parked pane of the last Ctrl+Z park when `UndoPark` would
+    /// reverse it now: a replaced pane while its replacement is still in a
+    /// tab, or a closed slot while its tab holds the same panes as before
+    /// it closed (a moved divider does not matter). `None` otherwise.
+    #[must_use]
+    pub fn undo_parked(&self) -> Option<PaneId> {
+        let u = self.undo.as_ref()?;
+        let parked = u.parked();
+        if !matches!(self.locate(parked), Loc::Tray(_)) {
+            return None;
+        }
+        let valid = match u {
+            Undo::Replaced { repl, .. } => matches!(self.locate(*repl), Loc::Tab(_)),
+            Undo::Closed { tab, before, .. } => self.tab(*tab).is_some_and(|t| {
+                let now: BTreeSet<PaneId> = t.tree.panes().into_iter().collect();
+                let mut then: BTreeSet<PaneId> = before.panes().into_iter().collect();
+                then.remove(&parked);
+                now == then
+            }),
         };
-        !ctx.exited(p) && (ctx.program_running)(p) != Some(true) && shell_idle
+        valid.then_some(parked)
     }
 
-    /// Tells the next intent whether `pane` is an idle shell (prompt
-    /// reported, no live jobs; background-tasks 5), for owners that keep
-    /// those facts outside the layout's jobs tables (a local window keeps
-    /// them in its pane state). Restoring in place over `pane`
-    /// (`RestoreParked { how: Replace }`) then closes it when `idle` and
-    /// `restore_close_idle` hold, and swaps otherwise. The answer is used by
-    /// the next [`apply`](Self::apply) or [`apply_in`](Self::apply_in) only
-    /// and then forgotten, so a stale fact never closes a pane later. An
-    /// ended pane or one where `program_running` is true is never idle,
-    /// whatever the answer.
-    pub fn set_restore_idle(&mut self, pane: PaneId, idle: bool) {
-        self.restore_idle = Some((pane, idle));
+    /// The shell that replaced the parked pane of the last Ctrl+Z park,
+    /// when [`undo_parked`](Self::undo_parked) names one and parking
+    /// started that shell (the pane was the last of its tab). Undoing ends
+    /// it. `None` when the slot closed instead.
+    #[must_use]
+    pub fn undo_replacement(&self) -> Option<PaneId> {
+        self.undo_parked()?;
+        match self.undo.as_ref()? {
+            Undo::Replaced { repl, .. } => Some(*repl),
+            Undo::Closed { .. } => None,
+        }
     }
 
-    /// The last Ctrl+Z park that `UndoPark` can still undo: (parked pane,
-    /// its replacement).
+    /// The last Ctrl+Z park as (parked pane, its replacement), for a park
+    /// that started a replacement only; kept for existing callers. Prefer
+    /// [`undo_parked`](Self::undo_parked) and
+    /// [`undo_replacement`](Self::undo_replacement).
     #[must_use]
     pub fn undo_slot(&self) -> Option<(PaneId, PaneId)> {
-        self.undo
+        self.undo_parked().zip(self.undo_replacement())
     }
 
     /// Clears one parked task's unseen marker (a desktop notification about
@@ -1831,37 +1904,60 @@ impl SessionLayout {
         match how {
             RestoreHow::Replace => {
                 let place = self.tabs[self.active].tree.focused();
-                let close = self.rules.restore_close_idle && self.idle_shell(place, ctx, geo.idle);
-                self.swap_in(parked, place, close, ctx, fx);
+                self.swap_in(parked, place, false, ctx, fx);
             }
-            RestoreHow::Split => {
-                let at = self.tabs[self.active].tree.focused();
-                let mut probe = self.tabs[self.active].tree.clone();
-                match probe.split(at, Axis::Horizontal, parked, geo.bounds, geo.params) {
-                    Ok(()) => {}
-                    Err(TreeError::TooSmall) => {
-                        return Err(refused(TreeError::TooSmall.to_string()));
-                    }
-                    Err(_) => return Err(refused("the focused pane cannot split")),
+            RestoreHow::Split => match self.beside(parked, geo)? {
+                Some(tree) => {
+                    self.tray.retain(|c| c.pane != parked);
+                    self.tabs[self.active].tree = tree;
                 }
-                if probe.depth() > self.rules.max_depth {
-                    return Err(refused("too many nested splits"));
-                }
-                self.tray.retain(|c| c.pane != parked);
-                self.tabs[self.active].tree = probe;
-            }
-            RestoreHow::Tab => {
-                self.room_for(1, 0)?;
-                self.tray.retain(|c| c.pane != parked);
-                self.insert_tab(
-                    LayoutTab::new(TabId::next(), SplitTree::single(parked)),
-                    ctx.now_ms,
-                );
-            }
+                None => self.restore_in_tab(parked, ctx)?,
+            },
+            RestoreHow::Tab => self.restore_in_tab(parked, ctx)?,
         }
-        if self.undo.is_some_and(|(p, _)| p == parked) {
+        if self.undo.as_ref().is_some_and(|u| u.parked() == parked) {
             self.undo = None;
         }
+        Ok(())
+    }
+
+    /// The active tab's tree with `parked` split beside the focused pane:
+    /// along its longer side as seen on screen (the unzoomed rectangle in
+    /// the units of `geo`, and the rules' cell aspect; a tie is side by
+    /// side), else along the other side. `None` when neither fits (the
+    /// minimum pane size or the depth limit).
+    fn beside(&self, parked: PaneId, geo: Geo<'_>) -> Result<Option<SplitTree>, IntentError> {
+        let tree = &self.tabs[self.active].tree;
+        let at = tree.focused();
+        let rect = tree
+            .layout_all(geo.bounds, geo.params)
+            .rect_of(at)
+            .unwrap_or(geo.bounds);
+        let first = longer_side(rect, self.rules.cell_aspect);
+        let other = match first {
+            Axis::Horizontal => Axis::Vertical,
+            Axis::Vertical => Axis::Horizontal,
+        };
+        for axis in [first, other] {
+            let mut probe = tree.clone();
+            match probe.split(at, axis, parked, geo.bounds, geo.params) {
+                Ok(()) if probe.depth() <= self.rules.max_depth => return Ok(Some(probe)),
+                Ok(()) | Err(TreeError::TooSmall) => {}
+                Err(_) => return Err(refused("the focused pane cannot split")),
+            }
+        }
+        Ok(None)
+    }
+
+    /// `parked` comes back as a new tab (`tabs.new_tab_position`); refused
+    /// when the tabs are at their limit.
+    fn restore_in_tab(&mut self, parked: PaneId, ctx: &IntentCtx<'_>) -> Result<(), IntentError> {
+        self.room_for(1, 0)?;
+        self.tray.retain(|c| c.pane != parked);
+        self.insert_tab(
+            LayoutTab::new(TabId::next(), SplitTree::single(parked)),
+            ctx.now_ms,
+        );
         Ok(())
     }
 
@@ -2028,7 +2124,6 @@ impl SessionLayout {
             panes,
             jobs: BTreeMap::new(),
             undo: None,
-            restore_idle: None,
             rules: LayoutRules::default(),
         };
         s.check().map_err(|_| bad("inconsistent layout"))?;
@@ -2036,12 +2131,24 @@ impl SessionLayout {
     }
 }
 
-/// The owner's geometry and idleness answer for one intent.
+/// The owner's geometry for one intent.
 #[derive(Clone, Copy)]
 struct Geo<'a> {
     bounds: Rect,
     params: &'a LayoutParams,
-    idle: Option<(PaneId, bool)>,
+}
+
+/// The axis that splits `rect` along its longer side as seen on screen,
+/// with cells of `aspect` (width, height): side by side when
+/// `w·aw ≥ h·ah` (a tie too), else stacked.
+fn longer_side(rect: Rect, aspect: (u16, u16)) -> Axis {
+    let w = u64::from(rect[2]) * u64::from(aspect.0.max(1));
+    let h = u64::from(rect[3]) * u64::from(aspect.1.max(1));
+    if w >= h {
+        Axis::Horizontal
+    } else {
+        Axis::Vertical
+    }
 }
 
 fn cell_bounds(cols: u16, rows: u16) -> Rect {
@@ -3143,16 +3250,17 @@ mod tests {
     // ------------------------------------------------------------ parking
 
     #[test]
-    fn park_replaces_the_pane_with_a_shell_of_its_profile_in_the_same_slot() {
+    fn park_closes_the_slot_unless_it_is_the_last_pane_of_its_tab() {
         let (mut l, p1) = session(81, 24);
+        l.set_profile(p1, Some("dev".into()));
         let p2 = split(&mut l, p1, pi::Axis::Horizontal);
-        l.set_profile(p2, Some("dev".into()));
         let busy = |_: PaneId| Some(true);
         let c = IntentCtx {
             program_running: &busy,
             ..ctx(81, 24)
         };
-        let before = l.cell_layout(81, 24);
+        // A pane of a split tab: its slot closes, the neighbour takes the
+        // whole tab and focus; nothing is started.
         let fx = l
             .apply(
                 &Intent::Park {
@@ -3162,37 +3270,22 @@ mod tests {
                 &c,
             )
             .unwrap();
-        let r = spawned(&fx);
         assert_eq!(
             fx,
             [
-                Effect::Spawn {
-                    pane: r,
-                    spec: SpawnSpec {
-                        launch: Launch {
-                            profile: Some("dev".into()),
-                            cwd: None,
-                            argv: None
-                        },
-                        inherit_cwd_from: Some(p2),
-                        size: (40, 24),
-                    },
-                    place: Place::Replace { of: p2 },
+                Effect::Resize {
+                    pane: p1,
+                    cols: 81,
+                    rows: 24
                 },
                 Effect::FocusChanged {
                     from: Some(p2),
-                    to: r
+                    to: p1
                 },
             ]
         );
-        let swap = |p: PaneId| if p == p2 { r } else { p };
-        assert_eq!(
-            l.cell_layout(81, 24),
-            before
-                .iter()
-                .map(|(p, c)| (swap(*p), *c))
-                .collect::<Vec<_>>()
-        );
+        assert_eq!(l.tabs()[0].tree(), &SplitTree::single(p1));
+        assert_eq!(l.pane_ids(), [p1, p2]);
         let card = l.tray_card(p2).unwrap();
         assert_eq!(card.state(), TaskStateDoc::Running);
         assert_eq!(card.parked_ms(), 1_000_000);
@@ -3227,6 +3320,169 @@ mod tests {
             ),
             Err(IntentError::Refused("this pane is already parked".into()))
         );
+        // The last pane of its tab: a shell of its profile takes the same
+        // slot, at its size.
+        let before = l.cell_layout(81, 24);
+        let fx = l
+            .apply(
+                &Intent::Park {
+                    pane: wp(p1),
+                    reason: ParkReason::User,
+                },
+                &c,
+            )
+            .unwrap();
+        let r = spawned(&fx);
+        assert_eq!(
+            fx,
+            [
+                Effect::Spawn {
+                    pane: r,
+                    spec: SpawnSpec {
+                        launch: Launch {
+                            profile: Some("dev".into()),
+                            cwd: None,
+                            argv: None
+                        },
+                        inherit_cwd_from: Some(p1),
+                        size: (81, 24),
+                    },
+                    place: Place::Replace { of: p1 },
+                },
+                Effect::FocusChanged {
+                    from: Some(p1),
+                    to: r
+                },
+            ]
+        );
+        assert_eq!(
+            l.cell_layout(81, 24),
+            before.iter().map(|(_, c)| (r, *c)).collect::<Vec<_>>()
+        );
+        assert_eq!(
+            l.tray().iter().map(|c| c.pane()).collect::<Vec<_>>(),
+            [p2, p1]
+        );
+        round_trip(&l);
+    }
+
+    #[test]
+    fn park_focuses_the_previously_focused_pane() {
+        // p1 | (p2 over p3 is a split of p1's half): p3's sibling is p1,
+        // but p2 was focused just before p3.
+        let (mut l, p1) = session(80, 24);
+        let p2 = split(&mut l, p1, pi::Axis::Horizontal);
+        let p3 = split(&mut l, p1, pi::Axis::Vertical);
+        for p in [p2, p3] {
+            l.apply(&Intent::FocusPane { pane: wp(p) }, &ctx(80, 24))
+                .unwrap();
+        }
+        assert_eq!(l.tabs()[0].tree().history(), [p3, p2, p1]);
+        let fx = l
+            .apply(
+                &Intent::Park {
+                    pane: wp(p3),
+                    reason: ParkReason::User,
+                },
+                &ctx(80, 24),
+            )
+            .unwrap();
+        assert!(fx.contains(&Effect::FocusChanged {
+            from: Some(p3),
+            to: p2
+        }));
+        assert_eq!(l.focused_pane(), Some(p2));
+        assert_eq!(l.tabs()[0].tree().panes(), [p1, p2]);
+        assert_eq!(l.tabs()[0].tree().zoomed(), None);
+        round_trip(&l);
+    }
+
+    #[test]
+    fn park_moves_a_zoom_to_the_newly_focused_pane() {
+        let (mut l, p1) = session(80, 24);
+        let p2 = split(&mut l, p1, pi::Axis::Horizontal);
+        let p3 = split(&mut l, p2, pi::Axis::Vertical);
+        let tab = l.active_tab().unwrap();
+        l.apply(&Intent::FocusPane { pane: wp(p1) }, &ctx(80, 24))
+            .unwrap();
+        l.apply(&Intent::ToggleZoom { tab: wt(tab) }, &ctx(80, 24))
+            .unwrap();
+        assert_eq!(l.tabs()[0].tree().zoomed(), Some(p1));
+        let fx = l
+            .apply(
+                &Intent::Park {
+                    pane: wp(p1),
+                    reason: ParkReason::User,
+                },
+                &ctx(80, 24),
+            )
+            .unwrap();
+        // The view stays one full pane: p3, focused before p1.
+        assert_eq!(l.focused_pane(), Some(p3));
+        assert_eq!(l.tabs()[0].tree().zoomed(), Some(p3));
+        assert_eq!(
+            l.cell_layout(80, 24),
+            [(
+                p3,
+                CellRect {
+                    x: 0,
+                    y: 0,
+                    cols: 80,
+                    rows: 24
+                }
+            )]
+        );
+        assert!(fx.contains(&Effect::Resize {
+            pane: p3,
+            cols: 80,
+            rows: 24
+        }));
+        // With one pane left there is nothing to zoom.
+        l.apply(
+            &Intent::Park {
+                pane: wp(p2),
+                reason: ParkReason::User,
+            },
+            &ctx(80, 24),
+        )
+        .unwrap();
+        assert_eq!(l.focused_pane(), Some(p3));
+        assert_eq!(l.tabs()[0].tree().zoomed(), None);
+        assert!(l.tabs()[0].tree().is_single());
+        round_trip(&l);
+    }
+
+    #[test]
+    fn park_restore_park_returns_to_the_pane_worked_in() {
+        let (mut l, p1) = session(80, 24);
+        // p1 is the pane worked in; p2 runs a long task and is parked,
+        // restored beside p1 and parked again, three times.
+        let p2 = split(&mut l, p1, pi::Axis::Horizontal);
+        assert_eq!(l.tabs()[0].tree().history(), [p2, p1]);
+        let mut all_ended = Vec::new();
+        for round in 0..3 {
+            let fx = l
+                .apply(
+                    &Intent::Park {
+                        pane: wp(p2),
+                        reason: ParkReason::User,
+                    },
+                    &ctx(80, 24),
+                )
+                .unwrap();
+            all_ended.extend(ended(&fx));
+            assert!(fx.iter().all(|e| !matches!(e, Effect::Spawn { .. })));
+            assert_eq!(l.focused_pane(), Some(p1), "round {round}");
+            let fx = l
+                .apply(&restore_last(RestoreHow::Split), &ctx(80, 24))
+                .unwrap();
+            all_ended.extend(ended(&fx));
+            assert_eq!(l.tabs()[0].tree().panes(), [p1, p2], "round {round}");
+            assert_eq!(l.focused_pane(), Some(p2));
+        }
+        assert!(all_ended.is_empty(), "{all_ended:?}");
+        assert_eq!(l.pane_ids(), [p1, p2]);
+        round_trip(&l);
     }
 
     #[test]
@@ -3270,10 +3526,13 @@ mod tests {
     }
 
     #[test]
-    fn restore_in_place_closes_an_idle_shell_or_swaps() {
+    fn restore_in_place_always_swaps() {
         let (mut l, p1) = session(80, 24);
         let r = park(&mut l, p1, ParkReason::User);
-        // Not known to be an idle shell: the two swap.
+        let tray = |l: &SessionLayout| l.tray().iter().map(|c| c.pane()).collect::<Vec<_>>();
+        // The shell that replaced p1 sits idle at a prompt: it is parked
+        // in p1's place all the same, never closed.
+        l.set_jobs(r, idle_jobs());
         let fx = l
             .apply(
                 &Intent::RestoreParked {
@@ -3285,10 +3544,11 @@ mod tests {
             .unwrap();
         assert!(ended(&fx).is_empty());
         assert_eq!(l.focused_pane(), Some(p1));
-        assert_eq!(l.tray().iter().map(|c| c.pane()).collect::<Vec<_>>(), [r]);
-        // Swap back: p1 is not an idle shell either.
-        l.set_jobs(r, idle_jobs());
-        let back = l
+        assert_eq!(tray(&l), [r]);
+        assert_eq!(l.tray_card(r).unwrap().state(), TaskStateDoc::Idle);
+        // And back: p1 swaps out in its turn.
+        l.set_jobs(p1, idle_jobs());
+        let fx = l
             .apply(
                 &Intent::RestoreParked {
                     selector: TaskSelector::Pane(wp(r)),
@@ -3297,9 +3557,11 @@ mod tests {
                 &ctx(80, 24),
             )
             .unwrap();
-        assert!(ended(&back).is_empty());
+        assert!(ended(&fx).is_empty());
         assert_eq!(l.focused_pane(), Some(r));
-        // Now `r`, an idle shell at a prompt, is replaced: it closes.
+        assert_eq!(tray(&l), [p1]);
+        // In a split tab only the focused pane swaps; the other stays.
+        let p2 = split(&mut l, r, pi::Axis::Horizontal);
         let fx = l
             .apply(
                 &Intent::RestoreParked {
@@ -3309,26 +3571,10 @@ mod tests {
                 &ctx(80, 24),
             )
             .unwrap();
-        assert_eq!(ended(&fx), [r]);
-        assert!(l.tray().is_empty());
-        // `restore_replaces = "park"` swaps even an idle shell.
-        let r2 = park(&mut l, p1, ParkReason::User);
-        l.set_jobs(r2, idle_jobs());
-        l.set_rules(LayoutRules {
-            restore_close_idle: false,
-            ..LayoutRules::default()
-        });
-        let fx = l
-            .apply(
-                &Intent::RestoreParked {
-                    selector: TaskSelector::Last,
-                    how: RestoreHow::Replace,
-                },
-                &ctx(80, 24),
-            )
-            .unwrap();
         assert!(ended(&fx).is_empty());
-        assert_eq!(l.tray_card(r2).unwrap().state(), TaskStateDoc::Idle);
+        assert_eq!(l.tabs()[0].tree().panes(), [r, p1]);
+        assert_eq!(l.focused_pane(), Some(p1));
+        assert_eq!(tray(&l), [p2]);
         // Selectors.
         assert_eq!(
             l.apply(
@@ -3378,7 +3624,18 @@ mod tests {
             cols: 40,
             rows: 24
         }));
-        let r2 = park(&mut l, p1, ParkReason::User);
+        // Parking p1 again closes its slot; it comes back as a new tab.
+        let fx = l
+            .apply(
+                &Intent::Park {
+                    pane: wp(p1),
+                    reason: ParkReason::User,
+                },
+                &ctx(81, 24),
+            )
+            .unwrap();
+        assert!(fx.iter().all(|e| !matches!(e, Effect::Spawn { .. })));
+        assert_eq!(l.tabs()[0].tree().panes(), [r]);
         l.apply(
             &Intent::RestoreParked {
                 selector: TaskSelector::Pane(wp(p1)),
@@ -3389,7 +3646,8 @@ mod tests {
         .unwrap();
         assert_eq!(l.tabs().len(), 2);
         assert_eq!(l.focused_pane(), Some(p1));
-        assert_eq!(l.tabs()[0].tree().panes(), [r, r2]);
+        assert_eq!(l.tabs()[0].tree().panes(), [r]);
+        assert_eq!(l.tabs()[1].tree().panes(), [p1]);
         assert!(l.tray().is_empty());
         assert_eq!(
             l.apply(
@@ -3444,6 +3702,26 @@ mod tests {
             l.apply(&Intent::UndoPark { pane: wp(r) }, &ctx(80, 24)),
             Err(IntentError::Refused("nothing to undo".into()))
         );
+        // A Ctrl+Z park that closed a slot: dismissing the task ends the
+        // undo with it.
+        let p2 = split(&mut l, r, pi::Axis::Horizontal);
+        l.apply(
+            &Intent::Park {
+                pane: wp(p2),
+                reason: ParkReason::CtrlZ,
+            },
+            &ctx(80, 24),
+        )
+        .unwrap();
+        assert_eq!(l.undo_parked(), Some(p2));
+        l.apply(&Intent::DismissParked { pane: wp(p2) }, &ctx(80, 24))
+            .unwrap();
+        assert_eq!(l.undo_parked(), None);
+        assert_eq!(
+            l.apply(&Intent::UndoPark { pane: wp(p2) }, &ctx(80, 24)),
+            Err(IntentError::Stale)
+        );
+        assert_eq!(l.check(), Ok(()));
     }
 
     // --------------------------------------------------------------- jobs
@@ -3931,6 +4209,8 @@ mod tests {
         let (mut l, p1) = session(120, 40);
         let p2 = split(&mut l, p1, pi::Axis::Horizontal);
         let p3 = split(&mut l, p2, pi::Axis::Vertical);
+        // A fourth pane to park: its slot closes and three stay.
+        let p4 = split(&mut l, p3, pi::Axis::Horizontal);
         let tab = l.active_tab().unwrap();
         l.apply(
             &Intent::DragDivider {
@@ -3952,7 +4232,16 @@ mod tests {
         )
         .unwrap();
         l.set_tab_progress(tab, Progress::Normal(150));
-        park(&mut l, p3, ParkReason::User);
+        l.apply(
+            &Intent::Park {
+                pane: wp(p4),
+                reason: ParkReason::User,
+            },
+            &c,
+        )
+        .unwrap();
+        assert_eq!(l.tabs()[0].tree().panes(), [p1, p2, p3]);
+        assert_eq!(l.tabs()[0].tree().zoomed(), Some(p2));
         l.apply(&Intent::NewTab(Launch::default()), &c).unwrap();
         l.set_profile(p1, Some("ops".into()));
         l
@@ -4504,7 +4793,17 @@ mod tests {
                                 &c,
                             )
                             .unwrap();
-                        local.replace(panes[k], spawned(&fx)).unwrap();
+                        if local.is_single() {
+                            local.replace(panes[k], spawned(&fx)).unwrap();
+                        } else {
+                            // The slot closes; a zoom moves to the pane
+                            // focused next.
+                            let zoomed = local.zoomed().is_some();
+                            local.remove(panes[k]).unwrap();
+                            if zoomed && !local.is_single() {
+                                local.toggle_zoom();
+                            }
+                        }
                     }
                 }
                 let t = l.tabs()[0].tree();
@@ -4640,111 +4939,344 @@ mod tests {
             Err(IntentError::Refused(_))
         ));
         assert_eq!(l, before);
-        // Restoring as a split is refused the same way; the task stays
-        // parked.
+        // Restoring beside does not fit either: with the tabs at their
+        // limit it is refused and the task stays parked; otherwise it
+        // comes back as a new tab.
         let r = park(&mut l, p1, ParkReason::User);
-        let parked = l.clone();
+        let mut full = l.clone();
+        full.set_rules(LayoutRules {
+            max_tabs: 1,
+            ..LayoutRules::default()
+        });
+        let parked = full.clone();
         assert!(matches!(
-            l.apply_in(&restore_last(RestoreHow::Split), &ctx(80, 24), small, &PX),
+            full.apply_in(&restore_last(RestoreHow::Split), &ctx(80, 24), small, &PX),
             Err(IntentError::Refused(_))
         ));
-        assert_eq!(l, parked);
-        assert_eq!(l.focused_pane(), Some(r));
+        assert_eq!(full, parked);
+        assert_eq!(full.focused_pane(), Some(r));
+        let mut tab = l.clone();
+        tab.apply_in(&restore_last(RestoreHow::Split), &ctx(80, 24), small, &PX)
+            .unwrap();
+        assert_eq!(tab.tabs().len(), 2);
+        assert_eq!(tab.focused_pane(), Some(p1));
         // In the session's 80 × 24 cells both fit.
         l.apply(&restore_last(RestoreHow::Split), &ctx(80, 24))
             .unwrap();
         assert!(l.tray().is_empty());
+        assert_eq!(l.tabs().len(), 1);
         l.apply(&split, &ctx(80, 24)).unwrap();
     }
 
     #[test]
-    fn the_owner_decides_whether_the_replaced_pane_is_an_idle_shell() {
+    fn undo_park_puts_back_a_closed_slot_and_a_replaced_pane() {
         let (mut l, p1) = session(80, 24);
-        let r = park(&mut l, p1, ParkReason::User);
-        // No jobs table for `r`, but the owner knows it is an idle shell.
-        l.set_restore_idle(r, true);
+        assert_eq!(l.undo_parked(), None);
+        // The last pane of a tab: a shell replaced it; undoing ends the
+        // shell and puts p1 back in its leaf.
+        let r = park(&mut l, p1, ParkReason::CtrlZ);
+        assert_eq!(l.undo_parked(), Some(p1));
+        assert_eq!(l.undo_replacement(), Some(r));
+        assert_eq!(l.undo_slot(), Some((p1, r)));
         let fx = l
-            .apply(&restore_last(RestoreHow::Replace), &ctx(80, 24))
+            .apply(&Intent::UndoPark { pane: wp(p1) }, &ctx(80, 24))
             .unwrap();
         assert_eq!(ended(&fx), [r]);
+        assert_eq!(l.undo_parked(), None);
         assert_eq!(l.focused_pane(), Some(p1));
-        assert!(l.tray().is_empty());
-        let tray = |l: &SessionLayout| l.tray().iter().map(|c| c.pane()).collect::<Vec<_>>();
-        // The answer holds for the next intent only: `r2` (no jobs table)
-        // is swapped, not closed.
-        let r2 = park(&mut l, p1, ParkReason::User);
-        l.set_restore_idle(r2, true);
-        l.apply(&Intent::CyclePane { forward: true }, &ctx(80, 24))
+        // A pane of a split tab: its slot closed; undoing puts the tab's
+        // tree back exactly (ratios, focus, zoom, history), even after a
+        // divider moved.
+        let p2 = split(&mut l, p1, pi::Axis::Horizontal);
+        let p3 = split(&mut l, p2, pi::Axis::Vertical);
+        let tab = l.active_tab().unwrap();
+        l.apply(
+            &Intent::DragDivider {
+                tab: wt(tab),
+                path: vec![],
+                pos: 30,
+            },
+            &ctx(80, 24),
+        )
+        .unwrap();
+        l.apply(&Intent::FocusPane { pane: wp(p2) }, &ctx(80, 24))
             .unwrap();
+        l.apply(&Intent::ToggleZoom { tab: wt(tab) }, &ctx(80, 24))
+            .unwrap();
+        let before = l.tabs()[0].tree().clone();
         let fx = l
-            .apply(&restore_last(RestoreHow::Replace), &ctx(80, 24))
+            .apply(
+                &Intent::Park {
+                    pane: wp(p2),
+                    reason: ParkReason::CtrlZ,
+                },
+                &ctx(80, 24),
+            )
             .unwrap();
-        assert!(ended(&fx).is_empty());
-        assert_eq!(l.focused_pane(), Some(p1));
-        assert_eq!(tray(&l), [r2]);
-        // "Not idle" wins over the layout's jobs table.
-        l.set_jobs(p1, idle_jobs());
-        l.set_restore_idle(p1, false);
-        let fx = l
-            .apply(&restore_last(RestoreHow::Replace), &ctx(80, 24))
-            .unwrap();
-        assert!(ended(&fx).is_empty());
-        assert_eq!(l.focused_pane(), Some(r2));
-        assert_eq!(tray(&l), [p1]);
-        // An answer about another pane than the replaced one is not used.
-        l.set_restore_idle(p1, true);
-        let fx = l
-            .apply(&restore_last(RestoreHow::Replace), &ctx(80, 24))
-            .unwrap();
-        assert!(ended(&fx).is_empty());
-        assert_eq!(l.focused_pane(), Some(p1));
-        assert_eq!(tray(&l), [r2]);
-        // A running program is never idle, whatever the answer.
-        fn running(_: PaneId) -> Option<bool> {
-            Some(true)
-        }
-        let busy = IntentCtx {
-            program_running: &running,
-            ..ctx(80, 24)
-        };
-        l.set_restore_idle(p1, true);
-        let fx = l.apply(&restore_last(RestoreHow::Replace), &busy).unwrap();
-        assert!(ended(&fx).is_empty());
-        assert_eq!(l.focused_pane(), Some(r2));
-        assert_eq!(tray(&l), [p1]);
-        // A refused intent forgets the answer too.
-        l.set_restore_idle(r2, true);
+        assert!(fx.iter().all(|e| !matches!(e, Effect::Spawn { .. })));
+        assert_eq!(l.undo_parked(), Some(p2));
+        assert_eq!(l.undo_replacement(), None);
+        assert_eq!(l.undo_slot(), None);
+        l.apply(
+            &Intent::DragDivider {
+                tab: wt(tab),
+                path: vec![],
+                pos: 50,
+            },
+            &ctx(80, 24),
+        )
+        .unwrap();
+        assert_eq!(l.undo_parked(), Some(p2), "a divider move keeps the undo");
+        // Not the parked pane: nothing to undo.
         assert_eq!(
-            l.apply(&Intent::FocusPane { pane: wp(p1) }, &ctx(80, 24)),
-            Err(IntentError::Refused(
-                "this pane is parked: restore it first".into()
-            ))
+            l.apply(&Intent::UndoPark { pane: wp(p3) }, &ctx(80, 24)),
+            Err(IntentError::Refused("nothing to undo".into()))
         );
         let fx = l
-            .apply(&restore_last(RestoreHow::Replace), &ctx(80, 24))
+            .apply(&Intent::UndoPark { pane: wp(p2) }, &ctx(80, 24))
             .unwrap();
         assert!(ended(&fx).is_empty());
-        assert_eq!(tray(&l), [r2]);
+        assert_eq!(l.tabs()[0].tree(), &before);
+        assert_eq!(l.focused_pane(), Some(p2));
+        assert_eq!(l.tabs()[0].tree().zoomed(), Some(p2));
+        assert!(l.tray().is_empty());
+        assert_eq!(l.undo_parked(), None);
+        assert_eq!(
+            l.apply(&Intent::UndoPark { pane: wp(p2) }, &ctx(80, 24)),
+            Err(IntentError::Refused("nothing to undo".into()))
+        );
+        round_trip(&l);
+    }
+
+    #[test]
+    fn an_undo_of_a_closed_slot_is_refused_when_the_tab_changed() {
+        fn ctrl_z(l: &mut SessionLayout, p: PaneId) {
+            l.apply(
+                &Intent::Park {
+                    pane: wp(p),
+                    reason: ParkReason::CtrlZ,
+                },
+                &ctx(80, 24),
+            )
+            .unwrap();
+        }
+        let undo = |p: PaneId| Intent::UndoPark { pane: wp(p) };
+        let nothing = Err(IntentError::Refused("nothing to undo".into()));
+        // A pane added to the tab since.
+        let (mut l, p1) = session(80, 24);
+        let p2 = split(&mut l, p1, pi::Axis::Horizontal);
+        let p3 = split(&mut l, p2, pi::Axis::Vertical);
+        ctrl_z(&mut l, p3);
+        split(&mut l, p1, pi::Axis::Vertical);
+        assert_eq!(l.undo_parked(), None);
+        let changed = l.clone();
+        assert_eq!(l.apply(&undo(p3), &ctx(80, 24)), nothing);
+        assert_eq!(l, changed);
+        assert!(l.tray_card(p3).is_some());
+        // A pane of the tab parked since by hand (the undo stays the
+        // first park's, and no longer matches).
+        let (mut l, p1) = session(80, 24);
+        let p2 = split(&mut l, p1, pi::Axis::Horizontal);
+        let p3 = split(&mut l, p2, pi::Axis::Vertical);
+        ctrl_z(&mut l, p3);
+        l.apply(
+            &Intent::Park {
+                pane: wp(p2),
+                reason: ParkReason::User,
+            },
+            &ctx(80, 24),
+        )
+        .unwrap();
+        assert_eq!(l.undo_parked(), None);
+        assert_eq!(l.apply(&undo(p3), &ctx(80, 24)), nothing);
+        // The parked pane restored meanwhile: the undo is gone.
+        let (mut l, p1) = session(80, 24);
+        let p2 = split(&mut l, p1, pi::Axis::Horizontal);
+        ctrl_z(&mut l, p2);
+        l.apply(&restore_last(RestoreHow::Tab), &ctx(80, 24))
+            .unwrap();
+        assert_eq!(l.apply(&undo(p2), &ctx(80, 24)), nothing);
+        // The tab closed: its panes ended, the undo with them.
+        let (mut l, p1) = session(80, 24);
+        let p2 = split(&mut l, p1, pi::Axis::Horizontal);
+        let p3 = split(&mut l, p2, pi::Axis::Vertical);
+        let first = l.tabs()[0].id();
+        l.apply(&Intent::NewTab(Launch::default()), &ctx(80, 24))
+            .unwrap();
+        l.apply(&Intent::GotoTab { tab: wt(first) }, &ctx(80, 24))
+            .unwrap();
+        ctrl_z(&mut l, p3);
+        l.apply(
+            &Intent::CloseTab {
+                tab: wt(first),
+                confirmed: true,
+            },
+            &ctx(80, 24),
+        )
+        .unwrap();
+        assert_eq!(l.undo_parked(), None);
         assert_eq!(l.check(), Ok(()));
     }
 
     #[test]
-    fn undo_slot_names_the_last_ctrl_z_park() {
-        let (mut l, p1) = session(80, 24);
-        assert_eq!(l.undo_slot(), None);
-        let r = park(&mut l, p1, ParkReason::CtrlZ);
-        assert_eq!(l.undo_slot(), Some((p1, r)));
-        l.apply(&Intent::UndoPark { pane: wp(p1) }, &ctx(80, 24))
+    fn restore_beside_picks_the_longer_side_with_the_cell_aspect() {
+        let axis_after = |cols: u16, rows: u16, aspect: (u16, u16)| {
+            let (mut l, p1) = session(cols, rows);
+            l.set_rules(LayoutRules {
+                cell_aspect: aspect,
+                ..LayoutRules::default()
+            });
+            let r = park(&mut l, p1, ParkReason::User);
+            l.apply(&restore_last(RestoreHow::Split), &ctx(cols, rows))
+                .unwrap();
+            let t = l.tabs()[0].tree();
+            assert_eq!(t.panes(), [r, p1], "beside the focused pane");
+            assert_eq!(t.focused(), p1);
+            t.axis_at(&SplitPath(vec![])).unwrap()
+        };
+        // Cells twice as tall as wide (the default).
+        assert_eq!(LayoutRules::default().cell_aspect, (1, 2));
+        assert_eq!(axis_after(80, 24, (1, 2)), Axis::Horizontal);
+        assert_eq!(axis_after(40, 40, (1, 2)), Axis::Vertical);
+        // A tie is side by side.
+        assert_eq!(axis_after(48, 24, (1, 2)), Axis::Horizontal);
+        assert_eq!(axis_after(47, 24, (1, 2)), Axis::Vertical);
+        assert_eq!(axis_after(40, 40, (1, 1)), Axis::Horizontal);
+        // A component of 0 counts as 1.
+        assert_eq!(axis_after(40, 40, (0, 0)), Axis::Horizontal);
+        // The focused pane's rectangle decides, not the tab's: the right
+        // half of 81 × 24 is 40 × 24, taller than wide on screen.
+        let (mut l, p1) = session(81, 24);
+        let p2 = split(&mut l, p1, pi::Axis::Horizontal);
+        l.apply(
+            &Intent::Park {
+                pane: wp(p2),
+                reason: ParkReason::User,
+            },
+            &ctx(81, 24),
+        )
+        .unwrap();
+        let p3 = split(&mut l, p1, pi::Axis::Horizontal);
+        assert_eq!(l.focused_pane(), Some(p3));
+        l.apply(&restore_last(RestoreHow::Split), &ctx(81, 24))
             .unwrap();
-        assert_eq!(l.undo_slot(), None);
+        assert_eq!(
+            l.tabs()[0].tree().axis_at(&SplitPath(vec![true])),
+            Some(Axis::Vertical)
+        );
+        assert_eq!(l.tabs()[0].tree().panes(), [p1, p3, p2]);
+        // In a local window's pixels with square units: 800 × 600 is
+        // side by side, a pane 300 wide and 600 tall is stacked.
+        let (mut l, p1) = session(80, 24);
+        l.set_rules(LayoutRules {
+            cell_aspect: (1, 1),
+            ..LayoutRules::default()
+        });
+        let r = park(&mut l, p1, ParkReason::User);
+        l.apply_in(
+            &restore_last(RestoreHow::Split),
+            &ctx(80, 24),
+            PX_BOUNDS,
+            &PX,
+        )
+        .unwrap();
+        assert_eq!(
+            l.tabs()[0].tree().axis_at(&SplitPath(vec![])),
+            Some(Axis::Horizontal)
+        );
+        let narrow: Rect = [0, 0, 300, 600];
+        l.apply_in(
+            &Intent::Park {
+                pane: wp(p1),
+                reason: ParkReason::User,
+            },
+            &ctx(80, 24),
+            narrow,
+            &PX,
+        )
+        .unwrap();
+        l.apply_in(&restore_last(RestoreHow::Split), &ctx(80, 24), narrow, &PX)
+            .unwrap();
+        assert_eq!(
+            l.tabs()[0].tree().axis_at(&SplitPath(vec![])),
+            Some(Axis::Vertical)
+        );
+        assert_eq!(l.tabs()[0].tree().panes(), [r, p1]);
+        round_trip(&l);
+    }
+
+    #[test]
+    fn restore_beside_falls_back_to_the_other_axis_then_a_tab() {
+        // 80 × 2 with very tall cells: stacked would be the longer side,
+        // but two rows cannot hold two panes and a divider; side by side
+        // fits.
+        let (mut l, p1) = session(80, 2);
+        l.set_rules(LayoutRules {
+            cell_aspect: (1, 100),
+            ..LayoutRules::default()
+        });
+        let r = park(&mut l, p1, ParkReason::User);
+        l.apply(&restore_last(RestoreHow::Split), &ctx(80, 2))
+            .unwrap();
+        assert_eq!(l.tabs()[0].tree().panes(), [r, p1]);
+        assert_eq!(
+            l.tabs()[0].tree().axis_at(&SplitPath(vec![])),
+            Some(Axis::Horizontal)
+        );
+        // 4 × 2: neither fits (two columns each and a divider need 5; two
+        // rows and a divider need 3): a new tab, selected.
+        let (mut l, p1) = session(4, 2);
+        let r = park(&mut l, p1, ParkReason::User);
+        l.apply(&restore_last(RestoreHow::Split), &ctx(4, 2))
+            .unwrap();
+        assert_eq!(l.tabs().len(), 2);
+        assert_eq!(l.tabs()[0].tree().panes(), [r]);
+        assert_eq!(l.tabs()[1].tree().panes(), [p1]);
         assert_eq!(l.focused_pane(), Some(p1));
+        assert!(l.tray().is_empty());
+        // With the tabs at their limit: the limit's refusal, nothing
+        // changes.
+        let (mut l, p1) = session(4, 2);
+        l.set_rules(LayoutRules {
+            max_tabs: 1,
+            ..LayoutRules::default()
+        });
+        park(&mut l, p1, ParkReason::User);
+        let before = l.clone();
+        assert_eq!(
+            l.apply(&restore_last(RestoreHow::Split), &ctx(4, 2)),
+            Err(IntentError::Refused(
+                "a session holds at most 1 tabs".into()
+            ))
+        );
+        assert_eq!(l, before);
+        assert_eq!(l.tray().len(), 1);
+        // The depth limit counts as "does not fit" too.
+        let (mut l, p1) = session(80, 24);
+        l.set_rules(LayoutRules {
+            max_depth: 1,
+            ..LayoutRules::default()
+        });
+        let r = park(&mut l, p1, ParkReason::User);
+        l.apply(&restore_last(RestoreHow::Split), &ctx(80, 24))
+            .unwrap();
+        assert_eq!(l.tabs().len(), 2);
+        assert_eq!(l.tabs()[0].tree().panes(), [r]);
+        round_trip(&l);
     }
 
     #[test]
     fn mark_card_seen_clears_one_cards_unseen_marker() {
         let (mut l, p1) = session(80, 24);
         let p2 = split(&mut l, p1, pi::Axis::Horizontal);
-        let _ = park(&mut l, p2, ParkReason::User);
+        l.apply(
+            &Intent::Park {
+                pane: wp(p2),
+                reason: ParkReason::User,
+            },
+            &ctx(80, 24),
+        )
+        .unwrap();
         assert!(!l.mark_card_seen(p2), "not unseen yet");
         assert!(l.set_task_state(p2, TaskStateDoc::Done { exit: Some(0) }, None));
         assert!(l.note_bell(p2));

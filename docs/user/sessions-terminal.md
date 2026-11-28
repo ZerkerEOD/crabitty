@@ -332,7 +332,7 @@ default. Press the prefix, then a key:
 | `x` / `&` | close the pane / the tab |
 | `,` / `$` | rename the tab / the session |
 | `b` | park the pane (into the tray) |
-| `j` / `J` | show the tray / restore a parked pane |
+| `j` / `J` | show the tray / restore a parked pane beside the focused pane |
 | `M` / `S` | monitor the pane for activity / silence |
 | `g` | bring a job to the foreground |
 | `[` | copy mode |
@@ -388,8 +388,8 @@ Search covers the rows the client holds; rows only the daemon still has are not 
 
 ## Mouse
 
-Click a tab in the status line to switch to it; click a tray card to restore it (middle or right
-click dismisses it); drag a divider to resize; click a pane to focus it. When a program asked for
+Click a tab in the status line to switch to it; click a tray card to restore it beside the
+focused pane (middle or right click dismisses it); drag a divider to resize; click a pane to focus it. When a program asked for
 mouse reports, the mouse goes to it unless you hold `Shift`. The wheel scrolls back into copy mode
 (on an alternate screen with alternate scroll it sends arrow keys). Dragging selects, and with
 `client.copy_on_select = true` (the default) releasing copies.
