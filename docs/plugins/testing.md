@@ -187,4 +187,4 @@ crabitty-plugin-testkit = { path = "/path/to/checkout/crates/plugin-testkit" }
 
 `crabitty +plugin dev DIR` with `plugins.developer_mode = true` loads the plugin into a running
 terminal and reloads it when the directory changes (`save-state` hands state to the next instance).
-The plugin's log is on its page in Settings → Plugins.
+The plugin's log is in its card in Settings → Plugins (open "Log").

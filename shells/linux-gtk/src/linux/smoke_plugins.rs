@@ -13,7 +13,10 @@
 //! - the install consent dialog refusing early and plugin-sent input,
 //!   and Enter cancelling;
 //! - the settings window's Plugins page: badge, grants, Revoke, the
-//!   enable switch writing `plugins.disabled`;
+//!   enable switch writing `plugins.disabled`; a plugin's settings in its
+//!   card (written to its table, the section staying open), no plugin
+//!   entries in the page list, a search hit's "Show in Plugins", and a
+//!   state change reaching the card in place;
 //! - a plugin's palette prompt, attributed and answered.
 //!
 //! Every step prints a `smoke <key> <value>` line for `tests/smoke.rs`.
@@ -29,8 +32,9 @@ use crabitty_core::input::{Key, Modifiers, MouseButton, NamedKey};
 use crabitty_core::plugin_ui::PluginPrompt;
 use crabitty_core::plugins::{
     BridgeError, BridgeStart, Contributions, CoreEvent, FieldKind, FormField, Invocation,
-    PanelContent, PanelModel, PanelRow, PluginBridge, PluginRequest, PluginState, PluginSummary,
-    StatusSegment, Tone, UiEvent,
+    PanelContent, PanelModel, PanelRow, PluginBridge, PluginRequest, PluginSetting,
+    PluginSettingKind, PluginSettingsPage, PluginState, PluginSummary, StatusSegment, Tone,
+    UiEvent,
 };
 use crabitty_core::{InputEvent, MouseInput, MouseInputKind, TerminalWindow};
 use crabitty_plugin_api::{Capability, Manifest, PluginId, TrustLevel};
@@ -1169,6 +1173,29 @@ pub(crate) async fn plugins_scenario(shell: Rc<Shell>, plan: Plan, lines: Lines)
     }
 
     // ---- the Plugins page
+    // The audit plugin declares two settings.
+    fake.edit(|c| {
+        c.settings = vec![PluginSettingsPage {
+            plugin: AUDIT.into(),
+            name: "Audit Log".into(),
+            settings: vec![
+                PluginSetting {
+                    key: "retention".into(),
+                    title: "Keep records for".into(),
+                    description: "Days.".into(),
+                    kind: PluginSettingKind::Integer { min: 1, max: 365 },
+                    default: "30".into(),
+                },
+                PluginSetting {
+                    key: "redact".into(),
+                    title: "Hide secrets".into(),
+                    description: String::new(),
+                    kind: PluginSettingKind::Bool,
+                    default: "true".into(),
+                },
+            ],
+        }];
+    });
     app.open_settings(&shell);
     let opened = wait(patient(5), || app.settings.borrow().is_some()).await;
     let win = app.settings.borrow().as_ref().map(|s| s.window.clone());
@@ -1185,6 +1212,7 @@ pub(crate) async fn plugins_scenario(shell: Rc<Shell>, plan: Plan, lines: Lines)
             .and_then(|f| super::super::settings_ui::find_named(&f, "plugin-badge"))
             .is_some();
         shot(&w, &plan, &lines, "settings_plugins").await;
+        plugin_settings(&app, &w, &plan, &lines, &fake).await;
         let revoke = find(&format!("revoke:{HOSTS}:scrollback.read"))
             .and_then(|b| b.downcast::<gtk4::Button>().ok());
         if let Some(b) = &revoke {
@@ -1259,6 +1287,169 @@ pub(crate) async fn plugins_scenario(shell: Rc<Shell>, plan: Plan, lines: Lines)
     sleep(200).await;
     say(&lines, "exiting", "");
     super::type_line(&shell, &plan, "exit").await;
+}
+
+/// A plugin's settings on the Plugins page (shown there and nowhere else),
+/// search with "Show in Plugins", and a state change reaching the card.
+async fn plugin_settings(
+    app: &Rc<super::super::app::App>,
+    w: &gtk4::Window,
+    plan: &Plan,
+    lines: &Lines,
+    fake: &Fake,
+) {
+    use super::super::settings_ui::find_named;
+    const RETENTION: &str = "plugin.dev.example.audit.retention";
+    let find = |name: &str| find_named(w.upcast_ref(), name);
+    let page_ids = app
+        .settings
+        .borrow()
+        .as_ref()
+        .map(|s| s.page_ids())
+        .unwrap_or_default();
+    let no_pages = page_ids.iter().any(|p| p == "plugins")
+        && !page_ids.iter().any(|p| p.starts_with("plugin:"));
+    // Open the card's Settings, change a value through its control.
+    let section =
+        find(&format!("settings:{AUDIT}")).and_then(|x| x.downcast::<gtk4::Expander>().ok());
+    let label = section
+        .as_ref()
+        .and_then(|x| x.label())
+        .map(|l| l.to_string())
+        .unwrap_or_default();
+    if let Some(x) = &section {
+        x.set_expanded(true);
+    }
+    sleep(200).await;
+    let spin = app
+        .settings
+        .borrow()
+        .as_ref()
+        .and_then(|s| s.control(RETENTION))
+        .and_then(|c| c.downcast::<gtk4::SpinButton>().ok());
+    if let Some(b) = &spin {
+        b.set_value(45.0);
+    }
+    let written = wait(patient(3), || {
+        plan.config
+            .as_ref()
+            .and_then(|p| std::fs::read_to_string(p).ok())
+            .and_then(|t| crabitty_config::parse_str(&t, crabitty_config::Layer::User).ok())
+            .and_then(|l| {
+                l.config
+                    .plugin
+                    .get(AUDIT)
+                    .and_then(|t| t.get("retention"))
+                    .map(|v| v.to_toml())
+            })
+            == Some(crabitty_config::edit::Value::Integer(45))
+    })
+    .await;
+    // The reload rebuilds the rows: the section stays open.
+    sleep(600).await;
+    let kept_open = find(&format!("settings:{AUDIT}"))
+        .and_then(|x| x.downcast::<gtk4::Expander>().ok())
+        .is_some_and(|x| x.is_expanded());
+    say(
+        lines,
+        "plugins_settings_inline",
+        format!(
+            "no_plugin_pages={no_pages} label={label:?} control={} written={written} kept_open={kept_open}",
+            spin.is_some()
+        ),
+    );
+    // Close it again; a search finds the row by the plugin's name.
+    if let Some(x) =
+        find(&format!("settings:{AUDIT}")).and_then(|x| x.downcast::<gtk4::Expander>().ok())
+    {
+        x.set_expanded(false);
+    }
+    if let Some(e) = find("settings-search").and_then(|e| e.downcast::<gtk4::SearchEntry>().ok()) {
+        e.set_text("Audit Log");
+    }
+    let hit = wait(patient(2), || {
+        app.settings
+            .borrow()
+            .as_ref()
+            .and_then(|s| s.row(RETENTION))
+            .is_some()
+    })
+    .await;
+    let row = app
+        .settings
+        .borrow()
+        .as_ref()
+        .and_then(|s| s.row(RETENTION));
+    let caption = row
+        .as_ref()
+        .and_then(|r| find_named(r, "plugin-caption"))
+        .and_then(|l| l.downcast::<gtk4::Label>().ok())
+        .map(|l| l.text().to_string())
+        .unwrap_or_default();
+    let show = row
+        .as_ref()
+        .and_then(|r| find_named(r, "show-in-plugins"))
+        .and_then(|b| b.downcast::<gtk4::Button>().ok());
+    if let Some(b) = &show {
+        b.emit_clicked();
+    }
+    let focused = |s: &super::super::settings_ui::Settings| {
+        let Some(control) = s.control(RETENTION) else {
+            return false;
+        };
+        gtk4::prelude::GtkWindowExt::focus(w)
+            .is_some_and(|f| f == control || f.is_ancestor(&control))
+    };
+    let revealed = wait(patient(3), || {
+        app.settings.borrow().as_ref().is_some_and(|s| {
+            s.search_text().is_empty() && find("plugins-section").is_some() && focused(s)
+        })
+    })
+    .await;
+    let opened = find(&format!("settings:{AUDIT}"))
+        .and_then(|x| x.downcast::<gtk4::Expander>().ok())
+        .is_some_and(|x| x.is_expanded());
+    say(
+        lines,
+        "plugins_settings_search",
+        format!(
+            "hit={hit} caption={caption:?} show={} revealed={revealed} opened={opened}",
+            show.is_some()
+        ),
+    );
+    // A state change from the host reaches the card without a rebuild.
+    let card = find(&format!("plugin:{AUDIT}"));
+    let why = "stopped after a timeout".to_owned();
+    fake.edit(|c| c.plugins[1].state = PluginState::Failed(why.clone()));
+    app.on_wake();
+    sleep(200).await;
+    let want = crabitty_core::plugin_ui::state_text(&PluginState::Failed(why));
+    let state = card
+        .as_ref()
+        .and_then(|c| find_named(c, "plugin-state"))
+        .and_then(|l| l.downcast::<gtk4::Label>().ok())
+        .map(|l| l.text().to_string())
+        .unwrap_or_default();
+    let restart = card
+        .as_ref()
+        .and_then(|c| find_named(c, &format!("restart:{AUDIT}")))
+        .is_some_and(|b| b.is_visible());
+    let same_card = card.is_some() && find(&format!("plugin:{AUDIT}")) == card;
+    fake.edit(|c| c.plugins[1].state = PluginState::Active);
+    app.on_wake();
+    sleep(200).await;
+    let back = card
+        .as_ref()
+        .and_then(|c| find_named(c, &format!("restart:{AUDIT}")))
+        .is_some_and(|b| !b.is_visible());
+    say(
+        lines,
+        "plugins_follow_state",
+        format!(
+            "state={} restart={restart} same_card={same_card} back={back}",
+            state == want
+        ),
+    );
 }
 
 /// GTK's dark style: `gtk-interface-color-scheme` where it exists (GTK

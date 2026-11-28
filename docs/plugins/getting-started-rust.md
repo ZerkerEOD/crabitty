@@ -172,8 +172,8 @@ crabitty-plugin check pkg            # validates the manifest, shows what each c
 
 To try it in a running terminal: set `plugins.developer_mode = true` in the config file (`[plugins]`
 table), then `crabitty +plugin dev pkg`. The plugin loads unpacked (badge "dev", unsigned) and is
-reloaded when the directory changes. Its actions appear in the palette under its name; its log is on
-the plugin's details page in Settings → Plugins.
+reloaded when the directory changes. Its actions appear in the palette under its name; its log is in
+the plugin's card in Settings → Plugins (open "Log").
 
 To install it like a user: `crabitty-plugin pack pkg hello.crabitty-plugin`, then
 `crabitty +plugin install hello.crabitty-plugin` (see [packaging and signing](packaging-and-signing.md)).

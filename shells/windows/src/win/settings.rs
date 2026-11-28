@@ -123,8 +123,11 @@ pub(crate) fn open(class: &WindowClass<Settings>, input: Input) -> Option<Window
         admin,
         disabled,
     } = input;
-    let mut pages: Vec<(&'static str, String)> =
-        model.pages().into_iter().map(|p| (p.id, p.title)).collect();
+    let mut pages: Vec<(&'static str, String)> = model
+        .pages_with_plugins()
+        .into_iter()
+        .map(|p| (p.id, p.title))
+        .collect();
     if !pages.iter().any(|(id, _)| *id == "plugins") {
         pages.push(("plugins", "Plugins".to_owned()));
     }

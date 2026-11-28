@@ -19,7 +19,8 @@ It has no network access. Everything the agents write (transcripts, tool names, 
 cleaned of control characters before it is shown, stored or logged.
 
 Settings, under `[plugin."io.zerkersec.agents"]`: `permission_timeout` (seconds, 1 to 600,
-default 120), `workspaces` (absolute globs; `~` is not expanded), `launcher`, `demo`.
+default 120), `workspaces` (absolute globs; `~` is not expanded), `launcher`, `demo`. In the
+settings window they are in the plugin's card on the Plugins page, under "Settings".
 
 ## Installing the hooks
 
