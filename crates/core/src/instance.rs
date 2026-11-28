@@ -127,8 +127,9 @@ pub enum OpenOutcome {
         tab: TabId,
     },
     /// The shell must create a native window for this request (its first
-    /// pane from [`WindowRequest::launch_options`]) and attach it.
-    NewWindow(WindowRequest),
+    /// pane from [`WindowRequest::launch_options`]) and attach it. Boxed:
+    /// a request is large beside a tab's two ids.
+    NewWindow(Box<WindowRequest>),
 }
 
 /// Where [`Instance::check_open`] sends a request from another launch.
@@ -393,7 +394,7 @@ impl Instance {
             }
             OpenTarget::NewWindow(req) => req,
         };
-        Ok(OpenOutcome::NewWindow(req))
+        Ok(OpenOutcome::NewWindow(Box::new(req)))
     }
 
     /// The [`Startup`](crate::Startup) of a new window of this process for
