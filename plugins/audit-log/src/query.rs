@@ -726,7 +726,13 @@ impl OutErr {
                 "Stored, but it cannot be read: its key is not in the keyring.".into()
             }
             Self::Damaged(_) => "The stored output is damaged.".into(),
-            Self::Removed(_) => "The output was removed after the time set for keeping it.".into(),
+            Self::Removed(Some(at)) => format!(
+                "The output was removed on {} after the time set for keeping it.",
+                crate::clock::LocalTime::system().date(*at)
+            ),
+            Self::Removed(None) => {
+                "The output was removed after the time set for keeping it.".into()
+            }
         }
     }
 }
@@ -1963,7 +1969,7 @@ pub fn fields(r: &Record) -> Vec<(String, crabitty_plugin_rpc::views::FieldValue
     }
     if let Some(s) = r.str("out_state") {
         let words = match s {
-            "stored" => "Stored".to_owned(),
+            "stored" => crate::describe::output_line(r).unwrap_or_else(|| "Stored".to_owned()),
             other => OutErr::NoneStored(other.to_owned()).sentence(),
         };
         v.push(("Output".into(), text(&words)));

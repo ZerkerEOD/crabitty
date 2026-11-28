@@ -28,6 +28,7 @@
 //! - [`reader`]: the thread that answers questions off the main loop.
 //! - [`proto`]: the `audit` protocol and serving it.
 //! - [`remote`]: reading this log, the session service's and hosts'.
+//! - [`outread`]: stored output read for the questions.
 
 #![forbid(unsafe_code)]
 
@@ -43,6 +44,7 @@ pub mod index;
 pub mod keys;
 pub mod log;
 pub mod okey;
+pub mod outread;
 pub mod outstore;
 pub mod pager;
 pub mod proto;

@@ -890,10 +890,20 @@ impl Recorder {
                         self.write_end(old, end, None, true);
                     }
                     let cap = self.output_on().then(|| {
-                        Capture::new(
+                        let mut c = Capture::new(
                             outstore::spool_name(&begin.run, begin.pane, b.capture),
                             command_meta(&begin),
-                        )
+                        );
+                        // The width the output is written at, first: a
+                        // reader replays it at that width.
+                        if b.cols > 0 {
+                            let e = OutEvent::Resize {
+                                cols: b.cols,
+                                rows: b.rows,
+                            };
+                            c.event(&self.redactor, &e, limit);
+                        }
+                        c
                     });
                     if let Some(old) = self.running.insert(
                         b.capture,
@@ -1333,6 +1343,30 @@ impl Recorder {
     /// The output store, when attached.
     pub fn output_store(&self) -> Option<&OutStore> {
         self.output.as_ref().map(|o| &o.store)
+    }
+
+    /// What a command still running (`run`, `pane`, its count `cmd`) has
+    /// stored so far: the redacted events of its spool and of what waits
+    /// for the next batch. `None` when it is not running here or nothing
+    /// of it can be read.
+    pub fn running_output(&self, run: &str, pane: u64, cmd: u64) -> Option<Vec<OutEvent>> {
+        let o = self.output.as_ref()?;
+        let r = self
+            .running
+            .values()
+            .find(|r| r.begin.run == run && r.begin.pane == pane && r.begin.cmd == cmd)?;
+        let cap = r.cap.as_ref()?;
+        let mut bytes = if cap.chunks > 0 {
+            let sp = o.store.spool_read(&cap.spool, o.key.as_ref()).ok()?;
+            if sp.unreadable {
+                return None;
+            }
+            sp.events
+        } else {
+            Vec::new()
+        };
+        bytes.extend_from_slice(&cap.pending);
+        frames::decode_events(&bytes).ok()
     }
 
     /// The output side's state.

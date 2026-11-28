@@ -456,7 +456,9 @@ little-endian:
 | 5 | `lost` | `bytes` (u64: output the terminal could not keep) |
 | 6 | `end` | one byte, 1 when the exit status is known, then the exit status (i32; 0 when not known) |
 
-The last event of a frame is `end`. A `cut` with an empty colour state and `skipped` > 0 just
+The first event of a command's frame is a `resize` with the pane's size when the command
+started, when the terminal said it (a reader replays the output at that width). The last event
+of a frame is `end`. A `cut` with an empty colour state and `skipped` > 0 just
 before `end` counts redacted output dropped over the per-command cap (2 × `output_command_kb`
 KiB + 64 KiB).
 
