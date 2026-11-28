@@ -49,6 +49,10 @@ const MAY_SEND: &[&str] = &[
     "PaneWait",
     "PaneRun",
     "CallCancel",
+    // Added on 2026-11-28: the overview of the sessions of its scope and
+    // a peek at one of their panes.
+    "TreeRequest",
+    "PanePeek",
 ];
 
 /// What a guest may not send.
@@ -190,6 +194,8 @@ const MAY_NOT_SEND: &[&str] = &[
     "SharingStatusRequest",
     "SharingStatus",
     "Roster",
+    "SessionTree",
+    "PanePeeked",
     "Snapshot",
     "Output",
     "PaneGone",
@@ -231,6 +237,9 @@ const IS_SENT: &[&str] = &[
     "PaneRows",
     "PaneWaited",
     "PaneRan",
+    // Added on 2026-11-28: the answers to its overview requests.
+    "SessionTree",
+    "PanePeeked",
     "Snapshot",
     "Output",
     "PaneGone",
@@ -382,6 +391,8 @@ const IS_NEVER_SENT: &[&str] = &[
     "TokenRevoke",
     "SharingStatusRequest",
     "SharingStatus",
+    "TreeRequest",
+    "PanePeek",
     "Input",
     "ChannelOpen",
     "ChannelOpened",
@@ -525,6 +536,8 @@ fn the_two_directions_fit_together() {
         ("PaneWait", "PaneWaited"),
         ("PaneRun", "PaneRan"),
         ("CallCancel", "CallError"),
+        ("TreeRequest", "SessionTree"),
+        ("PanePeek", "PanePeeked"),
     ] {
         assert!(MAY_SEND.contains(&request), "{request}");
         assert!(IS_SENT.contains(&answer), "{answer}");

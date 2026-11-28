@@ -56,6 +56,7 @@ mod commands;
 mod control;
 mod folders;
 mod idle;
+mod overview;
 mod phase6;
 mod relay_glue;
 // Only the relay daemon tests (Unix) read it.
@@ -515,6 +516,8 @@ pub(crate) struct Actor {
     share: sharing::Share,
     /// Who is attached to each session, as its clients were last told.
     roster: roster::Rosters,
+    /// The overview's state: when guests' peeks were last logged.
+    ov: overview::Overview,
 }
 
 /// See `Actor::adopt_hold`.
@@ -606,6 +609,7 @@ impl Actor {
             folders: folders::Folders::default(),
             share: sharing::Share::default(),
             roster: roster::Rosters::default(),
+            ov: overview::Overview::default(),
         }
     }
 
@@ -1544,6 +1548,13 @@ impl Actor {
             ControlMsg::TokenRevoke { name } => self.token_revoke(conn, &name),
             // Sharing with other accounts: the owner's status.
             ControlMsg::SharingStatusRequest => self.share_status(conn),
+            // The overview: the tree of sessions and a peek at a pane.
+            ControlMsg::TreeRequest { dormant } => self.tree_request(conn, dormant),
+            ControlMsg::PanePeek {
+                call,
+                session,
+                pane,
+            } => self.pane_peek(conn, call, session, pane),
             // Stream-lane requests are WP-STREAM's; they never need the
             // actor.
             ControlMsg::Ack { .. }

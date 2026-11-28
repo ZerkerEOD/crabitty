@@ -72,7 +72,7 @@ impl Actor {
     /// integration reports no command in progress. A pane started with a
     /// program of its own (`new -- PROGRAM`, `sh -c …`) runs it until it
     /// ends. A pane the daemon cannot tell about runs one.
-    fn pane_running(&self, p: PaneId) -> bool {
+    pub(super) fn pane_running(&self, p: PaneId) -> bool {
         let st = self.panes.get(&p);
         if st.is_some_and(|s| s.exited.is_some() || s.failed) {
             return false;
