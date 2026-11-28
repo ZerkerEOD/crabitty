@@ -283,3 +283,73 @@ fn any_split_gives_the_same_output_within_the_bound() {
         }
     }
 }
+
+/// `input` split at every byte position gives `want`, and counts `n`
+/// control strings.
+fn every_split(input: &[u8], want: &[u8], n: u64) {
+    let r = Redactor::builtin();
+    for at in 0..=input.len() {
+        let (out, fired) = split_run(&r, input, &[at]);
+        assert_eq!(
+            String::from_utf8_lossy(&out),
+            String::from_utf8_lossy(want),
+            "{:?} split at {at}",
+            String::from_utf8_lossy(input)
+        );
+        let strings: Vec<&String> = fired.iter().filter(|f| f.starts_with("strings:")).collect();
+        if n == 0 {
+            assert!(strings.is_empty(), "{fired:?}");
+        } else {
+            assert_eq!(strings, [&format!("strings:{n}")], "split at {at}");
+        }
+    }
+}
+
+#[test]
+fn osc_sequences_are_not_stored() {
+    every_split(b"a\x1b]0;my title\x07b\n", b"ab\n", 1);
+    every_split(b"\x1b]7;file://host/home/u\x1b\\$ ls\n", b"$ ls\n", 1);
+    every_split(
+        b"see \x1b]8;;https://bob:pa55@example.com/\x1b\\the link\x1b]8;;\x1b\\ now\n",
+        b"see the link now\n",
+        2,
+    );
+    every_split(b"a\x1b]52;c;c2VjcmV0\x07b\n", b"ab\n", 1);
+    every_split(
+        b"\x1b]133;D;0\x07\x1b[1mbold\x1b[0m\n",
+        b"\x1b[1mbold\x1b[0m\n",
+        1,
+    );
+}
+
+#[test]
+fn dcs_apc_pm_and_sos_are_not_stored() {
+    every_split(b"a\x1bP1$r0m\x1b\\b\n", b"ab\n", 1);
+    every_split(b"a\x1b_Gf=100;AAAA\x1b\\b\n", b"ab\n", 1);
+    every_split(b"a\x1b^private\x1b\\b\n", b"ab\n", 1);
+    every_split(b"a\x1bXstart of string\x1b\\b\n", b"ab\n", 1);
+}
+
+#[test]
+fn unterminated_strings_end_as_a_terminal_ends_them() {
+    // CAN and SUB abort; the ESC of the next sequence ends it and stays.
+    every_split(b"a\x1b]0;title\x18b\n", b"ab\n", 1);
+    every_split(b"a\x1bPdata\x1ab\n", b"ab\n", 1);
+    every_split(b"a\x1b]0;title\x1b[31mb\n", b"a\x1b[31mb\n", 1);
+    // Unterminated to the end of the output: nothing of it is kept.
+    every_split(b"a\x1b]0;never ends\n and more", b"a", 1);
+}
+
+#[test]
+fn eight_bit_strings_only_where_the_stream_is_not_utf8() {
+    every_split(b"a\x9d0;title\x9cb\n", b"ab\n", 1);
+    every_split(b"a\x90q#0\x9cb\n", b"ab\n", 1);
+    every_split(b"a\x9fapc\x9cb\n", b"ab\n", 1);
+    every_split(b"a\x9epm\x9cb\n", b"ab\n", 1);
+    every_split(b"a\x98sos\x9cb\n", b"ab\n", 1);
+    // As part of a UTF-8 character the same bytes are text: "Ý" is C3 9D.
+    every_split("café Ý\n".as_bytes(), "café Ý\n".as_bytes(), 0);
+    // Inside a string a UTF-8 character ending in 9C ("Ŝ", C5 9C) does
+    // not end it.
+    every_split("a\x1b]0;Ŝx\x07b\n".as_bytes(), b"ab\n", 1);
+}

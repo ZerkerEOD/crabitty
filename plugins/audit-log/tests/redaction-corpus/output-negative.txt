@@ -6,5 +6,5 @@ Compiling app v0.1.0\r\n    Finished `dev` profile [unoptimized] target(s) in 3.
 [=====>     ] 45%\r[==========>] 100%\r\n
 PWD=/home/u/src\n
 error: token expected after `=`\n
-\e]0;user@host: ~\x07\e]133;D;0\x07$ \n
+\e[1;32muser@host\e[0m:~$ \n
 \xff\xfe\xfd not text\n

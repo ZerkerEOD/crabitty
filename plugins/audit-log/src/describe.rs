@@ -253,15 +253,29 @@ pub fn output_line(r: &Record) -> Option<String> {
             if let Some(ms) = r.u64("out_fullscreen_ms").filter(|m| *m > 0) {
                 s.push_str(&format!(", a full-screen program for {}", duration(ms)));
             }
-            let hidden: u64 = r
+            let counts = r
                 .list("out_redacted")
                 .iter()
-                .filter_map(|x| x.rsplit_once(':').and_then(|(_, n)| n.parse::<u64>().ok()))
-                .sum();
+                .filter_map(|x| {
+                    let (rule, n) = x.rsplit_once(':')?;
+                    Some((
+                        rule == crate::redact_stream::STRINGS,
+                        n.parse::<u64>().ok()?,
+                    ))
+                })
+                .collect::<Vec<_>>();
+            let hidden: u64 = counts.iter().filter(|c| !c.0).map(|c| c.1).sum();
+            let strings: u64 = counts.iter().filter(|c| c.0).map(|c| c.1).sum();
             if hidden > 0 {
                 s.push_str(&format!(
                     ". Recognised secrets were hidden {}",
                     plural(hidden, "time", "times")
+                ));
+            }
+            if strings > 0 {
+                s.push_str(&format!(
+                    ". {} not stored",
+                    plural(strings, "control string was", "control strings were")
                 ));
             }
             s
@@ -505,11 +519,13 @@ pub fn describe(r: &Record, prev_settings: Option<&Record>) -> Description {
                 "{} of stored output removed",
                 plural(n, "file", "files")
             ))
-            .more(if r.str("reason") == Some("budget") {
-                "The space for stored output was full"
-            } else {
-                "The output was older than the time set for keeping it"
-            })
+            .more(
+                match (r.str("folder").is_some(), r.str("reason") == Some("budget")) {
+                    (true, _) => "It was stored by a second audit log process that has ended",
+                    (false, true) => "The space for stored output was full",
+                    (false, false) => "The output was older than the time set for keeping it",
+                },
+            )
         }
         "access" => Text::new(if r.str("event") == Some("closed") {
             "A program stopped reading the log"
@@ -565,6 +581,12 @@ pub fn describe(r: &Record, prev_settings: Option<&Record>) -> Description {
             tone = Tone::Warning;
             Text::new("The signing key changed")
                 .more("Later checkpoints are signed with a new key. Save its public key.")
+        }
+        "retention" if r.str("log").is_some_and(|l| l != "log") => {
+            Text::new("The log of an ended second audit log process was removed").more(format!(
+                "Its newest records were older than the {} set for keeping logs",
+                plural(r.u64("days").unwrap_or(0), "day", "days")
+            ))
         }
         "retention" if r.str("log").is_some() => {
             Text::new("The older log was removed").more(format!(

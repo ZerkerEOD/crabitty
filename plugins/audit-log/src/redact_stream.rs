@@ -14,6 +14,12 @@
 //! sequences inside it included, and replaced by `[REDACTED:<rule>]`. Every
 //! other byte passes unchanged, invalid UTF-8 included.
 //!
+//! Only text and CSI sequences are kept: control strings (OSC, DCS, SOS,
+//! PM, APC, and their 8-bit forms where the stream is not UTF-8 at that
+//! byte) are dropped whole with their terminator, also when unterminated
+//! (up to CAN, SUB, or the ESC that starts the next sequence), and counted
+//! as [`STRINGS`].
+//!
 //! Bounds: a line is held up to [`LINE_TEXT`] bytes of text or
 //! [`LINE_RAW`] raw bytes, then matched in windows that keep the last
 //! [`OVERLAP`] bytes of text for the next one. The output is at most
@@ -35,8 +41,10 @@ pub const HOLD_ESC: usize = 64;
 pub const MAX_MARK: usize = MARK_PREFIX.len() + 17 + 1;
 /// Rules counted at most (the record's list).
 pub const MAX_FIRED: usize = 64;
-/// The rule name of dropped clipboard writes (`OSC 52`).
-pub const CLIPBOARD: &str = "clipboard";
+/// The name under which dropped control strings are counted (OSC, DCS,
+/// SOS, PM and APC sequences: titles, folders, links, clipboard writes,
+/// images; the history view shows none of them).
+pub const STRINGS: &str = "strings";
 /// The rule name of a multi-line private key block.
 pub const PRIVATE_KEY: &str = "private-key";
 
@@ -46,9 +54,9 @@ enum St {
     Esc,
     EscInter,
     Csi,
-    Osc,
-    OscEsc,
+    /// A control string (OSC, DCS, SOS, PM, APC): dropped as it arrives.
     Str,
+    /// ESC inside a control string.
     StrEsc,
 }
 
@@ -62,9 +70,11 @@ pub struct StreamRedactor {
     esc: St,
     /// Where the open escape sequence starts in `raw`.
     esc_start: usize,
-    osc_head: [u8; 3],
-    osc_len: u8,
-    osc_drop: bool,
+    /// The control string is an OSC (BEL ends it too).
+    str_osc: bool,
+    /// UTF-8 continuation bytes still due inside a control string (so a
+    /// 0x9C there is text, not the 8-bit string terminator).
+    str_utf8_need: u8,
     utf8: [u8; 4],
     utf8_len: u8,
     utf8_need: u8,
@@ -91,9 +101,8 @@ impl StreamRedactor {
             ends: Vec::new(),
             esc: St::Ground,
             esc_start: 0,
-            osc_head: [0; 3],
-            osc_len: 0,
-            osc_drop: false,
+            str_osc: false,
+            str_utf8_need: 0,
             utf8: [0; 4],
             utf8_len: 0,
             utf8_need: 0,
@@ -135,8 +144,7 @@ impl StreamRedactor {
         self.flush_utf8();
         self.line(r, out, false);
         self.esc = St::Ground;
-        self.osc_drop = false;
-        self.osc_len = 0;
+        self.str_utf8_need = 0;
     }
 
     fn count(&mut self, rule: &str, n: u64) {
@@ -221,6 +229,9 @@ impl StreamRedactor {
                         };
                         self.utf8_start = pos;
                     }
+                    // 8-bit OSC, DCS, SOS, PM, APC where the stream is not
+                    // UTF-8 (a stray continuation byte): a control string.
+                    0x90 | 0x98 | 0x9d | 0x9e | 0x9f => self.start_string(b == 0x9d),
                     _ => {
                         self.raw.push(b);
                         self.push_text("\u{fffd}".as_bytes(), pos, pos + 1);
@@ -250,76 +261,25 @@ impl StreamRedactor {
                     _ => self.esc = St::Ground,
                 }
             }
-            St::Osc => match b {
-                0x07 | 0x18 | 0x1a => {
-                    if !self.osc_drop {
-                        self.raw.push(b);
-                    }
-                    self.osc_drop = false;
-                    self.esc = St::Ground;
-                }
-                0x1b => {
-                    if !self.osc_drop {
-                        self.raw.push(b);
-                    }
-                    self.esc = St::OscEsc;
-                }
-                _ => {
-                    if self.osc_drop {
-                        return;
-                    }
-                    self.raw.push(b);
-                    if usize::from(self.osc_len) < self.osc_head.len() {
-                        self.osc_head[usize::from(self.osc_len)] = b;
-                        self.osc_len += 1;
-                        if usize::from(self.osc_len) == self.osc_head.len()
-                            && &self.osc_head == b"52;"
-                            && self.esc_start <= self.raw.len()
-                        {
-                            // A clipboard write: dropped whole (never held
-                            // longer than HOLD_ESC, so its start is here).
-                            self.raw.truncate(self.esc_start);
-                            self.osc_drop = true;
-                            self.count(CLIPBOARD, 1);
-                        }
-                    }
-                }
+            St::Str => match b {
+                0x07 if self.str_osc => self.esc = St::Ground,
+                0x18 | 0x1a => self.esc = St::Ground,
+                0x1b => self.esc = St::StrEsc,
+                0x9c if self.str_utf8_need == 0 => self.esc = St::Ground,
+                0x80..=0xbf if self.str_utf8_need > 0 => self.str_utf8_need -= 1,
+                0xc2..=0xdf => self.str_utf8_need = 1,
+                0xe0..=0xef => self.str_utf8_need = 2,
+                0xf0..=0xf4 => self.str_utf8_need = 3,
+                _ => self.str_utf8_need = 0,
             },
-            St::OscEsc => {
-                if b == b'\\' {
-                    if !self.osc_drop {
-                        self.raw.push(b);
-                    }
-                    self.osc_drop = false;
-                    self.esc = St::Ground;
-                } else {
-                    // The ESC began a new sequence (a dropped OSC did not
-                    // keep it).
-                    if self.osc_drop {
-                        self.raw.push(0x1b);
-                    }
-                    let at = self.raw.len() - 1;
-                    self.osc_drop = false;
-                    self.esc = St::Esc;
-                    self.esc_start = at;
-                    self.esc_byte(b);
-                }
-            }
-            St::Str => {
-                self.raw.push(b);
-                match b {
-                    0x1b => self.esc = St::StrEsc,
-                    0x18 | 0x1a => self.esc = St::Ground,
-                    _ => {}
-                }
-            }
             St::StrEsc => {
                 if b == b'\\' {
-                    self.raw.push(b);
                     self.esc = St::Ground;
                 } else {
+                    // The ESC ends the string and starts a new sequence.
+                    self.esc_start = self.raw.len();
+                    self.raw.push(0x1b);
                     self.esc = St::Esc;
-                    self.esc_start = self.raw.len() - 1;
                     self.esc_byte(b);
                 }
             }
@@ -333,12 +293,13 @@ impl StreamRedactor {
         self.raw.push(b);
         self.esc = match b {
             b'[' => St::Csi,
-            b']' => {
-                self.osc_len = 0;
-                self.osc_drop = false;
-                St::Osc
+            b']' | b'P' | b'X' | b'^' | b'_' => {
+                // Its ESC and introducer go too (an open sequence that
+                // short is always still held).
+                self.raw.truncate(self.esc_start.min(self.raw.len()));
+                self.start_string(b == b']');
+                return;
             }
-            b'P' | b'X' | b'^' | b'_' => St::Str,
             0x20..=0x2f => St::EscInter,
             0x1b => {
                 self.esc_start = pos;
@@ -346,6 +307,14 @@ impl StreamRedactor {
             }
             _ => St::Ground,
         };
+    }
+
+    /// A control string starts: nothing of it is kept, it is counted.
+    fn start_string(&mut self, osc: bool) {
+        self.esc = St::Str;
+        self.str_osc = osc;
+        self.str_utf8_need = 0;
+        self.count(STRINGS, 1);
     }
 
     fn check_full(&mut self, r: &Redactor, out: &mut Vec<u8>) {
@@ -555,9 +524,10 @@ mod tests {
     }
 
     #[test]
-    fn clipboard_writes_are_dropped() {
+    fn control_strings_are_dropped() {
         assert_eq!(red(b"a\x1b]52;c;c2VjcmV0\x07b\n"), "ab\n");
         assert_eq!(red(b"a\x1b]52;c;eA==\x1b\\b\n"), "ab\n");
-        assert_eq!(red(b"a\x1b]0;title\x07b\n"), "a\x1b]0;title\x07b\n");
+        assert_eq!(red(b"a\x1b]0;title\x07b\n"), "ab\n");
+        assert_eq!(red(b"a\x1bPq#0\x1b[1mb\n"), "a\x1b[1mb\n");
     }
 }
