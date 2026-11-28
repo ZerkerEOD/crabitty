@@ -529,8 +529,8 @@ impl SettingsModel {
                     K::String => ValueKind::String { optional: false },
                     K::Choice(c) => ValueKind::Enum(
                         c.iter()
-                            .map(|v| Choice {
-                                label: v.clone(),
+                            .map(|(v, label)| Choice {
+                                label: clean(label),
                                 value: v.clone(),
                                 description: String::new(),
                             })

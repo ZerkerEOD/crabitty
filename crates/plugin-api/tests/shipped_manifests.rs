@@ -24,3 +24,26 @@ fn bundled_and_template_manifests_parse() {
         PluginKind::Component
     );
 }
+
+/// The audit log's full-screen setting shows words, not its raw values.
+#[test]
+fn the_audit_logs_choices_have_words() {
+    let m = read("plugins/audit-log/plugin.toml");
+    let s = m
+        .settings
+        .iter()
+        .find(|s| s.key == "output_fullscreen")
+        .expect("the full-screen setting");
+    let c: Vec<(&str, &str)> = s
+        .choices
+        .iter()
+        .map(|c| (c.value.as_str(), c.label.as_str()))
+        .collect();
+    assert_eq!(
+        c,
+        [
+            ("marker", "Only how long it ran"),
+            ("keep", "Everything it drew")
+        ]
+    );
+}

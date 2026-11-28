@@ -118,7 +118,7 @@ pub(crate) fn message_for(e: &ClientError) -> String {
         ClientError::Transport(TransportError::NotRunning) => {
             "the background session service is not running".into()
         }
-        ClientError::Transport(TransportError::Ssh(f)) => format!("ssh failed: {}", ssh_text(f)),
+        ClientError::Transport(TransportError::Ssh(f)) => format!("ssh failed: {f}"),
         ClientError::Daemon { message, .. } => sanitize(message, MESSAGE_MAX),
         ClientError::Refused { message, .. } => {
             format!(
@@ -127,31 +127,6 @@ pub(crate) fn message_for(e: &ClientError) -> String {
             )
         }
         other => sanitize(&other.to_string(), MESSAGE_MAX),
-    }
-}
-
-/// The classifier's verdict in words, the SSH exit status kept (spec 8.4).
-fn ssh_text(f: &crabitty_session_transport::SshFailure) -> String {
-    use crabitty_session_transport::SshFailure as F;
-    match f {
-        F::HostKeyUnknown => {
-            "the host key is not known (connect once with ssh to check and accept it)".into()
-        }
-        F::HostKeyChanged => "the host key changed (possible attack; check known_hosts)".into(),
-        F::PermissionDenied => {
-            "permission denied (no usable key in the agent; passwords cannot be asked here)".into()
-        }
-        F::Refused => "connection refused".into(),
-        F::TimedOut => "connection timed out".into(),
-        F::NameNotResolved => "host name not resolved".into(),
-        F::CommandNotFound => format!(
-            "{} is not installed on the host (or not on its PATH; see session.host.<alias>.remote_command)",
-            crabitty_brand::BINARY_NAME
-        ),
-        F::Other { message, exit } => match exit {
-            Some(c) => format!("{message} (ssh exit status {c})"),
-            None => message.clone(),
-        },
     }
 }
 

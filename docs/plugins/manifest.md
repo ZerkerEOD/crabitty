@@ -183,6 +183,23 @@ TOML text.
 A user value that does not fit the type, range or choices is ignored (the default is used and the
 mismatch is written to the plugin's log).
 
+A choice is written as a string, which the card shows as it is, or as a table with the words the
+card shows instead: `{ value = "keep", label = "Everything it drew" }`. The config file always
+holds the value; a label is plain text of at most 128 characters (control and
+bidirectional-formatting characters are removed, a longer label is cut).
+
+```toml
+[[settings]]
+key = "fullscreen"
+type = "choice"
+default = "\"marker\""
+choices = [
+    { value = "marker", label = "Only how long it ran" },
+    { value = "keep", label = "Everything it drew" },
+]
+title = "Full-screen programs"
+```
+
 ## `[[themes]]`
 
 `name` and `file` (a theme file in the terminal's theme format, inside the package). Themes appear in

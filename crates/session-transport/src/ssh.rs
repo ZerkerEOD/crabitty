@@ -967,6 +967,53 @@ mod tests {
 
     /// The rows with the SSH manager's golden texts (OpenSSH 10.6p1 on
     /// Linux, the Windows resolver wording).
+    /// Every verdict reads as words, never as the variant's name, and the
+    /// transport error says them after "ssh failed: ".
+    #[test]
+    fn every_verdict_has_words() {
+        let all = [
+            SshFailure::HostKeyUnknown,
+            SshFailure::HostKeyChanged,
+            SshFailure::PermissionDenied,
+            SshFailure::Refused,
+            SshFailure::TimedOut,
+            SshFailure::NameNotResolved,
+            SshFailure::CommandNotFound,
+            SshFailure::Other {
+                message: "kex_exchange_identification: read: Connection reset".into(),
+                exit: Some(255),
+            },
+        ];
+        for f in &all {
+            let words = f.to_string();
+            let name = format!("{f:?}");
+            let name = name.split([' ', '{']).next().unwrap();
+            assert!(words.contains(' '), "{words:?}");
+            assert!(!words.contains(name), "{words:?} names {name}");
+            assert!(!words.ends_with('.'), "{words:?}");
+            assert_eq!(
+                TransportError::Ssh(f.clone()).to_string(),
+                format!("ssh failed: {words}")
+            );
+        }
+        assert_eq!(
+            SshFailure::PermissionDenied.to_string(),
+            "permission denied (no usable key in the agent; passwords cannot be asked here)"
+        );
+        assert_eq!(
+            all[7].to_string(),
+            "kex_exchange_identification: read: Connection reset (ssh exit status 255)"
+        );
+        assert_eq!(
+            SshFailure::Other {
+                message: "no route".into(),
+                exit: None
+            }
+            .to_string(),
+            "no route"
+        );
+    }
+
     #[test]
     fn classifier_rows() {
         let changed = "@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@\n\

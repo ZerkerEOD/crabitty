@@ -84,7 +84,7 @@ impl std::fmt::Display for TransportError {
             Self::Unsafe(p) => write!(f, "refusing unsafe path {}", p.display()),
             Self::Peer(m) => write!(f, "refused peer: {m}"),
             Self::NotRunning => f.write_str("the background session service is not running"),
-            Self::Ssh(s) => write!(f, "ssh failed: {s:?}"),
+            Self::Ssh(s) => write!(f, "ssh failed: {s}"),
             Self::BadAlias(b) => write!(f, "invalid SSH alias: {b:?}"),
             Self::Unsupported(w) => write!(f, "not implemented yet: {w}"),
         }
@@ -559,6 +559,37 @@ pub enum SshFailure {
         /// Exit status.
         exit: Option<i32>,
     },
+}
+
+/// The verdict in words a person can act on (lower case, no full stop:
+/// it follows "ssh failed: "). The in-terminal client and the window say
+/// the same words; [`SshFailure::Other`] keeps the SSH exit status.
+impl std::fmt::Display for SshFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::HostKeyUnknown => f.write_str(
+                "the host key is not known (connect once with ssh to check and accept it)",
+            ),
+            Self::HostKeyChanged => {
+                f.write_str("the host key changed (possible attack; check known_hosts)")
+            }
+            Self::PermissionDenied => f.write_str(
+                "permission denied (no usable key in the agent; passwords cannot be asked here)",
+            ),
+            Self::Refused => f.write_str("connection refused"),
+            Self::TimedOut => f.write_str("connection timed out"),
+            Self::NameNotResolved => f.write_str("host name not resolved"),
+            Self::CommandNotFound => write!(
+                f,
+                "{} is not installed on the host (or not on its PATH; see session.host.<alias>.remote_command)",
+                crabitty_brand::BINARY_NAME
+            ),
+            Self::Other { message, exit } => match exit {
+                Some(c) => write!(f, "{message} (ssh exit status {c})"),
+                None => f.write_str(message),
+            },
+        }
+    }
 }
 
 /// Classifies `ssh`'s standard error and exit status (spec 7.2, ADR 0105

@@ -24,8 +24,9 @@ use crate::trust::TrustLevel;
 /// First bytes of the index file.
 pub const INDEX_MAGIC: [u8; 8] = *b"HTPLGIDX";
 /// Layout version; bumped whenever [`ManifestIndex`] or [`Manifest`]
-/// changes shape (4: the manifest's `[[views]]` and `part_of`).
-pub const INDEX_VERSION: u32 = 4;
+/// changes shape (4: the manifest's `[[views]]` and `part_of`; 5: a
+/// choice setting's labels).
+pub const INDEX_VERSION: u32 = 5;
 /// Largest index file read (64 plugins at the manifest maximum plus
 /// dynamic entries fit comfortably).
 pub const MAX_INDEX_BYTES: u64 = 16 << 20;
@@ -225,12 +226,39 @@ mod tests {
         }
     }
 
-    /// An index written before the manifest gained `[[views]]` and
-    /// `part_of` (version 3) is stale: ignored and rebuilt, never decoded
-    /// with the new shape.
+    /// A choice setting's labels survive the index.
     #[test]
-    fn index_version_4_rejects_3() {
-        assert_eq!(INDEX_VERSION, 4);
+    fn choice_labels_survive_the_index() {
+        let text = crate::manifest::tests::with_choices(
+            r#"[{ value = "marker", label = "Only how long it ran" }, "keep"]"#,
+        );
+        let manifest = Manifest::parse(text.as_bytes()).unwrap();
+        let idx = ManifestIndex {
+            api_version: crate::API_VERSION.into(),
+            entries: vec![IndexEntry {
+                manifest: manifest.clone(),
+                trust: TrustLevel::Bundled,
+                enabled: true,
+                dir: PathBuf::from("/x"),
+                manifest_stamp: FileStamp::default(),
+                entry_sha256: [1; 32],
+                palette: vec![],
+                profiles: vec![],
+            }],
+        };
+        let back = ManifestIndex::decode(&idx.encode().unwrap()).unwrap();
+        assert_eq!(back.entries[0].manifest, manifest);
+        assert_eq!(
+            back.entries[0].manifest.settings[0].choices[0].label,
+            "Only how long it ran"
+        );
+    }
+
+    /// An index written before a choice setting gained labels (version 4)
+    /// is stale: ignored and rebuilt, never decoded with the new shape.
+    #[test]
+    fn index_version_5_rejects_4() {
+        assert_eq!(INDEX_VERSION, 5);
         let manifest = Manifest::parse(crate::manifest::tests::HELLO.as_bytes()).unwrap();
         let idx = ManifestIndex {
             api_version: crate::API_VERSION.into(),
@@ -246,8 +274,8 @@ mod tests {
             }],
         };
         let mut bytes = idx.encode().unwrap();
-        assert_eq!(bytes[8..12], 4u32.to_le_bytes());
-        bytes[8..12].copy_from_slice(&3u32.to_le_bytes());
+        assert_eq!(bytes[8..12], 5u32.to_le_bytes());
+        bytes[8..12].copy_from_slice(&4u32.to_le_bytes());
         assert!(matches!(
             ManifestIndex::decode(&bytes),
             Err(IndexError::Stale("another version"))
