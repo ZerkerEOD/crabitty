@@ -43,3 +43,17 @@ path = "fuzz_targets/records.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "frames"
+path = "fuzz_targets/frames.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "stream_redact"
+path = "fuzz_targets/stream_redact.rs"
+test = false
+doc = false
+bench = false
