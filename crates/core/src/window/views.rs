@@ -26,7 +26,7 @@
 use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use crabitty_config::ActionRef;
 use crabitty_pty::WinSize;
@@ -75,6 +75,13 @@ const SCROLLBACK_BYTES: u64 = 64 << 20;
 /// The host's own bytes that empty the display pane before a `Replace`:
 /// plain colours, cursor home, screen and scrollback erased, cursor hidden.
 const RESET: &[u8] = b"\x1b[0m\x1b[H\x1b[2J\x1b[3J\x1b[?25l";
+
+/// A view a plugin opens while the person types into a pane does not take
+/// the keyboard: for this long after a key reached a pane, a view's tab
+/// opens (or starts again) without being shown. What the person types
+/// next would otherwise land in the view's query, and the query goes to
+/// the plugin.
+pub(super) const TYPING_GUARD: Duration = Duration::from_millis(1500);
 
 /// Shown when no thread could be started to prepare a page.
 const NO_THREAD: &str = "This page could not be shown.";
@@ -188,6 +195,8 @@ pub(super) struct ViewTabs {
     /// Requests being sent or answers handled: an answer given at once
     /// waits in [`inbox`](Self::inbox) (no re-entry into a model).
     busy: u32,
+    /// When a key last reached a pane of the layout ([`TYPING_GUARD`]).
+    typed_at: Option<Instant>,
     /// Times shown in this zone (tests: a fixed one).
     zone: Option<ShownZone>,
     /// Names of the threads that prepared pages (tests).
@@ -196,6 +205,23 @@ pub(super) struct ViewTabs {
 }
 
 impl ViewTabs {
+    /// A key reached a pane of the layout.
+    pub(super) fn note_typing(&mut self) {
+        self.typed_at = Some(Instant::now());
+    }
+
+    /// The person ran a plugin's action (a chord, the palette, a menu, a
+    /// click on a status item): a view opened for it shows at once.
+    pub(super) fn person_asked(&mut self) {
+        self.typed_at = None;
+    }
+
+    /// Whether the person was typing into a pane a moment ago.
+    fn typing(&self, now: Instant) -> bool {
+        self.typed_at
+            .is_some_and(|t| now.saturating_duration_since(t) < TYPING_GUARD)
+    }
+
     /// How many view tabs there are.
     pub(super) fn len(&self) -> usize {
         self.tabs.len()
@@ -456,9 +482,15 @@ impl TerminalWindow {
         title: &str,
         start: ViewStart,
     ) -> bool {
+        // Not shown over a pane the person is typing into.
+        let typing = self.views.active.is_none() && self.views.typing(Instant::now());
         if let Some(i) = self.views.index_of_view(plugin, view) {
             self.restart_view(host, i, start);
-            self.show_view_tab(host, i);
+            if typing {
+                self.chrome_update(host);
+            } else {
+                self.show_view_tab(host, i);
+            }
             return true;
         }
         let name = self.plugin_name(plugin);
@@ -502,7 +534,11 @@ impl TerminalWindow {
             reported: None,
         });
         let i = self.views.len() - 1;
-        self.show_view_tab(host, i);
+        if typing {
+            self.chrome_update(host);
+        } else {
+            self.show_view_tab(host, i);
+        }
         self.view_apply(host, TabId(id), fx);
         true
     }

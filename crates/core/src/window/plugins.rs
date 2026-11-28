@@ -299,6 +299,9 @@ impl TerminalWindow {
 
     /// Runs a plugin action through the host (spec 9.1).
     pub(super) fn run_plugin_action(&mut self, action: &ActionRef) -> Result<(), ActionError> {
+        // The person asked a plugin for something: a view it opens now may
+        // show at once (`views`).
+        self.views.person_asked();
         let context = Invocation {
             window: Some(self.id),
             pane: Some(self.focused_pane()),

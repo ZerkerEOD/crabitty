@@ -189,6 +189,7 @@ impl TerminalWindow {
     }
 
     pub(super) fn after_typing(&mut self, host: &mut dyn Host) {
+        self.views.note_typing();
         let id = self.focused_pane();
         if let Some(st) = self.panes.get_mut(&id)
             && st.scroll_top.is_some()

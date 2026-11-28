@@ -446,6 +446,46 @@ fn open_view_opens_a_tab_and_a_second_open_selects_it() {
     t.w.shutdown();
 }
 
+/// A view a plugin opens while the person types into a pane gets its tab
+/// but not the keyboard: the next keys still reach the pane, none the
+/// view's query (which would go to the plugin).
+#[test]
+fn a_view_opened_while_the_person_types_does_not_take_the_keys() {
+    let mut t = T::new();
+    t.typed("su");
+    t.open("history", ViewStart::Search(String::new()));
+    let model = t.w.chrome_model();
+    assert_eq!(model.tabs.len(), 2, "the tab is there");
+    assert_eq!(model.active, 0, "the pane stays shown");
+    assert!(t.w.views.shown_pane().is_none());
+    let before = t.asked().len();
+    t.typed("do");
+    t.wake();
+    assert!(
+        !t.asked()
+            .iter()
+            .skip(before)
+            .any(|(_, _, r)| matches!(r, ViewRequest::Search { query, .. } if !query.is_empty())),
+        "{:?}",
+        t.asked()
+    );
+    assert_eq!(t.w.view_query(), None, "no view has the keyboard");
+    // The same view opened again while typing starts again, still unshown.
+    t.open("history", ViewStart::Search("x".into()));
+    assert_eq!(t.w.chrome_model().active, 0);
+    // The person selects the tab: it shows.
+    t.perform("next_tab").unwrap();
+    assert_eq!(t.w.chrome_model().active, 1);
+    // Typing, then the person asks a plugin for something: the view it
+    // opens shows at once.
+    t.perform("goto_tab:1").unwrap();
+    t.typed("ls");
+    t.w.views.person_asked();
+    t.open("history", ViewStart::Search(String::new()));
+    assert_eq!(t.w.chrome_model().active, 1);
+    t.w.shutdown();
+}
+
 #[test]
 fn a_view_tab_is_not_in_the_layout_the_registry_or_the_window_record() {
     let mut t = with_hits(1);
