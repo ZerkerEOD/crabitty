@@ -45,10 +45,17 @@ may appear more than once; scopes are merged. At most 64 capabilities, 512 bytes
 | `windows.read` | (API 1.2) see the windows of this process: name, kind, number of tabs, panes, size in cells, state, monitor and workspace, and which one has the focus; what the desktop lets a window be given; how many windows of the last run can be brought back; the names of the saved layouts, with how many windows, panes and programs each has. Never a title or a folder | `windows.list-windows`, `windows.can-place`, `windows.restore-pending`, `windows.list-layouts`; window events | low |
 | `windows.manage` | (API 1.2) open a window and say where it should be; move or resize a window; bring back the windows of the last run; open a saved layout by name (the user is asked first when it starts programs, unless the plugin is bundled); save the open windows as a layout that starts no program, replacing a layout of that name when asked to. Never closes, hides or focuses a window | `windows.open-window`, `windows.place`, `windows.restore`, `windows.apply-layout`, `windows.save-layout` | medium |
 | `sessions.create` | (API 1.2) start a background session on this computer with a profile's program, never a program of its own | `sessions2.create-session` | medium |
+| `ui.view` | (API 1.3) open the views its manifest declares (`[[views]]`) as tabs of a terminal window, drawn by the terminal from the plugin's answers to search, timeline and details | `views.open-view`, `views.close-view`, `views.invalidate` | low |
+| `terminal.capture` | (API 1.3) the output of every command in every pane the host runs, as the program wrote it, cut and bounded by the host | `capture.set-capture`; capture events | high; bundled plugins only (never granted at any other trust level) |
 
 `terminal.record` also covers `terminal2.set-recording` (switch a pane's recording on or off, as
 the user's "record this pane" does; a repeated request changes nothing) and the
-`recording-resized` events; `terminal.commands` also covers `command-started`. Hooks, served
+`recording-resized` events; `terminal.commands` also covers `command-started`. `terminal.info`
+also covers `capture.run-info` (what this process run is). `channels3.open-host` (API 1.3: a
+channel to the local session daemon or to a host by its ssh alias, without attaching a session)
+needs the same `[[channel]]` declaration as `channels.open` and no capability. In this version
+the API 1.3 functions check their capability or declaration and then answer `unsupported`: the
+types and names are fixed, the behaviour comes later. Hooks, served
 channels and notification channel kinds need no capability but a manifest declaration
 ([manifest](manifest.md)); in the session daemon, `ui.*` (except `ui.notify`, delivered as a
 desktop notification), `palette` and `clipboard` answer `unsupported`, and first-use questions go
@@ -113,13 +120,14 @@ high-risk capabilities are confirmed one by one, and the user can block them ent
 
 | Capability | Bundled | Trusted | Signed, Unsigned |
 |---|---|---|---|
-| `ui.notify`, `ui.status`, `ui.prompt`, `ui.panel`, `ui.file-dialog`, `clipboard.write` | declared | install | install |
+| `ui.notify`, `ui.status`, `ui.prompt`, `ui.panel`, `ui.view`, `ui.file-dialog`, `clipboard.write` | declared | install | install |
 | `terminal.info`, `pane.open[:exe]`, `profiles`, `secrets`, `net:` | declared | install | individual |
 | `clipboard.read` | declared | first use | first use |
 | `terminal.commands`, `scrollback.read`, `terminal.record`, `pty.write` | declared | individual | individual |
 | `pty.write:any` | declared | individual | **never** |
 | `fs.read:`, `fs.write:` (service) | declared | individual | individual |
 | `process.spawn:`, `agent.sock` (service) | declared | individual | **never** |
+| `terminal.capture` | declared | **never** | **never** |
 
 - **declared**: granted by the declaration itself (listed on the plugin's page).
 - **install**: listed in the install dialog and granted by its one consent.
