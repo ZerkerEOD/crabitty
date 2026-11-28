@@ -205,7 +205,7 @@ fn now_ms() -> u64 {
 
 /// "idle for 3 hours" from `then` to `now` (wall clock milliseconds);
 /// `None` for a time in the future beyond a minute of clock skew.
-fn idle_words(now: u64, then: u64) -> Option<String> {
+pub(super) fn idle_words(now: u64, then: u64) -> Option<String> {
     if then > now.saturating_add(60_000) {
         return None;
     }

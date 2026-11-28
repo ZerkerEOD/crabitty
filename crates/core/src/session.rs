@@ -543,6 +543,110 @@ pub enum AttachTarget {
     },
 }
 
+/// Why a connector without the overview refuses
+/// ([`SessionConnector::overview`]'s default).
+pub const OVERVIEW_UNAVAILABLE: &str = "Sessions are not available in this build";
+
+/// What the overview says when the local daemon does not run: it is never
+/// started for the overview.
+pub const OVERVIEW_NOT_RUNNING: &str = "The background session service is not running.";
+
+/// Which daemon an overview link reaches: the session picker's daemons.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum OverviewTarget {
+    /// This machine's daemon of this account (never started for it).
+    Local,
+    /// A host over SSH: its alias.
+    Ssh(String),
+    /// A paired daemon through the local daemon's `Dial`.
+    Paired {
+        /// Its key id (32 hex digits) or name, as
+        /// [`AttachTarget::PairedByName`] takes it.
+        sel: String,
+        /// How it is reached.
+        via: Option<crate::launch::PairedVia>,
+        /// Its name, shown.
+        name: String,
+    },
+    /// Another account of this machine through its shared socket: the
+    /// account as typed (a name, or `#` and a uid).
+    Account(String),
+}
+
+/// A daemon's answer to [`OverviewLink::ask_tree`]. Every string in it is
+/// cleaned by the link (control and bidirectional characters removed).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum OverviewTree {
+    /// Its sessions with their tabs, panes and parked panes; `truncated`:
+    /// the daemon left parts out to fit.
+    Tree {
+        /// The sessions.
+        sessions: Vec<crabitty_session_proto::overview::TreeSession>,
+        /// Parts were left out.
+        truncated: bool,
+    },
+    /// A daemon without the overview: its session list only.
+    Flat(Vec<SessionInfo>),
+}
+
+/// A daemon's answer to [`OverviewLink::ask_peek`]: the pane's visible
+/// screens as a terminal for display only (it parses nothing, answers
+/// nothing and refuses the clipboard).
+pub struct OverviewPeek {
+    /// The pane's columns.
+    pub cols: u16,
+    /// The pane's rows.
+    pub rows: u16,
+    /// The screen.
+    pub terminal: Box<crabitty_vt_core::Terminal>,
+}
+
+impl std::fmt::Debug for OverviewPeek {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // The screen may hold anything a program printed.
+        f.debug_struct("OverviewPeek")
+            .field("cols", &self.cols)
+            .field("rows", &self.rows)
+            .finish_non_exhaustive()
+    }
+}
+
+/// One answer of an [`OverviewLink`]. A failure is one cleaned sentence.
+#[derive(Debug)]
+pub enum OverviewAnswer {
+    /// The tree, or why there is none.
+    Tree(Result<OverviewTree, String>),
+    /// A peek of `pane` of `session`, or why there is none.
+    Peek {
+        /// The session asked about.
+        session: crabitty_session_proto::ids::SessionId,
+        /// The pane asked about (the daemon's id).
+        pane: crabitty_session_proto::ids::PaneId,
+        /// The screen, or why there is none.
+        result: Result<OverviewPeek, String>,
+    },
+}
+
+/// The overview's link to one daemon ([`SessionConnector::overview`]).
+/// Every call returns at once; answers arrive in order through
+/// [`OverviewLink::take_answers`] after the link woke the window. A newer
+/// request of a kind replaces one of that kind that has not been sent yet.
+/// Dropping the link ends it (the connection closes with the last link to
+/// its daemon).
+pub trait OverviewLink: Send {
+    /// Asks for the tree of the daemon's sessions (`dormant`: dormant
+    /// sessions too, where the connection may see them).
+    fn ask_tree(&mut self, dormant: bool);
+    /// Asks for the visible screens of `pane` of `session`.
+    fn ask_peek(
+        &mut self,
+        session: crabitty_session_proto::ids::SessionId,
+        pane: crabitty_session_proto::ids::PaneId,
+    );
+    /// The answers since the last call, oldest first.
+    fn take_answers(&mut self) -> Vec<OverviewAnswer>;
+}
+
 /// Creates links (spec 3.1); made by the GUI executable and handed to the
 /// core at start.
 pub trait SessionConnector: Send + Sync {
@@ -581,6 +685,19 @@ pub trait SessionConnector: Send + Sync {
     fn list_of(&self, owner: &str) -> Result<Vec<SessionInfo>, String> {
         let _ = owner;
         Err("sessions of another account are not available in this build".into())
+    }
+    /// A link for the overview to one daemon (`target`): the tree of its
+    /// sessions and peeks at its panes, on an unattached connection of its
+    /// own. Returns at once; answers wake `waker`. `Err` is a refusal that
+    /// needs no connection (a bad alias, a connector without the overview:
+    /// the default). The local daemon is never started for it.
+    fn overview(
+        &self,
+        target: OverviewTarget,
+        waker: Arc<dyn Waker>,
+    ) -> Result<Box<dyn OverviewLink>, String> {
+        let _ = (target, waker);
+        Err(OVERVIEW_UNAVAILABLE.into())
     }
     /// Ends idle detached sessions on a host's daemon (`None`: the local
     /// one, never started for it): `KillIdleSession` for each, in order.

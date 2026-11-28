@@ -39,6 +39,7 @@ mod model;
 mod model_tests;
 mod opacity;
 mod overlays;
+pub mod overview_model;
 mod park;
 mod plugin_glue;
 #[cfg(test)]
