@@ -2555,3 +2555,413 @@ mod stamp_tests {
         );
     }
 }
+
+#[cfg(test)]
+mod generation_tests {
+    use std::sync::mpsc::Receiver;
+
+    use crabitty_core::layout::{PaneId, TabId, WindowId};
+    use crabitty_core::plugins::{
+        OutputSink, PaneAccess, PaneAccessError, PaneSnapshot, RecordSink,
+    };
+    use crabitty_plugin_api::TrustLevel;
+    use crabitty_plugin_package::store::Layout;
+
+    use super::*;
+    use crate::bindings::plugin::crabitty::plugin::types::Error;
+    use crate::env::{HostServices, RequestQueue};
+
+    const ID: &str = "dev.example.gen";
+    /// The instance that runs.
+    const CURRENT: u64 = 3;
+    /// An instance before it.
+    const OLD: u64 = 1;
+
+    /// One pane; counts output and recording subscriptions.
+    #[derive(Default)]
+    struct Panes {
+        outputs: Mutex<Vec<bool>>,
+        records: Mutex<Vec<bool>>,
+    }
+
+    impl PaneAccess for Panes {
+        fn panes(&self) -> Vec<PaneSnapshot> {
+            vec![PaneSnapshot {
+                pane: PaneId(7),
+                tab: TabId(1),
+                window: WindowId(1),
+                title: String::new(),
+                cwd: None,
+                foreground: None,
+                profile: None,
+                rows: 24,
+                cols: 80,
+                focused: false,
+                integrated: false,
+            }]
+        }
+        fn read_rows(
+            &self,
+            _: PaneId,
+            _: u32,
+            _: u32,
+            _: usize,
+        ) -> Result<Vec<String>, PaneAccessError> {
+            Ok(Vec::new())
+        }
+        fn subscribe_output(&self, _: PaneId, sink: Option<Arc<dyn OutputSink>>) -> bool {
+            lock(&self.outputs).push(sink.is_some());
+            true
+        }
+        fn record_output(&self, _: PaneId, sink: Option<Arc<dyn RecordSink>>) -> bool {
+            lock(&self.records).push(sink.is_some());
+            true
+        }
+    }
+
+    /// A host with plugin [`ID`] running as instance [`CURRENT`] on a
+    /// worker queue the test reads.
+    fn host(panes: Arc<Panes>) -> (HostLoop, Receiver<WorkerMsg>, Arc<PluginShared>) {
+        let (tx, _rx) = std::sync::mpsc::channel();
+        let dir = std::env::temp_dir().join(format!(
+            "plugin-generation-test-{}-nonexistent",
+            std::process::id()
+        ));
+        let env = HostEnv::new(
+            Arc::new(RequestQueue::default()),
+            panes,
+            HostServices::default(),
+            tx,
+            Layout {
+                data: dir.join("d"),
+                state: dir.join("s"),
+                cache: dir.join("c"),
+                config: dir.join("cfg"),
+                bundled: None,
+            },
+        );
+        let mut h = HostLoop::new(LoopConfig {
+            env: Arc::new(env),
+            config: crabitty_config::model::Plugins::default(),
+            commands: Arc::new(CommandLog::new()),
+            contributions: Arc::default(),
+            logs: Arc::default(),
+            published: Arc::default(),
+        });
+        let text = format!(
+            "manifest = 1\nid = \"{ID}\"\nname = \"G\"\nversion = \"1.0.0\"\n\
+             api = \"1.0.0-draft.1\"\nkind = \"component\"\n\
+             capabilities = [\"ui.status\", \"profiles\"]\n\
+             [entry]\ncomponent = \"x.wasm\"\n\
+             [[status]]\nid = \"s\"\ntitle = \"S\"\n"
+        );
+        h.add_entry(IndexEntry {
+            manifest: Manifest::parse(text.as_bytes()).unwrap(),
+            trust: TrustLevel::Bundled,
+            enabled: true,
+            dir: "/nonexistent/plugin".into(),
+            manifest_stamp: FileStamp::default(),
+            entry_sha256: [0; 32],
+            palette: Vec::new(),
+            profiles: Vec::new(),
+        });
+        h.check_availability();
+        let i = h.slot_idx(ID).unwrap();
+        let env = h.env.clone();
+        let s = &mut h.slots[i];
+        let sh = Arc::new(PluginShared::new(
+            s.manifest.clone(),
+            TrustLevel::Bundled,
+            s.grants.clone(),
+            s.log.clone(),
+            Limits::default(),
+            CURRENT,
+            env,
+        ));
+        let (wtx, wrx) = worker::channel();
+        s.generation = CURRENT;
+        s.shared = Some(sh.clone());
+        s.worker = Some(wtx);
+        s.state = SlotState::Active;
+        (h, wrx, sh)
+    }
+
+    fn slot(h: &HostLoop) -> &Slot {
+        &h.slots[h.slot_idx(ID).unwrap()]
+    }
+
+    fn status(generation: u64) -> HostMsg {
+        HostMsg::Status {
+            plugin: ID.into(),
+            generation,
+            item: "s".into(),
+            window: None,
+            status: Some(StatusValue {
+                text: "on".into(),
+                tooltip: None,
+                action: None,
+                tone: Tone::Normal,
+            }),
+        }
+    }
+
+    fn palette(generation: u64) -> HostMsg {
+        HostMsg::Palette {
+            plugin: ID.into(),
+            generation,
+            entries: vec![CachedEntry {
+                action: "a".into(),
+                argument: None,
+                title: "A".into(),
+                keywords: String::new(),
+            }],
+        }
+    }
+
+    fn profiles(generation: u64) -> HostMsg {
+        HostMsg::Profiles {
+            plugin: ID.into(),
+            generation,
+            profiles: vec![CachedProfile {
+                name: "p".into(),
+                argv: vec!["sh".into()],
+                cwd: None,
+                env: Vec::new(),
+                keywords: String::new(),
+                theme: None,
+            }],
+        }
+    }
+
+    fn timer(generation: u64) -> HostMsg {
+        HostMsg::TimerStart {
+            plugin: ID.into(),
+            generation,
+            id: 1,
+            delay: Duration::from_secs(60),
+            repeat: false,
+        }
+    }
+
+    fn high_risk(generation: u64) -> HostMsg {
+        HostMsg::HighRisk {
+            plugin: ID.into(),
+            generation,
+            capability: "pty.write".into(),
+        }
+    }
+
+    fn cancelled(generation: u64) -> HostMsg {
+        HostMsg::Cancelled {
+            plugin: ID.into(),
+            generation,
+            prompt: 5,
+        }
+    }
+
+    fn subscribed(generation: u64) -> HostMsg {
+        HostMsg::Subscribed {
+            plugin: ID.into(),
+            generation,
+        }
+    }
+
+    fn recording(generation: u64) -> (HostMsg, Receiver<Result<(), Error>>) {
+        let (tx, rx) = std::sync::mpsc::channel();
+        (
+            HostMsg::SetRecording {
+                plugin: ID.into(),
+                generation,
+                pane: 7,
+                on: true,
+                reply: tx,
+            },
+            rx,
+        )
+    }
+
+    fn compiling(generation: u64) -> HostMsg {
+        HostMsg::Compiling {
+            plugin: ID.into(),
+            generation,
+            on: true,
+        }
+    }
+
+    fn done(generation: u64) -> HostMsg {
+        HostMsg::Worker {
+            plugin: ID.into(),
+            generation,
+            event: WorkerEvent::Done {
+                call: Call::Timer(9),
+                error: None,
+            },
+        }
+    }
+
+    /// Each kind of message an instance sends: one of an older instance
+    /// changes nothing, the same from the current instance is acted on
+    /// (so the drop is the generation's doing).
+    #[test]
+    fn messages_of_an_old_generation_are_dropped() {
+        let panes = Arc::new(Panes::default());
+        let (mut h, worker, sh) = host(panes.clone());
+
+        h.handle(status(OLD));
+        h.flush_status(Instant::now());
+        assert!(slot(&h).status.is_empty(), "status");
+        h.handle(status(CURRENT));
+        assert_eq!(slot(&h).status.len(), 1, "status");
+
+        h.handle(palette(OLD));
+        assert!(slot(&h).entry.palette.is_empty(), "palette");
+        h.handle(palette(CURRENT));
+        assert_eq!(slot(&h).entry.palette.len(), 1, "palette");
+
+        h.handle(profiles(OLD));
+        assert!(slot(&h).entry.profiles.is_empty(), "profiles");
+        h.handle(profiles(CURRENT));
+        assert_eq!(slot(&h).entry.profiles.len(), 1, "profiles");
+
+        h.handle(timer(OLD));
+        assert!(h.timers.is_empty(), "timer");
+        h.handle(timer(CURRENT));
+        assert_eq!(h.timers.len(), 1, "timer");
+
+        h.handle(high_risk(OLD));
+        assert!(slot(&h).high_risk_until.is_none(), "high risk");
+        h.handle(high_risk(CURRENT));
+        assert!(slot(&h).high_risk_until.is_some(), "high risk");
+
+        h.handle(cancelled(OLD));
+        assert!(worker.try_recv().is_err(), "cancelled");
+        h.handle(cancelled(CURRENT));
+        assert!(
+            matches!(
+                worker.try_recv(),
+                Ok(WorkerMsg::Call(Call::Ui(UiEvent::Cancelled(5), None)))
+            ),
+            "cancelled"
+        );
+
+        // A subscription to output: the host subscribes the pane when the
+        // current instance says its subscription changed.
+        lock(&sh.subscription).kinds = bit(Kinds::OUTPUT);
+        h.handle(subscribed(OLD));
+        assert!(lock(&panes.outputs).is_empty(), "subscribed");
+        h.handle(subscribed(CURRENT));
+        assert_eq!(*lock(&panes.outputs), [true], "subscribed");
+
+        // A refused recording answers "gone" and starts nothing.
+        let (msg, reply) = recording(OLD);
+        h.handle(msg);
+        assert!(
+            matches!(reply.try_recv(), Ok(Err(Error::Gone))),
+            "recording"
+        );
+        assert!(lock(&panes.records).is_empty(), "recording");
+        let (msg, reply) = recording(CURRENT);
+        h.handle(msg);
+        assert!(matches!(reply.try_recv(), Ok(Ok(()))), "recording");
+        assert_eq!(*lock(&panes.records), [true], "recording");
+
+        // Already checked before: one rule for all.
+        h.handle(compiling(OLD));
+        assert!(slot(&h).compiling_since.is_none(), "compiling");
+        h.handle(compiling(CURRENT));
+        assert!(slot(&h).compiling_since.is_some(), "compiling");
+
+        let i = h.slot_idx(ID).unwrap();
+        h.slots[i].busy = 1;
+        h.handle(done(OLD));
+        assert_eq!(slot(&h).busy, 1, "worker");
+        h.handle(done(CURRENT));
+        assert_eq!(slot(&h).busy, 0, "worker");
+    }
+
+    /// A slot replaced while its instance runs is Stopping, holds the old
+    /// instance and a generation no instance had; the decision to start
+    /// again follows the newest manifest and the switch, and a second
+    /// change keeps what the first one knew.
+    #[test]
+    fn a_replaced_running_slot_waits_for_its_instance_to_stop() {
+        let (mut h, worker, sh) = host(Arc::new(Panes::default()));
+        h.handle(status(CURRENT));
+        let base = slot(&h).entry.clone();
+        let entry = |version: &str, startup: bool| {
+            let mut e = base.clone();
+            e.manifest.version = version.parse().unwrap();
+            if startup {
+                e.manifest.activation = vec![ActivationEvent::StartupFinished];
+                e.manifest.priority = Priority::PostFirstFrame;
+            } else {
+                e.manifest.activation.clear();
+            }
+            e
+        };
+        // A new version that does not start at start-up.
+        let lazy = entry("1.1.0", false);
+        let startup = entry("1.2.0", true);
+        h.reconcile(ManifestIndex {
+            api_version: crabitty_plugin_api::API_VERSION.into(),
+            entries: vec![lazy],
+        });
+        assert!(matches!(
+            worker.try_recv(),
+            Ok(WorkerMsg::Stop {
+                save_state: false,
+                ..
+            })
+        ));
+        let s = slot(&h);
+        assert_eq!(s.state, SlotState::Stopping);
+        assert_eq!(s.retiring, Some((CURRENT, true)));
+        assert_eq!(s.generation, CURRENT + 1);
+        assert!(s.status.is_empty(), "its UI ended at once");
+        assert!(matches!(s.after_stop, AfterStop::Nothing));
+        assert!(
+            s.shared.as_ref().is_some_and(|x| Arc::ptr_eq(x, &sh)),
+            "the old instance is kept until it stops"
+        );
+        // A second change, now starting at start-up, while it stops.
+        h.reconcile(ManifestIndex {
+            api_version: crabitty_plugin_api::API_VERSION.into(),
+            entries: vec![startup],
+        });
+        let s = slot(&h);
+        assert_eq!(s.retiring, Some((CURRENT, true)));
+        assert_eq!(s.generation, CURRENT + 2);
+        assert!(matches!(&s.after_stop, AfterStop::Reactivate(r) if r == "onStartupFinished"));
+        // Switched off meanwhile: nothing follows the stop.
+        h.set_enabled(ID, false);
+        assert!(matches!(slot(&h).after_stop, AfterStop::Nothing));
+        // The old instance's own messages other than its end do nothing.
+        h.handle(status(CURRENT));
+        assert!(slot(&h).status.is_empty());
+        // Its end: the slot is idle, off, and forgets it.
+        h.handle(HostMsg::Worker {
+            plugin: ID.into(),
+            generation: CURRENT,
+            event: WorkerEvent::Stopped(Some(b"old".to_vec())),
+        });
+        let s = slot(&h);
+        assert_eq!(s.state, SlotState::Idle);
+        assert_eq!(s.retiring, None);
+        assert!(s.saved_state.is_none(), "no state crosses versions");
+        assert!(s.shared.is_none() && s.worker.is_none());
+        assert_eq!(s.summary_state(), PluginState::Disabled);
+    }
+
+    /// The host records when it has started the `idle` band.
+    #[test]
+    fn the_idle_band_is_recorded_when_it_starts() {
+        let (mut h, _worker, _sh) = host(Arc::new(Panes::default()));
+        let now = Instant::now();
+        h.idle_band_at = Some(now + Duration::from_secs(60));
+        h.tick(now);
+        assert!(!h.idle_band_done());
+        h.idle_band_at = Some(now);
+        h.tick(now);
+        assert!(h.idle_band_done());
+    }
+}
