@@ -375,6 +375,8 @@ pub(super) struct Line {
     pub(super) session: bool,
     pub(super) tabs: u32,
     pub(super) panes: u32,
+    /// What the overview needs that the pane registry does not hold.
+    pub(super) overview: OverviewLine,
 }
 
 impl Board {
@@ -544,6 +546,7 @@ impl TerminalWindow {
             session: self.session.is_some(),
             tabs: count(self.model.len()),
             panes: count(self.pane_ids().len() + self.tray.panes().len()),
+            overview: self.overview_line(),
         };
         let waker = self.pane().waker().clone();
         self.process
@@ -729,5 +732,223 @@ impl TerminalWindow {
             );
         }
         host.request_redraw();
+    }
+}
+
+// ------------------------------------------------------------- overview
+
+/// A parked pane's engine on the board: compared by identity.
+#[derive(Clone)]
+pub(super) struct TermRef(pub(super) Arc<std::sync::Mutex<crabitty_vt_core::Terminal>>);
+
+impl PartialEq for TermRef {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+impl Eq for TermRef {}
+
+impl std::fmt::Debug for TermRef {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("TermRef")
+    }
+}
+
+/// A tab as the overview shows it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct LineTab {
+    pub(super) id: crate::layout::TabId,
+    /// The tab strip's title.
+    pub(super) title: String,
+    /// Its panes in layout order, and whether each one's program ended.
+    pub(super) panes: Vec<(crate::layout::PaneId, bool)>,
+    pub(super) focused: crate::layout::PaneId,
+}
+
+/// A parked pane as the overview shows it (parked panes are not in the
+/// pane registry).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct LineParked {
+    pub(super) pane: super::overview_model::LocalPane,
+    pub(super) terminal: TermRef,
+}
+
+/// What the overview needs of a window that the pane registry does not
+/// hold: its tabs with their titles and order, its parked panes, and for a
+/// session window its daemon and session.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(super) struct OverviewLine {
+    pub(super) tabs: Vec<LineTab>,
+    pub(super) active: Option<crate::layout::TabId>,
+    pub(super) parked: Vec<LineParked>,
+    pub(super) session: Option<super::overview_model::SessionKey>,
+}
+
+impl Board {
+    /// Every window that lives, plain and session, in the order they
+    /// opened.
+    fn lines(&self) -> Vec<Line> {
+        self.seats
+            .iter()
+            .filter(|s| s.place.strong_count() > 0)
+            .map(|s| s.line.clone())
+            .collect()
+    }
+}
+
+impl TerminalWindow {
+    /// This window's part of its board line for the overview.
+    fn overview_line(&self) -> OverviewLine {
+        let tabs = self
+            .model
+            .tabs()
+            .iter()
+            .map(|t| LineTab {
+                id: t.id(),
+                title: self.tab_title(t.id()).unwrap_or_default(),
+                panes: t
+                    .tree()
+                    .panes()
+                    .into_iter()
+                    .map(|p| (p, self.panes.get(&p).is_some_and(|st| st.exited.is_some())))
+                    .collect(),
+                focused: t.tree().focused(),
+            })
+            .collect();
+        let parked = self
+            .tray
+            .tasks()
+            .iter()
+            .filter_map(|task| {
+                let st = self.panes.get(&task.pane)?;
+                let size = st.pane.lock().size();
+                Some(LineParked {
+                    pane: super::overview_model::LocalPane {
+                        id: task.pane,
+                        title: if task.title.is_empty() {
+                            st.title.clone()
+                        } else {
+                            task.title.clone()
+                        },
+                        program: st.program.clone(),
+                        cwd: st.cwd.as_ref().map(|w| w.path.clone()),
+                        cols: size.cols,
+                        rows: size.rows,
+                        exited: st.exited.is_some(),
+                    },
+                    terminal: TermRef(st.pane.terminal().clone()),
+                })
+            })
+            .collect();
+        OverviewLine {
+            tabs,
+            active: Some(self.model.active_tab().id()),
+            parked,
+            session: self.overview_session(),
+        }
+    }
+
+    /// A session window's daemon and session, when the window knows its
+    /// daemon: another account's, a host's over SSH, else the local one.
+    /// A tmux server in control mode has no daemon. A paired daemon's
+    /// window cannot be told from a local one here and is taken as local.
+    fn overview_session(&self) -> Option<super::overview_model::SessionKey> {
+        use crate::session::OverviewTarget;
+        let s = self.session.as_ref()?;
+        let i = &s.info;
+        let name = crate::notify::sanitize(&i.name, super::overview_model::TITLE_CHARS);
+        if name.is_empty() || (i.tmux && !i.name.starts_with("tmux:")) {
+            return None;
+        }
+        let daemon = match (s.guest_of(), &i.alias) {
+            (Some(owner), _) => OverviewTarget::Account(owner),
+            (None, Some(a)) => OverviewTarget::Ssh(a.clone()),
+            (None, None) => OverviewTarget::Local,
+        };
+        Some(super::overview_model::SessionKey {
+            daemon,
+            name,
+            read_only: i.role == crate::session::Role::ReadOnly,
+        })
+    }
+
+    /// The process's windows for the overview, in the order they opened,
+    /// this one's line fresh: the board's lines with what the pane registry
+    /// knows of their panes (title, folder, size, the running program).
+    pub fn overview_windows(&mut self) -> Vec<super::overview_model::LocalWindow> {
+        use crate::plugins::PaneAccess as _;
+        use std::collections::HashMap;
+        self.reach_sync();
+        let lines = self.process.with_windows(|b| b.lines());
+        let known: HashMap<crate::layout::PaneId, crate::plugins::PaneSnapshot> = self
+            .process
+            .plugin_panes()
+            .panes()
+            .into_iter()
+            .map(|p| (p.pane, p))
+            .collect();
+        lines
+            .into_iter()
+            .map(|l| super::overview_model::LocalWindow {
+                id: l.id,
+                name: l.name,
+                session: l.overview.session,
+                active_tab: l.overview.active,
+                tabs: l
+                    .overview
+                    .tabs
+                    .into_iter()
+                    .map(|t| super::overview_model::LocalTab {
+                        id: t.id,
+                        title: t.title,
+                        focused: Some(t.focused),
+                        panes: t
+                            .panes
+                            .into_iter()
+                            .map(|(id, exited)| {
+                                let k = known.get(&id);
+                                super::overview_model::LocalPane {
+                                    id,
+                                    title: k.map(|k| k.title.clone()).unwrap_or_default(),
+                                    program: k
+                                        .and_then(|k| k.foreground.clone())
+                                        .unwrap_or_default(),
+                                    cwd: k.and_then(|k| k.cwd.clone()),
+                                    cols: k.map_or(0, |k| k.cols),
+                                    rows: k.map_or(0, |k| k.rows),
+                                    exited,
+                                }
+                            })
+                            .collect(),
+                    })
+                    .collect(),
+                parked: l.overview.parked.into_iter().map(|p| p.pane).collect(),
+            })
+            .collect()
+    }
+
+    /// A preview of `pane` of `window` of this process (a pane of a tab, or
+    /// a parked one), never its live terminal
+    /// ([`crate::pane_access::preview_of`]).
+    pub fn overview_preview(
+        &self,
+        window: WindowId,
+        pane: crate::layout::PaneId,
+    ) -> Option<crabitty_vt_core::Terminal> {
+        if let Some(t) = self.process.plugin_panes().preview(pane) {
+            return Some(t);
+        }
+        let parked = self.process.with_windows(|b| {
+            b.lines()
+                .into_iter()
+                .find(|l| l.id == window)?
+                .overview
+                .parked
+                .into_iter()
+                .find(|p| p.pane.id == pane)
+                .map(|p| p.terminal)
+        })?;
+        crate::pane_access::preview_of(&parked.0)
     }
 }
