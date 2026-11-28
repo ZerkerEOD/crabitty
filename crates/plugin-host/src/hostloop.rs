@@ -292,6 +292,32 @@ pub enum HostMsg {
         /// detached or was lost).
         reason: crabitty_core::plugins::ChannelEnd,
     },
+    /// A channel to a host ended with why, for the opener's log
+    /// (`PluginBridge::channel_failed`).
+    ChannelFailed {
+        /// Channel.
+        chan: u64,
+        /// Why, as the plugin's `closed` reason.
+        reason: crabitty_core::plugins::ChannelEnd,
+        /// Why, as one sentence (cleaned by the core).
+        why: String,
+    },
+    /// `channels3.open-host` of an instance (GUI side): queued for the
+    /// process while the instance is the slot's current one.
+    OpenHost {
+        /// The opening plugin.
+        plugin: String,
+        /// The sending instance's generation.
+        generation: u64,
+        /// The channel id the plugin got.
+        chan: u64,
+        /// SSH alias (checked); `None`: the local daemon.
+        host: Option<String>,
+        /// The daemon plugin serving the channel.
+        serving: String,
+        /// Channel name.
+        name: String,
+    },
     /// Bus events (`events2`, `onEvent:<pattern>`).
     Bus(Vec<BusEvent>),
     /// A session was created or attached (`onSession`).
@@ -2541,6 +2567,21 @@ impl HostLoop {
             HostMsg::ChannelOpen(o) => self.channel_opened(o),
             HostMsg::ChannelData { chan, bytes } => self.channel_data(chan, bytes),
             HostMsg::ChannelClose { chan, reason } => self.channel_closed(chan, reason),
+            HostMsg::ChannelFailed { chan, reason, why } => {
+                self.channel_failed(chan, reason, &why);
+            }
+            HostMsg::OpenHost {
+                plugin,
+                generation,
+                chan,
+                host,
+                serving,
+                name,
+            } => {
+                if self.is_current(&plugin, generation) {
+                    self.open_host(&plugin, chan, host, serving, name);
+                }
+            }
             HostMsg::Bus(events) => self.bus(events),
             HostMsg::Session(s) => self.session_activity(s),
             HostMsg::CommandStarted(c) => self.command_started(c),
