@@ -260,9 +260,10 @@ impl Fx {
     }
 
     fn component_services() -> HostServices {
-        let mut s = HostServices::default();
-        s.compiler = Arc::new(Cranelift);
-        s
+        HostServices {
+            compiler: Arc::new(Cranelift),
+            ..HostServices::default()
+        }
     }
 
     /// The probe, indexed as `indexed`, `on_disk` in its directory.
@@ -638,14 +639,22 @@ fn a_replaced_service_that_ignores_shutdown_is_killed_and_the_newest_version_sta
         &bin("plugin-rpc-test-service"),
         "bin/svc",
     );
-    let mut services = HostServices::default();
-    services.service.tool = Some(bin(crabitty_brand::PLUGIN_TOOL_BINARY_NAME));
-    services.service.home = Some(root.join("home"));
-    services.service.program_dirs = Some(vec![root.join("bin")]);
-    services.service.runtime_dir = Some(root.join("run"));
-    services.service.agent = false;
     let grace = Duration::from_secs(3);
-    services.service.timing.shutdown_grace = grace;
+    let defaults = HostServices::default();
+    let services = HostServices {
+        service: crabitty_plugin_host::ServiceOptions {
+            tool: Some(bin(crabitty_brand::PLUGIN_TOOL_BINARY_NAME)),
+            home: Some(root.join("home")),
+            program_dirs: Some(vec![root.join("bin")]),
+            runtime_dir: Some(root.join("run")),
+            agent: false,
+            timing: crabitty_plugin_host::service::Timing {
+                shutdown_grace: grace,
+                ..defaults.service.timing
+            },
+        },
+        ..defaults
+    };
     for d in ["home", "bin", "run"] {
         std::fs::create_dir_all(root.join(d)).unwrap();
     }
