@@ -27,10 +27,7 @@
 //!   `FocusDirection` are decided by the window on a copy of the tree in
 //!   pixels and then sent in a form that does not depend on it
 //!   (`FocusPane` for the found pane; `Split` against an unbounded area,
-//!   which always yields the probed tree);
-//! - whether a shell is idle (prompt reported, no live jobs): the window
-//!   keeps those facts in its pane state and tells the layout with
-//!   [`Model::set_restore_idle`] before a restore in place.
+//!   which always yields the probed tree).
 
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
@@ -228,12 +225,12 @@ impl Model {
 
     // ----------------------------------------------------------- changing
 
-    /// The rules of the window's configuration (`tabs.new_tab_position`;
-    /// the restore rule is decided by the window per call).
-    pub(super) fn set_rules(&mut self, new_tab_after_current: bool, restore_close_idle: bool) {
+    /// The rules of the window's configuration (`tabs.new_tab_position`).
+    /// The window lays out in pixels, so its cells' aspect is (1, 1).
+    pub(super) fn set_rules(&mut self, new_tab_after_current: bool) {
         self.layout.set_rules(LayoutRules {
             new_tab_after_current,
-            restore_close_idle,
+            cell_aspect: (1, 1),
             ..LayoutRules::default()
         });
     }
@@ -334,14 +331,6 @@ impl Model {
     /// A parked task's card title.
     pub(super) fn set_task_title(&mut self, pane: PaneId, title: &str) -> bool {
         self.layout.set_task_title(pane, title)
-    }
-
-    /// Tells the next intent whether `place` is an idle shell, as the
-    /// window decided with facts the intent context does not carry
-    /// (background-tasks 5): a restore in place then closes it instead of
-    /// parking it. Used by the next [`apply`](Self::apply) only.
-    pub(super) fn set_restore_idle(&mut self, place: PaneId, idle: bool) {
-        self.layout.set_restore_idle(place, idle);
     }
 
     /// Replaces the layout with an earlier copy of itself (an intent whose

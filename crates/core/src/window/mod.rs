@@ -706,7 +706,6 @@ impl TerminalWindow {
     ) -> Self {
         model.set_rules(
             config.tabs.new_tab_position == crabitty_config::model::NewTabPosition::AfterCurrent,
-            true,
         );
         let mut registry = ActionRegistry::new();
         registry.set_dynamic(services::profile_entries(&config, &[]));
@@ -1715,37 +1714,25 @@ impl TerminalWindow {
         i: &crabitty_session_proto::intent::Intent,
         now: Instant,
     ) -> Result<Vec<crate::session_layout::Effect>, crate::session_layout::IntentError> {
-        self.apply_intent_with(i, now, true)
-    }
-
-    /// [`apply_intent`](Self::apply_intent) with the restore rule decided
-    /// by the window (`restore_close`: restoring in place closes an idle
-    /// shell).
-    fn apply_intent_with(
-        &mut self,
-        i: &crabitty_session_proto::intent::Intent,
-        now: Instant,
-        restore_close: bool,
-    ) -> Result<Vec<crate::session_layout::Effect>, crate::session_layout::IntentError> {
-        self.apply_intent_geo(i, now, restore_close, false)
+        self.apply_intent_geo(i, now, false)
     }
 
     /// [`apply_intent`](Self::apply_intent) in the window's own geometry
-    /// (content bounds and layout parameters in pixels): for `ResizePane`
-    /// and `DragDivider`, whose outcome depends on it.
+    /// (content bounds and layout parameters in pixels): for `ResizePane`,
+    /// `DragDivider` and restoring beside a pane, whose outcome depends on
+    /// it.
     fn apply_intent_in(
         &mut self,
         i: &crabitty_session_proto::intent::Intent,
         now: Instant,
     ) -> Result<Vec<crate::session_layout::Effect>, crate::session_layout::IntentError> {
-        self.apply_intent_geo(i, now, true, true)
+        self.apply_intent_geo(i, now, true)
     }
 
     fn apply_intent_geo(
         &mut self,
         i: &crabitty_session_proto::intent::Intent,
         now: Instant,
-        restore_close: bool,
         in_pixels: bool,
     ) -> Result<Vec<crate::session_layout::Effect>, crate::session_layout::IntentError> {
         if self.session.is_some() {
@@ -1762,7 +1749,7 @@ impl TerminalWindow {
         }
         let after_current = self.config.tabs.new_tab_position
             == crabitty_config::model::NewTabPosition::AfterCurrent;
-        self.model.set_rules(after_current, restore_close);
+        self.model.set_rules(after_current);
         let r = if in_pixels {
             let bounds = self.content_bounds();
             let params = self.layout_params();
