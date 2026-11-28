@@ -233,7 +233,13 @@ divider drags act on the cells you see. Panes that lie wholly outside the part a
 Parking moves a pane out of the way without stopping it. Use it when a long command (a build, a
 scan, a download) is running and you want a shell in its place. The pane goes into the **tray**,
 a band at the bottom of the window, as a card that shows its last few lines while it keeps
-running. A fresh shell of the same profile takes its place.
+running. When other panes share its tab, they take its space and the pane you used before it
+gets the focus; when it is the only pane of its tab, a fresh shell of the same profile takes its
+place.
+
+A parked pane comes back beside the focused pane, along that pane's longer side; when there is
+no room for a split, it comes back in a new tab. Restoring never closes a pane: a pane that a
+restore displaces goes into the tray.
 
 | To | Do |
 |---|---|
