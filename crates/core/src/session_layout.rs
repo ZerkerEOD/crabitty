@@ -4939,20 +4939,32 @@ mod tests {
             Err(IntentError::Refused(_))
         ));
         assert_eq!(l, before);
-        // Restoring as a split is refused the same way; the task stays
-        // parked.
+        // Restoring beside does not fit either: with the tabs at their
+        // limit it is refused and the task stays parked; otherwise it
+        // comes back as a new tab.
         let r = park(&mut l, p1, ParkReason::User);
-        let parked = l.clone();
+        let mut full = l.clone();
+        full.set_rules(LayoutRules {
+            max_tabs: 1,
+            ..LayoutRules::default()
+        });
+        let parked = full.clone();
         assert!(matches!(
-            l.apply_in(&restore_last(RestoreHow::Split), &ctx(80, 24), small, &PX),
+            full.apply_in(&restore_last(RestoreHow::Split), &ctx(80, 24), small, &PX),
             Err(IntentError::Refused(_))
         ));
-        assert_eq!(l, parked);
-        assert_eq!(l.focused_pane(), Some(r));
+        assert_eq!(full, parked);
+        assert_eq!(full.focused_pane(), Some(r));
+        let mut tab = l.clone();
+        tab.apply_in(&restore_last(RestoreHow::Split), &ctx(80, 24), small, &PX)
+            .unwrap();
+        assert_eq!(tab.tabs().len(), 2);
+        assert_eq!(tab.focused_pane(), Some(p1));
         // In the session's 80 × 24 cells both fit.
         l.apply(&restore_last(RestoreHow::Split), &ctx(80, 24))
             .unwrap();
         assert!(l.tray().is_empty());
+        assert_eq!(l.tabs().len(), 1);
         l.apply(&split, &ctx(80, 24)).unwrap();
     }
 
