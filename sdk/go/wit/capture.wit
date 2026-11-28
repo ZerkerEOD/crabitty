@@ -63,7 +63,8 @@ interface capture {
     /// Switches capture on or off for every pane this host runs. Switching
     /// on when it is on changes nothing but the options; options may be
     /// changed by calling again. Capability: `terminal.capture` (high
-    /// risk; bundled plugins only).
+    /// risk; bundled plugins only). Head and tail are each held to
+    /// 4 KiB at least and 8 MiB at most.
     set-capture: func(on: bool, options: capture-options) -> result<_, error>;
 }
 
