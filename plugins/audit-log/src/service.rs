@@ -19,8 +19,11 @@ use crate::chain::{self, Hash};
 use crate::clock::{self, Clock, LocalTime, SystemClock};
 use crate::describe::{self, GapReason};
 use crate::folder::{self, Instance};
+use crate::frames;
 use crate::keys::{self, KeyState, KeyStore};
 use crate::log::{AuditLog, LogConfig};
+use crate::okey::{self, OutputKey};
+use crate::outstore::{self, OutStore};
 use crate::pager::{self, Cursor, PAGE_ROWS, RowId, View};
 use crate::record::{self, Record};
 use crate::recorder::{self, Recorder};
@@ -181,6 +184,7 @@ pub const KEY_RETRY: Duration = Duration::from_secs(30);
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Pending {
     Export,
+    ExportOutput,
     PublicKey,
 }
 
@@ -203,10 +207,29 @@ pub fn unsigned_notice(why: &str) -> String {
     )
 }
 
+/// "1.2 of 2 GB": stored output against its budget in the budget's unit
+/// (1024-based, as the settings count; GB from 1 GiB, else MB).
+pub fn used_of(used: u64, budget: u64) -> String {
+    let tenths = |b: u64, shift: u32| {
+        let t = b.saturating_mul(10) >> shift;
+        if t.is_multiple_of(10) {
+            format!("{}", t / 10)
+        } else {
+            format!("{}.{}", t / 10, t % 10)
+        }
+    };
+    if budget >= 1 << 30 {
+        format!("{} of {} GB", tenths(used, 30), tenths(budget, 30))
+    } else {
+        format!("{} of {} MB", used >> 20, budget >> 20)
+    }
+}
+
 /// The status item: text, tone and a plain tooltip.
 pub fn status_of(rec: &Recorder) -> Status {
     let n = rec.switched_on().len();
     let s = rec.settings();
+    let out = rec.output_status();
     let (text, tone) = if n > 0 {
         (
             format!(
@@ -217,24 +240,51 @@ pub fn status_of(rec: &Recorder) -> Status {
         )
     } else if rec.unsigned_reason().is_some() {
         ("Audit not signed".to_owned(), Tone::Warning)
-    } else if s.command_text {
-        ("Audit on".to_owned(), Tone::Normal)
-    } else {
+    } else if out.stored && out.failed {
+        ("Audit: output not stored".to_owned(), Tone::Warning)
+    } else if !s.command_text {
         ("Audit, no text".to_owned(), Tone::Normal)
+    } else if !out.stored {
+        ("Audit: commands only".to_owned(), Tone::Normal)
+    } else {
+        ("Audit on".to_owned(), Tone::Normal)
     };
     let c = rec.stats.commands;
-    let mut tip = format!(
+    let mut tip = String::new();
+    if out.stored {
+        let budget = s.output_budget_mb.saturating_mul(1 << 20);
+        tip.push_str(&format!(
+            "Commands and their output are stored (output {}, {} day{}). Recognised secrets are hidden.",
+            used_of(out.used, budget),
+            s.output_days,
+            if s.output_days == 1 { "" } else { "s" }
+        ));
+        if out.plain_why.is_some() {
+            tip.push_str(" Stored output is not encrypted: the keyring could not be reached.");
+        }
+        if out.failed {
+            tip.push_str(" The last output could not be saved; commands are still logged.");
+        }
+        tip.push(' ');
+    }
+    tip.push_str(&format!(
         "{} logged since the app started. ",
         if c == 1 {
             "1 command".to_owned()
         } else {
             format!("{c} commands")
         }
-    );
-    tip.push_str(if s.command_text {
-        "Command text is stored."
-    } else {
+    ));
+    tip.push_str(if !s.command_text {
         "Command text is not stored, only times, folders and exit status."
+    } else if out.stored {
+        "Command text is stored."
+    } else if s.output_capture && rec.capture_active() {
+        "Command text is stored. Output is not stored."
+    } else if s.output_capture {
+        "Command text is stored. Output is not stored: this terminal cannot pass it on."
+    } else {
+        "Command text is stored. Storing output is switched off."
     });
     if let Some(why) = rec.unsigned_reason() {
         tip.push_str(&format!(
@@ -255,7 +305,7 @@ pub fn status_of(rec: &Recorder) -> Status {
     }
     Status {
         text,
-        tooltip: Some(record::clip(&tip, 256)),
+        tooltip: Some(record::clip(&tip, 512)),
         action: Some("show".into()),
         tone,
     }
@@ -371,6 +421,11 @@ fn details(x: &Located<'_>) -> String {
         if let Some(t) = describe::end_state(r.str("state")) {
             item("End", t.to_owned());
         }
+    }
+    if matches!(r.kind.as_str(), "command" | "output")
+        && let Some(o) = describe::output_line(r)
+    {
+        item("Output", o);
     }
     if matches!(r.kind.as_str(), "command" | "begin") {
         if let Some(u) = r.str("user") {
@@ -515,8 +570,14 @@ fn chain_title(name: &str) -> &'static str {
     }
 }
 
-/// The check panel's text for a whole data folder, in words.
+/// The check panel's text for a whole data folder, in words (dates in
+/// UTC; the panel uses [`folder_summary_at`]).
 pub fn folder_summary(f: &FolderReport) -> String {
+    folder_summary_at(f, &LocalTime::unknown())
+}
+
+/// [`folder_summary`] with dates in `local` time.
+pub fn folder_summary_at(f: &FolderReport, local: &LocalTime) -> String {
     if f.chains.len() == 1 && f.links.is_empty() {
         return verify_summary(f.primary());
     }
@@ -533,17 +594,21 @@ pub fn folder_summary(f: &FolderReport) -> String {
     }
     for l in &f.links {
         t.push('\n');
-        t.push_str(match l.state {
-            LinkState::Matches => {
-                "The current log starts where the older log ends, and that last older record is unchanged.\n"
-            }
-            LinkState::Differs { .. } => {
-                "The current log names a last record of the older log that is not there any more: the older log was changed after the current log started.\n"
-            }
-            LinkState::Absent => {
-                "The older log that the current log follows is no longer in the folder. It was removed after the time set for keeping logs, or deleted.\n"
-            }
-        });
+        match l.state {
+            LinkState::Matches => t.push_str(
+                "The current log starts where the older log ends, and that last older record is unchanged.\n",
+            ),
+            LinkState::Differs { .. } => t.push_str(
+                "The current log names a last record of the older log that is not there any more: the older log was changed after the current log started.\n",
+            ),
+            LinkState::Absent => t.push_str(
+                "The older log that the current log follows is no longer in the folder. It was removed after the time set for keeping logs, or deleted.\n",
+            ),
+            LinkState::Removed { at } => t.push_str(&format!(
+                "The older log that the current log follows was removed on {} after the time set for keeping logs.\n",
+                local.date(at)
+            )),
+        }
     }
     t
 }
@@ -603,6 +668,11 @@ pub struct Service {
     /// come from its capture events, and 1.0 `command-finished` events are
     /// not logged again.
     capture: bool,
+    /// The capture options last asked of the host (`None`: off), so a
+    /// settings change asks again only when they change.
+    asked_capture: Option<Option<crabitty_plugin_rpc::capture::CaptureOptions>>,
+    /// The last try of the output key while it is missing.
+    okey_tried: Option<Instant>,
 }
 
 #[derive(Clone, Debug)]
@@ -658,6 +728,8 @@ impl Service {
             key_tried: None,
             told_unsigned: false,
             capture: false,
+            asked_capture: None,
+            okey_tried: None,
         }
     }
 
@@ -948,7 +1020,12 @@ impl Service {
                 );
             }
         }
+        if self.capture {
+            self.attach_output(host, &mut rec);
+        }
         self.rec = Some(rec);
+        self.asked_capture = None;
+        self.apply_capture(host);
         let bits =
             wit::kinds::PANES | wit::kinds::COMMANDS | wit::kinds::RECORDING | wit::kinds::SETTINGS;
         if let Err(e) = call_result::<(), H>(host, "events.subscribe", &wit::subscribe(bits)) {
@@ -981,6 +1058,164 @@ impl Service {
         self.save_anchor(host);
         self.status(host);
         Ok(())
+    }
+
+    /// The output key as the settings want it: `(key, why there is none)`.
+    fn output_key<H: Host>(
+        host: &mut H,
+        settings: &Settings,
+    ) -> (Option<OutputKey>, Option<String>) {
+        if !settings.output_encrypt {
+            return (None, None);
+        }
+        match okey::load_or_create(&mut RpcSecrets(host)) {
+            // A key that seals and opens here (the cryptography runs in
+            // this plugin's sandbox), else output is stored unencrypted.
+            okey::KeyState::Ready(k) if k.works() => (Some(k), None),
+            okey::KeyState::Ready(_) => {
+                let why = "encryption does not work in this process".to_owned();
+                Self::log_line(host, 4, &format!("stored output is not encrypted: {why}"));
+                (None, Some(why))
+            }
+            okey::KeyState::Unavailable(why) => {
+                Self::log_line(host, 3, &format!("stored output is not encrypted: {why}"));
+                (None, Some(why))
+            }
+        }
+    }
+
+    /// Opens this instance's output folder (`out/`, or `out@<run>/` for
+    /// a secondary) and attaches it: crash leftovers are dealt with then.
+    fn attach_output<H: Host>(&mut self, host: &mut H, rec: &mut Recorder) {
+        let name = outstore::folder_for(&self.chain);
+        let dir = self.data.join(&name);
+        let opened = DirStore::new(&dir).and_then(|files| {
+            let spool = DirStore::new(dir.join(outstore::SPOOL))?;
+            Ok((files, spool))
+        });
+        let (files, spool) = match opened {
+            Ok(x) => x,
+            Err(e) => {
+                Self::log_line(host, 4, &format!("output is not stored: {e}"));
+                return;
+            }
+        };
+        // The chain id names the frames' chain in their files' headers:
+        // the chain record's, else the newest file's, else a new one.
+        let id = rec
+            .log
+            .chain_id()
+            .map(str::to_owned)
+            .or_else(|| {
+                let fs = outstore::files(&files).ok()?;
+                let (n, _) = fs.last()?;
+                let h = files
+                    .read_at(&n.file(), 0, frames::FILE_HEADER as u64)
+                    .ok()?;
+                frames::parse_file_header(&h).ok()
+            })
+            .unwrap_or_else(runinfo::random_id);
+        match OutStore::open(Box::new(files), Box::new(spool), &id) {
+            Ok(store) => {
+                let (key, why) = Self::output_key(host, rec.settings());
+                if why.is_some() {
+                    self.okey_tried = Some(Instant::now());
+                }
+                rec.attach_output(store, key, why);
+            }
+            Err(e) => Self::log_line(host, 4, &format!("output is not stored: {e}")),
+        }
+    }
+
+    /// Asks the host to capture output as the settings say (API 1.3
+    /// `capture.set-capture`), when that changed since the last ask. Its
+    /// answer decides whether output is stored.
+    fn apply_capture<H: Host>(&mut self, host: &mut H) {
+        if !self.capture {
+            return;
+        }
+        let Some(rec) = &self.rec else { return };
+        if rec.output_store().is_none() {
+            return;
+        }
+        let s = rec.settings();
+        let want = s.capture_wanted().then(|| {
+            let (head, tail) = s.head_tail();
+            crabitty_plugin_rpc::capture::CaptureOptions {
+                head_bytes: head,
+                tail_bytes: tail,
+                fullscreen: if s.output_fullscreen == "keep" {
+                    crabitty_plugin_rpc::capture::FullscreenMode::Keep
+                } else {
+                    crabitty_plugin_rpc::capture::FullscreenMode::Marker
+                },
+                unmarked: s.output_unmarked,
+            }
+        });
+        if self.asked_capture == Some(want) {
+            return;
+        }
+        self.asked_capture = Some(want);
+        let (on, opts) = match want {
+            Some(o) => (true, o),
+            None => (
+                false,
+                crabitty_plugin_rpc::capture::CaptureOptions {
+                    head_bytes: 0,
+                    tail_bytes: 0,
+                    fullscreen: crabitty_plugin_rpc::capture::FullscreenMode::Marker,
+                    unmarked: false,
+                },
+            ),
+        };
+        let r = call_result::<(), H>(
+            host,
+            crabitty_plugin_rpc::capture::names::SET_CAPTURE,
+            &(on, opts).to_bytes(),
+        );
+        let active = on && r.is_ok();
+        if let Err(e) = &r {
+            Self::log_line(host, 3, &format!("output is not stored: {e}"));
+        }
+        if let Some(rec) = &mut self.rec {
+            rec.set_capture_active(active);
+        }
+    }
+
+    /// Encryption is on and there is no output key: tries the keyring
+    /// again, at most as often as for the signing key; from the first
+    /// success new frames are sealed.
+    fn retry_output_key<H: Host>(&mut self, host: &mut H) {
+        let Some(rec) = &self.rec else { return };
+        if rec.output_store().is_none()
+            || !rec.settings().output_encrypt
+            || rec.output_key().is_some()
+        {
+            return;
+        }
+        if self
+            .okey_tried
+            .is_some_and(|t| t.elapsed() < self.key_retry)
+        {
+            return;
+        }
+        self.okey_tried = Some(Instant::now());
+        let settings = rec.settings().clone();
+        let (key, why) = Self::output_key(host, &settings);
+        if key.is_some() {
+            Self::log_line(
+                host,
+                2,
+                "the keyring answers again: stored output is encrypted",
+            );
+        }
+        let changed = key.is_some();
+        if let Some(rec) = &mut self.rec {
+            rec.set_output_key(key, why);
+        }
+        if changed {
+            self.status(host);
+        }
     }
 
     /// While signing is unavailable: tries the keyring again, at most
@@ -1181,6 +1416,7 @@ impl Service {
             Button::new("filter", "Filter\u{2026}"),
             Button::new("verify", "Verify"),
             Button::new("export", "Export\u{2026}"),
+            Button::new("export-output", "Export with output\u{2026}"),
             Button::new("refresh", "Refresh"),
         ];
         if self.pages.len() > 1 {
@@ -1491,8 +1727,9 @@ impl Service {
         };
         let report = verify::verify_folder(&self.data, &opts_for);
         self.save_anchor(host);
+        let local = self.local();
         let mut text = match &report {
-            Ok(r) => folder_summary(r),
+            Ok(r) => folder_summary_at(r, &local),
             Err(e) => format!("Could not read the log: {e}\n"),
         };
         text.push('\n');
@@ -1527,6 +1764,10 @@ impl Service {
     fn ask_file<H: Host>(&mut self, host: &mut H, what: Pending) {
         let (title, name) = match what {
             Pending::Export => ("Export the audit log", "audit-log.jsonl"),
+            Pending::ExportOutput => (
+                "Export the audit log with stored output (at most 64 MiB; the output is written unencrypted)",
+                "audit-log-with-output.jsonl",
+            ),
             Pending::PublicKey => (
                 "Save the audit log's public key",
                 "audit-log-public-key.txt",
@@ -1551,11 +1792,92 @@ impl Service {
         rec.log.read_all(MAX_EXPORT).ok()
     }
 
+    /// An export with output (FORMAT.md 9.7): a header line, the chain's
+    /// lines (as [`Service::export_bytes`]), then one line per frame its
+    /// records name with the decrypted events; at most [`MAX_EXPORT`] in
+    /// all (frames that do not fit are left out and the header says
+    /// `cut`). With the number of frames written and left out.
+    pub fn export_with_output(&mut self) -> Option<(Vec<u8>, u64, u64)> {
+        let (chain, cut_chain) = self.export_bytes()?;
+        let rec = self.rec.as_ref()?;
+        let mut lines: Vec<String> = Vec::new();
+        let mut left = 0u64;
+        let mut size = chain.len() + 256;
+        let mut seen = std::collections::BTreeSet::new();
+        if let Some(store) = rec.output_store() {
+            for l in chain.split(|&b| b == b'\n') {
+                let Ok(r) = record::parse_line(l) else {
+                    continue;
+                };
+                let Some(f) = frames::FrameRef::of(&r) else {
+                    continue;
+                };
+                if !seen.insert(f.frame.clone()) {
+                    continue;
+                }
+                match frames::read_plain(store.files_store(), &f, rec.output_key()) {
+                    Ok(plain) => {
+                        // Hex and base64 only: nothing to escape.
+                        let line = format!(
+                            "{{\"frame\":\"{}\",\"hash\":\"{}\",\"data_b64\":\"{}\"}}",
+                            f.frame,
+                            f.hash,
+                            frames::b64::encode(&plain)
+                        );
+                        if size + line.len() + 1 > MAX_EXPORT {
+                            left += 1;
+                            continue;
+                        }
+                        size += line.len() + 1;
+                        lines.push(line);
+                    }
+                    Err(_) => left += 1,
+                }
+            }
+        }
+        // Written by hand: the fields in the order FORMAT.md gives (the
+        // chain's folder name is `log2` or `log2@<16 hex>`, nothing to
+        // escape).
+        let header = format!(
+            "{{\"audit_export\":2,\"chain\":\"{}\",\"frames\":{},\"cut\":{}}}",
+            self.chain,
+            lines.len(),
+            cut_chain || left > 0
+        );
+        let mut out = Vec::with_capacity(size);
+        out.extend_from_slice(header.as_bytes());
+        out.push(b'\n');
+        out.extend_from_slice(&chain);
+        for l in &lines {
+            out.extend_from_slice(l.as_bytes());
+            out.push(b'\n');
+        }
+        Some((out, lines.len() as u64, left))
+    }
+
     fn write_file<H: Host>(&mut self, host: &mut H, prompt: u64, handle: u64) {
         let Some(what) = self.pending.remove(&prompt) else {
             return;
         };
+        let note_owned;
         let (data, note) = match what {
+            Pending::ExportOutput => match self.export_with_output() {
+                Some((d, n, left)) => {
+                    note_owned = match (n, left) {
+                        (0, 0) => "Exported the log. No stored output was found to add.".to_owned(),
+                        (n, 0) => format!(
+                            "Exported the log with the output of {n} command{}. The output in the file is not encrypted.",
+                            if n == 1 { "" } else { "s" }
+                        ),
+                        (n, l) => format!(
+                            "Exported the log with the output of {n} command{}. The output of {l} more was left out: it did not fit in 64 MiB, or could not be read. The output in the file is not encrypted.",
+                            if n == 1 { "" } else { "s" }
+                        ),
+                    };
+                    (d, note_owned.as_str())
+                }
+                None => return,
+            },
             Pending::Export => match self.export_bytes() {
                 Some((d, cut)) => (
                     d,
@@ -1605,6 +1927,7 @@ impl Service {
             "show" => self.show_list(host),
             "verify" => self.show_verify(host),
             "export" => self.ask_file(host, Pending::Export),
+            "export-output" => self.ask_file(host, Pending::ExportOutput),
             "pubkey" => self.ask_file(host, Pending::PublicKey),
             "filter" => self.show_filter(host, &BTreeMap::new()),
             "record" => {
@@ -1640,6 +1963,7 @@ impl Service {
                 "filter" => self.show_filter(host, &BTreeMap::new()),
                 "verify" => self.show_verify(host),
                 "export" => self.ask_file(host, Pending::Export),
+                "export-output" => self.ask_file(host, Pending::ExportOutput),
                 "older" => self.show_older(host),
                 "newer" => self.show_newer(host),
                 _ => self.show_list(host),
@@ -1683,8 +2007,9 @@ impl Service {
             }
         }
         if let Some(rec) = &mut self.rec {
+            let failed = rec.output_status().failed;
             let out = rec.on_capture(&keep);
-            if out.status_changed {
+            if out.status_changed || rec.output_status().failed != failed {
                 self.status(host);
             }
         }
@@ -1763,8 +2088,21 @@ impl Service {
                         let out = rec.on_events(&batch);
                         if out.settings_changed {
                             let s = Self::settings(host);
+                            let encrypt = s.output_encrypt;
                             if let Some(rec) = &mut self.rec {
                                 rec.apply_settings(s);
+                            }
+                            self.apply_capture(host);
+                            // Encryption switched on or off: the key follows.
+                            if let Some(rec) = &mut self.rec
+                                && rec.output_store().is_some()
+                            {
+                                if !encrypt {
+                                    rec.set_output_key(None, None);
+                                } else if rec.output_key().is_none() {
+                                    self.okey_tried = None;
+                                    self.retry_output_key(host);
+                                }
                             }
                         }
                         if out.status_changed || out.settings_changed {
@@ -1795,10 +2133,15 @@ impl Service {
                 }
             }
             "guest.on-timer" => {
+                let failed = self.rec.as_ref().is_some_and(|r| r.output_status().failed);
                 if let Some(rec) = &mut self.rec {
                     let _ = rec.tick();
                 }
                 self.retry_signing(host);
+                self.retry_output_key(host);
+                if self.rec.as_ref().is_some_and(|r| r.output_status().failed) != failed {
+                    self.status(host);
+                }
                 self.save_anchor(host);
                 nothing()
             }

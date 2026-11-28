@@ -13,10 +13,14 @@ use std::io;
 use crate::cast::CastWriter;
 use crate::clock::{self, Clock};
 use crate::describe::GapReason;
+use crate::frames::{self, OutEvent};
 use crate::keys::KeyState;
 use crate::log::AuditLog;
+use crate::okey::OutputKey;
+use crate::outstore::{self, OutStore};
 use crate::record::{self, Body, body, body2, clip};
 use crate::redact::{Redactor, Rejected};
+use crate::redact_stream::StreamRedactor;
 use crate::settings::Settings;
 use crate::store::Store;
 use crate::wit::{Event, PaneInfo, kinds};
@@ -33,12 +37,144 @@ pub const MAX_RUNNING: usize = 4096;
 /// Most clients kept in a record's `typed_by`.
 pub const MAX_TYPED_BY: usize = 8;
 
+/// Slices (panes without shell integration) open at once, at most.
+pub const MAX_SLICES: usize = 1024;
+
 /// A command between its `begin` and `end` capture events.
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 struct Running {
     begin: body2::Begin,
     /// The strongest elevated mark told: (strength, how, by).
     elevated: Option<(u8, String, Option<String>)>,
+    /// Its output so far, while output is stored.
+    cap: Option<Capture>,
+}
+
+/// One command's or slice's output while it runs: redacted as it arrives,
+/// kept in the spool file between event batches (FORMAT.md 9.4).
+#[derive(Debug)]
+struct Capture {
+    sr: StreamRedactor,
+    /// The spool file's name.
+    spool: String,
+    /// Chunks in the spool file so far (the first is `meta`).
+    chunks: u32,
+    /// What the command was (the spool's first chunk).
+    meta: Vec<u8>,
+    /// Encoded events not yet in the spool.
+    pending: Vec<u8>,
+    /// Redacted bytes kept so far, and dropped over the cap.
+    kept: u64,
+    dropped: u64,
+    /// The host's cuts, losses and full-screen time.
+    cut: u64,
+    lost: u64,
+    fullscreen_ms: u64,
+    /// A `data`, `cut` or `fullscreen` event was kept.
+    any: bool,
+    /// The last `data` event's time.
+    ms: u32,
+}
+
+impl Capture {
+    fn new(spool: String, meta: Vec<u8>) -> Self {
+        Self {
+            sr: StreamRedactor::new(),
+            spool,
+            chunks: 0,
+            meta,
+            pending: Vec::new(),
+            kept: 0,
+            dropped: 0,
+            cut: 0,
+            lost: 0,
+            fullscreen_ms: 0,
+            any: false,
+            ms: 0,
+        }
+    }
+
+    /// Redacted output in: kept up to `limit` bytes in all.
+    fn put(&mut self, out: &[u8], limit: u64) {
+        if out.is_empty() {
+            return;
+        }
+        let room = limit.saturating_sub(self.kept);
+        let take = (out.len() as u64).min(room) as usize;
+        if take > 0 {
+            frames::encode_data(self.ms, &out[..take], &mut self.pending);
+            self.kept += take as u64;
+            self.any = true;
+        }
+        self.dropped += (out.len() - take) as u64;
+    }
+
+    fn data(&mut self, r: &Redactor, ms: u32, bytes: &[u8], limit: u64) {
+        self.ms = ms;
+        let mut out = Vec::new();
+        self.sr.push(r, bytes, &mut out);
+        self.put(&out, limit);
+    }
+
+    /// What is held is written (before an event that is not output).
+    fn settle(&mut self, r: &Redactor, limit: u64) {
+        let mut out = Vec::new();
+        self.sr.finish(r, &mut out);
+        self.put(&out, limit);
+    }
+
+    fn event(&mut self, r: &Redactor, e: &OutEvent, limit: u64) {
+        self.settle(r, limit);
+        match e {
+            OutEvent::Cut { skipped, .. } => {
+                self.cut = self.cut.saturating_add(*skipped);
+                self.any = true;
+            }
+            OutEvent::Fullscreen { ms, .. } => {
+                self.fullscreen_ms = self.fullscreen_ms.saturating_add(*ms);
+                self.any = true;
+            }
+            OutEvent::Lost { bytes } => self.lost = self.lost.saturating_add(*bytes),
+            _ => {}
+        }
+        frames::encode_event(e, &mut self.pending);
+    }
+}
+
+/// A slice of a pane without shell integration.
+#[derive(Debug)]
+struct Slice {
+    run: String,
+    pane: u64,
+    from: u64,
+    cap: Capture,
+}
+
+/// The output side, when the service attached a store (API 1.3).
+struct Output {
+    store: OutStore,
+    /// The output key, when one can be used.
+    key: Option<OutputKey>,
+    /// Why frames are written unencrypted although encryption is on.
+    plain_why: Option<String>,
+    /// The host captures for this plugin (`set-capture` answered).
+    active: bool,
+    /// Writing output failed; cleared by the next frame written.
+    failed: bool,
+    slices: BTreeMap<u64, Slice>,
+}
+
+/// The output side's state, for the status item.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct OutputStatus {
+    /// Output is stored (the host captures, and the settings say so).
+    pub stored: bool,
+    /// Writing output failed lately.
+    pub failed: bool,
+    /// Frames are written unencrypted although encryption is on: why.
+    pub plain_why: Option<String>,
+    /// Bytes used by stored output.
+    pub used: u64,
 }
 
 /// How strong an elevated mark is (`requested` < `user:<name>` < `root` <
@@ -75,6 +211,109 @@ fn text(s: &str, max: usize) -> Option<String> {
     let c: String = s.chars().filter(|c| !c.is_control()).collect();
     let c = clip(c.trim(), max);
     (!c.is_empty()).then_some(c)
+}
+
+/// The capture a byte event is for: a running command's, else a slice's.
+fn cap_of<'a>(
+    running: &'a mut BTreeMap<u64, Running>,
+    output: &'a mut Option<Output>,
+    id: u64,
+) -> Option<&'a mut Capture> {
+    if let Some(r) = running.get_mut(&id) {
+        return r.cap.as_mut();
+    }
+    output.as_mut()?.slices.get_mut(&id).map(|s| &mut s.cap)
+}
+
+/// The spool's first chunk for a command: its `begin` fields (already
+/// redacted), as JSON.
+fn command_meta(b: &body2::Begin) -> Vec<u8> {
+    serde_json::json!({
+        "k": "command",
+        "run": b.run,
+        "pane": b.pane,
+        "tab": b.tab,
+        "window": b.window,
+        "cmd": b.cmd,
+        "session": b.session,
+        "session_name": b.session_name,
+        "window_title": b.window_title,
+        "tab_title": b.tab_title,
+        "command": b.command,
+        "redacted": b.redacted,
+        "cwd": b.cwd,
+        "host": b.host,
+        "profile": b.profile,
+        "user": b.user,
+        "started": b.started,
+    })
+    .to_string()
+    .into_bytes()
+}
+
+/// The spool's first chunk for a slice.
+fn slice_meta(run: &str, pane: u64, from: u64) -> Vec<u8> {
+    serde_json::json!({"k": "slice", "run": run, "pane": pane, "from": from})
+        .to_string()
+        .into_bytes()
+}
+
+/// What a spool's first chunk says.
+enum Meta {
+    Command(Box<body2::Begin>),
+    Slice { run: String, pane: u64, from: u64 },
+}
+
+/// Reads a spool's first chunk back: untrusted (a file on disk), so every
+/// field is checked and cleaned as host text is.
+fn parse_meta(b: &[u8]) -> Option<Meta> {
+    let j: serde_json::Value = serde_json::from_slice(b).ok()?;
+    let u = |k: &str| j.get(k).and_then(serde_json::Value::as_u64);
+    let s = |k: &str, max: usize| {
+        j.get(k)
+            .and_then(serde_json::Value::as_str)
+            .and_then(|x| text(x, max))
+    };
+    let run = j
+        .get("run")
+        .and_then(serde_json::Value::as_str)
+        .filter(|r| crate::runinfo::is_run_id(r))?
+        .to_owned();
+    match j.get("k")?.as_str()? {
+        "slice" => Some(Meta::Slice {
+            run,
+            pane: u("pane")?,
+            from: u("from").unwrap_or(0),
+        }),
+        "command" => Some(Meta::Command(Box::new(body2::Begin {
+            run,
+            pane: u("pane")?,
+            tab: u("tab").unwrap_or(0),
+            window: u("window").unwrap_or(0),
+            cmd: u("cmd").unwrap_or(0),
+            session: u("session"),
+            session_name: s("session_name", 256),
+            window_title: s("window_title", 256),
+            tab_title: s("tab_title", 256),
+            command: s("command", MAX_COMMAND),
+            redacted: j
+                .get("redacted")
+                .and_then(serde_json::Value::as_array)
+                .map(|a| {
+                    a.iter()
+                        .filter_map(|x| x.as_str().and_then(|x| text(x, 64)))
+                        .take(64)
+                        .collect()
+                })
+                .unwrap_or_default(),
+            cwd: s("cwd", 4096),
+            host: s("host", 256),
+            profile: s("profile", 256),
+            user: s("user", 64),
+            started: u("started").unwrap_or(0),
+        }))),
+        _ => None,
+    }
 }
 
 #[derive(Clone, Debug, Default)]
@@ -134,6 +373,8 @@ pub struct Recorder {
     cmds: BTreeMap<u64, u64>,
     /// Commands started and not ended (capture events), by capture id.
     running: BTreeMap<u64, Running>,
+    /// Stored output, when attached.
+    output: Option<Output>,
     /// Counters.
     pub stats: Stats,
 }
@@ -193,6 +434,7 @@ impl Recorder {
             who: identity(&crate::runinfo::local(), &crate::folder::Instance::Primary),
             cmds: BTreeMap::new(),
             running: BTreeMap::new(),
+            output: None,
             stats: Stats::default(),
         };
         let days = r.settings.retention_days;
@@ -325,14 +567,19 @@ impl Recorder {
 
     fn settings_body(&self) -> Body {
         let s = &self.settings;
-        body::settings(
+        let b = body::settings(
             s.command_text,
             s.retention_days,
             (s.redact_patterns.len() - self.rejected.len().min(s.redact_patterns.len())) as u64,
             s.recording_profiles.len() as u64,
             s.recording_max_mb,
             self.rejected.len() as u64,
-        )
+        );
+        if self.v2() {
+            body2::settings(&b, &s.output_record())
+        } else {
+            b
+        }
     }
 
     /// The session starts: recovery gaps, `session start`, the settings,
@@ -384,6 +631,17 @@ impl Recorder {
         let sb = self.settings_body();
         self.put(&sb);
         let _ = self.log.apply_retention();
+        if !self.settings.capture_wanted() {
+            self.set_capture_active(false);
+        }
+        if !self.settings.output_unmarked
+            && let Some(o) = &mut self.output
+        {
+            for (_, sl) in std::mem::take(&mut o.slices) {
+                let _ = o.store.spool_remove(&sl.cap.spool);
+            }
+        }
+        self.output_retention();
     }
 
     fn remember(&mut self, p: &PaneInfo) {
@@ -509,8 +767,10 @@ impl Recorder {
     }
 
     /// Writes the `command` record of a capture `end` (or of a command
-    /// whose end cannot be seen any more).
-    fn write_end(&mut self, run: Running, end: body2::End) {
+    /// whose end cannot be seen any more); its output first, when stored.
+    /// `total`: the bytes the host says it wrote; `matched`: its `begin`
+    /// was seen.
+    fn write_end(&mut self, run: Running, end: body2::End, total: Option<u64>, matched: bool) {
         let mut end = end;
         if end.duration_ms.is_none() && run.begin.started > 0 {
             end.duration_ms = Some(end.finished.saturating_sub(run.begin.started));
@@ -520,8 +780,10 @@ impl Recorder {
             end.elevated_by = by;
         }
         if self.v2() {
-            let b = body2::command(&run.begin, &end, &body2::OutRef::off());
-            self.put(&b);
+            let exit = end.exit.and_then(|e| i32::try_from(e).ok());
+            let (o, written) = self.close_output(run.cap, total, exit, matched);
+            let b = body2::command(&run.begin, &end, &o);
+            self.put_naming(&b, written);
         } else {
             // A version 1 log: its own command record.
             let b = run.begin;
@@ -560,17 +822,21 @@ impl Recorder {
                     finished: now,
                     ..body2::End::default()
                 };
-                self.write_end(r, end);
+                self.write_end(r, end, None, true);
             }
         }
     }
 
     /// Handles a batch of capture events (API 1.3): `begin` writes a
     /// `begin` record, `elevated` keeps the strongest mark, `end` writes
-    /// the `command` record with every field of format 2. Output events
-    /// are not stored by this version.
+    /// the `command` record with every field of format 2. While output is
+    /// stored, `data` is redacted as it arrives and kept with `cut`,
+    /// `fullscreen`, `resize` and `lost` in the command's spool until its
+    /// `end` writes the frame (and slices likewise, as `output` records).
     pub fn on_capture(&mut self, batch: &[crabitty_plugin_rpc::capture::CaptureEvent]) -> Outcome {
         use crabitty_plugin_rpc::capture::{CaptureEvent as C, EndState};
+        let mut out = Outcome::default();
+        let limit = self.cap_limit();
         for e in batch {
             self.stats.events += 1;
             match e {
@@ -617,15 +883,31 @@ impl Recorder {
                             finished: now,
                             ..body2::End::default()
                         };
-                        self.write_end(old, end);
+                        self.write_end(old, end, None, true);
                     }
-                    self.running.insert(
+                    let cap = self.output_on().then(|| {
+                        Capture::new(
+                            outstore::spool_name(&begin.run, begin.pane, b.capture),
+                            command_meta(&begin),
+                        )
+                    });
+                    if let Some(old) = self.running.insert(
                         b.capture,
                         Running {
                             begin,
                             elevated: None,
+                            cap,
                         },
-                    );
+                    ) {
+                        // The same id twice (a broken host): the first ends.
+                        let now = self.clock.now_ms();
+                        let end = body2::End {
+                            state: "interrupted".to_owned(),
+                            finished: now,
+                            ..body2::End::default()
+                        };
+                        self.write_end(old, end, None, true);
+                    }
                 }
                 C::Elevated(x) => {
                     let rank = elevation_rank(&x.how);
@@ -638,6 +920,7 @@ impl Recorder {
                     }
                 }
                 C::End(x) => {
+                    let matched = self.running.contains_key(&x.capture);
                     let run = self.running.remove(&x.capture).unwrap_or_else(|| {
                         // Started before this instance listened.
                         let meta = self.panes.get(&x.pane).cloned().unwrap_or_default();
@@ -651,6 +934,7 @@ impl Recorder {
                                 ..body2::Begin::default()
                             },
                             elevated: None,
+                            cap: None,
                         }
                     });
                     let end = body2::End {
@@ -672,22 +956,532 @@ impl Recorder {
                             .take(MAX_TYPED_BY)
                             .collect(),
                     };
-                    self.write_end(run, end);
+                    self.write_end(run, end, Some(x.total_bytes), matched);
+                    out.status_changed |= self.output.as_ref().is_some_and(|o| o.failed);
                 }
-                // Output is stored by a later version.
-                C::Data(_)
-                | C::Cut(_)
-                | C::Fullscreen(_)
-                | C::Resize(_)
-                | C::Slice(_)
-                | C::SliceEnd(_)
-                | C::Lost(_) => {}
+                C::Data(x) => {
+                    let r = &self.redactor;
+                    if let Some(c) = cap_of(&mut self.running, &mut self.output, x.capture) {
+                        let n = x
+                            .bytes
+                            .len()
+                            .min(crabitty_plugin_rpc::capture::MAX_DATA_BYTES);
+                        c.data(r, x.ms, &x.bytes[..n], limit);
+                    }
+                }
+                C::Cut(x) => {
+                    let r = &self.redactor;
+                    if let Some(c) = cap_of(&mut self.running, &mut self.output, x.capture) {
+                        let n = x.sgr.len().min(crabitty_plugin_rpc::capture::MAX_SGR_BYTES);
+                        let e = OutEvent::Cut {
+                            skipped: x.skipped,
+                            sgr: x.sgr[..n].to_vec(),
+                        };
+                        c.event(r, &e, limit);
+                    }
+                }
+                C::Fullscreen(x) => {
+                    let r = &self.redactor;
+                    if let Some(c) = cap_of(&mut self.running, &mut self.output, x.capture) {
+                        let e = OutEvent::Fullscreen {
+                            ms: x.ms,
+                            bytes: x.bytes,
+                        };
+                        c.event(r, &e, limit);
+                    }
+                }
+                C::Resize(x) => {
+                    let r = &self.redactor;
+                    if let Some(c) = cap_of(&mut self.running, &mut self.output, x.capture) {
+                        let e = OutEvent::Resize {
+                            cols: x.cols,
+                            rows: x.rows,
+                        };
+                        c.event(r, &e, limit);
+                    }
+                }
+                C::Lost(x) => {
+                    let r = &self.redactor;
+                    let e = OutEvent::Lost { bytes: x.bytes };
+                    let kept = match x.capture {
+                        Some(id) => match cap_of(&mut self.running, &mut self.output, id) {
+                            Some(c) => {
+                                c.event(r, &e, limit);
+                                true
+                            }
+                            None => false,
+                        },
+                        None => false,
+                    };
+                    if !kept && self.output_on() {
+                        self.put(&body::gap(
+                            GapReason::HostLimit.as_str(),
+                            None,
+                            vec!["output".into()],
+                            &format!(
+                                "the terminal could not keep {} bytes of output of pane {}",
+                                x.bytes, x.pane
+                            ),
+                        ));
+                    }
+                }
+                C::Slice(x) => self.slice_begin(x),
+                C::SliceEnd(x) => self.slice_end(x.capture, Some(x.finished), Some(x.total_bytes)),
             }
         }
+        self.flush_spools();
         if self.log.end_batch().is_err() {
             self.stats.failed += 1;
         }
-        Outcome::default()
+        out
+    }
+
+    fn slice_begin(&mut self, x: &crabitty_plugin_rpc::capture::SliceBegin) {
+        if !self.output_on() || !self.settings.output_unmarked {
+            return;
+        }
+        let run = if crate::runinfo::is_run_id(&x.run) {
+            x.run.clone()
+        } else {
+            self.who.run.clone()
+        };
+        let Some(o) = &mut self.output else { return };
+        if o.slices.len() >= MAX_SLICES && !o.slices.contains_key(&x.capture) {
+            return;
+        }
+        let meta = slice_meta(&run, x.pane, x.started);
+        let cap = Capture::new(outstore::spool_name(&run, x.pane, x.capture), meta);
+        if let Some(old) = o.slices.insert(
+            x.capture,
+            Slice {
+                run,
+                pane: x.pane,
+                from: x.started,
+                cap,
+            },
+        ) {
+            let _ = o.store.spool_remove(&old.cap.spool);
+        }
+    }
+
+    /// Closes slice `capture` with its `output` record.
+    fn slice_end(&mut self, capture: u64, finished: Option<u64>, total: Option<u64>) {
+        let Some(sl) = self.output.as_mut().and_then(|o| o.slices.remove(&capture)) else {
+            return;
+        };
+        let to = finished.unwrap_or_else(|| self.clock.now_ms());
+        let (o, written) = self.close_output(Some(sl.cap), total, None, true);
+        let b = body2::output(&sl.run, sl.pane, sl.from, to.max(sl.from), &o);
+        self.put_naming(&b, written);
+    }
+
+    /// Whether output is stored now.
+    fn output_on(&self) -> bool {
+        self.v2()
+            && self.settings.capture_wanted()
+            && self.output.as_ref().is_some_and(|o| o.active)
+    }
+
+    /// Redacted bytes one command keeps at most: twice what the host keeps
+    /// (head and tail) and 64 KiB, so markers never cut real output.
+    fn cap_limit(&self) -> u64 {
+        2 * self.settings.output_command_kb.clamp(16, 16_384) * 1024 + 64 * 1024
+    }
+
+    /// Writes what each running capture gathered in this batch to its
+    /// spool file (its first chunk says what the command is). A failed
+    /// write keeps it in memory (bounded by the cap) for the next try.
+    fn flush_spools(&mut self) {
+        let Some(o) = &mut self.output else { return };
+        let caps = self
+            .running
+            .values_mut()
+            .filter_map(|r| r.cap.as_mut())
+            .chain(o.slices.values_mut().map(|s| &mut s.cap));
+        for c in caps {
+            if c.pending.is_empty() {
+                continue;
+            }
+            if c.chunks == 0 {
+                if o.store
+                    .spool_append(&c.spool, 0, &c.meta, true, o.key.as_ref())
+                    .is_err()
+                {
+                    continue;
+                }
+                c.chunks = 1;
+            }
+            if o.store
+                .spool_append(&c.spool, c.chunks, &c.pending, false, o.key.as_ref())
+                .is_ok()
+            {
+                c.chunks += 1;
+                c.pending.clear();
+            }
+        }
+    }
+
+    /// Ends a capture: its frame written and synced (when it kept
+    /// anything), its spool removed; the output fields of its record, and
+    /// where the frame went.
+    fn close_output(
+        &mut self,
+        cap: Option<Capture>,
+        total: Option<u64>,
+        exit: Option<i32>,
+        matched: bool,
+    ) -> (body2::OutRef, Option<outstore::Written>) {
+        let limit = self.cap_limit();
+        let active = self.output_on();
+        let Some(o) = &mut self.output else {
+            return (body2::OutRef::off(), None);
+        };
+        let Some(mut cap) = cap else {
+            if !matched && active {
+                return (
+                    body2::OutRef {
+                        bytes: total,
+                        ..body2::OutRef::state("not-matched")
+                    },
+                    None,
+                );
+            }
+            return (body2::OutRef::off(), None);
+        };
+        cap.settle(&self.redactor, limit);
+        let mut events = if cap.chunks > 0 {
+            o.store
+                .spool_read(&cap.spool, o.key.as_ref())
+                .map(|s| s.events)
+                .unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+        events.extend_from_slice(&cap.pending);
+        if cap.dropped > 0 {
+            frames::encode_event(
+                &OutEvent::Cut {
+                    skipped: cap.dropped,
+                    sgr: Vec::new(),
+                },
+                &mut events,
+            );
+        }
+        let _ = o.store.spool_remove(&cap.spool);
+        let base = body2::OutRef {
+            bytes: total,
+            cut: Some(cap.cut.saturating_add(cap.dropped)),
+            lost: Some(cap.lost),
+            fullscreen_ms: Some(cap.fullscreen_ms),
+            redacted: cap.sr.fired_list(),
+            ..body2::OutRef::off()
+        };
+        if !cap.any {
+            let state = if cap.lost > 0 || total.is_some_and(|t| t > 0) {
+                "lost"
+            } else {
+                "none"
+            };
+            let lost = if cap.lost > 0 {
+                cap.lost
+            } else {
+                total.unwrap_or(0)
+            };
+            return (
+                body2::OutRef {
+                    state: state.to_owned(),
+                    lost: Some(lost),
+                    ..base
+                },
+                None,
+            );
+        }
+        frames::encode_event(&OutEvent::End { exit }, &mut events);
+        let now = self.clock.now_ms();
+        match o.store.write_frame(&events, o.key.as_ref(), now) {
+            Ok(w) => {
+                o.failed = false;
+                let new_file = w.new_file;
+                let r = body2::OutRef {
+                    state: "stored".to_owned(),
+                    frame: Some(w.frame.clone()),
+                    hash: Some(w.hash.clone()),
+                    file: Some(w.file.clone()),
+                    offset: Some(w.offset),
+                    stored: Some(w.stored),
+                    ..base
+                };
+                if new_file {
+                    self.output_retention();
+                }
+                (r, Some(w))
+            }
+            Err(e) => {
+                let told = o.failed;
+                o.failed = true;
+                if !told {
+                    self.put(&body::gap(
+                        GapReason::WriteFailed.as_str(),
+                        None,
+                        vec!["output".into()],
+                        &format!("command output could not be written: {e}"),
+                    ));
+                }
+                (
+                    body2::OutRef {
+                        state: "lost".to_owned(),
+                        lost: Some(total.unwrap_or(cap.kept)),
+                        ..base
+                    },
+                    None,
+                )
+            }
+        }
+    }
+
+    /// Writes a record that names a frame; when the record cannot be
+    /// written the frame is cut back off its file (nothing names it).
+    fn put_naming(&mut self, b: &Body, written: Option<outstore::Written>) {
+        let before = self.unwritten;
+        self.put(b);
+        if self.unwritten > before
+            && let (Some(w), Some(o)) = (written, &mut self.output)
+            && o.store
+                .current()
+                .is_some_and(|(n, len)| n.file() == w.file && len == w.offset + w.stored)
+        {
+            let _ = o.store.cut_back(&w.file, w.offset);
+        }
+    }
+
+    /// The host answered `set-capture`: output is stored from now on, or
+    /// not. Switched off, the output of running commands is dropped (their
+    /// records say `off`).
+    pub fn set_capture_active(&mut self, on: bool) {
+        let Some(o) = &mut self.output else { return };
+        o.active = on;
+        if on {
+            return;
+        }
+        for r in self.running.values_mut() {
+            if let Some(c) = r.cap.take() {
+                let _ = o.store.spool_remove(&c.spool);
+            }
+        }
+        for (_, sl) in std::mem::take(&mut o.slices) {
+            let _ = o.store.spool_remove(&sl.cap.spool);
+        }
+    }
+
+    /// Whether the host captures for this plugin.
+    pub fn capture_active(&self) -> bool {
+        self.output.as_ref().is_some_and(|o| o.active)
+    }
+
+    /// Attaches the output store (after [`Recorder::start`]): a frame left
+    /// without its record by a crash is cut off, spool files left by a
+    /// crash become frames of `interrupted` records, and retention runs.
+    /// Output is stored once [`Recorder::set_capture_active`] says so.
+    pub fn attach_output(
+        &mut self,
+        store: OutStore,
+        key: Option<OutputKey>,
+        plain_why: Option<String>,
+    ) {
+        self.output = Some(Output {
+            store,
+            key,
+            plain_why,
+            active: false,
+            failed: false,
+            slices: BTreeMap::new(),
+        });
+        self.reclaim_unnamed();
+        self.recover_spools();
+        self.output_retention();
+        if self.log.end_batch().is_err() {
+            self.stats.failed += 1;
+        }
+    }
+
+    /// The output key changed (it came back, or encryption was switched
+    /// on or off): new frames use `key`; `plain_why` says why there is
+    /// none while encryption is on.
+    pub fn set_output_key(&mut self, key: Option<OutputKey>, plain_why: Option<String>) {
+        if let Some(o) = &mut self.output {
+            o.key = key;
+            o.plain_why = plain_why;
+        }
+    }
+
+    /// Whether an output key is in use.
+    pub fn output_key(&self) -> Option<&OutputKey> {
+        self.output.as_ref().and_then(|o| o.key.as_ref())
+    }
+
+    /// The output store, when attached.
+    pub fn output_store(&self) -> Option<&OutStore> {
+        self.output.as_ref().map(|o| &o.store)
+    }
+
+    /// The output side's state.
+    pub fn output_status(&self) -> OutputStatus {
+        match &self.output {
+            None => OutputStatus::default(),
+            Some(o) => OutputStatus {
+                stored: self.output_on(),
+                failed: o.failed,
+                plain_why: if self.settings.output_encrypt && o.key.is_none() {
+                    Some(
+                        o.plain_why
+                            .clone()
+                            .unwrap_or_else(|| "no output key".to_owned()),
+                    )
+                } else {
+                    None
+                },
+                used: o.store.used(),
+            },
+        }
+    }
+
+    /// Budget and age (FORMAT.md 9.6): while the output folder is over
+    /// the budget or its oldest file is past the days, an
+    /// `output-retention` record is written and synced, then those whole
+    /// files are removed.
+    pub fn output_retention(&mut self) {
+        if !self.v2() {
+            return;
+        }
+        let budget = self.settings.output_budget_mb.saturating_mul(1 << 20);
+        let days = self.settings.output_days;
+        for _ in 0..8 {
+            let now = self.clock.now_ms();
+            let Some(o) = &mut self.output else { return };
+            let Ok(Some(plan)) = o.store.plan(budget, days, now) else {
+                return;
+            };
+            let Some(through) = plan.files.last().cloned() else {
+                return;
+            };
+            let b =
+                body2::output_retention(plan.files.len() as u64, &through, plan.bytes, plan.reason);
+            if self.log.append(&b).is_err() || self.log.sync().is_err() {
+                self.stats.failed += 1;
+                return;
+            }
+            let Some(o) = &mut self.output else { return };
+            if o.store.remove(&plan.files).is_err() {
+                return;
+            }
+        }
+    }
+
+    /// Cuts off frames at the end of the newest output file that no record
+    /// names (a crash between a frame and its record): the newest record of
+    /// the chain's two newest segments that names a frame decides.
+    fn reclaim_unnamed(&mut self) {
+        let Some(o) = &mut self.output else { return };
+        let Some((newest, len)) = o.store.current() else {
+            return;
+        };
+        if len <= frames::FILE_HEADER as u64 {
+            return;
+        }
+        let store = self.log.store();
+        let Ok(segs) = crate::log::segments(store) else {
+            return;
+        };
+        let mut last: Option<(String, u64)> = None;
+        'segs: for s in segs.iter().rev().take(2) {
+            let Ok(data) = store.read(&s.file()) else {
+                continue;
+            };
+            for l in data.split(|&b| b == b'\n').rev() {
+                if let Ok(r) = record::parse_line(l)
+                    && let Some(f) = frames::FrameRef::of(&r)
+                {
+                    last = Some((f.file, f.offset.saturating_add(f.stored)));
+                    break 'segs;
+                }
+            }
+        }
+        let Some((file, end)) = last else { return };
+        let name = newest.file();
+        if file == name {
+            let _ = o.store.cut_back(&name, end);
+        } else if outstore::OutName::parse(&file).is_some_and(|n| n.index < newest.index) {
+            // Every frame of the newest file came after the last named one.
+            let _ = o.store.cut_back(&name, 0);
+        }
+    }
+
+    /// Spool files a crash left: each becomes a frame of a `command` (or
+    /// `output`) record with `state: "interrupted"`. A spool whose chunks
+    /// cannot be opened (sealed, the key not held now) stays for a later
+    /// start.
+    fn recover_spools(&mut self) {
+        let Some(o) = &mut self.output else { return };
+        let Ok(names) = o.store.spools() else { return };
+        for name in names.into_iter().take(MAX_RUNNING) {
+            let Some(o) = &mut self.output else { return };
+            let Ok(sp) = o.store.spool_read(&name, o.key.as_ref()) else {
+                continue;
+            };
+            if sp.meta.is_none() && sp.unreadable {
+                continue;
+            }
+            let mut cap = Capture::new(name.clone(), Vec::new());
+            cap.chunks = 0;
+            cap.pending = sp.events;
+            cap.any = !cap.pending.is_empty();
+            let now = self.clock.now_ms();
+            let meta = sp.meta.as_deref().and_then(parse_meta);
+            match meta {
+                Some(Meta::Slice { run, pane, from }) => {
+                    let (o, w) = self.close_output(Some(cap), None, None, true);
+                    let b = body2::output(&run, pane, from, now.max(from), &o);
+                    self.put_naming(&b, w);
+                }
+                Some(Meta::Command(begin)) => {
+                    let run = Running {
+                        begin: *begin,
+                        elevated: None,
+                        cap: Some(cap),
+                    };
+                    let end = body2::End {
+                        state: "interrupted".to_owned(),
+                        finished: now,
+                        ..body2::End::default()
+                    };
+                    self.write_end(run, end, None, true);
+                }
+                None => {
+                    // What the command was is unknown: its output is kept
+                    // under a record with only the pane the name gives.
+                    let pane = name
+                        .split('-')
+                        .nth(1)
+                        .and_then(|p| p.parse().ok())
+                        .unwrap_or(0);
+                    let run = Running {
+                        begin: body2::Begin {
+                            run: self.who.run.clone(),
+                            pane,
+                            ..body2::Begin::default()
+                        },
+                        elevated: None,
+                        cap: Some(cap),
+                    };
+                    let end = body2::End {
+                        state: "interrupted".to_owned(),
+                        finished: now,
+                        ..body2::End::default()
+                    };
+                    self.write_end(run, end, None, true);
+                }
+            }
+        }
     }
 
     fn recording_name(&self, pane: u64) -> String {
@@ -865,6 +1659,7 @@ impl Recorder {
                     // A command still running ends with its pane.
                     let now = self.clock.now_ms();
                     self.end_running(|r| r.begin.pane == *id, "pane-exited", now);
+                    self.end_slices(|s| s.pane == *id);
                     if self.recordings.contains_key(id) {
                         self.stop_recording(*id);
                         out.status_changed = true;
@@ -927,9 +1722,28 @@ impl Recorder {
         out
     }
 
-    /// A timer tick.
+    /// A timer tick: a checkpoint when due, and output retention.
     pub fn tick(&mut self) -> io::Result<()> {
+        self.output_retention();
         self.log.tick()
+    }
+
+    /// Closes the open slices `which` selects.
+    fn end_slices(&mut self, which: impl Fn(&Slice) -> bool) {
+        let ids: Vec<u64> = self
+            .output
+            .as_ref()
+            .map(|o| {
+                o.slices
+                    .iter()
+                    .filter(|(_, s)| which(s))
+                    .map(|(k, _)| *k)
+                    .collect()
+            })
+            .unwrap_or_default();
+        for id in ids {
+            self.slice_end(id, None, None);
+        }
     }
 
     /// The session ends: recordings are closed, `session end`, and a
@@ -941,6 +1755,7 @@ impl Recorder {
         // will not be seen by this instance.
         let now = self.clock.now_ms();
         self.end_running(|_| true, "interrupted", now);
+        self.end_slices(|_| true);
         let panes: Vec<u64> = self.recordings.keys().copied().collect();
         for p in panes {
             self.stop_recording(p);

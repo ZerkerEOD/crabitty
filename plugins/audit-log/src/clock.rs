@@ -261,6 +261,16 @@ impl LocalTime {
         )
     }
 
+    /// `20 Nov 2026`, local (a date in a sentence).
+    pub fn date(&self, t: u64) -> String {
+        let (y, mo, d) = civil(day_of(self.wall(t)));
+        format!(
+            "{d} {} {y}{}",
+            MONTHS[(mo - 1) as usize % 12],
+            self.suffix()
+        )
+    }
+
     /// `YYYY-MM-DD HH:MM` in this zone (the filter form).
     pub fn input(&self, t: u64) -> String {
         let w = self.wall(t);

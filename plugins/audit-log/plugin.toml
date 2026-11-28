@@ -1,13 +1,13 @@
 manifest = 1
 id = "io.zerkersec.audit-log"
 name = "Audit Log"
-version = "0.1.0"
+version = "0.2.0"
 api = "1.0.0-draft.1"
 kind = "service"
 # The session daemon runs its own instance for daemon panes (remote-sessions
 # spec 16.5); the GUI instance records local panes only.
 hosts = ["gui", "daemon"]
-description = "Hash-chained, signed per-command log from shell integration, optional session recordings, redaction before storage, offline verification and export for reports."
+description = "Hash-chained, signed per-command log from shell integration with each command's output (redacted before storage, bounded, encrypted when the keyring allows it), optional session recordings, offline verification and export for reports."
 publisher = "Crabitty"
 license = "Apache-2.0"
 priority = "post-first-frame"
@@ -16,6 +16,7 @@ capabilities = [
   "terminal.info",
   "terminal.commands",
   "terminal.record",
+  "terminal.capture",
   "secrets",
   "ui.status",
   "ui.panel",
@@ -38,6 +39,10 @@ title = "Audit Log: Record This Pane (on/off)"
 [[actions]]
 name = "export"
 title = "Audit Log: Export"
+
+[[actions]]
+name = "export-output"
+title = "Audit Log: Export with Output"
 
 [[actions]]
 name = "verify"
@@ -116,3 +121,59 @@ default = "8"
 min = 1
 max = 64
 title = "Log segment size (MiB)"
+
+[[settings]]
+key = "output_capture"
+type = "bool"
+default = "true"
+title = "Store command output"
+description = "What each command printed is stored with its record. Recognised secrets (passwords, tokens, keys the rules know) are hidden before anything is written, but this is best effort: a secret the rules do not recognise is stored. Off, or with command text off, no output is stored."
+
+[[settings]]
+key = "output_command_kb"
+type = "integer"
+default = "1024"
+min = 16
+max = 16384
+title = "Output kept per command (KiB)"
+description = "For longer output the first half and the last half of this are kept, and the middle is dropped."
+
+[[settings]]
+key = "output_budget_mb"
+type = "integer"
+default = "2048"
+min = 64
+max = 1048576
+title = "Space for stored output (MiB)"
+description = "When stored output takes more than this, the oldest output files are removed. The commands stay in the log."
+
+[[settings]]
+key = "output_days"
+type = "integer"
+default = "90"
+min = 1
+max = 3650
+title = "Keep output for (days)"
+description = "Output older than this is removed. The commands stay in the log."
+
+[[settings]]
+key = "output_fullscreen"
+type = "choice"
+default = "\"marker\""
+choices = ["marker", "keep"]
+title = "Full-screen programs (vim, htop)"
+description = "marker: only how long a full-screen program ran and how much it wrote are stored. keep: everything it drew is stored."
+
+[[settings]]
+key = "output_unmarked"
+type = "bool"
+default = "true"
+title = "Store output of panes without shell integration"
+description = "Such panes are stored in slices of up to 15 minutes. These include what the shell echoed of the commands typed; passwords typed at a prompt that does not echo are not stored."
+
+[[settings]]
+key = "output_encrypt"
+type = "bool"
+default = "true"
+title = "Encrypt stored output (uses the system keyring)"
+description = "Stored output is encrypted with a key kept in the system keyring. If that key is lost, stored output can no longer be read. Without a keyring, output is stored unencrypted and the status item says so."

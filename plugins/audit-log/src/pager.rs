@@ -675,6 +675,9 @@ pub fn record_row(r: &Record, prev: Option<&Record>, local: &LocalTime, now: u64
         if let Some(p) = r.u64("pane") {
             detail.push(format!("pane {p}"));
         }
+        if let Some(o) = describe::output_short(r) {
+            detail.push(o);
+        }
     } else if let Some(m) = &d.text.more {
         detail.push(m.clone());
     }

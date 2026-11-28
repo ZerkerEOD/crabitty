@@ -60,7 +60,8 @@ pub fn chains(data: &Path) -> io::Result<Vec<String>> {
 }
 
 /// Tightens the data folder and everything of ours in it: chain folders,
-/// recordings and their files, the lock (Unix; elsewhere nothing).
+/// output folders and their spools, recordings and their files, the lock
+/// (Unix; elsewhere nothing).
 pub fn tighten_all(data: &Path) -> io::Result<()> {
     store::tighten(data)?;
     for e in std::fs::read_dir(data)? {
@@ -71,12 +72,24 @@ pub fn tighten_all(data: &Path) -> io::Result<()> {
         };
         if ft.is_file() && n == LOCK {
             store::tighten(&e.path())?;
-        } else if ft.is_dir() && (is_chain_name(&n) || n == RECORDINGS) {
+        } else if ft.is_dir()
+            && (is_chain_name(&n) || n == RECORDINGS || crate::outstore::is_out_folder(&n))
+        {
             store::tighten(&e.path())?;
             for f in std::fs::read_dir(e.path())? {
                 let f = f?;
-                if f.file_type()?.is_file() {
+                let ft = f.file_type()?;
+                if ft.is_file() {
                     store::tighten(&f.path())?;
+                } else if ft.is_dir() && f.file_name() == crate::outstore::SPOOL {
+                    // An output folder's spool.
+                    store::tighten(&f.path())?;
+                    for g in std::fs::read_dir(f.path())? {
+                        let g = g?;
+                        if g.file_type()?.is_file() {
+                            store::tighten(&g.path())?;
+                        }
+                    }
                 }
             }
         }

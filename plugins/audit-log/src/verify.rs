@@ -246,6 +246,9 @@ pub struct Report {
     pub version: Option<u64>,
     /// A version 2 chain's `chain` record.
     pub chain: Option<ChainStart>,
+    /// The time of a version 2 `retention` record saying the previous
+    /// log was removed whole (its `log` field), if the chain holds one.
+    pub previous_removed: Option<u64>,
 }
 
 impl Report {
@@ -845,6 +848,7 @@ impl State<'_> {
         }
         match r.kind.as_str() {
             "key" => self.pending_key = r.str("current").and_then(chain::unhex::<32>),
+            "retention" if r.str("log").is_some() => self.report.previous_removed = Some(r.t),
             "gap" => {
                 *self
                     .report
@@ -908,8 +912,11 @@ pub fn verify_segments(segs: &[(String, Vec<u8>)], mode: Mode, opts: &Options) -
     // Pre-pass: retention records (rule 7).
     for (_, data) in segs {
         for l in data.split(|&b| b == b'\n') {
+            // A retention record about the previous log removed whole
+            // (`log`) names that log's records, not this chain's.
             if let Ok(r) = record::parse_line(l)
                 && r.kind == "retention"
+                && r.str("log").is_none()
                 && let (Some(s), Some(h)) = (
                     r.u64("removed_through_seq"),
                     r.str("removed_through_hash").and_then(chain::unhex::<32>),
@@ -1102,6 +1109,12 @@ pub enum LinkState {
     /// The previous log is not there (removed after the retention
     /// period, or deleted).
     Absent,
+    /// The previous log is not there, and the chain says when retention
+    /// removed it whole (ms: the time of its `retention` record).
+    Removed {
+        /// When.
+        at: u64,
+    },
 }
 
 /// The link check of one chain.
@@ -1125,6 +1138,18 @@ pub struct ChainReport {
     pub report: Report,
 }
 
+/// The frames of an export with output, checked against the records that
+/// name them.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct FramesCheck {
+    /// Frame lines whose bytes match their record's `out_hash`.
+    pub matched: u64,
+    /// Frame lines that do not (at most 64 listed): the frame id and why.
+    pub bad: Vec<String>,
+    /// How many did not, in all.
+    pub bad_count: u64,
+}
+
 /// The result of a path: one chain, or every chain of a data folder and
 /// their links.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1133,12 +1158,16 @@ pub struct FolderReport {
     pub chains: Vec<ChainReport>,
     /// The link checks.
     pub links: Vec<LinkCheck>,
+    /// An export with output: its frames.
+    pub frames: Option<FramesCheck>,
 }
 
 impl FolderReport {
-    /// Every chain verifies and no link differs.
+    /// Every chain verifies, no link differs, and every exported frame
+    /// matches its record.
     pub fn ok(&self) -> bool {
-        self.chains.iter().all(|c| c.report.ok())
+        self.frames.as_ref().is_none_or(|f| f.bad_count == 0)
+            && self.chains.iter().all(|c| c.report.ok())
             && !self
                 .links
                 .iter()
@@ -1170,6 +1199,18 @@ impl FolderReport {
 
 impl fmt::Display for FolderReport {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if let Some(fr) = &self.frames {
+            write!(f, "{}", self.chains[0].report)?;
+            writeln!(
+                f,
+                "frames: {} match their records' out_hash, {} do not",
+                fr.matched, fr.bad_count
+            )?;
+            for b in &fr.bad {
+                writeln!(f, "frame {b}")?;
+            }
+            return Ok(());
+        }
         if self.chains.len() == 1 && self.links.is_empty() {
             return write!(f, "{}", self.chains[0].report);
         }
@@ -1205,6 +1246,13 @@ impl fmt::Display for FolderReport {
                     f,
                     "\nlink: {} follows {}, which is not there any more (removed after the retention period, or deleted)",
                     l.chain, l.previous
+                )?,
+                LinkState::Removed { at } => writeln!(
+                    f,
+                    "\nlink: {} follows {}, which was removed whole after the retention period on {}",
+                    l.chain,
+                    l.previous,
+                    crate::clock::format_utc(*at)
                 )?,
             }
         }
@@ -1243,6 +1291,7 @@ pub fn verify_folder(data: &Path, opts_for: &dyn Fn(&str) -> Options) -> io::Res
     let mut out = FolderReport {
         chains: Vec::new(),
         links: Vec::new(),
+        frames: None,
     };
     for name in folder::chains(data)? {
         let store = DirStore::open_existing(&data.join(&name))?;
@@ -1254,10 +1303,14 @@ pub fn verify_folder(data: &Path, opts_for: &dyn Fn(&str) -> Options) -> io::Res
         if let Some(c) = &report.chain
             && let Some(p) = &c.previous
         {
+            let state = match (link_state(data, p, c)?, report.previous_removed) {
+                (LinkState::Absent, Some(at)) => LinkState::Removed { at },
+                (s, _) => s,
+            };
             out.links.push(LinkCheck {
                 chain: name.clone(),
                 previous: p.clone(),
-                state: link_state(data, p, c)?,
+                state,
             });
         }
         out.chains.push(ChainReport { name, report });
@@ -1278,6 +1331,7 @@ pub fn verify_path(path: &Path, opts: &Options) -> io::Result<FolderReport> {
             report,
         }],
         links: Vec::new(),
+        frames: None,
     };
     if path.is_dir() {
         let names = folder::chains(path)?;
@@ -1300,10 +1354,94 @@ pub fn verify_path(path: &Path, opts: &Options) -> io::Result<FolderReport> {
         Ok(single(&name, verify_store(&store, opts)?))
     } else {
         let data = std::fs::read(path)?;
+        if data.starts_with(EXPORT_2) {
+            return Ok(verify_export_with_output(&data, opts));
+        }
         Ok(single(
             "export",
             verify_segments(&[("export".into(), data)], Mode::Export, opts),
         ))
+    }
+}
+
+/// How an export with output starts.
+pub const EXPORT_2: &[u8] = b"{\"audit_export\":2";
+
+/// Verifies an export with output (FORMAT.md 9.7): its chain lines as an
+/// export, and each frame line against the `out_hash` of the record that
+/// names its frame.
+pub fn verify_export_with_output(data: &[u8], opts: &Options) -> FolderReport {
+    let body = data
+        .iter()
+        .position(|&b| b == b'\n')
+        .map_or(&data[data.len()..], |i| &data[i + 1..]);
+    let split = body
+        .windows(10)
+        .position(|w| w == b"{\"frame\":\"")
+        .filter(|&i| i == 0 || body[i - 1] == b'\n')
+        .unwrap_or(body.len());
+    let (chain, frames_part) = body.split_at(split);
+    let report = verify_segments(&[("export".into(), chain.to_vec())], Mode::Export, opts);
+    let mut named: BTreeMap<String, String> = BTreeMap::new();
+    for l in chain.split(|&b| b == b'\n') {
+        if let Ok(r) = record::parse_line(l)
+            && let (Some(fr), Some(h)) = (r.str("out_frame"), r.str("out_hash"))
+        {
+            named.insert(fr.to_owned(), h.to_owned());
+        }
+    }
+    let mut check = FramesCheck::default();
+    let bad = |c: &mut FramesCheck, what: String| {
+        c.bad_count += 1;
+        if c.bad.len() < 64 {
+            c.bad.push(record::clip(&what, 256));
+        }
+    };
+    for l in frames_part.split(|&b| b == b'\n').filter(|l| !l.is_empty()) {
+        let Ok(j) = serde_json::from_slice::<serde_json::Value>(l) else {
+            bad(&mut check, "(a line that is not a frame)".into());
+            continue;
+        };
+        let get = |k: &str| j.get(k).and_then(serde_json::Value::as_str).unwrap_or("");
+        let (id, hash, data) = (get("frame"), get("hash"), get("data_b64"));
+        let Some(idb) = crate::frames::parse_id(id) else {
+            bad(&mut check, "(a frame line without a valid frame id)".into());
+            continue;
+        };
+        let Some(rh) = named.get(id) else {
+            bad(
+                &mut check,
+                format!("{id}: no record of the export names it"),
+            );
+            continue;
+        };
+        if rh != hash {
+            bad(
+                &mut check,
+                format!("{id}: its hash differs from its record's"),
+            );
+            continue;
+        }
+        let Some(plain) = crate::frames::b64::decode(data, crate::frames::MAX_PLAIN) else {
+            bad(&mut check, format!("{id}: its data is not valid base64"));
+            continue;
+        };
+        if crate::frames::hex(&crate::frames::out_hash(&idb, &plain)) != *rh {
+            bad(
+                &mut check,
+                format!("{id}: its output does not match its record's out_hash"),
+            );
+            continue;
+        }
+        check.matched += 1;
+    }
+    FolderReport {
+        chains: vec![ChainReport {
+            name: "export".into(),
+            report,
+        }],
+        links: Vec::new(),
+        frames: Some(check),
     }
 }
 
