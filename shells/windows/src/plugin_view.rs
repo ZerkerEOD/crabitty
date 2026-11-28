@@ -341,7 +341,7 @@ pub(crate) fn plugin_rows(entries: &[PluginEntry]) -> Vec<PluginRow> {
             help.push(format!("Log: {}", tail.join(" | ")));
         }
         if e.grants.is_empty() {
-            help.push("No capabilities granted.".to_owned());
+            help.push("Needs no permissions.".to_owned());
         }
         out.push(PluginRow {
             title,

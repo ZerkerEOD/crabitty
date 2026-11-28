@@ -8,7 +8,9 @@
 //! list panel opens from the action; a command run in a bash pane with
 //! shell integration reaches the audit log's files; the high-risk indicator
 //! stays dark (the audit log receives command lines, `terminal.commands`,
-//! which is a bundled plugin's declared work); a running task is parked.
+//! which is a bundled plugin's declared work); a running task is parked;
+//! the settings window shows the two halves of Agents in one card and the
+//! Audit Log and Layouts cards running.
 //! One read-back shows the tray band and the plugin status segments
 //! together (the theme is the test's choice, so the test runs once dark
 //! and once light). The test reads the
@@ -155,6 +157,69 @@ fn audit_log_text() -> String {
     out
 }
 
+/// The Agents ids of the window and of the background session service.
+const AGENTS: [&str; 2] = ["io.zerkersec.agents-ui", "io.zerkersec.agents"];
+/// The plugins whose cards must read "Running".
+const RUNNING: [&str; 2] = [AUDIT, "io.zerkersec.layouts"];
+
+/// Opens the settings window's Plugins page and reads the cards: whether
+/// one card holds both Agents ids (the window half's card, its About
+/// naming the other, and no card of the other's own), and whether the
+/// Audit Log and Layouts cards read "Running" within the patient wait
+/// (with what they read when not). Closes the window again.
+async fn settings_cards(shell: &Rc<Shell>) -> (bool, String) {
+    use super::super::settings_ui::find_named;
+    let Some(app) = shell.app() else {
+        return (false, "no app".into());
+    };
+    app.open_settings(shell);
+    let opened = wait(patient(5), || app.settings.borrow().is_some()).await;
+    let Some(w) = app.settings.borrow().as_ref().map(|s| s.window.clone()) else {
+        return (false, format!("settings did not open ({opened})"));
+    };
+    wait(patient(3), || w.is_mapped()).await;
+    if let Some(s) = app.settings.borrow().as_ref() {
+        s.select_page("plugins");
+    }
+    let state = |id: &str| {
+        find_named(w.upcast_ref(), &format!("plugin:{id}"))
+            .and_then(|c| find_named(&c, "plugin-state"))
+            .and_then(|l| l.downcast::<gtk4::Label>().ok())
+            .map(|l| l.text().to_string())
+            .unwrap_or_default()
+    };
+    let running = wait(patient(10), || {
+        RUNNING.iter().all(|id| state(id) == "Running")
+    })
+    .await;
+    let read: Vec<String> = RUNNING
+        .iter()
+        .map(|id| format!("{id}={:?}", state(id)))
+        .collect();
+    let card = find_named(w.upcast_ref(), &format!("plugin:{}", AGENTS[0]));
+    if let Some(x) = card
+        .as_ref()
+        .and_then(|c| find_named(c, &format!("about:{}", AGENTS[0])))
+        .and_then(|x| x.downcast::<gtk4::Expander>().ok())
+    {
+        x.set_expanded(true);
+    }
+    sleep(200).await;
+    let one_card = card.as_ref().is_some_and(|c| {
+        AGENTS
+            .iter()
+            .all(|id| find_named(c, &format!("plugin-id:{id}")).is_some())
+    }) && find_named(w.upcast_ref(), &format!("plugin:{}", AGENTS[1])).is_none();
+    w.close();
+    sleep(300).await;
+    let running = if running {
+        "true".to_owned()
+    } else {
+        format!("false {}", read.join(" "))
+    };
+    (one_card, running)
+}
+
 fn parked(shell: &Rc<Shell>) -> usize {
     shell.with_term(|t, _| t.parked_panes().len()).unwrap_or(0)
 }
@@ -242,7 +307,17 @@ pub(crate) async fn scenario(shell: Rc<Shell>, plan: Plan, lines: Lines) {
     let marker = format!("audit-marker-{}", std::process::id());
     type_line(&shell, &plan, &format!("echo {marker}")).await;
     let logged = wait(patient(20), || audit_log_text().contains(&marker)).await;
-    say(&lines, "audit_logged", logged);
+    // When it did not arrive: was the plugin running then?
+    let diag = if logged {
+        String::new()
+    } else {
+        let state = summaries(&shell)
+            .into_iter()
+            .find(|(id, _)| id == AUDIT)
+            .map(|(_, s)| s);
+        format!(" diag: audit state {state:?}")
+    };
+    say(&lines, "audit_logged", format!("{logged}{diag}"));
     // The indicator stays dark: a bundled plugin reading commands is its
     // declared work. Long enough for the host's report to have arrived.
     sleep(1500).await;
@@ -291,7 +366,16 @@ pub(crate) async fn scenario(shell: Rc<Shell>, plan: Plan, lines: Lines) {
         .copied()
         .filter(|id| !have.iter().any(|(h, _)| h == id))
         .collect();
-    say(&lines, "bundled_listed", format!("{all} {missing:?}"));
+    // In the settings window: one card holds both halves of Agents, and
+    // the Audit Log and Layouts cards say they are running (after a new
+    // build these two once sat at "not running").
+    let (one_card, running) = settings_cards(&shell).await;
+    say(
+        &lines,
+        "bundled_listed",
+        format!("{all} {missing:?} agents_one_card={one_card}"),
+    );
+    say(&lines, "bundled_running", running);
     let mut not_disabled = Vec::new();
     for id in BUNDLED {
         set_enabled(&shell, id, false);

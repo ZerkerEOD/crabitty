@@ -12,8 +12,10 @@
 //! - the plugin file chooser named after the plugin, cancelled;
 //! - the install consent dialog refusing early and plugin-sent input,
 //!   and Enter cancelling;
-//! - the settings window's Plugins page: badge, grants, Revoke, the
-//!   enable switch writing `plugins.disabled`; a plugin's settings in its
+//! - the settings window's Plugins page: badge, permissions (a bundled
+//!   plugin's listed with no Revoke, a stored consent's Revoke), the id
+//!   only in About, the enable switch writing `plugins.disabled` for the
+//!   card and its part; a plugin's settings in its
 //!   card (written to its table, the section staying open), no plugin
 //!   entries in the page list, a search hit's "Show in Plugins", and a
 //!   state change reaching the card in place;
@@ -32,9 +34,9 @@ use crabitty_core::input::{Key, Modifiers, MouseButton, NamedKey};
 use crabitty_core::plugin_ui::PluginPrompt;
 use crabitty_core::plugins::{
     BridgeError, BridgeStart, Contributions, CoreEvent, FieldKind, FormField, Invocation,
-    PanelContent, PanelModel, PanelRow, PluginBridge, PluginRequest, PluginSetting,
-    PluginSettingKind, PluginSettingsPage, PluginState, PluginSummary, StatusSegment, Tone,
-    UiEvent,
+    PanelContent, PanelModel, PanelRow, Permission, PermissionHow, PluginBridge, PluginDetail,
+    PluginRequest, PluginSetting, PluginSettingKind, PluginSettingsPage, PluginState,
+    PluginSummary, StartupBand, StatusSegment, Tone, UiEvent,
 };
 use crabitty_core::{InputEvent, MouseInput, MouseInputKind, TerminalWindow};
 use crabitty_plugin_api::{Capability, Manifest, PluginId, TrustLevel};
@@ -49,6 +51,9 @@ use super::{Lines, Plan, grid, key_event, patient, say, sleep, tool, wait, x11_w
 
 const HOSTS: &str = "dev.example.hosts";
 const AUDIT: &str = "dev.example.audit";
+/// The audit plugin's half in the background session service: a part of
+/// its card.
+const AUDIT_PART: &str = "dev.example.audit-service";
 
 /// A bridge that records what the UI sends it.
 #[derive(Clone, Default)]
@@ -124,6 +129,35 @@ fn summary(id: &str, name: &str, untrusted: bool, active: bool) -> PluginSummary
         state: PluginState::Active,
         high_risk_active: active,
         high_risk_capability: None,
+    }
+}
+
+/// What the host publishes beside a summary: where it runs, the card it
+/// is a part of, its permissions.
+fn detail(
+    id: &str,
+    part_of: Option<&str>,
+    gui: bool,
+    permissions: &[(&str, PermissionHow)],
+) -> PluginDetail {
+    PluginDetail {
+        id: id.into(),
+        part_of: part_of.map(str::to_owned),
+        gui,
+        daemon: !gui,
+        starts: Vec::new(),
+        at_startup: StartupBand::NotAtStartup,
+        ran_this_session: false,
+        startup_pending: false,
+        permissions: permissions
+            .iter()
+            .map(|(c, how)| Permission {
+                capability: (*c).into(),
+                how: *how,
+                revocable: matches!(how, PermissionHow::Stored { .. }),
+            })
+            .collect(),
+        problems: Vec::new(),
     }
 }
 
@@ -504,6 +538,36 @@ pub(crate) async fn plugins_scenario(shell: Rc<Shell>, plan: Plan, lines: Lines)
         c.plugins = vec![
             summary(HOSTS, "Hosts", true, false),
             summary(AUDIT, "Audit Log", false, false),
+            PluginSummary {
+                state: PluginState::Unavailable("runs only in session daemons".into()),
+                ..summary(AUDIT_PART, "Audit Log", false, false)
+            },
+        ];
+        let stored = PermissionHow::Stored {
+            at_ms: Some(1_794_821_400_000),
+        };
+        c.details = vec![
+            detail(
+                HOSTS,
+                None,
+                true,
+                &[("scrollback.read", stored), ("ui.status", stored)],
+            ),
+            detail(
+                AUDIT,
+                None,
+                true,
+                &[
+                    ("terminal.commands", PermissionHow::Bundled),
+                    ("ui.status", PermissionHow::Bundled),
+                ],
+            ),
+            detail(
+                AUDIT_PART,
+                Some(AUDIT),
+                false,
+                &[("terminal.commands", PermissionHow::Bundled)],
+            ),
         ];
     });
     app.instance
@@ -1213,6 +1277,14 @@ pub(crate) async fn plugins_scenario(shell: Rc<Shell>, plan: Plan, lines: Lines)
             .is_some();
         shot(&w, &plan, &lines, "settings_plugins").await;
         plugin_settings(&app, &w, &plan, &lines, &fake).await;
+        let (card_permissions, card_about) = card_sections(&w).await;
+        // Revoke is in the card's Permissions section.
+        if let Some(x) =
+            find(&format!("permissions:{HOSTS}")).and_then(|x| x.downcast::<gtk4::Expander>().ok())
+        {
+            x.set_expanded(true);
+        }
+        sleep(200).await;
         let revoke = find(&format!("revoke:{HOSTS}:scrollback.read"))
             .and_then(|b| b.downcast::<gtk4::Button>().ok());
         if let Some(b) = &revoke {
@@ -1240,6 +1312,15 @@ pub(crate) async fn plugins_scenario(shell: Rc<Shell>, plan: Plan, lines: Lines)
         })
         .await;
         let told = fake.has(&format!("enabled {AUDIT} false"));
+        // The card's switch covers its part: both ids written, both told.
+        let both_written = plan
+            .config
+            .as_ref()
+            .and_then(|p| std::fs::read_to_string(p).ok())
+            .and_then(|t| crabitty_config::parse_str(&t, crabitty_config::Layer::User).ok())
+            .map(|l| l.config.plugins.disabled)
+            .is_some_and(|d| d.iter().any(|x| x == AUDIT) && d.iter().any(|x| x == AUDIT_PART));
+        let covers = both_written && told && fake.has(&format!("enabled {AUDIT_PART} false"));
         sleep(300).await;
         say(
             &lines,
@@ -1247,6 +1328,14 @@ pub(crate) async fn plugins_scenario(shell: Rc<Shell>, plan: Plan, lines: Lines)
             format!(
                 "listed={listed} badge={badge} revoke_button={} revoked={revoked} reloaded={reloaded} disabled_written={written} bridge_told={told}",
                 revoke.is_some()
+            ),
+        );
+        say(
+            &lines,
+            "plugins_card",
+            format!(
+                "card_permissions={card_permissions} card_about={card_about} \
+                 card_switch_covers_parts={covers}"
             ),
         );
         w.close();
@@ -1287,6 +1376,68 @@ pub(crate) async fn plugins_scenario(shell: Rc<Shell>, plan: Plan, lines: Lines)
     sleep(200).await;
     say(&lines, "exiting", "");
     super::type_line(&shell, &plan, "exit").await;
+}
+
+/// The texts of the labels under `w`, leaving out the subtree named
+/// `skip`.
+fn label_texts(w: &gtk4::Widget, skip: &str, out: &mut Vec<String>) {
+    if w.widget_name() == skip {
+        return;
+    }
+    if let Some(l) = w.downcast_ref::<gtk4::Label>() {
+        out.push(l.text().to_string());
+    }
+    let mut child = w.first_child();
+    while let Some(c) = child {
+        label_texts(&c, skip, out);
+        child = c.next_sibling();
+    }
+}
+
+/// The audit card's Permissions (a bundled plugin's, listed, with no
+/// Revoke) and About (the only place its id is shown).
+async fn card_sections(w: &gtk4::Window) -> (bool, bool) {
+    use super::super::settings_ui::find_named;
+    let find = |name: &str| find_named(w.upcast_ref(), name);
+    let Some(card) = find(&format!("plugin:{AUDIT}")) else {
+        return (false, false);
+    };
+    for key in ["permissions", "about"] {
+        if let Some(x) = find_named(&card, &format!("{key}:{AUDIT}"))
+            .and_then(|x| x.downcast::<gtk4::Expander>().ok())
+        {
+            x.set_expanded(true);
+        }
+    }
+    sleep(200).await;
+    let mut texts = Vec::new();
+    label_texts(&card, "", &mut texts);
+    let comes = format!("Comes with {}", crabitty_brand::PRODUCT_NAME);
+    // The two halves both read commands: that permission is listed once,
+    // beside the one only the window half holds.
+    let commands = crabitty_plugin_ui::wording::describe(&Capability::TerminalCommands);
+    let listed = texts.iter().filter(|t| **t == commands).count() == 1
+        && texts.iter().filter(|t| **t == comes).count() == 2;
+    let no_revoke = [AUDIT, AUDIT_PART].iter().all(|id| {
+        ["terminal.commands", "ui.status"]
+            .iter()
+            .all(|code| find_named(&card, &format!("revoke:{id}:{code}")).is_none())
+    });
+    let mut outside = Vec::new();
+    label_texts(&card, &format!("about:{AUDIT}"), &mut outside);
+    let in_about = find_named(&card, &format!("plugin-id:{AUDIT}"))
+        .and_then(|l| l.downcast::<gtk4::Label>().ok())
+        .is_some_and(|l| l.text() == AUDIT)
+        && find_named(&card, &format!("plugin-id:{AUDIT_PART}")).is_some();
+    let only_there = !outside.iter().any(|t| t.contains("dev.example."));
+    for key in ["permissions", "about"] {
+        if let Some(x) = find_named(&card, &format!("{key}:{AUDIT}"))
+            .and_then(|x| x.downcast::<gtk4::Expander>().ok())
+        {
+            x.set_expanded(false);
+        }
+    }
+    (listed && no_revoke, in_about && only_there)
 }
 
 /// A plugin's settings on the Plugins page (shown there and nowhere else),
@@ -1423,7 +1574,13 @@ async fn plugin_settings(
     fake.edit(|c| c.plugins[1].state = PluginState::Failed(why.clone()));
     app.on_wake();
     sleep(200).await;
-    let want = crabitty_core::plugin_ui::state_text(&PluginState::Failed(why));
+    let want = crabitty_core::plugin_ui::activity_text(
+        &PluginSummary {
+            state: PluginState::Failed(why),
+            ..summary(AUDIT, "Audit Log", false, false)
+        },
+        &detail(AUDIT, None, true, &[]),
+    );
     let state = card
         .as_ref()
         .and_then(|c| find_named(c, "plugin-state"))

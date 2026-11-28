@@ -9,8 +9,9 @@
 //!   how they are granted at the plugin's trust level; individually
 //!   confirmed ones unchecked by default) and the first-use dialog.
 //! - [`page`]: the plugins page: one entry per installed plugin with its
-//!   trust badge, state, enable switch, grants (how and when, with
-//!   **Revoke**), problems and the last lines of its log.
+//!   trust, what it is doing, enable switch, permissions (how and when,
+//!   with **Revoke** where a grant can be revoked), problems and the last
+//!   lines of its log; the parts of one plugin merged into one card.
 //! - [`install`]: "Install from file" with the tool's installer path.
 //! - [`admin`]: where the page reads grants and logs and how it revokes
 //!   ([`admin::PluginAdmin`]); a file-backed implementation over
@@ -30,4 +31,4 @@ pub mod wording;
 
 pub use admin::{GrantsFile, MemoryAdmin, PluginAdmin, WithLogs};
 pub use consent::{ConsentGroup, ConsentRow, FirstUse, InstallConsent};
-pub use page::{GrantRow, PluginEntry};
+pub use page::{GrantRow, PermissionRow, PluginCard, PluginEntry};
