@@ -42,6 +42,10 @@ Phase 7 adds the phone:
 [Restoring windows](restore.md) describes how the windows of the last run come back at the next
 start: what comes back, the question at the start, the settings and the two command-line flags.
 
+[The Plugins page](plugins.md) describes the settings window's page of installed plugins: one
+card per plugin, what the line beside its switch means, and where its settings, permissions, log
+and identifier are.
+
 [Layout files](layouts.md) describes the format of a file that lists windows, tabs, panes and
 the programs in them, and the `layout` commands: `layout apply` opens the windows of a file,
 `layout save` writes the open windows as one, and the others list your layouts, check what a

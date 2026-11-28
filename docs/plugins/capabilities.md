@@ -129,7 +129,7 @@ high-risk capabilities are confirmed one by one, and the user can block them ent
 | `process.spawn:`, `agent.sock` (service) | declared | individual | **never** |
 | `terminal.capture` | declared | **never** | **never** |
 
-- **declared**: granted by the declaration itself (listed on the plugin's page).
+- **declared**: granted by the declaration itself (listed in the plugin's card, under Permissions).
 - **install**: listed in the install dialog and granted by its one consent.
 - **individual**: its own unticked checkbox in the install dialog; the user may install without it.
 - **first use**: asked in a dialog the first time the plugin uses it in a session; a "no" holds
@@ -141,8 +141,8 @@ Consequences for authors:
 - Expect any capability marked "individual" or "first use" to be missing. Check `info.granted` (or
   handle `denied`) and degrade: show a status text instead of failing, offer the feature again
   later.
-- The user can revoke any grant at any time from the plugin page; the plugin is restarted with the
-  smaller set and its calls start returning `denied`.
+- The user can revoke a stored grant at any time from the plugin's card; the plugin is restarted
+  with the smaller set and its calls start returning `denied`.
 - An update that asks for new capabilities asks the user again for exactly those; declining keeps
   the old version.
 
