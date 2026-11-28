@@ -808,3 +808,45 @@ fn panes_open_for_plugins_and_events_reach_the_host() {
             .contains(&CoreEvent::PaneClosed(pane))
     );
 }
+
+#[test]
+fn apply_reload_switches_and_configures() {
+    let f: Shared = Arc::new(Mutex::new(Fake::default()));
+    let mut bridge = FakeBridge(f.clone());
+    let mut before = PluginsConfig::default();
+    before.plugins.disabled = vec!["b.off".into(), "a.off".into(), "kept.off".into()];
+    let mut after = PluginsConfig::default();
+    after.plugins.disabled = vec![
+        "kept.off".into(),
+        "z.new".into(),
+        "y.new".into(),
+        "y.new".into(),
+    ];
+    let mut table = crabitty_config::plugin::PluginTable::default();
+    table.0.insert(
+        "mode".into(),
+        crabitty_config::plugin::PluginValue::String("fast".into()),
+    );
+    after.tables.insert(ID.into(), table);
+    crabitty_core::plugins::apply_reload(&mut bridge, &before, &after);
+    {
+        let f = f.lock().unwrap();
+        // Switched on first, then off; each id once, in id order.
+        assert_eq!(
+            f.set_enabled,
+            [
+                ("a.off".to_owned(), true),
+                ("b.off".to_owned(), true),
+                ("y.new".to_owned(), false),
+                ("z.new".to_owned(), false),
+            ]
+        );
+        assert_eq!(f.configured, [after.clone()]);
+        assert!(f.core.is_empty(), "no event: {:?}", f.core);
+    }
+    // The same config again: nothing to switch, the settings handed over.
+    crabitty_core::plugins::apply_reload(&mut bridge, &after, &after);
+    let f = f.lock().unwrap();
+    assert_eq!(f.set_enabled.len(), 4);
+    assert_eq!(f.configured.len(), 2);
+}

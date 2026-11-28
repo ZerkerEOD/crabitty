@@ -224,23 +224,8 @@ impl ProcessState {
         if !running {
             return self.create_and_start(&cfg);
         }
-        let before: HashSet<String> = prev
-            .map(|p| p.plugins.disabled.into_iter().collect())
-            .unwrap_or_default();
-        let now: HashSet<&String> = cfg.plugins.disabled.iter().collect();
-        self.with_plugin_bridge(|b| {
-            for id in &before {
-                if !now.contains(id) {
-                    b.set_enabled(id, true);
-                }
-            }
-            for id in &cfg.plugins.disabled {
-                if !before.contains(id) {
-                    b.set_enabled(id, false);
-                }
-            }
-            b.configure(&cfg);
-        });
+        let before = prev.unwrap_or_default();
+        self.with_plugin_bridge(|b| crate::plugins::apply_reload(b, &before, &cfg));
         None
     }
 

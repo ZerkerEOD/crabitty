@@ -671,6 +671,26 @@ impl PluginsConfig {
     }
 }
 
+/// A reload applied to a running host, the same step in the window
+/// process and in the session daemon: every id that
+/// left `plugins.disabled` is switched on, every id that joined it is
+/// switched off (each once, in id order), then the host gets `after`
+/// ([`PluginBridge::configure`]). Calls exactly these, also when nothing
+/// changed: the caller decides whether a reload changed anything, and
+/// whether a host runs at all (`plugins.enabled`).
+pub fn apply_reload(bridge: &mut dyn PluginBridge, before: &PluginsConfig, after: &PluginsConfig) {
+    use std::collections::BTreeSet;
+    let was: BTreeSet<&str> = before.plugins.disabled.iter().map(String::as_str).collect();
+    let now: BTreeSet<&str> = after.plugins.disabled.iter().map(String::as_str).collect();
+    for id in was.difference(&now) {
+        bridge.set_enabled(id, true);
+    }
+    for id in now.difference(&was) {
+        bridge.set_enabled(id, false);
+    }
+    bridge.configure(after);
+}
+
 /// Creates the plugin host. The GUI executable installs one with
 /// [`set_bridge_factory`] before its first window; the core calls it after
 /// the first frame was presented, only when `plugins.enabled` is true, so
