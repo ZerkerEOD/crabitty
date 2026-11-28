@@ -532,8 +532,13 @@ pub struct Contributions {
     pub profiles: Vec<ProfileContribution>,
     /// One summary per installed plugin (the plugin page and the palette).
     pub plugins: Vec<PluginSummary>,
-    /// Settings pages: one per enabled plugin that declares `[[settings]]`
-    /// (spec 9.5), from the manifest index, before activation.
+    /// One detail per installed plugin, in the order of `plugins`: where
+    /// and when it starts, its permissions and its parts (the plugins
+    /// page).
+    pub details: Vec<PluginDetail>,
+    /// Settings pages: one per installed plugin that declares
+    /// `[[settings]]` (spec 9.5), switched on or off, usable in this
+    /// process or not, from the manifest index, before activation.
     pub settings: Vec<PluginSettingsPage>,
     /// URI schemes enabled plugins registered with `onUri:<scheme>`
     /// (lowercase, without the built-in `http`, `https`, `mailto`, `file`,
@@ -821,6 +826,111 @@ pub struct PluginSummary {
     /// The high-risk capability used last while `high_risk_active`
     /// (`scrollback.read`, ...): the indicator names it.
     pub high_risk_capability: Option<String>,
+}
+
+/// What the plugins page says about one installed plugin beside its
+/// [`PluginSummary`]: its parts, where it may run, what starts it and the
+/// permissions it holds. Built by the host from the manifest, the trust
+/// level, the computed grants and the lifecycle.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PluginDetail {
+    /// Id.
+    pub id: String,
+    /// The plugin this one is a part of (its card holds this one): set
+    /// only when that plugin is installed with the same trust level and
+    /// is not itself a part.
+    pub part_of: Option<String>,
+    /// Its manifest lets it run in the window's plugin host.
+    pub gui: bool,
+    /// Its manifest lets it run in the background session service.
+    pub daemon: bool,
+    /// What starts it besides start-up, without duplicates, in manifest
+    /// order.
+    pub starts: Vec<StartWhen>,
+    /// Whether, and in which band, it starts at start-up.
+    pub at_startup: StartupBand,
+    /// An instance of it finished starting in this process.
+    pub ran_this_session: bool,
+    /// It starts at start-up and its band has not started yet (or it is
+    /// stopping and starts again when it has stopped).
+    pub startup_pending: bool,
+    /// The permissions it holds or is asked for, in manifest order.
+    pub permissions: Vec<Permission>,
+    /// Problems the host found with it, as sentences.
+    pub problems: Vec<String>,
+}
+
+/// One thing that starts a plugin (an activation event other than
+/// start-up), with nothing a plugin wrote that would be shown except a
+/// link scheme.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum StartWhen {
+    /// One of its commands is used.
+    Command,
+    /// One of its windows or views is opened.
+    View,
+    /// A link of this scheme is opened (lowercase).
+    Uri(String),
+    /// A terminal event of this kind: `commands`, `panes` or `bell`.
+    Event(String),
+    /// An event of the event bus it listens for.
+    BusEvent,
+    /// A notification is sent through one of its channel kinds.
+    NotifyKind,
+    /// A program it works with calls one of its hooks.
+    Hook,
+    /// Another part of it opens one of its channels.
+    Channel,
+    /// A session starts or is attached.
+    Session,
+}
+
+/// Whether, and when, a plugin starts at start-up.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum StartupBand {
+    /// It does not start at start-up.
+    #[default]
+    NotAtStartup,
+    /// Right after the first frame.
+    FirstFrame,
+    /// When the window has been idle for a moment after start.
+    Idle,
+    /// Only on its other events (`on-demand`).
+    OnDemand,
+}
+
+/// One permission of a plugin, as the plugins page lists it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Permission {
+    /// The capability as the manifest writes it. The page turns it into
+    /// a sentence with its own wording and shows the code only in a
+    /// tooltip.
+    pub capability: String,
+    /// How it was given.
+    pub how: PermissionHow,
+    /// It can be revoked on the page.
+    pub revocable: bool,
+}
+
+/// How a plugin came to hold a permission.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PermissionHow {
+    /// A bundled plugin's declaration.
+    Bundled,
+    /// Its declaration (low risk) at another trust level.
+    Declared,
+    /// The person's consent, stored; when, in milliseconds since the Unix
+    /// epoch, if known.
+    Stored {
+        /// When.
+        at_ms: Option<u64>,
+    },
+    /// It is asked the first time it is used in a session.
+    AsksFirst,
+    /// Asked and allowed this session.
+    AllowedThisSession,
+    /// Asked and refused this session.
+    RefusedThisSession,
 }
 
 /// Something the terminal did, for plugin events and activation.

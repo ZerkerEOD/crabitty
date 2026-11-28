@@ -7,6 +7,7 @@ kind = "service"
 # The session daemon side (remote-sessions spec 17.1): no user interface of
 # its own; the GUI part is io.zerkersec.agents-ui, over the `agents` channel.
 hosts = ["daemon"]
+part_of = "io.zerkersec.agents-ui"
 description = "Sees and steers coding-agent sessions (Claude Code, Codex) running in session panes: status, transcripts, permission requests answered from a watching client."
 publisher = "Crabitty"
 license = "Apache-2.0"

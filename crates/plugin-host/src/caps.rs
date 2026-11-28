@@ -10,6 +10,7 @@
 use std::collections::BTreeSet;
 use std::sync::Mutex;
 
+use crabitty_core::plugins::{Permission, PermissionHow};
 use crabitty_plugin_api::{Capability, GrantMode, Manifest, TrustLevel};
 
 /// The outcome of a check.
@@ -33,6 +34,11 @@ pub struct GrantSet {
     first_use: Vec<Capability>,
     /// First-use answers this session: `true` = allowed.
     session: Mutex<Vec<(Capability, bool)>>,
+    /// Every declared capability with its grant mode, in manifest order
+    /// (the plugins page).
+    declared: Vec<(Capability, GrantMode)>,
+    /// When the stored consents were given, seconds since the epoch.
+    stored_at: Vec<(Capability, u64)>,
 }
 
 impl GrantSet {
@@ -41,8 +47,11 @@ impl GrantSet {
     pub fn compute(manifest: &Manifest, trust: TrustLevel, stored: &[Capability]) -> Self {
         let mut granted = Vec::new();
         let mut first_use = Vec::new();
+        let mut declared = Vec::new();
         for cap in &manifest.capabilities {
-            match cap.grant(trust, manifest.kind) {
+            let mode = cap.grant(trust, manifest.kind);
+            declared.push((cap.clone(), mode));
+            match mode {
                 GrantMode::Declared => granted.push(cap.clone()),
                 GrantMode::Install | GrantMode::Individual => {
                     if stored.contains(cap) {
@@ -57,7 +66,73 @@ impl GrantSet {
             granted,
             first_use,
             session: Mutex::new(Vec::new()),
+            declared,
+            stored_at: Vec::new(),
         }
+    }
+
+    /// [`Self::compute`] with the time of each stored consent (seconds
+    /// since the epoch, from `grants.toml`), which the plugins page shows.
+    pub fn compute_with_times(
+        manifest: &Manifest,
+        trust: TrustLevel,
+        stored: &[(Capability, u64)],
+    ) -> Self {
+        let caps: Vec<Capability> = stored.iter().map(|(c, _)| c.clone()).collect();
+        let mut me = Self::compute(manifest, trust, &caps);
+        me.stored_at = stored.to_vec();
+        me
+    }
+
+    /// This session's first-use answers (`true` = allowed), in the order
+    /// they were given.
+    pub fn first_use_answers(&self) -> Vec<(Capability, bool)> {
+        self.session
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+
+    /// The permissions as the plugins page lists them: each declared
+    /// capability the plugin holds or is asked for at first use, in
+    /// manifest order, with how it was given (`trust` tells a bundled
+    /// plugin's declaration from a low-risk one). A capability that is
+    /// not granted (no consent stored, or never at this trust level) is
+    /// left out.
+    pub fn permissions(&self, trust: TrustLevel) -> Vec<Permission> {
+        let answers = self.first_use_answers();
+        let mut out = Vec::new();
+        for (cap, mode) in &self.declared {
+            let how = match mode {
+                GrantMode::Declared if trust == TrustLevel::Bundled => PermissionHow::Bundled,
+                GrantMode::Declared => PermissionHow::Declared,
+                GrantMode::Install | GrantMode::Individual => {
+                    if !self.granted.contains(cap) {
+                        continue;
+                    }
+                    let at_ms = self
+                        .stored_at
+                        .iter()
+                        .find(|(c, _)| c == cap)
+                        .map(|(_, at)| *at)
+                        .filter(|at| *at > 0)
+                        .map(|at| at.saturating_mul(1000));
+                    PermissionHow::Stored { at_ms }
+                }
+                GrantMode::FirstUse => match answers.iter().find(|(c, _)| c == cap) {
+                    None => PermissionHow::AsksFirst,
+                    Some((_, true)) => PermissionHow::AllowedThisSession,
+                    Some((_, false)) => PermissionHow::RefusedThisSession,
+                },
+                GrantMode::Never => continue,
+            };
+            out.push(Permission {
+                capability: cap.to_string(),
+                revocable: matches!(how, PermissionHow::Stored { .. }),
+                how,
+            });
+        }
+        out
     }
 
     /// Everything granted up front (the `activation.granted` list).
@@ -340,6 +415,77 @@ mod tests {
             let g = GrantSet::compute(&new, trust, &new.capabilities);
             assert_eq!(g.check(&Capability::ScrollbackRead), Check::Granted);
         }
+    }
+
+    #[test]
+    fn bundled_capabilities_are_listed_as_coming_with_the_app() {
+        let m = manifest(
+            &["ui.status", "scrollback.read", "clipboard.read"],
+            "component",
+        );
+        let g = GrantSet::compute(&m, TrustLevel::Bundled, &[]);
+        let p = g.permissions(TrustLevel::Bundled);
+        let codes: Vec<&str> = p.iter().map(|p| p.capability.as_str()).collect();
+        assert_eq!(codes, ["ui.status", "scrollback.read", "clipboard.read"]);
+        for x in &p {
+            assert_eq!(x.how, PermissionHow::Bundled, "{}", x.capability);
+            assert!(!x.revocable, "a declaration comes back with the plugin");
+        }
+        // At another trust level even a low-risk one needs the install
+        // consent: without it, nothing is listed.
+        let g = GrantSet::compute(
+            &manifest(&["ui.status"], "component"),
+            TrustLevel::Trusted,
+            &[],
+        );
+        assert!(g.permissions(TrustLevel::Trusted).is_empty());
+        // Stored consent: revocable, with its time; missing consent: not listed.
+        let m = manifest(
+            &["ui.notify", "terminal.info", "scrollback.read"],
+            "component",
+        );
+        let g = GrantSet::compute_with_times(
+            &m,
+            TrustLevel::Unsigned,
+            &[
+                (Capability::UiNotify, 1_794_821_400),
+                (Capability::TerminalInfo, 0),
+            ],
+        );
+        let p = g.permissions(TrustLevel::Unsigned);
+        assert_eq!(p.len(), 2, "{p:?}");
+        assert_eq!(
+            p[0].how,
+            PermissionHow::Stored {
+                at_ms: Some(1_794_821_400_000)
+            }
+        );
+        assert!(p[0].revocable);
+        assert_eq!(
+            p[1].how,
+            PermissionHow::Stored { at_ms: None },
+            "time unknown"
+        );
+    }
+
+    #[test]
+    fn first_use_answers_are_listed() {
+        let m = manifest(&["clipboard.read", "ui.notify"], "component");
+        let g = GrantSet::compute(&m, TrustLevel::Signed, &[]);
+        assert!(g.first_use_answers().is_empty());
+        let how = |g: &GrantSet| {
+            g.permissions(TrustLevel::Signed)
+                .into_iter()
+                .find(|p| p.capability == "clipboard.read")
+                .map(|p| (p.how, p.revocable))
+        };
+        assert_eq!(how(&g), Some((PermissionHow::AsksFirst, false)));
+        g.answer(&Capability::ClipboardRead, true);
+        assert_eq!(g.first_use_answers(), [(Capability::ClipboardRead, true)]);
+        assert_eq!(how(&g), Some((PermissionHow::AllowedThisSession, false)));
+        g.answer(&Capability::ClipboardRead, false);
+        assert_eq!(g.first_use_answers(), [(Capability::ClipboardRead, false)]);
+        assert_eq!(how(&g), Some((PermissionHow::RefusedThisSession, false)));
     }
 
     #[test]

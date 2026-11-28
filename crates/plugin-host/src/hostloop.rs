@@ -23,8 +23,8 @@ use crabitty_core::events::{CommandEvent, CommandLog};
 use crabitty_core::layout::{PaneId, WindowId};
 use crabitty_core::plugins::{
     BusEvent, ChannelOpen, CommandStart, Contributions, CoreEvent, HookReplier, HookRequest,
-    Invocation, MenuContribution, MenuPlace, OutputSink, PluginRequest, PluginState, PluginSummary,
-    ProfileContribution, StatusSegment, Tone, UiEvent,
+    Invocation, MenuContribution, MenuPlace, OutputSink, PluginDetail, PluginRequest, PluginState,
+    PluginSummary, ProfileContribution, StartWhen, StartupBand, StatusSegment, Tone, UiEvent,
 };
 use crabitty_plugin_api::index::{
     CachedEntry, CachedProfile, FileStamp, IndexEntry, ManifestIndex,
@@ -382,9 +382,9 @@ struct Slot {
 }
 
 impl Slot {
-    fn new(entry: IndexEntry, stored: &[Capability]) -> Self {
+    fn new(entry: IndexEntry, stored: &[(Capability, u64)]) -> Self {
         let manifest = Arc::new(entry.manifest.clone());
-        let grants = Arc::new(GrantSet::compute(&manifest, entry.trust, stored));
+        let grants = Arc::new(GrantSet::compute_with_times(&manifest, entry.trust, stored));
         Self {
             manifest,
             grants,
@@ -508,6 +508,8 @@ pub struct HostLoop {
     idle_band_at: Option<Instant>,
     /// The `idle` band has been started.
     idle_band_done: bool,
+    /// `start` has activated the first bands (critical, post-first-frame).
+    first_band_done: bool,
     /// The core reported the UI idle.
     ui_idle: bool,
     next_unload_check: Instant,
@@ -525,12 +527,15 @@ pub struct HostLoop {
     pub(crate) remote: remote_loop::LoopRemote,
 }
 
-fn stored_grants(env: &HostEnv, id: &crabitty_plugin_api::PluginId) -> Vec<Capability> {
+/// The stored consents of plugin `id`, with when each was given (seconds
+/// since the epoch).
+fn stored_grants(env: &HostEnv, id: &crabitty_plugin_api::PluginId) -> Vec<(Capability, u64)> {
     let path = env.layout.state.join("plugins").join("grants.toml");
     std::fs::read_to_string(path)
         .ok()
         .and_then(|t| toml::from_str::<crabitty_plugin_package::grants::Grants>(&t).ok())
-        .map(|g| g.of(id))
+        .and_then(|mut g| g.plugin.remove(id))
+        .map(|list| list.into_iter().map(|g| (g.capability, g.at)).collect())
         .unwrap_or_default()
 }
 
@@ -561,6 +566,7 @@ impl HostLoop {
             timer_seq: 0,
             idle_band_at: None,
             idle_band_done: false,
+            first_band_done: false,
             ui_idle: false,
             next_unload_check: Instant::now() + UNLOAD_CHECK,
             next_stamp_check: Instant::now() + stamp_check(cfg.env.mode),
@@ -730,6 +736,8 @@ impl HostLoop {
                 Priority::OnDemand => {}
             }
         }
+        self.first_band_done = true;
+        self.dirty = true;
         if idle_band {
             self.idle_band_at = Some(if self.ui_idle {
                 Instant::now()
@@ -1081,13 +1089,17 @@ impl HostLoop {
     }
 
     /// Closes what an instance left open (panels, prompts, timers,
-    /// subscriptions) and forgets the instance.
+    /// subscriptions, status items) and forgets the instance.
     fn teardown(&mut self, id: &str) {
         let Some(i) = self.slot_idx(id) else { return };
         let s = &mut self.slots[i];
         s.worker = None;
         s.busy = 0;
         s.timers_in_flight.clear();
+        // Its items leave the tab bar with it (a stopped, failed or
+        // unloaded plugin shows nothing there).
+        s.status.clear();
+        s.status_pending.clear();
         if let Some(sh) = s.shared.take() {
             *lock(&sh.worker) = None;
             for p in lock(&sh.panels).drain() {
@@ -1720,6 +1732,11 @@ impl HostLoop {
     fn status(&mut self, id: &str, item: String, window: Option<u64>, status: Option<StatusValue>) {
         let now = Instant::now();
         let Some(s) = self.slot(id) else { return };
+        // An instance that has been torn down keeps its generation until
+        // the next one starts: what it sent after its end is dropped.
+        if s.shared.is_none() {
+            return;
+        }
         let lim = s
             .status_limit
             .entry(item.clone())
@@ -1868,7 +1885,7 @@ impl HostLoop {
         let mut restart = Vec::new();
         for s in &mut self.slots {
             let stored = stored_grants(&self.env, &s.manifest.id);
-            let fresh = GrantSet::compute(&s.manifest, s.entry.trust, &stored);
+            let fresh = GrantSet::compute_with_times(&s.manifest, s.entry.trust, &stored);
             if fresh.granted() != s.grants.granted() {
                 s.grants = Arc::new(fresh);
                 if matches!(s.state, SlotState::Active | SlotState::Activating) {
@@ -1951,7 +1968,39 @@ impl HostLoop {
             return Err("bundled plugins cannot be replaced in developer mode".into());
         }
         let stamps = dev_stamps(&dir, &entry.manifest);
-        self.deactivate(&id, AfterStop::Nothing);
+        self.install_dev(dir, stamps, entry);
+        Ok(id)
+    }
+
+    /// Puts a development copy in place of its plugin. A slot whose
+    /// instance is starting, running or stopping is replaced as
+    /// [`Self::reconcile`] does ([`Self::replace_running`]), so that
+    /// instance is torn down when it reports its end and the copy starts
+    /// only then; an idle or missing slot is replaced at once.
+    fn install_dev(&mut self, dir: PathBuf, stamps: (FileStamp, FileStamp), entry: IndexEntry) {
+        let id = entry.manifest.id.to_string();
+        let startup = entry
+            .manifest
+            .activation
+            .contains(&ActivationEvent::StartupFinished);
+        let running = self
+            .slot_idx(&id)
+            .filter(|&i| self.slots[i].state != SlotState::Idle);
+        if let Some(i) = running {
+            self.replace_running(i, entry);
+            let s = &mut self.slots[i];
+            s.dev = Some((dir, stamps.0, stamps.1));
+            s.log
+                .host("loaded from a development directory (unsigned, dev)");
+            self.check_availability();
+            if let Some(s) = self.slot(&id)
+                && startup
+                && s.usable()
+            {
+                s.after_stop = AfterStop::Reactivate("onStartupFinished".into());
+            }
+            return;
+        }
         self.add_entry(entry);
         if let Some(s) = self.slot(&id) {
             s.dev = Some((dir, stamps.0, stamps.1));
@@ -1959,14 +2008,9 @@ impl HostLoop {
                 .host("loaded from a development directory (unsigned, dev)");
         }
         self.check_availability();
-        if let Some(s) = self.slot(&id)
-            && s.manifest
-                .activation
-                .contains(&ActivationEvent::StartupFinished)
-        {
+        if startup {
             self.activate(&id, "onStartupFinished".into(), None);
         }
-        Ok(id)
     }
 
     /// Builds and publishes the contributions.
@@ -1993,6 +2037,13 @@ impl HostLoop {
                     .then(|| s.high_risk_cap.clone())
                     .flatten(),
             });
+            c.details.push(self.detail(s));
+            // Settings of every installed plugin, switched on or not, and
+            // whether it runs in this host or not (the plugins page).
+            if !s.manifest.settings.is_empty() {
+                c.settings
+                    .push(crate::activation::settings_page(&s.manifest));
+            }
             if !s.usable() {
                 continue;
             }
@@ -2074,10 +2125,6 @@ impl HostLoop {
                     }
                 }
             }
-            if !s.manifest.settings.is_empty() {
-                c.settings
-                    .push(crate::activation::settings_page(&s.manifest));
-            }
             for p in &s.entry.profiles {
                 c.profiles.push(ProfileContribution {
                     id: format!("{id}/{}", p.name),
@@ -2093,6 +2140,90 @@ impl HostLoop {
         *lock(&self.contributions) = Arc::new(c);
         self.publish_manifests();
         self.env.requests.push(PluginRequest::ContributionsChanged);
+    }
+
+    /// What the plugins page says about slot `s` besides its summary.
+    fn detail(&self, s: &Slot) -> PluginDetail {
+        let m = &s.manifest;
+        let mut problems = Vec::new();
+        let part_of = m.part_of.as_ref().and_then(|named| {
+            let Some(whole) = self.slots.iter().find(|o| o.manifest.id == *named) else {
+                problems.push("Says it belongs to another plugin that is not installed.".into());
+                return None;
+            };
+            let name = crabitty_core::plugin_ui::sanitize_line(
+                &whole.manifest.name,
+                crabitty_core::plugin_ui::limits::NAME,
+            );
+            if whole.entry.trust != s.entry.trust {
+                problems.push(format!(
+                    "Says it belongs to {name}, which is not installed with the same trust."
+                ));
+                None
+            } else if whole.manifest.part_of.is_some() {
+                problems.push(format!(
+                    "Says it belongs to {name}, which is itself part of another plugin."
+                ));
+                None
+            } else {
+                Some(named.to_string())
+            }
+        });
+        let mut starts: Vec<StartWhen> = Vec::new();
+        for a in &m.activation {
+            let w = match a {
+                ActivationEvent::StartupFinished => continue,
+                ActivationEvent::Command(_) => StartWhen::Command,
+                ActivationEvent::View(_) => StartWhen::View,
+                ActivationEvent::Uri(scheme) => StartWhen::Uri(scheme.to_ascii_lowercase()),
+                ActivationEvent::Event(kind) => StartWhen::Event(kind.clone()),
+                ActivationEvent::BusEvent(_) => StartWhen::BusEvent,
+                ActivationEvent::NotifyKind(_) => StartWhen::NotifyKind,
+                ActivationEvent::Hook(_) => StartWhen::Hook,
+                ActivationEvent::Channel(_) => StartWhen::Channel,
+                ActivationEvent::Session => StartWhen::Session,
+            };
+            if !starts.contains(&w) {
+                starts.push(w);
+            }
+        }
+        let at_startup = if !m.activation.contains(&ActivationEvent::StartupFinished) {
+            StartupBand::NotAtStartup
+        } else {
+            match m.priority {
+                Priority::Critical | Priority::PostFirstFrame => StartupBand::FirstFrame,
+                Priority::Idle => StartupBand::Idle,
+                Priority::OnDemand => StartupBand::OnDemand,
+            }
+        };
+        let ran_this_session = s.lifecycle.last_used.is_some();
+        let startup_pending = s.usable()
+            && s.failed.is_none()
+            && !s.lifecycle.suspended
+            && match s.state {
+                SlotState::Idle => {
+                    !ran_this_session
+                        && match at_startup {
+                            StartupBand::FirstFrame => !self.first_band_done,
+                            StartupBand::Idle => !self.idle_band_done,
+                            StartupBand::NotAtStartup | StartupBand::OnDemand => false,
+                        }
+                }
+                SlotState::Stopping => matches!(s.after_stop, AfterStop::Reactivate(_)),
+                SlotState::Activating | SlotState::Active => false,
+            };
+        PluginDetail {
+            id: s.id().to_owned(),
+            part_of,
+            gui: m.runs_in(HostKind::Gui),
+            daemon: m.runs_in(HostKind::Daemon),
+            starts,
+            at_startup,
+            ran_this_session,
+            startup_pending,
+            permissions: s.grants.permissions(s.entry.trust),
+            problems,
+        }
     }
 
     fn flush_dirty(&mut self) {
@@ -2151,6 +2282,7 @@ impl HostLoop {
         if self.idle_band_at.is_some_and(|t| t <= now) {
             self.idle_band_at = None;
             self.idle_band_done = true;
+            self.dirty = true;
             let ids: Vec<String> = self
                 .slots
                 .iter()
@@ -2950,6 +3082,246 @@ mod generation_tests {
         assert!(s.saved_state.is_none(), "no state crosses versions");
         assert!(s.shared.is_none() && s.worker.is_none());
         assert_eq!(s.summary_state(), PluginState::Disabled);
+    }
+
+    /// An installed plugin `id` at `trust`; `top` and `tables` are more
+    /// manifest text before and after `[entry]`.
+    fn entry(id: &str, trust: TrustLevel, top: &str, tables: &str) -> IndexEntry {
+        let text = format!(
+            "manifest = 1\nid = \"{id}\"\nname = \"N {id}\"\nversion = \"1.0.0\"\n\
+             api = \"1.0.0-draft.1\"\nkind = \"component\"\n{top}\n\
+             [entry]\ncomponent = \"x.wasm\"\n{tables}"
+        );
+        IndexEntry {
+            manifest: Manifest::parse(text.as_bytes()).unwrap(),
+            trust,
+            enabled: true,
+            dir: "/nonexistent/plugin".into(),
+            manifest_stamp: FileStamp::default(),
+            entry_sha256: [0; 32],
+            palette: Vec::new(),
+            profiles: Vec::new(),
+        }
+    }
+
+    fn published(h: &mut HostLoop) -> Arc<Contributions> {
+        h.publish();
+        lock(&h.contributions).clone()
+    }
+
+    fn detail_of<'a>(c: &'a Contributions, id: &str) -> &'a PluginDetail {
+        c.details.iter().find(|d| d.id == id).expect(id)
+    }
+
+    /// A part is a part only of a plugin installed at its own trust level;
+    /// otherwise it stands alone and says why.
+    #[test]
+    fn a_part_of_another_trust_is_not_a_part() {
+        let (mut h, _worker, _sh) = host(Arc::new(Panes::default()));
+        h.config.allow_untrusted = true;
+        h.add_entry(entry("dev.example.whole", TrustLevel::Bundled, "", ""));
+        let part = "part_of = \"dev.example.whole\"";
+        h.add_entry(entry("dev.example.same", TrustLevel::Bundled, part, ""));
+        h.add_entry(entry("dev.example.other", TrustLevel::Unsigned, part, ""));
+        h.add_entry(entry(
+            "dev.example.lost",
+            TrustLevel::Bundled,
+            "part_of = \"dev.example.gone\"",
+            "",
+        ));
+        h.check_availability();
+        let c = published(&mut h);
+        assert_eq!(c.details.len(), c.plugins.len());
+        let same = detail_of(&c, "dev.example.same");
+        assert_eq!(same.part_of.as_deref(), Some("dev.example.whole"));
+        assert!(same.problems.is_empty());
+        let other = detail_of(&c, "dev.example.other");
+        assert_eq!(other.part_of, None);
+        assert_eq!(
+            other.problems,
+            ["Says it belongs to N dev.example.whole, which is not installed with the same trust."]
+        );
+        let lost = detail_of(&c, "dev.example.lost");
+        assert_eq!(lost.part_of, None);
+        assert_eq!(
+            lost.problems,
+            ["Says it belongs to another plugin that is not installed."]
+        );
+        assert_eq!(detail_of(&c, "dev.example.whole").part_of, None);
+    }
+
+    /// Parts do not nest: a part of a part stands alone.
+    #[test]
+    fn a_part_of_a_part_is_not_a_part() {
+        let (mut h, _worker, _sh) = host(Arc::new(Panes::default()));
+        h.add_entry(entry("dev.example.whole", TrustLevel::Bundled, "", ""));
+        h.add_entry(entry(
+            "dev.example.middle",
+            TrustLevel::Bundled,
+            "part_of = \"dev.example.whole\"",
+            "",
+        ));
+        h.add_entry(entry(
+            "dev.example.leaf",
+            TrustLevel::Bundled,
+            "part_of = \"dev.example.middle\"",
+            "",
+        ));
+        h.check_availability();
+        let c = published(&mut h);
+        assert_eq!(
+            detail_of(&c, "dev.example.middle").part_of.as_deref(),
+            Some("dev.example.whole")
+        );
+        let leaf = detail_of(&c, "dev.example.leaf");
+        assert_eq!(leaf.part_of, None);
+        assert_eq!(
+            leaf.problems,
+            ["Says it belongs to N dev.example.middle, which is itself part of another plugin."]
+        );
+    }
+
+    /// Every installed plugin publishes its settings and its details,
+    /// whether it is switched off or runs only in the session daemon.
+    #[test]
+    fn every_installed_plugin_publishes_its_settings_and_details() {
+        let (mut h, _worker, _sh) = host(Arc::new(Panes::default()));
+        let setting = "[[settings]]\nkey = \"k\"\ntype = \"bool\"\ndefault = \"true\"\n\
+                       title = \"K\"\n";
+        h.add_entry(entry(
+            "dev.example.daemon",
+            TrustLevel::Bundled,
+            "hosts = [\"daemon\"]\nactivation = [\"onSession\", \"onHook:x\"]\n\
+             capabilities = [\"terminal.info\"]\n",
+            &format!("{setting}[[hook]]\nname = \"x\"\n"),
+        ));
+        h.config.disabled = vec!["dev.example.off".into()];
+        h.add_entry(entry(
+            "dev.example.off",
+            TrustLevel::Bundled,
+            "activation = [\"onStartupFinished\", \"onCommand:go\", \"onCommand:go\"]\n\
+             priority = \"idle\"\n",
+            &format!("{setting}[[actions]]\nname = \"go\"\ntitle = \"Go\"\n"),
+        ));
+        h.add_entry(entry(
+            "dev.example.both",
+            TrustLevel::Bundled,
+            "hosts = [\"gui\", \"daemon\"]\nactivation = [\"onStartupFinished\"]\n\
+             priority = \"post-first-frame\"\n",
+            "",
+        ));
+        h.check_availability();
+        let c = published(&mut h);
+        let mut with_settings: Vec<&str> = c.settings.iter().map(|p| p.plugin.as_str()).collect();
+        with_settings.sort_unstable();
+        assert_eq!(with_settings, ["dev.example.daemon", "dev.example.off"]);
+        let daemon = detail_of(&c, "dev.example.daemon");
+        assert!(!daemon.gui && daemon.daemon);
+        assert_eq!(daemon.starts, [StartWhen::Session, StartWhen::Hook]);
+        assert_eq!(daemon.at_startup, StartupBand::NotAtStartup);
+        assert_eq!(daemon.permissions.len(), 1);
+        assert_eq!(daemon.permissions[0].capability, "terminal.info");
+        assert_eq!(
+            daemon.permissions[0].how,
+            crabitty_core::plugins::PermissionHow::Bundled
+        );
+        let off = detail_of(&c, "dev.example.off");
+        assert_eq!(off.starts, [StartWhen::Command], "duplicates dropped");
+        assert_eq!(off.at_startup, StartupBand::Idle);
+        assert!(!off.startup_pending, "switched off: nothing starts");
+        // Before `start` ran its first bands, a first-frame plugin starts in
+        // a moment; after, it does not wait for that any more.
+        let both = detail_of(&c, "dev.example.both");
+        assert!(both.gui && both.daemon);
+        assert_eq!(both.at_startup, StartupBand::FirstFrame);
+        assert!(both.startup_pending);
+        assert!(!both.ran_this_session);
+        h.first_band_done = true;
+        let c = published(&mut h);
+        assert!(!detail_of(&c, "dev.example.both").startup_pending);
+    }
+
+    /// A plugin that stops, fails or is unloaded takes its status items
+    /// with it, and nothing its ended instance sends puts one back.
+    #[test]
+    fn status_items_go_when_a_plugin_stops() {
+        let (mut h, _worker, _sh) = host(Arc::new(Panes::default()));
+        h.handle(status(CURRENT));
+        assert_eq!(slot(&h).status.len(), 1);
+        let i = h.slot_idx(ID).unwrap();
+        h.slots[i].state = SlotState::Stopping;
+        h.handle(HostMsg::Worker {
+            plugin: ID.into(),
+            generation: CURRENT,
+            event: WorkerEvent::Stopped(None),
+        });
+        assert_eq!(slot(&h).state, SlotState::Idle);
+        assert!(slot(&h).status.is_empty(), "stopped");
+        // A late item of the same instance after its end.
+        h.handle(status(CURRENT));
+        h.flush_status(Instant::now() + Duration::from_secs(5));
+        assert!(slot(&h).status.is_empty(), "after its end");
+        assert!(
+            !published(&mut h).status.iter().any(|s| s.plugin == ID),
+            "nothing in the tab bar"
+        );
+
+        // A failure.
+        let (mut h, _worker, _sh) = host(Arc::new(Panes::default()));
+        h.handle(status(CURRENT));
+        h.handle(HostMsg::Worker {
+            plugin: ID.into(),
+            generation: CURRENT,
+            event: WorkerEvent::Failed(Failure::Trap("boom".into())),
+        });
+        assert!(slot(&h).status.is_empty(), "failed");
+    }
+
+    /// A development copy added over a running plugin waits for the old
+    /// instance to stop; that instance is torn down when it reports, and
+    /// the copy starts then when it starts at start-up.
+    #[test]
+    fn adding_a_development_copy_over_a_running_plugin_waits_for_it_to_stop() {
+        let (mut h, worker, sh) = host(Arc::new(Panes::default()));
+        h.config.allow_untrusted = true;
+        h.handle(status(CURRENT));
+        let base = slot(&h).entry.clone();
+        let copy = |startup: bool| {
+            let mut e = base.clone();
+            e.trust = TrustLevel::Unsigned;
+            e.manifest.version = "1.1.0".parse().unwrap();
+            if startup {
+                e.manifest.activation = vec![ActivationEvent::StartupFinished];
+                e.manifest.priority = Priority::PostFirstFrame;
+            }
+            e
+        };
+        let stamps = (FileStamp::default(), FileStamp::default());
+        h.install_dev("/nonexistent/dev".into(), stamps, copy(true));
+        assert!(matches!(worker.try_recv(), Ok(WorkerMsg::Stop { .. })));
+        let s = slot(&h);
+        assert_eq!(s.state, SlotState::Stopping);
+        assert_eq!(s.retiring, Some((CURRENT, true)));
+        assert_eq!(s.generation, CURRENT + 1, "a generation no instance had");
+        assert!(s.dev.is_some());
+        assert!(s.status.is_empty(), "its UI ended at once");
+        assert!(s.shared.as_ref().is_some_and(|x| Arc::ptr_eq(x, &sh)));
+        assert!(matches!(&s.after_stop, AfterStop::Reactivate(r) if r == "onStartupFinished"));
+        // A second copy that does not start at start-up, while it stops.
+        h.install_dev("/nonexistent/dev".into(), stamps, copy(false));
+        let s = slot(&h);
+        assert_eq!(s.retiring, Some((CURRENT, true)));
+        assert!(matches!(s.after_stop, AfterStop::Nothing));
+        // The old instance's end is acted on: torn down, idle.
+        h.handle(HostMsg::Worker {
+            plugin: ID.into(),
+            generation: CURRENT,
+            event: WorkerEvent::Stopped(None),
+        });
+        let s = slot(&h);
+        assert_eq!(s.state, SlotState::Idle);
+        assert_eq!(s.retiring, None);
+        assert!(s.shared.is_none() && s.worker.is_none(), "torn down");
     }
 
     /// The host records when it has started the `idle` band.
