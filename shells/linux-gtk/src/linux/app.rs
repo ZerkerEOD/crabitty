@@ -217,6 +217,10 @@ impl App {
         for s in self.shells() {
             s.wake_now();
         }
+        // The Plugins page follows the plugins' state while it shows.
+        if let Some(st) = self.settings.borrow().as_ref() {
+            st.plugins_maybe_changed();
+        }
         let reloads = self.instance.borrow().take_reloads();
         if !reloads.is_empty() {
             for s in self.shells() {

@@ -1661,6 +1661,22 @@ fn check_plugins(run: &Run) {
         "listed=true badge=true revoke_button=true revoked=true reloaded=true \
          disabled_written=true bridge_told=true"
     );
+    // A plugin's settings are in its card, not in the page list; writing
+    // one keeps its section open.
+    assert_eq!(
+        run.want("plugins_settings_inline"),
+        "no_plugin_pages=true label=\"Settings (2)\" control=true written=true kept_open=true"
+    );
+    // A search hit names its plugin and shows the row in the card.
+    assert_eq!(
+        run.want("plugins_settings_search"),
+        "hit=true caption=\"Audit Log plugin\" show=true revealed=true opened=true"
+    );
+    // A state change from the host reaches the card in place.
+    assert_eq!(
+        run.want("plugins_follow_state"),
+        "state=true restart=true same_card=true back=true"
+    );
     assert_eq!(
         run.want("palette_prompt"),
         "who=\"Hosts (unsigned plugin)\" answered=true"

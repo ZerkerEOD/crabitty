@@ -3,8 +3,10 @@
 //! opened (never at start-up) and kept until closed.
 //!
 //! - A page list (the model's pages) and a search field (the model's
-//!   fuzzy search over key, title and help) on the left; the rows of the
-//!   page or of the search on the right.
+//!   fuzzy search over key, title, help and a plugin's name) on the left;
+//!   the rows of the page or of the search on the right. A plugin's
+//!   settings are not a page: they sit in its card on the Plugins page; a
+//!   search hit among them names the plugin and offers "Show in Plugins".
 //! - Each row: title, help text, where the value comes from (default,
 //!   theme, system file, user file, command line), the scope hint for
 //!   `new-surface` and `restart` keys, the control for its widget kind,
@@ -20,11 +22,16 @@
 //!   comments and formatting stay, the file is replaced atomically and
 //!   refused when it changed since it was read (then read again and
 //!   retried once). The config watcher reloads every window as for any
-//!   save; the window then rebuilds its rows from the new model.
+//!   save; the window then rebuilds its rows from the new model, keeping
+//!   the open sections, the scroll place and the focused control.
+//! - While the Plugins page shows, a change of plugin state reaches its
+//!   cards ([`Settings::plugins_maybe_changed`]).
 
 use std::cell::{Cell, RefCell};
+use std::collections::HashSet;
 use std::path::PathBuf;
 use std::rc::{Rc, Weak};
+use std::time::Duration;
 
 use crabitty_config::edit::{Edit, Value};
 use crabitty_core::settings::{SettingRow, SettingsModel, ValueKind, ValueSource, Widget};
@@ -32,6 +39,7 @@ use gtk4::prelude::*;
 use gtk4::{gdk, glib};
 
 use super::app::App;
+use super::plugins_page;
 use super::window::Shell;
 use super::window_style;
 
@@ -110,6 +118,8 @@ struct Inner {
     from: Weak<Shell>,
     pages: gtk4::ListBox,
     rows: gtk4::Box,
+    /// The scrolled area around `rows`.
+    main: gtk4::ScrolledWindow,
     search: gtk4::SearchEntry,
     /// The shown page's title above its rows.
     heading: gtk4::Label,
@@ -121,6 +131,19 @@ struct Inner {
     /// Controls are being filled from the model: no writes.
     filling: Cell<bool>,
     refresh_pending: Cell<bool>,
+    /// The open sections of the Plugins page (`settings:<id>`,
+    /// `log:<id>`), kept across rebuilds.
+    expanded: Rc<RefCell<HashSet<String>>>,
+    /// The Plugins page's section while it shows.
+    section: RefCell<Option<plugins_page::Section>>,
+    /// The plugin rows' paths the section was built with.
+    plugin_paths: RefCell<Vec<&'static str>>,
+    /// The plugins changed while the keyboard focus was in the section:
+    /// it is built again once the focus leaves.
+    rebuild_waiting: Cell<bool>,
+    /// Page and search changes made by the window itself: their handlers
+    /// do not rebuild.
+    quiet: Cell<bool>,
 }
 
 impl Settings {
@@ -195,6 +218,7 @@ impl Settings {
             from: Rc::downgrade(from),
             pages,
             rows,
+            main: main.clone(),
             search,
             heading,
             status,
@@ -203,6 +227,11 @@ impl Settings {
             path: RefCell::new(None),
             filling: Cell::new(false),
             refresh_pending: Cell::new(false),
+            expanded: Rc::default(),
+            section: RefCell::new(None),
+            plugin_paths: RefCell::new(Vec::new()),
+            rebuild_waiting: Cell::new(false),
+            quiet: Cell::new(false),
         });
         inner.reload_model();
         inner.fill_pages();
@@ -211,15 +240,36 @@ impl Settings {
             let (Some(inner), Some(row)) = (weak.upgrade(), row) else {
                 return;
             };
+            if inner.quiet.get() {
+                return;
+            }
             let id = row.widget_name().to_string();
             *inner.page.borrow_mut() = id;
+            inner.quiet.set(true);
             inner.search.set_text("");
-            inner.fill_rows();
+            inner.quiet.set(false);
+            inner.fill_rows(false);
         });
         let weak = Rc::downgrade(&inner);
         inner.search.connect_search_changed(move |_| {
+            if let Some(inner) = weak.upgrade()
+                && !inner.quiet.get()
+            {
+                inner.fill_rows(false);
+            }
+        });
+        // A rebuild of the plugins section that waited for the focus to
+        // leave it.
+        let weak = Rc::downgrade(&inner);
+        window.connect_focus_widget_notify(move |_| {
             if let Some(inner) = weak.upgrade() {
-                inner.fill_rows();
+                inner.rebuild_if_waiting();
+            }
+        });
+        let weak = Rc::downgrade(&inner);
+        window.connect_is_active_notify(move |_| {
+            if let Some(inner) = weak.upgrade() {
+                inner.rebuild_if_waiting();
             }
         });
         if let Some(first) = inner.pages.row_at_index(0) {
@@ -246,9 +296,17 @@ impl Settings {
             if let Some(inner) = weak.upgrade() {
                 inner.refresh_pending.set(false);
                 inner.reload_model();
-                inner.fill_rows();
+                inner.fill_rows(true);
             }
         });
+    }
+
+    /// After every wake: when the Plugins page shows and the plugins'
+    /// state changed since its section was built, brings the section up
+    /// to date (in place when the same plugins are listed). Returns at
+    /// once otherwise.
+    pub(crate) fn plugins_maybe_changed(&self) {
+        self.inner.plugins_maybe_changed();
     }
 
     /// Selects a page by id (tests).
@@ -263,28 +321,30 @@ impl Settings {
         }
     }
 
-    /// The control of a key on the shown page (tests).
+    /// The control of a key on the shown page, also inside a plugin's
+    /// card (tests).
     pub(crate) fn control(&self, path: &str) -> Option<gtk4::Widget> {
-        let mut child = self.inner.rows.first_child();
-        while let Some(c) = child {
-            if c.widget_name() == path {
-                return find_named(&c, "control");
-            }
-            child = c.next_sibling();
-        }
-        None
+        self.row(path).and_then(|r| find_named(&r, "control"))
     }
 
-    /// The row of a key on the shown page (tests).
+    /// The row of a key on the shown page, also inside a plugin's card
+    /// (tests).
     pub(crate) fn row(&self, path: &str) -> Option<gtk4::Widget> {
-        let mut child = self.inner.rows.first_child();
-        while let Some(c) = child {
-            if c.widget_name() == path {
-                return Some(c);
-            }
-            child = c.next_sibling();
+        find_named(self.inner.rows.upcast_ref(), path)
+    }
+
+    /// The ids of the page list's entries, in order (tests).
+    pub(crate) fn page_ids(&self) -> Vec<String> {
+        let mut out = Vec::new();
+        while let Some(row) = self.inner.pages.row_at_index(out.len() as i32) {
+            out.push(row.widget_name().to_string());
         }
-        None
+        out
+    }
+
+    /// The search field's text (tests).
+    pub(crate) fn search_text(&self) -> String {
+        self.inner.search.text().to_string()
     }
 
     /// The status line (last write error, if any).
@@ -295,6 +355,71 @@ impl Settings {
     pub(crate) fn destroy(&self) {
         self.window.destroy();
     }
+}
+
+/// The paths of the plugins' rows, in model order.
+fn plugin_paths(model: &SettingsModel) -> Vec<&'static str> {
+    model
+        .rows
+        .iter()
+        .filter(|r| r.plugin().is_some())
+        .map(|r| r.path)
+        .collect()
+}
+
+/// The name of the plugin a plugin row belongs to (its id when the model
+/// has no name for it).
+fn plugin_name(model: &SettingsModel, r: &SettingRow) -> String {
+    model
+        .plugin_page_title(r.page)
+        .map(str::to_owned)
+        .or_else(|| r.plugin().map(str::to_owned))
+        .unwrap_or_default()
+}
+
+/// Sets the scroll place to `value` now and once more when the rebuilt
+/// rows have their size (the adjustment's range changes then); a range
+/// change after that is the person's and is left alone.
+fn keep_place(adjustment: &gtk4::Adjustment, value: f64) {
+    adjustment.set_value(value);
+    let handler: Rc<Cell<Option<glib::SignalHandlerId>>> = Rc::default();
+    let h = handler.clone();
+    let id = adjustment.connect_changed(move |a| {
+        a.set_value(value);
+        if let Some(id) = h.take() {
+            a.disconnect(id);
+        }
+    });
+    handler.set(Some(id));
+    let a = adjustment.clone();
+    glib::timeout_add_local_once(Duration::from_millis(300), move || {
+        if let Some(id) = handler.take() {
+            a.disconnect(id);
+        }
+    });
+}
+
+/// Scrolls to the row of `path` and focuses its control once it has its
+/// size (tries again every 25 ms, `tries` times).
+fn reveal_row(inner: Weak<Inner>, path: String, tries: u32) {
+    glib::timeout_add_local_once(Duration::from_millis(25), move || {
+        let Some(me) = inner.upgrade() else {
+            return;
+        };
+        let Some(row) = find_named(me.rows.upcast_ref(), &path) else {
+            return;
+        };
+        if row.height() == 0 && tries > 0 {
+            reveal_row(inner, path, tries - 1);
+            return;
+        }
+        if let Some(p) = row.compute_point(&me.rows, &gtk4::graphene::Point::new(0.0, 0.0)) {
+            me.main
+                .vadjustment()
+                .set_value((f64::from(p.y()) - 12.0).max(0.0));
+        }
+        me.focus_key(&path);
+    });
 }
 
 pub(crate) fn find_named(w: &gtk4::Widget, name: &str) -> Option<gtk4::Widget> {
@@ -342,10 +467,17 @@ impl Inner {
         }
     }
 
-    fn fill_rows(self: &Rc<Self>) {
+    /// Rebuilds the rows of the page or the search. `keep`: after a write
+    /// or a reload, the scroll place and the focused control stay (open
+    /// sections always do); a change of page or search starts at the top.
+    fn fill_rows(self: &Rc<Self>, keep: bool) {
+        let adjustment = self.main.vadjustment();
+        let place = adjustment.value();
+        let focused = if keep { self.focused_key() } else { None };
         while let Some(c) = self.rows.first_child() {
             self.rows.remove(&c);
         }
+        self.rebuild_waiting.set(false);
         let query = self.search.text().to_string();
         let model = self.model.borrow().clone();
         let page = self.page.borrow().clone();
@@ -368,26 +500,198 @@ impl Inner {
             none.add_css_class("dim-label");
             self.rows.append(&none);
         }
-        if page == "plugins"
-            && query.trim().is_empty()
+        let section = if page == "plugins"
+            && !searching
             && let Some(app) = self.app.upgrade()
         {
-            let weak = Rc::downgrade(self);
-            let refresh: Rc<dyn Fn()> = Rc::new(move || {
-                if let Some(inner) = weak.upgrade() {
-                    inner.fill_rows();
-                }
-            });
-            self.rows
-                .append(&super::plugins_page::section(&app, refresh));
-        }
+            let section = plugins_page::section(&app, &self.plugins_host());
+            self.rows.append(&section.widget);
+            *self.plugin_paths.borrow_mut() = plugin_paths(&model);
+            Some(section)
+        } else {
+            None
+        };
+        *self.section.borrow_mut() = section;
         for r in rows {
-            let w = self.row_widget(r);
+            let w = self.row_widget(r, searching);
             self.rows.append(&w);
         }
         self.filling.set(false);
+        if !keep {
+            adjustment.set_value(0.0);
+            return;
+        }
+        if let Some(key) = focused {
+            self.focus_key(&key);
+        }
+        keep_place(&adjustment, place);
     }
 
+    /// What the Plugins page's section needs from the window.
+    fn plugins_host(self: &Rc<Self>) -> plugins_page::Host {
+        let weak = Rc::downgrade(self);
+        let refresh: Rc<dyn Fn()> = Rc::new(move || {
+            if let Some(inner) = weak.upgrade() {
+                inner.fill_rows(true);
+            }
+        });
+        let weak = Rc::downgrade(self);
+        let setting_rows: Rc<dyn Fn(&str) -> Vec<gtk4::Widget>> = Rc::new(move |id| {
+            let Some(inner) = weak.upgrade() else {
+                return Vec::new();
+            };
+            let rows: Vec<SettingRow> = inner
+                .model
+                .borrow()
+                .plugin_rows(id)
+                .into_iter()
+                .cloned()
+                .collect();
+            rows.iter().map(|r| inner.row_widget(r, false)).collect()
+        });
+        plugins_page::Host {
+            refresh,
+            setting_rows,
+            expanded: self.expanded.clone(),
+        }
+    }
+
+    /// See [`Settings::plugins_maybe_changed`].
+    fn plugins_maybe_changed(self: &Rc<Self>) {
+        let Some(built) = self.section.borrow().as_ref().map(|s| s.generation()) else {
+            return;
+        };
+        if self.rebuild_waiting.get() {
+            self.rebuild_if_waiting();
+            return;
+        }
+        let Some(app) = self.app.upgrade() else {
+            return;
+        };
+        let process = app.instance.borrow().process_state().clone();
+        let now = process.with_plugin_bridge(|b| b.contributions().generation);
+        if now == built {
+            return;
+        }
+        // The plugins' settings may have changed with them.
+        self.reload_model();
+        let same_settings = plugin_paths(&self.model.borrow()) == *self.plugin_paths.borrow();
+        let updated = same_settings
+            && self
+                .section
+                .borrow()
+                .as_ref()
+                .is_some_and(|s| s.update(&app));
+        if updated {
+            return;
+        }
+        // The plugins changed: build the section again, but not under the
+        // keyboard focus of a control in it.
+        if self.focus_in_section() {
+            self.rebuild_waiting.set(true);
+        } else {
+            self.fill_rows(true);
+        }
+    }
+
+    /// Builds the plugins section again when a rebuild waited and the
+    /// focus has left it (from a fresh main-loop turn: this runs from
+    /// focus notifications).
+    fn rebuild_if_waiting(self: &Rc<Self>) {
+        if !self.rebuild_waiting.get() || self.focus_in_section() {
+            return;
+        }
+        self.rebuild_waiting.set(false);
+        let weak = Rc::downgrade(self);
+        glib::idle_add_local_once(move || {
+            if let Some(inner) = weak.upgrade()
+                && inner.section.borrow().is_some()
+            {
+                inner.fill_rows(true);
+            }
+        });
+    }
+
+    /// The window's focus widget while the window has the keyboard focus.
+    fn focus_widget(&self) -> Option<gtk4::Widget> {
+        let window = self.rows.root()?.downcast::<gtk4::Window>().ok()?;
+        if !window.is_active() {
+            return None;
+        }
+        gtk4::prelude::GtkWindowExt::focus(&window)
+    }
+
+    /// Whether the keyboard focus is in the plugins section.
+    fn focus_in_section(&self) -> bool {
+        let Some(focus) = self.focus_widget() else {
+            return false;
+        };
+        self.section
+            .borrow()
+            .as_ref()
+            .is_some_and(|s| focus == s.widget || focus.is_ancestor(&s.widget))
+    }
+
+    /// The name that finds the focused control again after a rebuild:
+    /// its setting's path, or the name of a plugin card's control.
+    fn focused_key(&self) -> Option<String> {
+        let model = self.model.borrow();
+        let mut w = self.focus_widget();
+        while let Some(c) = w {
+            if c == *self.rows.upcast_ref::<gtk4::Widget>() {
+                return None;
+            }
+            let name = c.widget_name();
+            let plugin_control = ["enable:", "restart:", "settings:", "log:", "revoke:"]
+                .iter()
+                .any(|p| name.starts_with(p));
+            if plugin_control || model.row(&name).is_some() {
+                return Some(name.to_string());
+            }
+            w = c.parent();
+        }
+        None
+    }
+
+    /// Gives the keyboard focus back to the control found by `key`.
+    fn focus_key(&self, key: &str) {
+        let Some(w) = find_named(self.rows.upcast_ref(), key) else {
+            return;
+        };
+        let target = find_named(&w, "control").unwrap_or(w);
+        if !target.grab_focus() {
+            target.child_focus(gtk4::DirectionType::TabForward);
+        }
+    }
+
+    /// "Show in Plugins": the Plugins page, without the search, with the
+    /// plugin's Settings section open, scrolled to the row of `path`,
+    /// whose control gets the keyboard focus.
+    fn reveal_plugin_setting(self: &Rc<Self>, path: &str) {
+        let Some(id) = self
+            .model
+            .borrow()
+            .row(path)
+            .and_then(|r| r.plugin().map(str::to_owned))
+        else {
+            return;
+        };
+        self.expanded.borrow_mut().insert(format!("settings:{id}"));
+        self.quiet.set(true);
+        *self.page.borrow_mut() = "plugins".to_owned();
+        let mut i = 0;
+        while let Some(row) = self.pages.row_at_index(i) {
+            if row.widget_name() == "plugins" {
+                self.pages.select_row(Some(&row));
+                break;
+            }
+            i += 1;
+        }
+        self.search.set_text("");
+        self.quiet.set(false);
+        self.fill_rows(false);
+        reveal_row(Rc::downgrade(self), path.to_owned(), 40);
+    }
     /// The title of page `id` as the page list shows it.
     fn page_title(&self, id: &str) -> String {
         let mut i = 0;
@@ -405,14 +709,26 @@ impl Inner {
     }
 
     /// One setting: a card with its title, help and source at the left,
-    /// its control and Reset at the right.
-    fn row_widget(self: &Rc<Self>, r: &SettingRow) -> gtk4::Widget {
+    /// its control and Reset at the right. A plugin's setting found by a
+    /// search (`hit`) also names the plugin and offers "Show in Plugins".
+    fn row_widget(self: &Rc<Self>, r: &SettingRow, hit: bool) -> gtk4::Widget {
         let row = gtk4::Box::new(gtk4::Orientation::Horizontal, 14);
         row.set_widget_name(r.path);
         row.add_css_class(window_style::CARD_CLASS);
         row.add_css_class(window_style::PADDED_CLASS);
         let text = gtk4::Box::new(gtk4::Orientation::Vertical, 3);
         text.set_hexpand(true);
+        let plugin = r.plugin().map(|_| plugin_name(&self.model.borrow(), r));
+        if hit && let Some(name) = &plugin {
+            let caption = gtk4::Label::new(Some(&format!("{name} plugin")));
+            caption.set_widget_name("plugin-caption");
+            caption.set_xalign(0.0);
+            caption.set_wrap(true);
+            caption.set_max_width_chars(48);
+            caption.add_css_class("dim-label");
+            caption.add_css_class("caption");
+            text.append(&caption);
+        }
         let title = gtk4::Label::new(Some(&r.title));
         title.set_xalign(0.0);
         title.set_wrap(true);
@@ -442,7 +758,12 @@ impl Inner {
             note.add_css_class("dim-label");
             text.append(&note);
         }
-        let mut meta = format!("{} \u{b7} {}", r.path, source_label(r.source));
+        // A plugin's row names no key: its path is the tooltip.
+        let mut meta = if plugin.is_some() {
+            source_label(r.source).to_owned()
+        } else {
+            format!("{} \u{b7} {}", r.path, source_label(r.source))
+        };
         if let Some(h) = r.scope_hint() {
             meta.push_str(" \u{b7} ");
             meta.push_str(h);
@@ -453,7 +774,27 @@ impl Inner {
         meta.set_max_width_chars(48);
         meta.add_css_class("dim-label");
         meta.add_css_class("caption");
+        if plugin.is_some() {
+            meta.set_tooltip_text(Some(r.path));
+        }
         text.append(&meta);
+        if hit && plugin.is_some() {
+            let show = gtk4::Button::with_label("Show in Plugins");
+            show.set_widget_name("show-in-plugins");
+            show.set_halign(gtk4::Align::Start);
+            show.set_margin_top(4);
+            let (weak, path) = (Rc::downgrade(self), r.path);
+            show.connect_clicked(move |_| {
+                // From a fresh turn: the rebuild removes this button.
+                let weak = weak.clone();
+                glib::idle_add_local_once(move || {
+                    if let Some(inner) = weak.upgrade() {
+                        inner.reveal_plugin_setting(path);
+                    }
+                });
+            });
+            text.append(&show);
+        }
         row.append(&text);
         let control = self.control_for(r);
         control.set_widget_name("control");
@@ -488,11 +829,14 @@ impl Inner {
         let path = r.path;
         let editable = r.editable && r.source != ValueSource::CommandLine;
         let weak = Rc::downgrade(self);
+        // The row's own edit: a plugin's id has dots, so its key is not
+        // split at every dot.
+        let row = r.clone();
         let set = move |v: Value| {
             if let Some(inner) = weak.upgrade()
                 && !inner.filling.get()
             {
-                inner.write(vec![Edit::set(path, v)]);
+                inner.write(vec![row.set(v)]);
             }
         };
         let w: gtk4::Widget = match (&r.widget, &r.kind) {
