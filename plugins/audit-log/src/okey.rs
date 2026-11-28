@@ -120,6 +120,13 @@ fn parse(v: &str) -> Option<OutputKey> {
     crate::chain::unhex::<32>(v.strip_prefix(PREFIX)?).map(OutputKey::from_bytes)
 }
 
+/// The stored output key, never making one (a reader): `None` when the
+/// keyring cannot be reached, holds none, or holds one that cannot be read.
+pub fn load(ks: &mut dyn KeyStore) -> Option<OutputKey> {
+    let v = Zeroizing::new(ks.get(KEY_NAME).ok()??);
+    parse(&v)
+}
+
 /// Loads the output key, making and storing one when there is none. A
 /// stored value that cannot be read is not replaced (frames sealed with it
 /// may still be read by a fixed keyring): output is then stored
@@ -165,6 +172,8 @@ mod tests {
             panic!("the stored key");
         };
         assert_eq!(*a.0, *b.0);
+        assert_eq!(load(&mut ks).map(|k| *k.0), Some(*a.0));
+        assert!(load(&mut MemoryKeyStore::default()).is_none(), "never made");
         let s = a.seal_frame(&[1; 16], b"aad", b"plain");
         assert_eq!(
             b.open_frame(&[1; 16], b"aad", &s).as_deref(),
