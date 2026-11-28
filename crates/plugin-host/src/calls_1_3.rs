@@ -1,10 +1,11 @@
 //! The host side of the interfaces of plugin API 1.3 (`views`, `capture`,
-//! `channels3`), declared before they are built: every call checks its
-//! grant first (`denied` without it; none of these is ever asked at first
-//! use) and the shape of its arguments, then answers `unsupported`. The
-//! same answers reach components (through the `Host` traits) and service
-//! plugins (through [`dispatch`]). The host does not call the guest
-//! functions of `views-guest` and `capture-guest` yet.
+//! `channels3`): every call checks its grant first (`denied` without it;
+//! none of these is ever asked at first use) and the shape of its
+//! arguments. `capture.run-info` answers who and where this process is;
+//! the others answer `unsupported` until they are built. The same answers
+//! reach components (through the `Host` traits) and service plugins
+//! (through [`dispatch`]). `capture-guest` is delivered by the workers
+//! (`guest_ext::deliver_ext`); `views-guest` is not called yet.
 //!
 //! Later work replaces the `unsupported` answers; the checks before them
 //! stay.
@@ -48,10 +49,11 @@ impl PluginCtx {
         Err(Error::Unsupported(VIEWS_UNSUPPORTED.into()))
     }
 
-    /// `capture.run-info`.
+    /// `capture.run-info`: the same for every instance of every plugin of
+    /// this process, also after a restart.
     pub(crate) fn capture_run_info(&mut self) -> R<rc::RunDetails> {
         self.need_1_3(Capability::TerminalInfo)?;
-        Err(Error::Unsupported(CAPTURE_UNSUPPORTED.into()))
+        Ok(run_details(&self.shared.env))
     }
 
     /// `capture.set-capture`.
@@ -120,6 +122,33 @@ impl capture::Host for PluginCtx {
 impl channels3::Host for PluginCtx {
     fn open_host(&mut self, _host: Option<String>, plugin: String, name: String) -> R<u64> {
         self.channel_open_host(&plugin, &name)
+    }
+}
+
+/// Longest `exe` path told, in bytes.
+pub const MAX_EXE: usize = 4096;
+
+/// What `capture.run-info` answers in this process: the run the host was
+/// given, the host's kind, and who and where the process is (cleaned and
+/// bounded; empty when unknown).
+pub fn run_details(env: &crate::env::HostEnv) -> rc::RunDetails {
+    use crabitty_core::elevation;
+    rc::RunDetails {
+        run: crabitty_core::instance::run_text(env.run),
+        host: if env.mode.is_headless() {
+            rc::HostKind::Daemon
+        } else {
+            rc::HostKind::Gui
+        },
+        machine: elevation::machine_name().unwrap_or_default(),
+        user: elevation::local_account().unwrap_or_default(),
+        uid: elevation::own_uid(),
+        pid: std::process::id(),
+        exe: std::env::current_exe()
+            .ok()
+            .and_then(|p| elevation::clean(&p.to_string_lossy(), MAX_EXE))
+            .unwrap_or_default(),
+        dev_build: cfg!(debug_assertions),
     }
 }
 
@@ -254,7 +283,8 @@ mod tests {
             c.invalidate("v".into(), Some("s".into())),
             VIEWS_UNSUPPORTED,
         );
-        unsupported(c.run_info(), CAPTURE_UNSUPPORTED);
+        let info = c.run_info().expect("run-info answers with the grant");
+        assert_eq!(info.run.len(), 16, "{}", info.run);
         unsupported(
             c.set_capture(
                 false,
@@ -315,7 +345,6 @@ mod tests {
                 ("v".to_owned(), None::<String>).to_bytes(),
                 VIEWS_UNSUPPORTED,
             ),
-            (rc::names::RUN_INFO, Vec::new(), CAPTURE_UNSUPPORTED),
             (
                 rc::names::SET_CAPTURE,
                 (
@@ -341,7 +370,12 @@ mod tests {
                 OPEN_HOST_UNSUPPORTED,
             ),
         ];
-        let mut served = Vec::new();
+        let mut served = vec![rc::names::RUN_INFO];
+        let Some(Response::Returned(bytes)) = dispatch(&mut c, rc::names::RUN_INFO, &[]) else {
+            panic!("run-info not served")
+        };
+        let info = rc::RunInfoResult::from_bytes(&bytes).unwrap().unwrap();
+        assert_eq!(info, run_details(&c.shared.env));
         for (name, args, why) in answers {
             let Some(Response::Returned(bytes)) = dispatch(&mut c, name, &args) else {
                 panic!("{name} not served")
@@ -362,5 +396,53 @@ mod tests {
         ));
         assert!(dispatch(&mut c, rv::names::SEARCH, &[]).is_none());
         assert!(dispatch(&mut c, "views.nope", &[]).is_none());
+    }
+
+    /// One run for the process: two instances of a plugin, and a later
+    /// instance after a restart (a higher generation), are told the same.
+    #[test]
+    fn run_info_is_the_same_for_two_instances_and_after_a_restart() {
+        let first = ctx(TrustLevel::Bundled, &["terminal.info"]);
+        let mut env = HostEnv::new(
+            Arc::new(RequestQueue::default()),
+            Arc::new(crabitty_core::plugins::NoPanes),
+            HostServices::default(),
+            std::sync::mpsc::channel().0,
+            first.shared.env.layout.clone(),
+        );
+        env.run = 0x0123_4567_89ab_cdef;
+        env.mode = crate::bridge::HostMode::Headless;
+        let env = Arc::new(env);
+        let instance = |generation: u64| {
+            let s = &first.shared;
+            PluginCtx::new(Arc::new(PluginShared::new(
+                s.manifest.clone(),
+                s.trust,
+                s.grants.clone(),
+                s.log.clone(),
+                Limits::default(),
+                generation,
+                env.clone(),
+            )))
+        };
+        let (mut a, mut b, mut restarted) = (instance(1), instance(1), instance(2));
+        let one = a.run_info().unwrap();
+        assert_eq!(one.run, "0123456789abcdef");
+        assert!(matches!(one.host, capture::HostKind::Daemon));
+        assert_eq!(one.pid, std::process::id());
+        assert_eq!(one.dev_build, cfg!(debug_assertions));
+        assert!(one.exe.len() <= MAX_EXE && !one.exe.chars().any(char::is_control));
+        for other in [b.run_info().unwrap(), restarted.run_info().unwrap()] {
+            assert_eq!(other.run, one.run);
+            assert_eq!(other.machine, one.machine);
+            assert_eq!(other.user, one.user);
+            assert_eq!(other.uid, one.uid);
+        }
+        // The process's own run is the default.
+        assert_eq!(
+            first.shared.env.run,
+            crabitty_core::instance::process_run(),
+            "HostEnv::new"
+        );
     }
 }

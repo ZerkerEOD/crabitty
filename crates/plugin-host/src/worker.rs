@@ -18,8 +18,8 @@ use crate::activation::Failure;
 use crate::aot::{AotCache, AotError, AotKey};
 use crate::bindings::plugin::crabitty::plugin::{events as ev, ui};
 use crate::bindings::plugin::exports::crabitty::plugin::{
-    channels_guest, events2_guest, guest, hooks_guest, links, notify_channel, terminal2_guest,
-    windows_guest,
+    capture_guest, channels_guest, events2_guest, guest, hooks_guest, links, notify_channel,
+    terminal2_guest, windows_guest,
 };
 use crate::ctx::PluginCtx;
 use crate::env::{PluginShared, lock};
@@ -180,6 +180,8 @@ struct ExtIndices {
     terminal2: Option<terminal2_guest::GuestIndices>,
     /// API 1.2.
     windows: Option<windows_guest::GuestIndices>,
+    /// API 1.3.
+    capture: Option<capture_guest::GuestIndices>,
 }
 
 /// The API 1.1 exports of one instance.
@@ -192,6 +194,8 @@ pub struct ExtExports {
     terminal2: Option<terminal2_guest::Guest>,
     /// API 1.2.
     windows: Option<windows_guest::Guest>,
+    /// API 1.3.
+    capture: Option<capture_guest::Guest>,
 }
 
 impl ExtExports {
@@ -221,6 +225,7 @@ impl Linked {
             notify: notify_channel::GuestIndices::new(&pre).ok(),
             terminal2: terminal2_guest::GuestIndices::new(&pre).ok(),
             windows: windows_guest::GuestIndices::new(&pre).ok(),
+            capture: capture_guest::GuestIndices::new(&pre).ok(),
         };
         Ok(Self {
             pre,
@@ -281,6 +286,10 @@ impl Linked {
                 .and_then(|i| i.load(&mut *store, &instance).ok()),
             windows: x
                 .windows
+                .as_ref()
+                .and_then(|i| i.load(&mut *store, &instance).ok()),
+            capture: x
+                .capture
                 .as_ref()
                 .and_then(|i| i.load(&mut *store, &instance).ok()),
         };
@@ -673,6 +682,16 @@ pub(crate) trait Guest {
         Ok(false)
     }
 
+    /// `capture-guest.on-capture-events` (API 1.3); `false` without the
+    /// export.
+    fn on_capture_events(
+        &mut self,
+        batch: &[crabitty_plugin_rpc::capture::CaptureEvent],
+    ) -> Result<bool, Failure> {
+        let _ = batch;
+        Ok(false)
+    }
+
     /// `notify-channel.validate`; `None` without the export.
     fn notify_validate(
         &mut self,
@@ -776,6 +795,21 @@ impl Guest for Instance {
         let e = crate::window_calls::guest_event(event);
         self.call("on-window-event", timeout, move |s, _| {
             g.call_on_window_event(s, e)
+        })?;
+        Ok(true)
+    }
+
+    fn on_capture_events(
+        &mut self,
+        batch: &[crabitty_plugin_rpc::capture::CaptureEvent],
+    ) -> Result<bool, Failure> {
+        let Some(g) = self.ext.capture.clone() else {
+            return Ok(false);
+        };
+        let timeout = self.store.data().shared.limits.call_timeout;
+        let b: Vec<_> = batch.iter().map(crate::guest_ext::capture_event).collect();
+        self.call("on-capture-events", timeout, move |s, _| {
+            g.call_on_capture_events(s, &b)
         })?;
         Ok(true)
     }

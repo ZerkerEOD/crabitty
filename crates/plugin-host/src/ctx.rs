@@ -594,6 +594,7 @@ impl events::Host for PluginCtx {
         };
         if kinds == events::Kinds::empty() {
             lock(&self.shared.events).clear();
+            lock(&self.shared.ext.capture).clear();
         }
         let _ = self.shared.env.tx.send(HostMsg::Subscribed {
             plugin: self.shared.id.clone(),

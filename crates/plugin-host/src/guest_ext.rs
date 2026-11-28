@@ -11,12 +11,13 @@ use crabitty_plugin_rpc::remote as rr;
 
 use crate::activation::Failure;
 use crate::bindings::plugin::exports::crabitty::plugin::{
-    channels_guest as cg, events2_guest as eg, hooks_guest as hg, notify_channel as ng,
-    terminal2_guest as tg,
+    capture_guest as kg, channels_guest as cg, events2_guest as eg, hooks_guest as hg,
+    notify_channel as ng, terminal2_guest as tg,
 };
 use crate::env::{PluginShared, lock};
 use crate::remote::MAX_HOOK_BYTES;
 use crate::worker::{Call, Guest};
+use crabitty_plugin_rpc::capture as rc;
 
 /// [`rr::HookCall`] for a component.
 pub fn hook_call(c: &rr::HookCall) -> hg::HookCall {
@@ -145,6 +146,118 @@ pub fn terminal_event(e: &rr::TerminalEvent) -> tg::TerminalEvent {
                 })
                 .collect(),
         ),
+    }
+}
+
+/// Rough size of a capture event (the queue's byte bound).
+pub fn capture_size(e: &rc::CaptureEvent) -> usize {
+    let o = |s: &Option<String>| s.as_ref().map_or(0, String::len);
+    match e {
+        rc::CaptureEvent::Begin(b) => {
+            160 + b.run.len()
+                + o(&b.session_name)
+                + o(&b.window_title)
+                + o(&b.tab_title)
+                + o(&b.command)
+                + o(&b.cwd)
+                + o(&b.host)
+                + o(&b.profile)
+                + o(&b.user)
+        }
+        rc::CaptureEvent::Data(d) => 32 + d.bytes.len(),
+        rc::CaptureEvent::Cut(c) => 32 + c.sgr.len(),
+        rc::CaptureEvent::End(x) => 64 + x.typed_by.iter().map(|t| t.len() + 8).sum::<usize>(),
+        rc::CaptureEvent::Elevated(x) => 48 + x.how.len() + o(&x.by),
+        rc::CaptureEvent::Slice(x) => 48 + x.run.len(),
+        _ => 48,
+    }
+}
+
+/// [`rc::CaptureEvent`] for a component.
+pub fn capture_event(e: &rc::CaptureEvent) -> kg::CaptureEvent {
+    match e {
+        rc::CaptureEvent::Begin(b) => kg::CaptureEvent::Begin(kg::CommandBegin {
+            capture: b.capture,
+            run: b.run.clone(),
+            pane: b.pane,
+            tab: b.tab,
+            window: b.window,
+            cmd: b.cmd,
+            session: b.session,
+            session_name: b.session_name.clone(),
+            window_title: b.window_title.clone(),
+            tab_title: b.tab_title.clone(),
+            command: b.command.clone(),
+            cwd: b.cwd.clone(),
+            host: b.host.clone(),
+            profile: b.profile.clone(),
+            user: b.user.clone(),
+            started: b.started,
+            cols: b.cols,
+            rows: b.rows,
+        }),
+        rc::CaptureEvent::Data(d) => kg::CaptureEvent::Data(kg::OutputData {
+            capture: d.capture,
+            pane: d.pane,
+            ms: d.ms,
+            bytes: d.bytes.clone(),
+        }),
+        rc::CaptureEvent::Cut(c) => kg::CaptureEvent::Cut(kg::OutputCut {
+            capture: c.capture,
+            pane: c.pane,
+            skipped: c.skipped,
+            sgr: c.sgr.clone(),
+        }),
+        rc::CaptureEvent::Fullscreen(f) => kg::CaptureEvent::Fullscreen(kg::FullscreenSpan {
+            capture: f.capture,
+            pane: f.pane,
+            ms: f.ms,
+            bytes: f.bytes,
+        }),
+        rc::CaptureEvent::Resize(r) => kg::CaptureEvent::Resize(kg::PaneResize {
+            capture: r.capture,
+            pane: r.pane,
+            cols: r.cols,
+            rows: r.rows,
+        }),
+        rc::CaptureEvent::End(x) => kg::CaptureEvent::End(kg::CommandEnd {
+            capture: x.capture,
+            pane: x.pane,
+            state: match x.state {
+                rc::EndState::Finished => kg::EndState::Finished,
+                rc::EndState::Superseded => kg::EndState::Superseded,
+                rc::EndState::PaneExited => kg::EndState::PaneExited,
+            },
+            exit: x.exit,
+            finished: x.finished,
+            total_bytes: x.total_bytes,
+            typed_by: x.typed_by.clone(),
+        }),
+        rc::CaptureEvent::Elevated(x) => kg::CaptureEvent::Elevated(kg::Elevation {
+            capture: x.capture,
+            pane: x.pane,
+            how: x.how.clone(),
+            by: x.by.clone(),
+        }),
+        rc::CaptureEvent::Slice(x) => kg::CaptureEvent::Slice(kg::SliceBegin {
+            capture: x.capture,
+            pane: x.pane,
+            run: x.run.clone(),
+            started: x.started,
+            cols: x.cols,
+            rows: x.rows,
+        }),
+        rc::CaptureEvent::SliceEnd(x) => kg::CaptureEvent::SliceEnd(kg::SliceFinish {
+            capture: x.capture,
+            pane: x.pane,
+            finished: x.finished,
+            total_bytes: x.total_bytes,
+        }),
+        rc::CaptureEvent::Lost(x) => kg::CaptureEvent::Lost(kg::LostOutput {
+            pane: x.pane,
+            capture: x.capture,
+            bytes: x.bytes,
+        }),
     }
 }
 
@@ -360,6 +473,33 @@ pub(crate) fn deliver_ext(shared: &PluginShared, inst: &mut dyn Guest) -> Result
             }
         }
     }
+    // Capture events (API 1.3): a batch of at most 256 events (the queue
+    // holds at most 1 MiB); what the queue dropped is a `commands` loss.
+    let capture_lost = if let Some(batch) = lock(&ext.capture).take_batch() {
+        if !batch.events.is_empty() {
+            shared
+                .env
+                .services
+                .capability_log
+                .record(&shared.id, "terminal.commands", "capture");
+            if !inst.on_capture_events(&batch.events)? {
+                ext.no_capture_export.store(true, Ordering::Release);
+                lock(&ext.capture).clear();
+            }
+        }
+        batch.lost
+    } else {
+        0
+    };
+    if capture_lost > 0 {
+        let cmd =
+            crate::events::bit(crate::bindings::plugin::crabitty::plugin::events::Kinds::COMMANDS);
+        if ext.detailed_loss() {
+            ext.push_loss(cmd, capture_lost, rr::LossReason::QueueFull);
+        } else {
+            lock(&shared.events).add_lost(capture_lost, cmd);
+        }
+    }
     // Window events (API 1.2): one call each, as many as the rate allows
     // now; the rest waits for the next round.
     while let Some(event) = ext.windows.next_event(std::time::Instant::now()) {
@@ -368,5 +508,9 @@ pub(crate) fn deliver_ext(shared: &PluginShared, inst: &mut dyn Guest) -> Result
             break;
         }
     }
-    Ok(!lock(&ext.bus).is_empty() || !lock(&ext.t2_events).is_empty() || ext.windows.waiting())
+    Ok(!lock(&ext.bus).is_empty()
+        || !lock(&ext.t2_events).is_empty()
+        || !lock(&ext.capture).is_empty()
+        || capture_lost > 0
+        || ext.windows.waiting())
 }

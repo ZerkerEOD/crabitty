@@ -29,6 +29,8 @@ pub struct PlatformFactory {
     tool: Option<std::path::PathBuf>,
     /// GUI or session daemon.
     mode: crate::bridge::HostMode,
+    /// The run plugins are told; `None`: the process's own.
+    run: Option<u64>,
 }
 
 impl std::fmt::Debug for PlatformFactory {
@@ -54,6 +56,7 @@ impl PlatformFactory {
             secrets: None,
             tool: None,
             mode: crate::bridge::HostMode::Gui,
+            run: None,
         }
     }
 
@@ -79,6 +82,19 @@ impl PlatformFactory {
             .headless()
             .with_layout(Layout::from_dirs(dirs))
             .with_secrets(Arc::new(crate::seams::KeychainSecrets(chain)))
+    }
+
+    /// The run plugins are told (`capture.run-info`): the session daemon
+    /// gives its epoch, which survives a live upgrade.
+    #[must_use]
+    pub fn with_run(mut self, run: u64) -> Self {
+        self.run = Some(run);
+        self
+    }
+
+    /// The run set with [`with_run`](Self::with_run), if any.
+    pub fn run(&self) -> Option<u64> {
+        self.run
     }
 
     /// The plugin tool to run for compiling and for network fetches.
@@ -164,6 +180,9 @@ impl PlatformFactory {
         let mut options = HostOptions::new(layout, config.plugins.clone());
         options.services = services;
         options.mode = self.mode;
+        if let Some(run) = self.run {
+            options.run = run;
+        }
         Some(PluginHost::new(options))
     }
 }

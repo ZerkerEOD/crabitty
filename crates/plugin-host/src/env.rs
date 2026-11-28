@@ -247,6 +247,8 @@ pub struct HostEnv {
     pub layout: Layout,
     /// GUI or session daemon.
     pub mode: crate::bridge::HostMode,
+    /// The process run (`capture.run-info`; `HostOptions::run`).
+    pub run: u64,
     /// Uses and refusals of high-risk capabilities since the last
     /// `capability-summary` (API 1.1).
     pub tally: Arc<crate::remote::Tally>,
@@ -292,6 +294,7 @@ impl HostEnv {
             restore_asks: Mutex::new(HashMap::new()),
             layout,
             mode,
+            run: crabitty_core::instance::process_run(),
         }
     }
 
