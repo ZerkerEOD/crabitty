@@ -604,7 +604,7 @@ impl SettingsModel {
             .into_iter()
             // `[plugin."<id>"]` tables are shown as one page per plugin
             // (`build_with_plugins`), not as one row.
-            .filter(|s| s.path != "plugin")
+            .filter(|s| s.path != "plugin" && !NOT_SHOWN.contains(&s.path))
             .map(|s| {
                 let info = schema
                     .iter()
@@ -879,6 +879,10 @@ pub const PAGES: &[(&str, &str)] = &[
     ("advanced", "Advanced"),
 ];
 
+/// Keys a file may still set (an old file loads without a diagnostic)
+/// that nothing reads any more: the settings screen has no row for them.
+pub const NOT_SHOWN: &[&str] = &["parking.restore_replaces"];
+
 /// Every row of the settings screen, in screen order: (key, page id,
 /// label). Labels are short and plain: a few words in sentence case,
 /// no code, no closing punctuation. Tuning knobs and safety limits are
@@ -1058,11 +1062,6 @@ pub const LAYOUT: &[(&str, &str, &str)] = &[
     ("splits.working_directory", "tabs", "New pane directory"),
     ("parking.preview", "tabs", "Preview parked panes"),
     ("parking.preview_rows", "tabs", "Preview lines"),
-    (
-        "parking.restore_replaces",
-        "tabs",
-        "Restoring a parked pane",
-    ),
     ("parking.ctrl_z", "tabs", "Ctrl+Z parks a running command"),
     // Search.
     ("search.case", "search", "Match case"),
@@ -1390,12 +1389,6 @@ pub const CHOICE_LABELS: &[(&str, &str, &str)] = &[
         "profile",
         "The profile's start directory",
     ),
-    (
-        "parking.restore_replaces",
-        "close_idle",
-        "Close it if it is an idle shell, otherwise park it",
-    ),
-    ("parking.restore_replaces", "park", "Park it"),
     ("search.case", "smart", "When the search has capitals"),
     ("search.case", "sensitive", "Always"),
     ("search.case", "insensitive", "Never"),
@@ -1773,9 +1766,11 @@ mod tests {
     #[test]
     fn every_key_has_a_row() {
         let m = SettingsModel::build(&Config::default());
-        // All but `plugin`, whose tables become one page per plugin.
-        assert_eq!(m.rows.len(), SETTINGS.len() - 1);
+        // All but `plugin`, whose tables become one page per plugin, and
+        // the keys nothing reads any more.
+        assert_eq!(m.rows.len(), SETTINGS.len() - 1 - NOT_SHOWN.len());
         assert!(m.row("plugin").is_none());
+        assert!(m.row("parking.restore_replaces").is_none());
     }
 
     #[test]
@@ -1859,7 +1854,7 @@ mod tests {
         let keys: BTreeSet<&str> = SETTINGS
             .iter()
             .map(|s| s.path)
-            .filter(|p| *p != "plugin")
+            .filter(|p| *p != "plugin" && !NOT_SHOWN.contains(p))
             .collect();
         assert_eq!(unique, keys);
         let mut seen: Vec<&str> = Vec::new();

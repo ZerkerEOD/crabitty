@@ -32,7 +32,7 @@ use std::time::Instant;
 use crabitty_config::Config;
 use crabitty_render::ChromeItem;
 use crabitty_session_proto::intent::{
-    self as pi, Intent, IntentOutcome, Launch, ParkReason, RestoreHow, SizePolicy,
+    self as pi, Intent, IntentOutcome, Launch, ParkReason, SizePolicy,
 };
 use crabitty_session_proto::layout::PaneFacts;
 use crabitty_session_proto::msg::{ClipboardKind as WireClipboard, ConfirmChoice, GoneReason};
@@ -40,6 +40,7 @@ use crabitty_vt_core::Terminal;
 use crabitty_vt_core::config::EngineRole;
 
 use super::model::{wp, wt};
+use super::park::{RestoreTarget, restore_intent};
 use super::{BannerKind, PaneState, Pending, TerminalWindow};
 use crate::action::{ActionArg, ActionError, TabIndex};
 use crate::chrome::StatusChrome;
@@ -101,6 +102,9 @@ pub(super) enum SessionEnd {
 enum PendingIntent {
     /// Resend this (with `confirmed = true`) once the user agrees.
     Confirmable(Intent),
+    /// The undo of a Ctrl+Z park: once applied, the Ctrl+Z goes to this
+    /// parked pane.
+    UndoPark(PaneId),
 }
 
 /// Where a window smaller than its session looks.
@@ -1427,6 +1431,14 @@ impl TerminalWindow {
     /// An intent's answer: a confirmation asked, a refusal shown.
     fn session_outcome(&mut self, host: &mut dyn Host, id: IntentId, outcome: &IntentOutcome) {
         let pending = self.session.as_mut().and_then(|s| s.pending.remove(&id));
+        if let Some(PendingIntent::UndoPark(pane)) = pending {
+            if matches!(outcome, IntentOutcome::Applied { .. }) {
+                self.suspend_parked(pane);
+            } else {
+                self.nothing_to_undo(host);
+            }
+            return;
+        }
         if let (IntentOutcome::NeedsConfirm(text), Some(PendingIntent::Confirmable(intent))) =
             (outcome, pending)
         {
@@ -1612,6 +1624,17 @@ impl TerminalWindow {
             s.pending.insert(id, p);
         }
         Some(id)
+    }
+
+    /// Sends the undo of a Ctrl+Z park of `parked`; the Ctrl+Z follows
+    /// the daemon's answer ([`session_outcome`](Self::session_outcome)).
+    pub(super) fn session_undo_park(&mut self, parked: PaneId, now: Instant) {
+        let undo = Intent::UndoPark { pane: wp(parked) };
+        if let Some(id) = self.session_intent(undo, now)
+            && let Some(s) = self.session.as_mut()
+        {
+            s.pending.insert(id, PendingIntent::UndoPark(parked));
+        }
     }
 
     /// Applies a navigation intent to the window's own copy of the layout
@@ -1802,7 +1825,11 @@ impl TerminalWindow {
                 reason: ParkReason::User,
             },
             (
-                "restore_parked" | "restore_parked_split" | "restore_parked_tab" | "dismiss_parked",
+                "restore_parked"
+                | "restore_parked_split"
+                | "restore_parked_here"
+                | "restore_parked_tab"
+                | "dismiss_parked",
                 ActionArg::Parked(sel),
             ) => {
                 let parked = match self.tray.resolve(*sel) {
@@ -1816,21 +1843,11 @@ impl TerminalWindow {
                     }
                     Err(_) => return Some(Err(ActionError::Unavailable("no such parked task"))),
                 };
-                let selector = pi::TaskSelector::Pane(wp(parked));
                 match id {
                     "dismiss_parked" => Intent::DismissParked { pane: wp(parked) },
-                    "restore_parked_split" => Intent::RestoreParked {
-                        selector,
-                        how: RestoreHow::Split,
-                    },
-                    "restore_parked_tab" => Intent::RestoreParked {
-                        selector,
-                        how: RestoreHow::Tab,
-                    },
-                    _ => Intent::RestoreParked {
-                        selector,
-                        how: RestoreHow::Replace,
-                    },
+                    "restore_parked_here" => restore_intent(parked, RestoreTarget::Here),
+                    "restore_parked_tab" => restore_intent(parked, RestoreTarget::Tab),
+                    _ => restore_intent(parked, RestoreTarget::Beside),
                 }
             }
             ("job_foreground" | "job_background", ActionArg::Job(n)) => {

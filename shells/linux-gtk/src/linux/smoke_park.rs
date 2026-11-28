@@ -1,9 +1,10 @@
 //! Background-task smoke scenario (`docs/specs/background-tasks.md`):
 //! park a pane running a command that prints a line per second, watch the
 //! tray preview follow it, work in the new shell, get the exit notice,
-//! restore by the picker with two parked tasks, park a zoomed pane,
-//! restore into a split, and the window's close confirmation naming a
-//! running parked task. Screenshots of the band in a dark and a light
+//! restore by the picker with two parked tasks, park a zoomed pane of a
+//! tab of three (its slot closes and the zoom moves to the pane focused
+//! before), restore it beside the focused pane, and the window's close
+//! confirmation naming a running parked task. Screenshots of the band in a dark and a light
 //! bundled theme.
 //!
 //! The panes run `/bin/sh` (no shell integration), so a parked task is
@@ -203,10 +204,12 @@ pub(crate) async fn park_scenario(shell: Rc<Shell>, plan: Plan, lines: Lines) {
         ),
     );
 
-    // ---- park a zoomed pane, restore into a split
+    // ---- park a zoomed pane of a tab of three, restore it beside
     focus(x11.clone()).await;
     keys(&shell, &plan, "ctrl+shift+d", Key::Char('d'), ctrl_shift()).await;
     wait(patient(5), || panes(&shell) == 2).await;
+    keys(&shell, &plan, "ctrl+shift+d", Key::Char('d'), ctrl_shift()).await;
+    wait(patient(5), || panes(&shell) == 3).await;
     keys(&shell, &plan, "ctrl+shift+z", Key::Char('z'), ctrl_shift()).await;
     let zoomed_before = shell
         .with_term(|t, _| t.tab_tree(t.active_tab()).and_then(|tr| tr.zoomed()))
@@ -223,16 +226,24 @@ pub(crate) async fn park_scenario(shell: Rc<Shell>, plan: Plan, lines: Lines) {
         })
         .unwrap_or_default();
     let zoomed_after = zoomed_after.filter(|z| Some(*z) == focused);
+    // The slot closed: two panes are left, and the zoom is on the pane
+    // that had the focus before.
     say(
         &lines,
         "zoomed_park",
         format!(
-            "zoomed_before={} stays_zoomed={} on_replacement={}",
+            "zoomed_before={} stays_zoomed={} on_neighbour={} panes={}",
             zoomed_before.is_some(),
             zoomed_after.is_some(),
-            zoomed_after.is_some() && zoomed_before != zoomed_after
+            zoomed_after.is_some() && zoomed_before != zoomed_after,
+            // The tab's panes; a zoomed tab shows one.
+            shell
+                .with_term(|t, _| t.tab_panes(t.active_tab()).len())
+                .unwrap_or(0)
         ),
     );
+    // The old name of `restore_parked`, kept for key bindings: beside the
+    // focused pane.
     let r = perform(&shell, "restore_parked_split:last");
     // The two panes of the tab plus the restored one, zoom ended.
     let split = wait(patient(3), || panes(&shell) == 3).await;

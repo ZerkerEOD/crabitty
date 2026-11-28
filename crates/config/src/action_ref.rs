@@ -89,6 +89,7 @@ pub const BUILTIN_ACTION_IDS: &[&str] = &[
     "park_pane",
     "restore_parked",
     "restore_parked_split",
+    "restore_parked_here",
     "restore_parked_tab",
     "dismiss_parked",
     "toggle_tray",

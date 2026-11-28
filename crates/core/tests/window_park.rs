@@ -14,7 +14,7 @@ use crabitty_config::model::{ConfirmClose, RestoreReplaces};
 use crabitty_core::action::ActionError;
 use crabitty_core::instance::PaneRequest;
 use crabitty_core::jobs::JobsToken;
-use crabitty_core::layout::{Axis, Node, PaneId};
+use crabitty_core::layout::{Axis, Node, PaneId, SplitPath};
 use crabitty_core::palette::PaletteMode;
 use crabitty_core::park::{MAX_PARKED, TaskState};
 use crabitty_core::{InputEvent, KeyInput, MouseInput, MouseInputKind, Pane, PaneEvent, PaneInput};
@@ -77,6 +77,15 @@ fn written(s: &Spawns, i: usize) -> Vec<u8> {
     s.lock().unwrap()[i].sink.take()
 }
 
+/// The text on a pane's screen.
+fn screen_text(h: &Harness, pane: PaneId) -> String {
+    let t = h.window.pane_by_id(pane).unwrap().lock();
+    (0..t.size().rows)
+        .filter_map(|r| t.grid().active_row(r).map(|r| r.text()))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 fn size_of(h: &Harness, pane: PaneId) -> (u16, u16) {
     let s = h.window.pane_by_id(pane).unwrap().lock().size();
     (s.cols, s.rows)
@@ -132,24 +141,6 @@ fn ctrl_z(h: &mut Harness) {
     key(h, 'z', Modifiers::CTRL);
 }
 
-fn replaced(n: &Node, old: PaneId, new: PaneId) -> Node {
-    match n {
-        Node::Leaf(p) if *p == old => Node::Leaf(new),
-        Node::Leaf(p) => Node::Leaf(*p),
-        Node::Split {
-            axis,
-            ratio,
-            first,
-            second,
-        } => Node::Split {
-            axis: *axis,
-            ratio: *ratio,
-            first: Box::new(replaced(first, old, new)),
-            second: Box::new(replaced(second, old, new)),
-        },
-    }
-}
-
 /// The invariant of spec 2: every pane is in exactly one tree or the tray.
 fn check_invariant(h: &Harness) {
     let mut all: Vec<PaneId> = h.window.pane_ids();
@@ -165,33 +156,33 @@ fn check_invariant(h: &Harness) {
 
 // ------------------------------------------------------------- parking
 
+/// A pane parked from a tab of several leaves the tree; its
+/// neighbours take its space, the pane focused before it gets the focus,
+/// and no shell is started.
 #[test]
-fn parking_replaces_the_focused_pane_and_keeps_the_split_geometry() {
+fn parking_closes_the_slot_and_neighbours_take_the_space() {
     let mut h = Harness::new(80, 24);
     let s = shells(&mut h);
     act(&mut h, "split_right").unwrap();
+    let right = h.window.focused_pane();
     act(&mut h, "split_down").unwrap();
     act(&mut h, "resize_pane:up").unwrap();
     h.render();
     let tab = h.window.active_tab();
-    let before = h.window.tab_tree(tab).unwrap().root().clone();
     let parked = h.window.focused_pane();
     let parked_size = size_of(&h, parked);
+    let right_size = size_of(&h, right);
     act(&mut h, "park_pane").unwrap();
-    let new = h.window.focused_pane();
-    assert_ne!(new, parked);
     assert_eq!(h.window.parked_panes(), [parked]);
     assert!(!h.window.tab_panes(tab).contains(&parked));
-    // The tree's shape and every ratio are unchanged; only the leaf moved.
-    assert_eq!(
-        *h.window.tab_tree(tab).unwrap().root(),
-        replaced(&before, parked, new)
-    );
-    // The replacement is the parked pane's profile, sized for its slot
-    // once the band shows.
-    let req = s.lock().unwrap()[2].request.clone();
+    assert_eq!(h.window.tab_panes(tab).len(), 2);
+    assert_eq!(h.window.focused_pane(), right, "the pane focused before");
+    assert_eq!(s.lock().unwrap().len(), 2, "no shell was started");
+    // The neighbour above takes the slot's rows (less the band's).
     h.render();
-    assert_eq!(size_of(&h, new), (req.size.cols, req.size.rows));
+    let grown = size_of(&h, right);
+    assert_eq!(grown.0, right_size.0);
+    assert!(grown.1 > right_size.1, "{right_size:?} -> {grown:?}");
     // The parked pane keeps its size.
     assert_eq!(size_of(&h, parked), parked_size);
     assert!(h.window.tray_layout().is_some(), "the band shows");
@@ -199,9 +190,9 @@ fn parking_replaces_the_focused_pane_and_keeps_the_split_geometry() {
 }
 
 #[test]
-fn parking_the_only_pane_of_a_tab_keeps_the_tab() {
+fn parking_the_last_pane_of_a_tab_starts_a_shell_in_its_place() {
     let mut h = Harness::new(80, 24);
-    let _s = shells(&mut h);
+    let s = shells(&mut h);
     let first = h.window.focused_pane();
     let tab = h.window.active_tab();
     act(&mut h, "park_pane").unwrap();
@@ -209,6 +200,12 @@ fn parking_the_only_pane_of_a_tab_keeps_the_tab() {
     let panes = h.window.tab_panes(tab);
     assert_eq!(panes.len(), 1);
     assert_ne!(panes[0], first);
+    assert_eq!(h.window.focused_pane(), panes[0]);
+    // The shell is the parked pane's profile, sized for the slot once the
+    // band shows.
+    let req = s.lock().unwrap()[0].request.clone();
+    h.render();
+    assert_eq!(size_of(&h, panes[0]), (req.size.cols, req.size.rows));
     assert_eq!(
         h.window.tab_title(tab).unwrap(),
         "bash",
@@ -217,37 +214,41 @@ fn parking_the_only_pane_of_a_tab_keeps_the_tab() {
     check_invariant(&h);
 }
 
-/// Spec 3.4: the zoom stays on the slot; restoring into a zoomed tab
-/// shows the restored pane zoomed; restoring as a split ends the zoom.
+/// Parking the zoomed pane of a tab that keeps several panes
+/// zooms the pane that takes the focus, so the view stays one full pane;
+/// restoring here into the zoomed tab shows the restored pane zoomed;
+/// restoring beside ends the zoom.
 #[test]
-fn zoom_stays_on_the_slot_when_parking_and_restoring() {
+fn zoom_moves_to_the_neighbour_when_a_zoomed_pane_is_parked() {
     let mut h = Harness::new(80, 24);
     let _s = shells(&mut h);
     act(&mut h, "split_right").unwrap();
+    let right = h.window.focused_pane();
+    act(&mut h, "split_down").unwrap();
     act(&mut h, "toggle_zoom").unwrap();
     h.render();
     let tab = h.window.active_tab();
     let zoomed = h.window.focused_pane();
     let zoomed_size = size_of(&h, zoomed);
     act(&mut h, "park_pane").unwrap();
-    let new = h.window.focused_pane();
-    assert_eq!(h.window.tab_tree(tab).unwrap().zoomed(), Some(new));
+    assert_eq!(h.window.focused_pane(), right);
+    assert_eq!(h.window.tab_tree(tab).unwrap().zoomed(), Some(right));
     h.render();
     assert_eq!(
         size_of(&h, zoomed),
         zoomed_size,
         "the parked pane keeps its size"
     );
-    // Restoring here into the zoomed tab: zoomed again (the replacement
-    // is not idle: no prompt yet, so it is parked in exchange).
-    act(&mut h, "restore_parked").unwrap();
+    // Restoring here into the zoomed tab: zoomed again, and the pane it
+    // displaced goes to the tray.
+    act(&mut h, "restore_parked_here").unwrap();
     assert_eq!(h.window.focused_pane(), zoomed);
     assert_eq!(h.window.tab_tree(tab).unwrap().zoomed(), Some(zoomed));
-    assert_eq!(h.window.parked_panes(), [new]);
-    // Restoring as a split ends the zoom.
-    act(&mut h, "restore_parked_split").unwrap();
+    assert_eq!(h.window.parked_panes(), [right]);
+    // Restoring beside ends the zoom.
+    act(&mut h, "restore_parked").unwrap();
     assert_eq!(h.window.tab_tree(tab).unwrap().zoomed(), None);
-    assert_eq!(h.window.focused_pane(), new);
+    assert_eq!(h.window.focused_pane(), right);
     assert_eq!(h.window.tab_panes(tab).len(), 3);
     assert!(h.window.parked_panes().is_empty());
     check_invariant(&h);
@@ -412,7 +413,10 @@ fn the_first_park_says_how_to_bring_the_pane_back() {
     act(&mut h, "park_pane").unwrap();
     assert_eq!(
         h.window.banner(),
-        Some("Pane parked. Press Ctrl+Shift+J or click its card to bring it back.")
+        Some(
+            "Pane parked. Press Ctrl+Shift+J or click its card to bring it back beside the \
+             focused pane."
+        )
     );
     // A click on the banner dismisses it; the next park says nothing.
     h.render();
@@ -449,7 +453,7 @@ fn the_first_park_hint_without_a_restore_chord() {
     act(&mut h, "park_pane").unwrap();
     assert_eq!(
         h.window.banner(),
-        Some("Pane parked. Click its card in the tray to bring it back.")
+        Some("Pane parked. Click its card in the tray to bring it back beside the focused pane.")
     );
 }
 
@@ -604,14 +608,17 @@ fn the_last_pane_closing_restores_the_most_recent_task() {
 fn restoring_by_picker_with_two_parked_tasks() {
     let mut h = Harness::new(80, 24);
     let s = shells(&mut h);
+    let first = h.window.focused_pane();
     act(&mut h, "split_right").unwrap();
     let a = h.window.focused_pane();
     command(&mut h, &s, 0, "scan one");
     act(&mut h, "park_pane").unwrap();
+    act(&mut h, "split_right").unwrap();
     let b = h.window.focused_pane();
     command(&mut h, &s, 1, "scan two");
     act(&mut h, "park_pane").unwrap();
     assert_eq!(h.window.parked_panes(), [a, b]);
+    assert_eq!(h.window.focused_pane(), first);
     // Several: the picker opens.
     act(&mut h, "restore_parked").unwrap();
     let p = h.window.palette().expect("the picker");
@@ -620,7 +627,11 @@ fn restoring_by_picker_with_two_parked_tasks() {
     assert_eq!(rows.len(), 8, "{rows:?}");
     assert!(
         rows.iter()
-            .any(|r| r.starts_with("Restore here: scan one (running"))
+            .any(|r| r.starts_with("Restore beside: scan one (running"))
+    );
+    assert!(
+        rows.iter()
+            .any(|r| r.starts_with("Restore here, swapping with this pane: scan two (running"))
     );
     assert!(
         rows.iter()
@@ -637,10 +648,15 @@ fn restoring_by_picker_with_two_parked_tasks() {
         .selected_entry()
         .unwrap()
         .clone();
-    assert_eq!(top.action.as_str(), format!("restore_parked:id={}", b.0));
+    assert_eq!(
+        top.action.as_str(),
+        format!("restore_parked_here:id={}", b.0)
+    );
     key_named(&mut h, Key::Named(NamedKey::Enter));
     assert!(h.window.palette().is_none());
     assert_eq!(h.window.focused_pane(), b);
+    // A swap: the pane it took the place of is parked, not closed.
+    assert_eq!(h.window.parked_panes(), [a, first]);
     // `last` and positions.
     assert_eq!(
         act(&mut h, "restore_parked:3"),
@@ -668,54 +684,148 @@ fn key_named(h: &mut Harness, k: Key) {
     }
 }
 
-/// `parking.restore_replaces`: an idle shell in the place is closed by
-/// default, kept (parked) with `park`, and a busy one is always parked.
+/// Restoring here always swaps; the pane in the place goes to
+/// the tray even when it is an idle shell at its prompt, whatever
+/// `parking.restore_replaces` says (it is no longer read).
 #[test]
-fn restoring_here_closes_an_idle_shell_or_parks_the_pane() {
-    let mut h = Harness::new(80, 24);
+fn restoring_here_swaps_and_never_closes_a_pane() {
+    let mut c = config();
+    c.parking.restore_replaces = RestoreReplaces::CloseIdle;
+    let mut h = Harness::with_config(80, 24, c);
     let s = shells(&mut h);
     act(&mut h, "split_right").unwrap();
     let a = h.window.focused_pane();
     command(&mut h, &s, 0, "scan");
     act(&mut h, "park_pane").unwrap();
-    let repl = h.window.focused_pane();
-    // The replacement reaches its prompt: idle.
+    act(&mut h, "split_right").unwrap();
+    let idle = h.window.focused_pane();
+    // An idle shell: it printed something and is back at its prompt.
+    feed(&mut h, &s, 1, b"hello\r\n");
     prompt(&mut h, &s, 1, None, "");
-    act(&mut h, "restore_parked").unwrap();
+    act(&mut h, "restore_parked_here").unwrap();
     assert_eq!(h.window.focused_pane(), a);
-    assert!(h.window.pane_by_id(repl).is_none(), "the idle shell closed");
-    assert!(*s.lock().unwrap()[1].sink.terminated.lock().unwrap());
-    // `park`: the pane in the place swaps into the tray.
-    let mut c = h.window.config().clone();
-    c.parking.restore_replaces = RestoreReplaces::Park;
-    h.window.config_reloaded(
-        &mut h.host,
-        crabitty_config::ReloadEvent::Applied {
-            config: Box::new(c),
-            changes: Vec::new(),
-            warnings: Vec::new(),
-        },
-    );
-    act(&mut h, "park_pane").unwrap();
-    let repl2 = h.window.focused_pane();
-    prompt(&mut h, &s, 2, None, "");
-    act(&mut h, "restore_parked").unwrap();
-    assert_eq!(h.window.focused_pane(), a);
-    assert_eq!(h.window.parked_panes(), [repl2]);
+    assert_eq!(h.window.parked_panes(), [idle]);
+    assert!(h.window.pane_by_id(idle).is_some(), "not closed");
+    assert!(!*s.lock().unwrap()[1].sink.terminated.lock().unwrap());
+    assert!(screen_text(&h, idle).contains("hello"));
     check_invariant(&h);
 }
 
+/// Restoring beside splits the focused pane along its longer
+/// side as seen on screen: a wide pane side by side, a tall one stacked.
 #[test]
-fn restoring_as_a_split_that_does_not_fit_is_refused() {
-    // 3 columns: no room for two panes of 2 columns and a divider.
-    let mut h = Harness::new(3, 8);
+fn restoring_tiles_beside_the_focused_pane_along_its_longer_side() {
+    // A wide pane (the whole window): side by side.
+    let mut h = Harness::new(80, 24);
     let _s = shells(&mut h);
+    let first = h.window.focused_pane();
     act(&mut h, "park_pane").unwrap();
-    let focused = h.window.focused_pane();
-    act(&mut h, "restore_parked_split").unwrap();
-    assert_eq!(h.window.focused_pane(), focused);
-    assert_eq!(h.window.parked_panes().len(), 1, "still parked");
-    assert!(h.window.banner().unwrap().contains("not enough room"));
+    let shell = h.window.focused_pane();
+    act(&mut h, "restore_parked").unwrap();
+    let tab = h.window.active_tab();
+    let tree = h.window.tab_tree(tab).unwrap();
+    assert_eq!(tree.axis_at(&SplitPath(vec![])), Some(Axis::Horizontal));
+    assert_eq!(tree.panes(), [shell, first]);
+    assert_eq!(h.window.focused_pane(), first);
+    // A tall one (a quarter of the width, the full height): stacked.
+    let mut h = Harness::new(80, 24);
+    let _s = shells(&mut h);
+    let first = h.window.focused_pane();
+    act(&mut h, "park_pane").unwrap();
+    act(&mut h, "split_right").unwrap();
+    act(&mut h, "split_right").unwrap();
+    let tall = h.window.focused_pane();
+    h.render();
+    let r = h.window.layout().rect_of(tall).unwrap();
+    assert!(r[3] > r[2], "{r:?}");
+    act(&mut h, "restore_parked").unwrap();
+    let tab = h.window.active_tab();
+    let tree = h.window.tab_tree(tab).unwrap();
+    assert_eq!(
+        tree.axis_at(&SplitPath(vec![true, true])),
+        Some(Axis::Vertical)
+    );
+    let panes = tree.panes();
+    assert_eq!(panes[panes.len() - 2..], [tall, first]);
+    assert_eq!(h.window.focused_pane(), first);
+    check_invariant(&h);
+}
+
+/// When the longer side has no room the other side is
+/// used, and when neither has, the task comes back in a new tab (it is no
+/// longer refused). In pixels with 10 × 16 cells and a 1-pixel divider,
+/// side by side needs 41 pixels of width, stacked 33 of height.
+#[test]
+fn restoring_beside_falls_back_to_the_other_axis_then_a_new_tab() {
+    let mut h = Harness::new(80, 24);
+    let _s = shells(&mut h);
+    let first = h.window.focused_pane();
+    act(&mut h, "park_pane").unwrap();
+    let second = h.window.focused_pane();
+    act(&mut h, "park_pane").unwrap();
+    let shell = h.window.focused_pane();
+    assert_eq!(h.window.parked_panes(), [first, second]);
+    let g = h.window.renderer().geometry();
+    h.window.surface_changed(
+        &mut h.host,
+        crabitty_core::render::SurfaceSize {
+            width: 40,
+            height: 40,
+            scale: g.surface.scale,
+        },
+    );
+    h.render();
+    // 40 × 40: side by side is the longer side (a tie) but needs 41
+    // pixels; stacked fits.
+    act(&mut h, &format!("restore_parked:id={}", first.0)).unwrap();
+    let tab = h.window.active_tab();
+    let tree = h.window.tab_tree(tab).unwrap();
+    assert_eq!(tree.axis_at(&SplitPath(vec![])), Some(Axis::Vertical));
+    assert_eq!(tree.panes(), [shell, first]);
+    assert_eq!(h.window.focused_pane(), first);
+    // About 40 × 20: neither side fits; a new tab, selected.
+    act(&mut h, &format!("restore_parked:id={}", second.0)).unwrap();
+    assert_eq!(h.window.tabs().len(), 2);
+    assert_ne!(h.window.active_tab(), tab);
+    assert_eq!(h.window.tab_panes(h.window.active_tab()), [second]);
+    assert_eq!(h.window.focused_pane(), second);
+    assert!(h.window.parked_panes().is_empty());
+    check_invariant(&h);
+}
+
+/// The scenario this behaviour was changed for: a pane running a program
+/// is parked (a shell takes its place), the user works in that shell,
+/// restores the program beside it, and parks it again: the shell is still
+/// there with its text, alone in the tab with the focus, and no other
+/// shell was started.
+#[test]
+fn park_restore_park_returns_to_the_pane_worked_in() {
+    let mut h = Harness::new(80, 24);
+    let s = shells(&mut h);
+    let a = h.window.focused_pane();
+    h.output(b"\x1b]133;A\x07$ \x1b]133;B\x07make\r\n\x1b]133;C\x07building\r\n");
+    let tab = h.window.active_tab();
+    act(&mut h, "park_pane").unwrap();
+    let b = h.window.focused_pane();
+    assert_ne!(b, a);
+    assert_eq!(s.lock().unwrap().len(), 1, "a shell in its place");
+    // Work in the shell: it prints, and is back at its prompt.
+    command(&mut h, &s, 0, "echo hello-from-b");
+    feed(&mut h, &s, 0, b"hello-from-b\r\n");
+    prompt(&mut h, &s, 0, Some(0), "");
+    act(&mut h, "restore_parked").unwrap();
+    assert_eq!(h.window.tab_panes(tab), [b, a], "beside the shell");
+    assert_eq!(h.window.focused_pane(), a);
+    assert!(!*s.lock().unwrap()[0].sink.terminated.lock().unwrap());
+    assert!(screen_text(&h, b).contains("hello-from-b"));
+    act(&mut h, "park_pane").unwrap();
+    assert_eq!(h.window.tab_panes(tab), [b], "the shell alone");
+    assert_eq!(h.window.focused_pane(), b);
+    assert_eq!(h.window.parked_panes(), [a]);
+    assert_eq!(s.lock().unwrap().len(), 1, "no new shell");
+    assert!(!*s.lock().unwrap()[0].sink.terminated.lock().unwrap());
+    assert!(screen_text(&h, b).contains("hello-from-b"));
+    check_invariant(&h);
 }
 
 #[test]
@@ -852,9 +962,10 @@ fn the_band_collapses_then_hides_without_room() {
 }
 
 #[test]
-fn clicks_on_the_band_restore_toggle_and_dismiss() {
+fn clicks_on_the_band_restore_beside_toggle_and_dismiss() {
     let mut h = Harness::new(80, 24);
     let _s = shells(&mut h);
+    let first = h.window.focused_pane();
     act(&mut h, "split_right").unwrap();
     let parked = h.window.focused_pane();
     act(&mut h, "park_pane").unwrap();
@@ -877,18 +988,36 @@ fn clicks_on_the_band_restore_toggle_and_dismiss() {
     let l = h.window.tray_layout().unwrap();
     let (_, card, _) = l.cards[0];
     click(&mut h, MouseButton::Left, card[0] + 20, card[1] + 5);
+    // A click restores beside the focused pane.
     assert_eq!(h.window.focused_pane(), parked, "a click restores");
-    assert!(
-        h.window.parked_panes().len() == 1,
-        "the idle-less replacement swapped in"
-    );
-    // Right click: the native menu with the four targets.
+    let tab = h.window.active_tab();
+    assert_eq!(h.window.tab_panes(tab), [first, parked]);
+    assert!(h.window.parked_panes().is_empty());
+    // Right click: the native menu with the three targets and Dismiss.
+    act(&mut h, "park_pane").unwrap();
+    h.render();
     let l = h.window.tray_layout().unwrap();
     let (_, card, close) = l.cards[0];
     click(&mut h, MouseButton::Right, card[0] + 20, card[1] + 5);
     let menu = h.host.menus.last().unwrap();
-    assert_eq!(menu.len(), 5);
-    // The close button dismisses (the replacement is not running).
+    let labels: Vec<&str> = menu
+        .iter()
+        .filter_map(|i| match i {
+            crabitty_core::MenuItem::Action { label, .. } => Some(label.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        labels,
+        [
+            "Restore Beside",
+            "Restore Here (Swap)",
+            "Restore in a New Tab",
+            "Dismiss"
+        ]
+    );
+    assert_eq!(menu.len(), 5, "with a separator before Dismiss");
+    // The close button dismisses (the pane runs no command).
     click(&mut h, MouseButton::Left, close[0] + 2, close[1] + 2);
     assert!(h.window.parked_panes().is_empty());
     assert!(h.window.tray_layout().is_none());
@@ -902,15 +1031,19 @@ fn ctrl_z_config() -> crabitty_config::Config {
     c
 }
 
-/// The opt-in rule end to end: a running command parks; a second press
-/// within a second undoes the park and delivers the Ctrl+Z; at a prompt and
-/// in a full-screen program the key passes through.
+/// The opt-in rule end to end: a running command parks (in a split tab
+/// its slot closes and the neighbour takes the focus); a second press
+/// within a second puts the slot back and delivers the Ctrl+Z to the
+/// parked pane, not to the neighbour; at a prompt and in a full-screen
+/// program the key passes through.
 #[test]
 fn ctrl_z_parks_a_running_command_and_a_double_press_suspends() {
     let mut h = Harness::with_config(80, 24, ctrl_z_config());
     let s = shells(&mut h);
+    let first = h.window.focused_pane();
     act(&mut h, "split_right").unwrap();
     let pane = h.window.focused_pane();
+    let tab = h.window.active_tab();
     // At a prompt: passes (the shell gets ^Z).
     prompt(&mut h, &s, 0, None, "");
     ctrl_z(&mut h);
@@ -918,14 +1051,21 @@ fn ctrl_z_parks_a_running_command_and_a_double_press_suspends() {
     assert!(h.window.parked_panes().is_empty());
     // A running command: parked, the program sees nothing.
     command(&mut h, &s, 0, "scan");
+    let before = h.window.tab_tree(tab).unwrap().clone();
     ctrl_z(&mut h);
     assert_eq!(h.window.parked_panes(), [pane]);
+    assert_eq!(h.window.tab_panes(tab), [first], "the slot closed");
+    assert_eq!(h.window.focused_pane(), first);
     assert!(written(&s, 0).is_empty());
-    // Pressed again at once: back in place, and the program gets ^Z.
+    let _ = h.written();
+    // Pressed again at once: back in place, and the parked program gets
+    // ^Z; the neighbour's program gets nothing.
     ctrl_z(&mut h);
     assert_eq!(h.window.focused_pane(), pane);
     assert!(h.window.parked_panes().is_empty());
+    assert_eq!(h.window.tab_tree(tab).unwrap(), &before);
     assert_eq!(written(&s, 0), b"\x1a");
+    assert!(h.written().is_empty());
     // A full-screen program: passes.
     feed(&mut h, &s, 0, b"\x1b[?1049h");
     ctrl_z(&mut h);
@@ -962,21 +1102,25 @@ fn ctrl_z_passes_through_when_the_setting_is_off() {
 }
 
 /// Moving a divider (a mouse drag, `resize_pane`) keeps the layout's Ctrl+Z
-/// undo slot: the second press within a second is the layout's `UndoPark`,
-/// not the fallback restore, and the moved geometry stays.
+/// undo of a closed slot: the second press within a second puts the tab
+/// back as it was before the park, the moved divider included.
 #[test]
 fn ctrl_z_undo_after_a_divider_move_uses_the_undo_slot() {
     let mut h = Harness::with_config(80, 24, ctrl_z_config());
     let s = shells(&mut h);
     act(&mut h, "split_right").unwrap();
+    let right = h.window.focused_pane();
+    act(&mut h, "split_down").unwrap();
     let pane = h.window.focused_pane();
     let tab = h.window.tabs()[0];
-    command(&mut h, &s, 0, "scan");
+    command(&mut h, &s, 1, "scan");
+    let before = h.window.tab_tree(tab).unwrap().clone();
     ctrl_z(&mut h);
     assert_eq!(h.window.parked_panes(), [pane]);
-    let repl = h.window.focused_pane();
-    assert_eq!(h.window.session_layout().undo_slot(), Some((pane, repl)));
-    let before = h.window.tab_tree(tab).unwrap().clone();
+    assert_eq!(h.window.focused_pane(), right);
+    assert_eq!(h.window.session_layout().undo_parked(), Some(pane));
+    assert_eq!(h.window.session_layout().undo_replacement(), None);
+    let closed = h.window.tab_tree(tab).unwrap().clone();
     // Drag the divider (x = 400) to x = 304, then one cell left by key.
     for (kind, x) in [
         (MouseInputKind::Press(MouseButton::Left), 402.0),
@@ -992,27 +1136,84 @@ fn ctrl_z_undo_after_a_divider_move_uses_the_undo_slot() {
         }));
     }
     let dragged = h.window.tab_tree(tab).unwrap().clone();
-    assert_ne!(dragged, before, "the divider moved");
+    assert_ne!(dragged, closed, "the divider moved");
     act(&mut h, "resize_pane:left").unwrap();
-    let moved = h.window.tab_tree(tab).unwrap().clone();
-    assert_ne!(moved, dragged, "the divider moved again");
+    assert_ne!(h.window.tab_tree(tab).unwrap(), &dragged, "moved again");
     assert_eq!(
-        h.window.session_layout().undo_slot(),
-        Some((pane, repl)),
-        "the undo slot survives divider moves"
+        h.window.session_layout().undo_parked(),
+        Some(pane),
+        "the undo survives divider moves"
     );
-    // Pressed again within the second: back in place by `UndoPark`, the
-    // program gets ^Z and the moved divider stays.
+    // Pressed again within the second: the tab as it was before the park,
+    // and the parked program gets ^Z.
     ctrl_z(&mut h);
     assert_eq!(h.window.focused_pane(), pane);
     assert!(h.window.parked_panes().is_empty());
-    assert_eq!(written(&s, 0), b"\x1a");
-    assert_eq!(h.window.session_layout().undo_slot(), None);
-    assert_eq!(
-        h.window.tab_tree(tab).unwrap().root(),
-        &replaced(moved.root(), repl, pane)
-    );
+    assert_eq!(h.window.tab_tree(tab).unwrap(), &before);
+    assert_eq!(written(&s, 1), b"\x1a");
+    assert!(written(&s, 0).is_empty());
+    assert_eq!(h.window.session_layout().undo_parked(), None);
     check_invariant(&h);
+}
+
+/// The undo of a Ctrl+Z park of the last pane of a tab: the shell started
+/// in its place ends, the parked pane takes its leaf back and gets ^Z.
+#[test]
+fn ctrl_z_undo_of_the_last_pane_of_a_tab_ends_its_shell() {
+    let mut h = Harness::with_config(80, 24, ctrl_z_config());
+    let s = shells(&mut h);
+    act(&mut h, "new_tab").unwrap();
+    let pane = h.window.focused_pane();
+    let tab = h.window.active_tab();
+    command(&mut h, &s, 0, "scan");
+    ctrl_z(&mut h);
+    assert_eq!(h.window.parked_panes(), [pane]);
+    let repl = h.window.focused_pane();
+    assert_eq!(h.window.tab_panes(tab), [repl]);
+    assert_eq!(h.window.session_layout().undo_parked(), Some(pane));
+    assert_eq!(h.window.session_layout().undo_replacement(), Some(repl));
+    assert!(written(&s, 0).is_empty());
+    ctrl_z(&mut h);
+    assert_eq!(h.window.tab_panes(tab), [pane]);
+    assert_eq!(h.window.focused_pane(), pane);
+    assert!(h.window.parked_panes().is_empty());
+    assert!(h.window.pane_by_id(repl).is_none(), "the shell ended");
+    assert!(*s.lock().unwrap()[1].sink.terminated.lock().unwrap());
+    assert_eq!(written(&s, 0), b"\x1a");
+    assert!(written(&s, 1).is_empty());
+    check_invariant(&h);
+}
+
+/// A second Ctrl+Z whose undo can no longer be made (the tab changed since
+/// the park) is consumed: no program gets ^Z, a banner says so, and the
+/// pane stays parked.
+#[test]
+fn a_failed_undo_consumes_ctrl_z() {
+    let mut h = Harness::with_config(80, 24, ctrl_z_config());
+    let s = shells(&mut h);
+    let first = h.window.focused_pane();
+    act(&mut h, "split_right").unwrap();
+    let pane = h.window.focused_pane();
+    command(&mut h, &s, 0, "scan");
+    ctrl_z(&mut h);
+    assert_eq!(h.window.parked_panes(), [pane]);
+    assert_eq!(h.window.focused_pane(), first);
+    // The tab changes, and the focus comes back to where the park left it.
+    act(&mut h, "split_down").unwrap();
+    act(&mut h, "focus_pane:up").unwrap();
+    assert_eq!(h.window.focused_pane(), first);
+    assert_eq!(h.window.session_layout().undo_parked(), None);
+    let _ = h.written();
+    ctrl_z(&mut h);
+    assert_eq!(h.window.parked_panes(), [pane], "still parked");
+    assert_eq!(h.window.focused_pane(), first);
+    assert!(h.written().is_empty(), "the focused program saw nothing");
+    assert!(written(&s, 0).is_empty(), "nor the parked one");
+    assert!(written(&s, 1).is_empty());
+    assert_eq!(
+        h.window.banner(),
+        Some("Nothing to undo. Click a card in the tray to bring a parked pane back.")
+    );
 }
 
 // --------------------------------------------------------------- jobs
@@ -1143,10 +1344,13 @@ fn golden_window(theme: &str) -> (Harness, Spawns, Instant) {
             .feed(format!("host 10.0.0.{i} up\r\n").as_bytes());
     }
     act(&mut h, "park_pane").unwrap();
+    act(&mut h, "split_right").unwrap();
     command(&mut h, &s, 1, "make");
     feed(&mut h, &s, 1, b"cc -c a.c\r\nld -o a a.o\r\n");
     act(&mut h, "park_pane").unwrap();
     feed(&mut h, &s, 1, b"\x1b]133;D;0\x07");
+    // A fresh shell on the right, as a replacement used to be.
+    act(&mut h, "split_right").unwrap();
     (h, s, t)
 }
 

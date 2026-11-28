@@ -1714,26 +1714,39 @@ impl TerminalWindow {
         i: &crabitty_session_proto::intent::Intent,
         now: Instant,
     ) -> Result<Vec<crate::session_layout::Effect>, crate::session_layout::IntentError> {
-        self.apply_intent_geo(i, now, false)
+        self.apply_intent_geo(i, now, None)
     }
 
     /// [`apply_intent`](Self::apply_intent) in the window's own geometry
-    /// (content bounds and layout parameters in pixels): for `ResizePane`,
-    /// `DragDivider` and restoring beside a pane, whose outcome depends on
-    /// it.
+    /// (content bounds and layout parameters in pixels): for `ResizePane`
+    /// and `DragDivider`, whose outcome depends on it.
     fn apply_intent_in(
         &mut self,
         i: &crabitty_session_proto::intent::Intent,
         now: Instant,
     ) -> Result<Vec<crate::session_layout::Effect>, crate::session_layout::IntentError> {
-        self.apply_intent_geo(i, now, true)
+        let bounds = self.content_bounds();
+        self.apply_intent_geo(i, now, Some(bounds))
+    }
+
+    /// [`apply_intent_in`](Self::apply_intent_in) against `bounds`, the
+    /// area the panes will have once the intent is applied: restoring a
+    /// parked pane beside the focused one (its card leaves the tray, so
+    /// the band may shrink or go).
+    fn apply_intent_within(
+        &mut self,
+        i: &crabitty_session_proto::intent::Intent,
+        now: Instant,
+        bounds: Rect,
+    ) -> Result<Vec<crate::session_layout::Effect>, crate::session_layout::IntentError> {
+        self.apply_intent_geo(i, now, Some(bounds))
     }
 
     fn apply_intent_geo(
         &mut self,
         i: &crabitty_session_proto::intent::Intent,
         now: Instant,
-        in_pixels: bool,
+        bounds: Option<Rect>,
     ) -> Result<Vec<crate::session_layout::Effect>, crate::session_layout::IntentError> {
         if self.session.is_some() {
             // The daemon applies it and sends the new layout
@@ -1750,8 +1763,7 @@ impl TerminalWindow {
         let after_current = self.config.tabs.new_tab_position
             == crabitty_config::model::NewTabPosition::AfterCurrent;
         self.model.set_rules(after_current);
-        let r = if in_pixels {
-            let bounds = self.content_bounds();
+        let r = if let Some(bounds) = bounds {
             let params = self.layout_params();
             self.model.apply_in(i, &self.panes, now, bounds, &params)
         } else {

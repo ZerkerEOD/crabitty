@@ -352,11 +352,11 @@ impl TerminalWindow {
             ("park_pane", _) => {
                 self.park_focused(host)?;
             }
-            ("restore_parked", ActionArg::Parked(sel)) => {
-                self.restore_parked(host, sel, RestoreTarget::Here)?;
+            ("restore_parked" | "restore_parked_split", ActionArg::Parked(sel)) => {
+                self.restore_parked(host, sel, RestoreTarget::Beside)?;
             }
-            ("restore_parked_split", ActionArg::Parked(sel)) => {
-                self.restore_parked(host, sel, RestoreTarget::Split)?;
+            ("restore_parked_here", ActionArg::Parked(sel)) => {
+                self.restore_parked(host, sel, RestoreTarget::Here)?;
             }
             ("restore_parked_tab", ActionArg::Parked(sel)) => {
                 self.restore_parked(host, sel, RestoreTarget::Tab)?;

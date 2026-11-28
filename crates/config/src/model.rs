@@ -1107,14 +1107,15 @@ pub struct Parking {
     /// How many lines each preview in the tray shows, from 1 to 20.
     #[schemars(range(min = 1, max = 20))]
     pub preview_rows: u16,
-    /// What happens to the focused pane when a parked pane is restored in
-    /// its place.
+    /// No longer used: restoring in place always parks the pane it
+    /// replaces.
     pub restore_replaces: RestoreReplaces,
     /// Notify when a command in a parked pane finishes or its program ends.
     pub notify: bool,
     /// Ctrl+Z while a command runs parks the pane: the command keeps
-    /// running in the tray and a fresh shell takes its place. A second
-    /// Ctrl+Z within a second gives the shell its usual suspend.
+    /// running in the tray, and the other panes of the tab take its space
+    /// (a fresh shell when it was the only one). A second Ctrl+Z within a
+    /// second brings it back and gives the program its usual suspend.
     /// Full-screen programs always get Ctrl+Z. Needs shell integration.
     pub ctrl_z: bool,
 }

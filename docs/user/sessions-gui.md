@@ -238,22 +238,28 @@ gets the focus; when it is the only pane of its tab, a fresh shell of the same p
 place.
 
 A parked pane comes back beside the focused pane, along that pane's longer side; when there is
-no room for a split, it comes back in a new tab. Restoring never closes a pane: a pane that a
-restore displaces goes into the tray.
+no room for a split, it comes back in a new tab. Restoring never closes a pane: "Restore Here
+(Swap)" puts the parked pane in the focused pane's place and moves that pane into the tray.
 
 | To | Do |
 |---|---|
 | park the focused pane | `Ctrl+Shift+B`, or "Park Pane" in the pane's right-click menu |
 | park a running command | `Ctrl+Z` while the command runs |
-| bring a parked pane back | click its card, or `Ctrl+Shift+J`, or "Restore Parked Pane…" in the right-click menu |
-| restore in a split or a new tab, or dismiss it | right-click its card (a middle click dismisses) |
+| bring a parked pane back beside the focused pane | click its card, or `Ctrl+Shift+J`, or "Restore Parked Pane…" in the right-click menu |
+| swap it with the focused pane, bring it back in a new tab, or dismiss it | right-click its card: "Restore Here (Swap)", "Restore in a New Tab", "Dismiss" (a middle click dismisses too) |
 | show or hide the previews | `Ctrl+Shift+Y`, or the button at the right end of the tray |
+
+With several panes parked, `Ctrl+Shift+J` opens a list with four rows for each: restore beside,
+restore here (swapping with the focused pane), restore in a new tab, and unpark and close. Type
+to filter it.
 
 The first time you park a pane in a window, a banner says how to bring it back.
 
 **Ctrl+Z.** When a command is running in a shell with shell integration, `Ctrl+Z` parks the pane
 instead of suspending the command. Press `Ctrl+Z` again within a second to undo the park: the
-pane comes back and the shell gets its usual suspend. At a prompt, in full-screen programs such as
+pane comes back where it was, its neighbours give back the space, and the command gets the
+`Ctrl+Z` as its usual suspend. When the park can no longer be undone (the tab changed meanwhile),
+the second `Ctrl+Z` does nothing and a banner says so. At a prompt, in full-screen programs such as
 editors and pagers, and in programs that read the keyboard in their own way, `Ctrl+Z` goes to the
 program as before. To keep the shell's own `Ctrl+Z` everywhere, set
 `parking.ctrl_z = false` (Settings, "Ctrl+Z parks a running command").
@@ -271,8 +277,10 @@ Limits:
 - In a session window the tray belongs to the session, so every client sees the same cards. An
   adopted tmux session has no tray, and a read-only attachment cannot park or restore.
 
-The keys can be changed in `[keybinds]` (`park_pane`, `restore_parked`, `toggle_tray`), and the
-`[parking]` settings choose the preview lines and what happens to the pane a restore replaces.
+The keys can be changed in `[keybinds]` (`park_pane`, `restore_parked`, `restore_parked_here`,
+`restore_parked_tab`, `toggle_tray`), and the `[parking]` settings choose the preview lines.
+`parking.restore_replaces` no longer does anything: restoring in place always moves the pane it
+replaces into the tray.
 
 ## Persistent profiles
 

@@ -155,9 +155,10 @@ pub enum Cmd {
 /// Where a restored parked pane goes (`RestoreHow`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RestoreHow {
-    /// In place of the focused pane.
+    /// In place of the focused pane, which goes to the tray (a swap).
     Replace,
-    /// Split beside the focused pane.
+    /// Beside the focused pane, along its longer side; a new tab when
+    /// there is no room (an older daemon splits side by side).
     Split,
     /// In a new tab.
     Tab,

@@ -283,20 +283,21 @@ open = "window"
 
 [parking]
 # Parked panes leave the layout for the window's tray and keep running
-# (park_pane, Ctrl+Shift+B; restore_parked, Ctrl+Shift+J).
+# (park_pane, Ctrl+Shift+B; restore_parked, Ctrl+Shift+J, brings one back
+# beside the focused pane; restore_parked_here swaps it with that pane).
 # Show a live preview of each parked pane's last lines in the tray. (live)
 preview = true
 # Lines of preview per parked pane, 1 to 20. (live)
 preview_rows = 3
-# Restoring into the focused pane's place: "close_idle" closes that pane
-# when it is an idle shell at a prompt, else parks it; "park" always parks
-# it. (live)
+# No longer used: restoring in place always parks the pane it replaces.
+# Older files that set it still load.
 restore_replaces = "close_idle"
 # Notify when a parked task finishes or its program ends. (live)
 notify = true
 # Ctrl+Z while a command runs parks the pane: the command keeps running in
-# the tray and a fresh shell takes its place. A second Ctrl+Z within a
-# second gives the shell its usual suspend. Full-screen programs always get
+# the tray, and the other panes of the tab take its space (a fresh shell
+# when it was the only one). A second Ctrl+Z within a second brings it back
+# and gives the program its usual suspend. Full-screen programs always get
 # Ctrl+Z. Needs shell integration. (live)
 ctrl_z = true
 

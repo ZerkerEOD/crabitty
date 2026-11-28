@@ -72,6 +72,7 @@
         "park_pane",
         "restore_parked",
         "restore_parked_split",
+        "restore_parked_here",
         "restore_parked_tab",
         "dismiss_parked",
         "toggle_tray",
@@ -299,6 +300,7 @@
         "park_pane",
         "restore_parked",
         "restore_parked_split",
+        "restore_parked_here",
         "restore_parked_tab",
         "dismiss_parked",
         "toggle_tray",
@@ -1193,7 +1195,7 @@
       "properties": {
         "ctrl_z": {
           "default": true,
-          "description": "Ctrl+Z while a command runs parks the pane: the command keeps\nrunning in the tray and a fresh shell takes its place. A second\nCtrl+Z within a second gives the shell its usual suspend.\nFull-screen programs always get Ctrl+Z. Needs shell integration.",
+          "description": "Ctrl+Z while a command runs parks the pane: the command keeps\nrunning in the tray, and the other panes of the tab take its space\n(a fresh shell when it was the only one). A second Ctrl+Z within a\nsecond brings it back and gives the program its usual suspend.\nFull-screen programs always get Ctrl+Z. Needs shell integration.",
           "type": "boolean"
         },
         "notify": {
@@ -1217,7 +1219,7 @@
         "restore_replaces": {
           "$ref": "#/$defs/RestoreReplaces",
           "default": "close_idle",
-          "description": "What happens to the focused pane when a parked pane is restored in\nits place."
+          "description": "No longer used: restoring in place always parks the pane it\nreplaces."
         }
       },
       "type": "object"

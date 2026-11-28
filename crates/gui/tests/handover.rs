@@ -941,8 +941,8 @@ fn detaching_hands_every_program_to_the_daemon_untouched() {
         return;
     }
     let td = daemon();
-    // Two tabs, two splits in the second, and a parked pane (parking
-    // starts a new program in the pane's place).
+    // Two tabs, three splits in the second, and a parked pane (its slot
+    // closes: the other panes of the tab take its space).
     let scripts = [
         SINK.to_owned(),
         quiet("a"),
@@ -977,6 +977,7 @@ fn detaching_hands_every_program_to_the_daemon_untouched() {
     w.run("new_tab");
     w.run("split_right");
     w.run("split_down");
+    w.run("split_right");
     w.run("park_pane");
     assert_eq!(w.window.tabs().len(), 2);
     assert_eq!(w.window.pane_ids().len(), 4);

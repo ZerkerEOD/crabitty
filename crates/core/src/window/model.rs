@@ -21,9 +21,10 @@
 //!   milliseconds, which the window does not use, so a local window keeps
 //!   exactly its Phase 3 rule;
 //! - geometry: the window lays out in pixels (`splits.divider_width`, the
-//!   cell size), the session layout in cells. `ResizePane` and
-//!   `DragDivider` are applied in the window's pixels with
-//!   [`Model::apply_in`]. `Split`, `RestoreParked { how: Split }` and
+//!   cell size), the session layout in cells. `ResizePane`, `DragDivider`
+//!   and `RestoreParked { how: Split }` (beside the focused pane, along
+//!   its longer side in pixels, cells of aspect (1, 1)) are applied in the
+//!   window's pixels with [`Model::apply_in`]. `Split` and
 //!   `FocusDirection` are decided by the window on a copy of the tree in
 //!   pixels and then sent in a form that does not depend on it
 //!   (`FocusPane` for the found pane; `Split` against an unbounded area,
