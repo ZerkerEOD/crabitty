@@ -45,6 +45,23 @@ pub struct Published {
     ready_cv: std::sync::Condvar,
 }
 
+/// Whether a served channel admits a client of `peer`'s kind (its
+/// `peers`; without the key every kind, as before). An account the owner
+/// shares sessions with is never one of the listed kinds.
+pub(crate) fn peer_admitted(
+    decl: &crabitty_plugin_api::manifest::ChannelDecl,
+    peer: crabitty_core::plugins::ChannelPeer,
+) -> bool {
+    use crabitty_core::plugins::ChannelPeer;
+    use crabitty_plugin_api::manifest::ChannelPeerKind;
+    match peer {
+        ChannelPeer::Local => decl.admits(ChannelPeerKind::Local),
+        ChannelPeer::Ssh => decl.admits(ChannelPeerKind::Ssh),
+        ChannelPeer::Device => decl.admits(ChannelPeerKind::Device),
+        ChannelPeer::Shared => decl.peers.is_none(),
+    }
+}
+
 /// How long a caller waits for a lazily started host's first publication.
 pub const FIRST_PUBLICATION: Duration = Duration::from_secs(10);
 
@@ -557,6 +574,7 @@ impl HostLoop {
                 return refuse(&self.env);
             };
             if (o.read_only && decl.readonly != ChannelReadOnly::Observe)
+                || !peer_admitted(decl, o.peer)
                 || !s.usable()
                 || s.lifecycle.suspended
                 || self.remote.chan_owner.contains_key(&o.chan)
@@ -1355,6 +1373,7 @@ mod tests {
             admin: false,
             plugin: plugin.into(),
             name: name.into(),
+            peer: crabitty_core::plugins::ChannelPeer::Local,
         }
     }
 
@@ -1391,6 +1410,71 @@ mod tests {
                 .pending
                 .is_empty()
         );
+    }
+
+    /// A served channel with `peers` (also at a cold start, before the
+    /// bridge could check it): another kind of client is refused before
+    /// the plugin hears of it; a shared account never opens one.
+    #[test]
+    fn a_channel_with_peers_refuses_other_kinds() {
+        use crabitty_core::plugins::ChannelPeer;
+        let served = "[[channel]]\nname = \"audit\"\npeers = [\"local\", \"ssh\"]\n";
+        let (mut h, _rx) = host(HostMode::Headless, Arc::default());
+        h.add_entry(entry(manifest("dev.example.a", "\"daemon\"", &[], served)));
+        h.check_availability();
+        let sh = instance(&mut h, "dev.example.a");
+        let refused = |h: &HostLoop, chan: u64| {
+            h.env.remote.take().iter().any(|r| {
+                matches!(r, RemoteRequest::ChannelClosed { chan: c, reason: ChannelEnd::Refused } if *c == chan)
+            })
+        };
+        let with = |chan: u64, peer: ChannelPeer| ChannelOpen {
+            peer,
+            ..open(chan, "dev.example.a", "audit", false)
+        };
+        h.channel_opened(with(1, ChannelPeer::Device));
+        assert!(refused(&h, 1), "a paired device");
+        h.channel_opened(with(2, ChannelPeer::Shared));
+        assert!(refused(&h, 2), "a shared account");
+        assert!(lock(&sh.ext.channels).is_empty());
+        h.channel_opened(with(3, ChannelPeer::Local));
+        assert!(!refused(&h, 3));
+        h.channel_opened(with(4, ChannelPeer::Ssh));
+        assert!(!refused(&h, 4));
+        assert_eq!(lock(&sh.ext.channels).len(), 2);
+    }
+
+    /// Without `peers` every kind opens a channel, as before the key.
+    #[test]
+    fn a_channel_without_peers_opens_as_before() {
+        use crabitty_core::plugins::ChannelPeer;
+        let (mut h, _rx) = host(HostMode::Headless, Arc::default());
+        h.add_entry(entry(manifest(
+            "dev.example.a",
+            "\"daemon\"",
+            &[],
+            "[[channel]]\nname = \"agents\"\n",
+        )));
+        h.check_availability();
+        let sh = instance(&mut h, "dev.example.a");
+        for (chan, peer) in [
+            (1, ChannelPeer::Local),
+            (2, ChannelPeer::Ssh),
+            (3, ChannelPeer::Device),
+        ] {
+            h.channel_opened(ChannelOpen {
+                peer,
+                ..open(chan, "dev.example.a", "agents", false)
+            });
+            assert!(!h.env.remote.take().iter().any(|r| matches!(
+                r,
+                RemoteRequest::ChannelClosed {
+                    reason: ChannelEnd::Refused,
+                    ..
+                }
+            )));
+        }
+        assert_eq!(lock(&sh.ext.channels).len(), 3);
     }
 
     #[test]

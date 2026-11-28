@@ -461,6 +461,9 @@ impl PluginBridge for PluginHost {
             {
                 return Err("read-only clients cannot open this channel".into());
             }
+            if !crate::hostloop::remote_loop::peer_admitted(decl, open.peer) {
+                return Err(decl.peers_sentence());
+            }
         }
         self.send(HostMsg::ChannelOpen(open));
         Ok(())

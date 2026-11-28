@@ -1,6 +1,7 @@
 # cargo-fuzz project for the audit-log plugin (docs/specs/plugins.md 14.2):
 # the record parser, the verifier (export and directory modes), the event and
-# UI-event decoders and the redactor.
+# UI-event decoders and the redactor (`records`); the `audit` protocol's
+# request and answer decoders and the server over a small log (`proto`).
 #
 # Kept out of the repository workspace like crates/plugin-rpc/fuzz: it
 # declares its own workspace, so the root `cargo` commands, `cargo deny` and
@@ -54,6 +55,13 @@ bench = false
 [[bin]]
 name = "stream_redact"
 path = "fuzz_targets/stream_redact.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "proto"
+path = "fuzz_targets/proto.rs"
 test = false
 doc = false
 bench = false

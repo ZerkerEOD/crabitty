@@ -527,11 +527,23 @@ pub fn describe(r: &Record, prev_settings: Option<&Record>) -> Description {
                 },
             )
         }
-        "access" => Text::new(if r.str("event") == Some("closed") {
-            "A program stopped reading the log"
-        } else {
-            "A program started reading the log"
-        }),
+        "access" => {
+            if r.str("event") == Some("closed") {
+                let t = Text::new("A connection stopped reading the log");
+                match r.str("ended") {
+                    Some("refused") => {
+                        t.more("It was refused: only an administrator connection can read it")
+                    }
+                    _ => t.more(format!(
+                        "{} answered, {} sent",
+                        plural(r.u64("requests").unwrap_or(0), "request", "requests"),
+                        plural(r.u64("bytes").unwrap_or(0), "byte", "bytes")
+                    )),
+                }
+            } else {
+                Text::new("A connection started reading the log")
+            }
+        }
         "settings" => Text::new(settings_text(r, prev_settings)),
         "command" => {
             match r.i64("exit") {

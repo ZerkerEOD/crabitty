@@ -25,6 +25,8 @@ The plugin's data folder holds:
 | `out/out-<index>-<day>.bin` | stored command output of the main chain: frames (section 9). Not chained; the records that name the frames are. |
 | `out/spool/<run>-<pane>-<capture>.part` | the output of a command that is still running (section 9.4) |
 | `out@<run>/…` | the same for a secondary instance's chain `log2@<run>` |
+| `index/<chain>.rows`, `index/<chain>.text` | the index of a chain (section 10): rebuilt from the chain whenever it does not match; never needed to verify |
+| `remotes/<hex>.pin` | the audit public key of a host whose log was read, as 64 hex digits and a line feed; `<hex>` is the SHA-256 of the host's SSH alias |
 
 `<index>`: 10 decimal digits, from 0, one more per segment. `<day>`: the UTC date the segment
 was opened, `YYYYMMDD`. A **chain** is the segments of one folder in index order; each chain has
@@ -108,7 +110,7 @@ digits); a type with `?` may also be `null`.
 | `command` | the `begin` fields, then `state` (`finished`, `superseded`, `pane-exited`, `interrupted`), `exit` (i64?), `finished` (u64: ms), `duration_ms` (u64?), `elevated` (string?: `root`, `user:<name>`, `requested`, `root-shell`), `elevated_by` (string?), `typed_by` (list), then the output fields |
 | `output` | `run` (string), `pane`, `from`, `to` (u64: ms), then the output fields |
 | `output-retention` | `files` (u64), `through_file` (string), `bytes` (u64), `reason` (`budget` or `age`), `folder` (string?: null for the chain's own output folder, else the output folder of an ended secondary instance, section 6) |
-| `access` | `event` (`opened`, `closed`), `client` (u64), `peer` (string), `admin` (bool), `requests`, `bytes` (u64) |
+| `access` | `event` (`opened`, `closed`), `client` (u64), `peer` (string: `admin`, `not-admin` or `unknown`, as far as the writer knows the reader), `admin` (bool), `requests`, `bytes` (u64: requests answered and bytes sent so far), `ended` (string?: null when opened; when closed `normal`, `refused`, `detached`, `plugin-gone`, `limit` or `malformed`) |
 
 The **output fields**, in order: `out_state` (string), `out_frame` (string?: the frame id,
 32 hex digits), `out_hash` (hash?), `out_file` (string?: the output file's name), `out_offset`
@@ -137,8 +139,9 @@ against `out_hash`; with it, the hash confirms nothing to anyone who cannot read
 outputs hash differently.
 
 The current writer fills `session`, `chain`, `pane`, `begin`, `command`, `output` (slices of
-panes without shell integration), `output-retention` and `settings`. `access` is defined for a
-later writer.
+panes without shell integration), `output-retention` and `settings`. `access` is written by the
+instance whose log another reads over the `audit` channel (PROTOCOL.md): one record when the
+channel opens (also when the reader is refused) and one when it closes.
 
 Where the facts come from. On a terminal whose plugin interface can say who and where it is
 (API 1.3), the terminal gives them: the `run` and the identity fields of `session` (the session
@@ -524,3 +527,60 @@ such a file verifies the chain lines in export mode and checks every frame line:
 the export names the frame, its `out_hash` equals the line's `hash`, and SHA-256 of the frame
 id, the decoded blind and the decoded events equals it. The file holds the output (and the
 blinds) unencrypted.
+
+## 10. Index files
+
+Beside the chains, `index/` holds one index per chain: `<chain>.rows` and `<chain>.text`. They
+are a cache for searching and are never needed to verify anything: a reader that ignores them
+loses nothing. The writer of the index reads only complete lines of the chain and builds the
+files again from the chain whenever they do not match it. Nothing in them is not in the chain
+(command lines are the redacted ones the records hold).
+
+`<chain>.rows` starts with a 192-byte header, all integers little-endian:
+
+| Bytes | What |
+|---|---|
+| 0..8 | `auditidx` |
+| 8..12 | layout version (u32): 1 |
+| 12..16 | row size (u32): 96 |
+| 16..24 | the segment index the index starts at |
+| 24..56 | the SHA-256 of that segment's first line |
+| 56..64 | lines read |
+| 64..96 | the SHA-256 of the last line read |
+| 96..104 | its segment index |
+| 104..112 | the byte offset after its line feed |
+| 112..120 | the byte offset where it starts |
+| 120..128 | lines read in that segment |
+| 128..136 | rows |
+| 136..144 | bytes of `<chain>.text` |
+| 144..152 | the run (16 hex digits as a number) of the chain's newest `session` `start` |
+| 152 | bit 0: the run before is set; bit 1: a line was read |
+| 153..192 | zero |
+
+The index matches the chain when the line at the recorded last position still hashes to the
+recorded hash, the files are at least as long as the header says, and the first segment, if it
+is still there, starts with the recorded line. Bytes past the header's counts are cut.
+
+Then one 96-byte row per `command`, `begin`, `session` and `gap` record, in chain order:
+
+| Bytes | What |
+|---|---|
+| 0..8 | `started` (ms); a `session` or `gap` record's `t` |
+| 8..16 | `finished` (ms), 0 when not ended |
+| 16..20 | `exit` (i32, clamped) |
+| 20..24 | flags: bits 0-1 the kind (0 `command`, 1 `begin`, 2 `session`, 3 `gap`); 2 exit known; 3 elevated; 4 only `requested`; 5 a `begin` whose command ended; 6 output stored; 7 output cut; 8 `superseded`; 9 `interrupted`; 10 `pane-exited`; 11 run set; 12 a `session` `end`; 13 a version 1 record; 14 a `begin` whose run ended before its `command` came |
+| 24..32 | `pane` |
+| 32..40 | `run` as a number |
+| 40..48 | `cmd` |
+| 48..52 | segment index (u32) |
+| 52..56 | line in the segment, from 1 (u32) |
+| 56..64 | byte offset of the line in the segment |
+| 64..72 | where the row's text starts in `<chain>.text` |
+| 72..76 | its length (u32) |
+| 76..80 | the line's length without its line feed (u32) |
+| 80..96 | the first 16 bytes of the record's hash |
+
+A row's text is its searchable fields joined by a zero byte: `command` (at most 4096 bytes),
+`cwd`, `host`, `user`, `session_name`, `window_title`, `tab_title` (each at most 256 bytes); a
+gap's text is its `reason` and `detail`. Whoever shows a row reads the record at its offset and
+checks the hash prefix; a row that does not match makes the whole index be built again.

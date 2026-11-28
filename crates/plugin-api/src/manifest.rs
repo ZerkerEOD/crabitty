@@ -540,6 +540,55 @@ pub struct ChannelDecl {
     /// For a channel this plugin opens: the daemon plugin serving it.
     #[serde(default)]
     pub plugin: Option<PluginId>,
+    /// For a served channel: the kinds of peer that may open it (`None`:
+    /// every kind). The session daemon refuses any other kind before the
+    /// plugin hears of the channel.
+    #[serde(default)]
+    pub peers: Option<Vec<ChannelPeerKind>>,
+}
+
+/// A kind of peer a served channel may be opened by (`[[channel]] peers`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ChannelPeerKind {
+    /// A client on the machine's own socket (the same account).
+    Local,
+    /// A client through the SSH bridge.
+    Ssh,
+    /// A paired device (TLS or the broker).
+    Device,
+}
+
+impl ChannelDecl {
+    /// Whether a peer of `kind` may open this served channel.
+    pub fn admits(&self, kind: ChannelPeerKind) -> bool {
+        self.peers.as_ref().is_none_or(|p| p.contains(&kind))
+    }
+
+    /// The sentence a refused peer is given: "Only a connection from this
+    /// machine or over ssh can open this." (the words follow the list).
+    pub fn peers_sentence(&self) -> String {
+        let words: Vec<&str> = self
+            .peers
+            .as_deref()
+            .unwrap_or_default()
+            .iter()
+            .map(|k| match k {
+                ChannelPeerKind::Local => "from this machine",
+                ChannelPeerKind::Ssh => "over ssh",
+                ChannelPeerKind::Device => "from a paired device",
+            })
+            .collect();
+        if words.is_empty() {
+            return "No connection can open this.".to_owned();
+        }
+        let list = match words.split_last() {
+            Some((last, [])) => (*last).to_owned(),
+            Some((last, rest)) => format!("{} or {last}", rest.join(", ")),
+            None => String::new(),
+        };
+        format!("Only a connection {list} can open this.")
+    }
 }
 
 /// One option of a channel kind, shown on the settings screen; the plugin's
@@ -1056,6 +1105,21 @@ impl Manifest {
             if c.schema == 0 || c.schema > 65_535 {
                 return inv(format!("channel {:?}: schema 1 to 65535", c.name));
             }
+            if let Some(p) = &c.peers {
+                let mut seen = BTreeSet::new();
+                if c.plugin.is_some() {
+                    return inv(format!(
+                        "channel {:?}: peers applies to channels this plugin serves",
+                        c.name
+                    ));
+                }
+                if p.is_empty() || !p.iter().all(|k| seen.insert(*k)) {
+                    return inv(format!(
+                        "channel {:?}: peers lists \"local\", \"ssh\" or \"device\", each once",
+                        c.name
+                    ));
+                }
+            }
             match &c.plugin {
                 None => {
                     if !daemon {
@@ -1554,6 +1618,60 @@ plugin = "dev.example.agents"
             ActivationEvent::parse("onEvent:commands"),
             Ok(ActivationEvent::Event("commands".into()))
         );
+    }
+
+    /// `peers` on a served channel: which kinds may open it, and the
+    /// sentence a refused one gets; without the key every kind may.
+    #[test]
+    fn a_channel_with_peers_admits_only_its_kinds() {
+        let m = Manifest::parse(AGENTS.as_bytes()).unwrap();
+        let c = m.served_channel("agents").unwrap();
+        assert!(c.peers.is_none());
+        for k in [
+            ChannelPeerKind::Local,
+            ChannelPeerKind::Ssh,
+            ChannelPeerKind::Device,
+        ] {
+            assert!(c.admits(k));
+        }
+        let text = AGENTS.replace(
+            "readonly = \"observe\"",
+            "readonly = \"observe\"\npeers = [\"local\", \"ssh\"]",
+        );
+        let m = Manifest::parse(text.as_bytes()).unwrap();
+        let c = m.served_channel("agents").unwrap();
+        assert!(c.admits(ChannelPeerKind::Local) && c.admits(ChannelPeerKind::Ssh));
+        assert!(!c.admits(ChannelPeerKind::Device));
+        assert_eq!(
+            c.peers_sentence(),
+            "Only a connection from this machine or over ssh can open this."
+        );
+    }
+
+    #[test]
+    fn peers_unknown_word_is_an_error() {
+        let with = |v: &str| {
+            AGENTS.replace(
+                "readonly = \"observe\"",
+                &format!("readonly = \"observe\"\npeers = {v}"),
+            )
+        };
+        for v in [
+            "[\"local\", \"phone\"]",
+            "[\"Local\"]",
+            "[]",
+            "[\"ssh\", \"ssh\"]",
+            "\"ssh\"",
+            "[1]",
+        ] {
+            assert!(Manifest::parse(with(v).as_bytes()).is_err(), "{v}");
+        }
+        // Only on a channel this plugin serves.
+        let ui = AGENTS_UI.replace(
+            "plugin = \"dev.example.agents\"",
+            "plugin = \"dev.example.agents\"\npeers = [\"local\"]",
+        );
+        assert!(Manifest::parse(ui.as_bytes()).is_err());
     }
 
     /// The `hosts` field and the declarations under hostile input: every

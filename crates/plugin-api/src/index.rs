@@ -25,7 +25,7 @@ use crate::trust::TrustLevel;
 pub const INDEX_MAGIC: [u8; 8] = *b"HTPLGIDX";
 /// Layout version; bumped whenever [`ManifestIndex`] or [`Manifest`]
 /// changes shape (4: the manifest's `[[views]]` and `part_of`; 5: a
-/// choice setting's labels).
+/// choice setting's labels and a served channel's `peers`).
 pub const INDEX_VERSION: u32 = 5;
 /// Largest index file read (64 plugins at the manifest maximum plus
 /// dynamic entries fit comfortably).
@@ -254,8 +254,8 @@ mod tests {
         );
     }
 
-    /// An index written before a choice setting gained labels (version 4)
-    /// is stale: ignored and rebuilt, never decoded with the new shape.
+    /// An index written before a choice setting gained labels and a served
+    /// channel its `peers` (version 4) is stale: ignored and rebuilt, never decoded with the new shape.
     #[test]
     fn index_version_5_rejects_4() {
         assert_eq!(INDEX_VERSION, 5);

@@ -11,7 +11,7 @@ description = "Hash-chained, signed per-command log from shell integration with 
 publisher = "Crabitty"
 license = "Apache-2.0"
 priority = "post-first-frame"
-activation = ["onStartupFinished", "onEvent:commands", "onCommand:show"]
+activation = ["onStartupFinished", "onEvent:commands", "onCommand:show", "onChannel:audit"]
 capabilities = [
   "terminal.info",
   "terminal.commands",
@@ -55,6 +55,18 @@ title = "Audit Log: Save Public Key"
 [[actions]]
 name = "filter"
 title = "Audit Log: Filter"
+
+# The session service's instance serves its log to this machine's own
+# window and over ssh (never to paired devices or shared accounts); the
+# window's instance opens it to read the service's log and hosts' logs.
+[[channel]]
+name = "audit"
+readonly = "deny"
+peers = ["local", "ssh"]
+
+[[channel]]
+name = "audit"
+plugin = "io.zerkersec.audit-log"
 
 [[status]]
 id = "state"

@@ -56,6 +56,11 @@ crabitty-plugin-host = { version = "0.0.0", path = "../../crates/plugin-host" }
 crabitty-plugin-testkit = { version = "0.0.0", path = "../../crates/plugin-testkit" }
 crabitty-core = { version = "0.0.0", path = "../../crates/core" }
 crabitty-plugin-package = { version = "0.0.0", path = "../../crates/plugin-package" }
+# `tests/remote_audit_e2e.rs`: the plugin served by a real test daemon and
+# its channel opened through the daemon's routing (workspace crates).
+crabitty-sessiond = { version = "0.0.0", path = "../../crates/sessiond" }
+crabitty-session-proto = { version = "0.0.0", path = "../../crates/session-proto" }
+crabitty-session-transport = { version = "0.0.0", path = "../../crates/session-transport" }
 
 [lints]
 workspace = true

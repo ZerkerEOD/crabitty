@@ -1,0 +1,357 @@
+//! The `audit` channel end to end: the bundled plugin, staged as bundled
+//! plugins are, runs in a real test daemon (its headless plugin host, the
+//! supervisor, the sandbox launcher) and serves its log; a window-side
+//! instance of the plugin (in this process) opens the channel through the
+//! daemon's own channel routing, as the window's connection to the local
+//! service does, and searches and reads a timeline. The open writes
+//! `access` records into the service's log. A paired device and an account
+//! the owner shares sessions with cannot open it.
+//!
+//! Needs the workspace binaries (`cargo build --workspace --all-features
+//! --bins`: the plugin tool and the plugin's executable); without them, or
+//! where the sandbox cannot start a service plugin, it skips with a
+//! `skipping:` message. Every folder is private to the test.
+
+#![cfg(target_os = "linux")]
+
+mod common;
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use crabitty_plugin_audit_log::query::{At, Filter};
+use crabitty_plugin_audit_log::remote::{Got, SourceState};
+use crabitty_plugin_audit_log::service::{Host, Service};
+use crabitty_plugin_rpc::api::WitError;
+use crabitty_plugin_rpc::remote::{ChannelEvent, ChannelOpened, ClientRole, CloseReason, names};
+use crabitty_plugin_rpc::value::{Bytes, Value};
+use crabitty_session_proto::ids::ClientId;
+use crabitty_session_proto::msg::{ClientKind, Message, PluginMsg, Role};
+use crabitty_sessiond::msg::{ChannelMsg, PluginsPort};
+use crabitty_sessiond::testing::{
+    TestConn, TestDaemon, TestEvent, TestOptions, built_binary, private_root,
+};
+
+const ID: &str = "io.zerkersec.audit-log";
+const SLOW: Duration = Duration::from_secs(120);
+
+fn plugin_dir() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).to_path_buf()
+}
+
+/// `<dir>/<id>/plugin.toml` and the manifest's Linux entry.
+fn stage(dir: &Path, exe: &Path) {
+    let out = dir.join(ID);
+    std::fs::create_dir_all(out.join("bin")).unwrap();
+    std::fs::copy(plugin_dir().join("plugin.toml"), out.join("plugin.toml")).unwrap();
+    let entry = out.join("bin/audit-log");
+    std::fs::copy(exe, &entry).unwrap();
+    use std::os::unix::fs::PermissionsExt as _;
+    std::fs::set_permissions(&entry, std::fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+fn walk(d: &Path) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    let Ok(rd) = std::fs::read_dir(d) else {
+        return out;
+    };
+    for e in rd.flatten() {
+        let p = e.path();
+        if p.is_dir() {
+            out.push(p.clone());
+            out.extend(walk(&p));
+        } else {
+            out.push(p);
+        }
+    }
+    out
+}
+
+fn sandbox_unavailable(message: &str) -> bool {
+    let m = message.to_ascii_lowercase();
+    ["namespace", "sandbox", "landlock", "seccomp"]
+        .iter()
+        .any(|w| m.contains(w))
+}
+
+/// The window-side host: `channels3.open-host(none, …)` becomes a channel
+/// of the test connection through the daemon's routing; what the daemon
+/// sends back is handed to the window-side plugin.
+struct Bridge {
+    port: Arc<dyn PluginsPort>,
+    conn: TestConn,
+    next: u32,
+    detail: Option<String>,
+}
+
+impl Host for Bridge {
+    fn call(&mut self, name: &str, args: &[u8]) -> Result<Vec<u8>, String> {
+        let ok = || Ok::<(), WitError>(()).to_bytes();
+        Ok(match name {
+            "channels3.open-host" => {
+                let (host, plugin, chan_name) =
+                    <(Option<String>, String, String)>::from_bytes(args).unwrap();
+                assert_eq!(host, None, "the local service");
+                self.next += 1;
+                self.port.channel(ChannelMsg::Open {
+                    conn: self.conn.id,
+                    client: ClientId(self.conn.id.0),
+                    role: Role::ReadWrite,
+                    chan: self.next,
+                    plugin,
+                    name: chan_name,
+                });
+                Ok::<u64, WitError>(u64::from(self.next)).to_bytes()
+            }
+            n if n == names::CHANNELS_SEND => {
+                let (c, Bytes(b)) = <(u64, Bytes)>::from_bytes(args).unwrap();
+                self.port.channel(ChannelMsg::Data {
+                    conn: self.conn.id,
+                    chan: c as u32,
+                    bytes: b,
+                });
+                ok()
+            }
+            n if n == names::CHANNELS_CLOSE => {
+                let (c,) = <(u64,)>::from_bytes(args).unwrap();
+                self.port.channel(ChannelMsg::Close {
+                    conn: self.conn.id,
+                    chan: c as u32,
+                });
+                Vec::new()
+            }
+            "channels3.close-detail" => self.detail.take().to_bytes(),
+            "timers.start" => Ok::<u64, WitError>(1).to_bytes(),
+            _ => ok(),
+        })
+    }
+}
+
+/// Hands what the daemon sent to the window-side plugin; `Err` with the
+/// refusal when the channel was refused.
+fn deliver(svc: &mut Service, b: &mut Bridge, wait: Duration) -> Result<bool, String> {
+    let Some(ev) = b.conn.recv(wait) else {
+        return Ok(false);
+    };
+    let e = match ev {
+        TestEvent::Msg(Message::Plugin(PluginMsg::ChannelOpened { chan })) => {
+            ChannelEvent::Opened(ChannelOpened {
+                chan: u64::from(chan),
+                client: 0,
+                role: ClientRole::ReadWrite,
+                name: "audit".into(),
+            })
+        }
+        TestEvent::Msg(Message::Plugin(PluginMsg::ChannelData { chan, bytes })) => {
+            ChannelEvent::Data(u64::from(chan), bytes)
+        }
+        TestEvent::Msg(Message::Plugin(PluginMsg::ChannelRefused { chan, message })) => {
+            b.detail = Some(message.clone());
+            svc.handle(
+                b,
+                names::ON_CHANNEL,
+                &(ChannelEvent::Closed(u64::from(chan), CloseReason::Refused),).to_bytes(),
+            );
+            return Err(message);
+        }
+        TestEvent::Msg(Message::Plugin(PluginMsg::ChannelClose { chan, .. })) => {
+            ChannelEvent::Closed(u64::from(chan), CloseReason::Normal)
+        }
+        _ => return Ok(true),
+    };
+    svc.handle(b, names::ON_CHANNEL, &(e,).to_bytes());
+    Ok(true)
+}
+
+/// Opens a channel for `conn` and waits for the daemon's word: `Ok` when
+/// opened, `Err` with the refusal.
+fn try_open(port: &Arc<dyn PluginsPort>, conn: &TestConn, chan: u32) -> Result<(), String> {
+    port.channel(ChannelMsg::Open {
+        conn: conn.id,
+        client: ClientId(conn.id.0),
+        role: Role::ReadWrite,
+        chan,
+        plugin: ID.into(),
+        name: "audit".into(),
+    });
+    let until = Instant::now() + SLOW;
+    loop {
+        match conn.recv(until.saturating_duration_since(Instant::now())) {
+            Some(TestEvent::Msg(Message::Plugin(PluginMsg::ChannelOpened { chan: c })))
+                if c == chan =>
+            {
+                return Ok(());
+            }
+            Some(TestEvent::Msg(Message::Plugin(PluginMsg::ChannelRefused {
+                chan: c,
+                message,
+            }))) if c == chan => return Err(message),
+            Some(TestEvent::Closed) | None => return Err("nothing came".into()),
+            Some(_) => {}
+        }
+    }
+}
+
+#[test]
+fn the_window_reads_the_service_log_over_the_channel() {
+    let tool = built_binary(crabitty_brand::PLUGIN_TOOL_BINARY_NAME);
+    let exe = built_binary("audit-log");
+    let (Some(tool), Some(exe)) = (tool, exe) else {
+        crabitty_sessiond::testing::skip(
+            "remote_audit_e2e",
+            "the plugin tool or the audit plugin's executable is not built beside the tests \
+             (`cargo build --workspace --all-features --bins`)",
+        );
+        return;
+    };
+    let root = private_root().unwrap();
+    let bundled = root.join("bundled");
+    stage(&bundled, &exe);
+    let home = root.join("home");
+    std::fs::create_dir_all(&home).unwrap();
+    let td = TestDaemon::start_with(TestOptions {
+        services: true,
+        root: Some(root.clone()),
+        plugin_tool: Some(tool),
+        plugin_service_home: Some(home),
+        plugin_bundled: Some(bundled),
+        ..TestOptions::default()
+    })
+    .unwrap();
+    let port = td.ports().plugins.clone().expect("the plugin port");
+
+    // The window-side instance (its own data folder).
+    let window_data = common::temp_dir("e2e-window");
+    let mut svc = Service::new(&window_data);
+    let mut b = Bridge {
+        port: Arc::clone(&port),
+        conn: td.connect(),
+        next: 0,
+        detail: None,
+    };
+    let sources = vec!["service".to_owned()];
+    let until = Instant::now() + SLOW;
+    // Ask until the service answers: the first ask starts its plugin.
+    let page = loop {
+        assert!(Instant::now() < until, "no answer within {SLOW:?}");
+        let p = svc
+            .query_api()
+            .search(&mut b, &sources, &Filter::default(), None, 50);
+        if !p.pending {
+            break p;
+        }
+        match deliver(&mut svc, &mut b, Duration::from_millis(100)) {
+            Ok(_) => {}
+            Err(m) if sandbox_unavailable(&m) => {
+                crabitty_sessiond::testing::skip(
+                    "remote_audit_e2e",
+                    &format!("the service plugin cannot start here: {m}"),
+                );
+                return;
+            }
+            // The host publishes its plugins a moment after it starts:
+            // ask again.
+            Err(m) if m.contains("no such plugin") => {
+                drop(svc);
+                svc = Service::new(&window_data);
+            }
+            Err(m) => panic!("refused: {m}"),
+        }
+    };
+    let src = svc
+        .query_api()
+        .sources()
+        .into_iter()
+        .find(|s| s.id == "service")
+        .unwrap();
+    assert_eq!(src.state, SourceState::Ready, "{page:?}");
+    assert!(
+        page.parts
+            .iter()
+            .all(|(_, s)| *s == crabitty_plugin_audit_log::remote::PartState::Done),
+        "{page:?}"
+    );
+    // A timeline comes back (of a pane the log may or may not have).
+    let (run, pane) = page
+        .rows
+        .first()
+        .map_or((String::new(), 1), |(_, r)| (r.run.clone(), r.pane));
+    let until = Instant::now() + SLOW;
+    loop {
+        assert!(Instant::now() < until, "no timeline");
+        match svc
+            .query_api()
+            .timeline(&mut b, "service", &run, pane, &At::Newest, 10, 0)
+        {
+            Got::Ready(r) => {
+                r.expect("a timeline page");
+                break;
+            }
+            Got::Loading => {
+                let _ = deliver(&mut svc, &mut b, Duration::from_millis(100));
+            }
+        }
+    }
+    // Its verifier answers too.
+    let until = Instant::now() + SLOW;
+    loop {
+        assert!(Instant::now() < until, "no verify answer");
+        match svc.query_api().verify(&mut b, "service") {
+            Got::Ready(r) => {
+                r.expect("a verify summary");
+                break;
+            }
+            Got::Loading => {
+                let _ = deliver(&mut svc, &mut b, Duration::from_millis(100));
+            }
+        }
+    }
+
+    // A paired device (TLS) and an account the owner shares sessions
+    // with: refused before the plugin hears of them.
+    let device = td.connect_with(
+        ClientKind::Mobile,
+        crabitty_session_proto::features::OFFERED,
+        crabitty_session_transport::PeerInfo {
+            kind: crabitty_session_transport::PeerKind::Tls,
+            admin: true,
+            pid: None,
+            uid: None,
+            bridge_addr: None,
+            device: None,
+            role_ceiling: Role::ReadWrite,
+            scope: crabitty_session_transport::Scope::All,
+            account: None,
+        },
+    );
+    let m = try_open(&port, &device, 1).unwrap_err();
+    assert_eq!(
+        m,
+        "Only a connection from this machine or over ssh can open this."
+    );
+    let guest = td.connect_guest(ClientKind::Test, Role::ReadWrite, &["shared"]);
+    assert!(try_open(&port, &guest, 1).is_err());
+
+    // The service's log holds an `access` record for the window's open
+    // (and none for the refused ones: they never reached the plugin).
+    let logs: Vec<PathBuf> = walk(&root)
+        .into_iter()
+        .filter(|p| {
+            p.ends_with("log2")
+                && p.to_string_lossy().contains(ID)
+                && p.to_string_lossy().contains("sessiond")
+        })
+        .collect();
+    assert_eq!(logs.len(), 1, "{logs:?}");
+    let records = common::chain_records(&logs[0]);
+    let access: Vec<_> = records.iter().filter(|r| r.kind == "access").collect();
+    assert_eq!(access.len(), 1, "{access:?}");
+    assert_eq!(access[0].str("event"), Some("opened"));
+    assert_eq!(access[0].str("peer"), Some("admin"));
+    // Nothing of the window's reading reached its own folder but nothing:
+    // no pin for the local service, no answers on disk.
+    assert!(!window_data.join("remotes").exists());
+    drop(td);
+    let _ = std::fs::remove_dir_all(&root);
+}

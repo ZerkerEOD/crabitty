@@ -4641,6 +4641,19 @@ pub fn daemon_ports(
             })
         })
     });
+    // A served channel's `peers`: the connection's transport kind, from the
+    // same places.
+    plugins.set_peer_kind({
+        let late = Arc::clone(late);
+        Arc::new(move |conn| {
+            late.get().and_then(|h| {
+                h.connections()
+                    .get(conn)
+                    .map(|c| c.peer().kind)
+                    .or_else(|| h.port(conn).map(|i| i.peer.kind))
+            })
+        })
+    });
     if let Some(e) = &events {
         e.set_plugins(plugins.clone());
         e.set_plugin_channels(Arc::new(services::PluginChannels {

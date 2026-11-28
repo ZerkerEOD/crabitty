@@ -382,6 +382,44 @@ fn channel_opens_carry_the_peers_admin_flag() {
     );
 }
 
+/// A served channel's `peers`: every open carries its connection's
+/// transport kind to the host; devices over TLS or the broker are one
+/// kind, and an unknown connection counts as the least trusted (fail
+/// closed).
+#[test]
+fn the_daemon_passes_the_peer_kind() {
+    use crabitty_core::plugins::ChannelPeer;
+    use crabitty_session_transport::PeerKind;
+    let fake = Fake::default();
+    let p = plugins(&fake);
+    p.channel(open(1, 1, Role::ReadWrite));
+    p.set_peer_kind(Arc::new(|conn: ConnId| match conn.0 {
+        1 => Some(PeerKind::Local),
+        2 => Some(PeerKind::Ssh),
+        3 => Some(PeerKind::Tls),
+        4 => Some(PeerKind::Broker),
+        5 => Some(PeerKind::Shared),
+        _ => None,
+    }));
+    for conn in 1..=6 {
+        p.channel(open(conn, 2, Role::ReadWrite));
+    }
+    let s = fake.seen.lock().unwrap();
+    let kinds: Vec<ChannelPeer> = s.opens.iter().map(|o| o.peer).collect();
+    assert_eq!(
+        kinds,
+        vec![
+            ChannelPeer::Shared,
+            ChannelPeer::Local,
+            ChannelPeer::Ssh,
+            ChannelPeer::Device,
+            ChannelPeer::Device,
+            ChannelPeer::Shared,
+            ChannelPeer::Shared,
+        ]
+    );
+}
+
 fn open(conn: u64, chan: u32, role: Role) -> ChannelMsg {
     ChannelMsg::Open {
         conn: ConnId(conn),

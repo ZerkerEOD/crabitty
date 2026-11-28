@@ -756,6 +756,9 @@ pub struct Service {
     asked_capture: Option<Option<crabitty_plugin_rpc::capture::CaptureOptions>>,
     /// The last try of the output key while it is missing.
     okey_tried: Option<Instant>,
+    /// The `audit` channel: serving this log, reading others (started at
+    /// its first use).
+    audit: Option<crate::remote::Audit>,
 }
 
 #[derive(Clone, Debug)]
@@ -813,6 +816,58 @@ impl Service {
             capture: false,
             asked_capture: None,
             okey_tried: None,
+            audit: None,
+        }
+    }
+
+    /// The `audit` channel's part of the service.
+    pub fn audit(&mut self) -> &mut crate::remote::Audit {
+        let data = &self.data;
+        self.audit
+            .get_or_insert_with(|| crate::remote::Audit::new(data.clone()))
+    }
+
+    /// The questions the history view asks (spec 29.5). A caller that asks
+    /// through it keeps the fast timer with [`Service::with_query_api`].
+    pub fn query_api(&mut self) -> &mut crate::remote::QueryApi {
+        let key = self.public.clone();
+        let api = self.audit().api();
+        api.set_local_key(key.as_deref());
+        api
+    }
+
+    /// Runs `f` on the questions API, then keeps the timer that carries
+    /// its answers in while questions are out.
+    pub fn with_query_api<H: Host, T>(
+        &mut self,
+        host: &mut H,
+        f: impl FnOnce(&mut crate::remote::QueryApi, &mut H) -> T,
+    ) -> T {
+        let key = self.public.clone();
+        self.audit().with_api(host, |api, h| {
+            api.set_local_key(key.as_deref());
+            f(api, h)
+        })
+    }
+
+    /// After every host call: tells the reader thread when the log grew.
+    pub fn audit_grew(&mut self) {
+        let seq = self.rec.as_ref().map(|r| r.log.next_seq());
+        if let Some(a) = &mut self.audit {
+            a.grew(seq);
+        }
+    }
+
+    /// Who this instance is, for a reader's `Hello`.
+    fn serve_info(&self) -> crate::proto::ServeInfo {
+        let who = self.rec.as_ref().map(Recorder::identity);
+        crate::proto::ServeInfo {
+            version: crate::VERSION.to_owned(),
+            machine: who.and_then(|w| w.machine.clone()),
+            user: who.and_then(|w| w.user.clone()),
+            public_key: self.public.clone(),
+            anchor: self.anchor.map(|(s, h)| (s, chain::hex(&h))),
+            chains: folder::chains(&self.data).unwrap_or_default(),
         }
     }
 
@@ -2254,6 +2309,35 @@ impl Service {
                 match crabitty_plugin_rpc::capture::OnCaptureEventsArgs::from_bytes(args) {
                     Ok((batch,)) => {
                         self.on_capture_events(host, batch);
+                        nothing()
+                    }
+                    Err(e) => Response::Failed(e.to_string()),
+                }
+            }
+            "guest.on-timer" if self.audit.as_ref().is_some_and(|a| a.is_fast_timer(args)) => {
+                let info = self.serve_info();
+                if let Some(a) = &mut self.audit {
+                    a.tick(host, &info, self.rec.as_mut());
+                }
+                nothing()
+            }
+            crabitty_plugin_rpc::remote::names::ON_CHANNEL => {
+                match crabitty_plugin_rpc::remote::OnChannelArgs::from_bytes(args) {
+                    Ok((e,)) => {
+                        let info = self.serve_info();
+                        self.audit();
+                        if let Some(a) = &mut self.audit {
+                            a.on_channel(host, e, &info, self.rec.as_mut());
+                        }
+                        nothing()
+                    }
+                    Err(e) => Response::Failed(e.to_string()),
+                }
+            }
+            crabitty_plugin_rpc::remote::names::ON_CHANNEL_PEER => {
+                match crabitty_plugin_rpc::remote::OnChannelPeerArgs::from_bytes(args) {
+                    Ok((p,)) => {
+                        self.audit().on_peer(p);
                         nothing()
                     }
                     Err(e) => Response::Failed(e.to_string()),

@@ -307,6 +307,7 @@ pub const KINDS_V2: &[(&str, Fields)] = &[
             ("admin", Ty::B),
             ("requests", Ty::U),
             ("bytes", Ty::U),
+            ("ended", Ty::OptS),
         ],
     ),
     (
@@ -1251,7 +1252,8 @@ pub mod body2 {
         Body::new_v(V2, "settings", v)
     }
 
-    /// `access` (`event`: `opened` or `closed`).
+    /// `access` (`event`: `opened` or `closed`; `ended`: how a closed
+    /// channel ended).
     pub fn access(
         event: &str,
         client: u64,
@@ -1259,6 +1261,7 @@ pub mod body2 {
         admin: bool,
         requests: u64,
         bytes: u64,
+        ended: Option<&str>,
     ) -> Body {
         Body::new_v(
             V2,
@@ -1270,6 +1273,7 @@ pub mod body2 {
                 Val::B(admin),
                 Val::U(requests),
                 Val::U(bytes),
+                os(ended),
             ],
         )
     }
@@ -1348,7 +1352,7 @@ mod tests {
             body2::command(&begin, &end, &out),
             body2::output("0123456789abcdef", 3, 1, 2, &body2::OutRef::off()),
             body2::output_retention(2, "out-0001", 9, "age", None),
-            body2::access("opened", 1, "local", false, 0, 0),
+            body2::access("opened", 1, "local", false, 0, 0, None),
             body2::retention(1, &"00".repeat(32), 1, 90, Some("log")),
             body2::settings(
                 &body::settings(true, 90, 0, 0, 64, 0),
