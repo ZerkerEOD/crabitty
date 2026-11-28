@@ -170,6 +170,12 @@ pub(super) struct SessionView {
     /// The last moment the list of programs was not empty, as the updates
     /// that carried it were applied (`controls`: the toast's quiet time).
     pub(super) controlled_at: Option<std::time::Instant>,
+    /// What the window was opened to attach (`open_session_window`):
+    /// which daemon it reached, for the overview.
+    pub(super) target: Option<crate::launch::SessionWindow>,
+    /// The pane to focus once the first layout arrives (the overview);
+    /// taken by that layout, so it is applied once.
+    pub(super) focus_hint: Option<crate::launch::FocusHint>,
 }
 
 impl std::fmt::Debug for SessionView {
@@ -207,6 +213,8 @@ impl SessionView {
             controls: Vec::new(),
             controlled: false,
             controlled_at: None,
+            target: None,
+            focus_hint: None,
         }
     }
 
@@ -538,6 +546,15 @@ impl TerminalWindow {
             Err(why) => Box::new(FailedLink::new(request, why)),
         };
         self.attach_session(host, link);
+        // The attach target and the overview's focus hint stay with the
+        // window (`overview`).
+        if let Some(s) = self.session.as_mut() {
+            s.focus_hint = request
+                .session
+                .as_ref()
+                .and_then(|w| w.focus.as_deref().copied());
+            s.target = request.session.clone();
+        }
     }
 
     /// Whether this is a session window.
@@ -1366,6 +1383,8 @@ impl TerminalWindow {
                 }
             }
         }
+        // The overview's focus hint, with the first layout only.
+        self.apply_focus_hint(now);
         self.sync_tray(now);
         let after = self.focused_pane();
         let after_tab = self.active_tab();
@@ -1634,6 +1653,61 @@ impl TerminalWindow {
             && let Some(s) = self.session.as_mut()
         {
             s.pending.insert(id, PendingIntent::UndoPark(parked));
+        }
+    }
+
+    /// Focuses the pane the daemon's ids in `focus` name (the overview's
+    /// Enter, or its hint): selects its tab and focuses it with the
+    /// navigation intents (an independent or read-only view navigates
+    /// locally, `session_intent`), or restores a parked pane beside the
+    /// focused one. `Err`: why nothing was done (the layout does not name
+    /// the pane; a read-only window restores nothing).
+    pub(super) fn session_focus(
+        &mut self,
+        focus: crate::launch::FocusHint,
+        now: Instant,
+    ) -> Result<(), &'static str> {
+        use crate::launch::FocusHint;
+        let s = self
+            .session
+            .as_ref()
+            .ok_or("this window shows no session")?;
+        let wire = match focus {
+            FocusHint::Pane { pane, .. } | FocusHint::Parked(pane) => pane,
+        };
+        let local = s
+            .facts
+            .iter()
+            .find(|(_, f)| f.pane == wire)
+            .map(|(p, _)| *p)
+            .ok_or("that pane is no longer in the session")?;
+        let read_only = s.read_only();
+        match focus {
+            FocusHint::Pane { .. } => {
+                let tab = self
+                    .model
+                    .index_of_pane(local)
+                    .map(|i| self.model.tabs()[i].id())
+                    .ok_or("that pane is no longer in the session")?;
+                self.session_intent(Intent::GotoTab { tab: wt(tab) }, now);
+                self.session_intent(Intent::FocusPane { pane: wp(local) }, now);
+            }
+            FocusHint::Parked(_) if read_only => {
+                return Err("this window is attached read-only");
+            }
+            FocusHint::Parked(_) => {
+                self.session_intent(restore_intent(local, RestoreTarget::Beside), now);
+            }
+        }
+        Ok(())
+    }
+
+    /// The overview's focus hint (`open_session_window`), with the first
+    /// layout document: taken, so no later document applies it.
+    fn apply_focus_hint(&mut self, now: Instant) {
+        let hint = self.session.as_mut().and_then(|s| s.focus_hint.take());
+        if let Some(h) = hint {
+            let _ = self.session_focus(h, now);
         }
     }
 

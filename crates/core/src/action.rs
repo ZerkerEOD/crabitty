@@ -145,6 +145,14 @@ pub const TOGGLE_TRAY_CHORD: &str = "ctrl+shift+y";
 /// left is clearly free.
 pub const SESSION_DETACH_CHORD: &str = "ctrl+shift+x";
 
+/// Default chord of `open_overview` (the overview of windows, sessions,
+/// tabs and panes). No Ctrl+Shift letter is left (see
+/// [`TOGGLE_TRAY_CHORD`]); with the legacy key encoding a program cannot
+/// tell Ctrl+Shift+Space from Ctrl+Space either. Some input methods are
+/// set to switch with it: they take the key before the window sees it, and
+/// the action stays in the palette and the new-tab menu.
+pub const OVERVIEW_CHORD: &str = "ctrl+shift+space";
+
 /// Every built-in action. Ids are the `[keybinds]` values; the Phase 2
 /// ids keep their meaning. A test checks this list against
 /// `crabitty_config::BUILTIN_ACTION_IDS` (the validator's list).
@@ -545,6 +553,15 @@ pub const BUILTIN_ACTIONS: &[ActionSpec] = &[
         C::Window,
         K::None,
         &[],
+    ),
+    // This process's windows and the daemons' sessions, tabs and panes,
+    // with a preview (remote-sessions spec 32).
+    a(
+        "open_overview",
+        "Overview\u{2026}",
+        C::Window,
+        K::None,
+        &[OVERVIEW_CHORD],
     ),
 ];
 
@@ -1196,6 +1213,7 @@ mod tests {
         for (chord, id) in [
             (TOGGLE_TRAY_CHORD, "toggle_tray"),
             (SESSION_DETACH_CHORD, "session_detach"),
+            (OVERVIEW_CHORD, "open_overview"),
         ] {
             let c = crate::keybind::Chord::parse(chord).unwrap();
             let bound: Vec<_> = all.iter().filter(|(d, _)| *d == c).collect();

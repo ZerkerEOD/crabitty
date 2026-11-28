@@ -39,7 +39,10 @@ mod model;
 mod model_tests;
 mod opacity;
 mod overlays;
+mod overview;
 pub mod overview_model;
+#[cfg(test)]
+mod overview_tests;
 mod park;
 mod plugin_glue;
 #[cfg(test)]
@@ -614,6 +617,9 @@ pub struct TerminalWindow {
     /// Local panes' events for the GUI's rule engine
     /// (`local_events`; remote-sessions spec 12.3).
     local: local_events::LocalState,
+    /// The overview, while it fills the window instead of the panes
+    /// (`overview`; remote-sessions spec 32).
+    overview: Option<Box<overview::OverviewState>>,
 }
 
 impl std::fmt::Debug for TerminalWindow {
@@ -786,6 +792,7 @@ impl TerminalWindow {
             sessions_ui: sessions_ui::SessionsUi::default(),
             programs_ui: controls::ProgramsUi::default(),
             local: local_events::LocalState::new(crate::notify::local_events()),
+            overview: None,
             config,
         };
         let title_setting = w.config.tabs.title.clone();
@@ -1807,6 +1814,10 @@ impl TerminalWindow {
         target: B::Target<'_>,
         now: Instant,
     ) -> Result<RenderReport, BackendError> {
+        // The overview fills the window instead of the panes (`overview`).
+        if self.overview.is_some() {
+            return self.render_overview(backend, target, now);
+        }
         self.sync_grid();
         let pty_wake = self.flush_pty_sizes(now);
         self.record_resized(pty_wake.is_none());

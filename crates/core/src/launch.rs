@@ -154,6 +154,22 @@ fn hash_from_hex(digits: &str) -> Option<[u8; 32]> {
     Some(hash)
 }
 
+/// Which pane a new session window focuses once its first layout arrives
+/// (the overview's Enter on a session that is not open here): the daemon's
+/// ids. In-process only: never on a command line, the wire or the IPC.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FocusHint {
+    /// A pane of a tab: its tab is selected and the pane focused.
+    Pane {
+        /// The tab (the daemon's id).
+        tab: crabitty_session_proto::ids::TabId,
+        /// The pane (the daemon's id).
+        pane: crabitty_session_proto::ids::PaneId,
+    },
+    /// A parked pane: restored beside the focused pane.
+    Parked(crabitty_session_proto::ids::PaneId),
+}
+
 /// A session window to open (remote-sessions spec 8.3): what `--window`
 /// asks the GUI for, through the instance (`OpenSession`, IPC version 2)
 /// or on the GUI's command line ([`SessionWindow::gui_args`]).
@@ -188,6 +204,11 @@ pub struct SessionWindow {
     /// socket (an account name, or `#` and a uid). Excludes `host`,
     /// `paired`, `tmux` and `new`.
     pub of: Option<String>,
+    /// The pane to focus once the session's first layout arrives (the
+    /// overview). In-process only: [`gui_args`](Self::gui_args) and the
+    /// IPC leave it out. Boxed: it is rare, and a window request stays
+    /// small.
+    pub focus: Option<Box<FocusHint>>,
 }
 
 impl SessionWindow {
@@ -3016,6 +3037,7 @@ mod session_tests {
                 paired: None,
                 via: None,
                 of: None,
+                focus: None,
             }
         );
         let n = ok(&["new", "-s", "x", "--window"]).window().unwrap();

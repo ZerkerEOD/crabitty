@@ -102,6 +102,8 @@ pub const BUILTIN_ACTION_IDS: &[&str] = &[
     "session_kill",
     "session_end_idle",
     "session_follow",
+    // The overview (docs/specs/remote-sessions.md 32).
+    "open_overview",
 ];
 
 /// Why a string is not an action reference.

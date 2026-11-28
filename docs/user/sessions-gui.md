@@ -11,7 +11,8 @@ with its programs; see [Closing a window](#closing-a-window).
 ## Opening a session window
 
 - From the new-tab menu (the arrow next to the new-tab button): "New Session…" asks for a name
-  and opens a new session, "Sessions…" lists the sessions you can attach to.
+  and opens a new session, "Sessions…" lists the sessions you can attach to, and "Overview…"
+  shows every window, session, tab and pane with a preview (see [The overview](#the-overview)).
 - From any terminal: `crabitty attach -t work --window`, or `crabitty new -s work --window`.
   Add `-H HOST` for a session on another machine.
 - From the in-terminal client, when it runs in a Crabitty window on this machine: the prefix
@@ -81,6 +82,61 @@ open window or a session already has that name, a number is added (`api-2`). The
 name is used when the folder is your home folder or `/`, when no folder is known, or when you
 renamed the window: a name you gave wins. `crabitty promote`, `crabitty attach -t` and the
 Sessions list keep using the window's name, or the one you give with `--name`.
+
+## The overview
+
+"Overview…" (`open_overview`, `Ctrl+Shift+Space`, also in the new-tab menu and the command
+palette) fills the window with a tree of everything you can go to, and a live preview of the
+selected pane on the right. Your panes keep running underneath and are not resized; nothing you
+type reaches them while the overview is open.
+
+The tree lists:
+
+- "Windows here": this application's windows, their tabs and panes, and their parked panes.
+- "Sessions on this computer": the background session service's sessions, with their tabs,
+  panes and parked panes. A session that is open in a window here is listed once, here, and
+  marked as open. The service is never started just to show the overview: when it is not
+  running, the overview says so.
+- Hosts you reach over SSH, paired hosts and other accounts' sessions. They stay collapsed and
+  are contacted only when you expand them, because SSH may ask for a password. A host whose
+  sessions could not be listed says why and is not asked again until you press `Ctrl+R` or
+  expand it again.
+- "Another host…" asks for an SSH alias and adds that host. On Linux, "Another account…" asks
+  for an account that shares its sessions with you.
+
+Keys:
+
+| Key | What it does |
+|---|---|
+| Typing | Filters the tree; the windows, sessions and tabs around a match stay visible |
+| Up, Down, Page Up, Page Down, Home, End | Move the selection |
+| Left | Collapses the selected row, or goes to the row it belongs to |
+| Right, Tab | Expands the selected row, or goes into it |
+| Enter | Goes there (see below) |
+| Esc | Clears the filter; when it is empty, closes the overview |
+| Backspace | Removes the filter's last character |
+| `Ctrl+R` | Asks every listed host again |
+
+A click selects a row, a double click goes there, and the wheel scrolls the tree. While the
+overview is open the only other keys that work are the ones bound to `open_overview` (closes
+it), `new_window`, `close_window`, `quit`, `toggle_fullscreen` and `open_settings`.
+
+Enter on:
+
+- a pane, tab or window of this window or another window here: that window comes to the front
+  with that tab and pane in focus;
+- a parked pane: its window comes to the front and the pane is restored beside the focused one;
+- a session, tab or pane of a session that is open in a window here: that window comes to the
+  front and focuses the pane (a read-only window only moves its own view);
+- a session that is not open here: it opens in a new session window, which focuses that pane
+  (or restores that parked pane) once the session has arrived.
+
+The preview shows the pane's screen in its own colours at the window's font size. A pane larger
+than the space shows its top-left part; a smaller one is centred. In a window smaller than 60
+columns by 12 lines the preview is left out. The header above the preview says the pane's
+title, folder, program, size, how long the session has been idle and how many clients it has.
+When there is nothing to show, a sentence says why (for example "No preview: this host's
+service is older.").
 
 ## Closing a window
 
