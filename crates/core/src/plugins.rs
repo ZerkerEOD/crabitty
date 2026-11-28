@@ -902,11 +902,10 @@ pub enum StartupBand {
 /// One permission of a plugin, as the plugins page lists it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Permission {
-    /// The capability as the manifest writes it (for a tooltip, never the
-    /// main text).
+    /// The capability as the manifest writes it. The page turns it into
+    /// a sentence with its own wording and shows the code only in a
+    /// tooltip.
     pub capability: String,
-    /// What it allows, as a sentence.
-    pub describe: String,
     /// How it was given.
     pub how: PermissionHow,
     /// It can be revoked on the page.

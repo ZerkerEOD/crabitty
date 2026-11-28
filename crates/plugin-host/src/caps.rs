@@ -128,7 +128,6 @@ impl GrantSet {
             };
             out.push(Permission {
                 capability: cap.to_string(),
-                describe: crabitty_plugin_ui::wording::describe(cap),
                 revocable: matches!(how, PermissionHow::Stored { .. }),
                 how,
             });
@@ -431,10 +430,6 @@ mod tests {
         for x in &p {
             assert_eq!(x.how, PermissionHow::Bundled, "{}", x.capability);
             assert!(!x.revocable, "a declaration comes back with the plugin");
-            assert_eq!(
-                x.describe,
-                crabitty_plugin_ui::wording::describe(&Capability::parse(&x.capability).unwrap())
-            );
         }
         // At another trust level even a low-risk one needs the install
         // consent: without it, nothing is listed.

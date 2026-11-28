@@ -498,13 +498,11 @@ fn details_carry_parts_hosts_and_permissions() {
         part.permissions = vec![
             Permission {
                 capability: "terminal.info".into(),
-                describe: "See your terminals".into(),
                 how: PermissionHow::Bundled,
                 revocable: false,
             },
             Permission {
                 capability: "ui.notify".into(),
-                describe: "Show desktop notifications".into(),
                 how: PermissionHow::Stored {
                     at_ms: Some(1_794_821_400_000),
                 },
