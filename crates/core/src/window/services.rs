@@ -268,7 +268,7 @@ impl TerminalWindow {
     /// finds the link there (spec 14.2). Returns whether the underline
     /// changed (redraw).
     pub(super) fn hover_link(&mut self, id: PaneId, col: u16, row: u16, mods: Modifiers) -> bool {
-        let Some(st) = self.panes.get(&id) else {
+        let Some(st) = self.panes.get(&id).or_else(|| self.views.state(id)) else {
             return false;
         };
         let held_before = self.link.held && self.link.hover.link().is_some();

@@ -65,6 +65,9 @@ mod strip_tests;
 mod texts_tests;
 mod title;
 mod toast;
+mod views;
+#[cfg(test)]
+mod views_tests;
 
 pub use close::{CloseState, QuitPlan, quit_plan};
 pub use registry::DesktopPlace;
@@ -592,6 +595,8 @@ pub struct TerminalWindow {
     /// The plugin host as this window sees it (`plugins`).
     plugin: plugins::WindowPlugins,
     plugin_ui: plugin_glue::PluginUiState,
+    /// Plugins' views shown as tabs of this window (`views`).
+    views: views::ViewTabs,
     /// The parked panes as the window shows them
     /// (`docs/specs/background-tasks.md`): order, state and markers follow
     /// the model's tray (`park::sync_tray`); previews, times and the
@@ -778,6 +783,7 @@ impl TerminalWindow {
             link: LinkState::default(),
             plugin: plugins::WindowPlugins::default(),
             plugin_ui: plugin_glue::PluginUiState::default(),
+            views: views::ViewTabs::default(),
             tray: crate::park::Tray::default(),
             tray_ui: park::TrayUi::default(),
             session: None,
@@ -1025,7 +1031,7 @@ impl TerminalWindow {
     }
 
     fn selection_text_of(&self, id: PaneId) -> Option<String> {
-        let st = self.panes.get(&id)?;
+        let st = self.pane_state(id)?;
         let s = st.selection?;
         let t = st.pane.lock();
         let text = s.text_with(
@@ -1106,7 +1112,7 @@ impl TerminalWindow {
 
     /// A pane by id.
     pub fn pane_by_id(&self, id: PaneId) -> Option<&Pane> {
-        self.panes.get(&id).map(|s| &s.pane)
+        self.pane_state(id).map(|s| &s.pane)
     }
 
     /// A pane's OSC 0/2 title.
@@ -1258,6 +1264,9 @@ impl TerminalWindow {
     /// The grid geometry of a pane where its tab lays it out (`None` for an
     /// unknown pane or a pane hidden by a zoom).
     pub fn pane_geometry(&self, id: PaneId) -> Option<GridGeometry> {
+        if let Some(l) = self.view_layout().filter(|l| l.rect_of(id).is_some()) {
+            return l.rect_of(id).map(|r| self.geometry_in(r));
+        }
         if self.single_view() {
             return self
                 .panes
@@ -1286,6 +1295,9 @@ impl TerminalWindow {
     /// The selected tab's layout (pane and divider rectangles, surface
     /// coordinates).
     pub fn layout(&self) -> Layout {
+        if let Some(l) = self.view_layout() {
+            return l;
+        }
         if let Some(l) = self.session_layout_px() {
             return l;
         }
@@ -1312,10 +1324,12 @@ impl TerminalWindow {
                     progress: self.tab_progress(t.tree()),
                     panes: u16::try_from(t.tree().pane_count()).unwrap_or(u16::MAX),
                     zoomed: t.tree().zoomed().is_some(),
+                    view: false,
                 })
+                .chain(self.view_chrome_tabs())
                 .collect(),
-            active: self.model.active(),
-            visible: self.strip_visible(self.model.len()),
+            active: self.strip_active(),
+            visible: self.strip_visible(self.model.len() + self.views.len()),
             caption: self.caption,
             maximized: self.maximized,
             focused: self.focused,
@@ -1498,7 +1512,7 @@ impl TerminalWindow {
     }
 
     fn strip_height_now(&self) -> u32 {
-        self.strip_height_for(self.model.len())
+        self.strip_height_for(self.model.len() + self.views.len())
     }
 
     /// One tab of one pane, no strip and no tray band: the Phase 2 single
@@ -1508,6 +1522,7 @@ impl TerminalWindow {
             && self.model.tabs()[0].tree().is_single()
             && self.strip_height_now() == 0
             && self.tray_height_now() == 0
+            && self.views.active().is_none()
     }
 
     /// Tells the shell when the strip appeared, vanished or changed
@@ -1528,7 +1543,11 @@ impl TerminalWindow {
     }
 
     fn update_title(&mut self, host: &mut dyn Host) {
-        let title = self.tab_title(self.active_tab()).unwrap_or_default();
+        let title = self
+            .views
+            .active_title()
+            .or_else(|| self.tab_title(self.active_tab()))
+            .unwrap_or_default();
         if title != self.title {
             host.set_title(&title);
             self.title = title;
@@ -1538,7 +1557,7 @@ impl TerminalWindow {
     // --------------------------------------------------------- geometry
 
     fn state(&self, id: PaneId) -> &PaneState {
-        &self.panes[&id]
+        self.pane_state(id).expect("pane")
     }
 
     fn tab(&self, id: TabId) -> Option<&crate::session_layout::LayoutTab> {
@@ -1597,6 +1616,8 @@ impl TerminalWindow {
     /// [`PTY_RESIZE_DEBOUNCE`], applied by `render`). Hidden panes keep their size until shown (a zoom
     /// or a hidden tab causes no `SIGWINCH` storm).
     fn sync_grid(&mut self) {
+        // A view tab shown is sized like a pane, in a session window too.
+        self.views_sync();
         if self.session.is_some() {
             // The daemon sizes session panes (records); the window reports
             // its area (remote-sessions 5.3, 10.3).
@@ -1652,7 +1673,7 @@ impl TerminalWindow {
     fn sync_pane(&mut self, id: PaneId, g: GridGeometry, single: bool) {
         let awaiting = single && self.awaiting_surface;
         let debounce = self.pty_debounce;
-        let Some(st) = self.panes.get_mut(&id) else {
+        let Some(st) = self.pane_state_mut(id) else {
             return;
         };
         if !st.pane.owns_geometry() {
@@ -1955,13 +1976,14 @@ impl TerminalWindow {
             }
             out.sort_by_key(|h| (h.span.row, h.span.start));
         }
+        self.view_highlights(id, t, sb, &mut out);
         out
     }
 
     /// The pre-edit goes to the palette or search field while one has the
     /// keyboard, else to the focused pane.
     fn grid_preedit(&self) -> Option<&Preedit> {
-        if self.palette.is_some() || self.search_has_keyboard() {
+        if self.palette.is_some() || self.search_has_keyboard() || self.views.active().is_some() {
             None
         } else {
             self.preedit.as_ref()
@@ -2013,14 +2035,14 @@ impl TerminalWindow {
         now: Instant,
     ) -> (bool, CaptureOutcome, Vec<SceneView>, Vec<ChromeItem>) {
         let layout = self.layout();
-        let focused = self.focused_pane();
+        let focused = self.key_pane();
         let dim = self.config.splits.inactive_dim.clamp(0.0, 0.8);
         let mut had_output = false;
         let mut total = CaptureOutcome::default();
         let mut views = Vec::with_capacity(layout.panes.len());
         for (id, rect) in &layout.panes {
             let viewport = self.viewport(*rect);
-            let Some(st) = self.panes.get(id) else {
+            let Some(st) = self.panes.get(id).or_else(|| self.views.state(*id)) else {
                 continue;
             };
             had_output |= st.pane.had_output();
@@ -2061,7 +2083,7 @@ impl TerminalWindow {
                     rows: c.rows,
                 }),
             });
-            if let Some(st) = self.panes.get_mut(id) {
+            if let Some(st) = self.pane_state_mut(*id) {
                 st.last_drawn = Some(now);
             }
         }
@@ -2074,6 +2096,7 @@ impl TerminalWindow {
                     .is_some_and(|t| now.saturating_duration_since(t) < VIEW_RETENTION)
             })
             .map(|(id, _)| ViewKey(id.0))
+            .chain(self.views.drawn_keys(now))
             .collect();
         self.renderer.retain_views(&keep);
         let mut chrome = self.session_chrome();
@@ -2189,6 +2212,7 @@ impl TerminalWindow {
         // A session window detaches; its session lives on (spec 10.1).
         self.detach_session();
         self.record_closed();
+        self.views_shutdown();
         self.plugins_shutdown();
         if !self.background.managed {
             self.process.config().stop();

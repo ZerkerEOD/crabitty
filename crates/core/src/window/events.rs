@@ -35,7 +35,14 @@ impl TerminalWindow {
         if self.single_view() {
             vec![self.focused_pane()]
         } else {
-            self.layout().panes.into_iter().map(|(p, _)| p).collect()
+            // A view tab's pane is the window's own: it is never reported
+            // (to a session's daemon among others).
+            self.layout()
+                .panes
+                .into_iter()
+                .map(|(p, _)| p)
+                .filter(|p| self.views.state(*p).is_none())
+                .collect()
         }
     }
 

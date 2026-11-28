@@ -121,6 +121,10 @@ impl TerminalWindow {
             }
             return;
         }
+        // A view tab shown takes the key (`views`).
+        if target != KeyTarget::Search && self.view_key(host, &ev) {
+            return;
+        }
         if target == KeyTarget::Pane
             && let Some(status) = self.state(id).exited
         {
@@ -354,6 +358,8 @@ impl TerminalWindow {
                     self.palette_text(host, &text);
                 } else if self.search_has_keyboard() {
                     self.search_text(host, &text, Instant::now());
+                } else if self.view_text(host, &text) {
+                    // A view tab's query took it (`views`).
                 } else if !text.is_empty() {
                     self.state(self.focused_pane()).write(text.into_bytes());
                     self.after_typing(host);
@@ -366,6 +372,9 @@ impl TerminalWindow {
     /// Tells the shell where the focused pane's cursor cell is, when it
     /// moved.
     pub(super) fn update_ime_area(&mut self, host: &mut dyn Host, force: bool) {
+        if self.view_ime_area(host, force) {
+            return;
+        }
         let st = self.state(self.focused_pane());
         let (col, row) = {
             let t = st.pane.lock();
@@ -471,6 +480,9 @@ impl TerminalWindow {
             && self.clear_link()
         {
             host.request_redraw();
+        }
+        if self.view_mouse(host, &m) {
+            return;
         }
         let focused = self.focused_pane();
         if self.single_view() {
@@ -687,6 +699,9 @@ impl TerminalWindow {
 
     /// The tab context menu (spec section 4.2; the items with action ids).
     fn tab_menu(&self) -> Vec<MenuItem> {
+        if self.views.active().is_some() {
+            return vec![menu("Close Tab", "close_tab")];
+        }
         let mut others = menu("Close Other Tabs", "close_other_tabs");
         let mut out = menu("Move Tab to New Window", "move_tab_to_new_window");
         for item in [&mut others, &mut out] {
@@ -803,7 +818,7 @@ impl TerminalWindow {
     }
 
     /// Mouse input inside one pane (the Phase 2 rules).
-    fn pane_mouse(&mut self, host: &mut dyn Host, id: PaneId, m: MouseInput) {
+    pub(super) fn pane_mouse(&mut self, host: &mut dyn Host, id: PaneId, m: MouseInput) {
         let g = self.pane_geom(id);
         let hit = g.cell_at(m.x, m.y);
         if matches!(m.kind, MouseInputKind::Motion | MouseInputKind::Press(_))
@@ -860,7 +875,7 @@ impl TerminalWindow {
                     && let Some(mut s) = existing
                 {
                     s.head = self.point_at(id, hit, s.mode);
-                    self.panes.get_mut(&id).expect("pane").selection = Some(s);
+                    self.pane_state_mut(id).expect("pane").selection = Some(s);
                 } else {
                     let mode = match m.clicks {
                         0 | 1 if alt => SelectionMode::Block,
@@ -869,7 +884,7 @@ impl TerminalWindow {
                         _ => SelectionMode::Lines,
                     };
                     let p = self.point_at(id, hit, mode);
-                    self.panes.get_mut(&id).expect("pane").selection =
+                    self.pane_state_mut(id).expect("pane").selection =
                         Some(Selection::new(p, mode));
                 }
                 self.mouse.selecting = Some(id);
@@ -892,7 +907,7 @@ impl TerminalWindow {
                         host.set_clipboard(ClipboardKind::Primary, text);
                     }
                     None => {
-                        self.panes.get_mut(&id).expect("pane").selection = None;
+                        self.pane_state_mut(id).expect("pane").selection = None;
                         host.request_redraw();
                     }
                 }
@@ -911,7 +926,7 @@ impl TerminalWindow {
     fn extend_selection(&mut self, host: &mut dyn Host, id: PaneId, hit: CellHit) {
         if let Some(mut s) = self.state(id).selection {
             s.head = self.point_at(id, hit, s.mode);
-            let st = self.panes.get_mut(&id).expect("pane");
+            let st = self.pane_state_mut(id).expect("pane");
             if st.selection != Some(s) {
                 st.selection = Some(s);
                 host.request_redraw();
@@ -952,7 +967,11 @@ impl TerminalWindow {
         let Some(at) = self.mouse.autoscroll_at else {
             return false;
         };
-        let Some(id) = self.mouse.selecting.filter(|p| self.panes.contains_key(p)) else {
+        let Some(id) = self
+            .mouse
+            .selecting
+            .filter(|p| self.pane_state(*p).is_some())
+        else {
             self.mouse.autoscroll_at = None;
             return false;
         };
@@ -964,13 +983,14 @@ impl TerminalWindow {
             host.schedule_wake(at);
             return false;
         }
-        let st = self.panes.get_mut(&id).expect("pane");
+        let step = self.mouse.autoscroll;
+        let st = self.pane_state_mut(id).expect("pane");
         let sb = |st: &super::PaneState| {
             let t = st.pane.lock();
             st.scroll_back_in(&t)
         };
         let before = sb(st);
-        st.scroll_by(self.mouse.autoscroll);
+        st.scroll_by(step);
         let after = sb(st);
         let (x, y) = self.mouse.drag_pos;
         let hit = self.pane_geom(id).cell_at(x, y);
@@ -1040,6 +1060,9 @@ impl TerminalWindow {
     }
 
     fn scroll(&mut self, host: &mut dyn Host, s: ScrollInput) {
+        if self.view_scroll(host, &s) {
+            return;
+        }
         // The wheel goes to the pane under the pointer, focused or not.
         let id = if self.single_view() {
             self.focused_pane()

@@ -25,7 +25,7 @@ use crabitty_core::plugins::{
     PluginSummary, PluginsConfig, ProfileContribution, StartWhen, StartupBand, StatusSegment, Tone,
     UiEvent,
 };
-use crabitty_core::views::{Hits, ViewAnswer, ViewRequest};
+use crabitty_core::views::{Hit, Hits, ViewAnswer, ViewRequest, ViewStart};
 use crabitty_core::{ConfirmRequest, InputEvent, KeyInput, MenuItem, MouseInput, MouseInputKind};
 use crabitty_vt_core::input::{Key, KeyEvent, KeyEventKind, Modifiers, MouseButton, NamedKey};
 use support::{Harness, config};
@@ -1045,58 +1045,99 @@ fn apply_reload_switches_and_configures() {
     assert_eq!(f.configured.len(), 2);
 }
 
+/// Every row of the view tab's pane shown, its scrollback included.
+fn view_text(h: &Harness) -> String {
+    let (pane, _) = h.window.layout().panes[0];
+    let t = h
+        .window
+        .pane_by_id(pane)
+        .expect("the view tab's pane")
+        .lock();
+    let g = t.grid();
+    let last = g.active_row_id(t.size().rows - 1).0;
+    (g.oldest_row_id().0..=last)
+        .filter_map(|r| {
+            g.row_by_id(crabitty_vt_core::grid::RowId(r))
+                .map(|r| r.text())
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 #[test]
 fn a_view_request_round_trips_through_the_bridge() {
     let (mut h, f) = started(config());
     f.lock().unwrap().publish();
     h.wake();
-    let search = ViewRequest::Search {
-        query: "make".into(),
-        next: None,
-        max: 50,
+    h.host.view_tabs = true;
+    let open = |view: &str| PluginRequest::OpenView {
+        plugin: ID.into(),
+        view: view.into(),
+        title: "Command History".into(),
+        window: None,
+        start: ViewStart::Search(String::new()),
     };
-    let id = h
-        .window
-        .plugin_view_request(&mut h.host, ID, "history", search.clone());
-    assert_eq!(
-        f.lock().unwrap().views,
-        [(ID.to_owned(), "history".to_owned(), id, search)]
+    f.lock().unwrap().request(open("history"));
+    h.wake();
+    // The tab opened and asked its first search.
+    assert!(
+        h.window
+            .chrome_model()
+            .tabs
+            .iter()
+            .any(|t| t.view && t.title == "Command History")
     );
-    assert_eq!(h.window.plugin_view_events(), 0, "the answer comes later");
+    let (id, asked) = {
+        let f = f.lock().unwrap();
+        let (plugin, view, id, request) = f.views.last().cloned().expect("asked");
+        assert_eq!((plugin.as_str(), view.as_str()), (ID, "history"));
+        (id, request)
+    };
+    assert_eq!(
+        asked,
+        ViewRequest::Search {
+            query: String::new(),
+            next: None,
+            max: 200,
+        }
+    );
 
-    // The host's answer reaches the window that asked, once.
-    let answer = PluginRequest::ViewAnswer {
+    // The host's answer reaches the tab that asked, once.
+    let hits = |title: &str| Hits {
+        hits: vec![Hit {
+            source: "s1".into(),
+            title: title.into(),
+            ..Hit::default()
+        }],
+        ..Hits::default()
+    };
+    let answer = |title: &str| PluginRequest::ViewAnswer {
         plugin: ID.into(),
         view: "history".into(),
         id,
-        answer: ViewAnswer::Hits(Ok(Hits::default())),
+        answer: ViewAnswer::Hits(Ok(hits(title))),
     };
-    f.lock().unwrap().request(answer.clone());
+    f.lock().unwrap().request(answer("make test"));
     h.wake();
-    assert_eq!(h.window.plugin_view_events(), 1);
-    f.lock().unwrap().request(answer);
+    assert!(view_text(&h).contains("make test"), "{}", view_text(&h));
+    f.lock().unwrap().request(answer("cargo build"));
     h.wake();
-    assert_eq!(
-        h.window.plugin_view_events(),
-        1,
-        "an answer nobody waits for is dropped"
+    let shown = view_text(&h);
+    assert!(
+        shown.contains("make test") && !shown.contains("cargo build"),
+        "an answer nobody waits for is dropped: {shown}"
     );
 
-    // An answer given at once reaches the window at once; every request
-    // has its own id, a notification too.
-    let now = h.window.plugin_view_request(
-        &mut h.host,
-        ID,
-        "now",
-        ViewRequest::Details {
-            source: "s".into(),
-            block: "b".into(),
-        },
-    );
-    assert_eq!(h.window.plugin_view_events(), 2);
-    let closed = h
-        .window
-        .plugin_view_request(&mut h.host, ID, "history", ViewRequest::Closed);
-    assert!(id < now && now < closed);
-    assert_eq!(h.window.plugin_view_events(), 2, "closed is not answered");
+    // An answer given at once reaches its tab at once; every request has
+    // its own id, a notification too.
+    f.lock().unwrap().request(open("now"));
+    h.wake();
+    h.window
+        .perform(&mut h.host, &ActionRef::parse("close_tab").unwrap())
+        .unwrap();
+    let f = f.lock().unwrap();
+    let ids: Vec<u64> = f.views.iter().map(|v| v.2).collect();
+    assert!(ids.windows(2).all(|w| w[0] < w[1]), "{ids:?}");
+    let (_, view, _, last) = f.views.last().unwrap();
+    assert_eq!((view.as_str(), last), ("now", &ViewRequest::Closed));
 }

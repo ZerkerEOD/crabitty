@@ -57,11 +57,16 @@ pub struct RecordingHost {
     pub moved_tabs: Vec<crabitty_core::DetachedTab>,
     /// `colors_shown` calls: the colours of a theme preview and of its undo.
     pub colors_shown: Vec<crabitty_config::model::Colors>,
+    /// What `view_tabs` answers (`false`: a shell without view tabs).
+    pub view_tabs: bool,
 }
 
 impl Host for RecordingHost {
     fn request_redraw(&mut self) {
         self.redraws += 1;
+    }
+    fn view_tabs(&self) -> bool {
+        self.view_tabs
     }
     fn schedule_wake(&mut self, at: Instant) {
         self.wakes.push(at);
