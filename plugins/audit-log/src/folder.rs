@@ -278,6 +278,39 @@ pub fn open(data: &Path, run: &str, now_ms: u64) -> io::Result<Opened> {
     }
 }
 
+/// The chain folders of secondary instances that have ended (`log2@<run>`,
+/// other than `own`), each with its lock now held by the caller: a live
+/// secondary holds its folder's `LOCK` for the life of its writer, so a
+/// lock that can be taken means nobody writes there. The caller drops the
+/// lock when done.
+pub fn ended_secondaries(data: &Path, own: &str) -> io::Result<Vec<(String, Lock)>> {
+    let mut out = Vec::new();
+    for name in chains(data)? {
+        if name == own || !name.starts_with("log2@") {
+            continue;
+        }
+        let note = format!("pid {}, trimming an ended chain", std::process::id());
+        if let Ok(Taken::Held(lock)) = try_lock(&data.join(&name), &note) {
+            out.push((name, lock));
+        }
+    }
+    Ok(out)
+}
+
+/// Removes an ended secondary's chain folder whole: its segment files,
+/// its lock file and the folder (the caller holds the lock).
+pub fn remove_chain_folder(dir: &Path) -> io::Result<()> {
+    let mut st = DirStore::open_existing(dir)?;
+    for s in log::segments(&st)? {
+        st.remove(&s.file())?;
+    }
+    let _ = std::fs::remove_file(dir.join(LOCK));
+    st.sync_dir()?;
+    // Anything else in it (not ours) keeps the folder.
+    let _ = std::fs::remove_dir(dir);
+    Ok(())
+}
+
 /// The link to a sealed version 1 log: its last record by position, and
 /// its state as the verifier finds it (bounded by [`MAX_BRIDGE_BYTES`]).
 pub fn bridge(v1: Option<&dyn Store>) -> io::Result<Link> {

@@ -295,6 +295,7 @@ pub const KINDS_V2: &[(&str, Fields)] = &[
             ("through_file", Ty::S),
             ("bytes", Ty::U),
             ("reason", Ty::S),
+            ("folder", Ty::OptS),
         ],
     ),
     (
@@ -1171,12 +1172,25 @@ pub mod body2 {
     }
 
     /// `output-retention`: whole output files removed (`reason`: `budget`
-    /// or `age`).
-    pub fn output_retention(files: u64, through_file: &str, bytes: u64, reason: &str) -> Body {
+    /// or `age`); `folder` is null for the chain's own output folder, else
+    /// the folder of an ended secondary instance.
+    pub fn output_retention(
+        files: u64,
+        through_file: &str,
+        bytes: u64,
+        reason: &str,
+        folder: Option<&str>,
+    ) -> Body {
         Body::new_v(
             V2,
             "output-retention",
-            vec![Val::U(files), s(through_file), Val::U(bytes), s(reason)],
+            vec![
+                Val::U(files),
+                s(through_file),
+                Val::U(bytes),
+                s(reason),
+                os(folder),
+            ],
         )
     }
 
@@ -1333,7 +1347,7 @@ mod tests {
             body2::begin(&begin),
             body2::command(&begin, &end, &out),
             body2::output("0123456789abcdef", 3, 1, 2, &body2::OutRef::off()),
-            body2::output_retention(2, "out-0001", 9, "age"),
+            body2::output_retention(2, "out-0001", 9, "age", None),
             body2::access("opened", 1, "local", false, 0, 0),
             body2::retention(1, &"00".repeat(32), 1, 90, Some("log")),
             body2::settings(

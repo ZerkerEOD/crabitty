@@ -74,6 +74,9 @@ struct Capture {
     any: bool,
     /// The last `data` event's time.
     ms: u32,
+    /// A crash spool nothing could be read from (sealed with a key not
+    /// held, or damaged): its output is lost.
+    unreadable: bool,
 }
 
 impl Capture {
@@ -91,6 +94,7 @@ impl Capture {
             fullscreen_ms: 0,
             any: false,
             ms: 0,
+            unreadable: false,
         }
     }
 
@@ -1177,7 +1181,7 @@ impl Recorder {
             ..body2::OutRef::off()
         };
         if !cap.any {
-            let state = if cap.lost > 0 || total.is_some_and(|t| t > 0) {
+            let state = if cap.lost > 0 || total.is_some_and(|t| t > 0) || cap.unreadable {
                 "lost"
             } else {
                 "none"
@@ -1273,6 +1277,13 @@ impl Recorder {
         }
     }
 
+    /// Appends a record and syncs it before returning (a record that must
+    /// be on disk before what it announces happens).
+    pub fn record_synced(&mut self, b: &Body) -> io::Result<()> {
+        self.log.append(b)?;
+        self.log.sync()
+    }
+
     /// Whether the host captures for this plugin.
     pub fn capture_active(&self) -> bool {
         self.output.as_ref().is_some_and(|o| o.active)
@@ -1364,8 +1375,13 @@ impl Recorder {
             let Some(through) = plan.files.last().cloned() else {
                 return;
             };
-            let b =
-                body2::output_retention(plan.files.len() as u64, &through, plan.bytes, plan.reason);
+            let b = body2::output_retention(
+                plan.files.len() as u64,
+                &through,
+                plan.bytes,
+                plan.reason,
+                None,
+            );
             if self.log.append(&b).is_err() || self.log.sync().is_err() {
                 self.stats.failed += 1;
                 return;
@@ -1417,9 +1433,9 @@ impl Recorder {
     }
 
     /// Spool files a crash left: each becomes a frame of a `command` (or
-    /// `output`) record with `state: "interrupted"`. A spool whose chunks
-    /// cannot be opened (sealed, the key not held now) stays for a later
-    /// start.
+    /// `output`) record with `state: "interrupted"`. A spool nothing can
+    /// be read from (sealed with a key not held, or damaged) gives that
+    /// record with `out_state` `lost`, and is removed too.
     fn recover_spools(&mut self) {
         let Some(o) = &mut self.output else { return };
         let Ok(names) = o.store.spools() else { return };
@@ -1428,11 +1444,12 @@ impl Recorder {
             let Ok(sp) = o.store.spool_read(&name, o.key.as_ref()) else {
                 continue;
             };
-            if sp.meta.is_none() && sp.unreadable {
-                continue;
-            }
+            // Nothing could be read (sealed with a key not held, or
+            // damaged): the command is written with its output lost, and
+            // the spool goes.
             let mut cap = Capture::new(name.clone(), Vec::new());
             cap.chunks = 0;
+            cap.unreadable = sp.unreadable && sp.events.is_empty();
             cap.pending = sp.events;
             cap.any = !cap.pending.is_empty();
             let now = self.clock.now_ms();

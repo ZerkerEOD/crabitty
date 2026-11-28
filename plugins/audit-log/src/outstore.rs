@@ -429,9 +429,11 @@ impl OutStore {
 
 /// When the output file `file` was removed: the time of the oldest
 /// `output-retention` record of the chain in `log` whose `through_file` is
-/// that file or a later one. Reads at most 256 MiB of the chain, newest
+/// that file or a later one and whose `folder` is `folder` (`None`: the
+/// chain's own output folder; `Some("out@<run>")`: an ended secondary's,
+/// named in the main chain). Reads at most 256 MiB of the chain, newest
 /// segments first.
-pub fn removed_on(log: &dyn Store, file: &str) -> io::Result<Option<u64>> {
+pub fn removed_on(log: &dyn Store, folder: Option<&str>, file: &str) -> io::Result<Option<u64>> {
     let Some(want) = OutName::parse(file) else {
         return Ok(None);
     };
@@ -443,6 +445,7 @@ pub fn removed_on(log: &dyn Store, file: &str) -> io::Result<Option<u64>> {
         for l in data.split(|&b| b == b'\n') {
             if let Ok(r) = crate::record::parse_line(l)
                 && r.kind == "output-retention"
+                && r.str("folder") == folder
                 && r.str("through_file")
                     .and_then(OutName::parse)
                     .is_some_and(|t| t.index >= want.index)
