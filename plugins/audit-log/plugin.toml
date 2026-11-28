@@ -11,7 +11,7 @@ description = "Hash-chained, signed per-command log from shell integration with 
 publisher = "Crabitty"
 license = "Apache-2.0"
 priority = "post-first-frame"
-activation = ["onStartupFinished", "onEvent:commands", "onCommand:show", "onChannel:audit"]
+activation = ["onStartupFinished", "onEvent:commands", "onCommand:show", "onChannel:audit", "onView:history"]
 capabilities = [
   "terminal.info",
   "terminal.commands",
@@ -20,6 +20,7 @@ capabilities = [
   "secrets",
   "ui.status",
   "ui.panel",
+  "ui.view",
   "ui.file-dialog",
   "ui.notify",
 ]
@@ -30,7 +31,15 @@ windows = "bin/audit-log.exe"
 
 [[actions]]
 name = "show"
-title = "Audit Log: Show"
+title = "Audit Log"
+
+[[actions]]
+name = "list"
+title = "Audit Log: Open the Record List"
+
+[[actions]]
+name = "add-host"
+title = "Audit Log: Read Another Computer's Log…"
 
 [[actions]]
 name = "record"
@@ -73,6 +82,12 @@ id = "state"
 title = "Audit logging and recording state"
 side = "right"
 
+# The history tab: every pane's commands, searchable, with their stored
+# output, also of the session service and of other computers.
+[[views]]
+id = "history"
+title = "History"
+
 [[panels]]
 id = "log"
 title = "Audit Log"
@@ -88,6 +103,10 @@ title = "Audit Log Verification"
 [[panels]]
 id = "detail"
 title = "Audit Log Record"
+
+[[panels]]
+id = "add-host"
+title = "Read Another Computer's Audit Log"
 
 [[settings]]
 key = "log_command_text"

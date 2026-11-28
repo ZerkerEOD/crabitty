@@ -20,6 +20,7 @@ use crate::clock::{self, Clock, LocalTime, SystemClock};
 use crate::describe::{self, GapReason};
 use crate::folder::{self, Instance};
 use crate::frames;
+use crate::history::{self, Act, Ctx, History, Waits};
 use crate::keys::{self, KeyState, KeyStore};
 use crate::log::{AuditLog, LogConfig};
 use crate::okey::{self, OutputKey};
@@ -176,6 +177,13 @@ impl Filter {
 
 /// Largest export.
 pub const MAX_EXPORT: usize = 64 << 20;
+
+/// How long a question of the history tab waits for this window's own
+/// log (its reader thread answers in a few milliseconds).
+pub const VIEW_SETTLE: Duration = Duration::from_millis(250);
+
+/// The form panel that adds a host.
+pub const ADD_HOST_PANEL: &str = "add-host";
 
 /// The least time between two tries of the keyring while signing is
 /// unavailable.
@@ -759,6 +767,11 @@ pub struct Service {
     /// The `audit` channel: serving this log, reading others (started at
     /// its first use).
     audit: Option<crate::remote::Audit>,
+    /// The stored-output reader the query engine reads through (bound
+    /// before the engine's thread starts).
+    out_reader: std::sync::Arc<crate::outread::OutReader>,
+    /// The history tab's state.
+    history: crate::history::History,
 }
 
 #[derive(Clone, Debug)]
@@ -786,8 +799,9 @@ fn nothing() -> Response {
 impl Service {
     /// A service keeping its files under `data` (`log/`, `recordings/`).
     pub fn new(data: impl Into<PathBuf>) -> Self {
+        let data: PathBuf = data.into();
         Self {
-            data: data.into(),
+            data: data.clone(),
             api: crabitty_plugin_api::API_VERSION.to_owned(),
             rec: None,
             filter: Filter::default(),
@@ -817,14 +831,22 @@ impl Service {
             asked_capture: None,
             okey_tried: None,
             audit: None,
+            out_reader: std::sync::Arc::new(crate::outread::OutReader::new(data.clone())),
+            history: crate::history::History::default(),
         }
     }
 
     /// The `audit` channel's part of the service.
     pub fn audit(&mut self) -> &mut crate::remote::Audit {
         let data = &self.data;
-        self.audit
-            .get_or_insert_with(|| crate::remote::Audit::new(data.clone()))
+        let out = &self.out_reader;
+        self.audit.get_or_insert_with(|| {
+            let mut a = crate::remote::Audit::new(data.clone());
+            // Before its reader thread starts: output pages for this log's
+            // questions and for whoever reads it over the channel.
+            a.set_output(out.clone());
+            a
+        })
     }
 
     /// The questions the history view asks (spec 29.5). A caller that asks
@@ -1161,6 +1183,16 @@ impl Service {
         if self.capture {
             self.attach_output(host, &mut rec);
         }
+        // The history reads stored output with the key the recorder
+        // writes with, else the one the keyring holds (output sealed
+        // before encryption was switched off stays readable).
+        self.out_reader.set_key(rec.output_key());
+        if !self.out_reader.has_key()
+            && rec.output_store().is_some()
+            && let Some(k) = okey::load(&mut RpcSecrets(host))
+        {
+            self.out_reader.set_key(Some(&k));
+        }
         self.rec = Some(rec);
         self.asked_capture = None;
         self.apply_capture(host);
@@ -1389,6 +1421,7 @@ impl Service {
             );
         }
         let changed = key.is_some();
+        self.out_reader.set_key(key.as_ref());
         if let Some(rec) = &mut self.rec {
             rec.set_output_key(key, why);
         }
@@ -2100,13 +2133,304 @@ impl Service {
         let _ = host.call("ui.notify", &wit::notify("Audit log", note));
     }
 
+    // ---------------------------------------------------- the history tab
+
+    /// Answers a question of the history tab through `f`; waits up to
+    /// [`VIEW_SETTLE`] while it waits for this window's own log.
+    fn answer_view<H: Host, T>(
+        &mut self,
+        host: &mut H,
+        mut f: impl FnMut(&mut History, &mut crate::remote::QueryApi, &mut H, &Ctx<'_>) -> (T, Waits),
+    ) -> T {
+        let until = Instant::now() + VIEW_SETTLE;
+        let local = self.local();
+        loop {
+            let now_ms = SystemClock::default().now_ms();
+            let key = self.public.clone();
+            self.audit();
+            let Self {
+                audit,
+                rec,
+                history,
+                ..
+            } = self;
+            let Some(audit) = audit.as_mut() else {
+                unreachable!("made above")
+            };
+            let rec_ref = rec.as_ref();
+            let running = |run: &str, pane: u64, cmd: u64| {
+                rec_ref
+                    .and_then(|r| r.running_output(run, pane, cmd))
+                    .map(crate::outread::events_of)
+            };
+            let ctx = Ctx {
+                now_ms,
+                local: &local,
+                running: &running,
+            };
+            let (v, waits) = audit.with_api(host, |api, h| {
+                api.set_local_key(key.as_deref());
+                f(history, api, h, &ctx)
+            });
+            if !waits.local || Instant::now() >= until {
+                return v;
+            }
+            std::thread::sleep(Duration::from_millis(2));
+            self.audit_tick(host);
+        }
+    }
+
+    /// The `audit` side's fast timer: answers in, answers out; whether the
+    /// reading side has news.
+    fn audit_tick<H: Host>(&mut self, host: &mut H) -> bool {
+        let info = self.serve_info();
+        match &mut self.audit {
+            Some(a) => a.tick(host, &info, self.rec.as_mut()),
+            None => false,
+        }
+    }
+
+    /// `views.invalidate("history", source)`.
+    fn invalidate<H: Host>(host: &mut H, source: Option<String>) {
+        let _ = host.call(
+            crabitty_plugin_rpc::views::names::INVALIDATE,
+            &(history::VIEW.to_owned(), source).to_bytes(),
+        );
+    }
+
+    /// Answers arrived (the fast timer, a channel event): the timeline's
+    /// output fetches go on and the open tab asks again.
+    fn history_news<H: Host>(&mut self, host: &mut H) {
+        if !self.history.open {
+            return;
+        }
+        let Some(a) = &mut self.audit else { return };
+        if !a.take_changed() {
+            return;
+        }
+        let history = &mut self.history;
+        a.with_api(host, |api, h| history.continue_fetches(api, h));
+        Self::invalidate(host, None);
+    }
+
+    /// This instance's own log has new commands of these panes: its kept
+    /// answers go, and the panes' timelines are asked again.
+    fn history_grew<H: Host>(&mut self, host: &mut H, panes: &std::collections::BTreeSet<u64>) {
+        if !self.history.open || panes.is_empty() {
+            return;
+        }
+        let Some(run) = self.rec.as_ref().map(|r| r.identity().run.clone()) else {
+            return;
+        };
+        if let Some(a) = &mut self.audit {
+            a.api().forget(crate::remote::LOCAL);
+        }
+        for p in panes {
+            Self::invalidate(host, Some(history::pane_id(crate::remote::LOCAL, &run, *p)));
+        }
+    }
+
+    /// Opens the history tab at `start` (the focused window); where tabs
+    /// cannot be shown, the record list instead.
+    fn open_history<H: Host>(
+        &mut self,
+        host: &mut H,
+        start: crabitty_plugin_rpc::views::ViewStart,
+    ) {
+        if self.history.no_tabs {
+            self.show_list(host);
+            return;
+        }
+        match call_result::<(), H>(
+            host,
+            crabitty_plugin_rpc::views::names::OPEN_VIEW,
+            &(history::VIEW.to_owned(), None::<u64>, start).to_bytes(),
+        ) {
+            Ok(()) => self.history.awaiting_first = true,
+            Err(e)
+                if e.starts_with("unsupported")
+                    || e.starts_with("denied")
+                    || e.contains("unknown function") =>
+            {
+                self.history.no_tabs = true;
+                self.show_list(host);
+            }
+            Err(e) => Self::log_line(host, 3, &format!("could not open the history: {e}")),
+        }
+    }
+
+    /// The tab was closed (or never shown).
+    fn view_closed<H: Host>(&mut self, host: &mut H) {
+        let never_shown = self.history.awaiting_first;
+        self.history.awaiting_first = false;
+        self.history.closed();
+        if let Some(a) = &mut self.audit {
+            a.api().close(host);
+        }
+        if never_shown {
+            // A window that shows no view tabs closes it at once: the list
+            // panel for the rest of the run.
+            self.history.no_tabs = true;
+            self.show_list(host);
+        }
+    }
+
+    /// The form that asks for a host's SSH alias.
+    fn show_add_host<H: Host>(&mut self, host: &mut H, value: &str, error: Option<String>) {
+        let fields = vec![Field {
+            id: "alias".into(),
+            label: "SSH alias".into(),
+            help: Some(
+                "The computer's name as your ssh configuration knows it, such as proxmox. What ran in sessions of the session service on that computer can be read."
+                    .into(),
+            ),
+            kind: FieldKind::Text(false),
+            value: value.to_owned(),
+            error,
+        }];
+        let args = wit::show_form_panel(
+            ADD_HOST_PANEL,
+            "Read Another Computer's Audit Log",
+            &fields,
+            &[Button::new("add", "Read Its Log")],
+        );
+        if let Err(e) = call_result::<(), H>(host, "ui.show-form-panel", &args) {
+            Self::log_line(host, 3, &format!("could not show the form: {e}"));
+        }
+    }
+
+    fn add_host<H: Host>(&mut self, host: &mut H, values: &[(String, String)]) {
+        let alias = values
+            .iter()
+            .find(|(k, _)| k == "alias")
+            .map_or("", |(_, v)| v.as_str())
+            .trim()
+            .to_owned();
+        let r = self.with_query_api(host, |api, h| api.add_host(h, &alias));
+        match r {
+            Ok(()) => {
+                let _ = host.call("ui.close-panel", &ADD_HOST_PANEL.to_owned().to_bytes());
+                self.open_history(
+                    host,
+                    crabitty_plugin_rpc::views::ViewStart::Search(String::new()),
+                );
+            }
+            Err(e) => {
+                let shown = crate::query::clean(&alias, crate::remote::MAX_ALIAS);
+                self.show_add_host(host, &shown, Some(e));
+            }
+        }
+    }
+
+    /// `views-guest.on-view-action`.
+    fn view_action<H: Host>(
+        &mut self,
+        host: &mut H,
+        source: &str,
+        block: &str,
+        act: &str,
+    ) -> Result<(), String> {
+        let act = self.answer_view(host, |hist, api, h, _| {
+            (hist.action(api, h, source, block, act), Waits::default())
+        })?;
+        match act {
+            Act::Open(start) => self.open_history(host, start),
+            Act::Accept(alias) => {
+                self.with_query_api(host, |api, _| api.accept_key(&alias))?;
+                Self::invalidate(host, None);
+            }
+            Act::Remove(alias) => {
+                self.with_query_api(host, |api, h| api.remove_host(h, &alias));
+                self.open_history(
+                    host,
+                    crabitty_plugin_rpc::views::ViewStart::Search(String::new()),
+                );
+            }
+            Act::AddForm => self.show_add_host(host, "", None),
+        }
+        Ok(())
+    }
+
+    /// The history tab's calls (`views-guest`); `None` for other names.
+    fn view_call<H: Host>(&mut self, host: &mut H, name: &str, args: &[u8]) -> Option<Response> {
+        use crabitty_plugin_rpc::views::{self as vw, names};
+        let wrong = || "This plugin has no such view.".to_owned();
+        Some(match name {
+            names::SEARCH => match vw::SearchArgs::from_bytes(args) {
+                Ok((view, query, next, max)) => {
+                    let r: vw::SearchResult = if view != history::VIEW {
+                        Err(wrong())
+                    } else {
+                        self.answer_view(host, |hist, api, h, ctx| {
+                            hist.search(api, h, &query, next.as_deref(), max, ctx)
+                        })
+                    };
+                    returned(&r)
+                }
+                Err(e) => Response::Failed(e.to_string()),
+            },
+            names::TIMELINE => match vw::TimelineArgs::from_bytes(args) {
+                Ok((view, source, anchor, direction, max)) => {
+                    let r: vw::TimelineResult = if view != history::VIEW {
+                        Err(wrong())
+                    } else {
+                        self.answer_view(host, |hist, api, h, ctx| {
+                            hist.timeline(api, h, &source, anchor.as_deref(), direction, max, ctx)
+                        })
+                    };
+                    returned(&r)
+                }
+                Err(e) => Response::Failed(e.to_string()),
+            },
+            names::DETAILS => match vw::DetailsArgs::from_bytes(args) {
+                Ok((view, source, block)) => {
+                    let r: vw::DetailsResult = if view != history::VIEW {
+                        Err(wrong())
+                    } else {
+                        self.answer_view(host, |hist, api, h, _| {
+                            hist.details(api, h, &source, &block)
+                        })
+                    };
+                    returned(&r)
+                }
+                Err(e) => Response::Failed(e.to_string()),
+            },
+            names::ON_VIEW_ACTION => match vw::OnViewActionArgs::from_bytes(args) {
+                Ok((view, source, block, act)) => {
+                    let r: vw::OnViewActionResult = if view != history::VIEW {
+                        Err(wrong())
+                    } else {
+                        self.view_action(host, &source, &block, &act)
+                    };
+                    returned(&r)
+                }
+                Err(e) => Response::Failed(e.to_string()),
+            },
+            names::ON_VIEW_CLOSED => match vw::OnViewClosedArgs::from_bytes(args) {
+                Ok((view,)) => {
+                    if view == history::VIEW {
+                        self.view_closed(host);
+                    }
+                    nothing()
+                }
+                Err(e) => Response::Failed(e.to_string()),
+            },
+            _ => return None,
+        })
+    }
+
     fn run_action<H: Host>(&mut self, host: &mut H, args: &RunActionArgs) -> Result<(), String> {
         let (id, _arg, ctx) = args;
         if self.rec.is_none() {
             self.activate(host)?;
         }
         match id.as_str() {
-            "show" => self.show_list(host),
+            "show" => self.open_history(
+                host,
+                crabitty_plugin_rpc::views::ViewStart::Search(String::new()),
+            ),
+            "list" => self.show_list(host),
+            "add-host" => self.show_add_host(host, "", None),
             "verify" => self.show_verify(host),
             "export" => self.ask_file(host, Pending::Export),
             "export-output" => self.ask_file(host, Pending::ExportOutput),
@@ -2160,6 +2484,7 @@ impl Service {
                     self.apply_filter(host, &values);
                 }
             }
+            UiEvent::Submitted(p, _, values) if p == ADD_HOST_PANEL => self.add_host(host, &values),
             UiEvent::FileChosen(prompt, handle) => self.write_file(host, prompt, handle),
             UiEvent::Cancelled(prompt) => {
                 self.pending.remove(&prompt);
@@ -2182,9 +2507,17 @@ impl Service {
             return;
         }
         let mut keep = Vec::with_capacity(batch.len());
+        let mut grew = std::collections::BTreeSet::new();
         for e in batch {
             let pane = recorder::capture_pane(&e);
             if !self.session_pane(host, pane) {
+                if matches!(
+                    e,
+                    crabitty_plugin_rpc::capture::CaptureEvent::Begin(_)
+                        | crabitty_plugin_rpc::capture::CaptureEvent::End(_)
+                ) {
+                    grew.insert(pane);
+                }
                 keep.push(e);
             }
         }
@@ -2195,6 +2528,7 @@ impl Service {
                 self.status(host);
             }
         }
+        self.history_grew(host, &grew);
     }
 
     fn on_terminal_events<H: Host>(
@@ -2239,6 +2573,9 @@ impl Service {
 
     /// Answers one host call of the plugin's exports.
     pub fn handle<H: Host>(&mut self, host: &mut H, name: &str, args: &[u8]) -> Response {
+        if let Some(r) = self.view_call(host, name, args) {
+            return r;
+        }
         match name {
             "guest.activate" => match ActivateArgs::from_bytes(args) {
                 Ok(_) => returned(&self.activate(host)),
@@ -2266,6 +2603,13 @@ impl Service {
                     } else {
                         batch
                     };
+                    let grew: std::collections::BTreeSet<u64> = batch
+                        .iter()
+                        .filter_map(|e| match e {
+                            Event::CommandFinished(c) => Some(c.pane),
+                            _ => None,
+                        })
+                        .collect();
                     if let Some(rec) = &mut self.rec {
                         let out = rec.on_events(&batch);
                         if out.settings_changed {
@@ -2292,6 +2636,7 @@ impl Service {
                         }
                     }
                     self.sync_recording(host);
+                    self.history_grew(host, &grew);
                     nothing()
                 }
                 Err(e) => Response::Failed(e.to_string()),
@@ -2315,10 +2660,8 @@ impl Service {
                 }
             }
             "guest.on-timer" if self.audit.as_ref().is_some_and(|a| a.is_fast_timer(args)) => {
-                let info = self.serve_info();
-                if let Some(a) = &mut self.audit {
-                    a.tick(host, &info, self.rec.as_mut());
-                }
+                self.audit_tick(host);
+                self.history_news(host);
                 nothing()
             }
             crabitty_plugin_rpc::remote::names::ON_CHANNEL => {
@@ -2329,6 +2672,7 @@ impl Service {
                         if let Some(a) = &mut self.audit {
                             a.on_channel(host, e, &info, self.rec.as_mut());
                         }
+                        self.history_news(host);
                         nothing()
                     }
                     Err(e) => Response::Failed(e.to_string()),

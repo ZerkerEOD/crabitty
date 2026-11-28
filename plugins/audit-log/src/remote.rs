@@ -619,6 +619,12 @@ impl QueryApi {
         Ok(())
     }
 
+    /// Drops the answers kept for `source` (its log grew): the next
+    /// question asks it again. Questions out stay out.
+    pub fn forget(&mut self, source: &str) {
+        self.cache.forget(source);
+    }
+
     /// The history tab closed: every answer kept is dropped and the
     /// channels close (hosts stay listed).
     pub fn close<H: Host + ?Sized>(&mut self, host: &mut H) {
@@ -1183,10 +1189,17 @@ impl QueryApi {
         from: u64,
         max: usize,
     ) -> Got<Result<OutPage, String>> {
+        // This instance's own log is not read over a channel: its pages
+        // may be as large as the engine gives (1 MiB).
+        let cap = if source == LOCAL {
+            1 << 20
+        } else {
+            proto::MAX_OUTPUT
+        };
         let req = Request::Output {
             row: row.to_owned(),
             from,
-            max: max.clamp(1, proto::MAX_OUTPUT) as u32,
+            max: max.clamp(1, cap) as u32,
         };
         match self.want(host, source, req) {
             Got::Loading => Got::Loading,

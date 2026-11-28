@@ -14,6 +14,8 @@
 
 #![cfg(target_os = "linux")]
 
+mod common;
+
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
@@ -222,7 +224,7 @@ fn bundled_audit_log_records_commands_from_the_event_stream_and_verifies() {
 
     // The list shows the redacted command lines.
     kit.take_requests();
-    kit.run_action("show", None);
+    kit.run_action("list", None);
     let rows = kit.wait_request("the log panel", |r| match r {
         PluginRequest::ShowPanel(m) if m.panel == "log" => match &m.content {
             PanelContent::List { rows, .. } => Some(rows.clone()),
@@ -314,6 +316,152 @@ fn bundled_audit_log_without_a_keychain_continues_unsigned() {
     assert!(rep.ok() && p.signed == 0 && p.unsigned > 0, "{rep}");
     assert_eq!(p.gaps.get("signing-unavailable"), Some(&1), "{rep}");
     assert!(!contains(&all_bytes(&data_dir(&kit)), "ed25519:"));
+    drop(kit);
+    let _ = std::fs::remove_dir_all(&r);
+}
+
+/// Asks the plugin one question of its history view through the host, and
+/// asks again while the answer says more is coming.
+fn ask_view(
+    kit: &mut Testkit,
+    id: &mut u64,
+    request: crabitty_core::views::ViewRequest,
+) -> crabitty_core::views::ViewAnswer {
+    use crabitty_core::plugins::PluginBridge;
+    use crabitty_core::views::ViewAnswer;
+    let end = Instant::now() + Duration::from_secs(60);
+    loop {
+        *id += 1;
+        let want = *id;
+        let now = kit
+            .host()
+            .view_request(ID, "history", want, request.clone());
+        let answer = match now {
+            Some(a) => a,
+            None => kit.wait_request("a view answer", |r| match r {
+                PluginRequest::ViewAnswer { id, answer, .. } if *id == want => Some(answer.clone()),
+                _ => None,
+            }),
+        };
+        let pending = match &answer {
+            ViewAnswer::Hits(Ok(h)) => h.pending,
+            ViewAnswer::Page(Ok(p)) => p.pending,
+            _ => false,
+        };
+        if !pending || Instant::now() > end {
+            return answer;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+fn search_hits(kit: &mut Testkit, id: &mut u64, q: &str) -> Vec<crabitty_core::views::Hit> {
+    use crabitty_core::views::{ViewAnswer, ViewRequest};
+    match ask_view(
+        kit,
+        id,
+        ViewRequest::Search {
+            query: q.into(),
+            next: None,
+            max: 50,
+        },
+    ) {
+        ViewAnswer::Hits(Ok(h)) => h.hits,
+        other => panic!("{other:?}"),
+    }
+}
+
+fn page_of(kit: &mut Testkit, id: &mut u64, source: &str) -> crabitty_core::views::Page {
+    use crabitty_core::views::{Direction, ViewAnswer, ViewRequest};
+    match ask_view(
+        kit,
+        id,
+        ViewRequest::Timeline {
+            source: source.into(),
+            anchor: None,
+            direction: Direction::Older,
+            max: 50,
+        },
+    ) {
+        ViewAnswer::Page(Ok(p)) => p,
+        other => panic!("{other:?}"),
+    }
+}
+
+/// The history view through the real host: the action and the status
+/// item's action open it; its questions are answered; with encryption on,
+/// stored output (written sealed into the plugin's folder by a second
+/// instance, as the host does not pass output on yet) comes back in a
+/// timeline, opened in the sandbox with the key from the keychain.
+#[test]
+fn bundled_audit_log_answers_the_history_view() {
+    use crabitty_core::views::{Body, ViewAnswer, ViewRequest, ViewStart};
+    let r = root("view");
+    let mut kit = start(&r, None);
+    log_command(&kit, "deploy history-marker", 0);
+    kit.wait_for("the record", |k| commands_logged(k) >= 1);
+    kit.take_requests();
+    kit.run_action("show", None);
+    let start = kit.wait_request("the view opened", |r| match r {
+        PluginRequest::OpenView { view, start, .. } if view == "history" => Some(start.clone()),
+        _ => None,
+    });
+    assert_eq!(start, ViewStart::Search(String::new()));
+    let key = {
+        let s = kit.fake.secrets.0.lock().unwrap();
+        s.iter()
+            .find_map(|((_, name), v)| (name == OUTPUT_KEY_NAME).then(|| v.clone()))
+            .expect("the output key")
+    };
+    common::second_writer(
+        &data_dir(&kit),
+        "00000000000000bb",
+        Some(&key),
+        &[(7, "cat notes.txt", b"\x1b[32mgreen notes\x1b[0m\r\n")],
+    );
+    let mut id = 0;
+    // The command the host reported: found, its pane's timeline answered,
+    // its body the sentence this host gives (it passes no output on yet).
+    let hits = search_hits(&mut kit, &mut id, "history-marker");
+    assert_eq!(hits.len(), 1, "{hits:?}");
+    let page = page_of(&mut kit, &mut id, &hits[0].source);
+    let b = page
+        .blocks
+        .iter()
+        .find(|b| b.command == "deploy history-marker")
+        .expect("the command");
+    assert!(
+        matches!(&b.body, Body::Missing(m) if m.starts_with("Not stored")),
+        "{:?}",
+        b.body
+    );
+    // Sealed output of the second instance, opened in the sandbox.
+    let hits = search_hits(&mut kit, &mut id, "notes.txt");
+    assert_eq!(hits.len(), 1, "{hits:?}");
+    assert_eq!(hits[0].source, "local|00000000000000bb|7");
+    let page = page_of(&mut kit, &mut id, &hits[0].source);
+    let b = page
+        .blocks
+        .iter()
+        .find(|b| b.command == "cat notes.txt")
+        .expect("the command");
+    let Body::Output(o) = &b.body else {
+        panic!("{:?}", b.body)
+    };
+    assert!(contains(&o.bytes, "\x1b[32mgreen notes"), "{o:?}");
+    assert_eq!(o.cols, 80);
+    // Its details.
+    let ViewAnswer::Details(Ok(d)) = ask_view(
+        &mut kit,
+        &mut id,
+        ViewRequest::Details {
+            source: hits[0].source.clone(),
+            block: b.id.clone(),
+        },
+    ) else {
+        panic!("details")
+    };
+    assert_eq!(d.title, "cat notes.txt");
     drop(kit);
     let _ = std::fs::remove_dir_all(&r);
 }
