@@ -236,7 +236,10 @@ pub(crate) async fn park_scenario(shell: Rc<Shell>, plan: Plan, lines: Lines) {
             zoomed_before.is_some(),
             zoomed_after.is_some(),
             zoomed_after.is_some() && zoomed_before != zoomed_after,
-            panes(&shell)
+            // The tab's panes; a zoomed tab shows one.
+            shell
+                .with_term(|t, _| t.tab_panes(t.active_tab()).len())
+                .unwrap_or(0)
         ),
     );
     // The old name of `restore_parked`, kept for key bindings: beside the
