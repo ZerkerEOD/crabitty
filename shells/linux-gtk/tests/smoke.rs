@@ -1962,6 +1962,60 @@ fn plugin_end_to_end_under_xvfb() {
     );
 }
 
+/// A plugin's view as a tab (plugins spec 28): the plugin test service,
+/// laid out as a bundled plugin that declares a view, through the GUI's
+/// real host and the plugin tool's launcher. The view opens from the
+/// palette, a search typed into the tab shows its hit, Enter shows the
+/// timeline with the stored output in colour, Esc goes back, clears the
+/// query and closes the tab.
+#[test]
+fn view_tab_under_xvfb() {
+    if skip_unless(&["Xvfb", "xauth", "sh"]) {
+        return;
+    }
+    let Some(tool) = plugin_tool() else {
+        return;
+    };
+    let target = tool.parent().expect("target dir").to_path_buf();
+    let svc = target.join("plugin-rpc-test-service");
+    assert!(
+        svc.is_file(),
+        "the display tools are installed but {} is not built \
+         (`cargo build --workspace --bins`, as `just test` does)",
+        svc.display()
+    );
+    let mut env = x11_env();
+    env.push(("SMOKE_SCENARIO", "view_tab".into()));
+    env.push(("SMOKE_PLUGIN_TOOL", tool.display().to_string()));
+    let run = run_child_prepared("view-tab", XVFB, &env, &move |dir| {
+        let plugin = dir.join("bundled").join("dev.example.svc");
+        std::fs::create_dir_all(plugin.join("bin")).expect("bundled dir");
+        std::fs::write(
+            plugin.join("plugin.toml"),
+            "manifest = 1\nid = \"dev.example.svc\"\nname = \"Service Probe\"\n\
+             version = \"1.0.0\"\napi = \"1.0.0-draft.1\"\nkind = \"service\"\n\
+             activation = [\"onView:history\"]\ncapabilities = [\"ui.view\"]\n\n\
+             [entry]\nlinux = \"bin/svc\"\nwindows = \"bin/svc.exe\"\n\n\
+             [[views]]\nid = \"history\"\ntitle = \"Command History\"\n",
+        )
+        .expect("manifest");
+        std::fs::copy(&svc, plugin.join("bin/svc")).expect("the test service");
+        let config = dir.join("view-config.toml");
+        std::fs::write(&config, "[cursor]\nblink = false\n").expect("config");
+        vec![
+            ("SMOKE_BUNDLED", dir.join("bundled").display().to_string()),
+            ("SMOKE_CONFIG", config.display().to_string()),
+        ]
+    });
+    check_common(&run);
+    assert_eq!(
+        run.want("view_tab"),
+        "entry=true ran=ok opened=true hits=true typed=true query=\"make\" timeline=true \
+         back=true cleared=true closed=true"
+    );
+    run.frame_ok("view_timeline_dark");
+}
+
 /// The bundled plugins (plugins spec 12.3, 14.7): the SSH manager and the
 /// audit log, laid out by `scripts/stage-bundled-plugins.sh` from the
 /// workspace's binaries into a bundled directory the GUI's host is given,
