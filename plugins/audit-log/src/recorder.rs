@@ -1345,7 +1345,7 @@ impl Recorder {
         }
     }
 
-    /// Budget and age (FORMAT.md 9.6): while the output folder is over
+    /// Budget and age (FORMAT.md section 6): while the output folder is over
     /// the budget or its oldest file is past the days, an
     /// `output-retention` record is written and synced, then those whole
     /// files are removed.

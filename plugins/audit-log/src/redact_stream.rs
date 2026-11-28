@@ -1,7 +1,7 @@
-//! Redaction of command output before it is stored (FORMAT.md section 9;
-//! plugins spec 27.2). Best effort: the rules of [`crate::redact`], written
-//! for command lines, run on each line of output as a person would read it
-//! (escape sequences skipped); a secret they do not recognise is stored.
+//! Redaction of command output before it is stored (FORMAT.md 9.1). Best
+//! effort: the rules of [`crate::redact`], written for command lines, run on
+//! each line of output as a person would read it (escape sequences
+//! skipped); a secret they do not recognise is stored.
 //!
 //! The stream is taken one byte at a time by a small state machine, so the
 //! result is the same wherever the host split it into `data` events. A

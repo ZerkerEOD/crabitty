@@ -1792,7 +1792,7 @@ impl Service {
         rec.log.read_all(MAX_EXPORT).ok()
     }
 
-    /// An export with output (FORMAT.md 9.7): a header line, the chain's
+    /// An export with output (FORMAT.md 9.6): a header line, the chain's
     /// lines (as [`Service::export_bytes`]), then one line per frame its
     /// records name with the decrypted events; at most [`MAX_EXPORT`] in
     /// all (frames that do not fit are left out and the header says

@@ -1367,7 +1367,7 @@ pub fn verify_path(path: &Path, opts: &Options) -> io::Result<FolderReport> {
 /// How an export with output starts.
 pub const EXPORT_2: &[u8] = b"{\"audit_export\":2";
 
-/// Verifies an export with output (FORMAT.md 9.7): its chain lines as an
+/// Verifies an export with output (FORMAT.md 9.6): its chain lines as an
 /// export, and each frame line against the `out_hash` of the record that
 /// names its frame.
 pub fn verify_export_with_output(data: &[u8], opts: &Options) -> FolderReport {
