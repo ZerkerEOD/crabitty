@@ -123,6 +123,12 @@ pub enum Capability {
     /// `sessions.create` (API 1.2): start a detached session on the local
     /// session daemon with a profile's program.
     SessionsCreate,
+    /// `ui.view` (API 1.3): show the views the manifest declares as tabs of
+    /// a terminal window, drawn by the host from the plugin's answers.
+    UiView,
+    /// `terminal.capture` (API 1.3, high risk): the output of every command
+    /// in every pane the host runs. Bundled plugins only.
+    TerminalCapture,
 }
 
 /// How dangerous a capability is (shown at install; drives prompts).
@@ -262,6 +268,8 @@ impl Capability {
             "windows.read" => none(Self::WindowsRead),
             "windows.manage" => none(Self::WindowsManage),
             "sessions.create" => none(Self::SessionsCreate),
+            "ui.view" => none(Self::UiView),
+            "terminal.capture" => none(Self::TerminalCapture),
             "net.connect" => {
                 let targets = list(scope)?;
                 if let Some(t) = targets.iter().find(|t| parse_target(t).is_none()) {
@@ -308,11 +316,14 @@ impl Capability {
             Self::WindowsRead => "windows.read",
             Self::WindowsManage => "windows.manage",
             Self::SessionsCreate => "sessions.create",
+            Self::UiView => "ui.view",
+            Self::TerminalCapture => "terminal.capture",
         }
     }
 
     /// Its risk class (spec 7.1 table; remote-sessions spec 16.2 for the
-    /// API 1.1 capabilities; window-restore spec 5.3 for API 1.2).
+    /// API 1.1 capabilities; window-restore spec 5.3 for API 1.2; low for
+    /// `ui.view` and high for `terminal.capture` in API 1.3).
     pub fn risk(&self) -> Risk {
         match self {
             Self::UiNotify
@@ -322,7 +333,8 @@ impl Capability {
             | Self::UiFileDialog
             | Self::ClipboardWrite
             | Self::EventsEmit
-            | Self::WindowsRead => Risk::Low,
+            | Self::WindowsRead
+            | Self::UiView => Risk::Low,
             Self::TerminalInfo
             | Self::WindowsManage
             | Self::SessionsCreate
@@ -348,7 +360,8 @@ impl Capability {
             | Self::AgentSock
             | Self::TerminalProcesses
             | Self::NetConnect { .. }
-            | Self::PluginsCapabilityLog => Risk::High,
+            | Self::PluginsCapabilityLog
+            | Self::TerminalCapture => Risk::High,
         }
     }
 
@@ -404,6 +417,13 @@ impl Capability {
         }
     }
 
+    /// Only bundled plugins may hold it, at every other trust level it is
+    /// never granted: `terminal.capture` (it sees all output of all
+    /// panes).
+    pub fn bundled_only(&self) -> bool {
+        matches!(self, Self::TerminalCapture)
+    }
+
     /// How this capability is granted to a plugin of `kind` at `trust`
     /// (spec 7.2). The safe default for every case the owner has not
     /// decided: deny.
@@ -411,6 +431,9 @@ impl Capability {
         use GrantMode::*;
         use TrustLevel as T;
         if self.service_only() && kind != PluginKind::Service {
+            return Never;
+        }
+        if self.bundled_only() && trust != T::Bundled {
             return Never;
         }
         if matches!(self, Self::ClipboardRead) {
@@ -750,6 +773,76 @@ mod tests {
                     assert_eq!(c.grant(trust, kind), *want, "{name} {kind:?} {trust:?}");
                 }
             }
+        }
+    }
+
+    #[test]
+    fn api_1_3_round_trip_and_rejects() {
+        for s in ["ui.view", "terminal.capture"] {
+            assert_eq!(Capability::parse(s).unwrap().to_string(), s);
+        }
+        for s in [
+            "ui.view:x",
+            "terminal.capture:any",
+            "ui.views",
+            "terminal.captures",
+            "UI.view",
+        ] {
+            assert!(Capability::parse(s).is_err(), "{s:?}");
+        }
+    }
+
+    /// `ui.view` is low risk and granted exactly as `ui.panel` is: by the
+    /// declaration for bundled plugins, in the install consent for every
+    /// other trust level, for both tiers.
+    #[test]
+    fn ui_view_is_granted_with_its_declaration() {
+        use TrustLevel as T;
+        let view = Capability::parse("ui.view").unwrap();
+        assert_eq!(view.risk(), Risk::Low);
+        assert!(!view.service_only() && !view.bundled_only() && !view.has_indicator());
+        for kind in [PluginKind::Component, PluginKind::Service] {
+            for trust in [T::Bundled, T::Trusted, T::Signed, T::Unsigned] {
+                assert_eq!(
+                    view.grant(trust, kind),
+                    Capability::UiPanel.grant(trust, kind),
+                    "{kind:?} {trust:?}"
+                );
+            }
+            assert_eq!(view.grant(T::Bundled, kind), GrantMode::Declared);
+            assert_eq!(view.grant(T::Unsigned, kind), GrantMode::Install);
+        }
+    }
+
+    /// `terminal.capture` reads the output of every command in every pane:
+    /// high risk, granted by the declaration to bundled plugins and never
+    /// at any other trust level, for either tier.
+    #[test]
+    fn terminal_capture_is_for_bundled_plugins_only() {
+        use TrustLevel as T;
+        let cap = Capability::parse("terminal.capture").unwrap();
+        assert_eq!(cap.risk(), Risk::High);
+        assert!(cap.bundled_only());
+        assert!(!cap.service_only());
+        for kind in [PluginKind::Component, PluginKind::Service] {
+            assert_eq!(cap.grant(T::Bundled, kind), GrantMode::Declared);
+            for trust in [T::Trusted, T::Signed, T::Unsigned] {
+                assert_eq!(
+                    cap.grant(trust, kind),
+                    GrantMode::Never,
+                    "{kind:?} {trust:?}"
+                );
+            }
+        }
+        // No other capability is limited this way.
+        for s in [
+            "plugins.capability-log",
+            "agent.sock",
+            "terminal.record",
+            "scrollback.read",
+            "ui.view",
+        ] {
+            assert!(!Capability::parse(s).unwrap().bundled_only(), "{s}");
         }
     }
 

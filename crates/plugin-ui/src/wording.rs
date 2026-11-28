@@ -84,6 +84,8 @@ pub fn describe(cap: &Capability) -> String {
              of your profiles"
                 .into()
         }
+        Capability::UiView => "Show a view in a tab of the terminal window".into(),
+        Capability::TerminalCapture => "Read the output of every command in every pane".into(),
     }
 }
 
@@ -103,7 +105,7 @@ pub fn warning(cap: &Capability) -> Option<String> {
         return None;
     }
     let mut s = match cap {
-        Capability::ScrollbackRead | Capability::TerminalRecord => {
+        Capability::ScrollbackRead | Capability::TerminalRecord | Capability::TerminalCapture => {
             "Passwords or tokens shown in a terminal could be read.".to_owned()
         }
         Capability::TerminalCommands => "Secrets typed on a command line could be read.".to_owned(),
@@ -216,6 +218,8 @@ mod tests {
             "windows.read",
             "windows.manage",
             "sessions.create",
+            "ui.view",
+            "terminal.capture",
         ];
         let mut seen = std::collections::BTreeSet::new();
         for s in all {
@@ -227,12 +231,23 @@ mod tests {
                 assert!(!phrase.unwrap().contains('.'), "{s}");
             }
         }
-        assert_eq!(seen.len(), 28, "every capability kind is in the list");
-        for s in ["windows.read", "windows.manage", "sessions.create"] {
+        assert_eq!(seen.len(), 30, "every capability kind is in the list");
+        for s in [
+            "windows.read",
+            "windows.manage",
+            "sessions.create",
+            "ui.view",
+        ] {
             let c = Capability::parse(s).unwrap();
             assert!(!describe(&c).is_empty(), "{s}");
             assert!(warning(&c).is_none(), "{s}");
         }
+        let capture = Capability::parse("terminal.capture").unwrap();
+        assert_eq!(
+            describe(&capture),
+            "Read the output of every command in every pane"
+        );
+        assert!(warning(&capture).is_some());
     }
 
     /// One number per capability kind; exhaustive on purpose.
@@ -266,6 +281,8 @@ mod tests {
             Capability::WindowsRead => 25,
             Capability::WindowsManage => 26,
             Capability::SessionsCreate => 27,
+            Capability::UiView => 28,
+            Capability::TerminalCapture => 29,
         }
     }
 }
