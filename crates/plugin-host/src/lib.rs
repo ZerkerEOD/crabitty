@@ -65,6 +65,7 @@ pub mod service_linux;
 pub mod service_windows;
 pub mod service_worker;
 pub mod storage;
+pub mod view_calls;
 pub mod wasi;
 pub mod window_calls;
 #[cfg(test)]

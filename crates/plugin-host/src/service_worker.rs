@@ -298,11 +298,13 @@ impl Guest for ServiceGuest {
                     some => self.guest_result("on-uri", some),
                 }
             }
-            // API 1.1 calls run through `guest_ext::run_ext`.
+            // API 1.1 calls run through `guest_ext::run_ext`, views
+            // through `view_calls::run`.
             Call::Hook(_)
             | Call::Channel(_)
             | Call::NotifyValidate { .. }
-            | Call::NotifyDeliver { .. } => Ok(None),
+            | Call::NotifyDeliver { .. }
+            | Call::View { .. } => Ok(None),
         }
     }
 
@@ -379,6 +381,22 @@ impl Guest for ServiceGuest {
         )?;
         let had = r.is_some();
         self.unit("on-terminal-events", r).map(|()| had)
+    }
+
+    // API 1.3 (`plugin_rpc::views::names::GUEST`): `failed` means the
+    // plugin does not answer views.
+    fn view_call(
+        &mut self,
+        view: &str,
+        request: &crabitty_core::views::ViewRequest,
+    ) -> Result<Option<crabitty_core::views::ViewAnswer>, Failure> {
+        let export = crate::view_calls::export_name(request);
+        let (name, args) = crate::view_calls::service_call(view, request);
+        let Some(b) = self.call(name, export, &args, SERVICE_CALL_TIMEOUT)? else {
+            return Ok(None);
+        };
+        crate::view_calls::service_answer(request, &b)
+            .map_err(|e| self.failure(export, CallError::Malformed(e.to_string())))
     }
 
     fn notify_validate(

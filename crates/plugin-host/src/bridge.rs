@@ -276,13 +276,18 @@ impl PluginBridge for PluginHost {
     }
 
     fn run_action(&mut self, action: &ActionRef, context: Invocation) -> Result<(), ActionError> {
-        let Some((plugin, _)) = crabitty_plugin_api::id::split_action(action.id()) else {
-            return Err(ActionError::Unknown(action.id().to_owned()));
+        // A view's palette entry names its plugin in the argument.
+        let plugin = match crabitty_core::plugins::view_action_target(action) {
+            Some((plugin, _)) => plugin.to_owned(),
+            None => match crabitty_plugin_api::id::split_action(action.id()) {
+                Some((plugin, _)) => plugin.as_str().to_owned(),
+                None => return Err(ActionError::Unknown(action.id().to_owned())),
+            },
         };
         let known = lock(&self.contributions)
             .plugins
             .iter()
-            .find(|p| p.id == plugin.as_str())
+            .find(|p| p.id == plugin)
             .map(|p| p.state.clone());
         match known {
             None => Err(ActionError::Unknown(action.id().to_owned())),
@@ -354,6 +359,33 @@ impl PluginBridge for PluginHost {
 
     fn window_event(&mut self, event: crabitty_core::plugins::windows::WindowEvent) {
         self.send(HostMsg::Window(event));
+    }
+
+    fn view_request(
+        &self,
+        plugin: &str,
+        view: &str,
+        id: u64,
+        request: crabitty_core::views::ViewRequest,
+    ) -> Option<crabitty_core::views::ViewAnswer> {
+        // The host thread answers every request but `Closed`, at the
+        // latest when the plugin's instance ends.
+        let Some(tx) = &self.tx else {
+            return crabitty_core::plugins::view_failure(&request, "Plugins are not running.");
+        };
+        let msg = HostMsg::View(crate::view_calls::ViewMsg::Request {
+            plugin: plugin.to_owned(),
+            view: view.to_owned(),
+            id,
+            request,
+        });
+        match tx.send(msg) {
+            Ok(()) => None,
+            Err(std::sync::mpsc::SendError(HostMsg::View(
+                crate::view_calls::ViewMsg::Request { request, .. },
+            ))) => crabitty_core::plugins::view_failure(&request, "Plugins are not running."),
+            Err(_) => None,
+        }
     }
 
     fn text_sent(&mut self, token: u64, result: Result<(), String>) {
