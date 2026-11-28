@@ -454,10 +454,11 @@ impl Scanner {
                 }
             }
         }
+        // The last ground position is kept where a sequence begins or a
+        // finding ends, never at a chunk's end: so it is the same however
+        // the stream is split ([`Scanner::last_ground`] answers the
+        // position now when it is one).
         self.pos = base + bytes.len() as u64;
-        if self.at_ground() {
-            self.last_ground = self.pos;
-        }
         None
     }
 
