@@ -88,6 +88,13 @@ deactivate: func();
 Called before the instance is dropped (disable, uninstall, update,
 shutdown, idle unload). Bounded by the same deadline; never relied on.
 
+When the plugin's files change while it runs (an update), the running
+instance is stopped and its windows, prompts, timers and status items go
+at once. The new version starts only after the old instance has ended:
+at once when the plugin starts at start-up (`onStartupFinished`, any
+priority but `on-demand`), otherwise at its next activation event. The
+new version's `activate` gets no `restored-state` from the old one.
+
 ### `run-action`
 
 ```wit
