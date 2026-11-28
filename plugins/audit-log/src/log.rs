@@ -207,6 +207,34 @@ pub fn last_record(store: &dyn Store) -> io::Result<Option<(Record, Hash)>> {
     Ok(None)
 }
 
+/// Whether the record `seq` with hash `hash` is in the chain of `store`
+/// and nothing follows it but version 1 `retention` records. Those are
+/// what the keeper of a sealed log appends ([`sealed_retention`]), so a
+/// sealed log that ends like this has not changed since it was sealed at
+/// that record. A complete line that is not a record, or any other record
+/// after it, answers no; an unfinished last line is not looked at.
+pub fn sealed_at(store: &dyn Store, seq: u64, hash: &Hash) -> io::Result<bool> {
+    for s in segments(store)?.iter().rev() {
+        let data = store.read(&s.file())?;
+        // Up to the last line end, without it.
+        let Some(end) = data.iter().rposition(|&b| b == b'\n') else {
+            continue;
+        };
+        for line in data[..end].split(|&b| b == b'\n').rev() {
+            let Ok(r) = record::parse_line(line) else {
+                return Ok(false);
+            };
+            if r.seq == seq && chain::hash(line) == *hash {
+                return Ok(true);
+            }
+            if r.v != record::V1 || r.kind != "retention" {
+                return Ok(false);
+            }
+        }
+    }
+    Ok(false)
+}
+
 /// Retention of a sealed version 1 chain (FORMAT.md section 6): whole
 /// segments older than `days` are removed from the oldest end after a
 /// version 1 `retention` record is appended to the newest segment and

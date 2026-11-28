@@ -1223,11 +1223,18 @@ fn link_state(data: &Path, previous: &str, c: &ChainStart) -> io::Result<LinkSta
     }
     let now = crate::log::last_record(&store)?.map(|(r, h)| (r.seq, chain::hex(&h)));
     let named = c.previous_seq.zip(c.previous_hash.clone());
-    Ok(if now.is_some() && now == named {
-        LinkState::Matches
-    } else {
-        LinkState::Differs { now }
-    })
+    if now.is_some() && now == named {
+        return Ok(LinkState::Matches);
+    }
+    // Retention of the sealed log appends its own records after the one
+    // the link names; they do not change what was sealed.
+    if let Some((seq, hex)) = &named
+        && let Some(hash) = chain::unhex::<32>(hex)
+        && crate::log::sealed_at(&store, *seq, &hash)?
+    {
+        return Ok(LinkState::Matches);
+    }
+    Ok(LinkState::Differs { now })
 }
 
 /// Verifies every chain of a data folder (`opts_for` gives each chain's

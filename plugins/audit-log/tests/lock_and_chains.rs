@@ -623,6 +623,66 @@ fn a_v1_log_without_a_fork_is_bridged_as_ok() {
 }
 
 #[test]
+fn retention_of_the_sealed_log_keeps_the_link_matching() {
+    let dir = temp_dir("bridge-retention");
+    // An old log of eight days, one segment a day, the newest of yesterday.
+    let day = clock::DAY_MS;
+    let old = crabitty_plugin_audit_log::clock::ManualClock::new(now_ms() - 8 * day);
+    let (mut log, _) = AuditLog::open(
+        Box::new(DirStore::new(dir.join("log")).unwrap()),
+        Box::new(old.clone()),
+        cfg_v(record::V1),
+        Some(signer()),
+    )
+    .unwrap();
+    for i in 0..8 {
+        log.append(&cmd_body(i, record::V1)).unwrap();
+        if i < 7 {
+            old.advance(day);
+        }
+    }
+    log.close().unwrap();
+    drop(log);
+    let days_before = read_v1(&dir).len();
+    assert!(days_before >= 8, "{days_before}");
+    // The new chain links it.
+    let mut host = FakeHost::default();
+    let mut svc = Service::new(&dir);
+    svc.handle(&mut host, "guest.activate", &activation());
+    svc.handle(&mut host, "guest.deactivate", &[]);
+    let rep = verify::verify_path(&dir, &Options::default()).unwrap();
+    assert_eq!(rep.links[0].state, LinkState::Matches, "{rep}");
+    // Retention of the sealed log removes its oldest days and appends its
+    // record after the one the link names: the link still matches and the
+    // folder verifies.
+    let mut sealed = DirStore::new(dir.join("log")).unwrap();
+    let removed =
+        crabitty_plugin_audit_log::log::sealed_retention(&mut sealed, 3, now_ms()).unwrap();
+    assert!(removed >= 4, "{removed}");
+    drop(sealed);
+    let after = read_v1(&dir);
+    assert!(after.len() < days_before);
+    let newest = &after.last().unwrap().1;
+    let last_line = newest[..newest.len() - 1]
+        .rsplit(|&b| b == b'\n')
+        .next()
+        .unwrap();
+    assert_eq!(record::parse_line(last_line).unwrap().kind, "retention");
+    let rep = verify::verify_path(&dir, &Options::default()).unwrap();
+    assert_eq!(rep.links[0].state, LinkState::Matches, "{rep}");
+    assert!(rep.ok(), "{rep}");
+    // A line added to the old log by anything else breaks that log's own
+    // chain, and the folder says so.
+    let (name, mut data) = after.last().unwrap().clone();
+    data.extend_from_slice(last_line);
+    data.push(b'\n');
+    std::fs::write(dir.join("log").join(&name), &data).unwrap();
+    let rep = verify::verify_path(&dir, &Options::default()).unwrap();
+    assert!(!rep.ok(), "{rep}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn a_fresh_folder_starts_a_v2_chain() {
     let dir = temp_dir("fresh");
     let mut host = FakeHost::default();
