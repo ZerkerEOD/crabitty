@@ -76,7 +76,10 @@ unless `keep` was asked, `resize` when the pane's size changed, then its `end` w
 the command wrote. Panes without shell integration are delivered as time slices (`slice`,
 `slice-end`) when `unmarked` is asked. Head and tail are each held to 4 KiB to 8 MiB; the host
 keeps at most 64 MiB not yet delivered, and output it could not keep is a `lost` event. A slow
-plugin gets less of the middle of each command, never out of order. In this version
+plugin gets less of the middle of each command, never out of order. The first and last parts
+are cut where the terminal's parser was between sequences (at the end of a read from the
+program, or before a mark), so each is valid terminal input on its own; they may therefore be
+somewhat shorter than the limits and need not begin or end at a line end. In this version
 the other API 1.3 functions check their capability or declaration and then answer `unsupported`: the
 types and names are fixed, the behaviour comes later. Hooks, served
 channels and notification channel kinds need no capability but a manifest declaration
