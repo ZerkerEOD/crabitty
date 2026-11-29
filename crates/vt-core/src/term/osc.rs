@@ -707,6 +707,7 @@ impl TermState {
             row,
             exit_code,
         });
+        self.capture.prompt(kind, row, exit_code);
     }
 }
 

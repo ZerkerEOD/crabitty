@@ -316,6 +316,14 @@ pub trait Perform {
     fn take_mode_request(&mut self) -> Option<super::ParserMode> {
         None
     }
+
+    /// Only from [`Parser::advance_tracked`](super::Parser::advance_tracked),
+    /// before each step: `after` is the offset just after the byte the step
+    /// begins at, `ground` the last offset at which the parser was in its
+    /// ground state (`usize::MAX`: before this call).
+    fn track(&mut self, after: usize, ground: usize) {
+        let _ = (after, ground);
+    }
 }
 
 #[cfg(test)]

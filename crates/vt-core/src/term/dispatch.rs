@@ -9,6 +9,12 @@ use super::TermState;
 use crate::parser::{Csi, Dcs, Osc, ParserMode, Perform, StringKind};
 
 impl Perform for TermState {
+    #[inline]
+    fn track(&mut self, after: usize, ground: usize) {
+        self.capture.after = after;
+        self.capture.ground = ground;
+    }
+
     fn print(&mut self, c: char) {
         self.print_char(c);
     }

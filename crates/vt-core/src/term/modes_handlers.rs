@@ -318,6 +318,7 @@ impl TermState {
     /// join position is cleared (spec "Grapheme clusters"), damage is full.
     fn switch_screen(&mut self, screen: Screen) {
         self.active = screen;
+        self.capture.screen(screen == Screen::Alternate);
         self.cursor.pen.style_id = None;
         self.last_print = None;
         self.grid_mut().mark_full_damage();
