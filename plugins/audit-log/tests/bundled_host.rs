@@ -391,8 +391,8 @@ fn page_of(kit: &mut Testkit, id: &mut u64, source: &str) -> crabitty_core::view
 /// The history view through the real host: the action and the status
 /// item's action open it; its questions are answered; with encryption on,
 /// stored output (written sealed into the plugin's folder by a second
-/// instance, as the host does not pass output on yet) comes back in a
-/// timeline, opened in the sandbox with the key from the keychain.
+/// instance: the test's own panes have no program that prints) comes back
+/// in a timeline, opened in the sandbox with the key from the keychain.
 #[test]
 fn bundled_audit_log_answers_the_history_view() {
     use crabitty_core::views::{Body, ViewAnswer, ViewRequest, ViewStart};
@@ -420,8 +420,10 @@ fn bundled_audit_log_answers_the_history_view() {
         &[(7, "cat notes.txt", b"\x1b[32mgreen notes\x1b[0m\r\n")],
     );
     let mut id = 0;
-    // The command the host reported: found, its pane's timeline answered,
-    // its body the sentence this host gives (it passes no output on yet).
+    // The command the host reported: found, its pane's timeline answered.
+    // The host captures output now; this command's pane printed nothing
+    // (the test reports a command without a program behind it), so its
+    // body is that sentence.
     let hits = search_hits(&mut kit, &mut id, "history-marker");
     assert_eq!(hits.len(), 1, "{hits:?}");
     let page = page_of(&mut kit, &mut id, &hits[0].source);
@@ -431,7 +433,7 @@ fn bundled_audit_log_answers_the_history_view() {
         .find(|b| b.command == "deploy history-marker")
         .expect("the command");
     assert!(
-        matches!(&b.body, Body::Missing(m) if m.starts_with("Not stored")),
+        matches!(&b.body, Body::Missing(m) if m == "The command wrote nothing."),
         "{:?}",
         b.body
     );

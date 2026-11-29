@@ -110,7 +110,11 @@ fn pairs_over_tls_lists_attaches_types_survives_roaming_and_detaches() {
                 route: RouteKind::Direct,
             }
     });
-    assert_eq!(t.layout().session_name, "work");
+    // The name comes with the first layout, which arrives after the link
+    // is live.
+    until("the session's layout", T, || {
+        t.layout().session_name == "work"
+    });
     assert_eq!(t.layout().role, DeviceRole::ReadWrite);
     until("the history on screen", T, || {
         t.visible_text().contains("history before the phone")
