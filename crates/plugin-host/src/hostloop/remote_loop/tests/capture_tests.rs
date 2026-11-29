@@ -5,7 +5,7 @@
 use std::collections::HashMap;
 
 use crabitty_core::capture::{CaptureHub, EngineView, PaneCapture};
-use crabitty_core::capture::{PromptKind, RowId};
+use crabitty_core::capture::{CaptureMark, Chunk, PromptKind, RowId};
 
 use super::*;
 
@@ -96,22 +96,42 @@ fn setup(caps: &[(&str, &[&str])]) -> (HostLoop, Arc<CapPanes>, Vec<Arc<PluginSh
     (h, panes, out)
 }
 
+/// One chunk as the engine reports it: `marks` are (kind, offset of the
+/// mark's start, offset after it).
+fn feed(pc: &PaneCapture, chunk: &[u8], row: u64, marks: &[(PromptKind, usize, usize)]) {
+    let marks: Vec<CaptureMark> = marks
+        .iter()
+        .map(|&(kind, before, after)| CaptureMark::Prompt {
+            kind,
+            row: RowId(row),
+            exit_code: None,
+            before: Some(before),
+            after,
+        })
+        .collect();
+    pc.feed(
+        chunk,
+        &Chunk {
+            size: (80, 24),
+            marks: &marks,
+            overflow: false,
+            last_ground: None,
+            ground: Some((Default::default(), false)),
+        },
+    );
+}
+
 /// A command `capture` with output `out` as the reader thread and the
 /// engine side make it.
 fn run_command(pc: &PaneCapture, capture: u64, row: u64, out: &[u8]) {
-    let row = RowId(row);
-    pc.feed(
-        b"\x1b]133;C\x07",
-        (80, 24),
-        &[(PromptKind::OutputStart, row)],
-    );
-    assert!(pc.bind(row, capture));
-    pc.feed(out, (80, 24), &[]);
-    pc.feed(
-        b"\x1b]133;D;0\x07",
-        (80, 24),
-        &[(PromptKind::CommandEnd, row)],
-    );
+    let c = b"\x1b]133;C\x07";
+    feed(pc, c, row, &[(PromptKind::OutputStart, 0, c.len())]);
+    assert!(pc.bind(RowId(row), capture));
+    for piece in out.chunks(1000) {
+        feed(pc, piece, row, &[]);
+    }
+    let d = b"\x1b]133;D;0\x07";
+    feed(pc, d, row, &[(PromptKind::CommandEnd, 0, d.len())]);
 }
 
 fn kinds(events: &[rc::CaptureEvent]) -> Vec<&'static str> {

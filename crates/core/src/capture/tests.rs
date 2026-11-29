@@ -7,7 +7,6 @@ use std::time::{Duration, Instant};
 use crabitty_vt_core::grid::{PromptKind, RowId};
 use crabitty_vt_core::{Config, Engine, Size, Terminal};
 
-use super::scan::{Found, ScanConfig, Scanner};
 use super::*;
 use crate::plugins::{CaptureEvent, CaptureSink};
 
@@ -22,7 +21,7 @@ fn terminal() -> Terminal {
 }
 
 /// A pane as the reader thread drives it: the engine parses each chunk,
-/// then the capture gets the chunk and the engine's marks.
+/// then the capture gets the chunk and what the engine recorded.
 struct Feeder {
     t: Terminal,
     pc: Arc<PaneCapture>,
@@ -38,8 +37,9 @@ impl Feeder {
 
     fn with_cap(o: CaptureOptions, cap: usize) -> Self {
         let hub = CaptureHub::with_cap(o, Arc::new(NoSink), cap);
-        let t = terminal();
+        let mut t = terminal();
         let pc = PaneCapture::new(PaneId(7), hub.clone(), &EngineView::of(&t));
+        t.set_capture(true);
         Self {
             t,
             pc,
@@ -49,27 +49,20 @@ impl Feeder {
     }
 
     fn feed(&mut self, b: &[u8]) {
-        self.feed_with(b, true);
-    }
-
-    /// `engine_marks: false` hides the engine's marks from the capture
-    /// (forcing a disagreement).
-    fn feed_with(&mut self, b: &[u8], engine_marks: bool) {
+        let s = self.t.size();
         self.t.advance(b);
-        let mut marks = Vec::new();
-        for e in self.t.drain_events() {
-            if let crabitty_vt_core::Event::PromptMark { kind, row, .. } = e {
-                if kind == PromptKind::OutputStart {
-                    self.c_rows.push(row);
-                }
-                marks.push((kind, row));
+        let _ = self.t.drain_events().count();
+        for m in self.t.capture_marks().0 {
+            if let CaptureMark::Prompt {
+                kind: PromptKind::OutputStart,
+                row,
+                ..
+            } = m
+            {
+                self.c_rows.push(*row);
             }
         }
-        if !engine_marks {
-            marks.clear();
-        }
-        let s = self.t.size();
-        self.pc.feed(b, (s.cols, s.rows), &marks);
+        self.pc.feed(b, &Chunk::of(&self.t, (s.cols, s.rows)));
     }
 
     fn feed_chunks(&mut self, b: &[u8], n: usize) {
@@ -161,27 +154,37 @@ fn command(out: &[u8], exit: i32) -> Vec<u8> {
     v
 }
 
-// ------------------------------------------------------------- scanner
+// ------------------------------------------------------------- the engine's record
 
-/// The scanner's marks of `bytes` fed in pieces split at `cuts`.
-fn marks_of(bytes: &[u8], cuts: &[usize]) -> Vec<(PromptKind, Option<i32>, u64, u64)> {
-    let mut s = Scanner::new(ScanConfig::default(), 0);
+/// The engine's record of `bytes` fed in pieces split at `cuts`: marks
+/// with the offset after them, from the start of `bytes`.
+fn marks_of(bytes: &[u8], cuts: &[usize]) -> Vec<(PromptKind, Option<i32>, usize)> {
+    let mut t = terminal();
+    t.set_capture(true);
     let mut out = Vec::new();
     let mut at = 0;
     for &c in cuts.iter().chain(std::iter::once(&bytes.len())) {
         let c = c.clamp(at, bytes.len());
-        s.scan(&bytes[at..c], &mut out);
+        t.advance(&bytes[at..c]);
+        let (list, overflow) = t.capture_marks();
+        assert!(!overflow);
+        for m in list {
+            if let CaptureMark::Prompt {
+                kind,
+                exit_code,
+                after,
+                ..
+            } = *m
+            {
+                out.push((kind, exit_code, at + after));
+            }
+        }
         at = c;
     }
-    out.iter()
-        .filter_map(|f| match f {
-            Found::Mark(m) => Some((m.kind, m.exit, m.before, m.after)),
-            Found::Alt { .. } => None,
-        })
-        .collect()
+    out
 }
 
-/// The engine's marks of `bytes` (kind and exit).
+/// The engine's marks of `bytes` (kind and exit), from its events.
 fn engine_marks(bytes: &[u8]) -> Vec<(PromptKind, Option<i32>)> {
     let mut t = terminal();
     t.advance(bytes);
@@ -199,15 +202,11 @@ fn engine_marks(bytes: &[u8]) -> Vec<(PromptKind, Option<i32>)> {
 fn marks_are_found_in_any_split() {
     let mut stream = Vec::new();
     stream.extend_from_slice(&command(b"hello \xe2\x94\x80\r\n\x1b[31mred\x1b[m\r\n", 0));
-    // ST terminators, a long exit, leading zeros, a sign, extra fields.
     stream.extend_from_slice(b"\x1b]133;A;cl=m\x1b\\$ \x1b]0133;B\x1b\\x\r\n");
     stream.extend_from_slice(b"\x1b]133;C\x1b\\out\r\n\x1b]133;D;-12;aid=3\x07");
-    // Not marks: a wrong kind, 6 digits, no `;`, an aborted OSC, CAN.
     stream.extend_from_slice(b"\x1b]133;E\x07\x1b]000133;A\x07\x1b]133\x07");
     stream.extend_from_slice(b"\x1b]133;C\x1b[m\x1b]133;D\x18\x07");
-    // C1 code points (UTF-8 encoded) are dropped inside the OSC.
     stream.extend_from_slice(b"\x1b]133;\xc2\x85C\x07tail\r\n");
-    // On the alternate screen marks are no marks.
     stream.extend_from_slice(b"\x1b[?1049h\x1b]133;D;1\x07\x1b[?1049l");
     stream.extend_from_slice(b"\x1b]133;D;+7\x07");
     let whole = marks_of(&stream, &[]);
@@ -215,27 +214,34 @@ fn marks_are_found_in_any_split() {
     assert_eq!(
         kinds,
         engine_marks(&stream),
-        "the scanner agrees with the engine"
+        "the record is the engine's own"
     );
     assert_eq!(whole.len(), 10, "{kinds:?}");
-    // Every split in two, and one byte at a time.
+    // The offset after each mark is just after its terminator.
+    for m in &whole {
+        assert!(matches!(stream[m.2 - 1], 0x07 | b'\\'), "{m:?}");
+    }
     for cut in 0..=stream.len() {
         assert_eq!(marks_of(&stream, &[cut]), whole, "split at {cut}");
     }
     let every: Vec<usize> = (0..stream.len()).collect();
     assert_eq!(marks_of(&stream, &every), whole);
-    // An OSC longer than the engine accepts is no mark.
-    let mut long = b"\x1b]133;D;0;".to_vec();
-    long.extend(std::iter::repeat_n(b'x', 300));
-    long.push(0x07);
-    let cfg = ScanConfig {
-        osc_max: 256,
-        c1_execute: false,
-    };
-    let mut s = Scanner::new(cfg, 0);
-    let mut out = Vec::new();
-    s.scan(&long, &mut out);
-    assert!(out.is_empty());
+}
+
+#[test]
+fn nothing_is_recorded_for_offsets_while_capture_is_off() {
+    let mut t = terminal();
+    let stream = command(b"out\r\n", 0);
+    t.advance(&stream);
+    assert_eq!(t.capture_marks(), (&[][..], false));
+    t.set_capture(true);
+    t.advance(&stream);
+    assert_eq!(t.capture_marks().0.len(), 4);
+    t.advance(b"plain text");
+    assert!(t.capture_marks().0.is_empty(), "each call starts afresh");
+    t.set_capture(false);
+    t.advance(&stream);
+    assert_eq!(t.capture_marks(), (&[][..], false));
 }
 
 // ------------------------------------------------------------- head and tail
@@ -261,15 +267,10 @@ fn head_tail_cut_at_ground_state() {
     let t = f.take_all();
     let (head, cut, tail) = parts(&t.events, 1);
     assert!(head.len() <= 4096 && !head.is_empty(), "{}", head.len());
-    assert!(head.ends_with(b"\r\n"), "the head ends at a line end");
     assert!(out.starts_with(&head));
     let (skipped, _) = cut.expect("a cut");
     assert!(tail.len() <= 4096 && !tail.is_empty());
     assert!(out.ends_with(&tail));
-    assert!(
-        tail.starts_with(b"line "),
-        "the tail starts at a line start"
-    );
     assert_eq!(
         head.len() as u64 + skipped + tail.len() as u64,
         out.len() as u64
@@ -308,9 +309,9 @@ fn a_cut_never_splits_an_escape_or_a_character() {
         }
         // The tail starts where the whole stream is at ground.
         let at = out.len() - tail.len();
-        let mut s = Scanner::new(ScanConfig::default(), 0);
-        s.scan(&out[..at], &mut Vec::new());
-        assert!(s.at_ground(), "chunk {chunk}");
+        let mut t = terminal();
+        t.advance(&out[..at]);
+        assert!(Engine::at_ground(&t), "chunk {chunk}");
     }
 }
 
@@ -331,7 +332,7 @@ fn colours(t: &Terminal, n: u16) -> Vec<Vec<crabitty_vt_core::Color>> {
 }
 
 #[test]
-fn sgr_prefix_restores_colour_after_cut() {
+fn the_tail_starts_at_a_checkpoint_with_the_engines_colours() {
     let mut out = b"\x1b[1;31m".to_vec();
     out.extend_from_slice(&lines(20_000));
     out.extend_from_slice(b"\x1b[32mgreen now\r\n");
@@ -543,13 +544,35 @@ fn stalled_consumer_never_blocks_feed() {
     let mut fed = 0usize;
     let mut row = 0;
     while fed < 1 << 30 {
-        // The engine's marks, as it would report them.
+        // The engine's record, as it would make it.
+        let c = osc("C").len();
         let marks = [
-            (PromptKind::OutputStart, RowId(row)),
-            (PromptKind::CommandEnd, RowId(row + 1)),
+            CaptureMark::Prompt {
+                kind: PromptKind::OutputStart,
+                row: RowId(row),
+                exit_code: None,
+                before: Some(0),
+                after: c,
+            },
+            CaptureMark::Prompt {
+                kind: PromptKind::CommandEnd,
+                row: RowId(row + 1),
+                exit_code: Some(0),
+                before: Some(c + text.len()),
+                after: chunk.len(),
+            },
         ];
         row += 2;
-        pc.feed(&chunk, (80, 24), &marks);
+        pc.feed(
+            &chunk,
+            &Chunk {
+                size: (80, 24),
+                marks: &marks,
+                overflow: false,
+                last_ground: None,
+                ground: Some((crabitty_vt_core::Style::default(), false)),
+            },
+        );
         fed += chunk.len();
         assert!(hub.kept_bytes() <= 8 << 20);
     }
@@ -591,27 +614,26 @@ fn segment_binds_to_its_command() {
 
 #[test]
 fn a_mark_only_one_side_saw_attaches_nothing() {
-    // The scanner saw a C the engine did not report.
+    // More marks in one chunk than the engine keeps: the rest of the chunk
+    // is not followed, its command gets nothing.
     let mut f = Feeder::new(small(64 * 1024, 4096));
-    f.feed_with(&command(b"secret\r\n", 0), false);
-    assert_eq!(f.pc.mismatches(), 1);
-    assert!(!f.pc.bind(f.c_rows[0], 9), "nothing to bind");
+    let mut s = Vec::new();
+    for _ in 0..70 {
+        s.extend_from_slice(&osc("B"));
+    }
+    s.extend_from_slice(&command(b"secret\r\n", 0));
+    f.feed(&s);
+    assert_eq!(f.pc.overflows(), 1);
+    assert!(f.c_rows.is_empty(), "the C mark is beyond what was kept");
     let t = f.take_all();
-    assert!(parts(&t.events, 9).0.is_empty());
     assert!(
-        t.events.iter().any(|e| matches!(
-            e,
-            CaptureEvent::Lost {
-                capture: None,
-                bytes: 8,
-                ..
-            }
-        )),
+        t.events
+            .iter()
+            .all(|e| !matches!(e, CaptureEvent::Data { .. })),
         "{:?}",
         t.events
     );
-    // The engine reported a C the scanner did not see (here: capture
-    // switched on after the mark was parsed): nothing binds either, and
+    // A C mark parsed before capture was switched on: nothing binds, and
     // the next command still binds to its own output.
     let mut f = Feeder::new(small(64 * 1024, 4096));
     f.t.advance(&osc("C"));
@@ -625,4 +647,29 @@ fn a_mark_only_one_side_saw_attaches_nothing() {
     assert!(!f.pc.bind(early, 5));
     assert!(f.pc.bind(*f.c_rows.last().unwrap(), 6));
     assert_eq!(parts(&f.take_all().events, 6).0, b"mine\r\n");
+}
+
+/// A switch to the alternate screen forgets its own bytes from a ring
+/// that has wrapped: the memory given back is what the ring had reserved,
+/// so many switches do not leave the head's bytes unaccounted (the fuzz
+/// target found the pump releasing more than was held).
+#[test]
+fn switches_in_a_wrapped_tail_give_back_only_what_was_held() {
+    let mut out = Vec::new();
+    for i in 0..400 {
+        out.extend_from_slice(format!("line {i:05} of output\r\n").as_bytes());
+    }
+    for _ in 0..1500 {
+        out.extend_from_slice(b"x\r\n\x1b[?1049h\x1b[?1049l");
+    }
+    out.extend_from_slice(b"end\r\n");
+    let mut f = Feeder::new(small(4096, 4096));
+    f.feed_chunks(&command(&out, 0), 100);
+    f.bind_all();
+    let t = f.take_all();
+    let (head, cut, tail) = parts(&t.events, 1);
+    assert!(head.starts_with(b"line 00000"));
+    assert!(cut.is_some());
+    assert!(tail.ends_with(b"end\r\n"));
+    assert_eq!(f.hub.kept_bytes(), 0, "everything given back");
 }

@@ -151,7 +151,7 @@ fn shows_blank(s: &Style) -> bool {
 }
 
 /// One SGR sequence setting exactly `s` (from the default rendition).
-fn push_sgr(out: &mut String, s: &Style) {
+pub(crate) fn push_sgr(out: &mut String, s: &Style) {
     out.push_str("\x1b[0");
     let a = &s.attributes;
     for (on, code) in [

@@ -576,11 +576,11 @@ impl PaneAccess for PaneRegistry {
         let h = self.handle(pane)?;
         // A session window's panes are the daemon's to capture (ADR 0130).
         let hub = hub.filter(|_| !self.is_session_pane(pane));
-        let t = h
+        let mut t = h
             .terminal
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        h.tap.set_capture(pane, hub, &t)
+        h.tap.set_capture(pane, hub, &mut t)
     }
 
     fn sessions(&self) -> Vec<SessionSnapshot> {

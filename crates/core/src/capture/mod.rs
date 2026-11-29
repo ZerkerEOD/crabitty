@@ -10,19 +10,20 @@
 //!   thread takes once per chunk ([`PaneCapture::feed`]) and the pump when
 //!   it drains ([`PaneCapture::take`]). Never the terminal lock, never held
 //!   across anything that can block.
-//! - The scanner (`scan`) finds marks, the alternate screen and ground
-//!   positions; a segment (`cut`) keeps head and tail.
+//! - Nothing parses the bytes again: the engine, which parses them anyway,
+//!   reports where in the chunk it completed each prompt mark and screen
+//!   switch, and whether it ends the chunk in its ground state
+//!   ([`Terminal::capture_marks`]); a segment (`cut`) keeps head and tail
+//!   between those offsets.
 //!
-//! Joining output to commands: the scanner opens a segment at each C mark
-//! it sees; the reader pairs it, in the same chunk, with the engine's C
-//! event and so learns the mark's row. The engine side, when it makes the
+//! Joining output to commands: a segment opens at each C mark the engine
+//! reports, with the mark's row. The engine side, when it makes the
 //! capture id for that mark, binds the segment by its row
-//! ([`PaneCapture::bind`]). A mark one side saw and the other did not
-//! attaches nothing: that segment becomes a loss and the command's end
-//! says it wrote nothing that was kept.
+//! ([`PaneCapture::bind`]). When the engine reported more than it keeps
+//! for one chunk, the rest of that chunk attaches nothing: the segment then
+//! open ends as a loss.
 
 pub(crate) mod cut;
-pub(crate) mod scan;
 #[cfg(test)]
 mod tests;
 
@@ -32,15 +33,15 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant, SystemTime};
 
 use crabitty_vt_core::Terminal;
-/// The engine's mark kinds and row ids, as [`PaneCapture::feed`] and
-/// [`PaneCapture::bind`] take them.
+/// What the engine reports per chunk, and the mark kinds and row ids that
+/// [`PaneCapture::bind`] takes.
 pub use crabitty_vt_core::grid::{PromptKind, RowId};
+pub use crabitty_vt_core::term::CaptureMark;
 
 use crate::layout::PaneId;
 use crate::plugins::{CaptureEvent, CaptureSink};
 
 use cut::{Limits, Marker, Out, Seg};
-use scan::{Find, Found, ScanConfig, Scanner};
 
 /// Most bytes of one `data` event (`capture-guest.output-data`).
 pub const MAX_DATA_BYTES: usize = 64 * 1024;
@@ -212,8 +213,8 @@ enum Kind {
         row: Option<RowId>,
         /// The command's capture id, once the engine side bound it.
         capture: Option<u64>,
-        /// The scanner and the engine disagreed in its chunk: it can never
-        /// be bound.
+        /// The engine's record of its chunk overflowed: it can never be
+        /// bound.
         unpaired: bool,
         bound_at: Option<Instant>,
     },
@@ -246,13 +247,15 @@ impl Entry {
 
 #[derive(Debug)]
 struct PaneState {
-    scan: Scanner,
-    found: Vec<Found>,
-    /// The scanner's marks in the chunk being fed.
-    kinds: Vec<PromptKind>,
-    /// Segments opened by a C mark in the chunk being fed (their index
-    /// from the back of `queue` + `cur`, counted by `opened` order).
-    opened_c: Vec<u64>,
+    /// Raw offset of the next byte (bytes seen since capture was switched
+    /// on).
+    pos: u64,
+    /// The last ground position the engine reported.
+    last_ground: u64,
+    /// The engine was in ground state at the end of the last chunk.
+    at_ground: bool,
+    /// The alternate screen is active.
+    alt: bool,
     /// Segments are numbered as they open.
     next_local: u64,
     /// The open segment and its number.
@@ -264,8 +267,8 @@ struct PaneState {
     size: (u16, u16),
     /// Capture ended for this pane (closed, or its engine replaced).
     ended: bool,
-    /// Chunks where the scanner and the engine disagreed.
-    mismatches: u64,
+    /// Chunks whose record from the engine overflowed.
+    overflows: u64,
     /// Bytes of segments dropped before the pump saw them, not yet told.
     dropped: u64,
     /// Capture ids whose segment is gone, with its byte count (for the
@@ -311,83 +314,107 @@ impl std::fmt::Debug for PaneCapture {
 
 /// What the engine shows when capture is switched on (read under its
 /// lock once).
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug)]
 pub struct EngineView {
-    /// The engine's OSC payload cap (`Limits::osc_max_bytes`; 0: the
-    /// default).
-    pub osc_max: usize,
-    /// The engine executes C1 controls.
-    pub c1_execute: bool,
-    /// The alternate-screen mode in force (47, 1047, 1049; 0: the primary
-    /// screen).
-    pub alt_mode: u16,
-    /// VT52 mode.
-    pub vt52: bool,
-    /// The parser's pending tail.
-    pub tail: Vec<u8>,
-    /// The pending OSC already overflowed.
-    pub discarding: bool,
+    /// The alternate screen is active.
+    pub alt: bool,
+    /// The parser is in its ground state.
+    pub at_ground: bool,
     /// The size (columns, rows).
     pub size: (u16, u16),
+}
+
+impl Default for EngineView {
+    fn default() -> Self {
+        Self {
+            alt: false,
+            at_ground: true,
+            size: (80, 24),
+        }
+    }
 }
 
 impl EngineView {
     /// Reads it from `t` (the caller holds the terminal lock).
     pub fn of(t: &Terminal) -> Self {
-        use crabitty_vt_core::Mode;
-        use crabitty_vt_core::term::ModeState;
-        let set = |n| t.mode(Mode::Dec(n)) == ModeState::Set;
-        let alt = t.active_screen() == crabitty_vt_core::Screen::Alternate;
-        let alt_mode = if alt {
-            [47, 1047, 1049]
-                .into_iter()
-                .find(|n| set(*n))
-                .unwrap_or(1049)
-        } else {
-            0
-        };
-        let tail = t.parser_tail();
         let size = t.size();
         Self {
-            osc_max: t.config().limits.osc_max_bytes,
-            c1_execute: t.config().c1 == crabitty_vt_core::config::C1Policy::Execute,
-            alt_mode,
-            vt52: t.mode(Mode::Dec(2)) == ModeState::Reset,
-            tail: tail.bytes.to_vec(),
-            discarding: tail.discarding,
+            alt: t.active_screen() == crabitty_vt_core::Screen::Alternate,
+            at_ground: t.at_ground(),
             size: (size.cols, size.rows),
         }
     }
 }
 
+/// What the engine said about one chunk it parsed (read under the chunk's
+/// own lock hold, after parsing).
+#[derive(Clone, Copy, Debug)]
+pub struct Chunk<'a> {
+    /// The size it was parsed at (read before parsing).
+    pub size: (u16, u16),
+    /// Prompt marks and screen switches, with offsets into the chunk.
+    pub marks: &'a [CaptureMark],
+    /// More happened than `marks` holds.
+    pub overflow: bool,
+    /// The last offset in the chunk at which the parser was in its ground
+    /// state.
+    pub last_ground: Option<usize>,
+    /// The parser is in its ground state after the chunk: with the pen's
+    /// rendition and whether line drawing is in GL there.
+    pub ground: Option<(crabitty_vt_core::Style, bool)>,
+}
+
+impl Chunk<'_> {
+    /// What the engine reports for `t`'s last `advance` (the caller holds
+    /// its lock), the chunk parsed at `size`.
+    pub fn of(t: &Terminal, size: (u16, u16)) -> Chunk<'_> {
+        let (marks, overflow) = t.capture_marks();
+        Chunk {
+            size,
+            marks,
+            overflow,
+            last_ground: t.capture_last_ground(),
+            ground: t.at_ground().then(|| {
+                (
+                    t.pen_style(),
+                    t.gl_charset() == crabitty_vt_core::term::Charset::DecSpecialGraphics,
+                )
+            }),
+        }
+    }
+}
+
+/// The colour state at a checkpoint: a reset with the pen's rendition, and
+/// line drawing into G0 when it is in force. At most [`MAX_SGR_BYTES`].
+fn pen_bytes(style: &crabitty_vt_core::Style, line_drawing: bool) -> Vec<u8> {
+    let mut s = String::new();
+    crate::restore::push_sgr(&mut s, style);
+    let mut out = s.into_bytes();
+    out.truncate(MAX_SGR_BYTES - 3);
+    if line_drawing {
+        out.extend_from_slice(b"\x1b(0");
+    }
+    out
+}
+
 impl PaneCapture {
     /// Capture of pane `pane` from now, the engine showing `view`.
     pub fn new(pane: PaneId, hub: Arc<CaptureHub>, view: &EngineView) -> Arc<Self> {
-        let cfg = ScanConfig {
-            osc_max: if view.osc_max == 0 {
-                ScanConfig::default().osc_max
-            } else {
-                view.osc_max
-            },
-            c1_execute: view.c1_execute,
-        };
-        let mut scan = Scanner::new(cfg, 0);
-        scan.sync_with(view.alt_mode, view.vt52, &view.tail, view.discarding);
         Arc::new(Self {
             pane,
             hub,
             inner: Mutex::new(PaneState {
-                scan,
-                found: Vec::new(),
-                kinds: Vec::new(),
-                opened_c: Vec::new(),
+                pos: 0,
+                last_ground: 0,
+                at_ground: view.at_ground,
+                alt: view.alt,
                 next_local: 0,
                 cur: None,
                 queue: VecDeque::new(),
                 marked: false,
                 size: view.size,
                 ended: false,
-                mismatches: 0,
+                overflows: 0,
                 dropped: 0,
                 finished: VecDeque::new(),
                 spares: Vec::new(),
@@ -405,10 +432,9 @@ impl PaneCapture {
         &self.hub
     }
 
-    /// One chunk of the pane's output, parsed by the engine at `size`;
-    /// `engine` are the engine's prompt marks of the same chunk (kind and
-    /// row, in order). On the reader thread; never waits for anyone.
-    pub fn feed(&self, chunk: &[u8], size: (u16, u16), engine: &[(PromptKind, RowId)]) {
+    /// One chunk of the pane's output and what the engine reported about
+    /// it. On the reader thread; never waits for anyone.
+    pub fn feed(&self, chunk: &[u8], engine: &Chunk<'_>) {
         if chunk.is_empty() {
             return;
         }
@@ -418,7 +444,7 @@ impl PaneCapture {
             if st.ended {
                 return;
             }
-            st.feed(&self.hub, chunk, size, engine, now)
+            st.feed(&self.hub, chunk, engine, now)
         };
         if ready {
             self.hub.sink.ready();
@@ -446,7 +472,7 @@ impl PaneCapture {
             |(_, e)| matches!(e.kind, Kind::Command { capture: Some(c), .. } if c == capture),
         );
         if open {
-            let end = st.scan.last_ground().min(st.scan.pos());
+            let end = st.last_ground;
             st.close_cur(&self.hub, end, now);
             return true;
         }
@@ -464,7 +490,7 @@ impl PaneCapture {
             let (_, total) = st.finished.remove(i)?;
             return Some((0, total));
         }
-        let pos = st.scan.pos();
+        let pos = st.pos;
         let is =
             |e: &Entry| matches!(e.kind, Kind::Command { capture: Some(c), .. } if c == capture);
         let mut entry = if st.cur.as_ref().is_some_and(|(_, e)| is(e)) {
@@ -515,7 +541,7 @@ impl PaneCapture {
             }
         });
         if due {
-            let end = st.scan.last_ground().min(st.scan.pos());
+            let end = st.last_ground;
             st.close_cur(&self.hub, end, now);
         }
     }
@@ -539,7 +565,7 @@ impl PaneCapture {
         let now = Instant::now();
         let mut st = lock(&self.inner);
         if !st.ended {
-            let end = st.scan.last_ground().min(st.scan.pos());
+            let end = st.last_ground;
             st.close_cur(&self.hub, end, now);
             st.ended = true;
         }
@@ -551,7 +577,7 @@ impl PaneCapture {
         let now = Instant::now();
         let mut st = lock(&self.inner);
         if !st.ended {
-            let pos = st.scan.pos();
+            let pos = st.pos;
             if let Some((_, e)) = st.cur.as_mut() {
                 e.seg.stop_keeping(&self.hub, pos, false);
             }
@@ -571,10 +597,9 @@ impl PaneCapture {
         lock(&self.inner).ended
     }
 
-    /// Chunks in which the scanner and the engine disagreed about the
-    /// marks.
-    pub fn mismatches(&self) -> u64 {
-        lock(&self.inner).mismatches
+    /// Chunks whose record from the engine overflowed.
+    pub fn overflows(&self) -> u64 {
+        lock(&self.inner).overflows
     }
 }
 
@@ -584,7 +609,7 @@ impl PaneState {
     }
 
     fn open(&mut self, hub: &Hub, kind: Kind, raw: u64, now: Instant) {
-        let mut seg = Seg::new(Self::limits(hub), raw, now, self.size, self.scan.alt());
+        let mut seg = Seg::new(Self::limits(hub), raw, now, self.size, self.alt);
         let head = self.spares.pop().unwrap_or_default();
         let ring = self.spares.pop().unwrap_or_default();
         seg.give_buffers(head, ring);
@@ -612,7 +637,7 @@ impl PaneState {
     fn bound_queue(&mut self, hub: &Hub) {
         while self.queue.len() > MAX_WAITING {
             if let Some((_, mut e)) = self.queue.pop_front() {
-                let pos = self.scan.pos();
+                let pos = self.pos;
                 self.dropped += e.seg.total(pos);
                 if let Kind::Command {
                     capture: Some(c), ..
@@ -632,94 +657,163 @@ impl PaneState {
         self.finished.push_back((capture, total));
     }
 
-    fn feed(
-        &mut self,
-        hub: &Hub,
-        chunk: &[u8],
-        size: (u16, u16),
-        engine: &[(PromptKind, RowId)],
-        now: Instant,
-    ) -> bool {
-        if size != self.size {
-            self.size = size;
+    fn feed(&mut self, hub: &Hub, chunk: &[u8], engine: &Chunk<'_>, now: Instant) -> bool {
+        if engine.size != self.size {
+            self.size = engine.size;
             if let Some((_, e)) = self.cur.as_mut() {
-                e.seg.resize(size.0, size.1);
+                e.seg.resize(engine.size.0, engine.size.1);
             }
         }
-        self.kinds.clear();
-        self.opened_c.clear();
         let unmarked = hub.options().unmarked;
-        let mut i = 0;
-        while i < chunk.len() {
-            let raw = self.scan.pos();
-            if unmarked && !self.marked && self.cur.is_none() && self.scan.at_ground() {
-                self.open(
-                    hub,
-                    Kind::Slice {
-                        id: None,
-                        started: SystemTime::now(),
-                        size: self.size,
-                    },
-                    raw,
-                    now,
-                );
-            }
-            let split = self.cur.as_ref().and_then(|(_, e)| e.seg.next_split());
-            let max = split.map_or(chunk.len() - i, |n| n.min(chunk.len() - i));
-            let piece = &chunk[i..i + max];
-            self.found.clear();
-            let n = self
-                .scan
-                .scan_find(piece, &mut self.found, Find::Event)
-                .unwrap_or(piece.len());
-            if let Some((_, e)) = self.cur.as_mut() {
-                e.seg.push(&piece[..n], raw, &self.scan, hub, now);
-                if split == Some(n) {
-                    e.seg.at_split(&self.scan, hub);
-                }
-            }
-            i += n;
-            for k in 0..self.found.len() {
-                let f = self.found[k];
-                self.handle(hub, f, now);
-            }
-        }
-        // Pair the C marks of this chunk with the engine's.
-        let same = self.kinds.len() == engine.len()
-            && self.kinds.iter().zip(engine).all(|(a, b)| *a == b.0);
-        if !same {
-            self.mismatches += 1;
-        }
-        let opened = std::mem::take(&mut self.opened_c);
-        for (n, local) in opened.iter().enumerate() {
-            let row = if same {
-                engine
-                    .iter()
-                    .filter(|m| m.0 == PromptKind::OutputStart)
-                    .nth(n)
-                    .map(|m| m.1)
-            } else {
-                None
+        let base = self.pos;
+        let mut i = 0usize;
+        for m in engine.marks {
+            let after = match *m {
+                CaptureMark::Prompt { after, .. } | CaptureMark::Screen { after, .. } => after,
             };
-            let pos = self.scan.pos();
-            if let Some(e) = self.entry_mut(*local) {
-                if let Kind::Command {
-                    row: r, unpaired, ..
-                } = &mut e.kind
-                {
-                    *r = row;
-                    *unpaired = row.is_none();
+            let after = after.min(chunk.len()).max(i);
+            self.push(hub, chunk, base, i, after, unmarked, now);
+            i = after;
+            self.handle(hub, base, m, now);
+        }
+        if engine.overflow {
+            // The rest of this chunk is not followed: the open segment ends
+            // as a loss here, and nothing opens before the next chunk.
+            self.overflows += 1;
+            let at = base + i as u64;
+            if let Some((_, e)) = self.cur.as_mut() {
+                e.seg.stop_keeping(hub, at, false);
+            }
+            let end = self.last_ground;
+            self.close_cur(hub, end, now);
+            self.at_ground = false;
+            self.pos = base + chunk.len() as u64;
+        } else {
+            self.push(hub, chunk, base, i, chunk.len(), unmarked, now);
+            self.pos = base + chunk.len() as u64;
+            self.at_ground = engine.ground.is_some();
+            if engine.ground.is_none()
+                && let Some(g) = engine.last_ground
+                && base + g as u64 > self.last_ground
+            {
+                self.last_ground = base + g as u64;
+                if let Some((_, e)) = self.cur.as_mut() {
+                    e.seg.ground(self.last_ground, None);
                 }
-                if row.is_none() {
-                    let start = e.seg.start_raw.min(pos);
-                    e.seg.stop_keeping(hub, start, true);
+            }
+            if let Some((style, line)) = engine.ground {
+                self.last_ground = self.pos;
+                if let Some((_, e)) = self.cur.as_mut() {
+                    let pen = || pen_bytes(&style, line);
+                    e.seg.ground(self.pos, Some(&pen));
                 }
             }
         }
-        self.opened_c = opened;
         self.bound_unbound(hub);
         // Something the pump can take: bytes, or a segment closed.
         !self.queue.is_empty() || self.cur.is_some()
+    }
+
+    /// Bytes `chunk[from..to]` (raw offset `base` is `chunk[0]`) into the
+    /// open segment, a slice opening first when one is due; cut at the
+    /// head's limit.
+    #[allow(clippy::too_many_arguments)]
+    fn push(
+        &mut self,
+        hub: &Hub,
+        chunk: &[u8],
+        base: u64,
+        from: usize,
+        to: usize,
+        unmarked: bool,
+        now: Instant,
+    ) {
+        if from >= to {
+            return;
+        }
+        if unmarked && !self.marked && self.cur.is_none() && self.at_ground {
+            self.open(
+                hub,
+                Kind::Slice {
+                    id: None,
+                    started: SystemTime::now(),
+                    size: self.size,
+                },
+                base + from as u64,
+                now,
+            );
+        }
+        let Some((_, e)) = self.cur.as_mut() else {
+            return;
+        };
+        e.seg.push(&chunk[from..to], base + from as u64, hub, now);
+    }
+
+    /// One mark or screen switch the engine reported (offsets into the
+    /// chunk at raw `base`).
+    fn handle(&mut self, hub: &Hub, base: u64, m: &CaptureMark, now: Instant) {
+        let at = |o: Option<usize>, last: u64| o.map_or(last, |o| base + o as u64);
+        match *m {
+            CaptureMark::Prompt {
+                kind,
+                row,
+                before,
+                after,
+                ..
+            } => {
+                let before = at(before, self.last_ground);
+                let after = base + after as u64;
+                // After the terminator the parser is in ground again.
+                self.last_ground = after;
+                self.at_ground = true;
+                match kind {
+                    PromptKind::OutputStart => {
+                        self.close_cur(hub, before, now);
+                        self.marked = true;
+                        self.open(
+                            hub,
+                            Kind::Command {
+                                row: Some(row),
+                                capture: None,
+                                unpaired: false,
+                                bound_at: None,
+                            },
+                            after,
+                            now,
+                        );
+                    }
+                    PromptKind::PromptStart | PromptKind::CommandEnd => {
+                        if self
+                            .cur
+                            .as_ref()
+                            .is_some_and(|(_, e)| matches!(e.kind, Kind::Command { .. }))
+                        {
+                            self.close_cur(hub, before, now);
+                        }
+                    }
+                    PromptKind::CommandStart => {
+                        if let Some((_, e)) = self.cur.as_mut() {
+                            e.seg.ground(before, None);
+                        }
+                    }
+                }
+            }
+            CaptureMark::Screen {
+                alternate,
+                before,
+                after,
+            } => {
+                let before = at(before, self.last_ground);
+                let after = base + after as u64;
+                self.alt = alternate;
+                self.last_ground = after;
+                self.at_ground = true;
+                if let Some((_, e)) = self.cur.as_mut() {
+                    e.seg.ground(before, None);
+                    e.seg.alt(alternate, before, after, now, hub);
+                }
+            }
+        }
     }
 
     /// Where command `capture`'s segment is: its index in the queue, the
@@ -748,48 +842,6 @@ impl PaneState {
             .map(|(_, e)| e)
     }
 
-    fn handle(&mut self, hub: &Hub, f: Found, now: Instant) {
-        match f {
-            Found::Mark(m) => {
-                self.kinds.push(m.kind);
-                match m.kind {
-                    PromptKind::OutputStart => {
-                        self.close_cur(hub, m.before, now);
-                        self.marked = true;
-                        let local = self.next_local;
-                        self.open(
-                            hub,
-                            Kind::Command {
-                                row: None,
-                                capture: None,
-                                unpaired: false,
-                                bound_at: None,
-                            },
-                            m.after,
-                            now,
-                        );
-                        self.opened_c.push(local);
-                    }
-                    PromptKind::PromptStart | PromptKind::CommandEnd => {
-                        if self
-                            .cur
-                            .as_ref()
-                            .is_some_and(|(_, e)| matches!(e.kind, Kind::Command { .. }))
-                        {
-                            self.close_cur(hub, m.before, now);
-                        }
-                    }
-                    PromptKind::CommandStart => {}
-                }
-            }
-            Found::Alt { on, before, at } => {
-                if let Some((_, e)) = self.cur.as_mut() {
-                    e.seg.alt(on, before, at, now, hub);
-                }
-            }
-        }
-    }
-
     /// At most [`MAX_UNBOUND`] segments wait for their command.
     fn bound_unbound(&mut self, hub: &Hub) {
         let mut n = self.queue.iter().filter(|(_, e)| e.unbound()).count()
@@ -799,7 +851,7 @@ impl PaneState {
                 break;
             };
             if let Some((_, mut e)) = self.queue.remove(i) {
-                self.dropped += e.seg.total(self.scan.pos());
+                self.dropped += e.seg.total(self.pos);
                 e.seg.release(hub);
             }
             n -= 1;
@@ -807,7 +859,7 @@ impl PaneState {
     }
 
     fn bind(&mut self, hub: &Hub, row: RowId, capture: u64, now: Instant) -> bool {
-        let pos = self.scan.pos();
+        let pos = self.pos;
         let matches = |e: &Entry| matches!(e.kind, Kind::Command { row: Some(r), capture: None, unpaired: false, .. } if r == row);
         let target = self
             .queue
@@ -871,7 +923,7 @@ impl PaneState {
             });
             budget.events -= 1;
         }
-        let pos = self.scan.pos();
+        let pos = self.pos;
         let mut outs = Vec::new();
         loop {
             if budget.events == 0 {
@@ -1023,29 +1075,16 @@ impl PaneState {
     }
 }
 
-/// The scanner alone over `bytes` (the throughput test's measure of its
-/// share): how many marks it found.
-#[doc(hidden)]
-pub fn scan_only(bytes: &[u8]) -> usize {
-    let mut s = Scanner::new(ScanConfig::default(), 0);
-    let mut out = Vec::new();
-    for c in bytes.chunks(crate::READ_CHUNK) {
-        s.scan(c, &mut out);
-    }
-    out.len()
-}
-
 /// The body of the cargo-fuzz target `capture_scan` (`crates/core/fuzz`),
 /// also replayed over its seeds by `tests/fuzz_replay.rs`.
 pub mod fuzz {
     use std::sync::Arc;
 
-    use crabitty_vt_core::grid::{PromptKind, RowId};
     use crabitty_vt_core::{Config, Size, Terminal};
 
-    use super::scan::{Found, ScanConfig, Scanner};
     use super::{
-        Budget, CaptureHub, CaptureOptions, EngineView, MAX_DATA_BYTES, MAX_SGR_BYTES, PaneCapture,
+        Budget, CaptureHub, CaptureMark, CaptureOptions, Chunk, EngineView, MAX_DATA_BYTES,
+        MAX_SGR_BYTES, MIN_PART, PaneCapture, PromptKind, RowId,
     };
     use crate::layout::PaneId;
     use crate::plugins::{CaptureEvent, CaptureSink};
@@ -1067,55 +1106,83 @@ pub mod fuzz {
         Terminal::new(c)
     }
 
-    /// The scanner's marks of `bytes` fed in pieces of `step` bytes.
-    fn marks(
-        view: &EngineView,
+    /// The engine's record of `bytes` fed in pieces of `step`: marks as
+    /// (kind, row, exit, offset after) and screen switches as (alternate,
+    /// offset after), offsets from the start of `bytes`; `None` when a
+    /// piece overflowed.
+    #[allow(clippy::type_complexity)]
+    fn recorded(
+        t: &mut Terminal,
         bytes: &[u8],
         step: usize,
-    ) -> Vec<(PromptKind, Option<i32>, u64, u64)> {
-        let cfg = ScanConfig {
-            osc_max: view.osc_max,
-            c1_execute: view.c1_execute,
-        };
-        let mut s = Scanner::new(cfg, 0);
-        let mut out = Vec::new();
+    ) -> Option<(
+        Vec<(PromptKind, RowId, Option<i32>, usize)>,
+        Vec<(bool, usize)>,
+    )> {
+        t.set_capture(true);
+        let (mut marks, mut screens) = (Vec::new(), Vec::new());
+        let mut base = 0;
         for c in bytes.chunks(step.max(1)) {
-            s.scan(c, &mut out);
+            t.advance(c);
+            let (list, overflow) = t.capture_marks();
+            if overflow {
+                return None;
+            }
+            for m in list {
+                match *m {
+                    CaptureMark::Prompt {
+                        kind,
+                        row,
+                        exit_code,
+                        before,
+                        after,
+                    } => {
+                        assert!(after <= c.len() && before.is_none_or(|b| b < after));
+                        marks.push((kind, row, exit_code, base + after));
+                    }
+                    CaptureMark::Screen {
+                        alternate,
+                        before,
+                        after,
+                    } => {
+                        assert!(after <= c.len() && before.is_none_or(|b| b < after));
+                        screens.push((alternate, base + after));
+                    }
+                }
+            }
+            base += c.len();
         }
-        out.iter()
-            .filter_map(|f| match f {
-                Found::Mark(m) => Some((m.kind, m.exit, m.before, m.after)),
-                Found::Alt { .. } => None,
-            })
-            .collect()
+        Some((marks, screens))
     }
 
     /// What a pane's capture gives for `bytes` fed in pieces of `step`
     /// bytes, every command bound in order and everything closed.
     fn captured(execute: bool, osc_max: usize, bytes: &[u8], step: usize) -> Vec<CaptureEvent> {
         let options = CaptureOptions {
-            head_bytes: super::MIN_PART,
-            tail_bytes: super::MIN_PART,
+            head_bytes: MIN_PART,
+            tail_bytes: MIN_PART,
             keep_fullscreen: false,
             unmarked: true,
         };
         let hub = CaptureHub::new(options, Arc::new(NoSink));
         let mut t = terminal(execute, osc_max);
         let pc = PaneCapture::new(PaneId(1), hub.clone(), &EngineView::of(&t));
+        t.set_capture(true);
         let mut rows: Vec<RowId> = Vec::new();
         for c in bytes.chunks(step.max(1)) {
+            let s = t.size();
             t.advance(c);
-            let mut m = Vec::new();
-            for e in t.drain_events() {
-                if let crabitty_vt_core::Event::PromptMark { kind, row, .. } = e {
-                    if kind == PromptKind::OutputStart {
-                        rows.push(row);
-                    }
-                    m.push((kind, row));
+            for m in t.capture_marks().0 {
+                if let CaptureMark::Prompt {
+                    kind: PromptKind::OutputStart,
+                    row,
+                    ..
+                } = m
+                {
+                    rows.push(*row);
                 }
             }
-            let s = t.size();
-            pc.feed(c, (s.cols, s.rows), &m);
+            pc.feed(c, &Chunk::of(&t, (s.cols, s.rows)));
         }
         for (i, r) in rows.iter().enumerate() {
             pc.bind(*r, i as u64 + 1);
@@ -1138,27 +1205,61 @@ pub mod fuzz {
             out.extend(got.events);
         }
         assert_eq!(hub.kept_bytes(), 0, "everything given back");
-        // Times differ between runs; nothing else may.
-        for e in &mut out {
-            match e {
-                CaptureEvent::Data { ms, bytes, .. } => {
-                    assert!(bytes.len() <= MAX_DATA_BYTES);
-                    *ms = 0;
-                }
-                CaptureEvent::Cut { sgr, .. } => assert!(sgr.len() <= MAX_SGR_BYTES),
-                CaptureEvent::Fullscreen { ms, .. } => *ms = 0,
-                CaptureEvent::Slice { started, .. } => *started = std::time::UNIX_EPOCH,
-                CaptureEvent::SliceEnd { finished, .. } => *finished = std::time::UNIX_EPOCH,
-                _ => {}
-            }
-        }
         out
     }
 
+    /// Checks one capture's output: each part (head, tail) valid terminal
+    /// input on its own, within its limits.
+    fn check(events: &[CaptureEvent], execute: bool) {
+        // capture → (head, tail, cut seen)
+        let mut parts: std::collections::BTreeMap<u64, (Vec<u8>, Vec<u8>, bool)> =
+            Default::default();
+        for e in events {
+            match e {
+                CaptureEvent::Data { capture, bytes, .. } => {
+                    assert!(bytes.len() <= MAX_DATA_BYTES);
+                    let p = parts.entry(*capture).or_default();
+                    if p.2 {
+                        p.1.extend_from_slice(bytes);
+                    } else {
+                        p.0.extend_from_slice(bytes);
+                    }
+                }
+                CaptureEvent::Cut { capture, sgr, .. } => {
+                    assert!(sgr.len() <= MAX_SGR_BYTES);
+                    parts.entry(*capture).or_default().2 = true;
+                }
+                _ => {}
+            }
+        }
+        let limit = MIN_PART as usize;
+        for (head, tail, cut) in parts.values() {
+            if *cut {
+                assert!(head.len() <= limit && tail.len() <= limit);
+            } else {
+                assert!(head.len() + tail.len() <= 2 * limit);
+            }
+            // A part is cut where the engine's grammar was between
+            // sequences, so it is replayed in the grammar it began in: ANSI,
+            // or VT52 when the stream had switched to it (DECANM reset).
+            for part in [head, tail] {
+                let ok = [&b""[..], b"\x1b[?2l"].iter().any(|mode| {
+                    let mut t = terminal(execute, 1 << 20);
+                    t.advance(mode);
+                    t.advance(part);
+                    t.at_ground()
+                });
+                assert!(ok, "a part ends inside a sequence or a character");
+            }
+        }
+    }
+
     /// `capture_scan`: the first two bytes choose the C1 policy, the OSC
-    /// cap and the split; the rest is the stream. The scanner finds the
-    /// engine's marks, whatever the split; a pane's capture gives the same
-    /// events whatever the split, within its limits.
+    /// cap and the chunking; the rest is the stream. The engine's record
+    /// of marks and screen switches is the same however the stream is
+    /// split and matches its events; a pane's capture keeps head and tail
+    /// that are valid terminal input on their own, within their limits,
+    /// for any chunking.
     pub fn capture_scan(data: &[u8]) {
         let Some((ctl, bytes)) = data.split_first_chunk::<2>() else {
             return;
@@ -1168,49 +1269,31 @@ pub mod fuzz {
         let execute = a & 1 != 0;
         let osc_max = 256 + usize::from(a >> 1) * 4;
         let step = 1 + usize::from(b % 64);
+        // The record, whole and split, against the engine's events.
         let mut t = terminal(execute, osc_max);
-        let view = EngineView::of(&t);
-        t.advance(bytes);
-        let engine: Vec<(PromptKind, Option<i32>)> = t
+        let Some(whole) = recorded(&mut t, bytes, bytes.len()) else {
+            return;
+        };
+        let events: Vec<(PromptKind, RowId, Option<i32>)> = t
             .drain_events()
             .filter_map(|e| match e {
                 crabitty_vt_core::Event::PromptMark {
-                    kind, exit_code, ..
-                } => Some((kind, exit_code)),
+                    kind,
+                    row,
+                    exit_code,
+                } => Some((kind, row, exit_code)),
                 _ => None,
             })
             .collect();
-        let whole = marks(&view, bytes, bytes.len());
-        let found: Vec<(PromptKind, Option<i32>)> = whole.iter().map(|m| (m.0, m.1)).collect();
-        assert_eq!(found, engine, "the scanner and the engine disagree");
-        assert_eq!(marks(&view, bytes, step), whole, "split at {step}");
-        assert_eq!(marks(&view, bytes, 1), whole, "one byte at a time");
-        let one = captured(execute, osc_max, bytes, bytes.len());
-        let split = captured(execute, osc_max, bytes, step);
-        assert_eq!(one, split, "capture split at {step}");
-        // Each command's head and tail within their limits.
-        let mut parts: std::collections::BTreeMap<u64, (usize, usize, bool)> = Default::default();
-        for e in &one {
-            match e {
-                CaptureEvent::Data { capture, bytes, .. } => {
-                    let p = parts.entry(*capture).or_default();
-                    if p.2 {
-                        p.1 += bytes.len()
-                    } else {
-                        p.0 += bytes.len()
-                    }
-                }
-                CaptureEvent::Cut { capture, .. } => parts.entry(*capture).or_default().2 = true,
-                _ => {}
-            }
+        let marks: Vec<_> = whole.0.iter().map(|m| (m.0, m.1, m.2)).collect();
+        assert_eq!(marks, events, "the record and the events disagree");
+        let mut t = terminal(execute, osc_max);
+        if let Some(split) = recorded(&mut t, bytes, step) {
+            assert_eq!(split, whole, "split at {step}");
         }
-        let limit = super::MIN_PART as usize;
-        for (head, tail, cut) in parts.values() {
-            if *cut {
-                assert!(*head <= limit && *tail <= limit);
-            } else {
-                assert!(head + tail <= 2 * limit);
-            }
+        // Capture: whole and split.
+        for s in [bytes.len(), step] {
+            check(&captured(execute, osc_max, bytes, s), execute);
         }
     }
 }

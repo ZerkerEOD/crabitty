@@ -301,12 +301,9 @@ pub struct PaneInput {
     replies: Box<dyn FnMut(Vec<u8>) + Send>,
     reply_buf: Vec<u8>,
     event_buf: Vec<crabitty_vt_core::Event>,
-    /// The engine's prompt marks of the chunk being fed, for capture
+    /// What the engine recorded for capture in the chunk being fed
     /// (reused).
-    marks: Vec<(
-        crabitty_vt_core::grid::PromptKind,
-        crabitty_vt_core::grid::RowId,
-    )>,
+    marks: Vec<crate::capture::CaptureMark>,
     seen_output: bool,
     /// Inline-image decode jobs (`crate::images`).
     images: crate::images::ImageGlue,
@@ -402,17 +399,25 @@ impl PaneInput {
             } else {
                 (Vec::new(), 0)
             };
+            // What the engine recorded for capture, copied out of the lock.
+            let capture = capture.map(|(c, size)| {
+                let k = crate::capture::Chunk::of(&t, (size.cols, size.rows));
+                self.marks.clear();
+                self.marks.extend_from_slice(k.marks);
+                (c, k.size, k.overflow, k.last_ground, k.ground)
+            });
             (lines, capture)
         };
         self.shared.tap.deliver(&lines);
-        if let Some((c, size)) = capture {
-            self.marks.clear();
-            for e in &self.event_buf {
-                if let crabitty_vt_core::Event::PromptMark { kind, row, .. } = e {
-                    self.marks.push((*kind, *row));
-                }
-            }
-            c.feed(chunk, (size.cols, size.rows), &self.marks);
+        if let Some((c, size, overflow, last_ground, ground)) = capture {
+            let k = crate::capture::Chunk {
+                size,
+                marks: &self.marks,
+                overflow,
+                last_ground,
+                ground,
+            };
+            c.feed(chunk, &k);
         }
         self.images.dispatch();
         // Set after parsing, so a frame that sees the flag shows output.
@@ -1356,8 +1361,8 @@ impl Pane {
         id: PaneId,
         hub: Option<&Arc<crate::capture::CaptureHub>>,
     ) -> Option<Arc<crate::capture::PaneCapture>> {
-        let t = lock(&self.terminal);
-        self.shared.tap.set_capture(id, hub, &t)
+        let mut t = lock(&self.terminal);
+        self.shared.tap.set_capture(id, hub, &mut t)
     }
 
     /// The engine side made capture id `capture` for the output start

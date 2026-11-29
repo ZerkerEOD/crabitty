@@ -3,33 +3,32 @@
 //! (`docs/specs/plugins.md` section 26.3).
 //!
 //! Offsets: `raw` offsets count every byte of the pane's stream since
-//! capture was switched on (the scanner's); `kept` offsets count the bytes
+//! capture was switched on; `kept` offsets count the bytes
 //! this segment keeps (in `marker` mode the bytes of a full-screen program
 //! are not kept). The head is kept `[0, head_end)`, the tail
 //! `[tail_start, kept)`.
 //!
-//! The head may be taken by the pump while the segment runs, but only up
-//! to its last ground position and never into the last
-//! [`NEWLINE_WINDOW`] below its limit, so the head can still end at a
-//! newline there. Head and tail each begin and end at ground positions:
-//! valid terminal input on their own.
+//! Ground positions come from the engine (`Terminal::capture_marks` and its
+//! state at the end of each chunk): where a mark's or a screen switch's
+//! sequence began, and chunk ends in ground state. The head may be taken by
+//! the pump while the segment runs up to the last such position; it ends
+//! at the last one at or below its limit. The tail starts at a checkpoint:
+//! a chunk end in ground state, where the engine's colour state was read.
+//! Head and tail each begin and end at ground positions: valid terminal
+//! input on their own.
 
 use std::collections::VecDeque;
 use std::time::Instant;
 
-use super::scan::{Find, Found, Scanner};
 use super::{Hub, MAX_DATA_BYTES};
 
-/// The head ends at a newline when one is in this many bytes below its
-/// limit.
-pub(crate) const NEWLINE_WINDOW: u64 = 4 * 1024;
 /// Most markers (resizes, full-screen spans) kept a part (head or tail);
 /// the oldest are dropped beyond.
 pub(crate) const MAX_MARKERS: usize = 256;
-/// Saved scanner states in the tail ring: one every `tail / 32` bytes, at
-/// least [`MIN_CHECKPOINT_GAP`] apart.
+/// Checkpoints in the tail ring: one every `tail / 32` bytes, at least
+/// [`MIN_CHECKPOINT_GAP`] apart.
 pub(crate) const CHECKPOINTS: u64 = 32;
-/// The closest two saved states in the ring are.
+/// The closest two checkpoints in the ring are.
 pub(crate) const MIN_CHECKPOINT_GAP: u64 = 1024;
 
 /// What a segment keeps, fixed when it opens.
@@ -191,15 +190,20 @@ pub(crate) struct Seg {
     /// The alternate screen is active (also in `keep` mode).
     alt: bool,
     head: Vec<u8>,
+    /// The kept offset of the next head byte to give.
     head_base: u64,
+    /// The kept offset of `head[0]` (given bytes stay in place: no
+    /// copying them out of the way).
+    head_start: u64,
     head_ok: u64,
     head_end: Option<u64>,
-    pre_cut: Option<Box<Scanner>>,
     head_markers: VecDeque<(u64, Marker)>,
     size_open: (u16, u16),
     size_now: (u16, u16),
     ring: Ring,
-    checkpoints: VecDeque<(u64, Box<Scanner>)>,
+    /// Places the tail may start: kept offset and the engine's colour
+    /// state there.
+    checkpoints: VecDeque<(u64, Vec<u8>)>,
     next_cp: u64,
     ring_markers: VecDeque<(u64, Marker)>,
     /// The size in force before the oldest ring marker.
@@ -233,9 +237,9 @@ impl Seg {
             alt,
             head: Vec::new(),
             head_base: 0,
+            head_start: 0,
             head_ok: 0,
             head_end: None,
-            pre_cut: None,
             head_markers: VecDeque::new(),
             size_open: size,
             size_now: size,
@@ -276,30 +280,8 @@ impl Seg {
         }
     }
 
-    /// How many raw bytes may be pushed before the next point where the
-    /// segment needs the scanner's state (`None`: no such point).
-    pub(crate) fn next_split(&self) -> Option<usize> {
-        if self.closed.is_some() || self.capped_at.is_some() || self.excluded.is_some() {
-            return None;
-        }
-        let target = match self.head_end {
-            None => {
-                let pre = self.lim.head.saturating_sub(NEWLINE_WINDOW);
-                if self.pre_cut.is_none() && self.kept <= pre {
-                    pre
-                } else {
-                    self.lim.head
-                }
-            }
-            Some(_) => self.next_cp,
-        };
-        let n = target.saturating_sub(self.kept);
-        Some(usize::try_from(n).unwrap_or(usize::MAX).max(1))
-    }
-
-    /// Bytes of the stream at raw offsets `[raw0, raw0 + b.len())`, after
-    /// which the scanner `scan` stands.
-    pub(crate) fn push(&mut self, b: &[u8], raw0: u64, scan: &Scanner, hub: &Hub, now: Instant) {
+    /// Bytes of the stream at raw offsets `[raw0, raw0 + b.len())`.
+    pub(crate) fn push(&mut self, b: &[u8], raw0: u64, hub: &Hub, now: Instant) {
         if b.is_empty() || self.closed.is_some() {
             return;
         }
@@ -333,6 +315,9 @@ impl Seg {
                 }
                 self.head.extend_from_slice(b);
                 self.kept += b.len() as u64;
+                if self.kept >= self.lim.head {
+                    self.end_head(raw0 + b.len() as u64, hub);
+                }
             }
             Some(_) => {
                 let added = self.ring.write(b);
@@ -344,54 +329,37 @@ impl Seg {
                 self.drop_old_ring_state();
             }
         }
-        if self.head_end.is_none() {
-            let ground = self.kept_of(scan.last_ground());
-            let cap = self.lim.head.saturating_sub(NEWLINE_WINDOW);
-            self.head_ok = self.head_ok.max(ground.min(cap));
-        }
     }
 
-    /// The segment reached a split point (see [`Seg::next_split`]); `scan`
-    /// stands at it.
-    pub(crate) fn at_split(&mut self, scan: &Scanner, hub: &Hub) {
-        if self.closed.is_some() || self.capped_at.is_some() || self.excluded.is_some() {
+    /// Raw offset `raw` is a ground position the engine reported (a chunk
+    /// end in ground state, or where a mark's sequence began). In the head
+    /// it is how far the pump may take; in the tail, with `pen` (the
+    /// engine's colour state there, as bytes), a place the tail may start.
+    pub(crate) fn ground(&mut self, raw: u64, pen: Option<&dyn Fn() -> Vec<u8>>) {
+        if self.closed.is_some() || self.excluded.is_some() {
             return;
         }
+        let k = self.kept_of(raw);
         match self.head_end {
-            None => {
-                let pre = self.lim.head.saturating_sub(NEWLINE_WINDOW);
-                if self.pre_cut.is_none() && self.kept >= pre && self.kept < self.lim.head {
-                    let mut s = scan.clone();
-                    s.rebase(self.kept);
-                    self.pre_cut = Some(Box::new(s));
-                }
-                if self.kept >= self.lim.head {
-                    self.end_head(scan, hub);
-                }
-            }
+            None => self.head_ok = self.head_ok.max(k.min(self.lim.head)),
             Some(_) => {
-                if self.kept >= self.next_cp {
-                    self.checkpoint(scan);
+                if self.capped_at.is_none()
+                    && k >= self.next_cp
+                    && k > self.ring.valid_from()
+                    && let Some(pen) = pen
+                {
+                    self.checkpoints.push_back((k, pen()));
+                    let gap = (self.lim.tail / CHECKPOINTS).max(MIN_CHECKPOINT_GAP);
+                    self.next_cp = k + gap;
+                    self.drop_old_ring_state();
                 }
             }
         }
     }
 
-    fn checkpoint(&mut self, scan: &Scanner) {
-        let mut s = scan.clone();
-        s.rebase(self.kept);
-        self.checkpoints.push_back((self.kept, Box::new(s)));
-        let gap = (self.lim.tail / CHECKPOINTS).max(MIN_CHECKPOINT_GAP);
-        self.next_cp = self.kept + gap;
-        self.drop_old_ring_state();
-    }
-
-    /// Forgets saved states and markers older than the ring holds.
+    /// Forgets checkpoints and markers older than the ring holds.
     fn drop_old_ring_state(&mut self) {
         let from = self.ring.valid_from();
-        while self.checkpoints.len() > 1 && self.checkpoints.get(1).is_some_and(|c| c.0 <= from) {
-            self.checkpoints.pop_front();
-        }
         while self.checkpoints.front().is_some_and(|c| c.0 < from) {
             self.checkpoints.pop_front();
         }
@@ -402,41 +370,17 @@ impl Seg {
         }
     }
 
-    /// The head reached its limit: it ends at the last ground newline in
-    /// the last [`NEWLINE_WINDOW`] below it, else at its last ground
-    /// position (never before what the pump may already have taken); the
-    /// rest moves to the tail ring.
-    fn end_head(&mut self, scan: &Scanner, hub: &Hub) {
-        let limit = self.kept;
-        let mut end = self.head_ok;
-        if let Some(pre) = self.pre_cut.take() {
-            let from = pre.pos();
-            let mut s = *pre;
-            let mut out = Vec::new();
-            let lo = (from - self.head_base) as usize;
-            let bytes = &self.head[lo.min(self.head.len())..];
-            let mut at = 0;
-            let mut newline = None;
-            while let Some(p) = s.scan_find(&bytes[at..], &mut out, Find::GroundNewline) {
-                at += p;
-                newline = Some(from + at as u64);
-                out.clear();
-            }
-            let ground = s.last_ground();
-            end = match newline {
-                Some(n) => n,
-                None if ground >= from && ground <= limit => ground,
-                None => end,
-            };
-            end = end.max(self.head_ok);
-        }
+    /// The head reached its limit: it ends at the last ground position the
+    /// engine reported at or below it (never before what the pump may
+    /// already have taken); the rest moves to the tail ring.
+    fn end_head(&mut self, raw_now: u64, hub: &Hub) {
+        let end = self.head_ok;
         self.head_end = Some(end);
-        self.head_ok = end;
         // The ring takes the bytes after the head's end.
         let cap = usize::try_from(self.lim.tail).unwrap_or(usize::MAX);
         let buf = std::mem::take(&mut self.spare_ring);
         self.ring = Ring::new(cap, end, buf);
-        let cut = ((end - self.head_base) as usize).min(self.head.len());
+        let cut = ((end - self.head_start) as usize).min(self.head.len());
         let moved: Vec<u8> = self.head.split_off(cut);
         self.held -= moved.len();
         hub.release(moved.len());
@@ -445,7 +389,7 @@ impl Seg {
             self.held += added;
         } else {
             self.ring = Ring::new(cap, end, Vec::new());
-            self.capped_at = Some(scan.pos());
+            self.capped_at = Some(raw_now);
         }
         self.kept = self.ring.end.max(end);
         while self.head_markers.back().is_some_and(|m| m.0 > end) {
@@ -454,8 +398,8 @@ impl Seg {
             }
         }
         self.ring_floor_size = self.size_at_head_end();
+        // The first checkpoint can be any ground position from here on.
         self.next_cp = self.kept;
-        self.checkpoint(scan);
     }
 
     fn size_at_head_end(&self) -> (u16, u16) {
@@ -542,7 +486,8 @@ impl Seg {
         }
         match self.head_end {
             None => {
-                let keep = (end_k.saturating_sub(self.head_base) as usize).min(self.head.len());
+                let keep = (end_k.max(self.head_base) - self.head_start) as usize;
+                let keep = keep.min(self.head.len());
                 let n = self.head.len() - keep;
                 self.head.truncate(keep);
                 self.held -= n;
@@ -550,11 +495,11 @@ impl Seg {
                 self.head_ok = self.head_ok.min(end_k);
             }
             Some(_) => {
-                let before = self.ring.end - self.ring.valid_from();
+                // What the ring reserved is its buffer's length (see
+                // `push`), which shrinks only while it has not wrapped.
+                let before = self.ring.buf.len();
                 self.ring.unwrite(extra);
-                let after = self.ring.end - self.ring.valid_from();
-                let n = usize::try_from(before.saturating_sub(after)).unwrap_or(0);
-                let n = n.min(self.held);
+                let n = before - self.ring.buf.len();
                 self.held -= n;
                 hub.release(n);
             }
@@ -585,7 +530,6 @@ impl Seg {
             self.cut_back(end_raw, hub);
         }
         self.end_raw = Some(end_raw);
-        self.pre_cut = None;
         match self.head_end {
             None => {
                 self.head_end = Some(self.kept);
@@ -612,31 +556,10 @@ impl Seg {
             tail.pos = head_end;
             tail.markers = std::mem::take(&mut self.ring_markers);
         } else {
-            let start = self
-                .checkpoints
-                .iter()
-                .find(|c| c.0 >= from)
-                .and_then(|(o, s)| {
-                    let (a, b) = self.ring.slices(*o);
-                    let mut out: Vec<Found> = Vec::new();
-                    for target in [Find::GroundNewline, Find::Ground] {
-                        let mut s1 = (**s).clone();
-                        if let Some(p) = s1.scan_find(a, &mut out, target) {
-                            return Some((o + p as u64, s1));
-                        }
-                        if let Some(p) = s1.scan_find(b, &mut out, target) {
-                            return Some((o + (a.len() + p) as u64, s1));
-                        }
-                        out.clear();
-                    }
-                    None
-                });
-            let (start, sgr) = match start {
-                Some((t, s)) => {
-                    let mut sgr = Vec::new();
-                    s.sgr_prefix(&mut sgr);
-                    (t, sgr)
-                }
+            // The oldest checkpoint still in the ring; none: the cut
+            // covers the whole ring.
+            let (start, sgr) = match self.checkpoints.iter().find(|c| c.0 >= from) {
+                Some((t, sgr)) => (*t, sgr.clone()),
                 None => (self.ring.end, Vec::new()),
             };
             tail.pos = start;
@@ -699,14 +622,13 @@ impl Seg {
                         if *max_bytes == 0 {
                             return false;
                         }
-                        let n = ((stop - at) as usize)
-                            .min(MAX_DATA_BYTES)
-                            .min(*max_bytes)
-                            .min(self.head.len());
+                        let n = ((stop - at) as usize).min(MAX_DATA_BYTES).min(*max_bytes);
+                        let i = (at - self.head_start) as usize;
+                        let n = n.min(self.head.len().saturating_sub(i));
                         if n == 0 {
                             return false;
                         }
-                        let data: Vec<u8> = self.head.drain(..n).collect();
+                        let data = self.head[i..i + n].to_vec();
                         self.head_base += n as u64;
                         self.held -= n;
                         hub.release(n);
@@ -791,7 +713,7 @@ impl Seg {
     /// Kept bytes not given yet (what is lost when the segment is given
     /// up).
     pub(crate) fn undelivered(&self) -> u64 {
-        let head = self.head.len() as u64;
+        let head = (self.head.len() as u64).saturating_sub(self.head_base - self.head_start);
         let ring = if self.tail.is_none() && self.head_end.is_some() {
             self.ring.end - self.ring.valid_from().min(self.ring.end)
         } else {
@@ -822,6 +744,7 @@ impl Seg {
                 }
             }
             self.head_base = self.kept;
+            self.head_start = self.kept;
             self.head_ok = self.kept;
             self.head_markers.clear();
             self.ring_markers.clear();
@@ -857,7 +780,6 @@ impl Seg {
         self.ring = Ring::default();
         self.tail = None;
         self.checkpoints.clear();
-        self.pre_cut = None;
     }
 }
 

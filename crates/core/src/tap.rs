@@ -18,9 +18,10 @@
 //! - **recording**: the chunk's raw bytes, before parsing, with their
 //!   running offset; output only, never input.
 //! - **capture** (`crate::capture`, plugins spec 26): the chunk's raw bytes
-//!   to the pane's [`PaneCapture`], after parsing, with the engine's prompt
-//!   marks of the chunk; the handle is read under the chunk's terminal
-//!   lock hold, so a chunk is scanned wholly or not at all.
+//!   to the pane's [`PaneCapture`], after parsing, with what the engine
+//!   recorded for the chunk (marks and screen switches with their offsets,
+//!   its ground state at the end); the handle is read under the chunk's
+//!   terminal lock hold, so a chunk is followed wholly or not at all.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -109,7 +110,7 @@ impl Tap {
         &self,
         pane: PaneId,
         hub: Option<&Arc<CaptureHub>>,
-        t: &Terminal,
+        t: &mut Terminal,
     ) -> Option<Arc<PaneCapture>> {
         let mut i = lock(&self.inner);
         i.pane = Some(pane);
@@ -125,12 +126,15 @@ impl Tap {
                     old.close();
                 }
                 let c = PaneCapture::new(pane, hub.clone(), &EngineView::of(t));
+                // The engine records where marks and screen switches are.
+                t.set_capture(true);
                 i.capture = Some(c.clone());
                 self.capture_on.store(true, Ordering::Release);
                 Some(c)
             }
             None => {
                 self.capture_on.store(false, Ordering::Release);
+                t.set_capture(false);
                 if let Some(old) = i.capture.take() {
                     old.close();
                 }
