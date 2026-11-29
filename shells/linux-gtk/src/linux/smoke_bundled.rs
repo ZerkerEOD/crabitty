@@ -258,8 +258,8 @@ fn shown(shell: &Rc<Shell>) -> String {
 /// The audit log's history tab: opened from the palette's entry, a search
 /// for `marker` finds its command, Enter shows that pane's timeline with the
 /// command as a block, three Esc close the tab again. The block's body is
-/// the sentence the host's output gives (this host passes no output on
-/// yet: "Not stored").
+/// the command's stored output (`body=output`), or `not-stored` when the
+/// sentence for output that was not stored shows in its place.
 async fn history(shell: &Rc<Shell>, marker: &str) -> String {
     let open = format!("plugin_view.open:{AUDIT}/history");
     let entry = wait(patient(20), || listed(shell, &open)).await;

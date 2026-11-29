@@ -2102,11 +2102,12 @@ fn bundled_run(theme: &str, theme_name: &str) {
     assert!(status.starts_with("true"), "{status}");
     assert_eq!(run.want("ssh_hosts_panel"), "ok true");
     assert_eq!(run.want("audit_logged"), "true");
-    // The history tab finds the command and shows its pane's timeline. The
-    // host passes no output on yet, so the block's body is the sentence.
+    // The history tab finds the command and shows its pane's timeline with
+    // the command's stored output under it (the host captures it, the
+    // plugin stores it, the tab replays it).
     assert_eq!(
         run.want("history"),
-        "entry=true ran=ok opened=true found=true timeline=true body=not-stored closed=true"
+        "entry=true ran=ok opened=true found=true timeline=true body=output closed=true"
     );
     assert_eq!(
         run.want("indicator"),
