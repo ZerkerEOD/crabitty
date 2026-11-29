@@ -30,6 +30,7 @@
 // land. WP-integration removes this allow before the Phase 1 exit review.
 #![allow(dead_code)]
 
+mod capture;
 mod charset;
 mod control;
 mod cursor;
@@ -53,6 +54,7 @@ mod sgr;
 mod state;
 mod window;
 
+pub use capture::{CaptureMark, MAX_CAPTURE_MARKS};
 pub use graphics::Z_BELOW_BACKGROUNDS;
 pub use modes::{KNOWN_MODES, Mode, ModeState, PERMANENT_MODES};
 pub use pins::{Pin, PinLoss};
@@ -157,6 +159,9 @@ pub(crate) struct TermState {
     /// state.
     pub pins: pins::PinTable,
     pub stats: Stats,
+    /// Offsets for an output capture (`term/capture.rs`). Not snapshot
+    /// state.
+    pub capture: capture::CaptureLog,
 }
 
 impl TermState {
@@ -213,6 +218,7 @@ impl TermState {
             graphics: crate::graphics::Graphics::default(),
             pins: pins::PinTable::default(),
             stats: Stats::default(),
+            capture: capture::CaptureLog::default(),
             config,
         }
     }
@@ -464,7 +470,47 @@ impl Terminal {
             self.state.stats.display_advance_refused += 1;
             return;
         }
-        self.parser.advance(&mut self.state, bytes);
+        if self.state.capture.on {
+            self.state.capture.begin();
+            self.parser.advance_tracked(&mut self.state, bytes);
+        } else {
+            self.parser.advance(&mut self.state, bytes);
+        }
+    }
+
+    /// Starts or stops recording where marks and screen switches happen
+    /// in each [`advance`](Self::advance) call (an output capture; see
+    /// [`CaptureMark`]). Off by default; while off nothing is recorded and
+    /// the parser runs as it always does.
+    pub fn set_capture(&mut self, on: bool) {
+        self.state.capture.on = on;
+        self.state.capture.begin();
+    }
+
+    /// What the last [`advance`](Self::advance) call recorded while
+    /// capture was on, and whether more happened than was kept
+    /// ([`MAX_CAPTURE_MARKS`]).
+    pub fn capture_marks(&self) -> (&[CaptureMark], bool) {
+        (&self.state.capture.marks, self.state.capture.overflow)
+    }
+
+    /// The last offset of the last [`advance`](Self::advance) call at
+    /// which the parser was in its ground state with no character
+    /// unfinished, while capture was on (`None`: not in that call).
+    pub fn capture_last_ground(&self) -> Option<usize> {
+        let g = self.state.capture.ground;
+        (self.state.capture.on && g != usize::MAX).then_some(g)
+    }
+
+    /// The pen's rendition now (what the next printed character gets).
+    pub fn pen_style(&self) -> crate::grid::Style {
+        self.state.cursor.pen.style
+    }
+
+    /// The character set invoked into GL now.
+    pub fn gl_charset(&self) -> Charset {
+        let c = &self.state.charsets;
+        c.g.get(usize::from(c.gl)).copied().unwrap_or_default()
     }
 
     /// Resizes (spec "Resize and reflow"). Clamped to the hard maxima. Safe

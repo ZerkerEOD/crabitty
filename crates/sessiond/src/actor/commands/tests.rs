@@ -787,7 +787,7 @@ fn begins_ends(
         match x {
             Cap::Begin(s) => b.push((**s).clone()),
             Cap::End(r) => e.push((**r).clone()),
-            Cap::Elevated(_) => {}
+            _ => {}
         }
     }
     (b, e)
@@ -938,4 +938,71 @@ fn superseded_command_is_logged() {
     assert_eq!(e[0].outcome.state, EndState::PaneExited);
     assert_eq!(e[0].facts.capture, b[2].facts.capture);
     assert_eq!(e[0].command.as_deref(), Some("top"));
+}
+
+struct NoReady;
+impl crabitty_core::plugins::CaptureSink for NoReady {}
+
+/// A daemon pane's output is captured and bound to its command, as in the
+/// window (plugins spec 26.5).
+#[test]
+fn daemon_pane_capture_delivers_frames() {
+    use crabitty_core::capture::{Budget, CaptureHub, CaptureOptions};
+    use crabitty_core::plugins::{CaptureEvent as Cap, PaneAccess as _};
+    let td = daemon();
+    let log = td
+        .ports()
+        .host
+        .as_ref()
+        .expect("the plugin host")
+        .command_log();
+    log.attach();
+    let c = td.connect();
+    let (_, p) = session(&c, "cap");
+    let view = td.ports().panes_view.clone().expect("the daemon's panes");
+    let hub = CaptureHub::new(
+        CaptureOptions {
+            head_bytes: 64 * 1024,
+            tail_bytes: 4096,
+            keep_fullscreen: false,
+            unmarked: false,
+        },
+        std::sync::Arc::new(NoReady),
+    );
+    let pc = view
+        .capture_output(crabitty_core::layout::PaneId(p.0), Some(&hub))
+        .expect("a daemon pane is captured");
+    out(
+        &td,
+        p,
+        &format!("{A}$ {B}make\r\n{C}built\r\nok\r\n{D0}{A}$ "),
+    );
+    let got = capture_until(&log, 2);
+    let (b, e) = begins_ends(&got);
+    let id = b[0].facts.capture;
+    assert_eq!(e[0].facts.capture, id);
+    let data = std::cell::RefCell::new(Vec::new());
+    let finished = std::cell::RefCell::new(Vec::new());
+    eventually("the command's output", || {
+        let mut budget = Budget {
+            bytes: usize::MAX,
+            events: 1000,
+        };
+        let t = pc.take(&mut budget, &|_| true, &mut || 1);
+        for ev in t.events {
+            if let Cap::Data { capture, bytes, .. } = ev {
+                assert_eq!(capture, id);
+                data.borrow_mut().extend(bytes);
+            }
+        }
+        finished.borrow_mut().extend(t.finished);
+        !finished.borrow().is_empty()
+    });
+    let (data, finished) = (data.into_inner(), finished.into_inner());
+    assert_eq!(data, b"built\r\nok\r\n");
+    assert_eq!(finished, vec![(id, 11)]);
+    assert!(
+        view.capture_output(crabitty_core::layout::PaneId(9_999_999), Some(&hub))
+            .is_none()
+    );
 }

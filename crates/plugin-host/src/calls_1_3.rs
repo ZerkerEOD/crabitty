@@ -5,11 +5,12 @@
 //! `channels3.open-host` opens a channel to a host in the window process
 //! (remote-sessions spec 29; in the session daemon it answers
 //! `unsupported`) and `channels3.close-detail` says why one closed;
-//! `capture.set-capture` answers `unsupported` until it is built. Views
-//! pass their checks here and are carried on by [`crate::view_calls`].
-//! The same answers reach components (through the `Host` traits) and
-//! service plugins (through [`dispatch`]). `capture-guest` is delivered by
-//! the workers (`guest_ext::deliver_ext`).
+//! `capture.set-capture` asks the host thread's capture pump
+//! (`crate::capture`, plugins spec 26). Views pass their checks here and
+//! are carried on by [`crate::view_calls`]. The same answers reach
+//! components (through the `Host` traits) and service plugins (through
+//! [`dispatch`]). `capture-guest` is delivered by the workers
+//! (`guest_ext::deliver_ext`).
 //!
 //! Later work replaces the `unsupported` answers; the checks before them
 //! stay.
@@ -26,9 +27,6 @@ use crate::ctx::PluginCtx;
 type Error = types::Error;
 type R<T> = Result<T, Error>;
 
-/// What `capture.*` answers until capture is built.
-pub const CAPTURE_UNSUPPORTED: &str =
-    "capture of command output is not available in this version yet";
 /// What `channels3.open-host` answers in the session daemon (the window
 /// opens channels to a host; remote-sessions spec 29).
 pub const OPEN_HOST_UNSUPPORTED: &str =
@@ -76,10 +74,45 @@ impl PluginCtx {
         Ok(run_details(&self.shared.env))
     }
 
-    /// `capture.set-capture`.
-    pub(crate) fn capture_set(&mut self) -> R<()> {
+    /// `capture.set-capture` (plugins spec 26.1): the ask goes to the host
+    /// thread with this instance's generation; head and tail are clamped
+    /// to 4 KiB to 8 MiB.
+    pub(crate) fn capture_set(&mut self, on: bool, options: rc::CaptureOptions) -> R<()> {
         self.need_1_3(Capability::TerminalCapture)?;
-        Err(Error::Unsupported(CAPTURE_UNSUPPORTED.into()))
+        let options = crabitty_core::capture::CaptureOptions {
+            head_bytes: options.head_bytes,
+            tail_bytes: options.tail_bytes,
+            keep_fullscreen: options.fullscreen == rc::FullscreenMode::Keep,
+            unmarked: options.unmarked,
+        }
+        .clamped();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let sent = self
+            .shared
+            .env
+            .tx
+            .send(crate::hostloop::HostMsg::SetCapture {
+                plugin: self.shared.id.clone(),
+                generation: self.shared.generation,
+                on,
+                options,
+                reply: tx,
+            });
+        if sent.is_err() {
+            return Err(Error::Other("the plugin host stopped".into()));
+        }
+        let start = std::time::Instant::now();
+        let r = rx.recv_timeout(crate::ctx::OPEN_WAIT);
+        self.extend(start.elapsed());
+        match r {
+            Ok(r) => {
+                if r.is_ok() && on {
+                    self.used("terminal.capture", "");
+                }
+                r
+            }
+            Err(_) => Err(Error::Other("the plugin host did not answer".into())),
+        }
     }
 
     /// `channels3.open-host` (remote-sessions spec 29.1): the manifest
@@ -205,8 +238,19 @@ impl capture::Host for PluginCtx {
         })
     }
 
-    fn set_capture(&mut self, _on: bool, _options: capture::CaptureOptions) -> R<()> {
-        self.capture_set()
+    fn set_capture(&mut self, on: bool, options: capture::CaptureOptions) -> R<()> {
+        self.capture_set(
+            on,
+            rc::CaptureOptions {
+                head_bytes: options.head_bytes,
+                tail_bytes: options.tail_bytes,
+                fullscreen: match options.fullscreen {
+                    capture::FullscreenMode::Marker => rc::FullscreenMode::Marker,
+                    capture::FullscreenMode::Keep => rc::FullscreenMode::Keep,
+                },
+                unmarked: options.unmarked,
+            },
+        )
     }
 }
 
@@ -271,7 +315,9 @@ pub fn dispatch(c: &mut PluginCtx, name: &str, args: &[u8]) -> Option<Response> 
             crate::view_calls::invalidate(c, v, s)
         }),
         cn::RUN_INFO => run(name, args, |()| c.capture_run_info()),
-        cn::SET_CAPTURE => run(name, args, |_: rc::SetCaptureArgs| c.capture_set()),
+        cn::SET_CAPTURE => run(name, args, |(on, o): rc::SetCaptureArgs| {
+            c.capture_set(on, o)
+        }),
         cn::OPEN_HOST => run(name, args, |(h, p, n): rc::OpenHostArgs| {
             c.channel_open_host(h, &p, &n)
         }),
@@ -383,25 +429,66 @@ mod tests {
     }
 
     #[test]
-    fn with_the_grant_views_and_capture_answer_unsupported() {
+    fn with_the_grant_views_answer_unsupported_and_run_info_answers() {
         let mut c = ctx(
             TrustLevel::Bundled,
             &["ui.view", "terminal.info", "terminal.capture"],
         );
         let info = c.run_info().expect("run-info answers with the grant");
         assert_eq!(info.run.len(), 16, "{}", info.run);
-        unsupported(
-            c.set_capture(
-                false,
-                capture::CaptureOptions {
-                    head_bytes: 0,
-                    tail_bytes: 0,
-                    fullscreen: capture::FullscreenMode::Keep,
-                    unmarked: false,
-                },
-            ),
-            CAPTURE_UNSUPPORTED,
-        );
+    }
+
+    /// Answers the first `set-capture` the host thread gets with `answer`
+    /// and hands back what it asked.
+    fn answer_set_capture(
+        rx: std::sync::mpsc::Receiver<HostMsg>,
+        answer: R<()>,
+    ) -> std::thread::JoinHandle<Option<(u64, bool, crabitty_core::capture::CaptureOptions)>> {
+        std::thread::spawn(move || {
+            while let Ok(m) = rx.recv_timeout(std::time::Duration::from_secs(5)) {
+                if let HostMsg::SetCapture {
+                    generation,
+                    on,
+                    options,
+                    reply,
+                    ..
+                } = m
+                {
+                    let _ = reply.send(answer);
+                    return Some((generation, on, options));
+                }
+            }
+            None
+        })
+    }
+
+    /// `set-capture` needs `terminal.capture`; with it the ask goes to the
+    /// host thread with the instance's generation and clamped options,
+    /// and the plugin gets the host's answer.
+    #[test]
+    fn set_capture_needs_terminal_capture() {
+        let options = capture::CaptureOptions {
+            head_bytes: 1,
+            tail_bytes: u32::MAX,
+            fullscreen: capture::FullscreenMode::Keep,
+            unmarked: false,
+        };
+        let mut c = ctx(TrustLevel::Bundled, &["terminal.info"]);
+        denied(c.set_capture(true, options));
+        let (mut c, rx) = ctx_in(TrustLevel::Bundled, &["terminal.capture"], HostMode::Gui);
+        let generation = c.shared.generation;
+        let host = answer_set_capture(rx, Ok(()));
+        c.set_capture(true, options).expect("the host said yes");
+        let (g, on, o) = host.join().unwrap().expect("asked");
+        assert_eq!((g, on), (generation, true));
+        assert_eq!(o.head_bytes, crabitty_core::capture::MIN_PART);
+        assert_eq!(o.tail_bytes, crabitty_core::capture::MAX_PART);
+        assert!(o.keep_fullscreen && !o.unmarked);
+        // An instance the host no longer runs is told it is gone.
+        let (mut c, rx) = ctx_in(TrustLevel::Bundled, &["terminal.capture"], HostMode::Gui);
+        let host = answer_set_capture(rx, Err(Error::Gone));
+        assert!(matches!(c.set_capture(false, options), Err(Error::Gone)));
+        host.join().unwrap();
     }
 
     /// In the window process the open returns a channel id at once and
@@ -606,7 +693,15 @@ mod tests {
     #[test]
     fn capture_is_refused_to_a_plugin_that_is_not_bundled() {
         let mut c = ctx(TrustLevel::Trusted, &["terminal.capture", "ui.view"]);
-        denied(c.capture_set());
+        denied(c.capture_set(
+            true,
+            rc::CaptureOptions {
+                head_bytes: 4096,
+                tail_bytes: 4096,
+                fullscreen: rc::FullscreenMode::Marker,
+                unmarked: true,
+            },
+        ));
         // The grant is there; the view is not declared.
         denied(c.view_call("v"));
         assert!(matches!(
@@ -626,33 +721,40 @@ mod tests {
             HostMode::Headless,
         );
         // The view functions: `remote_tests::service_dispatch_serves_the_view_functions`.
-        let answers = [
+        let answers = [(
+            rc::names::OPEN_HOST,
             (
-                rc::names::SET_CAPTURE,
-                (
-                    true,
-                    rc::CaptureOptions {
-                        head_bytes: 1,
-                        tail_bytes: 1,
-                        fullscreen: rc::FullscreenMode::Marker,
-                        unmarked: false,
-                    },
-                )
-                    .to_bytes(),
-                CAPTURE_UNSUPPORTED,
-            ),
-            (
-                rc::names::OPEN_HOST,
-                (
-                    None::<String>,
-                    "dev.example.audit-daemon".to_owned(),
-                    "audit".to_owned(),
-                )
-                    .to_bytes(),
-                OPEN_HOST_UNSUPPORTED,
-            ),
-        ];
-        let mut served = vec![rc::names::RUN_INFO];
+                None::<String>,
+                "dev.example.audit-daemon".to_owned(),
+                "audit".to_owned(),
+            )
+                .to_bytes(),
+            OPEN_HOST_UNSUPPORTED,
+        )];
+        let mut served = vec![rc::names::RUN_INFO, rc::names::SET_CAPTURE];
+        // `set-capture` goes to the host thread, which answers.
+        let (mut sc, rx) = ctx_in(
+            TrustLevel::Bundled,
+            &["terminal.capture"],
+            HostMode::Headless,
+        );
+        let host = answer_set_capture(rx, Ok(()));
+        let args = (
+            true,
+            rc::CaptureOptions {
+                head_bytes: 1,
+                tail_bytes: 1,
+                fullscreen: rc::FullscreenMode::Marker,
+                unmarked: false,
+            },
+        )
+            .to_bytes();
+        let Some(Response::Returned(bytes)) = dispatch(&mut sc, rc::names::SET_CAPTURE, &args)
+        else {
+            panic!("set-capture not served")
+        };
+        assert_eq!(rc::SetCaptureResult::from_bytes(&bytes).unwrap(), Ok(()));
+        assert!(host.join().unwrap().is_some());
         let Some(Response::Returned(bytes)) = dispatch(&mut c, rc::names::RUN_INFO, &[]) else {
             panic!("run-info not served")
         };

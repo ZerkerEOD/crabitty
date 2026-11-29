@@ -497,11 +497,14 @@ pub struct CommandElevated {
     pub by: Option<String>,
 }
 
-/// One capture event of a command (API 1.3 `capture-guest`), queued in
-/// the process's command log ([`crate::events::CommandLog::push_capture`])
-/// in the order they happened. The host turns them into
-/// `on-capture-events` for plugins that hold `terminal.commands`. Output
-/// bytes are not among them yet.
+/// One capture event of a command (API 1.3 `capture-guest`). `Begin`,
+/// `Elevated` and `End` are queued in the process's command log
+/// ([`crate::events::CommandLog::push_capture`]) in the order they
+/// happened; the host turns them into `on-capture-events` for plugins that
+/// hold `terminal.commands`. The others carry output and come from a
+/// pane's capture ([`crate::capture::PaneCapture::take`]), for plugins
+/// that hold `terminal.capture` and asked for it. Output is program data:
+/// untrusted.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum CaptureEvent {
     /// A command started (its capture id is in `facts`).
@@ -510,6 +513,85 @@ pub enum CaptureEvent {
     Elevated(CommandElevated),
     /// It ended: finished, superseded or with its pane.
     End(Box<crate::instance::CommandRecord>),
+    /// Output bytes of a command or a slice, at most
+    /// [`crate::capture::MAX_DATA_BYTES`].
+    Data {
+        /// The command or slice.
+        capture: u64,
+        /// Its pane.
+        pane: PaneId,
+        /// Milliseconds since its output started.
+        ms: u32,
+        /// The bytes as the program wrote them.
+        bytes: Vec<u8>,
+    },
+    /// Bytes not kept between head and tail.
+    Cut {
+        /// The command or slice.
+        capture: u64,
+        /// Its pane.
+        pane: PaneId,
+        /// How many.
+        skipped: u64,
+        /// The colour state where what follows starts (at most
+        /// [`crate::capture::MAX_SGR_BYTES`]).
+        sgr: Vec<u8>,
+    },
+    /// A full-screen program ran and was kept as a marker.
+    Fullscreen {
+        /// The command or slice.
+        capture: u64,
+        /// Its pane.
+        pane: PaneId,
+        /// How long.
+        ms: u64,
+        /// How many bytes it wrote.
+        bytes: u64,
+    },
+    /// The pane's size changed.
+    Resize {
+        /// The command or slice.
+        capture: u64,
+        /// Its pane.
+        pane: PaneId,
+        /// Columns.
+        cols: u16,
+        /// Rows.
+        rows: u16,
+    },
+    /// A slice of a pane without shell integration opened.
+    Slice {
+        /// Its id (from the capture id counter).
+        capture: u64,
+        /// Its pane.
+        pane: PaneId,
+        /// When its output started.
+        started: std::time::SystemTime,
+        /// Columns.
+        cols: u16,
+        /// Rows.
+        rows: u16,
+    },
+    /// A slice closed.
+    SliceEnd {
+        /// Its id.
+        capture: u64,
+        /// Its pane.
+        pane: PaneId,
+        /// When.
+        finished: std::time::SystemTime,
+        /// Every byte of it, kept or not.
+        total: u64,
+    },
+    /// Output that could not be kept at all: a gap.
+    Lost {
+        /// The pane.
+        pane: PaneId,
+        /// The command or slice, when known.
+        capture: Option<u64>,
+        /// How many bytes.
+        bytes: u64,
+    },
 }
 
 /// A session as plugins see it (`sessions.session-info`).
@@ -1506,6 +1588,22 @@ pub trait PaneAccess: Send + Sync {
         false
     }
 
+    /// Starts (with a hub) or stops capture of command output for a pane
+    /// (API 1.3 `capture.set-capture`, plugins spec 26): the pane's reader
+    /// thread keeps its output in the pane's [`crate::capture::PaneCapture`],
+    /// which the host's pump drains. Attaching again to the same hub
+    /// returns the capture as it is. `None` when not supported, the pane
+    /// is gone, or it is not this host's to capture (a session window's
+    /// pane: the daemon captures it).
+    fn capture_output(
+        &self,
+        pane: PaneId,
+        hub: Option<&Arc<crate::capture::CaptureHub>>,
+    ) -> Option<Arc<crate::capture::PaneCapture>> {
+        let _ = (pane, hub);
+        None
+    }
+
     /// Starts (or with `None` stops) raw output recording for a pane the
     /// user switched recording on (the audit seam, spec 6.5 `recording`
     /// and 9.5): the pane's IO thread hands every chunk of program output,
@@ -1557,6 +1655,14 @@ pub trait PaneAccess: Send + Sync {
     fn rows_read(&self, plugin: &str, pane: PaneId, rows: &[String]) {
         let _ = (plugin, pane, rows);
     }
+}
+
+/// Told by panes' reader threads that captured output is ready
+/// (`crate::capture`); the plugin host's pump implements it. Must not
+/// block.
+pub trait CaptureSink: Send + Sync {
+    /// A pane has output or a closed segment for the pump.
+    fn ready(&self) {}
 }
 
 /// Raw output of a recorded pane (the audit seam). Every method has a

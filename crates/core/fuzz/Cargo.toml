@@ -62,3 +62,10 @@ path = "fuzz_targets/view_replay.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "capture_scan"
+path = "fuzz_targets/capture_scan.rs"
+test = false
+doc = false
+bench = false

@@ -31,6 +31,7 @@ pub mod bindings;
 pub mod bridge;
 pub mod calls_1_3;
 pub mod caps;
+pub mod capture;
 pub mod ctx;
 pub mod env;
 pub mod events;

@@ -86,6 +86,9 @@ impl TermState {
         let size = self.config.size;
         self.reset_primary_and_pins();
         self.alternate = None;
+        if self.active != Screen::Primary {
+            self.capture.screen(false);
+        }
         self.active = Screen::Primary;
         self.cursor = super::state::Cursor::default();
         self.saved = [None, None];

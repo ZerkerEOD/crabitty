@@ -233,9 +233,35 @@ impl Parser {
     /// Consumes `bytes`, calling `performer` for every action. Accepts any
     /// input, split anywhere; never panics.
     pub fn advance<P: Perform>(&mut self, performer: &mut P, bytes: &[u8]) {
+        self.advance_impl::<P, false>(performer, bytes);
+    }
+
+    /// [`Parser::advance`] that also tells the performer, before each step,
+    /// where it is ([`Perform::track`]): for an output capture, which needs
+    /// the offsets of some dispatches. The same actions as `advance`.
+    pub fn advance_tracked<P: Perform>(&mut self, performer: &mut P, bytes: &[u8]) {
+        self.advance_impl::<P, true>(performer, bytes);
+    }
+
+    #[inline(always)]
+    fn advance_impl<P: Perform, const TRACK: bool>(&mut self, performer: &mut P, bytes: &[u8]) {
         self.unsync_tail();
         let mut rest = bytes;
+        let mut ground = usize::MAX;
         while let Some((&b, after)) = rest.split_first() {
+            if TRACK {
+                // A step that begins in ground dispatches nothing the
+                // tracker records (it can only begin a sequence): it only
+                // moves the ground offset. Every other step is told.
+                let at = bytes.len() - rest.len();
+                if self.state == State::Ground {
+                    if self.utf8.need == 0 {
+                        ground = at;
+                    }
+                } else {
+                    performer.track(at + 1, ground);
+                }
+            }
             if self.utf8.need == 0 {
                 if b < 0x80 {
                     rest = self.ascii_fast(performer, b, rest, after);
@@ -257,6 +283,14 @@ impl Parser {
             }
             self.byte(performer, b);
             rest = after;
+        }
+        if TRACK {
+            // The last ground offset of the call, also when its last step
+            // began in ground.
+            if self.state == State::Ground && self.utf8.need == 0 {
+                ground = bytes.len();
+            }
+            performer.track(bytes.len(), ground);
         }
         self.sync_tail();
     }

@@ -254,6 +254,14 @@ impl PaneAccess for DaemonPanes {
             None => false,
         }
     }
+
+    fn capture_output(
+        &self,
+        pane: CorePane,
+        hub: Option<&Arc<crabitty_core::capture::CaptureHub>>,
+    ) -> Option<Arc<crabitty_core::capture::PaneCapture>> {
+        self.handle(pane)?.pane().set_capture_output(pane, hub)
+    }
 }
 
 // ------------------------------------------------------------- the plugin host's clients

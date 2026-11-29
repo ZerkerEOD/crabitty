@@ -11,8 +11,9 @@
 //!   [`BATCH_ROWS`](crate::search::BATCH_ROWS) rows and
 //!   [`BATCH_CELLS`](crate::search::BATCH_CELLS) cells per hold), at most
 //!   [`MAX_READ_ROWS`] rows and [`MAX_READ_BYTES`] per call.
-//! - [`PaneAccess::subscribe_output`] and [`PaneAccess::record_output`]
-//!   switch the pane's IO-thread taps (`crate::tap`).
+//! - [`PaneAccess::subscribe_output`], [`PaneAccess::record_output`] and
+//!   [`PaneAccess::capture_output`] switch the pane's IO-thread taps
+//!   (`crate::tap`); capture refuses a session window's panes.
 //!
 //! Every text a plugin receives here is program output: untrusted, passed
 //! as data.
@@ -565,6 +566,21 @@ impl PaneAccess for PaneRegistry {
             }
             None => false,
         }
+    }
+
+    fn capture_output(
+        &self,
+        pane: PaneId,
+        hub: Option<&Arc<crate::capture::CaptureHub>>,
+    ) -> Option<Arc<crate::capture::PaneCapture>> {
+        let h = self.handle(pane)?;
+        // A session window's panes are the daemon's to capture (ADR 0130).
+        let hub = hub.filter(|_| !self.is_session_pane(pane));
+        let mut t = h
+            .terminal
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        h.tap.set_capture(pane, hub, &mut t)
     }
 
     fn sessions(&self) -> Vec<SessionSnapshot> {

@@ -477,11 +477,23 @@ pub(crate) fn deliver_ext(shared: &PluginShared, inst: &mut dyn Guest) -> Result
     // holds at most 1 MiB); what the queue dropped is a `commands` loss.
     let capture_lost = if let Some(batch) = lock(&ext.capture).take_batch() {
         if !batch.events.is_empty() {
-            shared
-                .env
-                .services
-                .capability_log
-                .record(&shared.id, "terminal.commands", "capture");
+            let (commands, bytes) = batch.events.iter().fold((false, false), |(c, b), e| {
+                let cmd = matches!(
+                    e,
+                    rc::CaptureEvent::Begin(_)
+                        | rc::CaptureEvent::End(_)
+                        | rc::CaptureEvent::Elevated(_)
+                );
+                (c || cmd, b || !cmd)
+            });
+            let log = &shared.env.services.capability_log;
+            if commands {
+                log.record(&shared.id, "terminal.commands", "capture");
+            }
+            // One line per batch that carries output (plugins spec 26.5).
+            if bytes {
+                log.record(&shared.id, "terminal.capture", "");
+            }
             if !inst.on_capture_events(&batch.events)? {
                 ext.no_capture_export.store(true, Ordering::Release);
                 lock(&ext.capture).clear();
