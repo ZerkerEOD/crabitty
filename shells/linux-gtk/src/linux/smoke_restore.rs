@@ -58,7 +58,7 @@ use crabitty_config::ActionRef;
 use crabitty_core::layout::{Axis, Node, PaneId};
 use crabitty_core::window_registry::{Desktop, Document, WindowKind, WindowRecord, decode, store};
 use crabitty_core::window_restore::{
-    OFFER_LATER, OFFER_NEVER, OFFER_NEVER_CRASH, OFFER_NEVER_QUIT, OFFER_RESTORE,
+    OFFER_DISCARD, OFFER_LATER, OFFER_NEVER, OFFER_NEVER_CRASH, OFFER_NEVER_QUIT, OFFER_RESTORE,
 };
 use crabitty_core::{CloseChoice, LaunchOptions};
 use gtk4::prelude::*;
@@ -1506,11 +1506,17 @@ impl Run {
         );
         let label = match answer.as_str() {
             "restore" => OFFER_RESTORE,
-            // The third button says which key it turns off.
-            "never" => [OFFER_NEVER_CRASH, OFFER_NEVER_QUIT, OFFER_NEVER]
-                .into_iter()
-                .find(|l| find_button(&offer, l).is_some())
-                .unwrap_or(OFFER_NEVER),
+            // The third button says which key it turns off, or that it
+            // turns none off.
+            "never" => [
+                OFFER_NEVER_CRASH,
+                OFFER_NEVER_QUIT,
+                OFFER_NEVER,
+                OFFER_DISCARD,
+            ]
+            .into_iter()
+            .find(|l| find_button(&offer, l).is_some())
+            .unwrap_or(OFFER_NEVER),
             _ => OFFER_LATER,
         };
         let button = find_button(&offer, label);
@@ -1528,8 +1534,10 @@ impl Run {
                 let gone = wait(patient(10), || others(&self.app, &self.places).0 == 0).await;
                 self.say("records_gone", gone);
                 // The file was written; the running configuration follows
-                // when the file is read again.
-                wait(patient(10), || self.setting() != before).await;
+                // when the file is read again. Discarding writes nothing.
+                if label != OFFER_DISCARD {
+                    wait(patient(10), || self.setting() != before).await;
+                }
                 self.after_answer();
             }
             _ => {
