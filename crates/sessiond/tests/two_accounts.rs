@@ -8,8 +8,10 @@
 //! container in which it runs as root: the job script
 //! (`scripts/two-accounts.sh`) makes the accounts, builds as the owner and
 //! runs this binary. As root, the binary starts the daemon as the owner and
-//! every client as a guest with `setpriv`; it never runs a product program
-//! as root. The shared socket is under the container's real `/tmp`.
+//! every client as a guest with `setpriv`. Its last part is root's own: the
+//! command-line client run as root, and this binary reaching the owner's
+//! sessions as root. The shared socket is under the container's real
+//! `/tmp`.
 //!
 //! What runs as a guest is either the command-line client or this same
 //! binary again, as the guest, with `<ENV_PREFIX>_TEST_ACCOUNTS_STEP`
@@ -24,7 +26,11 @@
 //! the admin operations and new sessions; taking the access away, and
 //! lowering it, disconnect within a second; twenty guest connections that
 //! never say hello do not keep the owner out; the rosters name each other;
-//! the access log holds what happened and verifies.
+//! root lists every account's sessions, attaches to the owner's as a guest
+//! named root and types, is shown to the owner and refused what is the
+//! owner's alone, while a third account is still refused on the private
+//! socket and root on the shared one; the access log holds what happened
+//! and verifies.
 
 // Sharing with other accounts is built on Linux only.
 #![cfg(target_os = "linux")]
@@ -37,7 +43,9 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use crabitty_core::session::{RosterWho, SessionLink as _, SessionUpdate};
-use crabitty_session_client::{AttachKind, AttachRequest, ClientError, Connection, HelloOptions};
+use crabitty_session_client::{
+    AttachKind, AttachRequest, ClientError, Connection, HelloOptions, Timing,
+};
 use crabitty_session_proto::intent::{Axis, Intent, IntentOutcome, Launch, SizePolicy};
 use crabitty_session_proto::msg::{ClientKind, ControlMsg, ErrorCode, Role, SessionTarget};
 use crabitty_sessiond::testing::{attach_params, built_binary, skip};
@@ -206,6 +214,24 @@ impl Run {
             .current_dir(&a.home)
             .stdin(Stdio::null());
         c
+    }
+
+    /// The command-line client as root (this process), with root's own
+    /// folders and nothing else of this process's environment.
+    fn root_cli(&self, args: &[&str]) -> Output {
+        Command::new(&self.cli)
+            .args(args)
+            .env_clear()
+            .envs([
+                ("HOME", "/root"),
+                ("USER", "root"),
+                ("LOGNAME", "root"),
+                ("PATH", "/usr/local/bin:/usr/bin:/bin"),
+            ])
+            .current_dir("/")
+            .stdin(Stdio::null())
+            .output()
+            .expect("the command-line client runs as root")
     }
 
     /// The command-line client as `a`.
@@ -461,6 +487,111 @@ fn sharing_between_real_accounts() {
         let _ = h.wait();
     }
 
+    // 12. Root. It lists every account's sessions, the owner's among them;
+    // nobody else may ask for that.
+    let out = r.root_cli(&["ls", "--users"]);
+    assert!(ok(&out), "{}", text(&out));
+    let listed = text(&out);
+    assert!(
+        listed
+            .lines()
+            .any(|l| l.starts_with(&format!("{} ", o.name)) && l.contains(" work ")),
+        "{listed}"
+    );
+    assert!(!listed.contains("does not admit root"), "{listed}");
+    let out = r.root_cli(&["ls", "--users", "--json"]);
+    assert!(ok(&out), "{}", text(&out));
+    assert!(
+        text(&out).contains(&format!("\"uid\":{},\"state\":\"answered\"", o.uid)),
+        "{}",
+        text(&out)
+    );
+    let out = r.cli(g1, &["ls", "--users"]);
+    assert_eq!(out.status.code(), Some(1), "{}", text(&out));
+    assert!(text(&out).contains("only as root"), "{}", text(&out));
+    // It reaches the owner's private socket as a guest named root: no
+    // admin, read-write, refused what is the owner's alone; it types, and
+    // what it typed runs as the owner.
+    let dialer = crabitty_session_client::guest::GuestDialer::new(
+        &o.name,
+        crabitty_session_transport::share::base(),
+        &crabitty_config::sharing::Lookup::system(),
+    )
+    .expect("root's dialer");
+    assert!(dialer.as_root());
+    let mut c = crabitty_session_client::guest::connect(
+        Arc::new(dialer),
+        HelloOptions::new(ClientKind::Test, "0.0.0"),
+        Timing::default(),
+    )
+    .expect("root's hello");
+    assert!(!c.server().admin);
+    assert_eq!(c.server().role_ceiling, Role::ReadWrite);
+    assert_eq!(
+        c.server().features & crabitty_session_proto::features::IMAGES,
+        0,
+        "root offered no images"
+    );
+    admin_refused(&mut c);
+    let (code, _) = refused(
+        &mut c,
+        ControlMsg::NewSession {
+            name: Some("roots".into()),
+            launch: Launch::default(),
+            size: None,
+            attach: None,
+        },
+    );
+    assert_eq!(code, ErrorCode::Forbidden);
+    let (root_link, pane) = attach_work(c);
+    let marker = PathBuf::from(format!("/tmp/two-accounts-root-{}", o.uid));
+    root_link
+        .input_sink(pane)
+        .expect("root's input sink")
+        .send(format!("touch {}\r", marker.display()).into_bytes());
+    let until = Instant::now() + T;
+    while !marker.exists() {
+        assert!(Instant::now() < until, "what root typed did not run");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    {
+        use std::os::unix::fs::MetadataExt as _;
+        assert_eq!(
+            std::fs::metadata(&marker).expect("marker").uid(),
+            o.uid,
+            "it ran as the owner"
+        );
+    }
+    // The owner sees root: in the roster, and in `access ls`.
+    let mut owner = r.step(o, "roster");
+    let seen = wait_line(&mut owner, "done");
+    assert_eq!(seen.get("account").map(String::as_str), Some("root"));
+    let _ = owner.wait();
+    let out = r.cli(o, &["access", "ls"]);
+    assert!(ok(&out), "{}", text(&out));
+    assert!(
+        text(&out).contains("root is attached to: work."),
+        "{}",
+        text(&out)
+    );
+    // A third account is still refused on the private socket.
+    let mut s = r.step(g2, "private");
+    wait_line(&mut s, "refused");
+    assert!(s.wait().expect("step").success());
+    // Root is still dropped unread on the shared socket (open: the list
+    // admits two accounts).
+    assert!(share_dir.join("s").exists(), "the shared socket");
+    if let Ok(t) = crabitty_session_transport::share::connect_shared(
+        &crabitty_session_transport::share::base(),
+        o.uid,
+    ) {
+        assert!(
+            Connection::open(t, HelloOptions::new(ClientKind::Test, "0.0.0")).is_err(),
+            "root had a hello on the shared socket"
+        );
+    }
+    root_link.detach();
+
     // 11. The log holds the run, and verifies.
     let out = r.cli(o, &["kill-server", "-y"]);
     assert!(ok(&out), "{}", text(&out));
@@ -487,6 +618,15 @@ fn sharing_between_real_accounts() {
     assert!(guest_line("detach"), "no detach of the guest");
     assert!(log.contains(&format!("{}: removed from the list", g1.name)));
     assert!(log.contains(&format!("{}: role lowered", g1.name)));
+    let root_line = |action: &str, detail: &str| {
+        log.lines().any(|l| {
+            l.contains(&format!("\"action\":\"{action}\""))
+                && l.contains("\"uid\":0")
+                && l.contains(&format!("\"detail\":\"{detail}\""))
+        })
+    };
+    assert!(root_line("attach", "root"), "no attach of root");
+    assert!(root_line("detach", "root: left"), "no detach of root");
 }
 
 /// Item 7: a paired read-write device cannot do what takes an admin. No second
@@ -852,6 +992,26 @@ fn guest_step() {
                 }
                 assert!(Instant::now() < until, "no other account in the roster");
                 std::thread::sleep(Duration::from_millis(10));
+            }
+        }
+        // Another account at the owner's private socket: closed before a
+        // hello, whatever root may do there.
+        "private" => {
+            let path = PathBuf::from(format!("/run/{}-two-accounts", crabitty_brand::DIR_NAME))
+                .join(owner.to_string())
+                .join(crabitty_brand::DIR_NAME)
+                .join("sessiond.sock");
+            match std::os::unix::net::UnixStream::connect(&path) {
+                Err(_) => say("refused", "connect"),
+                Ok(st) => {
+                    let peer = crabitty_session_transport::PeerInfo::root_guest(None);
+                    let t = crabitty_session_transport::share::guest_transport(st, peer);
+                    assert!(
+                        Connection::open(t, HelloOptions::new(ClientKind::Test, "0.0.0")).is_err(),
+                        "a third account had a hello on the private socket"
+                    );
+                    say("refused", "hello");
+                }
             }
         }
         // Ten connections that never say hello.
