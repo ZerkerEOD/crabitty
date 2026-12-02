@@ -2295,9 +2295,10 @@ mod guest_tests {
     }
 
     /// The guest path's own hello, as the server reads it: a connection to
-    /// another account's sessions never offers the control calls.
+    /// another account's sessions never offers the control calls, images or
+    /// anything else outside what a guest is offered.
     #[test]
-    fn a_guest_connection_never_offers_the_control_calls() {
+    fn a_guest_connection_never_offers_the_control_calls_or_images() {
         use crabitty_session_proto::msg::ControlMsg;
         use crabitty_session_proto::{Decoder, Limits, Message, features};
         let dir = private();
@@ -2340,7 +2341,9 @@ mod guest_tests {
             panic!("the first message was not a hello")
         };
         assert_eq!(offered & features::CONTROL, 0);
-        assert_ne!(offered & features::SHARE, 0, "the hello is the guest's");
+        assert_eq!(offered & features::IMAGES, 0);
+        assert_eq!(offered & !crabitty_session_client::FOREIGN_OFFER, 0);
+        assert_ne!(offered & features::OVERVIEW, 0, "the hello is the guest's");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -456,7 +456,8 @@ impl crabitty_session_client::Dialer for GuestQueue {
 }
 
 /// session-sharing: a link through a guest's dialer says whose session it
-/// is, keeps saying so across a reconnect (through the same dialer), its
+/// is, keeps saying so across a reconnect (through the same dialer, which
+/// offers that service less than one's own), its
 /// mirrors never touch the clipboard, and once the owner ends the access
 /// (`Bye{Kicked}`) it closes without dialling again.
 #[test]
@@ -479,10 +480,21 @@ fn a_guest_link_names_its_owner_and_does_not_come_back_after_a_kick() {
     wait_for(&link, &mut seen, T, |u| {
         matches!(u, SessionUpdate::Layout(_))
     });
-    // Lost: the same dialer again.
+    // Lost: the same dialer again, offering another account's service
+    // only the guest features without images (set when the dialer was).
     let mut d2 = next_daemon(&queue);
     d.close();
-    d2.accept(0);
+    let ControlMsg::ClientHello {
+        features: offered,
+        resume,
+        ..
+    } = d2.accept(0)
+    else {
+        unreachable!()
+    };
+    assert!(resume);
+    assert_eq!(offered & !crabitty_session_client::FOREIGN_OFFER, 0);
+    assert_eq!(offered & crabitty_session_proto::features::IMAGES, 0);
     d2.expect_attach();
     d2.attached(doc(3, 2), true);
     wait_for(&link, &mut seen, T, |u| {
