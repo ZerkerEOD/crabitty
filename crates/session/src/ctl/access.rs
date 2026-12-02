@@ -10,7 +10,8 @@
 //!   names from it. It never widens: removing the last name removes the
 //!   entry.
 //! - `ls [--json]`: the list, where it comes from, and the state of each
-//!   entry.
+//!   entry; and root, which no list holds, while it is connected (`root`
+//!   in the JSON: `null`, or its connections and attachments).
 //!
 //! The commands edit a config file with the lossless editor, as `sync
 //! enable` does: `local.toml` when it holds the list, else the user file
