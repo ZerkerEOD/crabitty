@@ -570,7 +570,7 @@ pub fn parse_args(args: impl IntoIterator<Item = OsString>) -> Result<Invocation
             }
             "--session-of" => {
                 let v = utf8(value(s)?, s)?;
-                if let Some(e) = crabitty_config::sharing::account_error(&v) {
+                if let Some(e) = crabitty_config::sharing::guest_account_error(&v) {
                     return Err(ArgsError(format!("{s} {v:?}: {e}")));
                 }
                 opts.session.get_or_insert_default().of = Some(v);
@@ -1161,10 +1161,11 @@ impl Words<'_> {
         Ok(Some(h))
     }
 
-    /// The value of `--of`: an account name or `#N` (never digits alone).
+    /// The value of `--of`: an account name or `#N` (never digits alone,
+    /// never root).
     fn owner(&mut self) -> Result<String, ArgsError> {
         let o = self.value("--of")?;
-        if let Some(e) = crabitty_config::sharing::account_error(&o) {
+        if let Some(e) = crabitty_config::sharing::guest_account_error(&o) {
             return Err(ArgsError(format!("{} --of {o:?}: {e}", self.cmd)));
         }
         Ok(o)
@@ -2650,6 +2651,36 @@ mod session_tests {
                 parse_args(["--session", "--session-of", bad].map(OsString::from)).is_err(),
                 "{bad:?}"
             );
+        }
+        // Root is refused with the client's sentence, not the list's.
+        for root in ["root", "#0"] {
+            let e = parse_args(["--session", "--session-of", root].map(OsString::from))
+                .unwrap_err()
+                .0;
+            assert!(
+                e.ends_with(crabitty_config::sharing::ROOT_GUEST_REFUSED),
+                "{e}"
+            );
+        }
+    }
+
+    /// `--of root` and `--of '#0'`: refused when the words are read, with
+    /// the sentence for the side that asks.
+    #[test]
+    fn of_root_is_refused_with_the_clients_sentence() {
+        for root in ["root", "#0"] {
+            for cmd in [
+                &["ls", "--of", root][..],
+                &["attach", "--of", root],
+                &["capture", "--of", root],
+            ] {
+                let e = parse(cmd).unwrap_err().0;
+                assert!(
+                    e.ends_with(crabitty_config::sharing::ROOT_GUEST_REFUSED),
+                    "{cmd:?}: {e}"
+                );
+                assert!(!e.contains("cannot be listed"), "{cmd:?}: {e}");
+            }
         }
     }
 
