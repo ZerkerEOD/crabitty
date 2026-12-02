@@ -10,10 +10,13 @@
 //! the hand-over channel (descriptor 3, `crabitty_pty::handover`) is
 //! claimed next, before anything opens a file. Then inherited descriptors
 //! above 2 (the channel excepted) are closed (Unix), then the options are
-//! read and the daemon runs: `crabitty_sessiond::upgrade::run_daemon`
-//! (root refusal, hardening, the endpoint bound before any other side
-//! effect, and the daemon itself, able to hand over on Linux) or, taking
-//! over, `crabitty_sessiond::upgrade::run_take_over`.
+//! read, the uid rule and a root service's checks run (their refusal is
+//! the last line a starting client reads), a detached daemon's standard
+//! streams go to `/dev/null`, and the daemon runs:
+//! `crabitty_sessiond::upgrade::run_daemon` (the same checks, hardening,
+//! the endpoint bound before any other side effect, and the daemon
+//! itself, able to hand over on Linux) or, taking over,
+//! `crabitty_sessiond::upgrade::run_take_over`.
 //!
 //! `daemon --upgrade` asks the running daemon to hand over to a new one
 //! (spec 4.4) and prints the outcome.
@@ -183,7 +186,7 @@ impl Steps for Real {
         // The refusals a starting client must be able to show (the uid
         // rule, a root service's checks) come before the streams go: a
         // client that started this daemon reads its standard error until
-        // the socket answers (remote-sessions spec 34.4).
+        // the socket answers.
         crabitty_sessiond::hardening::check_uids()?;
         crabitty_sessiond::root::preflight(&o)?;
         if !o.foreground {
@@ -197,8 +200,8 @@ impl Steps for Real {
     }
 }
 
-/// A detached daemon's standard output and error go to `/dev/null` (spec
-/// 4.3), before it binds: nothing it writes later meets the pipe of the
+/// A detached daemon's standard output and error go to `/dev/null`,
+/// before it binds: nothing it writes later meets the pipe of the
 /// client that started it, which closes once the socket answers. Best
 /// effort: a failure leaves the streams as they were.
 fn quiet_standard_streams() {

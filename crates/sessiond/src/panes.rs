@@ -641,7 +641,7 @@ pub fn cap_images(e: &mut crabitty_vt_core::Config, budget: u64) {
 }
 
 /// What a root service puts in its new panes instead of the inherited
-/// values (remote-sessions spec 34.6): `HOME`, `USER`, `LOGNAME` and
+/// values: `HOME`, `USER`, `LOGNAME` and
 /// `SHELL` from the account database, and the shell-integration scripts
 /// under root's own folders.
 #[derive(Clone, Debug, PartialEq, Eq)]

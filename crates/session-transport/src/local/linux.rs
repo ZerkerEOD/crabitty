@@ -506,8 +506,8 @@ fn said_line(buf: &[u8]) -> Option<String> {
     (!clean.is_empty()).then_some(clean)
 }
 
-/// Whether a root client starts root's user unit instead of spawning
-/// (remote-sessions spec 4.2 item 1, for root): the endpoint is the one
+/// Whether a root client starts root's user unit instead of spawning:
+/// the endpoint is the one
 /// under `/run/user/0`, root's user manager is there, and the unit file is
 /// in one of root's user unit folders (from `home`, root's home in the
 /// account database, never from `XDG_*`).

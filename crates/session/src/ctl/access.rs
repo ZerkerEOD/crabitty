@@ -624,7 +624,7 @@ fn allow(
     sessions: &[String],
     yes: bool,
 ) -> u8 {
-    // Root's own sessions are never shared (remote-sessions spec 34.5).
+    // Root's own sessions are never shared.
     if own_uid == 0 {
         return fail(con, exit_code::FAILURE, ROOT_OWNER_REFUSED);
     }

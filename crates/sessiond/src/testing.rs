@@ -191,9 +191,8 @@ pub struct TestOptions {
     pub share_base: Option<PathBuf>,
     /// How the sharing list's names are resolved with `share_base`.
     pub share_resolver: Option<crate::sharing::Resolver>,
-    /// The actor's run-time rules of a root service (remote-sessions spec
-    /// 34.5: tmux adoption and relay requests refused), without being
-    /// root. Nothing else of a root service changes.
+    /// The actor's run-time rules of a root service (tmux adoption and
+    /// relay requests refused), without being root. Nothing else of a root service changes.
     pub as_root: bool,
 }
 

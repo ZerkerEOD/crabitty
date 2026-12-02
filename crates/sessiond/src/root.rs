@@ -1,5 +1,4 @@
-//! A background session service that runs as root (remote-sessions spec
-//! 34).
+//! A background session service that runs as root.
 //!
 //! Root may run sessions of its own. What changes then:
 //!

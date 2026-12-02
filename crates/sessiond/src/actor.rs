@@ -196,7 +196,7 @@ pub struct ActorConfig {
     /// The daemon's own account name, as the clients of a session see it
     /// in the list of who is attached (sanitised, at most 64 bytes).
     pub owner: String,
-    /// The service runs as root (remote-sessions spec 34): tmux adoption
+    /// The service runs as root: tmux adoption
     /// and relay requests are refused.
     pub root: bool,
 }
@@ -1944,8 +1944,8 @@ impl Actor {
             self.admin_refused(c, "tmux adopt");
             return;
         }
-        // A root service adopts no tmux session (remote-sessions spec
-        // 34.5; `[tmux] adopt` is refused at configuration time).
+        // A root service adopts no tmux session (`[tmux] adopt` is
+        // refused at configuration time).
         if self.cfg.root {
             if let Some(c) = conn {
                 self.error(
@@ -3942,7 +3942,7 @@ pub fn start(
 
 /// The daemon's start-up and life (spec 4.2, 4.3), after the session
 /// executable's `setsid` under `--detach`: the uid rule and, as root, the
-/// checks of `root::preflight` (spec 34); process hardening;
+/// checks of `root::preflight`; process hardening;
 /// bind the endpoint **before any other side effect** (the losing daemon
 /// of a start race touches nothing, 4.2 item 4); then the directory
 /// checks, the configuration, the key store (its active backend and
@@ -4095,7 +4095,7 @@ pub fn run_daemon(o: crate::DaemonOptions) -> Result<(), crate::DaemonError> {
     }
 }
 
-/// As root (spec 34.5): the refused features stop the start (the
+/// As root: the refused features stop the start (the
 /// preflight saw the same files; this is the configuration actually
 /// used), and plugins are off. Not root: nothing changes.
 pub fn root_config(
@@ -4298,7 +4298,7 @@ pub fn watch_config(
     let root = crate::root::is_root();
     let on_event = Box::new(move |ev: crabitty_config::ReloadEvent| match ev {
         crabitty_config::ReloadEvent::Applied { config, .. } => {
-            // As root (spec 34.5) a reload that turns on a refused feature
+            // As root a reload that turns on a refused feature
             // is not applied; otherwise plugins stay off.
             let config = if root {
                 let no =
@@ -4411,7 +4411,7 @@ pub fn share_port(
     #[cfg(target_os = "linux")]
     {
         let _ = config;
-        // Root's sessions are never shared (spec 34.5).
+        // Root's sessions are never shared.
         if crate::root::is_root() {
             return None;
         }
@@ -4607,8 +4607,8 @@ pub fn daemon_ports(
     }
     let mut events_config = config.clone();
     events_config.notify = managed.effective();
-    // A root service never starts the desktop-notification program (spec
-    // 34.5): with no client attached such a notification is dropped.
+    // A root service never starts the desktop-notification program: with
+    // no client attached such a notification is dropped.
     let helper = if crate::root::is_root() { None } else { helper };
     let mut events_cfg =
         crate::events::EventsConfig::new(sessiond_dir, host.clone(), &events_config, helper);
@@ -5144,7 +5144,7 @@ pub fn conn_server(
 pub fn open_key_store(state: &std::path::Path) -> crabitty_crypto::KeychainStore {
     // As root the store has no Secret Service member (the plugin tool
     // would talk to whichever session bus the environment names); the
-    // checked state folder holds root's secrets (spec 34.5).
+    // checked state folder holds root's secrets.
     let tool = std::env::current_exe()
         .ok()
         .and_then(|e| Some(e.parent()?.join(crabitty_brand::PLUGIN_TOOL_BINARY_NAME)))

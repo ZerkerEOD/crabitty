@@ -104,7 +104,7 @@ impl Actor {
     /// first of a run of refusals of one peer is logged with its identity.
     /// At most [`RELAY_WORKERS`] admin requests are answered at once.
     pub(super) fn relay_request(&mut self, conn: ConnId, m: ControlMsg) {
-        // A root service reports to no relay (remote-sessions spec 34.5):
+        // A root service reports to no relay:
         // only the status, which changes nothing, is answered.
         if self.cfg.root && !matches!(m, ControlMsg::RelayStatus) {
             self.error(

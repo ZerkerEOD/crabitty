@@ -28,7 +28,7 @@ pub mod hardening;
 pub mod intents;
 pub mod limits;
 pub mod panes;
-// A service that runs as root (remote-sessions spec 34).
+// A service that runs as root.
 pub mod root;
 pub mod sessions;
 pub mod sizing;
