@@ -11,8 +11,9 @@ use std::path::PathBuf;
 use std::rc::Rc;
 
 use crabitty_config::Config;
-use crabitty_core::window_registry::Document;
+use crabitty_core::kept_text::Prefetch;
 use crabitty_core::window_registry::store::Orphan;
+use crabitty_core::window_registry::{Document, WindowRecord};
 
 use super::app::App;
 
@@ -55,9 +56,23 @@ pub(crate) fn config_reloaded(app: &Rc<App>, config: &Config) {
     }
 }
 
+/// Starts reading the kept text of `windows`, the windows a restore of
+/// `orphans` opens, on worker threads. Nothing when the setting is off.
+pub(crate) fn read_ahead(
+    app: &App,
+    orphans: &[Orphan],
+    windows: &[WindowRecord],
+) -> Option<Prefetch> {
+    let (Some(dir), Some(config)) = (state_dir(), app.config_in_force()) else {
+        return None;
+    };
+    let docs: Vec<&Document> = orphans.iter().map(Orphan::document).collect();
+    Prefetch::start(config.restore.persist_scrollback, &dir, &docs, windows)
+}
+
 /// A restore of `orphans` begins: their windows' panes may show their
-/// kept text.
-pub(crate) fn restoring(app: &App, orphans: &[Orphan]) {
+/// kept text, read ahead in `text` when it was started.
+pub(crate) fn restoring(app: &App, orphans: &[Orphan], text: Option<Prefetch>) {
     let (Some(dir), Some(config)) = (state_dir(), app.config_in_force()) else {
         return;
     };
@@ -66,6 +81,7 @@ pub(crate) fn restoring(app: &App, orphans: &[Orphan]) {
         config.restore.persist_scrollback,
         &dir,
         &docs,
+        text,
     );
 }
 

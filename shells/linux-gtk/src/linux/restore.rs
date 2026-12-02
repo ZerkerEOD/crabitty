@@ -23,10 +23,13 @@ use crabitty_config::Config;
 use crabitty_config::edit::Edit;
 use crabitty_config::model::RestorePlacement;
 use crabitty_core::instance::WindowRequest;
+use crabitty_core::kept_text::Prefetch;
 use crabitty_core::launch::SessionWindow;
 use crabitty_core::session::SessionInfo;
 use crabitty_core::window_registry::store::Orphan;
-use crabitty_core::window_registry::{Recorder, Recording, WindowKind, WindowRecord, WindowState};
+use crabitty_core::window_registry::{
+    Document, Recorder, Recording, WindowKind, WindowRecord, WindowState,
+};
 use crabitty_core::window_restore::{
     self as plan, AtStart, Note, Policy, Question, Reading, Run, Step,
 };
@@ -75,6 +78,8 @@ pub(crate) struct Start {
     /// Records were left to ask about when the restore that began is
     /// over.
     offer_after: bool,
+    /// The kept text of the restore that began, read ahead.
+    text: Option<Prefetch>,
     /// The first window is built from this record instead of starting
     /// the program a start would.
     pub(crate) first: Option<WindowRecord>,
@@ -89,6 +94,7 @@ impl Start {
             after: After::Record,
             begun: None,
             offer_after: false,
+            text: None,
             first: None,
         }
     }
@@ -112,6 +118,7 @@ impl Start {
             after: After::Record,
             begun: None,
             offer_after: false,
+            text: None,
             first: None,
         };
         if start.inert {
@@ -177,6 +184,15 @@ impl Start {
         }
         self.offer_after = found.question.any();
         let (mut windows, orphans) = found.into_parts();
+        // The kept text of every window, the first included, is read on
+        // worker threads from now on, while the toolkit starts.
+        let docs: Vec<&Document> = orphans.iter().map(Orphan::document).collect();
+        self.text = Prefetch::start(
+            config.restore.persist_scrollback,
+            &dir,
+            &docs,
+            &windows.windows,
+        );
         self.first = windows.take_first_plain();
         self.begun = Some((Run::new(windows, config.sessiond.resurrect), orphans));
         self.after = After::Continue;
@@ -338,6 +354,7 @@ pub(crate) fn started(
     st.on.set(!start.inert);
     st.policy.set(start.policy);
     st.after.set(start.after);
+    let text = start.text;
     let (mut run, orphans) = start.begun?;
     // The window built here counts when a record fills it.
     super::placement::run_begins(app, run.left() + usize::from(record.is_some()) > 1);
@@ -349,7 +366,7 @@ pub(crate) fn started(
         sessions: None,
         then_offer: start.offer_after,
     };
-    super::kept_text::restoring(app, &running.orphans);
+    super::kept_text::restoring(app, &running.orphans, text);
     let mut other = None;
     match record {
         // Only session windows come back: the window a start opens is
@@ -750,7 +767,10 @@ fn begin(app: &Rc<App>, spare: Option<&Rc<Shell>>, reading: Reading) -> bool {
     // leaves the old records and nothing else.
     record_off(app);
     let (windows, orphans) = found.into_parts();
-    super::kept_text::restoring(app, &orphans);
+    // Every window's kept text is read on worker threads at once, so that
+    // the windows after the first find theirs ready.
+    let text = super::kept_text::read_ahead(app, &orphans, &windows.windows);
+    super::kept_text::restoring(app, &orphans, text);
     let run = Run::new(windows, config.sessiond.resurrect);
     super::placement::run_begins(app, run.left() > 1);
     *st.run.borrow_mut() = Some(Running {
