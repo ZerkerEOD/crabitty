@@ -98,6 +98,8 @@ pub struct Compositor {
     theme: Theme,
     images: OuterImages,
     clear_images: bool,
+    /// The session is another account's: no `OSC 8` link is drawn.
+    foreign: bool,
 }
 
 impl Compositor {
@@ -108,6 +110,13 @@ impl Compositor {
             theme,
             ..Self::default()
         }
+    }
+
+    /// Whether the session drawn is another account's. Its links are not
+    /// passed to the outer terminal: a link's text need not be its target,
+    /// and the target would open as this account.
+    pub fn set_foreign(&mut self, foreign: bool) {
+        self.foreign = foreign;
     }
 
     /// Sets the theme; the next frame redraws what changes.
@@ -392,7 +401,7 @@ impl Compositor {
                 } else {
                     None
                 };
-                let link = if caps.hyperlinks {
+                let link = if caps.hyperlinks && !self.foreign {
                     cr.hyperlink()
                         .and_then(|id| term.hyperlink_by_id(id))
                         .and_then(|h| sanitize_uri(h.uri(), LINK_SCHEMES))
