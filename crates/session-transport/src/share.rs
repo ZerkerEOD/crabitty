@@ -96,7 +96,8 @@ impl std::error::Error for ShareError {}
 
 #[cfg(target_os = "linux")]
 pub use linux::{
-    ShareStopper, SharedSocket, connect_shared, connect_shared_with, guest_transport, peer_cred,
+    ShareStopper, SharedSocket, connect_account, connect_account_with, connect_shared,
+    connect_shared_with, guest_transport, peer_cred,
 };
 
 #[cfg(target_os = "linux")]
@@ -104,7 +105,8 @@ mod linux {
     use std::fs::{self, File, OpenOptions};
     use std::io;
     use std::os::unix::fs::{
-        DirBuilderExt as _, MetadataExt as _, OpenOptionsExt as _, PermissionsExt as _,
+        DirBuilderExt as _, FileTypeExt as _, MetadataExt as _, OpenOptionsExt as _,
+        PermissionsExt as _,
     };
     use std::os::unix::net::{UnixListener, UnixStream};
     use std::path::{Path, PathBuf};
@@ -510,6 +512,103 @@ mod linux {
             },
         )))
     }
+
+    /// Connects, as root, to the private socket at `path` of the account
+    /// `owner_uid` ([`connect_account_with`] with `SO_PEERCRED`).
+    pub fn connect_account(
+        path: &Path,
+        owner_uid: u32,
+    ) -> Result<Box<dyn Transport>, TransportError> {
+        connect_account_with(path, owner_uid, &peer_cred)
+    }
+
+    /// Connects to the private socket at `path` of the account `owner_uid`
+    /// (root reaching that account's sessions), with the server end's
+    /// credentials read by `server_cred`.
+    ///
+    /// In order: the socket's folder, by `lstat`, must be a real folder of
+    /// the account with no group or other bits, and the socket, by `lstat`,
+    /// a socket of the account ([`TransportError::Unsafe`] naming the one
+    /// that is not; nothing there is [`TransportError::NotRunning`]); the
+    /// connect does not block (a full backlog is a timed-out
+    /// [`TransportError::Io`]); then, before a byte is written, the server
+    /// end must run as `owner_uid` ([`TransportError::Peer`]). The account
+    /// owns the folder and can change what is in it between the checks and
+    /// the connect: the last check is the one that decides. Never starts a
+    /// daemon, never tries another socket.
+    #[doc(hidden)]
+    pub fn connect_account_with(
+        path: &Path,
+        owner_uid: u32,
+        server_cred: &dyn Fn(&UnixStream) -> io::Result<PeerCred>,
+    ) -> Result<Box<dyn Transport>, TransportError> {
+        let dir = path
+            .parent()
+            .filter(|d| !d.as_os_str().is_empty() && path.is_absolute())
+            .ok_or_else(|| TransportError::Unsafe(path.to_path_buf()))?;
+        let private = |m: &fs::Metadata| {
+            m.file_type().is_dir() && m.uid() == owner_uid && m.mode() & 0o077 == 0
+        };
+        match fs::symlink_metadata(dir) {
+            Ok(m) if private(&m) => {}
+            Ok(_) => return Err(TransportError::Unsafe(dir.to_path_buf())),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                return Err(TransportError::NotRunning);
+            }
+            Err(e) => return Err(TransportError::Io(e)),
+        }
+        match fs::symlink_metadata(path) {
+            Ok(m) if m.file_type().is_socket() && m.uid() == owner_uid => {}
+            Ok(_) => return Err(TransportError::Unsafe(path.to_path_buf())),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                return Err(TransportError::NotRunning);
+            }
+            Err(e) => return Err(TransportError::Io(e)),
+        }
+        let addr =
+            rustix::net::SocketAddrUnix::new(path).map_err(|e| TransportError::Io(e.into()))?;
+        let fd = rustix::net::socket_with(
+            rustix::net::AddressFamily::UNIX,
+            rustix::net::SocketType::STREAM,
+            rustix::net::SocketFlags::CLOEXEC | rustix::net::SocketFlags::NONBLOCK,
+            None,
+        )
+        .map_err(|e| TransportError::Io(e.into()))?;
+        match rustix::net::connect(&fd, &addr) {
+            Ok(()) => {}
+            Err(Errno::NOENT | Errno::CONNREFUSED) => return Err(TransportError::NotRunning),
+            Err(Errno::AGAIN | Errno::INPROGRESS) => {
+                return Err(TransportError::Io(io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    "the background session service does not accept connections",
+                )));
+            }
+            Err(e) => return Err(TransportError::Io(e.into())),
+        }
+        rustix::io::ioctl_fionbio(&fd, false).map_err(|e| TransportError::Io(e.into()))?;
+        let stream = UnixStream::from(fd);
+        let cred = server_cred(&stream)?;
+        if cred.uid != owner_uid {
+            return Err(TransportError::Peer(format!(
+                "the socket's server runs as uid {}",
+                cred.uid
+            )));
+        }
+        Ok(Box::new(LocalStream::new(
+            stream,
+            PeerInfo {
+                kind: PeerKind::Shared,
+                admin: false,
+                pid: cred.pid,
+                uid: Some(cred.uid),
+                bridge_addr: None,
+                device: None,
+                role_ceiling: Role::ReadOnly,
+                scope: Scope::All,
+                account: None,
+            },
+        )))
+    }
 }
 
 /// Not available on this system (no shared socket is built here).
@@ -550,6 +649,15 @@ impl SharedSocket {
     pub fn stopper(&self) -> ShareStopper {
         ShareStopper(())
     }
+}
+
+/// Not available on this system.
+#[cfg(not(target_os = "linux"))]
+pub fn connect_account(
+    _path: &Path,
+    _owner_uid: u32,
+) -> Result<Box<dyn crate::Transport>, crate::TransportError> {
+    Err(crate::TransportError::Unsupported(UNAVAILABLE))
 }
 
 /// Not available on this system.
@@ -920,6 +1028,149 @@ mod tests {
         let mut got = Vec::new();
         srv.read_to_end(&mut got).unwrap();
         assert!(got.is_empty());
+    }
+
+    /// An account's private folder for the tests of `connect_account`
+    /// (0700) with a listening socket in it, under a private base.
+    fn account_socket(b: &Base) -> (PathBuf, UnixListener) {
+        let dir = b.0.join("acct");
+        fs::DirBuilder::new().mode(0o700).create(&dir).unwrap();
+        let path = dir.join("sessiond.sock");
+        let l = UnixListener::bind(&path).unwrap();
+        (path, l)
+    }
+
+    fn me_as_server(_: &UnixStream) -> std::io::Result<PeerCred> {
+        Ok(PeerCred {
+            uid: me(),
+            pid: None,
+        })
+    }
+
+    #[test]
+    fn root_reaches_an_accounts_socket_only_when_folder_socket_and_server_are_the_accounts() {
+        let b = Base::new();
+        let (path, l) = account_socket(&b);
+        // The account's own: connected; the server reads what is sent.
+        let mut t = connect_account_with(&path, me(), &me_as_server).unwrap();
+        assert_eq!(t.peer().uid, Some(me()));
+        let (mut srv, _) = l.accept().unwrap();
+        std::io::Write::write_all(&mut t, b"hi").unwrap();
+        let mut got = [0u8; 2];
+        srv.read_exact(&mut got).unwrap();
+        assert_eq!(&got, b"hi");
+        // The real credentials: this process is the account.
+        assert!(connect_account(&path, me()).is_ok());
+        drop(l.accept().unwrap());
+        // Another account's uid: neither the folder nor the socket is its.
+        let other = me().wrapping_add(1);
+        assert!(matches!(
+            connect_account_with(&path, other, &me_as_server),
+            Err(TransportError::Unsafe(ref p)) if p == path.parent().unwrap()
+        ));
+        // Not a path at all, or a relative one.
+        assert!(matches!(
+            connect_account_with(Path::new("sessiond.sock"), me(), &me_as_server),
+            Err(TransportError::Unsafe(_))
+        ));
+    }
+
+    #[test]
+    fn a_folder_that_is_not_private_or_a_link_is_refused_before_any_connect() {
+        let b = Base::new();
+        let (path, l) = account_socket(&b);
+        let dir = path.parent().unwrap().to_path_buf();
+        // Group or other bits on the folder.
+        for mode in [0o710, 0o701, 0o750, 0o777] {
+            fs::set_permissions(&dir, fs::Permissions::from_mode(mode)).unwrap();
+            assert!(
+                matches!(
+                    connect_account_with(&path, me(), &me_as_server),
+                    Err(TransportError::Unsafe(ref p)) if *p == dir
+                ),
+                "{mode:o}"
+            );
+        }
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).unwrap();
+        // A link in place of the folder, to the real one.
+        let link = b.0.join("link");
+        std::os::unix::fs::symlink(&dir, &link).unwrap();
+        assert!(matches!(
+            connect_account_with(&link.join("sessiond.sock"), me(), &me_as_server),
+            Err(TransportError::Unsafe(ref p)) if *p == link
+        ));
+        // A missing folder, a missing socket: nothing runs.
+        assert!(matches!(
+            connect_account_with(&b.0.join("none/sessiond.sock"), me(), &me_as_server),
+            Err(TransportError::NotRunning)
+        ));
+        assert!(matches!(
+            connect_account_with(&dir.join("other.sock"), me(), &me_as_server),
+            Err(TransportError::NotRunning)
+        ));
+        // Nothing reached the listener in all of this.
+        l.set_nonblocking(true).unwrap();
+        assert!(l.accept().is_err());
+    }
+
+    #[test]
+    fn what_is_not_a_socket_of_the_account_is_refused() {
+        let b = Base::new();
+        let (path, l) = account_socket(&b);
+        let dir = path.parent().unwrap().to_path_buf();
+        // A regular file.
+        let file = dir.join("file.sock");
+        fs::write(&file, b"x").unwrap();
+        assert!(matches!(
+            connect_account_with(&file, me(), &me_as_server),
+            Err(TransportError::Unsafe(ref p)) if *p == file
+        ));
+        // A link to the real socket.
+        let link = dir.join("link.sock");
+        std::os::unix::fs::symlink(&path, &link).unwrap();
+        assert!(matches!(
+            connect_account_with(&link, me(), &me_as_server),
+            Err(TransportError::Unsafe(ref p)) if *p == link
+        ));
+        // A socket nobody listens on any more.
+        let stale = dir.join("stale.sock");
+        drop(UnixListener::bind(&stale).unwrap());
+        assert!(matches!(
+            connect_account_with(&stale, me(), &me_as_server),
+            Err(TransportError::NotRunning)
+        ));
+        l.set_nonblocking(true).unwrap();
+        assert!(l.accept().is_err());
+    }
+
+    /// A server of another uid behind the account's own folder and socket
+    /// (a swap between the checks and the connect looks like this): refused
+    /// before a byte is written.
+    #[test]
+    fn a_server_of_another_uid_at_an_accounts_socket_is_refused_before_anything_is_sent() {
+        let b = Base::new();
+        let (path, l) = account_socket(&b);
+        let other = me().wrapping_add(1);
+        let r = connect_account_with(&path, me(), &|_| {
+            Ok(PeerCred {
+                uid: other,
+                pid: None,
+            })
+        });
+        assert!(
+            matches!(r, Err(TransportError::Peer(ref m)) if m.contains(&other.to_string())),
+            "{:?}",
+            r.err()
+        );
+        let (mut srv, _) = l.accept().unwrap();
+        let mut got = Vec::new();
+        srv.read_to_end(&mut got).unwrap();
+        assert!(got.is_empty());
+        // Root's own service at an account's path is another uid too.
+        let r = connect_account_with(&path, me(), &|_| Ok(PeerCred { uid: 0, pid: None }));
+        if me() != 0 {
+            assert!(matches!(r, Err(TransportError::Peer(_))));
+        }
     }
 
     #[test]
