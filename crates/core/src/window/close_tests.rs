@@ -368,15 +368,48 @@ fn confirm_close_always_still_asks_in_an_idle_session_window() {
 }
 
 #[test]
-fn the_stored_answers_act_the_same_in_an_idle_session_window() {
+fn the_stored_answers_both_let_go_of_an_idle_session() {
     let link = FakeLink::default();
     let (mut w, mut host) =
         session_window_running(&link, config(OnClose::Detach), Some(false), None);
     assert!(w.close_requested(&mut host));
     assert!(link.detached() && !told_to_end(&link) && host.asked.is_empty());
+    // `close` ends a session only when something runs in it: an idle one
+    // keeps running, also under `tabs.confirm_close = "always"`.
+    for confirm in [ConfirmClose::Running, ConfirmClose::Always] {
+        let link = FakeLink::default();
+        let mut c = config(OnClose::Close);
+        c.tabs.confirm_close = confirm;
+        let (mut w, mut host) = session_window_running(&link, c, Some(false), None);
+        assert!(w.close_requested(&mut host), "{confirm:?}");
+        assert!(link.detached() && !told_to_end(&link), "{confirm:?}");
+        assert!(host.asked.is_empty() && host.confirms.is_empty());
+    }
+}
+
+#[test]
+fn the_close_setting_ends_a_session_whose_facts_are_not_known() {
+    // No facts of a pane yet, and facts that cannot tell: it may run.
+    for running in [None, Some(None)] {
+        let link = FakeLink::default();
+        let (mut w, mut host) = match running {
+            None => {
+                let (mut w, mut host) = window_with(config(OnClose::Close), &link);
+                let (l, _, _) = split_layout();
+                link.push(layout_update(l, 1));
+                w.on_wake(&mut host, Instant::now());
+                host.close_dialog = true;
+                (w, host)
+            }
+            Some(r) => session_window_running(&link, config(OnClose::Close), r, None),
+        };
+        assert!(!w.close_requested(&mut host), "{running:?}");
+        assert!(told_to_end(&link) && host.asked.is_empty(), "{running:?}");
+    }
+    // A command runs in an integrated shell: something runs.
     let link = FakeLink::default();
     let (mut w, mut host) =
-        session_window_running(&link, config(OnClose::Close), Some(false), None);
+        session_window_running(&link, config(OnClose::Close), Some(false), Some(5));
     assert!(!w.close_requested(&mut host));
     assert!(told_to_end(&link) && host.asked.is_empty());
 }
@@ -1057,8 +1090,8 @@ mod handover {
     }
 
     #[test]
-    fn the_detach_setting_hands_over_without_a_question() {
-        let mut r = rig(OnClose::Detach, Plan::default(), &[ECHO, TICK]);
+    fn the_detach_setting_hands_over_a_window_where_something_runs_without_a_question() {
+        let mut r = rig(OnClose::Detach, Plan::default(), &[BUSY, TICK]);
         r.run("new_tab").expect("a tab");
         let pids = r.pids();
         assert!(!close(&mut r), "the window closes when the session is made");
@@ -1069,6 +1102,104 @@ mod handover {
     }
 
     #[test]
+    fn the_detach_setting_ends_a_window_where_nothing_runs_without_a_question() {
+        // Idle shells are not handed over: the window ends as with `ask`,
+        // and the stored answer asks nothing, also under
+        // `tabs.confirm_close = "always"`.
+        for confirm in [ConfirmClose::Running, ConfirmClose::Always] {
+            let mut c = config(OnClose::Detach);
+            c.tabs.confirm_close = confirm;
+            let mut r = rig_with(c, Plan::default(), &[ECHO, TICK]);
+            r.run("new_tab").expect("a tab");
+            let pids = r.pids();
+            assert!(close(&mut r), "it closes now: {confirm:?}");
+            assert!(r.host.asked.is_empty() && r.host.confirms.is_empty());
+            assert!(!r.w.handover_active());
+            assert_eq!(r.daemon.seen(|s| s.connects), 0, "nothing is handed over");
+            r.w.close_now(&mut r.host, CloseTarget::Window);
+            gone(&mut r, &pids);
+        }
+    }
+
+    /// The two stored answers, cell by cell: what a close request does
+    /// in a plain and in a session window, with and without something
+    /// running, under either `tabs.confirm_close` that can ask.
+    #[test]
+    fn the_stored_answers_act_only_where_something_runs() {
+        #[derive(Clone, Copy, Debug)]
+        enum Kind {
+            Plain { runs: bool },
+            Session { running: Option<bool> },
+        }
+        let table = [
+            (Kind::Plain { runs: false }, OnClose::Detach, Step::End),
+            (Kind::Plain { runs: false }, OnClose::Close, Step::End),
+            (Kind::Plain { runs: true }, OnClose::Detach, Step::HandOver),
+            (Kind::Plain { runs: true }, OnClose::Close, Step::End),
+            (
+                Kind::Session {
+                    running: Some(false),
+                },
+                OnClose::Detach,
+                Step::Leave,
+            ),
+            (
+                Kind::Session {
+                    running: Some(false),
+                },
+                OnClose::Close,
+                Step::Leave,
+            ),
+            (
+                Kind::Session {
+                    running: Some(true),
+                },
+                OnClose::Detach,
+                Step::Leave,
+            ),
+            (
+                Kind::Session {
+                    running: Some(true),
+                },
+                OnClose::Close,
+                Step::EndSession,
+            ),
+            (
+                Kind::Session { running: None },
+                OnClose::Detach,
+                Step::Leave,
+            ),
+            (
+                Kind::Session { running: None },
+                OnClose::Close,
+                Step::EndSession,
+            ),
+        ];
+        for confirm in [ConfirmClose::Running, ConfirmClose::Always] {
+            for (kind, policy, want) in table {
+                let mut c = config(policy);
+                c.tabs.confirm_close = confirm;
+                let step = match kind {
+                    Kind::Plain { runs } => {
+                        let script = if runs { BUSY } else { ECHO };
+                        rig_with(c, Plan::default(), &[script]).w.close_state().step
+                    }
+                    Kind::Session { running } => {
+                        // `None`: the daemon has no facts of the second
+                        // pane, so whether something runs is not known.
+                        let link = FakeLink::default();
+                        session_window_running(&link, c, running, None)
+                            .0
+                            .close_state()
+                            .step
+                    }
+                };
+                assert_eq!(step, want, "{kind:?} {policy:?} {confirm:?}");
+            }
+        }
+    }
+
+    #[test]
     fn the_detach_setting_asks_after_a_hand_over_that_failed() {
         let mut r = rig(
             OnClose::Detach,
@@ -1076,7 +1207,7 @@ mod handover {
                 end: End::Failed,
                 ..Plan::default()
             },
-            &[ECHO],
+            &[BUSY],
         );
         let pids = r.pids();
         r.run("close_window").expect("starts");
@@ -1215,8 +1346,8 @@ mod handover {
 
     #[test]
     fn quitting_with_a_setting_that_does_not_ask_asks_nothing() {
-        // `detach`: every window is kept.
-        let mut a = rig(OnClose::Detach, Plan::default(), &[ECHO]);
+        // `detach`: every window where something runs is kept.
+        let mut a = rig(OnClose::Detach, Plan::default(), &[BUSY]);
         let (mut s, mut s_host, link) = session_window(OnClose::Detach);
         let pids = a.pids();
         assert_eq!(
@@ -1631,8 +1762,8 @@ mod handover {
     }
 
     #[test]
-    fn the_stored_detach_names_an_idle_window_after_its_folder() {
-        let mut r = rig(OnClose::Detach, Plan::default(), &[ECHO]);
+    fn the_stored_detach_names_a_window_where_something_runs_after_its_folder() {
+        let mut r = rig(OnClose::Detach, Plan::default(), &[BUSY]);
         let pids = r.pids();
         let name = folder(&r);
         assert!(!close(&mut r));
