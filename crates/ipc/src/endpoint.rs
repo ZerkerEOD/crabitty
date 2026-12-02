@@ -68,6 +68,13 @@ mod linux {
         sys::peer_allowed(peer_uid, our_uid)
     }
 
+    /// The session listener's rule, and no other endpoint's: a peer that
+    /// runs as `our_uid`, or as root (uid 0).
+    #[must_use]
+    pub fn peer_or_root(peer_uid: u32, our_uid: u32) -> bool {
+        sys::peer_or_root(peer_uid, our_uid)
+    }
+
     /// A bound per-user Unix socket. Dropping it removes the socket (only
     /// if the file is still the one it bound) and then releases the lock.
     #[derive(Debug)]
@@ -106,6 +113,35 @@ mod linux {
         /// byte is read and skipped. `Ok(None)` once stopped.
         pub fn accept(&mut self) -> io::Result<Option<(UnixStream, Option<u32>)>> {
             Ok(self.sys.accept()?.map(|(c, pid)| (c.stream, pid)))
+        }
+
+        /// The next connection whose `SO_PEERCRED` uid `rule(peer_uid,
+        /// our_uid)` admits, with the peer's process id and uid. Peers the
+        /// rule refuses, and peers whose credentials cannot be read, are
+        /// closed before a byte is read and skipped. `Ok(None)` once
+        /// stopped. [`SocketListener::accept`] is this with
+        /// [`peer_allowed`]; only the session listener passes another rule
+        /// ([`peer_or_root`]).
+        pub fn accept_by(
+            &mut self,
+            rule: &dyn Fn(u32, u32) -> bool,
+        ) -> io::Result<Option<(UnixStream, Option<u32>, u32)>> {
+            self.accept_by_with(rule, &sys::peer_cred)
+        }
+
+        /// [`SocketListener::accept_by`] with the peer's uid and pid read by
+        /// `cred` instead of `SO_PEERCRED`: the seam through which a test of
+        /// one account stands in a peer of another uid.
+        #[doc(hidden)]
+        pub fn accept_by_with(
+            &mut self,
+            rule: &dyn Fn(u32, u32) -> bool,
+            cred: &dyn Fn(&UnixStream) -> io::Result<(u32, Option<u32>)>,
+        ) -> io::Result<Option<(UnixStream, Option<u32>, u32)>> {
+            Ok(self
+                .sys
+                .accept_by(rule, cred)?
+                .map(|(c, pid, uid)| (c.stream, pid, uid)))
         }
 
         /// A handle that stops `accept`.

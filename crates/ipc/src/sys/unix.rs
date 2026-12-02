@@ -106,6 +106,22 @@ pub(crate) fn peer_allowed(peer_uid: u32, our_uid: u32) -> bool {
     peer_uid == our_uid
 }
 
+/// The rule of the session listener alone: a peer that runs as us, or as
+/// root.
+pub(crate) fn peer_or_root(peer_uid: u32, our_uid: u32) -> bool {
+    peer_uid == our_uid || peer_uid == 0
+}
+
+/// A connected peer's uid and pid as the kernel recorded them when it
+/// connected (`SO_PEERCRED`).
+pub(crate) fn peer_cred(s: &UnixStream) -> io::Result<(u32, Option<u32>)> {
+    let c = rustix::net::sockopt::socket_peercred(s).map_err(io::Error::from)?;
+    Ok((
+        c.uid.as_raw(),
+        u32::try_from(c.pid.as_raw_nonzero().get()).ok(),
+    ))
+}
+
 fn endpoint_dir(endpoint: &Path) -> Result<&Path, IpcError> {
     endpoint
         .parent()
@@ -247,6 +263,33 @@ impl SysListener {
             }
             let pid = u32::try_from(cred.pid.as_raw_nonzero().get()).ok();
             return Ok(Some((SysConn::new(stream), pid)));
+        }
+    }
+}
+
+impl SysListener {
+    /// The next connection whose peer `rule(peer_uid, our_uid)` admits,
+    /// with the peer's pid and uid as `cred` reads them (`SO_PEERCRED` in
+    /// the product; a test stands in another uid). `Ok(None)` once
+    /// stopped. A peer the rule refuses, or whose credentials cannot be
+    /// read, is closed before a byte is read and skipped.
+    pub(crate) fn accept_by(
+        &mut self,
+        rule: &dyn Fn(u32, u32) -> bool,
+        cred: &dyn Fn(&UnixStream) -> io::Result<(u32, Option<u32>)>,
+    ) -> io::Result<Option<(SysConn, Option<u32>, u32)>> {
+        loop {
+            let (stream, _) = self.listener.accept()?;
+            if self.stopped() {
+                return Ok(None);
+            }
+            let Ok((uid, pid)) = cred(&stream) else {
+                continue;
+            };
+            if !rule(uid, self.uid) {
+                continue;
+            }
+            return Ok(Some((SysConn::new(stream), pid, uid)));
         }
     }
 }
@@ -408,5 +451,84 @@ mod tests {
         assert!(peer_allowed(1000, 1000));
         assert!(!peer_allowed(0, 1000));
         assert!(!peer_allowed(1001, 1000));
+    }
+
+    #[test]
+    fn the_session_listeners_rule_adds_root_and_nobody_else() {
+        assert!(peer_or_root(1000, 1000));
+        assert!(peer_or_root(0, 1000));
+        assert!(peer_or_root(0, 0));
+        assert!(!peer_or_root(1001, 1000));
+        assert!(!peer_or_root(u32::MAX, 1000));
+    }
+
+    /// A private runtime folder for one test (0700), removed when dropped.
+    struct Runtime(PathBuf);
+
+    impl Runtime {
+        fn new() -> Self {
+            use std::sync::atomic::AtomicUsize;
+            static N: AtomicUsize = AtomicUsize::new(0);
+            let p = std::env::temp_dir().join(format!(
+                "ipa-{}-{}",
+                std::process::id(),
+                N.fetch_add(1, Ordering::Relaxed)
+            ));
+            DirBuilder::new().mode(0o700).create(&p).unwrap();
+            Self(p)
+        }
+    }
+
+    impl Drop for Runtime {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    /// The second accept entry, with the peer's credentials stood in: a
+    /// refused uid and an unreadable credential are closed unread and
+    /// skipped; the admitted peer comes back with its uid and pid.
+    #[test]
+    fn accept_by_returns_the_admitted_peers_uid_and_closes_the_rest_unread() {
+        use std::cell::RefCell;
+        let rt = Runtime::new();
+        let path = rt.0.join("d").join("s.sock");
+        let mut l = SysListener::bind(&path).unwrap();
+        let ours = l.uid;
+        let other = ours.wrapping_add(1);
+        // In order: another uid, a failed read, root.
+        let mut refused = UnixStream::connect(&path).unwrap();
+        let mut unread = UnixStream::connect(&path).unwrap();
+        let _root = UnixStream::connect(&path).unwrap();
+        let said = RefCell::new(vec![
+            Ok((0, Some(7))),
+            Err(io::Error::other("no credentials")),
+            Ok((other, Some(5))),
+        ]);
+        let cred = |_: &UnixStream| said.borrow_mut().pop().unwrap();
+        let (_, pid, uid) = l.accept_by(&peer_or_root, &cred).unwrap().unwrap();
+        assert_eq!((uid, pid), (0, Some(7)));
+        for s in [&mut refused, &mut unread] {
+            s.set_read_timeout(Some(std::time::Duration::from_secs(5)))
+                .unwrap();
+            let mut got = Vec::new();
+            s.read_to_end(&mut got).unwrap();
+            assert!(got.is_empty());
+        }
+        // The owner's own rule through the same entry.
+        let _again = UnixStream::connect(&path).unwrap();
+        let _mine = UnixStream::connect(&path).unwrap();
+        let said = RefCell::new(vec![Ok((ours, Some(9))), Ok((other, Some(8)))]);
+        let cred = |_: &UnixStream| said.borrow_mut().pop().unwrap();
+        let (_, pid, uid) = l.accept_by(&peer_allowed, &cred).unwrap().unwrap();
+        assert_eq!((uid, pid), (ours, Some(9)));
+        // The real credentials: this process.
+        let _real = UnixStream::connect(&path).unwrap();
+        let (_, pid, uid) = l.accept_by(&peer_allowed, &peer_cred).unwrap().unwrap();
+        assert_eq!((uid, pid), (ours, Some(std::process::id())));
+        // Stopped: `None`.
+        let stop = l.stopper();
+        stop.stop();
+        assert!(l.accept_by(&peer_or_root, &peer_cred).unwrap().is_none());
     }
 }
