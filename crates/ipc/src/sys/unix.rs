@@ -500,7 +500,7 @@ mod tests {
         let mut refused = UnixStream::connect(&path).unwrap();
         let mut unread = UnixStream::connect(&path).unwrap();
         let _root = UnixStream::connect(&path).unwrap();
-        let said = RefCell::new(vec![
+        let said: RefCell<Vec<io::Result<(u32, Option<u32>)>>> = RefCell::new(vec![
             Ok((0, Some(7))),
             Err(io::Error::other("no credentials")),
             Ok((other, Some(5))),
@@ -518,7 +518,8 @@ mod tests {
         // The owner's own rule through the same entry.
         let _again = UnixStream::connect(&path).unwrap();
         let _mine = UnixStream::connect(&path).unwrap();
-        let said = RefCell::new(vec![Ok((ours, Some(9))), Ok((other, Some(8)))]);
+        let said: RefCell<Vec<io::Result<(u32, Option<u32>)>>> =
+            RefCell::new(vec![Ok((ours, Some(9))), Ok((other, Some(8)))]);
         let cred = |_: &UnixStream| said.borrow_mut().pop().unwrap();
         let (_, pid, uid) = l.accept_by(&peer_allowed, &cred).unwrap().unwrap();
         assert_eq!((uid, pid), (ours, Some(9)));
