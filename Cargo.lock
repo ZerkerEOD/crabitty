@@ -536,6 +536,7 @@ dependencies = [
  "crabitty-config",
  "crabitty-core",
  "crabitty-ipc",
+ "crabitty-privilege",
  "crabitty-shell-windows",
  "crabitty-theme",
  "embed-resource",
@@ -575,6 +576,7 @@ name = "crabitty-config"
 version = "0.0.0"
 dependencies = [
  "crabitty-brand",
+ "crabitty-privilege",
  "crabitty-theme",
  "notify",
  "postcard",
@@ -673,6 +675,7 @@ dependencies = [
  "crabitty-pairing",
  "crabitty-plugin-host",
  "crabitty-plugin-package",
+ "crabitty-privilege",
  "crabitty-pty",
  "crabitty-qr",
  "crabitty-session-client",
@@ -1071,6 +1074,7 @@ dependencies = [
  "crabitty-plugin-package",
  "crabitty-plugin-registry",
  "crabitty-plugin-rpc",
+ "crabitty-privilege",
  "gio",
  "landlock",
  "libc",
@@ -1091,6 +1095,13 @@ dependencies = [
  "crabitty-plugin-api",
  "crabitty-plugin-package",
  "toml",
+]
+
+[[package]]
+name = "crabitty-privilege"
+version = "0.0.0"
+dependencies = [
+ "rustix",
 ]
 
 [[package]]
@@ -1164,6 +1175,7 @@ dependencies = [
  "crabitty-plugin-api",
  "crabitty-plugin-host",
  "crabitty-plugin-package",
+ "crabitty-privilege",
  "crabitty-pty",
  "crabitty-qr",
  "crabitty-session-client",
@@ -1231,6 +1243,7 @@ dependencies = [
  "crabitty-brand",
  "crabitty-config",
  "crabitty-ipc",
+ "crabitty-privilege",
  "crabitty-session-proto",
  "getrandom 0.2.17",
  "rustix",
@@ -1254,6 +1267,7 @@ dependencies = [
  "crabitty-plugin-api",
  "crabitty-plugin-host",
  "crabitty-plugin-package",
+ "crabitty-privilege",
  "crabitty-pty",
  "crabitty-relay-client",
  "crabitty-session-client",

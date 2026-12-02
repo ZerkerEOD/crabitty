@@ -10,6 +10,7 @@ publish.workspace = true
 
 [dependencies]
 crabitty-brand = { version = "0.0.0", path = "../brand" }
+crabitty-privilege = { version = "0.0.0", path = "../privilege" }
 # Theme resolution in the loader (daily-driver spec 9.2).
 crabitty-theme = { version = "0.0.0", path = "../theme" }
 notify.workspace = true

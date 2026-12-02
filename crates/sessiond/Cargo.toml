@@ -13,6 +13,7 @@ publish.workspace = true
 # `default-features = false` (spec 3.2).
 [dependencies]
 crabitty-brand = { version = "0.0.0", path = "../brand" }
+crabitty-privilege = { version = "0.0.0", path = "../privilege" }
 crabitty-config = { version = "0.0.0", path = "../config" }
 crabitty-core = { version = "0.0.0", path = "../core" }
 crabitty-crypto = { version = "0.0.0", path = "../crypto" }

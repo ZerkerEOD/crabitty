@@ -11,6 +11,7 @@ publish.workspace = true
 # Every dependency is already in the workspace graph (ADR 0108).
 [dependencies]
 crabitty-brand = { version = "0.0.0", path = "../brand" }
+crabitty-privilege = { version = "0.0.0", path = "../privilege" }
 # `AppDirs::runtime` and `state` (spec 4.1, 18.1).
 crabitty-config = { version = "0.0.0", path = "../config" }
 # The single-instance endpoint code reused for the Windows pipe and the

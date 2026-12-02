@@ -15,6 +15,7 @@ path = "src/main.rs"
 # The daemon's graph: no gtk4, gio or wgpu (`just session-guards`).
 [dependencies]
 crabitty-brand = { version = "0.0.0", path = "../brand" }
+crabitty-privilege = { version = "0.0.0", path = "../privilege" }
 crabitty-config = { version = "0.0.0", path = "../config" }
 crabitty-core = { version = "0.0.0", path = "../core" }
 # Phase 6 control commands (supporter-services spec 16; WP-CLI6): the device

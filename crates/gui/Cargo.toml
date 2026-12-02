@@ -18,6 +18,7 @@ path = "src/main.rs"
 
 [dependencies]
 crabitty-brand = { version = "0.0.0", path = "../brand" }
+crabitty-privilege = { version = "0.0.0", path = "../privilege" }
 # The session connector (remote-sessions spec 3.1, 7.2, 10): the GUI links
 # the client crates without cryptography or TLS (`just session-guards`).
 crabitty-config = { version = "0.0.0", path = "../config" }
