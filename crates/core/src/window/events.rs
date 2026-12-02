@@ -3,6 +3,7 @@
 //! (`docs/specs/daily-driver.md` sections 3.5, 3.7, 7.1 and 20).
 
 use std::collections::HashSet;
+use std::path::PathBuf;
 use std::time::{Instant, SystemTime};
 
 use crabitty_config::model::OnExit;
@@ -13,9 +14,11 @@ use crabitty_vt_core::Event;
 use crabitty_vt_core::event::ProgressState;
 use crabitty_vt_core::grid::PromptKind;
 
+use super::actions::local_host_name;
 use super::strip_controls;
 use super::{
-    ACTIVITY_GRACE, BannerKind, DISCOVERY_OVERDUE, DISCOVERY_POLL, PromptTiming, TerminalWindow,
+    ACTIVITY_GRACE, BannerKind, DISCOVERY_OVERDUE, DISCOVERY_POLL, MAX_REPORTED_FOLDERS,
+    PromptTiming, TerminalWindow,
 };
 use crate::chrome::TabProgress;
 use crate::instance::{
@@ -454,8 +457,19 @@ impl TerminalWindow {
             }
             Event::SynchronizedOutput(_) => return visible,
             Event::WorkingDirectoryChanged => {
-                st.cwd = st.pane.lock().working_directory().cloned();
+                let cwd = st.pane.lock().working_directory().cloned();
+                // Shells report at every prompt: only another folder
+                // counts as a change.
+                let changed = cwd != st.cwd;
+                st.cwd = cwd;
                 self.record_folder_reported();
+                if changed {
+                    self.queue_reported_folder(id);
+                    // A title made from the folder follows it now, not at
+                    // the next title change or prompt mark.
+                    self.update_title(host);
+                    return strip;
+                }
             }
             Event::PromptMark {
                 kind,
@@ -532,6 +546,43 @@ impl TerminalWindow {
             Event::ShellJobs(payload) => return self.job_report(host, id, &payload, now),
         }
         false
+    }
+
+    /// Queues the folder pane `id` reported, for the shell (a project's
+    /// layout file may be offered from it): ordinary windows only, what
+    /// [`integration::validated_cwd`](crate::integration::validated_cwd)
+    /// accepts for this machine, one entry per pane. Whether the folder
+    /// exists is not asked here: that would touch a path the terminal
+    /// output named on the window's thread, and the look the shell starts
+    /// settles it on a thread of its own.
+    fn queue_reported_folder(&mut self, id: PaneId) {
+        if self.session.is_some() {
+            return;
+        }
+        let ours = local_host_name().unwrap_or_default();
+        let folder = self
+            .panes
+            .get(&id)
+            .and_then(|st| st.cwd.as_ref())
+            .and_then(|wd| {
+                crate::integration::validated_cwd_with(wd, &ours, cfg!(windows), &|_| true)
+            });
+        let Some(folder) = folder else {
+            return;
+        };
+        if let Some(entry) = self.reported_folders.iter_mut().find(|(p, _)| *p == id) {
+            entry.1 = folder;
+        } else if self.reported_folders.len() < MAX_REPORTED_FOLDERS {
+            self.reported_folders.push((id, folder));
+        }
+    }
+
+    /// The panes of this window whose shell reported another folder since
+    /// the last call, each with its latest folder: an absolute path for
+    /// this machine, not checked against the file system. Always empty
+    /// for a session window.
+    pub fn take_reported_folders(&mut self) -> Vec<(PaneId, PathBuf)> {
+        std::mem::take(&mut self.reported_folders)
     }
 
     /// OSC 133 timing per pane and the command record (spec sections 7.1

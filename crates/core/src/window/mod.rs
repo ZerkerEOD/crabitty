@@ -161,6 +161,11 @@ pub const ACTIVITY_GRACE: Duration = Duration::from_secs(2);
 /// 3.4, our choice); showing the tab again re-captures.
 pub const VIEW_RETENTION: Duration = Duration::from_secs(30);
 
+/// Panes of one window whose reported folder the shell has not asked for
+/// yet; a further pane's report waits for the next ask (our choice: the
+/// shell asks at every wake).
+pub const MAX_REPORTED_FOLDERS: usize = 64;
+
 /// A pane's PTY gets a new size only once the size has stayed the same
 /// this long, so the sizes of a drag coalesce into its last one. The engine
 /// follows every frame. A shell redraws its prompt for every size it is
@@ -625,6 +630,10 @@ pub struct TerminalWindow {
     /// The overview, while it fills the window instead of the panes
     /// (`overview`; remote-sessions spec 32).
     overview: Option<Box<overview::OverviewState>>,
+    /// Panes whose shell reported another folder since the shell last
+    /// asked, each with its latest folder (`events`); ordinary windows
+    /// only, at most [`MAX_REPORTED_FOLDERS`].
+    reported_folders: Vec<(PaneId, PathBuf)>,
 }
 
 impl std::fmt::Debug for TerminalWindow {
@@ -799,6 +808,7 @@ impl TerminalWindow {
             programs_ui: controls::ProgramsUi::default(),
             local: local_events::LocalState::new(crate::notify::local_events()),
             overview: None,
+            reported_folders: Vec::new(),
             config,
         };
         let title_setting = w.config.tabs.title.clone();
