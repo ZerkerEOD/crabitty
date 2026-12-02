@@ -363,7 +363,7 @@ pub fn session_usage() -> String {
         "session commands (aliases in brackets):\n\
          \x20      {0} new [-s NAME] [-d] [-c DIR] [--profile P] [-H HOST] [--window] [-r] [--nested] [-- ARGV...]  [new-session]\n\
          \x20      {0} attach [-t NAME] [-H HOST | -D NAME [--via direct|hosted] | --of ACCOUNT] [-r] [-d] [--independent] [--window] [--nested]  [a, at, attach-session]\n\
-         \x20      {0} ls [-H HOST | --of ACCOUNT] [--json [--panes]] [-a | --all]  [list-sessions]\n\
+         \x20      {0} ls [-H HOST | --of ACCOUNT | --users] [--json [--panes]] [-a | --all]  [list-sessions]\n\
          \x20      {0} kill -t NAME [-H HOST] [-y]  [kill-session]\n\
          \x20      {0} kill --idle [-H HOST] [-y]\n\
          \x20      {0} kill-server [-H HOST] [-y]\n\
@@ -886,7 +886,7 @@ pub enum SessionCommand {
     New(NewSession),
     /// `attach`.
     Attach(AttachSession),
-    /// `ls [-H HOST | --of OWNER] [--json] [--all]`.
+    /// `ls [-H HOST | --of OWNER | --users] [--json] [--all]`.
     Ls {
         /// `-H HOST`.
         host: Option<String>,
@@ -900,6 +900,9 @@ pub enum SessionCommand {
         /// `--panes` (with `--json`): each live session's panes with the
         /// positions a control target names them by.
         panes: bool,
+        /// `--users` (root only): the sessions of every account of this
+        /// machine whose service answers root.
+        users: bool,
     },
     /// `kill -t NAME [-H HOST] [-y]`.
     Kill {
@@ -1207,7 +1210,7 @@ fn parse_words(cmd: &'static str, w: &mut Words<'_>) -> Result<SessionCommand, A
         "attach" => parse_attach(w),
         "ls" => {
             let (mut host, mut json, mut all, mut of) = (None, false, false, None);
-            let mut panes = false;
+            let (mut panes, mut users) = (false, false);
             while let Some(a) = w.next() {
                 match a?.as_str() {
                     "-H" => host = w.host()?,
@@ -1215,8 +1218,16 @@ fn parse_words(cmd: &'static str, w: &mut Words<'_>) -> Result<SessionCommand, A
                     "--all" | "-a" => all = true,
                     "--of" => of = Some(w.owner()?),
                     "--panes" => panes = true,
+                    "--users" => users = true,
                     o => return Err(w.unknown(o)),
                 }
+            }
+            if users && (host.is_some() || of.is_some() || all || panes) {
+                return Err(ArgsError(
+                    "ls: --users lists the live sessions of every account of this machine and \
+                     takes no -H, --of, --all or --panes"
+                        .into(),
+                ));
             }
             if panes && (!json || host.is_some() || of.is_some()) {
                 return Err(ArgsError(
@@ -1237,6 +1248,7 @@ fn parse_words(cmd: &'static str, w: &mut Words<'_>) -> Result<SessionCommand, A
                 all,
                 of,
                 panes,
+                users,
             })
         }
         "kill" => {
@@ -2510,6 +2522,7 @@ mod session_tests {
                 all: false,
                 of: Some("dana".into()),
                 panes: false,
+                users: false,
             }
         );
         let SessionCommand::Attach(a) = ok(&[
@@ -2667,6 +2680,32 @@ mod session_tests {
     /// `--of root` and `--of '#0'`: refused when the words are read, with
     /// the sentence for the side that asks.
     #[test]
+    fn users_lists_every_account_and_takes_nothing_that_points_elsewhere() {
+        assert_eq!(
+            ok(&["ls", "--users", "--json"]),
+            SessionCommand::Ls {
+                host: None,
+                json: true,
+                all: false,
+                of: None,
+                panes: false,
+                users: true,
+            }
+        );
+        for bad in [
+            &["ls", "--users", "-H", "box"][..],
+            &["ls", "--users", "--of", "dana"],
+            &["ls", "--users", "--all"],
+            &["ls", "--users", "--json", "--panes"],
+        ] {
+            assert!(
+                parse(bad).unwrap_err().0.starts_with("ls: --users"),
+                "{bad:?}"
+            );
+        }
+    }
+
+    #[test]
     fn of_root_is_refused_with_the_clients_sentence() {
         for root in ["root", "#0"] {
             for cmd in [
@@ -2694,6 +2733,7 @@ mod session_tests {
                 all: true,
                 of: None,
                 panes: false,
+                users: false,
             }
         );
         assert_eq!(
@@ -2704,6 +2744,7 @@ mod session_tests {
                 all: false,
                 of: None,
                 panes: false,
+                users: false,
             }
         );
         assert_eq!(
