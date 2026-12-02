@@ -8,8 +8,9 @@
 //! container in which it runs as root: the job script
 //! (`scripts/two-accounts.sh`) makes the accounts, builds as the owner and
 //! runs this binary. As root, the binary starts the daemon as the owner and
-//! every client as a guest with `setpriv`; it never runs a product program
-//! as root. The shared socket is under the container's real `/tmp`.
+//! every client as a guest with `setpriv`; only
+//! [`a_root_service_ignores_a_guests_folders`] runs product programs as
+//! root. The shared socket is under the container's real `/tmp`.
 //!
 //! What runs as a guest is either the command-line client or this same
 //! binary again, as the guest, with `<ENV_PREFIX>_TEST_ACCOUNTS_STEP`
@@ -25,6 +26,10 @@
 //! lowering it, disconnect within a second; twenty guest connections that
 //! never say hello do not keep the owner out; the rosters name each other;
 //! the access log holds what happened and verifies.
+//!
+//! One more test runs a product program as root: root's own service and
+//! client, started in a guest's environment, use root's folders and never
+//! read the guest's config.
 
 // Sharing with other accounts is built on Linux only.
 #![cfg(target_os = "linux")]
@@ -557,6 +562,123 @@ struct NoWake;
 
 impl crabitty_core::Waker for NoWake {
     fn wake(&self) {}
+}
+
+/// Root's own service, started with a guest's `HOME`, `XDG_CONFIG_HOME`,
+/// `XDG_STATE_HOME` and `XDG_RUNTIME_DIR` (as `sudo -E` would leave them),
+/// where the guest's home holds a config that turns on what a root service
+/// refuses: the service starts (it never read that file), uses root's own
+/// folders, says which variables it ignored, and makes nothing in the
+/// guest's home. A root client in the same environment finds it.
+#[test]
+#[ignore = "needs three real accounts and root in a container (scripts/two-accounts.sh)"]
+fn a_root_service_ignores_a_guests_folders() {
+    use std::os::unix::fs::MetadataExt as _;
+    let Some(r) = Run::get("a_root_service_ignores_a_guests_folders") else {
+        return;
+    };
+    let g = &r.guest1;
+    let root = Account::lookup("root").expect("root's entry");
+    let dir = crabitty_brand::DIR_NAME;
+    // The hostile config, the guest's own file in the guest's own folders.
+    let config_dir = g.home.join(".config").join(dir);
+    std::fs::create_dir_all(&config_dir).expect("the guest's config folder");
+    let hostile = config_dir.join("config.toml");
+    std::fs::write(
+        &hostile,
+        "[sessiond]\nplugins = true\n[sessiond.listen]\nenabled = true\n",
+    )
+    .expect("the hostile config");
+    for p in [g.home.join(".config"), config_dir.clone(), hostile.clone()] {
+        std::os::unix::fs::chown(&p, Some(g.uid), Some(g.gid)).expect("chown");
+    }
+    let state = g.home.join(".local").join("state");
+    let guest_env = |c: &mut Command| {
+        c.env_clear()
+            .env("HOME", &g.home)
+            .env("XDG_CONFIG_HOME", g.home.join(".config"))
+            .env("XDG_STATE_HOME", &state)
+            .env("XDG_RUNTIME_DIR", r.run.join(g.uid.to_string()))
+            .env("PATH", "/usr/local/bin:/usr/bin:/bin")
+            .current_dir("/")
+            .stdin(Stdio::null());
+    };
+    let mut daemon = Command::new(&r.session);
+    guest_env(&mut daemon);
+    let mut daemon = daemon
+        .args(["daemon", "--foreground"])
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("root's service starts");
+    let root_cli = |args: &[&str]| {
+        let mut c = Command::new(&r.cli);
+        guest_env(&mut c);
+        c.args(args).output().expect("the client runs")
+    };
+    // The client lists only; it never starts a service.
+    let until = Instant::now() + T;
+    loop {
+        if let Ok(Some(st)) = daemon.try_wait() {
+            let mut err = String::new();
+            if let Some(e) = daemon.stderr.as_mut() {
+                let _ = std::io::Read::read_to_string(e, &mut err);
+            }
+            panic!("root's service stopped ({st}): {err}");
+        }
+        if ok(&root_cli(&["ls"])) {
+            break;
+        }
+        assert!(Instant::now() < until, "root's service never answered");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    let out = root_cli(&["new", "-s", "root-own", "-d"]);
+    assert!(ok(&out), "{}", text(&out));
+    let out = root_cli(&["ls"]);
+    assert!(text(&out).contains("root-own"), "{}", text(&out));
+    // Root's own state folder holds it; the guest's home got nothing.
+    assert!(
+        root.home
+            .join(".local/state")
+            .join(dir)
+            .join("sessiond")
+            .is_dir(),
+        "root's state folder"
+    );
+    let mut stack = vec![g.home.clone()];
+    while let Some(d) = stack.pop() {
+        for e in std::fs::read_dir(&d).into_iter().flatten().flatten() {
+            let m = std::fs::symlink_metadata(e.path()).expect("lstat");
+            assert_ne!(
+                m.uid(),
+                0,
+                "root made {} in the guest's home",
+                e.path().display()
+            );
+            if m.is_dir() {
+                stack.push(e.path());
+            }
+        }
+    }
+    let out = root_cli(&["kill-server", "-y"]);
+    assert!(ok(&out), "{}", text(&out));
+    let _ = daemon.wait();
+    let mut err = String::new();
+    if let Some(e) = daemon.stderr.as_mut() {
+        let _ = std::io::Read::read_to_string(e, &mut err);
+    }
+    for v in [
+        "HOME",
+        "XDG_CONFIG_HOME",
+        "XDG_STATE_HOME",
+        "XDG_RUNTIME_DIR",
+    ] {
+        assert!(
+            err.contains(&format!("{v} is set to ")),
+            "no line for {v}: {err}"
+        );
+    }
+    let _ = std::fs::remove_file(&hostile);
 }
 
 fn say(k: &str, v: &str) {
