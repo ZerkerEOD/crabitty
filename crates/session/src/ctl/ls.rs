@@ -83,6 +83,29 @@ pub(crate) fn json_with(
     panes: Option<&std::collections::HashMap<u64, Vec<super::control::PanePos>>>,
 ) -> String {
     let mut o = String::from("{\"v\":1,\"sessions\":[");
+    sessions_json(&mut o, sessions, panes);
+    o.push_str("],\"windows\":[");
+    for (i, w) in windows.iter().enumerate() {
+        if i > 0 {
+            o.push(',');
+        }
+        o.push_str("{\"kind\":\"window\",\"name\":");
+        json_string(&mut o, &sanitize(&w.name, NAME_MAX));
+        let _ = write!(o, ",\"tabs\":{},\"panes\":{},\"title\":", w.tabs, w.panes);
+        // A title is what a program in the window wrote.
+        json_string(&mut o, &sanitize(&w.title, crabitty_ipc::MAX_TITLE_BYTES));
+        o.push('}');
+    }
+    o.push_str("]}\n");
+    o
+}
+
+/// The session objects of `sessions`, comma-separated, onto `o`.
+fn sessions_json(
+    o: &mut String,
+    sessions: &[SessionInfo],
+    panes: Option<&std::collections::HashMap<u64, Vec<super::control::PanePos>>>,
+) {
     for (i, s) in sessions.iter().enumerate() {
         if i > 0 {
             o.push(',');
@@ -135,20 +158,100 @@ pub(crate) fn json_with(
         }
         o.push('}');
     }
-    o.push_str("],\"windows\":[");
-    for (i, w) in windows.iter().enumerate() {
+}
+
+/// What one account's service said to root's `ls --users`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum UserState {
+    /// It listed its live sessions.
+    Answered(Vec<SessionInfo>),
+    /// It closed the connection unread: a build that does not admit root.
+    Older,
+    /// Anything else after the connection was made.
+    Failed,
+}
+
+/// One account in root's `ls --users`, named from its verified uid.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct UserSessions {
+    /// The account's name (cleaned), else `#UID`.
+    pub(crate) user: String,
+    /// Its uid.
+    pub(crate) uid: u32,
+    /// What its service said.
+    pub(crate) state: UserState,
+}
+
+/// The line for an account whose service did not list its sessions.
+pub(crate) fn user_note(u: &UserSessions) -> Option<String> {
+    let user = sanitize(&u.user, NAME_MAX);
+    match u.state {
+        UserState::Answered(_) => None,
+        UserState::Older => Some(format!(
+            "{user}: the background session service does not admit root: it runs an older version."
+        )),
+        UserState::Failed => Some(format!(
+            "{user}: the background session service did not answer."
+        )),
+    }
+}
+
+/// `ls --users --json`: the version-1 object with empty `sessions` and
+/// `windows`, and under `users` each account with its sessions.
+pub(crate) fn users_json(users: &[UserSessions]) -> String {
+    let mut o = String::from("{\"v\":1,\"sessions\":[],\"windows\":[],\"users\":[");
+    for (i, u) in users.iter().enumerate() {
         if i > 0 {
             o.push(',');
         }
-        o.push_str("{\"kind\":\"window\",\"name\":");
-        json_string(&mut o, &sanitize(&w.name, NAME_MAX));
-        let _ = write!(o, ",\"tabs\":{},\"panes\":{},\"title\":", w.tabs, w.panes);
-        // A title is what a program in the window wrote.
-        json_string(&mut o, &sanitize(&w.title, crabitty_ipc::MAX_TITLE_BYTES));
-        o.push('}');
+        o.push_str("{\"user\":");
+        json_string(&mut o, &sanitize(&u.user, NAME_MAX));
+        let (state, list): (&str, &[SessionInfo]) = match &u.state {
+            UserState::Answered(l) => ("answered", l),
+            UserState::Older => ("older", &[]),
+            UserState::Failed => ("failed", &[]),
+        };
+        let _ = write!(o, ",\"uid\":{},\"state\":\"{state}\",\"sessions\":[", u.uid);
+        sessions_json(&mut o, list, None);
+        o.push_str("]}");
     }
     o.push_str("]}\n");
     o
+}
+
+/// `ls --users`: one table with a USER column first, the sessions of each
+/// account in the order given, then a line for each account whose service
+/// did not list them. "no sessions" when there is nothing at all.
+pub(crate) fn users_table(users: &[UserSessions], now_ms: u64) -> String {
+    let rows: Vec<Vec<String>> = users
+        .iter()
+        .flat_map(|u| {
+            let list: &[SessionInfo] = match &u.state {
+                UserState::Answered(l) => l,
+                _ => &[],
+            };
+            list.iter().map(move |s| {
+                let mut r = vec![sanitize(&u.user, NAME_MAX)];
+                r.extend(session_row(s, now_ms));
+                r
+            })
+        })
+        .collect();
+    let notes: Vec<String> = users.iter().filter_map(user_note).collect();
+    if rows.is_empty() && notes.is_empty() {
+        return "no sessions\n".into();
+    }
+    let mut out = String::new();
+    if !rows.is_empty() {
+        let mut header = vec!["USER"];
+        header.extend(HEADER);
+        out.push_str(&grid(&header, &rows));
+    }
+    for n in notes {
+        out.push_str(&n);
+        out.push('\n');
+    }
+    out
 }
 
 /// "5s ago", "3m ago", "2h ago", "4d ago" from `then` to `now` (wall
@@ -186,40 +289,12 @@ pub(crate) fn table(sessions: &[SessionInfo], windows: &[WindowInfo], now_ms: u6
     if sessions.is_empty() && windows.is_empty() {
         return "no sessions\n".into();
     }
-    let header = [
-        "NAME", "WINDOWS", "PANES", "SIZE", "CLIENTS", "CREATED", "ATTACHED", "IDLE", "",
-    ];
     let dash = || String::from("-");
-    let rows: Vec<[String; 9]> = sessions
+    let rows: Vec<Vec<String>> = sessions
         .iter()
-        .map(|s| {
-            let mut flags = Vec::new();
-            if s.dormant {
-                flags.push("dormant");
-            }
-            if s.tmux {
-                flags.push("tmux");
-            }
-            if s.running {
-                flags.push("running");
-            }
-            [
-                sanitize(&s.name, NAME_MAX + 5),
-                s.tabs.to_string(),
-                s.panes.to_string(),
-                format!("{}x{}", s.cols, s.rows),
-                s.clients.to_string(),
-                age(now_ms, s.created_ms),
-                s.last_attached_ms
-                    .map_or_else(|| "never".into(), |t| age(now_ms, t)),
-                s.last_active_ms
-                    .and_then(|t| span(now_ms, t))
-                    .unwrap_or_else(dash),
-                flags.join(","),
-            ]
-        })
+        .map(|s| Vec::from(session_row(s, now_ms)))
         .chain(windows.iter().map(|w| {
-            [
+            vec![
                 sanitize(&w.name, NAME_MAX),
                 w.tabs.to_string(),
                 w.panes.to_string(),
@@ -232,8 +307,47 @@ pub(crate) fn table(sessions: &[SessionInfo], windows: &[WindowInfo], now_ms: u6
             ]
         }))
         .collect();
-    let mut width = header.map(str::len);
-    for r in &rows {
+    grid(&HEADER, &rows)
+}
+
+/// The columns of the table.
+const HEADER: [&str; 9] = [
+    "NAME", "WINDOWS", "PANES", "SIZE", "CLIENTS", "CREATED", "ATTACHED", "IDLE", "",
+];
+
+/// One session's cells, in the order of [`HEADER`].
+fn session_row(s: &SessionInfo, now_ms: u64) -> [String; 9] {
+    let mut flags = Vec::new();
+    if s.dormant {
+        flags.push("dormant");
+    }
+    if s.tmux {
+        flags.push("tmux");
+    }
+    if s.running {
+        flags.push("running");
+    }
+    [
+        sanitize(&s.name, NAME_MAX + 5),
+        s.tabs.to_string(),
+        s.panes.to_string(),
+        format!("{}x{}", s.cols, s.rows),
+        s.clients.to_string(),
+        age(now_ms, s.created_ms),
+        s.last_attached_ms
+            .map_or_else(|| "never".into(), |t| age(now_ms, t)),
+        s.last_active_ms
+            .and_then(|t| span(now_ms, t))
+            .unwrap_or_else(|| "-".into()),
+        flags.join(","),
+    ]
+}
+
+/// The lines of a table: each column as wide as its widest cell, two
+/// spaces between columns, no trailing space.
+fn grid(header: &[&str], rows: &[Vec<String>]) -> String {
+    let mut width: Vec<usize> = header.iter().map(|h| h.chars().count()).collect();
+    for r in rows {
         for (w, c) in width.iter_mut().zip(r) {
             *w = (*w).max(c.chars().count());
         }
@@ -241,7 +355,7 @@ pub(crate) fn table(sessions: &[SessionInfo], windows: &[WindowInfo], now_ms: u6
     let mut out = String::new();
     let mut line = |cells: &[&str]| {
         let mut l = String::new();
-        for (i, (c, w)) in cells.iter().zip(width).enumerate() {
+        for (i, (c, w)) in cells.iter().zip(width.iter().copied()).enumerate() {
             if i > 0 {
                 l.push_str("  ");
             }
@@ -250,9 +364,10 @@ pub(crate) fn table(sessions: &[SessionInfo], windows: &[WindowInfo], now_ms: u6
         out.push_str(l.trim_end());
         out.push('\n');
     };
-    line(&header);
-    for r in &rows {
-        line(&r.each_ref().map(String::as_str));
+    line(header);
+    for r in rows {
+        let cells: Vec<&str> = r.iter().map(String::as_str).collect();
+        line(&cells);
     }
     out
 }
@@ -412,6 +527,105 @@ mod tests {
             assert!(j.contains(&format!("{quoted}:")), "output lacks {key}");
         }
         assert!(SCHEMA.contains("\"const\": 1"), "the version is pinned");
+    }
+
+    fn users() -> Vec<UserSessions> {
+        let mut b = info(3, "build");
+        b.running = true;
+        vec![
+            UserSessions {
+                user: "root".into(),
+                uid: 0,
+                state: UserState::Answered(vec![info(1, "admin")]),
+            },
+            UserSessions {
+                user: "alex".into(),
+                uid: 1000,
+                state: UserState::Answered(vec![info(2, "work"), b]),
+            },
+            UserSessions {
+                user: "dana\u{1b}[2J".into(),
+                uid: 1001,
+                state: UserState::Older,
+            },
+            UserSessions {
+                user: "#1002".into(),
+                uid: 1002,
+                state: UserState::Failed,
+            },
+            UserSessions {
+                user: "kim".into(),
+                uid: 1003,
+                state: UserState::Answered(Vec::new()),
+            },
+        ]
+    }
+
+    #[test]
+    fn the_users_table_has_a_user_column_and_a_line_per_service_that_kept_root_out() {
+        let now = 1_763_300_000_000 + 3 * 86_400_000;
+        let t = users_table(&users(), now);
+        let lines: Vec<&str> = t.lines().collect();
+        assert_eq!(
+            lines[0],
+            "USER  NAME   WINDOWS  PANES  SIZE    CLIENTS  CREATED  ATTACHED  IDLE"
+        );
+        assert_eq!(
+            lines[1],
+            "root  admin  2        3      120x40  1        3d ago   2d ago    2d"
+        );
+        assert_eq!(
+            lines[2],
+            "alex  work   2        3      120x40  1        3d ago   2d ago    2d"
+        );
+        assert_eq!(
+            lines[3],
+            "alex  build  2        3      120x40  1        3d ago   2d ago    2d    running"
+        );
+        assert_eq!(
+            lines[4],
+            "dana[2J: the background session service does not admit root: it runs an older version."
+        );
+        assert_eq!(
+            lines[5],
+            "#1002: the background session service did not answer."
+        );
+        assert_eq!(lines.len(), 6, "{t}");
+        assert!(!t.contains('\u{1b}'));
+        // Nothing anywhere.
+        assert_eq!(users_table(&[], now), "no sessions\n");
+        // Only a service that kept root out: its line, no table.
+        let only = &users()[2..3];
+        assert!(users_table(only, now).starts_with("dana"));
+        // The table for one's own sessions is unchanged by the USER column.
+        assert!(table(&[info(1, "x")], &[], now).starts_with("NAME "));
+    }
+
+    #[test]
+    fn the_users_json_keeps_version_1_and_adds_users() {
+        let j = users_json(&users());
+        assert!(j.starts_with(r#"{"v":1,"sessions":[],"windows":[],"users":[{"user":"root","uid":0,"state":"answered","sessions":[{"id":1,"name":"admin","#), "{j}");
+        assert!(
+            j.contains(r#"{"user":"dana[2J","uid":1001,"state":"older","sessions":[]}"#),
+            "{j}"
+        );
+        assert!(j.contains(r#"{"user":"#1002","uid":1002,"state":"failed","sessions":[]}"#), "{j}");
+        assert!(
+            j.contains(r#"{"user":"kim","uid":1003,"state":"answered","sessions":[]}"#),
+            "{j}"
+        );
+        assert_eq!(j.matches('\n').count(), 1);
+        assert!(!j.chars().any(|c| c.is_control() && c != '\n'));
+        assert_eq!(
+            users_json(&[]),
+            "{\"v\":1,\"sessions\":[],\"windows\":[],\"users\":[]}\n"
+        );
+        for key in ["users", "user", "uid", "state"] {
+            assert!(SCHEMA.contains(&format!("\"{key}\"")), "schema lacks {key}");
+        }
+        for state in ["answered", "older", "failed"] {
+            assert!(SCHEMA.contains(state), "schema lacks {state}");
+        }
     }
 
     #[test]

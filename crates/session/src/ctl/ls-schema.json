@@ -62,6 +62,20 @@
           "title": { "type": "string", "description": "The window's title, sanitised." }
         }
       }
+    },
+    "users": {
+      "type": "array",
+      "description": "With --users only (run as root): every account of this machine whose background session service was found, in uid order after root's own. sessions and windows are then empty.",
+      "items": {
+        "type": "object",
+        "required": ["user", "uid", "state", "sessions"],
+        "properties": {
+          "user": { "type": "string", "description": "The account's name from the account database for the uid its service runs as, sanitised; #UID when it has none." },
+          "uid": { "type": "integer", "minimum": 0 },
+          "state": { "type": "string", "pattern": "^(answered|older|failed)$", "description": "answered: the service listed its live sessions; older: it closed the connection unread, a version that does not admit root; failed: anything else after the connection was made." },
+          "sessions": { "type": "array", "description": "The account's live sessions, each in the form of an item of the top-level sessions list; empty unless state is answered." }
+        }
+      }
     }
   }
 }
