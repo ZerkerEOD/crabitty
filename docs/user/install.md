@@ -2,7 +2,7 @@
 
 `just install-user` builds the release binaries and installs a working copy into `~/.local`:
 launcher, helpers, bundled plugins, desktop entry, icon, the session daemon's systemd user
-unit and the terminfo entry. Nothing runs as root and nothing outside the prefix is touched,
+unit and the terminfo entry. Nothing needs root and nothing outside the prefix is touched,
 except the terminfo entry (below).
 
 ```sh
