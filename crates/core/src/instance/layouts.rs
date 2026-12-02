@@ -605,6 +605,8 @@ fn ratio_of(ratio: f64) -> f32 {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Admitted {
     shown: String,
+    /// The file's canonical path.
+    file: PathBuf,
     windows: Vec<WindowPlan>,
 }
 
@@ -928,7 +930,11 @@ pub fn admit(request: &ApplyLayout, checks: &Checks<'_>) -> Result<Admitted, Lay
             "{shown} is over a limit of layout files, so nothing was opened."
         )));
     }
-    Ok(Admitted { shown, windows })
+    Ok(Admitted {
+        shown,
+        file: canonical,
+        windows,
+    })
 }
 
 impl super::Instance {
@@ -1005,6 +1011,13 @@ pub fn folder_usable(folder: &Path) -> bool {
 }
 
 impl Admitted {
+    /// The file's canonical path: what a project's layout file is known
+    /// by when it is offered.
+    #[must_use]
+    pub fn file(&self) -> &Path {
+        &self.file
+    }
+
     /// Whether a window of the layout names a session, so the sessions
     /// that exist must be known before anything opens.
     #[must_use]

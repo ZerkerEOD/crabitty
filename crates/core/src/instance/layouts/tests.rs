@@ -152,6 +152,22 @@ fn a_trusted_file_is_admitted_with_its_programs_as_argument_lists() {
     assert_eq!(windows[1].shape().state, WindowState::Maximized);
 }
 
+/// An admitted file is known by its canonical path, however it was named:
+/// that is the path a project's file is offered under.
+#[cfg(unix)]
+#[test]
+fn an_admitted_file_is_known_by_its_canonical_path() {
+    let s = Scratch::new("canonical");
+    let path = s.project(TWO_PROGRAMS);
+    s.trust(&path);
+    let link = s.root.join("link-to-project");
+    std::os::unix::fs::symlink(s.root.join("project"), &link).unwrap();
+    let through = link.join("dev.toml");
+    let admitted = s.admit(&Scratch::request(&through, false)).unwrap();
+    assert_eq!(admitted.file(), path.as_path());
+    assert_eq!(admitted.file(), std::fs::canonicalize(&through).unwrap());
+}
+
 #[test]
 fn a_file_that_changed_after_it_was_trusted_is_refused() {
     let s = Scratch::new("changed-after-trust");
