@@ -196,7 +196,7 @@ fn adopting_is_an_admin_request() {
 fn a_root_service_refuses_to_adopt_or_enrol_and_says_why() {
     use crabitty_session_proto::msg::ErrorCode;
     let mut t = FakeTmux::new();
-    t.add_session("work", 80, 24);
+    let _ = t.add_session("work", 80, 24);
     t.attach(None);
     let conn = FakeConn::new(t);
     let c = conn.clone();

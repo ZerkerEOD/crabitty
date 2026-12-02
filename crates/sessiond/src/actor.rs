@@ -196,8 +196,8 @@ pub struct ActorConfig {
     /// The daemon's own account name, as the clients of a session see it
     /// in the list of who is attached (sanitised, at most 64 bytes).
     pub owner: String,
-    /// The service runs as root: tmux adoption
-    /// and relay requests are refused.
+    /// The service runs as root: tmux adoption and relay requests are
+    /// refused.
     pub root: bool,
 }
 
@@ -4095,9 +4095,9 @@ pub fn run_daemon(o: crate::DaemonOptions) -> Result<(), crate::DaemonError> {
     }
 }
 
-/// As root: the refused features stop the start (the
-/// preflight saw the same files; this is the configuration actually
-/// used), and plugins are off. Not root: nothing changes.
+/// As root: the refused features stop the start (the preflight saw the
+/// same files; this is the configuration actually used), and plugins are
+/// off. Not root: nothing changes.
 pub fn root_config(
     startup: &mut crabitty_core::Startup,
     sources: &crabitty_config::Sources,

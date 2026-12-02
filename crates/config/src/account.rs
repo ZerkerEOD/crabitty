@@ -206,7 +206,7 @@ pub struct Ignored {
 }
 
 /// A value as shown: control characters removed, at most 200 bytes.
-fn shown(v: &OsString) -> String {
+fn shown(v: &std::ffi::OsStr) -> String {
     let mut out = String::new();
     for c in v.to_string_lossy().chars().filter(|c| !c.is_control()) {
         if out.len() + c.len_utf8() > SHOWN_MAX {
