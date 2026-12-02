@@ -2287,6 +2287,9 @@ impl Link {
         };
         let mut hello = self.hello.clone();
         hello.resume = true;
+        if d.guest_of().is_some() {
+            hello.features &= crate::FOREIGN_OFFER;
+        }
         let hold = || d.awaiting_user();
         let server = match wire.handshake(&self.chan, &hello, self.opts.timing.hello, &hold) {
             Ok(s) => s,

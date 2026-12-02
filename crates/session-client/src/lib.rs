@@ -54,6 +54,8 @@ mod link;
 pub mod mirror;
 pub mod phase6;
 pub mod phase7;
+#[cfg(target_os = "linux")]
+pub mod root;
 mod secrets;
 pub mod tmux;
 mod wire;
@@ -135,6 +137,20 @@ pub(crate) const fn bye_words(reason: crabitty_session_proto::msg::ByeReason) ->
         B::ResumedElsewhere => "this client resumed on another connection",
     }
 }
+
+/// What a client offers the service of another account (a dialer with
+/// [`Dialer::guest_of`], root's included): the features that service
+/// offers a guest, without images, whatever the caller asked for. The
+/// hello check refuses a service that grants more than was offered.
+pub const FOREIGN_OFFER: u64 = features::ZSTD
+    | features::SCREEN_MODE
+    | features::INPUT_ACKS
+    | features::TRAY_PREVIEW
+    | features::INDEPENDENT_VIEW
+    | features::COMMANDS
+    | features::CONTROL
+    | features::OVERVIEW
+    | features::ROSTER;
 
 /// What a client says in its hello (spec 6.3).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -411,7 +427,14 @@ impl Connection {
 
     /// Dials with `d` and runs the hello exchange; an attachment made from
     /// this connection reconnects through `d` (spec 6.10, 6.11).
-    pub fn dial(d: Arc<dyn Dialer>, h: HelloOptions, timing: Timing) -> Result<Self, ClientError> {
+    pub fn dial(
+        d: Arc<dyn Dialer>,
+        mut h: HelloOptions,
+        timing: Timing,
+    ) -> Result<Self, ClientError> {
+        if d.guest_of().is_some() {
+            h.features &= FOREIGN_OFFER;
+        }
         let t = d.dial().map_err(ClientError::Transport)?;
         let mut c = Self::open_held(t, h, timing, &|| d.awaiting_user())?;
         c.opts.dialer = Some(d);
@@ -420,8 +443,13 @@ impl Connection {
         Ok(c)
     }
 
-    /// Sets the dialer an attachment reconnects with.
+    /// Sets the dialer an attachment reconnects with. A dialer of another
+    /// account's service also narrows what every reconnect offers
+    /// ([`FOREIGN_OFFER`]).
     pub fn set_dialer(&mut self, d: Arc<dyn Dialer>) {
+        if d.guest_of().is_some() {
+            self.hello.features &= FOREIGN_OFFER;
+        }
         self.opts.dialer = Some(d);
         let engine = std::mem::take(&mut self.opts.engine);
         self.set_engine_config(engine);
