@@ -245,6 +245,12 @@ impl App {
         }
         super::restore::on_wake(self);
         super::layouts::on_wake(self);
+        for s in self.shells() {
+            let reported = s.with_term(|t, _| t.take_reported_folders());
+            for (_, folder) in reported.unwrap_or_default() {
+                super::project::folder_changed(self, &s, folder);
+            }
+        }
         super::project::on_wake(self);
         self.serve_requests();
     }

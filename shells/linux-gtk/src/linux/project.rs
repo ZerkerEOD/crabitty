@@ -1,5 +1,6 @@
 //! A project's own layout file, offered in a bar when a window opens
-//! inside the project; "Open" asks first for a file that is not trusted.
+//! inside the project or a shell in the window changes into it; "Open"
+//! asks first for a file that is not trusted.
 //!
 //! Where the file is looked for, the list of files not to offer, what
 //! "Open" reads and every sentence are the core's
@@ -15,7 +16,7 @@
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::rc::{Rc, Weak};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, mpsc};
@@ -38,6 +39,16 @@ struct Look {
     shell: Weak<Shell>,
     answer: mpsc::Receiver<Option<Found>>,
     token: u64,
+}
+
+/// A window a project's layout file may be offered in: one marked when
+/// it opened ([`mark`]).
+struct Watched {
+    shell: Weak<Shell>,
+    /// The folder this window's last look started from.
+    last: Option<PathBuf>,
+    /// The latest folder its shell reported before its first frame.
+    early: Option<PathBuf>,
 }
 
 /// A bar on screen, and the file it offers.
@@ -89,6 +100,8 @@ pub(crate) struct State {
     threads: Arc<AtomicUsize>,
     /// Windows to look for once their first frame is on screen.
     waiting: RefCell<Vec<Weak<Shell>>>,
+    /// Windows to look for when their shell reports another folder.
+    watched: RefCell<Vec<Watched>>,
     looks: RefCell<Vec<Look>>,
     /// The files offered in this process: each is offered once.
     offered: RefCell<HashSet<PathBuf>>,
@@ -165,9 +178,25 @@ pub(crate) fn ordinary_start(options: &LaunchOptions) -> bool {
 }
 
 /// `shell` is an ordinary new window the person opened: it is looked for
-/// once its first frame is on screen.
+/// once its first frame is on screen, and again whenever its shell reports
+/// another folder.
 pub(crate) fn mark(app: &App, shell: &Rc<Shell>) {
     app.project.waiting.borrow_mut().push(Rc::downgrade(shell));
+    app.project.watched.borrow_mut().push(Watched {
+        shell: Rc::downgrade(shell),
+        last: None,
+        early: None,
+    });
+}
+
+/// Runs `f` on the entry of `shell` among the windows that are looked
+/// for; `None` for a window that is not one of them.
+fn with_watched<R>(app: &App, shell: &Rc<Shell>, f: impl FnOnce(&mut Watched) -> R) -> Option<R> {
+    let mut watched = app.project.watched.try_borrow_mut().ok()?;
+    watched
+        .iter_mut()
+        .find(|w| w.shell.upgrade().is_some_and(|s| Rc::ptr_eq(&s, shell)))
+        .map(f)
 }
 
 /// The first frame of `shell` is on screen: a window that was marked is
@@ -187,53 +216,94 @@ pub(crate) fn first_frame(app: &Rc<App>, shell: &Rc<Shell>) {
     let (app, shell) = (Rc::downgrade(app), Rc::downgrade(shell));
     glib::idle_add_local_once(move || {
         if let (Some(app), Some(shell)) = (app.upgrade(), shell.upgrade()) {
-            start_look(&app, &shell);
+            first_look(&app, &shell);
         }
     });
 }
 
+/// The shell of `shell` reported `folder`, another folder than before. A
+/// window that is looked for is looked for again from there; before its
+/// first frame the folder waits for the look that follows it.
+pub(crate) fn folder_changed(app: &Rc<App>, shell: &Rc<Shell>, folder: PathBuf) {
+    let before_first_frame = app
+        .project
+        .waiting
+        .borrow()
+        .iter()
+        .any(|w| w.upgrade().is_some_and(|s| Rc::ptr_eq(&s, shell)));
+    let now = with_watched(app, shell, |w| {
+        if before_first_frame {
+            w.early = Some(folder.clone());
+            false
+        } else {
+            true
+        }
+    });
+    if now == Some(true) {
+        start_look(app, shell, folder);
+    }
+}
+
 // ------------------------------------------------------------ the look
 
-/// Starts the look for `shell` on a thread of its own. Nothing happens
-/// with the setting off, while the restore question shows or a restore
-/// runs, or for a session window.
-fn start_look(app: &Rc<App>, shell: &Rc<Shell>) {
-    if !offers(app) || app.restore.busy() {
-        return;
-    }
-    // The folder of the first pane of the first tab: the kernel's name of
-    // its program's folder (`/proc`), which touches no file of the
-    // project.
+/// The look of a window that has just opened: from the folder of its
+/// first pane of the first tab, the kernel's name of its program's folder
+/// (`/proc`), which touches no file of the project. Then from a folder
+/// its shell reported before the first frame, if that is another.
+fn first_look(app: &Rc<App>, shell: &Rc<Shell>) {
     let folder = shell
         .with_term(|t, _| {
-            if t.is_session() || t.is_guest() {
-                return None;
-            }
             let tab = t.tabs().into_iter().next()?;
             let pane = t.tab_panes(tab).into_iter().next()?;
             t.pane_by_id(pane)?.process_cwd()
         })
         .flatten();
-    let (Some(folder), Some(home), Some(state)) = (folder, home_dir(), state_dir()) else {
+    if let Some(folder) = folder {
+        start_look(app, shell, folder);
+    }
+    if let Some(early) = with_watched(app, shell, |w| w.early.take()).flatten() {
+        start_look(app, shell, early);
+    }
+}
+
+/// Starts a look for `shell` from `folder` on a thread of its own, for
+/// the window that opened and for a folder its shell reported. Nothing
+/// happens with the setting off, while the restore question shows or a
+/// restore runs, for a session window, when this window's last look
+/// started from the same folder, or with [`MAX_THREADS`] threads alive.
+fn start_look(app: &Rc<App>, shell: &Rc<Shell>, folder: PathBuf) {
+    if !offers(app) || app.restore.busy() {
+        return;
+    }
+    let session = shell.with_term(|t, _| t.is_session() || t.is_guest());
+    if session != Some(false) {
+        return;
+    }
+    if with_watched(app, shell, |w| w.last.as_ref() == Some(&folder)) == Some(true) {
+        return;
+    }
+    let (Some(home), Some(state)) = (home_dir(), state_dir()) else {
         return;
     };
-    // Earlier looks that never answered: this window gets no offer.
+    // Earlier looks that never answered: this look is dropped.
     let Some(alive) = Alive::start(&app.project.threads) else {
         return;
     };
     let (tx, rx) = mpsc::channel();
     let waker = app.waker.clone();
+    let start = folder.clone();
     let thread = std::thread::Builder::new()
         .name("project-look".to_owned())
         .spawn(move || {
             let _alive = alive;
-            let _ = tx.send(plan::look(&folder, &home, &state));
+            let _ = tx.send(plan::look(&start, &home, &state));
             Waker::wake(&*waker);
         });
     if let Err(e) = thread {
         complain("the folder cannot be looked at", &e);
         return;
     }
+    with_watched(app, shell, |w| w.last = Some(folder));
     let st = &app.project;
     let token = st.next_token();
     st.started.set(st.started.get() + 1);
@@ -380,7 +450,7 @@ fn dismiss_where(app: &App, keep: impl Fn(&Bar) -> bool) {
     }
 }
 
-fn dismiss_path(app: &App, path: &std::path::Path) {
+fn dismiss_path(app: &App, path: &Path) {
     dismiss_where(app, |b| b.path != path);
 }
 
@@ -400,6 +470,19 @@ pub(crate) fn window_closed(app: &App, shell: &Rc<Shell>) {
         .waiting
         .borrow_mut()
         .retain(|w| w.upgrade().is_some_and(|s| !Rc::ptr_eq(&s, shell)));
+    app.project
+        .watched
+        .borrow_mut()
+        .retain(|w| w.shell.upgrade().is_some_and(|s| !Rc::ptr_eq(&s, shell)));
+}
+
+/// A layout file is to open, whichever way it was asked for: it counts as
+/// offered in this process, and a bar that offers it goes.
+pub(crate) fn opened_by_route(app: &App, file: &Path) {
+    if let Ok(mut offered) = app.project.offered.try_borrow_mut() {
+        offered.insert(file.to_path_buf());
+    }
+    dismiss_path(app, file);
 }
 
 /// A reload brought `config`: with the setting off the bars go.

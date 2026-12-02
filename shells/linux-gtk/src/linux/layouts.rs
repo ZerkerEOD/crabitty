@@ -386,6 +386,9 @@ fn begin(app: &Rc<App>, apply: &ApplyLayout, answer: Answer) {
         Ok(admitted) => admitted,
         Err(report) => return end(app, answer, report),
     };
+    // Whichever way it was asked for, the file is not offered in a bar
+    // any more in this process.
+    super::project::opened_by_route(app, admitted.file());
     if !admitted.names_sessions() {
         return open_all(app, admitted, answer, &|_| false);
     }
