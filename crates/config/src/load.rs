@@ -79,8 +79,20 @@ impl Sources {
     /// empty); the platform location. Relative values of the XDG
     /// variables are ignored, as the XDG Base Directory specification
     /// requires.
+    ///
+    /// As root the environment's folder variables and the user config
+    /// override are not read (`explicit_user` still is), and each one that
+    /// names another place is said once on standard error
+    /// ([`crate::account`]).
     pub fn platform_default(explicit_user: Option<PathBuf>) -> Self {
-        platform_sources(explicit_user, cfg!(windows), &|name| std::env::var_os(name))
+        let (sources, ignored) = platform_sources_on(
+            explicit_user,
+            cfg!(windows),
+            &|name| std::env::var_os(name),
+            &crate::account::ThisHost,
+        );
+        crate::account::warn_once(&ignored);
+        sources
     }
 
     /// The directories the watcher watches (each existing parent of a
@@ -278,6 +290,28 @@ pub(crate) fn platform_sources(
         overrides: Vec::new(),
         prefers_dark: None,
     }
+}
+
+/// [`platform_sources`] for the process `host` describes: as root (not
+/// Windows) the environment seen is [`crate::account::root_env`]'s (`HOME`
+/// is root's home from the account database, no `XDG_*` folder variable,
+/// no `<ENV_PREFIX>_CONFIG`), so the system layer is under `/etc/xdg` and
+/// the user file under root's home; `explicit_user` (the command line) is
+/// kept. The variables that name another place are returned.
+pub(crate) fn platform_sources_on(
+    explicit_user: Option<PathBuf>,
+    windows: bool,
+    env: &dyn Fn(&str) -> Option<OsString>,
+    host: &dyn crate::account::Host,
+) -> (Sources, Vec<crate::account::Ignored>) {
+    if windows || host.euid() != Some(0) {
+        return (platform_sources(explicit_user, windows, env), Vec::new());
+    }
+    let home = host.account(0).map(|a| a.home);
+    let ignored =
+        crate::account::root_ignored(env, home.as_deref(), host.root_runtime().as_deref());
+    let root_env = crate::account::root_env(env, home.as_deref());
+    (platform_sources(explicit_user, false, &root_env), ignored)
 }
 
 /// `Path::is_absolute` for the platform under test, not the host.
@@ -1002,13 +1036,42 @@ pub(crate) fn read_capped(path: &Path) -> Result<Option<Vec<u8>>, String> {
     read_capped_to(path, MAX_FILE_BYTES)
 }
 
-/// [`read_capped`] with another cap.
+/// [`read_capped`] with another cap. As root the file and every folder
+/// above it pass the chain check first ([`read_checked`]).
 fn read_capped_to(path: &Path, max: u64) -> Result<Option<Vec<u8>>, String> {
+    #[cfg(unix)]
+    if crabitty_privilege::uid::is_root() {
+        return read_checked(path, max, &crabitty_privilege::chain::Policy::root());
+    }
     let file = match std::fs::File::open(path) {
         Ok(f) => f,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(e) => return Err(format!("cannot open the file: {e}")),
     };
+    read_open(file, max)
+}
+
+/// The read of a root process: the file is opened only after the folders
+/// above it, and then the open file itself, passed `policy`'s chain check
+/// (`crabitty_privilege::chain::open_file`); a failure names the first
+/// component that failed and nothing is read.
+#[cfg(unix)]
+pub(crate) fn read_checked(
+    path: &Path,
+    max: u64,
+    policy: &crabitty_privilege::chain::Policy,
+) -> Result<Option<Vec<u8>>, String> {
+    match crabitty_privilege::chain::open_file(path, policy) {
+        Ok(Some(file)) => read_open(file, max),
+        Ok(None) => Ok(None),
+        Err(e) => Err(format!(
+            "a program running as root does not read this file, because {e}"
+        )),
+    }
+}
+
+/// Reads an open file with the cap.
+fn read_open(file: std::fs::File, max: u64) -> Result<Option<Vec<u8>>, String> {
     let mut bytes = Vec::new();
     match file.take(max + 1).read_to_end(&mut bytes) {
         Ok(_) if bytes.len() as u64 > max => Err(if max == MAX_FILE_BYTES {
@@ -1133,6 +1196,98 @@ mod tests {
             platform_sources(None, false, &e).user,
             Some(file("/home/u/.config"))
         );
+    }
+
+    /// Root with home `/root`, or an ordinary process.
+    struct Host(Option<u32>);
+
+    impl crate::account::Host for Host {
+        fn euid(&self) -> Option<u32> {
+            self.0
+        }
+        fn account(&self, uid: u32) -> Option<crate::account::Account> {
+            (uid == 0).then(|| crate::account::Account {
+                uid,
+                name: "root".into(),
+                home: "/root".into(),
+                shell: None,
+            })
+        }
+        fn root_runtime(&self) -> Option<PathBuf> {
+            None
+        }
+    }
+
+    #[test]
+    fn as_root_the_sources_ignore_the_environment_but_not_the_command_line() {
+        let var = crate::account::config_override_var();
+        let e = env(&[
+            ("HOME", "/home/dana"),
+            ("XDG_CONFIG_HOME", "/home/dana/.config"),
+            ("XDG_CONFIG_DIRS", "/home/dana/xdg"),
+            (var.as_str(), "/home/dana/evil.toml"),
+        ]);
+        let (s, ignored) = platform_sources_on(None, false, &e, &Host(Some(0)));
+        assert_eq!(s.user, Some(file("/root/.config")));
+        assert_eq!(s.system, Some(file("/etc/xdg")));
+        let vars: Vec<&str> = ignored.iter().map(|i| i.var.as_str()).collect();
+        assert_eq!(
+            vars,
+            ["HOME", "XDG_CONFIG_HOME", "XDG_CONFIG_DIRS", var.as_str()]
+        );
+        // `--config` is the person's own choice: kept (and checked when
+        // read).
+        let (s, _) = platform_sources_on(Some("/etc/mine.toml".into()), false, &e, &Host(Some(0)));
+        assert_eq!(s.user, Some(PathBuf::from("/etc/mine.toml")));
+        // Not root: the ordinary rules.
+        let (s, ignored) = platform_sources_on(None, false, &e, &Host(Some(1000)));
+        assert_eq!(s.user, Some(PathBuf::from("/home/dana/evil.toml")));
+        assert_eq!(s.system, Some(file("/home/dana/xdg")));
+        assert!(ignored.is_empty());
+    }
+
+    /// The checked read of a root process, run here with "trusted = me"
+    /// on a tree this test owns (a component owned by another account
+    /// cannot be made without privilege; the rule itself is tested in the
+    /// privilege crate on metadata values).
+    #[cfg(unix)]
+    #[test]
+    fn a_checked_read_names_the_component_that_failed_and_reads_nothing() {
+        use std::os::unix::fs::{DirBuilderExt as _, PermissionsExt as _};
+        let me = crabitty_privilege::uid::effective().unwrap();
+        let policy = crabitty_privilege::chain::Policy::executable(me);
+        let base = std::env::temp_dir().join(format!("load-checked-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::DirBuilder::new()
+            .mode(0o700)
+            .create(&base)
+            .unwrap();
+        if let Err(e) = crabitty_privilege::chain::check_dir_chain(&base, &policy) {
+            eprintln!("skipped: the temporary folder's chain does not pass here: {e}");
+            return;
+        }
+        let f = base.join("config.toml");
+        std::fs::write(&f, b"[sessiond]\nplugins = true\n").unwrap();
+        std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o600)).unwrap();
+        assert_eq!(
+            read_checked(&f, MAX_FILE_BYTES, &policy).unwrap().unwrap(),
+            b"[sessiond]\nplugins = true\n"
+        );
+        assert_eq!(
+            read_checked(&base.join("none.toml"), MAX_FILE_BYTES, &policy),
+            Ok(None)
+        );
+        std::fs::set_permissions(&base, std::fs::Permissions::from_mode(0o777)).unwrap();
+        let e = read_checked(&f, MAX_FILE_BYTES, &policy).unwrap_err();
+        assert_eq!(
+            e,
+            format!(
+                "a program running as root does not read this file, because {} can be changed by other accounts (mode 777)",
+                base.display()
+            )
+        );
+        std::fs::set_permissions(&base, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     #[test]
