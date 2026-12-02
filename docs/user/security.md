@@ -40,7 +40,10 @@ never by file permissions; an account that is not listed is closed before anythi
 Any local user can see that the folder exists; a user who creates it first can stop your
 sharing from starting, but cannot make your daemon or your co-worker's client use theirs.
 
-Root can read every session on the machine and cannot be listed.
+Root can reach every session on the machine: it attaches as a guest named root, with the rights
+of an account allowed to type, through your own socket, and no setting keeps it out. You see it
+in the list of who is attached and in your access log. It cannot be listed. See
+[Root](sharing.md#root).
 
 Taking the access away (`crabitty access deny`) disconnects the account at once. It does not
 undo what it did, and it does not stop programs it started.

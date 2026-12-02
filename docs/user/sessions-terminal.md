@@ -36,7 +36,7 @@ crabitty promote -t default-1 # make an open window a session (Linux)
 |---|---|
 | `new` (`new-session`) | `-s NAME`, `-d` detached, `-c DIR` working directory, `--profile P`, `-H HOST`, `--window`, `-r` read-only, `--nested`, `-- PROGRAM ARGS…` |
 | `attach` (`a`, `at`, `attach-session`) | `-t NAME`, `-H HOST`, `-r` read-only, `-d` detach the other clients, `--independent` (own view), `--window`, `--nested`, `--of ACCOUNT` (a session another account of this machine shares with you; not with `-H`, `-D` or `-d`) |
-| `ls` (`list-sessions`) | `-H HOST`, `--json`, `--all` or `-a` (also dormant sessions), `--of ACCOUNT` (the sessions ACCOUNT shares with you; not with `-H` or `--all`) |
+| `ls` (`list-sessions`) | `-H HOST`, `--json`, `--all` or `-a` (also dormant sessions), `--of ACCOUNT` (the sessions ACCOUNT shares with you; not with `-H` or `--all`), `--users` (as root only: every account's live sessions, with a USER column; not with `-H`, `--of`, `--all` or `--panes`) |
 | `access` | `allow USER [--rw] [--ro] [-t NAME]… [--yes]`, `deny USER [-t NAME]…`, `ls`; each with `--json`: who else on this machine may attach to your sessions ([Sharing](sharing.md)) |
 | `kill` (`kill-session`) | `-t NAME` or `--idle` (see [Idle sessions](#idle-sessions)), `-H HOST`, `-y` |
 | `kill-server` | `-H HOST`, `-y`: ends every session and stops the daemon |
@@ -250,6 +250,7 @@ Typing through `send`, `run` and `crabitty mcp` is open to exactly these:
 - you, on another machine over SSH (`-H HOST`);
 - an account on your allow list with the read-write role (`--of YOU` from that account), in the
   sessions its entry names;
+- root on this machine (`--of YOU` as root), in every session of yours, without a list entry;
 - a paired device with the admin role.
 
 An account on your allow list with the read-only role can use the reading commands (`capture`,
