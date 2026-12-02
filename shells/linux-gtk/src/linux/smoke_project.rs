@@ -18,7 +18,12 @@
 //! - `crash`: waits for this process's record of its window and ends as a
 //!   crash does, so the next start restores the window;
 //! - `restored`: waits for the window to come back, then reports that no
-//!   bar showed.
+//!   bar showed;
+//! - `moved`: the window opened outside any project; its shell changes
+//!   into the project (`SMOKE_PROJECT`) and reports the folder as a shell
+//!   with the integration does, the bar shows and "Not now" closes it;
+//!   then the shell changes into a folder below (`SMOKE_BELOW`) and
+//!   reports that, and no bar shows.
 //!
 //! A run ends by closing its windows one by one.
 
@@ -30,6 +35,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use crabitty_core::LaunchOptions;
+use crabitty_core::layout::PaneId;
 use crabitty_core::project_layout::{
     LOOK_LIMIT, OFFER_LATER, OFFER_NEVER, OFFER_OPEN, TRUST_CANCEL, TRUST_OPEN,
 };
@@ -124,6 +130,47 @@ fn counts(app: &App) -> String {
     format!("windows={} panes={}", app.shells().len(), pane_count(app))
 }
 
+/// The first pane of the first tab of `shell`.
+fn first_pane(shell: &Rc<Shell>) -> Option<PaneId> {
+    shell
+        .with_term(|t, _| {
+            let tab = t.tabs().into_iter().next()?;
+            t.tab_panes(tab).into_iter().next()
+        })
+        .flatten()
+}
+
+/// Whether the pane shows the shell's prompt, which ends in `$` (`#` for
+/// root).
+fn at_prompt(shell: &Rc<Shell>, id: PaneId) -> bool {
+    shell
+        .with_term(|t, _| {
+            let Some(pane) = t.pane_by_id(id) else {
+                return false;
+            };
+            let p = pane.lock();
+            (0..p.size().rows).any(|r| {
+                p.grid().active_row(r).is_some_and(|x| {
+                    let text = x.text();
+                    let text = text.trim_end();
+                    text.ends_with('$') || text.ends_with('#')
+                })
+            })
+        })
+        .unwrap_or(false)
+}
+
+/// The shell of pane `id` changes into `folder` and reports it with
+/// OSC 7, as the shell integrations do at every prompt.
+fn report_folder(shell: &Rc<Shell>, id: PaneId, folder: &str) {
+    let line = format!("cd '{folder}'; printf '\\033]7;file://%s\\033\\\\' \"$PWD\"\n");
+    shell.with_term(|t, _| {
+        if let Some(p) = t.pane_by_id(id) {
+            p.write(line.into_bytes());
+        }
+    });
+}
+
 /// The folders the run looks at.
 struct Places {
     state: PathBuf,
@@ -175,6 +222,7 @@ pub(crate) fn scenario(shell: Rc<Shell>, _plan: Plan, lines: Lines) -> impl Futu
             "offer" => run.offer().await,
             "crash" => run.crash().await,
             "restored" => run.restored().await,
+            "moved" => run.moved().await,
             _ => run.none().await,
         }
     }
@@ -418,6 +466,62 @@ impl Run {
         sleep((LOOK_LIMIT + Duration::from_secs(2)).as_millis() as u64).await;
         self.say(
             "none",
+            format!(
+                "{} bar={} {}",
+                counts(&self.app),
+                bar(&self.app).is_some(),
+                self.looks()
+            ),
+        );
+        self.leave();
+    }
+
+    async fn moved(&self) {
+        self.ready().await;
+        let limit = LOOK_LIMIT + Duration::from_secs(3);
+        let settled = |least: u32| {
+            let (started, ended) = self.app.project.looks();
+            started >= least && started == ended
+        };
+        // The look of the window that opened finds nothing.
+        wait(limit, || settled(1)).await;
+        self.say(
+            "before",
+            format!(
+                "{} bar={} {}",
+                counts(&self.app),
+                bar(&self.app).is_some(),
+                self.looks()
+            ),
+        );
+        let shell = self.app.shells().first().cloned();
+        let Some((shell, id)) = shell.and_then(|s| first_pane(&s).map(|id| (s, id))) else {
+            self.leave();
+            return;
+        };
+        let prompt = wait(patient(10), || at_prompt(&shell, id)).await;
+        self.say("prompt", prompt);
+        let project = std::env::var("SMOKE_PROJECT").unwrap_or_default();
+        report_folder(&shell, id, &project);
+        let shown = wait(patient(10), || bar(&self.app).is_some()).await;
+        self.say("first_report", format!("bar={shown} {}", self.looks()));
+        if let Some(b) = bar(&self.app) {
+            let mut texts = Vec::new();
+            labels(&b, &mut texts);
+            self.say("bar_text", texts.join(" | "));
+            if let Some(button) = find_button(&b, OFFER_LATER) {
+                button.emit_clicked();
+            }
+        }
+        let gone = wait(patient(5), || bar(&self.app).is_none()).await;
+        self.say("bar_gone", gone);
+        // From inside the same project again: a look, and no bar.
+        let below = std::env::var("SMOKE_BELOW").unwrap_or_default();
+        report_folder(&shell, id, &below);
+        wait(limit, || settled(3)).await;
+        sleep(500).await;
+        self.say(
+            "second_report",
             format!(
                 "{} bar={} {}",
                 counts(&self.app),
