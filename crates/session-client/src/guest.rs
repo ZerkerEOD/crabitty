@@ -397,10 +397,10 @@ mod tests {
                 let n = b.read(&mut buf).unwrap();
                 assert!(n > 0, "closed before the hello");
                 dec.push(&buf[..n]).unwrap();
-                if let Some(Message::Control(ControlMsg::ClientHello { features, .. })) =
+                if let Some(Message::Control(ControlMsg::ClientHello { features: f, .. })) =
                     dec.next().unwrap()
                 {
-                    break features;
+                    break f;
                 }
             };
             // Granted: what was offered, and images.

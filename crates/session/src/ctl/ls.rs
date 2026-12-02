@@ -207,7 +207,7 @@ pub(crate) fn users_json(users: &[UserSessions]) -> String {
         o.push_str("{\"user\":");
         json_string(&mut o, &sanitize(&u.user, NAME_MAX));
         let (state, list): (&str, &[SessionInfo]) = match &u.state {
-            UserState::Answered(l) => ("answered", l),
+            UserState::Answered(l) => ("answered", l.as_slice()),
             UserState::Older => ("older", &[]),
             UserState::Failed => ("failed", &[]),
         };
