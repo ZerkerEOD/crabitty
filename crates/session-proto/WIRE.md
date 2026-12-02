@@ -715,8 +715,8 @@ folder to open.
 connection that works on a session's panes for a program: it has no size, no
 focus and no entry in the list of clients, and it is counted against limits
 of its own. What it may do is a set of rights the daemon fixes when it
-opens: what the connection could have at most (a read-only peer never
-writes, nor does a paired device that is not an admin), cut down by the owner's setting and then by what the caller asked
+opens: what the connection could have at most (a read-only peer, a paired
+device with the read-only role among them, never writes), cut down by the owner's setting and then by what the caller asked
 for. Nothing in a later message changes it. A control connection may send
 `Ping`, `Pong`, `Bye`, `Error`, `ControlOpen`, `CallCancel`, `PaneSend`,
 `PaneCapture`, `PaneRead`, `PaneWait`, `PaneRun`, `CommandsRequest` (needs

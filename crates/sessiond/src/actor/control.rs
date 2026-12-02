@@ -505,18 +505,16 @@ impl Actor {
         let grant = via
             .as_ref()
             .map_or_else(|| self.cfg.control.grant(), |(_, r, _)| *r);
-        // A write is typed at once, so a paired device, direct or through
-        // the relay, types only when it is an admin of this daemon. A peer
-        // of another account has the role of its entry in the owner's list
-        // as its ceiling (the actor keeps the peer's copy up to date).
-        let paired_not_admin =
-            matches!(info.peer.kind, PeerKind::Tls | PeerKind::Broker) && !self.peer_is_admin(conn);
-        let ceiling = control::ceiling(info.peer.role_ceiling, paired_not_admin);
+        // The ceiling is the peer's role alone: a paired device's role,
+        // direct or through the relay, is read-only or read-write (an admin
+        // is read-write); a peer of another account has the role of its
+        // entry in the owner's list (the actor keeps the peer's copy up to
+        // date).
+        let ceiling = control::ceiling(info.peer.role_ceiling);
         let rights = control::granted(ceiling, grant, want);
         let no_write = control::no_write(control::NoWrite {
             guest,
             role: info.peer.role_ceiling,
-            paired_not_admin,
             token: via.is_some(),
             grant,
             want,

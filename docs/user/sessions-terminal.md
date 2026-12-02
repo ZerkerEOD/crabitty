@@ -173,7 +173,8 @@ crabitty send -D laptop -t work --enter ls       # your sessions on a paired dev
   you, with the role it gives you (see [Sharing sessions with other accounts](sharing.md)). A
   session it does not give you is reported as one that does not exist. Linux only.
 - `-D NAME [--via direct|hosted]` reaches your sessions on a paired device as `attach -D` does.
-  The other side decides by this machine's role there: it types only with the admin role.
+  The other side decides by this machine's role there: it types with the read-write or admin
+  role, and only reads with the read-only role.
 - One of the three at a time. With any of them, the pane you run the command in is never the
   default target (it is a pane of this machine): without `-t` the command takes the session
   used most recently there.
@@ -250,12 +251,12 @@ Typing through `send`, `run` and `crabitty mcp` is open to exactly these:
 - you, on another machine over SSH (`-H HOST`);
 - an account on your allow list with the read-write role (`--of YOU` from that account), in the
   sessions its entry names;
-- a paired device with the admin role.
+- a paired device with the read-write or admin role.
 
 An account on your allow list with the read-only role can use the reading commands (`capture`,
 `wait`, `watch`, `commands`, and the reading tools of `crabitty mcp`) in the sessions its entry
 names, and nothing else: `send` and `run` are refused (exit 7) with a sentence that says it may
-only read. A paired device that is not an admin can read and cannot type. Nobody is asked before
+only read. A paired device with the read-only role can read and cannot type. Nobody is asked before
 a write, in any of these cases: the right to type is decided when the program connects. Another
 account never uses a token, never disconnects a program and never sees the list of programs.
 When you take an account off the list, lower it to read-only or take a session out of its entry,
