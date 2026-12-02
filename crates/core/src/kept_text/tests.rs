@@ -961,13 +961,14 @@ fn turning_off_while_text_waits_shows_nothing() {
     let state = scratch("ahead-off");
     let record = plain(&[1, 2]);
     let doc = document(id(1), vec![record.clone()]);
+    let store = KeptText::new();
+    // The start applied the setting (on) before; the restore begins. The
+    // files come after the start's sweep, which would remove them.
+    store.set_on(true, &state);
+    settled(&store);
     for p in 1..=2 {
         plant(&file(&state, id(1), p), &encoded(id(1), p, "x\r\n", 0));
     }
-    let store = KeptText::new();
-    // The start applied the setting (on) before; the restore begins.
-    store.set_on(true, &state);
-    settled(&store);
     let p = Prefetch::spawn(&state, vec![(id(1), 1), (id(1), 2)], slow, READY_MAX).unwrap();
     // Both panes are with a worker: the take below waits, it does not
     // read the file itself.
