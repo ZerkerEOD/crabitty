@@ -423,6 +423,45 @@ impl SharingStatus {
             .find(|(x, _)| *x == uid)
             .map_or(0, |(_, n)| *n)
     }
+
+    /// What `ls` says about root, which no list holds and no setting keeps
+    /// out: where it is attached while it is connected, else nothing.
+    fn root_line(&self) -> Option<String> {
+        if self.connections_of(0) == 0 {
+            return None;
+        }
+        let list: Vec<String> = self
+            .of(Some(0))
+            .into_iter()
+            .map(|a| clean(&a.session))
+            .collect();
+        Some(if list.is_empty() {
+            "root is connected and attached to no session.".to_owned()
+        } else {
+            format!("root is attached to: {}.", names(&list))
+        })
+    }
+
+    /// `root` in `ls --json`: `null` unless root is connected.
+    fn root_json(&self) -> serde_json::Value {
+        let n = self.connections_of(0);
+        if n == 0 {
+            return serde_json::Value::Null;
+        }
+        let attached: Vec<serde_json::Value> = self
+            .of(Some(0))
+            .iter()
+            .map(|a| {
+                serde_json::json!({
+                    "session": a.session,
+                    "role": role_word(a.role),
+                    "pid": a.pid,
+                    "since_ms": a.since_ms,
+                })
+            })
+            .collect();
+        serde_json::json!({"connections": n, "attached": attached})
+    }
 }
 
 /// The daemon's sharing state over the private socket; `None` when the
@@ -1122,6 +1161,7 @@ fn ls(env: &Env<'_>, own_uid: u32, json: bool, c: &dyn Connect, con: &mut Consol
                 "file": place.source.as_ref().map(|p| p.display().to_string()),
                 "socket": socket,
                 "accounts": accounts,
+                "root": status.map_or(serde_json::Value::Null, SharingStatus::root_json),
             }),
         );
         return exit_code::SUCCESS;
@@ -1140,6 +1180,9 @@ fn ls(env: &Env<'_>, own_uid: u32, json: bool, c: &dyn Connect, con: &mut Consol
         _ => {
             let _ = writeln!(out, "No other account can attach to your sessions.");
         }
+    }
+    if let Some(line) = status.and_then(SharingStatus::root_line) {
+        let _ = writeln!(out, "{line}");
     }
     if let Some(user_file) = &place.hidden {
         let _ = writeln!(
@@ -2128,6 +2171,60 @@ toor:x:0:0::/root:/bin/sh
             let v: serde_json::Value = serde_json::from_str(&io.out()).unwrap();
             assert_eq!(v["socket"]["state"], state);
         }
+    }
+
+    /// Root, which no list holds, is shown while it is connected: where it
+    /// is attached, or that it is attached nowhere; otherwise nothing.
+    #[test]
+    fn ls_shows_root_while_it_is_connected() {
+        let f = Fixture::new();
+        std::fs::write(
+            f.local(),
+            "[sharing]\naccounts = [\n  { user = \"dana\" },\n]\n",
+        )
+        .unwrap();
+        let listening = || ShareSocket::Listening {
+            path: "/tmp/x/s".into(),
+        };
+        let c = reporting(vec![report(
+            listening(),
+            &[(0, 2, &["build", "work"]), (1001, 0, &[])],
+        )]);
+        let mut io = Io::new("");
+        assert_eq!(f.run_with(&mut io, &["ls"], None, &c), 0);
+        let out = io.out();
+        assert!(
+            out.contains("\nroot is attached to: build, work.\n"),
+            "{out}"
+        );
+        assert!(out.contains("  dana   read-only    every session   not attached\n"));
+        let mut io = Io::new("");
+        assert_eq!(f.run_with(&mut io, &["ls", "--json"], None, &c), 0);
+        let v: serde_json::Value = serde_json::from_str(&io.out()).unwrap();
+        assert_eq!(v["root"]["connections"], 2);
+        assert_eq!(
+            v["root"]["attached"][1],
+            serde_json::json!({"session": "work", "role": "read-only", "pid": 4242, "since_ms": 7})
+        );
+        // Connected, attached to nothing; and no list at all.
+        std::fs::remove_file(f.local()).unwrap();
+        let c = reporting(vec![report(listening(), &[(0, 1, &[])])]);
+        let mut io = Io::new("");
+        assert_eq!(f.run_with(&mut io, &["ls"], None, &c), 0);
+        let out = io.out();
+        assert!(
+            out.contains("No other account can attach to your sessions.\nroot is connected and attached to no session.\n"),
+            "{out}"
+        );
+        // Not connected: nothing about root.
+        let c = reporting(vec![report(listening(), &[(1001, 1, &["build"])])]);
+        let mut io = Io::new("");
+        assert_eq!(f.run_with(&mut io, &["ls"], None, &c), 0);
+        assert!(!io.out().contains("root is"), "{}", io.out());
+        let mut io = Io::new("");
+        assert_eq!(f.run_with(&mut io, &["ls", "--json"], None, &c), 0);
+        let v: serde_json::Value = serde_json::from_str(&io.out()).unwrap();
+        assert_eq!(v["root"], serde_json::Value::Null);
     }
 
     #[test]
