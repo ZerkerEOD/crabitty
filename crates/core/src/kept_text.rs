@@ -21,6 +21,9 @@
 //!   sleeps while nothing changed.
 //! - What is read back is untrusted: it is checked, bounded, and shown only
 //!   as rows of text and SGR ([`crate::restore::restored_prefix`]).
+//! - A restore reads its panes' files ahead on worker threads
+//!   ([`Prefetch`]); the take uses a worker's rows while the same file is
+//!   still at the name, and removes the file as before.
 //!
 //! The files exist on Linux only, and only in a build with the feature
 //! `kept-text` (the GTK shell turns it on): elsewhere [`AVAILABLE`] is
@@ -40,6 +43,9 @@ use crate::window_registry::{Document, InstanceId, WindowKind, WindowRecord};
 
 #[cfg(target_os = "linux")]
 mod files;
+mod prefetch;
+
+pub use prefetch::{Prefetch, READY_MAX, WORKERS};
 
 /// The folder's name under the state folder.
 pub const FOLDER: &str = "windows-text";
@@ -152,6 +158,8 @@ struct State {
     /// Plain window records of a restore under way, with the id of the
     /// one record each came from (`None`: equal records in two records).
     sources: Vec<(WindowRecord, Option<InstanceId>)>,
+    /// The kept text of the restore under way, read ahead.
+    prefetch: Option<Prefetch>,
     jobs: VecDeque<Job>,
     /// A save is under way on the thread.
     saving: bool,
@@ -225,6 +233,8 @@ impl KeptText {
         } else if !on && (first || was) {
             st.panes.clear();
             st.sources.clear();
+            // Before the removal is queued: nothing read ahead is shown.
+            st.prefetch = None;
             st.held.clear();
             st.jobs.clear();
             st.jobs.push_back(Job::RemoveAll);
@@ -390,6 +400,9 @@ impl KeptText {
         st.frozen = false;
         st.closed.clear();
         if let Some(old) = st.instance.take() {
+            if let Some(p) = &st.prefetch {
+                p.withdraw(old);
+            }
             st.jobs.push_back(Job::RemoveInstance(old));
             self.arm(&mut st);
         }
@@ -398,8 +411,17 @@ impl KeptText {
     /// A restore of `records` begins. `on` and `state_dir` are the
     /// setting and the state folder: this may come before the setting was
     /// applied (a window restored in place of the first one). A plain
-    /// window record equal in two records gets no text.
-    pub fn restoring(&self, on: bool, state_dir: &Path, records: &[&Document]) {
+    /// window record equal in two records gets no text. `prefetch`: the
+    /// restore's kept text, read ahead ([`Prefetch::start`] with the same
+    /// records); dropped when the setting is off or it reads another
+    /// folder.
+    pub fn restoring(
+        &self,
+        on: bool,
+        state_dir: &Path,
+        records: &[&Document],
+        prefetch: Option<Prefetch>,
+    ) {
         if !AVAILABLE {
             return;
         }
@@ -407,52 +429,55 @@ impl KeptText {
         let mut st = lock(&self.inner.state);
         st.state_dir = Some(state_dir.to_path_buf());
         st.sources.clear();
+        st.prefetch = None;
         if !on {
             return;
         }
-        for doc in records {
-            for w in &doc.windows {
-                if !matches!(w.kind, WindowKind::Plain { .. }) {
-                    continue;
-                }
-                match st.sources.iter_mut().find(|(r, _)| r == w) {
-                    Some((_, from)) if *from != Some(doc.instance) => *from = None,
-                    Some(_) => {}
-                    None => st.sources.push((w.clone(), Some(doc.instance))),
-                }
-            }
-        }
+        st.sources = sources(records);
+        st.prefetch = prefetch.filter(|p| p.state_dir() == state_dir);
     }
 
     /// The bytes to show above the prompt of pane `pane` of the restored
     /// window `record`: its kept rows and the dim line, or nothing. The
-    /// file is read, checked and decoded here (on the caller's thread)
-    /// and removed whatever the outcome. A file that fails a check gives
-    /// nothing and no message.
+    /// file is removed whatever the outcome. A file that fails a check
+    /// gives nothing and no message.
+    ///
+    /// When the restore's read-ahead holds the pane, its worker's rows are
+    /// used (after a wait while the worker reads it) as long as the same
+    /// file is still at the name; otherwise the file is read, checked and
+    /// decoded here, on the caller's thread.
     #[must_use]
     pub fn take(&self, record: &WindowRecord, pane: u64) -> Vec<u8> {
         if !self.is_on() {
             return Vec::new();
         }
-        let (instance, state_dir) = {
+        let (instance, state_dir, ahead) = {
             let st = lock(&self.inner.state);
-            let from = st
-                .sources
-                .iter()
-                .find(|(r, _)| r == record)
-                .and_then(|(_, from)| *from);
-            match (from, st.state_dir.clone()) {
-                (Some(i), Some(d)) => (i, d),
+            match (source_of(&st.sources, record), st.state_dir.clone()) {
+                (Some(i), Some(d)) => (i, d, st.prefetch.as_ref().map(Prefetch::shared)),
                 _ => return Vec::new(),
             }
         };
+        // Waited for without the store's lock.
+        let claim = ahead.map_or(prefetch::Claim::NotHere, |a| a.claim((instance, pane)));
+        // The setting may have been turned off meanwhile.
+        if !self.is_on() {
+            return Vec::new();
+        }
         #[cfg(target_os = "linux")]
         {
-            files::take(&state_dir, instance, pane, crate::window_registry::now_ms())
+            let now = crate::window_registry::now_ms();
+            match claim {
+                prefetch::Claim::Ready(f) => {
+                    files::take_fetched(&state_dir, instance, pane, now, f)
+                }
+                prefetch::Claim::NotHere => files::take(&state_dir, instance, pane, now),
+                prefetch::Claim::Nothing => Vec::new(),
+            }
         }
         #[cfg(not(target_os = "linux"))]
         {
-            let _ = (instance, state_dir, pane);
+            let _ = (instance, state_dir, pane, claim);
             Vec::new()
         }
     }
@@ -465,6 +490,8 @@ impl KeptText {
         }
         let mut st = lock(&self.inner.state);
         st.sources.clear();
+        // Before the sweep is queued: nothing read ahead is shown after it.
+        st.prefetch = None;
         st.jobs.push_back(Job::Sweep);
         self.arm(&mut st);
     }
@@ -538,6 +565,36 @@ impl KeptText {
     fn with_state_mut<R>(&self, f: impl FnOnce(&mut State) -> R) -> R {
         f(&mut lock(&self.inner.state))
     }
+}
+
+/// The plain window records of `records`, each with the id of the one
+/// record it came from; `None` for a window equal in two records.
+fn sources(records: &[&Document]) -> Vec<(WindowRecord, Option<InstanceId>)> {
+    let mut out: Vec<(WindowRecord, Option<InstanceId>)> = Vec::new();
+    for doc in records {
+        for w in &doc.windows {
+            if !matches!(w.kind, WindowKind::Plain { .. }) {
+                continue;
+            }
+            match out.iter_mut().find(|(r, _)| r == w) {
+                Some((_, from)) if *from != Some(doc.instance) => *from = None,
+                Some(_) => {}
+                None => out.push((w.clone(), Some(doc.instance))),
+            }
+        }
+    }
+    out
+}
+
+/// The id of the one record `record` came from, if there is one.
+fn source_of(
+    sources: &[(WindowRecord, Option<InstanceId>)],
+    record: &WindowRecord,
+) -> Option<InstanceId> {
+    sources
+        .iter()
+        .find(|(r, _)| r == record)
+        .and_then(|(_, from)| *from)
 }
 
 /// One pane's save, prepared under the lock.
