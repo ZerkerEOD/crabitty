@@ -1437,3 +1437,100 @@ fn a_thousand_unlisted_connections_make_one_record() {
         &(None, "removed".to_owned())
     );
 }
+
+// ------------------------------------------------------------- root
+
+/// Root's connection on the private socket, as the session listener makes
+/// it of uid 0.
+fn root(td: &TestDaemon) -> TestConn {
+    td.connect_with(
+        ClientKind::Gui,
+        features::OFFERED & crate::conn::GUEST_FEATURES,
+        PeerInfo::root_guest(Some(4243)),
+    )
+}
+
+/// Root is a guest that no list names and no change of the list removes:
+/// it stays through every change, counts as one account in the guests'
+/// limits, is listed in the owner's status while it is connected, and its
+/// records name it.
+#[test]
+fn root_is_kept_by_every_list_counted_as_one_account_and_named_root() {
+    let port = Arc::new(FakePort::default());
+    let (td, log) = logged(&port);
+    let owner = td.connect();
+    new_session(&owner, "work");
+    new_session(&owner, "build");
+    let r = root(&td);
+    assert_eq!(listed(&r), ["build", "work"]);
+    attach(&r, "work");
+    sync(&owner);
+    assert_eq!(log.of(AccessAction::Attach), [(Some(0), "root".to_owned())]);
+    // A list that admits someone, a list that narrows that account, and
+    // an empty list: root is in no table and stays.
+    apply(
+        &td,
+        &owner,
+        vec![entry("dana", Some(61_500), ShareRole::ReadWrite, None)],
+    );
+    alive(&r);
+    apply(
+        &td,
+        &owner,
+        vec![entry(
+            "dana",
+            Some(61_500),
+            ShareRole::ReadOnly,
+            Some(&["build"]),
+        )],
+    );
+    alive(&r);
+    apply(&td, &owner, Vec::new());
+    alive(&r);
+    // The owner's status names root (uid 0) while it is connected.
+    let (_, accounts) = status(&owner);
+    assert_eq!(accounts.len(), 1);
+    assert_eq!((accounts[0].uid, accounts[0].connections), (0, 1));
+    assert_eq!(accounts[0].attached.len(), 1);
+    assert_eq!(accounts[0].attached[0].session, "work");
+    assert_eq!(accounts[0].attached[0].role, Role::ReadWrite);
+    assert_eq!(accounts[0].attached[0].pid, Some(4243));
+    // Root and a listed account side by side: root first.
+    apply(
+        &td,
+        &owner,
+        vec![entry("dana", Some(61_500), ShareRole::ReadOnly, None)],
+    );
+    let (_, accounts) = status(&owner);
+    let uids: Vec<u32> = accounts.iter().map(|a| a.uid).collect();
+    assert_eq!(uids, [0, 61_500]);
+    // One account in the guests' limit per account: the first ones in,
+    // the next refused with the guests' own limit.
+    let more: Vec<TestConn> = (1..GUEST_PER_ACCOUNT).map(|_| root(&td)).collect();
+    for c in &more {
+        alive(c);
+    }
+    let over = root(&td);
+    let e = over.expect("Error", |m| matches!(m, ControlMsg::Error { .. }));
+    assert!(
+        matches!(
+            e,
+            ControlMsg::Error {
+                code: ErrorCode::Limit,
+                ..
+            }
+        ),
+        "{e:?}"
+    );
+    assert!(over.closed_within(SHORT));
+    drop(more);
+    // It leaves: the record names it and says why.
+    log.clear();
+    r.send(ControlMsg::Detach);
+    r.expect("Bye", |m| matches!(m, ControlMsg::Bye { .. }));
+    sync(&owner);
+    assert_eq!(
+        log.of(AccessAction::Detach),
+        [(Some(0), "root: left".to_owned())]
+    );
+}

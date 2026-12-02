@@ -900,3 +900,59 @@ fn notifications_never_go_to_a_guest() {
         assert!(!format!("{seen:?}").contains("secret build"), "{seen:?}");
     }
 }
+
+/// Root on this account's private socket: the peer the session listener
+/// makes of uid 0. No list names it, and none is needed: it sees and
+/// attaches to every session, types, and may do nothing that is the
+/// owner's alone. Its records name it.
+#[test]
+fn root_is_a_read_write_guest_of_every_session_and_no_admin() {
+    let td = with_services("");
+    let owner = td.connect();
+    let (_, pane) = attach_new(&owner, "work");
+    new_detached(&owner, "build");
+    let root = td.connect_with(
+        ClientKind::Gui,
+        features::OFFERED & crate::conn::GUEST_FEATURES,
+        crabitty_session_transport::PeerInfo::root_guest(Some(4243)),
+    );
+    assert_eq!(names(&root), ["build", "work"]);
+    attach(&root, "work");
+    let refused = (
+        ErrorCode::Forbidden,
+        GUEST_REFUSED.to_owned(),
+        ErrorAbout::Request,
+    );
+    let mut requests = manage_requests("work");
+    requests.push((
+        "a new session",
+        ControlMsg::NewSession {
+            name: Some("mine".into()),
+            launch: Launch::default(),
+            size: None,
+            attach: None,
+        },
+    ));
+    for (what, m) in requests {
+        root.send(m);
+        assert_eq!(error(&root), refused, "{what}");
+    }
+    assert_eq!(names(&owner), ["build", "work"]);
+    assert!(!td.handle().stopping());
+    assert_eq!(
+        intent(&root, 1, Intent::RenameSession { name: "x".into() }),
+        IntentOutcome::Forbidden
+    );
+    root.input(pane, b"hi").unwrap();
+    eventually("root's input", || {
+        td.scripts().written(pane).ends_with(b"hi")
+    });
+    eventually("root's attach record", || {
+        access_lines(&td).iter().any(|l| {
+            l.contains("\"action\":\"attach\"")
+                && l.contains("\"transport\":\"shared\"")
+                && l.contains("\"uid\":0")
+                && l.contains("\"detail\":\"root\"")
+        })
+    });
+}

@@ -17,6 +17,10 @@
 //! scope, and goes the normal way of every connection, where the guest
 //! lists of [`crate::conn`] and the actor's second check apply.
 //!
+//! Root is not listed and is closed here too, but it comes in on the
+//! private socket as a guest of its own ([`root_entry`]): every guard below
+//! applies to it as to one account.
+//!
 //! Guests have counters of their own ([`GuestSlots`] for connections in
 //! their hello, the actor's for connected ones, [`AcceptRate`] for the
 //! accept thread), so they can never use up the owner's.
@@ -78,6 +82,19 @@ pub struct AdmitEntry {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct AdmitTable {
     entries: HashMap<u32, AdmitEntry>,
+}
+
+/// The entry of root, which comes in on the private socket as a guest of
+/// this account (`PeerInfo::root_guest`): read-write, every session. It is
+/// in no table, so no change of the list removes it, and no setting keeps
+/// root out.
+#[must_use]
+pub fn root_entry() -> AdmitEntry {
+    AdmitEntry {
+        user: crabitty_session_transport::ROOT_ACCOUNT.to_owned(),
+        role: Role::ReadWrite,
+        scope: Scope::All,
+    }
 }
 
 /// The wire role of a list role.
