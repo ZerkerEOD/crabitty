@@ -165,6 +165,9 @@ pub(super) struct TestHost {
     pub(super) menus: Vec<Vec<crate::MenuItem>>,
     /// Desktop notifications shown.
     pub(super) notified: u32,
+    /// Links opened, and files revealed.
+    pub(super) opened: Vec<String>,
+    pub(super) revealed: Vec<std::path::PathBuf>,
 }
 
 impl TestHost {
@@ -226,6 +229,12 @@ impl Host for TestHost {
     }
     fn notify(&mut self, _: &str, _: &str) {
         self.notified += 1;
+    }
+    fn open_uri(&mut self, uri: &str) {
+        self.opened.push(uri.to_owned());
+    }
+    fn reveal_path(&mut self, path: &std::path::Path) {
+        self.revealed.push(path.to_path_buf());
     }
 }
 
@@ -2128,4 +2137,34 @@ fn restore_actions_in_a_session_window_map_to_beside_here_tab() {
     );
     // Nothing changes before the daemon's document.
     assert_eq!(w.parked_panes(), [b]);
+}
+
+/// A link in a window of another account's session is never opened or
+/// revealed, whatever the link policy decided; the owner's own window
+/// opens the same link.
+#[test]
+fn a_window_as_a_guest_opens_no_link() {
+    use crate::links::OpenDecision;
+    let (mut w, mut host, _, _) = guest_window();
+    for d in [
+        OpenDecision::Open("https://x.test/".into()),
+        OpenDecision::Open("file:///etc/shadow".into()),
+        OpenDecision::Reveal("/etc".into()),
+    ] {
+        w.act_on_link(&mut host, d);
+        assert_eq!(
+            w.banner(),
+            Some("Link not opened: it comes from another account's session")
+        );
+    }
+    // The answer to a question asked before (a "yes" that arrives late)
+    // opens nothing either.
+    w.answer_link(&mut host, "https://x.test/", true);
+    assert!(host.opened.is_empty() && host.revealed.is_empty());
+    assert!(host.confirms.is_empty());
+    // The owner's own window.
+    let link = FakeLink::default();
+    let (mut w, mut host) = window(&link);
+    w.act_on_link(&mut host, OpenDecision::Open("https://x.test/".into()));
+    assert_eq!(host.opened, ["https://x.test/"]);
 }
