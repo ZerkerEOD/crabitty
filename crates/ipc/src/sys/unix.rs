@@ -1,6 +1,6 @@
 //! Linux: a Unix stream socket in a private directory (spec 10.2). No
 //! `unsafe`: `std::os::unix::net` plus rustix's safe wrappers for
-//! `SO_PEERCRED`, `getuid`, `flock` and a non-blocking `connect`.
+//! `SO_PEERCRED`, `geteuid`, `flock` and a non-blocking `connect`.
 //!
 //! Access control:
 //! - `$XDG_RUNTIME_DIR` must be absolute, owned by us, and not writable by
@@ -41,8 +41,12 @@ use rustix::net::{AddressFamily, SocketAddrUnix, SocketFlags, SocketType};
 
 use crate::IpcError;
 
+/// Our uid: the effective one, which the kernel stamps on the files and
+/// sockets we make and reports to a peer through `SO_PEERCRED` (every
+/// program of the product refuses to run when it differs from the real
+/// one, so for them the two are equal).
 pub(crate) fn uid() -> u32 {
-    rustix::process::getuid().as_raw()
+    rustix::process::geteuid().as_raw()
 }
 
 pub(crate) fn endpoint_from(env: &dyn Fn(&str) -> Option<OsString>) -> Result<PathBuf, IpcError> {

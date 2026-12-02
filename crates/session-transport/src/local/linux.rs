@@ -93,9 +93,15 @@ fn dirs_of(path: &Path) -> Result<(&Path, &Path), TransportError> {
 /// the missing directories 0700 first (the runtime directory's own
 /// parents included). A missing endpoint directory without `create` is
 /// [`TransportError::NotRunning`].
+///
+/// As root every folder from `/` down to the endpoint directory passes the
+/// chain check first ([`root_chain`]), and missing ones are made only
+/// after the existing part passed, one at a time.
 fn check_dirs(path: &Path, create: bool) -> Result<(), TransportError> {
     let (dir, runtime) = dirs_of(path)?;
-    if create {
+    if crabitty_privilege::uid::is_root() {
+        root_chain(dir, create, &crabitty_privilege::chain::Policy::root())?;
+    } else if create {
         DirBuilder::new()
             .recursive(true)
             .mode(0o700)
@@ -113,6 +119,29 @@ fn check_dirs(path: &Path, create: bool) -> Result<(), TransportError> {
         Ok(()) => Ok(()),
         Err(IpcError::NoInstance) => Err(TransportError::NotRunning),
         Err(_) => Err(TransportError::Unsafe(dir.to_path_buf())),
+    }
+}
+
+/// The chain check of a root process for the endpoint directory `dir`
+/// under `policy` (root's; tests pass their own): `create` makes the
+/// missing folders after the existing part passed; without it a missing
+/// folder is [`TransportError::NotRunning`]. A failure names the first
+/// component that failed.
+fn root_chain(
+    dir: &Path,
+    create: bool,
+    policy: &crabitty_privilege::chain::Policy,
+) -> Result<(), TransportError> {
+    use crabitty_privilege::chain;
+    let whole = if create {
+        chain::ensure_dir_chain(dir, policy).map(|()| true)
+    } else {
+        chain::check_existing_chain(dir, policy)
+    };
+    match whole {
+        Ok(true) => Ok(()),
+        Ok(false) => Err(TransportError::NotRunning),
+        Err(e) => Err(TransportError::Unsafe(e.path)),
     }
 }
 
@@ -383,20 +412,36 @@ fn autostart(
         r => return r,
     }
     let env = |k: &str| std::env::var_os(k);
-    if unit_applies(path, &env, &|p| p.exists())
-        && start_unit()
+    // As root: root's own unit through root's own user manager only.
+    let root_home = crabitty_privilege::uid::is_root().then(|| {
+        use crabitty_config::account::Host as _;
+        crabitty_config::account::ThisHost
+            .account(0)
+            .map(|a| a.home)
+    });
+    let unit = match &root_home {
+        Some(home) => root_unit_applies(path, home.as_deref(), &|p| p.exists()),
+        None => unit_applies(path, &env, &|p| p.exists()),
+    };
+    if unit
+        && start_unit(root_home.as_ref().map(Option::as_deref))
         && let Ok(c) = wait_for_daemon(path, None)
     {
         return Ok(c);
     }
+    // Standard error is a pipe: a service that stops before it serves
+    // says why there, and the error below carries its last line. The
+    // service points its standard streams at `/dev/null` before it binds,
+    // so it never writes to the pipe once a connect can succeed.
     let mut child = Command::new(session_binary)
         .args(["daemon", "--detach"])
         .stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(Stdio::null())
+        .stderr(Stdio::piped())
         .current_dir("/")
         .spawn()?;
     let r = wait_for_daemon(path, Some(&mut child));
+    drop(child.stderr.take());
     // The daemon stays this process's child (no fork): reap it whenever it
     // exits so it never lingers as a zombie.
     let _ = std::thread::Builder::new()
@@ -422,15 +467,65 @@ fn wait_for_daemon(
         if let Some(c) = child.as_deref_mut()
             && let Ok(Some(st)) = c.try_wait()
         {
-            return Err(TransportError::Io(io::Error::other(format!(
-                "the background session service stopped while starting ({st})"
-            ))));
+            let said = c.stderr.as_mut().and_then(last_said);
+            return Err(TransportError::Io(io::Error::other(match said {
+                Some(line) => {
+                    format!("the background session service stopped while starting ({st}): {line}")
+                }
+                None => format!("the background session service stopped while starting ({st})"),
+            })));
         }
         if Instant::now() >= deadline {
             return Err(TransportError::NotRunning);
         }
         std::thread::sleep(Duration::from_millis(10));
     }
+}
+
+/// The most read of a stopped service's standard error.
+const SAID_MAX: u64 = 4096;
+
+/// The last line a service that stopped while starting wrote on its
+/// standard error (the pipe is read without waiting, at most
+/// [`SAID_MAX`] bytes), cleaned for showing: control characters removed
+/// and the session executable's own name in front of it dropped.
+fn last_said(err: &mut std::process::ChildStderr) -> Option<String> {
+    let _ = rustix::io::ioctl_fionbio(&*err, true);
+    let mut buf = Vec::new();
+    let _ = Read::by_ref(err).take(SAID_MAX).read_to_end(&mut buf);
+    said_line(&buf)
+}
+
+/// [`last_said`]'s choice of line from the bytes read.
+fn said_line(buf: &[u8]) -> Option<String> {
+    let text = String::from_utf8_lossy(buf);
+    let line = text.lines().rev().map(str::trim).find(|l| !l.is_empty())?;
+    let prefix = format!("{}: ", crabitty_brand::SESSION_BINARY_NAME);
+    let line = line.strip_prefix(&prefix).unwrap_or(line);
+    let clean: String = line.chars().filter(|c| !c.is_control()).collect();
+    (!clean.is_empty()).then_some(clean)
+}
+
+/// Whether a root client starts root's user unit instead of spawning
+/// (remote-sessions spec 4.2 item 1, for root): the endpoint is the one
+/// under `/run/user/0`, root's user manager is there, and the unit file is
+/// in one of root's user unit folders (from `home`, root's home in the
+/// account database, never from `XDG_*`).
+pub(crate) fn root_unit_applies(
+    path: &Path,
+    home: Option<&Path>,
+    exists: &dyn Fn(&Path) -> bool,
+) -> bool {
+    let run = Path::new(crabitty_config::account::ROOT_RUNTIME);
+    if path != run.join(crabitty_brand::DIR_NAME).join(socket_file_name()) {
+        return false;
+    }
+    if !exists(&run.join("systemd").join("private")) {
+        return false;
+    }
+    let none = |_: &str| -> Option<OsString> { None };
+    let env = crabitty_config::account::root_env(&none, home);
+    crate::user_unit_installed(&env, exists)
 }
 
 /// Whether the client starts the user unit instead of spawning (spec 4.2):
@@ -464,9 +559,34 @@ pub(crate) fn unit_applies(
     crate::user_unit_installed(env, exists)
 }
 
-/// `systemctl --user start <unit>`, bounded.
-fn start_unit() -> bool {
-    let Ok(mut child) = Command::new("systemctl")
+/// Where a root client looks for `systemctl`, in order.
+const ROOT_SYSTEMCTL: &[&str] = &["/usr/bin/systemctl", "/bin/systemctl"];
+
+/// `systemctl --user start <unit>`, bounded. `root`: `Some(root's home)`
+/// for a root client, which runs `systemctl` from a fixed place with an
+/// empty environment plus root's runtime folder, home and a fixed `PATH`,
+/// so it reaches root's user manager and nobody else's.
+fn start_unit(root: Option<Option<&Path>>) -> bool {
+    let mut cmd = match root {
+        None => Command::new("systemctl"),
+        Some(home) => {
+            let Some(program) = ROOT_SYSTEMCTL.iter().map(Path::new).find(|p| p.is_file()) else {
+                return false;
+            };
+            let mut c = Command::new(program);
+            c.env_clear()
+                .env("XDG_RUNTIME_DIR", crabitty_config::account::ROOT_RUNTIME)
+                .env(
+                    "PATH",
+                    "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+                );
+            if let Some(h) = home {
+                c.env("HOME", h);
+            }
+            c
+        }
+    };
+    let Ok(mut child) = cmd
         .args(["--user", "start", "--", crabitty_brand::SESSIOND_UNIT_NAME])
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -565,6 +685,97 @@ mod tests {
             Endpoint::from_lookup(&d, &env("/tmp/sessiond.sock")),
             Err(TransportError::Unsafe(_))
         ));
+    }
+
+    #[test]
+    fn root_starts_only_its_own_unit_through_its_own_user_manager() {
+        let run = Path::new("/run/user/0");
+        let own = run.join(crabitty_brand::DIR_NAME).join("sessiond.sock");
+        let unit = Path::new("/root/.config/systemd/user").join(crabitty_brand::SESSIOND_UNIT_NAME);
+        let manager = run.join("systemd").join("private");
+        let all = |p: &Path| p == manager || p == unit;
+        assert!(root_unit_applies(&own, Some(Path::new("/root")), &all));
+        // No user manager of root's.
+        assert!(!root_unit_applies(
+            &own,
+            Some(Path::new("/root")),
+            &|p: &Path| p == unit
+        ));
+        // Not installed in root's folders (another account's home has it).
+        let elsewhere =
+            Path::new("/home/dana/.config/systemd/user").join(crabitty_brand::SESSIOND_UNIT_NAME);
+        assert!(!root_unit_applies(
+            &own,
+            Some(Path::new("/root")),
+            &|p: &Path| { p == manager || p == elsewhere }
+        ));
+        // A system unit folder counts.
+        let packaged = Path::new("/usr/lib/systemd/user").join(crabitty_brand::SESSIOND_UNIT_NAME);
+        assert!(root_unit_applies(&own, None, &|p: &Path| p == manager || p == packaged));
+        // Any other endpoint (another account's runtime folder, the state
+        // fallback): never the unit.
+        let other = Path::new("/run/user/1000")
+            .join(crabitty_brand::DIR_NAME)
+            .join("sessiond.sock");
+        assert!(!root_unit_applies(&other, Some(Path::new("/root")), &all));
+        assert!(!root_unit_applies(
+            Path::new("/root/.local/state/x/run-1/sessiond.sock"),
+            Some(Path::new("/root")),
+            &all
+        ));
+    }
+
+    #[test]
+    fn the_last_line_a_stopped_service_said_is_carried_cleaned() {
+        let name = crabitty_brand::SESSION_BINARY_NAME;
+        let said = format!(
+            "{name}: config: something\n{name}: The background session service does not run plugins as root.\n\n"
+        );
+        assert_eq!(
+            said_line(said.as_bytes()).as_deref(),
+            Some("The background session service does not run plugins as root.")
+        );
+        assert_eq!(said_line(b"  \n\n"), None);
+        assert_eq!(said_line(b""), None);
+        assert_eq!(
+            said_line(b"odd \x1b[31mred\x07").as_deref(),
+            Some("odd [31mred")
+        );
+    }
+
+    /// The root chain on a tree this test owns, with "trusted = me" (a
+    /// folder of another account cannot be made without privilege).
+    #[test]
+    fn the_root_chain_makes_missing_folders_only_below_good_ones() {
+        use crabitty_privilege::chain::Policy;
+        let me = ipc::current_uid();
+        let policy = Policy::executable(me);
+        let base = std::env::temp_dir().join(format!("st-root-chain-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        DirBuilder::new().mode(0o700).create(&base).unwrap();
+        if crabitty_privilege::chain::check_dir_chain(&base, &policy).is_err() {
+            eprintln!("skipped: the temporary folder's chain does not pass here");
+            return;
+        }
+        let dir = base.join("state").join("run-1");
+        // Without `create` a missing folder means no service.
+        assert!(matches!(
+            root_chain(&dir, false, &policy),
+            Err(TransportError::NotRunning)
+        ));
+        root_chain(&dir, true, &policy).unwrap();
+        let mode = fs::metadata(&dir).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o700);
+        root_chain(&dir, false, &policy).unwrap();
+        // A folder others can write on the way: named, nothing made below.
+        fs::set_permissions(base.join("state"), fs::Permissions::from_mode(0o777)).unwrap();
+        let below = base.join("state").join("run-2");
+        match root_chain(&below, true, &policy) {
+            Err(TransportError::Unsafe(p)) => assert_eq!(p, base.join("state")),
+            other => panic!("{other:?}"),
+        }
+        assert!(!below.exists());
+        let _ = fs::remove_dir_all(&base);
     }
 
     #[test]

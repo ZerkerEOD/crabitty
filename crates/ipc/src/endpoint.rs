@@ -40,7 +40,7 @@ mod linux {
 
     use crate::{IpcError, sys};
 
-    /// This process's real user id.
+    /// This process's effective user id (our uid: see the Linux module).
     #[must_use]
     pub fn current_uid() -> u32 {
         sys::uid()

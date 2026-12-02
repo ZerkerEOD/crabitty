@@ -118,9 +118,42 @@ impl Endpoint {
     }
 
     /// `<P>_SESSIOND_SOCKET` when set (absolute; its directory checked),
-    /// else [`Endpoint::for_user`].
+    /// else [`Endpoint::for_user`]. As root the variable is not read and,
+    /// when it names another socket, one line on standard error says so
+    /// ([`Endpoint::from_lookup_as`]).
     pub fn from_env_or(dirs: &AppDirs) -> Result<Self, TransportError> {
-        Self::from_lookup(dirs, &|k| std::env::var_os(k))
+        let (e, ignored) = Self::from_lookup_as(
+            dirs,
+            &|k| std::env::var_os(k),
+            crabitty_privilege::uid::is_root(),
+        )?;
+        crabitty_config::account::warn_once(&ignored);
+        Ok(e)
+    }
+
+    /// [`Endpoint::from_lookup`] for a process that runs as root when
+    /// `root`: then the environment chooses no path, the endpoint is
+    /// [`Endpoint::for_user`]'s (its folders are root's own), and the
+    /// override, when set to another socket, is returned as ignored.
+    pub fn from_lookup_as(
+        dirs: &AppDirs,
+        env: &dyn Fn(&str) -> Option<OsString>,
+        root: bool,
+    ) -> Result<(Self, Vec<crabitty_config::account::Ignored>), TransportError> {
+        if !root {
+            return Self::from_lookup(dirs, env).map(|e| (e, Vec::new()));
+        }
+        let own = Self::for_user(dirs)?;
+        let ignored = env(&Self::env_var())
+            .filter(|v| !v.is_empty() && PathBuf::from(v) != own.path)
+            .map(|value| crabitty_config::account::Ignored {
+                var: Self::env_var(),
+                value,
+                used: crabitty_config::account::Used::Path(own.path.clone()),
+            })
+            .into_iter()
+            .collect();
+        Ok((own, ignored))
     }
 
     /// [`Endpoint::from_env_or`] with an explicit environment lookup.
