@@ -1780,6 +1780,17 @@ fn diff_lines(old: &str, new: &str) -> Vec<Hunk> {
 
 /// Reads with the loader's cap. `None` when the file does not exist.
 fn read_bytes(path: &Path) -> Result<Option<Vec<u8>>, EditError> {
+    // As root the file and the folders above it pass the chain check
+    // first, as for the loader.
+    #[cfg(unix)]
+    if crabitty_privilege::uid::is_root() {
+        return crate::load::read_checked(
+            path,
+            MAX_FILE_BYTES,
+            &crabitty_privilege::chain::Policy::root(),
+        )
+        .map_err(EditError::Invalid);
+    }
     let file = match std::fs::File::open(path) {
         Ok(f) => f,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
