@@ -640,18 +640,130 @@ pub fn cap_images(e: &mut crabitty_vt_core::Config, budget: u64) {
     images.max_memory_bytes = images.max_memory_bytes.min(budget);
 }
 
+/// What a root service puts in its new panes instead of the inherited
+/// values (remote-sessions spec 34.6): `HOME`, `USER`, `LOGNAME` and
+/// `SHELL` from the account database, and the shell-integration scripts
+/// under root's own folders.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RootPanes {
+    account: crabitty_config::account::Account,
+    scripts: Option<PathBuf>,
+}
+
+impl RootPanes {
+    /// From an account entry; `scripts` is the shell-integration folder
+    /// (`None`: the core's default).
+    #[must_use]
+    pub fn new(account: crabitty_config::account::Account, scripts: Option<PathBuf>) -> Self {
+        Self { account, scripts }
+    }
+
+    /// This process's, when it runs as root and uid 0 has an entry: the
+    /// scripts go under root's runtime folder, else root's cache folder.
+    #[must_use]
+    pub fn this() -> Option<Self> {
+        use crabitty_config::account::Host as _;
+        if !crate::root::is_root() {
+            return None;
+        }
+        let account = crabitty_config::account::ThisHost.account(0)?;
+        let scripts = crabitty_config::dirs::AppDirs::from_env()
+            .map(|d| d.runtime.unwrap_or(d.cache).join("shell-integration"));
+        Some(Self::new(account, scripts))
+    }
+
+    /// The four values: `SHELL` is the entry's login shell, else `/bin/sh`.
+    fn value(&self, k: &str) -> Option<OsString> {
+        let a = &self.account;
+        match k {
+            "HOME" => Some(a.home.clone().into_os_string()),
+            "USER" | "LOGNAME" => Some(OsString::from(&a.name)),
+            "SHELL" => Some(
+                a.shell
+                    .clone()
+                    .map_or_else(|| OsString::from("/bin/sh"), PathBuf::into_os_string),
+            ),
+            _ => None,
+        }
+    }
+}
+
+/// The variables [`RootPanes`] sets.
+const ROOT_PANE_VARS: [&str; 4] = ["HOME", "USER", "LOGNAME", "SHELL"];
+
+/// A new pane's command: [`crabitty_core::env::pane_command_with`] over
+/// `parent` (the service's environment). With `root`, the four account
+/// values replace the inherited ones: the default shell, the default
+/// folder and shell integration see them, and they are the first changes
+/// of the child's environment, so `[shell] env` of the configuration
+/// still wins.
+#[must_use]
+pub fn pane_command_as(
+    config: &crabitty_config::Config,
+    launch: &LaunchOptions,
+    root: Option<&RootPanes>,
+    parent: &dyn Fn(&str) -> Option<OsString>,
+) -> crabitty_core::env::PaneCommand {
+    use crabitty_core::env::{SpawnEnv, pane_command_with};
+    let Some(r) = root else {
+        return pane_command_with(
+            config,
+            launch,
+            &[],
+            &SpawnEnv {
+                windows: cfg!(windows),
+                var: parent,
+                scripts_dir: None,
+            },
+        );
+    };
+    let var = |k: &str| r.value(k).or_else(|| parent(k));
+    let mut pc = pane_command_with(
+        config,
+        launch,
+        &[],
+        &SpawnEnv {
+            windows: cfg!(windows),
+            var: &var,
+            scripts_dir: r.scripts.clone(),
+        },
+    );
+    let first: Vec<(OsString, Option<OsString>)> = ROOT_PANE_VARS
+        .iter()
+        .map(|k| (OsString::from(*k), r.value(k)))
+        .collect();
+    pc.command.env.splice(0..0, first);
+    pc
+}
+
 /// The daemon's factory: the configuration's profiles, shell integration
 /// and environment (spec 5.11), started with
 /// [`Pane::spawn_streamed`].
 pub struct ConfigFactory {
     startup: Startup,
+    /// Set when the service runs as root ([`RootPanes::this`]).
+    root: Option<RootPanes>,
 }
 
 impl ConfigFactory {
     /// Over a loaded configuration.
     #[must_use]
     pub fn new(startup: Startup) -> Self {
-        Self { startup }
+        Self {
+            startup,
+            root: RootPanes::this(),
+        }
+    }
+
+    /// A new pane's command ([`pane_command_as`] with this process's
+    /// environment and, as root, root's values).
+    #[must_use]
+    pub fn command(
+        &self,
+        config: &crabitty_config::Config,
+        launch: &LaunchOptions,
+    ) -> crabitty_core::env::PaneCommand {
+        pane_command_as(config, launch, self.root.as_ref(), &|k| std::env::var_os(k))
     }
 
     fn launch_options(r: &SpawnRequest) -> LaunchOptions {
@@ -683,7 +795,7 @@ impl PaneFactory for ConfigFactory {
     fn spawn(&mut self, r: &SpawnRequest, waker: Arc<dyn Waker>) -> Result<Pane, String> {
         let launch = Self::launch_options(r);
         let (profile, config, warning) = self.startup.launch_config(&launch);
-        let mut pc = crabitty_core::env::pane_command(&config, &launch, &[]);
+        let mut pc = self.command(&config, &launch);
         crabitty_core::env::add_session_env(&mut pc.command, &r.session_env, r.pane.0);
         let program = PaneLaunch::program_name(&pc.command.program);
         let size = r.win_size();
@@ -898,6 +1010,77 @@ pub fn spawn_pump(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn a_root_services_panes_get_the_accounts_values_not_the_inherited_ones() {
+        let parent = |k: &str| match k {
+            "HOME" => Some(OsString::from("/home/dana")),
+            "USER" | "LOGNAME" => Some(OsString::from("dana")),
+            "SHELL" => Some(OsString::from("/home/dana/bin/evil-shell")),
+            "PATH" => Some(OsString::from("/usr/bin")),
+            _ => None,
+        };
+        let root = RootPanes::new(
+            crabitty_config::account::Account {
+                uid: 0,
+                name: "root".into(),
+                home: "/root".into(),
+                shell: Some("/bin/bash".into()),
+            },
+            Some("/run/user/0/x/shell-integration".into()),
+        );
+        let mut config = crabitty_config::Config::default();
+        config.shell_integration.enabled = false;
+        let launch = LaunchOptions::default();
+        let pc = pane_command_as(&config, &launch, Some(&root), &parent);
+        let c = &pc.command;
+        // The default shell and folder are the account's.
+        assert_eq!(c.program, OsString::from("/bin/bash"));
+        assert_eq!(c.cwd.as_deref(), Some(std::path::Path::new("/root")));
+        // The four values come first, so `[shell] env` can still set them.
+        let first: Vec<(String, Option<String>)> = c.env[..4]
+            .iter()
+            .map(|(k, v)| {
+                (
+                    k.to_string_lossy().into_owned(),
+                    v.as_ref().map(|v| v.to_string_lossy().into_owned()),
+                )
+            })
+            .collect();
+        assert_eq!(
+            first,
+            [
+                ("HOME".to_owned(), Some("/root".to_owned())),
+                ("USER".to_owned(), Some("root".to_owned())),
+                ("LOGNAME".to_owned(), Some("root".to_owned())),
+                ("SHELL".to_owned(), Some("/bin/bash".to_owned())),
+            ]
+        );
+        // Without a shell in the entry: `/bin/sh`, never the inherited one.
+        let bare = RootPanes::new(
+            crabitty_config::account::Account {
+                uid: 0,
+                name: "root".into(),
+                home: "/root".into(),
+                shell: None,
+            },
+            None,
+        );
+        let pc = pane_command_as(&config, &launch, Some(&bare), &parent);
+        assert_eq!(pc.command.program, OsString::from("/bin/sh"));
+        // An ordinary service passes the inherited values on.
+        let pc = pane_command_as(&config, &launch, None, &parent);
+        assert_eq!(
+            pc.command.program,
+            OsString::from("/home/dana/bin/evil-shell")
+        );
+        assert_eq!(
+            pc.command.cwd.as_deref(),
+            Some(std::path::Path::new("/home/dana"))
+        );
+        assert!(!pc.command.env.iter().any(|(k, _)| k == "HOME"));
+    }
 
     #[test]
     fn instances_are_unique() {

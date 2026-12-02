@@ -191,6 +191,10 @@ pub struct TestOptions {
     pub share_base: Option<PathBuf>,
     /// How the sharing list's names are resolved with `share_base`.
     pub share_resolver: Option<crate::sharing::Resolver>,
+    /// The actor's run-time rules of a root service (remote-sessions spec
+    /// 34.5: tmux adoption and relay requests refused), without being
+    /// root. Nothing else of a root service changes.
+    pub as_root: bool,
 }
 
 impl Default for TestOptions {
@@ -230,6 +234,7 @@ impl Default for TestOptions {
             control_waits: None,
             share_base: None,
             share_resolver: None,
+            as_root: false,
         }
     }
 }
@@ -452,6 +457,7 @@ impl TestDaemon {
             tmux: o.tmux.clone(),
             control,
             owner: "alex".into(),
+            root: o.as_root,
             socket: socket.clone(),
             info: DaemonInfo {
                 epoch: crate::actor::random_epoch(),

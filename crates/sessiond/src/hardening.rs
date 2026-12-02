@@ -1,9 +1,10 @@
-//! Start-up hardening (spec 4.3): refuse root, `PR_SET_DUMPABLE 0`, `RLIMIT_CORE 0`, `umask 077`, inherited descriptors closed, `SIGPIPE` ignored; directory checks (spec 18.1).
+//! Start-up hardening (spec 4.3): the uid rule, `PR_SET_DUMPABLE 0`, `RLIMIT_CORE 0`, `umask 077`, inherited descriptors closed, `SIGPIPE` ignored; directory checks (spec 18.1).
 //!
 //! Owner: WP-DAEMON (spec 26.3).
 //!
-//! - [`refuse_root`] is the policy (uid 0 refused); [`check_not_root`]
-//!   applies it to this process.
+//! - [`check_uids`] refuses a process whose real and effective uids
+//!   differ (`crabitty_privilege::uid`). Root itself may run a service of
+//!   its own; what changes then is in [`crate::root`].
 //! - [`harden_process`] makes the process-local changes. `SIGPIPE` needs
 //!   nothing: the Rust runtime of every Unix executable already ignores it
 //!   before `main` (std's documented default, changed only by the unstable
@@ -16,20 +17,18 @@
 //! - [`check_dir`] and [`check_daemon_dirs`] are the directory checks of
 //!   18.1: every directory the daemon uses must be ours, not a symbolic
 //!   link and not writable by group or others; missing ones are created
-//!   0700. The daemon refuses to start otherwise, naming the path.
+//!   0700. The daemon refuses to start otherwise, naming the path. As
+//!   root every folder from `/` down passes the chain check instead, and
+//!   missing ones are made only after the existing part passed.
 
 use std::path::{Path, PathBuf};
 
 use crate::DaemonError;
 
-/// The root policy (spec 4.3): uid 0 is refused (no setuid, no
-/// capabilities, no privileged helper anywhere).
-pub fn refuse_root(euid: u32) -> Result<(), DaemonError> {
-    if euid == 0 {
-        Err(DaemonError::Root)
-    } else {
-        Ok(())
-    }
+/// The uid rule on two values: real and effective uid must agree (no
+/// set-user-id start, no half-changed identity).
+pub fn uid_rule(u: crabitty_privilege::uid::Uids) -> Result<(), DaemonError> {
+    crabitty_privilege::uid::rule(u).map_err(DaemonError::Privilege)
 }
 
 /// This process's effective uid (Unix).
@@ -45,12 +44,10 @@ pub fn current_euid() -> Option<u32> {
     }
 }
 
-/// Refuses to run as root (spec 4.3). Windows' elevated-token check is not
-/// built in this package (it needs a token query through FFI; see the
-/// package report): on Windows this passes.
-pub fn check_not_root() -> Result<(), DaemonError> {
-    match current_euid() {
-        Some(uid) => refuse_root(uid),
+/// The uid rule applied to this process. Windows has no uids: it passes.
+pub fn check_uids() -> Result<(), DaemonError> {
+    match crabitty_privilege::uid::current() {
+        Some(u) => uid_rule(u),
         None => Ok(()),
     }
 }
@@ -186,16 +183,43 @@ pub fn ensure_private_dir(path: &Path) -> Result<(), DirProblem> {
 /// `<state>`, `<state>/sessiond` and `<state>/secrets`, created 0700 when
 /// missing and checked. Returns them in that order; the first failure is
 /// [`DaemonError::UnsafePath`] naming the path.
+///
+/// As root each of them passes the chain check from `/` down first and
+/// missing folders are made only below folders that passed
+/// ([`ensure_root_dirs`]); a failure is [`DaemonError::Privilege`] naming
+/// the first component that failed.
 pub fn check_daemon_dirs(state: &Path) -> Result<Vec<PathBuf>, DaemonError> {
     let dirs = [
         state.to_path_buf(),
         state.join("sessiond"),
         state.join("secrets"),
     ];
+    #[cfg(unix)]
+    if crabitty_privilege::uid::is_root() {
+        ensure_root_dirs(&dirs, &crabitty_privilege::chain::Policy::root())?;
+        return Ok(dirs.to_vec());
+    }
     for d in &dirs {
         ensure_private_dir(d).map_err(|_| DaemonError::UnsafePath(d.clone()))?;
     }
     Ok(dirs.to_vec())
+}
+
+/// The state folders of a root service under `policy` (root's; tests
+/// pass their own): each through `crabitty_privilege::chain::
+/// ensure_dir_chain`, then the leaf checks of [`check_dir`] (mode without
+/// group or other write, ours).
+#[cfg(unix)]
+pub fn ensure_root_dirs(
+    dirs: &[PathBuf],
+    policy: &crabitty_privilege::chain::Policy,
+) -> Result<(), DaemonError> {
+    for d in dirs {
+        crabitty_privilege::chain::ensure_dir_chain(d, policy)
+            .map_err(|e| DaemonError::Privilege(crate::root::untrusted(&e)))?;
+        check_dir(d).map_err(|_| DaemonError::UnsafePath(d.clone()))?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -203,15 +227,59 @@ mod tests {
     use super::*;
 
     #[test]
-    fn uid_zero_is_refused() {
-        assert!(matches!(refuse_root(0), Err(DaemonError::Root)));
-        assert!(refuse_root(1000).is_ok());
-        assert!(refuse_root(1).is_ok());
-        // The test runner is never root on the CI host; if it were, the
-        // daemon would refuse it and this says so.
-        if current_euid().is_some_and(|u| u != 0) {
-            assert!(check_not_root().is_ok());
+    fn differing_uids_are_refused_and_root_alone_is_not() {
+        use crabitty_privilege::uid::Uids;
+        let both = |real, effective| uid_rule(Uids { real, effective });
+        // Root with both uids 0 may start (what changes is in `root`).
+        assert!(both(0, 0).is_ok());
+        assert!(both(1000, 1000).is_ok());
+        for (r, e) in [(1000, 0), (0, 1000), (1000, 1001)] {
+            match both(r, e) {
+                Err(DaemonError::Privilege(m)) => {
+                    assert!(m.contains(&format!("(real {r}, effective {e})")), "{m}");
+                }
+                other => panic!("{other:?}"),
+            }
         }
+        // The test runner is not a set-user-id program.
+        assert!(check_uids().is_ok());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn root_state_folders_are_made_only_below_folders_that_pass() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let me = current_euid().unwrap();
+        let policy = crabitty_privilege::chain::Policy::executable(me);
+        let root = tmp("rootdirs");
+        std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o700)).unwrap();
+        if crabitty_privilege::chain::check_dir_chain(&root, &policy).is_err() {
+            eprintln!("skipped: the temporary folder's chain does not pass here");
+            let _ = std::fs::remove_dir_all(&root);
+            return;
+        }
+        let state = root.join("home").join("state");
+        let dirs = [state.clone(), state.join("sessiond"), state.join("secrets")];
+        ensure_root_dirs(&dirs, &policy).unwrap();
+        for d in &dirs {
+            let mode = std::fs::metadata(d).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o700, "{}", d.display());
+        }
+        // A folder above that others can write: refused, named, and the
+        // missing folder below is not made.
+        std::fs::remove_dir(state.join("secrets")).unwrap();
+        std::fs::set_permissions(root.join("home"), std::fs::Permissions::from_mode(0o777))
+            .unwrap();
+        match ensure_root_dirs(&dirs, &policy) {
+            Err(DaemonError::Privilege(m)) => {
+                assert!(m.contains(&root.join("home").display().to_string()), "{m}");
+            }
+            other => panic!("{other:?}"),
+        }
+        assert!(!state.join("secrets").exists());
+        std::fs::set_permissions(root.join("home"), std::fs::Permissions::from_mode(0o700))
+            .unwrap();
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     #[cfg(unix)]

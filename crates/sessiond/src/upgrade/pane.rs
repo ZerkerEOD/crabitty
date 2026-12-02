@@ -151,7 +151,7 @@ impl UpgradeFactory {
             ..crabitty_core::LaunchOptions::default()
         };
         let (profile, config, warning) = self.startup.launch_config(&launch);
-        let mut pc = crabitty_core::env::pane_command(&config, &launch, &[]);
+        let mut pc = self.inner.command(&config, &launch);
         crabitty_core::env::add_session_env(&mut pc.command, &r.session_env, r.pane.0);
         let program = PaneLaunch::program_name(&pc.command.program);
         let size = r.win_size();
