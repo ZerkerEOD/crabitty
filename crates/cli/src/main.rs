@@ -23,6 +23,11 @@ use crabitty_core::{Invocation, launch};
 fn main() -> ExitCode {
     #[cfg(windows)]
     let start = Instant::now();
+    // The uid rule: one account, before anything else.
+    if let Err(m) = crabitty_privilege::uid::check() {
+        eprintln!("{}: {m}", crabitty_brand::BINARY_NAME);
+        return ExitCode::FAILURE;
+    }
     let args: Vec<OsString> = std::env::args_os().skip(1).collect();
     // Phase 6 commands (supporter-services spec 16), `notify push` among
     // them: handed to the session executable's `ctl` with their words
