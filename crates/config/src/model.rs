@@ -1198,8 +1198,8 @@ impl Default for Restore {
 #[serde(default)]
 pub struct Layouts {
     /// When a new window opens inside a project that has its own layout
-    /// file, offer to open it; nothing in the file runs before you choose
-    /// Open.
+    /// file, or a shell in a window changes into one, offer to open it;
+    /// nothing in the file runs before you choose Open.
     pub offer_project: bool,
 }
 

@@ -864,7 +864,7 @@
       "properties": {
         "offer_project": {
           "default": true,
-          "description": "When a new window opens inside a project that has its own layout\nfile, offer to open it; nothing in the file runs before you choose\nOpen.",
+          "description": "When a new window opens inside a project that has its own layout\nfile, or a shell in a window changes into one, offer to open it;\nnothing in the file runs before you choose Open.",
           "type": "boolean"
         }
       },
