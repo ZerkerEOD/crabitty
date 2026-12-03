@@ -20,6 +20,8 @@ const TARGETS: &[(&str, Body)] = &[
         "ctl_cursor",
         crabitty_core::launch::control::fuzz::ctl_cursor,
     ),
+    ("ctl_keys", crabitty_core::launch::keys::fuzz::ctl_keys),
+    ("styled_row", crabitty_core::restore::fuzz::styled_row),
     ("view_replay", crabitty_core::views::fuzz::view_replay),
     ("capture_scan", crabitty_core::capture::fuzz::capture_scan),
 ];
