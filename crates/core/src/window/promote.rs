@@ -47,6 +47,23 @@ pub fn valid_name(name: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
 }
 
+/// The name a new window of `profile` gets now, without taking it: what
+/// its first pane carries in `<P>_WINDOW` when it starts before the window
+/// exists ([`crate::Startup::spawn_pane`]). The window takes the same name
+/// when it is made right after, on the same thread.
+pub(crate) fn next_window_name(profile: Option<&str>) -> String {
+    let stem = stem(profile);
+    let names = lock(&NAMES);
+    let mut n = 1u32;
+    loop {
+        let name = format!("{stem}-{n}");
+        if !names.contains(&name) {
+            return name;
+        }
+        n = n.saturating_add(1);
+    }
+}
+
 /// A profile's name as the start of a window name.
 fn stem(profile: Option<&str>) -> String {
     let s: String = profile

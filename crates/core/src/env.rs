@@ -228,6 +228,9 @@ pub(crate) fn build(
     // ([`add_session_env`]); an inherited value names another pane.
     changes.push((session_variable().into(), None));
     changes.push((pane_variable().into(), None));
+    // A pane is in an ordinary window only when that window says so
+    // ([`add_window_env`]).
+    changes.push((window_variable().into(), None));
     for k in injected {
         changes.push((k.clone(), None));
     }
@@ -265,6 +268,23 @@ pub(crate) fn build(
         inherit_env: true,
         env: changes,
     }
+}
+
+/// `<ENV_PREFIX>_WINDOW`: the name of the ordinary window a pane runs in
+/// (the name `ls` lists under its windows, and `promote -t` takes). A pane
+/// of a session never carries it; an inherited value names another
+/// window and is removed ([`build`]).
+pub fn window_variable() -> String {
+    format!("{}_WINDOW", crabitty_brand::ENV_PREFIX)
+}
+
+/// Adds `<ENV_PREFIX>_WINDOW=name` to an ordinary window's pane command,
+/// after `[shell] env`, so that neither it nor an inherited value
+/// replaces it.
+pub fn add_window_env(command: &mut Command, name: &str) {
+    command
+        .env
+        .push((window_variable().into(), Some(name.into())));
 }
 
 /// `<ENV_PREFIX>_SESSION`: the session a daemon pane runs in
@@ -663,6 +683,33 @@ mod tests {
         // Removed before TERM is set: order matters for the pty crate.
         let pos = |k: &str| c.env.iter().position(|(n, _)| n == k).unwrap();
         assert!(pos("GSK_RENDERER") < pos("TERM"));
+    }
+
+    #[test]
+    fn a_pane_names_its_ordinary_window_and_never_an_inherited_one() {
+        let window = window_variable();
+        assert_eq!(window, format!("{}_WINDOW", crabitty_brand::ENV_PREFIX));
+        // An inherited value (a window started from another window's
+        // pane) is removed, and set again only by the window.
+        let mut shell = Shell::default();
+        shell.env.insert(window.clone(), "not-mine".into());
+        let mut c = build(
+            &shell,
+            &LaunchOptions::default(),
+            &[],
+            false,
+            &env_of(&[(window.as_str(), "other-1")]),
+        );
+        let last = |c: &Command| {
+            c.env
+                .iter()
+                .rev()
+                .find(|(n, _)| n.to_str() == Some(window.as_str()))
+                .map(|(_, v)| v.clone())
+        };
+        assert_eq!(c.env.iter().find(|(n, _)| *n == *window).unwrap().1, None);
+        add_window_env(&mut c, "work-2");
+        assert_eq!(last(&c), Some(Some("work-2".into())), "the window's own wins");
     }
 
     #[test]
