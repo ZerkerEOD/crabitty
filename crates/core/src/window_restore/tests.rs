@@ -1893,6 +1893,35 @@ mod files {
     }
 
     #[test]
+    fn discarding_deletes_only_the_records_the_offer_was_built_from() {
+        let state = State::new("discard");
+        let now = now_ms();
+        let mut quit = doc(1, now - 1000, vec![plain("quit", &[&[1]])]);
+        quit.quit = true;
+        state.orphan(&quit);
+        let ask = policy(RestoreWhen::Ask, RestoreWhen::Ask);
+        let offered = look_until(&state, ask, Reading::Offer, |f| f.question.windows == 1);
+        assert_eq!(offered.asked, [id(1)]);
+        let asked = offered.asked.clone();
+        drop(offered);
+        // Another process ends without quitting after the offer showed.
+        state.orphan(&doc(2, now, vec![plain("crash", &[&[1]])]));
+        assert_eq!(state.records(), 2);
+        assert!(settled(|| {
+            discard(state.dir(), &asked).unwrap();
+            state.records() == 1
+        }));
+        // The record that was never asked about is still there.
+        let found = look_until(&state, ask, Reading::Offer, |f| f.question.windows == 1);
+        assert_eq!(found.asked, [id(2)]);
+        assert!(found.question.crash && !found.question.quit);
+        drop(found);
+        // Nothing asked, nothing deleted.
+        discard(state.dir(), &[]).unwrap();
+        assert_eq!(state.records(), 1);
+    }
+
+    #[test]
     fn forgetting_deletes_what_no_process_holds() {
         let state = State::new("forget");
         let now = now_ms();

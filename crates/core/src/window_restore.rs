@@ -1096,7 +1096,7 @@ mod files {
 
     use super::{Fate, Plan, Policy, Question, Reading, fate, plan};
     use crate::window_registry::store::{FOLDER, Orphan, Store};
-    use crate::window_registry::{Document, Recorder, now_ms};
+    use crate::window_registry::{Document, InstanceId, Recorder, now_ms};
 
     /// The records a scan found and what a restore of them would open.
     /// The records to restore are held while this value lives: no other
@@ -1108,6 +1108,9 @@ mod files {
         pub plan: Plan,
         /// The records to ask about.
         pub question: Question,
+        /// The records the question is about, for [`discard`]: the third
+        /// button deletes these and no other.
+        pub asked: Vec<InstanceId>,
         /// Records that looked in use. Not final: see
         /// [`SECOND_LOOK`](super::SECOND_LOOK).
         pub running: usize,
@@ -1150,11 +1153,12 @@ mod files {
         let docs: Vec<&Document> = asked.iter().map(Orphan::document).collect();
         let question = Question::of(&docs, max_windows);
         // Not held while the question shows.
-        drop(asked);
+        let asked = asked.into_iter().map(|o| o.id()).collect();
         Ok(Some(Found {
             orphans,
             plan,
             question,
+            asked,
             running: scan.running,
             complete: scan.complete,
         }))
@@ -1220,21 +1224,25 @@ mod files {
         }
     }
 
-    /// The offer's third button: deletes every record no process holds,
-    /// which is what the offer asked about (a look for the offer asks
-    /// about every free record whose key is not off, and deletes the
-    /// others), whatever key the button turned off, or none. A record
-    /// some process holds (in use, or held by a restore under way) is not
-    /// touched, and nothing else in the folder is. Nothing is created
-    /// when the folder does not exist. The first record that cannot be
-    /// deleted is the error; the others are still tried.
-    pub fn discard(state_dir: &Path) -> io::Result<()> {
-        if !state_dir.join(FOLDER).is_dir() {
+    /// The offer's third button: deletes the records `asked`, the ones the
+    /// offer was built from ([`Found::asked`]), whatever key the button
+    /// turned off, or none. A record that appeared after the offer was
+    /// built is not touched, even when no process holds it: it was never
+    /// asked about. A record some process holds now (in use, or held by a
+    /// restore under way) is not touched either, and nothing else in the
+    /// folder is. Nothing is created when the folder does not exist. The
+    /// first record that cannot be deleted is the error; the others are
+    /// still tried.
+    pub fn discard(state_dir: &Path, asked: &[InstanceId]) -> io::Result<()> {
+        if asked.is_empty() || !state_dir.join(FOLDER).is_dir() {
             return Ok(());
         }
         let scan = Store::open(state_dir)?.scan(now_ms())?;
         let mut first = Ok(());
         for o in scan.orphans {
+            if !asked.contains(&o.id()) {
+                continue;
+            }
             if let Err(e) = o.delete()
                 && first.is_ok()
             {

@@ -28,7 +28,7 @@ use crabitty_core::launch::SessionWindow;
 use crabitty_core::session::SessionInfo;
 use crabitty_core::window_registry::store::Orphan;
 use crabitty_core::window_registry::{
-    Document, Recorder, Recording, WindowKind, WindowRecord, WindowState,
+    Document, InstanceId, Recorder, Recording, WindowKind, WindowRecord, WindowState,
 };
 use crabitty_core::window_restore::{
     self as plan, AtStart, Note, Policy, Question, Reading, Run, Step,
@@ -571,7 +571,7 @@ fn look_and_offer(app: &Rc<App>, second: bool) {
             .borrow()
             .process_state()
             .set_restore_available(true);
-        show_offer(app, found.question);
+        show_offer(app, found.question, found.asked);
     } else if found.running > 0 && !second {
         look_later(app);
     }
@@ -589,8 +589,9 @@ fn look_later(app: &Rc<App>) {
 }
 
 /// Shows the question in the most recent window: a bar at the top of the
-/// terminal that never takes the keyboard.
-fn show_offer(app: &Rc<App>, question: Question) {
+/// terminal that never takes the keyboard. `asked` are the records the
+/// question is about: the third button deletes these and no other.
+fn show_offer(app: &Rc<App>, question: Question, asked: Vec<InstanceId>) {
     dismiss_offer(app);
     let Some(shell) = app
         .most_recent()
@@ -608,7 +609,9 @@ fn show_offer(app: &Rc<App>, question: Question) {
         begin(app, shell.as_ref(), Reading::Asked);
     });
     let later: Act = Rc::new(|app: &Rc<App>, _: Option<Rc<Shell>>| dismiss_offer(app));
-    let turn_off: Act = Rc::new(move |app: &Rc<App>, _: Option<Rc<Shell>>| never(app, question));
+    let turn_off: Act = Rc::new(move |app: &Rc<App>, _: Option<Rc<Shell>>| {
+        never(app, question, &asked);
+    });
     let bar = OfferBar::show(
         app,
         &shell,
@@ -657,9 +660,10 @@ pub(crate) fn window_closed(app: &App, shell: &Rc<Shell>) {
 /// The question's third button: of the kinds of record it asked about,
 /// each key that is "ask" is turned off in the configuration file (a key
 /// that restores is left alone; with none, no setting is written), and
-/// the records it asked about are deleted. With both keys off nothing is
-/// recorded any more.
-fn never(app: &Rc<App>, question: Question) {
+/// the records it asked about are deleted (those of `asked` that no process
+/// holds now; a record that appeared after the question showed stays).
+/// With both keys off nothing is recorded any more.
+fn never(app: &Rc<App>, question: Question, asked: &[InstanceId]) {
     dismiss_offer(app);
     let old = app.restore.policy.get();
     let edits: Vec<Edit> = question
@@ -690,7 +694,7 @@ fn never(app: &Rc<App>, question: Question) {
     };
     // Every record the question asked about goes, whatever key was
     // turned off, and their kept text goes with them.
-    if let Err(e) = plan::discard(&dir) {
+    if let Err(e) = plan::discard(&dir, asked) {
         complain("the windows from last time cannot be deleted", &e);
     }
     super::kept_text::records_gone(app);
