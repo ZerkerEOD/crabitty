@@ -27,6 +27,7 @@ path = "src/main.rs"
 # so nothing of it reaches `ldd`).
 [dependencies]
 crabitty-brand = { version = "0.0.0", path = "../brand" }
+crabitty-privilege = { version = "0.0.0", path = "../privilege" }
 crabitty-config = { version = "0.0.0", path = "../config" }
 crabitty-core = { version = "0.0.0", path = "../core" }
 crabitty-ipc = { version = "0.0.0", path = "../ipc" }

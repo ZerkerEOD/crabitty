@@ -1,7 +1,8 @@
 # The session daemon
 
 One daemon runs per user per host. It owns the panes' programs and keeps them running while no
-client is attached. It refuses to run as root. Commands and windows call it "the background
+client is attached. Root may run one of its own, with fewer features (see "Running as root" in
+[security.md](security.md)). Commands and windows call it "the background
 session service": that is this daemon, and "the background session service on HOST" is the
 daemon of that host.
 

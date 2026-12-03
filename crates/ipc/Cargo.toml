@@ -18,7 +18,7 @@ postcard.workspace = true
 serde.workspace = true
 
 # rustix (already in the graph through the pty crate): SO_PEERCRED,
-# getuid, flock and a non-blocking connect, all through safe wrappers.
+# geteuid, flock and a non-blocking connect, all through safe wrappers.
 [target.'cfg(target_os = "linux")'.dependencies]
 rustix = { workspace = true, features = ["fs", "net", "process", "std"] }
 

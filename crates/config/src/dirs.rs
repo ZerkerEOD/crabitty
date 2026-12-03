@@ -24,10 +24,16 @@
 //!
 //! Relative environment values are ignored, as the XDG specification
 //! requires. No file system access except the bundled-directory probe.
+//!
+//! As root ([`AppDirs::resolve_on`] with a [`Host`] whose effective uid is
+//! 0) the environment chooses no folder: they come from the home of uid 0
+//! in the account database, and the runtime folder is `/run/user/0` only
+//! when it is root's and private ([`crate::account`]).
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
+use crate::account::{Host, Ignored, ThisHost};
 use crate::load::{is_absolute, platform_sources};
 
 /// The resolved directories.
@@ -51,9 +57,47 @@ pub struct AppDirs {
 impl AppDirs {
     /// For this user and executable; `None` without a home (Unix) or
     /// local application data directory (Windows).
+    ///
+    /// As root the environment's folder variables are ignored, and each
+    /// one that names another place is said once on standard error
+    /// ([`resolve_on`](Self::resolve_on)).
     pub fn from_env() -> Option<Self> {
         let exe = std::env::current_exe().ok();
-        Self::resolve(cfg!(windows), &|k| std::env::var_os(k), exe.as_deref())
+        let (dirs, ignored) = Self::resolve_on(
+            cfg!(windows),
+            &|k| std::env::var_os(k),
+            exe.as_deref(),
+            &ThisHost,
+        );
+        crate::account::warn_once(&ignored);
+        dirs
+    }
+
+    /// [`resolve`](Self::resolve) for the process `host` describes: as
+    /// root (effective uid 0, not Windows) config, data, state and cache
+    /// are under the home of uid 0 in the account database (none without
+    /// an entry), the runtime folder is [`Host::root_runtime`]'s, and
+    /// `HOME`, the `XDG_*` folder variables and the user config override
+    /// are not read; the variables that name another place are returned.
+    /// Otherwise [`resolve`](Self::resolve) and nothing ignored.
+    pub fn resolve_on(
+        windows: bool,
+        env: &dyn Fn(&str) -> Option<OsString>,
+        exe: Option<&Path>,
+        host: &dyn Host,
+    ) -> (Option<Self>, Vec<Ignored>) {
+        if windows || host.euid() != Some(0) {
+            return (Self::resolve(windows, env, exe), Vec::new());
+        }
+        let home = host.account(0).map(|a| a.home);
+        let runtime = host.root_runtime();
+        let ignored = crate::account::root_ignored(env, home.as_deref(), runtime.as_deref());
+        let root_env = crate::account::root_env(env, home.as_deref());
+        let dirs = Self::resolve(false, &root_env, exe).map(|mut d| {
+            d.runtime = runtime.map(|r| r.join(crabitty_brand::DIR_NAME));
+            d
+        });
+        (dirs, ignored)
     }
 
     /// [`from_env`](Self::from_env) with the platform, the environment and
@@ -223,6 +267,121 @@ mod tests {
             Box::leak(vec![("HOME", "/h"), (var, "/elsewhere/my.toml")].into_boxed_slice());
         let d = AppDirs::resolve(false, &env(pairs), None).unwrap();
         assert_eq!(d.config, Path::new("/elsewhere"));
+    }
+
+    /// A host whose effective uid and account entries the test chooses.
+    struct Fake {
+        euid: Option<u32>,
+        root_home: Option<&'static str>,
+        runtime: bool,
+    }
+
+    impl Host for Fake {
+        fn euid(&self) -> Option<u32> {
+            self.euid
+        }
+        fn account(&self, uid: u32) -> Option<crate::account::Account> {
+            (uid == 0).then_some(())?;
+            Some(crate::account::Account {
+                uid,
+                name: "root".into(),
+                home: PathBuf::from(self.root_home?),
+                shell: Some("/bin/sh".into()),
+            })
+        }
+        fn root_runtime(&self) -> Option<PathBuf> {
+            self.runtime
+                .then(|| PathBuf::from(crate::account::ROOT_RUNTIME))
+        }
+    }
+
+    #[test]
+    fn as_root_the_folders_come_from_roots_home_and_the_environment_is_ignored() {
+        let dir = crabitty_brand::DIR_NAME;
+        let var: &'static str = Box::leak(crate::account::config_override_var().into_boxed_str());
+        let pairs: &'static [(&'static str, &'static str)] = Box::leak(
+            vec![
+                ("HOME", "/home/dana"),
+                ("XDG_CONFIG_HOME", "/home/dana/.config"),
+                ("XDG_DATA_HOME", "/home/dana/.local/share"),
+                ("XDG_STATE_HOME", "/home/dana/.local/state"),
+                ("XDG_CACHE_HOME", "/home/dana/.cache"),
+                ("XDG_RUNTIME_DIR", "/run/user/1000"),
+                (var, "/home/dana/evil.toml"),
+            ]
+            .into_boxed_slice(),
+        );
+        let root = Fake {
+            euid: Some(0),
+            root_home: Some("/root"),
+            runtime: true,
+        };
+        let (d, ignored) = AppDirs::resolve_on(false, &env(pairs), None, &root);
+        let d = d.unwrap();
+        assert_eq!(d.config, Path::new("/root/.config").join(dir));
+        assert_eq!(d.data, Path::new("/root/.local/share").join(dir));
+        assert_eq!(d.state, Path::new("/root/.local/state").join(dir));
+        assert_eq!(d.cache, Path::new("/root/.cache").join(dir));
+        assert_eq!(d.runtime, Some(Path::new("/run/user/0").join(dir)));
+        let vars: Vec<&str> = ignored.iter().map(|i| i.var.as_str()).collect();
+        assert_eq!(
+            vars,
+            [
+                "HOME",
+                "XDG_CONFIG_HOME",
+                "XDG_DATA_HOME",
+                "XDG_STATE_HOME",
+                "XDG_CACHE_HOME",
+                "XDG_RUNTIME_DIR",
+                var
+            ]
+        );
+        // Without a private `/run/user/0`: no runtime folder (the socket
+        // goes to the state folder), even with `XDG_RUNTIME_DIR` set.
+        let no_run = Fake {
+            runtime: false,
+            ..root
+        };
+        let (d, _) = AppDirs::resolve_on(false, &env(pairs), None, &no_run);
+        assert_eq!(d.unwrap().runtime, None);
+        // No account entry for uid 0: no folders, whatever `HOME` says.
+        let lost = Fake {
+            root_home: None,
+            ..no_run
+        };
+        assert_eq!(AppDirs::resolve_on(false, &env(pairs), None, &lost).0, None);
+        // Not root, or Windows: the ordinary rules, nothing ignored.
+        for host in [
+            Fake {
+                euid: Some(1000),
+                root_home: Some("/root"),
+                runtime: true,
+            },
+            Fake {
+                euid: None,
+                root_home: Some("/root"),
+                runtime: true,
+            },
+        ] {
+            let (d, ignored) = AppDirs::resolve_on(false, &env(pairs), None, &host);
+            let d = d.unwrap();
+            // The override names the user file; its folder is the config one.
+            assert_eq!(d.config, Path::new("/home/dana"));
+            assert_eq!(d.state, Path::new("/home/dana/.local/state").join(dir));
+            assert_eq!(d.runtime, Some(Path::new("/run/user/1000").join(dir)));
+            assert!(ignored.is_empty());
+        }
+        let root_on_windows = AppDirs::resolve_on(
+            true,
+            &env(&[("APPDATA", r"C:\R"), ("LOCALAPPDATA", r"C:\L")]),
+            None,
+            &Fake {
+                euid: Some(0),
+                root_home: Some("/root"),
+                runtime: true,
+            },
+        );
+        assert!(root_on_windows.0.is_some() && root_on_windows.1.is_empty());
     }
 
     #[test]

@@ -29,6 +29,11 @@ mod stdio;
 const EXIT_USAGE: u8 = 2;
 
 fn main() -> ExitCode {
+    // The uid rule: one account, before anything else.
+    if let Err(m) = crabitty_privilege::uid::check() {
+        eprintln!("{}: {m}", crabitty_brand::SESSION_BINARY_NAME);
+        return ExitCode::FAILURE;
+    }
     let all: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
     if askpass::requested(&all) {
         return askpass::helper_main(&all);

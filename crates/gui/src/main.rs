@@ -29,6 +29,11 @@ fn main() -> ExitCode {
     use crabitty_launch::ServerRole;
 
     let start = std::time::Instant::now();
+    // The uid rule: one account, before anything else.
+    if let Err(m) = crabitty_privilege::uid::check() {
+        eprintln!("{}: {m}", crabitty_brand::GUI_BINARY_NAME);
+        return ExitCode::FAILURE;
+    }
     let invocation = match launch::parse_args(std::env::args_os().skip(1)) {
         Ok(i) => i,
         Err(e) => {

@@ -524,7 +524,8 @@ struct Start {
 
 /// The upgradable daemon's start-up (as `actor::run_daemon`, 4.2) and life.
 pub fn run(o: DaemonOptions, channel: Option<UnixStream>) -> Result<(), DaemonError> {
-    crate::hardening::check_not_root()?;
+    crate::hardening::check_uids()?;
+    crate::root::preflight(&o)?;
     for s in crate::hardening::harden_process() {
         if let Err(e) = s.result {
             eprintln!(
@@ -542,10 +543,11 @@ pub fn run(o: DaemonOptions, channel: Option<UnixStream>) -> Result<(), DaemonEr
             let listener = bind(&o.endpoint, Duration::ZERO)?;
             // ---- everything below is after the bind ----
             crate::hardening::check_daemon_dirs(&o.dirs.state)?;
-            let startup = crabitty_core::Startup::load_from(sources.clone(), None);
+            let mut startup = crabitty_core::Startup::load_from(sources.clone(), None);
             for d in &startup.diagnostics {
                 eprintln!("{}: config: {d}", crabitty_brand::SESSION_BINARY_NAME);
             }
+            crate::actor::root_config(&mut startup, &sources)?;
             let start = Start {
                 listener,
                 epoch: crate::actor::random_epoch(),
@@ -1262,7 +1264,8 @@ fn take_over(
     let refuse = |m: String| DaemonError::Failed(format!("take-over refused: {m}"));
     check_peer(&o, &ch).map_err(refuse)?;
     crate::hardening::check_daemon_dirs(&o.dirs.state)?;
-    let startup = crabitty_core::Startup::load_from(sources.clone(), None);
+    let mut startup = crabitty_core::Startup::load_from(sources.clone(), None);
+    crate::actor::root_config(&mut startup, &sources)?;
     let fail = |ch: &Channel, m: String| {
         let _ = ch.send(&Msg::Failed(clip(&m)), &[]);
         DaemonError::Failed(format!("take-over failed: {m}"))

@@ -13,7 +13,8 @@
 //!    directory (no symbolic link), owned by root or by us, and not
 //!    writable by group or others, except a sticky directory (`/tmp`'s
 //!    mode) whose next component is owned by root or by us (the sticky bit
-//!    stops others from renaming or removing our entries);
+//!    stops others from renaming or removing our entries): the shared walk
+//!    `crabitty_privilege::chain` with `Policy::executable`;
 //! 3. the file, opened without following a final symbolic link, is a
 //!    regular file owned by root or by us, not writable by group or
 //!    others, and executable.
@@ -29,9 +30,10 @@ use std::fs::File;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Component, Path, PathBuf};
 
+use crabitty_privilege::chain::{self, Policy};
+
 /// Group or other write.
 const GO_WRITE: u32 = 0o022;
-const STICKY: u32 = 0o1000;
 
 fn trusted_owner(uid: u32, me: u32) -> bool {
     uid == 0 || uid == me
@@ -60,31 +62,12 @@ pub fn verify(path: &Path, me: u32) -> Result<File, String> {
     if path.to_string_lossy().ends_with(" (deleted)") {
         return Err(format!("{shown}: the executable was removed"));
     }
-    let parent = path
-        .parent()
-        .ok_or_else(|| format!("{shown}: no directory"))?;
-    let dirs: Vec<&Path> = parent.ancestors().collect();
-    // From `/` down.
-    for (i, d) in dirs.iter().rev().enumerate() {
-        let m = std::fs::symlink_metadata(d).map_err(|e| format!("{}: {e}", d.display()))?;
-        if m.file_type().is_symlink() || !m.is_dir() {
-            return Err(format!("{}: not a real directory", d.display()));
-        }
-        if !trusted_owner(m.uid(), me) {
-            return Err(format!("{}: owned by another user", d.display()));
-        }
-        if m.mode() & GO_WRITE != 0 {
-            // The entry below this directory on the way to the file.
-            let next = dirs.iter().rev().nth(i + 1).copied().unwrap_or(path);
-            let next_ok = std::fs::symlink_metadata(next).is_ok_and(|n| trusted_owner(n.uid(), me));
-            if m.mode() & STICKY == 0 || !next_ok {
-                return Err(format!(
-                    "{}: writable by other users; the executable could be replaced",
-                    d.display()
-                ));
-            }
-        }
+    if path.parent().is_none() {
+        return Err(format!("{shown}: no directory"));
     }
+    // From `/` down; the first directory that fails is named.
+    chain::check_parent_chain(path, &Policy::executable(me))
+        .map_err(|e| format!("{e}; the executable could be replaced"))?;
     let f = std::fs::OpenOptions::new()
         .read(true)
         .custom_flags(rustix::fs::OFlags::NOFOLLOW.bits() as i32)

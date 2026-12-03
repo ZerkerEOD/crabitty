@@ -94,3 +94,36 @@ rights can still replace the whole log and key; the log shows tampering, it does
 Plugins in the daemon get the same capabilities and prompts as in the GUI; a prompt is shown
 only to a read-write client, and is refused when none is attached. Grants and plugin activity on
 a headless host are visible only when someone attaches.
+
+## Running as root
+
+Root can have sessions of its own. Start a root shell with `sudo -i` (or log in as root), then
+use the product as usual: the first command that needs the background session service starts
+root's own, and root's windows and terminal clients attach to it.
+
+A program running as root takes no folder from its environment. `HOME`, `XDG_CONFIG_HOME`,
+`XDG_DATA_HOME`, `XDG_STATE_HOME`, `XDG_CACHE_HOME`, `XDG_RUNTIME_DIR`, `XDG_CONFIG_DIRS`,
+`CRABITTY_CONFIG` and `CRABITTY_SESSIOND_SOCKET` are ignored; the folders are under root's home
+as the account database names it, and the runtime folder is `/run/user/0` only when it belongs
+to root and only root can open it. Each ignored variable that names another place is said once
+on standard error. `--config` on the command line is still used.
+
+Every config file a root program reads, and root's state, secrets and socket folders, must belong
+to root from `/` down, with no symbolic link and nothing another account can write. Otherwise
+the program does not read the file, or the service does not start, and the message names the
+folder or file that failed.
+
+The background session service of root does not:
+
+- run plugins (`[sessiond] plugins` is off for root; writing `plugins = true` stops it);
+- listen for other devices (`[sessiond.listen]`), connect to a broker (`[broker]`) or report to
+  a relay (`[relay] url`);
+- adopt tmux sessions (`[tmux] adopt`, or `crabitty tmux adopt`);
+- share root's sessions with other accounts (`[sharing]`, or `crabitty access allow`);
+- show desktop notifications while no window is attached;
+- keep secrets in a desktop keyring: they stay in root's own state folder.
+
+Each setting above that is turned on stops root's service from starting, or, when it is changed
+while the service runs, is not applied; the message says which. New panes get `HOME`, `USER`,
+`LOGNAME` and `SHELL` from the account database, not from the environment the service was
+started in. No program of the product runs when its real and effective user ids differ.

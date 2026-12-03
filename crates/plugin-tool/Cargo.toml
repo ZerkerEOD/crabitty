@@ -19,6 +19,7 @@ path = "src/main.rs"
 # never linked into it (spec 13.1, the dependency guard in the justfile).
 [dependencies]
 crabitty-brand = { version = "0.0.0", path = "../brand" }
+crabitty-privilege = { version = "0.0.0", path = "../privilege" }
 crabitty-plugin-api = { version = "0.0.0", path = "../plugin-api" }
 # The engine configuration, fingerprint and AOT cache the GUI uses (the
 # compiler must match them exactly).

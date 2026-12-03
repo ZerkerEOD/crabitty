@@ -223,6 +223,10 @@ fn fail(con: &mut Console<'_>, code: u8, msg: &str) -> u8 {
     common::fail(con, code, msg)
 }
 
+/// `allow` run as root.
+const ROOT_OWNER_REFUSED: &str =
+    "Root's sessions cannot be shared with other accounts. Nothing was changed.";
+
 // ============================================================ the files
 
 /// One config file as read: its text's stamp and, when it holds
@@ -660,6 +664,10 @@ fn allow(
     sessions: &[String],
     yes: bool,
 ) -> u8 {
+    // Root's own sessions are never shared.
+    if own_uid == 0 {
+        return fail(con, exit_code::FAILURE, ROOT_OWNER_REFUSED);
+    }
     let place = match locate(&env.files) {
         Ok(p) => p,
         Err(b) => {
@@ -1490,6 +1498,32 @@ toor:x:0:0::/root:/bin/sh
             );
             assert!(c.hosts.borrow().is_empty(), "no daemon asked");
         }
+        assert!(!f.local().exists() && !f.user().exists());
+    }
+
+    #[test]
+    fn root_cannot_share_its_sessions_and_nothing_is_written() {
+        let f = Fixture::new();
+        let (op, json) = parse(&words(&["allow", "dana", "--rw", "--yes"])).unwrap();
+        let linger = |_: u32| -> Option<bool> { None };
+        let env = Env {
+            files: f.files.clone(),
+            lookup: f.lookup.clone(),
+            own_uid: Some(0),
+            os: "linux",
+            lingering: &linger,
+        };
+        let mut io = Io::new("");
+        let c = no_daemon();
+        assert_eq!(io.run(|con| run(&op, json, &env, &c, con)), 1);
+        assert!(
+            io.err().contains(
+                "Root's sessions cannot be shared with other accounts. Nothing was changed."
+            ),
+            "{}",
+            io.err()
+        );
+        assert!(c.hosts.borrow().is_empty(), "no daemon asked");
         assert!(!f.local().exists() && !f.user().exists());
     }
 

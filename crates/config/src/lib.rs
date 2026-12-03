@@ -28,6 +28,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod account;
 mod action_ref;
 mod cache;
 mod color;

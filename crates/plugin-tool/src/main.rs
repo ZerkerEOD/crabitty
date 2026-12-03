@@ -164,6 +164,11 @@ fn verify(args: &[String]) -> ExitCode {
 }
 
 fn main() -> ExitCode {
+    // The uid rule: one account, before anything else.
+    if let Err(m) = crabitty_privilege::uid::check() {
+        eprintln!("{}: {m}", crabitty_brand::PLUGIN_TOOL_BINARY_NAME);
+        return ExitCode::FAILURE;
+    }
     let args: Vec<String> = std::env::args().skip(1).collect();
     // Started by a brokered ssh as its askpass helper (the prompt is the
     // only argument, not a command).

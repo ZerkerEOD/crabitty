@@ -747,8 +747,11 @@ pub struct DaemonOptions {
 /// Why the daemon could not start or stopped with an error.
 #[derive(Debug)]
 pub enum DaemonError {
-    /// Refused to run as root (spec 4.3).
-    Root,
+    /// The start was refused because of the account the service runs as:
+    /// real and effective uids that differ, a folder or file that failed
+    /// the chain check as root, or a feature a root service does not run.
+    /// The sentence a person reads.
+    Privilege(String),
     /// Another daemon holds the lock.
     AlreadyRunning,
     /// A directory failed the checks (spec 18.1).
@@ -764,7 +767,7 @@ pub enum DaemonError {
 impl std::fmt::Display for DaemonError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::Root => f.write_str("the session daemon refuses to run as root"),
+            Self::Privilege(m) => f.write_str(m),
             Self::AlreadyRunning => f.write_str("a session daemon is already running"),
             Self::UnsafePath(p) => write!(f, "refusing unsafe path {}", p.display()),
             Self::Transport(e) => e.fmt(f),

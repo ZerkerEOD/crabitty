@@ -196,6 +196,9 @@ pub struct ActorConfig {
     /// The daemon's own account name, as the clients of a session see it
     /// in the list of who is attached (sanitised, at most 64 bytes).
     pub owner: String,
+    /// The service runs as root: tmux adoption and relay requests are
+    /// refused.
+    pub root: bool,
 }
 
 /// One attached connection's input route (spec 3.3: the reader checks
@@ -1939,6 +1942,19 @@ impl Actor {
         {
             // Counted and logged as relay refusals are.
             self.admin_refused(c, "tmux adopt");
+            return;
+        }
+        // A root service adopts no tmux session (`[tmux] adopt` is
+        // refused at configuration time).
+        if self.cfg.root {
+            if let Some(c) = conn {
+                self.error(
+                    c,
+                    ErrorCode::Unsupported,
+                    crate::root::TMUX_RUNTIME,
+                    ErrorAbout::Request,
+                );
+            }
             return;
         }
         if conn.is_some()
@@ -3925,7 +3941,8 @@ pub fn start(
 }
 
 /// The daemon's start-up and life (spec 4.2, 4.3), after the session
-/// executable's `setsid` under `--detach`: refuse root; process hardening;
+/// executable's `setsid` under `--detach`: the uid rule and, as root, the
+/// checks of `root::preflight`; process hardening;
 /// bind the endpoint **before any other side effect** (the losing daemon
 /// of a start race touches nothing, 4.2 item 4); then the directory
 /// checks, the configuration, the key store (its active backend and
@@ -3934,7 +3951,8 @@ pub fn start(
 /// The integration owner's `crate::run` is meant to call this (see the
 /// package report).
 pub fn run_daemon(o: crate::DaemonOptions) -> Result<(), crate::DaemonError> {
-    crate::hardening::check_not_root()?;
+    crate::hardening::check_uids()?;
+    crate::root::preflight(&o)?;
     for s in crate::hardening::harden_process() {
         if let Err(e) = s.result {
             eprintln!(
@@ -3960,10 +3978,11 @@ pub fn run_daemon(o: crate::DaemonOptions) -> Result<(), crate::DaemonError> {
     crate::hardening::check_daemon_dirs(&o.dirs.state)?;
     let mut sources = crabitty_config::Sources::platform_default(o.config.clone());
     sources.overrides = Vec::new();
-    let startup = crabitty_core::Startup::load_from(sources.clone(), None);
+    let mut startup = crabitty_core::Startup::load_from(sources.clone(), None);
     for d in &startup.diagnostics {
         eprintln!("{}: config: {d}", crabitty_brand::SESSION_BINARY_NAME);
     }
+    root_config(&mut startup, &sources)?;
     // The configuration snapshot the sharing list of the start comes from:
     // a reload seen later has a later number.
     let share_seq = crate::sharing::next_seq();
@@ -4074,6 +4093,24 @@ pub fn run_daemon(o: crate::DaemonOptions) -> Result<(), crate::DaemonError> {
         | ShutdownReason::Signal
         | ShutdownReason::Upgrade => Ok(()),
     }
+}
+
+/// As root: the refused features stop the start (the preflight saw the
+/// same files; this is the configuration actually used), and plugins are
+/// off. Not root: nothing changes.
+pub fn root_config(
+    startup: &mut crabitty_core::Startup,
+    sources: &crabitty_config::Sources,
+) -> Result<(), crate::DaemonError> {
+    if !crate::root::is_root() {
+        return Ok(());
+    }
+    let no = crate::root::refusals(&startup.config, crate::root::written_plugins(sources));
+    if !no.is_empty() {
+        return Err(crate::DaemonError::Privilege(crate::root::refused(&no)));
+    }
+    startup.config = crate::root::effective(std::mem::take(&mut startup.config));
+    Ok(())
 }
 
 /// `SIGTERM` (the user unit stopping), `SIGHUP` and `SIGINT` stop the
@@ -4258,8 +4295,24 @@ pub fn watch_config(
     let managed = phase6.managed.clone();
     let managed_sources = sources.clone();
     let plugins = phase6.plugins.clone();
+    let root = crate::root::is_root();
     let on_event = Box::new(move |ev: crabitty_config::ReloadEvent| match ev {
         crabitty_config::ReloadEvent::Applied { config, .. } => {
+            // As root a reload that turns on a refused feature
+            // is not applied; otherwise plugins stay off.
+            let config = if root {
+                let no =
+                    crate::root::refusals(&config, crate::root::written_plugins(&managed_sources));
+                if !no.is_empty() {
+                    for line in no {
+                        eprintln!("{name}: config (not reloaded): {line}");
+                    }
+                    return;
+                }
+                Box::new(crate::root::effective(*config))
+            } else {
+                config
+            };
             if let Some(r) = &relay {
                 r.reconfigure(&config.relay);
             }
@@ -4358,6 +4411,10 @@ pub fn share_port(
     #[cfg(target_os = "linux")]
     {
         let _ = config;
+        // Root's sessions are never shared.
+        if crate::root::is_root() {
+            return None;
+        }
         let owner = crate::hardening::current_euid()?;
         Some(Arc::new(crate::sharing::ShareService::new(
             crabitty_session_transport::share::base(),
@@ -4550,6 +4607,9 @@ pub fn daemon_ports(
     }
     let mut events_config = config.clone();
     events_config.notify = managed.effective();
+    // A root service never starts the desktop-notification program: with
+    // no client attached such a notification is dropped.
+    let helper = if crate::root::is_root() { None } else { helper };
     let mut events_cfg =
         crate::events::EventsConfig::new(sessiond_dir, host.clone(), &events_config, helper);
     if let Some(t) = o.test_channels {
@@ -5082,10 +5142,13 @@ pub fn conn_server(
 /// the plugin tool beside this executable). Its active backend, and the
 /// backend's warning if any, are logged at start.
 pub fn open_key_store(state: &std::path::Path) -> crabitty_crypto::KeychainStore {
+    // As root the store has no Secret Service member (the plugin tool
+    // would talk to whichever session bus the environment names); the
+    // checked state folder holds root's secrets.
     let tool = std::env::current_exe()
         .ok()
         .and_then(|e| Some(e.parent()?.join(crabitty_brand::PLUGIN_TOOL_BINARY_NAME)))
-        .filter(|p| p.is_file());
+        .filter(|p| p.is_file() && !crate::root::is_root());
     let chain = crabitty_keychain::HeadlessChain::new(state, tool.as_deref());
     match chain.active() {
         Ok(b) => {
@@ -5146,6 +5209,7 @@ pub fn actor_config(
         ),
         control: crate::control::ControlSettings::from_config(&c.sessiond.control),
         owner: roster::owner_label(),
+        root: crate::root::is_root(),
         socket: o.endpoint.path.clone(),
         info: DaemonInfo {
             epoch,
@@ -5333,9 +5397,10 @@ mod tests {
             };
             match run_daemon(o) {
                 Err(crate::DaemonError::AlreadyRunning) => {}
-                // A container that runs tests as root refuses even
-                // earlier, which touches nothing either.
-                Err(crate::DaemonError::Root) if crate::hardening::current_euid() == Some(0) => {}
+                // A container that runs tests as root may refuse in the
+                // root checks before the bind, which touches nothing either.
+                Err(crate::DaemonError::Privilege(_))
+                    if crate::hardening::current_euid() == Some(0) => {}
                 other => panic!("{other:?}"),
             }
             assert!(

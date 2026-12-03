@@ -188,6 +188,82 @@ fn adopting_is_an_admin_request() {
     c.expect("done", |m| matches!(m, ControlMsg::Done));
 }
 
+/// A service that runs as root adopts no tmux session and reports to no
+/// relay: an admin asking for either gets the reason, and tmux is never
+/// started (the run-time rules alone; the configuration's refusals are
+/// tested in the crate).
+#[test]
+fn a_root_service_refuses_to_adopt_or_enrol_and_says_why() {
+    use crabitty_session_proto::msg::ErrorCode;
+    let mut t = FakeTmux::new();
+    let _ = t.add_session("work", 80, 24);
+    t.attach(None);
+    let conn = FakeConn::new(t);
+    let c = conn.clone();
+    let spawn = Arc::new(move || {
+        let (r, w) = c.ends();
+        let c2 = c.clone();
+        Ok(TmuxIo {
+            reader: Box::new(r),
+            writer: Box::new(w),
+            stop: Box::new(move || c2.close()),
+        })
+    });
+    let d = TestDaemon::start_with(TestOptions {
+        tmux: TmuxSettings {
+            pause_after_s: 5,
+            spawn: Some(spawn),
+            ..TmuxSettings::default()
+        },
+        as_root: true,
+        ..TestOptions::default()
+    })
+    .unwrap();
+    let refused = |want: &'static str| {
+        move |m: &ControlMsg| {
+            matches!(
+                m,
+                ControlMsg::Error {
+                    code: ErrorCode::Unsupported,
+                    message,
+                    ..
+                } if message == want
+            )
+        }
+    };
+    let admin = d.connect();
+    admin.send(ControlMsg::TmuxAdopt {
+        target: Some("work".into()),
+    });
+    admin.expect(
+        "the tmux refusal",
+        refused("The background session service does not adopt tmux sessions as root."),
+    );
+    assert!(conn.with(|t| t.received.is_empty()), "tmux was started");
+    admin.send(ControlMsg::RelayEnroll {
+        url: "https://relay.example".into(),
+        token: "t".into(),
+    });
+    admin.expect(
+        "the relay refusal",
+        refused("The background session service does not report to a relay as root."),
+    );
+    // The relay status changes nothing and is still answered (or said to
+    // be missing when the test daemon runs no relay agent).
+    admin.send(ControlMsg::RelayStatus);
+    admin.expect("the status", |m| {
+        matches!(m, ControlMsg::RelayStatusReply(_))
+            || matches!(
+                m,
+                ControlMsg::Error {
+                    code: ErrorCode::Unsupported,
+                    message,
+                    ..
+                } if message != "The background session service does not report to a relay as root."
+            )
+    });
+}
+
 /// A session that mirrors tmux is never opened to another account, even
 /// when the owner's list names it: its windows and panes are tmux's, and
 /// what a guest may do there is not decided.
