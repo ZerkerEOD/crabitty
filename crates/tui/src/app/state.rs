@@ -51,6 +51,10 @@ pub const WHEEL_ROWS: i64 = 3;
 /// Shown instead of the rename prompt on a connection that is no admin's.
 pub const NOT_ADMIN_RENAME: &str = "only the owner or an admin device can rename this session";
 
+/// What the status line says when another account's session asked a
+/// question, which was declined without being shown.
+pub const FOREIGN_QUESTION: &str = "a question from another account's session was declined";
+
 /// The client's settings (`[client]` and the keys it borrows).
 #[derive(Clone, Debug)]
 pub struct AppConfig {
@@ -673,7 +677,10 @@ impl App {
                 }
             }
             Update::Notify { title, body } => {
-                let shown = self.cfg.desktop_notifications
+                // Another account's session: never the outer terminal's
+                // notification, only this client's own status line.
+                let shown = self.link.guest_of().is_none()
+                    && self.cfg.desktop_notifications
                     && encode::notify(&self.caps, &title, &body, &mut self.extra);
                 if !shown {
                     self.say(
@@ -688,7 +695,9 @@ impl App {
                 data,
             } => {
                 let _ = pane;
-                if primary || !self.cfg.osc52_write {
+                // Another account's session never reaches this account's
+                // clipboard.
+                if primary || !self.cfg.osc52_write || self.link.guest_of().is_some() {
                     return;
                 }
                 if !encode::clipboard_write(&self.caps, &data, &mut self.extra) {
@@ -707,6 +716,15 @@ impl App {
                     ),
                     now,
                 );
+            }
+            Update::Confirm { id, .. } if self.link.guest_of().is_some() => {
+                // A question another account's service asks is never put
+                // to this account's user: declined at once.
+                self.link.answer(Answer::Confirm {
+                    id,
+                    choice: Choice::Decline,
+                });
+                self.say(FOREIGN_QUESTION, now);
             }
             Update::Confirm {
                 id,
@@ -1943,6 +1961,7 @@ impl App {
             letterbox,
             cursor,
         };
+        self.comp.set_foreign(self.link.guest_of().is_some());
         self.comp.frame_at(&scene, &self.caps, now, out);
         drop(scene);
         drop(locked);

@@ -358,6 +358,9 @@ impl Connector {
     /// Every failure before a hello is one sentence.
     fn guest_connection(&self, owner: &str) -> Result<Connection, String> {
         use crabitty_session_client::guest;
+        if let Some(m) = root_refusal(crabitty_config::sharing::own_euid(), owner) {
+            return Err(m);
+        }
         let dialer = match &self.share {
             Some(s) => {
                 let d = guest::GuestDialer::new(owner, s.base.clone(), &s.lookup)?;
@@ -693,6 +696,20 @@ impl Connector {
 /// disconnect one. No other connection offers them: not a guest's, not a
 /// page's or a picker's, and not a window of the Win32 shell, which shows
 /// no such list.
+/// Why the window does not open the sessions of `owner` when it runs as
+/// the effective uid `euid`: as root it opens no other account's sessions
+/// (the terminal client does).
+fn root_refusal(euid: Option<u32>, owner: &str) -> Option<String> {
+    (euid == Some(0)).then(|| {
+        format!(
+            "The window cannot open another account's sessions while it runs as root. Use \
+             `{} attach --of {}` in a terminal instead.",
+            crabitty_brand::BINARY_NAME,
+            crabitty_session_proto::text::sanitize(owner, 64)
+        )
+    })
+}
+
 fn hello_for(purpose: Purpose) -> HelloOptions {
     let mut h = HelloOptions::new(ClientKind::Gui, env!("CARGO_PKG_VERSION"));
     if purpose != Purpose::Window || cfg!(windows) {
@@ -2255,10 +2272,33 @@ mod guest_tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// The guest path's own hello, as the server reads it: a connection to
-    /// another account's sessions never offers the control calls.
+    /// As root the window opens no other account's sessions, with a
+    /// sentence that names the terminal client; as anyone else it goes on.
     #[test]
-    fn a_guest_connection_never_offers_the_control_calls() {
+    fn as_root_the_window_sends_to_the_terminal_client() {
+        let said = root_refusal(Some(0), "dana").unwrap();
+        assert_eq!(
+            said,
+            format!(
+                "The window cannot open another account's sessions while it runs as root. Use \
+                 `{} attach --of dana` in a terminal instead.",
+                crabitty_brand::BINARY_NAME
+            )
+        );
+        assert!(
+            !root_refusal(Some(0), "da\u{1b}[2Jna")
+                .unwrap()
+                .contains('\u{1b}')
+        );
+        assert_eq!(root_refusal(Some(1000), "dana"), None);
+        assert_eq!(root_refusal(None, "dana"), None);
+    }
+
+    /// The guest path's own hello, as the server reads it: a connection to
+    /// another account's sessions never offers the control calls, images or
+    /// anything else outside what a guest is offered.
+    #[test]
+    fn a_guest_connection_never_offers_the_control_calls_or_images() {
         use crabitty_session_proto::msg::ControlMsg;
         use crabitty_session_proto::{Decoder, Limits, Message, features};
         let dir = private();
@@ -2301,7 +2341,9 @@ mod guest_tests {
             panic!("the first message was not a hello")
         };
         assert_eq!(offered & features::CONTROL, 0);
-        assert_ne!(offered & features::SHARE, 0, "the hello is the guest's");
+        assert_eq!(offered & features::IMAGES, 0);
+        assert_eq!(offered & !crabitty_session_client::FOREIGN_OFFER, 0);
+        assert_ne!(offered & features::OVERVIEW, 0, "the hello is the guest's");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

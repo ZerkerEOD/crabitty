@@ -150,8 +150,108 @@ fn shown(name: &str) -> String {
     sanitize(name, 69)
 }
 
+/// What `ls --users` says to anyone but root.
+pub(crate) const USERS_NOT_ROOT: &str = "ls: --users lists every account's sessions and works \
+     only as root; for the sessions another account shares with you, use ls --of ACCOUNT";
+
+/// `ls --users`: root's own live sessions (its own service, never
+/// started) under `root`, then each account `others` found (uid and what
+/// its service said), named by `name_of` from the uid alone, else `#UID`.
+/// Refused unless `as_root`.
+pub(crate) fn ls_users(
+    c: &dyn Connector,
+    json: bool,
+    now_ms: u64,
+    as_root: bool,
+    others: &dyn Fn() -> Vec<(u32, ls::UserState)>,
+    name_of: &dyn Fn(u32) -> Option<String>,
+) -> Result<String, String> {
+    if !as_root {
+        return Err(USERS_NOT_ROOT.into());
+    }
+    let mut users = Vec::new();
+    if let Ok(mut list) = c.connect(None, None, false).and_then(|mut p| p.list(false)) {
+        list.sort_by(|a, b| a.name.cmp(&b.name));
+        users.push(ls::UserSessions {
+            user: crabitty_session_transport::ROOT_ACCOUNT.to_owned(),
+            uid: 0,
+            state: ls::UserState::Answered(list),
+        });
+    }
+    for (uid, mut state) in others() {
+        if uid == 0 {
+            continue;
+        }
+        if let ls::UserState::Answered(list) = &mut state {
+            list.sort_by(|a, b| a.name.cmp(&b.name));
+        }
+        let user = name_of(uid)
+            .map(|n| sanitize(&n, crabitty_config::sharing::MAX_ACCOUNT_NAME_BYTES))
+            .filter(|n| !n.trim().is_empty())
+            .unwrap_or_else(|| format!("#{uid}"));
+        users.push(ls::UserSessions { user, uid, state });
+    }
+    Ok(if json {
+        ls::users_json(&users)
+    } else {
+        ls::users_table(&users, now_ms)
+    })
+}
+
+/// Every other account of this machine whose service root found, and what
+/// it said (Linux).
+#[cfg(target_os = "linux")]
+fn other_accounts() -> Vec<(u32, ls::UserState)> {
+    use crabitty_session_client::root::{self, Listed};
+    let bound = root::read_bound_sockets();
+    let mut out = Vec::new();
+    for uid in root::accounts(&root::runtime_uids(), &bound, &root::owner_of) {
+        let paths = root::candidates(uid, &bound, &root::owner_of);
+        let reach = |u: u32| {
+            root::reach_with(
+                u,
+                &paths,
+                &crabitty_session_transport::share::connect_account,
+            )
+        };
+        let hello = crabitty_session_client::HelloOptions::new(
+            crabitty_session_proto::msg::ClientKind::Ctl,
+            env!("CARGO_PKG_VERSION"),
+        );
+        let state = match root::list_with(uid, &reach, hello) {
+            Listed::Sessions(l) => ls::UserState::Answered(l),
+            Listed::Older => ls::UserState::Older,
+            Listed::Failed => ls::UserState::Failed,
+            Listed::Absent => continue,
+        };
+        out.push((uid, state));
+    }
+    out
+}
+
+#[cfg(not(target_os = "linux"))]
+fn other_accounts() -> Vec<(u32, ls::UserState)> {
+    Vec::new()
+}
+
 fn run_inner(cmd: &SessionCommand, c: &dyn Connector, con: &mut Console<'_>) -> Result<u8, Fail> {
     match cmd {
+        SessionCommand::Ls {
+            users: true, json, ..
+        } => {
+            let lookup = crabitty_config::sharing::Lookup::system();
+            let text = ls_users(
+                c,
+                *json,
+                con.now_ms,
+                crabitty_config::sharing::own_euid() == Some(0),
+                &other_accounts,
+                &|uid| lookup.name_of(uid),
+            )
+            .map_err(|m| Fail::Code(con.fail(exit_code::FAILURE, &m)))?;
+            let _ = con.out.write_all(text.as_bytes());
+            Ok(exit_code::SUCCESS)
+        }
         SessionCommand::Ls {
             of: Some(owner),
             json,

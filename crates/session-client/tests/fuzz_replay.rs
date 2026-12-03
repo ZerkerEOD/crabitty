@@ -21,6 +21,10 @@ const TARGETS: &[(&str, Body)] = &[
         "dial_preamble",
         crabitty_session_client::fuzz::dial_preamble,
     ),
+    (
+        "proc_net_unix",
+        crabitty_session_client::fuzz::proc_net_unix,
+    ),
 ];
 
 #[test]

@@ -47,3 +47,10 @@ path = "fuzz_targets/dial_preamble.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "proc_net_unix"
+path = "fuzz_targets/proc_net_unix.rs"
+test = false
+doc = false
+bench = false

@@ -203,13 +203,27 @@ impl SysListener {
         if self.stopped.load(Ordering::SeqCst) {
             return Err(stopped());
         }
-        match self.inner.accept()? {
-            Some((stream, pid)) => Ok(Box::new(LocalStream::new(
-                stream,
-                PeerInfo::admin(PeerKind::Local, pid, Some(self.uid)),
-            ))),
-            None => Err(stopped()),
+        loop {
+            let Some((stream, pid, uid)) = self.inner.accept_by(&ipc::peer_or_root)? else {
+                return Err(stopped());
+            };
+            if let Some(peer) = session_peer(uid, pid, self.uid) {
+                return Ok(Box::new(LocalStream::new(stream, peer)));
+            }
         }
+    }
+}
+
+/// Who an admitted peer of the session listener is: our own uid is the
+/// owner (an admin); uid 0, when we are not root, is root as a guest
+/// ([`PeerInfo::root_guest`]). Any other uid is nobody (closed unread).
+fn session_peer(peer_uid: u32, pid: Option<u32>, own: u32) -> Option<PeerInfo> {
+    if peer_uid == own {
+        Some(PeerInfo::admin(PeerKind::Local, pid, Some(own)))
+    } else if peer_uid == 0 {
+        Some(PeerInfo::root_guest(pid))
+    } else {
+        None
     }
 }
 
@@ -537,6 +551,37 @@ mod tests {
         assert!(p.starts_with("/home/u/.local/state/x"));
         assert!(!p.starts_with("/tmp"));
         assert_eq!(p.file_name().unwrap(), "sessiond.sock");
+    }
+
+    #[test]
+    fn the_session_listener_makes_root_a_guest_and_the_owner_an_admin() {
+        let owner = session_peer(1000, Some(5), 1000).unwrap();
+        assert_eq!(owner.kind, PeerKind::Local);
+        assert!(owner.admin);
+        assert_eq!((owner.uid, owner.account), (Some(1000), None));
+        let root = session_peer(0, Some(6), 1000).unwrap();
+        assert_eq!(
+            root,
+            crate::PeerInfo {
+                kind: PeerKind::Shared,
+                admin: false,
+                pid: Some(6),
+                uid: Some(0),
+                bridge_addr: None,
+                device: None,
+                role_ceiling: crate::Role::ReadWrite,
+                scope: crate::Scope::All,
+                account: Some("root".into()),
+            }
+        );
+        // What a daemon relies on keeps it a guest.
+        assert!(!root.clone().normalized().admin);
+        // A service that runs as root: uid 0 is its owner.
+        let own_root = session_peer(0, None, 0).unwrap();
+        assert!(own_root.admin && own_root.kind == PeerKind::Local);
+        // Nobody else.
+        assert_eq!(session_peer(1001, None, 1000), None);
+        assert_eq!(session_peer(1000, None, 0), None);
     }
 
     #[test]

@@ -1579,3 +1579,110 @@ fn without_the_right_to_manage_the_list_has_no_disconnect_key() {
         h.row(23)
     );
 }
+
+// ------------------------------------------------- another account's session
+
+/// The outer terminal of a client that can show links, notifications and
+/// clipboard writes.
+fn able_caps() -> OuterCaps {
+    OuterCaps {
+        hyperlinks: true,
+        notify: crate::caps::NotifyProtocol::Osc777,
+        ..caps()
+    }
+}
+
+/// [`H::session_in`] with every outer feature, desktop notifications on,
+/// and `guest_of` set (another account's session) or not.
+fn session_of(guest_of: Option<&str>) -> H {
+    let cfg = AppConfig {
+        desktop_notifications: true,
+        ..AppConfig::default()
+    };
+    let mut h = H::with(cfg, able_caps(), 80, 24);
+    h.s().guest_of = guest_of.map(str::to_owned);
+    h.push(Update::Size { cols: 80, rows: 23 });
+    h.add_pane(1, 80, 23);
+    h.push(fake::layout("work", vec![fake::tab(1, 1)], 0));
+    h.poll();
+    h.frame();
+    h
+}
+
+/// What the service of another account sends never acts on this side: no
+/// clipboard sequence and no notification sequence reach the outer
+/// terminal, the notification is this client's own status-line text,
+/// every question is declined at once and never shown, and no link is
+/// drawn. The owner's own client, fed the same, does each of them.
+#[test]
+fn another_accounts_service_reaches_nothing_beyond_the_screen() {
+    let feed = |h: &mut H| -> Vec<u8> {
+        h.panes[&1].feed(b"\x1b]8;;file:///etc/shadow\x1b\\see\x1b]8;;\x1b\\ \x1b]8;;https://x.test/\x1b\\web\x1b]8;;\x1b\\");
+        h.push(Update::ClipboardWrite {
+            pane: PaneId(1),
+            primary: false,
+            data: b"rm -rf ~".to_vec(),
+        });
+        h.push(Update::Notify {
+            title: "build\x07".into(),
+            body: "done\u{202e}".into(),
+        });
+        h.push(Update::Confirm {
+            id: 7,
+            title: "allow".into(),
+            detail: "plugin wants net".into(),
+            always: true,
+        });
+        h.poll();
+        h.frame()
+    };
+
+    // The owner's own session: each of them acts.
+    let mut own = session_of(None);
+    let out = String::from_utf8_lossy(&feed(&mut own)).into_owned();
+    assert!(out.contains("]52;"), "the owner's clipboard write");
+    assert!(out.contains("]777;notify"), "the owner's notification");
+    assert!(out.contains("]8;"), "the owner's links");
+    assert!(own.row(23).contains("allow: plugin wants net (y/n/a)"));
+    assert!(
+        own.s().answers.is_empty(),
+        "the question waits for the user"
+    );
+
+    // Another account's.
+    let mut g = session_of(Some("alex"));
+    let out = feed(&mut g);
+    let text = String::from_utf8_lossy(&out).into_owned();
+    assert!(!text.contains("]52;"), "no clipboard sequence: {text:?}");
+    assert!(!text.contains("]777;"), "no notification sequence");
+    assert!(!text.contains("]8;"), "no link: {text:?}");
+    assert!(!text.contains("shadow") && !text.contains("x.test"));
+    assert!(!text.contains("allow: plugin wants net"), "never shown");
+    assert_eq!(
+        g.s().answers,
+        [Answer::Confirm {
+            id: 7,
+            choice: Choice::Decline
+        }]
+    );
+    // The text of the link is on the screen as text.
+    assert!(g.row(0).contains("see web"), "{:?}", g.row(0));
+    // The question's sentence is in the status line; the notification
+    // follows as the client's own text, cleaned.
+    assert!(
+        g.row(23).contains(super::state::FOREIGN_QUESTION),
+        "{:?}",
+        g.row(23)
+    );
+    g.push(Update::Notify {
+        title: "build\x07".into(),
+        body: "done\u{202e}".into(),
+    });
+    g.poll();
+    let out = g.frame();
+    let text = String::from_utf8_lossy(&out).into_owned();
+    assert!(!text.contains("]52;") && !text.contains("]777;"));
+    assert!(!text.contains('\u{202e}'));
+    assert!(g.row(23).contains("build"), "{:?}", g.row(23));
+    assert!(g.row(23).contains("done"), "{:?}", g.row(23));
+}

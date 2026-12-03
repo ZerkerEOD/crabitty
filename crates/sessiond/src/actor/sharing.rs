@@ -461,11 +461,7 @@ impl Actor {
         let Some(info) = self.conn_info(conn) else {
             return false;
         };
-        let entry = info
-            .peer
-            .uid
-            .and_then(|uid| self.share.table.get(uid))
-            .cloned();
+        let entry = info.peer.uid.and_then(|uid| self.guest_entry(uid));
         let Some(entry) = entry else {
             self.share_kick(conn, REMOVED);
             return false;
@@ -499,13 +495,23 @@ impl Actor {
             .map(|s| s.session)
     }
 
+    /// The entry a guest of the account `uid` comes in under: root's own
+    /// for uid 0 (root reaches this account on the private socket and is
+    /// never in the table: the list cannot hold it and the shared socket
+    /// closes it), else the list's in force.
+    fn guest_entry(&self, uid: u32) -> Option<AdmitEntry> {
+        if uid == 0 {
+            return Some(crate::sharing::root_entry());
+        }
+        self.share.table.get(uid).cloned()
+    }
+
     /// Whether the list in force gives the account `uid` the read-write
-    /// role and the session `sid` (a write of its control attachment).
+    /// role and the session `sid` (a write of its control attachment);
+    /// root has its own entry.
     pub(super) fn guest_entry_writes(&self, uid: u32, sid: SessionId) -> bool {
-        self.share
-            .table
-            .get(uid)
-            .is_some_and(|e| e.role == Role::ReadWrite && self.entry_covers(e, sid))
+        self.guest_entry(uid)
+            .is_some_and(|e| e.role == Role::ReadWrite && self.entry_covers(&e, sid))
     }
 
     fn entry_covers(&self, e: &AdmitEntry, sid: SessionId) -> bool {
@@ -659,10 +665,13 @@ impl Actor {
                 reason: cut(r, crabitty_session_proto::sharing::SHARE_REASON_MAX),
             },
         };
-        let accounts = self
-            .share
-            .table
-            .uids()
+        // Root first while it is connected: it is in no table, and the cut
+        // below never drops it.
+        let mut uids = self.share.table.uids();
+        if self.share.guests.values().any(|u| *u == 0) && !uids.contains(&0) {
+            uids.insert(0, 0);
+        }
+        let accounts = uids
             .into_iter()
             .take(crabitty_session_proto::sharing::SHARE_ACCOUNTS_MAX)
             .map(|uid| {

@@ -28,6 +28,10 @@ use crabitty_session_proto::intent::Intent;
 /// the rest of its clusters (the text crate allows 64 per second).
 const FALLBACK_RETRY: Duration = Duration::from_secs(1);
 
+/// Why a link of another account's session is not opened (after "Link not
+/// opened: ").
+pub(super) const FOREIGN_LINK: &str = "it comes from another account's session";
+
 /// `new_tab:<profile>` entries for the visible profiles: user profiles,
 /// then the offered detected ones (spec 6.4, 8.4).
 pub(super) fn profile_entries(
@@ -320,6 +324,11 @@ impl TerminalWindow {
         let Some(l) = self.link.hover.link().cloned() else {
             return;
         };
+        // Another account's session: refused before anything is asked.
+        if self.is_guest() {
+            self.act_on_link(host, OpenDecision::Refuse(FOREIGN_LINK));
+            return;
+        }
         let local = local_host_name();
         match links::decide_on(
             &l.target,
@@ -345,6 +354,13 @@ impl TerminalWindow {
     }
 
     pub(super) fn act_on_link(&mut self, host: &mut dyn Host, decision: OpenDecision) {
+        // A link of another account's session would open as this account:
+        // every one is refused, whatever the policy decided.
+        let decision = if self.is_guest() && !matches!(decision, OpenDecision::Refuse(_)) {
+            OpenDecision::Refuse(FOREIGN_LINK)
+        } else {
+            decision
+        };
         match decision {
             // A session link (remote-sessions spec 10.1): the session
             // picker for its host, never the desktop or a plugin.

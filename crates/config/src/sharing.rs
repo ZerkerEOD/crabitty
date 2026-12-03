@@ -234,6 +234,18 @@ pub fn account_error(user: &str) -> Option<String> {
     }
 }
 
+/// Why `user` cannot be the account whose sessions a client reaches (`--of
+/// ACCOUNT`, the window's account field), or `None`: the form of
+/// [`account_ref`], and never root ([`ROOT_GUEST_REFUSED`], the client's own
+/// sentence, not the list's).
+pub fn guest_account_error(user: &str) -> Option<String> {
+    match account_ref(user) {
+        Err(e) => Some(e),
+        Ok(AccountRef::Uid(0) | AccountRef::Name("root")) => Some(ROOT_GUEST_REFUSED.into()),
+        Ok(_) => None,
+    }
+}
+
 /// Why `name` cannot be listed under `sessions`, or `None`: a session name
 /// is 1 to 64 bytes of ASCII letters, digits, `.`, `_` and `-`. Adopted
 /// tmux sessions (`tmux:` names) cannot be listed.
@@ -556,6 +568,19 @@ pub fn own_uid() -> Option<u32> {
     }
 }
 
+/// This process's effective uid; `None` where there is none to ask
+/// (Windows).
+pub fn own_euid() -> Option<u32> {
+    #[cfg(unix)]
+    {
+        Some(rustix::process::geteuid().as_raw())
+    }
+    #[cfg(not(unix))]
+    {
+        None
+    }
+}
+
 /// [`Lookup::resolve`] on this machine's sources.
 pub fn resolve_account(user: &str) -> io::Result<Option<u32>> {
     Lookup::system().resolve(user)
@@ -751,6 +776,18 @@ mod tests {
 
     #[test]
     fn root_is_never_listed() {
+        assert_eq!(
+            guest_account_error("root").as_deref(),
+            Some(ROOT_GUEST_REFUSED)
+        );
+        assert_eq!(
+            guest_account_error("#0").as_deref(),
+            Some(ROOT_GUEST_REFUSED)
+        );
+        assert_eq!(guest_account_error("dana"), None);
+        assert_eq!(guest_account_error("#1001"), None);
+        assert_eq!(guest_account_error("1001"), account_error("1001"));
+        assert!(guest_account_error("-x").is_some());
         assert_eq!(account_error("root").as_deref(), Some(ROOT_REFUSED));
         assert_eq!(account_error("#0").as_deref(), Some(ROOT_REFUSED));
         assert_eq!(account_error("dana"), None);

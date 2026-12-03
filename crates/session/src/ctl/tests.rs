@@ -325,6 +325,73 @@ fn ls_prints_the_table_and_never_starts_the_daemon() {
     assert!(r.out.contains("dormant"));
 }
 
+/// `ls --users` is root's: anyone else is told so; root gets its own
+/// sessions under `root` and every account found, named from the uid.
+#[test]
+fn ls_users_is_roots_and_names_every_account_from_its_uid() {
+    use super::ls::UserState;
+    let f = Fake::with(sessions());
+    let r = run(&["ls", "--users"], &f);
+    if crabitty_config::sharing::own_euid() != Some(0) {
+        assert_eq!(r.code, 1);
+        assert_eq!(
+            r.err,
+            format!("{}: {}\n", crabitty_brand::BINARY_NAME, run::USERS_NOT_ROOT)
+        );
+        assert!(r.out.is_empty());
+        assert!(f.connects().is_empty(), "nothing reached");
+    }
+    let others = || {
+        vec![
+            (
+                1001,
+                UserState::Answered(vec![info(9, "zed"), info(8, "app")]),
+            ),
+            (1002, UserState::Older),
+            (1003, UserState::Failed),
+            (0, UserState::Failed),
+        ]
+    };
+    let name_of = |uid: u32| match uid {
+        1001 => Some("dana".to_owned()),
+        1002 => Some("\u{1b}[2J".to_owned()),
+        _ => None,
+    };
+    let t = run::ls_users(&f, false, NOW, true, &others, &name_of).unwrap();
+    let lines: Vec<&str> = t.lines().collect();
+    assert!(lines[0].starts_with("USER  NAME"), "{t}");
+    assert!(lines[1].starts_with("root  web "), "{t}");
+    assert!(lines[2].starts_with("root  work "), "{t}");
+    assert!(lines[3].starts_with("root  worker "), "{t}");
+    assert!(lines[4].starts_with("dana  app "), "{t}");
+    assert!(lines[5].starts_with("dana  zed "), "{t}");
+    assert_eq!(
+        lines[6],
+        "[2J: the background session service does not admit root: it runs an older version."
+    );
+    assert_eq!(
+        lines[7],
+        "#1003: the background session service did not answer."
+    );
+    assert_eq!(lines.len(), 8, "{t}");
+    // Root's own service is asked without being started; its dormant
+    // sessions are not listed.
+    assert_eq!(f.connects().last(), Some(&(None, None, false)));
+    assert!(!t.contains("old"));
+    let j = run::ls_users(&f, true, NOW, true, &others, &name_of).unwrap();
+    assert!(
+        j.contains(r#""users":[{"user":"root","uid":0,"state":"answered""#),
+        "{j}"
+    );
+    assert!(j.contains(r#"{"user":"#1003","uid":1003,"state":"failed","sessions":[]}"#));
+    assert_eq!(
+        run::ls_users(&f, false, NOW, false, &others, &name_of)
+            .err()
+            .as_deref(),
+        Some(run::USERS_NOT_ROOT)
+    );
+}
+
 #[test]
 fn ls_json_is_the_versioned_object() {
     let f = Fake::with(vec![info(7, "work")]);

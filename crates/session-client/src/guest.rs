@@ -18,6 +18,11 @@
 //! that a client says no more than was asked: whether the owner shares at
 //! all, runs a daemon, or lists this account is not told apart.
 //!
+//! Run as root, the dialer reaches the account's private socket instead
+//! (`crate::root`): root is never on a list and never uses the shared
+//! socket, and the account's service lets it in as a guest named root.
+//! Everything else here holds for it as for any other account.
+//!
 //! A connection made here also keeps the session's programs away from
 //! this account's clipboard: the mirrors' engines refuse OSC 52 writes
 //! and reads ([`Connection::set_engine_config`] enforces it for a guest
@@ -37,6 +42,15 @@ pub fn refusal(name: &str) -> String {
     format!(
         "cannot reach {name}'s sessions: {name} is not sharing with this account, or has no \
          sessions running"
+    )
+}
+
+/// The one refusal of a root client for every case without a hello.
+#[must_use]
+pub fn root_refusal(name: &str) -> String {
+    format!(
+        "cannot reach {name}'s sessions: {name} has no background session service running, or \
+         it runs an older version that does not admit root"
     )
 }
 
@@ -77,6 +91,23 @@ pub struct GuestDialer {
     uid: u32,
     base: PathBuf,
     reach: Reach,
+    as_root: bool,
+}
+
+/// How root reaches an account (Linux; elsewhere sharing is refused before
+/// a dialer exists).
+#[cfg(target_os = "linux")]
+fn root_reach() -> Reach {
+    Arc::new(|_, uid| crate::root::reach(uid))
+}
+
+#[cfg(not(target_os = "linux"))]
+fn root_reach() -> Reach {
+    Arc::new(|_, _| {
+        Err(TransportError::Unsupported(
+            "sharing sessions with other accounts on this system",
+        ))
+    })
 }
 
 impl std::fmt::Debug for GuestDialer {
@@ -85,6 +116,7 @@ impl std::fmt::Debug for GuestDialer {
             .field("owner", &self.owner)
             .field("uid", &self.uid)
             .field("base", &self.base)
+            .field("as_root", &self.as_root)
             .finish_non_exhaustive()
     }
 }
@@ -98,6 +130,20 @@ impl GuestDialer {
     /// The sentence to show: sharing is not built on this system, or the
     /// name is not an account's ([`owner_uid`]).
     pub fn new(owner: &str, base: PathBuf, lookup: &Lookup) -> Result<Self, String> {
+        let as_root = crabitty_config::sharing::own_euid() == Some(0);
+        Self::new_as(owner, base, lookup, as_root)
+    }
+
+    /// [`GuestDialer::new`] for a process that runs as root (`as_root`) or
+    /// not: root reaches the account's private socket (`crate::root`),
+    /// every other account its shared socket under `base`.
+    #[doc(hidden)]
+    pub fn new_as(
+        owner: &str,
+        base: PathBuf,
+        lookup: &Lookup,
+        as_root: bool,
+    ) -> Result<Self, String> {
         if let Some(m) = crabitty_config::sharing::platform_refusal(std::env::consts::OS) {
             return Err(m);
         }
@@ -106,9 +152,12 @@ impl GuestDialer {
             owner: owner.to_owned(),
             uid,
             base,
-            reach: Arc::new(|base, uid| {
-                crabitty_session_transport::share::connect_shared(base, uid)
-            }),
+            reach: if as_root {
+                root_reach()
+            } else {
+                Arc::new(|base, uid| crabitty_session_transport::share::connect_shared(base, uid))
+            },
+            as_root,
         })
     }
 
@@ -132,6 +181,12 @@ impl GuestDialer {
     pub fn uid(&self) -> u32 {
         self.uid
     }
+
+    /// Whether this dialer reaches the account as root.
+    #[must_use]
+    pub fn as_root(&self) -> bool {
+        self.as_root
+    }
 }
 
 impl Dialer for GuestDialer {
@@ -146,8 +201,9 @@ impl Dialer for GuestDialer {
 
 /// Connects through `d` and runs the hello. Every failure before a hello
 /// (no folder, a folder that is not the owner's, no socket, refused,
-/// closed, a server of another uid, a refused hello) is [`refusal`]; an
-/// attachment made from the connection reconnects through `d`.
+/// closed, a server of another uid, a refused hello) is [`refusal`], or
+/// [`root_refusal`] for root; an attachment made from the connection
+/// reconnects through `d`.
 ///
 /// # Errors
 /// The refusal sentence.
@@ -157,7 +213,8 @@ pub fn connect(
     timing: Timing,
 ) -> Result<Connection, String> {
     let owner = d.owner.clone();
-    Connection::dial(d, hello, timing).map_err(|_| refusal(&owner))
+    let say: fn(&str) -> String = if d.as_root { root_refusal } else { refusal };
+    Connection::dial(d, hello, timing).map_err(|_| say(&owner))
 }
 
 #[cfg(all(test, target_os = "linux"))]
@@ -278,6 +335,105 @@ mod tests {
         });
         assert_eq!(dial(&who), Some(refusal(&who)));
         t.join().unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Root's dialer: the account as asked for, so every guard of a guest
+    /// client applies, and its own sentence when no hello comes.
+    #[test]
+    fn roots_dialer_is_a_guest_dialer_with_its_own_sentence() {
+        let dir = private();
+        let l = lookup(&dir);
+        let d = GuestDialer::new_as("dana", dir.clone(), &l, true)
+            .unwrap()
+            .with_reach(Arc::new(|_, _| Err(TransportError::NotRunning)));
+        assert!(d.as_root());
+        assert_eq!(d.guest_of().as_deref(), Some("dana"));
+        assert_eq!(
+            connect(Arc::new(d), hello(), Timing::default()).err(),
+            Some(root_refusal("dana"))
+        );
+        assert!(root_refusal("dana").ends_with("does not admit root"));
+        // Root asking for root is refused before anything, as for anyone.
+        for root in ["root", "#0"] {
+            assert_eq!(
+                GuestDialer::new_as(root, dir.clone(), &l, true)
+                    .err()
+                    .as_deref(),
+                Some("the sessions of root cannot be reached from another account")
+            );
+        }
+        let not_root = GuestDialer::new_as("dana", dir.clone(), &l, false).unwrap();
+        assert!(!not_root.as_root());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A dialer of another account's service offers the guest features
+    /// without images whatever the caller asked for, and a service that
+    /// grants more than that is refused.
+    #[test]
+    fn another_accounts_service_is_offered_less_and_may_grant_no_more() {
+        use crabitty_session_proto::msg::{ControlMsg, LimitSummary, Role};
+        use crabitty_session_proto::{Decoder, Encoder, Limits, Message, features};
+        use std::io::Write as _;
+        use std::os::unix::net::UnixStream;
+        let dir = private();
+        let l = lookup(&dir);
+        let (a, mut b) = UnixStream::pair().unwrap();
+        let a = std::sync::Mutex::new(Some(a));
+        let d = GuestDialer::new("dana", dir.clone(), &l)
+            .unwrap()
+            .with_reach(Arc::new(move |_, _| {
+                let s = a.lock().unwrap().take().ok_or(TransportError::NotRunning)?;
+                let peer = crabitty_session_transport::PeerInfo::root_guest(None);
+                Ok(crabitty_session_transport::share::guest_transport(s, peer))
+            }));
+        let server = std::thread::spawn(move || {
+            b.set_read_timeout(Some(std::time::Duration::from_secs(10)))
+                .unwrap();
+            let mut dec = Decoder::new(Limits::default());
+            let mut buf = [0u8; 4096];
+            let offered = loop {
+                let n = b.read(&mut buf).unwrap();
+                assert!(n > 0, "closed before the hello");
+                dec.push(&buf[..n]).unwrap();
+                if let Some(Message::Control(ControlMsg::ClientHello { features: f, .. })) =
+                    dec.next().unwrap()
+                {
+                    break f;
+                }
+            };
+            // Granted: what was offered, and images.
+            let hello = ControlMsg::ServerHello {
+                version: crabitty_session_proto::PROTO_VERSION.0,
+                app_version: "0".into(),
+                daemon_epoch: 1,
+                host_label: "h".into(),
+                daemon_key_id: None,
+                conformance_rev: crabitty_vt_core::CONFORMANCE_REV,
+                saved_state_version: crabitty_vt_core::snapshot::SAVED_STATE_VERSION,
+                features: offered | features::IMAGES,
+                max_frame: crabitty_session_proto::MIN_MAX_FRAME,
+                admin: false,
+                role_ceiling: Role::ReadWrite,
+                limits: LimitSummary::default(),
+            };
+            let mut out = Vec::new();
+            Encoder::new(1 << 20, false)
+                .encode(&Message::Control(hello), &mut out)
+                .unwrap();
+            let _ = b.write_all(&out);
+            offered
+        });
+        let r = Connection::dial(Arc::new(d), hello(), Timing::default());
+        let offered = server.join().unwrap();
+        assert_eq!(offered, features::OFFERED & crate::FOREIGN_OFFER);
+        assert_eq!(offered & features::IMAGES, 0);
+        assert!(
+            matches!(r, Err(crate::ClientError::Protocol(_))),
+            "{:?}",
+            r.err()
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 

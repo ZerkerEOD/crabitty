@@ -31,8 +31,9 @@ crabitty access allow sam --rw              # sam can also type (asks you first)
 ```
 
 `USER` is the name of an account on this machine. For an account the system cannot look up,
-give its number instead: `crabitty access allow '#1001'`. Root cannot be listed: root can already
-read every session on the machine, so listing it would suggest a control that does not exist.
+give its number instead: `crabitty access allow '#1001'`. Root cannot be listed: root can reach
+every session on the machine without a list (see [Root](#root)), so listing it would suggest a
+control that does not exist.
 
 Without `--rw` the account can **watch**: it sees the screen and can scroll back through
 earlier output, including what was shown before it attached. Its keys do nothing, and it cannot
@@ -171,12 +172,39 @@ Sharing stops when your daemon stops, for example when you log out and your syst
 programs at logout. `loginctl enable-linger` keeps your daemon and your sessions running while
 you are logged out; `crabitty access allow` reminds you when it is off.
 
-Root can read every session on the machine whatever the list says.
+Root can reach every session on the machine whatever the list says; see [Root](#root).
 
 There are limits, so that other accounts can never crowd you out: at most 32 accounts can be
 listed, one account can hold 4 connections at a time, all other accounts together 16, and at
 most 8 of their clients can be attached to one session. Your own clients do not count toward
 these.
+
+### Root
+
+Root on this machine can reach your sessions without being on your list, and no setting keeps it
+out: root can read every file and every terminal of the machine in any case, so the product
+shows you when it is there instead. As root, `crabitty attach --of YOURNAME` attaches to your
+sessions through your own private socket, never through the shared one, and only after it has
+checked that the socket belongs to you. It never starts your background session service.
+
+Root can do what an account on your list with `--rw` and every session can do: watch, type, open
+and close tabs and panes, and use `crabitty send`, `run` and `crabitty mcp` with `--of`. It cannot
+end or rename a session, disconnect your clients or start a session of yours.
+
+You see root as you see any other account: `[shared rw: root]` in a terminal's status line,
+"root · can type" in a session window's list of who is there, a short message when it comes or
+goes, and "root is attached to: build." in `crabitty access ls`. Its attaches and detaches are in
+your access log under the name root.
+
+As root, `crabitty ls --users` lists the live sessions of every account whose background session
+service answers, with a USER column. A service of an older version does not let root in, and
+`ls --users` says so for that account. The session window does not open another account's
+sessions while it runs as root: use `crabitty attach --of ACCOUNT` in a terminal.
+
+A session of another account can show anything that account's programs print. So, for root and
+for every account that attaches to someone else's session, the client never writes to your
+clipboard, shows a notification only in its own status line, answers every question from that
+session with no without showing it, and opens no link from it.
 
 ### What is written to the access log
 
@@ -187,7 +215,8 @@ The daemon's access log ([Security notes](security.md#the-access-log)) records:
 - when the shared socket opens, closes or cannot be made, and why;
 - every program another account connects to a session and every write it makes, with the
   account's name, and when you take its access away, why it was disconnected;
-- every attach and detach of another account, with its account, role and session, and for a
+- every attach and detach of another account, root included (under the name root), with its
+  account, role and session, and for a
   detach the reason, for example: it left, it was removed from the list, its role was lowered,
   the session was renamed out of its reach, someone disconnected it, its connection was lost,
   the session ended, or the daemon stopped;

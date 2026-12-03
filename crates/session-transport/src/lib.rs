@@ -220,7 +220,30 @@ pub struct PeerInfo {
     pub account: Option<String>,
 }
 
+/// The account name a service gives root when root comes in on the
+/// service's own socket.
+pub const ROOT_ACCOUNT: &str = "root";
+
 impl PeerInfo {
+    /// Root on the private socket of a service that does not run as root:
+    /// a peer from another account ([`PeerKind::Shared`]), never an admin,
+    /// read-write, every session, named [`ROOT_ACCOUNT`]. Every guard for
+    /// such peers applies to it; no list entry is needed or possible.
+    #[must_use]
+    pub fn root_guest(pid: Option<u32>) -> Self {
+        Self {
+            kind: PeerKind::Shared,
+            admin: false,
+            pid,
+            uid: Some(0),
+            bridge_addr: None,
+            device: None,
+            role_ceiling: Role::ReadWrite,
+            scope: Scope::All,
+            account: Some(ROOT_ACCOUNT.to_owned()),
+        }
+    }
+
     /// An admin peer of `kind` (every Phase 5 transport, spec 7.1, 7.2).
     pub(crate) fn admin(kind: PeerKind, pid: Option<u32>, uid: Option<u32>) -> Self {
         Self {
@@ -352,8 +375,10 @@ impl ListenerStopper {
 /// life (held by another daemon: `Io(AddrInUse)`); a socket left by a
 /// crashed daemon is removed only by the lock holder after a refused
 /// connect; the socket is made 0600; every accepted peer must have our
-/// uid (`SO_PEERCRED`), else it is closed unread and skipped. Dropping the
-/// listener removes the socket (if it is still the one it bound).
+/// uid or uid 0 (`SO_PEERCRED`), else it is closed unread and skipped. Our
+/// uid is the owner ([`PeerKind::Local`], an admin); uid 0, when we are not
+/// root, is [`PeerInfo::root_guest`]. Dropping the listener removes the
+/// socket (if it is still the one it bound).
 ///
 /// Windows: the pipe's first instance (`FILE_FLAG_FIRST_PIPE_INSTANCE`;
 /// existing: `Io(AddrInUse)`), `PIPE_REJECT_REMOTE_CLIENTS`, a DACL for the

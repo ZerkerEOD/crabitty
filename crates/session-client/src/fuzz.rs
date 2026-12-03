@@ -201,6 +201,31 @@ fn one(which: u8, m: ControlMsg, admin: bool, via: InviteVia) {
     }
 }
 
+/// The kernel's list of bound Unix sockets, as root reads it to find
+/// another account's service (`root::bound_sockets`): whatever the list
+/// holds, every path returned is absolute, fits a socket address, has no
+/// NUL, ends in the socket's file name and comes once, and there are at
+/// most `root::PATHS_MAX`. Does nothing where the reader is not built.
+pub fn proc_net_unix(data: &[u8]) {
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::ffi::OsStrExt as _;
+        let name = crate::root::socket_file_name();
+        let out = crate::root::bound_sockets(data, &name);
+        assert!(out.len() <= crate::root::PATHS_MAX);
+        for (i, p) in out.iter().enumerate() {
+            let b = p.as_os_str().as_bytes();
+            assert_eq!(b.first(), Some(&b'/'));
+            assert!(b.len() <= 107);
+            assert!(!b.contains(&0));
+            assert!(b.ends_with(format!("/{name}").as_bytes()));
+            assert!(!out[..i].contains(p));
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = data;
+}
+
 /// The `Dial` preamble against a local daemon whose bytes are `data`
 /// after the first byte (which picks a TLS or a broker target): whatever
 /// the bytes, the preamble ends; when it succeeds, `Dialed` named the
