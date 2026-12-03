@@ -57,6 +57,15 @@ jobs:
           cargo test --no-fail-fast
           -p crabitty-pty -p crabitty-ipc -p crabitty-session-transport
           -p crabitty-sessiond
+      # The login keychain of the runner's own account: the variable lets the
+      # test that stores, reads and removes an entry of its own run here. It
+      # is never set on a person's Mac, so `cargo test` there leaves their
+      # keychain alone.
+      - name: tests of the keychain and the secret helper
+        if: ${{ !cancelled() }}
+        env:
+          CRABITTY_TEST_KEYCHAIN: "1"
+        run: cargo test --no-fail-fast -p crabitty-keychain -p crabitty-plugin-tool
       - name: unit tests of the session executable
         if: ${{ !cancelled() }}
         run: cargo test --no-fail-fast -p crabitty-session --bins
