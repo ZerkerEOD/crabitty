@@ -154,6 +154,21 @@ fn shown(name: &str) -> String {
 pub(crate) const USERS_NOT_ROOT: &str = "ls: --users lists every account's sessions and works \
      only as root; for the sessions another account shares with you, use ls --of ACCOUNT";
 
+/// Why `ls --users` is refused on `os` (a `std::env::consts::OS` value)
+/// for anyone, root included, or `None` on Linux, the one system where
+/// root reaches the other accounts' services.
+pub(crate) fn users_refusal(os: &str) -> Option<String> {
+    let name = match os {
+        "linux" => return None,
+        "macos" => "macOS",
+        "windows" => "Windows",
+        other => other,
+    };
+    Some(format!(
+        "ls: --users is not available on {name} yet: listing every account's sessions works only on Linux"
+    ))
+}
+
 /// `ls --users`: root's own live sessions (its own service, never
 /// started) under `root`, then each account `others` found (uid and what
 /// its service said), named by `name_of` from the uid alone, else `#UID`.
@@ -239,6 +254,9 @@ fn run_inner(cmd: &SessionCommand, c: &dyn Connector, con: &mut Console<'_>) -> 
         SessionCommand::Ls {
             users: true, json, ..
         } => {
+            if let Some(m) = users_refusal(std::env::consts::OS) {
+                return Err(Fail::Code(con.fail(exit_code::FAILURE, &m)));
+            }
             let lookup = crabitty_config::sharing::Lookup::system();
             let text = ls_users(
                 c,

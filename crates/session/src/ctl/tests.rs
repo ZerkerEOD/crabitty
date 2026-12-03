@@ -345,7 +345,13 @@ fn ls_users_is_roots_and_names_every_account_from_its_uid() {
     use super::ls::UserState;
     let f = Fake::with(sessions());
     let r = run(&["ls", "--users"], &f);
-    if crabitty_config::sharing::own_euid() != Some(0) {
+    if let Some(m) = run::users_refusal(std::env::consts::OS) {
+        // Not built here: refused for everyone, nothing reached.
+        assert_eq!(r.code, 1);
+        assert_eq!(r.err, format!("{}: {m}\n", crabitty_brand::BINARY_NAME));
+        assert!(r.out.is_empty());
+        assert!(f.connects().is_empty(), "nothing reached");
+    } else if crabitty_config::sharing::own_euid() != Some(0) {
         assert_eq!(r.code, 1);
         assert_eq!(
             r.err,
@@ -402,6 +408,25 @@ fn ls_users_is_roots_and_names_every_account_from_its_uid() {
             .err()
             .as_deref(),
         Some(run::USERS_NOT_ROOT)
+    );
+}
+
+/// `ls --users` outside Linux is refused with a sentence that names the
+/// system, never an empty list; checked on every system.
+#[test]
+fn ls_users_is_refused_with_a_sentence_outside_linux() {
+    assert_eq!(run::users_refusal("linux"), None);
+    assert_eq!(
+        run::users_refusal("macos").as_deref(),
+        Some(
+            "ls: --users is not available on macOS yet: listing every account's sessions works \
+             only on Linux"
+        )
+    );
+    assert!(
+        run::users_refusal("windows")
+            .unwrap()
+            .contains("not available on Windows yet")
     );
 }
 
