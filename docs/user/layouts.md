@@ -143,19 +143,18 @@ change into the project in a window's shell, a bar at the top of the window offe
 Nothing opens by itself, and nothing from the file is run or shown before you choose Open. The
 bar takes no keyboard focus, so you can keep typing while it shows.
 
-**Where it is looked for.** When a window opens, Crabitty looks for `.crabitty/layout.toml` in
-the folder the window's first pane starts in, then in each folder above it, and offers the
-nearest one. It looks again, from the new folder, each time the shell in one of the window's panes
-changes into another folder: a window you opened in your home folder offers the project's layout
-once you `cd` into the project. For that the shell has to report its folder. The shell
-integration that comes with Crabitty does this at every prompt for bash, zsh, fish, nushell and
-PowerShell; with another shell, or with the integration turned off, only the look when the window
-opens takes place. It only looks inside your home folder: never in the home folder itself, never above
-it, and not at all from a folder outside your home folder. It looks at most 32 folders
-up. A file is only offered when both it and its `.crabitty` folder belong to you and neither is a
-symbolic link. The first look runs after the window has appeared, and no look holds the window up:
-if a folder does not answer within 2 seconds (for example a slow network folder), there is
-simply no bar.
+**Where it is looked for.** When a window opens, Crabitty looks for `.crabitty/layout.toml` in the
+folder the window's first pane starts in, then in each folder above it, and offers the nearest one.
+It looks again, from the new folder, each time the shell in one of the window's panes changes into
+another folder: a window you opened in your home folder offers the project's layout once you `cd`
+into the project. For that the shell has to report its folder. The shell integration that comes
+with Crabitty does this at every prompt for bash, zsh, fish, nushell and PowerShell; with another
+shell, or with the integration turned off, only the look when the window opens takes place. It only
+looks inside your home folder: never in the home folder itself, never above it, and not at all from
+a folder outside your home folder. It looks at most 32 folders up. A file is only offered when both
+it and its `.crabitty` folder belong to you and neither is a symbolic link. The first look runs
+after the window has appeared, and no look holds the window up: if a folder does not answer within
+2 seconds (for example a slow network folder), there is simply no bar.
 
 **Which windows.** The bar can appear in:
 
@@ -168,13 +167,13 @@ simply no bar.
   session.
 
 It never appears in a window that was restored, opened by a layout or a plugin, moved out of
-another window or handed over, in a session window or in a window started with a command,
-whatever folder its shells change into. When
-the question about restoring the windows from last time shows, or a restore is under way, no
-layout is offered; the restore question comes first. Each file is offered once while Crabitty
-runs: a second window in the same project, or a second change into it, does not ask again until
-the next start. A layout file you opened in another way, for example with "Layouts: Apply layout…" in the
-command palette or with `crabitty layout apply`, is not offered after that either.
+another window or handed over, in a session window or in a window started with a command, whatever
+folder its shells change into. When the question about restoring the windows from last time shows,
+or a restore is under way, no layout is offered; the restore question comes first. Each file is
+offered once while Crabitty runs: a second window in the same project, or a second change into it,
+does not ask again until the next start. A layout file you opened in another way, for example with
+"Layouts: Apply layout…" in the command palette or with `crabitty layout apply`, is not offered
+after that either.
 
 **The three buttons.**
 

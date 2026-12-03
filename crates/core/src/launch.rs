@@ -2677,8 +2677,8 @@ mod session_tests {
         }
     }
 
-    /// `--of root` and `--of '#0'`: refused when the words are read, with
-    /// the sentence for the side that asks.
+    /// `ls --users` reads every account's sessions on this machine: it
+    /// takes no host, no account, no `--all` and no `--panes`.
     #[test]
     fn users_lists_every_account_and_takes_nothing_that_points_elsewhere() {
         assert_eq!(
@@ -2705,6 +2705,8 @@ mod session_tests {
         }
     }
 
+    /// `--of root` and `--of '#0'`: refused when the words are read, with
+    /// the sentence for the side that asks.
     #[test]
     fn of_root_is_refused_with_the_clients_sentence() {
         for root in ["root", "#0"] {
