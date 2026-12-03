@@ -193,20 +193,48 @@ fn the_panes_a_window_asks_for_get_its_environment_and_no_other() {
     ));
     let pp = *td.scripts().started().last().unwrap();
     assert_eq!(get(&td, pp, "WINDOW_A_ONLY").as_deref(), Some("a"));
-    // A respawn restarts a pane: the session's environment, not the
-    // asker's.
-    assert!(matches!(
-        intent(&b, 3, Intent::RespawnPane { pane: pb2 }),
-        IntentOutcome::Applied { .. }
-    ));
-    assert_eq!(get(&td, pb2, "WINDOW_A_ONLY").as_deref(), Some("a"));
-    assert_eq!(get(&td, pb2, "WINDOW_B_ONLY"), None);
     // A later `ClientEnv` replaces the earlier one whole.
     send_env(&a, vars(&[("ONLY_NOW", "1")])).unwrap();
     let (_, pa2) = detached(&td, &a, "a2");
     assert_eq!(get(&td, pa2, "ONLY_NOW").as_deref(), Some("1"));
     assert_eq!(get(&td, pa2, "WINDOW_A_ONLY"), None);
-    drop(td.stop());
+    let _ = td.stop();
+}
+
+#[test]
+fn a_respawned_pane_keeps_the_sessions_environment() {
+    let td = TestDaemon::start_with(TestOptions {
+        scripted: true,
+        config_toml: "shell.on_exit = \"hold\"".into(),
+        ..TestOptions::default()
+    })
+    .unwrap();
+    let a = td.connect();
+    send_env(&a, vars(&[("WINDOW_A_ONLY", "a")])).unwrap();
+    let (sa, _) = detached(&td, &a, "a");
+    let b = td.connect();
+    send_env(&b, vars(&[("WINDOW_B_ONLY", "b")])).unwrap();
+    attach(&b, SessionTarget::Id(sa));
+    assert!(matches!(
+        intent(&b, 1, Intent::NewTab(Launch::default())),
+        IntentOutcome::Applied { .. }
+    ));
+    let p = *td.scripts().started().last().unwrap();
+    assert_eq!(get(&td, p, "WINDOW_B_ONLY").as_deref(), Some("b"));
+    // Its program ends and the pane is held; B restarts it: the session's
+    // environment, not the asker's, as for any pane that exists.
+    td.scripts().exit(p, 1);
+    b.expect("the held pane", |m| {
+        matches!(m, ControlMsg::LayoutUpdate { doc }
+            if doc.panes.iter().any(|f| f.pane == p && f.exited.is_some()))
+    });
+    assert!(matches!(
+        intent(&b, 2, Intent::RespawnPane { pane: p }),
+        IntentOutcome::Applied { .. }
+    ));
+    assert_eq!(get(&td, p, "WINDOW_A_ONLY").as_deref(), Some("a"));
+    assert_eq!(get(&td, p, "WINDOW_B_ONLY"), None);
+    let _ = td.stop();
 }
 
 #[test]
@@ -279,7 +307,7 @@ fn a_real_pane_sees_the_window_environment_and_the_service_variables() {
         assert_eq!(val("CARGO_PKG_NAME"), None, "{text}");
     }
     let _ = std::fs::remove_dir_all(&dir);
-    drop(td.stop());
+    let _ = td.stop();
 }
 
 #[test]
@@ -352,7 +380,7 @@ fn only_the_accounts_own_local_window_may_send_its_environment() {
     // A refused connection's later sessions get the service's environment.
     let n = td.connect_peer(ClientKind::Gui, all, Role::ReadWrite, false);
     refused(&n);
-    drop(td.stop());
+    let _ = td.stop();
 
     // A service that runs as root takes it from nobody, its owner's window
     // included, and its panes never get one.
@@ -368,7 +396,7 @@ fn only_the_accounts_own_local_window_may_send_its_environment() {
     assert_eq!(message, ENV_ROOT_REFUSED);
     let (_, p) = detached(&td, &c, "root");
     assert!(env_of(&td, p).is_none());
-    drop(td.stop());
+    let _ = td.stop();
 }
 
 #[test]
@@ -417,7 +445,7 @@ fn an_environment_over_a_limit_is_refused_whole() {
         .map(|i| (format!("V{i}"), "x".into()))
         .collect();
     send_env(&c, most).unwrap();
-    drop(td.stop());
+    let _ = td.stop();
 }
 
 // ---------------------------------------------------- a session from a layout
@@ -569,7 +597,7 @@ fn a_session_is_made_from_a_whole_layout_at_once() {
     ));
     assert_eq!(doc.tabs[0].focused, panes[1]);
     assert_eq!(doc.tabs[1].root.panes(), vec![panes[2]]);
-    drop(td.stop());
+    let _ = td.stop();
 }
 
 #[test]
@@ -605,7 +633,7 @@ fn a_layout_that_cannot_be_used_is_refused_and_starts_nothing() {
     );
     assert!(td.scripts().started().is_empty());
     // Over the service's limits.
-    drop(td.stop());
+    let _ = td.stop();
     let td = TestDaemon::start_with(TestOptions {
         scripted: true,
         limits: Some(crate::limits::DaemonLimits {
@@ -634,7 +662,7 @@ fn a_layout_that_cannot_be_used_is_refused_and_starts_nothing() {
         Err(ErrorCode::Forbidden)
     );
     assert_eq!(td.scripts().started().len(), before2);
-    drop(td.stop());
+    let _ = td.stop();
 }
 
 // ------------------------------------------------------ the name race
@@ -687,7 +715,7 @@ fn twenty_windows_asking_for_one_name_at_once_get_twenty_names() {
         from_layout(&conns[0], doc, Some("default"), false, l),
         Err(ErrorCode::Exists)
     );
-    drop(td.stop());
+    let _ = td.stop();
 }
 
 // ------------------------------------------------------ a tab leaves
@@ -830,7 +858,7 @@ fn a_tab_leaves_its_session_with_its_panes_running() {
     // The old session keeps its other tab.
     let entry = listed(&owner).into_iter().find(|s| s.id == old).unwrap();
     assert_eq!(entry.panes, 1);
-    drop(td.stop());
+    let _ = td.stop();
 }
 
 #[test]
@@ -862,7 +890,7 @@ fn the_last_tab_leaving_ends_its_old_session() {
     };
     let ids: Vec<SessionId> = sessions.iter().map(|s| s.id).collect();
     assert_eq!(ids, vec![new]);
-    drop(td.stop());
+    let _ = td.stop();
 }
 
 #[test]
@@ -904,7 +932,7 @@ fn a_tab_leaves_only_for_a_read_write_client_of_its_session() {
         unreachable!()
     };
     assert_eq!(sessions.len(), 2);
-    drop(td.stop());
+    let _ = td.stop();
 }
 
 // -------------------------------------------------- the last shell exits
@@ -948,5 +976,5 @@ fn the_exit_status_of_the_last_pane_reaches_an_attached_client() {
             assert!(doc.panes.iter().all(|f| f.exited.is_none()), "{doc:?}");
         }
     }
-    drop(td.stop());
+    let _ = td.stop();
 }
