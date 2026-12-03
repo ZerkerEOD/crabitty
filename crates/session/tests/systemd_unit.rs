@@ -6,6 +6,8 @@
 //! (`upgrade::systemd_unit_allows_upgrade`). Where `systemd-analyze` is
 //! installed, `systemd-analyze verify` (an offline check that never talks
 //! to a running manager) must know every key. It sets no private `/tmp`.
+//! The transient unit a starter uses when no unit file is installed runs
+//! the daemon the same way, with the same setting and variable.
 
 #![cfg(target_os = "linux")]
 
@@ -86,6 +88,50 @@ fn the_unit_file_has_the_keys_the_daemon_and_a_live_upgrade_need() {
     assert!(crabitty_sessiond::upgrade::systemd_unit_allows_upgrade(true, &env).is_ok());
     let plain = |k: &str| (k == "INVOCATION_ID").then(|| "x".into());
     assert!(crabitty_sessiond::upgrade::systemd_unit_allows_upgrade(true, &plain).is_err());
+}
+
+/// When the unit file is not installed, a starter with a user manager
+/// runs the daemon as a transient unit (`systemd-run`): the same command
+/// in the foreground, the same `ExitType=` and variable (a live upgrade
+/// works under it), named as the shipped unit, unloaded once it ends even
+/// when it failed.
+#[test]
+fn the_transient_unit_runs_the_daemon_as_the_shipped_unit_does() {
+    let text = std::fs::read_to_string(unit_path()).expect("the unit file is shipped");
+    let keys = service_keys(&text);
+    let get = |k: &str| {
+        keys.iter()
+            .find(|(key, _)| key == k)
+            .map(|(_, v)| v.clone())
+            .unwrap_or_default()
+    };
+    let args: Vec<String> =
+        crabitty_session_transport::transient_unit_args(Path::new("/opt/x/session"))
+            .into_iter()
+            .map(|a| a.into_string().expect("text"))
+            .collect();
+    assert!(
+        args.windows(2)
+            .any(|w| w[0] == "-p" && w[1] == format!("ExitType={}", get("ExitType"))),
+        "{args:?}"
+    );
+    assert!(
+        args.contains(&format!("--setenv={}", get("Environment"))),
+        "{args:?}"
+    );
+    assert!(args.contains(&"--collect".to_owned()), "{args:?}");
+    assert!(args.contains(&"--user".to_owned()), "{args:?}");
+    let stem = crabitty_brand::SESSIOND_UNIT_NAME
+        .strip_suffix(".service")
+        .expect("a service unit");
+    assert!(args.contains(&format!("--unit={stem}")), "{args:?}");
+    // The command after `--`: the session executable and the arguments of
+    // ExecStart.
+    let dash = args.iter().position(|a| a == "--").expect("--");
+    let exec = get("ExecStart");
+    let words: Vec<&str> = exec.split_whitespace().skip(1).collect();
+    assert_eq!(args[dash + 1], "/opt/x/session");
+    assert_eq!(&args[dash + 2..], words.as_slice());
 }
 
 /// Session sharing puts its socket in the machine's `/tmp`, where other
