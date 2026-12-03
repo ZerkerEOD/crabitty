@@ -1,8 +1,9 @@
 //! Pane verification for hook calls (remote-sessions spec 16.3): the
 //! daemon takes the caller's pid from the peer credentials and walks its
 //! parent chain, at most [`MAX_STEPS`] steps, to the named pane's shell.
-//! `verified` only when found. Linux reads `/proc/<pid>/stat`; elsewhere
-//! (Windows in Phase 5) a call is never verified.
+//! `verified` only when found. Linux reads `/proc/<pid>/stat`; macOS the
+//! process table (`crabitty_pty::process::facts`, not run on a Mac yet);
+//! elsewhere (Windows in Phase 5) a call is never verified.
 //!
 //! The same walk answers a process that asks which pane it runs in
 //! ([`nearest`]).
@@ -41,7 +42,8 @@ pub trait ProcTree {
     fn parent(&self, pid: u32) -> Option<u32>;
 }
 
-/// The live process tree (`/proc` on Linux; nothing elsewhere).
+/// The live process tree (`/proc` on Linux, the process table on macOS;
+/// nothing elsewhere).
 #[derive(Debug, Default, Clone, Copy)]
 pub struct ProcFs;
 
@@ -55,7 +57,15 @@ impl ProcTree for ProcFs {
         parse_stat_ppid(&buf)
     }
 
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(target_os = "macos")]
+    fn parent(&self, pid: u32) -> Option<u32> {
+        crabitty_pty::process::facts(pid)
+            .ok()
+            .flatten()
+            .map(|f| f.ppid)
+    }
+
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     fn parent(&self, pid: u32) -> Option<u32> {
         let _ = pid;
         None
@@ -224,7 +234,8 @@ mod tests {
         assert_eq!(deep.1.get(), 2 * MAX_STEPS);
     }
 
-    #[cfg(target_os = "linux")]
+    /// Written to run unchanged on Linux and macOS.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[test]
     fn this_process_descends_from_its_parent() {
         let me = std::process::id();
@@ -233,5 +244,16 @@ mod tests {
             assert!(descends_from(&ProcFs, me, parent));
         }
         assert!(!descends_from(&ProcFs, me, u32::MAX));
+        // A child of ours names us, and descends from us.
+        let mut child = std::process::Command::new("/bin/sh")
+            .args(["-c", "exec sleep 30"])
+            .stdin(std::process::Stdio::null())
+            .spawn()
+            .expect("a child");
+        assert_eq!(ProcFs.parent(child.id()), Some(me));
+        assert!(descends_from(&ProcFs, child.id(), me));
+        let _ = child.kill();
+        let _ = child.wait();
+        assert_eq!(ProcFs.parent(u32::MAX), None, "no such process");
     }
 }
