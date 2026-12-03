@@ -251,7 +251,7 @@ fn is_executable(p: &Path) -> bool {
 /// accounts that exist only in NSS services other than files fall back to
 /// `$SHELL` (spec 8.3 names `getpwuid_r`, which needs `unsafe` or a new
 /// dependency).
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "macos")))]
 fn login_shell() -> Option<String> {
     use std::os::unix::fs::MetadataExt;
     let from_passwd = std::fs::metadata("/proc/self").ok().and_then(|m| {
@@ -259,6 +259,22 @@ fn login_shell() -> Option<String> {
         passwd_shell(&text, m.uid())
     });
     from_passwd.or_else(|| {
+        std::env::var("SHELL")
+            .ok()
+            .filter(|s| s.starts_with('/') && !s.chars().any(char::is_control))
+    })
+}
+
+/// The login shell on macOS, whose ordinary accounts are not in
+/// `/etc/passwd`: the account database's entry of our uid
+/// (`getpwuid_r` in the pty crate, which asks Directory Services), else
+/// `$SHELL`. Not run on a Mac yet.
+#[cfg(target_os = "macos")]
+fn login_shell() -> Option<String> {
+    let from_database = crate::elevation::own_uid()
+        .and_then(crabitty_pty::process::account_shell)
+        .and_then(|s| s.into_string().ok());
+    from_database.or_else(|| {
         std::env::var("SHELL")
             .ok()
             .filter(|s| s.starts_with('/') && !s.chars().any(char::is_control))
