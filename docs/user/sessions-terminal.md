@@ -358,6 +358,9 @@ key, bind `session_programs` under `[client.prefix_keys]`.
 A program that drives sessions (a script, an automation program, a build tool) can start
 sessions, add tabs and splits, and close panes, tabs and sessions without attaching:
 
+[Driving sessions from a program](driving-sessions.md) describes every command, answer, exit
+status and limit such a program meets, with a table from the tmux commands it may use today.
+
 ```sh
 crabitty new -d -s agent --json --size 220x60 --on-exit hold  # start it, print its ids
 crabitty new-tab -t agent -d --title logs -- tail -f build.log # a tab after the last one
