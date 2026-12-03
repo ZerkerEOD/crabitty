@@ -6,7 +6,15 @@
   "required": ["v", "sessions", "windows"],
   "properties": {
     "v": { "const": 1 },
-    "untrusted": { "type": "array", "items": { "type": "string" }, "description": "With --panes: the paths of text a program in a pane chose (each pane's cwd, program and title)." },
+    "untrusted": { "type": "array", "items": { "type": "string" }, "description": "With --panes, when service.automation is true: the paths of text a program in a pane chose (sessions[].positions[].cwd, .program and .title)." },
+    "service": {
+      "type": "object",
+      "description": "With --panes only: what the running background session service can do.",
+      "required": ["automation"],
+      "properties": {
+        "automation": { "type": "boolean", "description": "It has the commands of programs that drive sessions. When true, every position has the keys from pid to focused; when false (an older service), positions have tab, tab_id, pane and id only." }
+      }
+    },
     "sessions": {
       "type": "array",
       "items": {
@@ -34,7 +42,7 @@
           "running": { "type": "boolean", "description": "A pane runs a program, or the daemon cannot tell for one. Always false for a dormant session." },
           "positions": {
             "type": "array",
-            "description": "With --panes only: the session's panes in the order of its tabs and, within a tab, of a walk of its split tree, first child first. tab and pane are the positions a control target (SESSION:TAB.PANE) names; tab_id and id are the @ID and %ID forms.",
+            "description": "With --panes only, for live sessions: the session's panes in the order of its tabs and, within a tab, of a walk of its split tree, first child first. tab and pane are the positions a control target (SESSION:TAB.PANE) names; tab_id and id are the @ID and %ID forms. Parked panes have no position. The keys from pid to focused are there exactly when service.automation is true.",
             "items": {
               "type": "object",
               "required": ["tab", "tab_id", "pane", "id"],
@@ -44,8 +52,8 @@
                 "pane": { "type": "integer", "minimum": 1 },
                 "id": { "type": "integer", "minimum": 0 },
                 "pid": { "type": ["integer", "null"], "minimum": 0, "description": "The process id of the pane's program; null when unknown, and for another account's sessions." },
-                "cwd": { "type": ["string", "null"], "description": "The pane's folder as the background session service knows it; null when unknown. Untrusted." },
-                "program": { "type": "string", "description": "The name of the program in the foreground of the pane; empty when unknown. Untrusted." },
+                "cwd": { "type": ["string", "null"], "description": "The pane's folder as the background session service knows it; null when unknown, and for another account's sessions. Untrusted." },
+                "program": { "type": ["string", "null"], "description": "The name of the program in the foreground of the pane now (the pane's own program when nothing else runs, or when it ended); null when the system does not tell it. Untrusted." },
                 "title": { "type": "string", "description": "The title the pane's program set. Untrusted." },
                 "exited": { "type": "boolean", "description": "The pane's program has ended." },
                 "exit_code": { "type": ["integer", "null"], "description": "Its exit status, when it exited." },

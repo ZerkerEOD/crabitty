@@ -297,9 +297,13 @@ fn run_inner(cmd: &SessionCommand, c: &dyn Connector, con: &mut Console<'_>) -> 
                 Some(_) => Vec::new(),
             };
             windows.sort_by(|a, b| a.name.cmp(&b.name));
-            let listed = c
-                .connect(host.as_deref(), None, false)
-                .and_then(|mut p| p.list(*all));
+            // The connection stays open: `--panes` asks it for the tree.
+            let mut port = None;
+            let listed = c.connect(host.as_deref(), None, false).and_then(|mut p| {
+                let l = p.list(*all);
+                port = Some(p);
+                l
+            });
             // Without the session service the windows are listed all the
             // same; the message and the exit status still say that it is
             // not running.
@@ -311,10 +315,19 @@ fn run_inner(cmd: &SessionCommand, c: &dyn Connector, con: &mut Console<'_>) -> 
                 Err(e) => return Err(e.into()),
             };
             list.sort_by(|a, b| a.name.cmp(&b.name));
-            let text = if *json && *panes && down.is_none() {
-                let found =
-                    ls_panes(c, &list).map_err(|e| Fail::Code(con.fail(e.exit(), &e.message())))?;
-                ls::json_with(&list, &windows, Some(&found))
+            let text = if let (true, true, None, Some(p)) = (*json, *panes, &down, port.as_mut()) {
+                let made = if p.features() & crabitty_session_proto::features::AUTOMATION != 0 {
+                    ls::tree_facts(p.as_mut()).map(|f| ls::json_facts(&list, &windows, &f))
+                } else {
+                    // An older service has no tree with the panes' facts.
+                    // `ls --panes` worked against it before, so it still
+                    // does, the old way (one control attachment per
+                    // session), and says that the service lacks the facts:
+                    // the one place where a command falls back instead of
+                    // failing with exit 5.
+                    ls_panes(c, &list).map(|f| ls::json_older(&list, &windows, &f))
+                };
+                made.map_err(|e| Fail::Code(con.fail(e.exit(), &e.message())))?
             } else if *json {
                 ls::json(&list, &windows)
             } else {
