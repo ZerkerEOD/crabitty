@@ -1,6 +1,7 @@
 //! A project's own layout file, offered when a window opens inside the
-//! project: where it is looked for, the list of files the user said not to
-//! offer, what "Open" reads, and every sentence the offer shows.
+//! project or a shell in a window changes into it: where it is looked for,
+//! the list of files the user said not to offer, what "Open" reads, and
+//! every sentence the offer shows.
 //!
 //! The file is `<project>/.<DIR_NAME>/layout.toml`. A project folder is
 //! someone else's input (a cloned repository), so looking has no effect:

@@ -777,6 +777,81 @@ fn the_tab_title_setting_applies_at_creation_and_on_reload() {
     assert_eq!(h.host.titles.last().map(String::as_str), Some("crabshell"));
 }
 
+/// A folder a shell reports retitles the tab and the window at once, not
+/// at the next title change or prompt mark.
+#[cfg(unix)]
+#[test]
+fn a_reported_folder_retitles_the_tab_and_the_window_at_once() {
+    let mut c = config();
+    c.tabs.title = "[{dir}]".into();
+    let (mut h, _s) = spawning(80, 24, c);
+    let tab = h.window.active_tab();
+    h.output(b"\x1b]7;file:///srv/work/crabshell\x07");
+    assert_eq!(
+        h.host.titles.last().map(String::as_str),
+        Some("[crabshell]")
+    );
+    h.output(b"\x1b]7;file:///srv/work/crabshell/src\x07");
+    assert_eq!(
+        h.host.titles.last().map(String::as_str),
+        Some("[crabshell/src]")
+    );
+    assert_eq!(h.window.chrome_model().tabs[0].title, "[crabshell/src]");
+    assert_eq!(h.window.tab_title(tab).as_deref(), Some("[crabshell/src]"));
+}
+
+/// The window keeps the folders its panes reported for the shell: one
+/// entry per pane with its latest folder, however many reports came; a
+/// report of the same folder is no change.
+#[cfg(unix)]
+#[test]
+fn reported_folders_are_kept_once_per_pane_with_the_latest_folder() {
+    use std::path::PathBuf;
+    let (mut h, spawned) = spawning(80, 24, config());
+    let first = h.window.focused_pane();
+    assert!(h.window.take_reported_folders().is_empty());
+    h.output(b"\x1b]7;file:///srv/one\x07\x1b]7;file://localhost/srv/two\x07");
+    assert_eq!(
+        h.window.take_reported_folders(),
+        [(first, PathBuf::from("/srv/two"))]
+    );
+    assert!(h.window.take_reported_folders().is_empty(), "taken once");
+    // The shell says the same folder at its next prompt: nothing new.
+    h.output(b"\x1b]7;file:///srv/two\x07");
+    assert!(h.window.take_reported_folders().is_empty());
+    // Two panes: in the order of their first report, each once.
+    act(&mut h, "split_right").unwrap();
+    let second = h.window.focused_pane();
+    assert_ne!(first, second);
+    feed(&spawned, 0, b"\x1b]7;file:///srv/a\x07");
+    h.wake();
+    h.output(b"\x1b]7;file:///srv/c\x07");
+    feed(&spawned, 0, b"\x1b]7;file:///srv/b\x07");
+    h.wake();
+    assert_eq!(
+        h.window.take_reported_folders(),
+        [
+            (second, PathBuf::from("/srv/b")),
+            (first, PathBuf::from("/srv/c"))
+        ]
+    );
+}
+
+/// A folder the window would not start a pane in is not kept for the
+/// shell: another machine's folder, or a path that climbs with `..`.
+#[cfg(unix)]
+#[test]
+fn a_reported_folder_of_another_host_or_with_dots_is_not_kept() {
+    let (mut h, _s) = spawning(80, 24, config());
+    h.output(b"\x1b]7;file://elsewhere.example/srv/x\x07");
+    assert!(h.window.take_reported_folders().is_empty());
+    h.output(b"\x1b]7;file:///srv/x/../y\x07");
+    assert!(h.window.take_reported_folders().is_empty());
+    // A path that is not absolute never becomes a report at all.
+    h.output(b"\x1b]7;file:srv/x\x07\x1b]7;srv/x\x07");
+    assert!(h.window.take_reported_folders().is_empty());
+}
+
 #[test]
 fn command_records_reach_the_log_with_gaps() {
     let (mut h, _s) = spawning(80, 24, config());

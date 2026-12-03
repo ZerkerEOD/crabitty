@@ -98,8 +98,14 @@ impl Chain {
     }
 
     /// The configuration for the next run: restore after a crash, and the
-    /// offer, on or off.
+    /// offer, on or off. The first pane starts in the project.
     fn config(&self, restore: bool, offer: bool) {
+        self.config_at(restore, offer, &self.project);
+    }
+
+    /// As [`config`](Self::config), with the first pane starting in
+    /// `start`.
+    fn config_at(&self, restore: bool, offer: bool, start: &Path) {
         let folder = self.dir.join("config").join(DIR_NAME);
         std::fs::create_dir_all(&folder).expect("config folder");
         let after_crash = if restore { "restore" } else { "off" };
@@ -107,7 +113,7 @@ impl Chain {
             "[cursor]\nblink = false\n\n[shell]\nworking_directory = \"{}\"\n\n[restore]\n\
              after_crash = \"{after_crash}\"\nafter_quit = \"off\"\n\n[layouts]\n\
              offer_project = {offer}\n",
-            self.project.display()
+            start.display()
         );
         std::fs::write(folder.join("config.toml"), text).expect("config file");
     }
@@ -370,6 +376,48 @@ fn project_chain(name: &'static str, wayland: bool) {
         &run,
         "none",
         "windows=1 panes=1 bar=false started=0 ended=0",
+    );
+
+    // 9. A window that opens outside any project: its look finds nothing.
+    //    Its shell changes into the project and says so: the bar shows.
+    //    After "Not now" the shell changes into a folder below and says
+    //    so: a look runs, and the file is not offered again.
+    let other = c.dir.join("home").join("other");
+    std::fs::create_dir_all(&other).expect("a folder outside the project");
+    let other = std::fs::canonicalize(&other).expect("a folder outside the project");
+    let below = c.project.join("sub");
+    std::fs::create_dir_all(&below).expect("a folder in the project");
+    c.config_at(false, true, &other);
+    let project = c.project.display().to_string();
+    let below = below.display().to_string();
+    let run = c.run(
+        "moved",
+        "moved",
+        &[
+            ("SMOKE_PROJECT", project.as_str()),
+            ("SMOKE_BELOW", below.as_str()),
+        ],
+    );
+    c.common(&run);
+    c.line(&run, "first_folder", &other.display().to_string());
+    c.line(
+        &run,
+        "before",
+        "windows=1 panes=1 bar=false started=1 ended=1",
+    );
+    c.line(&run, "prompt", "true");
+    c.line(&run, "first_report", "bar=true started=2 ended=2");
+    let text = run.line("bar_text").unwrap_or_default();
+    let title = offer_title(&format!("~/src/api/.{DIR_NAME}/layout.toml"));
+    c.check(
+        text.contains(&title),
+        format!("the bar names the project's file: {text:?}"),
+    );
+    c.line(&run, "bar_gone", "true");
+    c.line(
+        &run,
+        "second_report",
+        "windows=1 panes=1 bar=false started=3 ended=3",
     );
 
     c.finish();
