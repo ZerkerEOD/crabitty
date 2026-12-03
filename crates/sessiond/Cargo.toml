@@ -51,9 +51,11 @@ crabitty-ws = { version = "0.0.0", path = "../ws" }
 toml.workspace = true
 
 # Hardening calls (prctl, setrlimit, umask, setsid, getuid) through safe
-# wrappers (spec 4.3).
+# wrappers (spec 4.3); a detached daemon's standard streams pointed at
+# `/dev/null` after its bind (`stdio`, already used by the pty and
+# plugin-tool crates).
 [target.'cfg(unix)'.dependencies]
-rustix = { workspace = true, features = ["fs", "process", "std", "system", "thread"] }
+rustix = { workspace = true, features = ["fs", "process", "std", "stdio", "system", "thread"] }
 # `SIGTERM`, `SIGHUP` and `SIGINT` stop the daemon cleanly (spec 4.3,
 # 5.10); the version the terminal client already uses.
 signal-hook = { version = "0.4.4", default-features = false, features = ["iterator"] }

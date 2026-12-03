@@ -3975,6 +3975,9 @@ pub fn run_daemon(o: crate::DaemonOptions) -> Result<(), crate::DaemonError> {
             other => crate::DaemonError::Transport(other),
         })?;
     // ---- everything below is after the bind ----
+    if !o.foreground {
+        crate::hardening::quiet_standard_streams();
+    }
     crate::hardening::check_daemon_dirs(&o.dirs.state)?;
     let mut sources = crabitty_config::Sources::platform_default(o.config.clone());
     sources.overrides = Vec::new();

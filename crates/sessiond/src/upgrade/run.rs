@@ -542,6 +542,9 @@ pub fn run(o: DaemonOptions, channel: Option<UnixStream>) -> Result<(), DaemonEr
         None => {
             let listener = bind(&o.endpoint, Duration::ZERO)?;
             // ---- everything below is after the bind ----
+            if !o.foreground {
+                crate::hardening::quiet_standard_streams();
+            }
             crate::hardening::check_daemon_dirs(&o.dirs.state)?;
             let mut startup = crabitty_core::Startup::load_from(sources.clone(), None);
             for d in &startup.diagnostics {
