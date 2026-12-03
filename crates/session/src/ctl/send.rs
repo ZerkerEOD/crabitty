@@ -10,12 +10,23 @@
 //!
 //! `--json`: `{"v":1,"pane":12,"written":5}`
 //! (`send-schema.json`).
+//!
+//! `--key NAME...` types named keys (`Enter`, `C-c`, `S-Enter`, …) with
+//! one `PaneInput`: the background session service encodes each for the
+//! pane's keyboard modes at that moment and says of each whether the mode
+//! could tell it from the same key with fewer modifiers (`lossy`). It needs
+//! a service with the commands of programs that drive sessions (exit 5
+//! otherwise, before anything is typed). `--json`:
+//! `{"v":1,"pane":12,"written":3,"keys":[{"name":"S-Enter","lossy":true}]}`
+//! (`send-keys-schema.json`).
 
 use std::io::Read as _;
 
 use crabitty_core::launch::control::{SEND_STDIN_MAX, SendArgs, SendText, decode_hex};
 use crabitty_core::launch::exit_code;
+use crabitty_session_proto::automation::{INPUT_ITEMS_MAX, InputItem, KeyPress};
 use crabitty_session_proto::control::{Rights, SEND_MAX, SendMode};
+use crabitty_session_proto::features;
 use crabitty_session_proto::msg::ControlMsg;
 
 use super::control::{self, CtlEnv, CtlError, Hooks};
@@ -57,8 +68,12 @@ fn read_stdin(con: &mut Console<'_>) -> Result<Vec<u8>, CtlError> {
 fn bytes(a: &SendArgs, con: &mut Console<'_>) -> Result<(Vec<u8>, bool), CtlError> {
     let b = match &a.text {
         SendText::Bytes(b) => b.clone(),
-        // Not built yet (`features.rs`).
-        SendText::Keys(_) => return Err(super::features::not_built("send.keys")),
+        // Typed by `keys`, never as bytes.
+        SendText::Keys(_) => {
+            return Err(CtlError::Usage(
+                "send --key takes no text with the keys".into(),
+            ));
+        }
         SendText::Stdin => {
             let raw = read_stdin(con)?;
             if a.hex {
@@ -168,12 +183,88 @@ fn write(
     }
 }
 
+/// The `--json` answer of `send --key` to `pane`: each key by its
+/// canonical name with its `lossy` flag.
+pub(crate) fn keys_json(
+    pane: u64,
+    written: u32,
+    keys: &[KeyPress],
+    lossy: &[bool],
+) -> serde_json::Value {
+    let keys: Vec<serde_json::Value> = keys
+        .iter()
+        .zip(lossy.iter().copied().chain(std::iter::repeat(false)))
+        .map(|(k, l)| {
+            serde_json::json!({
+                "name": crabitty_core::launch::keys::key_name(k),
+                "lossy": l,
+            })
+        })
+        .collect();
+    serde_json::json!({
+        "v": 1,
+        "pane": pane,
+        "written": written,
+        "keys": keys,
+    })
+}
+
+/// `send --key`: one `PaneInput` with the keys, in order.
+fn keys(
+    a: &SendArgs,
+    keys: &[KeyPress],
+    c: &dyn Connector,
+    con: &mut Console<'_>,
+    env: &CtlEnv<'_>,
+) -> Result<u8, CtlError> {
+    if keys.len() > INPUT_ITEMS_MAX {
+        return Err(CtlError::Usage(format!(
+            "send --key: at most {INPUT_ITEMS_MAX} keys at once"
+        )));
+    }
+    let token = control::token_value(a.token.as_ref(), env.keychain, con.stdin)?;
+    let mut att = control::open(
+        c,
+        &control::place(con, env),
+        a.target.as_ref(),
+        token,
+        Rights(Rights::WRITE),
+        &control::label("send"),
+        features::AUTOMATION,
+    )?;
+    control::need_automation(att.features())?;
+    let pane = att.pane;
+    let items: Vec<InputItem> = keys.iter().map(|k| InputItem::Key(*k)).collect();
+    let mut hooks = Hooks {
+        interrupt: Some(env.interrupt),
+        other: None,
+    };
+    let (written, lossy) = match att.call(
+        |call| ControlMsg::PaneInput { call, pane, items },
+        &mut hooks,
+    )? {
+        ControlMsg::PaneInputDone { written, lossy, .. } => (written, lossy),
+        _ => {
+            return Err(CtlError::Failed(
+                "unexpected answer from the background session service".into(),
+            ));
+        }
+    };
+    if a.json {
+        control::print_json(con.out, &keys_json(pane.0, written, keys, &lossy));
+    }
+    Ok(exit_code::SUCCESS)
+}
+
 fn go(
     a: &SendArgs,
     c: &dyn Connector,
     con: &mut Console<'_>,
     env: &CtlEnv<'_>,
 ) -> Result<u8, CtlError> {
+    if let SendText::Keys(k) = &a.text {
+        return keys(a, k, c, con, env);
+    }
     let token = control::token_value(a.token.as_ref(), env.keychain, con.stdin)?;
     let (first, separate_enter) = bytes(a, con)?;
     let mut att = control::open(

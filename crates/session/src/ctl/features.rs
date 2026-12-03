@@ -28,6 +28,14 @@ pub(crate) const FEATURES: &[&str] = &[
     "target.exact",
     // `-t $ID`: a session by its id.
     "target.id",
+    // `ls --json --panes`: each pane's process facts in one request.
+    "ls.pane_facts",
+    // `capture --json --styled`: each row with its colours.
+    "capture.styled",
+    // `capture --json --history N`: the rows above the screen.
+    "capture.history",
+    // `send --key NAME`: keys encoded for the pane's keyboard modes.
+    "send.keys",
 ];
 
 /// The names whose command line part is still a stub, and what the stub
@@ -42,10 +50,6 @@ pub(crate) const NOT_BUILT: &[(&str, &str)] = &[
     ("new_tab", "new-tab"),
     ("split", "split"),
     ("forget", "forget"),
-    ("ls.pane_facts", "ls --panes with the panes' process facts"),
-    ("capture.styled", "capture --styled"),
-    ("capture.history", "capture --history"),
-    ("send.keys", "send --key"),
     ("stream", "stream"),
 ];
 

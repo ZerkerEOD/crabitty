@@ -20,6 +20,7 @@
     },
     "cursor": {
       "type": "object",
+      "description": "The terminal cursor. When the answer has modes (a background session service with the commands of programs that drive sessions), row counts from the top of the screen; without modes it is the id of the cursor's row, as first_row.",
       "required": ["row", "col"],
       "properties": {
         "row": { "type": "integer", "minimum": 0 },
@@ -56,7 +57,7 @@
     },
     "modes": {
       "type": "object",
-      "description": "The modes the pane's program set.",
+      "description": "The modes the pane's program set. Always there when the background session service has the commands of programs that drive sessions; an older service does not tell them.",
       "required": ["app_cursor", "app_keypad", "bracketed_paste", "cursor_visible", "kitty_flags", "modify_other_keys", "mouse", "focus_reporting"],
       "properties": {
         "app_cursor": { "type": "boolean", "description": "Cursor keys send application sequences." },

@@ -13,11 +13,20 @@
 //! they are, so the pane cannot drive the caller's terminal.
 //!
 //! `--json`: see `capture-schema.json`; the rows are listed in
-//! `untrusted`.
+//! `untrusted`. Against a background session service that has the
+//! commands of programs that drive sessions, a `--json` capture reads with
+//! `PaneCapture2` and always prints the pane's `modes`; `--styled` adds
+//! each row's colours (`ansi`), `--history N` up to N rows above the
+//! screen (`history`). The screen's keys are printed by `screen.rs`, the
+//! one form the stream prints too. Against an older service a capture
+//! reads as before, and `--styled` or `--history` fails with exit 5 before
+//! anything new is sent.
 
 use crabitty_core::launch::control::{CaptureArgs, CaptureSel};
 use crabitty_core::launch::exit_code;
+use crabitty_session_proto::automation::CaptureWhat2;
 use crabitty_session_proto::control::{CaptureWhat, Rights, RowText};
+use crabitty_session_proto::features;
 use crabitty_session_proto::msg::ControlMsg;
 
 use super::control::{self, CtlEnv, CtlError, Hooks};
@@ -71,15 +80,10 @@ fn go(
     con: &mut Console<'_>,
     env: &CtlEnv<'_>,
 ) -> Result<u8, CtlError> {
-    // Not built yet (`features.rs`).
-    if a.styled {
-        return Err(super::features::not_built("capture.styled"));
-    }
-    if a.history > 0 {
-        return Err(super::features::not_built("capture.history"));
-    }
     let token = control::token_value(a.token.as_ref(), env.keychain, con.stdin)?;
     let want = match a.what {
+        // The rows above the screen are history.
+        CaptureSel::Screen if a.history > 0 => Rights::READ_SCREEN | Rights::READ_HISTORY,
         CaptureSel::Screen => Rights::READ_SCREEN,
         CaptureSel::Tail(_) | CaptureSel::Rows { .. } | CaptureSel::Command(_) => {
             Rights::READ_HISTORY
@@ -92,8 +96,14 @@ fn go(
         token,
         Rights(want),
         &control::label("capture"),
-        0,
+        features::AUTOMATION,
     )?;
+    if a.styled || a.history > 0 {
+        control::need_automation(att.features())?;
+    }
+    if a.json && att.features() & features::AUTOMATION != 0 {
+        return capture2(a, &mut att, con, env);
+    }
     let pane = att.pane;
     let mut hooks = Hooks {
         interrupt: Some(env.interrupt),
@@ -158,6 +168,103 @@ fn go(
         }
     }
     Ok(exit_code::SUCCESS)
+}
+
+/// `capture --json` with `PaneCapture2`: the rows with the pane's modes,
+/// with colours and history when asked.
+fn capture2(
+    a: &CaptureArgs,
+    att: &mut control::Attachment,
+    con: &mut Console<'_>,
+    env: &CtlEnv<'_>,
+) -> Result<u8, CtlError> {
+    let pane = att.pane;
+    let mut hooks = Hooks {
+        interrupt: Some(env.interrupt),
+        ..Hooks::default()
+    };
+    let what = match a.what {
+        CaptureSel::Screen if a.history > 0 => CaptureWhat2::ScreenWithHistory { rows: a.history },
+        CaptureSel::Screen => CaptureWhat2::Screen,
+        CaptureSel::Tail(rows) => CaptureWhat2::Tail { rows },
+        CaptureSel::Command(record) => CaptureWhat2::Command { record },
+        CaptureSel::Rows { first, count } => {
+            // The epoch of the pane's present geometry.
+            let epoch = match att.call(
+                |call| ControlMsg::PaneCapture2 {
+                    call,
+                    pane,
+                    what: CaptureWhat2::Tail { rows: 1 },
+                    max_rows: 1,
+                    max_bytes: 0,
+                    styled: false,
+                },
+                &mut hooks,
+            )? {
+                ControlMsg::PaneCaptured2 { epoch, .. } => epoch,
+                _ => return Err(unexpected()),
+            };
+            CaptureWhat2::Rows {
+                epoch,
+                first,
+                count,
+            }
+        }
+    };
+    let answer = att.call(
+        |call| ControlMsg::PaneCapture2 {
+            call,
+            pane,
+            what,
+            max_rows: 0,
+            max_bytes: 0,
+            styled: a.styled,
+        },
+        &mut hooks,
+    )?;
+    let Some(json) = captured2_json(&answer, a.history > 0) else {
+        return Err(unexpected());
+    };
+    control::print_json(con.out, &json);
+    Ok(exit_code::SUCCESS)
+}
+
+/// The `--json` answer of a `PaneCaptured2` (`history`: the caller asked
+/// for it, so the key is there even when no row came); `None` for another
+/// message. The keys of `capture --json` before, with the screen's keys of
+/// `screen.rs` (`modes` always, `ansi` and `history` when asked).
+pub(crate) fn captured2_json(m: &ControlMsg, history: bool) -> Option<serde_json::Value> {
+    let ControlMsg::PaneCaptured2 {
+        pane,
+        instance,
+        epoch,
+        first,
+        part,
+        truncated,
+        next,
+        ..
+    } = m
+    else {
+        return None;
+    };
+    let mut o = serde_json::Map::new();
+    o.insert("v".into(), 1.into());
+    o.insert("pane".into(), pane.0.into());
+    o.insert("instance".into(), instance.0.into());
+    o.insert("epoch".into(), (*epoch).into());
+    o.insert("first_row".into(), (*first).into());
+    o.insert("truncated".into(), (*truncated).into());
+    o.insert("next".into(), control::cursor_json(next));
+    o.extend(super::screen::part_fields(part, history));
+    o.insert(
+        "untrusted".into(),
+        super::screen::UNTRUSTED
+            .iter()
+            .filter(|k| history || **k != "history")
+            .map(|k| serde_json::Value::from(*k))
+            .collect(),
+    );
+    Some(serde_json::Value::Object(o))
 }
 
 /// The `--json` answer of a `PaneCaptured`; `None` for another message.
