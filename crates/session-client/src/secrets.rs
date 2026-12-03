@@ -47,6 +47,13 @@ pub(crate) fn wipe_control(c: &mut ControlMsg) -> bool {
         } => ticket.zeroize(),
         // A control token (session-control 6.2).
         C::ControlOpen { token: Some(t), .. } => t.zeroize(),
+        // A window's environment: tokens and keys live there.
+        C::ClientEnv { vars } => {
+            for (k, v) in vars.iter_mut() {
+                k.zeroize();
+                v.zeroize();
+            }
+        }
         // Answers, for a caller that holds one (the validators move the
         // fields they keep).
         C::Invitation {

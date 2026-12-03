@@ -544,7 +544,12 @@ pub fn client_may_send(m: &Message) -> bool {
             | ControlMsg::PaneInput { .. }
             | ControlMsg::ScreenWatch { .. }
             | ControlMsg::ScreenAck { .. }
-            | ControlMsg::ScreenUnwatch { .. } => true,
+            | ControlMsg::ScreenUnwatch { .. }
+            // A window as a session (the actor checks who asks and which
+            // connection it comes on).
+            | ControlMsg::ClientEnv { .. }
+            | ControlMsg::NewSessionLayout { .. }
+            | ControlMsg::BreakTab { .. } => true,
             // Phase 6 requests (supporter-services spec 6.4); the actor
             // applies their transport and role rules (`actor::phase6`).
             ControlMsg::PairRequest { .. }
@@ -625,7 +630,8 @@ pub fn client_may_send(m: &Message) -> bool {
             | ControlMsg::ForgetDone { .. }
             | ControlMsg::PaneInputDone { .. }
             | ControlMsg::ScreenFrame { .. }
-            | ControlMsg::ScreenGone { .. } => false,
+            | ControlMsg::ScreenGone { .. }
+            | ControlMsg::SessionBuilt { .. } => false,
             ControlMsg::Paired { .. }
             | ControlMsg::Invitation { .. }
             | ControlMsg::Proof { .. }
@@ -768,8 +774,12 @@ pub fn guest_may_send_control(c: &ControlMsg) -> bool {
         | ControlMsg::ScreenWatch { .. }
         | ControlMsg::ScreenAck { .. }
         | ControlMsg::ScreenUnwatch { .. } => true,
-        // Creating, ending and managing sessions and the daemon.
+        // Creating, ending and managing sessions and the daemon, and a
+        // window's environment and its sessions.
         ControlMsg::NewSession { .. }
+        | ControlMsg::ClientEnv { .. }
+        | ControlMsg::NewSessionLayout { .. }
+        | ControlMsg::BreakTab { .. }
         | ControlMsg::ManageLayout { .. }
         | ControlMsg::NewSession2 { .. }
         | ControlMsg::ForgetDormant { .. }
@@ -902,6 +912,7 @@ pub fn guest_may_send_control(c: &ControlMsg) -> bool {
         | ControlMsg::PaneInputDone { .. }
         | ControlMsg::ScreenFrame { .. }
         | ControlMsg::ScreenGone { .. }
+        | ControlMsg::SessionBuilt { .. }
         | ControlMsg::PairedVia { .. }
         | ControlMsg::PairViaCheck { .. }
         | ControlMsg::DaemonKeyRotation { .. }
@@ -1018,6 +1029,11 @@ pub fn control_may_send_control(c: &ControlMsg) -> bool {
         | ControlMsg::ScreenWatch { .. }
         | ControlMsg::ScreenAck { .. }
         | ControlMsg::ScreenUnwatch { .. }
+        // A window's environment and its sessions: a window's, never a
+        // control attachment's.
+        | ControlMsg::ClientEnv { .. }
+        | ControlMsg::NewSessionLayout { .. }
+        | ControlMsg::BreakTab { .. }
         // A token cannot make, list or end a token.
         | ControlMsg::TokenMint { .. }
         | ControlMsg::TokenList
@@ -1113,6 +1129,7 @@ pub fn control_may_send_control(c: &ControlMsg) -> bool {
         | ControlMsg::PaneInputDone { .. }
         | ControlMsg::ScreenFrame { .. }
         | ControlMsg::ScreenGone { .. }
+        | ControlMsg::SessionBuilt { .. }
         | ControlMsg::PairedVia { .. }
         | ControlMsg::PairViaCheck { .. }
         | ControlMsg::DaemonKeyRotation { .. }
@@ -1269,7 +1286,10 @@ pub fn guest_may_receive(m: &Message) -> bool {
             // sessions, which a guest may not make.
             | ControlMsg::ManageDone { .. }
             | ControlMsg::Created2 { .. }
-            | ControlMsg::ForgetDone { .. } => false,
+            | ControlMsg::ForgetDone { .. }
+            // The answer to a window's session requests, which a guest
+            // may not make.
+            | ControlMsg::SessionBuilt { .. } => false,
             // Devices, services and sync: answers and pushes.
             ControlMsg::PairedVia { .. }
             | ControlMsg::PairViaCheck { .. }
@@ -1362,6 +1382,9 @@ pub fn guest_may_receive(m: &Message) -> bool {
             | ControlMsg::ScreenWatch { .. }
             | ControlMsg::ScreenAck { .. }
             | ControlMsg::ScreenUnwatch { .. }
+            | ControlMsg::ClientEnv { .. }
+            | ControlMsg::NewSessionLayout { .. }
+            | ControlMsg::BreakTab { .. }
             | ControlMsg::PairRequest { .. }
             | ControlMsg::InviteCreate { .. }
             | ControlMsg::InviteCancel { .. }

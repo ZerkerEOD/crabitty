@@ -73,6 +73,8 @@ mod screen_watch;
 pub(crate) mod services;
 mod sharing;
 mod whereami;
+// A window that is a session from its first frame (feature CLIENT_ENV).
+mod winproto;
 
 /// The answer to a request of programs that drive sessions whose handling
 /// this build does not have yet (`Error{Unsupported}`).
@@ -538,6 +540,9 @@ pub(crate) struct Actor {
     roster: roster::Rosters,
     /// The overview's state: when guests' peeks were last logged.
     ov: overview::Overview,
+    /// Windows that are sessions: the environments of connections and
+    /// sessions (`winproto`).
+    win: winproto::WinProto,
 }
 
 /// See `Actor::adopt_hold`.
@@ -630,6 +635,7 @@ impl Actor {
             share: sharing::Share::default(),
             roster: roster::Rosters::default(),
             ov: overview::Overview::default(),
+            win: winproto::WinProto::default(),
         }
     }
 
@@ -992,6 +998,7 @@ impl Actor {
         self.conn_gone_from_services(conn);
         self.set_route(conn, None);
         self.control_conn_closed(conn);
+        self.win_conn_closed(conn);
         lock(&self.h.0.conns).remove(&conn);
         let Some(id) = self.attached.remove(&conn) else {
             return;
@@ -1349,12 +1356,16 @@ impl Actor {
                 }
                 self.send(conn, ControlMsg::SessionList { sessions });
             }
+            // The panes of a session a connection asks for get its
+            // environment (`winproto`).
             ControlMsg::NewSession {
                 name,
                 launch,
                 size,
                 attach,
-            } => self.new_session(conn, name, launch, size, attach),
+            } => self.asked_by(conn, true, |a| {
+                a.new_session(conn, name, launch, size, attach);
+            }),
             ControlMsg::Attach { target, params } => {
                 let sid = match self.resolve(conn, &target) {
                     Ok(sid) => Some(sid),
@@ -1463,7 +1474,15 @@ impl Actor {
                 let profiles = self.factory.profiles();
                 self.send(conn, ControlMsg::Profiles { profiles });
             }
-            ControlMsg::Intent { id, rev, intent } => self.intent(conn, id, rev, &intent),
+            // A respawn restarts a pane that exists: it keeps the
+            // session's environment.
+            ControlMsg::Intent { id, rev, intent } => {
+                if matches!(intent, Intent::RespawnPane { .. }) {
+                    self.intent(conn, id, rev, &intent);
+                } else {
+                    self.asked_by(conn, false, |a| a.intent(conn, id, rev, &intent));
+                }
+            }
             ControlMsg::ClientArea {
                 cols,
                 rows,
@@ -1582,13 +1601,17 @@ impl Actor {
             // tree with process facts (`facts.rs`), the capture with colours
             // and the typing of keys (`capture2.rs`), the screen stream
             // (`screen_watch.rs`).
-            ControlMsg::ManageLayout { session, op } => self.manage_layout(conn, session, op),
+            ControlMsg::ManageLayout { session, op } => {
+                self.asked_by(conn, false, |a| a.manage_layout(conn, session, op));
+            }
             ControlMsg::NewSession2 {
                 name,
                 launch,
                 size,
                 on_exit,
-            } => self.new_session2(conn, name, launch, size, on_exit),
+            } => self.asked_by(conn, true, |a| {
+                a.new_session2(conn, name, launch, size, on_exit);
+            }),
             ControlMsg::ForgetDormant { target } => self.forget_dormant(conn, &target),
             ControlMsg::TreeRequest2 { dormant } => self.tree_request2(conn, dormant),
             ControlMsg::PaneCapture2 {
@@ -1609,6 +1632,19 @@ impl Actor {
             } => self.screen_watch(conn, watch, panes, styled, history, interval_ms),
             ControlMsg::ScreenAck { watch, pane, seq } => self.screen_ack(conn, watch, pane, seq),
             ControlMsg::ScreenUnwatch { watch, panes } => self.screen_unwatch(conn, watch, panes),
+            // A window that is a session (`winproto.rs`).
+            ControlMsg::ClientEnv { vars } => self.client_env(conn, vars),
+            ControlMsg::NewSessionLayout {
+                layout,
+                name,
+                free_name,
+                launches,
+            } => self.new_session_layout(conn, layout, name, free_name, launches),
+            ControlMsg::BreakTab {
+                tab,
+                name,
+                free_name,
+            } => self.break_tab(conn, tab, name, free_name),
             // Stream-lane requests are WP-STREAM's; they never need the
             // actor.
             ControlMsg::Ack { .. }
@@ -1926,6 +1962,7 @@ impl Actor {
         let Some(s) = self.sessions.remove(&sid) else {
             return;
         };
+        self.win_session_ended(sid);
         // Ending an adopted session detaches from tmux; the tmux session
         // goes on (spec 11.1).
         if let Some((a, _)) = self.tmux.remove(&sid) {
@@ -3113,6 +3150,7 @@ impl Actor {
                 bytes: usize::try_from(self.cfg.limits.output_ring).unwrap_or(usize::MAX),
             },
             prelude,
+            env: self.pane_env(sid),
         };
         let waker = self.wake.waker(w);
         let mut st = PaneState {
@@ -3247,6 +3285,8 @@ impl Actor {
             }
         }
         if close {
+            // The exit reaches the clients before the session ends.
+            self.announce_last_exit(sid);
             self.apply_internal(
                 sid,
                 &Intent::ClosePane {

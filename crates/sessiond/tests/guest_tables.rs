@@ -66,6 +66,13 @@ const MAY_SEND: &[&str] = &[
 
 /// What a guest may not send.
 const MAY_NOT_SEND: &[&str] = &[
+    // Added on 2026-12-03: a window's environment, a session from a
+    // layout, a tab that leaves its session (a guest cannot create a
+    // session), and their answer.
+    "ClientEnv",
+    "NewSessionLayout",
+    "BreakTab",
+    "SessionBuilt",
     // Added on 2026-12-03: managing from programs that drive sessions, and
     // the answers of programs' requests (a daemon sends those).
     "ManageLayout",
@@ -279,6 +286,11 @@ const IS_SENT: &[&str] = &[
 /// What a guest is never sent: the owner's clipboard, notifications,
 /// prompts and events, and every answer to a request it may not make.
 const IS_NEVER_SENT: &[&str] = &[
+    // Added on 2026-12-03: a window's session requests and their answer.
+    "SessionBuilt",
+    "ClientEnv",
+    "NewSessionLayout",
+    "BreakTab",
     // Added on 2026-12-03: the answers to managing requests it may not
     // make, and the requests of programs that drive sessions.
     "ManageDone",
@@ -602,6 +614,8 @@ fn the_two_directions_fit_together() {
         ("ManageDone", "ManageLayout"),
         ("Created2", "NewSession2"),
         ("ForgetDone", "ForgetDormant"),
+        ("SessionBuilt", "NewSessionLayout"),
+        ("SessionBuilt", "BreakTab"),
     ] {
         assert!(IS_NEVER_SENT.contains(&request), "{request}");
         assert!(MAY_NOT_SEND.contains(&answer), "{answer}");
