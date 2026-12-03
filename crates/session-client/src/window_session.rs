@@ -6,8 +6,9 @@
 //! session it got with `Attach{Id}`.
 //!
 //! A tab that leaves its session (`BreakTab`) is sent by a connection that
-//! is attached to that session; its answer is the same [`Built`]. The
-//! session link of an attached window does not send it yet.
+//! is attached to that session; its answer is `SessionBuilt`, as for a
+//! layout. An attached window sends it through its link
+//! (`SessionLink::break_tab`) and gets `SessionUpdate::TabBroken`.
 
 use std::ffi::OsString;
 
