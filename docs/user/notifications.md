@@ -134,6 +134,12 @@ They go to the keyring (Secret Service) when one is available and unlocked, else
 `systemd-creds`, else 0600 files under `<state>/secrets/` (Windows: Credential Manager). A
 keyring that runs but is locked gives the daemon no secrets until it is unlocked.
 
+On macOS they go to the login keychain and nowhere else, never to files. The daemon cannot
+answer a Keychain question, so while the login keychain is locked, or while it asks to allow
+the program (after an update, for entries stored by the earlier version), each call is refused
+with a sentence that says so: unlock the login keychain (`security unlock-keychain` over SSH)
+or allow the program in Keychain Access. This macOS path has not yet been run on a Mac.
+
 ## Endpoints and private addresses
 
 A channel's plugin may connect, for that one delivery, to exactly the endpoint you configured

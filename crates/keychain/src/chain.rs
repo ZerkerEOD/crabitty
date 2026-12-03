@@ -4,7 +4,10 @@
 //! **Order.** (1) the Secret Service through the plugin tool's `secret`
 //! helper, when a tool is given; (2) `systemd-creds --user` (Linux,
 //! systemd 256 or later); (3) 0600 files in `<state>/secrets/`. On
-//! Windows the chain is Credential Manager alone.
+//! Windows the chain is Credential Manager alone. On macOS it is the
+//! Keychain through the same helper alone, with no file store: without a
+//! helper, or when the Keychain cannot be used, every call is refused
+//! with a sentence.
 //!
 //! **What moves on and what does not.** Only
 //! [`KeychainError::Unavailable`] passes a call to the next backend: no
@@ -41,6 +44,8 @@ use crate::{Keychain, KeychainError};
 pub enum Backend {
     /// The Secret Service through the plugin tool's `secret` helper.
     SecretService,
+    /// The macOS Keychain through the plugin tool's `secret` helper.
+    Keychain,
     /// `systemd-creds --user`, files in `<state>/secrets/*.cred`.
     SystemdCreds,
     /// Unencrypted 0600 files in `<state>/secrets/`.
@@ -55,6 +60,7 @@ impl Backend {
     pub fn name(self) -> &'static str {
         match self {
             Self::SecretService => "secret-service",
+            Self::Keychain => "keychain",
             Self::SystemdCreds => "systemd-creds",
             Self::File => "file",
             Self::CredentialManager => "credential-manager",
@@ -81,6 +87,15 @@ trait Member: Keychain {
 impl Member for crate::tool::ToolStore {
     fn probe(&self) -> Result<(), KeychainError> {
         crate::tool::ToolStore::probe(self)
+    }
+}
+
+/// The member that stands where the Keychain would on macOS when the
+/// helper is missing: every call is refused with its reason.
+#[cfg(target_os = "macos")]
+impl Member for crate::Unavailable {
+    fn probe(&self) -> Result<(), KeychainError> {
+        Err(KeychainError::Unavailable(self.0.clone()))
     }
 }
 
@@ -126,14 +141,30 @@ impl HeadlessChain {
         let chain = Self {
             members: Vec::new(),
         };
-        #[cfg(unix)]
+        #[cfg(all(unix, not(target_os = "macos")))]
         let chain = match tool {
             Some(t) => chain.with_tool(crate::tool::ToolStore::new(t)),
             None => chain,
         };
+        // The Keychain or a refusal; never a file (no file store here).
+        #[cfg(target_os = "macos")]
+        let chain = {
+            let _ = state_dir;
+            match tool {
+                Some(t) => chain.with_tool(crate::tool::ToolStore::new(t)),
+                None => chain.with_member(
+                    Backend::Keychain,
+                    Box::new(crate::Unavailable(
+                        "the secret helper is not installed beside this program, and on this \
+                         system secrets are kept only in the Keychain, never in files"
+                            .into(),
+                    )),
+                ),
+            }
+        };
         #[cfg(target_os = "linux")]
         let chain = chain.with_systemd_creds(crate::systemd_creds::SystemdCreds::new(state_dir));
-        #[cfg(unix)]
+        #[cfg(all(unix, not(target_os = "macos")))]
         let chain = chain.with_file(crate::file::FileStore::new(state_dir));
         #[cfg(windows)]
         let chain = {
@@ -165,11 +196,16 @@ impl HeadlessChain {
         self
     }
 
-    /// With the Secret Service through a plugin tool.
+    /// With the plugin tool's `secret` helper: the Secret Service, or on
+    /// macOS the Keychain.
     #[cfg(unix)]
     #[must_use]
     pub fn with_tool(self, tool: crate::tool::ToolStore) -> Self {
-        self.with_member(Backend::SecretService, Box::new(tool))
+        #[cfg(target_os = "macos")]
+        let kind = Backend::Keychain;
+        #[cfg(not(target_os = "macos"))]
+        let kind = Backend::SecretService;
+        self.with_member(kind, Box::new(tool))
     }
 
     /// With `systemd-creds`.

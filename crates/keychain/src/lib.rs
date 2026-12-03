@@ -19,6 +19,10 @@
 //!   `<service>/<name>` (`credman`). A service never contains `/`, so the
 //!   first `/` separates the two and no name can reach another service's
 //!   entries.
+//! - **macOS**: the login keychain's generic passwords, service and account
+//!   as given (`macos`, through `security-framework`). The Keychain's own
+//!   questions are turned off for the process, so a call that would ask a
+//!   person fails with a sentence instead of waiting.
 //! - Elsewhere, without `gio`, or with no keychain running: [`platform`]
 //!   fails every call with [`KeychainError::Unavailable`] and a clear
 //!   message; it never falls back to a file.
@@ -27,8 +31,12 @@
 //!   through the plugin tool's `secret` helper (`tool`), then
 //!   `systemd-creds --user` (`systemd_creds`, Linux), then 0600 files in
 //!   `<state>/secrets/` (`file`, unencrypted and reported as such). On
-//!   Windows the chain is Credential Manager.
+//!   Windows the chain is Credential Manager. On macOS it is the Keychain
+//!   through the same helper and nothing else: when the Keychain cannot be
+//!   used, the answer is a refusal, never a file.
 
+#[cfg(any(test, target_os = "macos"))]
+mod apple_status;
 mod chain;
 #[cfg(windows)]
 pub mod credman;
@@ -38,6 +46,8 @@ pub mod fake;
 pub mod file;
 #[cfg(unix)]
 mod helper;
+#[cfg(target_os = "macos")]
+pub mod macos;
 #[cfg(unix)]
 pub mod secret_dir;
 #[cfg(all(target_os = "linux", feature = "gio"))]
@@ -150,7 +160,11 @@ pub fn platform() -> Box<dyn Keychain> {
     {
         Box::new(credman::CredentialManager)
     }
-    #[cfg(not(any(target_os = "linux", windows)))]
+    #[cfg(target_os = "macos")]
+    {
+        Box::new(macos::MacKeychain::new())
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
     {
         Box::new(Unavailable(
             "this platform has no supported keychain yet".into(),

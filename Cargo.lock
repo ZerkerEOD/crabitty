@@ -719,9 +719,11 @@ dependencies = [
 name = "crabitty-keychain"
 version = "0.0.0"
 dependencies = [
+ "core-foundation",
  "crabitty-brand",
  "gio",
  "rustix",
+ "security-framework",
  "windows-sys 0.61.2",
  "zeroize",
 ]

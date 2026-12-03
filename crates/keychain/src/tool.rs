@@ -1,7 +1,9 @@
 //! The `tool` backend (`docs/specs/remote-sessions.md` 18.3, item 1): the
-//! Secret Service reached through the plugin tool's `secret` subcommand,
-//! one process per operation, speaking [`crate::tool_wire`]. The daemon
-//! links no GIO; the tool does.
+//! Secret Service (on macOS the Keychain) reached through the plugin
+//! tool's `secret` subcommand, one process per operation, speaking
+//! [`crate::tool_wire`]. The daemon links no GIO; the tool does. On macOS
+//! the helper keeps the Keychain's process-wide switch for questions and
+//! any wait out of the daemon, and bounds every call by [`TIMEOUT`].
 //!
 //! - The request goes on the helper's standard input and the answer comes
 //!   on its standard output (at most a response header and 64 KiB); the
@@ -32,11 +34,17 @@ pub const SUBCOMMAND: &str = "secret";
 /// Longest wait for one operation (the keyring's own unlock prompt waits
 /// up to two minutes; the helper answers `unavailable` for a locked
 /// collection, so this bounds a hung helper).
+#[cfg(not(target_os = "macos"))]
 pub const TIMEOUT: Duration = Duration::from_secs(135);
+/// Longest wait for one operation. The helper never waits for a person on
+/// macOS (the Keychain's questions are off), so this bounds only a call
+/// that hangs; the helper is then killed.
+#[cfg(target_os = "macos")]
+pub const TIMEOUT: Duration = Duration::from_secs(20);
 /// Largest answer: magic, status, length and a value at the cap.
 const ANSWER_MAX: usize = 4 + 1 + 4 + VALUE_MAX;
 
-/// The Secret Service through `<tool> secret`.
+/// The Secret Service (on macOS the Keychain) through `<tool> secret`.
 #[derive(Clone, Debug)]
 pub struct ToolStore {
     tool: PathBuf,
@@ -117,7 +125,8 @@ impl ToolStore {
         }
     }
 
-    /// Whether the Secret Service is reachable and unlocked (`probe`).
+    /// Whether the store behind the helper is reachable and unlocked
+    /// (`probe`).
     pub fn probe(&self) -> Result<(), KeychainError> {
         match self.call(&SecretRequest::Probe)?.status {
             SecretStatus::Ok => Ok(()),

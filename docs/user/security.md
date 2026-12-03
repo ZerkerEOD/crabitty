@@ -59,7 +59,8 @@ everything, including agent transcripts and the relay status.
 
 With `[sessiond] persist_scrollback = true` the scrollback of every pane is written to disk
 unencrypted (0600 files). It is off by default; turning it off deletes the files. Without a
-keyring, secrets are stored the same way under `<state>/secrets/`.
+keyring, secrets are stored the same way under `<state>/secrets/`, except on macOS, where
+secrets are kept only in the login keychain and are refused when it cannot be used.
 
 ## The access log
 

@@ -169,11 +169,12 @@ pub(crate) fn main(args: &[OsString]) -> ExitCode {
     ExitCode::from(code)
 }
 
-/// The caller's keychain for control tokens: the Secret Service through
-/// the plugin tool's secret helper beside this executable on Unix (this
-/// executable links no D-Bus client), Credential Manager on Windows.
-/// Without one, every call is unavailable with the reason; no file is ever
-/// used instead.
+/// The caller's keychain for control tokens: the plugin tool's secret
+/// helper beside this executable on Unix, which serves the Secret Service
+/// on Linux (this executable links no D-Bus client) and the login keychain
+/// on macOS (with the Keychain's questions off, in a process of its own
+/// with a deadline); Credential Manager on Windows. Without one, every
+/// call is unavailable with the reason; no file is ever used instead.
 fn caller_keychain() -> Box<dyn crabitty_keychain::Keychain> {
     #[cfg(unix)]
     {
