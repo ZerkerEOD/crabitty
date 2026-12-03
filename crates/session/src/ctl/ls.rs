@@ -160,8 +160,11 @@ fn sessions_json(
     }
 }
 
-/// What one account's service said to root's `ls --users`.
+/// What one account's service said to root's `ls --users`. Only Linux
+/// looks for other accounts' services: elsewhere nothing outside the tests
+/// builds the states of a service that was reached.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub(crate) enum UserState {
     /// It listed its live sessions.
     Answered(Vec<SessionInfo>),
