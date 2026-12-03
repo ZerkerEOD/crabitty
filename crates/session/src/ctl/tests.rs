@@ -546,6 +546,50 @@ fn promote_hands_the_named_window_over_and_prints_the_session() {
 }
 
 #[test]
+fn promote_all_hands_every_open_window_over_one_by_one_under_its_own_name() {
+    let f = Fake::default();
+    f.gui(&["default-1", "logs-2"]);
+    let r = run(&["promote", "--all"], &f);
+    assert_eq!(r.code, 0, "{}", r.err);
+    assert_eq!(r.out, "default-1\nlogs-2\n");
+    let ask = |w: &str| PromoteWindow {
+        window: Some(w.into()),
+        keep_open: true,
+        name: None,
+        nested: true,
+    };
+    assert_eq!(f.promoted(), [ask("default-1"), ask("logs-2")]);
+    assert!(f.connects().is_empty());
+    // With --close each window closes once its session has its programs.
+    let f = Fake::default();
+    f.gui(&["default-1"]);
+    assert_eq!(run(&["promote", "--all", "--close"], &f).code, 0);
+    assert!(!f.promoted()[0].keep_open);
+    // No window to promote is not a failure.
+    let f = Fake::default();
+    f.gui(&[]);
+    let r = run(&["promote", "--all"], &f);
+    assert_eq!((r.code, r.out.as_str()), (0, ""));
+}
+
+#[test]
+fn promote_all_goes_on_past_a_window_that_stays_and_then_fails() {
+    let f = Fake::default();
+    f.gui(&["default-1", "logs-2"]).handover(Err("it is busy"));
+    let r = run(&["promote", "--all"], &f);
+    assert_eq!(r.code, exit_code::FAILURE);
+    assert_eq!(f.promoted().len(), 2, "both were asked");
+    assert!(r.err.contains("window default-1: it is busy"), "{}", r.err);
+    assert!(r.err.contains("window logs-2: it is busy"), "{}", r.err);
+    // No instance answers: nothing is promoted, and it says so.
+    let f = Fake::default();
+    let r = run(&["promote", "--all"], &f);
+    assert_eq!(r.code, exit_code::FAILURE);
+    assert!(r.err.contains("no window was promoted"), "{}", r.err);
+    assert!(f.promoted().is_empty());
+}
+
+#[test]
 fn promote_takes_a_new_name_and_closes_the_window_when_asked() {
     let f = Fake::default();
     f.gui(&["default-1"]);
