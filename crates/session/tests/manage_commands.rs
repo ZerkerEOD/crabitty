@@ -4,7 +4,7 @@
 //! pane, a tab and a session with `--json` and `--grace`, and `forget`.
 //! The ids they print are the ones `ls --json --panes` lists. Who may use
 //! them, attached clients and held or parked panes are tested in the
-//! service (`crabitty-sessiond`, `actor/manage/tests.rs`).
+//! service crate (`actor/manage/tests.rs`).
 //!
 //! Unix only, as the other end-to-end tests; the grace needs Linux.
 #![cfg(unix)]
@@ -73,11 +73,18 @@ fn new_split_new_tab_kill_and_forget_through_the_executable() {
         ],
     );
     assert_eq!(made["session"]["name"], "agent");
-    let (sid, tab1, p1) = (id(&made["session"]["id"]), id(&made["tab"]), id(&made["pane"]));
+    let (sid, tab1, p1) = (
+        id(&made["session"]["id"]),
+        id(&made["tab"]),
+        id(&made["pane"]),
+    );
     assert_eq!(positions(&root, "agent"), [(tab1, p1)]);
     let s = root.session("agent").unwrap();
     assert_eq!(id(&s["id"]), sid);
-    assert_eq!((s["cols"].as_u64(), s["rows"].as_u64()), (Some(220), Some(60)));
+    assert_eq!(
+        (s["cols"].as_u64(), s["rows"].as_u64()),
+        (Some(220), Some(60))
+    );
     assert_eq!(s["policy"], "fixed:220x60");
 
     // A split whose program ends at once: it is held, as the session asked.
@@ -125,7 +132,10 @@ fn new_split_new_tab_kill_and_forget_through_the_executable() {
     );
     let (tab2, p3) = (id(&tab["tab"]), id(&tab["pane"]));
     assert_eq!(id(&tab["session"]), sid);
-    assert_eq!(positions(&root, "agent"), [(tab1, p1), (tab1, p2), (tab2, p3)]);
+    assert_eq!(
+        positions(&root, "agent"),
+        [(tab1, p1), (tab1, p2), (tab2, p3)]
+    );
     root.wait_until("the new pane's folder", || {
         std::fs::read_to_string(dir.join("where")).is_ok_and(|w| w.trim() == dir.to_str().unwrap())
     });
@@ -150,7 +160,10 @@ fn new_split_new_tab_kill_and_forget_through_the_executable() {
     // Gone: exit 3, as JSON too.
     let gone = root.ctl(&["kill", "-t", &format!("%{p2}"), "-y", "--json"]);
     assert_eq!(gone.code, 3, "{gone}");
-    assert_eq!(validate_json(ERROR, &gone.stdout)["error"]["name"], "not_found");
+    assert_eq!(
+        validate_json(ERROR, &gone.stdout)["error"]["name"],
+        "not_found"
+    );
     // Without -y and without a terminal nothing closes.
     let asked = root.ctl(&["kill", "-t", &format!("%{p1}")]);
     assert_eq!(asked.code, 1, "{asked}");
@@ -160,17 +173,34 @@ fn new_split_new_tab_kill_and_forget_through_the_executable() {
     let later = json(
         &root,
         SPLIT,
-        &["split", "-t", "agent", "--json", "--", "/bin/sh", "-c", "exit 0"],
+        &[
+            "split", "-t", "agent", "--json", "--", "/bin/sh", "-c", "exit 0",
+        ],
     );
     let p4 = id(&later["pane"]);
-    let w = root.ctl(&["wait", "-t", &format!("%{p4}"), "--exit", "--timeout", "30s"]);
+    let w = root.ctl(&[
+        "wait",
+        "-t",
+        &format!("%{p4}"),
+        "--exit",
+        "--timeout",
+        "30s",
+    ]);
     assert_eq!(w.code, 0, "{w}");
     assert!(positions(&root, "agent").contains(&(tab1, p4)));
 
     // The last pane ends the session.
-    let one = json(&root, KILL, &["kill", "-t", &format!("%{p4}"), "-y", "--json"]);
+    let one = json(
+        &root,
+        KILL,
+        &["kill", "-t", &format!("%{p4}"), "-y", "--json"],
+    );
     assert_eq!(one["session_ended"], false);
-    let last = json(&root, KILL, &["kill", "-t", &format!("%{p1}"), "-y", "--json"]);
+    let last = json(
+        &root,
+        KILL,
+        &["kill", "-t", &format!("%{p1}"), "-y", "--json"],
+    );
     assert_eq!(last["session_ended"], true);
     assert!(last["tab"].is_null());
     assert!(root.session("agent").is_none());
@@ -186,11 +216,17 @@ fn new_split_new_tab_kill_and_forget_through_the_executable() {
     let live = id(&live["session"]["id"]);
     assert_ne!(live, old);
     let forgot = json(&root, FORGET, &["forget", "-t", "keep", "-y", "--json"]);
-    assert_eq!(forgot["forgot"], serde_json::json!({"id": old, "name": "keep"}));
+    assert_eq!(
+        forgot["forgot"],
+        serde_json::json!({"id": old, "name": "keep"})
+    );
     let all = root.sessions(&["--all"]);
     let keeps: Vec<_> = all.iter().filter(|s| s["name"] == "keep").collect();
     assert_eq!(keeps.len(), 1, "{all:?}");
-    assert_eq!((id(&keeps[0]["id"]), &keeps[0]["dormant"]), (live, &serde_json::json!(false)));
+    assert_eq!(
+        (id(&keeps[0]["id"]), &keeps[0]["dormant"]),
+        (live, &serde_json::json!(false))
+    );
     // Nothing dormant by that name now: 3.
     let none = root.ctl(&["kill", "--dormant", "-t", "keep", "-y"]);
     assert_eq!(none.code, 3, "{none}");
@@ -291,14 +327,28 @@ fn a_grace_ends_what_ignores_the_hang_up_and_spares_what_left() {
     assert!(took < Duration::from_secs(20), "{took:?}");
     assert!(!alive(shell), "the shell outlived the grace");
     assert!(!alive(job), "its job outlived the grace");
-    assert!(alive(left), "a process that left the terminal session was ended");
-    let _ = std::process::Command::new("kill").arg(left.to_string()).status();
+    assert!(
+        alive(left),
+        "a process that left the terminal session was ended"
+    );
+    let _ = std::process::Command::new("kill")
+        .arg(left.to_string())
+        .status();
 
     // A pane whose programs end at the hang-up is answered at once.
     let quick = json(
         &root,
         SPLIT,
-        &["split", "-t", "g", "--json", "--", "/bin/sh", "-c", "exec sleep 300"],
+        &[
+            "split",
+            "-t",
+            "g",
+            "--json",
+            "--",
+            "/bin/sh",
+            "-c",
+            "exec sleep 300",
+        ],
     );
     let started = Instant::now();
     let r = root.ctl(&[
@@ -310,5 +360,9 @@ fn a_grace_ends_what_ignores_the_hang_up_and_spares_what_left() {
         "4m",
     ]);
     assert_eq!(r.code, 0, "{r}");
-    assert!(started.elapsed() < Duration::from_secs(60), "{:?}", started.elapsed());
+    assert!(
+        started.elapsed() < Duration::from_secs(60),
+        "{:?}",
+        started.elapsed()
+    );
 }

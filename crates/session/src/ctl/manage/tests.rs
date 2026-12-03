@@ -1,6 +1,6 @@
 //! The commands that change sessions against a scripted service: what they
 //! send, how they resolve their targets, what they print and their exit
-//! statuses. The service's side is tested in `crabitty-sessiond`
+//! statuses. The service's side is tested in the service crate
 //! (`actor/manage/tests.rs`) and end to end in `tests/manage_commands.rs`.
 
 use std::collections::VecDeque;

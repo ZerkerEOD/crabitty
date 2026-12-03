@@ -569,7 +569,10 @@ pub fn validate_json(schema: &str, text: &str) -> serde_json::Value {
         serde_json::from_str(text.trim_end()).unwrap_or_else(|e| panic!("{e}: {text}"));
     let mut errors = Vec::new();
     check(&schema, &v, "$", &mut errors);
-    assert!(errors.is_empty(), "the output breaks its schema: {errors:?}\n{text}");
+    assert!(
+        errors.is_empty(),
+        "the output breaks its schema: {errors:?}\n{text}"
+    );
     v
 }
 
