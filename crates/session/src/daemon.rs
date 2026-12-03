@@ -9,7 +9,9 @@
 //! made the daemon a session leader) never calls it. Under `--take-over`
 //! the hand-over channel (descriptor 3, `crabitty_pty::handover`) is
 //! claimed next, before anything opens a file. Then inherited descriptors
-//! above 2 (the channel excepted) are closed (Unix), then the options are
+//! above 2 (the channel excepted) are closed (Unix), the toolkit variables
+//! a window sets for itself are removed from the environment
+//! ([`gui_only_vars`]), then the options are
 //! read, the uid rule and a root service's checks run (their refusal is
 //! the last line a starting client reads), and the daemon runs:
 //! `crabitty_sessiond::upgrade::run_daemon` (the same checks, hardening,
@@ -21,9 +23,10 @@
 //! `daemon --upgrade` asks the running daemon to hand over to a new one
 //! (spec 4.4) and prints the outcome.
 //!
-//! The one `unsafe` block of this executable closes inherited descriptors
-//! (no safe wrapper closes a raw descriptor number); its argument is on
-//! the block.
+//! The two `unsafe` blocks of this executable close inherited descriptors
+//! (no safe wrapper closes a raw descriptor number) and remove variables
+//! from the environment (`std::env::remove_var`); their arguments are on
+//! the blocks.
 
 use std::ffi::OsString;
 use std::process::ExitCode;
@@ -72,6 +75,8 @@ pub(crate) trait Steps {
     fn claim_channel(&mut self) -> std::io::Result<()>;
     /// Closes inherited descriptors above 2 (the claimed channel excepted).
     fn close_inherited(&mut self);
+    /// Removes [`gui_only_vars`] from this process's environment.
+    fn clean_env(&mut self);
     /// The daemon's options (directories, endpoint).
     fn options(&mut self, a: &Args) -> Result<crabitty_sessiond::DaemonOptions, String>;
     /// Runs the daemon until it stops.
@@ -97,6 +102,7 @@ pub(crate) fn start(a: &Args, s: &mut dyn Steps) -> ExitCode {
         return ExitCode::FAILURE;
     }
     s.close_inherited();
+    s.clean_env();
     let o = match s.options(a) {
         Ok(o) => o,
         Err(m) => {
@@ -162,6 +168,18 @@ impl Steps for Real {
         }
     }
 
+    #[allow(unsafe_code)]
+    fn clean_env(&mut self) {
+        for k in gui_only_vars(std::env::vars_os().map(|(k, _)| k)) {
+            // SAFETY: this runs on the main thread before the daemon
+            // starts any thread (only `setsid`, the hand-over channel's
+            // claim and the descriptor closes came first, none of which
+            // starts one) and before anything reads the environment, so
+            // no other thread can read or write it at the same time.
+            unsafe { std::env::remove_var(&k) };
+        }
+    }
+
     fn options(&mut self, a: &Args) -> Result<crabitty_sessiond::DaemonOptions, String> {
         let dirs = crabitty_config::dirs::AppDirs::from_env()
             .ok_or("no home or application data directory")?;
@@ -199,6 +217,20 @@ impl Steps for Real {
         }
         crabitty_sessiond::upgrade::run_daemon(o)
     }
+}
+
+/// The variables of `names` a window sets for its own toolkit and the
+/// daemon removes from its environment at start, whoever started it, so
+/// that no pane inherits them: every `GSK_*`, `GDK_DISABLE` and
+/// `GDK_DEBUG` (the window sets `GSK_RENDERER` and one of the other two
+/// for itself when they are unset).
+pub(crate) fn gui_only_vars(names: impl Iterator<Item = OsString>) -> Vec<OsString> {
+    names
+        .filter(|k| {
+            k.to_str()
+                .is_some_and(|k| k.starts_with("GSK_") || k == "GDK_DISABLE" || k == "GDK_DEBUG")
+        })
+        .collect()
 }
 
 /// Asks the daemon of this user's endpoint (`<P>_SESSIOND_SOCKET` or the
@@ -265,6 +297,9 @@ mod tests {
         fn close_inherited(&mut self) {
             self.0.push("close");
         }
+        fn clean_env(&mut self) {
+            self.0.push("env");
+        }
         fn options(&mut self, a: &Args) -> Result<crabitty_sessiond::DaemonOptions, String> {
             self.0.push("options");
             Ok(crabitty_sessiond::DaemonOptions {
@@ -307,12 +342,13 @@ mod tests {
         let mut r = Record::default();
         let a = parse(&os(&["--detach"])).unwrap();
         assert_eq!(start(&a, &mut r), ExitCode::SUCCESS);
-        assert_eq!(r.0, ["detach", "close", "options", "run-detached"]);
+        assert_eq!(r.0, ["detach", "close", "env", "options", "run-detached"]);
 
         let mut r = Record::default();
         let a = parse(&os(&["--foreground"])).unwrap();
         assert_eq!(start(&a, &mut r), ExitCode::SUCCESS);
-        assert_eq!(r.0, ["close", "options", "run-fg"]);
+        // A unit's daemon cleans its environment as well.
+        assert_eq!(r.0, ["close", "env", "options", "run-fg"]);
 
         let mut r = Record::default();
         start(&parse(&[]).unwrap(), &mut r);
@@ -326,7 +362,14 @@ mod tests {
         assert_eq!(start(&a, &mut r), ExitCode::SUCCESS);
         assert_eq!(
             r.0,
-            ["detach", "channel", "close", "options", "run-take-over"]
+            [
+                "detach",
+                "channel",
+                "close",
+                "env",
+                "options",
+                "run-take-over"
+            ]
         );
     }
 
@@ -344,6 +387,9 @@ mod tests {
             }
             fn close_inherited(&mut self) {
                 self.0.push("close");
+            }
+            fn clean_env(&mut self) {
+                self.0.push("env");
             }
             fn options(&mut self, _: &Args) -> Result<crabitty_sessiond::DaemonOptions, String> {
                 self.0.push("options");
@@ -370,6 +416,27 @@ mod tests {
             ExitCode::FAILURE
         );
         assert_eq!(f.0, ["channel"]);
+    }
+
+    #[test]
+    fn only_the_toolkit_variables_a_window_sets_are_removed() {
+        let names = os(&[
+            "GSK_RENDERER",
+            "GSK_DEBUG",
+            "GDK_DISABLE",
+            "GDK_DEBUG",
+            "GDK_BACKEND",
+            "GDK_SCALE",
+            "DISPLAY",
+            "WAYLAND_DISPLAY",
+            "XGSK_RENDERER",
+            "gsk_renderer",
+            "PATH",
+        ]);
+        assert_eq!(
+            gui_only_vars(names.into_iter()),
+            os(&["GSK_RENDERER", "GSK_DEBUG", "GDK_DISABLE", "GDK_DEBUG"])
+        );
     }
 
     #[test]
