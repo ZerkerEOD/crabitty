@@ -29,7 +29,7 @@
 //! confirmation it always had.
 
 use crabitty_config::edit::Edit;
-use crabitty_config::model::{ConfirmClose, OnClose};
+use crabitty_config::model::{ConfirmClose, OnClose, OnIdleClose};
 
 use super::{Banner, BannerKind, CloseTarget, Pending, TerminalWindow};
 use crate::action::ActionError;
@@ -97,6 +97,11 @@ pub struct CloseState {
     parked: Vec<String>,
     /// The window's own confirmation, when `step` is [`Step::Confirm`].
     confirm: Option<ConfirmRequest>,
+    /// A window that is a session only because new windows are kept
+    /// running, where nothing runs, and whose session closing ends
+    /// (`sessions.on_idle_close = "end"`): it closes like an ordinary
+    /// window where nothing runs, without a question.
+    idle_end: bool,
 }
 
 /// What an application that quits asks, once for all its windows.
@@ -149,6 +154,9 @@ impl CloseState {
     /// or that lets go of its session whatever the answer
     /// ([`TerminalWindow::quit_close`] has the same rule).
     fn asked(&self) -> bool {
+        if self.idle_end {
+            return false;
+        }
         !matches!(self.step, Step::End | Step::Leave) || (self.live && !self.detaches)
     }
 }
@@ -422,6 +430,36 @@ impl TerminalWindow {
         known.then_some(false)
     }
 
+    /// What `sessions.on_idle_close` decides for this window now, when it
+    /// is the one to decide: the window shows a session only because new
+    /// windows are kept running, the session is still the window's own (no
+    /// [`Kept`](super::auto::Kept) reason: not named, renamed, detached by
+    /// hand or attached to by name), the service says nothing runs in it,
+    /// its first list of who is attached has arrived and names nobody else,
+    /// and no program controls it. `None` otherwise: what the session
+    /// shows when something runs, or when that is not known, stays with
+    /// `sessions.on_close`, and a session that is not the window's own is
+    /// never ended this way. The safe side of every doubt is `None`.
+    fn idle_close(&self) -> Option<OnIdleClose> {
+        let s = self.session.as_ref()?;
+        if !s.auto || s.kept.is_some() || s.end.is_some() || s.held.is_some() {
+            return None;
+        }
+        if s.guest_of().is_some() || !s.rostered || s.roster.iter().any(|m| !m.me) {
+            return None;
+        }
+        if !s.controls.is_empty() {
+            return None;
+        }
+        (self.session_runs() == Some(false)).then_some(self.config.sessions.on_idle_close)
+    }
+
+    /// The window ends its session and closes once it has
+    /// ([`close_wake`](Self::close_wake)).
+    pub(super) fn closing_ends_session(&self) -> bool {
+        self.closing.ending
+    }
+
     /// `tabs.confirm_close = "always"`: a window that has the question
     /// asks it even when nothing runs.
     fn always_asks(&self) -> bool {
@@ -448,6 +486,18 @@ impl TerminalWindow {
             // into: only letting go is left.
             if self.closing.ending || !self.session_can_end() || self.handover_holds() {
                 return Step::Leave;
+            }
+            // A session that is the window's own only (it came with the
+            // window because new windows are kept running) where nothing
+            // runs: `sessions.on_idle_close` decides. Under `on_close =
+            // "ask"`, `tabs.confirm_close = "always"` still asks.
+            if let Some(idle) = self.idle_close() {
+                return match idle {
+                    _ if policy == OnClose::Ask && self.always_asks() => Step::Ask,
+                    OnIdleClose::End => Step::EndSession,
+                    OnIdleClose::Keep => Step::Leave,
+                    OnIdleClose::Ask => Step::Ask,
+                };
             }
             return match policy {
                 // Asked when something runs or it is not known.
@@ -510,8 +560,11 @@ impl TerminalWindow {
                 (name, attach)
             }
         };
-        let session = self.session.is_some();
-        let live = !session && self.has_live_program();
+        // An idle window that ends its own session is told of as an
+        // ordinary window where nothing runs.
+        let idle_end = step == Step::EndSession && self.idle_close() == Some(OnIdleClose::End);
+        let session = self.session.is_some() && !idle_end;
+        let live = !session && !idle_end && self.has_live_program();
         CloseState {
             step,
             session,
@@ -526,6 +579,7 @@ impl TerminalWindow {
                 self.running_parked_titles()
             },
             confirm: (step == Step::Confirm).then(|| self.close_question(CloseTarget::Window)),
+            idle_end,
         }
     }
 
@@ -621,6 +675,7 @@ impl TerminalWindow {
         }
         match answer.choice {
             CloseChoice::Detach if self.is_session() => {
+                self.keep_session(super::auto::Kept::Detached);
                 self.detach_session();
                 host.close(None);
             }
@@ -683,7 +738,8 @@ impl TerminalWindow {
         // quiet path whatever the answer.
         let choice = match choice {
             Some(CloseChoice::Detach | CloseChoice::Close)
-                if matches!(self.close_step(), Step::End | Step::Leave) =>
+                if matches!(self.close_step(), Step::End | Step::Leave)
+                    || self.close_state().idle_end =>
             {
                 None
             }

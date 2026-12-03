@@ -351,6 +351,56 @@ impl WindowPlan {
         }
     }
 
+    /// This window as a new session of the local service with every tab
+    /// and split at once ([`crate::session::LayoutSession`], for
+    /// `TerminalWindow::open_layout_session`): a plain window when new
+    /// windows are kept running (a session named `layout-1`, the next free
+    /// name when it is taken), or a window the file names a new session for
+    /// (that name, chosen free already). Each pane gets its profile, folder
+    /// and program as [`session_request`](Self::session_request) gives the
+    /// first pane: `folder_usable` is asked again now, and a program does
+    /// not start in a folder that is gone. `None` for a window that only
+    /// attaches, and for a plan that does not hold together.
+    #[must_use]
+    pub fn session_layout(
+        &self,
+        folder_usable: &dyn Fn(&Path) -> bool,
+    ) -> Option<crate::session::LayoutSession> {
+        let (name, free_name) = match self.opening() {
+            Opening::Plain => (format!("{DOCUMENT_NAME}-1"), true),
+            Opening::Create(name) => (name.to_owned(), false),
+            Opening::Attach(_) => return None,
+        };
+        let document = self.document()?;
+        let launches = document
+            .panes
+            .iter()
+            .map(|(_, pane)| {
+                let folder = pane.folder();
+                let there = folder.is_none_or(folder_usable);
+                crabitty_session_proto::intent::Launch {
+                    profile: pane.profile().map(str::to_owned),
+                    cwd: folder
+                        .filter(|_| there)
+                        .and_then(Path::to_str)
+                        .map(str::to_owned),
+                    argv: pane.program().filter(|_| there).map(|p| {
+                        p.argv()
+                            .iter()
+                            .map(|a| a.to_string_lossy().into_owned())
+                            .collect()
+                    }),
+                }
+            })
+            .collect();
+        Some(crate::session::LayoutSession {
+            layout: document.doc,
+            launches,
+            name: Some(name),
+            free_name,
+        })
+    }
+
     fn panes(&self) -> impl Iterator<Item = &PanePlan> {
         self.tabs.iter().flat_map(|t| t.panes.iter())
     }

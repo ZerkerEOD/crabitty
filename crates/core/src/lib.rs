@@ -140,7 +140,8 @@ pub use window::overview_model;
 pub use window::session_picker;
 #[cfg(feature = "desktop")]
 pub use window::{
-    CloseState, DesktopPlace, DetachedTab, QuitPlan, RenderReport, TerminalWindow, quit_plan,
+    CloseState, DesktopPlace, DetachedTab, Kept, QuitPlan, RenderReport, SESSION_TAB_MOVE_REFUSED,
+    TerminalWindow, fell_back_text, quit_plan,
 };
 
 /// The in-process event list of finished commands (daily-driver spec

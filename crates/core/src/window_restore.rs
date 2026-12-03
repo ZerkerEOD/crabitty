@@ -432,7 +432,7 @@ pub struct Plan {
 
 fn pane_count(w: &WindowRecord) -> usize {
     match &w.kind {
-        WindowKind::Plain { panes, .. } => panes.len(),
+        WindowKind::Plain { panes, .. } | WindowKind::DefaultSession { panes, .. } => panes.len(),
         _ => 0,
     }
 }
@@ -468,6 +468,12 @@ fn usable(w: &WindowRecord) -> bool {
             layout,
             panes,
         } => name_ok(name) && holds_together(layout, panes),
+        WindowKind::DefaultSession {
+            session,
+            name,
+            layout,
+            panes,
+        } => name_ok(session) && name_ok(name) && holds_together(layout, panes),
         WindowKind::Session { name, .. } => name_ok(name),
         WindowKind::Remote { .. } | WindowKind::Tmux { .. } => false,
     }
@@ -1004,6 +1010,30 @@ impl Run {
             let Some(w) = self.queue.front() else {
                 return Step::Done;
             };
+            // A window that was a session only because new windows are
+            // kept running: its session again while it lives, else the
+            // window built again from its record, as a plain window's is.
+            if let WindowKind::DefaultSession { session, .. } = &w.kind {
+                let attach = match &self.sessions {
+                    None => return Step::ListSessions,
+                    Some(Ok(list)) => {
+                        session_fate(session, list, self.resurrect) == SessionFate::Attach
+                    }
+                    Some(Err(_)) => false,
+                };
+                let name = session.clone();
+                self.open = true;
+                return match self.queue.pop_front() {
+                    Some(record) if attach => Step::Session {
+                        name,
+                        read_only: false,
+                        independent: false,
+                        record: Box::new(record),
+                    },
+                    Some(record) => Step::Plain(Box::new(record)),
+                    None => Step::Done,
+                };
+            }
             let WindowKind::Session {
                 name,
                 read_only,

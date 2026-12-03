@@ -148,6 +148,19 @@ pub enum SnapshotKind {
         /// The tmux session's name.
         name: String,
     },
+    /// A window that is a session of the local daemon only because new
+    /// windows are kept running: the session's name and the window as a
+    /// plain window reports itself.
+    DefaultSession {
+        /// The session's name.
+        session: String,
+        /// The window's name.
+        name: String,
+        /// Its tabs and splits, as for [`SnapshotKind::Plain`].
+        layout: LayoutDoc,
+        /// Its panes.
+        panes: Vec<PaneSnapshot>,
+    },
 }
 
 /// A window as it reports itself.
@@ -204,7 +217,7 @@ fn layout_shape_eq(a: &LayoutDoc, b: &LayoutDoc) -> bool {
 }
 
 fn kind_shape_eq(a: &SnapshotKind, b: &SnapshotKind) -> bool {
-    use SnapshotKind::{Plain, Remote, Session, Tmux};
+    use SnapshotKind::{DefaultSession, Plain, Remote, Session, Tmux};
     match (a, b) {
         (
             Plain {
@@ -240,6 +253,29 @@ fn kind_shape_eq(a: &SnapshotKind, b: &SnapshotKind) -> bool {
         ) => an == bn && ar == br && ai == bi,
         (Remote { host: ah, name: an }, Remote { host: bh, name: bn }) => ah == bh && an == bn,
         (Tmux { name: an }, Tmux { name: bn }) => an == bn,
+        (
+            DefaultSession {
+                session: a_s,
+                name: an,
+                layout: al,
+                panes: ap,
+            },
+            DefaultSession {
+                session: b_s,
+                name: bn,
+                layout: bl,
+                panes: bp,
+            },
+        ) => {
+            a_s == b_s
+                && an == bn
+                && ap.len() == bp.len()
+                && ap
+                    .iter()
+                    .zip(bp)
+                    .all(|(x, y)| x.pane == y.pane && x.custom_program == y.custom_program)
+                && layout_shape_eq(al, bl)
+        }
         _ => false,
     }
 }
@@ -308,6 +344,31 @@ fn strip_layout(layout: &mut LayoutDoc, name: &str, cols: u16, rows: u16) {
     }
 }
 
+/// A plain window's layout made fit for a record, and one record per pane
+/// with its folder read now.
+fn plain_records(
+    layout: &mut LayoutDoc,
+    name: &str,
+    panes: &[PaneSnapshot],
+    cols: u16,
+    rows: u16,
+) -> Vec<PaneRecord> {
+    strip_layout(layout, name, cols, rows);
+    layout
+        .panes
+        .iter()
+        .map(|f| {
+            let known = panes.iter().find(|p| p.pane == f.pane.0);
+            PaneRecord {
+                pane: f.pane.0,
+                profile: f.profile.clone(),
+                folder: known.and_then(folder_of),
+                custom_program: known.is_some_and(|p| p.custom_program),
+            }
+        })
+        .collect()
+}
+
 struct DraftWindow {
     snap: WindowSnapshot,
     order: u64,
@@ -328,21 +389,22 @@ fn record_of(w: DraftWindow) -> Option<WindowRecord> {
             mut layout,
             panes,
         } => {
-            strip_layout(&mut layout, &name, snap.cols, snap.rows);
-            let records = layout
-                .panes
-                .iter()
-                .map(|f| {
-                    let known = panes.iter().find(|p| p.pane == f.pane.0);
-                    PaneRecord {
-                        pane: f.pane.0,
-                        profile: f.profile.clone(),
-                        folder: known.and_then(folder_of),
-                        custom_program: known.is_some_and(|p| p.custom_program),
-                    }
-                })
-                .collect();
+            let records = plain_records(&mut layout, &name, &panes, snap.cols, snap.rows);
             WindowKind::Plain {
+                name,
+                layout,
+                panes: records,
+            }
+        }
+        SnapshotKind::DefaultSession {
+            session,
+            name,
+            mut layout,
+            panes,
+        } => {
+            let records = plain_records(&mut layout, &name, &panes, snap.cols, snap.rows);
+            WindowKind::DefaultSession {
+                session,
                 name,
                 layout,
                 panes: records,

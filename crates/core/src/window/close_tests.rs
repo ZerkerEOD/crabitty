@@ -622,6 +622,7 @@ fn state(step: Step, session: bool, detaches: bool, live: bool, name: &str) -> C
         running: false,
         parked: Vec::new(),
         confirm: None,
+        idle_end: false,
     }
 }
 

@@ -160,7 +160,7 @@ pub(super) struct SessionView {
     pub(super) roster: Vec<RosterMember>,
     /// A roster arrived since the attach (the first one says who was there
     /// already; only later ones tell of comings and goings).
-    rostered: bool,
+    pub(super) rostered: bool,
     /// The programs that control the session, as the daemon last said
     /// (`SessionUpdate::Controls`; `controls`). Never counted as clients.
     pub(super) controls: Vec<crate::session::ControlMember>,
@@ -179,6 +179,21 @@ pub(super) struct SessionView {
     /// A layout naming an id of the window's own range was refused and
     /// said so (once per link).
     refused_reserved: bool,
+    /// The window is a session only because new windows are kept running
+    /// (`SessionWindow::auto`; `auto`).
+    pub(super) auto: bool,
+    /// Why the session is kept when the window closes while nothing runs
+    /// in it: `None` while it is `auto` and nothing made it the person's.
+    pub(super) kept: Option<super::auto::Kept>,
+    /// The name the `auto` session had in its first layout: another name
+    /// later means it was renamed.
+    pub(super) made_as: Option<String>,
+    /// What an `auto` window starts as an ordinary window when its
+    /// session cannot be made.
+    pub(super) fallback: Option<super::auto::Fallback>,
+    /// An `auto` session ended and the window holds as `shell.on_exit`
+    /// says: the exit shows on the pane, and a key closes the window.
+    pub(super) held: Option<Option<crabitty_pty::ExitStatus>>,
 }
 
 impl std::fmt::Debug for SessionView {
@@ -219,6 +234,11 @@ impl SessionView {
             refused_reserved: false,
             target: None,
             focus_hint: None,
+            auto: false,
+            kept: Some(super::auto::Kept::AskedFor),
+            made_as: None,
+            fallback: None,
+            held: None,
         }
     }
 
@@ -312,6 +332,9 @@ impl SessionView {
 
     /// The state banner (spec 10.1): `None` while connected read-write.
     fn state_banner(&self) -> Option<String> {
+        if self.held.is_some() {
+            return None;
+        }
         if let Some(end) = &self.end {
             return Some(match end {
                 SessionEnd::Ended(Some(c)) => {
@@ -563,16 +586,7 @@ impl TerminalWindow {
             Ok(l) => l,
             Err(why) => Box::new(FailedLink::new(request, why)),
         };
-        self.attach_session(host, link);
-        // The attach target and the overview's focus hint stay with the
-        // window (`overview`).
-        if let Some(s) = self.session.as_mut() {
-            s.focus_hint = request
-                .session
-                .as_ref()
-                .and_then(|w| w.focus.as_deref().copied());
-            s.target = request.session.clone();
-        }
+        self.attach_session_for(host, link, request);
     }
 
     /// Whether this is a session window.
@@ -1133,6 +1147,11 @@ impl TerminalWindow {
         for u in updates {
             redraw |= self.session_update(host, u, now);
         }
+        // An `auto` window whose session could not be made becomes an
+        // ordinary window (`auto`).
+        if self.fall_back_to_plain(host) {
+            return true;
+        }
         self.sync_plugin_session();
         // The state banner shows while no other banner does, and follows
         // the state; another banner (a refused action) takes precedence
@@ -1163,7 +1182,7 @@ impl TerminalWindow {
 
     /// What plugins see of the session follows the link: its description
     /// while attached, nothing once the link ended (its channels end).
-    fn sync_plugin_session(&mut self) {
+    pub(super) fn sync_plugin_session(&mut self) {
         let want = self
             .session
             .as_ref()
@@ -1299,6 +1318,10 @@ impl TerminalWindow {
                     s.end = Some(SessionEnd::Ended(code));
                 }
                 self.banner = None;
+                // A window that is a session only because new windows are
+                // kept running does what an ordinary window does when its
+                // last shell exits (`auto`).
+                self.auto_ended(host, code);
                 true
             }
             SessionUpdate::Detached { by_other } => {
@@ -1320,6 +1343,7 @@ impl TerminalWindow {
             SessionUpdate::ControlKicked { outcome, .. } => {
                 self.control_kicked(host, &outcome, now)
             }
+            SessionUpdate::TabBroken { tab, result } => self.tab_broken(host, tab, result),
             // Plugin channels went to the plugin host before (in
             // `plugin_session_wake`); displayed events have no consumer in
             // the window yet.
@@ -1360,6 +1384,7 @@ impl TerminalWindow {
         s.rev = view.rev;
         s.laid_out = true;
         s.info.name.clone_from(&view.name);
+        super::auto::note_name(s, &view.name);
         s.facts = view.facts.iter().cloned().collect();
         let independent = s.independent;
         let waker = s.waker.clone();
@@ -1796,6 +1821,7 @@ impl TerminalWindow {
         };
         match id {
             "session_detach" => {
+                self.keep_session(super::auto::Kept::Detached);
                 self.detach_session();
                 host.close(None);
                 return Some(Ok(()));
@@ -1851,11 +1877,7 @@ impl TerminalWindow {
                 }
                 return Some(Ok(()));
             }
-            ("move_tab_to_new_window", _) => {
-                return Some(Err(ActionError::Unavailable(
-                    "a session window's tabs cannot move to another window",
-                )));
-            }
+            ("move_tab_to_new_window", _) => return Some(self.break_tab_out(host)),
             ("next_tab" | "previous_tab", _) => {
                 let n = self.model.len();
                 let active = self.model.active();
@@ -2091,13 +2113,13 @@ impl TerminalWindow {
 
 /// A link that never connected: it says why (spec 10.1's banner) and
 /// does nothing else.
-struct FailedLink {
+pub(super) struct FailedLink {
     info: SessionInfoView,
     told: std::sync::atomic::AtomicBool,
 }
 
 impl FailedLink {
-    fn new(request: &crate::instance::WindowRequest, why: String) -> Self {
+    pub(super) fn new(request: &crate::instance::WindowRequest, why: String) -> Self {
         let w = request.session.clone().unwrap_or_default();
         Self {
             info: SessionInfoView {

@@ -289,7 +289,7 @@ impl TerminalWindow {
         kept.window_panes(self.id, instance, panes);
     }
 
-    fn registry_snapshot(&self) -> WindowSnapshot {
+    pub(super) fn registry_snapshot(&self) -> WindowSnapshot {
         let (cols, rows) = self.available_cells();
         let kind = match self.session.as_ref().map(|s| &s.info) {
             Some(info) => {
@@ -302,6 +302,22 @@ impl TerminalWindow {
                     SnapshotKind::Remote {
                         host: host.clone(),
                         name,
+                    }
+                } else if self.session_auto() {
+                    // A session that is the window's own only: its name
+                    // to attach again, and the window to build again.
+                    match self.plain_snapshot() {
+                        SnapshotKind::Plain {
+                            name: window,
+                            layout,
+                            panes,
+                        } => SnapshotKind::DefaultSession {
+                            session: name,
+                            name: window,
+                            layout,
+                            panes,
+                        },
+                        other => other,
                     }
                 } else {
                     SnapshotKind::Session {
