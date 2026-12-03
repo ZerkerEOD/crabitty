@@ -36,6 +36,12 @@ toml_edit.workspace = true
 [target.'cfg(unix)'.dependencies]
 rustix = { workspace = true, features = ["fs", "process", "std"] }
 
+# macOS: the watcher needs a backend feature, since notify's default
+# (FSEvents) is off. kqueue: its crates (kqueue, mio) are already in the lock
+# file under notify; the FSEvents bindings are not.
+[target.'cfg(target_os = "macos")'.dependencies]
+notify = { workspace = true, features = ["macos_kqueue"] }
+
 [dev-dependencies]
 # Reads the generated JSON Schema in tests; already in the graph through
 # schemars.
