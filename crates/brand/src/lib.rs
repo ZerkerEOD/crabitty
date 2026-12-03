@@ -7,6 +7,16 @@
 /// Human-readable product name.
 pub const PRODUCT_NAME: &str = "Crabitty";
 
+/// The build's id: the variable `CRABITTY_BUILD_ID` when the build set it
+/// (distribution builds, which have no repository), else the source
+/// tree's commit (`git rev-parse --short=12 HEAD`, with `-dirty` when
+/// tracked files were changed), else `unknown` (`build.rs`). Printed by
+/// `--version` and `features`.
+pub const BUILD_ID: &str = env!("BRAND_BUILD_ID");
+
+/// The variable a build sets to give its own [`BUILD_ID`].
+pub const BUILD_ID_VARIABLE: &str = "CRABITTY_BUILD_ID";
+
 /// Name of the main executable (no extension).
 pub const BINARY_NAME: &str = "crabitty";
 

@@ -38,9 +38,15 @@ pub use layout::{EXIT_REFUSED, LAYOUT_WORD, layout_words, run_layout_command};
 /// This build's version, as the IPC hello carries it.
 pub const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
 
-/// `<product> <version>`.
+/// `<product> <version> (build <id>)`: the id is the build's commit, or
+/// what a distribution build set (`crabitty_brand::BUILD_ID`).
 pub fn version_line() -> String {
-    format!("{} {}", crabitty_brand::PRODUCT_NAME, APP_VERSION)
+    format!(
+        "{} {} (build {})",
+        crabitty_brand::PRODUCT_NAME,
+        APP_VERSION,
+        crabitty_brand::BUILD_ID
+    )
 }
 
 /// `instance.mode` from the startup cache, when the cache is valid for the
@@ -711,6 +717,22 @@ mod tests {
 
     fn os(w: &[&str]) -> Vec<std::ffi::OsString> {
         w.iter().map(std::ffi::OsString::from).collect()
+    }
+
+    #[test]
+    fn the_version_line_names_the_version_and_the_build() {
+        let v = version_line();
+        assert!(v.starts_with(&format!(
+            "{} {APP_VERSION} (build ",
+            crabitty_brand::PRODUCT_NAME
+        )));
+        assert!(v.ends_with(')'), "{v}");
+        let id = &v[v.find("(build ").unwrap() + 7..v.len() - 1];
+        assert_eq!(id, crabitty_brand::BUILD_ID);
+        assert!(
+            !id.is_empty() && id.chars().all(|c| c.is_ascii_graphic()),
+            "{id:?}"
+        );
     }
 
     #[test]
