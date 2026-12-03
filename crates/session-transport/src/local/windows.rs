@@ -20,7 +20,9 @@ use windows_sys::Win32::System::Threading::{
 };
 
 use super::{Halves, START_WAIT};
-use crate::{Autostart, Endpoint, PeerInfo, PeerKind, ShutdownHandle, Transport, TransportError};
+use crate::{
+    Autostart, Endpoint, PeerInfo, PeerKind, ShutdownHandle, Started, Transport, TransportError,
+};
 
 /// How long one connect waits while every pipe instance is busy.
 const BUSY_WAIT: Duration = Duration::from_secs(2);
@@ -169,6 +171,26 @@ pub(crate) fn connect(
         conn,
         peer: PeerInfo::admin(PeerKind::Local, pid, None),
     }))
+}
+
+/// `crate::start_local`: connects, spawning the daemon when it does not
+/// answer, and says how (no systemd here: always the detached spawn).
+pub(crate) fn start(
+    path: &Path,
+    session_binary: &Path,
+) -> Result<(Box<dyn Transport>, Started), TransportError> {
+    let (conn, how) = match try_connect(path) {
+        Err(TransportError::NotRunning) => (autostart(path, session_binary)?, Started::Detached),
+        r => (r?, Started::AlreadyRunning),
+    };
+    let pid = conn.server_pid();
+    Ok((
+        Box::new(PipeTransport {
+            conn,
+            peer: PeerInfo::admin(PeerKind::Local, pid, None),
+        }),
+        how,
+    ))
 }
 
 pub(crate) fn connect_halves(path: &Path, start: &Autostart) -> Result<Halves, TransportError> {
