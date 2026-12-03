@@ -249,8 +249,14 @@ impl TerminalWindow {
             ("new_window", ActionArg::Profile(p)) => {
                 host.request_new_window(WindowRequest {
                     // A persistent profile's window is a session window
-                    // (remote-sessions 10.2).
-                    session: crate::instance::persistent_session(&self.config, p.as_deref()),
+                    // (remote-sessions 10.2), and so is every new window
+                    // while new windows are kept running.
+                    session: crate::instance::window_birth(
+                        &self.config,
+                        &crate::instance::Birth::NewWindow {
+                            profile: p.as_deref(),
+                        },
+                    ),
                     profile: p,
                     working_directory: self
                         .inherited_cwd(self.config.tabs.working_directory, false),
@@ -779,9 +785,15 @@ impl TerminalWindow {
     ) -> Result<(), ActionError> {
         let (profile, config) = self.profile_config(profile.as_deref())?;
         // A tab of a persistent profile opens in a new session window: local
-        // and session tabs do not mix (remote-sessions 5.1, 10.2).
-        if let Some(session) = crate::instance::persistent_session(&self.config, profile.as_deref())
-        {
+        // and session tabs do not mix (remote-sessions 5.1, 10.2). While
+        // new windows are kept running a new tab is still a tab of this
+        // window.
+        if let Some(session) = crate::instance::window_birth(
+            &self.config,
+            &crate::instance::Birth::NewTabFromPlain {
+                profile: profile.as_deref(),
+            },
+        ) {
             host.request_window(WindowRequest {
                 profile,
                 session: Some(session),
@@ -885,7 +897,15 @@ impl TerminalWindow {
         if let Some(f) = self.spawner.as_mut() {
             return f(req);
         }
-        crate::instance::spawn_request(req, &self.injected, self.pane().waker().clone())
+        // A pane of an ordinary window carries the window's name; a
+        // session's never does (the daemon starts those).
+        let window = (!self.is_session()).then(|| self.window_name().to_owned());
+        crate::instance::spawn_request_in(
+            req,
+            &self.injected,
+            self.pane().waker().clone(),
+            window.as_deref(),
+        )
     }
 
     // ---------------------------------------------------------- splits
