@@ -1,5 +1,6 @@
-//! `secret` (internal): one Secret Service operation for the session
-//! daemon, which links no GIO (`docs/specs/remote-sessions.md` 3.2, 18.3).
+//! `secret` (internal): one Secret Service operation (on macOS, one
+//! Keychain operation) for the session daemon, which links no GIO
+//! (`docs/specs/remote-sessions.md` 3.2, 18.3).
 //!
 //! Reads one request in `crabitty_keychain::tool_wire`'s format from
 //! standard input (bounded: at most [`REQUEST_MAX`] bytes are read, more is
@@ -20,6 +21,11 @@
 //!   caps, or names a malformed entry.
 //! - A locked item is unlocked through the keyring's own prompt, as for
 //!   the GUI (the keychain crate waits for the user up to its limit).
+//! - On macOS the request is served from the login keychain with the
+//!   Keychain's questions turned off for this process: a keychain that is
+//!   locked, or an entry that asks to allow this program, is status 4
+//!   (locked) with a sentence, never a dialog nobody sees. `probe` is
+//!   status 0 when the login keychain exists and can be searched.
 //! - Nothing is logged: neither the value nor the entry's name reach
 //!   standard error. The value leaves only in the response of a `get`.
 //!
@@ -65,7 +71,8 @@ fn reply(status: SecretStatus, message: impl Into<String>) -> SecretResponse {
     }
 }
 
-#[cfg_attr(not(target_os = "linux"), allow(dead_code))] // the Secret Service is Linux-only
+// Used where the helper serves a store: the Secret Service, the Keychain.
+#[cfg_attr(not(any(target_os = "linux", target_os = "macos")), allow(dead_code))]
 fn from_error(e: &KeychainError) -> SecretResponse {
     match e {
         KeychainError::Unavailable(_) => reply(SecretStatus::Unavailable, e.to_string()),
@@ -79,7 +86,8 @@ fn from_error(e: &KeychainError) -> SecretResponse {
 }
 
 /// Serves one decoded request with `kc` (`probe` with `probe`).
-#[cfg_attr(not(target_os = "linux"), allow(dead_code))] // the Secret Service is Linux-only
+// Used where the helper serves a store: the Secret Service, the Keychain.
+#[cfg_attr(not(any(target_os = "linux", target_os = "macos")), allow(dead_code))]
 pub(crate) fn serve(
     kc: &dyn Keychain,
     probe: impl FnOnce() -> Result<(), KeychainError>,
@@ -246,16 +254,28 @@ mod platform {
     }
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(target_os = "macos")]
+mod platform {
+    use crabitty_keychain::macos::MacKeychain;
+    use crabitty_keychain::tool_wire::{SecretRequest, SecretResponse};
+
+    pub(super) fn serve(req: &SecretRequest) -> SecretResponse {
+        let kc = MacKeychain::new();
+        super::serve(&kc, || kc.probe(), req)
+    }
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
 mod platform {
     use crabitty_keychain::tool_wire::{SecretRequest, SecretResponse, SecretStatus};
 
-    /// The helper serves the Secret Service only; elsewhere the daemon
-    /// uses its platform's store directly (spec 18.3).
+    /// The helper serves the Secret Service and the macOS Keychain only;
+    /// elsewhere the daemon uses its platform's store directly (spec 18.3).
     pub(super) fn serve(_: &SecretRequest) -> SecretResponse {
         super::reply(
             SecretStatus::Unavailable,
-            "the secret helper serves the Secret Service, which this platform does not have",
+            "the secret helper serves the Secret Service and the macOS Keychain, which this \
+             platform does not have",
         )
     }
 }
