@@ -414,6 +414,7 @@ fn project_chain(name: &'static str, wayland: bool) {
         format!("the bar names the project's file: {text:?}"),
     );
     c.line(&run, "bar_gone", "true");
+    c.line(&run, "looked", "true");
     c.line(
         &run,
         "second_report",

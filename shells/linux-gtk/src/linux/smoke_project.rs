@@ -518,8 +518,10 @@ impl Run {
         // From inside the same project again: a look, and no bar.
         let below = std::env::var("SMOKE_BELOW").unwrap_or_default();
         report_folder(&shell, id, &below);
-        wait(limit, || settled(3)).await;
-        sleep(500).await;
+        // A look ends only once its answer was handled: the bar, had there
+        // been one, shows in the same turn of the main loop.
+        let looked = wait(limit, || settled(3)).await;
+        self.say("looked", looked);
         self.say(
             "second_report",
             format!(
