@@ -91,9 +91,12 @@ fn resolve(
     inside: Option<(SessionId, Option<PaneId>)>,
 ) -> Result<(SessionId, PaneId), CtlError> {
     let infos: Vec<_> = tree.iter().map(|s| s.info.clone()).collect();
-    let sid = match (&t.session, inside) {
-        (None, Some((sid, _))) => sid,
-        (session, _) => {
+    // An id alone names its pane or tab in whichever session has it.
+    let by_id = super::target::session_of_id(tree, t).transpose()?;
+    let sid = match (by_id, &t.session, inside) {
+        (Some(sid), _, _) => sid,
+        (None, None, Some((sid, _))) => sid,
+        (None, session, _) => {
             let sel = session.as_ref().map(|text| {
                 SessionSel::parse(text).unwrap_or_else(|| SessionSel::Prefix(text.clone()))
             });

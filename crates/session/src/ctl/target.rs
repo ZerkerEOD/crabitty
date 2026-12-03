@@ -15,11 +15,61 @@
 use crabitty_core::launch::control::{PaneSel, TabSel, Target};
 #[allow(unused_imports)] // for the commands that resolve a selector
 pub(crate) use crabitty_core::launch::{SessionSel, resolve_session};
-use crabitty_session_proto::ids::PaneId;
+use crabitty_session_proto::ids::{PaneId, SessionId};
 use crabitty_session_proto::layout::{LayoutDoc, Node};
+use crabitty_session_proto::overview::TreeSession;
 use crabitty_session_proto::text::sanitize;
 
 use super::control::CtlError;
+
+/// Whether `t` names a tab or a pane by its id alone (`@ID`, `@ID.PANE`,
+/// `%ID`), without a session: such an id is the service's own, so it names
+/// its tab or pane in whichever session has it.
+pub(crate) fn is_bare_id(t: &Target) -> bool {
+    t.session.is_none()
+        && matches!(
+            (t.tab, t.pane),
+            (Some(TabSel::Id(_)), _) | (None, Some(PaneSel::Id(_)))
+        )
+}
+
+/// The session that holds the tab or pane a bare id names
+/// ([`is_bare_id`]), among `sessions`: the sessions the service listed for
+/// this connection, so only ones the caller could have named. `None` when
+/// `t` is not a bare id; "not found" when no session has it. Every command
+/// that takes a target resolves a bare id here.
+pub(crate) fn session_of_id(
+    sessions: &[TreeSession],
+    t: &Target,
+) -> Option<Result<SessionId, CtlError>> {
+    if !is_bare_id(t) {
+        return None;
+    }
+    let has_tab = |s: &TreeSession, id: u64| s.tabs.iter().any(|x| x.tab.0 == id);
+    let has_pane = |s: &TreeSession, id: u64| {
+        s.tabs
+            .iter()
+            .flat_map(|x| x.panes.iter())
+            .chain(s.parked.iter())
+            .any(|p| p.pane.0 == id)
+    };
+    let (found, what) = match (t.tab, t.pane) {
+        (Some(TabSel::Id(id)), _) => (
+            sessions.iter().find(|s| has_tab(s, id)),
+            format!("no tab @{id}"),
+        ),
+        (_, Some(PaneSel::Id(id))) => (
+            sessions.iter().find(|s| has_pane(s, id)),
+            format!("no pane %{id}"),
+        ),
+        _ => return None,
+    };
+    Some(
+        found
+            .map(|s| s.info.id)
+            .ok_or_else(|| CtlError::NotFound(format!("{what} in any session"))),
+    )
+}
 
 /// Where a pane sits in a session's layout: its tab's position and id,
 /// its own position in the tab, and its id. Positions count from 1.
