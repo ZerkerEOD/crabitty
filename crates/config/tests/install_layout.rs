@@ -187,7 +187,11 @@ fn check_install(prefix: Option<&str>, tag: &str) {
             assert!(sized(size, scale).is_file(), "{size}{scale} px icon");
         }
     }
-    let unit_dir = if prefix.is_none() {
+    // systemd's user load path has <home>/.local/share/systemd/user and
+    // <prefix>/lib/systemd/user only for the system prefixes: a prefix
+    // that ends in /.local (this home's or, packaging, another's) puts the
+    // unit under share.
+    let unit_dir = if prefix.is_none_or(|p| p.ends_with("/.local")) {
         root.join("share/systemd/user")
     } else {
         root.join("lib/systemd/user")
@@ -237,4 +241,9 @@ fn a_per_user_install_finds_its_bundled_plugins() {
 #[test]
 fn a_packaged_install_finds_its_bundled_plugins() {
     check_install(Some("/usr"), "usr");
+}
+
+#[test]
+fn a_staged_install_into_another_homes_local_puts_the_unit_on_the_user_load_path() {
+    check_install(Some("/home/builder/.local"), "other-home");
 }
