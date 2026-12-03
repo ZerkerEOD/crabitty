@@ -3158,13 +3158,13 @@ impl Actor {
         prelude: Vec<u8>,
     ) -> Result<(), String> {
         let w = wire_pane(pane);
-        let cwd = launch.cwd.as_ref().map(PathBuf::from).or_else(|| {
-            let from = wire_pane(inherit?);
-            self.panes
-                .get(&from)
-                .and_then(|s| s.cwd.clone())
-                .or_else(|| self.h.panes().get(from)?.process_cwd())
-        });
+        // Without a folder of its own a new pane starts where the pane it
+        // inherits from is now (`Actor::pane_folder`).
+        let cwd = launch
+            .cwd
+            .as_ref()
+            .map(PathBuf::from)
+            .or_else(|| self.pane_folder(wire_pane(inherit?)));
         let cell_px = self.sessions.get(&sid).map_or((0, 0), |s| s.size.cell_px);
         let req = crate::panes::SpawnRequest {
             pane: w,

@@ -53,6 +53,8 @@ pub(super) struct Script {
     pub(super) breaks: Vec<TabId>,
     /// The link cannot ask for a tab to leave (an older daemon).
     pub(super) no_break: bool,
+    /// The folder the service tells for each pane (`folder_probe`).
+    pub(super) folders: std::collections::BTreeMap<PaneId, String>,
 }
 
 #[derive(Clone, Default)]
@@ -149,6 +151,17 @@ impl SessionLink for FakeLink {
                 s.breaks.push(tab);
             }
             !s.no_break
+        })
+    }
+    fn folder_probe(&self, pane: PaneId) -> crate::window_registry::FolderProbe {
+        let script = Arc::clone(&self.0);
+        crate::window_registry::FolderProbe::new(move || {
+            script
+                .lock()
+                .unwrap()
+                .folders
+                .get(&pane)
+                .map(std::path::PathBuf::from)
         })
     }
 }

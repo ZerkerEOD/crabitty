@@ -36,6 +36,9 @@ pub struct LinkStats {
     pub unknown_dropped: u64,
     /// Input dropped (read-only link, or while reconnecting).
     pub input_dropped: u64,
+    /// Requests sent for the folders of the session's panes (the window's
+    /// record).
+    pub folder_requests: u64,
     /// The first violation, for the log.
     pub first_violation: Option<String>,
 }

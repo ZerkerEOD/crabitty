@@ -167,8 +167,9 @@ impl Folders {
 }
 
 impl Actor {
-    /// The folder to save for a pane ([`saved_folder`]).
-    fn pane_folder(&self, pane: PaneId) -> Option<PathBuf> {
+    /// The folder to save for a pane ([`saved_folder`]); also the one the
+    /// tree with process facts tells and the one a new pane inherits.
+    pub(super) fn pane_folder(&self, pane: PaneId) -> Option<PathBuf> {
         let st = self.panes.get(&pane);
         // A program that ended has no folder, and its process id may be
         // another program's by now.

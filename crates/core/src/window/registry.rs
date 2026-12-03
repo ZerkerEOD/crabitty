@@ -30,7 +30,7 @@ use crate::kept_text::KeptPane;
 use crate::layout::PaneId;
 use crate::session_layout::IdentityIds;
 use crate::window_registry::{
-    Desktop, MAX_PIXELS, MAX_PLACE_BYTES, Mark, MonitorRecord, PaneSnapshot, Recorder,
+    Desktop, FolderProbe, MAX_PIXELS, MAX_PLACE_BYTES, Mark, MonitorRecord, PaneSnapshot, Recorder,
     SnapshotKind, WindowSnapshot, WindowState, WorkspaceRecord, place_name_ok,
 };
 
@@ -370,10 +370,19 @@ impl TerminalWindow {
                         crate::integration::validated_cwd_with(wd, &ours, false, &|_| true)
                     })
                     .and_then(|p| p.into_os_string().into_string().ok());
+                // A session's programs run in the service: the link reads
+                // their folders, and only from this machine's own service.
+                let probe = match &self.session {
+                    None => st.pane.folder_probe(),
+                    Some(s) if s.info.alias.is_none() && !s.info.tmux && !self.is_guest() => {
+                        s.link.folder_probe(id)
+                    }
+                    Some(_) => FolderProbe::none(),
+                };
                 Some(PaneSnapshot {
                     pane: id.0,
                     custom_program: st.pane.custom_program(),
-                    probe: st.pane.folder_probe(),
+                    probe,
                     reported,
                 })
             })

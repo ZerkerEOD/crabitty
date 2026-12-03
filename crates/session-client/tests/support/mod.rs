@@ -147,13 +147,18 @@ impl Drop for MemTransport {
 
 /// A transport and the fake daemon at its other end.
 pub fn pair() -> (Box<dyn Transport>, FakeDaemon) {
+    pair_as(PeerKind::Local)
+}
+
+/// [`pair`] whose transport says it reaches its daemon as `kind`.
+pub fn pair_as(kind: PeerKind) -> (Box<dyn Transport>, FakeDaemon) {
     let to_client = Arc::new(Pipe::default());
     let to_daemon = Arc::new(Pipe::default());
     let t = MemTransport {
         inbound: to_client.clone(),
         outbound: to_daemon.clone(),
         peer: PeerInfo {
-            kind: PeerKind::Local,
+            kind,
             admin: true,
             pid: None,
             uid: None,
@@ -589,7 +594,19 @@ pub fn attach_with(
     timing: Timing,
     setup: impl FnOnce(&mut Connection),
 ) -> (AttachedSession, FakeDaemon, Arc<TestWaker>) {
-    let (t, mut d) = pair();
+    attach_over(PeerKind::Local, features, doc, role, timing, setup)
+}
+
+/// [`attach_with`] over a transport that reaches its daemon as `kind`.
+pub fn attach_over(
+    kind: PeerKind,
+    features: u64,
+    doc: LayoutDoc,
+    role: Role,
+    timing: Timing,
+    setup: impl FnOnce(&mut Connection),
+) -> (AttachedSession, FakeDaemon, Arc<TestWaker>) {
+    let (t, mut d) = pair_as(kind);
     let h = std::thread::spawn(move || {
         d.accept_attach(features, doc);
         d

@@ -62,7 +62,8 @@ the open windows that are not sessions yet (see below), each with `"kind":"windo
 
 `crabitty ls --json --panes` adds each live session's panes under `positions`, with the
 positions and ids the targets below use, and `"service":{"automation":true}`. Each pane also
-says its program's process id (`pid`), its folder (`cwd`), the name of the program in its
+says its program's process id (`pid`), its folder (`cwd`: where its program is now, or where
+it started or last said it was when this system does not tell), the name of the program in its
 foreground now (`program`: the shell itself at its prompt), its `title`, its tab's own name
 (`tab_name`, `null` when the tab has none), whether its program
 ended (`exited`, with `exit_code` or `exit_signal`), whether it is kept on screen after that

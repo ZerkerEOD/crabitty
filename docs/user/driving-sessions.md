@@ -193,7 +193,7 @@ Each position:
 | `tab`, `pane` | integer | positions from 1 |
 | `tab_id`, `id` | integer | the `@ID` and `%ID` |
 | `pid` | integer or `null` | the process id of the pane's program; `null` once it ended, when unknown, and for another account's sessions |
-| `cwd` | string or `null` | the pane's folder as the service knows it |
+| `cwd` | string or `null` | the folder the pane's program is in now; where it started or last said it was when the system does not tell |
 | `program` | string or `null` | the name of the program in the pane's foreground now |
 | `title` | string | the title the pane's program set |
 | `tab_name` | string or `null` | the tab's own name (`new-tab --title`, or a rename in an attached client); `null` when the tab has none |
