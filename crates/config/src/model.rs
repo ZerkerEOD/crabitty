@@ -999,6 +999,21 @@ pub enum OnClose {
     Close,
 }
 
+/// `sessions.on_idle_close`: what closing a window does with a session that
+/// the window got only because new windows are kept running, when nothing
+/// runs in it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum OnIdleClose {
+    /// End the session, as closing an ordinary window ends its shells.
+    #[default]
+    End,
+    /// Keep the session running in the background.
+    Keep,
+    /// Ask: detach, close or cancel.
+    Ask,
+}
+
 /// `[sessions]`.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(default)]
@@ -1014,6 +1029,16 @@ pub struct Sessions {
     /// Where a window cannot be detached, as on Windows, closing it ends
     /// its programs. Closing a tab or a pane is not affected.
     pub on_close: OnClose,
+    /// What closing a window does with its session when nothing runs in
+    /// it and the window is a session only because new windows are kept
+    /// running ("Keep new windows running"). "end" ends the session, as
+    /// closing an ordinary window ends its shells; "keep" leaves it
+    /// running in the background; "ask" lets you choose. A session you
+    /// named, renamed, detached yourself or attached to by name, and a
+    /// session another window or program is attached to, is never ended
+    /// this way: closing the window only leaves it. When something runs,
+    /// on_close decides.
+    pub on_idle_close: OnIdleClose,
 }
 
 /// The default `tabs.title`.
