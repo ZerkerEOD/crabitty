@@ -349,11 +349,10 @@ fn a_program_that_drives_sessions_runs_as_it_did_with_tmux() {
         id(&made["tab"]),
         id(&made["pane"]),
     );
-    // The pane with its session: `capture`, `send` and `stream` look for a
-    // pane id given alone in the session used most recently only (see
-    // `a_pane_id_alone_names_its_pane_in_any_session` below), so a program
-    // that drives several sessions names the session too.
-    let pane = format!("${sid}:%{p}");
+    // The pane by its id alone, as tmux's `-t %ID`; `qualified` names its
+    // session too, which every command takes as well.
+    let pane = format!("%{p}");
+    let qualified = format!("${sid}:%{p}");
     root.wait_until("the program at its prompt", || {
         root.ctl(&["capture", "-t", &pane]).stdout.contains("READY")
     });
@@ -378,6 +377,8 @@ fn a_program_that_drives_sessions_runs_as_it_did_with_tmux() {
         (Some(false), Some(false))
     );
     assert!(pos["cols"].as_u64().unwrap() > 0 && pos["rows"].as_u64().unwrap() > 0);
+    // A tab without a name of its own.
+    assert!(pos["tab_name"].is_null(), "{pos}");
     let all = listing(&root);
     let untrusted: Vec<&str> = all["untrusted"]
         .as_array()
@@ -389,6 +390,7 @@ fn a_program_that_drives_sessions_runs_as_it_did_with_tmux() {
         "sessions[].positions[].cwd",
         "sessions[].positions[].program",
         "sessions[].positions[].title",
+        "sessions[].positions[].tab_name",
     ] {
         assert!(untrusted.contains(&path), "{untrusted:?}");
     }
@@ -492,6 +494,13 @@ fn a_program_that_drives_sessions_runs_as_it_did_with_tmux() {
             c["untrusted"]
         );
     }
+    // The same pane named with its session.
+    let q_capture = json(
+        &root,
+        CAPTURE,
+        &["capture", "-t", &qualified, "--json", "--styled"],
+    );
+    assert_eq!(id(&q_capture["pane"]), p);
     // `capture-pane -p -e` of the screen alone: no history.
     let c = json(
         &root,
@@ -508,6 +517,15 @@ fn a_program_that_drives_sessions_runs_as_it_did_with_tmux() {
     let sent = json(&root, SEND, &["send", "-t", &pane, "--json", "hello"]);
     assert_eq!((id(&sent["pane"]), sent["written"].as_u64()), (p, Some(5)));
     arrives(&root, &work, &mut seen, "68656c6c6f", "typed text");
+    let sent = json(&root, SEND, &["send", "-t", &qualified, "--json", "!"]);
+    assert_eq!(id(&sent["pane"]), p);
+    arrives(
+        &root,
+        &work,
+        &mut seen,
+        "21",
+        "typed text, the session named",
+    );
     json(
         &root,
         SEND_KEYS,
@@ -528,6 +546,18 @@ fn a_program_that_drives_sessions_runs_as_it_did_with_tmux() {
         &mut seen,
         "1b5b3230307e6f6e650a74776f1b5b3230317e",
         "a bracketed paste",
+    );
+    json(
+        &root,
+        SEND,
+        &["send", "-t", &qualified, "--json", "--paste", "--", "x"],
+    );
+    arrives(
+        &root,
+        &work,
+        &mut seen,
+        "1b5b3230307e781b5b3230317e",
+        "a paste, the session named",
     );
     // `send-keys NAME…` with tmux's key names.
     let keys = json(
@@ -564,6 +594,12 @@ fn a_program_that_drives_sessions_runs_as_it_did_with_tmux() {
         "0d031b5b411b0d7f091b5b5a",
         "the named keys without a keyboard protocol",
     );
+    json(
+        &root,
+        SEND_KEYS,
+        &["send", "-t", &qualified, "--json", "--key", "Tab"],
+    );
+    arrives(&root, &work, &mut seen, "09", "a key, the session named");
     // A key name tmux does not have is a usage error; nothing is typed.
     refused(&root, &["send", "-t", &pane, "--key", "Enterr"], 2, None);
 
@@ -592,6 +628,18 @@ fn a_program_that_drives_sessions_runs_as_it_did_with_tmux() {
     let (tab2, run_pane) = (id(&tab["tab"]), id(&tab["pane"]));
     let (_, pos) = find_pane(&root, run_pane).expect("the tab's pane is listed");
     assert_eq!((id(&pos["tab_id"]), pos["tab"].as_u64()), (tab2, Some(2)));
+    // `display-message -t %ID '#{window_name}'`: the tab's own name, so the
+    // program finds its tab again by the name it gave.
+    assert_eq!(pos["tab_name"], "run-1", "{pos}");
+    let by_name: Vec<u64> = listing(&root)["sessions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .flat_map(|s| s["positions"].as_array().cloned().unwrap_or_default())
+        .filter(|p| p["tab_name"] == "run-1")
+        .map(|p| id(&p["id"]))
+        .collect();
+    assert_eq!(by_name, [run_pane]);
     // A split, its program with keyboard modes of its own.
     let split = json(
         &root,
@@ -612,7 +660,7 @@ fn a_program_that_drives_sessions_runs_as_it_did_with_tmux() {
     );
     assert_eq!((id(&split["session"]), id(&split["tab"])), (sid, tab1));
     let q = id(&split["pane"]);
-    let split_pane = format!("${sid}:%{q}");
+    let split_pane = format!("%{q}");
     let (_, pos) = find_pane(&root, q).expect("the split's pane is listed");
     assert_eq!(id(&pos["tab_id"]), tab1);
     assert_eq!(pos["cwd"].as_str(), Some(work2_s.as_str()));
@@ -694,6 +742,18 @@ fn a_program_that_drives_sessions_runs_as_it_did_with_tmux() {
     );
     refused(
         &root,
+        &["send", "-t", &crossed, "--json", "--key", "Enter"],
+        3,
+        Some("not_found"),
+    );
+    refused(
+        &root,
+        &["stream", "--json", "-t", &crossed],
+        3,
+        Some("not_found"),
+    );
+    refused(
+        &root,
         &["kill", "-t", &crossed, "-y", "--json"],
         3,
         Some("not_found"),
@@ -704,6 +764,17 @@ fn a_program_that_drives_sessions_runs_as_it_did_with_tmux() {
         3,
         Some("not_found"),
     );
+    // An id that no session has: not found, for every command.
+    for args in [
+        &["capture", "-t", "%999999", "--json"][..],
+        &["capture", "-t", "@999999", "--json"],
+        &["send", "-t", "%999999", "--json", "x"],
+        &["send", "-t", "%999999", "--json", "--key", "Enter"],
+        &["stream", "--json", "-t", "%999999"],
+        &["kill", "-t", "%999999", "-y", "--json"],
+    ] {
+        refused(&root, args, 3, Some("not_found"));
+    }
     assert_eq!(logged(&work), seen, "nothing was typed into the pane");
     // Inside a session pane, as a program run in a tmux pane opens a window
     // there: `new-tab` without a target adds to the session it runs in.
@@ -721,6 +792,8 @@ fn a_program_that_drives_sessions_runs_as_it_did_with_tmux() {
     let made_inside = validate_json(NEW_TAB, &std::fs::read_to_string(&inside).unwrap());
     assert_eq!(id(&made_inside["session"]), other_id);
 
+    // `agent-1` is no longer the session used most recently: what follows
+    // finds its panes by their ids alone.
     // ---- `display-message -p -t =NAME '#{session_attached}'`: nobody is
     // attached, and programs that read or follow the session are not
     // counted, while a stream and a watch run.
@@ -876,7 +949,7 @@ fn after_a_restart_sessions_are_dormant_until_brought_back_or_forgotten() {
     needs_tools!();
     let mut root = Root::new("");
     root.start_daemon();
-    json(
+    let keep = json(
         &root,
         NEW,
         &["new", "-d", "--json", "-s", "keep", "--on-exit", "hold"],
@@ -894,7 +967,11 @@ fn after_a_restart_sessions_are_dormant_until_brought_back_or_forgotten() {
     // Brought back with a fresh shell, its hold on exit kept.
     let r = root.ctl(&["resurrect", "-t", "=keep"]);
     assert_eq!(r.code, 0, "{r}");
-    assert!(live(&root, "keep").is_some(), "live again");
+    // It keeps its id, and its tab and pane keep theirs.
+    let s = live(&root, "keep").expect("live again");
+    assert_eq!(s["id"], keep["session"]["id"], "{s}");
+    let (_, pos) = find_pane(&root, id(&keep["pane"])).expect("the same pane id");
+    assert_eq!(pos["tab_id"], keep["tab"]);
     let r = root.ctl(&["send", "-t", "=keep", "--enter", "exit 5"]);
     assert_eq!(r.code, 0, "{r}");
     root.wait_until("the held shell", || {
@@ -922,23 +999,50 @@ fn after_a_restart_sessions_are_dormant_until_brought_back_or_forgotten() {
 }
 
 /// A tmux pane id names its pane on the whole server, and a program that
-/// drives sessions keeps only that id. `kill` and `split` find a `%ID`
-/// given alone in whichever session has it; `capture`, `send` and
-/// `stream` look for it only in the session used most recently and answer
-/// "not found" for a pane of any other session. Ignored until they find it
-/// as `kill` does: it fails today.
+/// drives sessions keeps only that id: every command finds a `%ID` or an
+/// `@ID` given alone in whichever session has it, not only in the session
+/// used most recently; with its session named it works the same.
 #[test]
-#[ignore = "capture, send and stream look for a pane id given alone only in the session used most recently"]
 fn a_pane_id_alone_names_its_pane_in_any_session() {
     needs_tools!();
     let mut root = Root::new("");
     root.start_daemon();
     let first = json(&root, NEW, &["new", "-d", "--json", "-s", "first"]);
+    let sid = id(&first["session"]["id"]);
+    // The newer session is the default one.
     json(&root, NEW, &["new", "-d", "--json", "-s", "second"]);
-    let pane = format!("%{}", id(&first["pane"]));
-    json(&root, CAPTURE, &["capture", "-t", &pane, "--json"]);
-    json(&root, SEND, &["send", "-t", &pane, "--json", "true"]);
-    let stream = Stream::start(&root, &["-t", &pane]);
-    let v = stream.until("a frame of the first session's pane", |_| true);
-    assert_eq!(v["kind"], "screen", "{v}");
+    let p = id(&first["pane"]);
+    let tab = id(&first["tab"]);
+    for target in [format!("%{p}"), format!("${sid}:%{p}"), format!("@{tab}")] {
+        let c = json(&root, CAPTURE, &["capture", "-t", &target, "--json"]);
+        assert_eq!(id(&c["pane"]), p, "{target}");
+        let w = json(&root, SEND, &["send", "-t", &target, "--json", "true"]);
+        assert_eq!(id(&w["pane"]), p, "{target}");
+        let k = json(
+            &root,
+            SEND_KEYS,
+            &["send", "-t", &target, "--json", "--key", "Enter"],
+        );
+        assert_eq!(id(&k["pane"]), p, "{target}");
+        let stream = Stream::start(&root, &["-t", &target]);
+        let v = stream.until("a frame of the first session's pane", |_| true);
+        assert_eq!(
+            (
+                v["kind"].as_str(),
+                v["pane"].as_u64(),
+                v["session"].as_u64()
+            ),
+            (Some("screen"), Some(p), Some(sid)),
+            "{target}"
+        );
+    }
+    let r = root.ctl(&[
+        "wait",
+        "-t",
+        &format!("%{p}"),
+        "--prompt",
+        "--timeout",
+        "1s",
+    ]);
+    assert_ne!(r.code, 3, "wait finds the pane: {r}");
 }
