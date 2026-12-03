@@ -37,6 +37,11 @@ pub use groups::{
     NOT_AVAILABLE as GROUPS_NOT_AVAILABLE, leads_session, session_groups, terminate_groups,
 };
 
+// Who is at the other end of a Unix socket (peer credentials): the one
+// function every endpoint of the workspace asks.
+#[cfg(unix)]
+pub use sys::peer::{PeerCred, peer_cred};
+
 /// Grid size plus pixel size, as `TIOCSWINSZ` and `ResizePseudoConsole`
 /// take it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]

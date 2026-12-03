@@ -624,8 +624,7 @@ pub fn recv_fds(sock: &UnixStream, buf: &mut [u8], fds: &mut Vec<OwnedFd>) -> io
 
 /// Apple targets have neither `MSG_NOSIGNAL` nor `MSG_CMSG_CLOEXEC`, and
 /// nothing hands panes over there (the iOS library only type-checks this
-/// crate, mobile spec 19.5): the call reports "unsupported", as
-/// [`peer_cred`] does off Linux.
+/// crate, mobile spec 19.5): the call reports "unsupported".
 #[cfg(target_vendor = "apple")]
 pub fn send_fds(sock: &UnixStream, bytes: &[u8], fds: &[BorrowedFd<'_>]) -> io::Result<()> {
     let _ = (sock, bytes, fds, MAX_FDS);
@@ -645,32 +644,9 @@ pub fn recv_fds(sock: &UnixStream, buf: &mut [u8], fds: &mut Vec<OwnedFd>) -> io
     ))
 }
 
-/// The peer credentials of a Unix socket (`SO_PEERCRED`). For a
-/// `socketpair` both ends report the process that created the pair.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct PeerCred {
-    /// Process id.
-    pub pid: u32,
-    /// Effective uid.
-    pub uid: u32,
-}
-
-/// [`PeerCred`] of `sock`.
-pub fn peer_cred(sock: &UnixStream) -> io::Result<PeerCred> {
-    #[cfg(any(target_os = "linux", target_os = "android"))]
-    {
-        let c = rustix::net::sockopt::socket_peercred(sock)?;
-        Ok(PeerCred {
-            pid: c.pid.as_raw_nonzero().get().unsigned_abs(),
-            uid: c.uid.as_raw(),
-        })
-    }
-    #[cfg(not(any(target_os = "linux", target_os = "android")))]
-    {
-        let _ = sock;
-        Err(io::Error::new(io::ErrorKind::Unsupported, "no SO_PEERCRED"))
-    }
-}
+/// The peer credentials of a Unix socket, from the one function every
+/// endpoint uses (`sys/peer.rs`): `SO_PEERCRED` on Linux.
+pub use super::peer::{PeerCred, peer_cred};
 
 // ------------------------------------------------- the new daemon's channel
 
