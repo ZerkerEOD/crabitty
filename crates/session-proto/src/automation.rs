@@ -506,10 +506,12 @@ pub enum ScreenEnd {
         /// How, when known.
         exit: Option<ExitDoc>,
     },
-    /// The pane, its tab or its session was closed.
+    /// The pane or its tab was closed.
     Closed,
     /// The connection may no longer read the pane.
     Forbidden,
+    /// The pane's session ended (it was closed, or its last pane went).
+    SessionEnded,
 }
 
 #[cfg(test)]
