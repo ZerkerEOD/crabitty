@@ -31,6 +31,10 @@ use std::path::PathBuf;
 
 mod sys;
 
+// The process groups of a pane's terminal session (a close with a grace).
+mod groups;
+pub use groups::{NOT_AVAILABLE as GROUPS_NOT_AVAILABLE, session_groups, terminate_groups};
+
 /// Grid size plus pixel size, as `TIOCSWINSZ` and `ResizePseudoConsole`
 /// take it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
