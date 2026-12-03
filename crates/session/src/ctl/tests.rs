@@ -383,7 +383,7 @@ fn ls_users_is_roots_and_names_every_account_from_its_uid() {
         j.contains(r#""users":[{"user":"root","uid":0,"state":"answered""#),
         "{j}"
     );
-    assert!(j.contains(r#"{"user":"#1003","uid":1003,"state":"failed","sessions":[]}"#));
+    assert!(j.contains(r##"{"user":"#1003","uid":1003,"state":"failed","sessions":[]}"##));
     assert_eq!(
         run::ls_users(&f, false, NOW, false, &others, &name_of)
             .err()

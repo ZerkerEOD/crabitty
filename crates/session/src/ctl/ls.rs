@@ -111,13 +111,13 @@ fn sessions_json(
             o.push(',');
         }
         let _ = write!(o, "{{\"id\":{},\"name\":", s.id.0);
-        json_string(&mut o, &sanitize(&s.name, NAME_MAX + 5));
+        json_string(o, &sanitize(&s.name, NAME_MAX + 5));
         let _ = write!(
             o,
             ",\"tabs\":{},\"panes\":{},\"cols\":{},\"rows\":{},\"policy\":",
             s.tabs, s.panes, s.cols, s.rows
         );
-        json_string(&mut o, &s.policy.to_string());
+        json_string(o, &s.policy.to_string());
         let _ = write!(
             o,
             ",\"clients\":{},\"created_ms\":{},\"last_attached_ms\":",
@@ -609,7 +609,10 @@ mod tests {
             j.contains(r#"{"user":"dana[2J","uid":1001,"state":"older","sessions":[]}"#),
             "{j}"
         );
-        assert!(j.contains(r#"{"user":"#1002","uid":1002,"state":"failed","sessions":[]}"#), "{j}");
+        assert!(
+            j.contains(r##"{"user":"#1002","uid":1002,"state":"failed","sessions":[]}"##),
+            "{j}"
+        );
         assert!(
             j.contains(r#"{"user":"kim","uid":1003,"state":"answered","sessions":[]}"#),
             "{j}"

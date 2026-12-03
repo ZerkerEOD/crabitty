@@ -220,7 +220,7 @@ pub fn runtime_uids() -> Vec<u32> {
 
 /// How one socket is reached (`session_transport::share::connect_account`,
 /// or a test's stand-in).
-pub type ConnectAccount = dyn Fn(&Path, u32) -> Result<Box<dyn Transport>, TransportError>;
+pub type ConnectAccount<'a> = dyn Fn(&Path, u32) -> Result<Box<dyn Transport>, TransportError> + 'a;
 
 /// Reaches the account `uid` through the first of `paths` that passes
 /// `connect`. Nothing there at all is [`TransportError::NotRunning`];
@@ -231,7 +231,7 @@ pub type ConnectAccount = dyn Fn(&Path, u32) -> Result<Box<dyn Transport>, Trans
 pub fn reach_with(
     uid: u32,
     paths: &[PathBuf],
-    connect: &ConnectAccount,
+    connect: &ConnectAccount<'_>,
 ) -> Result<Box<dyn Transport>, TransportError> {
     let mut why = TransportError::NotRunning;
     for p in paths {
