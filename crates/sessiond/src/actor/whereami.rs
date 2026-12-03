@@ -38,8 +38,9 @@ impl Actor {
     /// accepted (`SO_PEERCRED`); the request carries none, so a client
     /// cannot name another process. A peer that came in through the stdio
     /// bridge, TLS or the broker is not a process of this machine's tree
-    /// as far as the daemon can tell, and a platform without `/proc` gives
-    /// no parent to read: both get no pane.
+    /// as far as the daemon can tell, and a platform with neither `/proc`
+    /// nor a process table this build reads (macOS's) gives no parent to
+    /// read: both get no pane.
     ///
     /// The walk runs on the actor's thread because it is cheap and
     /// bounded: one pass up the parent chain, at most

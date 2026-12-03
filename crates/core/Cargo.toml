@@ -80,9 +80,10 @@ zeroize = "1.9.1"
 rustix = { workspace = true, features = ["std", "time", "param", "fs", "process"] }
 
 # macOS has no `/proc` and no `/etc/hostname`: the host name comes from
-# `uname` (already in the graph through the pty crate).
+# `uname` (already in the graph through the pty crate), and this process's
+# uid from `geteuid` (`process`).
 [target.'cfg(target_os = "macos")'.dependencies]
-rustix = { workspace = true, features = ["std", "system"] }
+rustix = { workspace = true, features = ["std", "system", "process"] }
 
 [dev-dependencies]
 # The generated test fonts for window and end-to-end tests (spec 13.2).

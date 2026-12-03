@@ -109,7 +109,8 @@ pub trait PaneSource: Send + Sync {
     /// [`process_id`](Self::process_id): on Linux the terminal's
     /// foreground process group (`tpgid` in `/proc/<pid>/stat`, which is
     /// what `tcgetpgrp` on the master returns) differs from the shell's
-    /// process group. On Windows the shell has a descendant process (a
+    /// process group; macOS reads the same two numbers from its process
+    /// table. On Windows the shell has a descendant process (a
     /// Toolhelp snapshot, `crabitty_pty::has_child_processes`). Elsewhere:
     /// `None`.
     fn program_running(&self) -> Option<bool> {
@@ -117,17 +118,44 @@ pub trait PaneSource: Send + Sync {
     }
 
     /// The working directory of the pane's own program (Linux
-    /// `/proc/<pid>/cwd`; our child only), for new tabs and splits when
+    /// `/proc/<pid>/cwd`, macOS `proc_pidinfo`; our child only), for new
+    /// tabs and splits when
     /// the shell sent no usable OSC 7 (spec section 3.6).
     fn process_cwd(&self) -> Option<std::path::PathBuf> {
         self.process_id().and_then(proc_info::cwd)
     }
 }
 
-/// Facts about our own child process, read without `unsafe` through the
-/// Linux proc file system.
+/// Facts about our own child process, read without `unsafe`: through the
+/// proc file system on Linux, through the pty crate's
+/// [`crabitty_pty::process`] on macOS (not run on a Mac yet).
 pub(crate) mod proc_info {
     use std::path::PathBuf;
+
+    /// What the system says of `pid` (macOS); `None` when it says nothing.
+    #[cfg(target_os = "macos")]
+    fn facts(pid: u32) -> Option<crabitty_pty::process::Facts> {
+        crabitty_pty::process::facts(pid).ok().flatten()
+    }
+
+    /// A command line for showing: empty arguments dropped, at most 32
+    /// arguments of at most 256 bytes, lossy UTF-8 without control
+    /// characters; `None` when no argument is left.
+    #[cfg_attr(not(any(target_os = "linux", target_os = "macos")), allow(dead_code))]
+    pub fn shown_argv<'a>(args: impl IntoIterator<Item = &'a [u8]>) -> Option<Vec<String>> {
+        let argv: Vec<String> = args
+            .into_iter()
+            .filter(|a| !a.is_empty())
+            .take(32)
+            .map(|a| {
+                String::from_utf8_lossy(&a[..a.len().min(256)])
+                    .chars()
+                    .filter(|c| !c.is_control())
+                    .collect()
+            })
+            .collect();
+        (!argv.is_empty()).then_some(argv)
+    }
 
     /// `Some(true)` when the terminal's foreground process group is not
     /// the process's own group.
@@ -155,7 +183,16 @@ pub(crate) mod proc_info {
         crabitty_pty::has_child_processes(pid)
     }
 
-    #[cfg(not(any(target_os = "linux", windows)))]
+    /// macOS: the terminal's foreground process group (`e_tpgid`, the
+    /// same number `tcgetpgrp` on the terminal gives) is not the
+    /// process's own group.
+    #[cfg(target_os = "macos")]
+    pub fn program_running(pid: u32) -> Option<bool> {
+        let f = facts(pid)?;
+        Some(f.tpgid.is_some_and(|t| t != f.pgid))
+    }
+
+    #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
     pub fn program_running(_pid: u32) -> Option<bool> {
         None
     }
@@ -179,7 +216,18 @@ pub(crate) mod proc_info {
         (!name.is_empty()).then_some(name)
     }
 
-    #[cfg(not(target_os = "linux"))]
+    /// macOS: the process table's name of the foreground group's leader
+    /// (`pbi_name`, at most 32 bytes, else `pbi_comm`, at most 15).
+    #[cfg(target_os = "macos")]
+    pub fn foreground_name(pid: u32) -> Option<String> {
+        let f = facts(pid)?;
+        match f.tpgid {
+            Some(leader) if leader != pid => facts(leader)?.name,
+            _ => f.name,
+        }
+    }
+
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     pub fn foreground_name(_pid: u32) -> Option<String> {
         None
     }
@@ -194,21 +242,19 @@ pub(crate) mod proc_info {
         let tpgid: i64 = rest.split_whitespace().nth(5)?.parse().ok()?;
         let leader = if tpgid > 0 { tpgid } else { i64::from(pid) };
         let raw = std::fs::read(format!("/proc/{leader}/cmdline")).ok()?;
-        let argv: Vec<String> = raw
-            .split(|&b| b == 0)
-            .filter(|a| !a.is_empty())
-            .take(32)
-            .map(|a| {
-                String::from_utf8_lossy(&a[..a.len().min(256)])
-                    .chars()
-                    .filter(|c| !c.is_control())
-                    .collect()
-            })
-            .collect();
-        (!argv.is_empty()).then_some(argv)
+        shown_argv(raw.split(|&b| b == 0))
     }
 
-    #[cfg(not(target_os = "linux"))]
+    /// macOS: the arguments (`sysctl` `KERN_PROCARGS2`) of the foreground
+    /// group's leader, shaped as on Linux.
+    #[cfg(target_os = "macos")]
+    pub fn foreground_argv(pid: u32) -> Option<Vec<String>> {
+        let leader = facts(pid)?.tpgid.unwrap_or(pid);
+        let raw = crabitty_pty::process::command_line(leader)?;
+        shown_argv(raw.iter().map(Vec::as_slice))
+    }
+
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     pub fn foreground_argv(_pid: u32) -> Option<Vec<String>> {
         None
     }
@@ -229,7 +275,17 @@ pub(crate) mod proc_info {
         foreground_argv(pid)
     }
 
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(target_os = "macos")]
+    pub fn foreground_command(pid: u32) -> Option<Vec<String>> {
+        let f = facts(pid)?;
+        let tpgid = f.tpgid?;
+        if tpgid == f.pgid || tpgid == pid {
+            return None;
+        }
+        foreground_argv(pid)
+    }
+
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     pub fn foreground_command(_pid: u32) -> Option<Vec<String>> {
         None
     }
@@ -239,9 +295,90 @@ pub(crate) mod proc_info {
         std::fs::read_link(format!("/proc/{pid}/cwd")).ok()
     }
 
-    #[cfg(not(target_os = "linux"))]
+    /// macOS: `proc_pidinfo` with `PROC_PIDVNODEPATHINFO` (this account's
+    /// processes only).
+    #[cfg(target_os = "macos")]
+    pub fn cwd(pid: u32) -> Option<PathBuf> {
+        crabitty_pty::process::current_folder(pid)
+    }
+
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     pub fn cwd(_pid: u32) -> Option<PathBuf> {
         None
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn command_lines_are_shaped_for_showing() {
+            let raw = b"vim\0\0a\x1b[2Jb\0";
+            assert_eq!(
+                shown_argv(raw.split(|&b| b == 0)),
+                Some(vec!["vim".to_owned(), "a[2Jb".to_owned()])
+            );
+            assert_eq!(shown_argv([&b""[..], b""]), None);
+            let long = vec![b'x'; 300];
+            let many: Vec<&[u8]> = std::iter::repeat_n(&long[..], 40).collect();
+            let shown = shown_argv(many).unwrap();
+            assert_eq!(shown.len(), 32);
+            assert!(shown.iter().all(|a| a.len() == 256));
+        }
+
+        /// The facts of a real program on a real pseudoterminal, written to
+        /// run unchanged on Linux (`/proc`) and macOS (the process table):
+        /// a shell with job control runs `sleep` in the foreground, in a
+        /// folder of the test's own.
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        #[test]
+        fn a_foreground_program_its_command_line_and_its_folder_are_seen() {
+            use std::time::{Duration, Instant};
+            let dir = std::env::temp_dir().join(format!("proc-info-{}", std::process::id()));
+            std::fs::create_dir_all(&dir).unwrap();
+            // macOS's temporary folder is reached through a link
+            // (`/var` is `/private/var`); the system names the real one.
+            let dir = std::fs::canonicalize(&dir).unwrap();
+            let pty = crabitty_pty::spawn(&crabitty_pty::SpawnOptions {
+                command: crabitty_pty::Command {
+                    program: "/bin/sh".into(),
+                    args: vec!["-c".into(), "set -m; sleep 31; exit 0".into()],
+                    cwd: Some(dir.clone()),
+                    inherit_env: true,
+                    ..crabitty_pty::Command::default()
+                },
+                size: crabitty_pty::WinSize {
+                    cols: 80,
+                    rows: 24,
+                    ..crabitty_pty::WinSize::default()
+                },
+                ..crabitty_pty::SpawnOptions::default()
+            })
+            .unwrap();
+            let shell = pty.child.id();
+            assert_eq!(cwd(shell), Some(dir.clone()));
+            let end = Instant::now() + Duration::from_secs(10);
+            while program_running(shell) != Some(true) {
+                assert!(Instant::now() < end, "sleep never came to the foreground");
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            assert_eq!(foreground_name(shell).as_deref(), Some("sleep"));
+            assert_eq!(
+                foreground_command(shell),
+                Some(vec!["sleep".to_owned(), "31".to_owned()])
+            );
+            assert_eq!(foreground_argv(shell), foreground_command(shell));
+            // No such process: nothing is claimed.
+            let nobody = i32::MAX.unsigned_abs() - 7;
+            assert_eq!(program_running(nobody), None);
+            assert_eq!(foreground_name(nobody), None);
+            assert_eq!(foreground_argv(nobody), None);
+            assert_eq!(foreground_command(nobody), None);
+            assert_eq!(cwd(nobody), None);
+            pty.control.terminate();
+            drop(pty);
+            let _ = std::fs::remove_dir_all(&dir);
+        }
     }
 }
 
@@ -1303,7 +1440,8 @@ impl Pane {
     /// The command name of the program in the terminal's foreground (the
     /// leader of its foreground process group; the pane's own program when
     /// nothing else runs). `None` where the system does not tell it (no
-    /// process id, or not Linux). The program chose it: untrusted.
+    /// process id, or neither Linux nor macOS). The program chose it:
+    /// untrusted.
     pub fn foreground_name(&self) -> Option<String> {
         proc_info::foreground_name(self.process_id()?)
     }

@@ -103,8 +103,20 @@ pub fn parent_of(pid: u32) -> Option<u32> {
     fields.next()?.parse().ok().filter(|p| *p != 0)
 }
 
+/// The parent of process `pid`, from the process table (macOS; not run
+/// on a Mac yet).
+#[cfg(target_os = "macos")]
+#[must_use]
+pub fn parent_of(pid: u32) -> Option<u32> {
+    crabitty_pty::process::facts(pid)
+        .ok()
+        .flatten()
+        .map(|f| f.ppid)
+        .filter(|p| *p != 0)
+}
+
 /// The parent of process `pid`: not known on this system.
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
 #[must_use]
 pub fn parent_of(_pid: u32) -> Option<u32> {
     None

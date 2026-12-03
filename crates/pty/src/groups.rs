@@ -12,7 +12,12 @@
 //! live session or group still carries.
 //!
 //! Linux reads the groups from `/proc/<pid>/stat` (fields 5 and 6, after the
-//! command name in parentheses). Elsewhere both calls fail with
+//! command name in parentheses). macOS has no `/proc`: it lists every
+//! process ([`crate::process::all_pids`]), asks each one's session
+//! (`getsid`) and, for those in the session, the group and whether it
+//! ended ([`crate::process::facts`]); that code has not run on a Mac yet.
+//! A process the system will not answer about is left out, so on any doubt
+//! nothing is signalled. Elsewhere the calls fail with
 //! [`std::io::ErrorKind::Unsupported`] and say so.
 
 use std::io;
@@ -27,8 +32,8 @@ pub const NOT_AVAILABLE: &str = "ending what is left of a pane after a grace is 
 /// count. Never the group of the calling process.
 ///
 /// # Errors
-/// `/proc` cannot be read, or the system has no such list
-/// ([`io::ErrorKind::Unsupported`], [`NOT_AVAILABLE`]).
+/// The process table (`/proc` on Linux) cannot be read, or the system has
+/// no such list ([`io::ErrorKind::Unsupported`], [`NOT_AVAILABLE`]).
 pub fn session_groups(session: u32) -> io::Result<Vec<u32>> {
     imp::session_groups(session)
 }
@@ -146,7 +151,77 @@ mod imp {
     }
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(target_os = "macos")]
+mod imp {
+    use std::io;
+
+    use rustix::process::{Pid, Signal};
+
+    use crate::process;
+
+    pub(super) fn session_groups(session: u32) -> io::Result<Vec<u32>> {
+        let own = rustix::process::getpgrp()
+            .as_raw_nonzero()
+            .get()
+            .unsigned_abs();
+        let mut entries = Vec::new();
+        for pid in process::all_pids()? {
+            if pid <= 1 {
+                continue;
+            }
+            // A process may end between the listing and the questions, and
+            // one the system will not answer about is left out: it is never
+            // signalled.
+            if !matches!(process::session_of(pid), Ok(Some(s)) if s == session) {
+                continue;
+            }
+            let Ok(Some(facts)) = process::facts(pid) else {
+                continue;
+            };
+            // The session and the group are two questions here (Linux reads
+            // both from one line): a process that left the session between
+            // them (`setsid`) now leads a group of its own outside it, which
+            // must not be taken for one of this session's.
+            if !matches!(process::session_of(pid), Ok(Some(s)) if s == session) {
+                continue;
+            }
+            entries.push((facts.pgid, session, facts.ended));
+        }
+        Ok(process::select_groups(entries, session, own))
+    }
+
+    pub(super) fn leads_session(pid: u32) -> io::Result<bool> {
+        if pid <= 1 {
+            return Ok(false);
+        }
+        if process::session_of(pid)? != Some(pid) {
+            return Ok(false);
+        }
+        Ok(process::facts(pid)?.is_some_and(|f| !f.ended))
+    }
+
+    pub(super) fn terminate_groups(session: u32) -> io::Result<usize> {
+        if session <= 1 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "not a pane's terminal session",
+            ));
+        }
+        let mut n = 0;
+        for g in session_groups(session)? {
+            let Some(pid) = i32::try_from(g).ok().and_then(Pid::from_raw) else {
+                continue;
+            };
+            // A group that ended a moment ago is no failure.
+            if rustix::process::kill_process_group(pid, Signal::KILL).is_ok() {
+                n += 1;
+            }
+        }
+        Ok(n)
+    }
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
 mod imp {
     use std::io;
 
@@ -237,5 +312,72 @@ mod tests {
             assert!(Instant::now() < end, "the background job outlived the end");
             std::thread::sleep(Duration::from_millis(20));
         }
+    }
+
+    /// The same through a pane's own pseudoterminal, whose program leads a
+    /// terminal session of its own: written to run unchanged on Linux and
+    /// macOS (which has no `setsid` program). The background job is a
+    /// member of the leader's group, so ending the one group ends both.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn a_pane_session_and_its_background_job_are_ended_and_nothing_else() {
+        use std::time::{Duration, Instant};
+        let dir = std::env::temp_dir().join(format!("pty-groups-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut pty = crate::spawn(&crate::SpawnOptions {
+            command: crate::Command {
+                program: "/bin/sh".into(),
+                args: vec![
+                    "-c".into(),
+                    "sleep 30 & echo $! > job.tmp && mv job.tmp job; exec sleep 30".into(),
+                ],
+                cwd: Some(dir.clone()),
+                inherit_env: true,
+                ..crate::Command::default()
+            },
+            size: crate::WinSize {
+                cols: 80,
+                rows: 24,
+                ..crate::WinSize::default()
+            },
+            ..crate::SpawnOptions::default()
+        })
+        .unwrap();
+        let session = pty.child.id();
+        let end = Instant::now() + Duration::from_secs(10);
+        let job: u32 = loop {
+            if let Ok(s) = std::fs::read_to_string(dir.join("job")) {
+                break s.trim().parse().unwrap();
+            }
+            assert!(Instant::now() < end, "the background job never started");
+            std::thread::sleep(Duration::from_millis(20));
+        };
+        let alive = |pid: u32| {
+            rustix::process::test_kill_process(
+                rustix::process::Pid::from_raw(i32::try_from(pid).unwrap()).unwrap(),
+            )
+            .is_ok()
+        };
+        assert!(alive(job));
+        assert!(leads_session(session).unwrap());
+        assert!(!leads_session(job).unwrap(), "a job leads no session");
+        assert_eq!(session_groups(session).unwrap(), [session]);
+        // The test's own session is never this one, and never lists the
+        // test's own group.
+        let own = |id: rustix::process::Pid| id.as_raw_nonzero().get().unsigned_abs();
+        let ours = session_groups(own(rustix::process::getsid(None).unwrap())).unwrap();
+        assert!(!ours.contains(&own(rustix::process::getpgrp())), "{ours:?}");
+        assert!(!ours.contains(&session), "{ours:?}");
+        assert_eq!(terminate_groups(session).unwrap(), 1);
+        assert_eq!(pty.child.wait().unwrap().signal, Some(9));
+        assert!(!leads_session(session).unwrap());
+        // (Not `alive(job)`: a killed job waits for whoever adopts it to
+        // reap it, which a container's first process may never do.)
+        while !session_groups(session).unwrap().is_empty() {
+            assert!(Instant::now() < end, "the background job outlived the end");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        drop(pty);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

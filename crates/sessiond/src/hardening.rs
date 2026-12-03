@@ -115,28 +115,46 @@ pub fn quiet_standard_streams() {
     }
 }
 
-/// Descriptors above 2 this process holds (Linux: `/proc/self/fd`; the
-/// listing's own descriptor is left out). Elsewhere: none known.
+/// Descriptors above 2 this process holds (Linux: `/proc/self/fd`; macOS:
+/// `/dev/fd`, not run on a Mac yet; the listing's own descriptor is left
+/// out). Elsewhere: none known.
 #[must_use]
 pub fn inherited_fds() -> Vec<i32> {
     #[cfg(target_os = "linux")]
     {
-        let mut fds: Vec<i32> = match std::fs::read_dir("/proc/self/fd") {
-            Ok(rd) => rd
-                .filter_map(|e| e.ok()?.file_name().to_str()?.parse::<i32>().ok())
-                .filter(|&n| n > 2)
-                .collect(),
-            Err(_) => Vec::new(),
-        };
-        // The directory listing's descriptor was closed when `rd` dropped.
-        fds.retain(|n| Path::new(&format!("/proc/self/fd/{n}")).exists());
-        fds.sort_unstable();
-        fds
+        open_fds_in(Path::new("/proc/self/fd"))
     }
-    #[cfg(not(target_os = "linux"))]
+    // macOS's `/dev/fd` is its descriptor file system (`fdesc`), which
+    // lists every open descriptor of the process that reads it, not only 0
+    // to 2 as FreeBSD's does without `fdescfs` (from memory of `fd(4)`;
+    // not verified on a Mac).
+    #[cfg(target_os = "macos")]
+    {
+        open_fds_in(Path::new("/dev/fd"))
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     {
         Vec::new()
     }
+}
+
+/// The descriptors above 2 a folder of descriptor numbers lists for this
+/// process, ascending; nothing when it cannot be read. The listing's own
+/// descriptor is open while the folder is read and closed after: it is
+/// dropped by asking again for each number whether it still exists.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn open_fds_in(dir: &Path) -> Vec<i32> {
+    let mut fds: Vec<i32> = match std::fs::read_dir(dir) {
+        Ok(rd) => rd
+            .filter_map(|e| e.ok()?.file_name().to_str()?.parse::<i32>().ok())
+            .filter(|&n| n > 2)
+            .collect(),
+        Err(_) => Vec::new(),
+    };
+    // The directory listing's descriptor was closed when `rd` dropped.
+    fds.retain(|n| dir.join(n.to_string()).exists());
+    fds.sort_unstable();
+    fds
 }
 
 /// Why a directory failed the checks of 18.1.
@@ -362,6 +380,26 @@ mod tests {
         assert!(matches!(check_dir(&state), Err(DirProblem::Writable(_))));
         std::fs::set_permissions(&state, std::fs::Permissions::from_mode(0o700)).unwrap();
         std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// The listing macOS reads, run here too: Linux has `/dev/fd` as a link
+    /// to `/proc/self/fd`. Written to run unchanged on both.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn dev_fd_lists_open_descriptors_above_two() {
+        if !Path::new("/dev/fd").exists() {
+            eprintln!("skipped: this system has no /dev/fd");
+            return;
+        }
+        let f = std::fs::File::open("/dev/null").unwrap();
+        let fd = std::os::fd::AsRawFd::as_raw_fd(&f);
+        let fds = open_fds_in(Path::new("/dev/fd"));
+        assert!(fds.contains(&fd), "{fds:?} lacks {fd}");
+        assert!(fds.iter().all(|&n| n > 2));
+        assert!(fds.windows(2).all(|w| w[0] < w[1]), "{fds:?}");
+        // (Not checked after `drop`: tests on other threads may reuse the
+        // number at once.)
+        drop(f);
     }
 
     #[cfg(target_os = "linux")]

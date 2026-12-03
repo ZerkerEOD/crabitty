@@ -288,9 +288,14 @@ pub fn look_pane(shell: u32) -> Option<Mark> {
 }
 
 /// The uid this process runs as: the owner of `/proc/self` (no `unsafe`
-/// needed). `None` where that cannot be read.
+/// needed); on macOS, which has no `/proc`, the effective uid. `None`
+/// where that cannot be read.
 pub fn own_uid() -> Option<u32> {
-    #[cfg(unix)]
+    #[cfg(target_os = "macos")]
+    {
+        Some(rustix::process::geteuid().as_raw())
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
     {
         use std::os::unix::fs::MetadataExt;
         static UID: std::sync::OnceLock<Option<u32>> = std::sync::OnceLock::new();
