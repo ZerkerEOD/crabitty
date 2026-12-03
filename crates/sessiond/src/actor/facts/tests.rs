@@ -47,9 +47,14 @@ fn daemon(toml: &str) -> (TestDaemon, Arc<Log>) {
 
 /// A new session with `c` attached: its id and first pane.
 fn session(c: &TestConn, name: &str) -> (SessionId, PaneId) {
+    session_in(c, name, Launch::default())
+}
+
+/// [`session`] whose first pane starts with `launch`.
+fn session_in(c: &TestConn, name: &str, launch: Launch) -> (SessionId, PaneId) {
     c.send(ControlMsg::NewSession {
         name: Some(name.into()),
-        launch: Launch::default(),
+        launch,
         size: None,
         attach: Some(attach_params(80, 24)),
     });
@@ -117,6 +122,79 @@ fn a_live_pane_has_its_folder_program_and_size_and_no_exit() {
     assert!(!f.held && !f.pane.exited);
     // Nothing is written to the access log for a tree.
     assert_eq!(log.0.lock().unwrap().len(), before);
+}
+
+/// A shell that started in a folder and moved without telling (no shell
+/// integration) is listed where it is now, as the service saves it; where
+/// the system does not tell, or tells a folder since removed, the folder
+/// it started in.
+#[test]
+fn a_pane_is_listed_where_its_program_is_now_not_where_it_started() {
+    let (td, _) = daemon("");
+    let owner = td.connect();
+    let launch = Launch {
+        cwd: Some("/srv/start".into()),
+        ..Launch::default()
+    };
+    let (_, p) = session_in(&owner, "work", launch);
+    assert_eq!(
+        td.scripts().request(p).cwd.as_deref(),
+        Some(std::path::Path::new("/srv/start"))
+    );
+    // A connection per tree: each one has the tree's rate to itself.
+    let cwd = || pane_of(&tree2(&td.connect()), p).unwrap().pane.cwd;
+    assert_eq!(cwd().as_deref(), Some("/srv/start"));
+    td.scripts()
+        .set_process_cwd(p, Some(PathBuf::from("/srv/moved")));
+    assert_eq!(cwd().as_deref(), Some("/srv/moved"));
+    if cfg!(target_os = "linux") {
+        td.scripts()
+            .set_process_cwd(p, Some(PathBuf::from("/srv/moved (deleted)")));
+        assert_eq!(cwd().as_deref(), Some("/srv/start"));
+    }
+    td.scripts().set_process_cwd(p, None);
+    assert_eq!(cwd().as_deref(), Some("/srv/start"));
+}
+
+/// A new tab without a folder of its own starts where the focused pane's
+/// program is now, not where that pane started.
+#[test]
+fn a_new_tab_inherits_the_folder_the_program_is_in_now() {
+    use crabitty_session_proto::intent::{Intent, IntentOutcome};
+    let (td, _) = daemon("");
+    let owner = td.connect();
+    let launch = Launch {
+        cwd: Some("/srv/start".into()),
+        ..Launch::default()
+    };
+    let (_, p) = session_in(&owner, "work", launch);
+    let new_tab = |id: u64| {
+        owner.send(ControlMsg::Intent {
+            id,
+            rev: 0,
+            intent: Intent::NewTab(Launch::default()),
+        });
+        match owner.expect(
+            "IntentResult",
+            |m| matches!(m, ControlMsg::IntentResult { id: x, .. } if *x == id),
+        ) {
+            ControlMsg::IntentResult { outcome, .. } => {
+                assert!(
+                    matches!(outcome, IntentOutcome::Applied { .. }),
+                    "{outcome:?}"
+                );
+            }
+            _ => unreachable!(),
+        }
+        let q = *td.scripts().started().last().unwrap();
+        td.scripts().request(q).cwd
+    };
+    td.scripts()
+        .set_process_cwd(p, Some(PathBuf::from("/srv/moved")));
+    assert_eq!(
+        new_tab(1).as_deref(),
+        Some(std::path::Path::new("/srv/moved"))
+    );
 }
 
 #[test]

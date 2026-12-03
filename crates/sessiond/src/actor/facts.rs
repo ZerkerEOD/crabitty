@@ -101,15 +101,14 @@ impl Actor {
         };
         // Cleaned and cut with the rest of the session (`sanitize`).
         p.program = program.unwrap_or_default();
+        // The folder the service would save for the pane: its program's
+        // own when it can be used, else the one kept (where it started, or
+        // what it last reported), as a restore of the session would use.
         p.cwd = if guest {
             None
         } else {
-            p.cwd.or_else(|| {
-                h.as_ref()
-                    .filter(|_| exit.is_none())
-                    .and_then(crate::panes::PaneHandle::process_cwd)
-                    .map(|c| c.to_string_lossy().into_owned())
-            })
+            self.pane_folder(p.pane)
+                .map(|c| c.to_string_lossy().into_owned())
         };
         TreePane2 {
             // Once the program ended its id may be another process's.
