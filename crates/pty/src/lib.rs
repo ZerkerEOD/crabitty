@@ -293,7 +293,9 @@ pub fn has_child_processes(pid: u32) -> Option<bool> {
 /// a running PTY's descriptors handed to another process and adopted
 /// there, gated (pausable) reads and writes of the master, descriptor
 /// passing over a Unix socket and the new daemon's hand-over channel.
-/// Elsewhere on Unix the calls report "unsupported".
+/// Gated reads and writes ([`handover::Gate`]) work on every Unix and are
+/// how every local pane reads; the rest needs pidfds and elsewhere on Unix
+/// reports "unsupported".
 #[cfg(unix)]
 pub mod handover {
     pub use crate::sys::handover::{

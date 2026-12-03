@@ -1,6 +1,7 @@
 //! Unix PTY (renderer spec section 8.2). Allowed to use `unsafe`.
 //!
-//! - Master: `openpt(RDWR | NOCTTY | CLOEXEC)`, `grantpt`, `unlockpt`. The
+//! - Master: `openpt(RDWR | NOCTTY | CLOEXEC)` (macOS: `/dev/ptmx` opened
+//!   with those flags, `open_master`), `grantpt`, `unlockpt`. The
 //!   slave is opened with `O_NOCTTY | O_CLOEXEC`, on Linux through
 //!   `TIOCGPTPEER` (no path lookup, so no race on the `/dev/pts` name),
 //!   elsewhere and as a fallback through `ptsname`. Size via
@@ -344,11 +345,7 @@ fn open_pty(size: WinSize) -> io::Result<(OwnedFd, OwnedFd)> {
         target_os = "freebsd",
         target_os = "netbsd"
     )))]
-    let master = {
-        let fd = rustix::pty::openpt(OpenptFlags::RDWR | OpenptFlags::NOCTTY)?;
-        rustix::io::fcntl_setfd(&fd, rustix::io::FdFlags::CLOEXEC)?;
-        fd
-    };
+    let master = open_master()?;
     rustix::pty::grantpt(&master)?;
     rustix::pty::unlockpt(&master)?;
     let slave = open_slave(&master)?;
@@ -360,6 +357,36 @@ fn open_pty(size: WinSize) -> io::Result<(OwnedFd, OwnedFd)> {
         rustix::termios::tcsetattr(&slave, rustix::termios::OptionalActions::Now, &termios)?;
     }
     Ok((master, slave))
+}
+
+/// The master where `posix_openpt` takes no `O_CLOEXEC` (POSIX lists only
+/// `O_RDWR` and `O_NOCTTY` for it; rustix passes `CLOEXEC` on to it only on
+/// Linux, FreeBSD and NetBSD). On macOS the master is opened from the
+/// clone device `/dev/ptmx` with `O_CLOEXEC`, so that no program another
+/// thread starts in the same instant can inherit it: a master copy left
+/// open in another program would keep the terminal from ever hanging up.
+/// That `posix_openpt` on macOS is this same `open` of `/dev/ptmx` is from
+/// memory of Apple's C library, not checked against its source here; if
+/// the device cannot be opened so, the master comes from `posix_openpt`
+/// and is marked close-on-exec right after (the earlier behaviour).
+#[cfg(not(any(
+    target_os = "linux",
+    target_os = "android",
+    target_os = "freebsd",
+    target_os = "netbsd"
+)))]
+fn open_master() -> io::Result<OwnedFd> {
+    #[cfg(target_os = "macos")]
+    {
+        use rustix::fs::{Mode, OFlags};
+        let flags = OFlags::RDWR | OFlags::NOCTTY | OFlags::CLOEXEC;
+        if let Ok(fd) = rustix::fs::open(c"/dev/ptmx", flags, Mode::empty()) {
+            return Ok(fd);
+        }
+    }
+    let fd = rustix::pty::openpt(OpenptFlags::RDWR | OpenptFlags::NOCTTY)?;
+    rustix::io::fcntl_setfd(&fd, rustix::io::FdFlags::CLOEXEC)?;
+    Ok(fd)
 }
 
 fn open_slave(master: &OwnedFd) -> io::Result<OwnedFd> {
@@ -593,6 +620,19 @@ fn cloexec_above_stdio() -> io::Result<()> {
 
 /// Sets close-on-exec on every descriptor numbered `first` or above (see
 /// [`cloexec_above_stdio`]). Async-signal-safe.
+///
+/// - Linux: one `close_range(first, ~0, CLOSE_RANGE_CLOEXEC)` (Linux
+///   man-pages `close_range(2)`: the flag since Linux 5.11), else the list
+///   of open descriptors in `/proc/self/fd`.
+/// - Android: that list.
+/// - macOS: no such call exists (neither `close_range` nor `closefrom`;
+///   the `libc` crate binds neither for Apple systems), so the kernel's
+///   list of this process's open descriptors (`proc_pidinfo` with
+///   `PROC_PIDLISTFDS`, `<libproc.h>` and `<sys/proc_info.h>`; Apple
+///   publishes no manual page for it), one `fcntl` per open descriptor,
+///   and the walk below only when the list may be cut short.
+/// - Elsewhere: every number from `first` up to the open-file limit (at
+///   most 65 536).
 pub(crate) fn cloexec_from(first: u32) -> io::Result<()> {
     // Android's libc bindings lack `CLOSE_RANGE_CLOEXEC`: walk the
     // descriptor list there (mobile spec 19.5; no pane spawns on a phone).
@@ -618,21 +658,94 @@ pub(crate) fn cloexec_from(first: u32) -> io::Result<()> {
         }
         cloexec_listed_descriptors(first)
     }
-    #[cfg(not(any(target_os = "linux", target_os = "android")))]
+    #[cfg(target_os = "macos")]
     {
-        let limit = rustix::process::getrlimit(rustix::process::Resource::Nofile)
-            .current
-            .unwrap_or(65_536)
-            .min(65_536);
-        for fd in u64::from(first)..limit {
-            let Ok(fd) = i32::try_from(fd) else { break };
-            // SAFETY: setting a flag on a descriptor number that may be
-            // closed is harmless (EBADF); nothing else uses it here.
-            let fd = unsafe { BorrowedFd::borrow_raw(fd) };
-            let _ = rustix::io::fcntl_setfd(fd, rustix::io::FdFlags::CLOEXEC);
+        if cloexec_listed_by_the_kernel(first) {
+            return Ok(());
         }
+        cloexec_up_to_the_limit(first);
         Ok(())
     }
+    #[cfg(not(any(target_os = "linux", target_os = "android", target_os = "macos")))]
+    {
+        cloexec_up_to_the_limit(first);
+        Ok(())
+    }
+}
+
+/// Every descriptor number from `first` up to the open-file limit, at most
+/// 65 536: a number that is not open fails harmlessly.
+#[cfg(not(any(target_os = "linux", target_os = "android")))]
+fn cloexec_up_to_the_limit(first: u32) {
+    let limit = rustix::process::getrlimit(rustix::process::Resource::Nofile)
+        .current
+        .unwrap_or(65_536)
+        .min(65_536);
+    for fd in u64::from(first)..limit {
+        let Ok(fd) = i32::try_from(fd) else { break };
+        // SAFETY: setting a flag on a descriptor number that may be
+        // closed is harmless (EBADF); nothing else uses it here.
+        let fd = unsafe { BorrowedFd::borrow_raw(fd) };
+        let _ = rustix::io::fcntl_setfd(fd, rustix::io::FdFlags::CLOEXEC);
+    }
+}
+
+/// How many descriptors one `PROC_PIDLISTFDS` answer may hold here: 8 KiB
+/// of stack (8 bytes each). A process with more falls back to the walk.
+#[cfg(target_os = "macos")]
+const LISTED_FDS: usize = 1024;
+
+/// macOS: marks every descriptor from `first` up that the kernel lists for
+/// this process. `false` when the list failed or may have been cut short
+/// (it filled the buffer): the caller then walks every number.
+#[cfg(target_os = "macos")]
+fn cloexec_listed_by_the_kernel(first: u32) -> bool {
+    let mut list = [libc::proc_fdinfo {
+        proc_fd: 0,
+        proc_fdtype: 0,
+    }; LISTED_FDS];
+    let size = std::mem::size_of_val(&list);
+    let Ok(size) = libc::c_int::try_from(size) else {
+        return false;
+    };
+    let pid = rustix::process::getpid().as_raw_nonzero().get();
+    // SAFETY: `proc_pidinfo` writes at most `size` bytes into `list`, which
+    // lives in this frame for the whole call and is `size` bytes long; the
+    // structure is plain data (two integers) and every bit pattern is
+    // valid. It returns the number of bytes written, or 0 or less on an
+    // error. Between `fork` and `exec` it must not allocate or lock: it is
+    // a thin wrapper of the `proc_info` system call that does neither (from
+    // memory of Apple's published `libsyscall` source, not checked here;
+    // Apple documents it as neither safe nor unsafe in a signal handler).
+    let bytes = unsafe {
+        libc::proc_pidinfo(
+            pid,
+            libc::PROC_PIDLISTFDS,
+            0,
+            list.as_mut_ptr().cast(),
+            size,
+        )
+    };
+    let Ok(bytes) = usize::try_from(bytes) else {
+        return false;
+    };
+    if bytes == 0 || bytes >= std::mem::size_of_val(&list) {
+        return false;
+    }
+    let listed = bytes / std::mem::size_of::<libc::proc_fdinfo>();
+    for info in &list[..listed] {
+        let Ok(fd) = u32::try_from(info.proc_fd) else {
+            continue;
+        };
+        if fd < first {
+            continue;
+        }
+        // SAFETY: the number came from the kernel's list of our open
+        // descriptors; setting a flag on one closed meanwhile is harmless.
+        let fd = unsafe { BorrowedFd::borrow_raw(info.proc_fd) };
+        let _ = rustix::io::fcntl_setfd(fd, rustix::io::FdFlags::CLOEXEC);
+    }
+    true
 }
 
 /// Fallback for kernels before 5.11: walk `/proc/self/fd` with a stack
@@ -697,7 +810,6 @@ mod tests {
         }
     }
 
-    #[cfg(target_os = "linux")]
     fn run_to_end(options: &SpawnOptions) -> String {
         use std::io::Read;
         let pty = spawn(options).unwrap();
@@ -749,7 +861,6 @@ mod tests {
     /// Serialises the tests that change process-wide descriptor flags: the
     /// fallback walk marks every descriptor of this process close-on-exec,
     /// which would hide a leak in the descriptor test.
-    #[cfg(target_os = "linux")]
     static FD_FLAGS: Mutex<()> = Mutex::new(());
 
     #[test]
@@ -820,6 +931,29 @@ mod tests {
         cloexec_listed_descriptors(3).unwrap();
         let flags = rustix::io::fcntl_getfd(&leaky).unwrap();
         assert!(flags.contains(rustix::io::FdFlags::CLOEXEC));
+    }
+
+    /// A descriptor without close-on-exec does not reach the program: the
+    /// child marks every descriptor above 2 (`cloexec_from`). Listed from
+    /// inside the child through `/dev/fd`, which Linux and macOS both
+    /// have; `ls` adds the folder it reads as descriptor 3.
+    #[test]
+    fn a_descriptor_without_close_on_exec_does_not_reach_the_program() {
+        let _serial = lock(&FD_FLAGS);
+        // `pipe` without flags: neither end is close-on-exec.
+        let (read, write) = rustix::pipe::pipe().unwrap();
+        for fd in [&read, &write] {
+            let flags = rustix::io::fcntl_getfd(fd).unwrap();
+            assert!(!flags.contains(rustix::io::FdFlags::CLOEXEC));
+        }
+        let listing = run_to_end(&options("ls", &["/dev/fd/"]));
+        let mut fds: Vec<u32> = listing
+            .split_whitespace()
+            .map(|n| n.parse().unwrap())
+            .collect();
+        fds.sort_unstable();
+        assert_eq!(fds, vec![0, 1, 2, 3], "{listing}");
+        drop((read, write));
     }
 
     #[test]

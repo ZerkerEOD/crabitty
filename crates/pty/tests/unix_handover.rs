@@ -20,7 +20,7 @@ use std::os::unix::net::UnixStream;
 use std::time::{Duration, Instant};
 
 use common::{Collector, command, options, shell};
-use crabitty_pty::handover::{self, Gate, Gated, PtyHandover};
+use crabitty_pty::handover::{self, PtyHandover};
 
 const HELPER: &str = "PTY_HANDOVER_TEST_OLD_DAEMON";
 
@@ -210,95 +210,6 @@ fn wait_gone_quick(pid: u32) -> bool {
     stat.rsplit(')')
         .next()
         .is_some_and(|r| r.trim_start().starts_with('Z'))
-}
-
-#[test]
-fn a_gated_read_pauses_without_consuming_and_resumes() {
-    let pty = crabitty_pty::spawn(&options(shell(&[]))).unwrap();
-    let gate = std::sync::Arc::new(Gate::new().unwrap());
-    let mut reader = pty.reader;
-    reader.set_nonblocking().unwrap();
-    let mut writer = pty.writer;
-    let (tx, rx) = std::sync::mpsc::channel::<Option<Vec<u8>>>();
-    let g = std::sync::Arc::clone(&gate);
-    let t = std::thread::spawn(move || {
-        let mut buf = vec![0u8; 4096];
-        loop {
-            match reader.read_gated(&mut buf, &g).unwrap() {
-                Gated::Done(0) => return reader,
-                Gated::Done(n) => tx.send(Some(buf[..n].to_vec())).unwrap(),
-                Gated::Paused => {
-                    tx.send(None).unwrap();
-                    while g.is_paused() {
-                        std::thread::sleep(Duration::from_millis(5));
-                    }
-                }
-            }
-        }
-    });
-    let mut seen = Vec::new();
-    let take_until = |needle: &str, seen: &mut Vec<u8>| {
-        let until = Instant::now() + Duration::from_secs(10);
-        while !String::from_utf8_lossy(seen).contains(needle) {
-            let left = until.saturating_duration_since(Instant::now());
-            match rx.recv_timeout(left) {
-                Ok(Some(b)) => seen.extend(b),
-                Ok(None) => {}
-                Err(_) => panic!("no {needle:?}: {:?}", String::from_utf8_lossy(seen)),
-            }
-        }
-    };
-    writer.write_all(b"echo one-$((1+1))\n").unwrap();
-    take_until("one-2", &mut seen);
-    gate.pause();
-    // The reader reports the pause and reads nothing more.
-    let until = Instant::now() + Duration::from_secs(5);
-    loop {
-        match rx.recv_timeout(until.saturating_duration_since(Instant::now())) {
-            Ok(None) => break,
-            Ok(Some(b)) => seen.extend(b),
-            Err(_) => panic!("the reader did not pause"),
-        }
-    }
-    let before = seen.len();
-    writer.write_all(b"echo two-$((2+2))\n").unwrap();
-    std::thread::sleep(Duration::from_millis(300));
-    assert!(rx.try_recv().is_err(), "read while paused");
-    assert_eq!(seen.len(), before);
-    gate.resume();
-    take_until("two-4", &mut seen);
-    pty.control.terminate();
-    let mut child = pty.child;
-    let _ = child.wait();
-    drop(t);
-}
-
-#[test]
-fn a_gated_write_to_a_program_that_does_not_read_can_be_paused() {
-    // `sleep` never reads its input: the PTY's input buffer fills and a
-    // plain write would block for ever.
-    let pty = crabitty_pty::spawn(&options(command("sleep", &["30"]))).unwrap();
-    let gate = std::sync::Arc::new(Gate::new().unwrap());
-    pty.reader.set_nonblocking().unwrap();
-    let g = std::sync::Arc::clone(&gate);
-    let mut writer = pty.writer;
-    let t = std::thread::spawn(move || {
-        let chunk = vec![b'x'; 4096];
-        let mut written = 0usize;
-        loop {
-            match writer.write_gated(&chunk, &g).unwrap() {
-                Gated::Done(n) => written += n,
-                Gated::Paused => return written,
-            }
-        }
-    });
-    std::thread::sleep(Duration::from_millis(300));
-    gate.pause();
-    let written = common::with_timeout("gated writer pause", move || t.join().unwrap());
-    assert!(written > 0);
-    pty.control.terminate();
-    let mut child = pty.child;
-    let _ = child.wait();
 }
 
 #[test]

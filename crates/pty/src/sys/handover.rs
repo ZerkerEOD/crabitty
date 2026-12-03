@@ -370,15 +370,112 @@ pub(crate) fn adopt(h: PtyHandover) -> Result<crate::Pty, PtyError> {
 // ------------------------------------------------------------ gated master I/O
 
 /// Makes gated reads and writes of a PTY return [`Gated::Paused`] instead of
-/// touching the master, so a daemon can stop reading a pane after the
-/// current chunk and know that nothing more is read (live upgrade). An
-/// `eventfd` wakes a reader or writer blocked in `poll`.
+/// touching the master, so a pane can stop reading after the current chunk
+/// and know that nothing more is read (an ending pane, a live upgrade). A
+/// wake-up descriptor ([`Gate::new`]) wakes a reader or writer blocked in
+/// `poll`, so an idle gated call sleeps until there is something to do.
 #[derive(Debug)]
 pub struct Gate {
     paused: AtomicBool,
-    /// Linux: an `eventfd`; elsewhere `None` and the wait polls every
-    /// 50 ms.
-    wake: Option<OwnedFd>,
+    wake: Wake,
+}
+
+/// What wakes a gated call waiting in `poll`: a descriptor that is readable
+/// while a wake-up is pending. Both kinds behave alike for [`Gate`]: a
+/// signal makes it readable until it is drained, and signals in between
+/// collapse into one.
+#[derive(Debug)]
+enum Wake {
+    /// An `eventfd` (Linux and Android). Linux man-pages `eventfd(2)`: the
+    /// descriptor is readable (`POLLIN`) while the counter is above zero; a
+    /// write of 8 bytes adds to it, a read of 8 bytes returns it and sets
+    /// it to zero (without `EFD_SEMAPHORE`).
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    Counter(OwnedFd),
+    /// A pipe, where there is no `eventfd` (macOS, and Linux tests through
+    /// [`Gate::with_pipe`]): a byte in it is a pending wake-up. Both ends
+    /// are non-blocking, so a signal never waits (a full pipe already holds
+    /// a pending wake-up) and a drain reads until the pipe is empty.
+    Pipe { read: OwnedFd, write: OwnedFd },
+}
+
+impl Wake {
+    fn pipe() -> io::Result<Self> {
+        let (read, write) = nonblocking_pipe()?;
+        Ok(Self::Pipe { read, write })
+    }
+
+    /// The descriptor that is readable while a wake-up is pending.
+    fn fd(&self) -> BorrowedFd<'_> {
+        match self {
+            #[cfg(any(target_os = "linux", target_os = "android"))]
+            Self::Counter(fd) => fd.as_fd(),
+            Self::Pipe { read, .. } => read.as_fd(),
+        }
+    }
+
+    fn signal(&self) {
+        // A failed signal means a full pipe (or counter): a wake-up is
+        // pending already.
+        match self {
+            #[cfg(any(target_os = "linux", target_os = "android"))]
+            Self::Counter(fd) => {
+                let _ = rustix::io::write(fd, &1u64.to_ne_bytes());
+            }
+            Self::Pipe { write, .. } => {
+                let _ = rustix::io::write(write, &[1]);
+            }
+        }
+    }
+
+    fn drain(&self) {
+        match self {
+            #[cfg(any(target_os = "linux", target_os = "android"))]
+            Self::Counter(fd) => {
+                let mut b = [0u8; 8];
+                let _ = rustix::io::read(fd, &mut b);
+            }
+            Self::Pipe { read, .. } => {
+                let mut b = [0u8; 64];
+                // Until empty (`EAGAIN`). The write end lives as long as
+                // this one, so 0 (end of file) does not happen.
+                loop {
+                    match rustix::io::read(read, &mut b) {
+                        Ok(n) if n > 0 => {}
+                        Err(Errno::INTR) => {}
+                        _ => break,
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// A pipe whose ends are both close-on-exec and non-blocking. `pipe2` sets
+/// both flags atomically where it exists. macOS has no `pipe2` (rustix
+/// offers `pipe_with` everywhere but on Apple systems and a few others):
+/// the flags are set right after `pipe`, so a program another thread
+/// starts in that instant without closing its descriptors may inherit
+/// the two ends. Such a program can at worst wake this gate for nothing;
+/// a pane's own program is started with every descriptor above 2 marked
+/// close-on-exec (`sys::unix`), so it never inherits them.
+fn nonblocking_pipe() -> io::Result<(OwnedFd, OwnedFd)> {
+    #[cfg(not(target_vendor = "apple"))]
+    {
+        use rustix::pipe::PipeFlags;
+        Ok(rustix::pipe::pipe_with(
+            PipeFlags::CLOEXEC | PipeFlags::NONBLOCK,
+        )?)
+    }
+    #[cfg(target_vendor = "apple")]
+    {
+        let (read, write) = rustix::pipe::pipe()?;
+        for fd in [&read, &write] {
+            rustix::io::fcntl_setfd(fd, rustix::io::FdFlags::CLOEXEC)?;
+            set_nonblocking(fd.as_fd())?;
+        }
+        Ok((read, write))
+    }
 }
 
 /// The outcome of a gated read or write.
@@ -391,41 +488,44 @@ pub enum Gated {
 }
 
 impl Gate {
-    /// An open gate.
+    /// An open gate with the system's wake-up: an `eventfd` on Linux and
+    /// Android, a pipe elsewhere (macOS has no `eventfd`).
     pub fn new() -> io::Result<Self> {
         #[cfg(any(target_os = "linux", target_os = "android"))]
-        let wake = Some(rustix::event::eventfd(
+        let wake = Wake::Counter(rustix::event::eventfd(
             0,
             rustix::event::EventfdFlags::CLOEXEC | rustix::event::EventfdFlags::NONBLOCK,
         )?);
         #[cfg(not(any(target_os = "linux", target_os = "android")))]
-        let wake = None;
-        Ok(Self {
+        let wake = Wake::pipe()?;
+        Ok(Self::with(wake))
+    }
+
+    /// An open gate woken through a pipe, as [`Gate::new`] makes it where
+    /// there is no `eventfd`. Linux uses it only in tests, so that the code
+    /// those systems run is run on Linux too.
+    pub fn with_pipe() -> io::Result<Self> {
+        Ok(Self::with(Wake::pipe()?))
+    }
+
+    fn with(wake: Wake) -> Self {
+        Self {
             paused: AtomicBool::new(false),
             wake,
-        })
+        }
     }
 
     /// Closes the gate: a gated call in progress returns
     /// [`Gated::Paused`] after the transfer it is doing, later ones at once.
     pub fn pause(&self) {
         self.paused.store(true, Ordering::Release);
-        if let Some(w) = &self.wake {
-            let _ = rustix::io::write(w, &1u64.to_ne_bytes());
-        }
+        self.wake.signal();
     }
 
     /// Opens the gate again.
     pub fn resume(&self) {
         self.paused.store(false, Ordering::Release);
-        self.drain();
-    }
-
-    fn drain(&self) {
-        if let Some(w) = &self.wake {
-            let mut b = [0u8; 8];
-            let _ = rustix::io::read(w, &mut b);
-        }
+        self.wake.drain();
     }
 
     /// Whether the gate is closed.
@@ -434,44 +534,36 @@ impl Gate {
     }
 
     /// Waits until `fd` is ready for `what` or the gate closes; `true` when
-    /// the descriptor is ready.
+    /// the descriptor is ready. An idle wait sleeps in `poll` with no
+    /// timeout: only the descriptor or a wake-up ends it.
     fn wait(&self, fd: BorrowedFd<'_>, what: PollFlags) -> io::Result<bool> {
         loop {
             if self.is_paused() {
                 return Ok(false);
             }
-            let tick = rustix::event::Timespec {
-                tv_sec: 0,
-                tv_nsec: 50_000_000,
-            };
-            let ready = match &self.wake {
-                Some(w) => {
-                    let mut p = [PollFd::new(&fd, what), PollFd::new(w, PollFlags::IN)];
-                    match rustix::event::poll(&mut p, None) {
-                        Ok(_) => {}
-                        Err(Errno::INTR) => continue,
-                        Err(e) => return Err(e.into()),
-                    }
-                    !p[0].revents().is_empty()
-                }
-                None => {
-                    let mut p = [PollFd::new(&fd, what)];
-                    match rustix::event::poll(&mut p, Some(&tick)) {
-                        Ok(_) => {}
-                        Err(Errno::INTR) => continue,
-                        Err(e) => return Err(e.into()),
-                    }
-                    !p[0].revents().is_empty()
-                }
-            };
+            let wake = self.wake.fd();
+            let mut p = [PollFd::new(&fd, what), PollFd::new(&wake, PollFlags::IN)];
+            match rustix::event::poll(&mut p, None) {
+                Ok(_) => {}
+                Err(Errno::INTR) => continue,
+                Err(e) => return Err(e.into()),
+            }
+            let revents = p[0].revents();
+            if revents.contains(PollFlags::NVAL) {
+                // `poll` cannot wait on this descriptor. Reading again at
+                // once would only spin; fail instead, so the pane says so.
+                return Err(io::Error::other(
+                    "this system cannot wait for the terminal to be ready",
+                ));
+            }
             if self.is_paused() {
                 return Ok(false);
             }
-            if ready {
+            if !revents.is_empty() {
                 return Ok(true);
             }
             // A stale wake of an earlier pause: drain it and wait again.
-            self.drain();
+            self.wake.drain();
         }
     }
 }
@@ -747,4 +839,85 @@ pub fn claim_channel() -> io::Result<UnixStream> {
     // this first, before opening any file); from here the `UnixStream`
     // owns it and closes it once.
     Ok(unsafe { UnixStream::from_raw_fd(CHANNEL_FD) })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Whether `fd` is readable now.
+    fn readable(fd: BorrowedFd<'_>) -> bool {
+        let mut p = [PollFd::new(&fd, PollFlags::IN)];
+        let zero = rustix::event::Timespec {
+            tv_sec: 0,
+            tv_nsec: 0,
+        };
+        matches!(rustix::event::poll(&mut p, Some(&zero)), Ok(n) if n > 0)
+    }
+
+    fn gates() -> [Gate; 2] {
+        [Gate::new().unwrap(), Gate::with_pipe().unwrap()]
+    }
+
+    #[test]
+    fn the_wake_descriptors_are_close_on_exec_and_non_blocking() {
+        for gate in gates() {
+            let fds: Vec<BorrowedFd<'_>> = match &gate.wake {
+                #[cfg(any(target_os = "linux", target_os = "android"))]
+                Wake::Counter(fd) => vec![fd.as_fd()],
+                Wake::Pipe { read, write } => vec![read.as_fd(), write.as_fd()],
+            };
+            for fd in fds {
+                let fd_flags = rustix::io::fcntl_getfd(fd).unwrap();
+                assert!(fd_flags.contains(rustix::io::FdFlags::CLOEXEC), "{gate:?}");
+                let fl = rustix::fs::fcntl_getfl(fd).unwrap();
+                assert!(fl.contains(rustix::fs::OFlags::NONBLOCK), "{gate:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_pause_is_pending_until_the_resume_drains_it() {
+        for gate in gates() {
+            assert!(!gate.is_paused());
+            assert!(!readable(gate.wake.fd()), "a new gate has a wake-up");
+            gate.pause();
+            assert!(gate.is_paused());
+            assert!(readable(gate.wake.fd()), "{gate:?}");
+            // More than a pipe holds: none of them blocks.
+            for _ in 0..100_000 {
+                gate.pause();
+            }
+            gate.resume();
+            assert!(!gate.is_paused());
+            assert!(!readable(gate.wake.fd()), "{gate:?} kept a wake-up");
+        }
+    }
+
+    #[test]
+    fn a_wait_ends_when_the_descriptor_is_ready_or_the_gate_closes() {
+        for gate in gates() {
+            let (data_read, data_write) = nonblocking_pipe().unwrap();
+            // Ready: data to read.
+            rustix::io::write(&data_write, b"x").unwrap();
+            assert!(gate.wait(data_read.as_fd(), PollFlags::IN).unwrap());
+            let mut b = [0u8; 1];
+            rustix::io::read(&data_read, &mut b).unwrap();
+            // A stale wake-up (a pause undone without a drain) is drained
+            // and waited past.
+            gate.wake.signal();
+            std::thread::scope(|s| {
+                let waiter = s.spawn(|| gate.wait(data_read.as_fd(), PollFlags::IN));
+                rustix::io::write(&data_write, b"y").unwrap();
+                assert!(waiter.join().unwrap().unwrap(), "{gate:?}");
+            });
+            rustix::io::read(&data_read, &mut b).unwrap();
+            // Closed while waiting on a silent descriptor.
+            std::thread::scope(|s| {
+                let waiter = s.spawn(|| gate.wait(data_read.as_fd(), PollFlags::IN));
+                gate.pause();
+                assert!(!waiter.join().unwrap().unwrap(), "{gate:?}");
+            });
+        }
+    }
 }

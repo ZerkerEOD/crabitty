@@ -1,5 +1,6 @@
-//! The local PTY pane on Linux: a pane that can stop reading without
-//! closing, and be given to another process (session spec 4.4).
+//! The local PTY pane on every Unix: a pane that can stop reading without
+//! closing, and on Linux be given to another process (session spec 4.4;
+//! that needs pidfds, so elsewhere [`Live::quiesce`] gives no descriptors).
 //!
 //! The threads are the ones the parent module describes (a reader, a
 //! parser feeding [`PaneInput`], a writer and a waiter), with two
@@ -27,8 +28,9 @@
 //!   is reported as for any program that ends.
 //!
 //! An idle pane makes no wake-ups: the reader waits in `poll` on the PTY
-//! and the gate's `eventfd`, the writer and a parked reader on condition
-//! variables, the parser on its queue, the waiter on the child.
+//! and the gate's wake-up descriptor (an `eventfd` on Linux, a pipe where
+//! there is none, such as macOS), the writer and a parked reader on
+//! condition variables, the parser on its queue, the waiter on the child.
 //!
 //! Input is counted in the pane's own counter ([`Pane::queued_input_bytes`],
 //! `PaneInputHandle::queued`), so a caller's back-pressure works as it does
@@ -107,9 +109,13 @@ pub struct Live {
     /// The program's exit and when the waiter learned of it.
     exit: Mutex<Option<(ExitStatus, Instant)>>,
     size: Mutex<WinSize>,
-    /// Tests: the pane's threads, as `/proc/thread-self` named them.
+    /// Tests: the pane's four threads.
     #[cfg(test)]
-    threads: Mutex<Vec<std::path::PathBuf>>,
+    threads: Mutex<Vec<std::thread::JoinHandle<()>>>,
+    /// Tests on Linux: the pane's threads, as `/proc/thread-self` named
+    /// them (their context switches show an idle pane sleeps).
+    #[cfg(all(test, target_os = "linux"))]
+    thread_paths: Mutex<Vec<std::path::PathBuf>>,
 }
 
 impl std::fmt::Debug for Live {
@@ -454,8 +460,9 @@ impl Live {
 
     #[cfg(test)]
     fn note_thread(&self) {
+        #[cfg(target_os = "linux")]
         if let Ok(p) = std::fs::read_link("/proc/thread-self") {
-            lock(&self.threads).push(std::path::Path::new("/proc").join(p));
+            lock(&self.thread_paths).push(std::path::Path::new("/proc").join(p));
         }
     }
 }
@@ -632,6 +639,39 @@ impl Pane {
     }
 }
 
+/// A gate with the system's wake-up ([`Gate::new`]), or in tests run
+/// through `with_pipe_gate` the pipe that systems without an `eventfd`
+/// use, so Linux runs that code too.
+fn new_gate() -> io::Result<Gate> {
+    #[cfg(all(test, any(target_os = "linux", target_os = "android")))]
+    if PIPE_GATE.with(std::cell::Cell::get) {
+        return Gate::with_pipe();
+    }
+    Gate::new()
+}
+
+// Linux and Android only: elsewhere `Gate::new` is the pipe already.
+#[cfg(all(test, any(target_os = "linux", target_os = "android")))]
+thread_local! {
+    /// Panes started on this thread wake their gates through a pipe.
+    static PIPE_GATE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Tests: runs `test` with every pane it starts on this thread woken
+/// through a pipe ([`Gate::with_pipe`]), as on macOS.
+#[cfg(all(test, any(target_os = "linux", target_os = "android")))]
+pub(crate) fn with_pipe_gate(test: impl FnOnce()) {
+    struct Reset;
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            PIPE_GATE.with(|p| p.set(false));
+        }
+    }
+    PIPE_GATE.with(|p| p.set(true));
+    let _reset = Reset;
+    test();
+}
+
 /// Starts the threads of a pane over `pty` and returns the pane with its
 /// shared state. `ring`: the record ring of a streamed pane. `size` is the
 /// PTY's size now; `prelude` is parsed before the program's first output
@@ -661,8 +701,8 @@ pub fn start(
         pid,
         control,
         shared: shared.clone(),
-        read_gate: Gate::new()?,
-        write_gate: Gate::new()?,
+        read_gate: new_gate()?,
+        write_gate: new_gate()?,
         input: Mutex::new(Input::default()),
         input_cv: Condvar::new(),
         park: Mutex::new(()),
@@ -676,6 +716,8 @@ pub fn start(
         size: Mutex::new(size),
         #[cfg(test)]
         threads: Mutex::new(Vec::new()),
+        #[cfg(all(test, target_os = "linux"))]
+        thread_paths: Mutex::new(Vec::new()),
     });
     live.push(pending);
     let source: Arc<dyn PaneSource> = Arc::new(HandoverSource(live.clone()));
@@ -702,10 +744,12 @@ pub fn start(
     input.feed_prelude(prelude);
 
     let spawn = |name: &str, f: Box<dyn FnOnce() + Send>| {
-        std::thread::Builder::new()
-            .name(name.into())
-            .spawn(f)
-            .map(|_| ())
+        let thread = std::thread::Builder::new().name(name.into()).spawn(f)?;
+        #[cfg(test)]
+        lock(&live.threads).push(thread);
+        #[cfg(not(test))]
+        drop(thread);
+        Ok::<(), io::Error>(())
     };
     {
         let live = live.clone();
@@ -976,7 +1020,7 @@ mod tests {
     use crate::layout::PaneId;
     use crate::plugins::RecordSink;
     use std::ffi::OsString;
-    use std::path::{Path, PathBuf};
+    use std::path::PathBuf;
     use std::sync::atomic::AtomicU32;
 
     struct Quietly;
@@ -1115,18 +1159,30 @@ mod tests {
         false
     }
 
+    /// What `waitid` says, without reaping, of a pane's program (our
+    /// child): `None` once it was reaped, else whether it has exited.
+    /// No `/proc`, so the same on macOS.
+    fn child_state(pid: u32) -> Option<bool> {
+        use rustix::process::{Pid, WaitId, WaitIdOptions};
+        let pid = i32::try_from(pid).ok().and_then(Pid::from_raw)?;
+        let options = WaitIdOptions::EXITED | WaitIdOptions::NOHANG | WaitIdOptions::NOWAIT;
+        loop {
+            match rustix::process::waitid(WaitId::Pid(pid), options) {
+                Ok(status) => return Some(status.is_some()),
+                Err(rustix::io::Errno::INTR) => {}
+                Err(_) => return None,
+            }
+        }
+    }
+
     /// The process exists, running or not yet reaped.
     fn exists(pid: u32) -> bool {
-        Path::new(&format!("/proc/{pid}")).exists()
+        child_state(pid).is_some()
     }
 
     /// The process runs (it is neither gone nor waiting to be reaped).
     fn runs(pid: u32) -> bool {
-        let Ok(stat) = std::fs::read_to_string(format!("/proc/{pid}/stat")) else {
-            return false;
-        };
-        let state = stat.rsplit(')').next().unwrap_or_default().trim_start();
-        !state.is_empty() && !state.starts_with(['Z', 'X'])
+        child_state(pid) == Some(false)
     }
 
     /// How long a program may take to end once its pane was ended.
@@ -1147,7 +1203,10 @@ mod tests {
 
     /// The pane's threads that still run.
     fn threads_left(live: &Live) -> usize {
-        lock(&live.threads).iter().filter(|t| t.exists()).count()
+        lock(&live.threads)
+            .iter()
+            .filter(|t| !t.is_finished())
+            .count()
     }
 
     #[test]
@@ -1439,6 +1498,42 @@ mod tests {
         ends_soon(pid);
     }
 
+    /// The fault of the blocking reader that Unix panes used before (and
+    /// Windows still does): a program that ignores the hang-up kept its
+    /// terminal open and the pane's threads waited for good, one leak per
+    /// closed pane in a long-running service. Here the pane is closed as a
+    /// window or the service closes one (ended, then dropped), and then:
+    /// the program found its terminal gone and ended (so no copy of the
+    /// master is open anywhere), the reader, parser, writer and waiter
+    /// ended (the reader's and the writer's copies of the master closed with
+    /// them), and nothing holds the pane's state any more, so its own copy
+    /// of the master and its gates' wake-up descriptors are closed too.
+    #[test]
+    fn a_closed_pane_of_a_program_that_ignores_the_hang_up_leaves_no_thread_or_descriptor() {
+        let home = Home::new();
+        let (pane, pid) = home.deaf_shell();
+        let live = pane.gated.clone().expect("a local pane");
+        let threads = std::mem::take(&mut *lock(&live.threads));
+        assert_eq!(
+            threads.len(),
+            4,
+            "a reader, a parser, a writer and a waiter"
+        );
+        let state = Arc::downgrade(&live);
+        drop(live);
+        pane.terminate();
+        drop(pane);
+        ends_soon(pid);
+        until("the program to be reaped", || !exists(pid));
+        until("every thread of the pane to end", || {
+            threads.iter().all(std::thread::JoinHandle::is_finished)
+        });
+        assert!(
+            state.upgrade().is_none(),
+            "the pane's state, its copy of the terminal and its gates are still held"
+        );
+    }
+
     #[test]
     fn an_ended_pane_stays_closed_whatever_pauses_and_resumes_it() {
         let home = Home::new();
@@ -1522,8 +1617,9 @@ mod tests {
 
     /// Voluntary context switches of each of the pane's threads: a thread
     /// that sleeps makes none.
+    #[cfg(target_os = "linux")]
     fn switches(live: &Live) -> Vec<u64> {
-        lock(&live.threads)
+        lock(&live.thread_paths)
             .iter()
             .map(|t| {
                 let status = std::fs::read_to_string(t.join("status")).expect("thread status");
@@ -1536,12 +1632,14 @@ mod tests {
             .collect()
     }
 
+    /// Linux only: the context switches come from `/proc`.
+    #[cfg(target_os = "linux")]
     #[test]
     fn an_idle_pane_makes_no_wake_ups() {
         let home = Home::new();
         let pane = home.spawn("sleep 30");
         let live = pane.gated.clone().expect("a local pane");
-        until("the pane's threads", || lock(&live.threads).len() == 4);
+        until("the pane's threads", || lock(&live.thread_paths).len() == 4);
         // Running: the reader in `poll`, the others asleep.
         std::thread::sleep(Duration::from_millis(300));
         let before = switches(&live);
@@ -1567,5 +1665,70 @@ mod tests {
         }
         pane.handover_resume().expect("resume");
         pane.terminate();
+    }
+
+    /// The test switch really changes the wake-up: without it a Linux pane
+    /// has two eventfd gates, with it two pipe gates.
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    #[test]
+    fn the_test_switch_gives_a_pane_pipe_gates() {
+        let home = Home::new();
+        let gates = |pane: &Pane| {
+            let live = pane.gated.clone().expect("a local pane");
+            format!("{:?} {:?}", live.read_gate, live.write_gate)
+        };
+        let pane = home.spawn("sleep 30");
+        let system = gates(&pane);
+        assert!(!system.contains("Pipe"), "{system}");
+        pane.terminate();
+        super::with_pipe_gate(|| {
+            let pane = home.spawn("sleep 30");
+            let piped = gates(&pane);
+            assert_eq!(piped.matches("Pipe").count(), 2, "{piped}");
+            pane.terminate();
+        });
+        // Off again after the test it wrapped.
+        let pane = home.spawn("sleep 30");
+        assert!(!gates(&pane).contains("Pipe"));
+        pane.terminate();
+    }
+
+    /// Every pane test above again, with the gates woken through a pipe as
+    /// on systems without an `eventfd` (macOS): Linux runs that code too.
+    /// Elsewhere the tests above use the pipe already. A new test of a
+    /// real pane belongs in this list as well.
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    mod on_the_pipe_gate {
+        use crate::pane::gated::with_pipe_gate;
+
+        macro_rules! again {
+            ($($(#[$m:meta])* $name:ident),* $(,)?) => {
+                $(
+                    $(#[$m])*
+                    #[test]
+                    fn $name() {
+                        with_pipe_gate(super::$name);
+                    }
+                )*
+            };
+        }
+
+        again!(
+            quiesce_and_resume_under_a_flood_lose_and_repeat_no_byte,
+            a_pane_whose_program_exited_quiesces_as_exited,
+            an_exit_during_a_pause_is_reported_after_resume,
+            the_last_output_of_a_program_that_ended_is_read_before_the_pane_is_quiet,
+            input_queued_during_a_pause_is_written_in_order_after_resume,
+            a_released_pane_never_signals_its_program_and_still_reaps_it,
+            dropping_a_pane_that_was_not_released_hangs_its_program_up,
+            an_ended_pane_closes_the_terminal_of_a_program_that_ignores_the_hang_up,
+            a_dropped_pane_closes_the_terminal_of_a_program_that_ignores_the_hang_up,
+            a_quiesced_pane_that_is_ended_closes_the_terminal_too,
+            a_closed_pane_of_a_program_that_ignores_the_hang_up_leaves_no_thread_or_descriptor,
+            an_ended_pane_stays_closed_whatever_pauses_and_resumes_it,
+            release_needs_a_quiesced_pane,
+            #[cfg(target_os = "linux")]
+            an_idle_pane_makes_no_wake_ups,
+        );
     }
 }
