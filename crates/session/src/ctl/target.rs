@@ -3,8 +3,18 @@
 //! split tree that `ls --panes` uses too, so both name the same positions.
 //! A position can name another pane when the layout changed a moment
 //! before; a script that must be exact uses `%ID`.
+//!
+//! Session targets: `NAME` (the exact name, else the one name that starts
+//! with it), `=NAME` (that name only) and `$ID` (the session's id), on
+//! every `-t` that names a session and as the session part of a pane
+//! target. [`SessionSel`] and [`resolve_session`] live in the launcher's
+//! crate, because the window's attach resolves with them too; every
+//! command here resolves through them (`resolve_target` reads the text
+//! form).
 
 use crabitty_core::launch::control::{PaneSel, TabSel, Target};
+#[allow(unused_imports)] // for the commands that resolve a selector
+pub(crate) use crabitty_core::launch::{SessionSel, resolve_session};
 use crabitty_session_proto::ids::PaneId;
 use crabitty_session_proto::layout::{LayoutDoc, Node};
 use crabitty_session_proto::text::sanitize;

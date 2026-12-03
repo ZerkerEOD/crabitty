@@ -71,6 +71,13 @@ fn go(
     con: &mut Console<'_>,
     env: &CtlEnv<'_>,
 ) -> Result<u8, CtlError> {
+    // Not built yet (`features.rs`).
+    if a.styled {
+        return Err(super::features::not_built("capture.styled"));
+    }
+    if a.history > 0 {
+        return Err(super::features::not_built("capture.history"));
+    }
     let token = control::token_value(a.token.as_ref(), env.keychain, con.stdin)?;
     let want = match a.what {
         CaptureSel::Screen => Rights::READ_SCREEN,

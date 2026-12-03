@@ -53,10 +53,32 @@ const MAY_SEND: &[&str] = &[
     // a peek at one of their panes.
     "TreeRequest",
     "PanePeek",
+    // Added on 2026-12-03: what programs that drive sessions read and
+    // type, as the requests above (the tree with process facts, a capture
+    // with colours, keys, the screen stream).
+    "TreeRequest2",
+    "PaneCapture2",
+    "PaneInput",
+    "ScreenWatch",
+    "ScreenAck",
+    "ScreenUnwatch",
 ];
 
 /// What a guest may not send.
 const MAY_NOT_SEND: &[&str] = &[
+    // Added on 2026-12-03: managing from programs that drive sessions, and
+    // the answers of programs' requests (a daemon sends those).
+    "ManageLayout",
+    "NewSession2",
+    "ForgetDormant",
+    "ManageDone",
+    "SessionTree2",
+    "PaneCaptured2",
+    "Created2",
+    "ForgetDone",
+    "PaneInputDone",
+    "ScreenFrame",
+    "ScreenGone",
     "ClientHello",
     "ServerHello",
     "Refused",
@@ -211,6 +233,13 @@ const MAY_NOT_SEND: &[&str] = &[
 /// What a guest is sent: the hello's answer, its own session's layout,
 /// screens and history, and the answers to what it may ask.
 const IS_SENT: &[&str] = &[
+    // Added on 2026-12-03: the answers to what it may ask of programs that
+    // drive sessions, and the screens it watches.
+    "SessionTree2",
+    "PaneCaptured2",
+    "PaneInputDone",
+    "ScreenFrame",
+    "ScreenGone",
     "ServerHello",
     "Refused",
     "Ping",
@@ -250,6 +279,20 @@ const IS_SENT: &[&str] = &[
 /// What a guest is never sent: the owner's clipboard, notifications,
 /// prompts and events, and every answer to a request it may not make.
 const IS_NEVER_SENT: &[&str] = &[
+    // Added on 2026-12-03: the answers to managing requests it may not
+    // make, and the requests of programs that drive sessions.
+    "ManageDone",
+    "Created2",
+    "ForgetDone",
+    "ManageLayout",
+    "TreeRequest2",
+    "PaneCapture2",
+    "NewSession2",
+    "ForgetDormant",
+    "PaneInput",
+    "ScreenWatch",
+    "ScreenAck",
+    "ScreenUnwatch",
     "ClientHello",
     "Done",
     "ListSessions",
@@ -406,6 +449,9 @@ const IS_NEVER_SENT: &[&str] = &[
 /// records and events. Every other kind is refused, so a control
 /// connection is never also a client.
 const CONTROL_MAY_SEND: &[&str] = &[
+    // Added on 2026-12-03: the same calls with colours, modes and keys.
+    "PaneCapture2",
+    "PaneInput",
     "Ping",
     "Pong",
     "Bye",
@@ -538,6 +584,11 @@ fn the_two_directions_fit_together() {
         ("CallCancel", "CallError"),
         ("TreeRequest", "SessionTree"),
         ("PanePeek", "PanePeeked"),
+        ("TreeRequest2", "SessionTree2"),
+        ("PaneCapture2", "PaneCaptured2"),
+        ("PaneInput", "PaneInputDone"),
+        ("ScreenWatch", "ScreenFrame"),
+        ("ScreenWatch", "ScreenGone"),
     ] {
         assert!(MAY_SEND.contains(&request), "{request}");
         assert!(IS_SENT.contains(&answer), "{answer}");
@@ -548,6 +599,9 @@ fn the_two_directions_fit_together() {
         ("EventNotice", "EventsSubscribe"),
         ("Created", "NewSession"),
         ("Profiles", "ListProfiles"),
+        ("ManageDone", "ManageLayout"),
+        ("Created2", "NewSession2"),
+        ("ForgetDone", "ForgetDormant"),
     ] {
         assert!(IS_NEVER_SENT.contains(&request), "{request}");
         assert!(MAY_NOT_SEND.contains(&answer), "{answer}");

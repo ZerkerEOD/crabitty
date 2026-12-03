@@ -1,0 +1,13 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "split --json, version 1",
+  "description": "The pane split made, and its tab. Fields are only added within version 1; consumers ignore fields they do not know. A failure prints the object of error-schema.json instead.",
+  "type": "object",
+  "required": ["v", "session", "tab", "pane"],
+  "properties": {
+    "v": { "const": 1 },
+    "session": { "type": "integer", "minimum": 0, "description": "The session's id (the $ID of a target)." },
+    "tab": { "type": "integer", "minimum": 0, "description": "The tab's id (the @ID of a target)." },
+    "pane": { "type": "integer", "minimum": 0, "description": "The new pane's id (the %ID of a target)." }
+  }
+}

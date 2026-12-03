@@ -87,6 +87,32 @@ mod sharing_tests;
 
 pub use msg::{DaemonError, DaemonOptions};
 
+/// The features of the commands of programs that drive sessions (the names
+/// `features` prints) whose handling this build of the service does not
+/// have yet: their requests are answered `Error{Unsupported}`
+/// (`actor::NOT_BUILT_YET`). The command line's feature table may not list
+/// a name that is still here; a test of the session executable checks it.
+/// A handler that is built takes its names out.
+pub const STUBBED: &[&str] = &[
+    // `actor/manage.rs`.
+    "kill.pane",
+    "kill.grace",
+    "new.json",
+    "new.size",
+    "new.on_exit",
+    "new_tab",
+    "split",
+    "forget",
+    // `actor/facts.rs`.
+    "ls.pane_facts",
+    // `actor/capture2.rs`.
+    "capture.styled",
+    "capture.history",
+    "send.keys",
+    // `actor/screen_watch.rs`.
+    "stream",
+];
+
 /// Runs the daemon until it exits (idle, `kill-server`, a signal):
 /// [`upgrade::run_daemon`] (a daemon able to hand over on Linux,
 /// [`actor::run_daemon`] elsewhere).

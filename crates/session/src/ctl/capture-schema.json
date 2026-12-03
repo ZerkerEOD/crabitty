@@ -36,8 +36,37 @@
         "required": ["text", "wrapped"],
         "properties": {
           "text": { "type": "string", "description": "The row's text, trailing blanks removed." },
-          "wrapped": { "type": "boolean", "description": "The line goes on in the next row." }
+          "wrapped": { "type": "boolean", "description": "The line goes on in the next row." },
+          "ansi": { "type": "string", "description": "With --styled: the row with SGR sequences for its colours and styles and a reset at its end; no other escape sequence. Control, invisible and direction-changing characters are written as \\xNN or \\u{...}." }
         }
+      }
+    },
+    "history": {
+      "type": "array",
+      "description": "With --history N (and the screen): up to N rows of the scrollback above the screen, newest last; empty while the pane shows a full-screen program's screen.",
+      "items": {
+        "type": "object",
+        "required": ["text", "wrapped"],
+        "properties": {
+          "text": { "type": "string" },
+          "wrapped": { "type": "boolean" },
+          "ansi": { "type": "string", "description": "With --styled, as in rows." }
+        }
+      }
+    },
+    "modes": {
+      "type": "object",
+      "description": "The modes the pane's program set.",
+      "required": ["app_cursor", "app_keypad", "bracketed_paste", "cursor_visible", "kitty_flags", "modify_other_keys", "mouse", "focus_reporting"],
+      "properties": {
+        "app_cursor": { "type": "boolean", "description": "Cursor keys send application sequences." },
+        "app_keypad": { "type": "boolean", "description": "The keypad sends application sequences." },
+        "bracketed_paste": { "type": "boolean" },
+        "cursor_visible": { "type": "boolean" },
+        "kitty_flags": { "type": "integer", "minimum": 0, "maximum": 255, "description": "The kitty keyboard protocol's flags in effect; 0 when it is off." },
+        "modify_other_keys": { "type": "integer", "minimum": 0, "maximum": 2 },
+        "mouse": { "enum": ["off", "x10", "normal", "button", "any"] },
+        "focus_reporting": { "type": "boolean" }
       }
     },
     "untrusted": { "type": "array", "items": { "type": "string" }, "description": "Paths of terminal text." }

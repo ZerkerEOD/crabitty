@@ -7,6 +7,7 @@
 //! Layout documents are not validated here: a receiver refuses an invalid
 //! document whole without closing (spec 6.4), with `LayoutDoc::validate`.
 
+use crate::automation::{INPUT_ITEMS_MAX, ManageOp, WATCH_LIST_MAX, WATCH_PANES_MAX, check_input};
 use crate::command::{CALL_MESSAGE_MAX, COMMAND_TEXT_MAX, COMMAND_TEXT_TOTAL_MAX, RECORDS_MAX};
 use crate::control::{
     CAPTURE_ROWS_MAX, CAPTURE_TEXT_MAX, CONTROLS_MAX, LABEL_MAX, READ_TAIL_MAX, RUN_OUTPUT_MAX,
@@ -847,5 +848,49 @@ fn control(c: &ControlMsg, l: &Limits) -> Result<(), ProtoError> {
             Ok(())
         }
         C::PanePeeked { container, .. } => n("peek container", container.len(), PEEK_CONTAINER_MAX),
+        // Programs that drive sessions (feature AUTOMATION). Numbers the
+        // daemon answers (a grace over its cap, a size, an interval) are
+        // its to refuse with an answer; lists and strings have their caps.
+        C::ManageLayout { op, .. } => match op {
+            ManageOp::NewTab {
+                launch: x, title, ..
+            } => {
+                launch(x)?;
+                opt("tab name", title.as_ref(), TITLE_MAX)
+            }
+            ManageOp::Split { launch: x, .. } => launch(x),
+            ManageOp::ClosePane { .. }
+            | ManageOp::CloseTab { .. }
+            | ManageOp::CloseSession { .. } => Ok(()),
+        },
+        C::ManageDone { .. } | C::TreeRequest2 { .. } | C::PaneCapture2 { .. } => Ok(()),
+        C::SessionTree2 { sessions, .. } => {
+            for x in sessions {
+                x.check(l)?;
+            }
+            Ok(())
+        }
+        C::PaneCaptured2 { part, .. } => part.check(),
+        C::NewSession2 {
+            name, launch: x, ..
+        } => {
+            opt("session name", name.as_ref(), NAME_MAX)?;
+            launch(x)
+        }
+        C::Created2 { name, .. } | C::ForgetDone { name, .. } => s("session name", name, NAME_MAX),
+        C::ForgetDormant { target: t } => target(t),
+        C::PaneInput { items, .. } => check_input(items),
+        C::PaneInputDone { lossy, .. } => n("input items", lossy.len(), INPUT_ITEMS_MAX),
+        C::ScreenWatch { panes, .. } => n("watched panes", panes.len(), WATCH_PANES_MAX),
+        C::ScreenAck { .. } | C::ScreenGone { .. } => Ok(()),
+        C::ScreenFrame { changed, part, .. } => {
+            n(
+                "changed rows",
+                changed.as_ref().map_or(0, Vec::len),
+                WATCH_LIST_MAX,
+            )?;
+            part.check()
+        }
+        C::ScreenUnwatch { panes, .. } => n("unwatched panes", panes.len(), WATCH_LIST_MAX),
     }
 }

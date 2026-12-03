@@ -98,6 +98,7 @@ fn the_kind_tables_match_the_codec() {
                 features::CONTROL => "(`CONTROL`)",
                 features::SHARING => "(`SHARING`)",
                 features::ROSTER => "(`ROSTER`)",
+                features::AUTOMATION => "(`AUTOMATION`)",
                 x => panic!("{name}: feature {x:#x}"),
             };
             assert!(fields.ends_with(bit), "{name}: {fields}");

@@ -703,6 +703,18 @@ impl Caller for Attachment {
     }
 }
 
+/// Fails with [`CtlError::Version`] (exit 5) unless `features`, what a
+/// hello agreed on, hold the bit of programs that drive sessions: a command
+/// that needs it asks this before it sends anything new, so that an older
+/// service never half-does it.
+#[allow(dead_code)] // the commands of programs that drive sessions use it
+pub(crate) fn need_automation(granted: u64) -> Result<(), CtlError> {
+    if granted & features::AUTOMATION == 0 {
+        return Err(CtlError::Version);
+    }
+    Ok(())
+}
+
 /// A connection for token requests (not a control attachment): the hello
 /// must have agreed on the control calls.
 pub(crate) fn token_port(c: &dyn Connector) -> Result<Box<dyn CallPort>, CtlError> {

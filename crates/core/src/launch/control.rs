@@ -68,12 +68,16 @@ pub enum PaneSel {
 }
 
 /// A pane target: `SESSION[:TAB[.PANE]]`, `[SESSION:]%ID` or `@ID[.PANE]`.
+/// `SESSION` is any of the three forms of [`super::SessionSel`] (`NAME`,
+/// `=NAME`, `$ID`).
 /// A missing session is the default one (the session of the pane this
 /// runs in, else the most recently used); a missing tab is the session's
 /// active tab; a missing pane is the tab's active pane.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub struct Target {
-    /// A session name or a unique prefix of one; `None`: the default.
+    /// A session name or a unique prefix of one, `=NAME` or `$ID` (as
+    /// written; [`super::SessionSel::parse`] reads it); `None`: the
+    /// default.
     pub session: Option<String>,
     /// The tab.
     pub tab: Option<TabSel>,
@@ -82,7 +86,7 @@ pub struct Target {
 }
 
 /// A decimal number: digits only, no sign, no leading zero, at most 20.
-fn decimal(s: &str) -> Option<u64> {
+pub(super) fn decimal(s: &str) -> Option<u64> {
     if s.is_empty() || s.len() > 20 || !s.bytes().all(|b| b.is_ascii_digit()) {
         return None;
     }
@@ -123,6 +127,7 @@ fn tab_pane(s: &str) -> Option<(TabSel, Option<PaneSel>)> {
 
 /// Why a target does not parse, for the usage error.
 pub const TARGET_FORMS: &str = "a target is SESSION, SESSION:TAB, SESSION:TAB.PANE, SESSION:%ID, %ID or @ID; \
+     SESSION is a name or the start of one, =NAME for that name only or $ID for its id; \
      TAB and PANE are positions from 1, @ID a tab id and %ID a pane id";
 
 /// Parses a target (see [`Target`]).
@@ -148,15 +153,21 @@ pub fn parse_target(s: &str) -> Result<Target, String> {
         });
     }
     // The session part ends at the first `:` (after the `tmux:` of an
-    // adopted session's name, whose own colon is part of the name).
-    let skip = if s.starts_with("tmux:") { 5 } else { 0 };
+    // adopted session's name, whose own colon is part of the name, also
+    // behind the `=` of an exact name).
+    let lead = usize::from(s.starts_with('='));
+    let skip = if s[lead..].starts_with("tmux:") {
+        lead + 5
+    } else {
+        0
+    };
     let (session, rest) = match s[skip..].find(':') {
         Some(i) => (&s[..skip + i], Some(&s[skip + i + 1..])),
         None => (s, None),
     };
     let session = if session.is_empty() {
         None
-    } else if is_session_name(session) {
+    } else if super::SessionSel::parse(session).is_some() {
         Some(session.to_owned())
     } else {
         return Err(bad());
@@ -394,6 +405,8 @@ pub enum SendText {
     Bytes(Vec<u8>),
     /// `-`: standard input, at most [`SEND_STDIN_MAX`] bytes.
     Stdin,
+    /// `--key NAME...`: named keys, in order ([`super::keys`]).
+    Keys(Vec<crabitty_session_proto::automation::KeyPress>),
 }
 
 /// `send`.
@@ -450,6 +463,11 @@ pub struct CaptureArgs {
     pub json: bool,
     /// The token.
     pub token: Option<TokenSource>,
+    /// `--styled` (with `--json`): each row also with its colours (`ansi`).
+    pub styled: bool,
+    /// `--history N` (with `--json` and the screen): up to N rows of the
+    /// scrollback above the screen (`history`); 0: none.
+    pub history: u32,
 }
 
 /// `wait`.
@@ -874,9 +892,10 @@ fn parse_mcp(w: &mut Words<'_>) -> Result<ControlCommand, ArgsError> {
         match word.as_str() {
             "-t" => {
                 let s = w.value("-t")?;
-                if !is_session_name(&s) {
+                if super::SessionSel::parse(&s).is_none() {
                     return Err(usage(format!(
-                        "mcp -t {s:?}: a session name is 1 to 64 characters of letters, digits, `.`, `_` and `-`; the server's tools name panes in their own target"
+                        "mcp -t {s:?}: {}; the server's tools name panes in their own target",
+                        super::SESSION_FORMS
                     )));
                 }
                 if a.session.replace(s).is_some() {
@@ -926,9 +945,33 @@ fn parse_send(w: &mut Words<'_>) -> Result<ControlCommand, ArgsError> {
     let mut words: Vec<String> = Vec::new();
     let mut stdin = false;
     let mut rest = false;
+    // `--key`: the words after it, up to the next option, are key names.
+    let mut keys: Option<Vec<crabitty_session_proto::automation::KeyPress>> = None;
+    let mut in_keys = false;
     while let Some(a) = w.next() {
         let a = a?;
+        if in_keys && !(a.len() > 1 && a.starts_with('-')) {
+            let k = super::keys::parse_key(&a).map_err(usage)?;
+            let list = keys.get_or_insert_with(Vec::new);
+            if list.len() == crabitty_session_proto::automation::INPUT_ITEMS_MAX {
+                return Err(usage(format!(
+                    "send: at most {} keys in one call",
+                    crabitty_session_proto::automation::INPUT_ITEMS_MAX
+                )));
+            }
+            list.push(k);
+            continue;
+        }
+        in_keys = false;
         if !rest {
+            if a == "--key" {
+                if !words.is_empty() || stdin {
+                    return Err(usage(KEYS_AND_TEXT));
+                }
+                keys.get_or_insert_with(Vec::new);
+                in_keys = true;
+                continue;
+            }
             if c.take(&a, w)? {
                 continue;
             }
@@ -964,6 +1007,25 @@ fn parse_send(w: &mut Words<'_>) -> Result<ControlCommand, ArgsError> {
             ));
         }
         words.push(a);
+    }
+    if let Some(keys) = keys {
+        if !words.is_empty() || stdin || paste || hex || enter {
+            return Err(usage(KEYS_AND_TEXT));
+        }
+        if keys.is_empty() {
+            return Err(usage("send --key needs at least one key name"));
+        }
+        let reach = c.reach(w.cmd)?;
+        return Ok(ControlCommand::Send(SendArgs {
+            target: c.target,
+            reach,
+            paste,
+            hex,
+            enter,
+            json: c.json,
+            token: c.token,
+            text: SendText::Keys(keys),
+        }));
     }
     if paste && hex {
         return Err(usage("send: --paste and --hex exclude each other"));
@@ -1010,10 +1072,15 @@ fn parse_send(w: &mut Words<'_>) -> Result<ControlCommand, ArgsError> {
     }))
 }
 
+/// The sentence for `send` with both keys and text.
+const KEYS_AND_TEXT: &str = "send: --key types named keys and takes no text, -, --paste, --hex or \
+     --enter; send the text in a call of its own";
+
 fn parse_capture(w: &mut Words<'_>) -> Result<ControlCommand, ArgsError> {
     let mut c = Common::default();
     let mut what: Option<CaptureSel> = None;
     let mut join = false;
+    let (mut styled, mut history) = (false, 0u32);
     while let Some(a) = w.next() {
         let a = a?;
         if c.take(&a, w)? {
@@ -1022,6 +1089,15 @@ fn parse_capture(w: &mut Words<'_>) -> Result<ControlCommand, ArgsError> {
         let next = match a.as_str() {
             "--join" => {
                 join = true;
+                continue;
+            }
+            "--styled" => {
+                styled = true;
+                continue;
+            }
+            "--history" => {
+                history = u32::try_from(number(w, "--history", 1..=u64::from(CAPTURE_ROWS))?)
+                    .unwrap_or(CAPTURE_ROWS);
                 continue;
             }
             "--screen" => CaptureSel::Screen,
@@ -1054,6 +1130,14 @@ fn parse_capture(w: &mut Words<'_>) -> Result<ControlCommand, ArgsError> {
             ));
         }
     }
+    if (styled || history > 0) && !c.json {
+        return Err(usage("capture: --styled and --history go with --json"));
+    }
+    if history > 0 && !matches!(what, None | Some(CaptureSel::Screen)) {
+        return Err(usage(
+            "capture: --history adds the rows above the screen and goes with --screen",
+        ));
+    }
     let reach = c.reach(w.cmd)?;
     Ok(ControlCommand::Capture(CaptureArgs {
         target: c.target,
@@ -1062,6 +1146,8 @@ fn parse_capture(w: &mut Words<'_>) -> Result<ControlCommand, ArgsError> {
         join,
         json: c.json,
         token: c.token,
+        styled,
+        history,
     }))
 }
 
@@ -1468,6 +1554,22 @@ mod tests {
             ),
             ("w", t(Some("w"), None, None)),
             ("a.b-c_d", t(Some("a.b-c_d"), None, None)),
+            // An exact name and an id, alone and as the session part.
+            ("=work", t(Some("=work"), None, None)),
+            (
+                "=work:2.1",
+                t(Some("=work"), Some(T::Position(2)), Some(P::Position(1))),
+            ),
+            ("$7", t(Some("$7"), None, None)),
+            ("$7:%12", t(Some("$7"), None, Some(P::Id(12)))),
+            (
+                "=tmux:dev:1.1",
+                t(
+                    Some("=tmux:dev"),
+                    Some(T::Position(1)),
+                    Some(P::Position(1)),
+                ),
+            ),
             ("%0", t(None, None, Some(P::Id(0)))),
         ];
         for (text, want) in table {
@@ -1510,6 +1612,17 @@ mod tests {
             "work::1",
             "tmux:",
             "tmux::1",
+            "=",
+            "=:1",
+            "==work",
+            "$",
+            "$x",
+            "$07",
+            "$-1",
+            "$1.5",
+            "=$1",
+            "$=w",
+            "w=x",
             "work:99999999999",
             "%99999999999999999999",
             &"w".repeat(65),
@@ -1638,6 +1751,80 @@ mod tests {
             Some(Ok(other)) => panic!("{other:?}"),
             Some(Err(e)) => Err(e.0),
             None => panic!("not a session command: {words:?}"),
+        }
+    }
+
+    #[test]
+    fn send_key_takes_key_names_and_no_text() {
+        use crabitty_session_proto::automation::{Key, KeyMods};
+        let Ok(ControlCommand::Send(a)) = cmd(&[
+            "send", "-t", "%3", "--key", "C-c", "Enter", "--json", "--key", "BTab",
+        ]) else {
+            panic!()
+        };
+        let SendText::Keys(keys) = &a.text else {
+            panic!("{:?}", a.text)
+        };
+        assert_eq!(
+            keys.iter().map(|k| (k.key, k.mods.0)).collect::<Vec<_>>(),
+            [
+                (Key::Char('c'), KeyMods::CTRL),
+                (Key::Enter, 0),
+                (Key::Tab, KeyMods::SHIFT),
+            ]
+        );
+        assert!(a.json);
+        assert_eq!(a.target, Some(parse_target("%3").unwrap()));
+        // A lone `-` after --key is the key `-`.
+        let Ok(ControlCommand::Send(a)) = cmd(&["send", "--key", "-"]) else {
+            panic!()
+        };
+        assert!(matches!(&a.text, SendText::Keys(k) if k[0].key == Key::Char('-')));
+        // An unknown name is named; keys and text do not mix.
+        let e = cmd(&["send", "--key", "Enterr"]).unwrap_err();
+        assert!(e.contains("\"Enterr\""), "{e}");
+        for bad in [
+            &["send", "--key"][..],
+            &["send", "--key", "--json"],
+            &["send", "--key", "Enter", "--enter"],
+            &["send", "--paste", "--key", "Enter"],
+            &["send", "--key", "Enter", "--hex"],
+            &["send", "-", "--key", "Enter"],
+            &["send", "--key", "Enter", "--", "text"],
+        ] {
+            assert!(cmd(bad).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn capture_takes_styled_rows_and_history_with_json() {
+        let Ok(ControlCommand::Capture(a)) = cmd(&[
+            "capture",
+            "--json",
+            "--styled",
+            "--screen",
+            "--history",
+            "50",
+        ]) else {
+            panic!()
+        };
+        assert!(a.styled && a.json);
+        assert_eq!((a.what, a.history), (CaptureSel::Screen, 50));
+        let Ok(ControlCommand::Capture(a)) = cmd(&["capture", "--json", "--history", "1"]) else {
+            panic!()
+        };
+        assert_eq!(
+            (a.what, a.history, a.styled),
+            (CaptureSel::Screen, 1, false)
+        );
+        for bad in [
+            &["capture", "--styled"][..],
+            &["capture", "--history", "5"],
+            &["capture", "--json", "--tail", "5", "--history", "5"],
+            &["capture", "--json", "--history", "0"],
+            &["capture", "--json", "--history", "2001"],
+        ] {
+            assert!(cmd(bad).is_err(), "{bad:?}");
         }
     }
 

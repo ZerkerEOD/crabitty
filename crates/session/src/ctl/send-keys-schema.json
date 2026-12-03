@@ -1,0 +1,23 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "send --key --json, version 1",
+  "description": "The keys send typed into a pane, each as the pane's keyboard modes encode it. Fields are only added within version 1; consumers ignore fields they do not know. A failure prints the object of error-schema.json instead.",
+  "type": "object",
+  "required": ["v", "keys"],
+  "properties": {
+    "v": { "const": 1 },
+    "pane": { "type": "integer", "minimum": 0, "description": "The pane's id (the %ID of a target)." },
+    "written": { "type": "integer", "minimum": 0, "description": "Bytes handed to the pane's program." },
+    "keys": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["name", "lossy"],
+        "properties": {
+          "name": { "type": "string", "description": "The key's name in its canonical form (C-, M- and S- in that order, then tmux's name: BTab for Shift+Tab)." },
+          "lossy": { "type": "boolean", "description": "The pane's keyboard mode cannot tell this key from another (Shift+Enter without a keyboard protocol is a plain Enter)." }
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,20 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "new -d --json, version 1",
+  "description": "The session new started, its first tab and its first pane. Fields are only added within version 1; consumers ignore fields they do not know. A failure prints the object of error-schema.json instead.",
+  "type": "object",
+  "required": ["v", "session", "tab", "pane"],
+  "properties": {
+    "v": { "const": 1 },
+    "session": {
+      "type": "object",
+      "required": ["id", "name"],
+      "properties": {
+        "id": { "type": "integer", "minimum": 0, "description": "The session's id (the $ID of a target)." },
+        "name": { "type": "string", "pattern": "^[A-Za-z0-9._-]{1,64}$", "description": "The session's name, given or picked by the background session service." }
+      }
+    },
+    "tab": { "type": "integer", "minimum": 0, "description": "The first tab's id (the @ID of a target)." },
+    "pane": { "type": "integer", "minimum": 0, "description": "The first pane's id (the %ID of a target)." }
+  }
+}

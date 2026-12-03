@@ -259,7 +259,7 @@ fn a_command_with_help_prints_its_usage() {
     let b = crabitty_brand::BINARY_NAME;
     for (args, want) in [
         (&["ls", "--help"][..], format!("usage: {b} ls")),
-        (&["kill", "-h"], format!("usage: {b} kill -t NAME")),
+        (&["kill", "-h"], format!("usage: {b} kill -t TARGET")),
         (
             &["attach-session", "-t", "w", "--help"],
             format!("usage: {b} attach"),

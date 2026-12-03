@@ -41,6 +41,12 @@ pub(crate) trait Port {
     fn daemon_epoch(&self) -> u64 {
         0
     }
+    /// The features both sides agreed on in the hello. The default (the
+    /// scripted ports of the tests) is every bit this build offers.
+    #[allow(dead_code)] // the commands of programs that drive sessions use it
+    fn features(&self) -> u64 {
+        features::OFFERED
+    }
 }
 
 /// Opens connections.
@@ -145,9 +151,11 @@ impl Live {
     /// Control commands; `events` also offers `EVENTS`, and `COMMANDS` so
     /// that a tail that names the prompt and command events of a shell
     /// hears them. The window hand-over bit is offered for `WhereAmI`
-    /// (`detach` without `-s` in a shell that has no session variable).
+    /// (`detach` without `-s` in a shell that has no session variable),
+    /// and the bit of programs that drive sessions for their requests.
     pub(crate) fn new(events: bool) -> Self {
-        let mut f = features::ZSTD | features::TMUX_SESSIONS | features::HANDOVER;
+        let mut f =
+            features::ZSTD | features::TMUX_SESSIONS | features::HANDOVER | features::AUTOMATION;
         if events {
             f |= features::EVENTS | features::COMMANDS;
         }
@@ -364,6 +372,10 @@ impl Port for LivePort {
 
     fn daemon_epoch(&self) -> u64 {
         self.0.server().daemon_epoch
+    }
+
+    fn features(&self) -> u64 {
+        self.0.server().features
     }
 
     fn next_event(&mut self) -> Result<Option<String>, ClientError> {

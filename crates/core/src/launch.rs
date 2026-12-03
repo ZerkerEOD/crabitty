@@ -41,6 +41,7 @@ use crabitty_session_proto::text::is_session_name;
 use crate::trace::TraceSink;
 
 pub mod control;
+pub mod keys;
 
 /// When to exit on its own.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -361,11 +362,15 @@ fn tmux_table() -> String {
 pub fn session_usage() -> String {
     format!(
         "session commands (aliases in brackets):\n\
-         \x20      {0} new [-s NAME] [-d] [-c DIR] [--profile P] [-H HOST] [--window] [-r] [--nested] [-- ARGV...]  [new-session]\n\
+         \x20      {0} new [-s NAME] [-d [--json]] [-c DIR] [--profile P] [-H HOST] [--window] [-r] [--nested] [--size COLSxROWS] [--on-exit hold|close|hold-on-error] [-- ARGV...]  [new-session]\n\
          \x20      {0} attach [-t NAME] [-H HOST | -D NAME [--via direct|hosted] | --of ACCOUNT] [-r] [-d] [--independent] [--window] [--nested]  [a, at, attach-session]\n\
          \x20      {0} ls [-H HOST | --of ACCOUNT | --users] [--json [--panes]] [-a | --all]  [list-sessions]\n\
-         \x20      {0} kill -t NAME [-H HOST] [-y]  [kill-session]\n\
+         \x20      {0} kill -t TARGET [-H HOST] [-y] [--json] [--grace DUR]  [kill-session]\n\
          \x20      {0} kill --idle [-H HOST] [-y]\n\
+         \x20      {0} kill --dormant -t NAME [-y] [--json]\n\
+         \x20      {0} forget -t NAME [-y] [--json]\n\
+         \x20      {0} new-tab [-t SESSION] [-c DIR] [--title T] [-d] [--json] [-- ARGV...]  [new-window]\n\
+         \x20      {0} split [-t TARGET] [-h | -v] [-c DIR] [-d] [--json] [-- ARGV...]  [split-window]\n\
          \x20      {0} kill-server [-H HOST] [-y]\n\
          \x20      {0} rename -t NAME NEW  [rename-session]\n\
          \x20      {0} promote [-t WINDOW] [--name NEW] [--close]\n\
@@ -388,16 +393,21 @@ pub fn session_usage() -> String {
          \x20      {0} sync status|now|enable|invite|join|rotate|recovery\n\
          \x20      {0} notify push -H HOST [--remove]\n\
          \x20      {0} access allow USER [--rw | --ro] [-t SESSION]... [--yes] [--json] | access deny USER [-t SESSION]... [--json] | access ls [--json]\n\
-         \x20      {0} send [-t TARGET] [WHERE] [--paste | --hex] [--enter] [--json] [TOKEN] [--] TEXT... | -\n\
-         \x20      {0} capture [-t TARGET] [WHERE] [--screen | --tail N | --rows FIRST:COUNT | --command ID] [--join] [--json] [TOKEN]\n\
+         \x20      {0} send [-t TARGET] [WHERE] [--paste | --hex] [--enter] [--json] [TOKEN] [--] TEXT... | - | --key KEY...\n\
+         \x20      {0} capture [-t TARGET] [WHERE] [--screen [--history N] | --tail N | --rows FIRST:COUNT | --command ID] [--join] [--json [--styled]] [TOKEN]\n\
          \x20      {0} wait [-t TARGET] [WHERE] [--prompt] [--ended] [--text STR] [--silence DUR] [--exit] [--timeout DUR] [--json] [TOKEN]\n\
          \x20      {0} run [-t TARGET] [WHERE] [--timeout DUR] [--max-output BYTES | --no-output] [--no-pass] [--json] [TOKEN] [--] COMMAND\n\
          \x20      {0} watch [-t TARGET] [WHERE] [--rows] [--events] [--from now|screen|oldest] --json [TOKEN]\n\
          \x20      {0} commands [-t TARGET] [WHERE] [--after ID] [--max N] [--json] [TOKEN]\n\
          \x20      {0} token mint NAME --rights LIST [--session NAME] [--life DUR] [--print] | token ls [--json] | token revoke NAME\n\
          \x20      {0} mcp [-t SESSION] [WHERE] [--rights LIST] [--token-name NAME]  (an MCP server on standard input and output, started by an MCP host)\n\
+         \x20      {0} stream --json -t TARGET [-t TARGET...] [--styled] [--history N] [--interval MS]\n\
+         \x20      {0} features [--json]\n\
          \x20      TARGET: SESSION[:TAB[.PANE]] | [SESSION:]%PANE-ID | @TAB-ID[.PANE]; TOKEN: --token-name NAME | --token-stdin;\n\
-         \x20      LIST: read_screen, read_history, read, write; DUR: a number and ms, s, m, h or d\n\
+         \x20      SESSION, NAME: a name or the start of one | =NAME (that name only) | $ID (its id);\n\
+         \x20      KEY: Enter, Escape, Tab, BTab, Space, BSpace, Up, Down, Left, Right, Home, End, PPage, NPage, IC, DC, F1 to F12\n\
+         \x20      or one character, after C-, M- and S- in any order (C-c, S-Enter, C-M-x);\n\
+         \x20      LIST: read_screen, read_history, read, write; DUR: a number and ms, s, m, h or d (--grace: at most 5m)\n\
          \x20      WHERE: -H HOST | --of ACCOUNT | -D NAME [--via direct|hosted] (default: this computer);\n\
          \x20      with --of no TOKEN, with -H or -D only --token-stdin\n\
          exit status: 0 success, 1 failure, 2 usage, 3 no such session, 4 background session service not running,\n\
@@ -428,6 +438,13 @@ pub fn session_command_help(args: &[OsString]) -> Option<String> {
     let words = &args[1..];
     let asked = if cmd == "hook" {
         words.len() == 1 && asks_for_help(words)
+    } else if cmd == "split" {
+        // `-h` puts the new pane beside, as tmux's: only `--help` asks.
+        words
+            .iter()
+            .map(|w| w.to_str())
+            .take_while(|w| *w != Some("--"))
+            .any(|w| w == Some("--help"))
     } else {
         asks_for_help(words)
     };
@@ -460,12 +477,22 @@ fn command_usage(cmd: &str) -> String {
         out.push_str(l);
     }
     // The commands of a pane: what their placeholders mean.
-    if control::WORDS.contains(&cmd) && cmd != "token" {
+    if (control::WORDS.contains(&cmd) && cmd != "token")
+        || ["kill", "forget", "new-tab", "split", "stream"].contains(&cmd)
+    {
         for line in session_usage().lines() {
             let l = line.trim_start();
-            if ["TARGET:", "LIST:", "WHERE:", "with --of"]
-                .iter()
-                .any(|p| l.starts_with(p))
+            if [
+                "TARGET:",
+                "SESSION, NAME:",
+                "KEY:",
+                "or one character",
+                "LIST:",
+                "WHERE:",
+                "with --of",
+            ]
+            .iter()
+            .any(|p| l.starts_with(p))
             {
                 out.push_str("\n       ");
                 out.push_str(l);
@@ -656,6 +683,11 @@ pub fn parse_args(args: impl IntoIterator<Item = OsString>) -> Result<Invocation
         ));
     }
     if let Some(w) = &opts.session {
+        if w.new && w.session.as_deref().is_some_and(|n| !is_session_name(n)) {
+            return Err(ArgsError(
+                "--session-new needs a plain name: =NAME and $ID name a session that exists".into(),
+            ));
+        }
         if w.paired.is_some() && (w.host.is_some() || w.tmux) {
             return Err(ArgsError(
                 "--session-paired excludes --session-host and --session-tmux".into(),
@@ -757,7 +789,70 @@ pub struct NewSession {
     pub nested: bool,
     /// `-- ARGV...`: the first pane's program instead of the profile's.
     pub command: Vec<OsString>,
+    /// `--json` (with `-d`): the new session, tab and pane as one JSON line.
+    pub json: bool,
+    /// `--size COLSxROWS`: the session's size, 1 to 4096 each.
+    pub size: Option<(u16, u16)>,
+    /// `--on-exit hold|close|hold-on-error`: what the session's panes do
+    /// when their program ends; `None`: the service's own setting.
+    pub on_exit: Option<crabitty_session_proto::automation::PaneOnExit>,
 }
+
+/// `new-tab -t SESSION [-c DIR] [--title T] [-d] [--json] [-- ARGV...]`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct NewTabArgs {
+    /// `-t SESSION` ([`SessionSel`] text); `None`: the session this pane
+    /// belongs to, else the most recently used.
+    pub target: Option<String>,
+    /// `-c DIR`: the new pane's folder (sent as given).
+    pub cwd: Option<PathBuf>,
+    /// `--title T`: the tab's name.
+    pub title: Option<String>,
+    /// `-d`: the tab is added without being shown.
+    pub detached: bool,
+    /// `--json`.
+    pub json: bool,
+    /// `-- ARGV...`: the new pane's program instead of the profile's.
+    pub command: Vec<OsString>,
+}
+
+/// `split -t PANE [-h | -v] [-c DIR] [-d] [--json] [-- ARGV...]`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SplitArgs {
+    /// `-t PANE` (`send`'s target grammar); `None`: the pane this runs in,
+    /// else the active pane of the most recently used session.
+    pub target: Option<control::Target>,
+    /// `-h`: the new pane goes beside; without it (`-v`), below.
+    pub beside: bool,
+    /// `-c DIR`: the new pane's folder (sent as given).
+    pub cwd: Option<PathBuf>,
+    /// `-d`: the focus stays where it is.
+    pub detached: bool,
+    /// `--json`.
+    pub json: bool,
+    /// `-- ARGV...`: the new pane's program instead of the profile's.
+    pub command: Vec<OsString>,
+}
+
+/// `stream --json -t TARGET [-t TARGET...] [--styled] [--history N]
+/// [--interval MS]`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StreamArgs {
+    /// The panes, 1 to [`STREAM_TARGETS_MAX`] (`send`'s target grammar).
+    pub targets: Vec<control::Target>,
+    /// `--styled`: rows with their colours.
+    pub styled: bool,
+    /// `--history N`: rows of history in each pane's first frame (0: none).
+    pub history: u16,
+    /// `--interval MS`: the shortest time between two frames of a pane
+    /// (`None`: the service's default).
+    pub interval_ms: Option<u32>,
+}
+
+/// Most `-t` of one `stream` (the most panes one watch may name).
+pub const STREAM_TARGETS_MAX: usize = crabitty_session_proto::automation::WATCH_PANES_MAX;
+/// The longest `--grace` of `kill`: 5 minutes.
+pub const GRACE_MAX_MS: u32 = crabitty_session_proto::automation::GRACE_MAX_MS;
 
 /// `attach` (spec 8.1).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -904,14 +999,44 @@ pub enum SessionCommand {
         /// machine whose service answers root.
         users: bool,
     },
-    /// `kill -t NAME [-H HOST] [-y]`.
+    /// `kill -t TARGET [-H HOST] [-y] [--json] [--grace DUR]`: a session
+    /// target closes the session, a tab target the tab, a pane target the
+    /// pane.
     Kill {
-        /// The session.
-        target: String,
+        /// What to close (`send`'s target grammar).
+        target: control::Target,
         /// `-H HOST`.
         host: Option<String>,
         /// `-y`: no confirmation.
         yes: bool,
+        /// `--json`: what was closed, as one JSON line.
+        json: bool,
+        /// `--grace DUR`: after the hang-up, how long what is left in the
+        /// panes has before it is ended (milliseconds, at most
+        /// [`GRACE_MAX_MS`]).
+        grace_ms: Option<u32>,
+    },
+    /// `forget -t NAME [-y] [--json]` (also `kill --dormant -t NAME`): a
+    /// dormant session's saved state is removed for good.
+    Forget {
+        /// The dormant session ([`SessionSel`] text).
+        target: String,
+        /// `-y`: no confirmation.
+        yes: bool,
+        /// `--json`.
+        json: bool,
+    },
+    /// `new-tab` (alias `new-window`).
+    NewTab(NewTabArgs),
+    /// `split` (alias `split-window`).
+    Split(SplitArgs),
+    /// `stream`: the screens of panes as they change, one JSON line each.
+    Stream(StreamArgs),
+    /// `features [--json]`: what this command line can do, without asking
+    /// anything.
+    Features {
+        /// `--json`.
+        json: bool,
     },
     /// `kill --idle [-H HOST] [-y]`: every session with no client and no
     /// running program, after one question.
@@ -1061,6 +1186,12 @@ const COMMANDS: &[(&str, &[&str])] = &[
     ("relay", &[]),
     ("hook", &[]),
     ("hook-env", &[]),
+    // Programs that drive sessions.
+    ("forget", &[]),
+    ("new-tab", &["new-window"]),
+    ("split", &["split-window"]),
+    ("stream", &[]),
+    ("features", &[]),
     // Layout files (window-restore spec 7.1). The launcher runs this word
     // itself, before `parse_session_command` sees it.
     ("layout", &[]),
@@ -1106,16 +1237,19 @@ fn check_host(h: &str) -> Result<(), ArgsError> {
 }
 
 /// A `-t` target or `-s` name: a session name or a prefix of one (spec
-/// 8.2), so `[A-Za-z0-9._-]` and the `tmux:` form.
+/// 8.2), so `[A-Za-z0-9._-]` and the `tmux:` form; `=NAME` for that name
+/// only, or `$ID` for a session's id ([`SessionSel`]).
 fn check_target(flag: &str, t: &str) -> Result<(), ArgsError> {
-    if is_session_name(t) {
+    if SessionSel::parse(t).is_some() {
         Ok(())
     } else {
-        Err(ArgsError(format!(
-            "{flag} {t:?}: a session name is 1 to 64 characters of letters, digits, `.`, `_` and `-`"
-        )))
+        Err(ArgsError(format!("{flag} {t:?}: {SESSION_FORMS}")))
     }
 }
+
+/// What a session target may be, for a usage error.
+pub const SESSION_FORMS: &str = "a session is a name or the start of one (1 to 64 characters of \
+     letters, digits, `.`, `_` and `-`), =NAME for that name only, or $ID for its id";
 
 /// A name a command sends as text (a channel or secret name): 1 to 64
 /// bytes without control characters.
@@ -1251,27 +1385,20 @@ fn parse_words(cmd: &'static str, w: &mut Words<'_>) -> Result<SessionCommand, A
                 users,
             })
         }
-        "kill" => {
-            let (mut target, mut host, mut yes, mut idle) = (None, None, false, false);
+        "kill" => parse_kill(w),
+        "forget" => parse_forget(w),
+        "new-tab" => parse_new_tab(w),
+        "split" => parse_split(w),
+        "stream" => parse_stream(w),
+        "features" => {
+            let mut json = false;
             while let Some(a) = w.next() {
                 match a?.as_str() {
-                    "-t" => target = Some(w.target("-t")?),
-                    "-H" => host = w.host()?,
-                    "-y" => yes = true,
-                    "--idle" => idle = true,
+                    "--json" => json = true,
                     o => return Err(w.unknown(o)),
                 }
             }
-            if idle {
-                if target.is_some() {
-                    return Err(ArgsError(
-                        "kill: --idle ends every idle session and takes no -t NAME".into(),
-                    ));
-                }
-                return Ok(SessionCommand::KillIdle { host, yes });
-            }
-            let target = target.ok_or_else(|| ArgsError("kill needs -t NAME".into()))?;
-            Ok(SessionCommand::Kill { target, host, yes })
+            Ok(SessionCommand::Features { json })
         }
         "kill-server" => {
             let (mut host, mut yes) = (None, false);
@@ -1465,6 +1592,279 @@ fn parse_words(cmd: &'static str, w: &mut Words<'_>) -> Result<SessionCommand, A
     }
 }
 
+/// `--grace DUR`: `500ms`, `5s`, `2m`, or a bare number of seconds; at
+/// most [`GRACE_MAX_MS`].
+pub fn parse_grace(v: &str) -> Option<u32> {
+    let ms = match control::decimal(v) {
+        Some(secs) => secs.checked_mul(1000)?,
+        None => control::parse_duration(v)?,
+    };
+    u32::try_from(ms).ok().filter(|ms| *ms <= GRACE_MAX_MS)
+}
+
+/// `--size COLSxROWS`: each 1 to 4096.
+pub fn parse_size(v: &str) -> Option<(u16, u16)> {
+    let (c, r) = v.split_once('x')?;
+    let n = |t: &str| {
+        control::decimal(t)
+            .and_then(|n| u16::try_from(n).ok())
+            .filter(|n| (1..=4096).contains(n))
+    };
+    Some((n(c)?, n(r)?))
+}
+
+/// The value of `-c DIR` (as `new` checks it).
+fn folder(w: &mut Words<'_>) -> Result<PathBuf, ArgsError> {
+    let d = w.value("-c")?;
+    if d.is_empty() || d.len() > crabitty_session_proto::text::PATH_MAX || d.contains('\0') {
+        return Err(ArgsError(format!("-c {d:?}: not a usable directory")));
+    }
+    Ok(d.into())
+}
+
+/// The words after `--`: a program and its arguments, each UTF-8 without
+/// NUL and within the protocol's caps.
+fn program(w: &mut Words<'_>) -> Result<Vec<OsString>, ArgsError> {
+    let cmd = w.cmd;
+    let command = w.rest();
+    if command.is_empty() {
+        return Err(ArgsError(format!("{cmd}: `--` needs a program")));
+    }
+    let max = crabitty_session_proto::text::ARGV_MAX;
+    let arg_max = crabitty_session_proto::text::ARG_MAX;
+    if command.len() > max {
+        return Err(ArgsError(format!("{cmd}: at most {max} program arguments")));
+    }
+    for a in &command {
+        let Some(s) = a.to_str() else {
+            return Err(ArgsError(format!("{cmd}: argument {a:?} is not UTF-8")));
+        };
+        if s.len() > arg_max || s.contains('\0') {
+            return Err(ArgsError(format!(
+                "{cmd}: an argument is at most {arg_max} bytes, without NUL"
+            )));
+        }
+    }
+    Ok(command)
+}
+
+fn parse_kill(w: &mut Words<'_>) -> Result<SessionCommand, ArgsError> {
+    let (mut target, mut host, mut yes, mut idle) = (None, None, false, false);
+    let (mut json, mut grace, mut dormant) = (false, None, false);
+    while let Some(a) = w.next() {
+        match a?.as_str() {
+            "-t" => {
+                let t = w.value("-t")?;
+                if target.replace(t).is_some() {
+                    return Err(ArgsError("kill: -t is given once".into()));
+                }
+            }
+            "-H" => host = w.host()?,
+            "-y" => yes = true,
+            "--idle" => idle = true,
+            "--dormant" => dormant = true,
+            "--json" => json = true,
+            "--grace" => {
+                let v = w.value("--grace")?;
+                grace = Some(parse_grace(&v).ok_or_else(|| {
+                    ArgsError(format!(
+                        "kill --grace {v:?}: a time of at most 5 minutes, such as 500ms, 5s or 2m \
+                         (a bare number is seconds)"
+                    ))
+                })?);
+            }
+            o => return Err(w.unknown(o)),
+        }
+    }
+    if idle && dormant {
+        return Err(ArgsError(
+            "kill: --idle ends live sessions and --dormant forgets one dormant session; \
+             give one of them"
+                .into(),
+        ));
+    }
+    if idle {
+        if target.is_some() {
+            return Err(ArgsError(
+                "kill: --idle ends every idle session and takes no -t NAME".into(),
+            ));
+        }
+        if json || grace.is_some() {
+            return Err(ArgsError("kill: --idle takes no --json or --grace".into()));
+        }
+        return Ok(SessionCommand::KillIdle { host, yes });
+    }
+    if dormant {
+        let target = target.ok_or_else(|| ArgsError("kill --dormant needs -t NAME".into()))?;
+        check_target("-t", &target)?;
+        if host.is_some() || grace.is_some() {
+            return Err(ArgsError(
+                "kill --dormant forgets a dormant session of this computer and takes no -H or \
+                 --grace"
+                    .into(),
+            ));
+        }
+        return Ok(SessionCommand::Forget { target, yes, json });
+    }
+    let target = target.ok_or_else(|| ArgsError("kill needs -t TARGET".into()))?;
+    let target = control::parse_target(&target).map_err(ArgsError)?;
+    Ok(SessionCommand::Kill {
+        target,
+        host,
+        yes,
+        json,
+        grace_ms: grace,
+    })
+}
+
+fn parse_forget(w: &mut Words<'_>) -> Result<SessionCommand, ArgsError> {
+    let (mut target, mut yes, mut json) = (None, false, false);
+    while let Some(a) = w.next() {
+        match a?.as_str() {
+            "-t" => {
+                let t = w.target("-t")?;
+                if target.replace(t).is_some() {
+                    return Err(ArgsError("forget: -t is given once".into()));
+                }
+            }
+            "-y" => yes = true,
+            "--json" => json = true,
+            // `kill --dormant` runs as `forget` with the same words.
+            "--dormant" => {}
+            o => return Err(w.unknown(o)),
+        }
+    }
+    let target = target.ok_or_else(|| ArgsError("forget needs -t NAME".into()))?;
+    Ok(SessionCommand::Forget { target, yes, json })
+}
+
+fn parse_new_tab(w: &mut Words<'_>) -> Result<SessionCommand, ArgsError> {
+    let mut a = NewTabArgs::default();
+    while let Some(word) = w.next() {
+        match word?.as_str() {
+            "-t" => {
+                let t = w.target("-t")?;
+                if a.target.replace(t).is_some() {
+                    return Err(ArgsError("new-tab: -t is given once".into()));
+                }
+            }
+            "-c" => a.cwd = Some(folder(w)?),
+            "--title" => {
+                let t = w.value("--title")?;
+                if t.is_empty()
+                    || t.len() > crabitty_session_proto::text::TITLE_MAX
+                    || t.chars().any(char::is_control)
+                {
+                    return Err(ArgsError(format!(
+                        "new-tab --title {t:?}: 1 to 1024 bytes without control characters"
+                    )));
+                }
+                a.title = Some(t);
+            }
+            "-d" => a.detached = true,
+            "--json" => a.json = true,
+            "--" => a.command = program(w)?,
+            o => return Err(w.unknown(o)),
+        }
+    }
+    Ok(SessionCommand::NewTab(a))
+}
+
+fn parse_split(w: &mut Words<'_>) -> Result<SessionCommand, ArgsError> {
+    let mut a = SplitArgs::default();
+    let mut axis: Option<bool> = None;
+    while let Some(word) = w.next() {
+        match word?.as_str() {
+            "-t" => {
+                let t = w.value("-t")?;
+                if a.target.is_some() {
+                    return Err(ArgsError("split: -t is given once".into()));
+                }
+                a.target = Some(control::parse_target(&t).map_err(ArgsError)?);
+            }
+            o @ ("-h" | "-v") => {
+                let beside = o == "-h";
+                if axis.replace(beside).is_some_and(|b| b != beside) {
+                    return Err(ArgsError(
+                        "split: -h puts the new pane beside and -v below; give one of them".into(),
+                    ));
+                }
+            }
+            "-c" => a.cwd = Some(folder(w)?),
+            "-d" => a.detached = true,
+            "--json" => a.json = true,
+            "--" => a.command = program(w)?,
+            o => return Err(w.unknown(o)),
+        }
+    }
+    a.beside = axis.unwrap_or(false);
+    Ok(SessionCommand::Split(a))
+}
+
+fn parse_stream(w: &mut Words<'_>) -> Result<SessionCommand, ArgsError> {
+    let mut a = StreamArgs {
+        targets: Vec::new(),
+        styled: false,
+        history: 0,
+        interval_ms: None,
+    };
+    let mut json = false;
+    while let Some(word) = w.next() {
+        match word?.as_str() {
+            "-t" => {
+                let t = w.value("-t")?;
+                if a.targets.len() == STREAM_TARGETS_MAX {
+                    return Err(ArgsError(format!(
+                        "stream: at most {STREAM_TARGETS_MAX} panes"
+                    )));
+                }
+                a.targets
+                    .push(control::parse_target(&t).map_err(ArgsError)?);
+            }
+            "--json" => json = true,
+            "--styled" => a.styled = true,
+            "--history" => {
+                let v = w.value("--history")?;
+                a.history = control::decimal(&v)
+                    .and_then(|n| u16::try_from(n).ok())
+                    .filter(|n| (1..=2000).contains(n))
+                    .ok_or_else(|| {
+                        ArgsError(format!(
+                            "stream --history {v:?}: a whole number of rows from 1 to 2000"
+                        ))
+                    })?;
+            }
+            "--interval" => {
+                let v = w.value("--interval")?;
+                let range = crabitty_session_proto::automation::WATCH_INTERVAL_MS;
+                a.interval_ms = Some(
+                    control::decimal(&v)
+                        .and_then(|n| u32::try_from(n).ok())
+                        .filter(|n| range.contains(n))
+                        .ok_or_else(|| {
+                            ArgsError(format!(
+                                "stream --interval {v:?}: a whole number of milliseconds from {} \
+                                 to {}",
+                                range.start(),
+                                range.end()
+                            ))
+                        })?,
+                );
+            }
+            o => return Err(w.unknown(o)),
+        }
+    }
+    if !json {
+        return Err(ArgsError(
+            "stream prints JSON lines only: add --json".into(),
+        ));
+    }
+    if a.targets.is_empty() {
+        return Err(ArgsError("stream needs at least one -t TARGET".into()));
+    }
+    Ok(SessionCommand::Stream(a))
+}
+
 fn parse_new(w: &mut Words<'_>) -> Result<SessionCommand, ArgsError> {
     let mut n = NewSession::default();
     while let Some(a) = w.next() {
@@ -1498,32 +1898,45 @@ fn parse_new(w: &mut Words<'_>) -> Result<SessionCommand, ArgsError> {
             "--window" => n.window = true,
             "-r" => n.read_only = true,
             "--nested" => n.nested = true,
-            "--" => {
-                n.command = w.rest();
-                if n.command.is_empty() {
-                    return Err(ArgsError("new: `--` needs a program".into()));
-                }
-                let max = crabitty_session_proto::text::ARGV_MAX;
-                let arg_max = crabitty_session_proto::text::ARG_MAX;
-                if n.command.len() > max {
-                    return Err(ArgsError(format!("new: at most {max} program arguments")));
-                }
-                for a in &n.command {
-                    let Some(s) = a.to_str() else {
-                        return Err(ArgsError(format!("new: argument {a:?} is not UTF-8")));
-                    };
-                    if s.len() > arg_max || s.contains('\0') {
+            "--json" => n.json = true,
+            "--size" => {
+                let v = w.value("--size")?;
+                n.size = Some(parse_size(&v).ok_or_else(|| {
+                    ArgsError(format!(
+                        "new --size {v:?}: COLSxROWS, each a whole number from 1 to 4096"
+                    ))
+                })?);
+            }
+            "--on-exit" => {
+                use crabitty_session_proto::automation::PaneOnExit;
+                let v = w.value("--on-exit")?;
+                n.on_exit = Some(match v.as_str() {
+                    "hold" => PaneOnExit::Hold,
+                    "close" => PaneOnExit::Close,
+                    "hold-on-error" => PaneOnExit::HoldOnError,
+                    _ => {
                         return Err(ArgsError(format!(
-                            "new: an argument is at most {arg_max} bytes, without NUL"
+                            "new --on-exit {v:?}: hold, close or hold-on-error"
                         )));
                     }
-                }
+                });
             }
+            "--" => n.command = program(w)?,
             o => return Err(w.unknown(o)),
         }
     }
     if n.detached && n.window {
         return Err(ArgsError("new: -d and --window exclude each other".into()));
+    }
+    if n.json && !n.detached {
+        return Err(ArgsError(
+            "new: --json goes with -d (a session started without attaching)".into(),
+        ));
+    }
+    if n.window && (n.size.is_some() || n.on_exit.is_some()) {
+        return Err(ArgsError(
+            "new: --size and --on-exit are not available with --window".into(),
+        ));
     }
     if n.detached && n.read_only {
         return Err(ArgsError("new: -r needs an attach (not -d)".into()));
@@ -1734,6 +2147,11 @@ impl SessionCommand {
             Self::Attach(_) => "attach",
             Self::Ls { .. } => "ls",
             Self::Kill { .. } | Self::KillIdle { .. } => "kill",
+            Self::Forget { .. } => "forget",
+            Self::NewTab(_) => "new-tab",
+            Self::Split(_) => "split",
+            Self::Stream(_) => "stream",
+            Self::Features { .. } => "features",
             Self::KillServer { .. } => "kill-server",
             Self::Rename { .. } => "rename",
             Self::Promote { .. } => "promote",
@@ -1941,7 +2359,11 @@ impl fmt::Display for TargetError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::NotFound(t) if t.is_empty() => f.write_str("no sessions"),
-            Self::NotFound(t) => write!(f, "no session named {t:?}"),
+            Self::NotFound(t) => match SessionSel::parse(t) {
+                Some(SessionSel::Id(id)) => write!(f, "no session with id {id}"),
+                Some(SessionSel::Exact(n)) => write!(f, "no session named {n:?}"),
+                _ => write!(f, "no session named {t:?}"),
+            },
             Self::Ambiguous(names) => {
                 write!(
                     f,
@@ -1953,23 +2375,79 @@ impl fmt::Display for TargetError {
     }
 }
 
-/// Resolves a target against a session list (spec 8.2): the exact name,
+/// How a `-t` names a session: `NAME` (that name, else the one name that
+/// starts with it), `=NAME` (that name only) or `$ID` (the session's
+/// numeric id). Neither `=` nor `$` is allowed in a session name, so the
+/// three forms never mean each other.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum SessionSel {
+    /// `NAME`: the exact name, else the unique name with that prefix.
+    Prefix(String),
+    /// `=NAME`: that name and no other.
+    Exact(String),
+    /// `$ID`: the session with that id.
+    Id(u64),
+}
+
+impl SessionSel {
+    /// Parses one of the three forms; `None` for anything else (a name
+    /// that breaks the session name rule, `=` or `$` alone, an id that is
+    /// not a plain decimal).
+    #[must_use]
+    pub fn parse(s: &str) -> Option<Self> {
+        if let Some(n) = s.strip_prefix('=') {
+            return is_session_name(n).then(|| Self::Exact(n.to_owned()));
+        }
+        if let Some(d) = s.strip_prefix('$') {
+            return control::decimal(d).map(Self::Id);
+        }
+        is_session_name(s).then(|| Self::Prefix(s.to_owned()))
+    }
+}
+
+impl fmt::Display for SessionSel {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Prefix(n) => f.write_str(n),
+            Self::Exact(n) => write!(f, "={n}"),
+            Self::Id(id) => write!(f, "${id}"),
+        }
+    }
+}
+
+/// Resolves a session selector against a session list (spec 8.2). Without
+/// one: the most recently used live session (the latest
+/// `last_attached_ms`, else the latest created). `Prefix`: the exact name,
 /// else the unique name with that prefix, else an error listing the
-/// candidates. Without a target: the most recently used session (the
-/// latest `last_attached_ms`, else the latest created). Dormant sessions
-/// take part only when `dormant` is set (`resurrect`).
-pub fn resolve_target(
-    target: Option<&str>,
+/// candidates. `Exact`: that name only. `Id`: that id. Dormant sessions
+/// take part only when `dormant` is set (`resurrect`, `forget`).
+pub fn resolve_session(
+    sel: Option<&SessionSel>,
     sessions: &[SessionInfo],
     dormant: bool,
 ) -> Result<SessionId, TargetError> {
     let live = || sessions.iter().filter(|s| dormant || !s.dormant);
-    let Some(t) = target else {
+    let Some(sel) = sel else {
         return live()
             .filter(|s| !s.dormant)
             .max_by_key(|s| (s.last_attached_ms.unwrap_or(0), s.created_ms, s.id.0))
             .map(|s| s.id)
             .ok_or_else(|| TargetError::NotFound(String::new()));
+    };
+    let t = match sel {
+        SessionSel::Id(id) => {
+            return live()
+                .find(|s| s.id.0 == *id)
+                .map(|s| s.id)
+                .ok_or_else(|| TargetError::NotFound(sel.to_string()));
+        }
+        SessionSel::Exact(n) => {
+            return live()
+                .find(|s| s.name == *n)
+                .map(|s| s.id)
+                .ok_or_else(|| TargetError::NotFound(sel.to_string()));
+        }
+        SessionSel::Prefix(t) => t.as_str(),
     };
     if let Some(s) = live().find(|s| s.name == t) {
         return Ok(s.id);
@@ -1986,6 +2464,25 @@ pub fn resolve_target(
                     .map(|s| crabitty_session_proto::text::sanitize(&s.name, 64))
                     .collect(),
             ))
+        }
+    }
+}
+
+/// Resolves a `-t` target written as text against a session list (spec
+/// 8.2): [`SessionSel::parse`], then [`resolve_session`]. Text that is none
+/// of the three forms is matched as a name as it is, which no session has
+/// unless the list is not a daemon's. Without a target: the most recently
+/// used session.
+pub fn resolve_target(
+    target: Option<&str>,
+    sessions: &[SessionInfo],
+    dormant: bool,
+) -> Result<SessionId, TargetError> {
+    match target {
+        None => resolve_session(None, sessions, dormant),
+        Some(t) => {
+            let sel = SessionSel::parse(t).unwrap_or_else(|| SessionSel::Prefix(t.to_owned()));
+            resolve_session(Some(&sel), sessions, dormant)
         }
     }
 }
@@ -2313,11 +2810,18 @@ mod session_tests {
             "commands",
             "token",
             "mcp",
+            "forget",
+            "new-tab",
+            "split",
+            "stream",
+            "features",
         ] {
             assert_eq!(session_command_word(c), Some(c));
         }
-        // 26 commands and 8 aliases.
-        assert_eq!(session_command_words().count(), 26 + 8);
+        assert_eq!(session_command_word("new-window"), Some("new-tab"));
+        assert_eq!(session_command_word("split-window"), Some("split"));
+        // 31 commands and 10 aliases.
+        assert_eq!(session_command_words().count(), 31 + 10);
         for a in ["a", "at", "attach-session", "attach"] {
             assert_eq!(ok(&[a, "-t", "w"]), ok(&["attach", "-t", "w"]));
         }
@@ -2752,9 +3256,11 @@ mod session_tests {
         assert_eq!(
             ok(&["kill", "-y", "-t", "w", "-H", "h"]),
             SessionCommand::Kill {
-                target: "w".into(),
+                target: control::parse_target("w").unwrap(),
                 host: Some("h".into()),
-                yes: true
+                yes: true,
+                json: false,
+                grace_ms: None,
             }
         );
         assert_eq!(
@@ -3324,6 +3830,11 @@ mod session_tests {
         let b = crabitty_brand::BINARY_NAME;
         for w in session_command_words() {
             for h in ["--help", "-h"] {
+                // `split -h` puts the new pane beside, as tmux's does.
+                if session_command_word(w) == Some("split") && h == "-h" {
+                    assert_eq!(session_command_help(&words(&[w, h])), None, "{w}");
+                    continue;
+                }
                 let u = session_command_help(&words(&[w, h]))
                     .unwrap_or_else(|| panic!("{w} {h}: no usage"));
                 let canon = session_command_word(w).unwrap();
@@ -3366,6 +3877,299 @@ mod session_tests {
             &["--help"],
         ] {
             assert_eq!(session_command_help(&words(not)), None, "{not:?}");
+        }
+    }
+
+    #[test]
+    fn session_selectors_parse_and_resolve() {
+        use crabitty_session_proto::intent::SizePolicy;
+        assert_eq!(
+            SessionSel::parse("work"),
+            Some(SessionSel::Prefix("work".into()))
+        );
+        assert_eq!(
+            SessionSel::parse("=work"),
+            Some(SessionSel::Exact("work".into()))
+        );
+        assert_eq!(SessionSel::parse("$12"), Some(SessionSel::Id(12)));
+        assert_eq!(
+            SessionSel::parse("tmux:dev"),
+            Some(SessionSel::Prefix("tmux:dev".into()))
+        );
+        assert_eq!(
+            SessionSel::parse("=tmux:dev"),
+            Some(SessionSel::Exact("tmux:dev".into()))
+        );
+        for bad in [
+            "", "=", "$", "$x", "$012", "$-1", "==w", "=$1", "a b", "w=x", "$1x",
+        ] {
+            assert_eq!(SessionSel::parse(bad), None, "{bad:?}");
+        }
+        for s in ["work", "=work", "$12"] {
+            assert_eq!(SessionSel::parse(s).unwrap().to_string(), s);
+        }
+        let info = |id: u64, name: &str, dormant: bool| SessionInfo {
+            id: SessionId(id),
+            name: name.into(),
+            tabs: 1,
+            panes: 1,
+            cols: 80,
+            rows: 24,
+            policy: SizePolicy::Smallest,
+            clients: 0,
+            created_ms: id,
+            last_attached_ms: None,
+            dormant,
+            tmux: false,
+            last_active_ms: None,
+            running: false,
+        };
+        let list = [
+            info(1, "work", false),
+            info(2, "workshop", false),
+            info(7, "old", true),
+        ];
+        let r = |t: &str, dormant| resolve_target(Some(t), &list, dormant);
+        // A name is exact, else a unique prefix; `=` is exact only.
+        assert_eq!(r("work", false), Ok(SessionId(1)));
+        assert_eq!(r("works", false), Ok(SessionId(2)));
+        assert_eq!(r("=work", false), Ok(SessionId(1)));
+        assert_eq!(
+            r("=works", false),
+            Err(TargetError::NotFound("=works".into()))
+        );
+        assert!(matches!(r("wo", false), Err(TargetError::Ambiguous(_))));
+        // `$ID` is the id, a dormant one only when asked.
+        assert_eq!(r("$2", false), Ok(SessionId(2)));
+        assert_eq!(r("$7", false), Err(TargetError::NotFound("$7".into())));
+        assert_eq!(r("$7", true), Ok(SessionId(7)));
+        assert_eq!(r("=old", true), Ok(SessionId(7)));
+        // The sentences say what was asked.
+        assert_eq!(
+            TargetError::NotFound("$7".into()).to_string(),
+            "no session with id 7"
+        );
+        assert_eq!(
+            TargetError::NotFound("=works".into()).to_string(),
+            "no session named \"works\""
+        );
+        assert_eq!(
+            resolve_session(Some(&SessionSel::Id(1)), &list, false),
+            Ok(SessionId(1))
+        );
+        // Every -t that names a session takes the three forms.
+        for cmd in [
+            &["attach", "-t"][..],
+            &["rename", "-t"],
+            &["resurrect", "-t"],
+            &["detach", "-s"],
+            &["forget", "-t"],
+        ] {
+            for t in ["=work", "$7", "wo"] {
+                let mut a = cmd.to_vec();
+                a.push(t);
+                if a[0] == "rename" {
+                    a.push("new");
+                }
+                assert!(parse(&a).is_ok(), "{a:?}");
+            }
+            let mut a = cmd.to_vec();
+            a.push("$x");
+            assert!(parse(&a).is_err(), "{a:?}");
+        }
+        let SessionCommand::ResizePolicy { target, .. } =
+            ok(&["resize-policy", "-t", "$7", "largest"])
+        else {
+            panic!()
+        };
+        assert_eq!(target, "$7");
+        // A new session needs a plain name.
+        assert!(parse_args(["--session-new", "--session-name", "=w"].map(OsString::from)).is_err());
+        assert!(parse_args(["--session-name", "=w"].map(OsString::from)).is_ok());
+    }
+
+    #[test]
+    fn kill_takes_a_pane_or_tab_target_json_and_a_grace() {
+        let SessionCommand::Kill {
+            target,
+            json,
+            grace_ms,
+            ..
+        } = ok(&["kill", "-t", "work:2.1", "-y", "--json", "--grace", "5s"])
+        else {
+            panic!()
+        };
+        assert_eq!(target, control::parse_target("work:2.1").unwrap());
+        assert!(json);
+        assert_eq!(grace_ms, Some(5_000));
+        for (g, ms) in [
+            ("500ms", 500),
+            ("5", 5_000),
+            ("2m", 120_000),
+            ("0", 0),
+            ("5m", 300_000),
+        ] {
+            assert_eq!(parse_grace(g), Some(ms), "{g}");
+        }
+        for g in ["", "6m", "301", "-1", "1.5s", "5 s", "1h"] {
+            assert_eq!(parse_grace(g), None, "{g:?}");
+        }
+        assert!(parse(&["kill", "-t", "%3", "--grace", "6m"]).is_err());
+        assert!(matches!(
+            ok(&["kill", "-t", "$7:%12"]),
+            SessionCommand::Kill { .. }
+        ));
+        // `--dormant` is `forget`.
+        assert_eq!(
+            ok(&["kill", "--dormant", "-t", "old", "-y", "--json"]),
+            SessionCommand::Forget {
+                target: "old".into(),
+                yes: true,
+                json: true
+            }
+        );
+        assert_eq!(
+            ok(&["forget", "-t", "old", "--dormant"]),
+            ok(&["forget", "-t", "old"])
+        );
+        for bad in [
+            &["kill", "--dormant"][..],
+            &["kill", "--dormant", "-t", "old", "--grace", "1s"],
+            &["kill", "--dormant", "-t", "old", "-H", "h"],
+            &["kill", "--dormant", "--idle"],
+            &["kill", "--idle", "--json"],
+            &["kill", "-t", "w", "-t", "x"],
+            &["kill", "-t", "w:0"],
+            &["forget"],
+            &["forget", "-t", "a:1"],
+        ] {
+            assert!(parse(bad).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn new_tab_split_stream_and_features_parse() {
+        assert_eq!(
+            ok(&[
+                "new-window",
+                "-t",
+                "=work",
+                "-c",
+                "/srv",
+                "--title",
+                "logs",
+                "-d",
+                "--json",
+                "--",
+                "tail",
+                "-f",
+                "x"
+            ]),
+            SessionCommand::NewTab(NewTabArgs {
+                target: Some("=work".into()),
+                cwd: Some("/srv".into()),
+                title: Some("logs".into()),
+                detached: true,
+                json: true,
+                command: vec!["tail".into(), "-f".into(), "x".into()],
+            })
+        );
+        assert_eq!(
+            ok(&["new-tab"]),
+            SessionCommand::NewTab(NewTabArgs::default())
+        );
+        let SessionCommand::Split(a) = ok(&["split-window", "-t", "%4", "-h", "--json"]) else {
+            panic!()
+        };
+        assert!(a.beside && a.json && !a.detached);
+        assert_eq!(a.target, Some(control::parse_target("%4").unwrap()));
+        let SessionCommand::Split(a) = ok(&["split", "-v", "-d"]) else {
+            panic!()
+        };
+        assert!(!a.beside && a.detached && a.target.is_none());
+        let SessionCommand::Stream(a) = ok(&[
+            "stream",
+            "--json",
+            "-t",
+            "w:1.1",
+            "-t",
+            "%9",
+            "--styled",
+            "--history",
+            "100",
+            "--interval",
+            "250",
+        ]) else {
+            panic!()
+        };
+        assert_eq!(a.targets.len(), 2);
+        assert!(a.styled);
+        assert_eq!((a.history, a.interval_ms), (100, Some(250)));
+        assert_eq!(ok(&["features"]), SessionCommand::Features { json: false });
+        assert_eq!(
+            ok(&["features", "--json"]),
+            SessionCommand::Features { json: true }
+        );
+        for bad in [
+            &["split", "-h", "-v"][..],
+            &["split", "-t", "bad target"],
+            &["new-tab", "--title", ""],
+            &["new-tab", "-t", "a:1"],
+            &["new-tab", "--"],
+            &["stream", "-t", "w"],
+            &["stream", "--json"],
+            &["stream", "--json", "-t", "w", "--interval", "49"],
+            &["stream", "--json", "-t", "w", "--interval", "60001"],
+            &["stream", "--json", "-t", "w", "--history", "0"],
+            &["stream", "--json", "-t", "w", "--history", "2001"],
+            &["features", "--all"],
+        ] {
+            assert!(parse(bad).is_err(), "{bad:?}");
+        }
+        let many: Vec<&str> = std::iter::once("stream")
+            .chain(std::iter::once("--json"))
+            .chain(std::iter::repeat_n(["-t", "%1"], STREAM_TARGETS_MAX + 1).flatten())
+            .collect();
+        assert!(parse(&many).unwrap_err().0.contains("at most 256 panes"));
+    }
+
+    #[test]
+    fn new_takes_json_a_size_and_what_panes_do_at_their_end() {
+        use crabitty_session_proto::automation::PaneOnExit;
+        let SessionCommand::New(n) = ok(&[
+            "new",
+            "-d",
+            "--json",
+            "--size",
+            "120x40",
+            "--on-exit",
+            "hold-on-error",
+        ]) else {
+            panic!()
+        };
+        assert!(n.json && n.detached);
+        assert_eq!(n.size, Some((120, 40)));
+        assert_eq!(n.on_exit, Some(PaneOnExit::HoldOnError));
+        for (w, want) in [("hold", PaneOnExit::Hold), ("close", PaneOnExit::Close)] {
+            let SessionCommand::New(n) = ok(&["new", "--on-exit", w]) else {
+                panic!()
+            };
+            assert_eq!(n.on_exit, Some(want));
+        }
+        assert_eq!(parse_size("1x4096"), Some((1, 4096)));
+        for bad in [
+            "0x1", "1x0", "4097x1", "x", "80", "80x", "x24", "80X24", "80x24x1",
+        ] {
+            assert_eq!(parse_size(bad), None, "{bad}");
+        }
+        for bad in [
+            &["new", "--json"][..],
+            &["new", "--window", "--size", "80x24"],
+            &["new", "--window", "--on-exit", "hold"],
+            &["new", "--on-exit", "keep"],
+            &["new", "--size", "80"],
+        ] {
+            assert!(parse(bad).is_err(), "{bad:?}");
         }
     }
 

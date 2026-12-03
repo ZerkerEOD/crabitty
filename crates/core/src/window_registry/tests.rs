@@ -1079,14 +1079,27 @@ mod files {
         let dir = scratch("attempts");
         let store = Store::open(&dir).unwrap();
         put(&reg(&store, id(3)), &good(id(3)), 0o600);
+        // A lock can look held for a moment while another test's child
+        // starts (the child has a copy of the descriptor until it runs its
+        // program): look again until the record is free.
+        let free = || {
+            let end = std::time::Instant::now() + std::time::Duration::from_secs(10);
+            loop {
+                let scan = store.scan(NOW).unwrap();
+                if !scan.orphans.is_empty() || std::time::Instant::now() > end {
+                    return scan;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+        };
         for expect in 1..=3 {
-            let mut scan = store.scan(NOW).unwrap();
+            let mut scan = free();
             let orphan = &mut scan.orphans[0];
             assert_eq!(orphan.document().attempts, expect - 1);
             assert_eq!(orphan.bump_attempts().unwrap(), expect);
             assert_eq!(orphan.document().attempts, expect);
         }
-        let mut scan = store.scan(NOW).unwrap();
+        let mut scan = free();
         let orphan = scan.orphans.remove(0);
         // Nothing else of the record changed.
         let mut doc = decode(&good(id(3))).unwrap();

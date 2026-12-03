@@ -16,6 +16,9 @@
 use serde::{Deserialize, Serialize};
 
 use crate::Lane;
+use crate::automation::{
+    CaptureWhat2, InputItem, ManageOp, PaneOnExit, ScreenEnd, ScreenPart, TreeSession2, WatchTarget,
+};
 use crate::command::{CommandRec, CommandState, MarkLevel, Refusal};
 use crate::control::{
     CaptureWhat, ControlInfo, Gap, OutputPartial, ReadCursor, ReadStart, Rights, RowText, SendMode,
@@ -2171,6 +2174,210 @@ pub enum ControlMsg {
         /// most [`crate::overview::PEEK_CONTAINER_MAX`] bytes).
         container: Vec<u8>,
     },
+    // ------------------------------------------------- Programs that drive
+    /// Client → daemon: change a session's layout: close a pane, a tab or
+    /// the session, add a tab or a split (feature `AUTOMATION`). A
+    /// management connection only (never a peer from another account, never
+    /// a control connection); the daemon checks the right to manage.
+    /// Answered `ManageDone` or `Error`.
+    ManageLayout {
+        /// The session (resolved by the client).
+        session: SessionId,
+        /// What to do.
+        op: ManageOp,
+    },
+    /// The answer to `ManageLayout` (feature `AUTOMATION`).
+    ManageDone {
+        /// The session.
+        session: SessionId,
+        /// The tab closed or made; for a closed pane its tab, `None` when
+        /// the tab went with it; `None` for a closed session.
+        tab: Option<TabId>,
+        /// The pane closed or made; `None` for a closed tab or session.
+        pane: Option<PaneId>,
+        /// The session ended with it.
+        session_ended: bool,
+    },
+    /// Client → daemon: every session the connection may list, with every
+    /// pane's process facts (feature `AUTOMATION`). Sent where
+    /// `TreeRequest` may be. Answered `SessionTree2`.
+    TreeRequest2 {
+        /// Include dormant sessions (never for a peer from another
+        /// account).
+        dormant: bool,
+    },
+    /// The answer to `TreeRequest2` (feature `AUTOMATION`; at most 1 MiB,
+    /// cut as `SessionTree`).
+    SessionTree2 {
+        /// The sessions, live ones first.
+        sessions: Vec<TreeSession2>,
+        /// Parts were left out to fit the cap.
+        truncated: bool,
+    },
+    /// Client → daemon: rows of a pane with their colours when asked, the
+    /// cursor and the pane's modes (feature `AUTOMATION`). A call of a
+    /// control attachment, as `PaneCapture`. Answered `PaneCaptured2` or
+    /// `CallError`.
+    PaneCapture2 {
+        /// The caller's id for this call; the answer repeats it.
+        call: u32,
+        /// Pane.
+        pane: PaneId,
+        /// Which rows.
+        what: CaptureWhat2,
+        /// At most this many rows (0: the daemon's limit).
+        max_rows: u16,
+        /// At most this many bytes of text and colours (0: the daemon's
+        /// limit).
+        max_bytes: u32,
+        /// Each row also with its colours and styles (`StyledRow.ansi`).
+        styled: bool,
+    },
+    /// The answer to `PaneCapture2` (feature `AUTOMATION`).
+    PaneCaptured2 {
+        /// The request's `call`.
+        call: u32,
+        /// Pane.
+        pane: PaneId,
+        /// The pane's instance now.
+        instance: Instance,
+        /// The geometry epoch the row ids belong to.
+        epoch: u64,
+        /// The id of the first row of `part.rows`.
+        first: u64,
+        /// The rows, the history, the cursor, the size and the modes.
+        part: ScreenPart,
+        /// A limit cut the answer.
+        truncated: bool,
+        /// Just after the last row returned.
+        next: ReadCursor,
+    },
+    /// Client → daemon: start a session without attaching, and learn its
+    /// first tab and pane (feature `AUTOMATION`). A management connection
+    /// only. Answered `Created2` or `Error`.
+    NewSession2 {
+        /// Its name (at most 64 bytes); `None`: the daemon picks one.
+        name: Option<String>,
+        /// What its first pane runs.
+        launch: Launch,
+        /// Its size; `None`: the daemon's default.
+        size: Option<Area>,
+        /// What its panes do when their program ends; `None`: the daemon's
+        /// own setting.
+        on_exit: Option<PaneOnExit>,
+    },
+    /// The answer to `NewSession2` (feature `AUTOMATION`).
+    Created2 {
+        /// The session.
+        session: SessionId,
+        /// Its name (at most 64 bytes).
+        name: String,
+        /// Its first tab.
+        tab: TabId,
+        /// Its first pane.
+        pane: PaneId,
+    },
+    /// Client → daemon: forget a dormant session: its saved state is
+    /// removed and it can no longer be resurrected (feature `AUTOMATION`).
+    /// A management connection only. Answered `ForgetDone` or `Error`.
+    ForgetDormant {
+        /// The dormant session.
+        target: SessionTarget,
+    },
+    /// The answer to `ForgetDormant` (feature `AUTOMATION`).
+    ForgetDone {
+        /// The session forgotten.
+        session: SessionId,
+        /// Its name (at most 64 bytes).
+        name: String,
+    },
+    /// Client → daemon: type text, pastes and named keys into a pane, in
+    /// order (feature `AUTOMATION`). A call of a control attachment that
+    /// may write, as `PaneSend`, with the same budget. Answered
+    /// `PaneInputDone` or `CallError`.
+    PaneInput {
+        /// The caller's id for this call; the answer repeats it.
+        call: u32,
+        /// Pane.
+        pane: PaneId,
+        /// 1 to 256 items, text of at most `SEND_MAX` bytes over all.
+        items: Vec<InputItem>,
+    },
+    /// The answer to `PaneInput` (feature `AUTOMATION`).
+    PaneInputDone {
+        /// The request's `call`.
+        call: u32,
+        /// The bytes handed to the pane's program.
+        written: u32,
+        /// One per item: the pane's keyboard mode could not tell the key
+        /// apart from another (always false for text and pastes).
+        lossy: Vec<bool>,
+    },
+    /// Client → daemon: follow the screens of panes as they change
+    /// (feature `AUTOMATION`). Sent where `PanePeek` may be. Answered with
+    /// `ScreenFrame`s and, at the end of a pane, `ScreenGone`; a refusal is
+    /// `Error` about the pane.
+    ScreenWatch {
+        /// The caller's id for the watch; a second `ScreenWatch` with the
+        /// same id adds panes to it.
+        watch: u32,
+        /// 1 to 256 panes.
+        panes: Vec<WatchTarget>,
+        /// Every row also with its colours.
+        styled: bool,
+        /// History rows in a pane's first frame (at most 2000).
+        history: u16,
+        /// The shortest time between two frames of a pane (0: 100 ms; else
+        /// 50 to 60 000).
+        interval_ms: u32,
+    },
+    /// Client → daemon: a frame was handled (feature `AUTOMATION`). No
+    /// answer.
+    ScreenAck {
+        /// The watch.
+        watch: u32,
+        /// The pane.
+        pane: PaneId,
+        /// The frame's `seq`.
+        seq: u64,
+    },
+    /// Daemon → client: a pane's screen (feature `AUTOMATION`).
+    ScreenFrame {
+        /// The watch.
+        watch: u32,
+        /// The pane's session.
+        session: SessionId,
+        /// The pane.
+        pane: PaneId,
+        /// The pane's instance now.
+        instance: Instance,
+        /// The frame's number for this pane, from 1.
+        seq: u64,
+        /// `None`: the whole screen (every frame of this build); `Some`:
+        /// the screen rows `part.rows` holds, in that order.
+        changed: Option<Vec<u16>>,
+        /// The rows, the history, the cursor, the size and the modes.
+        part: ScreenPart,
+    },
+    /// Daemon → client: no more frames of a pane (feature `AUTOMATION`).
+    ScreenGone {
+        /// The watch.
+        watch: u32,
+        /// The pane's session.
+        session: SessionId,
+        /// The pane.
+        pane: PaneId,
+        /// Why.
+        reason: ScreenEnd,
+    },
+    /// Client → daemon: stop following panes (feature `AUTOMATION`). No
+    /// answer.
+    ScreenUnwatch {
+        /// The watch.
+        watch: u32,
+        /// The panes to stop following; empty: every pane of the watch.
+        panes: Vec<PaneId>,
+    },
 }
 
 /// What `PairVia` pairs with (supporter-services 7.2, 7.6; J2).
@@ -2441,6 +2648,23 @@ impl Message {
                 | ControlMsg::SessionTree { .. }
                 | ControlMsg::PanePeek { .. }
                 | ControlMsg::PanePeeked { .. } => features::OVERVIEW,
+                ControlMsg::ManageLayout { .. }
+                | ControlMsg::ManageDone { .. }
+                | ControlMsg::TreeRequest2 { .. }
+                | ControlMsg::SessionTree2 { .. }
+                | ControlMsg::PaneCapture2 { .. }
+                | ControlMsg::PaneCaptured2 { .. }
+                | ControlMsg::NewSession2 { .. }
+                | ControlMsg::Created2 { .. }
+                | ControlMsg::ForgetDormant { .. }
+                | ControlMsg::ForgetDone { .. }
+                | ControlMsg::PaneInput { .. }
+                | ControlMsg::PaneInputDone { .. }
+                | ControlMsg::ScreenWatch { .. }
+                | ControlMsg::ScreenAck { .. }
+                | ControlMsg::ScreenFrame { .. }
+                | ControlMsg::ScreenGone { .. }
+                | ControlMsg::ScreenUnwatch { .. } => features::AUTOMATION,
                 c => c.phase6_feature(),
             },
             Self::Input(_) => 0,
@@ -2512,6 +2736,9 @@ impl ControlMsg {
                 | Self::TokenListed { .. }
                 | Self::SessionTree { .. }
                 | Self::PanePeeked { .. }
+                | Self::SessionTree2 { .. }
+                | Self::PaneCaptured2 { .. }
+                | Self::ScreenFrame { .. }
         )
     }
 

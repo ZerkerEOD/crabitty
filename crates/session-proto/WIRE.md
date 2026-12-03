@@ -201,6 +201,18 @@ Caps: H = hello (4 KiB), L = large control (1 MiB), K = hook (1 MiB + 16 ×
 | 0x60 | `SetSizePolicy` | C | `target: SessionTarget`, `policy: SizePolicy` |
 | 0x61 | `TmuxPane` | C | `pane: u32` (the tmux pane number of `TMUX_PANE`) |
 | 0x62 | `TmuxPaneIs` | C | `session: Option<SessionId>`, `pane: Option<PaneId>` (both `None` or both set) |
+| 0x63 | `ManageLayout` | C | `session: SessionId`, `op: ManageOp` (`AUTOMATION`) |
+| 0x64 | `ManageDone` | C | `session: SessionId`, `tab: Option<TabId>`, `pane: Option<PaneId>`, `session_ended: bool` (`AUTOMATION`) |
+| 0x65 | `TreeRequest2` | C | `dormant: bool` (`AUTOMATION`) |
+| 0x66 | `SessionTree2` | L | `sessions: Vec<TreeSession2>`, `truncated: bool` (cut as `SessionTree`; `AUTOMATION`) |
+| 0x67 | `PaneCapture2` | C | `call: u32`, `pane: PaneId`, `what: CaptureWhat2`, `max_rows: u16`, `max_bytes: u32`, `styled: bool` (`AUTOMATION`) |
+| 0x68 | `PaneCaptured2` | L | `call: u32`, `pane: PaneId`, `instance: Instance`, `epoch: u64`, `first: u64`, `part: ScreenPart`, `truncated: bool`, `next: ReadCursor` (`AUTOMATION`) |
+| 0x69 | `NewSession2` | C | `name: Option<String>` (≤ 64), `launch: Launch`, `size: Option<Area>`, `on_exit: Option<PaneOnExit>` (`AUTOMATION`) |
+| 0x6A | `Created2` | C | `session: SessionId`, `name: String` (≤ 64), `tab: TabId`, `pane: PaneId` (`AUTOMATION`) |
+| 0x6B | `ForgetDormant` | C | `target: SessionTarget` (`AUTOMATION`) |
+| 0x6C | `ForgetDone` | C | `session: SessionId`, `name: String` (≤ 64) (`AUTOMATION`) |
+| 0x6D | `PaneInput` | C | `call: u32`, `pane: PaneId`, `items: Vec<InputItem>` (1 to 256; text ≤ 65 504 bytes over all) (`AUTOMATION`) |
+| 0x6E | `PaneInputDone` | C | `call: u32`, `written: u32`, `lossy: Vec<bool>` (one per item) (`AUTOMATION`) |
 
 **The overview** (feature `OVERVIEW`, bit 18). `TreeRequest` is sent by a
 client, attached or not, and answered `SessionTree`: the sessions the
@@ -221,12 +233,34 @@ pane; a screen over 983 040 bytes `Error{Limit}`. The daemon answers at most
 `Error{Limited}` beyond. A control connection may send neither. A kind
 received from the wrong side is a protocol error.
 
+**Programs that drive sessions** (feature `AUTOMATION`, bit 19). The
+kinds 0x63 to 0x6E and 0x99 to 0x9D need the bit; a peer without it is
+sent none and may send none. Each is a new kind rather than a change of an
+older one, because field order is frozen. Who may send them:
+
+| Request | Sent by | Answered with |
+|---|---|---|
+| `ManageLayout`, `NewSession2`, `ForgetDormant` | a management connection: never a peer from another account, never a control connection; the daemon checks the right to manage (an admin peer that may write) | `ManageDone`, `Created2`, `ForgetDone`, or `Error` with `Forbidden`, `NotFound`, `Invalid`, `Limit`, `Failed` or `Unsupported` |
+| `TreeRequest2` | as `TreeRequest` | `SessionTree2` (the process id is `None` for a peer from another account) |
+| `PaneCapture2` | as `PaneCapture` (a control attachment; `ScreenWithHistory` needs `read_history`) | `PaneCaptured2` or `CallError` |
+| `PaneInput` | as `PaneSend` (a control attachment holding `write`; it counts against the same rate) | `PaneInputDone` or `CallError` |
+| `ScreenWatch`, `ScreenAck`, `ScreenUnwatch` | as `PanePeek` (never a control connection) | `ScreenFrame`s until `ScreenGone` or `ScreenUnwatch`; a refusal is `Error` about the pane |
+
+`ManageOp::ClosePane`, `CloseTab` and `CloseSession` carry `grace_ms` (≤ 300 000): after the
+hang-up, what is left in the pane's process groups is ended when the time is up (0: hang-up
+only). `ScreenPart.history` holds rows of the primary screen's scrollback above the screen,
+newest last, and is empty while the alternate screen is shown; a watch sends history in a
+pane's first frame only. A frame's `changed` is `None` for the whole screen (every frame this
+build sends). At most 2 frames of a pane are unacknowledged at a time; a newer one replaces
+the frame waiting behind them. A daemon that has the bit but not yet a request's handler
+answers `Error{Unsupported}`.
+
 **Phase 6 kinds** (`docs/specs/supporter-services.md` 6.4; additive, each
 behind its feature bit of section 10; no version-1 struct changes). Keys
 are 65-byte SEC1 points, signatures 64 bytes `r ‖ s` and tickets 106 bytes
 (supporter-services 8.4), each refused at any other length; names ≤ 64,
 URLs ≤ 2048, addresses and endpoints ≤ 255. Free control kinds, never to be
-reused by accident: 0x63 to 0x6F, 0x99 to 0x9F, 0xB7 to 0xBF, 0xC2 to 0xCF,
+reused by accident: 0x6F, 0x9E to 0x9F, 0xB7 to 0xBF, 0xC2 to 0xCF,
 0xD6 to 0xDF, 0xFA to 0xFF.
 The kinds 0x8D to 0x8F, 0xA7 to 0xAA and 0xB0 to 0xB1 were added at the J2
 integration pass (pairing through the local daemon, the sync commands and
@@ -300,6 +334,11 @@ of a session who is attached to it and needs `ROSTER` (bit 25). 0xD6 to
 | 0x96 | `GrantNeedsReply` | C | `install_id: [u8; 16]`, `daemon_key: Vec<u8>` (65), `platform: Platform`, `wanted: Vec<ServiceKind>` (≤ 3) (`SERVICES`) |
 | 0x97 | `BrokerLinkStatus` | C | — (`SERVICES`) |
 | 0x98 | `BrokerLinkStatusReply` | C | `state: BrokerState`, `limits: Vec<NamedLimit>` (≤ 64; `NamedLimit` = `name: String` (≤ 64), `value: u64`), `last_refusal: Option<(String, Option<String>)>` (reason ≤ 256, limit name ≤ 64), `error: Option<String>` (≤ 256) (`SERVICES`) |
+| 0x99 | `ScreenWatch` | C | `watch: u32`, `panes: Vec<WatchTarget>` (1 to 256), `styled: bool`, `history: u16` (≤ 2000), `interval_ms: u32` (0: 100; else 50 to 60 000) (`AUTOMATION`) |
+| 0x9A | `ScreenAck` | C | `watch: u32`, `pane: PaneId`, `seq: u64` (`AUTOMATION`) |
+| 0x9B | `ScreenFrame` | L | `watch: u32`, `session: SessionId`, `pane: PaneId`, `instance: Instance`, `seq: u64`, `changed: Option<Vec<u16>>` (≤ 4096), `part: ScreenPart` (`AUTOMATION`) |
+| 0x9C | `ScreenGone` | C | `watch: u32`, `session: SessionId`, `pane: PaneId`, `reason: ScreenEnd` (`AUTOMATION`) |
+| 0x9D | `ScreenUnwatch` | C | `watch: u32`, `panes: Vec<PaneId>` (≤ 4096; empty: every pane of the watch) (`AUTOMATION`) |
 | 0xA0 | `JoinDeposit` | C | `inv_id: [u8; 16]`, `wrap: Vec<u8>` (≤ 256) (`SYNC`) |
 | 0xA1 | `SyncStatus` | C | — (`SYNC`) |
 | 0xA2 | `SyncStatusReply` | C | `SyncStatusInfo` (`SYNC`) |
@@ -454,6 +493,11 @@ daemon enforces it from `PeerInfo`, the codec is direction-blind):
 | `TokenList` | as `TokenMint` | `TokenListed`, or `Error` with `Forbidden` or `Failed` |
 | `TokenListed` | daemon | — |
 | `TokenRevoke` | as `TokenMint` | `Done` once the key store no longer holds it, or `Error` with `Forbidden`, `NotFound` or `Failed` (it is revoked until the daemon restarts, but the key store could not remove it). Every control attachment opened with it is closed at once (`Detached`), also one whose write waits for a person or for the log |
+| `ScreenWatch` | a client, attached or not, for panes of sessions it may list (as `PanePeek`); never a control connection (`AUTOMATION`) | `ScreenFrame`s, `ScreenGone` at a pane's end, or `Error` |
+| `ScreenAck` | the watching client | — |
+| `ScreenFrame` | daemon | — |
+| `ScreenGone` | daemon | — |
+| `ScreenUnwatch` | the watching client | — |
 | `SharingStatusRequest` | admin; never a peer from another account, which is not granted the bit, and never a control connection | `SharingStatus`, or `Error{Forbidden}` for a peer that is no admin |
 | `SharingStatus` | daemon | — |
 | `Roster` | daemon, to every attached client of the session that was granted `ROSTER`, peers from other accounts included; never to a control connection; at most one a second to each client and none while nothing in it changed | — |
@@ -516,7 +560,7 @@ until somebody places it.
 
 - Its `ServerHello` has `admin = false`, and of the features it asked for
   it is granted at most `ZSTD`, `IMAGES`, `SCREEN_MODE`, `INPUT_ACKS`,
-  `TRAY_PREVIEW`, `INDEPENDENT_VIEW`, `COMMANDS`, `CONTROL`, `OVERVIEW` and `ROSTER`. A message of any
+  `TRAY_PREVIEW`, `INDEPENDENT_VIEW`, `COMMANDS`, `CONTROL`, `OVERVIEW`, `AUTOMATION` and `ROSTER`. A message of any
   other feature is, as for every client, a message of a feature that was
   not negotiated: a protocol error.
 - It may send `Ping`, `Pong`, `Bye`, `Error`, `ListSessions`, `Attach`,
@@ -524,7 +568,9 @@ until somebody places it.
   `IndependentFocus`, `Subscribe`, `Unsubscribe`, `Ack`, `HistoryRequest`,
   `ResyncRequest`, `BlobRequest`, `CommandsRequest`, `ControlOpen`,
   `PaneSend`, `PaneCapture`, `PaneRead`, `PaneWait`, `PaneRun`,
-  `CallCancel`, `TreeRequest`, `PanePeek` and, on lane 1, `Input`. It never sends `ControlKick`,
+  `CallCancel`, `TreeRequest`, `PanePeek`, `TreeRequest2`, `PaneCapture2`, `PaneInput`,
+  `ScreenWatch`, `ScreenAck`, `ScreenUnwatch` and, on lane 1, `Input`. It never sends
+  `ManageLayout`, `NewSession2`, `ForgetDormant`, `ControlKick`,
   `EventsSubscribe` or a token request. Once it sent `ControlOpen`, the
   short list of a control connection applies on top: what is on both. Any other client kind is answered `Error{Forbidden}` and the
   connection stays open; more than ten such answers within one second
@@ -535,7 +581,8 @@ until somebody places it.
   `SessionList`, `Attached`, `LayoutUpdate`, `SessionSize`, `PaneMeta`,
   `TrayPreview`, `IntentResult`, `CommandsReply`, `CallError`,
   `ControlOpened`, `PaneSent`, `PaneCaptured`, `PaneRows`, `PaneWaited`,
-  `PaneRan`, `Roster`, `SessionTree`, `PanePeeked`, and everything of
+  `PaneRan`, `Roster`, `SessionTree`, `PanePeeked`, `SessionTree2`, `PaneCaptured2`,
+  `PaneInputDone`, `ScreenFrame`, `ScreenGone`, and everything of
   lanes 2 and 3. It is never sent a
   clipboard request, a notification, a confirmation, an event, the list
   of programs that control a session, a token or anything of lane 4.
@@ -828,11 +875,33 @@ is answered when its pane or session ends, when the control calls are turned
 off, and when the daemon stops; when the connection closes nothing is
 answered.
 
+**Programs that drive sessions** (feature `AUTOMATION`). Every string is
+another party's text; a client removes control and bidirectional
+formatting characters before it shows one:
+- `ManageOp`: 0 `ClosePane { pane: PaneId, grace_ms: u32 }`, 1 `CloseTab { tab: TabId, grace_ms: u32 }`, 2 `CloseSession { grace_ms: u32 }`, 3 `NewTab { launch: Launch, title: Option<String ≤ 1024>, select: bool }`, 4 `Split { pane: PaneId, axis: SplitAxis, launch: Launch, select: bool }`
+- `SplitAxis`: 0 `Beside`, 1 `Below`
+- `PaneOnExit`: 0 `Close`, 1 `Hold`, 2 `HoldOnError`
+- `TreeSession2`: `info: SessionInfo`, `tabs: Vec<TreeTab2>`, `parked: Vec<TreePane2>` (caps as `TreeSession`)
+- `TreeTab2`: `tab: TabId`, `name: Option<String ≤ 1024>`, `active: bool`, `panes: Vec<TreePane2>`
+- `TreePane2`: `pane: TreePane`, `pid: Option<u32>` (`None` for a peer from another account and when unknown), `exit: Option<ExitDoc>`, `held: bool`
+- `CaptureWhat2`: 0 `Screen`, 1 `ScreenWithHistory { rows: u32 }` (1 to 2000), 2 `Tail { rows: u32 }`, 3 `Rows { epoch: u64, first: u64, count: u32 }`, 4 `Command { record: u64 }`
+- `StyledRow`: `text: String`, `wrapped: bool`, `ansi: Option<String>` (the row with SGR sequences only and a reset at its end; only when asked)
+- `MouseMode`: 0 `Off`, 1 `X10` (mode 9), 2 `Normal` (1000), 3 `Button` (1002), 4 `Any` (1003)
+- `PaneModes`: `app_cursor: bool`, `app_keypad: bool`, `bracketed_paste: bool`, `cursor_visible: bool`, `kitty_flags: u8`, `modify_other_keys: u8`, `mouse: MouseMode`, `focus_reporting: bool`
+- `ScreenPart`: `rows: Vec<StyledRow>`, `history: Vec<StyledRow>` (newest last), `cursor: (u16, u16)` (row from the top of the active screen, column), `size: (u16, u16)` (columns, rows), `alt_screen: bool`, `modes: PaneModes`; rows and history together ≤ 2000, the bytes of every `text` and `ansi` together ≤ 983 040
+- `Key`: 0 `Char(char)`, 1 `Enter`, 2 `Escape`, 3 `Tab`, 4 `Backspace`, 5 `Space`, 6 `Up`, 7 `Down`, 8 `Left`, 9 `Right`, 10 `Home`, 11 `End`, 12 `PageUp`, 13 `PageDown`, 14 `Insert`, 15 `Delete`, 16 `F(u8)` (1 to 12)
+- `KeyMods`: `u8` bits: 1 shift, 2 alt, 4 ctrl; other bits are refused
+- `KeyPress`: `key: Key`, `mods: KeyMods`
+- `InputItem`: 0 `Text(String)`, 1 `Paste(String)`, 2 `Key(KeyPress)`
+- `WatchTarget`: `session: SessionId`, `pane: PaneId`
+- `ScreenEnd`: 0 `Exited { exit: Option<ExitDoc> }`, 1 `Closed`, 2 `Forbidden`
+
 **Secrets and `Debug`** (J2): the Rust types' `Debug` never prints
 `secret`, `uri`, `proof`, `wrap`, `ticket`, `grant`, `token`, `k_notify`,
 `resume_token`, `recovery_code`, `short_code`, `SecretSet.value`,
 `PaneSend.bytes`, `PaneCaptured.rows`, `PaneRows.rows`, `PaneRows.tail`,
-`PaneRun.command`, `PaneRan.output`, `PanePeeked.container`, or a `url`
+`PaneRun.command`, `PaneRan.output`, `PanePeeked.container`, `PaneInput.items`,
+`PaneCaptured2.part`, `ScreenFrame.part`, or a `url`
 field holding userinfo (`crabitty_session_proto::redact`); the wire is not
 affected.
 
@@ -1015,11 +1084,12 @@ rows ≤ `history_rows` (2000); over either the page is refused.
 | 16 | `COMMANDS` (command records: allows `CommandsRequest`, `CommandsReply` and `CallError`; a client granted it also receives the events `shell.prompt`, `shell.command_started` and `shell.command_ended` when its event filter names them or `shell.*`) |
 | 17 | `CONTROL` (the control calls: allows `ControlOpen`, `ControlOpened`, `PaneSend`, `PaneSent`, `PaneCapture`, `PaneCaptured`, `PaneRead`, `PaneRows`, `PaneWait`, `PaneWaited`, `PaneRun`, `PaneRan`, `CallCancel`, `ControlNotice`, `ControlKick`, `TokenMint`, `TokenMinted`, `TokenList`, `TokenListed` and `TokenRevoke`, and `CallError` as their answer; a daemon whose owner turned the control calls off does not grant it.) |
 | 18 | `OVERVIEW` (the overview: allows `TreeRequest`, `SessionTree`, `PanePeek` and `PanePeeked`; granted to peers from other accounts too) |
+| 19 | `AUTOMATION` (programs that drive sessions: allows the kinds 0x63 to 0x6E and 0x99 to 0x9D; granted to peers from other accounts too, whose kind lists leave out what manages) |
 | 24 | `SHARING` (sharing with other accounts: allows `SharingStatusRequest` and `SharingStatus`; never granted to a peer from another account) |
 | 25 | `ROSTER` (who is attached: allows `Roster`; granted to peers from other accounts too) |
 
 `features::ALL_V1` stays bits 0 to 9. This build offers bits 0 to 14,
-bits 16 to 18 on every platform, bit 15 on Linux only, where the
+bits 16 to 19 on every platform, bit 15 on Linux only, where the
 hand-over endpoint exists, and bits 24 and 25 on Linux only, where the
 shared socket exists (`features::OFFERED`). Bit 14 allows `NotifyEpochAck`. Bit 13 adds no kind: a connection granted it may send
 `ChannelOpen` (lane 4) with no attachment, and the daemon gives it a

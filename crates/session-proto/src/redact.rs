@@ -20,7 +20,8 @@
 //! value of type [`crate::token::TokenValue`] is
 //! redacted wherever it appears. `SecretSet.value`, `PaneSend.bytes`,
 //! `PaneCaptured.rows`, `PaneRows.rows` and `.tail`, `PaneRun.command`,
-//! `PaneRan.output` and `PanePeeked.container` are redacted by their
+//! `PaneRan.output`, `PanePeeked.container`, `PaneInput.items`,
+//! `PaneCaptured2.part` and `ScreenFrame.part` are redacted by their
 //! variant.
 
 use std::fmt;
@@ -61,6 +62,11 @@ const SECRET_IN: &[(&str, &str)] = &[
     ("PaneRan", "output"),
     // The screen of a pane, as a peek returns it.
     ("PanePeeked", "container"),
+    // What a program types into a pane and reads from one, with keys and
+    // colours.
+    ("PaneInput", "items"),
+    ("PaneCaptured2", "part"),
+    ("ScreenFrame", "part"),
 ];
 
 fn is_url_field(name: &str) -> bool {

@@ -1,0 +1,15 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "kill --json, version 1",
+  "description": "What kill closed: a pane, a tab or a whole session. Fields are only added within version 1; consumers ignore fields they do not know. A failure prints the object of error-schema.json instead.",
+  "type": "object",
+  "required": ["v", "closed", "session", "tab", "pane", "session_ended"],
+  "properties": {
+    "v": { "const": 1 },
+    "closed": { "enum": ["pane", "tab", "session"], "description": "What the target named." },
+    "session": { "type": "integer", "minimum": 0, "description": "The session's id (the $ID of a target)." },
+    "tab": { "type": ["integer", "null"], "minimum": 0, "description": "The tab closed, or the tab of the pane closed (the @ID of a target); null for a session, and for a pane whose tab closed with it." },
+    "pane": { "type": ["integer", "null"], "minimum": 0, "description": "The pane closed (the %ID of a target); null for a tab or a session." },
+    "session_ended": { "type": "boolean", "description": "The session ended with it (its last pane closed)." }
+  }
+}
