@@ -37,7 +37,8 @@ control that does not exist.
 
 Without `--rw` the account can **watch**: it sees the screen and can scroll back through
 earlier output, including what was shown before it attached. Its keys do nothing, and it cannot
-change the layout. Its terminal or window never changes the size of your session.
+change the layout. Its terminal or window never changes the size of your session. Inline
+images in your session are not shown to it, whether it watches or types.
 
 With `--rw` the account can **type**. Read this before you give it: whatever is typed in your
 session runs as you. A person who can type there can read, change and delete your files, use
@@ -204,7 +205,9 @@ sessions while it runs as root: use `crabitty attach --of ACCOUNT` in a terminal
 A session of another account can show anything that account's programs print. So, for root and
 for every account that attaches to someone else's session, the client never writes to your
 clipboard, shows a notification only in its own status line, answers every question from that
-session with no without showing it, and opens no link from it.
+session with no without showing it, and opens no link from it. It also shows no inline images
+there: root, and an account on your list, see no pictures in a session of yours they are
+attached to.
 
 ### What is written to the access log
 
