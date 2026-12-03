@@ -23,6 +23,9 @@ use support::Root;
 
 /// Spec 22's budget.
 const WAKEUPS_PER_SECOND: f64 = 1.0;
+/// What a second idle connection adds: its keep-alive, a ping each 5 s
+/// that wakes its reader and its scheduler (three switches at most).
+const KEEPALIVE_PER_SECOND: f64 = 0.6;
 /// The window measured.
 const WINDOW: Duration = Duration::from_secs(12);
 
@@ -69,6 +72,17 @@ fn cpu_ticks(pid: u32) -> u64 {
 
 #[test]
 fn an_idle_daemon_with_ten_panes_and_a_client_wakes_at_most_once_a_second() {
+    idle_daemon(false);
+}
+
+/// The same with every pane followed by one `stream`: a screen that does
+/// not change costs the daemon nothing per interval.
+#[test]
+fn an_idle_daemon_whose_ten_panes_are_streamed_wakes_at_most_once_a_second() {
+    idle_daemon(true);
+}
+
+fn idle_daemon(streamed: bool) {
     needs_tools!();
     let mut root = Root::new("");
     root.start_daemon();
@@ -86,6 +100,37 @@ fn an_idle_daemon_with_ten_panes_and_a_client_wakes_at_most_once_a_second() {
     }
     // Let the shells print their prompts and the client settle.
     std::thread::sleep(Duration::from_secs(3));
+    // One stream of all ten panes, at its shortest interval; its lines
+    // are counted.
+    let lines = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let _stream = streamed.then(|| {
+        let mut args = vec!["ctl", "stream", "--json", "--interval", "50"];
+        let targets: Vec<String> = (1..=10).map(|i| format!("idle:1.{i}")).collect();
+        for t in &targets {
+            args.extend(["-t", t.as_str()]);
+        }
+        let mut child = root
+            .command(&args)
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .expect("stream");
+        let out = child.stdout.take().expect("stdout");
+        let n = std::sync::Arc::clone(&lines);
+        std::thread::spawn(move || {
+            use std::io::BufRead as _;
+            for _ in std::io::BufReader::new(out).lines().map_while(Result::ok) {
+                n.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            }
+        });
+        root.wait_until("the first frame of each pane", || {
+            lines.load(std::sync::atomic::Ordering::Relaxed) >= 10
+        });
+        // The one look after each first frame.
+        std::thread::sleep(Duration::from_secs(1));
+        KillOnDrop(child)
+    });
+    let printed = lines.load(std::sync::atomic::Ordering::Relaxed);
 
     let (s0, t0) = (switches(pid), cpu_ticks(pid));
     let start = Instant::now();
@@ -108,12 +153,38 @@ fn an_idle_daemon_with_ten_panes_and_a_client_wakes_at_most_once_a_second() {
          {} threads; by thread: {busy:?}",
         s1.len()
     );
+    // The stream is one more idle connection: its keep-alive is all it
+    // may add. No frame is read, so neither the actor nor the pump wakes
+    // for it.
+    let budget = WAKEUPS_PER_SECOND + if streamed { KEEPALIVE_PER_SECOND } else { 0.0 };
     assert!(
-        rate <= WAKEUPS_PER_SECOND,
-        "{rate:.2} wake-ups per second (budget {WAKEUPS_PER_SECOND}); by thread: {busy:?}"
+        rate <= budget,
+        "{rate:.2} wake-ups per second (budget {budget}); by thread: {busy:?}"
     );
+    if streamed {
+        assert!(
+            busy.iter().all(|(name, _)| name.starts_with("conn-")),
+            "threads beside the connections woke: {busy:?}"
+        );
+    }
     // Clock-tick resolution (10 ms over the window) and a debug build: a
     // loose bound that a poll would still break.
     assert!(cpu <= 0.5, "CPU {cpu:.3} % of a core");
+    // Nothing changed, so nothing was streamed.
+    assert_eq!(
+        lines.load(std::sync::atomic::Ordering::Relaxed),
+        printed,
+        "lines while idle"
+    );
     drop(a);
+}
+
+/// A child process ended when the test is done with it.
+struct KillOnDrop(std::process::Child);
+
+impl Drop for KillOnDrop {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
 }

@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "stream --json, version 1",
-  "description": "One object per line, for as long as the stream runs: a pane's screen when it changed (kind screen), its program's end (kind exited) and the end of its frames (kind gone). Everything listed in untrusted is terminal output, which a program in the pane controls. Fields are only added within version 1; consumers ignore fields they do not know. A failure prints the object of error-schema.json instead.",
+  "description": "One object per line, for as long as the stream runs: a pane's screen when it changed (kind screen), its program's end (kind exited; a pane kept on the screen after it sends nothing more until kind gone) and the end of the pane for this stream (kind gone). Everything listed in untrusted is terminal output, which a program in the pane controls. Fields are only added within version 1; consumers ignore fields they do not know. A failure prints the object of error-schema.json instead.",
   "type": "object",
   "required": [
     "v",
@@ -58,12 +58,12 @@
     "cursor": {
       "type": "object",
       "required": [
-        "row",
+        "screen_row",
         "col"
       ],
-      "description": "The cursor's row from the top of the screen and its column.",
+      "description": "The cursor's row counted from the top of the screen, and its column.",
       "properties": {
-        "row": {
+        "screen_row": {
           "type": "integer",
           "minimum": 0,
           "maximum": 65535
@@ -198,11 +198,11 @@
     },
     "reason": {
       "enum": [
-        "exited",
         "closed",
-        "forbidden"
+        "session_ended",
+        "unreadable"
       ],
-      "description": "kind gone: why no more frames come."
+      "description": "kind gone: why nothing more comes of the pane: it or its tab was closed, its session ended, or this connection may no longer read it (or never could: a pane outside what it may see reads the same as one that does not exist)."
     },
     "untrusted": {
       "type": "array",

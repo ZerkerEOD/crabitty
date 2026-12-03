@@ -47,6 +47,18 @@ pub(crate) trait Port {
     fn features(&self) -> u64 {
         features::OFFERED
     }
+    /// Sends a message without waiting for an answer (`ScreenWatch`,
+    /// `ScreenAck`). The default (a scripted port) sends nothing.
+    fn send(&mut self, c: ControlMsg) -> Result<(), ClientError> {
+        let _ = c;
+        Err(ClientError::Unsupported("this port only asks and waits"))
+    }
+    /// The next control message until `deadline`; `None` when none came.
+    /// Keep-alives are answered on the way. The default has none.
+    fn next(&mut self, deadline: std::time::Instant) -> Result<Option<ControlMsg>, ClientError> {
+        let _ = deadline;
+        Err(ClientError::Unsupported("this port only asks and waits"))
+    }
 }
 
 /// Opens connections.
@@ -159,10 +171,14 @@ impl Live {
     /// that a tail that names the prompt and command events of a shell
     /// hears them. The window hand-over bit is offered for `WhereAmI`
     /// (`detach` without `-s` in a shell that has no session variable),
-    /// and the bit of programs that drive sessions for their requests.
+    /// and the bit of programs that drive sessions for their requests, with
+    /// the overview's for the tree `stream` resolves its targets in.
     pub(crate) fn new(events: bool) -> Self {
-        let mut f =
-            features::ZSTD | features::TMUX_SESSIONS | features::HANDOVER | features::AUTOMATION;
+        let mut f = features::ZSTD
+            | features::TMUX_SESSIONS
+            | features::HANDOVER
+            | features::AUTOMATION
+            | features::OVERVIEW;
         if events {
             f |= features::EVENTS | features::COMMANDS;
         }
@@ -398,6 +414,14 @@ impl Port for LivePort {
 
     fn features(&self) -> u64 {
         self.0.server().features
+    }
+
+    fn send(&mut self, c: ControlMsg) -> Result<(), ClientError> {
+        self.0.send_call(c)
+    }
+
+    fn next(&mut self, deadline: std::time::Instant) -> Result<Option<ControlMsg>, ClientError> {
+        self.0.next_control(deadline)
     }
 
     fn next_event(&mut self) -> Result<Option<String>, ClientError> {

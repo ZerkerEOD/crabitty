@@ -28,6 +28,8 @@ pub(crate) const FEATURES: &[&str] = &[
     "target.exact",
     // `-t $ID`: a session by its id.
     "target.id",
+    // `stream --json`: the screens of panes as they change.
+    "stream",
 ];
 
 /// The names whose command line part is still a stub, and what the stub
@@ -46,7 +48,6 @@ pub(crate) const NOT_BUILT: &[(&str, &str)] = &[
     ("capture.styled", "capture --styled"),
     ("capture.history", "capture --history"),
     ("send.keys", "send --key"),
-    ("stream", "stream"),
 ];
 
 /// The failure of a stub: `feature`'s command is not built yet (exit 1).
