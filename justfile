@@ -168,3 +168,14 @@ check-windows:
         --config 'target.x86_64-pc-windows-msvc.aws_lc_0_47_0.rustc-cfg=["x86_64_pc_windows_msvc"]' \
         --config 'target.x86_64-pc-windows-msvc.aws_lc_0_47_0.include="unused-by-a-type-check"' \
         --all-targets --all-features --target x86_64-pc-windows-msvc -- -D warnings
+
+# Type-checks and lints, tests included, the background session service and
+# the command line (the session executable, the launcher and every workspace
+# crate in their trees) for aarch64-apple-darwin from Linux. Needs
+# `rustup target add aarch64-apple-darwin`; no Apple SDK: aws-lc-sys's build
+# script is replaced as in `check-windows`, and wasmtime's C helpers go to a
+# stand-in compiler that writes empty objects (scripts/macos/check.sh says
+# why). Nothing is linked or run: a pass is not a test on a Mac. Not part of
+# `ci`: the macOS workflow builds and tests on a Mac.
+check-macos:
+    scripts/macos/check.sh
