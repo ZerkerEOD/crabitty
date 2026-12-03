@@ -49,6 +49,10 @@ use crate::ctl::port::{Port, exit_for, message_for};
 
 /// The client's command: `attach` (not `--window`) or `new` (not `-d`,
 /// not `--window`).
+/// The refusal of `new --size` or `--on-exit` without `-d`.
+pub(crate) const ATTACHING_NEW_OPTIONS: &str = "new: --size and --on-exit are for a session \
+     started without attaching: start it with new -d, then attach to it";
+
 fn command(args: &[OsString]) -> Result<SessionCommand, String> {
     let cmd = match parse_session_command(args) {
         Some(Ok(c)) => c,
@@ -57,15 +61,11 @@ fn command(args: &[OsString]) -> Result<SessionCommand, String> {
     };
     match &cmd {
         SessionCommand::Attach(a) if !a.window => Ok(cmd),
-        // Not built yet in this client (`ctl::features`).
-        SessionCommand::New(n) if n.size.is_some() || n.on_exit.is_some() => Err(format!(
-            "{} is not built yet",
-            if n.size.is_some() {
-                "new --size"
-            } else {
-                "new --on-exit"
-            }
-        )),
+        // A session's fixed size and the end of its panes are given when it
+        // starts without attaching; an attaching `new` refuses them.
+        SessionCommand::New(n) if n.size.is_some() || n.on_exit.is_some() => {
+            Err(ATTACHING_NEW_OPTIONS.into())
+        }
         SessionCommand::New(n) if !n.detached && !n.window => Ok(cmd),
         SessionCommand::TmuxAttach { window: false, .. } => Ok(cmd),
         _ => Err(format!(
@@ -1126,6 +1126,17 @@ mod tests {
             &[],
         ] {
             assert!(command(&os(bad)).is_err(), "{bad:?}");
+        }
+        // A fixed size and the end of panes are for `new -d` only.
+        for bad in [
+            &["new", "--size", "80x24"][..],
+            &["new", "-s", "x", "--on-exit", "hold"],
+        ] {
+            assert_eq!(
+                command(&os(bad)).err().as_deref(),
+                Some(ATTACHING_NEW_OPTIONS),
+                "{bad:?}"
+            );
         }
     }
 

@@ -561,8 +561,20 @@ pub fn validate_ls_json(text: &str) -> serde_json::Value {
     v
 }
 
-/// The subset of JSON Schema 2020-12 the `ls` schema uses: `type` (one or
-/// a list), `const`, `required`, `properties`, `items`, `minimum`,
+/// Parses one line of `--json` output and validates it against `schema`
+/// (the text of one of the schema files beside the commands).
+pub fn validate_json(schema: &str, text: &str) -> serde_json::Value {
+    let schema: serde_json::Value = serde_json::from_str(schema).expect("the schema is JSON");
+    let v: serde_json::Value =
+        serde_json::from_str(text.trim_end()).unwrap_or_else(|e| panic!("{e}: {text}"));
+    let mut errors = Vec::new();
+    check(&schema, &v, "$", &mut errors);
+    assert!(errors.is_empty(), "the output breaks its schema: {errors:?}\n{text}");
+    v
+}
+
+/// The subset of JSON Schema 2020-12 the schemas use: `type` (one or a
+/// list), `const`, `enum`, `required`, `properties`, `items`, `minimum`,
 /// `maximum`, `pattern`. Any other keyword is refused, so the validator
 /// cannot silently pass a schema it does not understand.
 fn check(s: &serde_json::Value, v: &serde_json::Value, at: &str, errors: &mut Vec<String>) {
@@ -597,6 +609,11 @@ fn check(s: &serde_json::Value, v: &serde_json::Value, at: &str, errors: &mut Ve
             "const" => {
                 if kw != v {
                     errors.push(format!("{at}: {v} is not {kw}"));
+                }
+            }
+            "enum" => {
+                if !kw.as_array().is_some_and(|a| a.contains(v)) {
+                    errors.push(format!("{at}: {v} is not one of {kw}"));
                 }
             }
             "required" => {
