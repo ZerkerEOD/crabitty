@@ -535,13 +535,16 @@ pub fn connect_local(e: &Endpoint, start: Autostart) -> Result<Box<dyn Transport
 }
 
 /// The systemd user unit directories in which the daemon's unit
-/// ([`crabitty_brand::SESSIOND_UNIT_NAME`]) counts as installed, in
-/// systemd's order: `$XDG_CONFIG_HOME/systemd/user` (else
-/// `~/.config/systemd/user`), `/etc/systemd/user`,
+/// ([`crabitty_brand::SESSIOND_UNIT_NAME`]) counts as installed, in the
+/// order of systemd's user load path (`systemd.unit(5)`, "Unit file load
+/// path"): `$XDG_CONFIG_HOME/systemd/user` (else
+/// `~/.config/systemd/user`), each of `$XDG_CONFIG_DIRS` (else
+/// `/etc/xdg`) with `systemd/user`, `/etc/systemd/user`,
 /// `$XDG_DATA_HOME/systemd/user` (else `~/.local/share/systemd/user`),
-/// `/usr/local/lib/systemd/user`, `/usr/lib/systemd/user`. Relative or
-/// empty variables are ignored. One list for autostart and for
-/// `sessiond --status`.
+/// each of `$XDG_DATA_DIRS` (else `/usr/local/share` and `/usr/share`)
+/// with `systemd/user`, `/usr/local/lib/systemd/user`,
+/// `/usr/lib/systemd/user`. Relative or empty entries are ignored. One
+/// list for autostart and for `sessiond --status`.
 #[must_use]
 pub fn user_unit_dirs(env: &dyn Fn(&str) -> Option<std::ffi::OsString>) -> Vec<PathBuf> {
     let abs = |k: &str| {
@@ -550,14 +553,36 @@ pub fn user_unit_dirs(env: &dyn Fn(&str) -> Option<std::ffi::OsString>) -> Vec<P
             .map(PathBuf::from)
             .filter(|p| p.is_absolute())
     };
+    // A colon-separated list; unset or with no usable entry: `default`.
+    let list = |k: &str, default: &[&str]| -> Vec<PathBuf> {
+        let given: Vec<PathBuf> = env(k)
+            .map(|v| {
+                std::env::split_paths(&v)
+                    .filter(|p| p.is_absolute())
+                    .collect()
+            })
+            .unwrap_or_default();
+        if given.is_empty() {
+            default.iter().map(PathBuf::from).collect()
+        } else {
+            given
+        }
+    };
+    let user = |d: PathBuf| d.join("systemd").join("user");
     let home = abs("HOME");
     let config = abs("XDG_CONFIG_HOME").or_else(|| home.as_ref().map(|h| h.join(".config")));
     let data =
         abs("XDG_DATA_HOME").or_else(|| home.as_ref().map(|h| h.join(".local").join("share")));
     let mut dirs: Vec<PathBuf> = Vec::new();
-    dirs.extend(config.map(|c| c.join("systemd").join("user")));
+    dirs.extend(config.map(user));
+    dirs.extend(list("XDG_CONFIG_DIRS", &["/etc/xdg"]).into_iter().map(user));
     dirs.push("/etc/systemd/user".into());
-    dirs.extend(data.map(|d| d.join("systemd").join("user")));
+    dirs.extend(data.map(user));
+    dirs.extend(
+        list("XDG_DATA_DIRS", &["/usr/local/share", "/usr/share"])
+            .into_iter()
+            .map(user),
+    );
     dirs.push("/usr/local/lib/systemd/user".into());
     dirs.push("/usr/lib/systemd/user".into());
     dirs
@@ -717,8 +742,11 @@ mod unit_dir_tests {
         };
         let want: Vec<PathBuf> = [
             "/cfg/systemd/user",
+            "/etc/xdg/systemd/user",
             "/etc/systemd/user",
             "/home/u/.local/share/systemd/user",
+            "/usr/local/share/systemd/user",
+            "/usr/share/systemd/user",
             "/usr/local/lib/systemd/user",
             "/usr/lib/systemd/user",
         ]
@@ -726,6 +754,28 @@ mod unit_dir_tests {
         .map(PathBuf::from)
         .collect();
         assert_eq!(super::user_unit_dirs(&env), want);
+        // The lists, in their order; relative entries are skipped, and a
+        // list with none left is the default.
+        let lists = |k: &str| match k {
+            "HOME" => Some(OsString::from("/home/u")),
+            "XDG_CONFIG_DIRS" => Some(OsString::from("/opt/xdg:rel")),
+            "XDG_DATA_DIRS" => Some(OsString::from("/usr/share/gnome:/usr/share")),
+            _ => None,
+        };
+        let got = super::user_unit_dirs(&lists);
+        assert_eq!(got[1], Path::new("/opt/xdg/systemd/user"));
+        assert_eq!(got[2], Path::new("/etc/systemd/user"));
+        assert_eq!(got[4], Path::new("/usr/share/gnome/systemd/user"));
+        assert_eq!(got[5], Path::new("/usr/share/systemd/user"));
+        assert_eq!(got.len(), 8);
+        let only_relative = |k: &str| match k {
+            "XDG_DATA_DIRS" => Some(OsString::from("a:b")),
+            _ => None,
+        };
+        assert!(
+            super::user_unit_dirs(&only_relative)
+                .contains(&PathBuf::from("/usr/local/share/systemd/user"))
+        );
         let unit =
             Path::new("/home/u/.local/share/systemd/user").join(crabitty_brand::SESSIOND_UNIT_NAME);
         assert!(super::user_unit_installed(&env, &|p| p == unit));
