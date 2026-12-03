@@ -91,7 +91,7 @@ struct FetchState {
     /// The read-ahead was dropped.
     cancelled: bool,
     /// Takes waiting for a worker now, for tests.
-    #[cfg(test)]
+    #[cfg(all(test, target_os = "linux"))]
     waiting: usize,
 }
 
@@ -103,6 +103,7 @@ pub(super) struct Shared {
 
 /// What a take finds for its pane.
 #[derive(Debug)]
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub(super) enum Claim {
     /// The worker's result.
     Ready(Fetched),
@@ -165,7 +166,7 @@ impl Prefetch {
 
     /// The panes of plain windows of `windows`, with their source record's
     /// id, in order, once each.
-    #[cfg(test)]
+    #[cfg(all(test, target_os = "linux"))]
     pub(super) fn keys_of(records: &[&Document], windows: &[WindowRecord]) -> Vec<Key> {
         keys(records, windows)
     }
@@ -241,7 +242,7 @@ impl Prefetch {
 
     /// Whether the read-ahead holds no pane in the queue or with a worker
     /// any more, for tests.
-    #[cfg(test)]
+    #[cfg(all(test, target_os = "linux"))]
     pub(super) fn idle(&self) -> bool {
         let (queued, working, _) = self.counts();
         queued == 0 && working == 0
@@ -249,7 +250,7 @@ impl Prefetch {
 
     /// The panes queued, held by a worker, and read but not taken, for
     /// tests.
-    #[cfg(test)]
+    #[cfg(all(test, target_os = "linux"))]
     pub(super) fn counts(&self) -> (usize, usize, usize) {
         let st = lock(&self.shared.state);
         let count = |f: fn(&Entry) -> bool| st.entries.values().filter(|e| f(e)).count();
@@ -284,12 +285,12 @@ impl Shared {
                 }
                 Some(Entry::Working) => {
                     st.entries.insert(key, Entry::Working);
-                    #[cfg(test)]
+                    #[cfg(all(test, target_os = "linux"))]
                     {
                         st.waiting += 1;
                     }
                     st = self.cond.wait(st).unwrap_or_else(PoisonError::into_inner);
-                    #[cfg(test)]
+                    #[cfg(all(test, target_os = "linux"))]
                     {
                         st.waiting -= 1;
                     }
@@ -308,7 +309,7 @@ impl Shared {
     /// How many takes wait for a worker now, for tests. The count is
     /// raised under the lock the wait releases: a take counted here is
     /// waiting, or woken and about to look again.
-    #[cfg(test)]
+    #[cfg(all(test, target_os = "linux"))]
     pub(super) fn waiting(&self) -> usize {
         lock(&self.state).waiting
     }
