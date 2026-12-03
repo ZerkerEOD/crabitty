@@ -411,12 +411,13 @@ mod linux {
 
     /// The peer of a connected Unix socket (`SO_PEERCRED`): the
     /// credentials the peer had when it connected, set by the kernel
-    /// (unix(7)).
+    /// (unix(7)), read by the workspace's one peer-credentials function
+    /// ([`crabitty_pty::peer_cred`]).
     pub fn peer_cred(s: &UnixStream) -> io::Result<PeerCred> {
-        let c = rustix::net::sockopt::socket_peercred(s).map_err(io::Error::from)?;
+        let c = crabitty_pty::peer_cred(s)?;
         Ok(PeerCred {
-            uid: c.uid.as_raw(),
-            pid: u32::try_from(c.pid.as_raw_nonzero().get()).ok(),
+            uid: c.uid,
+            pid: Some(c.pid),
         })
     }
 

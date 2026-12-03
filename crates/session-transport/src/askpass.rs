@@ -22,7 +22,7 @@
 //! The endpoint (Unix): a socket in a fresh directory of mode 0700 under
 //! the runtime directory, created for one `process.run` (or one
 //! attachment) and removed when the server is dropped. A connection is served only if its peer runs as this
-//! user (`SO_PEERCRED`) and presents the 32-byte token the broker put in
+//! user (`SO_PEERCRED` on Linux, `getpeereid` on macOS) and presents the 32-byte token the broker put in
 //! the program's environment ([`ENV_TOKEN`]); the plugin itself cannot
 //! open sockets at all (its seccomp filter refuses `socket`). On Windows
 //! no endpoint is opened yet: brokered programs get no askpass helper and
@@ -343,18 +343,14 @@ fn serve(
     }
 }
 
-/// Whether the peer runs as this user (`SO_PEERCRED`).
-#[cfg(all(unix, not(target_vendor = "apple")))]
+/// Whether the peer runs as this user: its effective uid as the system
+/// recorded it ([`crabitty_pty::peer_cred`]: `SO_PEERCRED` on Linux,
+/// `getpeereid` on macOS) against our real uid. Where the system cannot
+/// tell (the phones), the error ends the connection unanswered: fail
+/// closed.
+#[cfg(unix)]
 fn peer_is_this_user(s: &std::os::unix::net::UnixStream) -> std::io::Result<bool> {
-    Ok(rustix::net::sockopt::socket_peercred(s)?.uid == rustix::process::getuid())
-}
-
-/// Apple targets have no `SO_PEERCRED` in rustix: never answer there (fail
-/// closed). Nothing asks for SSH passwords on a phone (mobile spec 19.5);
-/// this only keeps the crate compiling for iOS.
-#[cfg(all(unix, target_vendor = "apple"))]
-fn peer_is_this_user(_: &std::os::unix::net::UnixStream) -> std::io::Result<bool> {
-    Ok(false)
+    Ok(crabitty_pty::peer_cred(s)?.uid == rustix::process::getuid().as_raw())
 }
 
 #[cfg(unix)]

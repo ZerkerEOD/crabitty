@@ -1245,6 +1245,7 @@ dependencies = [
  "crabitty-config",
  "crabitty-ipc",
  "crabitty-privilege",
+ "crabitty-pty",
  "crabitty-session-proto",
  "getrandom 0.2.17",
  "rustix",

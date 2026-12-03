@@ -1,5 +1,6 @@
-//! Platforms without a local endpoint in Phase 5 (macOS and others): every
-//! operation answers [`TransportError::Unsupported`]. SSH works.
+//! Systems without a local endpoint (neither Linux, macOS nor Windows: the
+//! phones among them): every operation answers
+//! [`TransportError::Unsupported`]. SSH works.
 
 use std::io;
 use std::path::{Path, PathBuf};

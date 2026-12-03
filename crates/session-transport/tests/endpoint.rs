@@ -1,13 +1,15 @@
-//! The daemon endpoint on Linux (spec 4.1, 7.1): the security cases the
-//! single-instance endpoint's tests cover (`crates/ipc/tests/transport.rs`),
-//! repeated for the session listener, plus connections, peers, hostile
-//! clients and the stopper. Every test makes its own private runtime
-//! directory under `/tmp` (a socket address holds at most 107 bytes); the
-//! session's `XDG_RUNTIME_DIR` is never touched. A peer of another uid
-//! cannot be made without root: that check is the ipc crate's
-//! `peer_allowed`, unit-tested there, on the same accept path.
+//! The daemon endpoint on Linux and macOS (spec 4.1, 7.1): the security
+//! cases the single-instance endpoint's tests cover
+//! (`crates/ipc/tests/transport.rs`), repeated for the session listener,
+//! plus connections, peers, hostile clients and the stopper. Every test
+//! makes its own private runtime directory under `/tmp` (a socket address
+//! holds at most 107 bytes, 103 on macOS); the session's `XDG_RUNTIME_DIR`
+//! is never touched. A peer of another uid cannot be made without root:
+//! that check is the ipc crate's `peer_allowed`, unit-tested there, on the
+//! same accept path. Written to run unchanged on both systems; only Linux
+//! has run it so far.
 
-#![cfg(target_os = "linux")]
+#![cfg(any(target_os = "linux", target_os = "macos"))]
 
 use std::io::{Read, Write};
 use std::os::unix::fs::{DirBuilderExt as _, MetadataExt as _, PermissionsExt as _};
@@ -537,4 +539,38 @@ fn an_overlong_socket_path_is_an_error() {
     };
     assert!(Listener::bind(&e).is_err());
     assert!(never(&e).is_err());
+}
+
+/// macOS takes at most 103 bytes of socket path: a longer one is refused
+/// by the listener, the client and the starter alike, with a sentence
+/// that names the folder, before any folder is made or any service
+/// started.
+#[cfg(target_os = "macos")]
+#[test]
+fn an_overlong_socket_path_names_its_folder_on_macos() {
+    let rt = Runtime::new("long-mac");
+    let dir = rt.dir.join("f".repeat(100));
+    let e = Endpoint {
+        path: dir.join("sessiond.sock"),
+    };
+    let start = Autostart::Spawn {
+        session_binary: "/bin/false".into(),
+    };
+    for r in [
+        Listener::bind(&e).map(|_| ()),
+        never(&e).map(|_| ()),
+        connect_local(&e, start).map(|_| ()),
+    ] {
+        match r {
+            Err(TransportError::Io(err)) => {
+                assert_eq!(err.kind(), std::io::ErrorKind::InvalidInput);
+                let said = err.to_string();
+                assert!(said.contains(&dir.display().to_string()), "{said}");
+                assert!(said.contains("macOS allows at most 103"), "{said}");
+            }
+            Err(other) => panic!("{other:?}"),
+            Ok(()) => panic!("an over-long path was taken"),
+        }
+    }
+    assert!(!dir.exists(), "nothing made");
 }
