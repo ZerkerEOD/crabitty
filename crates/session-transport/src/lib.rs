@@ -31,7 +31,7 @@
 #![forbid(unsafe_code)]
 
 use std::ffi::OsString;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use crabitty_config::dirs::AppDirs;
@@ -145,7 +145,7 @@ impl Endpoint {
         }
         let own = Self::for_user(dirs)?;
         let ignored = env(&Self::env_var())
-            .filter(|v| !v.is_empty() && PathBuf::from(v) != own.path)
+            .filter(|v| !v.is_empty() && Path::new(v) != own.path)
             .map(|value| crabitty_config::account::Ignored {
                 var: Self::env_var(),
                 value,
