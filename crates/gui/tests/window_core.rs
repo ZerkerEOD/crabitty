@@ -226,16 +226,30 @@ fn a_session_is_made_from_a_whole_layout_and_a_tab_leaves_it() {
     assert_eq!(cwd.iter().filter(|c| c.as_deref() == Some("/")).count(), 2);
     // The second tab leaves for a session of its own.
     assert!(link.break_tab(tabs[1]), "the link can ask");
-    let mut one_tab = false;
-    let broken = wait_for(&*link, "the tab's new session", |u| match u {
-        SessionUpdate::TabBroken { tab, result } if tab == tabs[1] => Some(result),
-        SessionUpdate::Layout(v) => {
-            one_tab = v.layout.tabs().len() == 1;
-            None
+    // The answer and the layout without the tab, in whichever order
+    // (one batch of updates may hold both).
+    let (mut broken, mut one_tab) = (None, false);
+    let deadline = Instant::now() + T;
+    while broken.is_none() || !one_tab {
+        for u in link.take_updates() {
+            match u {
+                SessionUpdate::TabBroken { tab, result } if tab == tabs[1] => {
+                    broken = Some(result.expect("the service made it"));
+                }
+                SessionUpdate::Layout(v) => one_tab = v.layout.tabs().len() == 1,
+                SessionUpdate::Connection(ConnectionState::Closed(why)) => {
+                    panic!("the link closed: {why}")
+                }
+                _ => {}
+            }
         }
-        _ => None,
-    })
-    .expect("the service made it");
+        assert!(
+            Instant::now() < deadline,
+            "answer {broken:?}, one tab {one_tab}"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let broken = broken.expect("the answer");
     assert!(!broken.name.is_empty());
     let listed = connector.list(None).expect("the list");
     assert!(
@@ -247,14 +261,6 @@ fn a_session_is_made_from_a_whole_layout_and_a_tab_leaves_it() {
     assert_eq!(listed.len(), 3);
     // Its panes kept running: nothing was started for it.
     assert_eq!(td.scripts().started().len(), 4);
-    // The window it left shows one tab now (the layout may come before
-    // the answer).
-    if !one_tab {
-        wait_for(&*link, "a layout of one tab", |u| match u {
-            SessionUpdate::Layout(v) if v.layout.tabs().len() == 1 => Some(()),
-            _ => None,
-        });
-    }
     // A new window attaches to it as the window asks for it: by `$ID`,
     // through the target the core makes of that request.
     let mut w = crabitty_core::instance::window_birth(

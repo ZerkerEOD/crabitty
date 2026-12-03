@@ -709,7 +709,11 @@ mod tests {
         };
         assert_eq!(c.env.iter().find(|(n, _)| *n == *window).unwrap().1, None);
         add_window_env(&mut c, "work-2");
-        assert_eq!(last(&c), Some(Some("work-2".into())), "the window's own wins");
+        assert_eq!(
+            last(&c),
+            Some(Some("work-2".into())),
+            "the window's own wins"
+        );
     }
 
     #[test]
