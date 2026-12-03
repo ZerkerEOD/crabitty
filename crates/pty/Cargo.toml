@@ -10,9 +10,10 @@ publish.workspace = true
 
 # Own crate rather than portable-pty (report 12, section 7; ADR 0112). All
 # FFI is in src/sys/{unix,windows}.rs, the only modules that may use `unsafe`
-# (renderer spec section 15).
+# (renderer spec section 15). `pipe`: the wake-up of a pane's gate where
+# there is no eventfd (macOS).
 [target.'cfg(unix)'.dependencies]
-rustix = { workspace = true, features = ["event", "fs", "net", "process", "pty", "std", "stdio", "termios"] }
+rustix = { workspace = true, features = ["event", "fs", "net", "pipe", "process", "pty", "std", "stdio", "termios"] }
 # Only for the child-side setup between fork and exec: `sigprocmask`,
 # `sigaction` and the `close_range` syscall number, which rustix 1.1 exposes
 # only through its unstable `runtime` module. Already in the lock file
