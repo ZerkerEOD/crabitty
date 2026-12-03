@@ -49,6 +49,8 @@ mod relay;
 pub(crate) mod run;
 mod send;
 mod service;
+// A pane's screen as JSON, shared by `capture --json` and `stream`.
+mod screen;
 // The screen stream of programs that drive sessions.
 mod stream;
 mod sync;
