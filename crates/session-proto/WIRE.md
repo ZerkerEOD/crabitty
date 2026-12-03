@@ -206,7 +206,7 @@ Caps: H = hello (4 KiB), L = large control (1 MiB), K = hook (1 MiB + 16 ×
 | 0x65 | `TreeRequest2` | C | `dormant: bool` (`AUTOMATION`) |
 | 0x66 | `SessionTree2` | L | `sessions: Vec<TreeSession2>`, `truncated: bool` (cut as `SessionTree`; `AUTOMATION`) |
 | 0x67 | `PaneCapture2` | C | `call: u32`, `pane: PaneId`, `what: CaptureWhat2`, `max_rows: u16`, `max_bytes: u32`, `styled: bool` (`AUTOMATION`) |
-| 0x68 | `PaneCaptured2` | L | `call: u32`, `pane: PaneId`, `instance: Instance`, `epoch: u64`, `first: u64`, `part: ScreenPart`, `truncated: bool`, `next: ReadCursor` (`AUTOMATION`) |
+| 0x68 | `PaneCaptured2` | L | `call: u32`, `pane: PaneId`, `instance: Instance`, `epoch: u64`, `first: u64`, `cursor_row: u64` (the row id of the cursor, as `PaneCaptured`'s `cursor.0`), `part: ScreenPart`, `truncated: bool`, `next: ReadCursor` (`AUTOMATION`) |
 | 0x69 | `NewSession2` | C | `name: Option<String>` (≤ 64), `launch: Launch`, `size: Option<Area>`, `on_exit: Option<PaneOnExit>` (`AUTOMATION`) |
 | 0x6A | `Created2` | C | `session: SessionId`, `name: String` (≤ 64), `tab: TabId`, `pane: PaneId` (`AUTOMATION`) |
 | 0x6B | `ForgetDormant` | C | `target: SessionTarget` (`AUTOMATION`) |

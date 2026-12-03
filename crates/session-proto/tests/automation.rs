@@ -174,6 +174,7 @@ fn captured(part: ScreenPart) -> ControlMsg {
         instance: crabitty_session_proto::ids::Instance(1),
         epoch: 1,
         first: 0,
+        cursor_row: 0,
         part,
         truncated: false,
         next: crabitty_session_proto::control::ReadCursor {

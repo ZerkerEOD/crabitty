@@ -2245,6 +2245,10 @@ pub enum ControlMsg {
         epoch: u64,
         /// The id of the first row of `part.rows`.
         first: u64,
+        /// The id of the cursor's row in the grid of the active screen
+        /// (what `PaneCaptured.cursor.0` carries); `part.cursor` counts the
+        /// same row from the top of the screen.
+        cursor_row: u64,
         /// The rows, the history, the cursor, the size and the modes.
         part: ScreenPart,
         /// A limit cut the answer.

@@ -170,6 +170,7 @@ impl Actor {
                 instance,
                 epoch: c.epoch,
                 first: c.first,
+                cursor_row: c.cursor_row,
                 part: c.part,
                 truncated: c.truncated,
                 next: ReadCursor {

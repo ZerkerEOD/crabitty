@@ -27,6 +27,8 @@ pub struct Captured2 {
     pub epoch: u64,
     /// The id of the first row of `part.rows`.
     pub first: u64,
+    /// The id of the cursor's row in the grid of the active screen.
+    pub cursor_row: u64,
     /// The rows, the history, the cursor, the size and the modes.
     pub part: ScreenPart,
     /// A limit cut the answer, or rows are no longer kept.
@@ -180,6 +182,7 @@ pub fn capture2(
     Ok(Captured2 {
         epoch: c.epoch,
         first,
+        cursor_row: c.cursor.0,
         part: ScreenPart {
             rows,
             history: past,
