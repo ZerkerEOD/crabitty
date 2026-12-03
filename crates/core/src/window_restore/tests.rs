@@ -506,22 +506,22 @@ fn the_question_says_which_kind_of_end_it_is_about() {
         q.title(),
         format!("{product} did not quit normally last time. Restore its 2 windows?")
     );
-    assert_eq!(q.never_label(), OFFER_NEVER_CRASH);
-    assert_eq!(q.never_keys(), ["restore.after_crash"]);
-    let p = policy(RestoreWhen::Ask, RestoreWhen::Restore);
-    assert_eq!(q.never(p), policy(RestoreWhen::Off, RestoreWhen::Restore));
+    let p = policy(RestoreWhen::Ask, RestoreWhen::Ask);
+    assert_eq!(q.never_label(p), OFFER_NEVER_CRASH);
+    assert_eq!(q.never_keys(p), ["restore.after_crash"]);
+    assert_eq!(q.never(p), policy(RestoreWhen::Off, RestoreWhen::Ask));
 
     let q = Question::of(&[&quit], 16);
     assert_eq!((q.windows, q.crash, q.quit), (1, false, true));
     assert_eq!(q.title(), "Restore one window from last time?");
-    assert_eq!(q.never_label(), OFFER_NEVER_QUIT);
-    assert_eq!(q.never_keys(), ["restore.after_quit"]);
+    assert_eq!(q.never_label(p), OFFER_NEVER_QUIT);
+    assert_eq!(q.never_keys(p), ["restore.after_quit"]);
     assert_eq!(q.never(p), policy(RestoreWhen::Ask, RestoreWhen::Off));
 
     let q = Question::of(&[&crash, &quit], 16);
     assert_eq!((q.windows, q.crash, q.quit), (3, true, true));
     assert_eq!(q.title(), "Restore 3 windows from last time?");
-    assert_eq!(q.never_label(), OFFER_NEVER);
+    assert_eq!(q.never_label(p), OFFER_NEVER);
     assert_eq!(q.never(p), Policy::OFF);
 
     crash.attempts = FAILED_ATTEMPTS;
@@ -531,6 +531,67 @@ fn the_question_says_which_kind_of_end_it_is_about() {
         crash_offer_title(1),
         format!("{product} did not quit normally last time. Restore its window?")
     );
+}
+
+/// The third button turns off only the keys that are "ask" among the
+/// kinds it asks about; with none, it discards and writes nothing. Every
+/// combination of the kinds asked about and the two keys' values that
+/// let a record be asked about (a kind whose key is off is never asked).
+#[test]
+fn the_third_button_turns_off_only_keys_that_ask() {
+    use RestoreWhen::{Ask, Off, Restore};
+    const CRASH: &str = "restore.after_crash";
+    const QUIT: &str = "restore.after_quit";
+    let crash = doc(1, NOW, vec![plain("a", &[&[1]])]);
+    let mut quit = doc(2, NOW, vec![plain("b", &[&[1]])]);
+    quit.quit = true;
+    /// The records asked about, the two keys, then the label, the keys
+    /// written and the two keys afterwards.
+    type Row<'a> = (
+        &'a [&'a Document],
+        RestoreWhen,
+        RestoreWhen,
+        &'a str,
+        &'a [&'a str],
+        RestoreWhen,
+        RestoreWhen,
+    );
+    #[rustfmt::skip]
+    let table: &[Row<'_>] = &[
+        // Records of a crash only.
+        (&[&crash], Ask, Ask, OFFER_NEVER_CRASH, &[CRASH], Off, Ask),
+        (&[&crash], Ask, Restore, OFFER_NEVER_CRASH, &[CRASH], Off, Restore),
+        (&[&crash], Ask, Off, OFFER_NEVER_CRASH, &[CRASH], Off, Off),
+        (&[&crash], Restore, Ask, OFFER_DISCARD, &[], Restore, Ask),
+        (&[&crash], Restore, Restore, OFFER_DISCARD, &[], Restore, Restore),
+        (&[&crash], Restore, Off, OFFER_DISCARD, &[], Restore, Off),
+        // Records of a quit only.
+        (&[&quit], Ask, Ask, OFFER_NEVER_QUIT, &[QUIT], Ask, Off),
+        (&[&quit], Restore, Ask, OFFER_NEVER_QUIT, &[QUIT], Restore, Off),
+        (&[&quit], Off, Ask, OFFER_NEVER_QUIT, &[QUIT], Off, Off),
+        (&[&quit], Ask, Restore, OFFER_DISCARD, &[], Ask, Restore),
+        (&[&quit], Restore, Restore, OFFER_DISCARD, &[], Restore, Restore),
+        (&[&quit], Off, Restore, OFFER_DISCARD, &[], Off, Restore),
+        // Both kinds.
+        (&[&crash, &quit], Ask, Ask, OFFER_NEVER, &[CRASH, QUIT], Off, Off),
+        (&[&crash, &quit], Ask, Restore, OFFER_NEVER_CRASH, &[CRASH], Off, Restore),
+        (&[&crash, &quit], Restore, Ask, OFFER_NEVER_QUIT, &[QUIT], Restore, Off),
+        (&[&crash, &quit], Restore, Restore, OFFER_DISCARD, &[], Restore, Restore),
+    ];
+    for &(docs, after_crash, after_quit, label, keys, crash_after, quit_after) in table {
+        let q = Question::of(docs, 16);
+        let p = policy(after_crash, after_quit);
+        let what = format!("{} records, {after_crash:?} {after_quit:?}", docs.len());
+        assert_eq!(q.never_label(p), label, "{what}");
+        assert_eq!(q.never_keys(p), keys, "{what}");
+        assert_eq!(q.never(p), policy(crash_after, quit_after), "{what}");
+        // A key that restores is never turned off.
+        for (before, after) in [(after_crash, crash_after), (after_quit, quit_after)] {
+            if before == Restore {
+                assert_eq!(after, Restore, "{what}");
+            }
+        }
+    }
 }
 
 // ---------------------------------------------------------------- the plan
@@ -1753,7 +1814,9 @@ mod files {
         });
         let q = offered.question;
         assert_eq!((q.windows, q.crash, q.quit), (3, true, true));
-        assert_eq!(q.never_label(), OFFER_NEVER);
+        // `after_crash` restores: only the key that asks is offered off.
+        assert_eq!(q.never_label(DEFAULTS), OFFER_NEVER_QUIT);
+        assert_eq!(q.never_keys(DEFAULTS), ["restore.after_quit"]);
         drop(offered);
 
         // A key turned off: its records go at the next look.

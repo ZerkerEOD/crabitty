@@ -29,7 +29,8 @@ use crabitty_core::window_registry::{
     Document, WindowKind, WindowRecord, WindowState, decode, encode,
 };
 use crabitty_core::window_restore::{
-    OFFER_BODY, OFFER_FAILED, OFFER_NEVER_CRASH, OFFER_NEVER_QUIT, crash_offer_title, offer_title,
+    OFFER_BODY, OFFER_DISCARD, OFFER_FAILED, OFFER_NEVER_CRASH, OFFER_NEVER_QUIT,
+    crash_offer_title, offer_title,
 };
 
 use super::{
@@ -925,6 +926,42 @@ fn restore_chain(name: &'static str, wayland: bool) {
         "windows=1 tabs=1 panes=1 old_records=1 old_attempts=2 own_record=true bar=true",
     );
     came_back(&mut c, &run, &TWO, 4);
+
+    // 8a. The same question answered with the third button: the key for a
+    //     crash restores, so the button turns nothing off and says so; the
+    //     record goes and both keys are as they were.
+    c.put_back();
+    c.config("restore", "ask", None);
+    c.set_attempts(&seeded, 2);
+    let run = c.run("tried-twice-discard", "ask", &[("SMOKE_ANSWER", "never")]);
+    c.common(&run);
+    c.line(&run, "offer_shown", "true");
+    let text = run.line("offer_text").unwrap_or_default();
+    c.check(
+        text.contains(OFFER_FAILED),
+        format!("the question says the last two attempts failed: {text:?}"),
+    );
+    c.line(
+        &run,
+        "before_answer",
+        "windows=1 tabs=1 panes=1 old_records=1 old_attempts=2 own_record=true bar=true",
+    );
+    c.line(&run, "answer", &format!("{OFFER_DISCARD:?} found=true"));
+    c.line(&run, "records_gone", "true");
+    c.line(&run, "setting", "Restore Ask");
+    c.line(&run, "glue_records", "true");
+    c.line(
+        &run,
+        "after_answer",
+        "windows=1 tabs=1 panes=1 old_records=0 old_attempts=0 recording=true bar=false",
+    );
+    says(&mut c, "after_crash", "restore");
+    says(&mut c, "after_quit", "ask");
+    c.same(
+        "record files after discarding the windows",
+        &c.records().len(),
+        &0,
+    );
 
     // 9. A pane whose folder is gone starts in the home folder and says so.
     c.put_back();

@@ -400,7 +400,9 @@ reattach_banner = true
 # its shells end, and a session window detaches), "detach" (keep them
 # running in a session you can attach to again; such a session is named
 # after the active pane's folder) or
-# "close" (end them; closing a session window ends its session). Where a
+# "close" (end them; closing a session window ends its session). "detach"
+# and "close" act without asking, and only when something runs; with
+# nothing running a window closes as with "ask". Where a
 # window cannot be detached, as on Windows, closing it ends its programs
 # and tabs.confirm_close decides whether it asks first. Closing a tab or a
 # pane is not affected. (live)

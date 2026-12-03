@@ -172,14 +172,16 @@ on_close = "ask"      # "ask", "detach" or "close"
 | Value | Closing a window |
 |---|---|
 | `ask` (default) | asks when a program or a parked task is running; otherwise an ordinary window closes and its shells end, and a session window detaches |
-| `detach` | keeps its programs running, without a question, also when nothing is running |
-| `close` | ends its programs, and the session of a session window, without a question |
+| `detach` | keeps its programs running, without a question, when something is running; otherwise as `ask` without a question: an ordinary window closes and its shells end, and a session window detaches |
+| `close` | ends its programs, and the session of a session window, without a question, when something is running; otherwise as `ask` without a question: an ordinary window closes and its shells end, and a session window detaches and the session keeps running |
 
 An idle window is not asked about: closing an ordinary window where nothing is running ends its
-shells and what they showed without a question. To be asked every time, set
-`tabs.confirm_close = "always"`; the question then comes even when nothing is running. In a
-session window a program that started a fraction of a second before you close may not be known
-yet; the window then detaches, and the program keeps running in the session.
+shells and what they showed without a question, with every value of `sessions.on_close`. To be
+asked every time, keep `ask` and set `tabs.confirm_close = "always"`; the question then comes
+even when nothing is running. With `detach` or `close` nothing is asked, whatever
+`tabs.confirm_close` says. In a session window a program that started a fraction of a second
+before you close may not be known yet; the window then detaches, and the program keeps running
+in the session. When the daemon cannot tell whether anything runs, `close` ends the session.
 
 "Quit" (`quit`, no key by default) closes every window and asks once, about the windows where
 something is running. The other windows close as they would on their own, whatever you answer: an

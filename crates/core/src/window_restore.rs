@@ -68,15 +68,19 @@ pub const OFFER_FAILED: &str = "The last two attempts to restore these windows f
 pub const OFFER_RESTORE: &str = "Restore";
 /// The offer's second button.
 pub const OFFER_LATER: &str = "Not now";
-/// The offer's third button when it asks about windows of both kinds: it
-/// turns both keys off.
+/// The offer's third button when both keys of the kinds it asks about
+/// are "ask": it turns both off.
 pub const OFFER_NEVER: &str = "Don't ask again";
-/// The offer's third button when it asks about the windows of a run that
-/// did not quit: it turns `restore.after_crash` off.
+/// The offer's third button when `restore.after_crash` is the one key
+/// among the kinds it asks about that is "ask": it turns that key off.
 pub const OFFER_NEVER_CRASH: &str = "Never after a crash";
-/// The offer's third button when it asks about the windows of a run that
-/// quit: it turns `restore.after_quit` off.
+/// The offer's third button when `restore.after_quit` is the one key
+/// among the kinds it asks about that is "ask": it turns that key off.
 pub const OFFER_NEVER_QUIT: &str = "Never after quitting";
+/// The offer's third button when no key of the kinds it asks about is
+/// "ask" (a restore that failed twice, a start that named its own
+/// window): it deletes the windows and changes no setting.
+pub const OFFER_DISCARD: &str = "Discard these windows";
 /// The palette entry that restores the windows of an earlier run.
 pub const ACTION_TITLE: &str = "Restore Windows from Last Time";
 /// Why that entry does nothing when no such window is left.
@@ -330,34 +334,51 @@ impl Question {
         }
     }
 
-    /// The third button.
+    /// Which keys the third button turns off under `policy`: of the
+    /// kinds asked about, those whose key is "ask". A key that restores
+    /// is never turned off by it: a record of that kind is asked about
+    /// only because its restore failed twice or the start named its own
+    /// window, and the person did not choose to stop restoring.
+    fn asks(&self, policy: Policy) -> (bool, bool) {
+        (
+            self.crash && policy.after_crash == RestoreWhen::Ask,
+            self.quit && policy.after_quit == RestoreWhen::Ask,
+        )
+    }
+
+    /// The third button under `policy`, the keys in force.
     #[must_use]
-    pub fn never_label(&self) -> &'static str {
-        match (self.crash, self.quit) {
+    pub fn never_label(&self, policy: Policy) -> &'static str {
+        match self.asks(policy) {
+            (true, true) => OFFER_NEVER,
             (true, false) => OFFER_NEVER_CRASH,
             (false, true) => OFFER_NEVER_QUIT,
-            _ => OFFER_NEVER,
+            (false, false) => OFFER_DISCARD,
         }
     }
 
-    /// The keys the third button sets to `"off"`.
+    /// The keys the third button sets to `"off"` under `policy`; none for
+    /// [`OFFER_DISCARD`]. Whatever it turns off, the records it asked
+    /// about are deleted (`discard`).
     #[must_use]
-    pub fn never_keys(&self) -> &'static [&'static str] {
-        match (self.crash, self.quit) {
+    pub fn never_keys(&self, policy: Policy) -> &'static [&'static str] {
+        match self.asks(policy) {
+            (true, true) => &["restore.after_crash", "restore.after_quit"],
             (true, false) => &["restore.after_crash"],
             (false, true) => &["restore.after_quit"],
-            _ => &["restore.after_crash", "restore.after_quit"],
+            (false, false) => &[],
         }
     }
 
     /// `policy` with the keys of the third button off.
     #[must_use]
     pub fn never(&self, mut policy: Policy) -> Policy {
-        for key in self.never_keys() {
-            match *key {
-                "restore.after_crash" => policy.after_crash = RestoreWhen::Off,
-                _ => policy.after_quit = RestoreWhen::Off,
-            }
+        let (crash, quit) = self.asks(policy);
+        if crash {
+            policy.after_crash = RestoreWhen::Off;
+        }
+        if quit {
+            policy.after_quit = RestoreWhen::Off;
         }
         policy
     }
@@ -1066,7 +1087,7 @@ impl Run {
 // -------------------------------------------------------------- the files
 
 #[cfg(target_os = "linux")]
-pub use files::{Found, finish, forget, look};
+pub use files::{Found, discard, finish, forget, look};
 
 #[cfg(target_os = "linux")]
 mod files {
@@ -1197,6 +1218,30 @@ mod files {
                 let _ = o.delete();
             }
         }
+    }
+
+    /// The offer's third button: deletes every record no process holds,
+    /// which is what the offer asked about (a look for the offer asks
+    /// about every free record whose key is not off, and deletes the
+    /// others), whatever key the button turned off, or none. A record
+    /// some process holds (in use, or held by a restore under way) is not
+    /// touched, and nothing else in the folder is. Nothing is created
+    /// when the folder does not exist. The first record that cannot be
+    /// deleted is the error; the others are still tried.
+    pub fn discard(state_dir: &Path) -> io::Result<()> {
+        if !state_dir.join(FOLDER).is_dir() {
+            return Ok(());
+        }
+        let scan = Store::open(state_dir)?.scan(now_ms())?;
+        let mut first = Ok(());
+        for o in scan.orphans {
+            if let Err(e) = o.delete()
+                && first.is_ok()
+            {
+                first = Err(e);
+            }
+        }
+        first
     }
 
     /// Deletes every record no process holds (both keys off, by the

@@ -86,11 +86,16 @@ The bar never takes the keyboard. You can go on typing and answer it later, or n
 - **Not now** closes the bar. The windows are kept, and you can still bring them back: run
   "Restore Windows from Last Time" in the command palette. The entry is only there while there
   is something to restore. The question comes back at the next start.
-- The third button turns the question off for this case and deletes the windows it asked
-  about. **Never after quitting** sets `restore.after_quit = "off"` in your configuration file;
-  **Never after a crash** sets `restore.after_crash = "off"`. If the bar asks about windows of
-  both cases at once (two Crabitty processes that ended in different ways), the button is
-  **Don't ask again** and sets both to `"off"`, which also stops keeping a list of your windows.
+- The third button deletes the windows it asked about, and turns the question off for each
+  case whose setting is `"ask"`. **Never after quitting** sets `restore.after_quit = "off"` in
+  your configuration file; **Never after a crash** sets `restore.after_crash = "off"`. If the
+  bar asks about windows of both cases at once (two Crabitty processes that ended in different
+  ways) and both settings are `"ask"`, the button is **Don't ask again** and sets both to
+  `"off"`, which also stops keeping a list of your windows. A setting of `"restore"` is never
+  changed by this button. When the bar asks only about windows whose setting is `"restore"`
+  (because the last two attempts to restore them failed, or because you started with a command,
+  a folder, a profile or a session), the button is **Discard these windows**: it deletes them
+  and changes no setting.
 
 If windows of both cases are found at one start, the windows that come back by themselves open
 first, and then one bar asks about the others.
@@ -350,7 +355,8 @@ Before the first window of a restore opens, Crabitty notes that it tried. If two
 attempts in a row ended before they finished, for example because Crabitty crashed
 while the windows were opening, the windows are no longer restored without a question, even
 with `restore.after_crash = "restore"`. The question then has one more line: "The last two
-attempts to restore these windows failed." You can still choose Restore.
+attempts to restore these windows failed." You can still choose Restore. The third button
+deletes them and leaves `restore.after_crash = "restore"` as it is.
 
 ## What is kept, and where
 

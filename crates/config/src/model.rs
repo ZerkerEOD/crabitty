@@ -992,9 +992,10 @@ pub enum OnClose {
     /// Ask when something runs: detach, close or cancel.
     #[default]
     Ask,
-    /// Keep the programs running in a session, without asking.
+    /// Keep the programs running in a session, without asking, when
+    /// something runs.
     Detach,
-    /// End the programs, without asking.
+    /// End the programs, without asking, when something runs.
     Close,
 }
 
@@ -1006,10 +1007,12 @@ pub struct Sessions {
     /// "ask" lets you choose when a program or a parked task is running;
     /// with nothing running an ordinary window closes and its shells end,
     /// and a session window detaches. "detach" keeps them running in a
-    /// session that you can attach to again. "close" ends them, and
-    /// closing a session window ends its session. Where a window cannot be
-    /// detached, as on Windows, closing it ends its programs. Closing a
-    /// tab or a pane is not affected.
+    /// session that you can attach to again; an ordinary window where
+    /// nothing runs closes and its shells end, as with "ask". "close" ends
+    /// them, and closing a session window ends its session; a session
+    /// window where nothing runs detaches, as with "ask". Neither asks.
+    /// Where a window cannot be detached, as on Windows, closing it ends
+    /// its programs. Closing a tab or a pane is not affected.
     pub on_close: OnClose,
 }
 

@@ -151,16 +151,14 @@ impl ControlWatch {
     }
 }
 
-/// The most a connection can be granted, from the role its transport
-/// allows at most and from who is at the other end. A connection that may
-/// only watch never gets the right to write, whatever else is said; nor
-/// does a paired device that is not an admin of this daemon, since a write
-/// is typed at once and nobody is asked.
+/// The most a connection can be granted, from the role its transport (or
+/// a paired device's role) allows at most. A connection that may only
+/// watch never gets the right to write, whatever else is said.
 #[must_use]
-pub const fn ceiling(role: Role, paired_not_admin: bool) -> Rights {
+pub const fn ceiling(role: Role) -> Rights {
     match role {
-        Role::ReadWrite if !paired_not_admin => Rights::ALL,
-        Role::ReadWrite | Role::ReadOnly => Rights(Rights::READS),
+        Role::ReadWrite => Rights::ALL,
+        Role::ReadOnly => Rights(Rights::READS),
     }
 }
 
@@ -172,8 +170,6 @@ pub struct NoWrite {
     pub guest: bool,
     /// The role its transport (or the owner's list) allows at most.
     pub role: Role,
-    /// A paired device that is not an admin of this daemon.
-    pub paired_not_admin: bool,
     /// It opened with a token (the token's rights were the grant).
     pub token: bool,
     /// The token's rights, or the owner's default.
@@ -187,9 +183,6 @@ pub const NO_WRITE_GUEST: &str =
     "this account may only read the owner's sessions, so it cannot type into them";
 /// A read-only connection wrote.
 pub const NO_WRITE_ROLE: &str = "this connection may only read: its role is read-only";
-/// A paired device that is no admin wrote.
-pub const NO_WRITE_DEVICE: &str =
-    "this device is not an admin of the computer it connects to, so it may read but not type";
 /// A token without the right to write.
 pub const NO_WRITE_TOKEN: &str = "the token this program opened with does not allow typing";
 /// The owner's default leaves writing out.
@@ -200,7 +193,7 @@ pub const NO_WRITE_UNASKED: &str =
     "this program did not ask for the right to type when it connected";
 
 /// The sentence for a write of an attachment that holds no right to
-/// write: the first of the role, the device, the grant and the wish that
+/// write: the first of the role, the grant and the wish that
 /// took the right away.
 #[must_use]
 pub const fn no_write(n: NoWrite) -> &'static str {
@@ -210,9 +203,6 @@ pub const fn no_write(n: NoWrite) -> &'static str {
         } else {
             NO_WRITE_ROLE
         };
-    }
-    if n.paired_not_admin {
-        return NO_WRITE_DEVICE;
     }
     if !n.grant.has(Rights::WRITE) {
         return if n.token {

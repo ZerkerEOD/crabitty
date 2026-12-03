@@ -668,16 +668,16 @@ fn a_line_read_from_a_pane_and_sent_back_is_typed() {
 }
 
 #[test]
-fn a_paired_device_types_only_as_an_admin_and_reads_either_way() {
+fn a_read_write_device_types_direct_and_through_the_relay_as_an_admin_does() {
     use crabitty_session_transport::{PeerInfo, PeerKind, Scope};
-    let (td, _) = daemon(true);
+    let (td, log) = daemon(true);
     let (_, p) = detached(&td, "work");
-    let device = |admin: bool| {
+    let device = |kind: PeerKind, admin: bool| {
         td.connect_with(
             ClientKind::Ctl,
             features::OFFERED,
             PeerInfo {
-                kind: PeerKind::Tls,
+                kind,
                 admin,
                 pid: None,
                 uid: None,
@@ -689,46 +689,28 @@ fn a_paired_device_types_only_as_an_admin_and_reads_either_way() {
             },
         )
     };
-    let plain = device(false);
-    let (_, rights, _) = open_with(&plain, "work", ALL, "phone").unwrap();
-    assert_eq!(rights, Rights(Rights::READS));
-    // Refused with the reason, not only the name.
-    assert_eq!(
-        send(&plain, p, SendMode::Raw, b"x"),
-        Err((
-            Refusal::Forbidden,
-            crate::control::NO_WRITE_DEVICE.to_owned()
-        ))
-    );
-    capture(&plain, p, CaptureWhat::Screen).unwrap();
-    // The same device through the relay reads only too.
-    let relayed = td.connect_with(
-        ClientKind::Ctl,
-        features::OFFERED,
-        PeerInfo {
-            kind: PeerKind::Broker,
-            admin: false,
-            pid: None,
-            uid: None,
-            bridge_addr: None,
-            device: None,
-            role_ceiling: Role::ReadWrite,
-            scope: Scope::All,
-            account: None,
-        },
-    );
-    let (_, rights, _) = open_with(&relayed, "work", ALL, "phone").unwrap();
-    assert_eq!(rights, Rights(Rights::READS));
-    assert_eq!(
-        refusal(send(&relayed, p, SendMode::Raw, b"x")),
-        Refusal::Forbidden
-    );
-    assert!(td.scripts().written(p).is_empty());
-    let admin = device(true);
-    let (_, rights, _) = open_with(&admin, "work", ALL, "laptop").unwrap();
-    assert_eq!(rights, Rights::ALL);
-    send(&admin, p, SendMode::Raw, b"y").unwrap();
-    assert_eq!(written(&td, p, 1), b"y");
+    // A device paired to read and write, direct and through the relay,
+    // then one paired as an admin: each holds every right and types.
+    let mut typed = Vec::new();
+    for (kind, admin, byte) in [
+        (PeerKind::Tls, false, b'a'),
+        (PeerKind::Broker, false, b'b'),
+        (PeerKind::Tls, true, b'c'),
+        (PeerKind::Broker, true, b'd'),
+    ] {
+        let c = device(kind, admin);
+        let (_, rights, _) = open_with(&c, "work", ALL, "phone").unwrap();
+        assert_eq!(rights, Rights::ALL, "{kind:?}, admin {admin}");
+        capture(&c, p, CaptureWhat::Screen).unwrap();
+        assert_eq!(send(&c, p, SendMode::Raw, &[byte]).unwrap(), 1);
+        typed.push(byte);
+        assert_eq!(
+            written(&td, p, typed.len()),
+            typed,
+            "{kind:?}, admin {admin}"
+        );
+    }
+    assert!(log.of(AccessAction::ControlRefused).is_empty());
     // An SSH peer of the owner gets the default.
     let ssh = td.connect_with(
         ClientKind::Ctl,
@@ -746,6 +728,40 @@ fn a_paired_device_types_only_as_an_admin_and_reads_either_way() {
         },
     );
     assert_eq!(open_with(&ssh, "work", ALL, "ssh").unwrap().1, Rights::ALL);
+}
+
+#[test]
+fn a_read_only_device_reads_direct_and_through_the_relay_and_is_refused_for_its_role() {
+    use crabitty_session_transport::{PeerInfo, PeerKind, Scope};
+    let (td, _) = daemon(true);
+    let (_, p) = detached(&td, "work");
+    for kind in [PeerKind::Tls, PeerKind::Broker] {
+        let c = td.connect_with(
+            ClientKind::Ctl,
+            features::OFFERED,
+            PeerInfo {
+                kind,
+                admin: false,
+                pid: None,
+                uid: None,
+                bridge_addr: None,
+                device: None,
+                role_ceiling: Role::ReadOnly,
+                scope: Scope::All,
+                account: None,
+            },
+        );
+        let (_, rights, _) = open_with(&c, "work", ALL, "phone").unwrap();
+        assert_eq!(rights, Rights(Rights::READS), "{kind:?}");
+        capture(&c, p, CaptureWhat::Screen).unwrap();
+        // Refused with the reason, not only the name.
+        assert_eq!(
+            send(&c, p, SendMode::Raw, b"x"),
+            Err((Refusal::Forbidden, crate::control::NO_WRITE_ROLE.to_owned())),
+            "{kind:?}"
+        );
+    }
+    assert!(td.scripts().written(p).is_empty());
 }
 
 #[test]

@@ -599,7 +599,7 @@ fn show_offer(app: &Rc<App>, question: Question) {
         vec![
             (plan::OFFER_RESTORE, restore),
             (plan::OFFER_LATER, later),
-            (question.never_label(), turn_off),
+            (question.never_label(app.restore.policy.get()), turn_off),
         ],
     );
     *app.restore.offer.borrow_mut() = Some(bar);
@@ -637,39 +637,43 @@ pub(crate) fn window_closed(app: &App, shell: &Rc<Shell>) {
     super::placement::closed(app, shell);
 }
 
-/// The question's third button: the key of each kind of record it asked
-/// about is turned off in the configuration file, and what follows is
-/// what follows from the keys. With both off nothing is recorded any
-/// more; with one off the records of that kind go now.
+/// The question's third button: of the kinds of record it asked about,
+/// each key that is "ask" is turned off in the configuration file (a key
+/// that restores is left alone; with none, no setting is written), and
+/// the records it asked about are deleted. With both keys off nothing is
+/// recorded any more.
 fn never(app: &Rc<App>, question: Question) {
     dismiss_offer(app);
+    let old = app.restore.policy.get();
     let edits: Vec<Edit> = question
-        .never_keys()
+        .never_keys(old)
         .iter()
         .map(|key| Edit::set(key, "off"))
         .collect();
-    let written = app.instance.borrow_mut().apply_setting(&edits);
-    if let Err(e) = written {
-        // The records stay: the question comes back at the next start.
-        complain("the setting cannot be saved", &e);
-        return;
+    if !edits.is_empty() {
+        let written = app.instance.borrow_mut().apply_setting(&edits);
+        if let Err(e) = written {
+            // The records stay: the question comes back at the next start.
+            complain("the setting cannot be saved", &e);
+            return;
+        }
+        let policy = question.never(old);
+        if !policy.records() {
+            turned_off(app);
+            return;
+        }
+        app.restore.policy.set(policy);
     }
-    let policy = question.never(app.restore.policy.get());
-    if !policy.records() {
-        turned_off(app);
-        return;
-    }
-    app.restore.policy.set(policy);
     app.instance
         .borrow()
         .process_state()
         .set_restore_available(false);
-    let (Some(dir), Some(config)) = (state_dir(), config(app)) else {
+    let Some(dir) = state_dir() else {
         return;
     };
-    // The look deletes the records whose key is off, and their kept text
-    // goes with them.
-    if let Err(e) = plan::look(&dir, config.restore.max_windows, policy, Reading::Offer) {
+    // Every record the question asked about goes, whatever key was
+    // turned off, and their kept text goes with them.
+    if let Err(e) = plan::discard(&dir) {
         complain("the windows from last time cannot be deleted", &e);
     }
     super::kept_text::records_gone(app);

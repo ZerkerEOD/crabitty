@@ -40,13 +40,8 @@ fn texts(c: &Captured) -> Vec<&str> {
 
 #[test]
 fn what_is_granted_is_what_all_three_sets_hold() {
-    for (role, paired_not_admin) in [
-        (Role::ReadWrite, false),
-        (Role::ReadWrite, true),
-        (Role::ReadOnly, false),
-        (Role::ReadOnly, true),
-    ] {
-        let top = ceiling(role, paired_not_admin);
+    for role in [Role::ReadWrite, Role::ReadOnly] {
+        let top = ceiling(role);
         for grant in 0..=u8::MAX {
             for want in 0..=u8::MAX {
                 let got = granted(top, Rights(grant), Rights(want));
@@ -55,7 +50,7 @@ fn what_is_granted_is_what_all_three_sets_hold() {
                     top.0 & grant & want & Rights::KNOWN,
                     "{role:?} {grant:#x} {want:#x}"
                 );
-                if role == Role::ReadOnly || paired_not_admin {
+                if role == Role::ReadOnly {
                     assert!(!got.any(Rights::WRITE), "{grant:#x} {want:#x}");
                 }
             }
@@ -64,11 +59,9 @@ fn what_is_granted_is_what_all_three_sets_hold() {
 }
 
 #[test]
-fn a_watcher_and_a_paired_device_that_is_not_an_admin_have_the_two_reads_as_their_ceiling() {
-    assert_eq!(ceiling(Role::ReadOnly, false), Rights(Rights::READS));
-    assert_eq!(ceiling(Role::ReadOnly, true), Rights(Rights::READS));
-    assert_eq!(ceiling(Role::ReadWrite, true), Rights(Rights::READS));
-    assert_eq!(ceiling(Role::ReadWrite, false), Rights::ALL);
+fn the_ceiling_is_the_role_alone_the_two_reads_or_every_right() {
+    assert_eq!(ceiling(Role::ReadOnly), Rights(Rights::READS));
+    assert_eq!(ceiling(Role::ReadWrite), Rights::ALL);
 }
 
 #[test]

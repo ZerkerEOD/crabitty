@@ -1127,12 +1127,12 @@
         },
         {
           "const": "detach",
-          "description": "Keep the programs running in a session, without asking.",
+          "description": "Keep the programs running in a session, without asking, when\nsomething runs.",
           "type": "string"
         },
         {
           "const": "close",
-          "description": "End the programs, without asking.",
+          "description": "End the programs, without asking, when something runs.",
           "type": "string"
         }
       ]
@@ -2057,7 +2057,7 @@
         "on_close": {
           "$ref": "#/$defs/OnClose",
           "default": "ask",
-          "description": "What happens to a window's programs when you close the window.\n\"ask\" lets you choose when a program or a parked task is running;\nwith nothing running an ordinary window closes and its shells end,\nand a session window detaches. \"detach\" keeps them running in a\nsession that you can attach to again. \"close\" ends them, and\nclosing a session window ends its session. Where a window cannot be\ndetached, as on Windows, closing it ends its programs. Closing a\ntab or a pane is not affected."
+          "description": "What happens to a window's programs when you close the window.\n\"ask\" lets you choose when a program or a parked task is running;\nwith nothing running an ordinary window closes and its shells end,\nand a session window detaches. \"detach\" keeps them running in a\nsession that you can attach to again; an ordinary window where\nnothing runs closes and its shells end, as with \"ask\". \"close\" ends\nthem, and closing a session window ends its session; a session\nwindow where nothing runs detaches, as with \"ask\". Neither asks.\nWhere a window cannot be detached, as on Windows, closing it ends\nits programs. Closing a tab or a pane is not affected."
         }
       },
       "type": "object"

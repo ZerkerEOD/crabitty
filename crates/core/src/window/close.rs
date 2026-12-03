@@ -9,7 +9,12 @@
 //! stores the answer in the key. When nothing runs a plain window ends
 //! and a session window lets go, without a question; a session window
 //! asks when the daemon has not said whether something runs.
-//! `detach` and `close` act without a question.
+//! `detach` and `close` act without a question, and only where the
+//! question would have been about something running: with `detach` a
+//! plain window where nothing runs ends as it would with `ask`, and with
+//! `close` a session window where nothing is known to run lets go of its
+//! session. A stored answer never asks, `tabs.confirm_close = "always"`
+//! or not.
 //!
 //! Everything that decides is here, so that both shells only show the
 //! question: [`TerminalWindow::close_step`] says what a close request
@@ -449,8 +454,10 @@ impl TerminalWindow {
                 OnClose::Ask if self.always_asks() || self.session_runs() != Some(false) => {
                     Step::Ask
                 }
-                OnClose::Ask | OnClose::Detach => Step::Leave,
-                OnClose::Close => Step::EndSession,
+                // The stored answer acts only where something runs or
+                // that is not known: an idle session keeps running.
+                OnClose::Close if self.session_runs() != Some(false) => Step::EndSession,
+                OnClose::Ask | OnClose::Detach | OnClose::Close => Step::Leave,
             };
         }
         if self.handover_transfers() {
@@ -471,7 +478,11 @@ impl TerminalWindow {
         match policy {
             OnClose::Close => Step::End,
             OnClose::Detach if self.closing.detach_tried => Step::Ask,
-            OnClose::Detach => Step::HandOver,
+            OnClose::Detach if self.plain_runs() => Step::HandOver,
+            // Nothing runs: idle shells are not worth a session, so the
+            // window ends as with `ask`, and a stored answer asks nothing
+            // even under `tabs.confirm_close = "always"`.
+            OnClose::Detach => Step::End,
             OnClose::Ask if self.always_asks() || self.plain_runs() => Step::Ask,
             // Nothing runs: the shells end without a question.
             OnClose::Ask => Step::End,
