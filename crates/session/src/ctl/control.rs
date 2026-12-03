@@ -594,6 +594,8 @@ pub(crate) fn answer_of(m: &ControlMsg) -> Option<u32> {
         | C::PaneWaited { call, .. }
         | C::PaneRan { call, .. }
         | C::CommandsReply { call, .. }
+        | C::PaneCaptured2 { call, .. }
+        | C::PaneInputDone { call, .. }
         | C::CallError { call, .. } => Some(*call),
         _ => None,
     }
@@ -670,6 +672,11 @@ impl Attachment {
     fn send(&mut self, m: ControlMsg) -> Result<(), CtlError> {
         self.last_sent = Instant::now();
         self.port.send(m).map_err(CtlError::Client)
+    }
+
+    /// The features its hello agreed on.
+    pub(crate) fn features(&self) -> u64 {
+        self.port.features()
     }
 
     /// The connection, for a program that sends calls on it without

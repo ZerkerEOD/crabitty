@@ -50,7 +50,8 @@ pub(crate) fn modes_json(m: &PaneModes) -> serde_json::Value {
     })
 }
 
-/// The keys of a screen: `rows`, `cursor`, `size`, `alt_screen`, `modes`,
+/// The keys of a screen: `rows`, `cursor` (`screen_row`, counted from the
+/// top of the active screen, and `col`), `size`, `alt_screen`, `modes`,
 /// and `history` when `history` is set (also when it holds no row, so a
 /// reader that asked for history always finds the key).
 #[allow(dead_code)] // `capture` and `stream` use it
@@ -65,7 +66,7 @@ pub(crate) fn part_fields(
     }
     o.insert(
         "cursor".into(),
-        serde_json::json!({ "row": part.cursor.0, "col": part.cursor.1 }),
+        serde_json::json!({ "screen_row": part.cursor.0, "col": part.cursor.1 }),
     );
     o.insert(
         "size".into(),
@@ -112,7 +113,7 @@ mod tests {
                     {"text": "", "wrapped": false},
                 ],
                 "history": [{"text": "old", "wrapped": false}],
-                "cursor": {"row": 1, "col": 2},
+                "cursor": {"screen_row": 1, "col": 2},
                 "size": {"cols": 80, "rows": 24},
                 "alt_screen": true,
                 "modes": {

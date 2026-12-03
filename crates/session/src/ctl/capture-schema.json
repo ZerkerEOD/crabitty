@@ -20,10 +20,12 @@
     },
     "cursor": {
       "type": "object",
+      "description": "The terminal cursor.",
       "required": ["row", "col"],
       "properties": {
-        "row": { "type": "integer", "minimum": 0 },
-        "col": { "type": "integer", "minimum": 0, "maximum": 65535 }
+        "row": { "type": "integer", "minimum": 0, "description": "The id of the cursor's row, as first_row." },
+        "col": { "type": "integer", "minimum": 0, "maximum": 65535 },
+        "screen_row": { "type": "integer", "minimum": 0, "maximum": 65535, "description": "The cursor's row counted from the top of the screen; there when the background session service has the commands of programs that drive sessions (the answer then has modes)." }
       }
     },
     "alt_screen": { "type": "boolean", "description": "The pane shows a full-screen program's screen now." },
@@ -56,7 +58,7 @@
     },
     "modes": {
       "type": "object",
-      "description": "The modes the pane's program set.",
+      "description": "The modes the pane's program set. Always there when the background session service has the commands of programs that drive sessions; an older service does not tell them.",
       "required": ["app_cursor", "app_keypad", "bracketed_paste", "cursor_visible", "kitty_flags", "modify_other_keys", "mouse", "focus_reporting"],
       "properties": {
         "app_cursor": { "type": "boolean", "description": "Cursor keys send application sequences." },

@@ -42,10 +42,10 @@ pub(super) const OPEN_WAIT: Duration = Duration::from_secs(5);
 /// once.
 const NOTICE_EVERY: Duration = Duration::from_secs(1);
 
-const NOT_NEGOTIATED: &str = "the control calls were not negotiated";
+pub(super) const NOT_NEGOTIATED: &str = "the control calls were not negotiated";
 const CONTROL_OFF: &str = "control by other programs is turned off on this host";
 const NO_ATTACHMENT: &str = "this connection controls no session";
-const NO_PANE: &str = "no such pane in this session";
+pub(super) const NO_PANE: &str = "no such pane in this session";
 const GUEST_TOKEN: &str = "tokens are not used on another account's connection";
 /// The answer to the calls of another account's control attachment when
 /// the owner takes its access away.
@@ -342,7 +342,7 @@ impl Actor {
         self.ctl.waiting.insert(conn, Instant::now() + OPEN_WAIT);
     }
 
-    fn control_negotiated(&self, conn: ConnId) -> bool {
+    pub(super) fn control_negotiated(&self, conn: ConnId) -> bool {
         self.h
             .port(conn)
             .is_some_and(|i| i.features & features::CONTROL != 0)
@@ -934,7 +934,7 @@ impl Actor {
 
     // ------------------------------------------------------------ calls
 
-    fn call_error(&self, conn: ConnId, call: u32, name: Refusal, message: &str) {
+    pub(super) fn call_error(&self, conn: ConnId, call: u32, name: Refusal, message: &str) {
         self.send(
             conn,
             ControlMsg::CallError {
@@ -946,7 +946,7 @@ impl Actor {
     }
 
     /// A pane of `session` that the daemon still holds.
-    fn control_pane(&self, session: SessionId, pane: PaneId) -> Option<PaneHandle> {
+    pub(super) fn control_pane(&self, session: SessionId, pane: PaneId) -> Option<PaneHandle> {
         self.panes
             .get(&pane)
             .filter(|st| st.session == Some(session))?;
@@ -1017,6 +1017,75 @@ impl Actor {
         // The rest in the order of the writes of this attachment: the
         // pane, the access log, the bytes.
         self.write_arrived(id, call, pane, write::What::Send { mode, bytes });
+    }
+
+    /// The checks of a write (`PaneSend`, `PaneInput`) that come before its
+    /// pane, in `pane_send`'s order: the call's number, room for it, the
+    /// right to write and the write rate, and an account's access that
+    /// was taken away. `Some`: the attachment's id; `None`: refused and
+    /// answered.
+    pub(super) fn control_admit_write(&mut self, conn: ConnId, call: u32) -> Option<u64> {
+        if let Err((name, m)) = self.call_free(conn, call) {
+            self.call_error(conn, call, name, m);
+            return None;
+        }
+        let room = self
+            .ctl
+            .by_conn
+            .get(&conn)
+            .and_then(|id| self.ctl.open.get(id))
+            .map(|a| a.calls.check(call, false));
+        if let Some(Err(e)) = room {
+            let (name, m) = e.refusal();
+            self.call_error(conn, call, name, m);
+            return None;
+        }
+        let now = Instant::now();
+        let held = self.ctl.by_conn.get(&conn).copied();
+        let checked = match held.and_then(|id| self.ctl.open.get_mut(&id)) {
+            Some(att) => att.may_send(now).map(|()| att.id),
+            None => Err((Refusal::Forbidden, NO_ATTACHMENT)),
+        };
+        match checked {
+            Ok(v) if self.guest_may_still_write(v) => Some(v),
+            Ok(_) => {
+                self.call_error(conn, call, Refusal::Forbidden, ACCESS_TAKEN);
+                None
+            }
+            Err((name, m)) => {
+                self.call_error(conn, call, name, m);
+                None
+            }
+        }
+    }
+
+    /// The checks of a read that come before its pane, in
+    /// `pane_capture`'s order: the call's number, then `right` and the
+    /// read rate. `Some`: the attachment's id and session; `None`: refused
+    /// and answered.
+    pub(super) fn control_admit_read(
+        &mut self,
+        conn: ConnId,
+        call: u32,
+        right: u8,
+    ) -> Option<(u64, SessionId)> {
+        if let Err((name, m)) = self.call_free(conn, call) {
+            self.call_error(conn, call, name, m);
+            return None;
+        }
+        let now = Instant::now();
+        let held = self.ctl.by_conn.get(&conn).copied();
+        let checked = match held.and_then(|id| self.ctl.open.get_mut(&id)) {
+            Some(att) => att.may_read(right, now).map(|()| (att.id, att.session)),
+            None => Err((Refusal::Forbidden, NO_ATTACHMENT)),
+        };
+        match checked {
+            Ok(v) => Some(v),
+            Err((name, m)) => {
+                self.call_error(conn, call, name, m);
+                None
+            }
+        }
     }
 
     /// A write that was refused after its pane was found.
@@ -1090,47 +1159,7 @@ impl Actor {
         let got = {
             let p = h.pane();
             let mut t = p.lock();
-            let sel = match what {
-                CaptureWhat::Screen => Ok(Selection::Screen),
-                CaptureWhat::Tail { rows } => Ok(Selection::Tail(rows)),
-                CaptureWhat::Rows {
-                    epoch,
-                    first,
-                    count,
-                } => Ok(Selection::Rows {
-                    epoch,
-                    first,
-                    count,
-                }),
-                CaptureWhat::Command { record } => {
-                    rows::sweep(&mut st.records.ring, &mut t);
-                    let found = record.checked_sub(1).and_then(|before| {
-                        st.records
-                            .ring
-                            .after(before, 1)
-                            .next()
-                            .filter(|r| r.id == record)
-                            .map(|r| rows::rows_of(r, &t))
-                    });
-                    match found {
-                        Some(CommandRows::Known {
-                            epoch,
-                            first,
-                            end,
-                            clipped,
-                        }) => Ok(Selection::Span {
-                            epoch,
-                            first,
-                            end,
-                            clipped,
-                        }),
-                        Some(CommandRows::Lost(_)) => {
-                            Err((Refusal::Gap, "the output of this command is no longer kept"))
-                        }
-                        None => Err((Refusal::NotFound, "no such command in this pane")),
-                    }
-                }
-            };
+            let sel = selection(what, &mut st.records, &mut t);
             sel.and_then(|sel| {
                 control::capture(&t, sel, max_rows, max_bytes).map_err(|name| {
                     let m = match name {
@@ -1176,7 +1205,7 @@ impl Actor {
     /// Terminal text was served to control attachment `id`: the first
     /// read of a pane is logged at once, with the hash `sha256` gives; the
     /// later ones are summed.
-    fn control_read(
+    pub(super) fn control_read(
         &mut self,
         id: u64,
         pane: PaneId,
@@ -1372,10 +1401,62 @@ impl Actor {
     }
 }
 
+/// The rows a capture of `what` takes in a pane with command records
+/// `records` and engine `t`: a command's rows are found in its records.
+pub(super) fn selection(
+    what: CaptureWhat,
+    records: &mut crate::actor::commands::PaneRecords,
+    t: &mut crabitty_vt_core::Terminal,
+) -> Result<Selection, (Refusal, &'static str)> {
+    match what {
+        CaptureWhat::Screen => Ok(Selection::Screen),
+        CaptureWhat::Tail { rows } => Ok(Selection::Tail(rows)),
+        CaptureWhat::Rows {
+            epoch,
+            first,
+            count,
+        } => Ok(Selection::Rows {
+            epoch,
+            first,
+            count,
+        }),
+        CaptureWhat::Command { record } => {
+            rows::sweep(&mut records.ring, t);
+            let found = record.checked_sub(1).and_then(|before| {
+                records
+                    .ring
+                    .after(before, 1)
+                    .next()
+                    .filter(|r| r.id == record)
+                    .map(|r| rows::rows_of(r, t))
+            });
+            match found {
+                Some(CommandRows::Known {
+                    epoch,
+                    first,
+                    end,
+                    clipped,
+                }) => Ok(Selection::Span {
+                    epoch,
+                    first,
+                    end,
+                    clipped,
+                }),
+                Some(CommandRows::Lost(_)) => {
+                    Err((Refusal::Gap, "the output of this command is no longer kept"))
+                }
+                None => Err((Refusal::NotFound, "no such command in this pane")),
+            }
+        }
+    }
+}
+
 mod calls;
 mod plugin;
 mod tokens;
 mod write;
+
+pub(super) use write::What;
 
 #[cfg(test)]
 mod tests;

@@ -119,7 +119,7 @@ pub(super) fn tree_of_doc(
 
 /// What a dormant session's saved document says of a pane: its program and
 /// whether it ended; nothing that only a running pane knows.
-fn dormant_pane(p: PaneId, f: Option<&PaneFacts>, focused: bool) -> TreePane {
+pub(super) fn dormant_pane(p: PaneId, f: Option<&PaneFacts>, focused: bool) -> TreePane {
     TreePane {
         pane: p,
         title: String::new(),
@@ -189,14 +189,14 @@ impl Actor {
 
     /// Whether `conn` may see the live session `s`: every one for the
     /// owner's connections, the ones of its scope for a guest.
-    fn overview_sees(&self, conn: ConnId, s: &Session) -> bool {
+    pub(super) fn overview_sees(&self, conn: ConnId, s: &Session) -> bool {
         self.guest_scope(conn)
             .as_ref()
             .is_none_or(|scope| self.in_guest_scope(scope, s))
     }
 
     /// A live session's `ls` entry, exactly as `ListSessions` builds it.
-    fn overview_info(&self, s: &Session) -> SessionInfo {
+    pub(super) fn overview_info(&self, s: &Session) -> SessionInfo {
         let mut i = s.info(self.connected_clients(s.id));
         i.tmux = self.tmux.contains_key(&s.id);
         self.idle_facts(s.id, &mut i);
@@ -204,7 +204,12 @@ impl Actor {
     }
 
     /// What the daemon knows of a live pane.
-    fn overview_pane(&self, p: PaneId, f: Option<&PaneFacts>, focused: bool) -> TreePane {
+    pub(super) fn overview_pane(
+        &self,
+        p: PaneId,
+        f: Option<&PaneFacts>,
+        focused: bool,
+    ) -> TreePane {
         let st = self.panes.get(&p);
         let (cols, rows) = self.h.panes().get(p).map_or((0, 0), |h| h.size());
         TreePane {

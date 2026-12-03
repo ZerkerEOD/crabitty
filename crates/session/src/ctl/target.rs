@@ -49,14 +49,24 @@ pub(crate) fn walk(layout: &LayoutDoc) -> Vec<PanePos> {
             }
         }
     }
-    let mut out = Vec::new();
-    for (ti, tab) in layout.tabs.iter().enumerate() {
+    number(layout.tabs.iter().map(|tab| {
         let mut panes = Vec::new();
         leaves(&tab.root, &mut panes);
+        (tab.id.0, panes)
+    }))
+}
+
+/// The positions of the panes of `tabs`, given in the order of the tabs
+/// as their ids and their panes in the order of the walk: what [`walk`]
+/// numbers, for a list of the tabs that is not a layout (the tree of
+/// `ls --panes`, whose panes come in the same order).
+pub(crate) fn number(tabs: impl IntoIterator<Item = (u64, Vec<PaneId>)>) -> Vec<PanePos> {
+    let mut out = Vec::new();
+    for (ti, (tab_id, panes)) in tabs.into_iter().enumerate() {
         for (pi, p) in panes.into_iter().enumerate() {
             out.push(PanePos {
                 tab: u32::try_from(ti + 1).unwrap_or(u32::MAX),
-                tab_id: tab.id.0,
+                tab_id,
                 pane: u32::try_from(pi + 1).unwrap_or(u32::MAX),
                 id: p,
             });

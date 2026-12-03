@@ -35,13 +35,30 @@
 //!   `panes` (numbers). `title` (string): the window's title, sanitised.
 //!   A window has no id, size, clients or times: it is not a session.
 //!
+//! - With `--panes` (and `--json`): each live session's `positions`, and
+//!   `service` at the top level: `{"automation":true}` when the background
+//!   session service has the commands of programs that drive sessions.
+//!   Then the panes come from one tree request on the connection that
+//!   listed the sessions (no control attachment, nothing in the access
+//!   log), and each position also has `pid`, `cwd`, `program`, `title`,
+//!   `exited`, `exit_code`, `exit_signal`, `held`, `running`, `cols`,
+//!   `rows` and `focused`; `untrusted` names the paths of the text a
+//!   program in a pane chose. Against an older service (`"automation":
+//!   false`) the positions are read as before, without those keys.
+//!
 //! The JSON Schema is [`SCHEMA`] (`ls-schema.json` next to this file).
 
 use std::fmt::Write as _;
 
+use std::collections::HashMap;
+
 use crabitty_ipc::WindowInfo;
-use crabitty_session_proto::msg::SessionInfo;
-use crabitty_session_proto::text::{NAME_MAX, sanitize};
+use crabitty_session_proto::automation::{TreePane2, TreeSession2};
+use crabitty_session_proto::msg::{ControlMsg, SessionInfo};
+use crabitty_session_proto::overview::PROGRAM_MAX;
+use crabitty_session_proto::text::{NAME_MAX, PATH_MAX, TITLE_MAX, sanitize};
+
+use super::control::{CtlError, PanePos};
 
 /// What marks an open window that is not a session yet in the table.
 pub(crate) const WINDOW_MARK: &str = "open window, not a session yet";
@@ -82,8 +99,152 @@ pub(crate) fn json_with(
     windows: &[WindowInfo],
     panes: Option<&std::collections::HashMap<u64, Vec<super::control::PanePos>>>,
 ) -> String {
+    build(sessions, windows, panes.map(Positions::Plain), None)
+}
+
+/// The paths of the text of `ls --panes` that a program in a pane chose.
+pub(crate) const UNTRUSTED: [&str; 3] = [
+    "sessions[].positions[].cwd",
+    "sessions[].positions[].program",
+    "sessions[].positions[].title",
+];
+
+/// Each session's panes with their facts, by session id.
+pub(crate) type Facts = HashMap<u64, Vec<(PanePos, TreePane2)>>;
+
+/// `ls --json --panes` against a service that has the commands of
+/// programs that drive sessions: the positions with each pane's facts,
+/// `"service":{"automation":true}` and the untrusted paths.
+pub(crate) fn json_facts(
+    sessions: &[SessionInfo],
+    windows: &[WindowInfo],
+    facts: &Facts,
+) -> String {
+    build(sessions, windows, Some(Positions::Facts(facts)), Some(true))
+}
+
+/// `ls --json --panes` against an older service: the positions as before
+/// and `"service":{"automation":false}`.
+pub(crate) fn json_older(
+    sessions: &[SessionInfo],
+    windows: &[WindowInfo],
+    panes: &HashMap<u64, Vec<PanePos>>,
+) -> String {
+    build(
+        sessions,
+        windows,
+        Some(Positions::Plain(panes)),
+        Some(false),
+    )
+}
+
+/// Asks for the tree of the sessions with every pane's process facts (one
+/// `TreeRequest2` on `port`, the connection that listed the sessions) and
+/// numbers each session's panes by the one walk of the targets.
+pub(crate) fn tree_facts(port: &mut dyn super::port::Port) -> Result<Facts, CtlError> {
+    let reply = port
+        .control(ControlMsg::TreeRequest2 { dormant: false })
+        .map_err(|e| match e {
+            crabitty_session_client::ClientError::Daemon { code, message } => {
+                CtlError::Daemon { code, message }
+            }
+            other => CtlError::Client(other),
+        })?;
+    let ControlMsg::SessionTree2 { sessions, .. } = reply else {
+        return Err(CtlError::Failed(
+            "unexpected answer from the background session service".into(),
+        ));
+    };
+    Ok(sessions.into_iter().map(numbered).collect())
+}
+
+/// A session of the tree as its id and its tabs' panes with their
+/// positions. Parked panes have no position and are left out.
+fn numbered(s: TreeSession2) -> (u64, Vec<(PanePos, TreePane2)>) {
+    let order = s.tabs.iter().map(|t| {
+        (
+            t.tab.0,
+            t.panes.iter().map(|p| p.pane.pane).collect::<Vec<_>>(),
+        )
+    });
+    let positions = super::target::number(order);
+    let panes = s.tabs.into_iter().flat_map(|t| t.panes);
+    (s.info.id.0, positions.into_iter().zip(panes).collect())
+}
+
+/// Where `build` takes the positions from.
+enum Positions<'a> {
+    Plain(&'a HashMap<u64, Vec<PanePos>>),
+    Facts(&'a Facts),
+}
+
+/// A string a program in a pane chose, as a JSON string: cleaned and cut
+/// as the service does, and with invisible and direction-changing
+/// characters escaped ([`super::control::json_text`]).
+fn json_untrusted(out: &mut String, s: &str, max: usize) {
+    out.push_str(&super::control::json_text(&serde_json::Value::from(
+        sanitize(s, max),
+    )));
+}
+
+fn json_opt<T: std::fmt::Display>(out: &mut String, v: Option<T>) {
+    match v {
+        Some(v) => {
+            let _ = write!(out, "{v}");
+        }
+        None => out.push_str("null"),
+    }
+}
+
+/// One position with its facts.
+fn fact_json(o: &mut String, p: &PanePos, f: &TreePane2) {
+    let _ = write!(
+        o,
+        "{{\"tab\":{},\"tab_id\":{},\"pane\":{},\"id\":{},\"pid\":",
+        p.tab, p.tab_id, p.pane, p.id.0
+    );
+    json_opt(o, f.pid);
+    o.push_str(",\"cwd\":");
+    match &f.pane.cwd {
+        Some(c) => json_untrusted(o, c, PATH_MAX),
+        None => o.push_str("null"),
+    }
+    o.push_str(",\"program\":");
+    if f.pane.program.is_empty() {
+        o.push_str("null");
+    } else {
+        json_untrusted(o, &f.pane.program, PROGRAM_MAX);
+    }
+    o.push_str(",\"title\":");
+    json_untrusted(o, &f.pane.title, TITLE_MAX);
+    let _ = write!(
+        o,
+        ",\"exited\":{},\"exit_code\":",
+        f.pane.exited || f.exit.is_some()
+    );
+    json_opt(o, f.exit.and_then(|e| e.code));
+    o.push_str(",\"exit_signal\":");
+    json_opt(o, f.exit.and_then(|e| e.signal));
+    let _ = write!(o, ",\"held\":{},\"running\":", f.held);
+    json_opt(o, f.pane.running);
+    let _ = write!(
+        o,
+        ",\"cols\":{},\"rows\":{},\"focused\":{}}}",
+        f.pane.cols, f.pane.rows, f.pane.focused
+    );
+}
+
+/// The `--json` text: the sessions (with `positions` for the ones `panes`
+/// has), the windows, and with `service` that key and, when it has the
+/// commands of programs that drive sessions, the untrusted paths.
+fn build(
+    sessions: &[SessionInfo],
+    windows: &[WindowInfo],
+    panes: Option<Positions<'_>>,
+    service: Option<bool>,
+) -> String {
     let mut o = String::from("{\"v\":1,\"sessions\":[");
-    sessions_json(&mut o, sessions, panes);
+    sessions_json(&mut o, sessions, panes.as_ref());
     o.push_str("],\"windows\":[");
     for (i, w) in windows.iter().enumerate() {
         if i > 0 {
@@ -96,16 +257,20 @@ pub(crate) fn json_with(
         json_string(&mut o, &sanitize(&w.title, crabitty_ipc::MAX_TITLE_BYTES));
         o.push('}');
     }
-    o.push_str("]}\n");
+    o.push(']');
+    if let Some(automation) = service {
+        let _ = write!(o, ",\"service\":{{\"automation\":{automation}}}");
+        if automation {
+            o.push_str(",\"untrusted\":");
+            o.push_str(&serde_json::json!(UNTRUSTED).to_string());
+        }
+    }
+    o.push_str("}\n");
     o
 }
 
 /// The session objects of `sessions`, comma-separated, onto `o`.
-fn sessions_json(
-    o: &mut String,
-    sessions: &[SessionInfo],
-    panes: Option<&std::collections::HashMap<u64, Vec<super::control::PanePos>>>,
-) {
+fn sessions_json(o: &mut String, sessions: &[SessionInfo], panes: Option<&Positions<'_>>) {
     for (i, s) in sessions.iter().enumerate() {
         if i > 0 {
             o.push(',');
@@ -142,19 +307,36 @@ fn sessions_json(
             None => o.push_str("null"),
         }
         let _ = write!(o, ",\"running\":{}", s.running);
-        if let Some(list) = panes.and_then(|m| m.get(&s.id.0)) {
-            o.push_str(",\"positions\":[");
-            for (i, p) in list.iter().enumerate() {
-                if i > 0 {
-                    o.push(',');
+        match panes {
+            Some(Positions::Plain(m)) => {
+                if let Some(list) = m.get(&s.id.0) {
+                    o.push_str(",\"positions\":[");
+                    for (i, p) in list.iter().enumerate() {
+                        if i > 0 {
+                            o.push(',');
+                        }
+                        let _ = write!(
+                            o,
+                            "{{\"tab\":{},\"tab_id\":{},\"pane\":{},\"id\":{}}}",
+                            p.tab, p.tab_id, p.pane, p.id.0
+                        );
+                    }
+                    o.push(']');
                 }
-                let _ = write!(
-                    o,
-                    "{{\"tab\":{},\"tab_id\":{},\"pane\":{},\"id\":{}}}",
-                    p.tab, p.tab_id, p.pane, p.id.0
-                );
             }
-            o.push(']');
+            Some(Positions::Facts(m)) => {
+                if let Some(list) = m.get(&s.id.0) {
+                    o.push_str(",\"positions\":[");
+                    for (i, (p, f)) in list.iter().enumerate() {
+                        if i > 0 {
+                            o.push(',');
+                        }
+                        fact_json(o, p, f);
+                    }
+                    o.push(']');
+                }
+            }
+            None => {}
         }
         o.push('}');
     }

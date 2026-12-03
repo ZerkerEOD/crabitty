@@ -22,6 +22,8 @@ use crabitty_vt_core::{Screen, Terminal};
 
 pub mod calls;
 pub mod handed;
+pub mod keys;
+pub mod styled;
 pub mod tokens;
 
 /// Writes a control attachment may make each second, on average.

@@ -711,6 +711,7 @@ pub fn automation() -> Vec<ControlMsg> {
             instance: Instance(2),
             epoch: 5,
             first: 1_000,
+            cursor_row: 1_001,
             part: part(),
             truncated: true,
             next: ReadCursor {
