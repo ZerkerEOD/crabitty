@@ -58,6 +58,7 @@ pub mod phase7;
 pub mod root;
 mod secrets;
 pub mod tmux;
+pub mod window_session;
 mod wire;
 
 pub use blobs::{BlobCache, BlobFetcher, VerifiedBlob};
@@ -943,6 +944,11 @@ pub(crate) fn reply_of(c: &ControlMsg) -> Option<fn(&ControlMsg) -> bool> {
         C::TreeRequest2 { .. } => |m| matches!(m, C::SessionTree2 { .. }),
         C::NewSession2 { .. } => |m| matches!(m, C::Created2 { .. }),
         C::ForgetDormant { .. } => |m| matches!(m, C::ForgetDone { .. }),
+        // A window as a session (feature CLIENT_ENV).
+        C::NewSessionLayout { .. } | C::BreakTab { .. } => {
+            |m| matches!(m, C::SessionBuilt { .. })
+        }
+        C::ClientEnv { .. } => |m| matches!(m, C::Done),
         C::DetachClients { .. }
         | C::KillSession { .. }
         | C::KillIdleSession { .. }
@@ -1027,6 +1033,7 @@ fn is_reply(m: &ControlMsg) -> bool {
             | C::SessionTree2 { .. }
             | C::Created2 { .. }
             | C::ForgetDone { .. }
+            | C::SessionBuilt { .. }
             | C::Done
             | C::Attached { .. }
             // Phase 6.
