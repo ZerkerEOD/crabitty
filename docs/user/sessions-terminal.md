@@ -57,6 +57,19 @@ another account you share with are refused.
 the open windows that are not sessions yet (see below), each with `"kind":"window"`, its
 `name`, `tabs`, `panes` and `title`; it is empty when there are none and for `-H HOST`.
 
+`crabitty ls --json --panes` adds each live session's panes under `positions`, with the
+positions and ids the targets below use, and `"service":{"automation":true}`. Each pane also
+says its program's process id (`pid`), its folder (`cwd`), the name of the program in its
+foreground now (`program`: the shell itself at its prompt), its `title`, whether its program
+ended (`exited`, with `exit_code` or `exit_signal`), whether it is kept on screen after that
+(`held`), whether a program other than the shell runs (`running`), its size (`cols`, `rows`)
+and whether it is its tab's focused pane (`focused`). A fact this system does not tell is
+`null`. The list comes in one request and opens nothing in the sessions: no program shows up
+in their windows and nothing is added to the access log. `cwd`, `program` and `title` are
+chosen by the program in the pane and listed under `untrusted`. Against a background session
+service of an older version, `--panes` lists the positions and ids only, with
+`"service":{"automation":false}`.
+
 `detach -a` is not built: it is refused. Use the detach key in the client, or `detach -s NAME`.
 
 ### Idle sessions
@@ -148,8 +161,34 @@ crabitty run -t work -- cargo build      # type it at the prompt, wait, print th
 crabitty wait -t work --prompt --timeout 5m
 crabitty commands -t work --json         # the commands the shell reported
 crabitty watch -t work --json            # follow rows and events as JSON lines
-crabitty ls --json --panes               # every pane with its position and id
+crabitty ls --json --panes               # every pane with its position, id and process facts
+crabitty capture -t work --json --styled --history 100  # with colours and 100 rows above
+crabitty send -t work --key C-c          # press Ctrl+C
+crabitty send -t work --key Up Enter     # Up, then Enter
 ```
+
+**Colours, modes and keys.** `capture --json` also prints the pane's `modes`: application
+cursor keys, application keypad, bracketed paste, whether the cursor shows, the kitty keyboard
+protocol's flags, xterm's modifyOtherKeys level, mouse reports and focus reports. `--styled`
+adds each row's colours and styles as `ansi`: the row's text with SGR sequences and a reset at
+the end, nothing else a terminal acts on. `--history N` (with the screen) adds up to N rows of
+the scrollback just above the screen as `history`, newest last, and needs the right to read
+history; while a full-screen program shows its own screen there is no history to give. The
+cursor's `row` counts from the top of the screen.
+
+`send --key NAME…` presses named keys, in tmux's spellings: `Enter`, `Escape`, `Tab`, `BTab`,
+`Space`, `BSpace`, `Up`, `Down`, `Left`, `Right`, `Home`, `End`, `PPage`, `NPage`, `IC`, `DC`,
+`F1` to `F12` or one character, after `C-` (Ctrl), `M-` (Alt) and `S-` (Shift). The background
+session service turns each key into what the pane's program asked for at that moment
+(application cursor keys, xterm's modifyOtherKeys, the kitty keyboard protocol), as the window
+would. With `--json` each key comes back with `lossy`: `true` when the program's keyboard mode
+cannot tell it from the same key with fewer modifiers. Shift+Enter is the plain Enter of a
+program that turned on no keyboard protocol, and says so. A key is typed as `send` types: it
+needs the right to write and counts as one write.
+
+`--styled`, `--history` and `--key` need a background session service of this version; an
+older one refuses them with exit code 5 (a plain `capture` works as before, and
+`ls --json --panes` lists the positions only).
 
 **Targets.** `-t SESSION[:TAB[.PANE]]`: tab and pane are positions from 1, in the order of the
 tabs and, within a tab, of its panes from the first split's first side. `%ID` is a pane id and
