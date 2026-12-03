@@ -28,20 +28,28 @@ pub(crate) const FEATURES: &[&str] = &[
     "target.exact",
     // `-t $ID`: a session by its id.
     "target.id",
+    // `kill` of a pane or a tab, and `kill --json`.
+    "kill.pane",
+    // `kill --grace DUR`.
+    "kill.grace",
+    // `new -d --json`.
+    "new.json",
+    // `new -d --size COLSxROWS`.
+    "new.size",
+    // `new -d --on-exit hold|close|hold-on-error`.
+    "new.on_exit",
+    // `new-tab`.
+    "new_tab",
+    // `split`.
+    "split",
+    // `forget` and `kill --dormant`.
+    "forget",
 ];
 
 /// The names whose command line part is still a stub, and what the stub
 /// calls it in its sentence. A part that is built takes its name out and
 /// puts it in [`FEATURES`] once the service has it too.
 pub(crate) const NOT_BUILT: &[(&str, &str)] = &[
-    ("kill.pane", "kill of a pane or a tab, and kill --json"),
-    ("kill.grace", "kill --grace"),
-    ("new.json", "new --json"),
-    ("new.size", "new --size"),
-    ("new.on_exit", "new --on-exit"),
-    ("new_tab", "new-tab"),
-    ("split", "split"),
-    ("forget", "forget"),
     ("ls.pane_facts", "ls --panes with the panes' process facts"),
     ("capture.styled", "capture --styled"),
     ("capture.history", "capture --history"),
@@ -150,8 +158,11 @@ mod tests {
 
     #[test]
     fn a_stub_says_what_is_not_built() {
-        let e = not_built("new_tab");
-        assert_eq!(e.message(), "new-tab is not built yet");
+        if let Some((n, w)) = NOT_BUILT.first() {
+            assert_eq!(not_built(n).message(), format!("{w} is not built yet"));
+        }
+        let e = not_built("stream.other");
+        assert_eq!(e.message(), "stream.other is not built yet");
         assert_eq!(e.exit(), exit_code::FAILURE);
     }
 }

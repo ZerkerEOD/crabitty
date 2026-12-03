@@ -21,6 +21,17 @@ pub(crate) trait Port {
     fn list(&mut self, dormant: bool) -> Result<Vec<SessionInfo>, ClientError>;
     /// A control-only request and its reply.
     fn control(&mut self, c: ControlMsg) -> Result<ControlMsg, ClientError>;
+    /// [`Port::control`], waiting up to `wait` for the reply (a close
+    /// with a grace is answered when the grace is over). The default (the
+    /// scripted ports of the tests) does not wait.
+    fn control_within(
+        &mut self,
+        c: ControlMsg,
+        wait: std::time::Duration,
+    ) -> Result<ControlMsg, ClientError> {
+        let _ = wait;
+        self.control(c)
+    }
     /// `EventsSubscribe{filter}` (feature `EVENTS`, spec 12.3). The
     /// default sends it as a request answered with `Done` (the scripted
     /// ports of the tests); the live port sends it without a reply, as the
@@ -43,7 +54,6 @@ pub(crate) trait Port {
     }
     /// The features both sides agreed on in the hello. The default (the
     /// scripted ports of the tests) is every bit this build offers.
-    #[allow(dead_code)] // the commands of programs that drive sessions use it
     fn features(&self) -> u64 {
         features::OFFERED
     }
@@ -161,8 +171,13 @@ impl Live {
     /// (`detach` without `-s` in a shell that has no session variable),
     /// and the bit of programs that drive sessions for their requests.
     pub(crate) fn new(events: bool) -> Self {
-        let mut f =
-            features::ZSTD | features::TMUX_SESSIONS | features::HANDOVER | features::AUTOMATION;
+        // The overview's tree names the panes and tabs a pane or tab
+        // target of a command that changes a layout resolves against.
+        let mut f = features::ZSTD
+            | features::TMUX_SESSIONS
+            | features::HANDOVER
+            | features::AUTOMATION
+            | features::OVERVIEW;
         if events {
             f |= features::EVENTS | features::COMMANDS;
         }
@@ -386,6 +401,14 @@ impl Port for LivePort {
 
     fn control(&mut self, c: ControlMsg) -> Result<ControlMsg, ClientError> {
         self.0.control(c)
+    }
+
+    fn control_within(
+        &mut self,
+        c: ControlMsg,
+        wait: std::time::Duration,
+    ) -> Result<ControlMsg, ClientError> {
+        self.0.control_within(c, wait)
     }
 
     fn subscribe_events(&mut self, filter: Vec<String>) -> Result<(), ClientError> {

@@ -34,11 +34,14 @@ crabitty promote -t default-1 # make an open window a session (Linux)
 
 | Command | Options |
 |---|---|
-| `new` (`new-session`) | `-s NAME`, `-d` detached, `-c DIR` working directory, `--profile P`, `-H HOST`, `--window`, `-r` read-only, `--nested`, `-- PROGRAM ARGS…` |
+| `new` (`new-session`) | `-s NAME`, `-d` detached, `-c DIR` working directory, `--profile P`, `-H HOST`, `--window`, `-r` read-only, `--nested`, `-- PROGRAM ARGS…`; with `-d` also `--json`, `--size COLSxROWS`, `--on-exit hold|close|hold-on-error` (see [Changing sessions from a script](#changing-sessions-from-a-script)) |
 | `attach` (`a`, `at`, `attach-session`) | `-t NAME`, `-H HOST`, `-r` read-only, `-d` detach the other clients, `--independent` (own view), `--window`, `--nested`, `--of ACCOUNT` (a session another account of this machine shares with you; not with `-H`, `-D` or `-d`) |
 | `ls` (`list-sessions`) | `-H HOST`, `--json`, `--all` or `-a` (also dormant sessions), `--of ACCOUNT` (the sessions ACCOUNT shares with you; not with `-H` or `--all`), `--users` (as root only: every account's live sessions, with a USER column; not with `-H`, `--of`, `--all` or `--panes`) |
 | `access` | `allow USER [--rw] [--ro] [-t NAME]… [--yes]`, `deny USER [-t NAME]…`, `ls`; each with `--json`: who else on this machine may attach to your sessions ([Sharing](sharing.md)) |
-| `kill` (`kill-session`) | `-t NAME` or `--idle` (see [Idle sessions](#idle-sessions)), `-H HOST`, `-y` |
+| `kill` (`kill-session`) | `-t NAME` or `--idle` (see [Idle sessions](#idle-sessions)), `-H HOST`, `-y`; `-t` may also name a tab or a pane, with `--json` and `--grace DUR` (see [Changing sessions from a script](#changing-sessions-from-a-script)) |
+| `new-tab` (`new-window`) | `-t NAME`, `-c DIR`, `--title T`, `-d` not shown, `--json`, `-- PROGRAM ARGS…` |
+| `split` (`split-window`) | `-t PANE`, `-h` beside or `-v` below (the default), `-c DIR`, `-d` not shown, `--json`, `-- PROGRAM ARGS…` |
+| `forget` | `-t NAME`, `-y`, `--json`: removes a dormant session for good (also `kill --dormant -t NAME`) |
 | `kill-server` | `-H HOST`, `-y`: ends every session and stops the daemon |
 | `rename` (`rename-session`) | `-t NAME NEW` |
 | `promote` | `-t WINDOW` an open window that is not a session yet (without it: the window this command runs in), `--name NEW` the session's name, `--close` close the window afterwards |
@@ -289,6 +292,80 @@ then `y` disconnects the selected program: its connection closes. It can connect
 it out, revoke its token or stop the program. Only a client that may manage the session (attached
 read-write, as yourself or from an admin device) has the `x` key. To give the list a different
 key, bind `session_programs` under `[client.prefix_keys]`.
+
+## Changing sessions from a script
+
+A program that drives sessions (a script, an automation program, a build tool) can start
+sessions, add tabs and splits, and close panes, tabs and sessions without attaching:
+
+```sh
+crabitty new -d -s agent --json --size 220x60 --on-exit hold  # start it, print its ids
+crabitty new-tab -t agent -d --title logs -- tail -f build.log # a tab after the last one
+crabitty split -t agent:1.1 -h --json -- htop                 # split a pane, the new one beside
+crabitty kill -t %12 -y                                      # close a pane
+crabitty kill -t agent:2 -y --json                           # close a tab
+crabitty kill -t %12 -y --grace 10s                          # close it, then end what is left
+crabitty forget -t old -y                                    # remove a dormant session for good
+crabitty features --json                                     # what this command line can do
+```
+
+**Targets** are those of the commands above: `SESSION[:TAB[.PANE]]` by position, `%ID` for a
+pane and `@ID` for a tab. A `%ID` or `@ID` without a session is found in whichever session has
+it. A session is `NAME` (the exact name, else a unique prefix), `=NAME` (that name only) or
+`$ID`. Without `-t`, `new-tab` adds to the session it runs in, else to the one used most
+recently, and `split` splits the pane it runs in, else the active pane of the session used most
+recently. No such session, tab or pane: exit 3.
+
+**`kill -t`** closes what the target names: a session name alone ends the session, as before; a
+tab (`agent:2`, `@ID`) closes that tab and its panes; a pane (`agent:2.1`, `%ID`) closes that
+pane. The last pane of a tab takes the tab with it, and the last tab ends the session. A parked
+pane leaves the tray, and a pane kept after its program ended closes too. When you close the
+last pane of a session that has parked tasks, the most recently parked one takes its place, as
+when you close that pane yourself. Windows and terminal clients attached to the session see the
+change as if someone there had closed it, and `events tail` reports the same events. `kill` asks
+first unless you pass `-y`, and without a terminal it refuses unless you pass `-y`.
+
+**What happens to the programs.** Without `--grace` a close hangs the pane up and nothing more:
+the background session service sends `SIGHUP` and then `SIGCONT` to the process group of the
+pane's program and to the terminal's foreground process group, then closes the terminal, which
+hangs up the rest of the terminal session as well. A program that ignores the hang-up keeps
+running. With `--grace DUR` (`500ms`, `5s`, `2m`, or a number of seconds; at most 5 minutes) the
+service waits up to that long after the hang-up for the pane's processes to end; whatever is
+still in the pane's terminal session then is ended with `SIGKILL`. A process that started a
+session of its own (with `setsid`, or a program that turns itself into a background service) is
+never touched. The command answers when the processes are gone or when the grace is over, and
+waits for the answer the grace plus 30 seconds at most (exit 8 after that). `--grace` works on
+Linux; elsewhere it fails with a sentence and closes nothing.
+
+**`new -d`** with `--json` prints the session's id and name and its first tab's and pane's ids.
+`--size COLSxROWS` gives the session that size and keeps it, as `resize-policy -t NAME
+fixed:COLSxROWS` right after `new -d` would: a window or a terminal client that attaches later
+does not resize it. A larger one shows the session in its top-left corner with empty space to the
+right and below; a smaller one shows a part of it that follows the cursor of the focused pane.
+`--on-exit hold` keeps every pane of this session with its last screen when its program ends,
+`close` closes it, and `hold-on-error` keeps it only when the program failed (a status other than
+0, or a signal); without it the setting `shell.on_exit` decides. It applies to the panes the
+session gets later too (new tabs, splits), and it is kept when the session is dormant and comes
+back. `--json`, `--size` and `--on-exit` need `-d`.
+
+**`new-tab` and `split`** show the new tab or pane: the session's active tab changes to it and
+the new pane gets the focus. With `-d` every window and client keeps the tab and the focus it
+had. The new pane gets the session's environment, as any new pane does. With `--json` they print
+the session's, the tab's and the new pane's ids.
+
+**`forget`** looks only at dormant sessions: a running session with the same name is not touched
+and does not count. The dormant session's saved layout and screens are removed for good. With
+`--json` it prints `{"v":1,"forgot":{"id":…,"name":…}}`.
+
+**Who may.** Only you, on this machine or over SSH, and a paired device with the admin role. A
+read-write device, another account you share with (root included), a program connected with a
+token and `crabitty mcp` are refused (exit 7). Nobody is asked.
+
+**`--json`** answers are one line each, an object with `"v":1`, described by the schema files
+beside the commands (`kill-schema.json`, `new-schema.json`, `new-tab-schema.json`,
+`split-schema.json`, `forget-schema.json` in `crates/session/src/ctl/`). A failure prints
+`{"v":1,"error":{"name":…,"message":…}}` with the same exit code. A background session service
+older than the command answers none of these: they fail with exit 5 before anything changes.
 
 ## Sessions on another host
 

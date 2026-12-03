@@ -645,6 +645,18 @@ impl Connection {
     /// `WatchRequest`. `Error` becomes [`ClientError::Daemon`]. A request
     /// whose feature was not negotiated is refused without sending.
     pub fn control(&mut self, c: ControlRequest) -> Result<ControlReply, ClientError> {
+        let wait = self.opts.timing.request;
+        self.control_within(c, wait)
+    }
+
+    /// [`Connection::control`], waiting up to `wait` for the reply instead
+    /// of the request timer: for a request the daemon answers late on
+    /// purpose (a close that gives the programs a grace).
+    pub fn control_within(
+        &mut self,
+        c: ControlRequest,
+        wait: Duration,
+    ) -> Result<ControlReply, ClientError> {
         let Some(expect) = reply_of(&c) else {
             return Err(ClientError::Unsupported("not a request with one reply"));
         };
@@ -664,7 +676,7 @@ impl Connection {
         // for.
         phase6::precheck(&c, self.wire.decoder.limits(), self.server.max_frame)
             .map_err(ClientError::Protocol)?;
-        let deadline = Instant::now() + self.opts.timing.request;
+        let deadline = Instant::now() + wait;
         self.exchange(c, expect, deadline)
     }
 

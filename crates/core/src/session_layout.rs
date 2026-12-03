@@ -765,6 +765,17 @@ impl SessionLayout {
         }
     }
 
+    /// Focuses `pane` within its own tab and leaves the active tab as it
+    /// is (a split made from outside that is not to be shown gives the
+    /// focus back this way); `false` for a parked or unknown pane. Unlike
+    /// `FocusPane` it clears no tab's markers.
+    pub fn focus_in_tab(&mut self, pane: PaneId) -> bool {
+        match self.locate(pane) {
+            Loc::Tab(i) => self.tabs[i].tree.focus(pane).is_ok(),
+            _ => false,
+        }
+    }
+
     /// The record of a pane.
     #[must_use]
     pub fn pane_record(&self, pane: PaneId) -> Option<&PaneRecord> {
@@ -3008,6 +3019,23 @@ mod tests {
     }
 
     // -------------------------------------------------------------- splits
+
+    #[test]
+    fn focus_in_tab_moves_the_focus_of_a_hidden_tab_and_keeps_the_active_one() {
+        let (mut l, p1) = session(80, 24);
+        let first = l.active_tab().unwrap();
+        let p2 = split(&mut l, p1, pi::Axis::Horizontal);
+        l.apply(&Intent::NewTab(Launch::default()), &ctx(80, 24))
+            .unwrap();
+        let second = l.active_tab().unwrap();
+        assert_ne!(first, second);
+        assert_eq!(l.tab(first).unwrap().tree().focused(), p2);
+        assert!(l.focus_in_tab(p1));
+        assert_eq!(l.tab(first).unwrap().tree().focused(), p1);
+        assert_eq!(l.active_tab(), Some(second));
+        assert!(!l.focus_in_tab(PaneId(u64::MAX)));
+        assert_eq!(l.check(), Ok(()));
+    }
 
     #[test]
     fn split_focuses_the_new_pane_ends_zoom_and_resizes_the_old_one() {

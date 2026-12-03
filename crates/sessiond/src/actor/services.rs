@@ -1133,6 +1133,7 @@ impl Actor {
                 size,
                 rev: 1,
                 clients: std::collections::BTreeSet::new(),
+                on_exit: d.saved.on_exit,
             },
         );
         self.dormant.remove(&id);
@@ -1174,6 +1175,7 @@ impl Actor {
         }
         if let Some(f) = &self.ports.files {
             f.set_created(id, d.saved.created_ms);
+            f.set_on_exit(id, d.saved.on_exit);
         }
         self.persist_layout(id);
         self.publish_view();
@@ -1319,6 +1321,7 @@ impl Actor {
                 size,
                 rev: 1,
                 clients: std::collections::BTreeSet::new(),
+                on_exit: None,
             },
         );
         self.idle_since = None;

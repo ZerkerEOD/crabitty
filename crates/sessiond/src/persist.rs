@@ -42,6 +42,7 @@ use crabitty_config::remote::Resurrect;
 use crabitty_core::session_layout::{IdentityIds, SessionLayout};
 use crabitty_crypto::KeyStore;
 use crabitty_session_proto::Limits;
+use crabitty_session_proto::automation::PaneOnExit;
 #[cfg(test)]
 use crabitty_session_proto::compress_body;
 use crabitty_session_proto::ids::{PaneId, SessionId};
@@ -495,6 +496,20 @@ pub struct SavedSession {
     /// The session's last activity (ms) when it was written; `None`
     /// unknown (a file written before the daemon kept it).
     pub last_active_ms: Option<u64>,
+    /// What the session's panes do when their program ends (`None`: the
+    /// service-wide setting; also a file written before the field).
+    pub on_exit: Option<PaneOnExit>,
+}
+
+/// A layout file written before [`SavedSession::on_exit`] existed: read
+/// with the service-wide setting.
+#[derive(Deserialize)]
+struct SavedSessionNoExit {
+    saved_ms: u64,
+    created_ms: u64,
+    doc: LayoutDoc,
+    launch: Vec<SavedLaunch>,
+    last_active_ms: Option<u64>,
 }
 
 /// A layout file written before [`SavedSession::last_active_ms`] existed:
@@ -526,6 +541,7 @@ impl SavedSession {
             doc,
             launch,
             last_active_ms: None,
+            on_exit: None,
         }
     }
 
@@ -533,6 +549,13 @@ impl SavedSession {
     #[must_use]
     pub fn with_last_active(mut self, ms: Option<u64>) -> Self {
         self.last_active_ms = ms;
+        self
+    }
+
+    /// The same, with what the session's panes do at their end.
+    #[must_use]
+    pub fn with_on_exit(mut self, on_exit: Option<PaneOnExit>) -> Self {
+        self.on_exit = on_exit;
         self
     }
 
@@ -567,6 +590,33 @@ impl SavedSession {
         )
     }
 
+    /// A body of a daemon before the per-session end of panes, or before
+    /// the activity time: it ends where those fields would start.
+    fn decode_older(body: &[u8]) -> Result<(Self, &[u8]), PersistError> {
+        if let Ok((o, rest)) = postcard::take_from_bytes::<SavedSessionNoExit>(body) {
+            let s = Self {
+                saved_ms: o.saved_ms,
+                created_ms: o.created_ms,
+                doc: o.doc,
+                launch: o.launch,
+                last_active_ms: o.last_active_ms,
+                on_exit: None,
+            };
+            return Ok((s, rest));
+        }
+        let (o, rest): (SavedSessionBefore, &[u8]) =
+            postcard::take_from_bytes(body).map_err(|_| PersistError::Invalid("encoding"))?;
+        let s = Self {
+            saved_ms: o.saved_ms,
+            created_ms: o.created_ms,
+            doc: o.doc,
+            launch: o.launch,
+            last_active_ms: None,
+            on_exit: None,
+        };
+        Ok((s, rest))
+    }
+
     /// Decodes and validates file bytes. With `expect`, the document must
     /// belong to that session (the file's name).
     pub fn decode(b: &[u8], expect: Option<SessionId>) -> Result<Self, PersistError> {
@@ -576,20 +626,7 @@ impl SavedSession {
         let body = unframe(LAYOUT_MAGIC, b)?;
         let (s, rest): (Self, &[u8]) = match postcard::take_from_bytes(body) {
             Ok(r) => r,
-            // A file of a daemon before the activity time: it ends where
-            // that field would start.
-            Err(_) => {
-                let (o, rest): (SavedSessionBefore, &[u8]) = postcard::take_from_bytes(body)
-                    .map_err(|_| PersistError::Invalid("encoding"))?;
-                let s = Self {
-                    saved_ms: o.saved_ms,
-                    created_ms: o.created_ms,
-                    doc: o.doc,
-                    launch: o.launch,
-                    last_active_ms: None,
-                };
-                (s, rest)
-            }
+            Err(_) => Self::decode_older(body)?,
         };
         if !rest.is_empty() {
             return Err(PersistError::Invalid("trailing bytes"));
@@ -1197,6 +1234,7 @@ enum Job {
     ForgetPane(SessionId, PaneId),
     Created(SessionId, u64),
     Active(SessionId, Option<u64>),
+    OnExit(SessionId, Option<PaneOnExit>),
     PurgeScrollback,
     Scrollback {
         s: SessionId,
@@ -1298,6 +1336,7 @@ impl FilePersist {
                         deb: Debouncer::new(DEBOUNCE),
                         created,
                         active: BTreeMap::new(),
+                        on_exit: BTreeMap::new(),
                         errors,
                         queued,
                     }
@@ -1373,6 +1412,12 @@ impl FilePersist {
     /// its next layout write (remote-sessions spec 27.1).
     pub fn set_active(&self, s: SessionId, ms: Option<u64>) {
         self.send(Job::Active(s, ms));
+    }
+
+    /// Records what a session's panes do when their program ends (`None`:
+    /// the service-wide setting), written with its next layout write.
+    pub fn set_on_exit(&self, s: SessionId, on_exit: Option<PaneOnExit>) {
+        self.send(Job::OnExit(s, on_exit));
     }
 
     /// `sessiond.persist_scrollback` changed (live): turning it off removes
@@ -1507,6 +1552,8 @@ struct Writer {
     created: BTreeMap<SessionId, u64>,
     /// The last activity the actor reported per session.
     active: BTreeMap<SessionId, Option<u64>>,
+    /// What each session's panes do at their end, as the actor said.
+    on_exit: BTreeMap<SessionId, PaneOnExit>,
     errors: Arc<Errors>,
     queued: Arc<AtomicUsize>,
 }
@@ -1554,10 +1601,13 @@ impl Writer {
             } => {
                 let created = *self.created.entry(s).or_insert(at_ms);
                 let active = self.active.get(&s).copied().flatten();
+                let on_exit = self.on_exit.get(&s).copied();
                 doc.session = s;
                 self.pending.insert(
                     s,
-                    SavedSession::new(at_ms, created, *doc, &launch).with_last_active(active),
+                    SavedSession::new(at_ms, created, *doc, &launch)
+                        .with_last_active(active)
+                        .with_on_exit(on_exit),
                 );
                 self.deb.note(s, Instant::now());
                 Ok(())
@@ -1567,6 +1617,7 @@ impl Writer {
                 self.deb.cancel(s);
                 self.created.remove(&s);
                 self.active.remove(&s);
+                self.on_exit.remove(&s);
                 self.store.remove_session(s)
             }
             Job::ForgetPane(s, p) => self.store.remove_scrollback(s, p),
@@ -1578,6 +1629,16 @@ impl Writer {
                 self.active.insert(s, ms);
                 if let Some(p) = self.pending.get_mut(&s) {
                     p.last_active_ms = ms;
+                }
+                Ok(())
+            }
+            Job::OnExit(s, v) => {
+                match v {
+                    Some(v) => self.on_exit.insert(s, v),
+                    None => self.on_exit.remove(&s),
+                };
+                if let Some(p) = self.pending.get_mut(&s) {
+                    p.on_exit = v;
                 }
                 Ok(())
             }
@@ -1813,6 +1874,25 @@ mod tests {
     }
 
     #[test]
+    fn the_end_of_panes_is_saved_and_an_older_file_reads_it_as_unset() {
+        for v in [PaneOnExit::Hold, PaneOnExit::Close, PaneOnExit::HoldOnError] {
+            let s = saved(7, 2_000)
+                .with_last_active(Some(1_900))
+                .with_on_exit(Some(v));
+            let back = SavedSession::decode(&s.encode(), Some(SessionId(7))).unwrap();
+            assert_eq!(back, s);
+            assert_eq!(back.on_exit, Some(v));
+        }
+        // A file of a daemon before the field: the activity time is kept.
+        let s = saved(7, 2_000).with_last_active(Some(1_900));
+        let body = postcard::to_allocvec(&s).unwrap();
+        let old = frame(LAYOUT_MAGIC, &body[..body.len() - 1]);
+        let back = SavedSession::decode(&old, Some(SessionId(7))).unwrap();
+        assert_eq!(back, s);
+        assert_eq!((back.last_active_ms, back.on_exit), (Some(1_900), None));
+    }
+
+    #[test]
     fn the_last_activity_is_saved_and_an_older_file_reads_it_as_unknown() {
         let s = saved(7, 2_000).with_last_active(Some(1_900));
         let back = SavedSession::decode(&s.encode(), Some(SessionId(7))).unwrap();
@@ -1827,9 +1907,10 @@ mod tests {
             Some(1_900)
         );
         // A file of a daemon before the field ends where it would start
-        // (`None` is one byte at the end of the body).
+        // (it and the end of panes after it are `None`, one byte each, at
+        // the end of the body).
         let body = postcard::to_allocvec(&saved(7, 2_000)).unwrap();
-        let old = frame(LAYOUT_MAGIC, &body[..body.len() - 1]);
+        let old = frame(LAYOUT_MAGIC, &body[..body.len() - 2]);
         let back = SavedSession::decode(&old, Some(SessionId(7))).unwrap();
         assert_eq!(back, saved(7, 2_000));
         assert_eq!(back.last_active_ms, None);

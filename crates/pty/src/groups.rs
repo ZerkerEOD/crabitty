@@ -1,0 +1,241 @@
+//! The process groups of a pane's terminal session, for a close with a
+//! grace: after the hang-up and the grace, what is left of the session is
+//! ended, and nothing outside it.
+//!
+//! A pane's program is the leader of a terminal session of its own (the
+//! Unix backend makes it one), so the session's id is the program's process
+//! id. Every process that stayed in that session (a job, a child that
+//! ignored the hang-up) is in one of its process groups; a process that
+//! started a session of its own on purpose (`setsid`, a daemon) is not, and
+//! is never touched. The number cannot name another session while any
+//! process is still in this one: the kernel does not hand out an id that a
+//! live session or group still carries.
+//!
+//! Linux reads the groups from `/proc/<pid>/stat` (fields 5 and 6, after the
+//! command name in parentheses). Elsewhere both calls fail with
+//! [`std::io::ErrorKind::Unsupported`] and say so.
+
+use std::io;
+
+/// The sentence of the failure where the groups cannot be read.
+pub const NOT_AVAILABLE: &str = "ending what is left of a pane after a grace is not available on \
+     this system";
+
+/// The process groups that still have a live member in terminal session
+/// `session` (the process id of its leader), each once, in ascending
+/// order. Processes that already ended and wait to be reaped do not
+/// count. Never the group of the calling process.
+///
+/// # Errors
+/// `/proc` cannot be read, or the system has no such list
+/// ([`io::ErrorKind::Unsupported`], [`NOT_AVAILABLE`]).
+pub fn session_groups(session: u32) -> io::Result<Vec<u32>> {
+    imp::session_groups(session)
+}
+
+/// Ends (`SIGKILL`) every process group still in terminal session
+/// `session` (as [`session_groups`] finds them); returns how many groups
+/// were signalled. Session 0 and 1 are refused (no pane's program is
+/// either).
+///
+/// # Errors
+/// As [`session_groups`]; an invalid session id is
+/// [`io::ErrorKind::InvalidInput`].
+pub fn terminate_groups(session: u32) -> io::Result<usize> {
+    imp::terminate_groups(session)
+}
+
+/// Whether process `pid` is alive and leads a terminal session of its own
+/// (its session's id is its own process id), as a pane's program does
+/// while it runs. A close with a grace asks this before it remembers a
+/// pane's session: the process id of a program that already ended may name
+/// another program by now, and that one's session must never be ended in
+/// its place. No such process: `false`.
+///
+/// # Errors
+/// As [`session_groups`].
+pub fn leads_session(pid: u32) -> io::Result<bool> {
+    imp::leads_session(pid)
+}
+
+/// The process group and the session of one `/proc/<pid>/stat` line, and
+/// whether the process ended (a zombie, or dead); `None` for a line that
+/// does not parse. The command name may hold spaces and parentheses: the
+/// fields after it start after the last `)`.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn stat_fields(line: &str) -> Option<(u32, u32, bool)> {
+    let rest = &line[line.rfind(')')? + 1..];
+    let mut f = rest.split_ascii_whitespace();
+    let state = f.next()?;
+    let _ppid = f.next()?;
+    let group: u32 = f.next()?.parse().ok()?;
+    let session: u32 = f.next()?.parse().ok()?;
+    let ended = matches!(state, "Z" | "X" | "x");
+    Some((group, session, ended))
+}
+
+#[cfg(target_os = "linux")]
+mod imp {
+    use std::io;
+
+    use rustix::process::{Pid, Signal};
+
+    pub(super) fn session_groups(session: u32) -> io::Result<Vec<u32>> {
+        let own = rustix::process::getpgrp()
+            .as_raw_nonzero()
+            .get()
+            .unsigned_abs();
+        let mut groups = Vec::new();
+        for entry in std::fs::read_dir("/proc")? {
+            let Ok(entry) = entry else { continue };
+            let name = entry.file_name();
+            let Some(pid) = name
+                .to_str()
+                .filter(|n| n.bytes().all(|b| b.is_ascii_digit()))
+            else {
+                continue;
+            };
+            // A process may end between the listing and the read.
+            let Ok(line) = std::fs::read_to_string(format!("/proc/{pid}/stat")) else {
+                continue;
+            };
+            if let Some((group, s, ended)) = super::stat_fields(&line)
+                && s == session
+                && !ended
+                && group > 1
+                && group != own
+            {
+                groups.push(group);
+            }
+        }
+        groups.sort_unstable();
+        groups.dedup();
+        Ok(groups)
+    }
+
+    pub(super) fn leads_session(pid: u32) -> io::Result<bool> {
+        if pid <= 1 {
+            return Ok(false);
+        }
+        match std::fs::read_to_string(format!("/proc/{pid}/stat")) {
+            Ok(line) => Ok(super::stat_fields(&line)
+                .is_some_and(|(_, session, ended)| session == pid && !ended)),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
+            Err(e) => Err(e),
+        }
+    }
+
+    pub(super) fn terminate_groups(session: u32) -> io::Result<usize> {
+        if session <= 1 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "not a pane's terminal session",
+            ));
+        }
+        let mut n = 0;
+        for g in session_groups(session)? {
+            let Some(pid) = i32::try_from(g).ok().and_then(Pid::from_raw) else {
+                continue;
+            };
+            // A group that ended a moment ago is no failure.
+            if rustix::process::kill_process_group(pid, Signal::KILL).is_ok() {
+                n += 1;
+            }
+        }
+        Ok(n)
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+mod imp {
+    use std::io;
+
+    pub(super) fn session_groups(session: u32) -> io::Result<Vec<u32>> {
+        let _ = session;
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            super::NOT_AVAILABLE,
+        ))
+    }
+
+    pub(super) fn terminate_groups(session: u32) -> io::Result<usize> {
+        let _ = session;
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            super::NOT_AVAILABLE,
+        ))
+    }
+
+    pub(super) fn leads_session(pid: u32) -> io::Result<bool> {
+        let _ = pid;
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            super::NOT_AVAILABLE,
+        ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stat_lines_give_group_session_and_end() {
+        assert_eq!(
+            stat_fields("123 (sh) S 1 123 123 34816 123 4194560 0"),
+            Some((123, 123, false))
+        );
+        // A name with spaces and parentheses.
+        assert_eq!(
+            stat_fields("77 (a) b (c)) R 5 70 60 0"),
+            Some((70, 60, false))
+        );
+        assert_eq!(stat_fields("9 (x) Z 1 9 9 0"), Some((9, 9, true)));
+        assert_eq!(stat_fields("9 x S 1 9 9"), None);
+        assert_eq!(stat_fields("9 (x) S 1"), None);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_session_and_its_groups_are_found_and_ended_and_nothing_else() {
+        use std::os::unix::process::ExitStatusExt as _;
+        use std::process::{Command, Stdio};
+        use std::time::{Duration, Instant};
+        // `setsid` makes its child (not a group leader) lead a session of
+        // its own; the shell's background job stays in it.
+        let Ok(mut lead) = Command::new("setsid")
+            .args(["/bin/sh", "-c", "sleep 30 & exec sleep 30"])
+            .stdin(Stdio::null())
+            .spawn()
+        else {
+            eprintln!("skipped: setsid is not installed");
+            return;
+        };
+        let session = lead.id();
+        let end = Instant::now() + Duration::from_secs(10);
+        while session_groups(session).unwrap().is_empty() {
+            assert!(Instant::now() < end, "the session never showed");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert_eq!(session_groups(session).unwrap(), [session]);
+        // The leader leads its session; its background job does not lead
+        // one, nor does a process id nobody has.
+        assert!(leads_session(session).unwrap());
+        assert!(!leads_session(u32::MAX - 7).unwrap());
+        assert!(!leads_session(0).unwrap() && !leads_session(1).unwrap());
+        // A session nobody leads has no groups; ours never lists our group.
+        assert!(session_groups(u32::MAX - 7).unwrap().is_empty());
+        let own = |id: rustix::process::Pid| id.as_raw_nonzero().get().unsigned_abs();
+        let ours = session_groups(own(rustix::process::getsid(None).unwrap())).unwrap();
+        assert!(!ours.contains(&own(rustix::process::getpgrp())), "{ours:?}");
+        assert!(terminate_groups(0).is_err() && terminate_groups(1).is_err());
+        assert_eq!(terminate_groups(session).unwrap(), 1);
+        assert_eq!(lead.wait().unwrap().signal(), Some(9));
+        // Ended and reaped: its process id leads nothing any more.
+        assert!(!leads_session(session).unwrap());
+        while !session_groups(session).unwrap().is_empty() {
+            assert!(Instant::now() < end, "the background job outlived the end");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+}

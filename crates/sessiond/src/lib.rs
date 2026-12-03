@@ -94,15 +94,6 @@ pub use msg::{DaemonError, DaemonOptions};
 /// a name that is still here; a test of the session executable checks it.
 /// A handler that is built takes its names out.
 pub const STUBBED: &[&str] = &[
-    // `actor/manage.rs`.
-    "kill.pane",
-    "kill.grace",
-    "new.json",
-    "new.size",
-    "new.on_exit",
-    "new_tab",
-    "split",
-    "forget",
     // `actor/facts.rs`.
     "ls.pane_facts",
     // `actor/capture2.rs`.
