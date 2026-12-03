@@ -720,6 +720,15 @@ fn persisted_host_id(state_dir: &std::path::Path) -> Result<String, String> {
 }
 
 fn host_name() -> String {
+    #[cfg(target_os = "macos")]
+    {
+        let name = rustix::system::uname();
+        let s = name.nodename().to_string_lossy();
+        let s = s.trim();
+        if !s.is_empty() {
+            return s.to_owned();
+        }
+    }
     #[cfg(target_os = "linux")]
     if let Ok(s) = std::fs::read_to_string("/proc/sys/kernel/hostname") {
         let s = s.trim();

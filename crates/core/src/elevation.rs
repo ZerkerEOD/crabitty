@@ -156,6 +156,22 @@ pub fn requested(command: &str) -> Option<Mark> {
     })
 }
 
+/// The kernel's host name where no file holds it: `uname` on macOS, which
+/// has neither `/proc` nor `/etc/hostname`. Linux reads the files (the same
+/// name), so this is `None` there.
+pub(crate) fn kernel_host_name() -> Option<String> {
+    #[cfg(target_os = "macos")]
+    {
+        let name = rustix::system::uname();
+        let s = name.nodename().to_string_lossy();
+        let s = s.trim();
+        if !s.is_empty() {
+            return Some(s.to_owned());
+        }
+    }
+    None
+}
+
 fn read(path: &Path) -> Option<String> {
     use std::io::Read;
     let f = std::fs::File::open(path).ok()?;
@@ -307,9 +323,13 @@ pub fn local_account() -> Option<String> {
 pub fn machine_name() -> Option<String> {
     static NAME: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
     NAME.get_or_init(|| {
-        ["/proc/sys/kernel/hostname", "/etc/hostname"]
-            .iter()
-            .find_map(|p| read(Path::new(p)).and_then(|s| clean(&s, MAX_MACHINE)))
+        kernel_host_name()
+            .and_then(|s| clean(&s, MAX_MACHINE))
+            .or_else(|| {
+                ["/proc/sys/kernel/hostname", "/etc/hostname"]
+                    .iter()
+                    .find_map(|p| read(Path::new(p)).and_then(|s| clean(&s, MAX_MACHINE)))
+            })
             .or_else(|| {
                 ["COMPUTERNAME", "HOSTNAME"]
                     .iter()

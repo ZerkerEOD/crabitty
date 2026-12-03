@@ -35,7 +35,8 @@ pub(super) fn local_host_name() -> Option<String> {
                 .map(|s| s.trim().to_owned())
                 .filter(|s| !s.is_empty())
         };
-        from_file("/proc/sys/kernel/hostname")
+        crate::elevation::kernel_host_name()
+            .or_else(|| from_file("/proc/sys/kernel/hostname"))
             .or_else(|| from_file("/etc/hostname"))
             .or_else(|| std::env::var("COMPUTERNAME").ok())
             .or_else(|| std::env::var("HOSTNAME").ok())

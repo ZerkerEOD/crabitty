@@ -79,6 +79,11 @@ zeroize = "1.9.1"
 # (window-restore spec 2.5).
 rustix = { workspace = true, features = ["std", "time", "param", "fs", "process"] }
 
+# macOS has no `/proc` and no `/etc/hostname`: the host name comes from
+# `uname` (already in the graph through the pty crate).
+[target.'cfg(target_os = "macos")'.dependencies]
+rustix = { workspace = true, features = ["std", "system"] }
+
 [dev-dependencies]
 # The generated test fonts for window and end-to-end tests (spec 13.2).
 crabitty-text = { version = "0.0.0", path = "../text", features = ["test-fonts"] }

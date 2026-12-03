@@ -1258,6 +1258,15 @@ pub(crate) mod common {
 
     /// This machine's name (at most 64 bytes), the default device name.
     pub(crate) fn host_name() -> String {
+        #[cfg(target_os = "macos")]
+        {
+            let name = rustix::system::uname();
+            let s = name.nodename().to_string_lossy();
+            let s = s.trim();
+            if !s.is_empty() {
+                return sanitize(s, 64);
+            }
+        }
         #[cfg(target_os = "linux")]
         if let Ok(s) = std::fs::read_to_string("/proc/sys/kernel/hostname") {
             let s = s.trim();
