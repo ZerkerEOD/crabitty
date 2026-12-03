@@ -1319,9 +1319,9 @@ fn session_info(name: &str) -> crate::session::SessionInfo {
 
 // ------------------------------------------------ folders in the record
 
-/// The folder an `auto` window records for its focused pane, whose mirror
-/// was fed `feed`.
-fn recorded_folder(feed: &str) -> Option<String> {
+/// The focused pane of an `auto` window whose mirror was fed `feed`, and
+/// the link of that window.
+fn fed(feed: &str) -> (TerminalWindow, FakeLink, PaneId) {
     let (mut w, mut host, link) = idle(config());
     let p = w.focused_pane();
     let mirror = TerminalWindow::session_placeholder(&Config::default(), feed, Arc::new(NoWake));
@@ -1331,15 +1331,25 @@ fn recorded_folder(feed: &str) -> Option<String> {
     });
     w.on_wake(&mut host, Instant::now());
     w.on_wake(&mut host, Instant::now());
+    (w, link, p)
+}
+
+/// The record's entry for pane `p` of `w`.
+fn pane_entry(w: &TerminalWindow, p: PaneId) -> crate::window_registry::PaneSnapshot {
     match w.registry_snapshot().kind {
         SnapshotKind::DefaultSession { panes, .. } => panes
-            .iter()
+            .into_iter()
             .find(|x| x.pane == p.0)
-            .expect("the pane is recorded")
-            .reported
-            .clone(),
+            .expect("the pane is recorded"),
         k => panic!("{k:?}"),
     }
+}
+
+/// The folder an `auto` window records for its focused pane, whose mirror
+/// was fed `feed`: what the program reported.
+fn recorded_folder(feed: &str) -> Option<String> {
+    let (w, _, p) = fed(feed);
+    pane_entry(&w, p).reported
 }
 
 #[test]
@@ -1350,8 +1360,51 @@ fn a_session_pane_that_reported_its_folder_is_recorded_with_it() {
 }
 
 #[test]
-fn a_session_pane_that_reported_no_folder_is_recorded_without_one() {
-    // The program runs in the service: the window cannot read its folder,
-    // so without a report (no shell integration) the record holds none.
-    assert_eq!(recorded_folder("plain output\r\n"), None);
+fn a_session_pane_that_reported_no_folder_is_recorded_with_the_services() {
+    // The program runs in the service and reported nothing (no shell
+    // integration): the folder comes from the service, through the link,
+    // read when the record is written.
+    let (w, link, p) = fed("plain output\r\n");
+    link.with(|s| s.folders.insert(p, "/srv/project".into()));
+    let entry = pane_entry(&w, p);
+    assert_eq!(entry.reported, None);
+    assert_eq!(entry.probe.read(), Some("/srv/project".into()));
+    // The program moved: the next write reads the new folder.
+    link.with(|s| s.folders.insert(p, "/srv/project/src".into()));
+    assert_eq!(entry.probe.read(), Some("/srv/project/src".into()));
+    // The service knows none: the recorder falls back to the report.
+    link.with(|s| s.folders.clear());
+    assert_eq!(pane_entry(&w, p).probe.read(), None);
+}
+
+#[test]
+fn another_accounts_session_window_asks_its_link_for_no_folder() {
+    let (w, link, p) = fed("plain output\r\n");
+    link.with(|s| {
+        s.folders.insert(p, "/home/owner".into());
+        s.guest_of = Some("dana".into());
+    });
+    assert_eq!(pane_entry(&w, p).probe.read(), None);
+}
+
+#[test]
+fn a_remote_session_window_records_no_pane_and_no_folder() {
+    let (mut w, mut host, link) = idle(config());
+    let p = w.focused_pane();
+    link.with(|s| {
+        s.folders.insert(p, "/home/remote".into());
+        s.info = Some(crate::session::SessionInfoView {
+            alias: Some("prod1".into()),
+            ..super::super::session_tests::info(
+                Role::ReadWrite,
+                crate::session::ViewMode::Follow,
+                ConnectionState::Connected { screen_mode: false },
+            )
+        });
+    });
+    w.on_wake(&mut host, Instant::now());
+    assert!(matches!(
+        w.registry_snapshot().kind,
+        SnapshotKind::Remote { .. }
+    ));
 }

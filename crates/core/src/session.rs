@@ -492,6 +492,17 @@ pub trait SessionLink: Send {
         let _ = tab;
         false
     }
+
+    /// A reader of the folder `pane`'s program is in, as the background
+    /// session service tells it, for the window's record (only a write of
+    /// the record reads it, off the window's thread; a read may wait a
+    /// short while for the service). Made at once and asks nothing until
+    /// read. The default knows no folder: a link to another host, another
+    /// account's session, or a service without the request.
+    fn folder_probe(&self, pane: PaneId) -> crate::window_registry::FolderProbe {
+        let _ = pane;
+        crate::window_registry::FolderProbe::none()
+    }
 }
 
 /// A new session of the local daemon with every tab and split of a window

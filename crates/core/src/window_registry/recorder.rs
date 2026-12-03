@@ -85,7 +85,9 @@ impl FolderProbe {
         Self(None)
     }
 
-    fn read(&self) -> Option<PathBuf> {
+    /// The folder now; `None` when the probe knows none.
+    #[must_use]
+    pub fn read(&self) -> Option<PathBuf> {
         self.0.as_ref().and_then(|f| f())
     }
 }

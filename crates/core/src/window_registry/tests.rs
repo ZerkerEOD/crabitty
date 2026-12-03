@@ -1356,7 +1356,9 @@ mod recording {
 
     fn folders(doc: &Document, window: usize) -> Vec<Option<String>> {
         match &doc.windows[window].kind {
-            WindowKind::Plain { panes, .. } => panes.iter().map(|p| p.folder.clone()).collect(),
+            WindowKind::Plain { panes, .. } | WindowKind::DefaultSession { panes, .. } => {
+                panes.iter().map(|p| p.folder.clone()).collect()
+            }
             other => panic!("not a plain window: {other:?}"),
         }
     }
@@ -1597,6 +1599,58 @@ mod recording {
                 None,
                 None,
             ]
+        );
+    }
+
+    /// A window that is a session only because new windows are kept
+    /// running: the folders its link reads from the service pass the rule
+    /// a plain window's do, and a move shows at the next write.
+    #[test]
+    fn a_session_windows_folders_from_the_service_pass_the_same_rule() {
+        let (dir, rec) = started("session-folders");
+        let at = |p: &'static str| FolderProbe::new(move || Some(PathBuf::from(p)));
+        let long = format!("/{}", "x".repeat(4096));
+        let long_probe = FolderProbe::new(move || Some(PathBuf::from(long.clone())));
+        let moving = Folder::new("/srv/project");
+        let snap = |moving: &Folder| {
+            WindowSnapshot::new(
+                SnapshotKind::DefaultSession {
+                    session: "session-1".into(),
+                    name: "w".into(),
+                    layout: layout("w", 80, 24, &[&[1, 2, 3, 4, 5]]),
+                    panes: vec![
+                        pane(1, moving.probe()),
+                        pane(2, at("/a\u{1b}]0;x\u{7}")),
+                        pane(3, long_probe.clone()),
+                        pane(4, at("relative")),
+                        PaneSnapshot {
+                            reported: Some("/reported".into()),
+                            ..pane(5, FolderProbe::none())
+                        },
+                    ],
+                },
+                80,
+                24,
+            )
+        };
+        rec.window_changed(WindowId(1), snap(&moving), Mark::Dirty);
+        assert!(pass(&rec, NOW));
+        let expected = |first: &str| {
+            vec![
+                Some(first.to_owned()),
+                None,
+                None,
+                None,
+                Some("/reported".into()),
+            ]
+        };
+        assert_eq!(folders(&record(&dir, &rec), 0), expected("/srv/project"));
+        moving.cd("/srv/project/src");
+        rec.window_changed(WindowId(1), snap(&moving), Mark::Dirty);
+        assert!(pass(&rec, NOW + 1000));
+        assert_eq!(
+            folders(&record(&dir, &rec), 0),
+            expected("/srv/project/src")
         );
     }
 
