@@ -2170,6 +2170,13 @@ pub enum Birth<'a> {
         /// it stays ordinary.
         kept_text: bool,
     },
+    /// A restored window that was a session only because new windows were
+    /// kept running, whose session still lives: it attaches to that
+    /// session as its own again (`auto`), whatever the default says now.
+    RestoreOwn {
+        /// The session's name, from the record.
+        session: &'a str,
+    },
     /// A plain window of a layout file (a window the file names a session
     /// for opens that session, as before).
     Layout,
@@ -2254,6 +2261,12 @@ pub fn window_birth(config: &Config, birth: &Birth<'_>) -> Option<crate::launch:
                 auto(None)
             }
         }
+        Birth::RestoreOwn { session } => Some(crate::launch::SessionWindow {
+            session: Some(session.to_owned()),
+            new: false,
+            auto: true,
+            ..crate::launch::SessionWindow::default()
+        }),
         Birth::Layout => auto(None),
         Birth::TabMove { from_session } => from_session.map(|auto| crate::launch::SessionWindow {
             auto,

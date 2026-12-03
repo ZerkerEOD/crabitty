@@ -226,8 +226,13 @@ fn a_session_is_made_from_a_whole_layout_and_a_tab_leaves_it() {
     assert_eq!(cwd.iter().filter(|c| c.as_deref() == Some("/")).count(), 2);
     // The second tab leaves for a session of its own.
     assert!(link.break_tab(tabs[1]), "the link can ask");
+    let mut one_tab = false;
     let broken = wait_for(&*link, "the tab's new session", |u| match u {
         SessionUpdate::TabBroken { tab, result } if tab == tabs[1] => Some(result),
+        SessionUpdate::Layout(v) => {
+            one_tab = v.layout.tabs().len() == 1;
+            None
+        }
         _ => None,
     })
     .expect("the service made it");
@@ -242,9 +247,43 @@ fn a_session_is_made_from_a_whole_layout_and_a_tab_leaves_it() {
     assert_eq!(listed.len(), 3);
     // Its panes kept running: nothing was started for it.
     assert_eq!(td.scripts().started().len(), 4);
-    // The window it left shows one tab now.
-    wait_for(&*link, "a layout of one tab", |u| match u {
-        SessionUpdate::Layout(v) if v.layout.tabs().len() == 1 => Some(()),
+    // The window it left shows one tab now (the layout may come before
+    // the answer).
+    if !one_tab {
+        wait_for(&*link, "a layout of one tab", |u| match u {
+            SessionUpdate::Layout(v) if v.layout.tabs().len() == 1 => Some(()),
+            _ => None,
+        });
+    }
+    // A new window attaches to it as the window asks for it: by `$ID`,
+    // through the target the core makes of that request.
+    let mut w = crabitty_core::instance::window_birth(
+        &Config::default(),
+        &crabitty_core::instance::Birth::TabMove {
+            from_session: Some(true),
+        },
+    )
+    .expect("a session window");
+    w.session = Some(format!("${}", broken.session.0));
+    w.new = false;
+    let target = crabitty_core::instance::session_target(&w, None);
+    assert_eq!(
+        target,
+        AttachTarget::Local {
+            session: Some(format!("${}", broken.session.0)),
+            new: false,
+            launch: None,
+        }
+    );
+    let moved = connector
+        .attach(target, Role::ReadWrite, ViewMode::Follow, Arc::new(NoWake))
+        .expect("attach starts");
+    let panes = wait_for(&*moved, "the new session's layout", |u| match u {
+        SessionUpdate::Layout(v) => Some((v.layout.tabs().len(), v.layout.pane_ids().len())),
         _ => None,
     });
+    assert_eq!(panes, (1, 1), "the tab with its pane");
+    assert_eq!(moved.info().name, broken.name);
+    // Attaching started nothing: the tab's program is the one that ran.
+    assert_eq!(td.scripts().started().len(), 4);
 }

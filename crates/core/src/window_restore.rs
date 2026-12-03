@@ -960,6 +960,23 @@ pub enum Step {
     Done,
 }
 
+impl Step {
+    /// The session of this step is the window's own: the window was a
+    /// session only because new windows were kept running
+    /// ([`WindowKind::DefaultSession`]), and that session lives. Its window
+    /// is opened with [`Birth::RestoreOwn`](crate::instance::Birth::RestoreOwn)
+    /// and `TerminalWindow::open_restored_session`, so that it stays the
+    /// window's own and falls back to the plain window of its record when
+    /// the attach fails. `false` for every other step.
+    #[must_use]
+    pub fn own_session(&self) -> bool {
+        matches!(
+            self,
+            Self::Session { record, .. } if matches!(record.kind, WindowKind::DefaultSession { .. })
+        )
+    }
+}
+
 /// One restore, window by window. The shell opens what [`step`](Self::step)
 /// says and waits for the window to be on screen (or
 /// [`NEXT_WINDOW_WAIT`]) before it asks again.

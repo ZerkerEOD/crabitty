@@ -626,6 +626,10 @@ fn blank_session_window() -> (TerminalWindow, TestHost, Spawned) {
 fn default_session_record() -> WindowRecord {
     let mut layout = crate::session::one_pane_layout(80, 24, None);
     layout.name = "default-1".into();
+    // A record holds no passing state of a tab.
+    for t in &mut layout.tabs {
+        t.history.clear();
+    }
     WindowRecord::new(
         WindowKind::DefaultSession {
             session: "session-3".into(),
@@ -679,7 +683,10 @@ fn the_last_shell_exiting_holds_an_auto_window_under_hold() {
         }))
     );
     // The exit shows on the pane, not "The session ended".
-    assert_eq!(w.banner(), None);
+    assert_eq!(
+        w.banner(),
+        Some("The program exited with code 0. Press a key to close.")
+    );
     let focused = w.focused_pane();
     assert_eq!(
         w.panes[&focused].exit_banner.as_deref(),
@@ -1171,4 +1178,180 @@ fn a_fresh_window_size_is_used_for_the_fallback_pane() {
     let s = spawned.lock().unwrap();
     let WinSize { cols, rows, .. } = s[0].size;
     assert!(cols > 1 && rows > 1, "{cols}x{rows}");
+}
+
+// ------------------------------------------------ a restore of its own
+
+/// What a restored window asks for to attach to its own living session.
+fn own_request() -> WindowRequest {
+    let session = window_birth(
+        &Config::default(),
+        &Birth::RestoreOwn {
+            session: "session-3",
+        },
+    );
+    WindowRequest {
+        session,
+        ..WindowRequest::default()
+    }
+}
+
+#[test]
+fn a_restored_window_attaches_to_its_own_session_as_its_own() {
+    // Whatever the default says now: the record says it was the window's.
+    let w = own_request().session.unwrap();
+    assert!(w.auto && !w.new);
+    assert_eq!(w.session.as_deref(), Some("session-3"));
+    // The restore says which step that is.
+    use crate::window_restore::{Plan, Run};
+    let plan = Plan {
+        windows: vec![default_session_record()],
+        found: 1,
+        ..Plan::default()
+    };
+    let mut run = Run::new(plan, crabitty_config::model::Resurrect::default());
+    run.step();
+    run.sessions_listed(Ok(vec![session_info("session-3")]));
+    let step = run.step();
+    assert!(step.own_session(), "{step:?}");
+    // A window that showed a session by name is not its own.
+    let named = WindowRecord::new(
+        WindowKind::Session {
+            name: "work".into(),
+            read_only: false,
+            independent: false,
+        },
+        80,
+        24,
+    );
+    let plan = Plan {
+        windows: vec![named],
+        found: 1,
+        ..Plan::default()
+    };
+    let mut run = Run::new(plan, crabitty_config::model::Resurrect::default());
+    run.step();
+    run.sessions_listed(Ok(vec![session_info("work")]));
+    let step = run.step();
+    assert!(!step.own_session(), "{step:?}");
+}
+
+#[test]
+fn closing_a_restored_window_of_its_own_session_while_idle_ends_it() {
+    let mut c = on_idle(OnIdleClose::End);
+    c.sessiond.default_persistent = false;
+    let (mut w, mut host, link) = shown(c, &own_request(), Some(false));
+    assert!(w.session_auto());
+    assert!(!w.close_requested(&mut host));
+    assert!(told_to_end(&link));
+}
+
+#[test]
+fn a_restored_window_whose_own_session_cannot_be_reached_becomes_its_record() {
+    // No connector in these tests: the attach fails before any layout.
+    let (mut w, mut host, spawned) = blank_session_window();
+    w.open_restored_session(&mut host, &own_request(), &default_session_record());
+    assert!(w.is_session() && w.session_auto());
+    w.on_wake(&mut host, Instant::now());
+    assert!(!w.is_session(), "the plain window of its record");
+    let s = spawned.lock().unwrap();
+    assert_eq!(s.len(), 1);
+    assert_eq!(
+        s[0].working_directory.as_deref(),
+        Some(std::path::Path::new("/"))
+    );
+    assert!(w.banner().is_some_and(|b| b.contains("ordinary window")));
+}
+
+#[test]
+fn a_tab_moved_out_whose_session_cannot_be_reached_keeps_its_banner() {
+    // What `tab_broken` asks for: the session exists, its programs run.
+    let mut session = window_birth(
+        &config(),
+        &Birth::TabMove {
+            from_session: Some(true),
+        },
+    )
+    .unwrap();
+    session.session = Some("$42".into());
+    session.new = false;
+    let request = WindowRequest {
+        session: Some(session),
+        ..WindowRequest::default()
+    };
+    let link = FakeLink::default();
+    let (mut w, mut host, spawned) = window_for(config(), &link, &request);
+    assert!(w.session_auto());
+    link.push(SessionUpdate::Connection(ConnectionState::Closed(
+        "the background session service stopped".into(),
+    )));
+    w.on_wake(&mut host, Instant::now());
+    assert!(w.is_session(), "it stays the session's window");
+    assert!(spawned.lock().unwrap().is_empty(), "no shell started");
+    assert!(
+        !link.detached() && !told_to_end(&link),
+        "the session is untouched"
+    );
+    assert_eq!(
+        w.banner(),
+        Some("Disconnected: the background session service stopped")
+    );
+}
+
+fn session_info(name: &str) -> crate::session::SessionInfo {
+    crate::session::SessionInfo {
+        id: crabitty_session_proto::ids::SessionId(1),
+        name: name.into(),
+        tabs: 1,
+        panes: 1,
+        cols: 80,
+        rows: 24,
+        policy: SizePolicy::default(),
+        clients: 0,
+        created_ms: 0,
+        last_attached_ms: None,
+        dormant: false,
+        tmux: false,
+        last_active_ms: None,
+        running: false,
+    }
+}
+
+// ------------------------------------------------ folders in the record
+
+/// The folder an `auto` window records for its focused pane, whose mirror
+/// was fed `feed`.
+fn recorded_folder(feed: &str) -> Option<String> {
+    let (mut w, mut host, link) = idle(config());
+    let p = w.focused_pane();
+    let mirror = TerminalWindow::session_placeholder(&Config::default(), feed, Arc::new(NoWake));
+    link.push(SessionUpdate::PaneAdded {
+        pane: p,
+        handle: Box::new(mirror),
+    });
+    w.on_wake(&mut host, Instant::now());
+    w.on_wake(&mut host, Instant::now());
+    match w.registry_snapshot().kind {
+        SnapshotKind::DefaultSession { panes, .. } => panes
+            .iter()
+            .find(|x| x.pane == p.0)
+            .expect("the pane is recorded")
+            .reported
+            .clone(),
+        k => panic!("{k:?}"),
+    }
+}
+
+#[test]
+fn a_session_pane_that_reported_its_folder_is_recorded_with_it() {
+    let host = super::super::actions::local_host_name().unwrap_or_default();
+    let osc7 = format!("\u{1b}]7;file://{host}/tmp\u{7}");
+    assert_eq!(recorded_folder(&osc7).as_deref(), Some("/tmp"));
+}
+
+#[test]
+fn a_session_pane_that_reported_no_folder_is_recorded_without_one() {
+    // The program runs in the service: the window cannot read its folder,
+    // so without a report (no shell integration) the record holds none.
+    assert_eq!(recorded_folder("plain output\r\n"), None);
 }

@@ -1140,7 +1140,7 @@ pub const LAYOUT: &[(&str, &str, &str)] = &[
     (
         "sessions.on_idle_close",
         "session",
-        "When an idle kept window closes",
+        "Closing an idle kept window",
     ),
     (
         "sessiond.persist_scrollback",

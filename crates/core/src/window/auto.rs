@@ -36,7 +36,8 @@ use crate::window_registry::{WindowKind, WindowRecord};
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kept {
     /// The person asked for this session: by its name, a profile that
-    /// keeps its windows, the session picker, a restore or a layout that
+    /// keeps its windows, the session picker, a restore of a window that
+    /// showed a session by name (`WindowKind::Session`), a layout that
     /// names it, or another program.
     AskedFor,
     /// The session was renamed while the window showed it.
@@ -113,7 +114,11 @@ impl TerminalWindow {
             s.target = request.session.clone();
             s.auto = auto;
             s.kept = (!auto).then_some(Kept::AskedFor);
-            s.fallback = auto.then(|| Fallback::First(Box::new(request.clone())));
+            // Only a session the window was to make falls back to its
+            // first shell: one that exists already (a tab that moved out)
+            // keeps its banner, so that it can be found.
+            let new = request.session.as_ref().is_some_and(|w| w.new);
+            s.fallback = (auto && new).then(|| Fallback::First(Box::new(request.clone())));
         }
         if auto {
             self.record_sync();
@@ -157,7 +162,7 @@ impl TerminalWindow {
         let Some(s) = self.session.as_ref() else {
             return false;
         };
-        if !s.auto || s.laid_out {
+        if !s.auto || s.laid_out || s.fallback.is_none() {
             return false;
         }
         let why = match (&s.end, &s.info.state) {
@@ -217,6 +222,26 @@ impl TerminalWindow {
         self.record_window();
         host.request_redraw();
         true
+    }
+
+    /// Binds this window to the living session a restored window had as
+    /// its own (`request` from [`Birth::RestoreOwn`]), as
+    /// [`open_session_window`](Self::open_session_window) does; when that
+    /// attach fails before the first layout, the window becomes the plain
+    /// window `record` describes, with the notice of
+    /// [`fall_back_to_plain`](Self::fall_back_to_plain).
+    pub fn open_restored_session(
+        &mut self,
+        host: &mut dyn Host,
+        request: &WindowRequest,
+        record: &WindowRecord,
+    ) {
+        self.open_session_window(host, request);
+        if let Some(s) = self.session.as_mut()
+            && s.auto
+        {
+            s.fallback = Some(Fallback::Record(Box::new(record.clone())));
+        }
     }
 
     /// Binds this window, built around a

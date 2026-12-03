@@ -604,16 +604,20 @@ fn closing_the_window_detaches_without_a_question() {
     assert!(host2.closed && link2.with(|s| s.detached));
 }
 
+/// A tab of a session window now leaves as a session of its own
+/// (`auto_tests`); the only tab of a window does not move, as in an
+/// ordinary window.
 #[test]
-fn tab_moves_out_are_refused() {
-    let (mut w, mut host, _, _, _) = attached();
+fn the_only_tab_of_a_session_window_does_not_move_out() {
+    let (mut w, mut host, link, _, _) = attached();
     let e = w
         .perform(
             &mut host,
             &ActionRef::parse("move_tab_to_new_window").unwrap(),
         )
         .unwrap_err();
-    assert!(e.to_string().contains("session"), "{e}");
+    assert!(e.to_string().contains("the window has one tab"), "{e}");
+    assert!(link.with(|s| s.breaks.is_empty()));
 }
 
 #[test]
