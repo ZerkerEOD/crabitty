@@ -90,6 +90,9 @@ struct FetchState {
     room: usize,
     /// The read-ahead was dropped.
     cancelled: bool,
+    /// Takes waiting for a worker now, for tests.
+    #[cfg(test)]
+    waiting: usize,
 }
 
 #[derive(Default)]
@@ -281,7 +284,15 @@ impl Shared {
                 }
                 Some(Entry::Working) => {
                     st.entries.insert(key, Entry::Working);
+                    #[cfg(test)]
+                    {
+                        st.waiting += 1;
+                    }
                     st = self.cond.wait(st).unwrap_or_else(PoisonError::into_inner);
+                    #[cfg(test)]
+                    {
+                        st.waiting -= 1;
+                    }
                 }
                 Some(Entry::Ready(f)) => {
                     st.ready_bytes = st.ready_bytes.saturating_sub(f.len());
@@ -292,6 +303,14 @@ impl Shared {
                 }
             }
         }
+    }
+
+    /// How many takes wait for a worker now, for tests. The count is
+    /// raised under the lock the wait releases: a take counted here is
+    /// waiting, or woken and about to look again.
+    #[cfg(test)]
+    pub(super) fn waiting(&self) -> usize {
+        lock(&self.state).waiting
     }
 
     /// The next pane for a worker; `None`: the worker ends.

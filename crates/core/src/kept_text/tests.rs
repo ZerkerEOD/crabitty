@@ -5,7 +5,7 @@
 use std::fs;
 use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::{Duration, Instant, SystemTime};
 
 use crabitty_session_proto::ids as wire;
@@ -915,11 +915,43 @@ fn a_file_removed_or_replaced_after_the_worker_read_it() {
     let _ = fs::remove_dir_all(&state);
 }
 
-/// A worker that panics on pane 2 after a while, and reads the others as
-/// the real workers do.
+/// A gate a worker waits at until the test opens it. Each test that uses
+/// one has its own (a fetcher is a plain function: it reaches its gate
+/// through a static).
+struct Gate {
+    open: Mutex<bool>,
+    cond: Condvar,
+}
+
+impl Gate {
+    const fn new() -> Self {
+        Self {
+            open: Mutex::new(false),
+            cond: Condvar::new(),
+        }
+    }
+
+    fn wait(&self) {
+        let mut open = self.open.lock().unwrap_or_else(PoisonError::into_inner);
+        while !*open {
+            open = self.cond.wait(open).unwrap_or_else(PoisonError::into_inner);
+        }
+    }
+
+    fn open(&self) {
+        *self.open.lock().unwrap_or_else(PoisonError::into_inner) = true;
+        self.cond.notify_all();
+    }
+}
+
+/// Holds the worker of pane 2 of the test below.
+static PANIC_GATE: Gate = Gate::new();
+
+/// A worker that panics on pane 2 once its gate opens, and reads the
+/// others as the real workers do.
 fn panics_on_two(state: &Path, key: prefetch::Key) -> prefetch::Fetched {
     if key.1 == 2 {
-        std::thread::sleep(Duration::from_millis(300));
+        PANIC_GATE.wait();
         panic!("a worker fails on purpose");
     }
     marked(state, key)
@@ -936,13 +968,24 @@ fn a_worker_that_panics_gives_nothing_and_no_take_hangs() {
     let store = KeptText::new();
     let keys = vec![(id(1), 2), (id(1), 1), (id(1), 3)];
     let p = Prefetch::spawn(&state, keys, panics_on_two, READY_MAX).unwrap();
-    // Pane 2 is taken first by a worker; the take waits for it while the
-    // worker holds it, and the worker unwinds.
-    eventually("a worker holds pane 2", || p.counts().1 >= 1 || p.idle());
+    // A worker holds pane 2 at its gate; the others are read.
+    eventually("a worker holds pane 2", || p.counts() == (0, 1, 2));
+    let shared = p.shared();
     store.restoring(true, &state, &[&doc], Some(p));
-    let started = Instant::now();
-    assert!(store.take(&record, 2).is_empty(), "the lost pane");
-    assert!(started.elapsed() < Duration::from_secs(10));
+    // The take waits for pane 2 while the worker holds it; the worker
+    // unwinds only once the take is waiting.
+    std::thread::scope(|s| {
+        let waiting = s.spawn(|| {
+            let started = Instant::now();
+            let out = store.take(&record, 2);
+            (out, started.elapsed())
+        });
+        eventually("the take waits for the worker", || shared.waiting() == 1);
+        PANIC_GATE.open();
+        let (out, took) = waiting.join().unwrap();
+        assert!(out.is_empty(), "the lost pane");
+        assert!(took < Duration::from_secs(10));
+    });
     assert!(!file(&state, id(1), 2).exists(), "its file goes");
     // The other panes are not held up.
     assert_eq!(store.take(&record, 1), b"worker 1");
@@ -950,9 +993,12 @@ fn a_worker_that_panics_gives_nothing_and_no_take_hangs() {
     let _ = fs::remove_dir_all(&state);
 }
 
-/// A worker that takes a while and then gives its marked rows.
-fn slow(state: &Path, key: prefetch::Key) -> prefetch::Fetched {
-    std::thread::sleep(Duration::from_secs(2));
+/// Holds the workers of the test below.
+static OFF_GATE: Gate = Gate::new();
+
+/// A worker that waits at its gate and then gives its marked rows.
+fn gated(state: &Path, key: prefetch::Key) -> prefetch::Fetched {
+    OFF_GATE.wait();
     marked(state, key)
 }
 
@@ -969,15 +1015,16 @@ fn turning_off_while_text_waits_shows_nothing() {
     for p in 1..=2 {
         plant(&file(&state, id(1), p), &encoded(id(1), p, "x\r\n", 0));
     }
-    let p = Prefetch::spawn(&state, vec![(id(1), 1), (id(1), 2)], slow, READY_MAX).unwrap();
-    // Both panes are with a worker: the take below waits, it does not
-    // read the file itself.
+    let p = Prefetch::spawn(&state, vec![(id(1), 1), (id(1), 2)], gated, READY_MAX).unwrap();
+    // Both panes are with a worker, held at the gate: the take below
+    // waits, it does not read the file itself.
     eventually("the workers hold both panes", || p.counts().1 == 2);
+    let shared = p.shared();
     store.restoring(true, &state, &[&doc], Some(p));
     // A take waits on another thread while the setting is turned off.
     std::thread::scope(|s| {
         let waiting = s.spawn(|| store.take(&record, 1));
-        std::thread::sleep(Duration::from_millis(50));
+        eventually("the take waits for the worker", || shared.waiting() == 1);
         store.set_on(false, &state);
         assert!(waiting.join().unwrap().is_empty());
     });
@@ -986,6 +1033,8 @@ fn turning_off_while_text_waits_shows_nothing() {
     eventually("every file goes", || {
         !file(&state, id(1), 1).exists() && !file(&state, id(1), 2).exists()
     });
+    // The workers end; what they read is thrown away.
+    OFF_GATE.open();
     let _ = fs::remove_dir_all(&state);
 }
 
