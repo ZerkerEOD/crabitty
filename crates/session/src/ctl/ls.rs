@@ -41,7 +41,7 @@
 //!   Then the panes come from one tree request on the connection that
 //!   listed the sessions (no control attachment, nothing in the access
 //!   log), and each position also has `pid`, `cwd`, `program`, `title`,
-//!   `exited`, `exit_code`, `exit_signal`, `held`, `running`, `cols`,
+//!   `tab_name` (its tab's own name, or `null`), `exited`, `exit_code`, `exit_signal`, `held`, `running`, `cols`,
 //!   `rows` and `focused`; `untrusted` names the paths of the text a
 //!   program in a pane chose. Against an older service (`"automation":
 //!   false`) the positions are read as before, without those keys.
@@ -103,14 +103,24 @@ pub(crate) fn json_with(
 }
 
 /// The paths of the text of `ls --panes` that a program in a pane chose.
-pub(crate) const UNTRUSTED: [&str; 3] = [
+///
+/// A tab's own name is listed too: besides your own commands, an attached
+/// client that may write renames a tab (a read-write peer from another
+/// account included: `sessiond::intents::guest_intent_allowed` allows
+/// `RenameTab`), and an adopted tmux session's window names come from tmux.
+pub(crate) const UNTRUSTED: [&str; 4] = [
     "sessions[].positions[].cwd",
     "sessions[].positions[].program",
     "sessions[].positions[].title",
+    "sessions[].positions[].tab_name",
 ];
 
+/// One pane of `ls --panes`: its position, its facts, and its tab's own
+/// name (`None`: the tab has none).
+pub(crate) type Fact = (PanePos, TreePane2, Option<String>);
+
 /// Each session's panes with their facts, by session id.
-pub(crate) type Facts = HashMap<u64, Vec<(PanePos, TreePane2)>>;
+pub(crate) type Facts = HashMap<u64, Vec<Fact>>;
 
 /// `ls --json --panes` against a service that has the commands of
 /// programs that drive sessions: the positions with each pane's facts,
@@ -160,7 +170,7 @@ pub(crate) fn tree_facts(port: &mut dyn super::port::Port) -> Result<Facts, CtlE
 
 /// A session of the tree as its id and its tabs' panes with their
 /// positions. Parked panes have no position and are left out.
-fn numbered(s: TreeSession2) -> (u64, Vec<(PanePos, TreePane2)>) {
+fn numbered(s: TreeSession2) -> (u64, Vec<Fact>) {
     let order = s.tabs.iter().map(|t| {
         (
             t.tab.0,
@@ -168,8 +178,18 @@ fn numbered(s: TreeSession2) -> (u64, Vec<(PanePos, TreePane2)>) {
         )
     });
     let positions = super::target::number(order);
-    let panes = s.tabs.into_iter().flat_map(|t| t.panes);
-    (s.info.id.0, positions.into_iter().zip(panes).collect())
+    let panes = s.tabs.into_iter().flat_map(|t| {
+        let name = t.name;
+        t.panes.into_iter().map(move |p| (p, name.clone()))
+    });
+    (
+        s.info.id.0,
+        positions
+            .into_iter()
+            .zip(panes)
+            .map(|(pos, (p, name))| (pos, p, name))
+            .collect(),
+    )
 }
 
 /// Where `build` takes the positions from.
@@ -197,7 +217,7 @@ fn json_opt<T: std::fmt::Display>(out: &mut String, v: Option<T>) {
 }
 
 /// One position with its facts.
-fn fact_json(o: &mut String, p: &PanePos, f: &TreePane2) {
+fn fact_json(o: &mut String, p: &PanePos, f: &TreePane2, tab_name: Option<&str>) {
     let _ = write!(
         o,
         "{{\"tab\":{},\"tab_id\":{},\"pane\":{},\"id\":{},\"pid\":",
@@ -217,6 +237,11 @@ fn fact_json(o: &mut String, p: &PanePos, f: &TreePane2) {
     }
     o.push_str(",\"title\":");
     json_untrusted(o, &f.pane.title, TITLE_MAX);
+    o.push_str(",\"tab_name\":");
+    match tab_name {
+        Some(n) => json_untrusted(o, n, TITLE_MAX),
+        None => o.push_str("null"),
+    }
     let _ = write!(
         o,
         ",\"exited\":{},\"exit_code\":",
@@ -327,11 +352,11 @@ fn sessions_json(o: &mut String, sessions: &[SessionInfo], panes: Option<&Positi
             Some(Positions::Facts(m)) => {
                 if let Some(list) = m.get(&s.id.0) {
                     o.push_str(",\"positions\":[");
-                    for (i, (p, f)) in list.iter().enumerate() {
+                    for (i, (p, f, tab_name)) in list.iter().enumerate() {
                         if i > 0 {
                             o.push(',');
                         }
-                        fact_json(o, p, f);
+                        fact_json(o, p, f, tab_name.as_deref());
                     }
                     o.push(']');
                 }

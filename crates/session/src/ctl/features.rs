@@ -28,6 +28,9 @@ pub(crate) const FEATURES: &[&str] = &[
     "target.exact",
     // `-t $ID`: a session by its id.
     "target.id",
+    // `-t %ID` or `-t @ID` alone: the pane or tab in whichever session has
+    // it, for every command that takes a target.
+    "target.bare_id",
     // `kill` of a pane or a tab, and `kill --json`.
     "kill.pane",
     // `kill --grace DUR`.
@@ -46,6 +49,8 @@ pub(crate) const FEATURES: &[&str] = &[
     "forget",
     // `ls --json --panes`: each pane's process facts in one request.
     "ls.pane_facts",
+    // `ls --json --panes`: each position's `tab_name`.
+    "ls.tab_name",
     // `capture --json --styled`: each row with its colours.
     "capture.styled",
     // `capture --json --history N`: the rows above the screen.
@@ -105,6 +110,7 @@ mod tests {
     const KNOWN: &[&str] = &[
         "target.exact",
         "target.id",
+        "target.bare_id",
         "kill.pane",
         "kill.grace",
         "new.json",
@@ -114,6 +120,7 @@ mod tests {
         "split",
         "forget",
         "ls.pane_facts",
+        "ls.tab_name",
         "capture.styled",
         "capture.history",
         "send.keys",
