@@ -11,8 +11,9 @@
 //! claimed next, before anything opens a file. Then inherited descriptors
 //! above 2 (the channel excepted) are closed (Unix), then the options are
 //! read, the uid rule and a root service's checks run (their refusal is
-//! the last line a starting client reads), a detached daemon's standard
-//! streams go to `/dev/null`, and the daemon runs:
+//! the last line a starting client reads), a detached daemon that does
+//! not take over sends its standard streams to `/dev/null`, and the
+//! daemon runs:
 //! `crabitty_sessiond::upgrade::run_daemon` (the same checks, hardening,
 //! the endpoint bound before any other side effect, and the daemon
 //! itself, able to hand over on Linux) or, taking over,
@@ -189,12 +190,14 @@ impl Steps for Real {
         // the socket answers.
         crabitty_sessiond::hardening::check_uids()?;
         crabitty_sessiond::root::preflight(&o)?;
-        if !o.foreground {
-            quiet_standard_streams();
-        }
+        // A daemon taking over keeps the streams the running daemon gave
+        // it (never a client's pipe): its refusal and its log go there.
         #[cfg(unix)]
         if let Some(c) = self.channel.take() {
             return crabitty_sessiond::upgrade::run_take_over(o, c);
+        }
+        if !o.foreground {
+            quiet_standard_streams();
         }
         crabitty_sessiond::upgrade::run_daemon(o)
     }
