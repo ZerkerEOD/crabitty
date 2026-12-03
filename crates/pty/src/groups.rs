@@ -45,6 +45,19 @@ pub fn terminate_groups(session: u32) -> io::Result<usize> {
     imp::terminate_groups(session)
 }
 
+/// Whether process `pid` is alive and leads a terminal session of its own
+/// (its session's id is its own process id), as a pane's program does
+/// while it runs. A close with a grace asks this before it remembers a
+/// pane's session: the process id of a program that already ended may name
+/// another program by now, and that one's session must never be ended in
+/// its place. No such process: `false`.
+///
+/// # Errors
+/// As [`session_groups`].
+pub fn leads_session(pid: u32) -> io::Result<bool> {
+    imp::leads_session(pid)
+}
+
 /// The process group and the session of one `/proc/<pid>/stat` line, and
 /// whether the process ended (a zombie, or dead); `None` for a line that
 /// does not parse. The command name may hold spaces and parentheses: the
@@ -100,6 +113,18 @@ mod imp {
         Ok(groups)
     }
 
+    pub(super) fn leads_session(pid: u32) -> io::Result<bool> {
+        if pid <= 1 {
+            return Ok(false);
+        }
+        match std::fs::read_to_string(format!("/proc/{pid}/stat")) {
+            Ok(line) => Ok(super::stat_fields(&line)
+                .is_some_and(|(_, session, ended)| session == pid && !ended)),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
+            Err(e) => Err(e),
+        }
+    }
+
     pub(super) fn terminate_groups(session: u32) -> io::Result<usize> {
         if session <= 1 {
             return Err(io::Error::new(
@@ -135,6 +160,14 @@ mod imp {
 
     pub(super) fn terminate_groups(session: u32) -> io::Result<usize> {
         let _ = session;
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            super::NOT_AVAILABLE,
+        ))
+    }
+
+    pub(super) fn leads_session(pid: u32) -> io::Result<bool> {
+        let _ = pid;
         Err(io::Error::new(
             io::ErrorKind::Unsupported,
             super::NOT_AVAILABLE,
@@ -185,6 +218,11 @@ mod tests {
             std::thread::sleep(Duration::from_millis(20));
         }
         assert_eq!(session_groups(session).unwrap(), [session]);
+        // The leader leads its session; its background job does not lead
+        // one, nor does a process id nobody has.
+        assert!(leads_session(session).unwrap());
+        assert!(!leads_session(u32::MAX - 7).unwrap());
+        assert!(!leads_session(0).unwrap() && !leads_session(1).unwrap());
         // A session nobody leads has no groups; ours never lists our group.
         assert!(session_groups(u32::MAX - 7).unwrap().is_empty());
         let own = |id: rustix::process::Pid| id.as_raw_nonzero().get().unsigned_abs();
@@ -193,6 +231,8 @@ mod tests {
         assert!(terminate_groups(0).is_err() && terminate_groups(1).is_err());
         assert_eq!(terminate_groups(session).unwrap(), 1);
         assert_eq!(lead.wait().unwrap().signal(), Some(9));
+        // Ended and reaped: its process id leads nothing any more.
+        assert!(!leads_session(session).unwrap());
         while !session_groups(session).unwrap().is_empty() {
             assert!(Instant::now() < end, "the background job outlived the end");
             std::thread::sleep(Duration::from_millis(20));

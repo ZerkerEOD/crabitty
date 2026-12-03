@@ -235,22 +235,35 @@ impl Actor {
             ),
         };
         // The panes' terminal sessions, before their programs are hung up.
-        let leaders: Vec<u32> = if grace_ms == 0 {
+        // Only a pane whose program still runs has one: the process id of
+        // a program that already ended (a held pane) may name another
+        // program by now, and that one's session must never be ended in
+        // its place.
+        let running: Vec<u32> = if grace_ms == 0 {
             Vec::new()
         } else {
             panes
                 .iter()
+                .filter(|p| !self.pane_exited_now(**p))
                 .filter_map(|p| self.pane_handle(*p).and_then(|h| h.pid()))
                 .collect()
         };
         // Where the groups cannot be read, a grace is refused before
         // anything closes: it never pretends.
-        if let Some(first) = leaders.first()
+        if let Some(first) = running.first()
             && let Err(e) = crabitty_pty::session_groups(*first)
             && e.kind() == std::io::ErrorKind::Unsupported
         {
             return Err((ErrorCode::Failed, crabitty_pty::GROUPS_NOT_AVAILABLE.into()));
         }
+        // And only a process that is alive and leads its own terminal
+        // session now: the pane's program, seen before the hang-up. From
+        // here on the kernel keeps that id for this session until its last
+        // process is gone, and the look every `REAP_POLL` drops it then.
+        let leaders: Vec<u32> = running
+            .into_iter()
+            .filter(|pid| crabitty_pty::leads_session(*pid).unwrap_or(false))
+            .collect();
         let detail = match what {
             Closing::Pane(p) => format!("pane=%{} grace_ms={grace_ms}", p.0),
             Closing::Tab(t) => format!("tab=@{} grace_ms={grace_ms}", t.0),

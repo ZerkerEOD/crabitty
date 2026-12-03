@@ -33,7 +33,9 @@ mod sys;
 
 // The process groups of a pane's terminal session (a close with a grace).
 mod groups;
-pub use groups::{NOT_AVAILABLE as GROUPS_NOT_AVAILABLE, session_groups, terminate_groups};
+pub use groups::{
+    NOT_AVAILABLE as GROUPS_NOT_AVAILABLE, leads_session, session_groups, terminate_groups,
+};
 
 /// Grid size plus pixel size, as `TIOCSWINSZ` and `ResizePseudoConsole`
 /// take it.
