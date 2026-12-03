@@ -505,16 +505,32 @@ pub(crate) fn open(
     let default = target.is_none_or(|t| t.session.is_none());
     let inside = place.inside.filter(|_| default);
     let endpoint: Option<PathBuf> = inside.map(|i| i.socket.clone());
-    let mut port = c.calls(endpoint.as_deref(), CALL_FEATURES | extra_features)?;
+    // An id alone (`%ID`, `@ID`) is looked for in every session, which
+    // needs the tree of the sessions.
+    let bare = target.is_some_and(super::target::is_bare_id);
+    let tree_features = features::OVERVIEW | features::AUTOMATION;
+    let asked = CALL_FEATURES | extra_features | if bare { tree_features } else { 0 };
+    let mut port = c.calls(endpoint.as_deref(), asked)?;
     let need = features::CONTROL | features::COMMANDS;
     if port.features() & need != need {
         return Err(CtlError::Version);
     }
     // A session variable of another daemon life names nothing here.
     let inside = inside.filter(|i| i.epoch == port.daemon_epoch());
-    let session = match (inside, target.and_then(|t| t.session.as_deref())) {
-        (Some(i), _) => SessionTarget::Id(SessionId(i.session)),
-        (None, name) => {
+    // The session that has the id, among the sessions the service lists
+    // for this connection. A service without the commands of programs that
+    // drive sessions keeps the old way: the default session.
+    let by_id = match target {
+        Some(t) if bare && port.features() & tree_features == tree_features => {
+            let tree = session_tree(port.as_mut())?;
+            super::target::session_of_id(&tree, t).transpose()?
+        }
+        _ => None,
+    };
+    let session = match (by_id, inside, target.and_then(|t| t.session.as_deref())) {
+        (Some(id), _, _) => SessionTarget::Id(id),
+        (None, Some(i), _) => SessionTarget::Id(SessionId(i.session)),
+        (None, None, name) => {
             let list = list_sessions(port.as_mut())?;
             match crabitty_core::launch::resolve_target(name, &list, false) {
                 Ok(id) => SessionTarget::Id(id),
@@ -566,6 +582,23 @@ pub(crate) fn open(
         layout,
         pane,
     })
+}
+
+/// The live sessions with their tabs and panes, as `TreeRequest` answers
+/// them on `port` (within this connection's scope).
+fn session_tree(
+    port: &mut dyn CallPort,
+) -> Result<Vec<crabitty_session_proto::overview::TreeSession>, CtlError> {
+    match request(
+        port,
+        ControlMsg::TreeRequest { dormant: false },
+        REQUEST_WAIT,
+        |m| matches!(m, ControlMsg::SessionTree { .. }),
+        None,
+    )? {
+        ControlMsg::SessionTree { sessions, .. } => Ok(sessions),
+        _ => unreachable!("accepted above"),
+    }
 }
 
 /// The live sessions, as `ListSessions` answers them on `port`.

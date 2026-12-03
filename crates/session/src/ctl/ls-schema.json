@@ -6,7 +6,7 @@
   "required": ["v", "sessions", "windows"],
   "properties": {
     "v": { "const": 1 },
-    "untrusted": { "type": "array", "items": { "type": "string" }, "description": "With --panes, when service.automation is true: the paths of text a program in a pane chose (sessions[].positions[].cwd, .program and .title)." },
+    "untrusted": { "type": "array", "items": { "type": "string" }, "description": "With --panes, when service.automation is true: the paths of text a program in a pane chose (sessions[].positions[].cwd, .program, .title and .tab_name)." },
     "service": {
       "type": "object",
       "description": "With --panes only: what the running background session service can do.",
@@ -55,6 +55,7 @@
                 "cwd": { "type": ["string", "null"], "description": "The pane's folder as the background session service knows it; null when unknown, and for another account's sessions. Untrusted." },
                 "program": { "type": ["string", "null"], "description": "The name of the program in the foreground of the pane now (the pane's own program when nothing else runs, or when it ended); null when the system does not tell it. Untrusted." },
                 "title": { "type": "string", "description": "The title the pane's program set. Untrusted." },
+                "tab_name": { "type": ["string", "null"], "description": "The tab's own name (new-tab --title, or a rename in an attached client); null when the tab has none. Untrusted: a read-write client from another account may rename a tab, and an adopted tmux session's window names come from tmux." },
                 "exited": { "type": "boolean", "description": "The pane's program has ended." },
                 "exit_code": { "type": ["integer", "null"], "description": "Its exit status, when it exited." },
                 "exit_signal": { "type": ["integer", "null"], "description": "The signal that ended it, when one did." },

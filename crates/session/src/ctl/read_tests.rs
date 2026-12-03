@@ -164,6 +164,11 @@ fn ls_panes_lists_each_panes_facts_in_one_request() {
     assert_eq!(w["cwd"], "/srv/project");
     assert_eq!(w["program"], "script");
     assert_eq!(w["title"], "my title");
+    assert_eq!(
+        w["tab_name"],
+        serde_json::Value::Null,
+        "a tab without a name"
+    );
     assert_eq!(w["exited"], false);
     assert_eq!(w["exit_code"], serde_json::Value::Null);
     assert_eq!(w["exit_signal"], serde_json::Value::Null);

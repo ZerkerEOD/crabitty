@@ -245,26 +245,6 @@ enum Named {
     Pane(PaneId),
 }
 
-/// The session a target without a session part is in when it names a tab
-/// or a pane by id: ids are the service's own, so every session is looked
-/// at.
-fn session_of_id(sessions: &[TreeSession], t: &Target) -> Option<SessionId> {
-    let has_tab = |s: &TreeSession, id: u64| s.tabs.iter().any(|x| x.tab.0 == id);
-    let has_pane = |s: &TreeSession, id: u64| {
-        s.tabs
-            .iter()
-            .flat_map(|x| x.panes.iter())
-            .chain(s.parked.iter())
-            .any(|p| p.pane.0 == id)
-    };
-    match (t.tab, t.pane) {
-        (Some(TabSel::Id(id)), _) => sessions.iter().find(|s| has_tab(s, id)),
-        (None, Some(PaneSel::Id(id))) => sessions.iter().find(|s| has_pane(s, id)),
-        _ => None,
-    }
-    .map(|s| s.info.id)
-}
-
 /// The tab `sel` names in `s` (`None`: the active tab).
 fn pick_tab(s: &TreeSession, sel: Option<TabSel>) -> Result<&TreeTab, Fail> {
     let name = shown(&s.info.name);
@@ -343,11 +323,9 @@ fn kill(
 ) -> Result<u8, Fail> {
     let mut place = connect(c, con, host, target.session.is_none(), false)?;
     let sessions = tree(place.port.as_mut())?;
-    let by_id = target
-        .session
-        .is_none()
-        .then(|| session_of_id(&sessions, target))
-        .flatten();
+    let by_id = super::target::session_of_id(&sessions, target)
+        .transpose()
+        .map_err(Fail::Ctl)?;
     let s = match by_id {
         Some(id) => pick_session(&sessions, Some(format!("${}", id.0).as_str()), None)?,
         None => pick_session(&sessions, target.session.as_deref(), place.inside)?,
@@ -628,11 +606,9 @@ fn split(c: &dyn Connector, con: &mut Console<'_>, a: &SplitArgs) -> Result<u8, 
             (s.info.id, focused_of(s, None)?)
         }
         (Some(t), _) => {
-            let by_id = t
-                .session
-                .is_none()
-                .then(|| session_of_id(&sessions, t))
-                .flatten();
+            let by_id = super::target::session_of_id(&sessions, t)
+                .transpose()
+                .map_err(Fail::Ctl)?;
             let s = match by_id {
                 Some(id) => pick_session(&sessions, Some(format!("${}", id.0).as_str()), None)?,
                 None => pick_session(&sessions, t.session.as_deref(), place.inside)?,
