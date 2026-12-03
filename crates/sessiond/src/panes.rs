@@ -441,6 +441,13 @@ impl PaneHandle {
         self.pane().program_running()
     }
 
+    /// The command name of the program in the pane's foreground
+    /// ([`crabitty_core::Pane::foreground_name`]); untrusted.
+    #[must_use]
+    pub fn foreground_name(&self) -> Option<String> {
+        self.pane().foreground_name()
+    }
+
     /// The program's working directory.
     #[must_use]
     pub fn process_cwd(&self) -> Option<PathBuf> {

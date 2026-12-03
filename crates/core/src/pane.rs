@@ -1300,6 +1300,14 @@ impl Pane {
         self.custom_program = !command.is_empty();
     }
 
+    /// The command name of the program in the terminal's foreground (the
+    /// leader of its foreground process group; the pane's own program when
+    /// nothing else runs). `None` where the system does not tell it (no
+    /// process id, or not Linux). The program chose it: untrusted.
+    pub fn foreground_name(&self) -> Option<String> {
+        proc_info::foreground_name(self.process_id()?)
+    }
+
     /// What the pane's shell runs in its foreground, if it runs
     /// something: the program's own account of itself, untrusted.
     pub fn foreground_command(&self) -> Option<Vec<String>> {
