@@ -24,8 +24,12 @@
 //! [`styled_row`] is one row in the same form for a program that reads a
 //! pane (`capture --styled`, the screen stream): its colours and styles as
 //! SGR sequences and a reset at its end, and nothing else a terminal acts
-//! on. Control characters and characters that are invisible or turn the
-//! direction of text are written out as `\xNN` or `\u{...}` instead.
+//! on. Control characters are written out as `\xNN` or `\u{...}`. Every
+//! other character is kept as it is, also the invisible ones: an emoji's
+//! joiner and a variation selector are part of the text, and a reader gets
+//! the row as the pane holds it. The row is untrusted text all the same;
+//! the command line writes it into JSON with such characters as `\u`
+//! escapes, which a JSON reader turns back into the same text.
 //!
 //! [`restored_prefix`] is the whole output above such a pane's prompt: the
 //! rows of a saved state, a dim separator that says how old they are, and
@@ -154,9 +158,11 @@ pub fn styled_rows(t: &Terminal, max_rows: usize) -> Vec<u8> {
 /// (default, 16, 256 and direct) and styles only, the trailing cells that
 /// show nothing left out, and a reset (`ESC [ m`) at the end, always.
 /// Nothing else that a terminal acts on is written: hyperlinks, images and
-/// marks are left out, and control characters and characters that are
-/// invisible or turn the direction of text around come out as `\xNN` or
-/// `\u{...}` (a backslash is written as it is). Wide characters take their
+/// marks are left out, and control characters come out as `\xNN` or
+/// `\u{...}` (a backslash is written as it is). Invisible characters and
+/// those that turn the direction of text around are kept: they belong to
+/// the text (the joiner inside an emoji, a variation selector), and who
+/// prints the row must treat it as untrusted. Wide characters take their
 /// one cell; their spacer adds nothing.
 #[must_use]
 pub fn styled_row(row: &RowRef<'_>) -> String {
@@ -187,42 +193,18 @@ pub fn styled_row(row: &RowRef<'_>) -> String {
 }
 
 /// Appends `s` with every control character as `\xNN` (C0, DEL) or
-/// `\u{NN}` (C1), and every invisible or direction-changing character as
-/// `\u{...}`.
+/// `\u{NN}` (C1). Everything else is written as it is.
 fn push_shown(out: &mut String, s: &str) {
     for c in s.chars() {
         let n = c as u32;
         if n < 0x20 || n == 0x7F {
             let _ = write!(out, "\\x{n:02x}");
-        } else if (0x80..0xA0).contains(&n) || invisible(c) {
+        } else if (0x80..0xA0).contains(&n) {
             let _ = write!(out, "\\u{{{n:x}}}");
         } else {
             out.push(c);
         }
     }
-}
-
-/// Characters that draw nothing, join or split what is around them, or
-/// turn the direction of text around: never written as themselves.
-const fn invisible(c: char) -> bool {
-    matches!(c as u32,
-        0x00AD
-        | 0x034F
-        | 0x061C
-        | 0x115F | 0x1160
-        | 0x17B4 | 0x17B5
-        | 0x180B..=0x180F
-        | 0x200B..=0x200F
-        | 0x2028..=0x202E
-        | 0x205F..=0x206F
-        | 0x3164
-        | 0xFE00..=0xFE0F
-        | 0xFEFF
-        | 0xFFA0
-        | 0xFFF0..=0xFFFB
-        | 0x1D173..=0x1D17A
-        | 0xE0000..=0xE0FFF
-    )
 }
 
 /// Fuzz bodies (`fuzz/fuzz_targets/styled_row.rs` and the stable replay
@@ -462,6 +444,8 @@ mod tests {
         let mut a = term(60, 4);
         // A title, a hyperlink, a bell, a cursor move, a C1 control,
         // invisible and direction-changing characters, a backslash.
+        // The invisible characters are text and stay as the pane holds
+        // them; nothing of it becomes a sequence.
         a.advance(
             "\x1b]0;title\x07\x1b]8;;http://x\x1b\\link\x1b]8;;\x1b\\ a\u{202e}b\u{200b}c\x07\
              \x1b[2C\u{9b}31mz\\"
@@ -470,11 +454,34 @@ mod tests {
         let rows = styled(&a);
         for r in &rows {
             assert!(fuzz::only_sgr(r), "{r:?}");
-            assert!(!r.contains('\u{202e}') && !r.contains('\u{200b}'), "{r:?}");
             assert!(!r.contains("http") && !r.contains("title"), "{r:?}");
         }
         let all = rows.concat();
         assert!(all.contains("link") && all.contains("z\\"), "{all:?}");
+    }
+
+    /// A joiner inside an emoji, a variation selector and a character that
+    /// turns the direction of text are part of the text: the row comes out
+    /// as the pane holds it, never spelled out as `\u{...}`.
+    #[test]
+    fn invisible_characters_of_the_text_are_kept_as_the_pane_holds_them() {
+        let mut a = term(40, 2);
+        a.advance("ok \u{2764}\u{fe0f} \u{1f468}\u{200d}\u{1f469} a\u{202e}b e\u{301}".as_bytes());
+        let g = a.grid();
+        let row = g.row_by_id(g.active_row_id(0)).unwrap();
+        let mut held = String::new();
+        for c in row.cells().filter(|c| !c.is_spacer()) {
+            if c.cell().is_empty() {
+                held.push(' ');
+            } else {
+                c.write_text(&mut held);
+            }
+        }
+        let out = styled_row(&row);
+        assert_eq!(out, format!("{}\x1b[m", held.trim_end()));
+        assert!(!out.contains("\\u{") && !out.contains("\\x"), "{out:?}");
+        assert!(out.starts_with("ok \u{2764}"), "{out:?}");
+        assert!(fuzz::only_sgr(&out), "{out:?}");
     }
 
     #[test]
