@@ -229,7 +229,9 @@ mod tests {
 
     #[test]
     fn each_refused_feature_has_its_own_sentence() {
-        let cases: [(fn(&mut Config), &str); 5] = [
+        /// A change that turns a feature on, and the sentence refusing it.
+        type Case = (fn(&mut Config), &'static str);
+        let cases: [Case; 5] = [
             (listen, LISTEN),
             (broker, BROKER),
             (relay, RELAY),
