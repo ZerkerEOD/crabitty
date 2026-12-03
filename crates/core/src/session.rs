@@ -312,6 +312,15 @@ pub enum SessionUpdate {
         /// Bytes.
         bytes: Vec<u8>,
     },
+    /// The answer to [`SessionLink::break_tab`]: the tab left the session
+    /// and is a session of its own now (its panes kept running), or why
+    /// not (one sanitised sentence).
+    TabBroken {
+        /// The tab asked about (this process's id).
+        tab: TabId,
+        /// The new session, or why there is none.
+        result: Result<BrokenTab, String>,
+    },
     /// A plugin channel closed or was refused.
     ChannelClosed {
         /// Channel.
@@ -322,6 +331,15 @@ pub enum SessionUpdate {
         /// Why, as text for display and logs (sanitised).
         reason: String,
     },
+}
+
+/// The session a tab became ([`SessionUpdate::TabBroken`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BrokenTab {
+    /// The new session's id (the daemon's).
+    pub session: crabitty_session_proto::ids::SessionId,
+    /// Its name (sanitised).
+    pub name: String,
 }
 
 /// Why a plugin channel ended, as the link knows it (spec 6.12). The
@@ -463,6 +481,81 @@ pub trait SessionLink: Send {
     /// as it was asked for. `None` for one's own sessions.
     fn guest_of(&self) -> Option<String> {
         None
+    }
+
+    /// Asks the daemon to make `tab` a session of its own (`BreakTab`):
+    /// its panes keep running and the daemon names the new session. The
+    /// answer arrives as [`SessionUpdate::TabBroken`]. `false`: this link
+    /// cannot ask (a daemon without the feature, a read-only or closed
+    /// link, another account's session), and no answer follows.
+    fn break_tab(&self, tab: TabId) -> bool {
+        let _ = tab;
+        false
+    }
+}
+
+/// A new session of the local daemon with every tab and split of a window
+/// at once ([`SessionConnector::attach_layout`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LayoutSession {
+    /// The tabs, splits and focus, with the window's own ids.
+    pub layout: crabitty_session_proto::layout::LayoutDoc,
+    /// What each pane runs: `launches[i]` for `layout.panes[i]`.
+    pub launches: Vec<Launch>,
+    /// The session's name; `None`: the daemon picks one.
+    pub name: Option<String>,
+    /// A taken name becomes the next free one (`name-2`, …) instead of a
+    /// refusal.
+    pub free_name: bool,
+}
+
+/// One tab of one pane at `cols` × `rows`, as a layout document for a new
+/// session made with `NewSessionLayout` (the window's first pane; its ids
+/// are 1). `profile` is the pane's, for the document's facts only: what
+/// runs is the launch sent beside it.
+#[must_use]
+pub fn one_pane_layout(
+    cols: u16,
+    rows: u16,
+    profile: Option<String>,
+) -> crabitty_session_proto::layout::LayoutDoc {
+    use crabitty_session_proto::ids as wire;
+    use crabitty_session_proto::layout::{LayoutDoc, Node, Progress, TabDoc};
+    let pane = wire::PaneId(1);
+    let tab = wire::TabId(1);
+    LayoutDoc {
+        rev: 0,
+        daemon_now_ms: 0,
+        session: wire::SessionId(0),
+        name: "window".into(),
+        cols: cols.clamp(1, 4096),
+        rows: rows.clamp(1, 4096),
+        policy: SizePolicy::default(),
+        tabs: vec![TabDoc {
+            id: tab,
+            name: None,
+            root: Node::Leaf(pane),
+            focused: pane,
+            zoomed: None,
+            history: vec![pane],
+            bell: false,
+            activity: false,
+            progress: Progress::default(),
+        }],
+        active_tab: tab,
+        tray: Vec::new(),
+        panes: vec![PaneFacts {
+            pane,
+            instance: wire::Instance(1),
+            profile,
+            program: String::new(),
+            integrated: false,
+            exited: None,
+            command_since_ms: None,
+            program_running: None,
+            monitor_activity: false,
+            monitor_silence_s: 0,
+        }],
     }
 }
 
@@ -720,6 +813,20 @@ pub trait SessionConnector: Send + Sync {
         view: ViewMode,
         waker: Arc<dyn Waker>,
     ) -> Result<Box<dyn SessionLink>, String>;
+    /// Makes a new session of the local daemon from a whole layout (a
+    /// restored window, a layout file's window: `NewSessionLayout`) and
+    /// attaches to it read-write, following. Returns at once with a link
+    /// in the `Connecting` state, as [`attach`](Self::attach) does; a
+    /// daemon that cannot make it closes the link with the reason.
+    /// Default: refused (a connector without it).
+    fn attach_layout(
+        &self,
+        session: LayoutSession,
+        waker: Arc<dyn Waker>,
+    ) -> Result<Box<dyn SessionLink>, String> {
+        let _ = (session, waker);
+        Err("sessions made from a layout are not available in this build".into())
+    }
     /// Opens channel `name` of the daemon plugin `plugin` on a connection
     /// that attaches no session (`channels3.open-host`), to the local
     /// daemon (`None`, never started for it) or to the host with this SSH

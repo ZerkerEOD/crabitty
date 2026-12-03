@@ -170,6 +170,10 @@ struct Open {
     view: ViewMode,
 }
 
+/// The environment a window sends the local service for the panes it asks
+/// for: this process's own, or what a test gives.
+type WindowEnv = Arc<Vec<(std::ffi::OsString, std::ffi::OsString)>>;
+
 /// The GUI's [`SessionConnector`].
 pub struct Connector {
     /// The configuration (engine policies for the mirrors, `[session]`):
@@ -195,6 +199,9 @@ pub struct Connector {
     ssh: SshOptions,
     /// The overview's connections, one per daemon, shared by its links.
     overviews: Arc<Mutex<Overviews>>,
+    /// The environment sent to the local service (`None`: this process's
+    /// own, read when a connection is made; tests give their own).
+    env: Option<WindowEnv>,
 }
 
 /// Other accounts' sockets and names as a test gives them.
@@ -269,6 +276,7 @@ impl Connector {
             hosts: Arc::default(),
             ssh: SshOptions::default(),
             overviews: Arc::default(),
+            env: None,
         }
     }
 
@@ -289,6 +297,7 @@ impl Connector {
             hosts: Arc::default(),
             ssh: SshOptions::default(),
             overviews: Arc::default(),
+            env: None,
         }
     }
 
@@ -305,6 +314,7 @@ impl Connector {
             hosts: self.hosts.clone(),
             ssh: self.ssh.clone(),
             overviews: self.overviews.clone(),
+            env: self.env.clone(),
         }
     }
 
@@ -322,6 +332,45 @@ impl Connector {
         self.endpoint = Some(endpoint);
         self.session_binary = None;
         self
+    }
+
+    /// The environment the window sends the local service instead of this
+    /// process's own (tests).
+    #[doc(hidden)]
+    #[must_use]
+    pub fn with_window_env(mut self, vars: Vec<(std::ffi::OsString, std::ffi::OsString)>) -> Self {
+        self.env = Some(Arc::new(vars));
+        self
+    }
+
+    /// Sends the window's environment on a new connection to the local
+    /// service, once, right after the hello, when the service has the
+    /// feature (`ClientEnv`): the panes this connection asks for get it,
+    /// as an ordinary window's shells get the window's. What the service
+    /// never takes is left out (`window_env`), and so is the name of an
+    /// ordinary window (`<P>_WINDOW`), which a pane of a session never
+    /// carries. A refusal (a service that runs as root, a list over a
+    /// limit) is not an error: the panes then get the service's own
+    /// environment.
+    fn send_env(&self, conn: &mut Connection) {
+        use crabitty_session_client::window_session::window_env;
+        if conn.server().features & crabitty_session_proto::features::CLIENT_ENV == 0 {
+            return;
+        }
+        let window = crabitty_core::env::window_variable();
+        let own = |vars: Vec<(std::ffi::OsString, std::ffi::OsString)>| {
+            window_env(
+                vars.into_iter()
+                    .filter(|(k, _)| k.as_os_str() != window.as_str()),
+            )
+        };
+        let vars = match &self.env {
+            Some(e) => own(e.as_ref().clone()),
+            None => own(std::env::vars_os().collect()),
+        };
+        if let Some(vars) = vars {
+            let _ = conn.send_window_env(vars);
+        }
     }
 
     /// `ssh` is `program` instead of the system's (tests: a stand-in that
@@ -540,6 +589,7 @@ impl Connector {
         area: Option<(u16, u16, (u16, u16))>,
         waker: Arc<dyn Waker>,
     ) -> Result<Box<dyn SessionLink>, String> {
+        let local = matches!(o.target, AttachTarget::Local { .. });
         let (mut conn, session, new, launch) = match &o.target {
             AttachTarget::Local {
                 session,
@@ -599,13 +649,35 @@ impl Connector {
                 (self.guest_connection(owner)?, session.clone(), false, None)
             }
         };
+        // The window's environment goes with every connection of a window
+        // to this computer's service.
+        if local {
+            self.send_env(&mut conn);
+        }
         // A new session's name ending in `-` is a stem to number (spec
         // 10.2).
         let stem = session
             .as_deref()
             .filter(|s| new && s.len() > 1 && s.ends_with('-'))
             .map(|s| s[..s.len() - 1].to_owned());
-        let name = match (&stem, new) {
+        let (cols, rows, cell_px) = area.unwrap_or((FIRST_AREA.cols, FIRST_AREA.rows, (0, 0)));
+        let free_names = conn.server().features & crabitty_session_proto::features::CLIENT_ENV != 0;
+        let kind = match (&stem, new) {
+            // The local service picks the free name itself, so that two
+            // windows opened at once never ask for the same one: the
+            // session is made (`NewSessionLayout` with `free_name`), then
+            // attached by its id.
+            (Some(stem), true) if local && free_names => {
+                let launch = launch.unwrap_or_default();
+                let layout =
+                    crabitty_core::session::one_pane_layout(cols, rows, launch.profile.clone());
+                let built = conn
+                    .new_session_layout(layout, Some(format!("{stem}-1")), true, vec![launch])
+                    .map_err(|e| text(&e))?;
+                AttachKind::Existing(SessionTarget::Id(built.session))
+            }
+            // Another host, or an older service: the first counter its
+            // list does not have.
             (Some(stem), true) => {
                 let taken: Vec<String> = conn
                     .list(true)
@@ -613,25 +685,41 @@ impl Connector {
                     .into_iter()
                     .map(|s| s.name)
                     .collect();
-                (1..=999)
-                    .map(|i| format!("{stem}-{i}"))
-                    .find(|n| !taken.contains(n))
+                AttachKind::New {
+                    name: (1..=999)
+                        .map(|i| format!("{stem}-{i}"))
+                        .find(|n| !taken.contains(n)),
+                    launch: launch.unwrap_or_default(),
+                    size: Some(Area { cols, rows }),
+                }
             }
-            _ => session.clone(),
-        };
-        let (cols, rows, cell_px) = area.unwrap_or((FIRST_AREA.cols, FIRST_AREA.rows, (0, 0)));
-        let kind = if new {
-            AttachKind::New {
-                name,
+            (_, true) => AttachKind::New {
+                name: session.clone(),
                 launch: launch.unwrap_or_default(),
                 size: Some(Area { cols, rows }),
-            }
-        } else {
-            AttachKind::Existing(name.map_or(SessionTarget::MostRecent, SessionTarget::Name))
+            },
+            (_, false) => AttachKind::Existing(
+                session
+                    .clone()
+                    .map_or(SessionTarget::MostRecent, SessionTarget::Name),
+            ),
         };
+        self.attach_on(conn, kind, o.role, o.view, (cols, rows, cell_px), waker)
+    }
+
+    /// Attaches on `conn` as `kind` says, with the window's area.
+    fn attach_on(
+        &self,
+        conn: Connection,
+        kind: AttachKind,
+        role: Role,
+        view: ViewMode,
+        (cols, rows, cell_px): (u16, u16, (u16, u16)),
+        waker: Arc<dyn Waker>,
+    ) -> Result<Box<dyn SessionLink>, String> {
         let params = AttachParams {
-            role: o.role,
-            view: o.view,
+            role,
+            view,
             area: Area { cols, rows },
             cell_px,
             subscribe: match self.config().session.subscribe {
@@ -657,6 +745,37 @@ impl Connector {
             )
             .map_err(|e| text(&e))?;
         Ok(Box::new(session))
+    }
+
+    /// Makes a session of the local service from a whole layout and
+    /// attaches to it (on the pending link's thread): the window's
+    /// environment first, then `NewSessionLayout`, then `Attach` by the
+    /// session's id. A service without the feature is too old for it.
+    fn connect_layout(
+        &self,
+        l: &crabitty_core::session::LayoutSession,
+        area: Option<(u16, u16, (u16, u16))>,
+        waker: Arc<dyn Waker>,
+    ) -> Result<Box<dyn SessionLink>, String> {
+        let mut conn = self.window_connection(self.dialer(None, true)?)?;
+        self.send_env(&mut conn);
+        let built = conn
+            .new_session_layout(
+                l.layout.clone(),
+                l.name.clone(),
+                l.free_name,
+                l.launches.clone(),
+            )
+            .map_err(|e| text(&e))?;
+        let area = area.unwrap_or((FIRST_AREA.cols, FIRST_AREA.rows, (0, 0)));
+        self.attach_on(
+            conn,
+            AttachKind::Existing(SessionTarget::Id(built.session)),
+            Role::ReadWrite,
+            ViewMode::Follow,
+            area,
+            waker,
+        )
     }
 
     /// A tmux server through control mode (spec 11.1; WP-TMUXI).
@@ -1406,6 +1525,35 @@ impl SessionConnector for Connector {
     ) -> Result<Box<dyn ChannelLink>, String> {
         self.open_host_channel(host, plugin, name, waker)
     }
+
+    fn attach_layout(
+        &self,
+        session: crabitty_core::session::LayoutSession,
+        waker: Arc<dyn Waker>,
+    ) -> Result<Box<dyn SessionLink>, String> {
+        crabitty_core::instance::set_askpass_waker(waker.clone());
+        let pending = PendingLink::new(SessionInfoView {
+            name: session.name.clone().unwrap_or_default(),
+            host: String::new(),
+            alias: None,
+            role: Role::ReadWrite,
+            view: ViewMode::Follow,
+            state: ConnectionState::Connecting,
+            tmux: false,
+        });
+        let shared = pending.shared.clone();
+        let me = self.twin();
+        std::thread::Builder::new()
+            .name("session-connect".into())
+            .spawn(move || {
+                let area = lock(&shared).area;
+                let r = me.connect_layout(&session, area, waker.clone());
+                PendingLink::connected(&shared, r);
+                waker.wake();
+            })
+            .map_err(|e| e.to_string())?;
+        Ok(Box::new(pending))
+    }
 }
 
 // ------------------------------------------------- channels to a host
@@ -2060,6 +2208,11 @@ impl SessionLink for PendingLink {
     fn control_kick(&self, control: u64) -> bool {
         // Nothing to ask before the connection is made.
         self.with(|s| s.link.as_ref().is_some_and(|l| l.control_kick(control)))
+    }
+
+    fn break_tab(&self, tab: TabId) -> bool {
+        // Nothing to ask before the connection is made.
+        self.with(|s| s.link.as_ref().is_some_and(|l| l.break_tab(tab)))
     }
 }
 

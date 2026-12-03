@@ -24,9 +24,9 @@ use crabitty_core::session::controls::{
     KICK_CLOSED, KICK_LOST, KICK_NO_CONTROL, KICK_RECONNECTING, KICK_TOO_MANY,
 };
 use crabitty_core::session::{
-    ChannelCloseCause, ChannelId, ClientAnswer, ConnectionState, ControlMember, IntentId,
-    KickOutcome, LayoutView, Presence, RosterMember, SessionInfoView, SessionLink, SessionUpdate,
-    ViewMode,
+    BrokenTab, ChannelCloseCause, ChannelId, ClientAnswer, ConnectionState, ControlMember,
+    IntentId, KickOutcome, LayoutView, Presence, RosterMember, SessionInfoView, SessionLink,
+    SessionUpdate, ViewMode,
 };
 use crabitty_core::session_layout::{LayoutError, RevisionGate, SessionLayout};
 use crabitty_core::{Pane, PaneSource, Waker};
@@ -61,6 +61,18 @@ const MAX_PENDING_LISTS: u32 = 4;
 /// locally as failed (our choice).
 const MAX_PENDING_KICKS: usize = 8;
 
+/// `BreakTab` requests waiting for their answer; more are answered locally
+/// as failed (our choice).
+const MAX_PENDING_BREAKS: usize = 4;
+
+/// Why a `BreakTab` was not sent: the connection is being restored.
+const BREAK_RECONNECTING: &str =
+    "the connection to the background session service is being restored";
+/// Why a `BreakTab` got no answer: the connection was lost.
+const BREAK_LOST: &str = "the connection to the background session service was lost";
+/// Why a `BreakTab` got no answer: the link closed.
+const BREAK_CLOSED: &str = "the session link closed";
+
 /// A request with one answer sent on the attached connection, in the
 /// order sent: the daemon answers control-only requests in order, so a
 /// `Done` or an `Error` about the request belongs to the oldest one.
@@ -70,6 +82,8 @@ enum Ask {
     List,
     /// `ControlKick` of this control attachment.
     Kick(u64),
+    /// `BreakTab` of this tab (this process's id).
+    Break(CoreTabId),
 }
 
 /// What the window asked for.
@@ -102,6 +116,7 @@ enum Cmd {
     },
     List,
     Kick(u64),
+    BreakTab(CoreTabId),
     Detach,
 }
 
@@ -619,6 +634,21 @@ impl SessionLink for AttachedSession {
     fn list_sessions(&self) {
         self.shared.cmd(Cmd::List);
     }
+
+    fn break_tab(&self, tab: CoreTabId) -> bool {
+        {
+            let st = lock(&self.shared.st);
+            if st.closed
+                || st.features & features::CLIENT_ENV == 0
+                || st.guest_of.is_some()
+                || st.info.role == Role::ReadOnly
+            {
+                return false;
+            }
+        }
+        self.shared.cmd(Cmd::BreakTab(tab));
+        true
+    }
 }
 
 // ------------------------------------------------------------------ worker
@@ -884,11 +914,16 @@ impl Link {
         }
         self.kicks_errored.clear();
         for a in std::mem::take(&mut self.asks) {
-            if let Ask::Kick(control) = a {
-                self.shared.update(SessionUpdate::ControlKicked {
+            match a {
+                Ask::Kick(control) => self.shared.update(SessionUpdate::ControlKicked {
                     control,
                     outcome: KickOutcome::Failed(KICK_CLOSED.into()),
-                });
+                }),
+                Ask::Break(tab) => self.shared.update(SessionUpdate::TabBroken {
+                    tab,
+                    result: Err(BREAK_CLOSED.into()),
+                }),
+                Ask::List => {}
             }
         }
         self.close_channels(ChannelCloseCause::LinkEnded, "the session link closed");
@@ -1093,6 +1128,22 @@ impl Link {
                 // dropped and counted, never a violation; a phone's link
                 // hands them to its sink (mobile spec 18.4).
                 n @ (C::DaemonRotation { .. } | C::NotifyEpoch { .. }) => self.notice(&n),
+                // The answer to a `BreakTab` of this window: the oldest one
+                // waiting (the daemon answers in order).
+                C::SessionBuilt { session, name, .. }
+                    if self.asks.iter().any(|a| matches!(a, Ask::Break(_))) =>
+                {
+                    let i = self.asks.iter().position(|a| matches!(a, Ask::Break(_)));
+                    if let Some(Ask::Break(tab)) = i.and_then(|i| self.asks.remove(i)) {
+                        self.shared.update(SessionUpdate::TabBroken {
+                            tab,
+                            result: Ok(BrokenTab {
+                                session,
+                                name: text::sanitize(&name, text::NAME_MAX),
+                            }),
+                        });
+                    }
+                }
                 C::SessionList { mut sessions } if self.lists > 0 => {
                     self.lists -= 1;
                     if let Some(i) = self.asks.iter().position(|a| *a == Ask::List) {
@@ -1357,6 +1408,13 @@ impl Link {
                         self.kicks_errored.pop_front();
                     }
                     self.kicks_errored.push_back(control);
+                    return;
+                }
+                Some(Ask::Break(tab)) => {
+                    self.shared.update(SessionUpdate::TabBroken {
+                        tab,
+                        result: Err(message),
+                    });
                     return;
                 }
                 Some(Ask::List) | None => {}
@@ -2106,6 +2164,37 @@ impl Link {
                     self.control(ControlMsg::ControlKick { control });
                 }
             }
+            Cmd::BreakTab(tab) => {
+                let wire = lock(&self.ids).wire_tab_of(tab);
+                let waiting = self
+                    .asks
+                    .iter()
+                    .filter(|a| matches!(a, Ask::Break(_)))
+                    .count();
+                let refused = if !self.live() {
+                    Some(BREAK_RECONNECTING)
+                } else if waiting >= MAX_PENDING_BREAKS {
+                    Some("too many tabs are leaving their session at once")
+                } else if wire.is_none() {
+                    Some("the tab is not in this session")
+                } else {
+                    None
+                };
+                match (refused, wire) {
+                    (None, Some(w)) => {
+                        self.asks.push_back(Ask::Break(tab));
+                        self.control(ControlMsg::BreakTab {
+                            tab: w,
+                            name: None,
+                            free_name: false,
+                        });
+                    }
+                    (why, _) => self.shared.update(SessionUpdate::TabBroken {
+                        tab,
+                        result: Err(why.unwrap_or(BREAK_CLOSED).into()),
+                    }),
+                }
+            }
             Cmd::Detach => {
                 if let Some(w) = &mut self.wire {
                     w.control(ControlMsg::Detach);
@@ -2194,11 +2283,16 @@ impl Link {
         // programs is the daemon's to send again after the reattach.
         self.kicks_errored.clear();
         for a in std::mem::take(&mut self.asks) {
-            if let Ask::Kick(control) = a {
-                self.shared.update(SessionUpdate::ControlKicked {
+            match a {
+                Ask::Kick(control) => self.shared.update(SessionUpdate::ControlKicked {
                     control,
                     outcome: KickOutcome::Failed(KICK_LOST.into()),
-                });
+                }),
+                Ask::Break(tab) => self.shared.update(SessionUpdate::TabBroken {
+                    tab,
+                    result: Err(BREAK_LOST.into()),
+                }),
+                Ask::List => {}
             }
         }
         if std::mem::take(&mut self.controls_shown) {
