@@ -2,6 +2,10 @@
 //! is not its default where the type allows it, for the golden fixtures.
 
 use crabitty_session_proto::Message;
+use crabitty_session_proto::automation::{
+    CaptureWhat2, InputItem, Key, KeyMods, KeyPress, ManageOp, MouseMode, PaneModes, PaneOnExit,
+    ScreenEnd, ScreenPart, SplitAxis, StyledRow, TreePane2, TreeSession2, TreeTab2, WatchTarget,
+};
 use crabitty_session_proto::command::{
     CommandRec, CommandRows, CommandState, MarkLevel, Refusal, RowsLost,
 };
@@ -484,6 +488,7 @@ pub fn all() -> Vec<Message> {
     ];
     v.extend(phase6().into_iter().map(c));
     v.extend(overview().into_iter().map(c));
+    v.extend(automation().into_iter().map(c));
     v.extend([
         Message::Input(InputMsg::Input {
             pane: PaneId(1),
@@ -552,6 +557,363 @@ pub fn all() -> Vec<Message> {
             reason: ChannelCloseReason::Detached,
         }),
     ]);
+    v
+}
+
+/// A screen part with every field set.
+fn part() -> ScreenPart {
+    ScreenPart {
+        rows: vec![
+            StyledRow {
+                text: "$ ls".into(),
+                wrapped: false,
+                ansi: Some("\x1b[0;32m$\x1b[0m ls\x1b[m".into()),
+            },
+            StyledRow {
+                text: "a very long line that wr".into(),
+                wrapped: true,
+                ansi: None,
+            },
+        ],
+        history: vec![StyledRow {
+            text: "older".into(),
+            wrapped: false,
+            ansi: Some("older\x1b[m".into()),
+        }],
+        cursor: (1, 4),
+        size: (80, 24),
+        alt_screen: true,
+        modes: PaneModes {
+            app_cursor: true,
+            app_keypad: true,
+            bracketed_paste: true,
+            cursor_visible: false,
+            kitty_flags: 1,
+            modify_other_keys: 2,
+            mouse: MouseMode::Button,
+            focus_reporting: true,
+        },
+    }
+}
+
+/// The kinds of programs that drive sessions (feature `AUTOMATION`).
+#[allow(clippy::too_many_lines)]
+pub fn automation() -> Vec<ControlMsg> {
+    use ControlMsg as C;
+    let tree_pane = |p: u64, pid: Option<u32>| TreePane2 {
+        pane: TreePane {
+            pane: PaneId(p),
+            title: "claude".into(),
+            cwd: Some("/srv/app".into()),
+            program: "node".into(),
+            cols: 120,
+            rows: 40,
+            focused: true,
+            running: Some(true),
+            exited: pid.is_none(),
+            command_since_ms: Some(1_764_000_000_000),
+        },
+        pid,
+        exit: pid.is_none().then_some(ExitDoc {
+            code: Some(1),
+            signal: Some(15),
+        }),
+        held: pid.is_none(),
+    };
+    vec![
+        C::ManageLayout {
+            session: SessionId(7),
+            op: ManageOp::Split {
+                pane: PaneId(3),
+                axis: SplitAxis::Beside,
+                launch: launch(),
+                select: true,
+            },
+        },
+        C::ManageDone {
+            session: SessionId(7),
+            tab: Some(TabId(2)),
+            pane: Some(PaneId(9)),
+            session_ended: true,
+        },
+        C::TreeRequest2 { dormant: true },
+        C::SessionTree2 {
+            sessions: vec![TreeSession2 {
+                info: SessionInfo {
+                    id: SessionId(7),
+                    name: "agents".into(),
+                    tabs: 1,
+                    panes: 2,
+                    cols: 120,
+                    rows: 40,
+                    policy: SizePolicy::Largest,
+                    clients: 1,
+                    created_ms: 1_764_000_000_000,
+                    last_attached_ms: Some(1_764_000_100_000),
+                    dormant: false,
+                    tmux: false,
+                    last_active_ms: Some(1_764_000_200_000),
+                    running: true,
+                },
+                tabs: vec![TreeTab2 {
+                    tab: TabId(2),
+                    name: Some("work".into()),
+                    active: true,
+                    panes: vec![tree_pane(3, Some(4242))],
+                }],
+                parked: vec![tree_pane(4, None)],
+            }],
+            truncated: true,
+        },
+        C::PaneCapture2 {
+            call: 11,
+            pane: PaneId(3),
+            what: CaptureWhat2::ScreenWithHistory { rows: 100 },
+            max_rows: 500,
+            max_bytes: 65_536,
+            styled: true,
+        },
+        C::PaneCaptured2 {
+            call: 11,
+            pane: PaneId(3),
+            instance: Instance(2),
+            epoch: 5,
+            first: 1_000,
+            part: part(),
+            truncated: true,
+            next: ReadCursor {
+                instance: Instance(2),
+                epoch: 5,
+                row: 1_002,
+            },
+        },
+        C::NewSession2 {
+            name: Some("agents".into()),
+            launch: launch(),
+            size: Some(Area {
+                cols: 120,
+                rows: 40,
+            }),
+            on_exit: Some(PaneOnExit::HoldOnError),
+        },
+        C::Created2 {
+            session: SessionId(7),
+            name: "agents".into(),
+            tab: TabId(2),
+            pane: PaneId(3),
+        },
+        C::ForgetDormant {
+            target: SessionTarget::Id(SessionId(8)),
+        },
+        C::ForgetDone {
+            session: SessionId(8),
+            name: "old".into(),
+        },
+        C::PaneInput {
+            call: 12,
+            pane: PaneId(3),
+            items: vec![
+                InputItem::Text("ls".into()),
+                InputItem::Paste("echo hi".into()),
+                InputItem::Key(KeyPress {
+                    key: Key::Enter,
+                    mods: KeyMods(KeyMods::SHIFT),
+                }),
+                InputItem::Key(KeyPress {
+                    key: Key::Char('c'),
+                    mods: KeyMods(KeyMods::CTRL | KeyMods::ALT),
+                }),
+                InputItem::Key(KeyPress {
+                    key: Key::F(12),
+                    mods: KeyMods(0),
+                }),
+            ],
+        },
+        C::PaneInputDone {
+            call: 12,
+            written: 17,
+            lossy: vec![false, false, true, false, false],
+        },
+        C::ScreenWatch {
+            watch: 1,
+            panes: vec![
+                WatchTarget {
+                    session: SessionId(7),
+                    pane: PaneId(3),
+                },
+                WatchTarget {
+                    session: SessionId(9),
+                    pane: PaneId(10),
+                },
+            ],
+            styled: true,
+            history: 50,
+            interval_ms: 250,
+        },
+        C::ScreenAck {
+            watch: 1,
+            pane: PaneId(3),
+            seq: 4,
+        },
+        C::ScreenFrame {
+            watch: 1,
+            session: SessionId(7),
+            pane: PaneId(3),
+            instance: Instance(2),
+            seq: 5,
+            changed: Some(vec![0, 1]),
+            part: part(),
+        },
+        C::ScreenGone {
+            watch: 1,
+            session: SessionId(7),
+            pane: PaneId(3),
+            reason: ScreenEnd::Exited {
+                exit: Some(ExitDoc {
+                    code: Some(0),
+                    signal: None,
+                }),
+            },
+        },
+        C::ScreenUnwatch {
+            watch: 1,
+            panes: vec![PaneId(10)],
+        },
+    ]
+}
+
+/// One message per variant of every nested enum of programs that drive
+/// sessions, so their variant indices are pinned by a golden file.
+#[allow(clippy::too_many_lines, dead_code)] // pinned by `tests/automation.rs`
+pub fn automation_nested() -> Vec<ControlMsg> {
+    use ControlMsg as C;
+    let mut v = Vec::new();
+    for op in [
+        ManageOp::ClosePane {
+            pane: PaneId(3),
+            grace_ms: 5_000,
+        },
+        ManageOp::CloseTab {
+            tab: TabId(2),
+            grace_ms: 0,
+        },
+        ManageOp::CloseSession { grace_ms: 300_000 },
+        ManageOp::NewTab {
+            launch: Launch::default(),
+            title: Some("logs".into()),
+            select: false,
+        },
+        ManageOp::Split {
+            pane: PaneId(3),
+            axis: SplitAxis::Below,
+            launch: Launch::default(),
+            select: false,
+        },
+    ] {
+        v.push(C::ManageLayout {
+            session: SessionId(7),
+            op,
+        });
+    }
+    for on_exit in [
+        None,
+        Some(PaneOnExit::Close),
+        Some(PaneOnExit::Hold),
+        Some(PaneOnExit::HoldOnError),
+    ] {
+        v.push(C::NewSession2 {
+            name: None,
+            launch: Launch::default(),
+            size: None,
+            on_exit,
+        });
+    }
+    for what in [
+        CaptureWhat2::Screen,
+        CaptureWhat2::ScreenWithHistory { rows: 1 },
+        CaptureWhat2::Tail { rows: 2 },
+        CaptureWhat2::Rows {
+            epoch: 1,
+            first: 2,
+            count: 3,
+        },
+        CaptureWhat2::Command { record: 4 },
+    ] {
+        v.push(C::PaneCapture2 {
+            call: 1,
+            pane: PaneId(3),
+            what,
+            max_rows: 0,
+            max_bytes: 0,
+            styled: false,
+        });
+    }
+    for mouse in [
+        MouseMode::Off,
+        MouseMode::X10,
+        MouseMode::Normal,
+        MouseMode::Button,
+        MouseMode::Any,
+    ] {
+        let mut p = ScreenPart::default();
+        p.modes.mouse = mouse;
+        v.push(C::ScreenFrame {
+            watch: 1,
+            session: SessionId(7),
+            pane: PaneId(3),
+            instance: Instance(1),
+            seq: 1,
+            changed: None,
+            part: p,
+        });
+    }
+    let keys = [
+        Key::Char('x'),
+        Key::Enter,
+        Key::Escape,
+        Key::Tab,
+        Key::Backspace,
+        Key::Space,
+        Key::Up,
+        Key::Down,
+        Key::Left,
+        Key::Right,
+        Key::Home,
+        Key::End,
+        Key::PageUp,
+        Key::PageDown,
+        Key::Insert,
+        Key::Delete,
+        Key::F(1),
+    ];
+    let mut items: Vec<InputItem> = keys
+        .into_iter()
+        .map(|key| {
+            InputItem::Key(KeyPress {
+                key,
+                mods: KeyMods(0),
+            })
+        })
+        .collect();
+    items.push(InputItem::Text("t".into()));
+    items.push(InputItem::Paste("p".into()));
+    v.push(C::PaneInput {
+        call: 2,
+        pane: PaneId(3),
+        items,
+    });
+    for reason in [
+        ScreenEnd::Exited { exit: None },
+        ScreenEnd::Closed,
+        ScreenEnd::Forbidden,
+    ] {
+        v.push(C::ScreenGone {
+            watch: 1,
+            session: SessionId(7),
+            pane: PaneId(3),
+            reason,
+        });
+    }
     v
 }
 

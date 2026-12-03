@@ -150,6 +150,7 @@ pub const FOREIGN_OFFER: u64 = features::ZSTD
     | features::COMMANDS
     | features::CONTROL
     | features::OVERVIEW
+    | features::AUTOMATION
     | features::ROSTER;
 
 /// What a client says in its hello (spec 6.3).
@@ -935,6 +936,13 @@ pub(crate) fn reply_of(c: &ControlMsg) -> Option<fn(&ControlMsg) -> bool> {
         C::SharingStatusRequest => |m| matches!(m, C::SharingStatus { .. }),
         C::TreeRequest { .. } => |m| matches!(m, C::SessionTree { .. }),
         C::PanePeek { .. } => |m| matches!(m, C::PanePeeked { .. }),
+        // Programs that drive sessions (feature AUTOMATION). The calls
+        // (`PaneCapture2`, `PaneInput`) go through `send_call`, and a
+        // screen watch is answered with a stream, not one reply.
+        C::ManageLayout { .. } => |m| matches!(m, C::ManageDone { .. }),
+        C::TreeRequest2 { .. } => |m| matches!(m, C::SessionTree2 { .. }),
+        C::NewSession2 { .. } => |m| matches!(m, C::Created2 { .. }),
+        C::ForgetDormant { .. } => |m| matches!(m, C::ForgetDone { .. }),
         C::DetachClients { .. }
         | C::KillSession { .. }
         | C::KillIdleSession { .. }
@@ -1015,6 +1023,10 @@ fn is_reply(m: &ControlMsg) -> bool {
             | C::SharingStatus { .. }
             | C::SessionTree { .. }
             | C::PanePeeked { .. }
+            | C::ManageDone { .. }
+            | C::SessionTree2 { .. }
+            | C::Created2 { .. }
+            | C::ForgetDone { .. }
             | C::Done
             | C::Attached { .. }
             // Phase 6.

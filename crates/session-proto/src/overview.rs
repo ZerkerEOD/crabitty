@@ -97,7 +97,7 @@ fn n(what: &'static str, len: usize, max: usize) -> Result<(), ProtoError> {
 }
 
 impl TreePane {
-    fn check(&self) -> Result<(), ProtoError> {
+    pub(crate) fn check(&self) -> Result<(), ProtoError> {
         n("pane title", self.title.len(), TITLE_MAX)?;
         n(
             "pane folder",

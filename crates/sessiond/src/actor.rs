@@ -52,10 +52,15 @@ use crate::panes::{PaneFactory, PaneHandle, PaneTable, WakeQueue};
 use crate::sessions::{self, Session};
 use crate::sizing::{self, FocusReports};
 
+// Programs that drive sessions (feature AUTOMATION): one file for each
+// part, so that each is filled without touching the others.
+mod capture2;
 mod commands;
 mod control;
+mod facts;
 mod folders;
 mod idle;
+mod manage;
 mod overview;
 mod phase6;
 mod relay_glue;
@@ -64,9 +69,15 @@ mod relay_glue;
 pub(crate) use relay_glue::RELAY_WORKERS;
 mod roster;
 mod running;
+mod screen_watch;
 pub(crate) mod services;
 mod sharing;
 mod whereami;
+
+/// The answer to a request of programs that drive sessions whose handling
+/// this build does not have yet (`Error{Unsupported}`).
+pub(crate) const NOT_BUILT_YET: &str =
+    "This build of the background session service does not have this command yet.";
 
 pub(crate) use sharing::INTENT_REFUSED;
 
@@ -1567,6 +1578,37 @@ impl Actor {
                 session,
                 pane,
             } => self.pane_peek(conn, call, session, pane),
+            // Programs that drive sessions: managing (`manage.rs`), the
+            // tree with process facts (`facts.rs`), the capture with colours
+            // and the typing of keys (`capture2.rs`), the screen stream
+            // (`screen_watch.rs`).
+            ControlMsg::ManageLayout { session, op } => self.manage_layout(conn, session, op),
+            ControlMsg::NewSession2 {
+                name,
+                launch,
+                size,
+                on_exit,
+            } => self.new_session2(conn, name, launch, size, on_exit),
+            ControlMsg::ForgetDormant { target } => self.forget_dormant(conn, &target),
+            ControlMsg::TreeRequest2 { dormant } => self.tree_request2(conn, dormant),
+            ControlMsg::PaneCapture2 {
+                call,
+                pane,
+                what,
+                max_rows,
+                max_bytes,
+                styled,
+            } => self.pane_capture2(conn, call, pane, what, max_rows, max_bytes, styled),
+            ControlMsg::PaneInput { call, pane, items } => self.pane_input(conn, call, pane, items),
+            ControlMsg::ScreenWatch {
+                watch,
+                panes,
+                styled,
+                history,
+                interval_ms,
+            } => self.screen_watch(conn, watch, panes, styled, history, interval_ms),
+            ControlMsg::ScreenAck { watch, pane, seq } => self.screen_ack(conn, watch, pane, seq),
+            ControlMsg::ScreenUnwatch { watch, panes } => self.screen_unwatch(conn, watch, panes),
             // Stream-lane requests are WP-STREAM's; they never need the
             // actor.
             ControlMsg::Ack { .. }

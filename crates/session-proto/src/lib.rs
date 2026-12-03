@@ -23,6 +23,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod automation;
 pub mod command;
 pub mod control;
 pub mod ids;
@@ -229,6 +230,16 @@ pub mod features {
     /// tabs, panes and parked panes), and `PanePeek` and its answer
     /// `PanePeeked` (the visible screens of one pane, without attaching).
     pub const OVERVIEW: u64 = 1 << 18;
+    /// Programs that drive sessions (`automation`): `ManageLayout` (close a
+    /// pane, a tab or a session, add a tab or a split) and `ManageDone`,
+    /// `NewSession2` and `Created2`, `ForgetDormant` and `ForgetDone`,
+    /// `TreeRequest2` and `SessionTree2` (every pane with its process
+    /// facts), `PaneCapture2` and `PaneCaptured2` (rows with colours and
+    /// the pane's modes), `PaneInput` and `PaneInputDone` (text and named
+    /// keys), and the screen stream (`ScreenWatch`, `ScreenAck`,
+    /// `ScreenFrame`, `ScreenGone`, `ScreenUnwatch`). Bits 20 to 23 stay
+    /// free.
+    pub const AUTOMATION: u64 = 1 << 19;
     /// Sharing with other accounts of the same machine: the owner asks the
     /// daemon for the state of the shared socket and for the other
     /// accounts attached (`SharingStatusRequest`, answered
@@ -257,8 +268,8 @@ pub mod features {
     pub const ROSTER_OFFERED: u64 = 0;
     /// What this build offers in its hello: every version-1 bit, the
     /// Phase 6 bits, the Phase 7 bits, command records, the control calls,
-    /// the overview and, on Linux, window hand-over, sharing and the
-    /// roster.
+    /// the overview, the commands of programs that drive sessions and, on
+    /// Linux, window hand-over, sharing and the roster.
     /// `ZSTD` is
     /// offered again since the linked ruzstd is 0.9.1, which fixes
     /// RUSTSEC-2026-0344 (a decompression bomb); decompression is bounded
@@ -271,6 +282,7 @@ pub mod features {
         | COMMANDS
         | CONTROL
         | OVERVIEW
+        | AUTOMATION
         | SHARE
         | ROSTER_OFFERED;
 }

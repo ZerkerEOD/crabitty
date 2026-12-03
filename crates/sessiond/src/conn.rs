@@ -533,7 +533,18 @@ pub fn client_may_send(m: &Message) -> bool {
             | ControlMsg::SharingStatusRequest
             // The overview: the tree of sessions and a peek at a pane.
             | ControlMsg::TreeRequest { .. }
-            | ControlMsg::PanePeek { .. } => true,
+            | ControlMsg::PanePeek { .. }
+            // Programs that drive sessions (the actor checks who asks and
+            // which connection it comes on).
+            | ControlMsg::ManageLayout { .. }
+            | ControlMsg::TreeRequest2 { .. }
+            | ControlMsg::PaneCapture2 { .. }
+            | ControlMsg::NewSession2 { .. }
+            | ControlMsg::ForgetDormant { .. }
+            | ControlMsg::PaneInput { .. }
+            | ControlMsg::ScreenWatch { .. }
+            | ControlMsg::ScreenAck { .. }
+            | ControlMsg::ScreenUnwatch { .. } => true,
             // Phase 6 requests (supporter-services spec 6.4); the actor
             // applies their transport and role rules (`actor::phase6`).
             ControlMsg::PairRequest { .. }
@@ -604,7 +615,17 @@ pub fn client_may_send(m: &Message) -> bool {
             | ControlMsg::SharingStatus { .. }
             | ControlMsg::Roster { .. }
             | ControlMsg::SessionTree { .. }
-            | ControlMsg::PanePeeked { .. } => false,
+            | ControlMsg::PanePeeked { .. }
+            // The answers to the requests of programs that drive sessions,
+            // and the screen stream.
+            | ControlMsg::ManageDone { .. }
+            | ControlMsg::SessionTree2 { .. }
+            | ControlMsg::PaneCaptured2 { .. }
+            | ControlMsg::Created2 { .. }
+            | ControlMsg::ForgetDone { .. }
+            | ControlMsg::PaneInputDone { .. }
+            | ControlMsg::ScreenFrame { .. }
+            | ControlMsg::ScreenGone { .. } => false,
             ControlMsg::Paired { .. }
             | ControlMsg::Invitation { .. }
             | ControlMsg::Proof { .. }
@@ -664,7 +685,9 @@ pub fn client_may_send(m: &Message) -> bool {
 /// acknowledgements, tray previews, its own view, command records of the
 /// session it is attached to, the control calls on the sessions it was
 /// given (with the role of its entry as their ceiling, never a token), who
-/// else is attached to it, and the overview of the sessions it was given. A
+/// else is attached to it, the overview of the sessions it was given, and
+/// of the commands of programs that drive sessions the reading and typing
+/// ones (the kind lists below leave out every request that manages). A
 /// feature added later is not here until somebody decides that it is for
 /// guests.
 pub const GUEST_FEATURES: u64 = features::ZSTD
@@ -676,6 +699,7 @@ pub const GUEST_FEATURES: u64 = features::ZSTD
     | features::COMMANDS
     | features::CONTROL
     | features::OVERVIEW
+    | features::AUTOMATION
     | features::ROSTER;
 
 /// The answer to a request that a client may make and a peer from another
@@ -734,9 +758,21 @@ pub fn guest_may_send_control(c: &ControlMsg) -> bool {
         // panes (the actor answers within the scope; a peek is not an
         // attachment and is written to the owner's log).
         | ControlMsg::TreeRequest { .. }
-        | ControlMsg::PanePeek { .. } => true,
+        | ControlMsg::PanePeek { .. }
+        // The same with each pane's process facts (the actor leaves the
+        // process id out for a guest), a capture with colours and modes, typing
+        // with key names, and the screen stream of the panes of its scope.
+        | ControlMsg::TreeRequest2 { .. }
+        | ControlMsg::PaneCapture2 { .. }
+        | ControlMsg::PaneInput { .. }
+        | ControlMsg::ScreenWatch { .. }
+        | ControlMsg::ScreenAck { .. }
+        | ControlMsg::ScreenUnwatch { .. } => true,
         // Creating, ending and managing sessions and the daemon.
         ControlMsg::NewSession { .. }
+        | ControlMsg::ManageLayout { .. }
+        | ControlMsg::NewSession2 { .. }
+        | ControlMsg::ForgetDormant { .. }
         | ControlMsg::DetachClients { .. }
         | ControlMsg::KillSession { .. }
         | ControlMsg::KillIdleSession { .. }
@@ -858,6 +894,14 @@ pub fn guest_may_send_control(c: &ControlMsg) -> bool {
         | ControlMsg::Roster { .. }
         | ControlMsg::SessionTree { .. }
         | ControlMsg::PanePeeked { .. }
+        | ControlMsg::ManageDone { .. }
+        | ControlMsg::SessionTree2 { .. }
+        | ControlMsg::PaneCaptured2 { .. }
+        | ControlMsg::Created2 { .. }
+        | ControlMsg::ForgetDone { .. }
+        | ControlMsg::PaneInputDone { .. }
+        | ControlMsg::ScreenFrame { .. }
+        | ControlMsg::ScreenGone { .. }
         | ControlMsg::PairedVia { .. }
         | ControlMsg::PairViaCheck { .. }
         | ControlMsg::DaemonKeyRotation { .. }
@@ -914,7 +958,10 @@ pub fn control_may_send_control(c: &ControlMsg) -> bool {
         | ControlMsg::PaneRun { .. }
         | ControlMsg::CallCancel { .. }
         | ControlMsg::CommandsRequest { .. }
-        | ControlMsg::EventsSubscribe { .. } => true,
+        | ControlMsg::EventsSubscribe { .. }
+        // The same calls with colours, modes and key names.
+        | ControlMsg::PaneCapture2 { .. }
+        | ControlMsg::PaneInput { .. } => true,
         // Everything a client does for a person: attaching, a size, focus,
         // the stream, plugins, the daemon and its services. Also the kinds
         // only a daemon sends.
@@ -962,6 +1009,15 @@ pub fn control_may_send_control(c: &ControlMsg) -> bool {
         // The overview: a program reads a pane with `PaneCapture`.
         | ControlMsg::TreeRequest { .. }
         | ControlMsg::PanePeek { .. }
+        // Managing and the tree and stream of programs that drive sessions:
+        // the management connection's, never a control attachment's.
+        | ControlMsg::ManageLayout { .. }
+        | ControlMsg::TreeRequest2 { .. }
+        | ControlMsg::NewSession2 { .. }
+        | ControlMsg::ForgetDormant { .. }
+        | ControlMsg::ScreenWatch { .. }
+        | ControlMsg::ScreenAck { .. }
+        | ControlMsg::ScreenUnwatch { .. }
         // A token cannot make, list or end a token.
         | ControlMsg::TokenMint { .. }
         | ControlMsg::TokenList
@@ -1049,6 +1105,14 @@ pub fn control_may_send_control(c: &ControlMsg) -> bool {
         | ControlMsg::Roster { .. }
         | ControlMsg::SessionTree { .. }
         | ControlMsg::PanePeeked { .. }
+        | ControlMsg::ManageDone { .. }
+        | ControlMsg::SessionTree2 { .. }
+        | ControlMsg::PaneCaptured2 { .. }
+        | ControlMsg::Created2 { .. }
+        | ControlMsg::ForgetDone { .. }
+        | ControlMsg::PaneInputDone { .. }
+        | ControlMsg::ScreenFrame { .. }
+        | ControlMsg::ScreenGone { .. }
         | ControlMsg::PairedVia { .. }
         | ControlMsg::PairViaCheck { .. }
         | ControlMsg::DaemonKeyRotation { .. }
@@ -1166,7 +1230,14 @@ pub fn guest_may_receive(m: &Message) -> bool {
             | ControlMsg::Roster { .. }
             // The overview of the sessions of its scope, and its peeks.
             | ControlMsg::SessionTree { .. }
-            | ControlMsg::PanePeeked { .. } => true,
+            | ControlMsg::PanePeeked { .. }
+            // The answers to its reading and typing requests of programs that
+            // drive sessions, and the screens of the panes it watches.
+            | ControlMsg::SessionTree2 { .. }
+            | ControlMsg::PaneCaptured2 { .. }
+            | ControlMsg::PaneInputDone { .. }
+            | ControlMsg::ScreenFrame { .. }
+            | ControlMsg::ScreenGone { .. } => true,
             // The owner's clipboard, notifications, questions and events.
             ControlMsg::ClipboardWrite { .. }
             | ControlMsg::ClipboardRead { .. }
@@ -1193,7 +1264,12 @@ pub fn guest_may_receive(m: &Message) -> bool {
             | ControlMsg::TokenMinted { .. }
             | ControlMsg::TokenListed { .. }
             // Who else the owner shares with.
-            | ControlMsg::SharingStatus { .. } => false,
+            | ControlMsg::SharingStatus { .. }
+            // Answers to the managing requests of programs that drive
+            // sessions, which a guest may not make.
+            | ControlMsg::ManageDone { .. }
+            | ControlMsg::Created2 { .. }
+            | ControlMsg::ForgetDone { .. } => false,
             // Devices, services and sync: answers and pushes.
             ControlMsg::PairedVia { .. }
             | ControlMsg::PairViaCheck { .. }
@@ -1277,6 +1353,15 @@ pub fn guest_may_receive(m: &Message) -> bool {
             | ControlMsg::SharingStatusRequest
             | ControlMsg::TreeRequest { .. }
             | ControlMsg::PanePeek { .. }
+            | ControlMsg::ManageLayout { .. }
+            | ControlMsg::TreeRequest2 { .. }
+            | ControlMsg::PaneCapture2 { .. }
+            | ControlMsg::NewSession2 { .. }
+            | ControlMsg::ForgetDormant { .. }
+            | ControlMsg::PaneInput { .. }
+            | ControlMsg::ScreenWatch { .. }
+            | ControlMsg::ScreenAck { .. }
+            | ControlMsg::ScreenUnwatch { .. }
             | ControlMsg::PairRequest { .. }
             | ControlMsg::InviteCreate { .. }
             | ControlMsg::InviteCancel { .. }
@@ -2556,12 +2641,19 @@ impl Reader {
                             message: "command record requests over their rate".into(),
                         });
                     }
-                    // The overview's rates (remote-sessions 28).
-                    ControlMsg::TreeRequest { .. } if !self.overview.0.try_take(now, 1) => {
+                    // The overview's rates (remote-sessions 28); the tree with
+                    // process facts shares the tree's, and a screen watch the
+                    // previews'.
+                    ControlMsg::TreeRequest { .. } | ControlMsg::TreeRequest2 { .. }
+                        if !self.overview.0.try_take(now, 1) =>
+                    {
                         self.limited(ErrorAbout::Request, "tree requests");
                     }
                     ControlMsg::PanePeek { pane, .. } if !self.overview.1.try_take(now, 1) => {
                         self.limited(ErrorAbout::Pane(pane), "pane previews");
+                    }
+                    ControlMsg::ScreenWatch { .. } if !self.overview.1.try_take(now, 1) => {
+                        self.limited(ErrorAbout::Request, "screen watches");
                     }
                     ControlMsg::Intent { id: intent, .. }
                         if !self.rates.intents.try_take(now, 1) =>

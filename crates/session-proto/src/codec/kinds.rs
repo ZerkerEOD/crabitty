@@ -157,6 +157,19 @@ pub(crate) const CONTROL: &[(u8, &str, Cap)] = &[
     (0x60, "SetSizePolicy", Cap::Control),
     (0x61, "TmuxPane", Cap::Control),
     (0x62, "TmuxPaneIs", Cap::Control),
+    // Programs that drive sessions (feature AUTOMATION). 0x6F stays free.
+    (0x63, "ManageLayout", Cap::Control),
+    (0x64, "ManageDone", Cap::Control),
+    (0x65, "TreeRequest2", Cap::Control),
+    (0x66, "SessionTree2", Cap::LargeControl),
+    (0x67, "PaneCapture2", Cap::Control),
+    (0x68, "PaneCaptured2", Cap::LargeControl),
+    (0x69, "NewSession2", Cap::Control),
+    (0x6A, "Created2", Cap::Control),
+    (0x6B, "ForgetDormant", Cap::Control),
+    (0x6C, "ForgetDone", Cap::Control),
+    (0x6D, "PaneInput", Cap::Control),
+    (0x6E, "PaneInputDone", Cap::Control),
     // Phase 6 (supporter-services spec 6.4): feature DEVICES.
     (0x70, "PairRequest", Cap::Control),
     (0x71, "Paired", Cap::Control),
@@ -202,6 +215,12 @@ pub(crate) const CONTROL: &[(u8, &str, Cap)] = &[
     // After Phase 6 (feature SERVICES).
     (0x97, "BrokerLinkStatus", Cap::Control),
     (0x98, "BrokerLinkStatusReply", Cap::Control),
+    // The screen stream (feature AUTOMATION). 0x9E and 0x9F stay free.
+    (0x99, "ScreenWatch", Cap::Control),
+    (0x9A, "ScreenAck", Cap::Control),
+    (0x9B, "ScreenFrame", Cap::LargeControl),
+    (0x9C, "ScreenGone", Cap::Control),
+    (0x9D, "ScreenUnwatch", Cap::Control),
     // Feature SYNC.
     (0xA0, "JoinDeposit", Cap::Control),
     (0xA1, "SyncStatus", Cap::Control),
@@ -620,6 +639,9 @@ mod tests {
                 "TokenListed",
                 "SessionTree",
                 "PanePeeked",
+                "SessionTree2",
+                "PaneCaptured2",
+                "ScreenFrame",
             ]
             .contains(name);
             assert_eq!(*cap == Cap::LargeControl, large, "{name}");

@@ -972,6 +972,12 @@ fn the_cap_table_covers_every_phase6_kind_with_a_variable_field() {
         "PaneRead",
         "PaneWait",
         "PaneRun",
+        // The screen stream: its lists' caps are in `tests/automation.rs`.
+        "ScreenWatch",
+        "ScreenAck",
+        "ScreenFrame",
+        "ScreenGone",
+        "ScreenUnwatch",
     ];
     for (lane, k, name) in kind_table() {
         if lane != Lane::Control || k < 0x70 {
@@ -1171,9 +1177,11 @@ fn every_unassigned_kind_on_every_lane_closes() {
             assert!(d.failed().is_some());
         }
     }
-    // The gaps WIRE.md leaves between the Phase 6 groups stay free.
-    for k in (0x63..=0x6F)
-        .chain(0x99..=0x9F)
+    // The gaps WIRE.md leaves between the Phase 6 groups stay free (0x63
+    // to 0x6E and 0x99 to 0x9D went to programs that drive sessions).
+    for k in [0x6F]
+        .into_iter()
+        .chain(0x9E..=0x9F)
         .chain(0xB7..=0xBF)
         .chain(0xC2..=0xCF)
         .chain(0xD6..=0xDF)
@@ -1237,6 +1245,13 @@ fn feature_of(name: &str) -> u64 {
     const PROMOTE: &[&str] = &["WhereAmI", "Here", "Nowhere"];
     const SHARING: &[&str] = &["SharingStatusRequest", "SharingStatus"];
     const ROSTER: &[&str] = &["Roster"];
+    const AUTOMATION: &[&str] = &[
+        "ScreenWatch",
+        "ScreenAck",
+        "ScreenFrame",
+        "ScreenGone",
+        "ScreenUnwatch",
+    ];
     const COMMANDS: &[&str] = &["CommandsRequest", "CommandsReply", "CallError"];
     const CONTROL: &[&str] = &[
         "CallCancel",
@@ -1262,6 +1277,8 @@ fn feature_of(name: &str) -> u64 {
     ];
     if PROMOTE.contains(&name) {
         features::PROMOTE
+    } else if AUTOMATION.contains(&name) {
+        features::AUTOMATION
     } else if SHARING.contains(&name) {
         features::SHARING
     } else if ROSTER.contains(&name) {
@@ -1315,6 +1332,7 @@ fn the_phase6_bits_extend_version_1_without_changing_it() {
             | features::COMMANDS
             | features::CONTROL
             | features::OVERVIEW
+            | features::AUTOMATION
             | features::SHARE
             | features::ROSTER_OFFERED
     );
@@ -1344,7 +1362,8 @@ fn the_phase6_bits_extend_version_1_without_changing_it() {
 #[test]
 fn each_phase6_kind_needs_its_feature_bit_in_the_decoder() {
     let samples = phase6_samples();
-    assert_eq!(samples.len(), 95);
+    // 95, and the five kinds of the screen stream (0x99 to 0x9D).
+    assert_eq!(samples.len(), 100);
     for c in samples {
         let m = Message::Control(c.clone());
         let (_, k, name) = kind_of(&m);
