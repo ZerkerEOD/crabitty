@@ -1,6 +1,8 @@
 //! A background session service that runs as root.
 //!
-//! Root may run sessions of its own. What changes then:
+//! Root may run sessions of its own on Linux (on macOS a root service is
+//! not built yet: [`preflight`] refuses it with a sentence). What changes
+//! then:
 //!
 //! - The folders come from root's home in the account database, never
 //!   from the environment (`crabitty_config::account`), and every folder
@@ -137,7 +139,9 @@ pub fn refused(sentences: &[&str]) -> String {
     sentences.join(" ")
 }
 
-/// The checks of a root service before it binds (nothing is made): the
+/// The checks of a root service before it binds (nothing is made): on
+/// macOS a root service is refused at once
+/// (`crabitty_session_transport::root_service_refusal`); elsewhere the
 /// config files it will read and the folders above them, the existing
 /// part of its state folder and of its socket's folder pass the chain
 /// check; then the configuration is loaded and [`refusals`] must be empty.
@@ -145,6 +149,10 @@ pub fn refused(sentences: &[&str]) -> String {
 pub fn preflight(o: &DaemonOptions) -> Result<(), DaemonError> {
     if !is_root() {
         return Ok(());
+    }
+    // Not built on macOS in this stage: refused before anything is read.
+    if let Some(m) = crabitty_session_transport::root_service_refusal(std::env::consts::OS) {
+        return Err(DaemonError::Privilege(m.to_owned()));
     }
     #[cfg(unix)]
     {
