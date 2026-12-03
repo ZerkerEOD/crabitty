@@ -3,7 +3,7 @@ use crabitty_session_proto::command::Refusal;
 use crabitty_vt_core::grid::RowId;
 use crabitty_vt_core::{Config, Size, Terminal};
 
-use super::{capture2, modes};
+use super::{Caps, Fit, capture2, modes, screen_part};
 use crate::control::Selection;
 
 fn terminal(cols: u16, rows: u16, out: &[u8]) -> Terminal {
@@ -228,4 +228,83 @@ fn a_count_of_zero_is_refused() {
         capture2(&t, Selection::Tail(0), 0, 0, 0, true),
         Err(Refusal::Invalid)
     );
+}
+
+/// Coloured lines on a screen of three rows, five of them history.
+fn coloured_lines() -> Terminal {
+    let mut out = String::new();
+    for i in 1..=8 {
+        if i > 1 {
+            out.push_str("\r\n");
+        }
+        out.push_str(&format!("\x1b[3{}mline {i}\x1b[m   end", i % 8));
+    }
+    terminal(20, 3, out.as_bytes())
+}
+
+#[test]
+fn a_capture_and_a_frame_read_the_same_screen() {
+    let mut t = coloured_lines();
+    t.advance(b"\x1b[?2004h\x1b[>4;2m");
+    for styled in [false, true] {
+        let c = capture2(&t, Selection::Screen, 4, 0, 0, styled).unwrap();
+        for fit in [Fit::Newest, Fit::Top] {
+            let s = screen_part(&t, styled, 4, Caps::hard(fit));
+            assert_eq!(s.part, c.part, "{fit:?}, styled {styled}");
+            assert_eq!((s.cut_top, s.kept, s.truncated), (0, None, false));
+            assert_eq!(s.bytes, c.bytes);
+        }
+        assert_eq!(
+            texts(&c.part.history),
+            ["line 2", "line 3", "line 4", "line 5"]
+        );
+        assert_eq!(
+            texts(&c.part.rows),
+            ["line 6   end", "line 7   end", "line 8   end"]
+        );
+    }
+    // The alternate screen: the same for both, and no history.
+    t.advance(b"\x1b[?1049h\x1b[H\x1b[1mfull\x1b[m");
+    let c = capture2(&t, Selection::Screen, 4, 0, 0, true).unwrap();
+    let s = screen_part(&t, true, 4, Caps::hard(Fit::Top));
+    assert_eq!(s.part, c.part);
+    assert!(c.part.alt_screen && c.part.history.is_empty());
+}
+
+#[test]
+fn a_frame_over_its_caps_keeps_its_top_rows_without_colours() {
+    let t = coloured_lines();
+    let all = screen_part(&t, true, 0, Caps::hard(Fit::Top));
+    let text: usize = all.part.rows.iter().map(|r| r.text.len()).sum();
+    // Room for the text of two rows, not for their colours.
+    let two = all.part.rows[0].text.len() + all.part.rows[1].text.len();
+    assert!(two < text);
+    let s = screen_part(
+        &t,
+        true,
+        5,
+        Caps {
+            rows: 2000,
+            bytes: two,
+            fit: Fit::Top,
+        },
+    );
+    assert_eq!(texts(&s.part.rows), ["line 6   end", "line 7   end"]);
+    assert!(s.part.rows.iter().all(|r| r.ansi.is_none()));
+    assert_eq!(s.kept, Some(vec![0, 1]));
+    assert!(s.part.history.is_empty(), "no history after a cut screen");
+    assert!(s.truncated);
+    // A capture under the same caps keeps the newest rows instead.
+    let s = screen_part(
+        &t,
+        false,
+        0,
+        Caps {
+            rows: 2,
+            bytes: 2000,
+            fit: Fit::Newest,
+        },
+    );
+    assert_eq!(texts(&s.part.rows), ["line 7   end", "line 8   end"]);
+    assert_eq!((s.cut_top, s.kept), (1, None));
 }

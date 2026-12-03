@@ -35,19 +35,18 @@ use std::time::{Duration, Instant};
 
 use crabitty_core::layout::WindowId;
 use crabitty_session_proto::automation::{
-    HISTORY_ROWS_MAX, MouseMode, PART_ROWS_MAX, PART_TEXT_MAX, PaneModes, ScreenEnd, ScreenPart,
-    StyledRow, WATCH_INTERVAL_DEFAULT_MS, WATCH_INTERVAL_MS, WATCH_UNACKED_MAX, WatchTarget,
+    HISTORY_ROWS_MAX, ScreenEnd, ScreenPart, WATCH_INTERVAL_DEFAULT_MS, WATCH_INTERVAL_MS,
+    WATCH_UNACKED_MAX, WatchTarget,
 };
 use crabitty_session_proto::control::{ControlInfo, ControlTransport, Rights};
 use crabitty_session_proto::ids::{PaneId, SessionId};
 use crabitty_session_proto::layout::ExitDoc;
 use crabitty_session_proto::msg::{ControlMsg, ErrorAbout, ErrorCode};
 use crabitty_session_transport::PeerKind;
-use crabitty_vt_core::grid::RowRef;
-use crabitty_vt_core::input::MouseTracking;
-use crabitty_vt_core::{Screen, Terminal};
+use crabitty_vt_core::Terminal;
 
 use super::{Actor, core_pane, now_ms};
+use crate::control::styled;
 use crate::msg::{AccessAction, ConnId, ControlAccess};
 
 /// A watch while the owner turned control by other programs off.
@@ -160,118 +159,23 @@ fn label() -> String {
     crate::control::label(&format!("{} stream", crabitty_brand::BINARY_NAME))
 }
 
-/// One row: its text with the trailing blanks of an unwrapped row removed,
-/// and its colours when asked for.
-fn styled_row(r: &RowRef<'_>, styled: bool) -> StyledRow {
-    let wrapped = r.wrapped();
-    let mut text = r.text();
-    if !wrapped {
-        text.truncate(text.trim_end_matches(' ').len());
-    }
-    StyledRow {
-        text,
-        wrapped,
-        ansi: styled.then(|| crabitty_core::restore::styled_row(r)),
-    }
-}
-
-fn row_bytes(r: &StyledRow) -> usize {
-    r.text.len() + r.ansi.as_ref().map_or(0, String::len)
-}
-
-/// The modes a reader of the screen should know.
-fn modes_of(t: &Terminal) -> PaneModes {
-    let m = t.input_modes();
-    PaneModes {
-        app_cursor: m.cursor_keys_application,
-        app_keypad: m.keypad_application,
-        bracketed_paste: m.bracketed_paste,
-        cursor_visible: t.cursor().visible,
-        kitty_flags: m.kitty.0,
-        modify_other_keys: m.modify_other_keys,
-        mouse: match m.mouse_tracking {
-            MouseTracking::Off => MouseMode::Off,
-            MouseTracking::X10 => MouseMode::X10,
-            MouseTracking::Normal => MouseMode::Normal,
-            MouseTracking::ButtonEvent => MouseMode::Button,
-            MouseTracking::AnyEvent => MouseMode::Any,
-        },
-        focus_reporting: m.focus_reporting,
-    }
-}
-
-/// A pane's screen as a frame carries it: the active screen's rows top to
-/// bottom, up to `history` rows of the primary screen's scrollback above
-/// them (none while the alternate screen is shown), the cursor relative to
-/// the screen, the size and the modes. Within the caps of a part
-/// ([`PART_ROWS_MAX`] rows, [`PART_TEXT_MAX`] bytes): history goes first,
-/// oldest rows first, then the colours, then screen rows from the bottom.
-/// The second value is the screen rows kept when not all of them fit
-/// (`ScreenFrame.changed`).
+/// A pane's screen as a frame carries it: the screen a capture reads
+/// (`control::styled::screen_part`, the one builder of both), within the
+/// hard caps of a part, cut as a frame is: a screen over the caps loses its
+/// colours, then its bottom rows, and gets no history. The second value is
+/// the screen rows kept when not all of them fit (`ScreenFrame.changed`).
 pub(super) fn screen_part(
     t: &Terminal,
     styled: bool,
     history: u16,
 ) -> (ScreenPart, Option<Vec<u16>>) {
-    let g = t.grid();
-    let size = t.size();
-    let mut rows: Vec<StyledRow> = (0..g.size().rows)
-        .filter_map(|r| g.active_row(r))
-        .map(|r| styled_row(&r, styled))
-        .collect();
-    let alt_screen = t.active_screen() == Screen::Alternate;
-    let mut used: usize = rows.iter().map(row_bytes).sum();
-    let mut kept = None;
-    if rows.len() > PART_ROWS_MAX || used > PART_TEXT_MAX {
-        // A screen over the caps on its own: without colours, then the
-        // top rows that fit.
-        for r in &mut rows {
-            r.ansi = None;
-        }
-        used = 0;
-        let mut n = 0;
-        for r in &rows {
-            if n == PART_ROWS_MAX || used + r.text.len() > PART_TEXT_MAX {
-                break;
-            }
-            used += r.text.len();
-            n += 1;
-        }
-        rows.truncate(n);
-        kept = Some((0..u16::try_from(n).unwrap_or(u16::MAX)).collect());
-    }
-    let mut hist = Vec::new();
-    if history > 0 && !alt_screen && kept.is_none() {
-        let p = t.primary_grid();
-        let len = p.history_len();
-        let want = usize::from(history).min(HISTORY_ROWS_MAX as usize);
-        // Newest first, until a cap is met; then put back in order.
-        for i in (len.saturating_sub(want)..len).rev() {
-            if rows.len() + hist.len() == PART_ROWS_MAX {
-                break;
-            }
-            let Some(r) = p.history_row(i) else { break };
-            let r = styled_row(&r, styled);
-            if used + row_bytes(&r) > PART_TEXT_MAX {
-                break;
-            }
-            used += row_bytes(&r);
-            hist.push(r);
-        }
-        hist.reverse();
-    }
-    let c = t.cursor();
-    (
-        ScreenPart {
-            rows,
-            history: hist,
-            cursor: (c.row, c.col),
-            size: (size.cols, size.rows),
-            alt_screen,
-            modes: modes_of(t),
-        },
-        kept,
-    )
+    let s = styled::screen_part(
+        t,
+        styled,
+        usize::from(history).min(HISTORY_ROWS_MAX as usize),
+        styled::Caps::hard(styled::Fit::Top),
+    );
+    (s.part, s.kept)
 }
 
 impl Actor {
