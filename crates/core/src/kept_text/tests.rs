@@ -190,6 +190,32 @@ fn on_store(state: &Path) -> KeptText {
     store
 }
 
+/// How a restore in a test reads the kept text.
+#[derive(Clone, Copy, Debug)]
+enum Way {
+    /// The take reads each file itself.
+    Take,
+    /// Workers read every file first; the take uses what they read.
+    ReadAhead,
+}
+
+const WAYS: [Way; 2] = [Way::Take, Way::ReadAhead];
+
+/// Begins a restore of the windows of `doc` on `store`, the given way. For
+/// the read-ahead, waits until the workers read every file, so that the
+/// takes use their results and read nothing themselves.
+fn begin(store: &KeptText, state: &Path, doc: &Document, way: Way) {
+    let ahead = match way {
+        Way::Take => None,
+        Way::ReadAhead => {
+            let p = Prefetch::start(true, state, &[doc], &doc.windows).expect("a read-ahead");
+            eventually("the workers read every file", || p.idle());
+            Some(p)
+        }
+    };
+    store.restoring(true, state, &[doc], ahead);
+}
+
 // ------------------------------------------------------------- names
 
 #[test]
@@ -329,7 +355,7 @@ fn a_link_at_a_name_is_replaced_on_write_and_never_read() {
     let path = file(&state, id(1), 5);
     std::os::unix::fs::symlink(&outside, &path).unwrap();
     // A read through the link is refused and the link removed.
-    store.restoring(true, &state, &[&document(id(1), vec![plain(&[5])])]);
+    store.restoring(true, &state, &[&document(id(1), vec![plain(&[5])])], None);
     assert!(store.take(&plain(&[5]), 5).is_empty());
     assert!(fs::symlink_metadata(&path).is_err(), "the link went");
     assert_eq!(fs::read(&outside).unwrap(), b"not to be touched");
@@ -581,7 +607,12 @@ fn a_restored_pane_shows_its_rows_and_the_dim_line_and_the_file_goes() {
         ),
     );
     let store = KeptText::new();
-    store.restoring(true, &state, &[&document(id(1), vec![record.clone()])]);
+    store.restoring(
+        true,
+        &state,
+        &[&document(id(1), vec![record.clone()])],
+        None,
+    );
     let out = String::from_utf8(store.take(&record, 4)).unwrap();
     assert!(out.contains("kept line"), "{out:?}");
     assert!(
@@ -595,7 +626,12 @@ fn a_restored_pane_shows_its_rows_and_the_dim_line_and_the_file_goes() {
     // start's clean-up.
     plant(&file(&state, id(1), 5), &encoded(id(1), 5, "x\r\n", 0));
     let off = KeptText::new();
-    off.restoring(false, &state, &[&document(id(1), vec![record.clone()])]);
+    off.restoring(
+        false,
+        &state,
+        &[&document(id(1), vec![record.clone()])],
+        None,
+    );
     assert!(off.take(&record, 5).is_empty());
     let _ = fs::remove_dir_all(&state);
 }
@@ -614,6 +650,7 @@ fn a_window_equal_in_two_records_gets_no_text() {
             &document(id(1), vec![record.clone()]),
             &document(id(2), vec![record.clone()]),
         ],
+        None,
     );
     assert!(store.take(&record, 1).is_empty());
     let _ = fs::remove_dir_all(&state);
@@ -621,10 +658,22 @@ fn a_window_equal_in_two_records_gets_no_text() {
 
 #[test]
 fn a_damaged_file_is_skipped_and_removed() {
-    let state = scratch("damaged");
+    for way in WAYS {
+        a_damaged_file_is_skipped_and_removed_by(way);
+    }
+}
+
+fn a_damaged_file_is_skipped_and_removed_by(way: Way) {
+    let state = scratch(&format!("damaged-{way:?}"));
     let record = plain(&[1]);
+    let doc = document(id(1), vec![record.clone()]);
     let store = KeptText::new();
-    store.restoring(true, &state, &[&document(id(1), vec![record.clone()])]);
+    // Each take follows a restore of its own, so that the read-ahead
+    // reads the file planted for it.
+    let take = || {
+        begin(&store, &state, &doc, way);
+        store.take(&record, 1)
+    };
     let good = encoded(id(1), 1, "fine\r\n", 0);
     let mut wrong_hash = good.clone();
     let last = wrong_hash.len() - 1;
@@ -640,8 +689,8 @@ fn a_damaged_file_is_skipped_and_removed() {
     let path = file(&state, id(1), 1);
     for (what, bytes) in cases {
         plant(&path, &bytes);
-        assert!(store.take(&record, 1).is_empty(), "{what}");
-        assert!(!path.exists(), "{what}: removed");
+        assert!(take().is_empty(), "{way:?}, {what}");
+        assert!(!path.exists(), "{way:?}, {what}: removed");
     }
     // Oversized (sparse: nothing is written).
     plant(&path, b"");
@@ -651,15 +700,15 @@ fn a_damaged_file_is_skipped_and_removed() {
         .unwrap()
         .set_len(FILE_MAX as u64 + 1)
         .unwrap();
-    assert!(store.take(&record, 1).is_empty(), "oversized");
+    assert!(take().is_empty(), "{way:?}, oversized");
     assert!(!path.exists());
     // Open to others.
     plant(&path, &good);
     fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
-    assert!(store.take(&record, 1).is_empty(), "mode 0644");
+    assert!(take().is_empty(), "{way:?}, mode 0644");
     // The same bytes, private, are shown.
     plant(&path, &good);
-    assert!(!store.take(&record, 1).is_empty());
+    assert!(!take().is_empty(), "{way:?}");
     let _ = fs::remove_dir_all(&state);
 }
 
@@ -669,7 +718,13 @@ fn a_damaged_file_is_skipped_and_removed() {
 /// ready for the program's own output.
 #[test]
 fn a_hostile_file_cannot_make_the_new_pane_act() {
-    let state = scratch("hostile");
+    for way in WAYS {
+        a_hostile_file_cannot_make_the_new_pane_act_by(way);
+    }
+}
+
+fn a_hostile_file_cannot_make_the_new_pane_act_by(way: Way) {
+    let state = scratch(&format!("hostile-{way:?}"));
     let record = plain(&[1]);
     let t = term(
         "\x1b]2;owned title\x07\x1b]8;;https://evil.example/\x07visible line\x1b]8;;\x07\r\n\
@@ -690,7 +745,7 @@ fn a_hostile_file_cannot_make_the_new_pane_act() {
     };
     plant(&file(&state, id(1), 1), &bytes);
     let store = KeptText::new();
-    store.restoring(true, &state, &[&document(id(1), vec![record.clone()])]);
+    begin(&store, &state, &document(id(1), vec![record.clone()]), way);
     let out = store.take(&record, 1);
     let text = String::from_utf8(out.clone()).unwrap();
     assert!(text.contains("visible line"), "{text:?}");
@@ -730,5 +785,286 @@ fn a_hostile_file_cannot_make_the_new_pane_act() {
     assert!(replies.is_empty(), "{replies:?}");
     let rows = String::from_utf8(crate::restore::styled_rows(&fresh, 100)).unwrap();
     assert!(rows.contains("after"), "the parser is ready: {rows:?}");
+    let _ = fs::remove_dir_all(&state);
+}
+
+// ---------------------------------------------------------- read ahead
+
+/// The identity of the file at `path` as a worker records it.
+fn ident_at(path: &Path) -> prefetch::Ident {
+    let m = fs::symlink_metadata(path).unwrap();
+    prefetch::Ident {
+        dev: m.dev(),
+        ino: m.ino(),
+        len: m.len(),
+        mtime: m.mtime(),
+        mtime_nsec: m.mtime_nsec(),
+    }
+}
+
+/// A worker that reads nothing: it names the file it found and gives
+/// rows of its own, so a test can tell its result from a read by the take.
+fn marked(state: &Path, (instance, pane): prefetch::Key) -> prefetch::Fetched {
+    let path = file(state, instance, pane);
+    if fs::symlink_metadata(&path).is_err() {
+        return prefetch::Fetched::Nothing;
+    }
+    prefetch::Fetched::Read {
+        ident: ident_at(&path),
+        text: format!("worker {pane}").into_bytes(),
+    }
+}
+
+#[test]
+fn a_window_of_four_panes_takes_every_pane_from_the_read_ahead() {
+    let state = scratch("ahead-four");
+    let record = plain(&[1, 2, 3, 4]);
+    let doc = document(id(1), vec![record.clone()]);
+    for p in 1..=4 {
+        plant(
+            &file(&state, id(1), p),
+            &encoded(id(1), p, &format!("pane {p} line\r\n"), 0),
+        );
+    }
+    // The real workers: the rows are those the take would have built.
+    let store = KeptText::new();
+    begin(&store, &state, &doc, Way::ReadAhead);
+    for p in 1..=4 {
+        let out = String::from_utf8(store.take(&record, p)).unwrap();
+        assert!(out.contains(&format!("pane {p} line")), "{out:?}");
+        assert!(out.contains("--- restored scrollback"), "{out:?}");
+        assert!(!file(&state, id(1), p).exists(), "the take removes it");
+    }
+    // A worker's result is what the take shows while its file is there.
+    for p in 1..=4 {
+        plant(&file(&state, id(1), p), &encoded(id(1), p, "x\r\n", 0));
+    }
+    let keys = Prefetch::keys_of(&[&doc], &doc.windows);
+    assert_eq!(keys, (1..=4).map(|p| (id(1), p)).collect::<Vec<_>>());
+    let p = Prefetch::spawn(&state, keys, marked, READY_MAX).unwrap();
+    eventually("the workers are done", || p.idle());
+    assert_eq!(p.counts(), (0, 0, 4));
+    store.restoring(true, &state, &[&doc], Some(p));
+    for p in 1..=4 {
+        assert_eq!(store.take(&record, p), format!("worker {p}").into_bytes());
+        assert!(!file(&state, id(1), p).exists());
+    }
+    let _ = fs::remove_dir_all(&state);
+}
+
+#[test]
+fn no_read_ahead_starts_when_off_without_files_or_for_a_window_in_two_records() {
+    let state = scratch("ahead-none");
+    let record = plain(&[1]);
+    let doc = document(id(1), vec![record.clone()]);
+    // No file.
+    assert!(Prefetch::start(true, &state, &[&doc], &doc.windows).is_none());
+    plant(&file(&state, id(1), 1), &encoded(id(1), 1, "x\r\n", 0));
+    // Off.
+    assert!(Prefetch::start(false, &state, &[&doc], &doc.windows).is_none());
+    // A window equal in two records has no record id: nothing to read.
+    plant(&file(&state, id(2), 1), &encoded(id(2), 1, "y\r\n", 0));
+    let other = document(id(2), vec![record.clone()]);
+    assert!(Prefetch::keys_of(&[&doc, &other], &doc.windows).is_empty());
+    assert!(Prefetch::start(true, &state, &[&doc, &other], &doc.windows).is_none());
+    // ...and through the store it gets no text either, with a read-ahead
+    // of the one record handed over.
+    let store = KeptText::new();
+    let ahead = Prefetch::start(true, &state, &[&doc], &doc.windows);
+    assert!(ahead.is_some());
+    store.restoring(true, &state, &[&doc, &other], ahead);
+    assert!(store.take(&record, 1).is_empty());
+    // A read-ahead of another state folder is not used.
+    let elsewhere = scratch("ahead-none-elsewhere");
+    let ahead = Prefetch::spawn(&elsewhere, vec![(id(1), 1)], marked, READY_MAX);
+    store.restoring(true, &state, &[&doc], ahead);
+    assert!(store.with_state(|s| s.prefetch.is_none()));
+    let _ = fs::remove_dir_all(&state);
+    let _ = fs::remove_dir_all(&elsewhere);
+}
+
+#[test]
+fn a_file_removed_or_replaced_after_the_worker_read_it() {
+    let state = scratch("ahead-changed");
+    let record = plain(&[1, 2]);
+    let doc = document(id(1), vec![record.clone()]);
+    plant(
+        &file(&state, id(1), 1),
+        &encoded(id(1), 1, "old one\r\n", 0),
+    );
+    plant(
+        &file(&state, id(1), 2),
+        &encoded(id(1), 2, "old two\r\n", 0),
+    );
+    let store = KeptText::new();
+    let p = Prefetch::spawn(&state, vec![(id(1), 1), (id(1), 2)], marked, READY_MAX).unwrap();
+    eventually("the workers are done", || p.idle());
+    store.restoring(true, &state, &[&doc], Some(p));
+    // Removed (a job of the store did it): nothing, as a take after the
+    // removal finds nothing.
+    fs::remove_file(file(&state, id(1), 1)).unwrap();
+    assert!(store.take(&record, 1).is_empty());
+    // Replaced by another file: the take reads that one itself.
+    let path = file(&state, id(1), 2);
+    let tmp = state.join("replacement");
+    plant(&tmp, &encoded(id(1), 2, "new two\r\n", 0));
+    fs::rename(&tmp, &path).unwrap();
+    let out = String::from_utf8(store.take(&record, 2)).unwrap();
+    assert!(out.contains("new two"), "{out:?}");
+    assert!(!path.exists());
+    let _ = fs::remove_dir_all(&state);
+}
+
+/// A worker that panics on pane 2 after a while, and reads the others as
+/// the real workers do.
+fn panics_on_two(state: &Path, key: prefetch::Key) -> prefetch::Fetched {
+    if key.1 == 2 {
+        std::thread::sleep(Duration::from_millis(300));
+        panic!("a worker fails on purpose");
+    }
+    marked(state, key)
+}
+
+#[test]
+fn a_worker_that_panics_gives_nothing_and_no_take_hangs() {
+    let state = scratch("ahead-panic");
+    let record = plain(&[1, 2, 3]);
+    let doc = document(id(1), vec![record.clone()]);
+    for p in 1..=3 {
+        plant(&file(&state, id(1), p), &encoded(id(1), p, "x\r\n", 0));
+    }
+    let store = KeptText::new();
+    let keys = vec![(id(1), 2), (id(1), 1), (id(1), 3)];
+    let p = Prefetch::spawn(&state, keys, panics_on_two, READY_MAX).unwrap();
+    // Pane 2 is taken first by a worker; the take waits for it while the
+    // worker holds it, and the worker unwinds.
+    eventually("a worker holds pane 2", || p.counts().1 >= 1 || p.idle());
+    store.restoring(true, &state, &[&doc], Some(p));
+    let started = Instant::now();
+    assert!(store.take(&record, 2).is_empty(), "the lost pane");
+    assert!(started.elapsed() < Duration::from_secs(10));
+    assert!(!file(&state, id(1), 2).exists(), "its file goes");
+    // The other panes are not held up.
+    assert_eq!(store.take(&record, 1), b"worker 1");
+    assert_eq!(store.take(&record, 3), b"worker 3");
+    let _ = fs::remove_dir_all(&state);
+}
+
+/// A worker that takes a while and then gives its marked rows.
+fn slow(state: &Path, key: prefetch::Key) -> prefetch::Fetched {
+    std::thread::sleep(Duration::from_secs(2));
+    marked(state, key)
+}
+
+#[test]
+fn turning_off_while_text_waits_shows_nothing() {
+    let state = scratch("ahead-off");
+    let record = plain(&[1, 2]);
+    let doc = document(id(1), vec![record.clone()]);
+    let store = KeptText::new();
+    // The start applied the setting (on) before; the restore begins. The
+    // files come after the start's sweep, which would remove them.
+    store.set_on(true, &state);
+    settled(&store);
+    for p in 1..=2 {
+        plant(&file(&state, id(1), p), &encoded(id(1), p, "x\r\n", 0));
+    }
+    let p = Prefetch::spawn(&state, vec![(id(1), 1), (id(1), 2)], slow, READY_MAX).unwrap();
+    // Both panes are with a worker: the take below waits, it does not
+    // read the file itself.
+    eventually("the workers hold both panes", || p.counts().1 == 2);
+    store.restoring(true, &state, &[&doc], Some(p));
+    // A take waits on another thread while the setting is turned off.
+    std::thread::scope(|s| {
+        let waiting = s.spawn(|| store.take(&record, 1));
+        std::thread::sleep(Duration::from_millis(50));
+        store.set_on(false, &state);
+        assert!(waiting.join().unwrap().is_empty());
+    });
+    assert!(store.with_state(|s| s.prefetch.is_none()), "dropped");
+    assert!(store.take(&record, 2).is_empty());
+    eventually("every file goes", || {
+        !file(&state, id(1), 1).exists() && !file(&state, id(1), 2).exists()
+    });
+    let _ = fs::remove_dir_all(&state);
+}
+
+#[test]
+fn the_end_of_a_restore_drops_what_was_read_ahead() {
+    let state = scratch("ahead-end");
+    let record = plain(&[1]);
+    let doc = document(id(1), vec![record.clone()]);
+    // On first: the start's sweep would remove a file no record names.
+    let store = on_store(&state);
+    plant(&file(&state, id(1), 1), &encoded(id(1), 1, "x\r\n", 0));
+    let p = Prefetch::spawn(&state, vec![(id(1), 1)], marked, READY_MAX).unwrap();
+    eventually("the worker is done", || p.idle());
+    store.restoring(true, &state, &[&doc], Some(p));
+    store.sweep();
+    assert!(store.with_state(|s| s.prefetch.is_none()));
+    assert!(store.take(&record, 1).is_empty());
+    // The worker's rows were never shown; the sweep removes the file no
+    // record names.
+    eventually("the sweep removes it", || !file(&state, id(1), 1).exists());
+    let _ = fs::remove_dir_all(&state);
+}
+
+#[test]
+fn stopping_the_record_withdraws_its_panes_from_the_read_ahead() {
+    let state = scratch("ahead-stopped");
+    let record = plain(&[1]);
+    let doc = document(id(1), vec![record.clone()]);
+    plant(&file(&state, id(1), 1), &encoded(id(1), 1, "x\r\n", 0));
+    let store = KeptText::new();
+    let p = Prefetch::spawn(&state, vec![(id(1), 1)], marked, READY_MAX).unwrap();
+    eventually("the worker is done", || p.idle());
+    store.restoring(true, &state, &[&doc], Some(p));
+    // As if this process's own record had the same id (it never does: a
+    // restore reads other processes' records).
+    store.with_state_mut(|s| s.instance = Some(id(1)));
+    store.recording_stopped();
+    assert!(store.take(&record, 1).is_empty(), "withdrawn");
+    eventually("this id's files go", || !file(&state, id(1), 1).exists());
+    let _ = fs::remove_dir_all(&state);
+}
+
+#[test]
+fn a_pane_no_worker_reached_is_read_by_the_take_and_room_holds_the_workers_back() {
+    let state = scratch("ahead-room");
+    let panes: Vec<u64> = (1..=8).collect();
+    let record = plain(&panes);
+    let doc = document(id(1), vec![record.clone()]);
+    for p in &panes {
+        plant(
+            &file(&state, id(1), *p),
+            &encoded(id(1), *p, &format!("pane {p} line\r\n"), 0),
+        );
+    }
+    let keys: Vec<_> = panes.iter().map(|p| (id(1), *p)).collect();
+    // Room for one byte: each worker reads one pane at most, then waits.
+    let p = Prefetch::spawn(&state, keys, marked, 1).unwrap();
+    eventually("the workers wait for room", || {
+        let (queued, working, ready) = p.counts();
+        working == 0 && ready >= 1 && queued + ready == panes.len()
+    });
+    let (queued, _, ready) = p.counts();
+    assert!(ready <= WORKERS, "{ready}");
+    assert!(queued >= panes.len() - WORKERS, "{queued}");
+    let store = KeptText::new();
+    store.restoring(true, &state, &[&doc], Some(p));
+    // The last pane is still queued: the take reads it itself.
+    let out = String::from_utf8(store.take(&record, 8)).unwrap();
+    assert!(out.contains("pane 8 line"), "{out:?}");
+    // The first is read ahead.
+    assert_eq!(store.take(&record, 1), b"worker 1");
+    // Every other pane comes back, from a worker or from the take.
+    for p in 2..=7 {
+        let out = String::from_utf8(store.take(&record, p)).unwrap();
+        assert!(
+            out == format!("worker {p}") || out.contains(&format!("pane {p} line")),
+            "{out:?}"
+        );
+        assert!(!file(&state, id(1), p).exists());
+    }
     let _ = fs::remove_dir_all(&state);
 }

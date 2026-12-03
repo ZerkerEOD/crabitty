@@ -20,6 +20,7 @@ use crabitty_vt_core::EngineParams;
 use crabitty_vt_core::snapshot::SavedState;
 use rustix::fs::{Mode, OFlags};
 
+use super::prefetch::{Fetched, Ident};
 use super::{FOLDER, InstanceId, MAX_FILES, MAX_TOTAL_BYTES, YOUNG};
 use crate::window_registry::{self, WindowKind};
 
@@ -111,6 +112,11 @@ pub(super) fn folder(state_dir: &Path, create: bool) -> io::Result<Option<PathBu
 /// Opens `path` for reading without following a link and without
 /// blocking, checks it and reads at most `cap` bytes.
 pub(super) fn read_private(path: &Path, cap: usize) -> io::Result<Vec<u8>> {
+    read_checked(path, cap).map(|(bytes, _)| bytes)
+}
+
+/// [`read_private`], with the metadata of the file that was opened.
+fn read_checked(path: &Path, cap: usize) -> io::Result<(Vec<u8>, fs::Metadata)> {
     let fd = match rustix::fs::open(
         path,
         OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
@@ -139,7 +145,18 @@ pub(super) fn read_private(path: &Path, cap: usize) -> io::Result<Vec<u8>> {
     if out.len() > cap {
         return Err(refused("too large"));
     }
-    Ok(out)
+    Ok((out, m))
+}
+
+/// The identity of a file from its metadata.
+fn ident(m: &fs::Metadata) -> Ident {
+    Ident {
+        dev: m.dev(),
+        ino: m.ino(),
+        len: m.len(),
+        mtime: m.mtime(),
+        mtime_nsec: m.mtime_nsec(),
+    }
 }
 
 /// Writes `bytes` as `name` in `dir`: a fresh temporary file (mode 0600,
@@ -289,13 +306,73 @@ pub(super) fn take(state_dir: &Path, instance: InstanceId, pane: u64, now_ms: u6
     }
     let out = read_private(&path, FILE_MAX)
         .ok()
-        .and_then(|b| decode(&b, instance, pane))
-        .map(|(state, saved_ms)| {
-            crate::restore::restored_prefix(Some((&state, saved_ms)), None, now_ms)
-        })
+        .map(|b| rows(&b, instance, pane, now_ms))
         .unwrap_or_default();
     let _ = remove_if_present(&path);
     out
+}
+
+/// The rows a file's bytes show above the new prompt: nothing when they
+/// do not decode.
+fn rows(bytes: &[u8], instance: InstanceId, pane: u64, now_ms: u64) -> Vec<u8> {
+    decode(bytes, instance, pane)
+        .map(|(state, saved_ms)| {
+            crate::restore::restored_prefix(Some((&state, saved_ms)), None, now_ms)
+        })
+        .unwrap_or_default()
+}
+
+/// Whether one pane's file is there (its name, without following a link).
+pub(super) fn exists(state_dir: &Path, instance: InstanceId, pane: u64) -> bool {
+    fs::symlink_metadata(state_dir.join(FOLDER).join(name(instance, pane))).is_ok()
+}
+
+/// The read, the decode and the rows of [`take`], without removing the
+/// file: the work of a read-ahead's worker.
+pub(super) fn fetch(state_dir: &Path, instance: InstanceId, pane: u64, now_ms: u64) -> Fetched {
+    let Ok(Some(dir)) = folder(state_dir, false) else {
+        return Fetched::Nothing;
+    };
+    match read_checked(&dir.join(name(instance, pane)), FILE_MAX) {
+        Ok((bytes, m)) => Fetched::Read {
+            ident: ident(&m),
+            text: rows(&bytes, instance, pane, now_ms),
+        },
+        Err(_) => Fetched::Nothing,
+    }
+}
+
+/// [`take`] for a pane a worker read: its rows while the same file is at
+/// the name (the file is removed), nothing when no file is there any
+/// more, and the file at the name read here when it is another one. A
+/// worker that found nothing gives nothing, and the file goes if it is
+/// there.
+pub(super) fn take_fetched(
+    state_dir: &Path,
+    instance: InstanceId,
+    pane: u64,
+    now_ms: u64,
+    fetched: Fetched,
+) -> Vec<u8> {
+    let Ok(Some(dir)) = folder(state_dir, false) else {
+        return Vec::new();
+    };
+    let path = dir.join(name(instance, pane));
+    match fetched {
+        Fetched::Nothing => {
+            let _ = remove_if_present(&path);
+            Vec::new()
+        }
+        Fetched::Read { ident: read, text } => match fs::symlink_metadata(&path) {
+            // A job removed it after the worker read it.
+            Err(_) => Vec::new(),
+            Ok(m) if ident(&m) == read => {
+                let _ = remove_if_present(&path);
+                text
+            }
+            Ok(_) => take(state_dir, instance, pane, now_ms),
+        },
+    }
 }
 
 /// Removes one pane's file.
