@@ -264,6 +264,23 @@ pub enum WindowKind {
         /// The tmux session's name.
         name: String,
     },
+    /// A window that was a session of the local daemon only because new
+    /// windows are kept running (`[sessiond] default_persistent`): the
+    /// session's name, to attach to it again while it lives, and what a
+    /// plain window records, to build the window again when it is gone.
+    /// The last variant, so that every record written before it reads as
+    /// it did.
+    DefaultSession {
+        /// The session's name.
+        session: String,
+        /// The window's name.
+        name: String,
+        /// Tabs and splits, as for [`WindowKind::Plain`].
+        layout: LayoutDoc,
+        /// One record per pane of `layout`, in the order of its facts.
+        #[serde(deserialize_with = "panes_seq")]
+        panes: Vec<PaneRecord>,
+    },
 }
 
 /// One pane of a plain window.
@@ -514,6 +531,17 @@ fn check_window(w: &WindowRecord) -> Result<(), Refusal> {
             layout,
             panes,
         } => check_plain(name, layout, panes, w.cols, w.rows)?,
+        WindowKind::DefaultSession {
+            session,
+            name,
+            layout,
+            panes,
+        } => {
+            if !name_ok(session) {
+                return Err(bad("a session name"));
+            }
+            check_plain(name, layout, panes, w.cols, w.rows)?;
+        }
         WindowKind::Session { name, .. } | WindowKind::Tmux { name } => {
             if !name_ok(name) {
                 return Err(bad("a session name"));
@@ -570,7 +598,9 @@ pub fn validate(doc: &Document) -> Result<(), Refusal> {
     let mut focused = 0usize;
     for w in &doc.windows {
         check_window(w)?;
-        if let WindowKind::Plain { panes: p, .. } = &w.kind {
+        if let WindowKind::Plain { panes: p, .. } | WindowKind::DefaultSession { panes: p, .. } =
+            &w.kind
+        {
             panes += p.len();
         }
         focused += usize::from(w.focused);

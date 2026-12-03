@@ -80,7 +80,7 @@ impl WireIds for FreshIds {
 }
 
 /// The pane shown where a program could not start: the reason as text.
-fn unstarted(req: &PaneRequest, error: &CoreError, waker: Arc<dyn Waker>) -> Pane {
+pub(super) fn unstarted(req: &PaneRequest, error: &CoreError, waker: Arc<dyn Waker>) -> Pane {
     // The name of what did not start, shown as text: no control
     // character of it reaches the grid.
     let program: String = match req.command.first() {
@@ -125,15 +125,24 @@ impl TerminalWindow {
     /// For a window that was built for this and shows one pane that runs
     /// nothing. `false`, and no change, when the window is in use (more
     /// than one pane, a session window, a hand-over under way), when the
-    /// record is not a plain window, or when the record does not hold
+    /// record is neither a plain window nor one that was a session only
+    /// because new windows were kept running, or when the record does not hold
     /// together. A program that cannot start leaves its pane with the
     /// reason, as a first window does.
     pub fn restore_plain(&mut self, host: &mut dyn Host, record: &WindowRecord) -> bool {
-        let WindowKind::Plain {
+        // A window that was a session only because new windows were kept
+        // running is built the same way when its session is gone.
+        let (WindowKind::Plain {
             name,
             layout: doc,
             panes: records,
-        } = &record.kind
+        }
+        | WindowKind::DefaultSession {
+            name,
+            layout: doc,
+            panes: records,
+            ..
+        }) = &record.kind
         else {
             return false;
         };

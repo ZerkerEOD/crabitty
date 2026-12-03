@@ -123,6 +123,7 @@ const NON_DEFAULT: &[(&str, &str)] = &[
     ("session.reattach_banner", "false"),
     ("session.host", "{ prod1 = { read_only = true } }"),
     ("sessions.on_close", "\"detach\""),
+    ("sessions.on_idle_close", "\"keep\""),
     ("sessiond.size_policy", "\"active\""),
     ("sessiond.exit_when_idle", "\"0s\""),
     ("sessiond.output_ring", "\"8MiB\""),

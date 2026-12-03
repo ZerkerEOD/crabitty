@@ -815,6 +815,8 @@ impl Inner {
             // A phone does not offer the control calls: no list comes.
             | SessionUpdate::Controls(_)
             | SessionUpdate::ControlKicked { .. }
+            // A phone never asks for a tab to leave its session.
+            | SessionUpdate::TabBroken { .. }
             | SessionUpdate::ChannelOpened(_) => false,
         }
     }

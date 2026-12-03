@@ -408,6 +408,14 @@ reattach_banner = true
 # and tabs.confirm_close decides whether it asks first. Closing a tab or a
 # pane is not affected. (live)
 on_close = "ask"
+# What closing a window does with its session when nothing runs in it and
+# the window is a session only because new windows are kept running
+# (sessiond.default_persistent): "end" (end the session, as closing an
+# ordinary window ends its shells), "keep" (leave it running in the
+# background) or "ask". A session you named, renamed, detached yourself or
+# attached to by name, and one another window or program is attached to,
+# is never ended this way. When something runs, on_close decides. (live)
+on_idle_close = "end"
 
 [sessiond]
 # The session daemon, read by the daemon on its own host.

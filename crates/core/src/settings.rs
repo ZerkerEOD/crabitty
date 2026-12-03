@@ -1138,6 +1138,11 @@ pub const LAYOUT: &[(&str, &str, &str)] = &[
     ),
     ("sessions.on_close", "session", "When a window closes"),
     (
+        "sessions.on_idle_close",
+        "session",
+        "Closing an idle kept window",
+    ),
+    (
         "sessiond.persist_scrollback",
         "session",
         "Save scrollback to disk",
@@ -1440,6 +1445,9 @@ pub const CHOICE_LABELS: &[(&str, &str, &str)] = &[
     ("sessions.on_close", "ask", "Ask when something runs"),
     ("sessions.on_close", "detach", "Keep running programs"),
     ("sessions.on_close", "close", "End running programs"),
+    ("sessions.on_idle_close", "end", "End its session"),
+    ("sessions.on_idle_close", "keep", "Keep its session running"),
+    ("sessions.on_idle_close", "ask", "Ask"),
     ("session.subscribe", "all", "All panes"),
     ("session.subscribe", "visible", "Visible panes only"),
     ("client.status", "top", "Top"),

@@ -185,8 +185,19 @@ pub fn spawn_request(
     injected: &[OsString],
     waker: Arc<dyn Waker>,
 ) -> Result<Pane, CoreError> {
+    spawn_request_in(req, injected, waker, None)
+}
+
+/// [`spawn_request`] for a pane of the ordinary window `window` (its
+/// name): the pane carries `<P>_WINDOW` ([`crate::env::window_variable`]).
+pub fn spawn_request_in(
+    req: &PaneRequest,
+    injected: &[OsString],
+    waker: Arc<dyn Waker>,
+    window: Option<&str>,
+) -> Result<Pane, CoreError> {
     let var = |k: &str| std::env::var_os(k);
-    spawn_request_with(
+    spawn_request_window(
         req,
         injected,
         waker,
@@ -195,6 +206,7 @@ pub fn spawn_request(
             var: &var,
             scripts_dir: None,
         },
+        window,
     )
 }
 
@@ -206,12 +218,26 @@ pub fn spawn_request_with(
     waker: Arc<dyn Waker>,
     env: &crate::env::SpawnEnv<'_>,
 ) -> Result<Pane, CoreError> {
+    spawn_request_window(req, injected, waker, env, None)
+}
+
+/// [`spawn_request_with`] for a pane of the ordinary window `window`.
+pub fn spawn_request_window(
+    req: &PaneRequest,
+    injected: &[OsString],
+    waker: Arc<dyn Waker>,
+    env: &crate::env::SpawnEnv<'_>,
+    window: Option<&str>,
+) -> Result<Pane, CoreError> {
     let launch = LaunchOptions {
         working_directory: req.working_directory.clone(),
         command: req.command.clone(),
         ..LaunchOptions::default()
     };
-    let pc = crate::env::pane_command_with(&req.config, &launch, injected, env);
+    let mut pc = crate::env::pane_command_with(&req.config, &launch, injected, env);
+    if let Some(name) = window {
+        crate::env::add_window_env(&mut pc.command, name);
+    }
     let size = crabitty_vt_core::Size::new(req.size.cols, req.size.rows);
     let program = PaneLaunch::program_name(&pc.command.program);
     let options = PaneOptions {
@@ -343,12 +369,21 @@ impl Instance {
             return Err("the working directory is not an existing absolute directory".into());
         }
         // A persistent profile opens a session window, never a tab of a
-        // local one (remote-sessions 5.1, 10.2).
-        let session = persistent_session(config, request.profile.as_deref());
-        let as_tab = session.is_none()
+        // local one (remote-sessions 5.1, 10.2). A window that would be a
+        // session only because new windows are kept running is still a
+        // tab when a tab is asked for.
+        let session = window_birth(
+            config,
+            &Birth::Ipc {
+                profile: request.profile.as_deref(),
+                command: !request.command.is_empty(),
+            },
+        );
+        let as_tab = session.as_ref().is_none_or(|s| s.auto)
             && request
                 .as_tab
                 .unwrap_or(config.instance.open == InstanceOpen::Tab);
+        let session = session.filter(|_| !as_tab || self.most_recent().is_none());
         let req = WindowRequest {
             profile: request.profile.clone(),
             command: request.command.clone(),
@@ -2104,23 +2139,156 @@ pub fn open_session(
     )
 }
 
-/// The session window a new window of `profile` opens instead of a local
-/// one (spec 10.2): `persistent = true` on the profile, or
-/// `[sessiond] default_persistent`. The session is new, on the local
-/// daemon, named after the profile and a counter (the trailing `-` asks
-/// [`open_session`] to number it).
-pub fn persistent_session(
-    config: &Config,
-    profile: Option<&str>,
-) -> Option<crate::launch::SessionWindow> {
-    let name = profile.or(config.default_profile.as_deref());
-    let persistent = name
+/// How a window comes to be: what [`window_birth`] decides by.
+#[derive(Clone, Copy, Debug)]
+pub enum Birth<'a> {
+    /// The first window of a process, from its command line. `--config`,
+    /// `-o` and `-e` keep it ordinary; `--session` is used as given.
+    Launch(&'a LaunchOptions),
+    /// Another launch asks the running process for a window or a tab
+    /// ([`Instance::check_open`]).
+    Ipc {
+        /// The profile asked for.
+        profile: Option<&'a str>,
+        /// A one-off command was given (`-e`).
+        command: bool,
+    },
+    /// The `new_window` action.
+    NewWindow {
+        /// The profile asked for.
+        profile: Option<&'a str>,
+    },
+    /// A new tab (or a tab of `instance.open = "tab"`) asked for in a
+    /// window: only a persistent profile takes it to a window of its own.
+    NewTabFromPlain {
+        /// The profile asked for.
+        profile: Option<&'a str>,
+    },
+    /// A window brought back from its record.
+    Restore {
+        /// The window has kept text to show, which a session cannot take:
+        /// it stays ordinary.
+        kept_text: bool,
+    },
+    /// A restored window that was a session only because new windows were
+    /// kept running, whose session still lives: it attaches to that
+    /// session as its own again (`auto`), whatever the default says now.
+    RestoreOwn {
+        /// The session's name, from the record.
+        session: &'a str,
+    },
+    /// A plain window of a layout file (a window the file names a session
+    /// for opens that session, as before).
+    Layout,
+    /// A tab moved out of its window into a new one.
+    TabMove {
+        /// The window it left is a session window, and whether that
+        /// session was `auto`; `None`: an ordinary window, whose programs
+        /// run in this process and stay there.
+        from_session: Option<bool>,
+    },
+    /// A window a plugin asks for.
+    Plugin {
+        /// The profile asked for.
+        profile: Option<&'a str>,
+        /// A command was given.
+        command: bool,
+    },
+}
+
+/// The one place that decides whether a new window is a session window,
+/// and which: every way a window comes to be asks it ([`Birth`]). Nothing
+/// else reads `[sessiond] default_persistent` or a profile's
+/// `persistent`.
+///
+/// - A profile with `persistent = true` opens a new session that is not
+///   `auto` (the person chose it), named after the profile.
+/// - With `default_persistent` on, a window is a new `auto` session of
+///   the local service, unless it is started with `--config`, `-o` or a
+///   one-off command, is a new tab, is a tab of an ordinary window that
+///   moves out, or is restored with kept text.
+/// - A tab of a session window that moves out is always a session (its
+///   programs run in the service); the window that shows it gets the name
+///   from the service later, so the session here names none.
+#[must_use]
+pub fn window_birth(config: &Config, birth: &Birth<'_>) -> Option<crate::launch::SessionWindow> {
+    let default = config.sessiond.default_persistent;
+    let auto = |profile: Option<&str>| {
+        default.then(|| crate::launch::SessionWindow {
+            auto: true,
+            ..stem_session(config, profile)
+        })
+    };
+    match *birth {
+        Birth::Launch(launch) => {
+            // As given: from a command line never `auto` (the flag does
+            // not travel there); from a shell's request as decided.
+            if let Some(w) = &launch.session {
+                return Some(w.clone());
+            }
+            let profile = launch.profile.as_deref();
+            if persistent_profile(config, profile) {
+                return Some(stem_session(config, profile));
+            }
+            let one_off = launch.config.is_some()
+                || !launch.overrides.is_empty()
+                || !launch.command.is_empty();
+            if one_off { None } else { auto(profile) }
+        }
+        Birth::Ipc { profile, command } | Birth::Plugin { profile, command } => {
+            if persistent_profile(config, profile) {
+                Some(stem_session(config, profile))
+            } else if command {
+                None
+            } else {
+                auto(profile)
+            }
+        }
+        Birth::NewWindow { profile } => {
+            if persistent_profile(config, profile) {
+                Some(stem_session(config, profile))
+            } else {
+                auto(profile)
+            }
+        }
+        Birth::NewTabFromPlain { profile } => {
+            persistent_profile(config, profile).then(|| stem_session(config, profile))
+        }
+        Birth::Restore { kept_text } => {
+            if kept_text {
+                None
+            } else {
+                auto(None)
+            }
+        }
+        Birth::RestoreOwn { session } => Some(crate::launch::SessionWindow {
+            session: Some(session.to_owned()),
+            new: false,
+            auto: true,
+            ..crate::launch::SessionWindow::default()
+        }),
+        Birth::Layout => auto(None),
+        Birth::TabMove { from_session } => from_session.map(|auto| crate::launch::SessionWindow {
+            auto,
+            ..crate::launch::SessionWindow::default()
+        }),
+    }
+}
+
+/// Whether `profile` (else `default_profile`) is a user profile with
+/// `persistent = true`.
+fn persistent_profile(config: &Config, profile: Option<&str>) -> bool {
+    profile
+        .or(config.default_profile.as_deref())
         .and_then(|n| config.profile.get(n))
         .is_some_and(|p| p.persistent)
-        || config.sessiond.default_persistent;
-    if !persistent {
-        return None;
-    }
+}
+
+/// A new session of the local daemon, named after `profile` (else
+/// `default_profile`, else `session`) and a counter: the trailing `-`
+/// asks the connector for the first free name (spec 10.2).
+fn stem_session(config: &Config, profile: Option<&str>) -> crate::launch::SessionWindow {
+    let name = profile.or(config.default_profile.as_deref());
     let mut stem: String = name
         .unwrap_or("session")
         .chars()
@@ -2138,12 +2306,12 @@ pub fn persistent_session(
         stem = "session".into();
     }
     stem.push('-');
-    Some(crate::launch::SessionWindow {
+    crate::launch::SessionWindow {
         host: None,
         session: Some(stem),
         new: true,
         ..crate::launch::SessionWindow::default()
-    })
+    }
 }
 
 // ------------------------------------------------------------- askpass
@@ -2254,14 +2422,18 @@ pub fn session_request(o: &crabitty_ipc::OpenSessionWindow) -> WindowRequest {
     }
 }
 
-/// The session window a launch opens instead of a local one: its
-/// `--session` options (spec 8.3), else a persistent profile's session
-/// (spec 10.2) under `config`.
+/// The session window a launch opens instead of a local one, as
+/// [`window_birth`] decides for [`Birth::Launch`]: its `--session`
+/// options (spec 8.3), else a persistent profile's session (spec 10.2),
+/// else with `[sessiond] default_persistent` an `auto` session, unless
+/// `--config`, `-o` or `-e` was given.
+///
+/// A shell also calls this for a window it builds from a
+/// [`WindowRequest`] (its `session` carried in `launch.session`): the
+/// request was decided already, and a request without a session that is
+/// still decided again here is decided the same way.
 pub fn launch_session(launch: &LaunchOptions, config: &Config) -> Option<WindowRequest> {
-    let session = launch
-        .session
-        .clone()
-        .or_else(|| persistent_session(config, launch.profile.as_deref()))?;
+    let session = window_birth(config, &Birth::Launch(launch))?;
     Some(WindowRequest {
         profile: launch.profile.clone(),
         command: launch.command.clone(),

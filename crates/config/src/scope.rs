@@ -155,6 +155,7 @@ pub const SETTINGS: &[Setting] = &[
     s("session.reattach_banner", Live),
     s("session.host", Live),
     s("sessions.on_close", Live),
+    s("sessions.on_idle_close", Live),
     s("sessiond.size_policy", Live),
     s("sessiond.exit_when_idle", Live),
     s("sessiond.output_ring", NewSurface),

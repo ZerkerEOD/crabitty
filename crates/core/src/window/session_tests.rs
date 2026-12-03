@@ -49,6 +49,10 @@ pub(super) struct Script {
     pub(super) guest_of: Option<String>,
     /// The programs the window asked the daemon to disconnect.
     pub(super) kicks: Vec<u64>,
+    /// The tabs the window asked to leave the session (`BreakTab`).
+    pub(super) breaks: Vec<TabId>,
+    /// The link cannot ask for a tab to leave (an older daemon).
+    pub(super) no_break: bool,
 }
 
 #[derive(Clone, Default)]
@@ -138,6 +142,14 @@ impl SessionLink for FakeLink {
     fn control_kick(&self, control: u64) -> bool {
         self.with(|s| s.kicks.push(control));
         true
+    }
+    fn break_tab(&self, tab: TabId) -> bool {
+        self.with(|s| {
+            if !s.no_break {
+                s.breaks.push(tab);
+            }
+            !s.no_break
+        })
     }
 }
 
@@ -592,16 +604,20 @@ fn closing_the_window_detaches_without_a_question() {
     assert!(host2.closed && link2.with(|s| s.detached));
 }
 
+/// A tab of a session window now leaves as a session of its own
+/// (`auto_tests`); the only tab of a window does not move, as in an
+/// ordinary window.
 #[test]
-fn tab_moves_out_are_refused() {
-    let (mut w, mut host, _, _, _) = attached();
+fn the_only_tab_of_a_session_window_does_not_move_out() {
+    let (mut w, mut host, link, _, _) = attached();
     let e = w
         .perform(
             &mut host,
             &ActionRef::parse("move_tab_to_new_window").unwrap(),
         )
         .unwrap_err();
-    assert!(e.to_string().contains("session"), "{e}");
+    assert!(e.to_string().contains("the window has one tab"), "{e}");
+    assert!(link.with(|s| s.breaks.is_empty()));
 }
 
 #[test]
@@ -811,18 +827,24 @@ fn a_pane_gone_from_the_layout_is_dropped() {
 
 #[test]
 fn persistent_profiles_open_session_windows() {
+    use crate::instance::{Birth, window_birth};
+    let new_window = |c: &Config, profile| window_birth(c, &Birth::NewWindow { profile });
     let mut c = Config::default();
-    assert_eq!(crate::instance::persistent_session(&c, None), None);
+    assert_eq!(new_window(&c, None), None);
     let p = crabitty_config::model::Profile {
         persistent: true,
         ..Default::default()
     };
     c.profile.insert("dev box".into(), p);
-    let w = crate::instance::persistent_session(&c, Some("dev box")).unwrap();
-    assert!(w.new && w.host.is_none());
+    let w = new_window(&c, Some("dev box")).unwrap();
+    assert!(w.new && w.host.is_none() && !w.auto);
     assert_eq!(w.session.as_deref(), Some("dev-box-"));
     c.sessiond.default_persistent = true;
-    assert!(crate::instance::persistent_session(&c, None).is_some());
+    let w = new_window(&c, None).unwrap();
+    assert!(w.new && w.auto);
+    assert_eq!(w.session.as_deref(), Some("session-"));
+    // The person's profile wins over the default: not `auto`.
+    assert!(!new_window(&c, Some("dev box")).unwrap().auto);
 }
 
 #[test]

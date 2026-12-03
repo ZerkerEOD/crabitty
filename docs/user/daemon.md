@@ -52,8 +52,17 @@ stopping or restarting whatever started it (for example a program that is itself
 service) does not stop the service or the shells in it. A separate process (way 3) stays in
 the control group of whatever started it.
 
+A window of this computer gives the service its whole environment when it connects, and the
+panes it asks for (a new session, a new tab or split from the window) get that environment, as
+an ordinary window's shells do: the `PATH` additions, `EDITOR` and your desktop's own variables
+of the window's login come along. The service keeps its own socket variable, the session and
+pane variables and the toolkit variables named below, and never takes an ordinary window's
+`CRABITTY_WINDOW`. A service that runs as root takes no window's environment.
+
 A service started as a unit (ways 1 and 2) has the environment of your systemd user manager,
-not that of the window or command that started it, and its panes inherit that environment.
+not that of the window or command that started it. Panes that no window asked for (`crabitty
+new` from a terminal, a program that drives sessions, panes brought back after a restart)
+inherit that environment.
 Most desktops give the user manager `DISPLAY`, `WAYLAND_DISPLAY` and the session bus address at
 login. Where yours does not, programs in panes cannot open windows or reach the session bus;
 have your desktop's start-up run `systemctl --user import-environment DISPLAY WAYLAND_DISPLAY

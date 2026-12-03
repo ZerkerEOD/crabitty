@@ -265,7 +265,14 @@ impl Startup {
         waker: Arc<dyn Waker>,
     ) -> Result<Pane, CoreError> {
         let (profile, config, warning) = self.launch_config(launch);
-        let pc = crate::env::pane_command(&config, launch, injected);
+        let mut pc = crate::env::pane_command(&config, launch, injected);
+        // The first pane of an ordinary window carries the name the window
+        // is about to take.
+        #[cfg(feature = "desktop")]
+        if launch.session.is_none() {
+            let name = crate::window::next_window_name(profile.as_deref());
+            crate::env::add_window_env(&mut pc.command, &name);
+        }
         let program = PaneLaunch::program_name(&pc.command.program);
         let mut pane = Pane::spawn_local(self.options_for(&config, pc.command), waker)?;
         pane.set_launch(PaneLaunch {

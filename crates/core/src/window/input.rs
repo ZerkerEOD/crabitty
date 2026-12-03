@@ -129,6 +129,16 @@ impl TerminalWindow {
         if target != KeyTarget::Search && self.view_key(host, &ev) {
             return;
         }
+        // A window that holds after its session ended (`auto`): a key
+        // closes it, as in an ordinary window whose last shell exited.
+        if target == KeyTarget::Pane
+            && let Some(status) = self.session_held()
+        {
+            if ev.kind == KeyEventKind::Press {
+                host.close(status);
+            }
+            return;
+        }
         if target == KeyTarget::Pane
             && let Some(status) = self.state(id).exited
         {

@@ -1,0 +1,1357 @@
+//! Windows that are sessions only because new windows are kept running:
+//! the one decision for every way a window comes to be, the fallback to an
+//! ordinary window, the last shell's exit under each `shell.on_exit`, every
+//! case of `sessions.on_idle_close`, a tab that leaves its session, a
+//! window from a record as a session, and the record's new form. Against
+//! a scripted link and a host that records what it was asked.
+
+use std::sync::{Arc, Mutex};
+use std::time::Instant;
+
+use crabitty_config::model::{ConfirmClose, InstanceOpen, OnClose, OnExit, OnIdleClose};
+use crabitty_config::{ActionRef, Config};
+use crabitty_pty::WinSize;
+use crabitty_render::{Renderer, SurfaceSize};
+use crabitty_session_proto::intent::{Intent, Launch, SizePolicy};
+use crabitty_session_proto::layout::PaneFacts;
+use crabitty_text::{FontConfig, FontSystem, Hinting, Scale};
+
+use super::super::session_tests::{FakeLink, NoWake, TestHost, local_window, split_layout};
+use super::super::{QuitPlan, quit_plan};
+use super::*;
+use crate::instance::{Birth, Instance, OpenTarget, WindowRequest, window_birth};
+use crate::launch::SessionWindow;
+use crate::layout::PaneId;
+use crate::session::{
+    BrokenTab, ConnectionState, ControlMember, ControlTransport, LayoutView, Rights, Role,
+    RosterMember, RosterWho, SessionUpdate,
+};
+use crate::session_layout::{Effect, IntentCtx, SessionLayout};
+use crate::window_registry::{
+    Document, InstanceId, PaneRecord, SnapshotKind, WindowKind, WindowRecord, decode, encode,
+};
+use crate::{LaunchOptions, Pane};
+
+// ------------------------------------------------------------- helpers
+
+fn config() -> Config {
+    let mut c = Config::default();
+    c.window.padding = 0;
+    c.sessiond.default_persistent = true;
+    c
+}
+
+/// What an `auto` window was opened for: a shell in `/tmp`.
+fn auto_request() -> WindowRequest {
+    WindowRequest {
+        working_directory: Some("/tmp".into()),
+        session: Some(SessionWindow {
+            session: Some("session-".into()),
+            new: true,
+            auto: true,
+            ..SessionWindow::default()
+        }),
+        ..WindowRequest::default()
+    }
+}
+
+/// What a session the person asked for by name was opened for.
+fn named_request() -> WindowRequest {
+    WindowRequest {
+        session: Some(SessionWindow {
+            session: Some("work".into()),
+            ..SessionWindow::default()
+        }),
+        ..WindowRequest::default()
+    }
+}
+
+/// The requests the window's spawner was given.
+type Spawned = Arc<Mutex<Vec<crate::instance::PaneRequest>>>;
+
+/// A window on `link`, opened for `request`, whose spawner records what it
+/// was asked to start (and starts a blank pane).
+fn window_for(
+    c: Config,
+    link: &FakeLink,
+    request: &WindowRequest,
+) -> (TerminalWindow, TestHost, Spawned) {
+    let fc = FontConfig {
+        families: vec!["TestMono".into()],
+        size_pt: 12.0,
+        hinting: Hinting::None,
+        ..FontConfig::default()
+    };
+    let fonts = FontSystem::new(
+        &fc,
+        Scale(1.0),
+        Some(&crabitty_text::test_fonts::mono_record()),
+    )
+    .expect("test font loads");
+    let surface = SurfaceSize {
+        width: 1000,
+        height: 700,
+        scale: Scale(1.0),
+    };
+    let pane = TerminalWindow::session_placeholder(&c, "Connecting", Arc::new(NoWake));
+    let renderer = Renderer::new(fonts, crate::apply::render_options(&c), surface);
+    let mut w = TerminalWindow::new(c, pane, renderer);
+    w.disable_discovery();
+    let spawned: Spawned = Arc::default();
+    let seen = spawned.clone();
+    w.set_pane_spawner(Box::new(move |req| {
+        seen.lock().unwrap().push(req.clone());
+        Ok(blank())
+    }));
+    let mut host = TestHost::default();
+    w.attach_session_for(&mut host, Box::new(link.clone()), request);
+    (w, host, spawned)
+}
+
+fn blank() -> Pane {
+    TerminalWindow::session_placeholder(&Config::default(), "", Arc::new(NoWake))
+}
+
+/// What the daemon says of a pane: whether a program runs in it.
+fn fact(p: PaneId, running: Option<bool>) -> (PaneId, PaneFacts) {
+    (
+        p,
+        PaneFacts {
+            pane: crabitty_session_proto::ids::PaneId(p.0),
+            instance: crabitty_session_proto::ids::Instance(1),
+            profile: None,
+            program: "sh".into(),
+            integrated: false,
+            exited: None,
+            command_since_ms: None,
+            program_running: running,
+            monitor_activity: false,
+            monitor_silence_s: 0,
+        },
+    )
+}
+
+fn layout(
+    name: &str,
+    l: SessionLayout,
+    rev: u64,
+    facts: Vec<(PaneId, PaneFacts)>,
+) -> SessionUpdate {
+    SessionUpdate::Layout(Box::new(LayoutView {
+        name: name.into(),
+        layout: l,
+        rev,
+        facts,
+        daemon_now_ms: 0,
+        received: Instant::now(),
+    }))
+}
+
+fn me() -> RosterMember {
+    RosterMember {
+        client: 1,
+        me: true,
+        who: RosterWho::Owner,
+        label: "me".into(),
+        role: Role::ReadWrite,
+        focused: None,
+        typing: false,
+    }
+}
+
+fn program() -> ControlMember {
+    ControlMember {
+        control: 7,
+        label: "an agent".into(),
+        pid: Some(4007),
+        uid: Some(1000),
+        transport: ControlTransport::Local,
+        rights: Rights(Rights::READ_SCREEN),
+        token: None,
+        opened_ms: 1_764_165_900_000,
+        writes: 0,
+        last_write_ms: None,
+        who: None,
+    }
+}
+
+/// A window opened for `request` that shows the session "session-1" of
+/// two panes whose programs are as `running` says, with the first list of
+/// who is attached (only this window), in a shell that has the close
+/// question.
+fn shown(
+    c: Config,
+    request: &WindowRequest,
+    running: Option<bool>,
+) -> (TerminalWindow, TestHost, FakeLink) {
+    let link = FakeLink::default();
+    let (mut w, mut host, _) = window_for(c, &link, request);
+    let (l, a, b) = split_layout();
+    link.push(layout(
+        "session-1",
+        l,
+        1,
+        vec![fact(a, Some(false)), fact(b, running)],
+    ));
+    link.push(SessionUpdate::Size {
+        cols: 80,
+        rows: 24,
+        policy: SizePolicy::Smallest,
+    });
+    link.push(SessionUpdate::Roster(vec![me()]));
+    w.on_wake(&mut host, Instant::now());
+    host.close_dialog = true;
+    (w, host, link)
+}
+
+fn idle(c: Config) -> (TerminalWindow, TestHost, FakeLink) {
+    shown(c, &auto_request(), Some(false))
+}
+
+fn on_idle(policy: OnIdleClose) -> Config {
+    let mut c = config();
+    c.sessions.on_idle_close = policy;
+    c
+}
+
+/// The session was told to end.
+fn told_to_end(link: &FakeLink) -> bool {
+    link.intents().iter().any(|i| {
+        matches!(
+            i,
+            Intent::CloseTab {
+                confirmed: true,
+                ..
+            }
+        )
+    })
+}
+
+/// Closing let go of the session: the window closed, the session stays.
+fn let_go(w: &mut TerminalWindow, host: &mut TestHost, link: &FakeLink) {
+    assert!(w.close_requested(host), "the window closes at once");
+    assert!(host.asked.is_empty(), "no question");
+    assert!(link.detached() && !told_to_end(link), "the session stays");
+}
+
+// ---------------------------------------------------- one decision point
+
+#[test]
+fn with_the_default_off_only_a_persistent_profile_makes_a_session() {
+    let mut c = Config::default();
+    let launch = LaunchOptions::default();
+    for b in [
+        Birth::Launch(&launch),
+        Birth::Ipc {
+            profile: None,
+            command: false,
+        },
+        Birth::NewWindow { profile: None },
+        Birth::NewTabFromPlain { profile: None },
+        Birth::Restore { kept_text: false },
+        Birth::Layout,
+        Birth::TabMove { from_session: None },
+        Birth::Plugin {
+            profile: None,
+            command: false,
+        },
+    ] {
+        assert_eq!(window_birth(&c, &b), None, "{b:?}");
+    }
+    c.profile.insert(
+        "keep".into(),
+        crabitty_config::model::Profile {
+            persistent: true,
+            ..Default::default()
+        },
+    );
+    let keep = Some("keep");
+    for b in [
+        Birth::Ipc {
+            profile: keep,
+            command: true,
+        },
+        Birth::NewWindow { profile: keep },
+        Birth::NewTabFromPlain { profile: keep },
+        Birth::Plugin {
+            profile: keep,
+            command: false,
+        },
+    ] {
+        let w = window_birth(&c, &b).unwrap_or_else(|| panic!("{b:?}"));
+        assert!(w.new && !w.auto, "{b:?}");
+        assert_eq!(w.session.as_deref(), Some("keep-"), "{b:?}");
+    }
+}
+
+#[test]
+fn with_the_default_on_every_origin_decides_as_written() {
+    let c = config();
+    let auto = |b: Birth<'_>| window_birth(&c, &b).is_some_and(|w| w.auto && w.new);
+    let ordinary = |b: Birth<'_>| window_birth(&c, &b).is_none();
+    // The first window of a process.
+    assert!(auto(Birth::Launch(&LaunchOptions::default())));
+    // Start-up measurements and a process of its own are still sessions.
+    for l in [
+        LaunchOptions {
+            exit_after: Some(crate::launch::ExitAfter::FirstContent),
+            ..LaunchOptions::default()
+        },
+        LaunchOptions {
+            new_instance: true,
+            ..LaunchOptions::default()
+        },
+        LaunchOptions {
+            tab: true,
+            ..LaunchOptions::default()
+        },
+    ] {
+        assert!(auto(Birth::Launch(&l)), "{l:?}");
+    }
+    // `--config`, `-o` and a one-off command stay ordinary.
+    for l in [
+        LaunchOptions {
+            config: Some("/tmp/other.toml".into()),
+            ..LaunchOptions::default()
+        },
+        LaunchOptions {
+            overrides: vec!["font.size=14".into()],
+            ..LaunchOptions::default()
+        },
+        LaunchOptions {
+            command: vec!["htop".into()],
+            ..LaunchOptions::default()
+        },
+    ] {
+        assert!(ordinary(Birth::Launch(&l)), "{l:?}");
+    }
+    // `--session` is used as given: never `auto`.
+    let named = LaunchOptions {
+        session: Some(SessionWindow {
+            session: Some("work".into()),
+            ..SessionWindow::default()
+        }),
+        ..LaunchOptions::default()
+    };
+    let w = window_birth(&c, &Birth::Launch(&named)).unwrap();
+    assert!(!w.auto && !w.new);
+    assert_eq!(w.session.as_deref(), Some("work"));
+    // Another launch, a new window, a plugin's window.
+    assert!(auto(Birth::Ipc {
+        profile: None,
+        command: false
+    }));
+    assert!(ordinary(Birth::Ipc {
+        profile: None,
+        command: true
+    }));
+    assert!(auto(Birth::NewWindow { profile: None }));
+    assert!(auto(Birth::Plugin {
+        profile: None,
+        command: false
+    }));
+    assert!(ordinary(Birth::Plugin {
+        profile: None,
+        command: true
+    }));
+    // A new tab stays a tab.
+    assert!(ordinary(Birth::NewTabFromPlain { profile: None }));
+    // A restore, unless kept text would be lost; a layout file's window.
+    assert!(auto(Birth::Restore { kept_text: false }));
+    assert!(ordinary(Birth::Restore { kept_text: true }));
+    assert!(auto(Birth::Layout));
+    // A tab of an ordinary window keeps its programs here; a tab of a
+    // session window is a session, the window's own when that one was.
+    assert!(ordinary(Birth::TabMove { from_session: None }));
+    let t = window_birth(
+        &c,
+        &Birth::TabMove {
+            from_session: Some(true),
+        },
+    )
+    .unwrap();
+    assert!(t.auto && !t.new && t.session.is_none());
+    let t = window_birth(
+        &c,
+        &Birth::TabMove {
+            from_session: Some(false),
+        },
+    )
+    .unwrap();
+    assert!(!t.auto);
+    // The name: the profile (else `default_profile`, else "session") and
+    // a counter the connector leaves to the service.
+    let w = window_birth(
+        &c,
+        &Birth::NewWindow {
+            profile: Some("dev box"),
+        },
+    )
+    .unwrap();
+    assert_eq!(w.session.as_deref(), Some("dev-box-"));
+}
+
+#[test]
+fn a_launch_decides_through_the_same_point() {
+    let c = config();
+    let r = crate::instance::launch_session(&LaunchOptions::default(), &c).unwrap();
+    assert!(r.session.unwrap().auto);
+    let one_off = LaunchOptions {
+        command: vec!["htop".into()],
+        ..LaunchOptions::default()
+    };
+    assert_eq!(crate::instance::launch_session(&one_off, &c), None);
+    // A window the shell builds from a request already decided keeps what
+    // was decided: `auto` stays.
+    let decided = LaunchOptions {
+        session: auto_request().session,
+        ..LaunchOptions::default()
+    };
+    let r = crate::instance::launch_session(&decided, &c).unwrap();
+    assert!(r.session.unwrap().auto);
+    assert_eq!(
+        crate::instance::launch_session(&LaunchOptions::default(), &Config::default()),
+        None
+    );
+}
+
+#[test]
+fn instance_open_tab_still_opens_a_tab_with_the_default_on() {
+    let mut c = config();
+    c.instance.open = InstanceOpen::Tab;
+    let mut i = Instance::new();
+    // With no window, the tab is a window, and it is a session.
+    let open = crabitty_ipc::OpenWindow::default();
+    match i.check_open(&open, &c).unwrap() {
+        OpenTarget::NewWindow(r) => assert!(r.session.unwrap().auto),
+        t => panic!("{t:?}"),
+    }
+    let id = i.add_window();
+    match i.check_open(&open, &c).unwrap() {
+        OpenTarget::Tab(w, r) => {
+            assert_eq!(w, id);
+            assert!(r.session.is_none() && r.as_tab);
+        }
+        t => panic!("{t:?}"),
+    }
+    // A window asked for is a session window; a one-off command is not.
+    let window = crabitty_ipc::OpenWindow {
+        as_tab: Some(false),
+        ..crabitty_ipc::OpenWindow::default()
+    };
+    match i.check_open(&window, &c).unwrap() {
+        OpenTarget::NewWindow(r) => assert!(r.session.unwrap().auto),
+        t => panic!("{t:?}"),
+    }
+    let command = crabitty_ipc::OpenWindow {
+        as_tab: Some(false),
+        command: vec!["htop".into()],
+        ..crabitty_ipc::OpenWindow::default()
+    };
+    match i.check_open(&command, &c).unwrap() {
+        OpenTarget::NewWindow(r) => assert!(r.session.is_none()),
+        t => panic!("{t:?}"),
+    }
+}
+
+#[test]
+fn a_new_tab_of_an_ordinary_window_is_a_tab_with_the_default_on() {
+    let mut w = local_window(config());
+    w.set_pane_spawner(Box::new(|_| Ok(blank())));
+    let mut host = TestHost::default();
+    w.perform(&mut host, &ActionRef::parse("new_tab").unwrap())
+        .unwrap();
+    assert_eq!(w.tabs().len(), 2, "a tab of this window");
+    assert!(host.windows.is_empty(), "no window asked for");
+    // `new_window` asks for a session window.
+    w.perform(&mut host, &ActionRef::parse("new_window").unwrap())
+        .unwrap();
+    let r = host.windows.pop().expect("a window");
+    assert!(r.session.unwrap().auto);
+}
+
+// ------------------------------------------------------ never a dead window
+
+#[test]
+fn an_auto_window_whose_session_cannot_be_made_becomes_ordinary() {
+    let link = FakeLink::default();
+    let (mut w, mut host, spawned) = window_for(config(), &link, &auto_request());
+    let first = w.focused_pane();
+    assert!(w.is_session() && w.session_auto());
+    link.push(SessionUpdate::Connection(ConnectionState::Closed(
+        "the background session service did not start".into(),
+    )));
+    w.on_wake(&mut host, Instant::now());
+    assert!(!w.is_session(), "an ordinary window");
+    assert!(link.detached(), "the link is let go");
+    assert!(!host.closed, "the window stays");
+    // Its first shell runs, where the request asked.
+    let s = spawned.lock().unwrap();
+    assert_eq!(s.len(), 1);
+    assert_eq!(
+        s[0].working_directory.as_deref(),
+        Some(std::path::Path::new("/tmp"))
+    );
+    assert!(s[0].command.is_empty());
+    assert_eq!(w.pane_ids(), vec![first]);
+    // One notice: why, and that it is not kept.
+    let banner = w.banner().expect("a notice").to_owned();
+    assert_eq!(
+        banner,
+        fell_back_text("the background session service did not start")
+    );
+    assert!(banner.contains("ordinary window"), "{banner}");
+}
+
+#[test]
+fn a_service_that_is_too_old_also_gives_an_ordinary_window() {
+    let link = FakeLink::default();
+    let (mut w, mut host, spawned) = window_for(config(), &link, &auto_request());
+    link.push(SessionUpdate::Connection(ConnectionState::Closed(
+        older_service_text().into(),
+    )));
+    w.on_wake(&mut host, Instant::now());
+    assert!(!w.is_session());
+    assert_eq!(spawned.lock().unwrap().len(), 1);
+}
+
+/// The sentence of an older service (the client crate's, spelled here: the
+/// core does not depend on it).
+fn older_service_text() -> &'static str {
+    "the background session service is older and cannot take a window's environment or layout"
+}
+
+#[test]
+fn a_session_asked_for_by_name_keeps_its_banner() {
+    let link = FakeLink::default();
+    let (mut w, mut host, spawned) = window_for(config(), &link, &named_request());
+    assert!(!w.session_auto());
+    assert_eq!(w.session_kept(), Some(Kept::AskedFor));
+    link.push(SessionUpdate::Connection(ConnectionState::Closed(
+        "no such session".into(),
+    )));
+    w.on_wake(&mut host, Instant::now());
+    assert!(w.is_session(), "it does not become something else");
+    assert!(spawned.lock().unwrap().is_empty());
+    assert_eq!(w.banner(), Some("Disconnected: no such session"));
+}
+
+#[test]
+fn an_auto_session_that_was_made_does_not_fall_back_when_its_link_ends() {
+    let (mut w, mut host, link) = idle(config());
+    link.push(SessionUpdate::Connection(ConnectionState::Closed(
+        "the background session service stopped".into(),
+    )));
+    w.on_wake(&mut host, Instant::now());
+    assert!(w.is_session());
+    assert!(!w.fall_back_to_plain(&mut host));
+}
+
+#[test]
+fn a_restored_window_falls_back_to_the_window_its_record_describes() {
+    let (w, _, _) = blank_session_window();
+    let record = default_session_record();
+    let session = w.layout_session_of(&record).expect("a layout session");
+    assert_eq!(session.name.as_deref(), Some("session-3"));
+    assert!(session.free_name);
+    assert_eq!(session.launches.len(), 1);
+    assert_eq!(session.launches[0].cwd.as_deref(), Some("/"));
+    assert_eq!(
+        session.launches[0].argv, None,
+        "never a command from a record"
+    );
+    // No connector in these tests: the session cannot be made, and the
+    // window becomes the plain window of the record.
+    let (mut w, mut host, spawned) = blank_session_window();
+    w.open_layout_session(&mut host, session, true, Some(&record));
+    assert!(w.is_session() && w.session_auto());
+    w.on_wake(&mut host, Instant::now());
+    assert!(!w.is_session(), "an ordinary window");
+    let s = spawned.lock().unwrap();
+    assert_eq!(s.len(), 1, "its one pane");
+    assert_eq!(
+        s[0].working_directory.as_deref(),
+        Some(std::path::Path::new("/"))
+    );
+    assert!(
+        w.banner()
+            .is_some_and(|b| b.contains("not available in this build")),
+        "{:?}",
+        w.banner()
+    );
+    // A layout session the person asked for keeps its banner.
+    let (mut w, mut host, spawned) = blank_session_window();
+    let session = w.layout_session_of(&record).unwrap();
+    w.open_layout_session(&mut host, session, false, None);
+    w.on_wake(&mut host, Instant::now());
+    assert!(w.is_session() && spawned.lock().unwrap().is_empty());
+}
+
+/// A window built around a placeholder pane, with a recording spawner and
+/// no session yet (what a shell builds before a restore).
+fn blank_session_window() -> (TerminalWindow, TestHost, Spawned) {
+    let c = config();
+    let fc = FontConfig {
+        families: vec!["TestMono".into()],
+        size_pt: 12.0,
+        hinting: Hinting::None,
+        ..FontConfig::default()
+    };
+    let fonts = FontSystem::new(
+        &fc,
+        Scale(1.0),
+        Some(&crabitty_text::test_fonts::mono_record()),
+    )
+    .unwrap();
+    let surface = SurfaceSize {
+        width: 1000,
+        height: 700,
+        scale: Scale(1.0),
+    };
+    let pane = TerminalWindow::session_placeholder(&c, "", Arc::new(NoWake));
+    let renderer = Renderer::new(fonts, crate::apply::render_options(&c), surface);
+    let mut w = TerminalWindow::new(c, pane, renderer);
+    w.disable_discovery();
+    let spawned: Spawned = Arc::default();
+    let seen = spawned.clone();
+    w.set_pane_spawner(Box::new(move |req| {
+        seen.lock().unwrap().push(req.clone());
+        Ok(blank())
+    }));
+    (w, TestHost::default(), spawned)
+}
+
+/// The record of a window that was the session "session-3" only because
+/// new windows were kept running: one tab of one pane.
+fn default_session_record() -> WindowRecord {
+    let mut layout = crate::session::one_pane_layout(80, 24, None);
+    layout.name = "default-1".into();
+    // A record holds no passing state of a tab.
+    for t in &mut layout.tabs {
+        t.history.clear();
+    }
+    WindowRecord::new(
+        WindowKind::DefaultSession {
+            session: "session-3".into(),
+            name: "default-1".into(),
+            layout,
+            panes: vec![PaneRecord {
+                pane: 1,
+                profile: None,
+                folder: Some("/".into()),
+                custom_program: false,
+            }],
+        },
+        80,
+        24,
+    )
+}
+
+// ------------------------------------------------------ the last shell
+
+fn ended_with(
+    on_exit: OnExit,
+    code: Option<i32>,
+    request: &WindowRequest,
+) -> (TerminalWindow, TestHost) {
+    let mut c = config();
+    c.shell.on_exit = on_exit;
+    let (mut w, mut host, link) = shown(c, request, Some(false));
+    link.push(SessionUpdate::Ended { code });
+    w.on_wake(&mut host, Instant::now());
+    (w, host)
+}
+
+#[test]
+fn the_last_shell_exiting_closes_an_auto_window_under_close() {
+    for code in [Some(0), Some(1), None] {
+        let (w, host) = ended_with(OnExit::Close, code, &auto_request());
+        assert!(host.closed, "{code:?}");
+        assert_eq!(w.session_held(), None);
+    }
+}
+
+#[test]
+fn the_last_shell_exiting_holds_an_auto_window_under_hold() {
+    let (w, host) = ended_with(OnExit::Hold, Some(0), &auto_request());
+    assert!(!host.closed);
+    assert_eq!(
+        w.session_held(),
+        Some(Some(crabitty_pty::ExitStatus {
+            code: Some(0),
+            signal: None
+        }))
+    );
+    // The exit shows on the pane, not "The session ended".
+    assert_eq!(
+        w.banner(),
+        Some("The program exited with code 0. Press a key to close.")
+    );
+    let focused = w.focused_pane();
+    assert_eq!(
+        w.panes[&focused].exit_banner.as_deref(),
+        Some("The program exited with code 0. Press a key to close.")
+    );
+}
+
+#[test]
+fn hold_on_error_closes_only_on_code_zero() {
+    let (_, host) = ended_with(OnExit::HoldOnError, Some(0), &auto_request());
+    assert!(host.closed);
+    for code in [Some(2), None] {
+        let (w, host) = ended_with(OnExit::HoldOnError, code, &auto_request());
+        assert!(!host.closed, "{code:?}");
+        assert!(w.session_held().is_some(), "{code:?}");
+    }
+}
+
+#[test]
+fn a_session_asked_for_keeps_the_session_ended_message() {
+    let (w, host) = ended_with(OnExit::Close, Some(0), &named_request());
+    assert!(!host.closed);
+    assert_eq!(w.session_held(), None);
+    assert_eq!(
+        w.banner(),
+        Some("The session ended (exit code 0). Close the window.")
+    );
+}
+
+// ------------------------------------------------------ closing while idle
+
+#[test]
+fn end_ends_an_idle_auto_session_without_a_question() {
+    let (mut w, mut host, link) = idle(on_idle(OnIdleClose::End));
+    assert!(w.session_auto());
+    assert!(
+        !w.close_requested(&mut host),
+        "it closes once the session ended"
+    );
+    assert!(host.asked.is_empty());
+    assert!(told_to_end(&link));
+    link.push(SessionUpdate::Ended { code: Some(0) });
+    w.on_wake(&mut host, Instant::now());
+    assert!(host.closed);
+    // It is the default.
+    assert_eq!(Config::default().sessions.on_idle_close, OnIdleClose::End);
+}
+
+#[test]
+fn keep_lets_go_of_an_idle_auto_session() {
+    let (mut w, mut host, link) = idle(on_idle(OnIdleClose::Keep));
+    let_go(&mut w, &mut host, &link);
+}
+
+#[test]
+fn ask_asks_the_question_of_a_busy_window_with_its_two_answers() {
+    let (mut w, mut host, link) = idle(on_idle(OnIdleClose::Ask));
+    assert!(!w.close_requested(&mut host));
+    let (_, p) = host.asked.last().expect("a question");
+    assert_eq!(p.detach, "Detach");
+    assert_eq!(p.close, "Close");
+    assert!(!told_to_end(&link) && !link.detached());
+}
+
+#[test]
+fn a_session_attached_to_by_name_is_never_ended_this_way() {
+    let (mut w, mut host, link) = shown(on_idle(OnIdleClose::End), &named_request(), Some(false));
+    assert_eq!(w.session_kept(), Some(Kept::AskedFor));
+    let_go(&mut w, &mut host, &link);
+}
+
+#[test]
+fn a_renamed_session_is_never_ended_this_way() {
+    let (mut w, mut host, link) = idle(on_idle(OnIdleClose::End));
+    let (l, a, b) = split_layout();
+    link.push(layout(
+        "mine",
+        l,
+        2,
+        vec![fact(a, Some(false)), fact(b, Some(false))],
+    ));
+    w.on_wake(&mut host, Instant::now());
+    assert_eq!(w.session_kept(), Some(Kept::Renamed));
+    let_go(&mut w, &mut host, &link);
+}
+
+#[test]
+fn a_session_detached_by_hand_is_recorded_as_the_persons() {
+    let (mut w, mut host, link) = idle(on_idle(OnIdleClose::End));
+    w.perform(&mut host, &ActionRef::parse("session_detach").unwrap())
+        .unwrap();
+    assert_eq!(w.session_kept(), Some(Kept::Detached));
+    assert!(host.closed && link.detached() && !told_to_end(&link));
+    // The Detach answer of the question is the person's too.
+    let (mut w, mut host, _) = idle(on_idle(OnIdleClose::Ask));
+    w.close_requested(&mut host);
+    let id = host.asked.last().unwrap().0;
+    w.answer_close(
+        &mut host,
+        id,
+        crate::CloseAnswer {
+            choice: crate::CloseChoice::Detach,
+            remember: false,
+            name: None,
+        },
+    );
+    assert_eq!(w.session_kept(), Some(Kept::Detached));
+}
+
+#[test]
+fn a_session_another_client_is_attached_to_is_only_let_go() {
+    let (mut w, mut host, link) = idle(on_idle(OnIdleClose::End));
+    let other = RosterMember {
+        client: 2,
+        me: false,
+        label: "phone".into(),
+        who: RosterWho::Device,
+        ..me()
+    };
+    link.push(SessionUpdate::Roster(vec![me(), other]));
+    w.on_wake(&mut host, Instant::now());
+    let_go(&mut w, &mut host, &link);
+}
+
+#[test]
+fn a_session_a_program_controls_is_only_let_go() {
+    let (mut w, mut host, link) = idle(on_idle(OnIdleClose::End));
+    link.push(SessionUpdate::Controls(vec![program()]));
+    w.on_wake(&mut host, Instant::now());
+    let_go(&mut w, &mut host, &link);
+}
+
+#[test]
+fn before_the_first_list_of_who_is_attached_nothing_is_ended() {
+    let link = FakeLink::default();
+    let (mut w, mut host, _) = window_for(on_idle(OnIdleClose::End), &link, &auto_request());
+    let (l, a, b) = split_layout();
+    link.push(layout(
+        "session-1",
+        l,
+        1,
+        vec![fact(a, Some(false)), fact(b, Some(false))],
+    ));
+    w.on_wake(&mut host, Instant::now());
+    host.close_dialog = true;
+    let_go(&mut w, &mut host, &link);
+}
+
+#[test]
+fn when_something_runs_on_close_decides_as_before() {
+    // `ask`: the question.
+    let (mut w, mut host, link) = shown(on_idle(OnIdleClose::End), &auto_request(), Some(true));
+    assert!(!w.close_requested(&mut host));
+    assert_eq!(host.asked.len(), 1);
+    assert!(!told_to_end(&link));
+    // `detach`: let go, whatever on_idle_close says.
+    let mut c = on_idle(OnIdleClose::End);
+    c.sessions.on_close = OnClose::Detach;
+    let (mut w, mut host, link) = shown(c, &auto_request(), Some(true));
+    let_go(&mut w, &mut host, &link);
+    // `close`: ended.
+    let mut c = on_idle(OnIdleClose::Keep);
+    c.sessions.on_close = OnClose::Close;
+    let (mut w, mut host, link) = shown(c, &auto_request(), Some(true));
+    assert!(!w.close_requested(&mut host));
+    assert!(told_to_end(&link));
+}
+
+#[test]
+fn when_it_is_not_known_whether_something_runs_on_close_decides_as_before() {
+    let (mut w, mut host, link) = shown(on_idle(OnIdleClose::End), &auto_request(), None);
+    assert!(!w.close_requested(&mut host));
+    assert_eq!(host.asked.len(), 1, "asked, as before");
+    assert!(!told_to_end(&link));
+}
+
+#[test]
+fn confirm_close_always_still_asks_in_an_idle_auto_window() {
+    let mut c = on_idle(OnIdleClose::End);
+    c.tabs.confirm_close = ConfirmClose::Always;
+    let (mut w, mut host, link) = idle(c);
+    assert!(!w.close_requested(&mut host));
+    assert_eq!(host.asked.len(), 1);
+    assert!(!told_to_end(&link));
+}
+
+#[test]
+fn quitting_names_an_idle_auto_window_as_one_where_nothing_runs() {
+    let (w, _, _) = idle(on_idle(OnIdleClose::End));
+    let (busy, _, _) = shown(on_idle(OnIdleClose::End), &auto_request(), Some(true));
+    let plan = quit_plan(&[w.close_state(), busy.close_state()]);
+    let QuitPlan::Ask(p) = plan else {
+        panic!("{plan:?}")
+    };
+    assert!(
+        p.detail
+            .ends_with(" Nothing runs in the other window: it closes."),
+        "{}",
+        p.detail
+    );
+    // Alone, nothing is asked.
+    let (w, _, _) = idle(on_idle(OnIdleClose::End));
+    assert_eq!(quit_plan(&[w.close_state()]), QuitPlan::Close);
+}
+
+// ------------------------------------------------------ a tab leaves
+
+/// A window showing a session of two tabs.
+fn two_tabs(request: &WindowRequest) -> (TerminalWindow, TestHost, FakeLink) {
+    let link = FakeLink::default();
+    let (mut w, mut host, _) = window_for(config(), &link, request);
+    let (mut l, _) = SessionLayout::start(
+        Launch {
+            profile: None,
+            cwd: None,
+            argv: None,
+        },
+        80,
+        24,
+    );
+    let running = |_: PaneId| None;
+    let jobs = |_: PaneId| None;
+    let ctx = IntentCtx {
+        cols: 80,
+        rows: 24,
+        now_ms: 0,
+        program_running: &running,
+        jobs: &jobs,
+    };
+    let fx = l
+        .apply(
+            &Intent::NewTab(Launch {
+                profile: None,
+                cwd: None,
+                argv: None,
+            }),
+            &ctx,
+        )
+        .expect("a tab");
+    assert!(fx.iter().any(|e| matches!(e, Effect::Spawn { .. })));
+    link.push(layout("session-1", l, 1, Vec::new()));
+    w.on_wake(&mut host, Instant::now());
+    assert_eq!(w.tabs().len(), 2);
+    (w, host, link)
+}
+
+#[test]
+fn a_tab_of_a_session_window_leaves_for_a_new_window_of_its_own_session() {
+    let (mut w, mut host, link) = two_tabs(&auto_request());
+    let tab = w.active_tab();
+    w.perform(
+        &mut host,
+        &ActionRef::parse("move_tab_to_new_window").unwrap(),
+    )
+    .unwrap();
+    assert_eq!(link.with(|s| s.breaks.clone()), vec![tab]);
+    assert!(host.windows.is_empty(), "not before the service answers");
+    link.push(SessionUpdate::TabBroken {
+        tab,
+        result: Ok(BrokenTab {
+            session: crabitty_session_proto::ids::SessionId(42),
+            name: "session-4".into(),
+        }),
+    });
+    w.on_wake(&mut host, Instant::now());
+    let r = host.windows.pop().expect("a new window");
+    let s = r.session.expect("a session window");
+    assert_eq!(s.session.as_deref(), Some("$42"));
+    assert!(!s.new && s.auto && s.host.is_none());
+    // From a session the person asked for, the new one is not `auto`.
+    let (mut w, mut host, link) = two_tabs(&named_request());
+    let tab = w.active_tab();
+    w.perform(
+        &mut host,
+        &ActionRef::parse("move_tab_to_new_window").unwrap(),
+    )
+    .unwrap();
+    link.push(SessionUpdate::TabBroken {
+        tab,
+        result: Ok(BrokenTab {
+            session: crabitty_session_proto::ids::SessionId(43),
+            name: "x".into(),
+        }),
+    });
+    w.on_wake(&mut host, Instant::now());
+    assert!(!host.windows.pop().unwrap().session.unwrap().auto);
+}
+
+#[test]
+fn a_tab_that_cannot_leave_says_why() {
+    // The service refuses.
+    let (mut w, mut host, link) = two_tabs(&auto_request());
+    let tab = w.active_tab();
+    w.perform(
+        &mut host,
+        &ActionRef::parse("move_tab_to_new_window").unwrap(),
+    )
+    .unwrap();
+    link.push(SessionUpdate::TabBroken {
+        tab,
+        result: Err("the session has reached its limit.".into()),
+    });
+    w.on_wake(&mut host, Instant::now());
+    assert!(host.windows.is_empty());
+    assert_eq!(
+        w.banner(),
+        Some("The tab could not move to a new window: the session has reached its limit.")
+    );
+    // A link that cannot ask (an older service): today's sentence.
+    let (mut w, mut host, link) = two_tabs(&auto_request());
+    link.with(|s| s.no_break = true);
+    let tab = w.active_tab();
+    assert_eq!(
+        w.move_tab_out_of_session(&mut host, tab),
+        Err(crate::action::ActionError::Unavailable(
+            SESSION_TAB_MOVE_REFUSED
+        ))
+    );
+    // One tab: nothing leaves.
+    let (mut w, mut host, link) = idle(config());
+    let tab = w.active_tab();
+    assert_eq!(
+        w.move_tab_out_of_session(&mut host, tab),
+        Err(crate::action::ActionError::Unavailable(
+            "the window has one tab"
+        ))
+    );
+    assert!(link.with(|s| s.breaks.is_empty()));
+}
+
+// ------------------------------------------------------ records
+
+#[test]
+fn an_auto_window_is_recorded_as_one_and_a_named_one_as_a_session() {
+    let (w, _, _) = idle(config());
+    match w.registry_snapshot().kind {
+        SnapshotKind::DefaultSession { session, name, .. } => {
+            assert_eq!(session, "session-1");
+            assert_eq!(name, w.window_name());
+        }
+        k => panic!("{k:?}"),
+    }
+    let (w, _, _) = shown(config(), &named_request(), Some(false));
+    assert!(matches!(
+        w.registry_snapshot().kind,
+        SnapshotKind::Session { .. }
+    ));
+}
+
+/// The record's enum keeps the place of every older variant: a record
+/// written before the new one reads as it did.
+#[test]
+fn the_new_record_variant_is_the_last_and_older_ones_keep_their_bytes() {
+    let tag = |k: WindowKind| postcard::to_allocvec(&k).unwrap()[0];
+    let record = default_session_record();
+    let WindowKind::DefaultSession { layout, panes, .. } = record.kind.clone() else {
+        unreachable!()
+    };
+    assert_eq!(
+        tag(WindowKind::Plain {
+            name: "default-1".into(),
+            layout: layout.clone(),
+            panes: panes.clone(),
+        }),
+        0
+    );
+    assert_eq!(
+        tag(WindowKind::Session {
+            name: "w".into(),
+            read_only: false,
+            independent: false,
+        }),
+        1
+    );
+    assert_eq!(
+        tag(WindowKind::Remote {
+            host: "h".into(),
+            name: "w".into(),
+        }),
+        2
+    );
+    assert_eq!(tag(WindowKind::Tmux { name: "w".into() }), 3);
+    assert_eq!(tag(record.kind.clone()), 4);
+    // A whole document with every kind round-trips; the format version
+    // stays.
+    let mut doc = Document {
+        instance: InstanceId([7; 16]),
+        written_ms: 1,
+        adopted: Vec::new(),
+        attempts: 0,
+        windows: vec![
+            WindowRecord::new(
+                WindowKind::Plain {
+                    name: "default-1".into(),
+                    layout,
+                    panes,
+                },
+                80,
+                24,
+            ),
+            record.clone(),
+        ],
+        quit: false,
+    };
+    if let WindowKind::DefaultSession { name, layout, .. } = &mut doc.windows[1].kind {
+        "default-2".clone_into(name);
+        "default-2".clone_into(&mut layout.name);
+    }
+    let bytes = encode(&doc).expect("encodes");
+    assert_eq!(decode(&bytes), Ok(doc.clone()));
+    assert_eq!(
+        &bytes[8..12],
+        &crate::window_registry::VERSION.to_le_bytes()
+    );
+    assert_eq!(crate::window_registry::VERSION, 3);
+    // A session name outside the rule is refused.
+    if let WindowKind::DefaultSession { session, .. } = &mut doc.windows[1].kind {
+        "bad name".clone_into(session);
+    }
+    assert!(encode(&doc).is_err());
+}
+
+#[test]
+fn a_restore_attaches_to_a_living_session_and_builds_the_window_when_it_is_gone() {
+    use crate::window_restore::{Plan, Run, Step};
+    let plan = Plan {
+        windows: vec![default_session_record()],
+        found: 1,
+        ..Plan::default()
+    };
+    let info = |name: &str| crate::session::SessionInfo {
+        id: crabitty_session_proto::ids::SessionId(1),
+        name: name.into(),
+        tabs: 1,
+        panes: 1,
+        cols: 80,
+        rows: 24,
+        policy: SizePolicy::default(),
+        clients: 0,
+        created_ms: 0,
+        last_attached_ms: None,
+        dormant: false,
+        tmux: false,
+        last_active_ms: None,
+        running: false,
+    };
+    let mut run = Run::new(plan.clone(), crabitty_config::model::Resurrect::default());
+    assert!(matches!(run.step(), Step::ListSessions));
+    run.sessions_listed(Ok(vec![info("session-3")]));
+    match run.step() {
+        Step::Session { name, .. } => assert_eq!(name, "session-3"),
+        s => panic!("{s:?}"),
+    }
+    let mut run = Run::new(plan.clone(), crabitty_config::model::Resurrect::default());
+    assert!(matches!(run.step(), Step::ListSessions));
+    run.sessions_listed(Ok(vec![info("other")]));
+    assert!(matches!(run.step(), Step::Plain(_)));
+    let mut run = Run::new(plan, crabitty_config::model::Resurrect::default());
+    assert!(matches!(run.step(), Step::ListSessions));
+    run.sessions_listed(Err("not running".into()));
+    assert!(matches!(run.step(), Step::Plain(_)));
+}
+
+#[test]
+fn a_default_session_record_rebuilds_as_a_plain_window_when_asked() {
+    let (mut w, mut host, spawned) = blank_session_window();
+    assert!(w.restore_plain(&mut host, &default_session_record()));
+    assert_eq!(spawned.lock().unwrap().len(), 1);
+    assert!(!w.is_session());
+}
+
+#[test]
+fn one_pane_layout_is_a_valid_document() {
+    let d = crate::session::one_pane_layout(0, 9999, Some("work".into()));
+    assert_eq!((d.cols, d.rows), (1, 4096));
+    d.validate(&crabitty_session_proto::Limits::default())
+        .expect("valid");
+    assert_eq!(d.panes[0].profile.as_deref(), Some("work"));
+}
+
+#[test]
+fn a_fresh_window_size_is_used_for_the_fallback_pane() {
+    let link = FakeLink::default();
+    let (mut w, mut host, spawned) = window_for(config(), &link, &auto_request());
+    link.push(SessionUpdate::Connection(ConnectionState::Closed(
+        "x".into(),
+    )));
+    w.on_wake(&mut host, Instant::now());
+    let s = spawned.lock().unwrap();
+    let WinSize { cols, rows, .. } = s[0].size;
+    assert!(cols > 1 && rows > 1, "{cols}x{rows}");
+}
+
+// ------------------------------------------------ a restore of its own
+
+/// What a restored window asks for to attach to its own living session.
+fn own_request() -> WindowRequest {
+    let session = window_birth(
+        &Config::default(),
+        &Birth::RestoreOwn {
+            session: "session-3",
+        },
+    );
+    WindowRequest {
+        session,
+        ..WindowRequest::default()
+    }
+}
+
+#[test]
+fn a_restored_window_attaches_to_its_own_session_as_its_own() {
+    // Whatever the default says now: the record says it was the window's.
+    let w = own_request().session.unwrap();
+    assert!(w.auto && !w.new);
+    assert_eq!(w.session.as_deref(), Some("session-3"));
+    // The restore says which step that is.
+    use crate::window_restore::{Plan, Run};
+    let plan = Plan {
+        windows: vec![default_session_record()],
+        found: 1,
+        ..Plan::default()
+    };
+    let mut run = Run::new(plan, crabitty_config::model::Resurrect::default());
+    run.step();
+    run.sessions_listed(Ok(vec![session_info("session-3")]));
+    let step = run.step();
+    assert!(step.own_session(), "{step:?}");
+    // A window that showed a session by name is not its own.
+    let named = WindowRecord::new(
+        WindowKind::Session {
+            name: "work".into(),
+            read_only: false,
+            independent: false,
+        },
+        80,
+        24,
+    );
+    let plan = Plan {
+        windows: vec![named],
+        found: 1,
+        ..Plan::default()
+    };
+    let mut run = Run::new(plan, crabitty_config::model::Resurrect::default());
+    run.step();
+    run.sessions_listed(Ok(vec![session_info("work")]));
+    let step = run.step();
+    assert!(!step.own_session(), "{step:?}");
+}
+
+#[test]
+fn closing_a_restored_window_of_its_own_session_while_idle_ends_it() {
+    let mut c = on_idle(OnIdleClose::End);
+    c.sessiond.default_persistent = false;
+    let (mut w, mut host, link) = shown(c, &own_request(), Some(false));
+    assert!(w.session_auto());
+    assert!(!w.close_requested(&mut host));
+    assert!(told_to_end(&link));
+}
+
+#[test]
+fn a_restored_window_whose_own_session_cannot_be_reached_becomes_its_record() {
+    // No connector in these tests: the attach fails before any layout.
+    let (mut w, mut host, spawned) = blank_session_window();
+    w.open_restored_session(&mut host, &own_request(), &default_session_record());
+    assert!(w.is_session() && w.session_auto());
+    w.on_wake(&mut host, Instant::now());
+    assert!(!w.is_session(), "the plain window of its record");
+    let s = spawned.lock().unwrap();
+    assert_eq!(s.len(), 1);
+    assert_eq!(
+        s[0].working_directory.as_deref(),
+        Some(std::path::Path::new("/"))
+    );
+    assert!(w.banner().is_some_and(|b| b.contains("ordinary window")));
+}
+
+#[test]
+fn a_tab_moved_out_whose_session_cannot_be_reached_keeps_its_banner() {
+    // What `tab_broken` asks for: the session exists, its programs run.
+    let mut session = window_birth(
+        &config(),
+        &Birth::TabMove {
+            from_session: Some(true),
+        },
+    )
+    .unwrap();
+    session.session = Some("$42".into());
+    session.new = false;
+    let request = WindowRequest {
+        session: Some(session),
+        ..WindowRequest::default()
+    };
+    let link = FakeLink::default();
+    let (mut w, mut host, spawned) = window_for(config(), &link, &request);
+    assert!(w.session_auto());
+    link.push(SessionUpdate::Connection(ConnectionState::Closed(
+        "the background session service stopped".into(),
+    )));
+    w.on_wake(&mut host, Instant::now());
+    assert!(w.is_session(), "it stays the session's window");
+    assert!(spawned.lock().unwrap().is_empty(), "no shell started");
+    assert!(
+        !link.detached() && !told_to_end(&link),
+        "the session is untouched"
+    );
+    assert_eq!(
+        w.banner(),
+        Some("Disconnected: the background session service stopped")
+    );
+}
+
+fn session_info(name: &str) -> crate::session::SessionInfo {
+    crate::session::SessionInfo {
+        id: crabitty_session_proto::ids::SessionId(1),
+        name: name.into(),
+        tabs: 1,
+        panes: 1,
+        cols: 80,
+        rows: 24,
+        policy: SizePolicy::default(),
+        clients: 0,
+        created_ms: 0,
+        last_attached_ms: None,
+        dormant: false,
+        tmux: false,
+        last_active_ms: None,
+        running: false,
+    }
+}
+
+// ------------------------------------------------ folders in the record
+
+/// The folder an `auto` window records for its focused pane, whose mirror
+/// was fed `feed`.
+fn recorded_folder(feed: &str) -> Option<String> {
+    let (mut w, mut host, link) = idle(config());
+    let p = w.focused_pane();
+    let mirror = TerminalWindow::session_placeholder(&Config::default(), feed, Arc::new(NoWake));
+    link.push(SessionUpdate::PaneAdded {
+        pane: p,
+        handle: Box::new(mirror),
+    });
+    w.on_wake(&mut host, Instant::now());
+    w.on_wake(&mut host, Instant::now());
+    match w.registry_snapshot().kind {
+        SnapshotKind::DefaultSession { panes, .. } => panes
+            .iter()
+            .find(|x| x.pane == p.0)
+            .expect("the pane is recorded")
+            .reported
+            .clone(),
+        k => panic!("{k:?}"),
+    }
+}
+
+#[test]
+fn a_session_pane_that_reported_its_folder_is_recorded_with_it() {
+    let host = super::super::actions::local_host_name().unwrap_or_default();
+    let osc7 = format!("\u{1b}]7;file://{host}/tmp\u{7}");
+    assert_eq!(recorded_folder(&osc7).as_deref(), Some("/tmp"));
+}
+
+#[test]
+fn a_session_pane_that_reported_no_folder_is_recorded_without_one() {
+    // The program runs in the service: the window cannot read its folder,
+    // so without a report (no shell integration) the record holds none.
+    assert_eq!(recorded_folder("plain output\r\n"), None);
+}

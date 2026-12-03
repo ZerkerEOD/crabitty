@@ -388,9 +388,13 @@ fn run_inner(cmd: &SessionCommand, c: &dyn Connector, con: &mut Console<'_>) -> 
             Ok(exit_code::SUCCESS)
         }
         SessionCommand::Promote {
+            close, all: true, ..
+        } => promote_all(c, *close, con),
+        SessionCommand::Promote {
             target,
             name,
             close,
+            all: false,
         } => promote(c, target.as_deref(), name.as_deref(), *close, con),
         SessionCommand::Detach(scope) => detach(c, scope, con),
         SessionCommand::Resurrect { target } => {
@@ -836,6 +840,52 @@ fn promote(
             Ok(exit_code::SUCCESS)
         }
         Err(why) => Err(Fail::Code(con.fail(exit_code::FAILURE, &why))),
+    }
+}
+
+/// `promote --all`: every open window of the instance that is not a session
+/// yet becomes one, one request after the other, each under its own name.
+/// Each session's name goes to standard output as it is made; a window
+/// that could not be promoted is named on standard error, and the others
+/// still go. Programs already running in a window keep the environment
+/// they started with. No window to promote is not a failure.
+fn promote_all(c: &dyn Connector, close: bool, con: &mut Console<'_>) -> Result<u8, Fail> {
+    let gui = c.gui();
+    let Some(open) = gui.windows() else {
+        return Err(Fail::Code(con.fail(
+            exit_code::FAILURE,
+            &format!(
+                "no running {} instance answered, so no window was promoted",
+                crabitty_brand::PRODUCT_NAME
+            ),
+        )));
+    };
+    let mut failed = false;
+    for w in open {
+        let ask = crabitty_ipc::PromoteWindow {
+            window: Some(w.name.clone()),
+            keep_open: !close,
+            name: None,
+            // The window this command runs in is one of them.
+            nested: true,
+        };
+        match gui.promote(&ask) {
+            Ok(session) => {
+                let _ = writeln!(con.out, "{}", shown(&session));
+            }
+            Err(why) => {
+                failed = true;
+                let _ = con.fail(
+                    exit_code::FAILURE,
+                    &format!("window {}: {why}", shown(&w.name)),
+                );
+            }
+        }
+    }
+    if failed {
+        Err(Fail::Code(exit_code::FAILURE))
+    } else {
+        Ok(exit_code::SUCCESS)
     }
 }
 

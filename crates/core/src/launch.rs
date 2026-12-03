@@ -210,6 +210,14 @@ pub struct SessionWindow {
     /// IPC leave it out. Boxed: it is rare, and a window request stays
     /// small.
     pub focus: Option<Box<FocusHint>>,
+    /// The window is a session only because new windows are kept running
+    /// (`[sessiond] default_persistent`): the person did not ask for a
+    /// session. Set only by [`crate::instance::window_birth`]. Such a
+    /// window falls back to an ordinary one when the session cannot be
+    /// made, follows `shell.on_exit` when its last shell exits, and may
+    /// end its session when it closes while nothing runs
+    /// (`sessions.on_idle_close`). In-process only, like `focus`.
+    pub auto: bool,
 }
 
 impl SessionWindow {
@@ -373,7 +381,7 @@ pub fn session_usage() -> String {
          \x20      {0} split [-t TARGET] [-h | -v] [-c DIR] [-d] [--json] [-- ARGV...]  [split-window]\n\
          \x20      {0} kill-server [-H HOST] [-y]\n\
          \x20      {0} rename -t NAME NEW  [rename-session]\n\
-         \x20      {0} promote [-t WINDOW] [--name NEW] [--close]\n\
+         \x20      {0} promote [-t WINDOW] [--name NEW] [--close] | promote --all [--close]\n\
          \x20      {0} detach [-s NAME]  [detach-client]\n\
          \x20      {0} resurrect -t NAME\n\
          \x20      {0} resize-policy -t NAME smallest|active|largest|fixed:COLSxROWS [-H HOST]\n\
@@ -1067,7 +1075,8 @@ pub enum SessionCommand {
         name: String,
     },
     /// `promote [-t WINDOW] [--name NEW] [--close]`: an open window that
-    /// is not a session yet becomes one.
+    /// is not a session yet becomes one. `promote --all [--close]`: every
+    /// such window of the running instance does, one after the other.
     Promote {
         /// `-t WINDOW`: the window's name or a prefix of it; `None`: the
         /// window this command runs in.
@@ -1079,6 +1088,9 @@ pub enum SessionCommand {
         /// programs; without it the window stays open and shows the
         /// session.
         close: bool,
+        /// `--all`: every open window that is not a session yet (neither
+        /// `-t` nor `--name` with it).
+        all: bool,
     },
     /// `detach`.
     Detach(DetachScope),
@@ -1450,19 +1462,27 @@ fn parse_words(cmd: &'static str, w: &mut Words<'_>) -> Result<SessionCommand, A
                     )))
                 }
             };
-            let (mut target, mut name, mut close) = (None, None, false);
+            let (mut target, mut name, mut close, mut all) = (None, None, false, false);
             while let Some(a) = w.next() {
                 match a?.as_str() {
                     "-t" => target = Some(plain("-t", w.value("-t")?)?),
                     "--name" => name = Some(plain("--name", w.value("--name")?)?),
                     "--close" => close = true,
+                    "--all" => all = true,
                     o => return Err(w.unknown(o)),
                 }
+            }
+            if all && (target.is_some() || name.is_some()) {
+                return Err(ArgsError(
+                    "promote --all takes neither -t nor --name: each window keeps its own name"
+                        .into(),
+                ));
             }
             Ok(SessionCommand::Promote {
                 target,
                 name,
                 close,
+                all,
             })
         }
         "detach" => {
@@ -2867,6 +2887,7 @@ mod session_tests {
                 target: None,
                 name: None,
                 close: false,
+                all: false,
             }
         );
         assert_eq!(
@@ -2875,6 +2896,25 @@ mod session_tests {
                 target: Some("work-1".into()),
                 name: Some("work".into()),
                 close: true,
+                all: false,
+            }
+        );
+        assert_eq!(
+            ok(&["promote", "--all"]),
+            SessionCommand::Promote {
+                target: None,
+                name: None,
+                close: false,
+                all: true,
+            }
+        );
+        assert_eq!(
+            ok(&["promote", "--close", "--all"]),
+            SessionCommand::Promote {
+                target: None,
+                name: None,
+                close: true,
+                all: true,
             }
         );
         let c = ok(&["promote", "-t", "w"]);
@@ -2884,6 +2924,7 @@ mod session_tests {
         let u = session_command_help(&words(&["promote", "--help"])).unwrap();
         assert_eq!(u.lines().count(), 1, "{u}");
         assert!(u.contains("--name") && u.contains("--close"), "{u}");
+        assert!(u.contains("--all"), "{u}");
     }
 
     #[test]
@@ -3486,6 +3527,8 @@ mod session_tests {
             &["promote", "--name", ""],
             &["promote", "extra"],
             &["promote", "-H", "box"],
+            &["promote", "--all", "-t", "w"],
+            &["promote", "--all", "--name", "w"],
             &["detach", "-s", "a", "-a"],
             &["detach", "-a"],
             &["detach", "-s", "a", "-s", "b"],
@@ -3648,6 +3691,7 @@ mod session_tests {
                 via: None,
                 of: None,
                 focus: None,
+                auto: false,
             }
         );
         let n = ok(&["new", "-s", "x", "--window"]).window().unwrap();

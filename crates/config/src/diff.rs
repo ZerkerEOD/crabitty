@@ -274,6 +274,7 @@ fn differs(path: &str, a: &Config, b: &Config) -> Option<bool> {
         "session.reattach_banner" => field!(session.reattach_banner),
         "session.host" => field!(session.host),
         "sessions.on_close" => field!(sessions.on_close),
+        "sessions.on_idle_close" => field!(sessions.on_idle_close),
         "sessiond.size_policy" => field!(sessiond.size_policy),
         "sessiond.exit_when_idle" => field!(sessiond.exit_when_idle),
         "sessiond.output_ring" => field!(sessiond.output_ring),

@@ -1157,6 +1157,26 @@
         }
       ]
     },
+    "OnIdleClose": {
+      "description": "`sessions.on_idle_close`: what closing a window does with a session that\nthe window got only because new windows are kept running, when nothing\nruns in it.",
+      "oneOf": [
+        {
+          "const": "end",
+          "description": "End the session, as closing an ordinary window ends its shells.",
+          "type": "string"
+        },
+        {
+          "const": "keep",
+          "description": "Keep the session running in the background.",
+          "type": "string"
+        },
+        {
+          "const": "ask",
+          "description": "Ask: detach, close or cancel.",
+          "type": "string"
+        }
+      ]
+    },
     "Osc52Read": {
       "description": "`clipboard.osc52_read`.",
       "oneOf": [
@@ -2092,6 +2112,11 @@
           "$ref": "#/$defs/OnClose",
           "default": "ask",
           "description": "What happens to a window's programs when you close the window.\n\"ask\" lets you choose when a program or a parked task is running;\nwith nothing running an ordinary window closes and its shells end,\nand a session window detaches. \"detach\" keeps them running in a\nsession that you can attach to again; an ordinary window where\nnothing runs closes and its shells end, as with \"ask\". \"close\" ends\nthem, and closing a session window ends its session; a session\nwindow where nothing runs detaches, as with \"ask\". Neither asks.\nWhere a window cannot be detached, as on Windows, closing it ends\nits programs. Closing a tab or a pane is not affected."
+        },
+        "on_idle_close": {
+          "$ref": "#/$defs/OnIdleClose",
+          "default": "end",
+          "description": "What closing a window does with its session when nothing runs in\nit and the window is a session only because new windows are kept\nrunning (\"Keep new windows running\"). \"end\" ends the session, as\nclosing an ordinary window ends its shells; \"keep\" leaves it\nrunning in the background; \"ask\" lets you choose. A session you\nnamed, renamed, detached yourself or attached to by name, and a\nsession another window or program is attached to, is never ended\nthis way: closing the window only leaves it. When something runs,\non_close decides."
         }
       },
       "type": "object"
@@ -2859,7 +2884,8 @@
     "sessions": {
       "$ref": "#/$defs/Sessions",
       "default": {
-        "on_close": "ask"
+        "on_close": "ask",
+        "on_idle_close": "end"
       },
       "description": "What closing a window does with its programs."
     },

@@ -44,7 +44,7 @@ crabitty promote -t default-1 # make an open window a session (Linux)
 | `forget` | `-t NAME`, `-y`, `--json`: removes a dormant session for good (also `kill --dormant -t NAME`) |
 | `kill-server` | `-H HOST`, `-y`: ends every session and stops the daemon |
 | `rename` (`rename-session`) | `-t NAME NEW` |
-| `promote` | `-t WINDOW` an open window that is not a session yet (without it: the window this command runs in), `--name NEW` the session's name, `--close` close the window afterwards |
+| `promote` | `-t WINDOW` an open window that is not a session yet (without it: the window this command runs in), `--name NEW` the session's name, `--close` close the window afterwards, `--all` every open window that is not a session yet, one after the other (neither `-t` nor `--name` with it) |
 | `detach` (`detach-client`) | inside a session pane: detaches the client showing it; `-s NAME` detaches every client of a session |
 | `resurrect` | `-t NAME`: brings a dormant session back (see [the daemon](daemon.md)) |
 | `resize-policy` | `-t NAME smallest|active|largest|fixed:COLSxROWS`, `-H HOST` |
@@ -126,6 +126,11 @@ window closes. On Linux such a window can become a session without restarting an
 - `crabitty promote` without `-t` means the window the command runs in: the running Crabitty
   finds the window whose shell started the command. In a pane that already belongs to a
   session, name a window with `-t` instead.
+- `crabitty promote --all` makes every open window that is not a session yet a session, one
+  after the other, each under its own name, and prints each session's name. A window that
+  cannot become one is named on standard error with the reason, the others still go, and the
+  command then exits 1. The panes of an ordinary window carry its name in `CRABITTY_WINDOW`;
+  programs that were already running keep the environment they started with.
 
 If the window cannot become a session, the command exits 1 and says why, and the window stays
 as it was. On other systems the windows are listed, and these commands answer that a window

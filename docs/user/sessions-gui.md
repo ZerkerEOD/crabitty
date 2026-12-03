@@ -197,6 +197,10 @@ without a question and leaves the session alone.
 Closing a tab or a pane is not affected (`tabs.confirm_close`), and a window whose last shell
 exits closes without a question.
 
+A window that is a session only because new windows are kept running follows
+`sessions.on_idle_close` when nothing runs in it; see
+[When every window is a session](#when-every-window-is-a-session).
+
 ## What the window tells you
 
 A chip shows `<session> @ <host>` and the connection state (connected, reconnecting, connecting,
@@ -340,6 +344,57 @@ The keys can be changed in `[keybinds]` (`park_pane`, `restore_parked`, `restore
 `parking.restore_replaces` no longer does anything: restoring in place always moves the pane it
 replaces into the tray.
 
+## When every window is a session
+
+With `[sessiond] default_persistent = true` ("Keep new windows running" in Settings) a new
+window is a session of the background session service from its first frame: you can detach it,
+list it with `crabitty ls` and drive it from a program, as any session. Such a window behaves
+like an ordinary window wherever you did not ask for a session:
+
+- **Which windows.** The first window, a window opened from another `crabitty` launch, "New
+  Window", a plugin's window, a restored window and a window of a layout file are sessions. A
+  window started with `--config`, `-o` or a one-off command (`crabitty -e htop`, a launcher
+  entry's command) stays an ordinary window. A new tab is always a tab of the window it opens
+  in, and `instance.open = "tab"` still opens tabs. The session is named after the profile and
+  the first free number (`session-1`, `work-2`); the service picks the number, so windows that
+  open at the same moment never ask for the same name.
+- **Its programs' environment.** The panes get the window's whole environment, as an ordinary
+  window's shells do (see [the session daemon](daemon.md#how-it-is-started)).
+- **When the service is not there.** If the session cannot be made (the service does not start,
+  refuses, or is older than this window), the window becomes an ordinary window with its shell
+  running, and a notice says why and that this window is not kept by the background session
+  service. A session you asked for by name instead shows why it is not connected, and stays a
+  session window.
+- **When its last shell exits**, the window does what `shell.on_exit` says, as an ordinary
+  window does: it closes, or holds and closes on a key.
+- **Closing it while nothing runs** follows `sessions.on_idle_close`:
+
+  ```toml
+  [sessions]
+  on_idle_close = "end"   # "end", "keep" or "ask"
+  ```
+
+  | Value | Closing such a window where nothing runs |
+  |---|---|
+  | `end` (default) | ends the session, as closing an ordinary window ends its shells |
+  | `keep` | leaves the session running in the background |
+  | `ask` | asks the question of a window where something runs: Detach, Close or Cancel |
+
+  It is never ended this way, only left running, when you named it, renamed it, detached it
+  yourself or attached to it by name, when another window, device or account is attached to it,
+  or when a program controls it. When something runs, or when the service has not said yet
+  whether something runs, `sessions.on_close` decides as for any session window. With
+  `on_close = "ask"` and `tabs.confirm_close = "always"` the question still comes.
+- **Moving a tab out.** "Move Tab to New Window" in any session window makes the tab a session of
+  its own, with its programs still running, and opens a window on it. A tab cannot move from one
+  session window into another.
+
+Ordinary windows' panes carry `CRABITTY_WINDOW` with the window's name (the name `crabitty ls`
+lists under its windows); a pane of a session never carries it. `crabitty promote -t NAME` takes
+that name, and `crabitty promote --all` makes every ordinary window of the running instance a
+session, one after the other. Programs that were already running in a window keep the
+environment they started with, `CRABITTY_WINDOW` included.
+
 ## Persistent profiles
 
 Mark a profile `persistent` and every new window of it becomes a session window on the local
@@ -351,9 +406,11 @@ program = "/bin/zsh"
 persistent = true
 ```
 
-`[sessiond] default_persistent = true` makes it the default for every profile. The session is
-named after the profile and the first free number: `work-1`, `work-2`, … (`session-1` without a
-profile).
+`[sessiond] default_persistent = true` makes it the default for every profile (see
+[When every window is a session](#when-every-window-is-a-session)). The session is named after
+the profile and the first free number: `work-1`, `work-2`, … (`session-1` without a profile).
+A persistent profile's window is the session you asked for: closing it while nothing runs
+leaves it running, whatever `sessions.on_idle_close` says.
 
 ## Read-only attachments
 

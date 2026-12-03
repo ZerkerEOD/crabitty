@@ -912,6 +912,7 @@ fn update(u: SessionUpdate) -> Option<Update> {
             Update::ControlKicked { control, outcome }
         }
         SessionUpdate::Event(_)
+        | SessionUpdate::TabBroken { .. }
         | SessionUpdate::ChannelOpened(_)
         | SessionUpdate::ChannelData { .. }
         | SessionUpdate::ChannelClosed { .. } => return None,

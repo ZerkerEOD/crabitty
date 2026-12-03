@@ -1,0 +1,486 @@
+//! A window that is a session only because new windows are kept running
+//! (`[sessiond] default_persistent`; `SessionWindow::auto`): the person
+//! did not ask for a session, so the window behaves as an ordinary window
+//! wherever a session would behave differently.
+//!
+//! - **Never a dead window.** When the session cannot be made (the
+//!   background session service does not start, refuses, or is too old)
+//!   the window becomes an ordinary window with its first shell running
+//!   and one notice that says why ([`TerminalWindow::fall_back_to_plain`]).
+//!   A session the person asked for keeps its banner instead.
+//! - **The last shell exits.** The session's end does what `shell.on_exit`
+//!   does in an ordinary window: close, hold, or hold on an error.
+//! - **Closing while nothing runs** follows `sessions.on_idle_close`
+//!   (`close`), as long as the session is still the window's own: the
+//!   window records here when it stopped being so ([`Kept`]).
+//! - **A tab leaves.** A tab of any session window moves to a new window
+//!   as a session of its own (`BreakTab`); the new window attaches to it.
+
+use crabitty_config::model::OnExit;
+use crabitty_pty::ExitStatus;
+
+use super::session::{SessionEnd, SessionView};
+use super::{BannerKind, TerminalWindow};
+use crate::Host;
+use crate::action::ActionError;
+use crate::instance::{Birth, PaneRequest, WindowRequest, window_birth};
+use crate::layout::TabId;
+use crate::session::{BrokenTab, ConnectionState, LayoutSession, SessionLink};
+use crate::window_registry::{WindowKind, WindowRecord};
+
+/// Why a session window's session is not ended when the window closes
+/// while nothing runs in it: the session is the person's, not only the
+/// window's. Once set it stays for the window's life (reconnects
+/// included). When it is lost with the window, any later window reaches
+/// the session by its name, and such a window never ends it this way.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kept {
+    /// The person asked for this session: by its name, a profile that
+    /// keeps its windows, the session picker, a restore of a window that
+    /// showed a session by name (`WindowKind::Session`), a layout that
+    /// names it, or another program.
+    AskedFor,
+    /// The session was renamed while the window showed it.
+    Renamed,
+    /// The person detached the window from it by hand.
+    Detached,
+}
+
+/// What an `auto` window starts as an ordinary window when its session
+/// cannot be made.
+#[derive(Debug)]
+pub(super) enum Fallback {
+    /// The first pane of the request the window was opened for.
+    First(Box<WindowRequest>),
+    /// The window a record describes (a restored window), built as a
+    /// plain window is restored.
+    Record(Box<WindowRecord>),
+}
+
+/// The sentence shown when a tab of a session window cannot move to a new
+/// window (the link cannot ask for it), and for a tab moved between two
+/// windows that both show sessions, which is not done.
+pub const SESSION_TAB_MOVE_REFUSED: &str = "a session window's tabs cannot move to another window";
+
+/// The notice of a window that was to be a session and is an ordinary
+/// window: why, and what that means for closing it.
+#[must_use]
+pub fn fell_back_text(why: &str) -> String {
+    let why = why.trim().trim_end_matches('.');
+    format!(
+        "This window could not be kept by the background session service ({why}). It is an \
+         ordinary window: closing it ends its programs."
+    )
+}
+
+/// Notes the session's name from a layout: the first one is the name it
+/// was made with; another one later means it was renamed, and it is the
+/// window's own no longer.
+pub(super) fn note_name(s: &mut SessionView, name: &str) {
+    if !s.auto {
+        return;
+    }
+    match &s.made_as {
+        None => s.made_as = Some(name.to_owned()),
+        Some(first) if first != name => {
+            s.kept.get_or_insert(Kept::Renamed);
+        }
+        Some(_) => {}
+    }
+}
+
+impl TerminalWindow {
+    /// Binds this window to a session as [`attach_session`] does, for
+    /// `request`: what it attached for (the overview's daemon and focus),
+    /// and whether the window is a session only because new windows are
+    /// kept running (`request.session.auto`). For such a window the
+    /// request is kept: it is what the window starts when the session
+    /// cannot be made.
+    ///
+    /// [`attach_session`]: Self::attach_session
+    pub fn attach_session_for(
+        &mut self,
+        host: &mut dyn Host,
+        link: Box<dyn SessionLink>,
+        request: &WindowRequest,
+    ) {
+        self.attach_session(host, link);
+        let auto = request.session.as_ref().is_some_and(|w| w.auto);
+        if let Some(s) = self.session.as_mut() {
+            s.focus_hint = request
+                .session
+                .as_ref()
+                .and_then(|w| w.focus.as_deref().copied());
+            s.target = request.session.clone();
+            s.auto = auto;
+            s.kept = (!auto).then_some(Kept::AskedFor);
+            // Only a session the window was to make falls back to its
+            // first shell: one that exists already (a tab that moved out)
+            // keeps its banner, so that it can be found.
+            let new = request.session.as_ref().is_some_and(|w| w.new);
+            s.fallback = (auto && new).then(|| Fallback::First(Box::new(request.clone())));
+        }
+        if auto {
+            self.record_sync();
+        }
+    }
+
+    /// Whether this window shows a session only because new windows are
+    /// kept running, and the session is still the window's own (no
+    /// [`Kept`] reason). `false` for an ordinary window.
+    #[must_use]
+    pub fn session_auto(&self) -> bool {
+        self.session
+            .as_ref()
+            .is_some_and(|s| s.auto && s.kept.is_none())
+    }
+
+    /// Why this window's session is kept when the window closes while
+    /// nothing runs in it; `None` while it is the window's own, and for an
+    /// ordinary window.
+    #[must_use]
+    pub fn session_kept(&self) -> Option<Kept> {
+        self.session.as_ref().and_then(|s| s.kept)
+    }
+
+    /// Records that the session is the person's from now on. The first
+    /// reason stays.
+    pub(super) fn keep_session(&mut self, why: Kept) {
+        if let Some(s) = self.session.as_mut() {
+            s.kept.get_or_insert(why);
+        }
+    }
+
+    /// Makes an `auto` window whose session could not be made an ordinary
+    /// window: the link is let go, the window's first pane starts here as
+    /// its request asked (profile, folder, command), and one notice says
+    /// why. `false`, and no change, for any other window: an ordinary one,
+    /// a session the person asked for (it keeps its banner), or an `auto`
+    /// session that was made (its first layout arrived) or whose link has
+    /// not closed. Called by the window itself after each wake.
+    pub fn fall_back_to_plain(&mut self, host: &mut dyn Host) -> bool {
+        let Some(s) = self.session.as_ref() else {
+            return false;
+        };
+        if !s.auto || s.laid_out || s.fallback.is_none() {
+            return false;
+        }
+        let why = match (&s.end, &s.info.state) {
+            (Some(SessionEnd::Closed(why)), _) | (None, ConnectionState::Closed(why)) => {
+                why.clone()
+            }
+            _ => return false,
+        };
+        let mut fallback = None;
+        if let Some(mut s) = self.session.take() {
+            fallback = s.fallback.take();
+            s.link.detach();
+        }
+        self.session_state_banner_shown = false;
+        self.banner = None;
+        self.sync_plugin_session();
+        let request = match fallback {
+            // A restored window: built as a plain window is restored.
+            Some(Fallback::Record(record)) if self.restore_plain(host, &record) => {
+                self.show_banner(fell_back_text(&why), BannerKind::Error);
+                host.request_redraw();
+                return true;
+            }
+            Some(Fallback::First(request)) => *request,
+            _ => WindowRequest::default(),
+        };
+        let (profile, config) = self
+            .profile_config(request.profile.as_deref())
+            .or_else(|_| self.profile_config(None))
+            .unwrap_or_else(|_| (None, self.config.clone()));
+        let req = PaneRequest {
+            profile,
+            config,
+            command: request.command.clone(),
+            working_directory: request.working_directory.clone(),
+            size: self.new_tab_size(),
+            notes: Vec::new(),
+            restored_text: Vec::new(),
+        };
+        let waker = self.pane().waker().clone();
+        let pane = match self.spawn(&req) {
+            Ok(p) => p,
+            Err(e) => super::restored::unstarted(&req, &e, waker),
+        };
+        // The window shows its one placeholder pane: the shell takes its
+        // place.
+        let id = self.focused_pane();
+        if let Some(old) = self.panes.remove(&id) {
+            old.pane.terminate();
+        }
+        self.place_pane(id, pane, &req);
+        self.show_banner(fell_back_text(&why), BannerKind::Error);
+        if self.focused {
+            self.send_focus(id, true);
+        }
+        self.chrome_update(host);
+        self.record_window();
+        host.request_redraw();
+        true
+    }
+
+    /// Binds this window to the living session a restored window had as
+    /// its own (`request` from [`Birth::RestoreOwn`]), as
+    /// [`open_session_window`](Self::open_session_window) does; when that
+    /// attach fails before the first layout, the window becomes the plain
+    /// window `record` describes, with the notice of
+    /// [`fall_back_to_plain`](Self::fall_back_to_plain).
+    pub fn open_restored_session(
+        &mut self,
+        host: &mut dyn Host,
+        request: &WindowRequest,
+        record: &WindowRecord,
+    ) {
+        self.open_session_window(host, request);
+        if let Some(s) = self.session.as_mut()
+            && s.auto
+        {
+            s.fallback = Some(Fallback::Record(Box::new(record.clone())));
+        }
+    }
+
+    /// Binds this window, built around a
+    /// [`session_placeholder`](Self::session_placeholder) pane, to a new
+    /// session of the local service made from a whole layout
+    /// (`NewSessionLayout` through [`crate::session::SessionConnector::attach_layout`]):
+    /// a restored window or a layout file's window with every tab and
+    /// split at once. `auto`: the window is a session only because new
+    /// windows are kept running ([`window_birth`] said so); when the
+    /// session cannot be made, such a window becomes the plain window
+    /// `record` describes (or a window of one shell without a record),
+    /// with the notice of [`fall_back_to_plain`](Self::fall_back_to_plain).
+    pub fn open_layout_session(
+        &mut self,
+        host: &mut dyn Host,
+        session: LayoutSession,
+        auto: bool,
+        record: Option<&WindowRecord>,
+    ) {
+        let request = WindowRequest {
+            session: Some(crate::launch::SessionWindow {
+                session: session.name.clone(),
+                new: true,
+                auto,
+                ..crate::launch::SessionWindow::default()
+            }),
+            ..WindowRequest::default()
+        };
+        let waker = self.pane().waker().clone();
+        let link = match crate::instance::session_connector() {
+            Some(c) => c.attach_layout(session, waker),
+            None => Err("sessions are not available in this build".into()),
+        };
+        let link: Box<dyn SessionLink> = match link {
+            Ok(l) => l,
+            Err(why) => Box::new(super::session::FailedLink::new(&request, why)),
+        };
+        self.attach_session_for(host, link, &request);
+        if let (true, Some(record), Some(s)) = (auto, record, self.session.as_mut()) {
+            s.fallback = Some(Fallback::Record(Box::new(record.clone())));
+        }
+    }
+
+    /// The new session a restored window becomes ([`open_layout_session`]):
+    /// its tabs and splits, each pane with its profile and folder checked
+    /// again now as a restore of a plain window checks them, never a
+    /// command. The session is named after the window (a window that was a
+    /// session: after that session), the next free name when it is taken.
+    /// `None` for a record that is neither a plain window nor one that was
+    /// a session only because new windows were kept running, or that does
+    /// not hold together. What a restored plain window shows above a
+    /// pane's prompt (a program that is not started again, a folder that
+    /// is gone) and its kept text do not travel to a session.
+    ///
+    /// [`open_layout_session`]: Self::open_layout_session
+    #[must_use]
+    pub fn layout_session_of(&self, record: &WindowRecord) -> Option<LayoutSession> {
+        let (name, layout, records) = match &record.kind {
+            WindowKind::Plain {
+                name,
+                layout,
+                panes,
+            } => (name, layout, panes),
+            WindowKind::DefaultSession {
+                session,
+                layout,
+                panes,
+                ..
+            } => (session, layout, panes),
+            _ => return None,
+        };
+        if !crate::window_restore::holds_together(layout, records) {
+            return None;
+        }
+        let detected = self.process.detected();
+        let home = super::actions::home_dir();
+        let launches = layout
+            .panes
+            .iter()
+            .map(|f| {
+                let r = records.iter().find(|r| r.pane == f.pane.0)?;
+                let start = crate::window_restore::pane_start(
+                    r,
+                    &|n| crate::profile::exists(&self.config, n, &detected),
+                    &crate::instance::working_directory_is_acceptable,
+                    home.as_deref(),
+                );
+                Some(crabitty_session_proto::intent::Launch {
+                    profile: start.profile,
+                    cwd: start
+                        .folder
+                        .and_then(|p| p.into_os_string().into_string().ok()),
+                    argv: None,
+                })
+            })
+            .collect::<Option<Vec<_>>>()?;
+        Some(LayoutSession {
+            layout: layout.clone(),
+            launches,
+            name: Some(name.clone()),
+            free_name: true,
+        })
+    }
+
+    /// The session of an `auto` window ended (its last shell exited, or it
+    /// was ended from elsewhere): as an ordinary window does when its last
+    /// shell exits, by `shell.on_exit`. A window that is closing because it
+    /// ended its session closes by that path; a session the person asked
+    /// for keeps "The session ended".
+    pub(super) fn auto_ended(&mut self, host: &mut dyn Host, code: Option<i32>) {
+        if self.closing_ends_session() {
+            return;
+        }
+        let Some(s) = self.session.as_mut() else {
+            return;
+        };
+        if !s.auto {
+            return;
+        }
+        let status = code.map(|c| ExitStatus {
+            code: Some(c),
+            signal: None,
+        });
+        let close = match self.config.shell.on_exit {
+            OnExit::Close => true,
+            OnExit::Hold => false,
+            OnExit::HoldOnError => code == Some(0),
+        };
+        if close {
+            host.close(status);
+            return;
+        }
+        s.held = Some(status);
+        let focused = self.focused_pane();
+        if let Some(st) = self.panes.get_mut(&focused) {
+            st.exit_banner = Some(super::events::exit_text(status));
+        }
+    }
+
+    /// An `auto` window that holds after its session ended: the status it
+    /// ended with, for the key that closes the window.
+    pub(super) fn session_held(&self) -> Option<Option<ExitStatus>> {
+        self.session.as_ref().and_then(|s| s.held)
+    }
+
+    /// `move_tab_to_new_window` in a session window: the selected tab
+    /// leaves the session for a session of its own, which a new window
+    /// shows ([`move_tab_out_of_session`](Self::move_tab_out_of_session)).
+    pub(super) fn break_tab_out(&mut self, host: &mut dyn Host) -> Result<(), ActionError> {
+        let tab = self.active_tab();
+        self.move_tab_out_of_session(host, tab)
+    }
+
+    /// A tab of this session window moves to a new window: the service
+    /// makes it a session of its own (its programs keep running), and once
+    /// it says which, the window asks the shell for a new window attached
+    /// to it ([`Host::request_window`]). The new session is the new
+    /// window's own when this window's session was its own.
+    ///
+    /// # Errors
+    /// Not a session window, one tab only, a tab that is not this
+    /// window's, or a link that cannot ask (an older service, a read-only
+    /// window, another account's session, a link that ended):
+    /// [`SESSION_TAB_MOVE_REFUSED`] for the last.
+    pub fn move_tab_out_of_session(
+        &mut self,
+        host: &mut dyn Host,
+        tab: TabId,
+    ) -> Result<(), ActionError> {
+        let Some(s) = self.session.as_ref() else {
+            return Err(ActionError::Unavailable(
+                "this window does not show a session",
+            ));
+        };
+        if self.model.len() < 2 {
+            return Err(ActionError::Unavailable("the window has one tab"));
+        }
+        if self.model.index_of(tab).is_none() {
+            return Err(ActionError::Unavailable("the tab is not in this window"));
+        }
+        if s.end.is_some() || !s.link.break_tab(tab) {
+            return Err(ActionError::Unavailable(SESSION_TAB_MOVE_REFUSED));
+        }
+        host.request_redraw();
+        Ok(())
+    }
+
+    /// The service's answer to a tab that left the session: a new window
+    /// attached to the new session, or a banner that says why not.
+    pub(super) fn tab_broken(
+        &mut self,
+        host: &mut dyn Host,
+        tab: TabId,
+        result: Result<BrokenTab, String>,
+    ) -> bool {
+        let _ = tab;
+        match result {
+            Ok(b) => {
+                let (target, own) = match self.session.as_ref() {
+                    Some(s) => (
+                        s.target.clone().unwrap_or_default(),
+                        s.auto && s.kept.is_none(),
+                    ),
+                    None => Default::default(),
+                };
+                // Only a session of this computer's service is a window's
+                // own: elsewhere there is no ordinary window to fall back
+                // to.
+                let local = target.host.is_none() && target.paired.is_none() && target.of.is_none();
+                let mut w = window_birth(
+                    &self.config,
+                    &Birth::TabMove {
+                        from_session: Some(own && local),
+                    },
+                )
+                .unwrap_or_default();
+                w.host = target.host;
+                w.paired = target.paired;
+                w.via = target.via;
+                w.session = Some(format!("${}", b.session.0));
+                w.new = false;
+                host.request_window(WindowRequest {
+                    session: Some(w),
+                    ..WindowRequest::default()
+                });
+            }
+            Err(why) => {
+                let why = why.trim().trim_end_matches('.').to_owned();
+                self.show_banner(
+                    format!("The tab could not move to a new window: {why}."),
+                    BannerKind::Warning,
+                );
+            }
+        }
+        host.request_redraw();
+        true
+    }
+}
+
+#[cfg(test)]
+#[path = "auto_tests.rs"]
+mod tests;
