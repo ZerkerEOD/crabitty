@@ -57,6 +57,12 @@ jobs:
           cargo test --no-fail-fast
           -p crabitty-pty -p crabitty-ipc -p crabitty-session-transport
           -p crabitty-sessiond
+      # The pane reader (its wait on the terminal and its wake-up) is tested
+      # in the core library; only those tests, since the rest of that crate
+      # belongs to the window app, which is not built for macOS yet.
+      - name: pane tests of the core library
+        if: ${{ !cancelled() }}
+        run: cargo test --no-fail-fast -p crabitty-core --lib -- pane::
       # The login keychain of the runner's own account: the variable lets the
       # test that stores, reads and removes an entry of its own run here. It
       # is never set on a person's Mac, so `cargo test` there leaves their
