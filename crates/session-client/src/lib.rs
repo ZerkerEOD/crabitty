@@ -66,7 +66,7 @@ pub use dial::{DIAL_TIMEOUT, DialDialer, DialError};
 pub use guard::LinkStats;
 pub use history::HistoryPager;
 pub use ids::IdMap;
-pub use link::{AttachedSession, InputSink, RemoteSource};
+pub use link::{AttachedSession, FOLDERS_WAIT, InputSink, RemoteSource};
 pub use mirror::{GateVerdict, Mirror, MirrorRequest, MirrorSetup, ScreenReason, SnapshotGate};
 pub use phase6::{
     BrokerLinkStatus, DaemonInfo, DaemonKeyRotation, DaemonNotice, DeviceChange, DeviceProofReply,

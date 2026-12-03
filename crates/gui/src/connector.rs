@@ -2214,6 +2214,18 @@ impl SessionLink for PendingLink {
         // Nothing to ask before the connection is made.
         self.with(|s| s.link.as_ref().is_some_and(|l| l.break_tab(tab)))
     }
+
+    fn folder_probe(&self, pane: PaneId) -> crabitty_core::window_registry::FolderProbe {
+        // The link of the moment, asked at each read: none before the
+        // connection is made. The lock is let go before the read, which
+        // may wait for the service.
+        let shared = Arc::downgrade(&self.shared);
+        crabitty_core::window_registry::FolderProbe::new(move || {
+            let shared = shared.upgrade()?;
+            let probe = lock(&shared).link.as_ref()?.folder_probe(pane);
+            probe.read()
+        })
+    }
 }
 
 #[cfg(test)]

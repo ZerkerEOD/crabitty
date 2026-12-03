@@ -16,7 +16,7 @@
 
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, Weak};
 use std::time::{Duration, Instant};
 
 use crabitty_core::layout::{PaneId as CorePaneId, TabId as CoreTabId};
@@ -29,6 +29,8 @@ use crabitty_core::session::{
     SessionUpdate, ViewMode,
 };
 use crabitty_core::session_layout::{LayoutError, RevisionGate, SessionLayout};
+use crabitty_core::window_registry::FolderProbe;
+use crabitty_core::window_registry::recorder::DEBOUNCE;
 use crabitty_core::{Pane, PaneSource, Waker};
 use crabitty_session_proto::control::{CONTROLS_MAX, LABEL_MAX, TOKEN_NAME_MAX};
 use crabitty_session_proto::ids::Instance as WireInstance;
@@ -65,6 +67,12 @@ const MAX_PENDING_KICKS: usize = 8;
 /// as failed (our choice).
 const MAX_PENDING_BREAKS: usize = 4;
 
+/// How long a read of a pane's folder waits for the service's answer
+/// ([`SessionLink::folder_probe`] of [`AttachedSession`]). A local service
+/// answers in a round trip on its socket; a read that runs out answers
+/// with what was known.
+pub const FOLDERS_WAIT: Duration = Duration::from_millis(300);
+
 /// Why a `BreakTab` was not sent: the connection is being restored.
 const BREAK_RECONNECTING: &str =
     "the connection to the background session service is being restored";
@@ -84,6 +92,8 @@ enum Ask {
     Kick(u64),
     /// `BreakTab` of this tab (this process's id).
     Break(CoreTabId),
+    /// `TreeRequest2` for the folders of this session's panes.
+    Folders,
 }
 
 /// What the window asked for.
@@ -117,6 +127,7 @@ enum Cmd {
     List,
     Kick(u64),
     BreakTab(CoreTabId),
+    Folders,
     Detach,
 }
 
@@ -137,6 +148,21 @@ struct SharedState {
     /// The other account whose session this is (the dialer's
     /// `guest_of`); fixed for the link's life, reconnects included.
     guest_of: Option<String>,
+    /// The first connection was to a service on this machine's own local
+    /// socket ([`PeerKind::Local`]); its dialer reconnects the same way.
+    local: bool,
+}
+
+/// What the service last said of the folders of the session's panes
+/// (`TreeRequest2`), for the window's record.
+#[derive(Debug, Default)]
+struct Folders {
+    /// The folder of each pane the answer named one for.
+    by_pane: BTreeMap<PaneId, String>,
+    /// When the last request was sent.
+    asked_at: Option<Instant>,
+    /// A request was sent and not answered.
+    waiting: bool,
 }
 
 /// State shared by the window's handle, input sinks and the worker.
@@ -148,6 +174,8 @@ struct Shared {
     next_intent: AtomicU64,
     next_chan: AtomicU32,
     max_channels: usize,
+    folders: Mutex<Folders>,
+    folders_answered: Condvar,
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -186,6 +214,48 @@ impl Shared {
 
     fn stats(&self) -> MutexGuard<'_, SharedState> {
         lock(&self.st)
+    }
+
+    /// The folder of `pane` as the service last told it. Asks again when
+    /// the last request is at least the record's [`DEBOUNCE`] old and none
+    /// is unanswered, then waits for the answer at most [`FOLDERS_WAIT`];
+    /// the other panes of the same write read that answer.
+    fn folder_of(&self, pane: PaneId) -> Option<std::path::PathBuf> {
+        let now = Instant::now();
+        let ask = {
+            let mut f = lock(&self.folders);
+            let due = !f.waiting && f.asked_at.is_none_or(|t| now.duration_since(t) >= DEBOUNCE);
+            if due {
+                f.waiting = true;
+                f.asked_at = Some(now);
+            }
+            due
+        };
+        if ask {
+            if lock(&self.st).closed {
+                self.folders_done(None);
+            } else {
+                self.cmd(Cmd::Folders);
+            }
+        }
+        let f = lock(&self.folders);
+        let (f, _) = self
+            .folders_answered
+            .wait_timeout_while(f, FOLDERS_WAIT, |f| f.waiting)
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        f.by_pane.get(&pane).map(std::path::PathBuf::from)
+    }
+
+    /// The service answered (`Some`: the folders of the session's panes),
+    /// or no answer will come (`None`: what was known stays).
+    fn folders_done(&self, answer: Option<BTreeMap<PaneId, String>>) {
+        let mut f = lock(&self.folders);
+        f.waiting = false;
+        if let Some(by_pane) = answer {
+            f.by_pane = by_pane;
+        }
+        drop(f);
+        self.folders_answered.notify_all();
     }
 }
 
@@ -392,6 +462,7 @@ impl AttachedSession {
                 refused: None,
                 server_role: (s.server.admin, s.server.role_ceiling),
                 guest_of: s.opts.dialer.as_ref().and_then(|d| d.guest_of()),
+                local: s.wire.peer.kind == PeerKind::Local,
             }),
             cmds: Mutex::new(VecDeque::new()),
             tx: s.chan.tx.clone(),
@@ -399,6 +470,8 @@ impl AttachedSession {
             next_intent: AtomicU64::new(1),
             next_chan: AtomicU32::new(1),
             max_channels: limits.channels,
+            folders: Mutex::new(Folders::default()),
+            folders_answered: Condvar::new(),
         });
         let ids = Arc::new(Mutex::new(IdMap::default()));
         let mut link = Link {
@@ -648,6 +721,27 @@ impl SessionLink for AttachedSession {
         }
         self.shared.cmd(Cmd::BreakTab(tab));
         true
+    }
+
+    /// Reads the folder from the service's tree (`TreeRequest2`), only for
+    /// a session of this machine's own service: a link over SSH, TLS or
+    /// the broker, or to another account's session, knows none and asks
+    /// nothing. The probe holds the link weakly.
+    fn folder_probe(&self, pane: CorePaneId) -> FolderProbe {
+        {
+            let st = lock(&self.shared.st);
+            if !st.local || st.guest_of.is_some() {
+                return FolderProbe::none();
+            }
+        }
+        let shared: Weak<Shared> = Arc::downgrade(&self.shared);
+        let ids = Arc::downgrade(&self.ids);
+        FolderProbe::new(move || {
+            let shared = shared.upgrade()?;
+            let ids = ids.upgrade()?;
+            let wire = lock(&ids).wire_pane_of(pane)?;
+            shared.folder_of(wire)
+        })
     }
 }
 
@@ -923,7 +1017,7 @@ impl Link {
                     tab,
                     result: Err(BREAK_CLOSED.into()),
                 }),
-                Ask::List => {}
+                Ask::List | Ask::Folders => {}
             }
         }
         self.close_channels(ChannelCloseCause::LinkEnded, "the session link closed");
@@ -931,6 +1025,9 @@ impl Link {
             &why,
             text::MESSAGE_MAX,
         )));
+        // A read of a folder waiting for an answer gets none; one that
+        // starts from now on sees the link closed and asks nothing.
+        self.shared.folders_done(None);
     }
 
     fn close_channels(&mut self, cause: ChannelCloseCause, why: &str) {
@@ -1144,6 +1241,23 @@ impl Link {
                         });
                     }
                 }
+                // The answer to this link's request for its panes' folders:
+                // only its own session's are kept.
+                C::SessionTree2 { sessions, .. } if self.asks.contains(&Ask::Folders) => {
+                    if let Some(i) = self.asks.iter().position(|a| *a == Ask::Folders) {
+                        self.asks.remove(i);
+                    }
+                    let by_pane = sessions
+                        .into_iter()
+                        .filter(|s| s.info.id == self.session)
+                        .flat_map(|s| {
+                            let parked = s.parked;
+                            s.tabs.into_iter().flat_map(|t| t.panes).chain(parked)
+                        })
+                        .filter_map(|p| Some((p.pane.pane, p.pane.cwd?)))
+                        .collect();
+                    self.shared.folders_done(Some(by_pane));
+                }
                 C::SessionList { mut sessions } if self.lists > 0 => {
                     self.lists -= 1;
                     if let Some(i) = self.asks.iter().position(|a| *a == Ask::List) {
@@ -1168,6 +1282,7 @@ impl Link {
                 | C::Attached { .. }
                 | C::Done
                 | C::SessionList { .. }
+                | C::SessionTree2 { .. }
                 | C::Created { .. }
                 | C::Profiles { .. }
                 | C::HookReply { .. }
@@ -1415,6 +1530,10 @@ impl Link {
                         tab,
                         result: Err(message),
                     });
+                    return;
+                }
+                Some(Ask::Folders) => {
+                    self.shared.folders_done(None);
                     return;
                 }
                 Some(Ask::List) | None => {}
@@ -2195,6 +2314,26 @@ impl Link {
                     }),
                 }
             }
+            Cmd::Folders => {
+                // Only this machine's own service, of this account, with the
+                // request, and one request at a time.
+                let ok = self.live()
+                    && self.server.features & features::AUTOMATION != 0
+                    && self
+                        .wire
+                        .as_ref()
+                        .is_some_and(|w| w.peer.kind == PeerKind::Local)
+                    && self.shared.stats().guest_of.is_none();
+                if !self.asks.contains(&Ask::Folders) {
+                    if ok {
+                        self.asks.push_back(Ask::Folders);
+                        self.stats(|s| s.folder_requests += 1);
+                        self.control(ControlMsg::TreeRequest2 { dormant: false });
+                    } else {
+                        self.shared.folders_done(None);
+                    }
+                }
+            }
             Cmd::Detach => {
                 if let Some(w) = &mut self.wire {
                     w.control(ControlMsg::Detach);
@@ -2293,6 +2432,7 @@ impl Link {
                     result: Err(BREAK_LOST.into()),
                 }),
                 Ask::List => {}
+                Ask::Folders => self.shared.folders_done(None),
             }
         }
         if std::mem::take(&mut self.controls_shown) {
