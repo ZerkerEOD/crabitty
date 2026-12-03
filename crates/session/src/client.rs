@@ -57,6 +57,15 @@ fn command(args: &[OsString]) -> Result<SessionCommand, String> {
     };
     match &cmd {
         SessionCommand::Attach(a) if !a.window => Ok(cmd),
+        // Not built yet in this client (`ctl::features`).
+        SessionCommand::New(n) if n.size.is_some() || n.on_exit.is_some() => Err(format!(
+            "{} is not built yet",
+            if n.size.is_some() {
+                "new --size"
+            } else {
+                "new --on-exit"
+            }
+        )),
         SessionCommand::New(n) if !n.detached && !n.window => Ok(cmd),
         SessionCommand::TmuxAttach { window: false, .. } => Ok(cmd),
         _ => Err(format!(

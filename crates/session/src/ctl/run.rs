@@ -326,7 +326,19 @@ fn run_inner(cmd: &SessionCommand, c: &dyn Connector, con: &mut Console<'_>) -> 
                 None => Ok(exit_code::SUCCESS),
             }
         }
-        SessionCommand::Kill { target, host, yes } => {
+        // A whole session by name, without `--json` and `--grace`: as before.
+        SessionCommand::Kill {
+            target:
+                crabitty_core::launch::control::Target {
+                    session: Some(target),
+                    tab: None,
+                    pane: None,
+                },
+            host,
+            yes,
+            json: false,
+            grace_ms: None,
+        } => {
             let mut p = c.connect(host.as_deref(), None, false)?;
             let s = resolve(p.as_mut(), target, false, con)?;
             let q = format!(
@@ -341,6 +353,15 @@ fn run_inner(cmd: &SessionCommand, c: &dyn Connector, con: &mut Console<'_>) -> 
             })?)?;
             Ok(exit_code::SUCCESS)
         }
+        // A pane, a tab, `--json`, `--grace`; forgetting a dormant session;
+        // a new tab; a split (`manage.rs`).
+        SessionCommand::Kill { .. }
+        | SessionCommand::Forget { .. }
+        | SessionCommand::NewTab(_)
+        | SessionCommand::Split(_) => Ok(super::manage::run(cmd, c, con)),
+        SessionCommand::Stream(a) => Ok(super::stream::run(a, c, con)),
+        // Answered from the table, without connecting.
+        SessionCommand::Features { json } => Ok(super::features::run(*json, con)),
         SessionCommand::KillIdle { host, yes } => kill_idle(c, host.as_deref(), *yes, con),
         SessionCommand::KillServer { host, yes } => kill_server(c, host.as_deref(), *yes, con),
         SessionCommand::Sessiond(SessiondOp::Stop { yes }) => kill_server(c, None, *yes, con),
@@ -389,6 +410,13 @@ fn run_inner(cmd: &SessionCommand, c: &dyn Connector, con: &mut Console<'_>) -> 
                 policy: *policy,
             })?)?;
             Ok(exit_code::SUCCESS)
+        }
+        // The answer of a new session, its size and what its panes do at
+        // their end (`manage.rs`).
+        SessionCommand::New(n)
+            if n.detached && (n.json || n.size.is_some() || n.on_exit.is_some()) =>
+        {
+            Ok(super::manage::run(cmd, c, con))
         }
         SessionCommand::New(n) if n.detached => new_detached(c, n, con),
         SessionCommand::Sessiond(SessiondOp::Status) => status(c, con),

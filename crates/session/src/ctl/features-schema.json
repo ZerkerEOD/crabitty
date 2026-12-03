@@ -1,0 +1,17 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "features --json, version 1",
+  "description": "What this command line can do, answered without connecting to anything. A name is listed only when its command works with the background session service of the same build. Fields are only added within version 1; consumers ignore fields they do not know.",
+  "type": "object",
+  "required": ["v", "version", "build", "features"],
+  "properties": {
+    "v": { "const": 1 },
+    "version": { "type": "string", "description": "The version of this command line." },
+    "build": { "type": "string", "pattern": "^[!-~]+$", "description": "The build's id: the commit it was built from (with -dirty when the source had changes), what a distribution build set, or unknown." },
+    "features": {
+      "type": "array",
+      "description": "Names such as target.exact, target.id, kill.pane, kill.grace, new.json, new.size, new.on_exit, new_tab, split, forget, ls.pane_facts, capture.styled, capture.history, send.keys and stream.",
+      "items": { "type": "string", "pattern": "^[a-z_]+(\\.[a-z_]+)?$" }
+    }
+  }
+}

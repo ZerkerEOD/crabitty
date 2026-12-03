@@ -1,0 +1,157 @@
+//! `features [--json]`: what this command line can do, by name, for a
+//! program that drives sessions and wants to know before it asks. Answered
+//! from a table compiled in, without connecting to anything; the version
+//! and the build id come with it.
+//!
+//! A name is in [`FEATURES`] only when its command works end to end: its
+//! options are parsed, its command line part is built and the background
+//! session service of the same build handles its requests. While a part is
+//! a stub, its name is in [`NOT_BUILT`] (this command line) or in
+//! `crabitty_sessiond::STUBBED` (the service), and a test refuses it in
+//! [`FEATURES`].
+//!
+//! `--json`: `{"v":1,"version":"…","build":"…","features":[…]}`
+//! (`features-schema.json`). Without it: one name per line.
+
+use crabitty_core::launch::exit_code;
+
+use super::control::CtlError;
+use super::run::Console;
+
+/// The JSON Schema of the `--json` answer.
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) const SCHEMA: &str = include_str!("features-schema.json");
+
+/// The names of what works, in the order they are printed.
+pub(crate) const FEATURES: &[&str] = &[
+    // `-t =NAME`: a session by its exact name, never a prefix.
+    "target.exact",
+    // `-t $ID`: a session by its id.
+    "target.id",
+];
+
+/// The names whose command line part is still a stub, and what the stub
+/// calls it in its sentence. A part that is built takes its name out and
+/// puts it in [`FEATURES`] once the service has it too.
+pub(crate) const NOT_BUILT: &[(&str, &str)] = &[
+    ("kill.pane", "kill of a pane or a tab, and kill --json"),
+    ("kill.grace", "kill --grace"),
+    ("new.json", "new --json"),
+    ("new.size", "new --size"),
+    ("new.on_exit", "new --on-exit"),
+    ("new_tab", "new-tab"),
+    ("split", "split"),
+    ("forget", "forget"),
+    ("ls.pane_facts", "ls --panes with the panes' process facts"),
+    ("capture.styled", "capture --styled"),
+    ("capture.history", "capture --history"),
+    ("send.keys", "send --key"),
+    ("stream", "stream"),
+];
+
+/// The failure of a stub: `feature`'s command is not built yet (exit 1).
+pub(crate) fn not_built(feature: &str) -> CtlError {
+    let what = NOT_BUILT
+        .iter()
+        .find(|(n, _)| *n == feature)
+        .map_or(feature, |(_, w)| *w);
+    CtlError::Failed(format!("{what} is not built yet"))
+}
+
+/// The answer, as `features` prints it.
+pub(crate) fn text(json: bool) -> String {
+    if json {
+        // Written in order, `v` first (a JSON object of serde_json sorts
+        // its keys). The build id is printable ASCII (see the brand crate).
+        let s = |v: &str| serde_json::Value::from(v).to_string();
+        format!(
+            "{{\"v\":1,\"version\":{},\"build\":{},\"features\":{}}}\n",
+            s(env!("CARGO_PKG_VERSION")),
+            s(crabitty_brand::BUILD_ID),
+            serde_json::json!(FEATURES)
+        )
+    } else {
+        FEATURES.iter().map(|f| format!("{f}\n")).collect()
+    }
+}
+
+/// `features [--json]`.
+pub(crate) fn run(json: bool, con: &mut Console<'_>) -> u8 {
+    let _ = con.out.write_all(text(json).as_bytes());
+    exit_code::SUCCESS
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Every feature name the commands of programs that drive sessions use,
+    /// so that a typo in a table is caught.
+    const KNOWN: &[&str] = &[
+        "target.exact",
+        "target.id",
+        "kill.pane",
+        "kill.grace",
+        "new.json",
+        "new.size",
+        "new.on_exit",
+        "new_tab",
+        "split",
+        "forget",
+        "ls.pane_facts",
+        "capture.styled",
+        "capture.history",
+        "send.keys",
+        "stream",
+    ];
+
+    #[test]
+    fn a_listed_feature_has_no_stub_left() {
+        for f in FEATURES {
+            assert!(KNOWN.contains(f), "{f} is not a known feature name");
+            assert!(
+                !NOT_BUILT.iter().any(|(n, _)| n == f),
+                "{f} is listed but its command line part is still a stub"
+            );
+            assert!(
+                !crabitty_sessiond::STUBBED.contains(f),
+                "{f} is listed but the service's part is still a stub"
+            );
+        }
+        for (n, _) in NOT_BUILT {
+            assert!(KNOWN.contains(n), "{n}");
+        }
+        for n in crabitty_sessiond::STUBBED {
+            assert!(KNOWN.contains(n), "{n}");
+        }
+        // Every name is somewhere: listed, or a stub on one side.
+        for n in KNOWN {
+            assert!(
+                FEATURES.contains(n)
+                    || NOT_BUILT.iter().any(|(m, _)| m == n)
+                    || crabitty_sessiond::STUBBED.contains(n),
+                "{n} is neither listed nor a stub"
+            );
+        }
+    }
+
+    #[test]
+    fn the_answer_is_the_table_one_per_line_or_one_json_line() {
+        let t = text(false);
+        assert_eq!(t.lines().collect::<Vec<_>>(), FEATURES);
+        let j = text(true);
+        assert_eq!(j.lines().count(), 1);
+        let v = super::super::control_tests::valid(SCHEMA, &j);
+        assert_eq!(v["version"], env!("CARGO_PKG_VERSION"));
+        assert_eq!(v["build"], crabitty_brand::BUILD_ID);
+        assert_eq!(v["features"], serde_json::json!(FEATURES));
+        assert!(j.starts_with("{\"v\":1,"), "{j}");
+    }
+
+    #[test]
+    fn a_stub_says_what_is_not_built() {
+        let e = not_built("new_tab");
+        assert_eq!(e.message(), "new-tab is not built yet");
+        assert_eq!(e.exit(), exit_code::FAILURE);
+    }
+}

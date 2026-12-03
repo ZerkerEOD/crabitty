@@ -6,6 +6,7 @@
   "required": ["v", "sessions", "windows"],
   "properties": {
     "v": { "const": 1 },
+    "untrusted": { "type": "array", "items": { "type": "string" }, "description": "With --panes: the paths of text a program in a pane chose (each pane's cwd, program and title)." },
     "sessions": {
       "type": "array",
       "items": {
@@ -41,7 +42,19 @@
                 "tab": { "type": "integer", "minimum": 1 },
                 "tab_id": { "type": "integer", "minimum": 0 },
                 "pane": { "type": "integer", "minimum": 1 },
-                "id": { "type": "integer", "minimum": 0 }
+                "id": { "type": "integer", "minimum": 0 },
+                "pid": { "type": ["integer", "null"], "minimum": 0, "description": "The process id of the pane's program; null when unknown, and for another account's sessions." },
+                "cwd": { "type": ["string", "null"], "description": "The pane's folder as the background session service knows it; null when unknown. Untrusted." },
+                "program": { "type": "string", "description": "The name of the program in the foreground of the pane; empty when unknown. Untrusted." },
+                "title": { "type": "string", "description": "The title the pane's program set. Untrusted." },
+                "exited": { "type": "boolean", "description": "The pane's program has ended." },
+                "exit_code": { "type": ["integer", "null"], "description": "Its exit status, when it exited." },
+                "exit_signal": { "type": ["integer", "null"], "description": "The signal that ended it, when one did." },
+                "held": { "type": "boolean", "description": "The pane is kept with its last screen after its program ended." },
+                "running": { "type": ["boolean", "null"], "description": "A program other than the shell runs in it; null when unknown." },
+                "cols": { "type": "integer", "minimum": 0, "maximum": 65535 },
+                "rows": { "type": "integer", "minimum": 0, "maximum": 65535 },
+                "focused": { "type": "boolean", "description": "The focused pane of its tab." }
               }
             }
           }

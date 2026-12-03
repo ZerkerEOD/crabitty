@@ -26,12 +26,17 @@ pub(crate) mod control;
 mod control_tests;
 mod devices;
 mod exec;
+// `features`: what this command line can do, without connecting.
+mod features;
 // Crate-visible for the in-terminal client: `attach -t` on an open window
 // that is not a session yet (`run::attach_window`).
 pub(crate) mod gui;
 mod hidden;
 mod hook;
 mod ls;
+// Programs that drive sessions: closing panes and tabs, forgetting, new
+// tabs, splits, the answer of a new session.
+mod manage;
 // The MCP server of the control API (session-control 10).
 mod mcp;
 mod notify_push;
@@ -44,6 +49,8 @@ mod relay;
 pub(crate) mod run;
 mod send;
 mod service;
+// The screen stream of programs that drive sessions.
+mod stream;
 mod sync;
 mod target;
 #[cfg(test)]

@@ -26,6 +26,10 @@ use super::run::Console;
 #[cfg_attr(not(test), allow(dead_code))]
 pub(crate) const SCHEMA: &str = include_str!("send-schema.json");
 
+/// The JSON Schema of the `--json` answer of `send --key`.
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) const KEYS_SCHEMA: &str = include_str!("send-keys-schema.json");
+
 pub(crate) fn run(a: &SendArgs, c: &dyn Connector, con: &mut Console<'_>, env: &CtlEnv<'_>) -> u8 {
     match go(a, c, con, env) {
         Ok(code) => code,
@@ -53,6 +57,8 @@ fn read_stdin(con: &mut Console<'_>) -> Result<Vec<u8>, CtlError> {
 fn bytes(a: &SendArgs, con: &mut Console<'_>) -> Result<(Vec<u8>, bool), CtlError> {
     let b = match &a.text {
         SendText::Bytes(b) => b.clone(),
+        // Not built yet (`features.rs`).
+        SendText::Keys(_) => return Err(super::features::not_built("send.keys")),
         SendText::Stdin => {
             let raw = read_stdin(con)?;
             if a.hex {

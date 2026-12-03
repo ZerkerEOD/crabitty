@@ -76,7 +76,10 @@ impl TargetError {
     pub fn message(&self, target: &SessionTarget) -> String {
         match (self, target) {
             (Self::NotFound, SessionTarget::MostRecent) => "there are no sessions".into(),
-            (Self::NotFound, SessionTarget::Name(n)) => format!("no session named {n:?}"),
+            (Self::NotFound, SessionTarget::Name(n)) => match n.strip_prefix('$') {
+                Some(id) => format!("no session with id {id}"),
+                None => format!("no session named {:?}", n.trim_start_matches('=')),
+            },
             (Self::NotFound, SessionTarget::Id(i)) => format!("no session with id {i}"),
             (Self::Ambiguous(names), _) => {
                 format!("several sessions match: {}", names.join(", "))
@@ -99,8 +102,23 @@ pub struct Candidate<'a> {
 
 /// Resolves a target (spec 8.2): the exact name, else the unique name with
 /// that prefix, else an error listing the candidates; `MostRecent` is the
-/// most recently used session.
+/// most recently used session. A name may also be written `=NAME` (that
+/// name exactly, never a prefix) or `$ID` (the session's id): neither `=`
+/// nor `$` is allowed in a session name ([`validate_name`]), so the two
+/// forms never stand for a name.
 pub fn resolve(all: &[Candidate<'_>], target: &SessionTarget) -> Result<SessionId, TargetError> {
+    if let SessionTarget::Name(n) = target {
+        if let Some(exact) = n.strip_prefix('=') {
+            return all
+                .iter()
+                .find(|c| c.name == exact)
+                .map(|c| c.id)
+                .ok_or(TargetError::NotFound);
+        }
+        if let Some(id) = n.strip_prefix('$').and_then(id_text) {
+            return resolve(all, &SessionTarget::Id(SessionId(id)));
+        }
+    }
     match target {
         SessionTarget::MostRecent => all
             .iter()
@@ -132,6 +150,17 @@ pub fn resolve(all: &[Candidate<'_>], target: &SessionTarget) -> Result<SessionI
             }
         }
     }
+}
+
+/// The digits of a `$ID` target: a decimal without sign or leading zero.
+fn id_text(s: &str) -> Option<u64> {
+    if s.is_empty() || s.len() > 20 || !s.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    if s.len() > 1 && s.starts_with('0') {
+        return None;
+    }
+    s.parse().ok()
 }
 
 /// A live session.
@@ -302,6 +331,39 @@ mod tests {
             resolve(&[], &SessionTarget::MostRecent),
             Err(TargetError::NotFound)
         );
+    }
+
+    #[test]
+    fn exact_and_id_forms_of_a_name() {
+        let all = [c(1, "work", 5), c(2, "workshop", 9), c(13, "play", 7)];
+        let name = |n: &str| SessionTarget::Name(n.into());
+        // `=NAME` is that name only, never a prefix.
+        assert_eq!(resolve(&all, &name("=work")), Ok(SessionId(1)));
+        assert_eq!(resolve(&all, &name("=pl")), Err(TargetError::NotFound));
+        assert_eq!(resolve(&all, &name("=")), Err(TargetError::NotFound));
+        // `$ID` is the id.
+        assert_eq!(resolve(&all, &name("$13")), Ok(SessionId(13)));
+        assert_eq!(resolve(&all, &name("$3")), Err(TargetError::NotFound));
+        // Not an id: no session has such a name either.
+        for bad in ["$", "$x", "$013", "$-1", "$1 "] {
+            assert_eq!(
+                resolve(&all, &name(bad)),
+                Err(TargetError::NotFound),
+                "{bad}"
+            );
+        }
+        // The messages name what was asked.
+        assert_eq!(
+            TargetError::NotFound.message(&name("$3")),
+            "no session with id 3"
+        );
+        assert_eq!(
+            TargetError::NotFound.message(&name("=pl")),
+            "no session named \"pl\""
+        );
+        // Neither character is legal in a name.
+        assert!(validate_name("=work").is_err());
+        assert!(validate_name("$1").is_err());
     }
 
     fn session(active_ms: Option<u64>, last_attached_ms: Option<u64>, floor: u64) -> Session {
