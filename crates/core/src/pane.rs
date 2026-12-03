@@ -1,9 +1,10 @@
 //! Panes: one engine fed by one source (ADR 0112 `PaneSource`).
 //!
 //! Threads per local pane (renderer spec section 4.1, with the IO thread
-//! split in two so reading and parsing overlap). On Linux they run in
-//! `pane::gated`, where reads and writes can be paused so a pane can be given
-//! to another process; elsewhere they are the blocking threads below.
+//! split in two so reading and parsing overlap). On every Unix they run in
+//! `pane::gated`, where reads and writes can be paused, so a pane can be
+//! given to another process and an ended pane closes every copy of its
+//! terminal; on Windows they are the blocking threads below.
 //! - **Reader thread**: blocking `read` of up to 256 KiB into one of
 //!   [`READ_BUFFERS`] recycled buffers, handed to the parser thread through
 //!   a bounded channel (when the parser falls behind the reader blocks, the
@@ -32,14 +33,14 @@
 //! read its input (a reply flood cannot grow memory without bound); user
 //! input is never dropped.
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(unix))]
 use std::io::{Read, Write};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::Duration;
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(unix))]
 use crabitty_pty::PtyControl;
 use crabitty_pty::{Command, ExitStatus, WinSize};
 use crabitty_vt_core::Terminal;
@@ -51,7 +52,7 @@ use crate::layout::PaneId;
 use crate::plugins::{OutputSink, RecordSink};
 use crate::{CoreError, Waker};
 
-#[cfg(target_os = "linux")]
+#[cfg(unix)]
 pub mod gated;
 
 /// Bytes read and parsed per lock (renderer spec section 4.2).
@@ -518,8 +519,8 @@ fn panic_message(payload: &(dyn std::any::Any + Send)) -> String {
     format!("the pane's parser failed: {clean}")
 }
 
-/// The direct PTY source (on Linux: `gated::HandoverSource`).
-#[cfg(not(target_os = "linux"))]
+/// The direct PTY source on Windows (on Unix: `gated::HandoverSource`).
+#[cfg(not(unix))]
 struct LocalPty {
     control: PtyControl,
     input: Mutex<Sender<Vec<u8>>>,
@@ -527,7 +528,7 @@ struct LocalPty {
     pid: u32,
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(unix))]
 impl PaneSource for LocalPty {
     fn write(&self, bytes: Vec<u8>) {
         if bytes.is_empty() {
@@ -613,7 +614,7 @@ pub struct Pane {
     /// The record ring of a streamed pane.
     stream: Option<Arc<crate::stream::StreamTap>>,
     /// The state of a local PTY pane ([`gated::start`]).
-    #[cfg(target_os = "linux")]
+    #[cfg(unix)]
     gated: Option<Arc<gated::Live>>,
     /// The kept-text flag ([`Pane::kept_mark`]); never made while kept
     /// text is off.
@@ -735,7 +736,7 @@ impl Pane {
             size: options.size,
             conpty: crabitty_pty::ConptySource::Auto,
         })?;
-        #[cfg(target_os = "linux")]
+        #[cfg(unix)]
         let pane = gated::start(
             pty,
             terminal,
@@ -747,7 +748,7 @@ impl Pane {
         )
         .map(|(pane, _)| pane)
         .map_err(|e| CoreError::Pty(crabitty_pty::PtyError::Io(e)))?;
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(not(unix))]
         let pane = Self::start_blocking(
             pty,
             terminal,
@@ -759,9 +760,12 @@ impl Pane {
         Ok(pane)
     }
 
-    /// The pane's threads over blocking reads and writes (every platform
-    /// but Linux, whose panes are `gated`).
-    #[cfg(not(target_os = "linux"))]
+    /// The pane's threads over blocking reads and writes: Windows only.
+    /// Unix panes are `gated`. On Unix this reader had a fault the gated
+    /// one has not: a program that ignores the hang-up kept the terminal
+    /// open, because the reader and the writer held their copies of the
+    /// master for good, and the pane's four threads never ended.
+    #[cfg(not(unix))]
     fn start_blocking(
         pty: crabitty_pty::Pty,
         terminal: Terminal,
@@ -1026,7 +1030,7 @@ impl Pane {
                 custom_program: false,
                 started_with: Vec::new(),
                 stream,
-                #[cfg(target_os = "linux")]
+                #[cfg(unix)]
                 gated: None,
                 kept: std::sync::OnceLock::new(),
             },
@@ -2157,6 +2161,20 @@ mod tests {
             String::from_utf8_lossy(&data)
         );
         pane.terminate();
+    }
+
+    // The two tests of a real program again, with the pane's gates woken
+    // through a pipe as on macOS (`gated::with_pipe_gate`).
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    #[test]
+    fn spawn_streamed_records_a_real_program_on_the_pipe_gate() {
+        gated::with_pipe_gate(spawn_streamed_records_a_real_program);
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    #[test]
+    fn a_prelude_is_recorded_before_the_programs_first_output_on_the_pipe_gate() {
+        gated::with_pipe_gate(a_prelude_is_recorded_before_the_programs_first_output);
     }
 
     #[test]

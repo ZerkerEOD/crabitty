@@ -105,5 +105,11 @@ crabitty-sessiond = { version = "0.0.0", path = "../sessiond" }
 crabitty-session-proto = { version = "0.0.0", path = "../session-proto" }
 crabitty-session-transport = { version = "0.0.0", path = "../session-transport" }
 
+# The local pane's tests ask `waitid` whether their programs still run
+# (no `/proc`, so the same tests run on macOS); already a dependency on
+# Linux and macOS.
+[target.'cfg(unix)'.dev-dependencies]
+rustix = { workspace = true, features = ["std", "process"] }
+
 [lints]
 workspace = true
