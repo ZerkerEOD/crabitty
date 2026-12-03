@@ -37,6 +37,12 @@ pub use groups::{
     NOT_AVAILABLE as GROUPS_NOT_AVAILABLE, leads_session, session_groups, terminate_groups,
 };
 
+// Process facts where there is no proc file system (macOS): parent, group,
+// terminal group, command line, folder, session, the process list and an
+// account's login shell.
+#[cfg(unix)]
+pub mod process;
+
 /// Grid size plus pixel size, as `TIOCSWINSZ` and `ResizePseudoConsole`
 /// take it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]

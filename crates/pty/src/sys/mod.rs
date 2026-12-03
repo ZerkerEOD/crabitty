@@ -1,7 +1,8 @@
 //! Platform implementations. `unix.rs`, `handover.rs` (Unix: the live
-//! upgrade's pidfds, gated I/O and descriptor passing) and `windows.rs` are
-//! the only files in this crate allowed to use `unsafe`; each block carries
-//! a `// SAFETY:` argument (AGENTS.md).
+//! upgrade's pidfds, gated I/O and descriptor passing), `facts.rs` (Unix:
+//! the system calls behind `crate::process`) and `windows.rs` are the only
+//! files in this crate allowed to use `unsafe`; each block carries a
+//! `// SAFETY:` argument (AGENTS.md).
 //!
 //! Each platform module provides `Reader`, `Writer`, `Control`, `Child` and
 //! `spawn` with the signatures in `stub.rs`; other platforms get the stub,
@@ -19,6 +20,9 @@ pub(crate) use unix::*;
 
 #[cfg(unix)]
 pub(crate) mod handover;
+
+#[cfg(unix)]
+pub(crate) mod facts;
 
 // Safe, platform-neutral helpers for the Windows backend; also compiled for
 // tests everywhere so the quoting and environment rules are checked on
