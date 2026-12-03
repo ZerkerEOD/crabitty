@@ -144,7 +144,7 @@ crabitty sessiond --upgrade    # hand the sessions to a newly installed daemon (
 | Shared socket (only while you share with another account) | `/tmp/crabitty-share-<uid>/s` ([Sharing](sharing.md)) |
 | Event log and notification outbox | `<state>/sessiond/events.log`, `<state>/sessiond/outbox/` |
 | Relay state | `<state>/sessiond/relay.json` |
-| Secrets without a keyring | `<state>/secrets/` (files are 0600; see Notifications) |
+| Secrets without a keyring | `<state>/secrets/` (files are 0600; see Notifications; never on macOS) |
 
 Every directory is private (0700) and checked at start; the daemon refuses directories or files
 that are links, foreign or open to others. The shared socket is the one exception: its folder
