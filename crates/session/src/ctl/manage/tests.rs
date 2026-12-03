@@ -433,9 +433,13 @@ fn an_older_service_is_refused_before_anything_is_sent() {
     ] {
         let f = two();
         f.0.lock().unwrap().features = features::OFFERED & !features::AUTOMATION;
-        let (code, _, err) = run(&f, words, None);
+        let (code, out, err) = run(&f, words, None);
         assert_eq!(code, exit_code::VERSION, "{words:?}");
-        assert!(err.contains("older than this command"), "{err}");
+        // On standard error, or in the JSON error with --json.
+        assert!(
+            err.contains("older than this command") || out.contains("older than this command"),
+            "{words:?}: {out}{err}"
+        );
         assert!(f.0.lock().unwrap().sent.is_empty(), "{words:?}");
     }
 }
