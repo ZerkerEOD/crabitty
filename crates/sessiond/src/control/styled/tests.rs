@@ -256,7 +256,12 @@ fn a_capture_and_a_frame_read_the_same_screen() {
         }
         assert_eq!(
             texts(&c.part.history),
-            ["line 2", "line 3", "line 4", "line 5"]
+            [
+                "line 2   end",
+                "line 3   end",
+                "line 4   end",
+                "line 5   end"
+            ]
         );
         assert_eq!(
             texts(&c.part.rows),
