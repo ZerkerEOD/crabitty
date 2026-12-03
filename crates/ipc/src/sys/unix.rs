@@ -280,7 +280,7 @@ impl SysListener {
     pub(crate) fn accept_by(
         &mut self,
         rule: &dyn Fn(u32, u32) -> bool,
-        cred: &dyn Fn(&UnixStream) -> io::Result<(u32, Option<u32>)>,
+        cred: &crate::endpoint::PeerCred<'_>,
     ) -> io::Result<Option<(SysConn, Option<u32>, u32)>> {
         loop {
             let (stream, _) = self.listener.accept()?;
@@ -495,6 +495,8 @@ mod tests {
     #[test]
     fn accept_by_returns_the_admitted_peers_uid_and_closes_the_rest_unread() {
         use std::cell::RefCell;
+        /// What the stand-in credentials say, last first.
+        type Said = RefCell<Vec<io::Result<(u32, Option<u32>)>>>;
         let rt = Runtime::new();
         let path = rt.0.join("d").join("s.sock");
         let mut l = SysListener::bind(&path).unwrap();
@@ -504,7 +506,7 @@ mod tests {
         let mut refused = UnixStream::connect(&path).unwrap();
         let mut unread = UnixStream::connect(&path).unwrap();
         let _root = UnixStream::connect(&path).unwrap();
-        let said: RefCell<Vec<io::Result<(u32, Option<u32>)>>> = RefCell::new(vec![
+        let said: Said = RefCell::new(vec![
             Ok((0, Some(7))),
             Err(io::Error::other("no credentials")),
             Ok((other, Some(5))),
@@ -522,8 +524,7 @@ mod tests {
         // The owner's own rule through the same entry.
         let _again = UnixStream::connect(&path).unwrap();
         let _mine = UnixStream::connect(&path).unwrap();
-        let said: RefCell<Vec<io::Result<(u32, Option<u32>)>>> =
-            RefCell::new(vec![Ok((ours, Some(9))), Ok((other, Some(8)))]);
+        let said: Said = RefCell::new(vec![Ok((ours, Some(9))), Ok((other, Some(8)))]);
         let cred = |_: &UnixStream| said.borrow_mut().pop().unwrap();
         let (_, pid, uid) = l.accept_by(&peer_allowed, &cred).unwrap().unwrap();
         assert_eq!((uid, pid), (ours, Some(9)));

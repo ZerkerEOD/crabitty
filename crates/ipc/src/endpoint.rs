@@ -40,6 +40,10 @@ mod linux {
 
     use crate::{IpcError, sys};
 
+    /// Reads an accepted peer's uid and pid (`SO_PEERCRED` in the product;
+    /// a test stands in a peer of another uid).
+    pub type PeerCred<'a> = dyn Fn(&UnixStream) -> io::Result<(u32, Option<u32>)> + 'a;
+
     /// This process's effective user id (our uid: see the Linux module).
     #[must_use]
     pub fn current_uid() -> u32 {
@@ -136,7 +140,7 @@ mod linux {
         pub fn accept_by_with(
             &mut self,
             rule: &dyn Fn(u32, u32) -> bool,
-            cred: &dyn Fn(&UnixStream) -> io::Result<(u32, Option<u32>)>,
+            cred: &PeerCred<'_>,
         ) -> io::Result<Option<(UnixStream, Option<u32>, u32)>> {
             Ok(self
                 .sys
