@@ -1,4 +1,4 @@
-//! The writes of a control attachment (`PaneSend`, `PaneRun`) from the
+//! The writes of a control attachment (`PaneSend`, `PaneRun`, `PaneInput`) from the
 //! moment their message, rights and rate were checked to the moment their
 //! bytes reach the pane or they are refused.
 //!
@@ -22,6 +22,7 @@
 
 use std::time::{Duration, Instant};
 
+use crabitty_session_proto::automation::InputItem;
 use crabitty_session_proto::command::Refusal;
 use crabitty_session_proto::control::{Rights, SendMode};
 use crabitty_session_proto::ids::{Instance, PaneId, SessionId};
@@ -47,6 +48,11 @@ pub(in crate::actor) enum What {
         /// The caller's bytes.
         bytes: Vec<u8>,
     },
+    /// `PaneInput`: text, pastes and named keys, in order.
+    Input {
+        /// The items.
+        items: Vec<InputItem>,
+    },
     /// `PaneRun`.
     Run {
         /// The command line.
@@ -64,6 +70,9 @@ struct Built {
     instance: Instance,
     /// The pane's program asked for bracketed paste when it was built.
     paste: bool,
+    /// A `PaneInput`: one flag per item, and the keyboard modes its keys
+    /// were encoded for.
+    input: Option<Box<(Vec<bool>, control::keys::BuiltWith)>>,
 }
 
 /// Where a write is.
@@ -103,15 +112,16 @@ impl Write {
     }
 
     /// Whether the bytes depend on the paste mode of the pane.
-    const fn pasted(&self) -> bool {
-        matches!(
-            self.what,
+    fn pasted(&self) -> bool {
+        match &self.what {
             What::Run { .. }
-                | What::Send {
-                    mode: SendMode::Paste,
-                    ..
-                }
-        )
+            | What::Send {
+                mode: SendMode::Paste,
+                ..
+            } => true,
+            What::Send { .. } => false,
+            What::Input { items } => items.iter().any(|i| matches!(i, InputItem::Paste(_))),
+        }
     }
 
     fn built(&self) -> Option<&Built> {
@@ -294,6 +304,7 @@ impl Actor {
                         out,
                         instance,
                         paste,
+                        input: None,
                     }),
                     Err(e) => {
                         self.control_refused(
@@ -302,6 +313,36 @@ impl Actor {
                             ControlAccess {
                                 pane: Some(pane.0),
                                 bytes: Some(bytes.len() as u64),
+                                ..ControlAccess::default()
+                            },
+                        );
+                        self.call_error(conn, call, Refusal::Invalid, e.message());
+                        None
+                    }
+                }
+            }
+            What::Input { items } => {
+                let (out, paste) = {
+                    let p = h.pane();
+                    let t = p.lock();
+                    (
+                        control::keys::encode_input(&t, items),
+                        t.input_modes().bracketed_paste,
+                    )
+                };
+                match out {
+                    Ok((out, lossy, with)) => Some(Built {
+                        out,
+                        instance,
+                        paste,
+                        input: Some(Box::new((lossy, with))),
+                    }),
+                    Err(e) => {
+                        self.control_refused(
+                            id,
+                            Refusal::Invalid,
+                            ControlAccess {
+                                pane: Some(pane.0),
                                 ..ControlAccess::default()
                             },
                         );
@@ -332,6 +373,7 @@ impl Actor {
                         out,
                         instance,
                         paste,
+                        input: None,
                     }),
                     Err((name, m)) => {
                         self.control_refused(
@@ -529,6 +571,17 @@ impl Actor {
             What::Send { .. } => {
                 self.answer(id, ControlMsg::PaneSent { call, written });
             }
+            What::Input { .. } => {
+                let lossy = built.input.map(|b| b.0).unwrap_or_default();
+                self.answer(
+                    id,
+                    ControlMsg::PaneInputDone {
+                        call,
+                        written,
+                        lossy,
+                    },
+                );
+            }
             What::Run {
                 command,
                 timeout_ms,
@@ -578,6 +631,15 @@ impl Actor {
                 return Err((
                     Refusal::Invalid,
                     "the program in this pane changed how it takes pasted text; nothing was written",
+                ));
+            }
+        }
+        if let Some((_, with)) = built.input.as_deref() {
+            let now = control::keys::BuiltWith::of(&h.pane().lock().input_modes());
+            if now != *with {
+                return Err((
+                    Refusal::Invalid,
+                    "the program in this pane changed how it takes keys; nothing was written",
                 ));
             }
         }

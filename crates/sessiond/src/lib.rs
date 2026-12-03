@@ -103,12 +103,6 @@ pub const STUBBED: &[&str] = &[
     "new_tab",
     "split",
     "forget",
-    // `actor/facts.rs`.
-    "ls.pane_facts",
-    // `actor/capture2.rs`.
-    "capture.styled",
-    "capture.history",
-    "send.keys",
     // `actor/screen_watch.rs`.
     "stream",
 ];
