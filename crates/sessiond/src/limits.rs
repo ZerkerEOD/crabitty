@@ -40,6 +40,10 @@ pub mod hard {
     pub const CONTROL_PER_SESSION: u32 = 32;
     /// Control attachments per daemon.
     pub const CONTROL: u32 = 64;
+    /// Connections that follow screens at once.
+    pub const SCREEN_WATCHERS: u32 = 16;
+    /// Panes one connection follows.
+    pub const SCREEN_WATCH_PANES: u32 = 256;
 }
 
 /// History rows the daemon puts into an attach snapshot at most (the
@@ -74,6 +78,11 @@ pub struct DaemonLimits {
     pub control_per_session: u32,
     /// Control attachments on the daemon.
     pub control: u32,
+    /// Connections that follow the screens of panes at once. Counted
+    /// apart from the control attachments.
+    pub screen_watchers: u32,
+    /// Panes one connection follows at once.
+    pub screen_watch_panes: u32,
 }
 
 impl Default for DaemonLimits {
@@ -104,6 +113,8 @@ impl DaemonLimits {
             image_budget: l.image_budget.as_bytes().clamp(1, hard::IMAGE_BUDGET),
             control_per_session: clamp32(l.control_per_session, hard::CONTROL_PER_SESSION),
             control: clamp32(l.control, hard::CONTROL),
+            screen_watchers: clamp32(l.screen_watch.connections, hard::SCREEN_WATCHERS),
+            screen_watch_panes: clamp32(l.screen_watch.panes, hard::SCREEN_WATCH_PANES),
         }
     }
 
@@ -204,6 +215,23 @@ impl DaemonLimits {
         }
         Ok(())
     }
+
+    /// A connection that follows `watching` panes asks for `adding` more,
+    /// when `watchers` other connections follow screens.
+    pub fn check_screen_watch(
+        &self,
+        watchers: usize,
+        watching: usize,
+        adding: usize,
+    ) -> Result<(), LimitRefusal> {
+        if watching == 0 && adding > 0 && watchers >= self.screen_watchers as usize {
+            return Err(LimitRefusal::ScreenWatchers(self.screen_watchers));
+        }
+        if watching.saturating_add(adding) > self.screen_watch_panes as usize {
+            return Err(LimitRefusal::ScreenWatchPanes(self.screen_watch_panes));
+        }
+        Ok(())
+    }
 }
 
 /// A limit that refused a new item (with the limit's value).
@@ -233,6 +261,10 @@ pub enum LimitRefusal {
     GuestsPerSession(u32),
     /// Other accounts' control attachments on one session.
     GuestControlsPerSession(u32),
+    /// Connections that follow screens.
+    ScreenWatchers(u32),
+    /// Panes one connection follows.
+    ScreenWatchPanes(u32),
 }
 
 impl std::fmt::Display for LimitRefusal {
@@ -275,6 +307,14 @@ impl std::fmt::Display for LimitRefusal {
                 f,
                 "this session already has {n} programs of other accounts working on it (their limit)"
             ),
+            Self::ScreenWatchers(n) => write!(
+                f,
+                "{n} programs already follow screens, the most the background session service \
+                 allows at once"
+            ),
+            Self::ScreenWatchPanes(n) => {
+                write!(f, "a program may follow at most {n} panes at once")
+            }
         }
     }
 }
@@ -298,6 +338,7 @@ mod tests {
         assert_eq!(l.output_ring, 4 << 20);
         assert_eq!(l.event_rate, 100);
         assert_eq!((l.control_per_session, l.control), (8, 16));
+        assert_eq!((l.screen_watchers, l.screen_watch_panes), (4, 64));
         let s = l.summary();
         assert_eq!(s.sessions, 64);
         assert_eq!(s.output_ring, 4 << 20);
@@ -317,6 +358,10 @@ mod tests {
             event_rate: 1_000_000,
             control_per_session: 1_000,
             control: 0,
+            screen_watch: crabitty_config::remote::ScreenWatchLimits {
+                connections: 1_000,
+                panes: 0,
+            },
         };
         let l = DaemonLimits::from_config(&c, 1 << 40);
         assert_eq!(l.sessions, hard::SESSIONS);
@@ -331,6 +376,8 @@ mod tests {
         assert_eq!(l.image_budget, hard::IMAGE_BUDGET);
         assert_eq!(l.control_per_session, hard::CONTROL_PER_SESSION);
         assert_eq!(l.control, 1);
+        assert_eq!(l.screen_watchers, hard::SCREEN_WATCHERS);
+        assert_eq!(l.screen_watch_panes, 1);
         assert_eq!(
             DaemonLimits::from_config(&c, 1).output_ring,
             hard::OUTPUT_RING_MIN
@@ -376,5 +423,37 @@ mod tests {
         assert!(LimitRefusal::Tabs(2).to_string().contains("2 tabs"));
         let rules = l.layout_rules(LayoutRules::default());
         assert_eq!((rules.max_tabs, rules.max_panes), (2, 3));
+    }
+
+    #[test]
+    fn screen_watches_are_limited_by_connections_and_by_panes() {
+        let l = DaemonLimits::from_config(
+            &SessiondLimits {
+                screen_watch: crabitty_config::remote::ScreenWatchLimits {
+                    connections: 2,
+                    panes: 3,
+                },
+                ..SessiondLimits::default()
+            },
+            4 << 20,
+        );
+        // A connection that follows nothing yet takes a place.
+        assert_eq!(l.check_screen_watch(1, 0, 3), Ok(()));
+        assert_eq!(
+            l.check_screen_watch(2, 0, 1),
+            Err(LimitRefusal::ScreenWatchers(2))
+        );
+        // One that follows already adds panes up to its limit.
+        assert_eq!(l.check_screen_watch(2, 1, 2), Ok(()));
+        assert_eq!(
+            l.check_screen_watch(0, 2, 2),
+            Err(LimitRefusal::ScreenWatchPanes(3))
+        );
+        assert_eq!(
+            l.check_screen_watch(0, 0, 4),
+            Err(LimitRefusal::ScreenWatchPanes(3))
+        );
+        // The control attachments are counted apart.
+        assert_eq!(l.check_control(0, 0), Ok(()));
     }
 }

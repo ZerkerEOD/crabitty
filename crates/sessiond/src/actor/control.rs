@@ -877,15 +877,16 @@ impl Actor {
                 .open
                 .values()
                 .filter(|a| a.session == sid)
-                .take(CONTROLS_MAX)
                 .map(|a| a.info(admin))
+                .chain(self.screen_watch_controls(sid, admin))
+                .take(CONTROLS_MAX)
                 .collect(),
         }
     }
 
     /// Tells the clients of `sid` which programs control it: the ones that
     /// negotiated the control calls, and never a guest.
-    fn control_notice(&mut self, sid: SessionId) {
+    pub(super) fn control_notice(&mut self, sid: SessionId) {
         self.ctl.owed.remove(&sid);
         let Some(s) = self.sessions.get(&sid) else {
             self.ctl.noticed.remove(&sid);
@@ -1300,6 +1301,7 @@ impl Actor {
         if s.enabled {
             return;
         }
+        self.screen_watch_forbid_all();
         let ids: Vec<u64> = self.ctl.open.keys().copied().collect();
         for id in ids {
             self.control_close(

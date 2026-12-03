@@ -109,8 +109,6 @@ pub const STUBBED: &[&str] = &[
     "capture.styled",
     "capture.history",
     "send.keys",
-    // `actor/screen_watch.rs`.
-    "stream",
 ];
 
 /// Runs the daemon until it exits (idle, `kill-server`, a signal):
