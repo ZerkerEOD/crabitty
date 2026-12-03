@@ -7,7 +7,8 @@
 //!   them right after the bind;
 //! - the service removes the toolkit variables a window sets for itself
 //!   from its environment, so a pane never inherits them;
-//! - the commands that only look at sessions never start it.
+//! - the commands that only look at sessions never start it;
+//! - `sessiond --start` starts it once and says how.
 //!
 //! The systemd paths cannot run here (no user manager in the test
 //! container); their commands are checked in the transport's unit tests.
@@ -133,4 +134,26 @@ fn the_commands_that_only_look_never_start_the_service() {
         !root.socket.with_extension("start.lock").exists(),
         "no start was tried"
     );
+}
+
+#[test]
+fn sessiond_start_starts_the_service_once_and_says_how() {
+    needs_tools!();
+    let root = Root::new("");
+    // A socket of its own: never a unit, the separate process.
+    let first = root.ctl(&["sessiond", "--start", "--json"]);
+    assert_eq!(first.code, 0, "{first}");
+    assert_eq!(
+        first.stdout, "{\"v\":1,\"started\":\"detached\"}\n",
+        "{first}"
+    );
+    assert!(root.socket.exists());
+    let again = root.ctl(&["sessiond", "--start", "--json"]);
+    assert_eq!(again.code, 0, "{again}");
+    assert_eq!(again.stdout, "{\"v\":1,\"started\":\"already-running\"}\n");
+    let text = root.ctl(&["sessiond", "--start"]);
+    assert_eq!(text.code, 0, "{text}");
+    assert!(text.stdout.contains("already running"), "{text}");
+    let stop = root.ctl(&["kill-server", "-y"]);
+    assert_eq!(stop.code, 0, "{stop}");
 }

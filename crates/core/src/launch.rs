@@ -372,7 +372,7 @@ pub fn session_usage() -> String {
          \x20      {0} detach [-s NAME]  [detach-client]\n\
          \x20      {0} resurrect -t NAME\n\
          \x20      {0} resize-policy -t NAME smallest|active|largest|fixed:COLSxROWS [-H HOST]\n\
-         \x20      {0} sessiond --stdio | --status | --stop [-y] | --upgrade | --verify-log\n\
+         \x20      {0} sessiond --stdio | --status | --start [--json] | --stop [-y] | --upgrade | --verify-log\n\
          \x20      {0} tmux attach [-H HOST] [-t SESSION] [--window] | tmux adopt -t SESSION\n\
          \x20      {0} events tail [--json] [-H HOST] [--type PATTERN]...\n\
          \x20      {0} notify test CHANNEL [-H HOST] | notify secret set|delete NAME [-H HOST]\n\
@@ -851,6 +851,12 @@ pub enum SessiondOp {
     Upgrade,
     /// `--verify-log`.
     VerifyLog,
+    /// `--start [--json]`: start the daemon when it does not run, and say
+    /// how.
+    Start {
+        /// `--json`: `{"v":1,"started":…}`.
+        json: bool,
+    },
 }
 
 /// `relay …` (spec 15.2).
@@ -1391,11 +1397,12 @@ fn parse_words(cmd: &'static str, w: &mut Words<'_>) -> Result<SessionCommand, A
             }
         }
         "sessiond" => {
-            let (mut op, mut yes) = (None, false);
+            let (mut op, mut yes, mut json) = (None, false, false);
             while let Some(a) = w.next() {
                 let next = match a?.as_str() {
                     "--stdio" => SessiondOp::Stdio,
                     "--status" => SessiondOp::Status,
+                    "--start" => SessiondOp::Start { json: false },
                     "--stop" => SessiondOp::Stop { yes: false },
                     "--upgrade" => SessiondOp::Upgrade,
                     "--verify-log" => SessiondOp::VerifyLog,
@@ -1403,23 +1410,36 @@ fn parse_words(cmd: &'static str, w: &mut Words<'_>) -> Result<SessionCommand, A
                         yes = true;
                         continue;
                     }
+                    "--json" => {
+                        json = true;
+                        continue;
+                    }
                     o => return Err(w.unknown(o)),
                 };
                 if op.replace(next).is_some() {
                     return Err(ArgsError(
-                        "sessiond takes one of --stdio, --status, --stop, --upgrade, --verify-log"
+                        "sessiond takes one of --stdio, --status, --start, --stop, --upgrade, \
+                         --verify-log"
                             .into(),
                     ));
                 }
             }
             match op {
-                Some(SessiondOp::Stop { .. }) => {
+                Some(_) if yes && json => Err(ArgsError(
+                    "sessiond: -y goes with --stop only, --json with --start only".into(),
+                )),
+                Some(SessiondOp::Stop { .. }) if !json => {
                     Ok(SessionCommand::Sessiond(SessiondOp::Stop { yes }))
                 }
+                Some(SessiondOp::Start { .. }) if !yes => {
+                    Ok(SessionCommand::Sessiond(SessiondOp::Start { json }))
+                }
                 Some(_) if yes => Err(ArgsError("sessiond: -y goes with --stop only".into())),
+                Some(_) if json => Err(ArgsError("sessiond: --json goes with --start only".into())),
                 Some(op) => Ok(SessionCommand::Sessiond(op)),
                 None => Err(ArgsError(
-                    "sessiond needs --stdio, --status, --stop, --upgrade or --verify-log".into(),
+                    "sessiond needs --stdio, --status, --start, --stop, --upgrade or --verify-log"
+                        .into(),
                 )),
             }
         }
@@ -2828,9 +2848,14 @@ mod session_tests {
             ("--stop", SessiondOp::Stop { yes: false }),
             ("--upgrade", SessiondOp::Upgrade),
             ("--verify-log", SessiondOp::VerifyLog),
+            ("--start", SessiondOp::Start { json: false }),
         ] {
             assert_eq!(ok(&["sessiond", flag]), SessionCommand::Sessiond(op));
         }
+        assert_eq!(
+            ok(&["sessiond", "--json", "--start"]),
+            SessionCommand::Sessiond(SessiondOp::Start { json: true })
+        );
         assert_eq!(
             ok(&["sessiond", "-y", "--stop"]),
             SessionCommand::Sessiond(SessiondOp::Stop { yes: true })
@@ -2967,6 +2992,11 @@ mod session_tests {
             &["sessiond", "--status", "--stop"],
             &["sessiond", "--status", "-y"],
             &["sessiond", "--daemon"],
+            &["sessiond", "--start", "--stop"],
+            &["sessiond", "--start", "-y"],
+            &["sessiond", "--status", "--json"],
+            &["sessiond", "--stop", "--json"],
+            &["sessiond", "--json"],
             &["tmux"],
             &["tmux", "kill"],
             &["tmux", "attach", "-t", "*"],

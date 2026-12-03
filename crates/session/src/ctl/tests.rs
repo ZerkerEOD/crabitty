@@ -16,7 +16,7 @@ use crabitty_session_proto::intent::{Launch, SizePolicy};
 use crabitty_session_proto::msg::{
     ControlMsg, ErrorAbout, ErrorCode, LogVerdict, SessionInfo, SessionTarget,
 };
-use crabitty_session_transport::{SshFailure, TransportError};
+use crabitty_session_transport::{SshFailure, Started, TransportError};
 
 use crabitty_ipc::{OpenSessionRequest, PromoteWindow, WindowInfo};
 
@@ -51,6 +51,10 @@ struct Script {
     inside: bool,
     inside_asked: usize,
     opened: Vec<OpenSessionRequest>,
+    /// How `sessiond --start` finds the daemon (`None`: already
+    /// running), and how often it was asked.
+    started: Option<Started>,
+    starts: usize,
 }
 
 #[derive(Clone, Default)]
@@ -206,6 +210,15 @@ impl Connector for Fake {
 
     fn local_endpoint(&self) -> Option<PathBuf> {
         Some(PathBuf::from("/run/user/1000/app/sessiond.sock"))
+    }
+
+    fn start(&self) -> Result<Started, ClientError> {
+        let mut s = self.0.lock().unwrap();
+        s.starts += 1;
+        if let Some(e) = &s.connect_error {
+            return Err(e());
+        }
+        Ok(s.started.unwrap_or(Started::AlreadyRunning))
     }
 
     fn gui(&self) -> &dyn Gui {
@@ -1828,4 +1841,53 @@ fn a_session_is_shown_in_a_window_only_from_inside_one() {
             .open_session(&OpenSessionRequest::default())
             .is_err()
     );
+}
+
+#[test]
+fn sessiond_start_says_how_the_service_was_found_or_started() {
+    use super::control_tests::valid;
+    for (how, word) in [
+        (Started::AlreadyRunning, "already-running"),
+        (Started::Unit, "unit"),
+        (Started::TransientUnit, "transient-unit"),
+        (Started::Detached, "detached"),
+    ] {
+        let f = Fake::default();
+        f.0.lock().unwrap().started = Some(how);
+        let r = run(&["sessiond", "--start", "--json"], &f);
+        assert_eq!(r.code, exit_code::SUCCESS, "{}", r.err);
+        // One line, `v` first, as the contract with programs says.
+        assert_eq!(r.out, format!("{{\"v\":1,\"started\":\"{word}\"}}\n"));
+        assert_eq!(valid(super::start::SCHEMA, &r.out)["started"], word);
+        assert!(r.err.is_empty(), "{}", r.err);
+        // The start itself, and no other connection.
+        assert_eq!(f.0.lock().unwrap().starts, 1);
+        assert!(f.connects().is_empty());
+
+        let r = run(&["sessiond", "--start"], &f);
+        assert_eq!(r.code, exit_code::SUCCESS);
+        assert_eq!(r.out.trim_end(), super::start::sentence(how));
+    }
+    // Failures keep their exit statuses: a service that did not come up
+    // is 4, with the error object on standard output under --json and a
+    // sentence on standard error without it.
+    let f = Fake::default();
+    f.fail_connect(|| ClientError::Transport(TransportError::NotRunning));
+    let r = run(&["sessiond", "--start", "--json"], &f);
+    assert_eq!(r.code, exit_code::NOT_RUNNING);
+    assert_eq!(
+        valid(super::control::ERROR_SCHEMA, &r.out)["error"]["name"],
+        "not_running"
+    );
+    let r = run(&["sessiond", "--start"], &f);
+    assert_eq!(r.code, exit_code::NOT_RUNNING);
+    assert!(r.out.is_empty());
+    assert!(r.err.contains("not running"), "{}", r.err);
+    // A service older than this command: 5.
+    let f = Fake::default();
+    f.fail_connect(|| ClientError::Refused {
+        reason: crabitty_session_proto::msg::RefuseReason::Version,
+        message: "too old".into(),
+    });
+    assert_eq!(run(&["sessiond", "--start"], &f).code, exit_code::VERSION);
 }

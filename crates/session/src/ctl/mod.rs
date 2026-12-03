@@ -44,6 +44,7 @@ mod relay;
 pub(crate) mod run;
 mod send;
 mod service;
+mod start;
 mod sync;
 mod target;
 #[cfg(test)]

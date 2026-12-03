@@ -549,6 +549,7 @@ fn the_schema_files_are_json_schemas() {
         ("token", super::token::SCHEMA),
         ("error", control::ERROR_SCHEMA),
         ("ls", super::ls::SCHEMA),
+        ("start", super::start::SCHEMA),
     ] {
         let v: serde_json::Value =
             serde_json::from_str(s).unwrap_or_else(|e| panic!("{name}: {e}"));
