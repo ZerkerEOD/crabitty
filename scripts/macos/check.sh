@@ -1,9 +1,11 @@
 #!/usr/bin/env bash
 # `just check-macos`: clippy with -D warnings, tests included, for
 # aarch64-apple-darwin of the background session service and the command line:
-# the `crabitty-session` and `crabitty` executables and every workspace crate
-# in their dependency trees (normal, build and the two executables' test
-# dependencies), found with `cargo tree` on each run.
+# the `crabitty-session` and `crabitty` executables, the plugin tool (the
+# service and the command line run its `secret` helper, which serves the
+# Keychain on macOS, though neither depends on it as a crate), and every
+# workspace crate in their dependency trees (normal, build and the
+# executables' test dependencies), found with `cargo tree` on each run.
 #
 # A type check, not a test: nothing is linked and nothing runs, so a pass says
 # only that the code compiles and lints clean for the target. There is no Apple
@@ -23,8 +25,8 @@
 #   never links them.
 #
 # The rest of the workspace (the GTK and Windows shells, the GUI crates and
-# renderers, the plugin tool, the bundled plugins, the phone crates and the
-# test-only tools) is not in these two trees and is left out.
+# renderers, the bundled plugins, the phone crates and the test-only tools) is
+# not in these trees and is left out.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 target=aarch64-apple-darwin
@@ -35,12 +37,13 @@ if ! rustup target list --installed 2>/dev/null | grep -qx "$target"; then
 fi
 root=$(pwd)
 mapfile -t crates < <(
-    cargo tree -p crabitty -p crabitty-session -e normal,build,dev --target "$target" \
+    cargo tree -p crabitty -p crabitty-session -p crabitty-plugin-tool \
+        -e normal,build,dev --target "$target" \
         --prefix none --format '{p}' |
         awk -v root="($root/" 'index($0, root) { print $1 }' | sort -u
 )
 if [ "${#crates[@]}" -lt 2 ]; then
-    echo "check-macos: no workspace crates found in the two executables' trees"
+    echo "check-macos: no workspace crates found in the executables' trees"
     exit 1
 fi
 echo "check-macos: ${#crates[@]} crates: ${crates[*]}"
