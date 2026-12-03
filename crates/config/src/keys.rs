@@ -453,6 +453,14 @@ pub(crate) const KINDS: &[(&str, Kind)] = &[
         Int { min: 1, max: 32 },
     ),
     ("sessiond.limits.control", Int { min: 1, max: 64 }),
+    (
+        "sessiond.limits.screen_watch.connections",
+        Int { min: 1, max: 16 },
+    ),
+    (
+        "sessiond.limits.screen_watch.panes",
+        Int { min: 1, max: 256 },
+    ),
     ("sessiond.control.enabled", Bool),
     ("sessiond.control.default_rights", Kind::ControlRights),
     ("sessiond.control.log_text", Bool),

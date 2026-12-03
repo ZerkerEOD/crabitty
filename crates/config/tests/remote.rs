@@ -142,6 +142,11 @@ fn every_key_of_the_spec_block_is_a_setting_with_the_default_value() {
         if control {
             continue;
         }
+        // The limits of programs that follow screens
+        // (`tests/screen_watch_keys.rs`).
+        if s.path.starts_with("sessiond.limits.screen_watch.") {
+            continue;
+        }
         if phase5 && !example {
             assert!(
                 leaves.iter().any(|l| l == s.path),

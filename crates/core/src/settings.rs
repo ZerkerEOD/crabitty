@@ -1298,6 +1298,16 @@ pub const LAYOUT: &[(&str, &str, &str)] = &[
         "Maximum controlling programs",
     ),
     (
+        "sessiond.limits.screen_watch.connections",
+        "advanced",
+        "Programs following screens",
+    ),
+    (
+        "sessiond.limits.screen_watch.panes",
+        "advanced",
+        "Panes followed per program",
+    ),
+    (
         "tmux.pause_after",
         "advanced",
         "Pause slow tmux panes after",
@@ -1971,9 +1981,10 @@ mod tests {
             // Phase 6 keys in these tables: `every_phase6_key_is_reachable`.
             .filter(|p| !p.starts_with("sessiond.listen.") && *p != "notify.accept_managed")
             .collect();
-        // 51 keys of Phase 5 and the five later ones for programs that
-        // control a session.
-        assert_eq!(phase5.len(), 56, "{phase5:?}");
+        // 51 keys of Phase 5, the five later ones for programs that
+        // control a session and the two limits of programs that follow
+        // screens.
+        assert_eq!(phase5.len(), 58, "{phase5:?}");
         for path in phase5 {
             let row = m.row(path).unwrap_or_else(|| panic!("{path}: no row"));
             let page = pages

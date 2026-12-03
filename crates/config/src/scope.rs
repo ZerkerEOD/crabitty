@@ -176,6 +176,8 @@ pub const SETTINGS: &[Setting] = &[
     s("sessiond.limits.event_rate", Restart),
     s("sessiond.limits.control_per_session", Restart),
     s("sessiond.limits.control", Restart),
+    s("sessiond.limits.screen_watch.connections", Restart),
+    s("sessiond.limits.screen_watch.panes", Restart),
     // Programs that control a session: every key is `live`.
     s("sessiond.control.enabled", Live),
     s("sessiond.control.default_rights", Live),

@@ -453,6 +453,13 @@ event_rate = 100             # 1 to 1000 events per second into the bus
 control_per_session = 8      # 1 to 32 programs that control one session
 control = 16                 # 1 to 64, whole daemon
 
+[sessiond.limits.screen_watch]
+# Programs that follow the screens of panes as they change, such as an app
+# that shows a terminal on a phone. Past a limit a new one is refused; the
+# ones following are never ended. (restart)
+connections = 4              # 1 to 16 connections at once
+panes = 64                   # 1 to 256 panes for each connection
+
 [sessiond.control]
 # Programs that control a session, such as scripts and AI tools: they
 # read its panes and type into them. Turning this off refuses new ones and

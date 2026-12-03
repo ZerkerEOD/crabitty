@@ -33,8 +33,8 @@ use serde::{Deserialize, Serialize};
 
 pub use crate::remote::{
     Bell, Client, ClientAction, ClientCaps, ControlRight, Notify, ProfileMonitor, RawTables, Relay,
-    Resurrect, Session, SessionHost, Sessiond, SessiondControl, SessiondLimits, SizePolicy,
-    StatusPosition, Subscribe, Tmux,
+    Resurrect, ScreenWatchLimits, Session, SessionHost, Sessiond, SessiondControl, SessiondLimits,
+    SizePolicy, StatusPosition, Subscribe, Tmux,
 };
 pub use crate::services::{Broker, PublicBind, Services, SessiondListen, SettingsSync};
 pub use crate::sharing::{ShareRole, SharedAccount, Sharing};
