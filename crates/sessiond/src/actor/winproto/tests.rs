@@ -465,8 +465,9 @@ fn facts(p: u64) -> PaneFacts {
     }
 }
 
-/// Two tabs: a split of panes 1001 and 1002 (1002 focused), and pane 1003
-/// alone; the second tab active. Ids are the client's own.
+/// Two tabs: a split of two panes (the second focused), and a third pane
+/// alone; the second tab active. Ids are the client's own, far above what
+/// the service's counters reach in a test run.
 fn window_doc() -> LayoutDoc {
     LayoutDoc {
         rev: 9,
@@ -478,26 +479,26 @@ fn window_doc() -> LayoutDoc {
         policy: SizePolicy::Smallest,
         tabs: vec![
             TabDoc {
-                id: TabId(501),
+                id: TabId(9_000_000_501),
                 name: Some("build".into()),
                 root: Node::Split {
                     axis: Axis::Horizontal,
                     ratio_bits: 0.5f32.to_bits(),
-                    first: Box::new(Node::Leaf(PaneId(1001))),
-                    second: Box::new(Node::Leaf(PaneId(1002))),
+                    first: Box::new(Node::Leaf(PaneId(9_000_000_001))),
+                    second: Box::new(Node::Leaf(PaneId(9_000_000_002))),
                 },
-                focused: PaneId(1002),
+                focused: PaneId(9_000_000_002),
                 zoomed: None,
-                history: vec![PaneId(1001), PaneId(1002)],
+                history: vec![PaneId(9_000_000_001), PaneId(9_000_000_002)],
                 bell: false,
                 activity: false,
                 progress: Progress::None,
             },
             TabDoc {
-                id: TabId(502),
+                id: TabId(9_000_000_502),
                 name: None,
-                root: Node::Leaf(PaneId(1003)),
-                focused: PaneId(1003),
+                root: Node::Leaf(PaneId(9_000_000_003)),
+                focused: PaneId(9_000_000_003),
                 zoomed: None,
                 history: vec![],
                 bell: false,
@@ -505,9 +506,13 @@ fn window_doc() -> LayoutDoc {
                 progress: Progress::None,
             },
         ],
-        active_tab: TabId(502),
+        active_tab: TabId(9_000_000_502),
         tray: vec![],
-        panes: vec![facts(1001), facts(1002), facts(1003)],
+        panes: vec![
+            facts(9_000_000_001),
+            facts(9_000_000_002),
+            facts(9_000_000_003),
+        ],
     }
 }
 
@@ -564,11 +569,16 @@ fn a_session_is_made_from_a_whole_layout_at_once() {
     assert_eq!(name, "restored");
     assert_eq!(tabs.len(), 2);
     assert_eq!(panes.len(), 3);
-    // Fresh ids, never the client's.
+    // Fresh ids, never the client's (the document's ids are far above
+    // anything the service's own counter reaches in a test run, so an
+    // equal number can only mean the client's id was taken over).
     for p in &panes {
-        assert!(![1001, 1002, 1003].contains(&p.0), "{p:?}");
+        assert!(
+            ![9_000_000_001, 9_000_000_002, 9_000_000_003].contains(&p.0),
+            "{p:?}"
+        );
     }
-    assert!(!tabs.contains(&TabId(501)) && !tabs.contains(&TabId(502)));
+    assert!(!tabs.contains(&TabId(9_000_000_501)) && !tabs.contains(&TabId(9_000_000_502)));
     assert_ne!(sid, SessionId(424_242));
     // Every pane started at once, each with its own launch and the
     // window's environment, nothing more.
@@ -613,15 +623,15 @@ fn a_layout_that_cannot_be_used_is_refused_and_starts_nothing() {
     );
     // A focus outside its tab.
     let mut bad = window_doc();
-    bad.tabs[1].focused = PaneId(1001);
+    bad.tabs[1].focused = PaneId(9_000_000_001);
     assert_eq!(
         from_layout(&c, bad, None, false, launches()),
         Err(ErrorCode::Invalid)
     );
     // A pane in two tabs.
     let mut twice = window_doc();
-    twice.tabs[1].root = Node::Leaf(PaneId(1001));
-    twice.tabs[1].focused = PaneId(1001);
+    twice.tabs[1].root = Node::Leaf(PaneId(9_000_000_001));
+    twice.tabs[1].focused = PaneId(9_000_000_001);
     assert_eq!(
         from_layout(&c, twice, None, false, launches()),
         Err(ErrorCode::Invalid)
