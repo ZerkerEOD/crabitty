@@ -2,8 +2,9 @@
 //!
 //! A second launch connects to the running instance's per-user endpoint,
 //! says hello, asks for a window or tab, and exits. Nothing listens on a
-//! network: Linux uses a Unix stream socket in a private directory, Windows
-//! a local named pipe whose ACL admits only the user.
+//! network: Linux and macOS use a Unix stream socket in a private directory
+//! (macOS: written and type-checked, not yet run on a Mac), Windows a local
+//! named pipe whose ACL admits only the user.
 //!
 //! **Wire format, version 1** (frozen; changes add a new version and keep
 //! answering version 1):
@@ -852,7 +853,8 @@ pub fn display_key(display: &[u8]) -> String {
 }
 
 /// Where the endpoint lives for this user and desktop session (spec
-/// section 10.2): Linux `$XDG_RUNTIME_DIR/<DIR_NAME>/instance-<key>.sock`,
+/// section 10.2): Linux and macOS
+/// `$XDG_RUNTIME_DIR/<DIR_NAME>/instance-<key>.sock`,
 /// where `<key>` is [`display_key`] of `WAYLAND_DISPLAY`, else `DISPLAY`;
 /// Windows `\\.\pipe\<DIR_NAME>-instance-<user SID>-<session id>`.
 ///

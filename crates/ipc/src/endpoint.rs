@@ -6,12 +6,15 @@
 //! single-instance endpoint (daily-driver spec 10.2), so it reuses this
 //! crate's platform code instead of a second copy:
 //!
-//! - **Linux:** the runtime and endpoint directory checks, the listener
-//!   (directory created 0700 and checked with `lstat`, an exclusive `flock`
-//!   on the lock file beside the socket, a stale socket removed only by the
-//!   lock holder after a refused connect, `SO_PEERCRED` on every accepted
-//!   connection) and the client connect (directory check, non-blocking
-//!   connect, the server's `SO_PEERCRED`). The session transport gets plain
+//! - **Linux and macOS:** the runtime and endpoint directory checks, the
+//!   listener (directory created 0700 and checked with `lstat`, an
+//!   exclusive `flock` on the lock file beside the socket, a stale socket
+//!   removed only by the lock holder after a refused connect, the peer's
+//!   credentials on every accepted connection) and the client connect
+//!   (directory check, non-blocking connect, the server's credentials).
+//!   The credentials come from `crabitty_pty::peer_cred` (`SO_PEERCRED` on
+//!   Linux, `getpeereid` and `LOCAL_PEERPID` on macOS). macOS is written
+//!   and type-checked, not yet run on a Mac. The session transport gets plain
 //!   [`std::os::unix::net::UnixStream`]s without deadlines: its connections
 //!   are long-lived and the attach protocol has its own keepalive.
 //! - **Windows:** the named pipe (first instance with
@@ -26,13 +29,13 @@
 //!
 //! Nothing here listens on a network.
 
-#[cfg(target_os = "linux")]
-pub use linux::*;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub use unix::*;
 #[cfg(windows)]
 pub use windows::*;
 
-#[cfg(target_os = "linux")]
-mod linux {
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+mod unix {
     use std::io;
     use std::os::unix::net::UnixStream;
     use std::path::Path;
@@ -40,11 +43,11 @@ mod linux {
 
     use crate::{IpcError, sys};
 
-    /// Reads an accepted peer's uid and pid (`SO_PEERCRED` in the product;
-    /// a test stands in a peer of another uid).
+    /// Reads an accepted peer's uid and pid (`crabitty_pty::peer_cred` in
+    /// the product; a test stands in a peer of another uid).
     pub type PeerCred<'a> = dyn Fn(&UnixStream) -> io::Result<(u32, Option<u32>)> + 'a;
 
-    /// This process's effective user id (our uid: see the Linux module).
+    /// This process's effective user id (our uid: see the Unix module).
     #[must_use]
     pub fn current_uid() -> u32 {
         sys::uid()
@@ -64,6 +67,16 @@ mod linux {
     /// [`IpcError::Untrusted`] naming the problem.
     pub fn check_endpoint_dir(dir: &Path) -> Result<(), IpcError> {
         sys::check_endpoint_dir(dir, sys::uid())
+    }
+
+    /// Whether a socket at `path` fits this system's socket address: on
+    /// macOS a longer path is [`IpcError::Io`] with a sentence that names
+    /// the folder (never shortened); Linux answers `Ok` and keeps its own
+    /// handling (the bind or connect fails). [`SocketListener::bind`] and
+    /// [`connect`] check it themselves; a caller checks it first to say so
+    /// before anything else is tried.
+    pub fn check_path_fits(path: &Path) -> Result<(), IpcError> {
+        sys::check_path_fits(path)
     }
 
     /// Whether a peer of `peer_uid` may talk to a process of `our_uid`.
@@ -112,15 +125,15 @@ mod linux {
             })
         }
 
-        /// The next connection whose `SO_PEERCRED` uid is ours, with the
-        /// peer's process id. Peers of another uid are closed before a
+        /// The next connection whose peer's uid is ours, with the peer's
+        /// process id. Peers of another uid are closed before a
         /// byte is read and skipped. `Ok(None)` once stopped.
         pub fn accept(&mut self) -> io::Result<Option<(UnixStream, Option<u32>)>> {
             Ok(self.sys.accept()?.map(|(c, pid)| (c.stream, pid)))
         }
 
-        /// The next connection whose `SO_PEERCRED` uid `rule(peer_uid,
-        /// our_uid)` admits, with the peer's process id and uid. Peers the
+        /// The next connection whose peer's uid `rule(peer_uid, our_uid)`
+        /// admits, with the peer's process id and uid. Peers the
         /// rule refuses, and peers whose credentials cannot be read, are
         /// closed before a byte is read and skipped. `Ok(None)` once
         /// stopped. [`SocketListener::accept`] is this with
@@ -134,7 +147,7 @@ mod linux {
         }
 
         /// [`SocketListener::accept_by`] with the peer's uid and pid read by
-        /// `cred` instead of `SO_PEERCRED`: the seam through which a test of
+        /// `cred` instead of the system: the seam through which a test of
         /// one account stands in a peer of another uid.
         #[doc(hidden)]
         pub fn accept_by_with(
@@ -158,8 +171,8 @@ mod linux {
     /// Connects to the socket at `path`: checks its directory
     /// ([`check_endpoint_dir`]), connects without blocking (a full backlog
     /// is [`IpcError::Unresponsive`]; no socket or a refused connect is
-    /// [`IpcError::NoInstance`]), then requires the server's `SO_PEERCRED`
-    /// uid to be ours ([`IpcError::Untrusted`] otherwise). The stream is
+    /// [`IpcError::NoInstance`]), then requires the server's uid to be
+    /// ours ([`IpcError::Untrusted`] otherwise). The stream is
     /// blocking and has no timeouts.
     pub fn connect(path: &Path) -> Result<UnixStream, IpcError> {
         sys::connect(path, Instant::now()).map(|c| c.stream)

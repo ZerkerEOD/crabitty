@@ -408,7 +408,7 @@ fn accept_loop(mut sys: SysListener, tx: &Queues, wake: Wake, app: &str) {
                     // The phones' `sys::other` connection owns nothing to
                     // close (mobile spec 19.5).
                     #[cfg_attr(
-                        not(any(target_os = "linux", windows)),
+                        not(any(target_os = "linux", target_os = "macos", windows)),
                         allow(clippy::drop_non_drop)
                     )]
                     drop(conn);
@@ -569,7 +569,7 @@ fn handle(
 
 /// Version 2 against real sockets in a private directory (never the
 /// session's runtime directory).
-#[cfg(all(test, target_os = "linux"))]
+#[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
 mod tests {
     use std::os::unix::fs::DirBuilderExt as _;
     use std::os::unix::net::UnixStream;

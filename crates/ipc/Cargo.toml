@@ -11,16 +11,20 @@ publish.workspace = true
 # The launcher links this crate, so it stays small: no toolkit, no GPU, no
 # font code (ADR 0117: the single-instance launcher must not initialise
 # GTK; ADR 0126: on Linux it must not link it). Only `src/sys/` may use
-# `unsafe` (daily-driver spec section 18); the Linux module needs none.
+# `unsafe` (daily-driver spec section 18); the Unix module needs none.
 [dependencies]
 crabitty-brand = { version = "0.0.0", path = "../brand" }
 postcard.workspace = true
 serde.workspace = true
 
-# rustix (already in the graph through the pty crate): SO_PEERCRED,
-# geteuid, flock and a non-blocking connect, all through safe wrappers.
-[target.'cfg(target_os = "linux")'.dependencies]
+# rustix (already in the graph through the pty crate): geteuid, flock and
+# a non-blocking connect, all through safe wrappers. The pty crate (already
+# linked by the launcher) holds the one peer-credentials function
+# (`SO_PEERCRED` on Linux; `getpeereid` and `LOCAL_PEERPID` on macOS), so
+# its `unsafe` stays there.
+[target.'cfg(any(target_os = "linux", target_os = "macos"))'.dependencies]
 rustix = { workspace = true, features = ["fs", "net", "process", "std"] }
+crabitty-pty = { version = "0.0.0", path = "../pty" }
 
 # windows-sys 0.61.2 (already in the graph through the pty crate): the
 # named pipe, its security descriptor, token queries and
