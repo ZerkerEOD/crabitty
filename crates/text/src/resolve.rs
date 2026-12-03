@@ -13,7 +13,7 @@ use fontique::{
 pub(crate) type Location = (PathBuf, u32);
 
 /// A collection backed by the system's fonts (fontconfig on Linux,
-/// DirectWrite on Windows).
+/// DirectWrite on Windows, CoreText on macOS).
 pub(crate) fn system_collection() -> Collection {
     Collection::new(CollectionOptions {
         shared: false,
@@ -37,13 +37,21 @@ pub(crate) fn face_of(info: &FamilyInfo, weight: FontWeight, style: FontStyle) -
     }
 }
 
+/// The platform's preferred monospace families, tried in order before the
+/// font service's generic monospace family.
+pub(crate) const PREFERRED_MONOSPACE: &[&str] = if cfg!(windows) {
+    &["Cascadia Mono", "Consolas"]
+} else if cfg!(target_os = "macos") {
+    &["SF Mono", "Menlo"]
+} else {
+    &[]
+};
+
 /// Platform default monospace families, in order (spec 6.2 step 3).
 pub(crate) fn default_monospace(coll: &mut Collection) -> Option<Location> {
-    if cfg!(windows) {
-        for name in ["Cascadia Mono", "Consolas"] {
-            if let Some(loc) = family_regular(coll, name) {
-                return Some(loc);
-            }
+    for name in PREFERRED_MONOSPACE {
+        if let Some(loc) = family_regular(coll, name) {
+            return Some(loc);
         }
     }
     let ids: Vec<_> = coll.generic_families(GenericFamily::Monospace).collect();
