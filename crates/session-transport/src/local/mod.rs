@@ -9,9 +9,9 @@ use std::io::{Read, Write};
 #[cfg(target_os = "linux")]
 mod linux;
 #[cfg(target_os = "linux")]
-pub use linux::detach;
-#[cfg(target_os = "linux")]
 pub(crate) use linux::*;
+#[cfg(target_os = "linux")]
+pub use linux::{detach, transient_unit_args};
 
 #[cfg(windows)]
 mod windows;

@@ -48,6 +48,8 @@ pub mod share;
 mod ssh;
 
 pub use local::detach;
+#[cfg(target_os = "linux")]
+pub use local::transient_unit_args;
 pub use net::{
     BindClass, MAX_ENDPOINT_BYTES, NetEndpoint, check_bind, classify_bind, connect_tcp,
     format_endpoint, parse_endpoint,

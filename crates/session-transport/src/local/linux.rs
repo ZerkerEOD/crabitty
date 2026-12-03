@@ -693,6 +693,29 @@ fn exit_type_variable() -> String {
     format!("{}_SESSIOND_EXIT_TYPE", crabitty_brand::ENV_PREFIX)
 }
 
+/// The arguments of `systemd-run` that start the daemon as a transient
+/// user unit: named as the installed unit without `.service`, unloaded
+/// once it ends even when it failed (`--collect`, so a failed run never
+/// blocks the next start), with the installed unit's `ExitType=cgroup`
+/// and the variable that goes with it (live upgrade), running
+/// `<session_binary> daemon --foreground`.
+#[must_use]
+pub fn transient_unit_args(session_binary: &Path) -> Vec<OsString> {
+    let mut a: Vec<OsString> = vec![
+        "--user".into(),
+        format!("--unit={}", transient_unit_name()).into(),
+        "--collect".into(),
+        "--quiet".into(),
+        "-p".into(),
+        "ExitType=cgroup".into(),
+        format!("--setenv={}=cgroup", exit_type_variable()).into(),
+        "--".into(),
+        session_binary.as_os_str().to_owned(),
+    ];
+    a.extend(["daemon", "--foreground"].map(OsString::from));
+    a
+}
+
 /// The systemd starts to try for `plan`, in order. `root`:
 /// `Some(root's home)` for a root client, which runs the commands from a
 /// fixed place (the first of the candidates `is_file` finds; none: no
@@ -716,21 +739,12 @@ pub(crate) fn systemd_calls(
                 .map(OsString::from)
                 .collect(),
         ),
-        UnitPlan::Transient => {
-            let mut a: Vec<OsString> = vec![
-                "--user".into(),
-                format!("--unit={}", transient_unit_name()).into(),
-                "--collect".into(),
-                "--quiet".into(),
-                "-p".into(),
-                "ExitType=cgroup".into(),
-                format!("--setenv={}=cgroup", exit_type_variable()).into(),
-                "--".into(),
-                session_binary.as_os_str().to_owned(),
-            ];
-            a.extend(["daemon", "--foreground"].map(OsString::from));
-            (Started::TransientUnit, "systemd-run", ROOT_SYSTEMD_RUN, a)
-        }
+        UnitPlan::Transient => (
+            Started::TransientUnit,
+            "systemd-run",
+            ROOT_SYSTEMD_RUN,
+            transient_unit_args(session_binary),
+        ),
     };
     let call = match root {
         None => SystemdCall {
