@@ -94,12 +94,9 @@ fn resolve(
     let sid = match (&t.session, inside) {
         (None, Some((sid, _))) => sid,
         (session, _) => {
-            let sel = match session {
-                None => None,
-                Some(text) => Some(
-                    SessionSel::parse(text).unwrap_or_else(|| SessionSel::Prefix(text.clone())),
-                ),
-            };
+            let sel = session.as_ref().map(|text| {
+                SessionSel::parse(text).unwrap_or_else(|| SessionSel::Prefix(text.clone()))
+            });
             resolve_session(sel.as_ref(), &infos, false).map_err(|e| {
                 CtlError::NotFound(match session {
                     None => "there is no session".into(),

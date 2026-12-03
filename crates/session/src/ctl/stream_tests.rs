@@ -662,7 +662,7 @@ fn the_end_of_each_pane_is_told_and_the_stream_ends_when_all_are_gone() {
         &td.socket,
         &["--json", "-t", "held", "-t", "closed", "--interval", "50"],
     );
-    let mut first = vec![s.line(), s.line()];
+    let mut first = [s.line(), s.line()];
     first.sort_by_key(|l| l["pane"].as_u64());
     assert_eq!(first[0]["pane"], held.0.min(closed.0));
     // Two sessions in one stream: both panes' frames.
