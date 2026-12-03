@@ -9,12 +9,12 @@ daemon of that host.
 ## Starting it
 
 You rarely start it yourself. These commands start the local daemon when it is not running:
-`new` (with or without `-d`), `attach`, `resurrect`, `tmux adopt`, `notify secret`,
-`relay enroll`, `relay watch`, `sessiond --verify-log` and `sessiond --start`. The other commands
-(`ls`, `send`, `capture`, `wait`, `watch`, `kill`, `kill-server`, `rename`, `detach`,
-`resize-policy`, `events tail`, `notify test`, `relay status`, `relay unwatch`,
-`sessiond --status`, `sessiond --stop`) do not start it, and exit with code 4 when it is not
-running.
+`new` (with or without `-d`), `attach`, `resurrect`, `forget` (dormant sessions outlive the
+service), `tmux adopt`, `notify secret`, `relay enroll`, `relay watch`, `sessiond --verify-log` and
+`sessiond --start`. The other commands (`ls`, `send`, `capture`, `wait`, `watch`, `stream`,
+`kill`, `new-tab`, `split`, `kill-server`, `rename`, `detach`, `resize-policy`, `events tail`,
+`notify test`, `relay status`, `relay unwatch`, `sessiond --status`, `sessiond --stop`) do not
+start it, and exit with code 4 when it is not running. `features` never connects to it.
 
 To start it by hand, without opening anything:
 

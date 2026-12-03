@@ -25,7 +25,7 @@ prints one line, answered from a table built into the command, without connectin
 | `v` | integer | always 1 |
 | `version` | string | the version of this command line |
 | `build` | string | the commit it was built from (with `-dirty` when the source had changes), what a distribution build set, or `unknown` |
-| `features` | array of strings | what works with a background session service of the same build: `target.exact`, `target.id`, `kill.pane`, `kill.grace`, `new.json`, `new.size`, `new.on_exit`, `new_tab`, `split`, `forget`, `ls.pane_facts`, `capture.styled`, `capture.history`, `send.keys`, `stream` |
+| `features` | array of strings | what works with a background session service of the same build: `target.exact`, `target.id`, `target.bare_id`, `kill.pane`, `kill.grace`, `new.json`, `new.size`, `new.on_exit`, `new_tab`, `split`, `forget`, `ls.pane_facts`, `ls.tab_name`, `capture.styled`, `capture.history`, `send.keys`, `stream` |
 
 `features` tells what the command line can do. Whether the service that runs now can do it is
 what `crabitty ls --json --panes` says in `"service":{"automation":true}`. A service of an older
@@ -55,15 +55,14 @@ service.
 | `$ID` | the session with that id |
 | `SESSION:TAB` | a tab by its position from 1 |
 | `SESSION:TAB.PANE` | a pane by its position in the tab, from 1 |
-| `@ID` | a tab by its id (see below) |
-| `%ID` | a pane by its id (see below) |
+| `@ID` | a tab by its id, in whichever session has it |
+| `%ID` | a pane by its id, in whichever session has it |
 | `SESSION:%ID` | that pane, only if it is in that session |
 
-Ids come from the `--json` answers and from `ls --json --panes`. **Name the session with a pane
-id** (`'$7:%12'` or `=agent-1:%12`): `kill` and `split` find a `%ID` (and `kill` an `@ID`) given
-alone in whichever session has it, but `capture`, `send` and `stream` look for it only in the
-session used most recently and answer "not found" (exit status 3) for a pane of another session.
-Quote `$` from your shell. A position can name another
+Ids come from the `--json` answers and from `ls --json --panes`, and are the service's own: every
+command finds a `%ID` or `@ID` given alone in whichever of the sessions it may reach has it, as
+tmux finds `%12` (feature `target.bare_id`). An id no session has is "not found", exit status 3.
+Quote `$` from your shell when you name a session by id. A position can name another
 pane when the layout changed a moment before; an id cannot. A pane id named together with a
 session it is not in is "not found" (exit status 3), for `capture`, `send`, `kill`, `split` and
 `stream` alike. A session name is 1 to 64 letters, digits, `.`, `_` and `-`, so `=` and `$`
@@ -80,32 +79,32 @@ and `CRABITTY_PANE` (the pane's id) in their environment, and their children inh
 |---|---|---|
 | `tmux -V` | `crabitty features --json` | and `service.automation` of `ls --json --panes` |
 | `new-session -d -P -F '#{pane_id}' -s NAME -c DIR -x 220 -y 60 -- PROGRAM…`, then `set-option remain-on-exit on` | `crabitty new -d --json -s NAME --size 220x60 --on-exit hold -c DIR -- PROGRAM…` | one call; `--on-exit` holds every later tab and split too |
-| `new-window -d -P -F '#{pane_id}' -t =NAME: -n TITLE -c DIR -- PROGRAM…` | `crabitty new-tab -t =NAME -d --title TITLE -c DIR --json -- PROGRAM…` | see "What has no counterpart" for the title |
+| `new-window -d -P -F '#{pane_id}' -t =NAME: -n TITLE -c DIR -- PROGRAM…` | `crabitty new-tab -t =NAME -d --title TITLE -c DIR --json -- PROGRAM…` | `tab_name` in `ls --json --panes` gives the name back |
 | `split-window -h -d -c DIR -- PROGRAM…` | `crabitty split -t %ID -h -d --json -c DIR -- PROGRAM…` | |
 | `list-panes -a -F '…'` | `crabitty ls --json --panes` | one request; the service's own pane facts |
-| `display-message -p -t %ID '#{window_name}'` | none | see "What has no counterpart" |
-| `send-keys -t %ID -l -- TEXT` | `crabitty send -t '$SID:%ID' --json TEXT` | |
-| `set-buffer` and `paste-buffer -p -t %ID` | `crabitty send -t '$SID:%ID' --json --paste -- TEXT` | bracketed when the program asked for it |
-| `send-keys -t %ID Enter C-c …` | `crabitty send -t '$SID:%ID' --json --key Enter C-c …` | tmux's key names |
-| `capture-pane -p -e -t %ID -S -200` and `display-message` of the cursor and size | `crabitty capture -t '$SID:%ID' --json --styled --screen --history 200` | history and screen apart; cursor and size in the answer |
-| `capture-pane -p -e -t %ID` | `crabitty capture -t '$SID:%ID' --json --styled` | |
+| `display-message -p -t %ID '#{window_name}'` | `tab_name` of the pane's position in `crabitty ls --json --panes` | the name `new-tab --title` gave; `null` for a tab without one |
+| `send-keys -t %ID -l -- TEXT` | `crabitty send -t %ID --json TEXT` | |
+| `set-buffer` and `paste-buffer -p -t %ID` | `crabitty send -t %ID --json --paste -- TEXT` | bracketed when the program asked for it |
+| `send-keys -t %ID Enter C-c …` | `crabitty send -t %ID --json --key Enter C-c …` | tmux's key names |
+| `capture-pane -p -e -t %ID -S -200` and `display-message` of the cursor and size | `crabitty capture -t %ID --json --styled --screen --history 200` | history and screen apart; cursor and size in the answer |
+| `capture-pane -p -e -t %ID` | `crabitty capture -t %ID --json --styled` | |
 | `has-session -t =NAME` | `crabitty ls --json`, the session whose `name` is NAME | or any command with `-t =NAME`: exit status 3 when there is none |
 | `display-message -p -t =NAME '#{session_attached}'` | `clients` of the session in `crabitty ls --json` | programs that read or type are not counted |
 | `resize-window -t %ID -x COLS -y ROWS` | `crabitty resize-policy -t =NAME fixed:COLSxROWS` | the whole session, every tab; the size follows a moment later |
 | `kill-window -t %ID` | `crabitty kill -t @TAB -y --json`, or `-t %ID` for one pane | the last pane of a tab takes the tab with it |
 | `kill-session -t =NAME` | `crabitty kill -t =NAME -y --json` | add `--grace 2s` to end what ignores the hang-up |
 | `list-sessions` to see whether a server runs | `crabitty ls --json` | exit status 4 when the service is not running |
-| a capture every 250 ms | `crabitty stream --json -t '$SID:%ID' …` | one process for many panes; see "Following panes cheaply" |
+| a capture every 250 ms | `crabitty stream --json -t %ID …` | one process for many panes; see "Following panes cheaply" |
 | `tmux new-session -s NAME -c DIR -- PROGRAM` in a terminal | `crabitty new -s NAME -c DIR -- PROGRAM` | attaches in that terminal (not covered by the test) |
 | `tmux new-window -c DIR -- PROGRAM` inside a pane | `crabitty new-tab --json -c DIR -- PROGRAM` inside a pane | |
 
-### What has no counterpart
+### What differs
 
-- **A tab's title.** `new-tab --title` gives the tab a name of its own, which a program in the
-  tab cannot change, but no command prints it: `ls --json --panes` lists each pane's `title`,
-  which is what the pane's program set and is untrusted. A program that finds its own tabs by
-  their names (as `display-message '#{window_name}'` does) has to keep the tab and pane ids that
-  `new-tab --json` printed instead.
+- **A tab's name is not only yours.** `new-tab --title` gives a tab a name of its own; the
+  pane's program sets its pane's `title`, not this name. A client attached to the session
+  that may write can rename it, a read-write account you share the session with included, and
+  an adopted tmux session's names come from tmux; so `tab_name` is untrusted. A program that
+  must be sure a tab is still its own keeps the ids `new-tab --json` printed as well.
 - **Sizes per window.** `resize-policy fixed:` sizes the whole session. A tmux window has a size
   of its own; a Crabitty tab has the session's.
 - **A paste's line ends.** tmux's `paste-buffer` turns each line feed into a carriage return
@@ -197,6 +196,7 @@ Each position:
 | `cwd` | string or `null` | the pane's folder as the service knows it |
 | `program` | string or `null` | the name of the program in the pane's foreground now |
 | `title` | string | the title the pane's program set |
+| `tab_name` | string or `null` | the tab's own name (`new-tab --title`, or a rename in an attached client); `null` when the tab has none |
 | `exited` | boolean | the pane's program ended |
 | `exit_code`, `exit_signal` | integer or `null` | how it ended |
 | `held` | boolean | kept with its last screen after it ended |
@@ -204,7 +204,8 @@ Each position:
 | `cols`, `rows` | integer | the pane's size |
 | `focused` | boolean | the focused pane of its tab |
 
-`cwd`, `program` and `title` are chosen by the program in the pane: `untrusted` lists their paths.
+`cwd`, `program` and `title` are chosen by the program in the pane, and `tab_name` by whoever may
+rename a tab: `untrusted` lists their paths.
 A held pane has no process id, so a process that outlives its pane is never mistaken for one of
 its children. To find the pane of a process, walk its parents until one is a `pid` of this list,
 or read `CRABITTY_PANE` from its environment (`/proc/PID/environ` on Linux). The process facts
@@ -213,7 +214,7 @@ come from `/proc`; the test checks them on Linux only.
 ### `capture --json`
 
 ```sh
-crabitty capture -t '$7:%12' --json --styled --screen --history 200
+crabitty capture -t %12 --json --styled --screen --history 200
 ```
 
 `--screen` (the default) reads the screen shown now. `--styled` adds each row's colours and
@@ -244,10 +245,10 @@ one that scrolled off into the history.
 ### `send`
 
 ```sh
-crabitty send -t '$7:%12' --json hello
-crabitty send -t '$7:%12' --json --paste -- 'one
+crabitty send -t %12 --json hello
+crabitty send -t %12 --json --paste -- 'one
 two'
-crabitty send -t '$7:%12' --json --key Enter C-c Up Escape S-Enter BSpace Tab BTab
+crabitty send -t %12 --json --key Enter C-c Up Escape S-Enter BSpace Tab BTab
 ```
 
 Text is typed as it is; `--paste` sends it as a paste, bracketed when the program asked for
@@ -269,7 +270,7 @@ return and says `"lossy":true`; with modifyOtherKeys level 2 it is `ESC [27;2;13
 ### `stream`
 
 ```sh
-crabitty stream --json -t '$7:%12' -t '$7:%13' --styled
+crabitty stream --json -t %12 -t %13 --styled
 ```
 
 Follows up to 256 panes over one connection (`-t` once per pane; `--history N` adds rows above
@@ -333,17 +334,17 @@ session and its panes take the new size a moment later, because the service gath
 
 ## Exit statuses and the error object
 
-| Status | Meaning | `name` in the error object |
-|---|---|---|
-| 0 | done | |
-| 1 | failed, or a close without `-y` and without a terminal | `failed`, `pane_exited`, … |
-| 2 | usage: a bad option, key name or target | `usage`, `invalid`, `too_large` |
-| 3 | no such session, tab or pane | `not_found` |
-| 4 | the background session service is not running | `not_running` |
-| 5 | the service is older than the command | `version`, `unsupported` |
-| 6 | the connection failed | `transport` |
-| 7 | refused: no right, or a limit | `forbidden`, `limit`, `limited`, … |
-| 8 | timed out | `timeout` |
+| Status | Meaning | `name` in the error object | Seen in the test |
+|---|---|---|---|
+| 0 | done | | yes |
+| 1 | failed, or a close without `-y` and without a terminal | `failed`, `pane_exited`, … | yes |
+| 2 | usage: a bad option, key name or target | `usage`, `invalid`, `too_large` | yes |
+| 3 | no such session, tab or pane | `not_found` | yes |
+| 4 | the background session service is not running | `not_running` | yes |
+| 5 | the service is older than the command | `version`, `unsupported` | no: from the code only |
+| 6 | the connection failed | `transport` | no: from the code only |
+| 7 | refused: no right, or a limit | `forbidden`, `limit`, `limited`, … | yes (`limit`) |
+| 8 | timed out | `timeout` | no: from the code only |
 
 With `--json` a failure prints `{"v":1,"error":{"name":…,"message":…}}` on standard output and
 exits with the same status; `message` is a sentence for a person. Without `--json` the sentence
@@ -413,8 +414,10 @@ elsewhere it fails with a sentence and closes nothing.
 
 When the service stops (at logout without lingering, `SIGTERM`, a restart), its sessions become
 dormant: `ls --json` no longer lists them, `ls --json --all` lists them with `"dormant":true`.
-`resurrect -t NAME`, or attaching, brings one back with fresh shells in the same tabs and splits;
-the session's `--on-exit` comes back with it. `forget -t NAME -y` removes one for good. A program
+`resurrect -t NAME`, or attaching, brings one back with fresh shells in the same tabs and splits.
+It keeps its session id, and its tabs and panes keep their ids, so `$ID`, `@ID` and `%ID` name the
+same things again; the programs in the panes are new shells, not the programs that ran before.
+The session's `--on-exit` comes back with it. `forget -t NAME -y` removes one for good. A program
 that kept ids should look its sessions up again by name after a restart. See [the
 daemon](daemon.md#after-a-restart-dormant-sessions) for how long dormant sessions are kept.
 
@@ -435,4 +438,8 @@ Instead:
 Check `service.automation` in `ls --json --panes`. When it is `false`, `capture` without
 `--styled` and `--history`, `send` without `--key`, `ls`, `new -d` without `--json`, `--size` and
 `--on-exit`, and `kill -t NAME` of a whole session work as before; everything else on this page
-exits with status 5 before changing anything.
+exits with status 5 before changing anything. Such a service cannot be asked which session has
+an id, so `capture`, `send`, `wait`, `watch`, `run` and `commands` look for a `%ID` or `@ID` given
+alone in the default session only (the session this command runs in, else the one attached
+most recently, else the newest): name the session as well (`'$7:%12'`). `positions` then have no
+`tab_name`.

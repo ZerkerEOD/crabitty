@@ -63,13 +63,15 @@ the open windows that are not sessions yet (see below), each with `"kind":"windo
 `crabitty ls --json --panes` adds each live session's panes under `positions`, with the
 positions and ids the targets below use, and `"service":{"automation":true}`. Each pane also
 says its program's process id (`pid`), its folder (`cwd`), the name of the program in its
-foreground now (`program`: the shell itself at its prompt), its `title`, whether its program
+foreground now (`program`: the shell itself at its prompt), its `title`, its tab's own name
+(`tab_name`, `null` when the tab has none), whether its program
 ended (`exited`, with `exit_code` or `exit_signal`), whether it is kept on screen after that
 (`held`), whether a program other than the shell runs (`running`), its size (`cols`, `rows`)
 and whether it is its tab's focused pane (`focused`). A fact this system does not tell is
 `null`. The list comes in one request and opens nothing in the sessions: no program shows up
 in their windows and nothing is added to the access log. `cwd`, `program` and `title` are
-chosen by the program in the pane and listed under `untrusted`. Against a background session
+chosen by the program in the pane, and a tab's name can come from another account's client or
+from tmux: all four are listed under `untrusted`. Against a background session
 service of an older version, `--panes` lists the positions and ids only, with
 `"service":{"automation":false}`.
 
@@ -197,8 +199,9 @@ older one refuses them with exit code 5 (a plain `capture` works as before, and
 
 **Targets.** `-t SESSION[:TAB[.PANE]]`: tab and pane are positions from 1, in the order of the
 tabs and, within a tab, of its panes from the first split's first side. `%ID` is a pane id and
-`@ID` a tab id (as `ls --json --panes` and every `--json` answer print them); a position can
-name another pane if the layout changed a moment before, an id cannot. Without `-t`, inside a
+`@ID` a tab id (as `ls --json --panes` and every `--json` answer print them), found in
+whichever session has it; a position can name another pane if the layout changed a moment
+before, an id cannot. Without `-t`, inside a
 session pane, the target is that pane; elsewhere the active pane of the session used most
 recently.
 
@@ -374,7 +377,8 @@ crabitty features --json                                     # what this command
 
 **Targets** are those of the commands above: `SESSION[:TAB[.PANE]]` by position, `%ID` for a
 pane and `@ID` for a tab. A `%ID` or `@ID` without a session is found in whichever session has
-it. A session is `NAME` (the exact name, else a unique prefix), `=NAME` (that name only) or
+it, by every command (against a background session service of an older version, `capture`,
+`send`, `wait`, `watch`, `run` and `commands` look for it in the default session only). A session is `NAME` (the exact name, else a unique prefix), `=NAME` (that name only) or
 `$ID`. Without `-t`, `new-tab` adds to the session it runs in, else to the one used most
 recently, and `split` splits the pane it runs in, else the active pane of the session used most
 recently. No such session, tab or pane: exit 3.
