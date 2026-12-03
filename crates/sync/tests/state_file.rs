@@ -115,14 +115,16 @@ fn planted_and_linked_files_are_refused() {
     assert!(SyncState::load(&p).is_err());
     assert!(sample().save(&p).is_err());
     std::fs::remove_dir(&p).unwrap();
-    rustix::fs::mknodat(
-        rustix::fs::CWD,
-        &p,
-        rustix::fs::FileType::Fifo,
-        rustix::fs::Mode::from_raw_mode(0o600),
-        0,
-    )
-    .unwrap();
+    // `mkfifo(1)`: rustix has `mknodat` on Linux only, and the test runs
+    // on macOS too.
+    assert!(
+        std::process::Command::new("mkfifo")
+            .args(["-m", "600"])
+            .arg(&p)
+            .status()
+            .unwrap()
+            .success()
+    );
     assert!(refused(SyncState::load(&p)), "a FIFO never blocks the load");
     std::fs::remove_file(&p).unwrap();
 

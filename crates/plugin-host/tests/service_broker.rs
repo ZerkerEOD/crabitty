@@ -185,14 +185,16 @@ fn path_escapes_are_refused() {
         );
     }
     // Special files: never opened (and a FIFO must not hang the broker).
-    rustix::fs::mknodat(
-        rustix::fs::CWD,
-        fx.p("home/.ssh/fifo"),
-        rustix::fs::FileType::Fifo,
-        rustix::fs::Mode::from_raw_mode(0o600),
-        0,
-    )
-    .unwrap();
+    // `mkfifo(1)`: rustix has `mknodat` on Linux only, and the test runs
+    // on macOS too.
+    assert!(
+        std::process::Command::new("mkfifo")
+            .args(["-m", "600"])
+            .arg(fx.p("home/.ssh/fifo"))
+            .status()
+            .unwrap()
+            .success()
+    );
     assert!(matches!(read(&b, "~/.ssh/fifo"), Err(WitError::Other(_))));
     assert!(matches!(
         read(&b, "~/.ssh/config.d"),

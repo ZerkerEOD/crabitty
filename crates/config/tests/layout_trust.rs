@@ -839,14 +839,16 @@ fn a_layout_file_is_read_whole_or_not_at_all() {
     // Neither is a pipe or a device, also behind a link. With nobody
     // writing to the pipe, an open that waited would hang this test.
     let pipe = dir.join("pipe.toml");
-    rustix::fs::mknodat(
-        rustix::fs::CWD,
-        &pipe,
-        rustix::fs::FileType::Fifo,
-        rustix::fs::Mode::RUSR | rustix::fs::Mode::WUSR,
-        0,
-    )
-    .unwrap();
+    // `mkfifo(1)`: rustix has `mknodat` on Linux only, and the test runs
+    // on macOS too.
+    assert!(
+        std::process::Command::new("mkfifo")
+            .args(["-m", "600"])
+            .arg(&pipe)
+            .status()
+            .unwrap()
+            .success()
+    );
     let pipe_link = dir.join("pipe-link.toml");
     std::os::unix::fs::symlink(&pipe, &pipe_link).unwrap();
     let device_link = dir.join("device-link.toml");

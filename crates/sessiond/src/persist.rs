@@ -2189,14 +2189,16 @@ mod tests {
         // A directory, and a FIFO (opening it must not block).
         std::fs::create_dir(dir.join("4.layout")).unwrap();
         assert!(store.load_layout(SessionId(4)).is_err());
-        rustix::fs::mknodat(
-            rustix::fs::CWD,
-            dir.join("5.layout"),
-            rustix::fs::FileType::Fifo,
-            rustix::fs::Mode::from_raw_mode(0o600),
-            0,
-        )
-        .unwrap();
+        // `mkfifo(1)`: rustix has `mknodat` on Linux only, and the test runs
+        // on macOS too.
+        assert!(
+            std::process::Command::new("mkfifo")
+                .args(["-m", "600"])
+                .arg(dir.join("5.layout"))
+                .status()
+                .unwrap()
+                .success()
+        );
         assert!(matches!(
             store.load_layout(SessionId(5)),
             Err(PersistError::Unsafe {
@@ -2604,14 +2606,16 @@ mod tests {
         // A directory and a FIFO (opening it must not block).
         std::fs::create_dir(store.scrollback_path(SessionId(1), PaneId(7))).unwrap();
         assert!(store.load_scrollback(SessionId(1), PaneId(7)).is_err());
-        rustix::fs::mknodat(
-            rustix::fs::CWD,
-            store.scrollback_path(SessionId(1), PaneId(8)),
-            rustix::fs::FileType::Fifo,
-            rustix::fs::Mode::from_raw_mode(0o600),
-            0,
-        )
-        .unwrap();
+        // `mkfifo(1)`: rustix has `mknodat` on Linux only, and the test runs
+        // on macOS too.
+        assert!(
+            std::process::Command::new("mkfifo")
+                .args(["-m", "600"])
+                .arg(store.scrollback_path(SessionId(1), PaneId(8)))
+                .status()
+                .unwrap()
+                .success()
+        );
         assert!(store.load_scrollback(SessionId(1), PaneId(8)).is_err());
 
         // Over the size cap on disk (sparse: no 32 MiB written).

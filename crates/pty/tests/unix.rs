@@ -10,7 +10,9 @@ use std::ffi::OsString;
 use std::io::{Read, Write};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 
-use common::{Collector, command, options, send, shell, with_timeout};
+#[cfg(target_os = "linux")]
+use common::shell;
+use common::{Collector, command, options, send, with_timeout};
 use crabitty_pty::{ExitStatus, PtyBackend, PtyError, WinSize, spawn};
 
 const SIGHUP: i32 = 1;
