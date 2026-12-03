@@ -52,14 +52,19 @@ pub(crate) const FEATURES: &[&str] = &[
     "capture.history",
     // `send --key NAME`: keys encoded for the pane's keyboard modes.
     "send.keys",
+    // `stream --json`: the screens of panes as they change.
+    "stream",
 ];
 
 /// The names whose command line part is still a stub, and what the stub
 /// calls it in its sentence. A part that is built takes its name out and
-/// puts it in [`FEATURES`] once the service has it too.
-pub(crate) const NOT_BUILT: &[(&str, &str)] = &[("stream", "stream")];
+/// puts it in [`FEATURES`] once the service has it too. Empty in this
+/// build: every command above is built.
+pub(crate) const NOT_BUILT: &[(&str, &str)] = &[];
 
 /// The failure of a stub: `feature`'s command is not built yet (exit 1).
+/// No command is a stub in this build; the next one added starts as one.
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn not_built(feature: &str) -> CtlError {
     let what = NOT_BUILT
         .iter()

@@ -144,6 +144,8 @@ const NON_DEFAULT: &[(&str, &str)] = &[
     ("sessiond.limits.event_rate", "8"),
     ("sessiond.limits.control_per_session", "4"),
     ("sessiond.limits.control", "4"),
+    ("sessiond.limits.screen_watch.connections", "2"),
+    ("sessiond.limits.screen_watch.panes", "8"),
     ("sessiond.control.enabled", "false"),
     ("sessiond.control.default_rights", "[\"read_screen\"]"),
     ("sessiond.control.log_text", "true"),

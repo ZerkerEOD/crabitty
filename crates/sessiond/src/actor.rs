@@ -77,7 +77,9 @@ mod whereami;
 mod winproto;
 
 /// The answer to a request of programs that drive sessions whose handling
-/// this build does not have yet (`Error{Unsupported}`).
+/// this build does not have yet (`Error{Unsupported}`). No request is
+/// answered so in this build; the next kind added starts with it.
+#[allow(dead_code)]
 pub(crate) const NOT_BUILT_YET: &str =
     "This build of the background session service does not have this command yet.";
 
@@ -545,6 +547,8 @@ pub(crate) struct Actor {
     /// Windows that are sessions: the environments of connections and
     /// sessions (`winproto`).
     win: winproto::WinProto,
+    /// The screens connections follow (`ScreenWatch`).
+    sw: screen_watch::Watches,
 }
 
 /// See `Actor::adopt_hold`.
@@ -639,6 +643,7 @@ impl Actor {
             ov: overview::Overview::default(),
             manage: manage::Manage::default(),
             win: winproto::WinProto::default(),
+            sw: screen_watch::Watches::default(),
         }
     }
 
@@ -710,6 +715,7 @@ impl Actor {
         d.extend(self.roster_deadline());
         d.extend(self.elevation_deadline());
         d.extend(self.manage_deadline());
+        d.extend(self.screen_watch_deadline());
         if let (Some(after), Some(since)) = (self.cfg.exit_when_idle, self.idle_since) {
             d.push(since + after);
         }
@@ -1003,6 +1009,7 @@ impl Actor {
         self.set_route(conn, None);
         self.control_conn_closed(conn);
         self.win_conn_closed(conn);
+        self.screen_watch_conn_closed(conn);
         lock(&self.h.0.conns).remove(&conn);
         let Some(id) = self.attached.remove(&conn) else {
             return;
@@ -1990,6 +1997,7 @@ impl Actor {
         if let Some((a, _)) = self.tmux.remove(&sid) {
             a.detach();
         }
+        self.screen_watch_session_ended(sid);
         for p in s.layout.pane_ids() {
             self.drop_pane(wire_pane(p));
         }
@@ -2341,6 +2349,7 @@ impl Actor {
     }
 
     fn drop_pane(&mut self, p: PaneId) {
+        self.screen_watch_pane_gone(p);
         self.control_pane_gone(p);
         if let Some(h) = self.h.panes().remove(p) {
             h.terminate();
@@ -3254,6 +3263,11 @@ impl Actor {
             self.record_exit(p);
         }
         let ended = matches!(ev, PaneEvent::Exited(_) | PaneEvent::Failed(_));
+        if let PaneEvent::Exited(status) = &ev {
+            self.screen_watch_pane_exited(p, Some(exit_doc(*status)));
+        } else if ended {
+            self.screen_watch_pane_exited(p, None);
+        }
         match ev {
             PaneEvent::Engine(e) => self.engine_event(sid, p, e),
             PaneEvent::Exited(status) => self.pane_exited(sid, p, exit_doc(status)),
@@ -3677,6 +3691,7 @@ impl Actor {
 
     pub(crate) fn timers(&mut self, now: Instant) {
         self.control_timers(now);
+        self.screen_watch_due(now);
         self.share_timers(now);
         self.roster_timers(now);
         self.elevation_timers(now);

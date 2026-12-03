@@ -231,6 +231,35 @@ pub struct SessiondLimits {
     /// together, from 1 to 64.
     #[schemars(range(min = 1, max = 64))]
     pub control: u32,
+    /// Programs that follow the screens of panes as they change, such as
+    /// an app that shows a terminal on a phone: how many at once, and how
+    /// many panes each.
+    pub screen_watch: ScreenWatchLimits,
+}
+
+/// `[sessiond.limits.screen_watch]`: the connections that follow the
+/// screens of panes as they change (`stream`). Counted apart from the
+/// programs that control a session.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+pub struct ScreenWatchLimits {
+    /// The most connections that follow the screens of panes at once, from
+    /// 1 to 16. A new one past the limit is refused; the ones following
+    /// are never ended.
+    #[schemars(range(min = 1, max = 16))]
+    pub connections: u32,
+    /// The most panes one connection follows at once, from 1 to 256.
+    #[schemars(range(min = 1, max = 256))]
+    pub panes: u32,
+}
+
+impl Default for ScreenWatchLimits {
+    fn default() -> Self {
+        Self {
+            connections: 4,
+            panes: 64,
+        }
+    }
 }
 
 impl Default for SessiondLimits {
@@ -247,6 +276,7 @@ impl Default for SessiondLimits {
             event_rate: 100,
             control_per_session: 8,
             control: 16,
+            screen_watch: ScreenWatchLimits::default(),
         }
     }
 }
@@ -1441,6 +1471,11 @@ pub(crate) fn validate(c: &crate::Config) -> Result<(), String> {
         ("sessiond.limits.event_rate", l.event_rate),
         ("sessiond.limits.control_per_session", l.control_per_session),
         ("sessiond.limits.control", l.control),
+        (
+            "sessiond.limits.screen_watch.connections",
+            l.screen_watch.connections,
+        ),
+        ("sessiond.limits.screen_watch.panes", l.screen_watch.panes),
     ] {
         int(path, v)?;
     }

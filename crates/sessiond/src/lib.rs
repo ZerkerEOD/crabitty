@@ -93,10 +93,7 @@ pub use msg::{DaemonError, DaemonOptions};
 /// (`actor::NOT_BUILT_YET`). The command line's feature table may not list
 /// a name that is still here; a test of the session executable checks it.
 /// A handler that is built takes its names out.
-pub const STUBBED: &[&str] = &[
-    // `actor/screen_watch.rs`.
-    "stream",
-];
+pub const STUBBED: &[&str] = &[];
 
 /// Runs the daemon until it exits (idle, `kill-server`, a signal):
 /// [`upgrade::run_daemon`] (a daemon able to hand over on Linux,

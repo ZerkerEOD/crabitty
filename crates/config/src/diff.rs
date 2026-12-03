@@ -295,6 +295,10 @@ fn differs(path: &str, a: &Config, b: &Config) -> Option<bool> {
         "sessiond.limits.event_rate" => field!(sessiond.limits.event_rate),
         "sessiond.limits.control_per_session" => field!(sessiond.limits.control_per_session),
         "sessiond.limits.control" => field!(sessiond.limits.control),
+        "sessiond.limits.screen_watch.connections" => {
+            field!(sessiond.limits.screen_watch.connections)
+        }
+        "sessiond.limits.screen_watch.panes" => field!(sessiond.limits.screen_watch.panes),
         "sessiond.control.enabled" => field!(sessiond.control.enabled),
         "sessiond.control.default_rights" => field!(sessiond.control.default_rights),
         "sessiond.control.log_text" => field!(sessiond.control.log_text),

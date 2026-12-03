@@ -251,8 +251,9 @@ older one, because field order is frozen. Who may send them:
 hang-up, what is left in the pane's process groups is ended when the time is up (0: hang-up
 only). `ScreenPart.history` holds rows of the primary screen's scrollback above the screen,
 newest last, and is empty while the alternate screen is shown; a watch sends history in a
-pane's first frame only. A frame's `changed` is `None` for the whole screen (every frame this
-build sends). At most 2 frames of a pane are unacknowledged at a time; a newer one replaces
+pane's first frame only. A frame's `changed` is `None` for the whole screen; it names the rows a
+frame holds only for a screen over the caps of a part, which then holds the top rows that
+fit, without colours. At most 2 frames of a pane are unacknowledged at a time; a newer one replaces
 the frame waiting behind them. A daemon that has the bit but not yet a request's handler
 answers `Error{Unsupported}`.
 
@@ -924,7 +925,7 @@ formatting characters before it shows one:
 - `KeyPress`: `key: Key`, `mods: KeyMods`
 - `InputItem`: 0 `Text(String)`, 1 `Paste(String)`, 2 `Key(KeyPress)`
 - `WatchTarget`: `session: SessionId`, `pane: PaneId`
-- `ScreenEnd`: 0 `Exited { exit: Option<ExitDoc> }`, 1 `Closed`, 2 `Forbidden`
+- `ScreenEnd`: 0 `Exited { exit: Option<ExitDoc> }`, 1 `Closed`, 2 `Forbidden`, 3 `SessionEnded`
 
 **Secrets and `Debug`** (J2): the Rust types' `Debug` never prints
 `secret`, `uri`, `proof`, `wrap`, `ticket`, `grant`, `token`, `k_notify`,

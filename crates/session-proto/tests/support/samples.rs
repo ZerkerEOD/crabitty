@@ -939,6 +939,7 @@ pub fn automation_nested() -> Vec<ControlMsg> {
         ScreenEnd::Exited { exit: None },
         ScreenEnd::Closed,
         ScreenEnd::Forbidden,
+        ScreenEnd::SessionEnded,
     ] {
         v.push(C::ScreenGone {
             watch: 1,

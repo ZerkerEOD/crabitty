@@ -164,6 +164,7 @@ crabitty run -t work -- cargo build      # type it at the prompt, wait, print th
 crabitty wait -t work --prompt --timeout 5m
 crabitty commands -t work --json         # the commands the shell reported
 crabitty watch -t work --json            # follow rows and events as JSON lines
+crabitty stream --json -t work -t web    # each pane's screen as a JSON line when it changes
 crabitty ls --json --panes               # every pane with its position, id and process facts
 crabitty capture -t work --json --styled --history 100  # with colours and 100 rows above
 crabitty send -t work --key C-c          # press Ctrl+C
@@ -265,6 +266,25 @@ command records come from the shell's marks, which any output can print: `run --
 **`run`'s exit code** is the command's own (0 to 255; `run -t s false` exits 1). With
 `--no-pass` it exits 0 whenever the command ended. A command that does not end within
 `--timeout` (default 60s) keeps running and `run` exits 8.
+
+**Following screens.** `crabitty stream --json -t TARGET [-t TARGET...] [--styled] [--history N]
+[--interval MS]` follows the screens of up to 256 panes, of one session or of several, over one
+connection. It prints a line each time a pane's screen changed (`"kind": "screen"`, with the rows,
+the cursor, the size and the modes as `capture --json` prints them), at most one for each pane
+every `--interval` milliseconds (100 unless given, 50 to 60000), and nothing while a screen does
+not change. `--styled` adds each row's colours; `--history N` adds up to N rows of scrollback to
+a pane's first line. A program that falls behind in reading gets the newest screen when it reads
+again, not the ones in between, and the programs in the panes never wait for it.
+`"kind": "exited"` says that a pane's program ended (a pane kept on the screen after its program
+ended sends nothing more); `"kind": "gone"` says that nothing more comes of a pane, with
+`"reason"` `closed`, `session_ended` or `unreadable` (this connection may not read it, or no
+longer). The command ends with exit code 0 once every pane is gone, or on Ctrl+C; a target that
+names no pane is exit 3 before anything is followed. The session's windows list a stream with the
+other programs connected to the session, and the access log records when it starts and stops
+following each session, never each screen. It works on this machine's sessions only (no `-H`,
+`--of` or `-D`). `[sessiond.limits.screen_watch]` sets how many programs may follow screens at
+once (`connections`, 4 unless set, at most 16) and how many panes each (`panes`, 64 unless set,
+at most 256).
 
 **Tokens.** A program can open its connection with a token that allows less than it would get
 without one:

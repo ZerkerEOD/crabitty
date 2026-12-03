@@ -2357,8 +2357,8 @@ pub enum ControlMsg {
         instance: Instance,
         /// The frame's number for this pane, from 1.
         seq: u64,
-        /// `None`: the whole screen (every frame of this build); `Some`:
-        /// the screen rows `part.rows` holds, in that order.
+        /// `None`: the whole screen; `Some`: the screen rows `part.rows`
+        /// holds, in that order (a screen over the caps of a part).
         changed: Option<Vec<u16>>,
         /// The rows, the history, the cursor, the size and the modes.
         part: ScreenPart,

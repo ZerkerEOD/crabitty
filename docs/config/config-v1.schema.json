@@ -1662,6 +1662,28 @@
         }
       ]
     },
+    "ScreenWatchLimits": {
+      "description": "`[sessiond.limits.screen_watch]`: the connections that follow the\nscreens of panes as they change (`stream`). Counted apart from the\nprograms that control a session.",
+      "properties": {
+        "connections": {
+          "default": 4,
+          "description": "The most connections that follow the screens of panes at once, from\n1 to 16. A new one past the limit is refused; the ones following\nare never ended.",
+          "format": "uint32",
+          "maximum": 16,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "panes": {
+          "default": 64,
+          "description": "The most panes one connection follows at once, from 1 to 256.",
+          "format": "uint32",
+          "maximum": 256,
+          "minimum": 1,
+          "type": "integer"
+        }
+      },
+      "type": "object"
+    },
     "Scrollback": {
       "description": "`[scrollback]`.",
       "properties": {
@@ -1869,6 +1891,10 @@
             "panes": 1024,
             "panes_per_session": 256,
             "pending_connections": 16,
+            "screen_watch": {
+              "connections": 4,
+              "panes": 64
+            },
             "sessions": 64,
             "tabs_per_session": 128
           },
@@ -2010,6 +2036,14 @@
           "maximum": 64,
           "minimum": 1,
           "type": "integer"
+        },
+        "screen_watch": {
+          "$ref": "#/$defs/ScreenWatchLimits",
+          "default": {
+            "connections": 4,
+            "panes": 64
+          },
+          "description": "Programs that follow the screens of panes as they change, such as\nan app that shows a terminal on a phone: how many at once, and how\nmany panes each."
         },
         "sessions": {
           "default": 64,
@@ -2802,6 +2836,10 @@
           "panes": 1024,
           "panes_per_session": 256,
           "pending_connections": 16,
+          "screen_watch": {
+            "connections": 4,
+            "panes": 64
+          },
           "sessions": 64,
           "tabs_per_session": 128
         },
