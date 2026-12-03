@@ -45,6 +45,10 @@ mod pair;
 // (`client.rs`): `run::attach_nesting` is the nesting check of spec 8.3
 // before an attach, on a `port::Port`.
 pub(crate) mod port;
+// Tests of `ls --panes`, `capture --json` and `send --key` with the
+// commands of programs that drive sessions.
+#[cfg(test)]
+mod read_tests;
 mod relay;
 pub(crate) mod run;
 mod send;
