@@ -155,7 +155,7 @@ impl GuestDialer {
             reach: if as_root {
                 root_reach()
             } else {
-                Arc::new(|base, uid| crabitty_session_transport::share::connect_shared(base, uid))
+                Arc::new(crabitty_session_transport::share::connect_shared)
             },
             as_root,
         })
