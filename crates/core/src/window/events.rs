@@ -461,10 +461,10 @@ impl TerminalWindow {
                 // Shells report at every prompt: only another folder
                 // counts as a change.
                 let changed = cwd != st.cwd;
-                st.cwd = cwd;
+                let before = std::mem::replace(&mut st.cwd, cwd);
                 self.record_folder_reported();
                 if changed {
-                    self.queue_reported_folder(id);
+                    self.queue_reported_folder(id, before.as_ref());
                     // A title made from the folder follows it now, not at
                     // the next title change or prompt mark.
                     self.update_title(host);
@@ -551,25 +551,35 @@ impl TerminalWindow {
     /// Queues the folder pane `id` reported, for the shell (a project's
     /// layout file may be offered from it): ordinary windows only, what
     /// [`integration::validated_cwd`](crate::integration::validated_cwd)
-    /// accepts for this machine, one entry per pane. Whether the folder
+    /// accepts for this machine, one entry per pane. A report naming the
+    /// folder of `before`, the pane's previous report, in another form
+    /// (with or without the host name) is no change. Whether the folder
     /// exists is not asked here: that would touch a path the terminal
     /// output named on the window's thread, and the look the shell starts
     /// settles it on a thread of its own.
-    fn queue_reported_folder(&mut self, id: PaneId) {
+    fn queue_reported_folder(
+        &mut self,
+        id: PaneId,
+        before: Option<&crabitty_vt_core::term::WorkingDirectory>,
+    ) {
         if self.session.is_some() {
             return;
         }
         let ours = local_host_name().unwrap_or_default();
+        let validated = |wd: &crabitty_vt_core::term::WorkingDirectory| {
+            crate::integration::validated_cwd_with(wd, &ours, cfg!(windows), &|_| true)
+        };
         let folder = self
             .panes
             .get(&id)
             .and_then(|st| st.cwd.as_ref())
-            .and_then(|wd| {
-                crate::integration::validated_cwd_with(wd, &ours, cfg!(windows), &|_| true)
-            });
+            .and_then(validated);
         let Some(folder) = folder else {
             return;
         };
+        if before.and_then(validated).as_ref() == Some(&folder) {
+            return;
+        }
         if let Some(entry) = self.reported_folders.iter_mut().find(|(p, _)| *p == id) {
             entry.1 = folder;
         } else if self.reported_folders.len() < MAX_REPORTED_FOLDERS {
