@@ -251,6 +251,34 @@ impl Actor {
         }
     }
 
+    /// Applies an intent the daemon carries out for a request that is not
+    /// a client's intent (a program that drives sessions closes a pane or
+    /// adds a tab), as [`Self::apply_internal`] does, but the error comes
+    /// back. Clients get what a person's intent gives them: the new
+    /// document, the new panes' metadata, streams, focus. Returns the panes
+    /// started.
+    pub(crate) fn apply_checked(
+        &mut self,
+        sid: SessionId,
+        intent: &Intent,
+    ) -> Result<Vec<PaneId>, IntentError> {
+        let new = self.apply_quiet(sid, intent)?;
+        self.after_change(sid, &new);
+        Ok(new)
+    }
+
+    /// [`Self::apply_checked`] without the publishing: several steps of
+    /// one request reach the clients as one change when the caller ends
+    /// with [`Self::after_change`].
+    pub(crate) fn apply_quiet(
+        &mut self,
+        sid: SessionId,
+        intent: &Intent,
+    ) -> Result<Vec<PaneId>, IntentError> {
+        let fx = self.apply_layout(sid, intent)?;
+        Ok(self.carry_out(sid, fx))
+    }
+
     pub(crate) fn check_pane_limit(&self, sid: SessionId, intent: &Intent) -> Result<(), String> {
         let Some(s) = self.sessions.get(&sid) else {
             return Err("no such session".into());

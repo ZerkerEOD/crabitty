@@ -12,6 +12,7 @@ use std::collections::BTreeSet;
 
 use crabitty_core::layout::PaneId as CorePane;
 use crabitty_core::session_layout::{IdentityIds, SessionLayout, SessionSize};
+use crabitty_session_proto::automation::PaneOnExit;
 use crabitty_session_proto::ids::{ClientId, SessionId};
 use crabitty_session_proto::intent::SizePolicy;
 use crabitty_session_proto::layout::{LayoutDoc, PaneFacts};
@@ -193,6 +194,11 @@ pub struct Session {
     pub rev: u64,
     /// Clients attached (connected or within their resume grace).
     pub clients: BTreeSet<ClientId>,
+    /// What the session's panes do when their program ends, before the
+    /// service-wide `shell.on_exit` (`None`: that setting). Set when the
+    /// session is started for a program that drives sessions, kept in its
+    /// layout file.
+    pub on_exit: Option<PaneOnExit>,
 }
 
 impl Session {
@@ -381,6 +387,7 @@ mod tests {
             size: crate::sizing::DEFAULT_SIZE,
             rev: 0,
             clients: BTreeSet::new(),
+            on_exit: None,
         }
     }
 

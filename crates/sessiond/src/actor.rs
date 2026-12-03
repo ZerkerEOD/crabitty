@@ -538,6 +538,8 @@ pub(crate) struct Actor {
     roster: roster::Rosters,
     /// The overview's state: when guests' peeks were last logged.
     ov: overview::Overview,
+    /// Closes with a grace that wait for their panes' processes.
+    manage: manage::Manage,
 }
 
 /// See `Actor::adopt_hold`.
@@ -630,6 +632,7 @@ impl Actor {
             share: sharing::Share::default(),
             roster: roster::Rosters::default(),
             ov: overview::Overview::default(),
+            manage: manage::Manage::default(),
         }
     }
 
@@ -700,6 +703,7 @@ impl Actor {
         d.extend(self.share_deadline());
         d.extend(self.roster_deadline());
         d.extend(self.elevation_deadline());
+        d.extend(self.manage_deadline());
         if let (Some(after), Some(since)) = (self.cfg.exit_when_idle, self.idle_since) {
             d.push(since + after);
         }
@@ -1683,11 +1687,35 @@ impl Actor {
             );
             return;
         }
+        let Some((sid, name)) = self.start_session(conn, name, launch, size, attach.as_ref())
+        else {
+            return;
+        };
+        match attach {
+            Some(p) => self.attach(conn, sid, p, true),
+            None => {
+                self.send(conn, ControlMsg::Created { session: sid, name });
+            }
+        }
+    }
+
+    /// Starts a session for `new_session` and `NewSession2`: the name is
+    /// checked or picked, the limits are checked, the first pane starts,
+    /// the session is saved, announced and written to the access log. A
+    /// refusal is answered on `conn` (`None`); else its id and name.
+    pub(crate) fn start_session(
+        &mut self,
+        conn: ConnId,
+        name: Option<String>,
+        launch: Launch,
+        size: Option<crabitty_session_proto::msg::Area>,
+        attach: Option<&AttachParams>,
+    ) -> Option<(SessionId, String)> {
         let name = match name {
             Some(n) => {
                 if let Err(m) = sessions::validate_name(&n) {
                     self.error(conn, ErrorCode::Invalid, &m, ErrorAbout::Request);
-                    return;
+                    return None;
                 }
                 if self.name_in_use(&n) {
                     self.error(
@@ -1696,7 +1724,7 @@ impl Actor {
                         &format!("a session named {n:?} exists"),
                         ErrorAbout::Request,
                     );
-                    return;
+                    return None;
                 }
                 n
             }
@@ -1708,11 +1736,9 @@ impl Actor {
             .check_new_session(self.session_count(), self.pane_count())
         {
             self.error(conn, ErrorCode::Limit, &e.to_string(), ErrorAbout::Request);
-            return;
+            return None;
         }
-        let area = size
-            .or_else(|| attach.as_ref().map(|a| a.area))
-            .map(clamp_area);
+        let area = size.or_else(|| attach.map(|a| a.area)).map(clamp_area);
         let policy = self.cfg.policy;
         let mut ssize = sizing::DEFAULT_SIZE;
         if let Some(a) = area {
@@ -1723,7 +1749,7 @@ impl Actor {
             ssize.cols = cols.clamp(1, 4096);
             ssize.rows = rows.clamp(1, 4096);
         }
-        if let Some(a) = &attach {
+        if let Some(a) = attach {
             ssize.cell_px = a.cell_px;
         }
         let (mut layout, fx) = SessionLayout::start(launch, ssize.cols, ssize.rows);
@@ -1745,6 +1771,7 @@ impl Actor {
                 size: ssize,
                 rev: 0,
                 clients: BTreeSet::new(),
+                on_exit: None,
             },
         );
         self.idle_since = None;
@@ -1769,7 +1796,7 @@ impl Actor {
                 &format!("the session's program could not start: {m}"),
                 ErrorAbout::Request,
             );
-            return;
+            return None;
         }
         if let Some(s) = self.sessions.get_mut(&sid) {
             s.rev = 1;
@@ -1778,12 +1805,7 @@ impl Actor {
         self.publish_view();
         self.raise_session_created(sid, false);
         self.access(Some(conn), AccessAction::New, Some(sid), None);
-        match attach {
-            Some(p) => self.attach(conn, sid, p, true),
-            None => {
-                self.send(conn, ControlMsg::Created { session: sid, name });
-            }
-        }
+        Some((sid, name))
     }
 
     fn rename(&mut self, sid: SessionId, name: &str) -> Result<(), (ErrorCode, String)> {
@@ -2209,6 +2231,7 @@ impl Actor {
                             size,
                             rev: 0,
                             clients: BTreeSet::new(),
+                            on_exit: None,
                         },
                     );
                     self.idle_since = None;
@@ -3234,7 +3257,14 @@ impl Actor {
             self.publish(sid);
             return;
         }
-        let close = match self.cfg.on_exit {
+        // The session's own choice first (a program that drives sessions
+        // set it at the start), else `shell.on_exit`.
+        let on_exit = self
+            .sessions
+            .get(&sid)
+            .and_then(|s| s.on_exit)
+            .map_or(self.cfg.on_exit, manage::config_on_exit);
+        let close = match on_exit {
             OnExit::Close => true,
             OnExit::Hold => false,
             OnExit::HoldOnError => e.code == Some(0),
@@ -3610,6 +3640,7 @@ impl Actor {
         self.share_timers(now);
         self.roster_timers(now);
         self.elevation_timers(now);
+        self.manage_timers(now);
         let due: Vec<SessionId> = self
             .resize_due
             .iter()
