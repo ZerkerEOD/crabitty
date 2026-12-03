@@ -12,7 +12,9 @@
 #[macro_use]
 mod support;
 
+#[cfg(target_os = "linux")]
 use std::path::Path;
+#[cfg(target_os = "linux")]
 use std::time::{Duration, Instant};
 
 use support::{Root, validate_json};
@@ -243,15 +245,18 @@ fn new_split_new_tab_kill_and_forget_through_the_executable() {
 }
 
 /// The state letter of process `pid` (`None`: it is gone).
+#[cfg(target_os = "linux")]
 fn state(pid: u32) -> Option<char> {
     let line = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
     line[line.rfind(')')? + 1..].trim_start().chars().next()
 }
 
+#[cfg(target_os = "linux")]
 fn alive(pid: u32) -> bool {
     state(pid).is_some_and(|c| c != 'Z' && c != 'X')
 }
 
+#[cfg(target_os = "linux")]
 fn read_pid(path: &Path) -> Option<u32> {
     std::fs::read_to_string(path).ok()?.trim().parse().ok()
 }

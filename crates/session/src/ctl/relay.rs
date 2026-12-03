@@ -368,6 +368,15 @@ fn status(c: &dyn Connector, con: &mut Console<'_>) -> u8 {
 
 /// This machine's name as the watcher label (at most 64 bytes).
 fn local_host_name() -> String {
+    #[cfg(target_os = "macos")]
+    {
+        let name = rustix::system::uname();
+        let s = name.nodename().to_string_lossy();
+        let s = s.trim();
+        if !s.is_empty() {
+            return sanitize(s, 64);
+        }
+    }
     #[cfg(target_os = "linux")]
     if let Ok(s) = std::fs::read_to_string("/proc/sys/kernel/hostname") {
         let s = s.trim();

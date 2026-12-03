@@ -294,7 +294,7 @@ impl ConnWriter {
     }
 }
 
-#[cfg(unix)]
+#[cfg(all(unix, not(target_vendor = "apple")))]
 mod unix {
     use std::io::{self, IoSlice, IoSliceMut};
     use std::mem::MaybeUninit;
@@ -355,11 +355,38 @@ mod unix {
     }
 }
 
+/// Apple targets have neither `MSG_NOSIGNAL` nor `MSG_CMSG_CLOEXEC`, and no
+/// plugin runs as a separate program there yet: a socket connection reports
+/// "unsupported" rather than pass descriptors without those guarantees.
+#[cfg(target_vendor = "apple")]
+mod unix {
+    use std::io;
+    use std::os::fd::{BorrowedFd, OwnedFd};
+    use std::os::unix::net::UnixStream;
+
+    fn unsupported() -> io::Error {
+        io::Error::new(
+            io::ErrorKind::Unsupported,
+            "no descriptor passing on this platform",
+        )
+    }
+
+    pub(super) fn send(s: &UnixStream, bytes: &[u8], fd: BorrowedFd<'_>) -> io::Result<usize> {
+        let _ = (s, bytes, fd);
+        Err(unsupported())
+    }
+
+    pub(super) fn recv(s: &UnixStream, buf: &mut [u8]) -> io::Result<(usize, Vec<OwnedFd>)> {
+        let _ = (s, buf);
+        Err(unsupported())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    #[cfg(unix)]
+    #[cfg(all(unix, not(target_vendor = "apple")))]
     #[test]
     fn descriptors_follow_their_frames() {
         use std::io::Seek;
@@ -397,7 +424,7 @@ mod tests {
         assert!(matches!(rb.recv(), Err(ConnError::Closed)));
     }
 
-    #[cfg(unix)]
+    #[cfg(all(unix, not(target_vendor = "apple")))]
     fn tempfile_in_target() -> std::fs::File {
         let dir = std::env::temp_dir().join(format!("rpc-conn-test-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();

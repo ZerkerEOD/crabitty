@@ -422,16 +422,30 @@ mod sys {
     use std::fs::File;
     use std::io::{self, Write};
     use std::os::fd::OwnedFd;
-    use std::path::{Component, Path};
+    use std::path::Path;
 
     use rustix::fs::{AtFlags, CWD, FileType, Mode, OFlags};
     use rustix::io::Errno;
 
     use super::{OpenMode, not_regular, temp_name};
 
+    /// Without `O_PATH` (Linux only) the walk below would need read access
+    /// to every directory on the way; plugins that run as separate programs
+    /// do not run on other systems yet, so the broker refuses there.
+    #[cfg(not(any(target_os = "linux", target_os = "android")))]
+    fn parent(canonical: &Path) -> io::Result<(OwnedFd, &std::ffi::OsStr)> {
+        let _ = canonical;
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "brokered file access is not available on this platform",
+        ))
+    }
+
     /// The parent directory of `canonical`, reached without following any
     /// link, and the final name.
+    #[cfg(any(target_os = "linux", target_os = "android"))]
     fn parent(canonical: &Path) -> io::Result<(OwnedFd, &std::ffi::OsStr)> {
+        use std::path::Component;
         let name = canonical
             .file_name()
             .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "no file name"))?;

@@ -49,9 +49,10 @@ crabitty-keychain = { version = "0.0.0", path = "../keychain", default-features 
 zeroize = "1.9.1"
 
 # Closing inherited descriptors at daemon start (spec 4.3); no echo while
-# the relay enrolment token is typed (`termios`).
+# the relay enrolment token is typed (`termios`); the host name through
+# `uname` on macOS (`system`).
 [target.'cfg(unix)'.dependencies]
-rustix = { workspace = true, features = ["std", "termios"] }
+rustix = { workspace = true, features = ["std", "system", "termios"] }
 # Ctrl+C withdraws a control write that waits for a person (a flag the
 # command polls); the version the daemon and the terminal client use.
 signal-hook = { version = "0.4.4", default-features = false }
