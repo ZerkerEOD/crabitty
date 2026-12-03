@@ -26,7 +26,7 @@ binaries are (default: the cargo target directory's `release`).
 | `share/applications/io.zerkersec.Crabitty.desktop` | Desktop entry. `Exec=` names the installed launcher by its full path. |
 | `share/metainfo/io.zerkersec.Crabitty.metainfo.xml` | AppStream description for software centres. |
 | `share/icons/hicolor/512x512/apps/io.zerkersec.Crabitty.svg` | Icon for 64 pixels and up. Also `16x16`, `22x22`, `24x24`, `32x32` and `48x48/apps/` (each with its `@2` directory) with a simpler drawing for small sizes, and `symbolic/apps/…-symbolic.svg` for panels. |
-| `share/systemd/user/crabitty-sessiond.service` | The daemon's systemd user unit, installed but **not enabled** (for another prefix: `lib/systemd/user/`). |
+| `share/systemd/user/crabitty-sessiond.service` | The daemon's systemd user unit, installed but **not enabled**. For a prefix that ends in `/.local` (yours, or another home's when staging with `DESTDIR`) it goes here, where systemd looks for a home's units; for any other prefix it goes to `lib/systemd/user/`. `SYSTEMD_USER_DIR` names another folder. |
 | `~/.terminfo/x/xterm-crabitty` | The terminfo entry, compiled with `tic` (for another prefix or with `DESTDIR`: `<prefix>/share/terminfo`). |
 
 Your settings, sessions and data live elsewhere (`~/.config/crabitty`,
@@ -37,9 +37,14 @@ Your settings, sessions and data live elsewhere (`~/.config/crabitty`,
 - The launcher entry appears in the application menu; the window uses the app id
   `io.zerkersec.Crabitty` on Wayland and as its X11 `WM_CLASS`, so the dock shows the icon and
   groups the windows.
-- The daemon starts on demand. To start it at login instead:
-  `systemctl --user enable --now crabitty-sessiond.service` (and `loginctl enable-linger` to
-  keep sessions after you log out). See [The session daemon](daemon.md).
+- The daemon starts on demand, through the installed unit, so it runs in a control group of
+  its own and not in that of the window or command that started it. Without the unit file
+  (another install, or one you removed) it starts as a temporary systemd unit, and without a
+  systemd user manager as a separate process. `crabitty sessiond --start` starts it by hand
+  and says which way was used.
+- To start it at login instead: `systemctl --user enable --now crabitty-sessiond.service`.
+  When your last login ends, the user manager stops it and its sessions become dormant, unless
+  lingering is on (`loginctl enable-linger`). See [The session daemon](daemon.md).
 - Without `tic` (ncurses) the terminfo entry is skipped and shells get `TERM=xterm-256color`.
 
 ## Bundled plugins

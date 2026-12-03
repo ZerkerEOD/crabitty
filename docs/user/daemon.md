@@ -10,17 +10,68 @@ daemon of that host.
 
 You rarely start it yourself. These commands start the local daemon when it is not running:
 `new` (with or without `-d`), `attach`, `resurrect`, `tmux adopt`, `notify secret`,
-`relay enroll`, `relay watch` and `sessiond --verify-log`. The other commands (`ls`, `kill`,
-`kill-server`, `rename`, `detach`, `resize-policy`, `events tail`, `notify test`,
-`relay status`, `relay unwatch`, `sessiond --status`, `sessiond --stop`) do not start it, and exit
-with code 4 when it is not running.
+`relay enroll`, `relay watch`, `sessiond --verify-log` and `sessiond --start`. The other commands
+(`ls`, `send`, `capture`, `wait`, `watch`, `kill`, `kill-server`, `rename`, `detach`,
+`resize-policy`, `events tail`, `notify test`, `relay status`, `relay unwatch`,
+`sessiond --status`, `sessiond --stop`) do not start it, and exit with code 4 when it is not
+running.
 
-On demand, the client starts `crabitty-session daemon --detach`. On Linux it starts the systemd
-user unit `crabitty-sessiond.service` instead (`systemctl --user start`) when all of these hold:
-the unit file is installed (in `~/.config/systemd/user`, `/etc/systemd/user`,
-`~/.local/share/systemd/user`, `/usr/local/lib/systemd/user` or `/usr/lib/systemd/user`), the
-systemd user manager runs, the socket is the default one under `$XDG_RUNTIME_DIR`, and
-`CRABITTY_SESSIOND_SOCKET` is not set.
+To start it by hand, without opening anything:
+
+```sh
+crabitty sessiond --start          # says how it was started, or that it was already running
+crabitty sessiond --start --json   # {"v":1,"started":"unit"} for a program
+```
+
+`started` is one of `already-running`, `unit`, `transient-unit` and `detached` (see below). The
+exit code is 0, or 4 when the service did not come up, 5 when it is older than the command, and
+1 for anything else, with a sentence on standard error (with `--json`, an error object on
+standard output instead).
+
+### How it is started
+
+Whatever starts it (a window, `crabitty new`, a program that drives sessions), the service is
+started in this order on Linux:
+
+1. **The installed unit.** When the systemd user unit `crabitty-sessiond.service` is installed
+   (in `~/.config/systemd/user`, `/etc/xdg/systemd/user`, `/etc/systemd/user`,
+   `~/.local/share/systemd/user`, `/usr/local/share/systemd/user`, `/usr/share/systemd/user`,
+   `/usr/local/lib/systemd/user` or `/usr/lib/systemd/user`), with `systemctl --user start`.
+2. **A temporary unit.** When the unit is not installed but the systemd user manager runs, as a
+   transient unit of the same name, the same command and the same settings:
+   `systemd-run --user --unit=crabitty-sessiond --collect --quiet -p ExitType=cgroup
+   --setenv=CRABITTY_SESSIOND_EXIT_TYPE=cgroup -- <path>/crabitty-session daemon --foreground`.
+   It disappears when the service stops, even after a failure, so it never blocks the next
+   start. It needs systemd 250 or newer; an older systemd refuses it and the next way is used.
+3. **A separate process.** Otherwise (no systemd user manager, as in most containers or with
+   another init system; a refused or failed start), `crabitty-session daemon --detach`.
+
+The first two apply only to the default socket under `$XDG_RUNTIME_DIR`, without
+`CRABITTY_SESSIOND_SOCKET`. Started either way, the service runs in a control group of its own:
+stopping or restarting whatever started it (for example a program that is itself a systemd
+service) does not stop the service or the shells in it. A separate process (way 3) stays in
+the control group of whatever started it.
+
+A service started as a unit (ways 1 and 2) has the environment of your systemd user manager,
+not that of the window or command that started it, and its panes inherit that environment.
+Most desktops give the user manager `DISPLAY`, `WAYLAND_DISPLAY` and the session bus address at
+login. Where yours does not, programs in panes cannot open windows or reach the session bus;
+have your desktop's start-up run `systemctl --user import-environment DISPLAY WAYLAND_DISPLAY
+XAUTHORITY` (or `dbus-update-activation-environment --systemd --all`).
+
+At start the service removes `GSK_*`, `GDK_DISABLE` and `GDK_DEBUG` from its environment: the
+window sets them for its own drawing, and programs in panes should not inherit them. To give
+them to your panes anyway, set them in `[shell] env`.
+
+### When you log out
+
+The user manager stops the service when your last login ends, unless lingering is on
+(`loginctl enable-linger`). Its sessions become dormant sessions (see below) and come back with
+fresh shells. A separate process (way 3) stops at logout only when your system ends user
+processes then (logind `KillUserProcesses=yes`); `crabitty sessiond --status` warns about it.
+
+To have the service running from login on, enable the installed unit:
+`systemctl --user enable --now crabitty-sessiond.service`. A temporary unit cannot be enabled.
 
 ### The systemd user unit
 
@@ -45,7 +96,9 @@ WantedBy=default.target
 
 To install it yourself:
 
-1. Copy it to `~/.config/systemd/user/crabitty-sessiond.service`.
+1. Copy it to `~/.local/share/systemd/user/crabitty-sessiond.service` (or
+   `~/.config/systemd/user/`). The install script does this for you (see
+   [Installing](install.md)).
 2. `ExecStart` names where a default install (prefix `/usr`) puts `crabitty-session`:
    `/usr/lib/crabitty/`, where the launcher looks for it. If yours is elsewhere, change
    `ExecStart` to that path. The launcher looks next to `crabitty`, else in
@@ -55,11 +108,10 @@ To install it yourself:
 3. Run `systemctl --user daemon-reload`.
 
 From then on the client starts the unit when it needs the daemon. `systemctl --user enable
---now crabitty-sessiond.service` also starts it at login. If your system ends user processes at
-logout (logind `KillUserProcesses=yes`), turn lingering on with `loginctl enable-linger`, or the
-daemon and its sessions end with your last login; `crabitty sessiond --status` warns about it.
-Lingering also keeps sharing with another account working while you are logged out
-([Sharing](sharing.md)).
+--now crabitty-sessiond.service` also starts it at login. Turn lingering on with
+`loginctl enable-linger` to keep the daemon and its sessions running after your last login
+ends; without it they end then (the sessions become dormant). Lingering also keeps sharing with
+another account working while you are logged out ([Sharing](sharing.md)).
 
 Keep `ExitType=cgroup` and the `CRABITTY_SESSIOND_EXIT_TYPE=cgroup` line: without them a live
 upgrade is refused (see [Upgrades](#upgrades)). Stopping the unit ends the sessions; the daemon
@@ -68,9 +120,12 @@ saves their layouts as dormant sessions first.
 ### Running it by hand
 
 Run it in the foreground with `crabitty-session daemon --foreground`. It stops cleanly on
-`SIGTERM`, `SIGHUP` or `SIGINT` (sessions become dormant, see below).
+`SIGTERM`, `SIGHUP` or `SIGINT` (sessions become dormant, see below). Started by hand with
+`crabitty-session daemon --detach`, it writes to the terminal until it has its socket (so an
+error such as another service already running is shown) and nothing after that.
 
 ```sh
+crabitty sessiond --start      # start it if it is not running, and say how
 crabitty sessiond --status     # running at <socket>: N sessions (D dormant), C clients
 crabitty sessiond --stop       # same as kill-server on this host (asks; -y skips the question)
 crabitty sessiond --verify-log # check the access log (see Security notes)
