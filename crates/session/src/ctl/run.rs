@@ -420,6 +420,9 @@ fn run_inner(cmd: &SessionCommand, c: &dyn Connector, con: &mut Console<'_>) -> 
         }
         SessionCommand::New(n) if n.detached => new_detached(c, n, con),
         SessionCommand::Sessiond(SessiondOp::Status) => status(c, con),
+        SessionCommand::Sessiond(SessiondOp::Start { json }) => {
+            Ok(super::start::run(c, con, *json))
+        }
         SessionCommand::Sessiond(SessiondOp::VerifyLog) => {
             let mut p = c.connect(None, None, true)?;
             match p.control(ControlMsg::VerifyLog)? {

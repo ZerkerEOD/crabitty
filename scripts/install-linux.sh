@@ -29,9 +29,12 @@
 #              paths written into files (Exec=, ExecStart=) omit it
 #   NO_BUILD=1 skip `cargo build`; take the binaries from BIN_DIR
 #   BIN_DIR    the built binaries (default <cargo target dir>/release)
-#   SYSTEMD_USER_DIR  where the user unit goes (default: ~/.local/share/
-#              systemd/user for the default prefix, else <prefix>/lib/
-#              systemd/user, both on systemd's user unit search path)
+#   SYSTEMD_USER_DIR  where the user unit goes (default: <prefix>/share/
+#              systemd/user for a prefix that ends in /.local, the default
+#              one or another home's when packaging with DESTDIR, else
+#              <prefix>/lib/systemd/user; both are on systemd's user unit
+#              load path, systemd.unit(5), while <home>/.local/lib/systemd/
+#              user is not)
 #   TERMINFO_DIR      where tic writes (default ~/.terminfo for a per-user
 #              install without DESTDIR, else <prefix>/share/terminfo)
 set -euo pipefail
@@ -66,7 +69,7 @@ destdir="${DESTDIR:-}"
 destdir="${destdir%/}"
 if [[ -n "${SYSTEMD_USER_DIR:-}" ]]; then
     unit_dir="$SYSTEMD_USER_DIR"
-elif [[ "$prefix" == "$user_prefix" ]]; then
+elif [[ "$prefix" == "$user_prefix" || "$prefix" == */.local ]]; then
     unit_dir="$prefix/share/systemd/user"
 else
     unit_dir="$prefix/lib/systemd/user"

@@ -50,6 +50,13 @@ pub(crate) fn connect(
     Err(TransportError::Unsupported(WHY))
 }
 
+pub(crate) fn start(
+    _path: &Path,
+    _session_binary: &Path,
+) -> Result<(Box<dyn Transport>, crate::Started), TransportError> {
+    Err(TransportError::Unsupported(WHY))
+}
+
 pub(crate) fn connect_halves(_path: &Path, _start: &Autostart) -> Result<Halves, TransportError> {
     Err(TransportError::Unsupported(WHY))
 }

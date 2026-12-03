@@ -557,6 +557,7 @@ fn the_schema_files_are_json_schemas() {
         ("split", super::manage::SPLIT_SCHEMA),
         ("send-keys", super::send::KEYS_SCHEMA),
         ("stream", super::stream::SCHEMA),
+        ("start", super::start::SCHEMA),
     ] {
         let v: serde_json::Value =
             serde_json::from_str(s).unwrap_or_else(|e| panic!("{name}: {e}"));

@@ -1,16 +1,17 @@
 //! The per-user local endpoint (spec 4.1, 4.2, 7.1). Each platform module
 //! provides `for_user`, `check_override`, `SysListener` (`bind`, `accept`,
-//! `stopper`), `SysStopper` (`stop`), `connect`, `connect_halves` (the
-//! bridge's split connection) and `detach`.
+//! `stopper`), `SysStopper` (`stop`), `connect`, `start` (connect,
+//! starting the daemon, and say how), `connect_halves` (the bridge's split
+//! connection) and `detach`.
 
 use std::io::{Read, Write};
 
 #[cfg(target_os = "linux")]
 mod linux;
 #[cfg(target_os = "linux")]
-pub use linux::detach;
-#[cfg(target_os = "linux")]
 pub(crate) use linux::*;
+#[cfg(target_os = "linux")]
+pub use linux::{detach, transient_unit_args};
 
 #[cfg(windows)]
 mod windows;

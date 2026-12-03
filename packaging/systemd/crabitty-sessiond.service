@@ -1,12 +1,18 @@
-# The session daemon as a systemd user service (docs/specs/remote-sessions.md
-# 4.2). Install it as ~/.config/systemd/user/crabitty-sessiond.service (a
-# package puts it in /usr/lib/systemd/user/), then `systemctl --user
-# daemon-reload`. ExecStart names where a default install (prefix /usr) puts
-# the session executable and where the launcher looks for it:
-# <prefix>/lib/crabitty/. A package or a manual install that puts it
-# elsewhere (beside the launcher, another prefix) edits ExecStart. The client
-# starts it on demand once it is installed; `systemctl --user enable` starts it
-# at login, `loginctl enable-linger` keeps it running after logout.
+# The background session service as a systemd user service. Install it as
+# ~/.local/share/systemd/user/crabitty-sessiond.service (scripts/install-linux.sh
+# does; a package puts it in /usr/lib/systemd/user/), then run
+# `systemctl --user daemon-reload`. ExecStart names where a default install
+# (prefix /usr) puts the session executable and where the launcher looks for
+# it: <prefix>/lib/crabitty/. A package or a manual install that puts it
+# elsewhere (beside the launcher, another prefix) edits ExecStart.
+#
+# Installed, the unit is started on demand by the first window or command
+# that needs the service; without it they start the same command as a
+# transient user unit (systemd-run) with the same ExitType= and variable.
+# Either way the service runs in its own control group, never in that of
+# whatever started it. `systemctl --user enable crabitty-sessiond` starts it
+# at login. At logout the user manager stops it, and the sessions are kept
+# as dormant sessions, unless lingering is on (`loginctl enable-linger`).
 #
 # Needs systemd 250 or newer (ExitType=, systemd.service(5): "Added in
 # version 250").
@@ -18,8 +24,8 @@ Documentation=man:systemd.service(5)
 [Service]
 Type=exec
 ExecStart=/usr/lib/crabitty/crabitty-session daemon --foreground
-# Live upgrade (`crabitty sessiond --upgrade`, spec 4.4): the old daemon hands
-# its sessions to a new one it started and exits. With the default
+# Live upgrade (`crabitty sessiond --upgrade`): the old service hands its
+# sessions to a new one it started and exits. With the default
 # ExitType=main systemd would then stop the unit, and with it the new daemon
 # and every shell; with ExitType=cgroup the unit runs while any of its
 # processes does. The variable tells the daemon its unit is set up so; a unit

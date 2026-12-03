@@ -13,7 +13,7 @@ use crabitty_core::launch::exit_code;
 use crabitty_session_client::{ClientError, Connection, HelloOptions};
 use crabitty_session_proto::features;
 use crabitty_session_proto::msg::{ClientKind, ControlMsg, ErrorCode, RefuseReason, SessionInfo};
-use crabitty_session_transport::{Autostart, Endpoint, SshTarget, TransportError};
+use crabitty_session_transport::{Autostart, Endpoint, SshTarget, Started, TransportError};
 
 /// One connection to a daemon after the hello exchange.
 pub(crate) trait Port {
@@ -65,6 +65,13 @@ pub(crate) trait Connector {
     /// The local endpoint this connector uses (for messages and the
     /// nesting check), if it can be resolved.
     fn local_endpoint(&self) -> Option<PathBuf>;
+
+    /// Starts this account's local daemon when it does not answer
+    /// (`sessiond --start`) and says how; a hello then checks that it
+    /// answers. The default starts none.
+    fn start(&self) -> Result<Started, ClientError> {
+        Err(ClientError::Unsupported("no local service here"))
+    }
 
     /// The running window instance of this desktop session (`ls`,
     /// `promote`). The default has none.
@@ -260,6 +267,21 @@ impl Connector for Live {
             Some(p) => Some(p.clone()),
             None => local_endpoint().ok().map(|e| e.path),
         }
+    }
+
+    fn start(&self) -> Result<Started, ClientError> {
+        let e = match self.endpoint.as_deref() {
+            Some(p) => Endpoint {
+                path: p.to_path_buf(),
+            },
+            None => local_endpoint().map_err(ClientError::Transport)?,
+        };
+        let exe =
+            std::env::current_exe().map_err(|e| ClientError::Transport(TransportError::Io(e)))?;
+        let (transport, how) =
+            crabitty_session_transport::start_local(&e, &exe).map_err(ClientError::Transport)?;
+        drop(Connection::open(transport, self.hello())?);
+        Ok(how)
     }
 
     fn gui(&self) -> &dyn super::gui::Gui {

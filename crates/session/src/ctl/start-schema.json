@@ -1,0 +1,11 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "sessiond --start --json, version 1",
+  "description": "How the background session service was found or started. already-running: it answered and nothing was started. unit: the installed systemd user unit. transient-unit: a transient systemd user unit (Linux, a user manager without the installed unit). detached: a separate process started by this command, outside any systemd unit. Fields are only added within version 1; consumers ignore fields they do not know. A failure prints the object of error-schema.json instead.",
+  "type": "object",
+  "required": ["v", "started"],
+  "properties": {
+    "v": { "const": 1 },
+    "started": { "enum": ["already-running", "unit", "transient-unit", "detached"] }
+  }
+}

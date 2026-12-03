@@ -98,6 +98,23 @@ pub fn harden_process() -> Vec<Step> {
     out
 }
 
+/// A detached daemon's standard output and error go to `/dev/null`: the
+/// first statement after a successful bind (`actor::run_daemon`, the
+/// upgradable `upgrade::run::run`), never under `--foreground`, where a
+/// unit's journal takes the output. Before the bind a refusal still
+/// reaches whoever started the daemon (a terminal, or the starting
+/// client's pipe); from the bind on a client can connect and then closes
+/// that pipe, so nothing may be written to it after this point. Nothing
+/// is written between the bind and this call. Best effort: a failure
+/// leaves the streams as they were. Elsewhere: nothing.
+pub fn quiet_standard_streams() {
+    #[cfg(unix)]
+    if let Ok(null) = std::fs::OpenOptions::new().write(true).open("/dev/null") {
+        let _ = rustix::stdio::dup2_stdout(&null);
+        let _ = rustix::stdio::dup2_stderr(&null);
+    }
+}
+
 /// Descriptors above 2 this process holds (Linux: `/proc/self/fd`; the
 /// listing's own descriptor is left out). Elsewhere: none known.
 #[must_use]

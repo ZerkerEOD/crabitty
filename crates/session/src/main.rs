@@ -11,8 +11,9 @@
 //! `ctl/hook.rs`, WP-PHOST). `daemon` and `stdio` are implemented
 //! (WP-DAEMON); the others report what is not implemented yet.
 //!
-//! `unsafe` is denied; the one exception is `daemon.rs`'s descriptor
-//! close, allowed on that function alone with its safety argument.
+//! `unsafe` is denied; the two exceptions are `daemon.rs`'s descriptor
+//! close and its removal of toolkit variables from the environment, each
+//! allowed on its function alone with its safety argument.
 
 #![deny(unsafe_code)]
 

@@ -25,11 +25,13 @@ use rustix::fs::FlockOperation;
 use rustix::io::Errno;
 
 use super::{Halves, START_WAIT, socket_file_name};
-use crate::{Autostart, Endpoint, PeerInfo, PeerKind, ShutdownHandle, Transport, TransportError};
+use crate::{
+    Autostart, Endpoint, PeerInfo, PeerKind, ShutdownHandle, Started, Transport, TransportError,
+};
 
 /// How long a starter waits for another starter's `sessiond.start.lock`.
 const START_LOCK_WAIT: Duration = Duration::from_secs(5);
-/// How long `systemctl --user start` may take.
+/// How long `systemctl --user start` or `systemd-run --user` may take.
 const UNIT_START_WAIT: Duration = Duration::from_secs(5);
 
 fn invalid(m: impl Into<String>) -> TransportError {
@@ -340,10 +342,17 @@ fn connect_stream(
 ) -> Result<(UnixStream, Option<u32>), TransportError> {
     match (try_connect(path), start) {
         (Err(TransportError::NotRunning), Autostart::Spawn { session_binary }) => {
-            autostart(path, session_binary)
+            autostart(path, session_binary).map(|(stream, pid, _)| (stream, pid))
         }
         (r, _) => r,
     }
+}
+
+fn local_stream(stream: UnixStream, pid: Option<u32>) -> Box<dyn Transport> {
+    Box::new(LocalStream::new(
+        stream,
+        PeerInfo::admin(PeerKind::Local, pid, Some(ipc::current_uid())),
+    ))
 }
 
 pub(crate) fn connect(
@@ -351,10 +360,23 @@ pub(crate) fn connect(
     start: &Autostart,
 ) -> Result<Box<dyn Transport>, TransportError> {
     let (stream, pid) = connect_stream(path, start)?;
-    Ok(Box::new(LocalStream::new(
-        stream,
-        PeerInfo::admin(PeerKind::Local, pid, Some(ipc::current_uid())),
-    )))
+    Ok(local_stream(stream, pid))
+}
+
+/// `crate::start_local`: connects, starting the daemon when it does not
+/// answer, and says how.
+pub(crate) fn start(
+    path: &Path,
+    session_binary: &Path,
+) -> Result<(Box<dyn Transport>, Started), TransportError> {
+    let (stream, pid, how) = match try_connect(path) {
+        Err(TransportError::NotRunning) => autostart(path, session_binary)?,
+        r => {
+            let (stream, pid) = r?;
+            (stream, pid, Started::AlreadyRunning)
+        }
+    };
+    Ok((local_stream(stream, pid), how))
 }
 
 pub(crate) fn connect_halves(path: &Path, start: &Autostart) -> Result<Halves, TransportError> {
@@ -411,11 +433,14 @@ fn start_lock(path: &Path) -> Result<File, TransportError> {
     }
 }
 
-/// Spec 4.2 item 1: lock, retry, start, wait.
+/// Lock, retry, start, wait. The ways to start are
+/// tried in order: the installed user unit, else a transient user unit
+/// (both only for the default endpoint with a user manager), else the
+/// detached spawn.
 fn autostart(
     path: &Path,
     session_binary: &Path,
-) -> Result<(UnixStream, Option<u32>), TransportError> {
+) -> Result<(UnixStream, Option<u32>, Started), TransportError> {
     if !session_binary.is_absolute() {
         return Err(invalid("the session executable must be an absolute path"));
     }
@@ -423,30 +448,37 @@ fn autostart(
     let _lock = start_lock(path)?;
     match try_connect(path) {
         Err(TransportError::NotRunning) => {}
-        r => return r,
+        r => return r.map(|(stream, pid)| (stream, pid, Started::AlreadyRunning)),
     }
     let env = |k: &str| std::env::var_os(k);
-    // As root: root's own unit through root's own user manager only.
+    // As root: root's own user manager only.
     let root_home = crabitty_privilege::uid::is_root().then(|| {
         use crabitty_config::account::Host as _;
         crabitty_config::account::ThisHost
             .account(0)
             .map(|a| a.home)
     });
-    let unit = match &root_home {
-        Some(home) => root_unit_applies(path, home.as_deref(), &|p| p.exists()),
-        None => unit_applies(path, &env, &|p| p.exists()),
+    let exists = |p: &Path| p.exists();
+    let plan = match &root_home {
+        Some(home) => root_plan(path, home.as_deref(), &exists),
+        None => user_plan(path, &env, &exists),
     };
-    if unit
-        && start_unit(root_home.as_ref().map(Option::as_deref))
-        && let Ok(c) = wait_for_daemon(path, None)
-    {
-        return Ok(c);
+    let calls = systemd_calls(
+        plan,
+        session_binary,
+        root_home.as_ref().map(Option::as_deref),
+        &|p| p.is_file(),
+    );
+    if let Some((how, (stream, pid))) = start_order(&calls, &mut run_call, &mut || {
+        wait_for_daemon(path, None).ok()
+    }) {
+        return Ok((stream, pid, how));
     }
     // Standard error is a pipe: a service that stops before it serves
     // says why there, and the error below carries its last line. The
-    // service points its standard streams at `/dev/null` before it binds,
-    // so it never writes to the pipe once a connect can succeed.
+    // service points its standard streams at `/dev/null` as the first
+    // thing after its bind, so it never writes to the pipe once a connect
+    // can succeed.
     let mut child = Command::new(session_binary)
         .args(["daemon", "--detach"])
         .stdin(Stdio::null())
@@ -463,7 +495,26 @@ fn autostart(
         .spawn(move || {
             let _ = child.wait();
         });
-    r
+    r.map(|(stream, pid)| (stream, pid, Started::Detached))
+}
+
+/// Tries each systemd start in order: `run` runs the command (whether it
+/// exited 0), `up` waits for the daemon's socket after a start that
+/// succeeded. The first start whose daemon answers wins; `None` when none
+/// did (the caller then spawns the daemon itself).
+fn start_order<T>(
+    calls: &[(Started, SystemdCall)],
+    run: &mut dyn FnMut(&SystemdCall) -> bool,
+    up: &mut dyn FnMut() -> Option<T>,
+) -> Option<(Started, T)> {
+    for (how, call) in calls {
+        if run(call)
+            && let Some(c) = up()
+        {
+            return Some((*how, c));
+        }
+    }
+    None
 }
 
 /// Polls for the socket for [`START_WAIT`]; a child that exits first ends
@@ -520,37 +571,62 @@ fn said_line(buf: &[u8]) -> Option<String> {
     (!clean.is_empty()).then_some(clean)
 }
 
-/// Whether a root client starts root's user unit instead of spawning: the
-/// endpoint is the one under `/run/user/0`, root's user manager is there,
-/// and the unit file is in one of root's user unit folders (from `home`,
-/// root's home in the account database, never from `XDG_*`).
+/// Which systemd start applies to an endpoint.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum UnitPlan {
+    /// No user manager for this endpoint: the detached spawn only.
+    Spawn,
+    /// The unit file is installed: `systemctl --user start`.
+    Installed,
+    /// A user manager but no unit file: a transient unit.
+    Transient,
+}
+
+/// Root's plan: the endpoint is the one under `/run/user/0` and root's
+/// user manager is there; the unit file counts as installed when it is in
+/// one of root's user unit folders (from `home`, root's home in the
+/// account database, never from `XDG_*`).
+pub(crate) fn root_plan(
+    path: &Path,
+    home: Option<&Path>,
+    exists: &dyn Fn(&Path) -> bool,
+) -> UnitPlan {
+    let run = Path::new(crabitty_config::account::ROOT_RUNTIME);
+    if path != run.join(crabitty_brand::DIR_NAME).join(socket_file_name()) {
+        return UnitPlan::Spawn;
+    }
+    if !exists(&run.join("systemd").join("private")) {
+        return UnitPlan::Spawn;
+    }
+    let none = |_: &str| -> Option<OsString> { None };
+    let env = crabitty_config::account::root_env(&none, home);
+    if crate::user_unit_installed(&env, exists) {
+        UnitPlan::Installed
+    } else {
+        UnitPlan::Transient
+    }
+}
+
+/// Whether a root client starts root's installed user unit.
+#[cfg(test)]
 pub(crate) fn root_unit_applies(
     path: &Path,
     home: Option<&Path>,
     exists: &dyn Fn(&Path) -> bool,
 ) -> bool {
-    let run = Path::new(crabitty_config::account::ROOT_RUNTIME);
-    if path != run.join(crabitty_brand::DIR_NAME).join(socket_file_name()) {
-        return false;
-    }
-    if !exists(&run.join("systemd").join("private")) {
-        return false;
-    }
-    let none = |_: &str| -> Option<OsString> { None };
-    let env = crabitty_config::account::root_env(&none, home);
-    crate::user_unit_installed(&env, exists)
+    root_plan(path, home, exists) == UnitPlan::Installed
 }
 
-/// Whether the client starts the user unit instead of spawning (spec 4.2):
-/// no socket override, the endpoint is the default one under an absolute
-/// `XDG_RUNTIME_DIR` (the unit's daemon binds exactly that), the user
-/// manager's socket exists, and the unit file is installed in one of the
-/// user unit directories.
-pub(crate) fn unit_applies(
+/// An ordinary account's plan: no socket override, the
+/// endpoint is the default one under an absolute `XDG_RUNTIME_DIR` (the
+/// unit's daemon binds exactly that) and the user manager's socket
+/// exists; then the unit file installed in one of the user unit
+/// directories, or a transient unit.
+pub(crate) fn user_plan(
     path: &Path,
     env: &dyn Fn(&str) -> Option<OsString>,
     exists: &dyn Fn(&Path) -> bool,
-) -> bool {
+) -> UnitPlan {
     let abs = |k: &str| {
         env(k)
             .filter(|v| !v.is_empty())
@@ -558,52 +634,164 @@ pub(crate) fn unit_applies(
             .filter(|p| p.is_absolute())
     };
     if env(&Endpoint::env_var()).is_some_and(|v| !v.is_empty()) {
-        return false;
+        return UnitPlan::Spawn;
     }
     let Some(xdg) = abs("XDG_RUNTIME_DIR") else {
-        return false;
+        return UnitPlan::Spawn;
     };
     if path != xdg.join(crabitty_brand::DIR_NAME).join(socket_file_name()) {
-        return false;
+        return UnitPlan::Spawn;
     }
     if !exists(&xdg.join("systemd").join("private")) {
-        return false;
+        return UnitPlan::Spawn;
     }
-    crate::user_unit_installed(env, exists)
+    if crate::user_unit_installed(env, exists) {
+        UnitPlan::Installed
+    } else {
+        UnitPlan::Transient
+    }
+}
+
+/// Whether the client starts the installed user unit.
+#[cfg(test)]
+pub(crate) fn unit_applies(
+    path: &Path,
+    env: &dyn Fn(&str) -> Option<OsString>,
+    exists: &dyn Fn(&Path) -> bool,
+) -> bool {
+    user_plan(path, env, exists) == UnitPlan::Installed
 }
 
 /// Where a root client looks for `systemctl`, in order.
 const ROOT_SYSTEMCTL: &[&str] = &["/usr/bin/systemctl", "/bin/systemctl"];
+/// Where a root client looks for `systemd-run`, in order.
+const ROOT_SYSTEMD_RUN: &[&str] = &["/usr/bin/systemd-run", "/bin/systemd-run"];
 
-/// `systemctl --user start <unit>`, bounded. `root`: `Some(root's home)`
-/// for a root client, which runs `systemctl` from a fixed place with an
-/// empty environment plus root's runtime folder, home and a fixed `PATH`,
-/// so it reaches root's user manager and nobody else's.
-fn start_unit(root: Option<Option<&Path>>) -> bool {
-    let mut cmd = match root {
-        None => Command::new("systemctl"),
+/// One systemd command a starter runs.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct SystemdCall {
+    /// `systemctl` or `systemd-run`: a bare name (found on `PATH`) for an
+    /// ordinary account, an absolute path for root.
+    pub(crate) program: PathBuf,
+    /// The arguments.
+    pub(crate) args: Vec<OsString>,
+    /// `Some`: the environment is cleared and holds only these (root);
+    /// `None`: inherited.
+    pub(crate) env: Option<Vec<(OsString, OsString)>>,
+}
+
+/// The transient unit's name: the installed unit's without `.service`.
+fn transient_unit_name() -> &'static str {
+    crabitty_brand::SESSIOND_UNIT_NAME
+        .strip_suffix(".service")
+        .unwrap_or(crabitty_brand::SESSIOND_UNIT_NAME)
+}
+
+/// The variable the shipped unit sets beside `ExitType=cgroup`
+/// (`<P>_SESSIOND_EXIT_TYPE`, read by the daemon before a live upgrade).
+fn exit_type_variable() -> String {
+    format!("{}_SESSIOND_EXIT_TYPE", crabitty_brand::ENV_PREFIX)
+}
+
+/// The arguments of `systemd-run` that start the daemon as a transient
+/// user unit: named as the installed unit without `.service`, unloaded
+/// once it ends even when it failed (`--collect`, so a failed run never
+/// blocks the next start), with the installed unit's `ExitType=cgroup`
+/// and the variable that goes with it (live upgrade), running
+/// `<session_binary> daemon --foreground`.
+#[must_use]
+pub fn transient_unit_args(session_binary: &Path) -> Vec<OsString> {
+    let mut a: Vec<OsString> = vec![
+        "--user".into(),
+        format!("--unit={}", transient_unit_name()).into(),
+        "--collect".into(),
+        "--quiet".into(),
+        "-p".into(),
+        "ExitType=cgroup".into(),
+        format!("--setenv={}=cgroup", exit_type_variable()).into(),
+        "--".into(),
+        session_binary.as_os_str().to_owned(),
+    ];
+    a.extend(["daemon", "--foreground"].map(OsString::from));
+    a
+}
+
+/// The systemd starts to try for `plan`, in order. `root`:
+/// `Some(root's home)` for a root client, which runs the commands from a
+/// fixed place (the first of the candidates `is_file` finds; none: no
+/// systemd start) with an empty environment plus root's runtime folder,
+/// home and a fixed `PATH`, so they reach root's user manager and nobody
+/// else's.
+pub(crate) fn systemd_calls(
+    plan: UnitPlan,
+    session_binary: &Path,
+    root: Option<Option<&Path>>,
+    is_file: &dyn Fn(&Path) -> bool,
+) -> Vec<(Started, SystemdCall)> {
+    let (how, name, candidates, args): (_, _, _, Vec<OsString>) = match plan {
+        UnitPlan::Spawn => return Vec::new(),
+        UnitPlan::Installed => (
+            Started::Unit,
+            "systemctl",
+            ROOT_SYSTEMCTL,
+            ["--user", "start", "--", crabitty_brand::SESSIOND_UNIT_NAME]
+                .iter()
+                .map(OsString::from)
+                .collect(),
+        ),
+        UnitPlan::Transient => (
+            Started::TransientUnit,
+            "systemd-run",
+            ROOT_SYSTEMD_RUN,
+            transient_unit_args(session_binary),
+        ),
+    };
+    let call = match root {
+        None => SystemdCall {
+            program: name.into(),
+            args,
+            env: None,
+        },
         Some(home) => {
-            let Some(program) = ROOT_SYSTEMCTL.iter().map(Path::new).find(|p| p.is_file()) else {
-                return false;
+            let Some(program) = candidates.iter().map(Path::new).find(|p| is_file(p)) else {
+                return Vec::new();
             };
-            let mut c = Command::new(program);
-            c.env_clear()
-                .env("XDG_RUNTIME_DIR", crabitty_config::account::ROOT_RUNTIME)
-                .env(
-                    "PATH",
-                    "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
-                );
+            let mut env: Vec<(OsString, OsString)> = vec![
+                (
+                    "XDG_RUNTIME_DIR".into(),
+                    crabitty_config::account::ROOT_RUNTIME.into(),
+                ),
+                (
+                    "PATH".into(),
+                    "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin".into(),
+                ),
+            ];
             if let Some(h) = home {
-                c.env("HOME", h);
+                env.push(("HOME".into(), h.as_os_str().to_owned()));
             }
-            c
+            SystemdCall {
+                program: program.to_path_buf(),
+                args,
+                env: Some(env),
+            }
         }
     };
+    vec![(how, call)]
+}
+
+/// Runs one systemd command with null standard streams, bounded by
+/// [`UNIT_START_WAIT`]; whether it exited 0.
+fn run_call(call: &SystemdCall) -> bool {
+    let mut cmd = Command::new(&call.program);
+    if let Some(env) = &call.env {
+        cmd.env_clear().envs(env.clone());
+    }
     let Ok(mut child) = cmd
-        .args(["--user", "start", "--", crabitty_brand::SESSIOND_UNIT_NAME])
+        .args(&call.args)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
+        .current_dir("/")
         .spawn()
     else {
         return false;
@@ -869,5 +1057,190 @@ mod tests {
         assert!(unit_applies(&default, &base, &|p: &Path| p
             == Path::new("/run/user/1000/systemd/private")
             || p == Path::new(&packaged)));
+    }
+
+    #[test]
+    fn the_plan_is_the_unit_when_installed_else_a_transient_unit_else_the_spawn() {
+        let base = |k: &str| match k {
+            "XDG_RUNTIME_DIR" => Some(OsString::from("/run/user/1000")),
+            "HOME" => Some(OsString::from("/home/u")),
+            _ => None,
+        };
+        let default = Path::new("/run/user/1000")
+            .join(crabitty_brand::DIR_NAME)
+            .join("sessiond.sock");
+        let manager = Path::new("/run/user/1000/systemd/private");
+        let unit =
+            Path::new("/home/u/.config/systemd/user").join(crabitty_brand::SESSIOND_UNIT_NAME);
+        let all = |p: &Path| p == manager || p == unit;
+        assert_eq!(user_plan(&default, &base, &all), UnitPlan::Installed);
+        // A user manager without the unit file: a transient unit.
+        assert_eq!(
+            user_plan(&default, &base, &|p: &Path| p == manager),
+            UnitPlan::Transient
+        );
+        // No user manager (containers, other init systems): the spawn,
+        // installed or not.
+        assert_eq!(
+            user_plan(&default, &base, &|p: &Path| p == unit),
+            UnitPlan::Spawn
+        );
+        assert_eq!(user_plan(&default, &base, &|_| false), UnitPlan::Spawn);
+        // A socket override or another endpoint never uses a unit name
+        // shared with the real service, transient or not.
+        let with_override = |k: &str| {
+            if k == Endpoint::env_var() {
+                Some(OsString::from(default.clone()))
+            } else {
+                base(k)
+            }
+        };
+        assert_eq!(
+            user_plan(&default, &with_override, &|p: &Path| p == manager),
+            UnitPlan::Spawn
+        );
+        assert_eq!(
+            user_plan(Path::new("/x/y/sessiond.sock"), &base, &|p: &Path| p
+                == manager),
+            UnitPlan::Spawn
+        );
+        // Root: its own manager only; a transient unit when root has no
+        // unit file.
+        let run0 = Path::new("/run/user/0");
+        let own = run0.join(crabitty_brand::DIR_NAME).join("sessiond.sock");
+        let manager0 = run0.join("systemd").join("private");
+        assert_eq!(
+            root_plan(&own, Some(Path::new("/root")), &|p: &Path| p == manager0),
+            UnitPlan::Transient
+        );
+        assert_eq!(
+            root_plan(&own, Some(Path::new("/root")), &|_| false),
+            UnitPlan::Spawn
+        );
+        assert_eq!(
+            root_plan(&default, Some(Path::new("/root")), &|p: &Path| p
+                == manager0
+                || p == manager),
+            UnitPlan::Spawn
+        );
+    }
+
+    fn os(v: &[&str]) -> Vec<OsString> {
+        v.iter().map(OsString::from).collect()
+    }
+
+    #[test]
+    fn the_systemd_commands_are_exactly_these() {
+        let bin = Path::new("/opt/x/lib/session");
+        let stem = crabitty_brand::SESSIOND_UNIT_NAME
+            .strip_suffix(".service")
+            .unwrap();
+        let var = format!("{}_SESSIOND_EXIT_TYPE", crabitty_brand::ENV_PREFIX);
+        assert!(systemd_calls(UnitPlan::Spawn, bin, None, &|_| true).is_empty());
+        assert_eq!(
+            systemd_calls(UnitPlan::Installed, bin, None, &|_| true),
+            [(
+                Started::Unit,
+                SystemdCall {
+                    program: "systemctl".into(),
+                    args: os(&["--user", "start", "--", crabitty_brand::SESSIOND_UNIT_NAME]),
+                    env: None,
+                }
+            )]
+        );
+        let transient = os(&[
+            "--user",
+            &format!("--unit={stem}"),
+            "--collect",
+            "--quiet",
+            "-p",
+            "ExitType=cgroup",
+            &format!("--setenv={var}=cgroup"),
+            "--",
+            "/opt/x/lib/session",
+            "daemon",
+            "--foreground",
+        ]);
+        assert_eq!(
+            systemd_calls(UnitPlan::Transient, bin, None, &|_| true),
+            [(
+                Started::TransientUnit,
+                SystemdCall {
+                    program: "systemd-run".into(),
+                    args: transient.clone(),
+                    env: None,
+                }
+            )]
+        );
+        // Root: from a fixed place, with only the fixed environment.
+        let root = systemd_calls(
+            UnitPlan::Transient,
+            bin,
+            Some(Some(Path::new("/root"))),
+            &|p: &Path| p == Path::new("/bin/systemd-run"),
+        );
+        assert_eq!(root.len(), 1);
+        let (how, call) = &root[0];
+        assert_eq!(*how, Started::TransientUnit);
+        assert_eq!(call.program, Path::new("/bin/systemd-run"));
+        assert_eq!(call.args, transient);
+        let env = call.env.clone().expect("a cleared environment");
+        let keys: Vec<&OsString> = env.iter().map(|(k, _)| k).collect();
+        assert_eq!(keys, ["XDG_RUNTIME_DIR", "PATH", "HOME"]);
+        assert_eq!(env[0].1, "/run/user/0");
+        assert_eq!(env[2].1, "/root");
+        let root_unit = systemd_calls(UnitPlan::Installed, bin, Some(None), &|p: &Path| {
+            p == Path::new("/usr/bin/systemctl")
+        });
+        assert_eq!(root_unit[0].1.program, Path::new("/usr/bin/systemctl"));
+        assert_eq!(root_unit[0].1.env.as_ref().map(Vec::len), Some(2));
+        // Root without the program: no systemd start.
+        assert!(systemd_calls(UnitPlan::Transient, bin, Some(None), &|_| false).is_empty());
+    }
+
+    #[test]
+    fn the_start_order_falls_through_a_refusal_or_a_service_that_never_answers() {
+        let call = |how: Started| {
+            (
+                how,
+                SystemdCall {
+                    program: how.word().into(),
+                    args: Vec::new(),
+                    env: None,
+                },
+            )
+        };
+        let calls = [call(Started::TransientUnit)];
+        // systemd-run refuses (an older systemd that does not know
+        // ExitType=, a unit of that name already loaded): no wait, the
+        // caller spawns.
+        let mut ran = Vec::new();
+        let mut waited = 0;
+        let r: Option<(Started, ())> = start_order(
+            &calls,
+            &mut |c| {
+                ran.push(c.program.clone());
+                false
+            },
+            &mut || {
+                waited += 1;
+                Some(())
+            },
+        );
+        assert_eq!(r, None);
+        assert_eq!(ran, [PathBuf::from("transient-unit")]);
+        assert_eq!(waited, 0);
+        // Started, but the service never answers: the caller spawns.
+        let r: Option<(Started, ())> = start_order(&calls, &mut |_| true, &mut || None);
+        assert_eq!(r, None);
+        // Started and answering.
+        assert_eq!(
+            start_order(&calls, &mut |_| true, &mut || Some(7)),
+            Some((Started::TransientUnit, 7))
+        );
+        // Nothing to try: straight to the spawn.
+        let r: Option<(Started, ())> =
+            start_order(&[], &mut |_| panic!("nothing runs"), &mut || Some(()));
+        assert_eq!(r, None);
     }
 }

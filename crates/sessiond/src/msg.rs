@@ -734,7 +734,8 @@ pub struct DaemonOptions {
     /// The config file to load (`None`: the platform location).
     pub config: Option<PathBuf>,
     /// Stay in the foreground (`--foreground`, the user unit); else
-    /// `setsid` first (`--detach`).
+    /// `setsid` first (`--detach`), and the standard streams go to
+    /// `/dev/null` right after the bind.
     pub foreground: bool,
     /// Take over from a running daemon (`--take-over`, spec 4.4).
     pub take_over: bool,

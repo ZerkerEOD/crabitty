@@ -51,6 +51,7 @@ mod send;
 mod service;
 // A pane's screen as JSON, shared by `capture --json` and `stream`.
 mod screen;
+mod start;
 // The screen stream of programs that drive sessions.
 mod stream;
 mod sync;

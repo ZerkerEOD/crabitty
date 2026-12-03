@@ -14,9 +14,11 @@
 //!   identity and integrity checks). Every accepted peer is checked before
 //!   a byte is read. Other platforms answer
 //!   [`TransportError::Unsupported`].
-//! - **Autostart** ([`Autostart`]): under `sessiond.start.lock`, retry, then
-//!   the user unit (Linux, default endpoint only) or `<session> daemon
-//!   --detach` spawned without `fork`; the daemon calls [`detach`] first.
+//! - **Autostart** ([`Autostart`], [`start_local`]): under
+//!   `sessiond.start.lock`, retry, then the installed user unit or a
+//!   transient one (Linux, default endpoint with a user manager only), else
+//!   `<session> daemon --detach` spawned without `fork`; the daemon calls
+//!   [`detach`] first.
 //! - **SSH** ([`connect_ssh`]): the argv of spec 7.2 ([`ssh_args`]), the
 //!   askpass environment ([`ssh_env`]), [`validate_alias`],
 //!   [`validate_remote_command`] and the stderr classifier
@@ -46,6 +48,8 @@ pub mod share;
 mod ssh;
 
 pub use local::detach;
+#[cfg(target_os = "linux")]
+pub use local::transient_unit_args;
 pub use net::{
     BindClass, MAX_ENDPOINT_BYTES, NetEndpoint, check_bind, classify_bind, connect_tcp,
     format_endpoint, parse_endpoint,
@@ -523,25 +527,70 @@ impl std::fmt::Debug for SshTarget {
 /// with [`Autostart::Spawn`] the caller takes an exclusive `flock` on
 /// `<stem>.start.lock` (waiting up to 5 s for another starter), connects
 /// again (the other starter may have succeeded), then starts the daemon:
-/// on Linux through `systemctl --user start <unit>` when the endpoint is
-/// the default `$XDG_RUNTIME_DIR` one, the user manager is reachable and
-/// the unit file is installed; otherwise by spawning `<session_binary>
-/// daemon --detach` with null standard streams and directory `/` (no
-/// `fork`; the daemon calls [`detach`]). It waits up to 2 s for the socket.
+/// on Linux, when the endpoint is the default `$XDG_RUNTIME_DIR` one and
+/// the user manager is reachable, through `systemctl --user start <unit>`
+/// when the unit file is installed, else as a transient unit
+/// (`systemd-run --user`); otherwise, or when that fails, by spawning
+/// `<session_binary> daemon --detach` with null standard input and output,
+/// standard error a pipe, and directory `/` (no `fork`; the daemon calls
+/// [`detach`]). It waits up to 2 s for the socket.
 /// Windows has no start lock (a second daemon loses at the pipe's first
 /// instance and exits).
 pub fn connect_local(e: &Endpoint, start: Autostart) -> Result<Box<dyn Transport>, TransportError> {
     local::connect(&e.path, &start)
 }
 
+/// How [`start_local`] found or started the daemon.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Started {
+    /// It answered already; nothing was started.
+    AlreadyRunning,
+    /// The installed systemd user unit (`systemctl --user start`).
+    Unit,
+    /// A transient systemd user unit (`systemd-run --user`).
+    TransientUnit,
+    /// `<session_binary> daemon --detach`, spawned by this process.
+    Detached,
+}
+
+impl Started {
+    /// The word `sessiond --start --json` prints.
+    #[must_use]
+    pub fn word(self) -> &'static str {
+        match self {
+            Self::AlreadyRunning => "already-running",
+            Self::Unit => "unit",
+            Self::TransientUnit => "transient-unit",
+            Self::Detached => "detached",
+        }
+    }
+}
+
+/// Connects to this user's daemon at `e`, starting it as
+/// [`connect_local`] with [`Autostart::Spawn`] does when it does not
+/// answer, and says how ([`Started`]). On Linux the order is the
+/// installed user unit, else a transient user unit (default endpoint
+/// with a user manager only), else the detached spawn, so a started
+/// daemon never stays in the starter's control group where a user
+/// manager exists.
+pub fn start_local(
+    e: &Endpoint,
+    session_binary: &Path,
+) -> Result<(Box<dyn Transport>, Started), TransportError> {
+    local::start(&e.path, session_binary)
+}
+
 /// The systemd user unit directories in which the daemon's unit
-/// ([`crabitty_brand::SESSIOND_UNIT_NAME`]) counts as installed, in
-/// systemd's order: `$XDG_CONFIG_HOME/systemd/user` (else
-/// `~/.config/systemd/user`), `/etc/systemd/user`,
+/// ([`crabitty_brand::SESSIOND_UNIT_NAME`]) counts as installed, in the
+/// order of systemd's user load path (`systemd.unit(5)`, "Unit file load
+/// path"): `$XDG_CONFIG_HOME/systemd/user` (else
+/// `~/.config/systemd/user`), each of `$XDG_CONFIG_DIRS` (else
+/// `/etc/xdg`) with `systemd/user`, `/etc/systemd/user`,
 /// `$XDG_DATA_HOME/systemd/user` (else `~/.local/share/systemd/user`),
-/// `/usr/local/lib/systemd/user`, `/usr/lib/systemd/user`. Relative or
-/// empty variables are ignored. One list for autostart and for
-/// `sessiond --status`.
+/// each of `$XDG_DATA_DIRS` (else `/usr/local/share` and `/usr/share`)
+/// with `systemd/user`, `/usr/local/lib/systemd/user`,
+/// `/usr/lib/systemd/user`. Relative or empty entries are ignored. One
+/// list for autostart and for `sessiond --status`.
 #[must_use]
 pub fn user_unit_dirs(env: &dyn Fn(&str) -> Option<std::ffi::OsString>) -> Vec<PathBuf> {
     let abs = |k: &str| {
@@ -550,14 +599,36 @@ pub fn user_unit_dirs(env: &dyn Fn(&str) -> Option<std::ffi::OsString>) -> Vec<P
             .map(PathBuf::from)
             .filter(|p| p.is_absolute())
     };
+    // A colon-separated list; unset or with no usable entry: `default`.
+    let list = |k: &str, default: &[&str]| -> Vec<PathBuf> {
+        let given: Vec<PathBuf> = env(k)
+            .map(|v| {
+                std::env::split_paths(&v)
+                    .filter(|p| p.is_absolute())
+                    .collect()
+            })
+            .unwrap_or_default();
+        if given.is_empty() {
+            default.iter().map(PathBuf::from).collect()
+        } else {
+            given
+        }
+    };
+    let user = |d: PathBuf| d.join("systemd").join("user");
     let home = abs("HOME");
     let config = abs("XDG_CONFIG_HOME").or_else(|| home.as_ref().map(|h| h.join(".config")));
     let data =
         abs("XDG_DATA_HOME").or_else(|| home.as_ref().map(|h| h.join(".local").join("share")));
     let mut dirs: Vec<PathBuf> = Vec::new();
-    dirs.extend(config.map(|c| c.join("systemd").join("user")));
+    dirs.extend(config.map(user));
+    dirs.extend(list("XDG_CONFIG_DIRS", &["/etc/xdg"]).into_iter().map(user));
     dirs.push("/etc/systemd/user".into());
-    dirs.extend(data.map(|d| d.join("systemd").join("user")));
+    dirs.extend(data.map(user));
+    dirs.extend(
+        list("XDG_DATA_DIRS", &["/usr/local/share", "/usr/share"])
+            .into_iter()
+            .map(user),
+    );
     dirs.push("/usr/local/lib/systemd/user".into());
     dirs.push("/usr/lib/systemd/user".into());
     dirs
@@ -717,8 +788,11 @@ mod unit_dir_tests {
         };
         let want: Vec<PathBuf> = [
             "/cfg/systemd/user",
+            "/etc/xdg/systemd/user",
             "/etc/systemd/user",
             "/home/u/.local/share/systemd/user",
+            "/usr/local/share/systemd/user",
+            "/usr/share/systemd/user",
             "/usr/local/lib/systemd/user",
             "/usr/lib/systemd/user",
         ]
@@ -726,6 +800,28 @@ mod unit_dir_tests {
         .map(PathBuf::from)
         .collect();
         assert_eq!(super::user_unit_dirs(&env), want);
+        // The lists, in their order; relative entries are skipped, and a
+        // list with none left is the default.
+        let lists = |k: &str| match k {
+            "HOME" => Some(OsString::from("/home/u")),
+            "XDG_CONFIG_DIRS" => Some(OsString::from("/opt/xdg:rel")),
+            "XDG_DATA_DIRS" => Some(OsString::from("/usr/share/gnome:/usr/share")),
+            _ => None,
+        };
+        let got = super::user_unit_dirs(&lists);
+        assert_eq!(got[1], Path::new("/opt/xdg/systemd/user"));
+        assert_eq!(got[2], Path::new("/etc/systemd/user"));
+        assert_eq!(got[4], Path::new("/usr/share/gnome/systemd/user"));
+        assert_eq!(got[5], Path::new("/usr/share/systemd/user"));
+        assert_eq!(got.len(), 8);
+        let only_relative = |k: &str| match k {
+            "XDG_DATA_DIRS" => Some(OsString::from("a:b")),
+            _ => None,
+        };
+        assert!(
+            super::user_unit_dirs(&only_relative)
+                .contains(&PathBuf::from("/usr/local/share/systemd/user"))
+        );
         let unit =
             Path::new("/home/u/.local/share/systemd/user").join(crabitty_brand::SESSIOND_UNIT_NAME);
         assert!(super::user_unit_installed(&env, &|p| p == unit));
