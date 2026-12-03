@@ -657,7 +657,9 @@ fn only_the_owners_commands_and_admin_devices_may_manage() {
     side.expect("the open", |m| {
         matches!(m, ControlMsg::ControlOpened { .. })
     });
-    refused(&side, NOT_A_COMMAND);
+    // The actor refuses a control connection before the request reaches
+    // the handler; the handler's own check stands behind it.
+    refused(&side, crate::conn::CONTROL_REFUSED);
     // Nothing changed.
     assert_eq!(panes_of(&tree(&c, sid).unwrap()), [p1]);
 }
