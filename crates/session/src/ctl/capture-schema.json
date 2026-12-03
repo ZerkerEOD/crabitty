@@ -20,11 +20,12 @@
     },
     "cursor": {
       "type": "object",
-      "description": "The terminal cursor. When the answer has modes (a background session service with the commands of programs that drive sessions), row counts from the top of the screen; without modes it is the id of the cursor's row, as first_row.",
+      "description": "The terminal cursor.",
       "required": ["row", "col"],
       "properties": {
-        "row": { "type": "integer", "minimum": 0 },
-        "col": { "type": "integer", "minimum": 0, "maximum": 65535 }
+        "row": { "type": "integer", "minimum": 0, "description": "The id of the cursor's row, as first_row." },
+        "col": { "type": "integer", "minimum": 0, "maximum": 65535 },
+        "screen_row": { "type": "integer", "minimum": 0, "maximum": 65535, "description": "The cursor's row counted from the top of the screen; there when the background session service has the commands of programs that drive sessions (the answer then has modes)." }
       }
     },
     "alt_screen": { "type": "boolean", "description": "The pane shows a full-screen program's screen now." },

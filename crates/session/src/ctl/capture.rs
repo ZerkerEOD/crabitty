@@ -18,9 +18,10 @@
 //! `PaneCapture2` and always prints the pane's `modes`; `--styled` adds
 //! each row's colours (`ansi`), `--history N` up to N rows above the
 //! screen (`history`). The screen's keys are printed by `screen.rs`, the
-//! one form the stream prints too. Against an older service a capture
-//! reads as before, and `--styled` or `--history` fails with exit 5 before
-//! anything new is sent.
+//! one form the stream prints too; `cursor` keeps its `row` (the row's id,
+//! as before) beside the screen's `screen_row`. Against an older service a
+//! capture reads as before, and `--styled` or `--history` fails with exit 5
+//! before anything new is sent.
 
 use crabitty_core::launch::control::{CaptureArgs, CaptureSel};
 use crabitty_core::launch::exit_code;
@@ -239,6 +240,7 @@ pub(crate) fn captured2_json(m: &ControlMsg, history: bool) -> Option<serde_json
         instance,
         epoch,
         first,
+        cursor_row,
         part,
         truncated,
         next,
@@ -256,6 +258,10 @@ pub(crate) fn captured2_json(m: &ControlMsg, history: bool) -> Option<serde_json
     o.insert("truncated".into(), (*truncated).into());
     o.insert("next".into(), control::cursor_json(next));
     o.extend(super::screen::part_fields(part, history));
+    // `row` is the cursor row's id, as `capture --json` always printed it.
+    if let Some(serde_json::Value::Object(c)) = o.get_mut("cursor") {
+        c.insert("row".into(), (*cursor_row).into());
+    }
     o.insert(
         "untrusted".into(),
         super::screen::UNTRUSTED

@@ -174,7 +174,8 @@ adds each row's colours and styles as `ansi`: the row's text with SGR sequences 
 the end, nothing else a terminal acts on. `--history N` (with the screen) adds up to N rows of
 the scrollback just above the screen as `history`, newest last, and needs the right to read
 history; while a full-screen program shows its own screen there is no history to give. The
-cursor's `row` counts from the top of the screen.
+cursor's `row` is the id of its row, as before; `screen_row` counts the same row from the top
+of the screen.
 
 `send --key NAME…` presses named keys, in tmux's spellings: `Enter`, `Escape`, `Tab`, `BTab`,
 `Space`, `BSpace`, `Up`, `Down`, `Left`, `Right`, `Home`, `End`, `PPage`, `NPage`, `IC`, `DC`,

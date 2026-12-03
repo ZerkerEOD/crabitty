@@ -248,8 +248,14 @@ fn capture_json_has_modes_and_with_asking_colours_and_history() {
     assert!(v.get("history").is_none());
     assert_eq!(v["untrusted"], serde_json::json!(["rows"]));
     assert!(v["rows"][0].get("ansi").is_none());
-    // The cursor counts from the top of the screen.
-    assert_eq!(v["cursor"], serde_json::json!({"row": 23, "col": 5}));
+    // The cursor: its row's id, as before, and its row from the top of
+    // the screen (the whole screen was read: the first row is the top).
+    assert_eq!(v["truncated"], false);
+    let top = v["first_row"].as_u64().unwrap();
+    assert_eq!(
+        v["cursor"],
+        serde_json::json!({"row": top + 23, "col": 5, "screen_row": 23})
+    );
     // Colours and history.
     let r = ctl_with(
         &c,
@@ -434,6 +440,7 @@ fn reading_and_typing_are_refused_as_they_must_be() {
     assert_eq!(r.code, 0, "{r}");
     let v = valid(super::capture::SCHEMA, &r.out);
     assert!(v.get("modes").is_none(), "{r}");
+    assert!(v["cursor"]["row"].is_u64() && v["cursor"].get("screen_row").is_none());
     // A read-only account of the owner's list reads with colours and is
     // refused the keys (exit 7); a read-write one types.
     let ro = Guests::new(&td, Role::ReadOnly, &["work"], 2);
