@@ -41,6 +41,7 @@ pub mod fuzz;
 pub mod records;
 pub mod text;
 pub mod token;
+pub mod window_session;
 
 #[cfg(feature = "codec")]
 mod codec;
@@ -237,9 +238,15 @@ pub mod features {
     /// facts), `PaneCapture2` and `PaneCaptured2` (rows with colours and
     /// the pane's modes), `PaneInput` and `PaneInputDone` (text and named
     /// keys), and the screen stream (`ScreenWatch`, `ScreenAck`,
-    /// `ScreenFrame`, `ScreenGone`, `ScreenUnwatch`). Bits 20 to 23 stay
-    /// free.
+    /// `ScreenFrame`, `ScreenGone`, `ScreenUnwatch`). Bit 20 is
+    /// [`CLIENT_ENV`]; bits 21 to 23 stay free.
     pub const AUTOMATION: u64 = 1 << 19;
+    /// A window that is a session from its first frame
+    /// (`window_session`): `ClientEnv` (the window's environment for the
+    /// panes it asks for), `NewSessionLayout` (a session from a whole
+    /// layout), `BreakTab` (a tab leaves its session) and their answer
+    /// `SessionBuilt`. Never offered to a peer from another account.
+    pub const CLIENT_ENV: u64 = 1 << 20;
     /// Sharing with other accounts of the same machine: the owner asks the
     /// daemon for the state of the shared socket and for the other
     /// accounts attached (`SharingStatusRequest`, answered
@@ -268,8 +275,9 @@ pub mod features {
     pub const ROSTER_OFFERED: u64 = 0;
     /// What this build offers in its hello: every version-1 bit, the
     /// Phase 6 bits, the Phase 7 bits, command records, the control calls,
-    /// the overview, the commands of programs that drive sessions and, on
-    /// Linux, window hand-over, sharing and the roster.
+    /// the overview, the commands of programs that drive sessions, the
+    /// window's session requests and, on Linux, window hand-over, sharing
+    /// and the roster.
     /// `ZSTD` is
     /// offered again since the linked ruzstd is 0.9.1, which fixes
     /// RUSTSEC-2026-0344 (a decompression bomb); decompression is bounded
@@ -283,6 +291,7 @@ pub mod features {
         | CONTROL
         | OVERVIEW
         | AUTOMATION
+        | CLIENT_ENV
         | SHARE
         | ROSTER_OFFERED;
 }

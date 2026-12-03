@@ -232,6 +232,10 @@ fn secret_messages(c: &mut Canaries) -> Vec<ControlMsg> {
             token: TokenValue::from_bytes(c.a::<32>(41)),
             expires_ms: 1,
         },
+        // A window's environment: names and values alike.
+        C::ClientEnv {
+            vars: vec![(c.t(42), c.t(43))],
+        },
     ]
 }
 

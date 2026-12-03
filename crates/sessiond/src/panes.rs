@@ -563,6 +563,66 @@ pub struct SpawnRequest {
     /// Output parsed and recorded before the program's own (a resurrected
     /// pane's saved scrollback, spec 5.10; empty for a new pane).
     pub prelude: Vec<u8>,
+    /// The environment of the window that asked for the pane, in place of
+    /// the service's own ([`pane_command_as`]); `None`: the service's.
+    pub env: Option<Arc<ClientEnv>>,
+}
+
+/// A window's environment (`ClientEnv`), without the variables the service
+/// never takes from a client
+/// ([`crabitty_session_proto::window_session::service_owned`]). Held in
+/// memory only; its `Debug` shows how many variables it holds, never a
+/// name or a value.
+#[derive(Clone, Default, PartialEq, Eq)]
+pub struct ClientEnv {
+    vars: Vec<(OsString, OsString)>,
+}
+
+impl std::fmt::Debug for ClientEnv {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "ClientEnv({} variables)", self.vars.len())
+    }
+}
+
+impl ClientEnv {
+    /// From what a client sent (already checked against the limits of
+    /// [`crabitty_session_proto::window_session::check_env`]). A name sent
+    /// twice keeps its last value, as an environment applied in order
+    /// does.
+    #[must_use]
+    pub fn new(vars: Vec<(String, String)>) -> Self {
+        use crabitty_session_proto::window_session::service_owned;
+        let mut out: Vec<(OsString, OsString)> = Vec::with_capacity(vars.len());
+        for (k, v) in vars {
+            if service_owned(&k) {
+                continue;
+            }
+            out.retain(|(n, _)| n.as_os_str() != k.as_str());
+            out.push((k.into(), v.into()));
+        }
+        Self { vars: out }
+    }
+
+    /// A variable's value.
+    #[must_use]
+    pub fn get(&self, name: &str) -> Option<OsString> {
+        self.vars
+            .iter()
+            .find(|(k, _)| k.as_os_str() == name)
+            .map(|(_, v)| v.clone())
+    }
+
+    /// The number of variables.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.vars.len()
+    }
+
+    /// No variables.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.vars.is_empty()
+    }
 }
 
 impl SpawnRequest {
@@ -696,14 +756,30 @@ const ROOT_PANE_VARS: [&str; 4] = ["HOME", "USER", "LOGNAME", "SHELL"];
 /// folder and shell integration see them, and they are the first changes
 /// of the child's environment, so `[shell] env` of the configuration
 /// still wins.
+///
+/// With `client` (and no `root`: a root service never takes a window's
+/// environment), the window's environment replaces the service's as the
+/// base: the child starts from an empty environment whose first changes
+/// are the window's variables, and the command's own lookups (`SHELL`,
+/// `HOME`, the terminfo folders) read them. Everything the service sets
+/// for a pane is applied on top exactly as without it. The service's own
+/// socket variable is the service's value when it has one, never the
+/// window's; the session and pane variables are added last by the caller
+/// ([`crabitty_core::env::add_session_env`]).
 #[must_use]
 pub fn pane_command_as(
     config: &crabitty_config::Config,
     launch: &LaunchOptions,
     root: Option<&RootPanes>,
     parent: &dyn Fn(&str) -> Option<OsString>,
+    client: Option<&ClientEnv>,
 ) -> crabitty_core::env::PaneCommand {
     use crabitty_core::env::{SpawnEnv, pane_command_with};
+    if root.is_none()
+        && let Some(env) = client
+    {
+        return client_pane_command(config, launch, parent, env);
+    }
     let Some(r) = root else {
         return pane_command_with(
             config,
@@ -735,6 +811,46 @@ pub fn pane_command_as(
     pc
 }
 
+/// [`pane_command_as`] over a window's environment.
+fn client_pane_command(
+    config: &crabitty_config::Config,
+    launch: &LaunchOptions,
+    parent: &dyn Fn(&str) -> Option<OsString>,
+    env: &ClientEnv,
+) -> crabitty_core::env::PaneCommand {
+    use crabitty_core::env::{SpawnEnv, pane_command_with};
+    let socket = format!("{}_SESSIOND_SOCKET", crabitty_brand::ENV_PREFIX);
+    let own_socket = parent(&socket);
+    let var = |k: &str| -> Option<OsString> {
+        if k == socket {
+            own_socket.clone()
+        } else {
+            env.get(k)
+        }
+    };
+    let mut pc = pane_command_with(
+        config,
+        launch,
+        &[],
+        &SpawnEnv {
+            windows: cfg!(windows),
+            var: &var,
+            scripts_dir: None,
+        },
+    );
+    let mut base: Vec<(OsString, Option<OsString>)> = env
+        .vars
+        .iter()
+        .map(|(k, v)| (k.clone(), Some(v.clone())))
+        .collect();
+    if let Some(v) = own_socket {
+        base.push((socket.into(), Some(v)));
+    }
+    pc.command.inherit_env = false;
+    pc.command.env.splice(0..0, base);
+    pc
+}
+
 /// The daemon's factory: the configuration's profiles, shell integration
 /// and environment (spec 5.11), started with
 /// [`Pane::spawn_streamed`].
@@ -755,14 +871,22 @@ impl ConfigFactory {
     }
 
     /// A new pane's command ([`pane_command_as`] with this process's
-    /// environment and, as root, root's values).
+    /// environment and, as root, root's values; with `client`, a window's
+    /// environment in place of this process's).
     #[must_use]
     pub fn command(
         &self,
         config: &crabitty_config::Config,
         launch: &LaunchOptions,
+        client: Option<&ClientEnv>,
     ) -> crabitty_core::env::PaneCommand {
-        pane_command_as(config, launch, self.root.as_ref(), &|k| std::env::var_os(k))
+        pane_command_as(
+            config,
+            launch,
+            self.root.as_ref(),
+            &|k| std::env::var_os(k),
+            client,
+        )
     }
 
     fn launch_options(r: &SpawnRequest) -> LaunchOptions {
@@ -794,7 +918,7 @@ impl PaneFactory for ConfigFactory {
     fn spawn(&mut self, r: &SpawnRequest, waker: Arc<dyn Waker>) -> Result<Pane, String> {
         let launch = Self::launch_options(r);
         let (profile, config, warning) = self.startup.launch_config(&launch);
-        let mut pc = self.command(&config, &launch);
+        let mut pc = self.command(&config, &launch, r.env.as_deref());
         crabitty_core::env::add_session_env(&mut pc.command, &r.session_env, r.pane.0);
         let program = PaneLaunch::program_name(&pc.command.program);
         let size = r.win_size();
@@ -1032,7 +1156,7 @@ mod tests {
         let mut config = crabitty_config::Config::default();
         config.shell_integration.enabled = false;
         let launch = LaunchOptions::default();
-        let pc = pane_command_as(&config, &launch, Some(&root), &parent);
+        let pc = pane_command_as(&config, &launch, Some(&root), &parent, None);
         let c = &pc.command;
         // The default shell and folder are the account's.
         assert_eq!(c.program, OsString::from("/bin/bash"));
@@ -1066,10 +1190,10 @@ mod tests {
             },
             None,
         );
-        let pc = pane_command_as(&config, &launch, Some(&bare), &parent);
+        let pc = pane_command_as(&config, &launch, Some(&bare), &parent, None);
         assert_eq!(pc.command.program, OsString::from("/bin/sh"));
         // An ordinary service passes the inherited values on.
-        let pc = pane_command_as(&config, &launch, None, &parent);
+        let pc = pane_command_as(&config, &launch, None, &parent, None);
         assert_eq!(
             pc.command.program,
             OsString::from("/home/dana/bin/evil-shell")
@@ -1079,6 +1203,123 @@ mod tests {
             Some(std::path::Path::new("/home/dana"))
         );
         assert!(!pc.command.env.iter().any(|(k, _)| k == "HOME"));
+    }
+
+    /// The last value a command gives `k`, as the child sees it: `None`
+    /// when it is removed or never set (the command starts empty).
+    fn child_value(c: &crabitty_pty::Command, k: &str) -> Option<String> {
+        assert!(!c.inherit_env);
+        c.env
+            .iter()
+            .rev()
+            .find(|(n, _)| n == k)
+            .and_then(|(_, v)| v.as_ref())
+            .map(|v| v.to_string_lossy().into_owned())
+    }
+
+    fn window_env() -> ClientEnv {
+        let p = crabitty_brand::ENV_PREFIX;
+        ClientEnv::new(vec![
+            ("PATH".into(), "/home/alex/.cargo/bin:/usr/bin".into()),
+            ("HOME".into(), "/home/alex".into()),
+            ("SHELL".into(), "/usr/bin/zsh".into()),
+            ("HYPRLAND_INSTANCE_SIGNATURE".into(), "abc_123".into()),
+            ("EDITOR".into(), "first".into()),
+            ("EDITOR".into(), "hx".into()),
+            ("GSK_RENDERER".into(), "ngl".into()),
+            ("GDK_DISABLE".into(), "vulkan".into()),
+            ("GDK_DEBUG".into(), "portals".into()),
+            (format!("{p}_SESSIOND_SOCKET"), "/tmp/elsewhere".into()),
+            (format!("{p}_SESSION"), "/tmp/elsewhere,1,2".into()),
+            (format!("{p}_PANE"), "77".into()),
+            ("COLUMNS".into(), "80".into()),
+            ("TERM".into(), "dumb".into()),
+            ("FROM_SHELL_ENV".into(), "window".into()),
+        ])
+    }
+
+    #[test]
+    fn a_window_environment_replaces_the_service_environment_as_the_base() {
+        let p = crabitty_brand::ENV_PREFIX;
+        let socket = format!("{p}_SESSIOND_SOCKET");
+        let service = |k: &str| match k {
+            "PATH" => Some(OsString::from("/usr/bin")),
+            "HOME" => Some(OsString::from("/home/alex")),
+            "SERVICE_ONLY" => Some(OsString::from("x")),
+            _ if k == socket => Some(OsString::from("/run/user/1000/own.sock")),
+            _ => None,
+        };
+        let env = window_env();
+        // The service's own variables never come from the window.
+        assert_eq!(env.get("GSK_RENDERER"), None);
+        assert_eq!(env.get("GDK_DISABLE"), None);
+        assert_eq!(env.get("GDK_DEBUG"), None);
+        assert_eq!(env.get(&socket), None);
+        assert_eq!(env.get("EDITOR"), Some("hx".into()));
+        assert!(!format!("{env:?}").contains("hx"));
+        let mut config = crabitty_config::Config::default();
+        config.shell_integration.enabled = false;
+        config
+            .shell
+            .env
+            .insert("FROM_SHELL_ENV".into(), "config".into());
+        let launch = LaunchOptions::default();
+        let pc = pane_command_as(&config, &launch, None, &service, Some(&env));
+        let c = &pc.command;
+        // The window's shell, folder and variables, unlisted ones too.
+        assert_eq!(c.program, OsString::from("/usr/bin/zsh"));
+        assert_eq!(c.cwd.as_deref(), Some(std::path::Path::new("/home/alex")));
+        assert_eq!(
+            child_value(c, "PATH").as_deref(),
+            Some("/home/alex/.cargo/bin:/usr/bin")
+        );
+        assert_eq!(
+            child_value(c, "HYPRLAND_INSTANCE_SIGNATURE").as_deref(),
+            Some("abc_123")
+        );
+        assert_eq!(child_value(c, "EDITOR").as_deref(), Some("hx"));
+        // Nothing of the service's own environment but its socket.
+        assert_eq!(child_value(c, "SERVICE_ONLY"), None);
+        assert_eq!(
+            child_value(c, &socket).as_deref(),
+            Some("/run/user/1000/own.sock")
+        );
+        assert_eq!(child_value(c, "GSK_RENDERER"), None);
+        assert_eq!(child_value(c, "GDK_DISABLE"), None);
+        assert_eq!(child_value(c, "GDK_DEBUG"), None);
+        // What the service sets for every pane still wins.
+        assert_eq!(child_value(c, "COLUMNS"), None);
+        assert_ne!(child_value(c, "TERM").as_deref(), Some("dumb"));
+        assert_eq!(child_value(c, &format!("{p}_SESSION")), None);
+        assert_eq!(child_value(c, &format!("{p}_PANE")), None);
+        assert_eq!(child_value(c, "FROM_SHELL_ENV").as_deref(), Some("config"));
+        // A service without a socket variable gives none.
+        let bare = |k: &str| (k == "PATH").then(|| OsString::from("/usr/bin"));
+        let pc = pane_command_as(&config, &launch, None, &bare, Some(&env));
+        assert_eq!(child_value(&pc.command, &socket), None);
+    }
+
+    #[test]
+    fn a_root_service_ignores_a_window_environment() {
+        let root = RootPanes::new(
+            crabitty_config::account::Account {
+                uid: 0,
+                name: "root".into(),
+                home: "/root".into(),
+                shell: Some("/bin/bash".into()),
+            },
+            None,
+        );
+        let parent = |k: &str| (k == "PATH").then(|| OsString::from("/usr/bin"));
+        let mut config = crabitty_config::Config::default();
+        config.shell_integration.enabled = false;
+        let launch = LaunchOptions::default();
+        let env = window_env();
+        let with = pane_command_as(&config, &launch, Some(&root), &parent, Some(&env));
+        let without = pane_command_as(&config, &launch, Some(&root), &parent, None);
+        assert_eq!(with.command, without.command);
+        assert!(with.command.inherit_env);
+        assert!(!with.command.env.iter().any(|(k, _)| k == "EDITOR"));
     }
 
     #[test]
@@ -1129,6 +1370,7 @@ mod tests {
             },
             ring: RingConfig::default(),
             prelude: Vec::new(),
+            env: None,
         };
         let w = r.win_size();
         assert_eq!(

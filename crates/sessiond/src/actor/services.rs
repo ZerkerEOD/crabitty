@@ -37,6 +37,44 @@ use crate::msg::{ConnId, EventsMsg};
 use crate::panes::{LineTap, PaneTable};
 use crate::persist::{DormantSession, attach_resurrects, explicit_resurrect_allowed};
 
+/// One pane of [`Actor::build_session`].
+pub(super) struct BuildPane {
+    /// Its id.
+    pub(super) pane: CorePane,
+    /// What it runs.
+    pub(super) launch: Launch,
+    /// Output recorded before its program's own.
+    pub(super) prelude: Vec<u8>,
+}
+
+/// What [`Actor::build_session`] makes.
+pub(super) struct SessionBuild {
+    /// The session's id (fresh, or a dormant session's own).
+    pub(super) id: SessionId,
+    /// Its name (checked by the caller).
+    pub(super) name: String,
+    /// Tabs, splits, focus, tray, with the panes' ids.
+    pub(super) layout: crabitty_core::session_layout::SessionLayout,
+    /// Size policy.
+    pub(super) policy: crabitty_session_proto::intent::SizePolicy,
+    /// Size in cells (clamped to 1..4096).
+    pub(super) cols: u16,
+    /// Size in cells (clamped to 1..4096).
+    pub(super) rows: u16,
+    /// When it was created (ms).
+    pub(super) created_ms: u64,
+    /// Its activity known apart from the panes.
+    pub(super) active_ms: Option<u64>,
+    /// Every pane to start, in order.
+    pub(super) panes: Vec<BuildPane>,
+    /// Seed each pane's command records from its screen (a live upgrade's
+    /// import).
+    pub(super) seed: bool,
+    /// What its panes do when their program ends (`None`: the service-wide
+    /// setting).
+    pub(super) on_exit: Option<crabitty_session_proto::automation::PaneOnExit>,
+}
+
 /// The key-store service of channel secrets (`notify secret set`, spec
 /// 18.3; the channel's `secret` names an entry of it).
 #[must_use]
@@ -1097,20 +1135,6 @@ impl Actor {
             .check_new_panes(0, self.pane_count(), n)
             .map_err(|e| e.to_string())?;
         let doc = &d.saved.doc;
-        let mut layout = plan.layout;
-        layout.set_rules(self.cfg.limits.layout_rules(self.cfg.rules));
-        let mut size = crate::sizing::DEFAULT_SIZE;
-        size.cols = doc.cols.clamp(1, 4096);
-        size.rows = doc.rows.clamp(1, 4096);
-        let sizes: BTreeMap<CorePane, (u16, u16)> = layout
-            .resize_all(size.cols, size.rows)
-            .into_iter()
-            .filter_map(|fx| match fx {
-                Effect::Resize { pane, cols, rows } => Some((pane, (cols, rows))),
-                _ => None,
-            })
-            .collect();
-        self.recent += 1;
         // New shells are activity; a live upgrade's session keeps the time
         // the daemon before it reported (remote-sessions spec 27.1).
         let active_ms = if announce {
@@ -1118,57 +1142,56 @@ impl Actor {
         } else {
             d.saved.last_active_ms
         };
-        self.sessions.insert(
-            id,
-            crate::sessions::Session {
-                id,
-                name,
-                created_ms: d.saved.created_ms,
-                last_attached_ms: None,
-                active_ms,
-                pane_floor_ms: 0,
-                recent: self.recent,
-                layout,
-                policy: doc.policy,
-                size,
-                rev: 1,
-                clients: std::collections::BTreeSet::new(),
-                on_exit: d.saved.on_exit,
-            },
-        );
-        self.dormant.remove(&id);
-        self.idle_since = None;
         let store = self.ports.files.clone();
-        for rp in &plan.panes {
-            let cp = core_pane(rp.pane);
-            let cwd = rp
-                .cwd
-                .as_ref()
-                .filter(|c| c.is_absolute() && c.is_dir())
-                .map(|c| c.to_string_lossy().into_owned());
-            let launch = Launch {
-                profile: rp.profile.clone(),
-                cwd,
-                argv: None,
-            };
-            let at = sizes.get(&cp).copied().unwrap_or((size.cols, size.rows));
-            let saved = rp.scrollback.then(|| {
-                store
+        let panes = plan
+            .panes
+            .iter()
+            .map(|rp| {
+                let cwd = rp
+                    .cwd
                     .as_ref()
-                    .and_then(|f| f.store().load_scrollback(id, rp.pane).ok().flatten())
-            });
-            // Parsed and recorded before the new shell's first output, so
-            // it stays above the prompt and every mirror (and a client
-            // attaching later) shows the same rows (spec 5.10, 6.5).
-            let prefix = restored_prefix(saved.flatten().as_ref(), rp.banner.as_deref(), now_ms());
-            // A pane that cannot start shows why (held), as at any spawn.
-            let _ = self.spawn_with(id, cp, &launch, None, at, true, prefix);
-            if !announce {
-                // Taken over from the daemon before this one, with its
-                // screen (session-control spec 2.8).
-                self.record_seed(id, rp.pane);
-            }
-        }
+                    .filter(|c| c.is_absolute() && c.is_dir())
+                    .map(|c| c.to_string_lossy().into_owned());
+                let saved = rp.scrollback.then(|| {
+                    store
+                        .as_ref()
+                        .and_then(|f| f.store().load_scrollback(id, rp.pane).ok().flatten())
+                });
+                BuildPane {
+                    pane: core_pane(rp.pane),
+                    launch: Launch {
+                        profile: rp.profile.clone(),
+                        cwd,
+                        argv: None,
+                    },
+                    // Parsed and recorded before the new shell's first
+                    // output, so it stays above the prompt and every mirror
+                    // (and a client attaching later) shows the same rows
+                    // (spec 5.10, 6.5).
+                    prelude: restored_prefix(
+                        saved.flatten().as_ref(),
+                        rp.banner.as_deref(),
+                        now_ms(),
+                    ),
+                }
+            })
+            .collect();
+        self.dormant.remove(&id);
+        self.build_session(SessionBuild {
+            id,
+            name,
+            layout: plan.layout,
+            policy: doc.policy,
+            cols: doc.cols,
+            rows: doc.rows,
+            created_ms: d.saved.created_ms,
+            active_ms,
+            panes,
+            // Taken over from the daemon before this one, with its screen
+            // (session-control spec 2.8).
+            seed: !announce,
+            on_exit: d.saved.on_exit,
+        });
         if !announce && let Some(s) = self.sessions.get_mut(&id) {
             // The panes' clocks started at the take-over.
             s.pane_floor_ms = crate::panes::mono_ms();
@@ -1183,6 +1206,59 @@ impl Actor {
             self.raise_session_created(id, true);
         }
         Ok(id)
+    }
+
+    /// Builds a running session from a layout: inserts it, sizes every
+    /// pane and starts each with its launch and prelude. The one way a
+    /// session is made from a document: a dormant session coming back
+    /// ([`Actor::resurrect_as`]) and a window's whole layout
+    /// (`NewSessionLayout`). A pane that cannot start shows why (held), as
+    /// at any spawn. The caller checked the limits and the name, and
+    /// persists and announces the session.
+    pub(super) fn build_session(&mut self, b: SessionBuild) {
+        let mut layout = b.layout;
+        layout.set_rules(self.cfg.limits.layout_rules(self.cfg.rules));
+        let mut size = crate::sizing::DEFAULT_SIZE;
+        size.cols = b.cols.clamp(1, 4096);
+        size.rows = b.rows.clamp(1, 4096);
+        let sizes: BTreeMap<CorePane, (u16, u16)> = layout
+            .resize_all(size.cols, size.rows)
+            .into_iter()
+            .filter_map(|fx| match fx {
+                Effect::Resize { pane, cols, rows } => Some((pane, (cols, rows))),
+                _ => None,
+            })
+            .collect();
+        self.recent += 1;
+        self.sessions.insert(
+            b.id,
+            crate::sessions::Session {
+                id: b.id,
+                name: b.name,
+                created_ms: b.created_ms,
+                last_attached_ms: None,
+                active_ms: b.active_ms,
+                pane_floor_ms: 0,
+                recent: self.recent,
+                layout,
+                policy: b.policy,
+                size,
+                rev: 1,
+                clients: std::collections::BTreeSet::new(),
+                on_exit: b.on_exit,
+            },
+        );
+        self.idle_since = None;
+        for p in b.panes {
+            let at = sizes
+                .get(&p.pane)
+                .copied()
+                .unwrap_or((size.cols, size.rows));
+            let _ = self.spawn_with(b.id, p.pane, &p.launch, None, at, true, p.prelude);
+            if b.seed {
+                self.record_seed(b.id, wire_pane(p.pane));
+            }
+        }
     }
 
     /// `ActorMsg::AdoptReserve` (window-handover 4): checks the name
