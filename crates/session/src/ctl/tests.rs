@@ -377,7 +377,7 @@ fn ls_users_is_roots_and_names_every_account_from_its_uid() {
     // Root's own service is asked without being started; its dormant
     // sessions are not listed.
     assert_eq!(f.connects().last(), Some(&(None, None, false)));
-    assert!(!t.contains("old"));
+    assert!(lines.iter().all(|l| !l.starts_with("root  old ")), "{t}");
     let j = run::ls_users(&f, true, NOW, true, &others, &name_of).unwrap();
     assert!(
         j.contains(r#""users":[{"user":"root","uid":0,"state":"answered""#),

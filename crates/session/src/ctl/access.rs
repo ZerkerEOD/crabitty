@@ -2029,7 +2029,8 @@ toor:x:0:0::/root:/bin/sh
         assert_eq!(
             serde_json::from_str::<serde_json::Value>(&out).unwrap(),
             serde_json::json!({"v": 1, "file": null,
-                "socket": {"state": "unknown", "path": null, "reason": null}, "accounts": []})
+                "socket": {"state": "unknown", "path": null, "reason": null}, "accounts": [],
+                "root": null})
         );
     }
 
