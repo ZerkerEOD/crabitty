@@ -157,7 +157,7 @@ pub(crate) const CONTROL: &[(u8, &str, Cap)] = &[
     (0x60, "SetSizePolicy", Cap::Control),
     (0x61, "TmuxPane", Cap::Control),
     (0x62, "TmuxPaneIs", Cap::Control),
-    // Programs that drive sessions (feature AUTOMATION). 0x6F stays free.
+    // Programs that drive sessions (feature AUTOMATION).
     (0x63, "ManageLayout", Cap::Control),
     (0x64, "ManageDone", Cap::Control),
     (0x65, "TreeRequest2", Cap::Control),
@@ -170,6 +170,9 @@ pub(crate) const CONTROL: &[(u8, &str, Cap)] = &[
     (0x6C, "ForgetDone", Cap::Control),
     (0x6D, "PaneInput", Cap::Control),
     (0x6E, "PaneInputDone", Cap::Control),
+    // A window as a session (feature CLIENT_ENV): the window's whole
+    // environment, up to 256 KiB, is over the 64 KiB control cap.
+    (0x6F, "ClientEnv", Cap::LargeControl),
     // Phase 6 (supporter-services spec 6.4): feature DEVICES.
     (0x70, "PairRequest", Cap::Control),
     (0x71, "Paired", Cap::Control),
@@ -215,12 +218,16 @@ pub(crate) const CONTROL: &[(u8, &str, Cap)] = &[
     // After Phase 6 (feature SERVICES).
     (0x97, "BrokerLinkStatus", Cap::Control),
     (0x98, "BrokerLinkStatusReply", Cap::Control),
-    // The screen stream (feature AUTOMATION). 0x9E and 0x9F stay free.
+    // The screen stream (feature AUTOMATION).
     (0x99, "ScreenWatch", Cap::Control),
     (0x9A, "ScreenAck", Cap::Control),
     (0x9B, "ScreenFrame", Cap::LargeControl),
     (0x9C, "ScreenGone", Cap::Control),
     (0x9D, "ScreenUnwatch", Cap::Control),
+    // A window as a session (feature CLIENT_ENV): a session from a whole
+    // layout document and its answer.
+    (0x9E, "NewSessionLayout", Cap::LargeControl),
+    (0x9F, "SessionBuilt", Cap::Control),
     // Feature SYNC.
     (0xA0, "JoinDeposit", Cap::Control),
     (0xA1, "SyncStatus", Cap::Control),
@@ -253,6 +260,8 @@ pub(crate) const CONTROL: &[(u8, &str, Cap)] = &[
     (0xB5, "DeviceLeave", Cap::Control),
     // Phase 7 (feature DEVICES; sent only when `EPOCH_ACK` was granted).
     (0xB6, "NotifyEpochAck", Cap::Control),
+    // A window as a session (feature CLIENT_ENV): a tab leaves its session.
+    (0xB7, "BreakTab", Cap::Control),
     // After Phase 6 (feature DEVICES; `devices rotate-key`).
     (0xC0, "RotateOwnKey", Cap::Control),
     (0xC1, "OwnKeyRotation", Cap::Control),
@@ -642,6 +651,8 @@ mod tests {
                 "SessionTree2",
                 "PaneCaptured2",
                 "ScreenFrame",
+                "ClientEnv",
+                "NewSessionLayout",
             ]
             .contains(name);
             assert_eq!(*cap == Cap::LargeControl, large, "{name}");

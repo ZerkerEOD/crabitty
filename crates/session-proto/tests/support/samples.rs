@@ -489,6 +489,7 @@ pub fn all() -> Vec<Message> {
     v.extend(phase6().into_iter().map(c));
     v.extend(overview().into_iter().map(c));
     v.extend(automation().into_iter().map(c));
+    v.extend(window_session().into_iter().map(c));
     v.extend([
         Message::Input(InputMsg::Input {
             pane: PaneId(1),
@@ -598,6 +599,37 @@ fn part() -> ScreenPart {
 
 /// The kinds of programs that drive sessions (feature `AUTOMATION`).
 #[allow(clippy::too_many_lines)]
+/// A window as a session (feature `CLIENT_ENV`): one sample of each kind.
+pub fn window_session() -> Vec<ControlMsg> {
+    use ControlMsg as C;
+    vec![
+        C::ClientEnv {
+            vars: vec![
+                ("PATH".into(), "/home/alex/.cargo/bin:/usr/bin".into()),
+                ("EDITOR".into(), "hx".into()),
+                ("EMPTY".into(), String::new()),
+            ],
+        },
+        C::NewSessionLayout {
+            layout: layout(),
+            name: Some("work".into()),
+            free_name: true,
+            launches: vec![launch(), Launch::default(), launch(), Launch::default()],
+        },
+        C::SessionBuilt {
+            session: SessionId(70),
+            name: "work-2".into(),
+            tabs: vec![TabId(80), TabId(81)],
+            panes: vec![PaneId(90), PaneId(91), PaneId(92), PaneId(93)],
+        },
+        C::BreakTab {
+            tab: TabId(11),
+            name: Some("logs".into()),
+            free_name: true,
+        },
+    ]
+}
+
 pub fn automation() -> Vec<ControlMsg> {
     use ControlMsg as C;
     let tree_pane = |p: u64, pid: Option<u32>| TreePane2 {

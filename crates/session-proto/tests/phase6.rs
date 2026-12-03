@@ -978,6 +978,10 @@ fn the_cap_table_covers_every_phase6_kind_with_a_variable_field() {
         "ScreenFrame",
         "ScreenGone",
         "ScreenUnwatch",
+        // A window as a session: their caps are in `tests/window_session.rs`.
+        "NewSessionLayout",
+        "SessionBuilt",
+        "BreakTab",
     ];
     for (lane, k, name) in kind_table() {
         if lane != Lane::Control || k < 0x70 {
@@ -1178,11 +1182,9 @@ fn every_unassigned_kind_on_every_lane_closes() {
         }
     }
     // The gaps WIRE.md leaves between the Phase 6 groups stay free (0x63
-    // to 0x6E and 0x99 to 0x9D went to programs that drive sessions).
-    for k in [0x6F]
-        .into_iter()
-        .chain(0x9E..=0x9F)
-        .chain(0xB7..=0xBF)
+    // to 0x6E and 0x99 to 0x9D went to programs that drive sessions, 0x6F,
+    // 0x9E, 0x9F and 0xB7 to a window as a session).
+    for k in (0xB8..=0xBF)
         .chain(0xC2..=0xCF)
         .chain(0xD6..=0xDF)
         .chain(0xFA..=0xFF)
@@ -1252,6 +1254,7 @@ fn feature_of(name: &str) -> u64 {
         "ScreenGone",
         "ScreenUnwatch",
     ];
+    const CLIENT_ENV: &[&str] = &["NewSessionLayout", "SessionBuilt", "BreakTab"];
     const COMMANDS: &[&str] = &["CommandsRequest", "CommandsReply", "CallError"];
     const CONTROL: &[&str] = &[
         "CallCancel",
@@ -1279,6 +1282,8 @@ fn feature_of(name: &str) -> u64 {
         features::PROMOTE
     } else if AUTOMATION.contains(&name) {
         features::AUTOMATION
+    } else if CLIENT_ENV.contains(&name) {
+        features::CLIENT_ENV
     } else if SHARING.contains(&name) {
         features::SHARING
     } else if ROSTER.contains(&name) {
@@ -1333,6 +1338,7 @@ fn the_phase6_bits_extend_version_1_without_changing_it() {
             | features::CONTROL
             | features::OVERVIEW
             | features::AUTOMATION
+            | features::CLIENT_ENV
             | features::SHARE
             | features::ROSTER_OFFERED
     );
@@ -1362,8 +1368,9 @@ fn the_phase6_bits_extend_version_1_without_changing_it() {
 #[test]
 fn each_phase6_kind_needs_its_feature_bit_in_the_decoder() {
     let samples = phase6_samples();
-    // 95, and the five kinds of the screen stream (0x99 to 0x9D).
-    assert_eq!(samples.len(), 100);
+    // 95, the five kinds of the screen stream (0x99 to 0x9D), and the
+    // three of a window as a session at 0x9E, 0x9F and 0xB7.
+    assert_eq!(samples.len(), 103);
     for c in samples {
         let m = Message::Control(c.clone());
         let (_, k, name) = kind_of(&m);

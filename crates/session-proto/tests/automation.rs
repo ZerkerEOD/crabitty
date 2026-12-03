@@ -147,8 +147,9 @@ fn the_kinds_have_their_numbers_and_need_the_bit() {
             "{name}: its cap"
         );
     }
-    // The numbers kept free stay unknown kinds.
-    for free in [0x6F, 0x9E, 0x9F] {
+    // The numbers kept free stay unknown kinds (0x6F, 0x9E and 0x9F went
+    // to a window as a session: `tests/window_session.rs`).
+    for free in [0xB8, 0xBF] {
         assert!(
             matches!(
                 decode(&raw(free, &[]), features::OFFERED),

@@ -2378,6 +2378,62 @@ pub enum ControlMsg {
         /// The panes to stop following; empty: every pane of the watch.
         panes: Vec<PaneId>,
     },
+    // ------------------------------------------------ A window as a session
+    /// Client → daemon: the window's whole environment, for the panes this
+    /// connection asks for from now on (feature `CLIENT_ENV`). Taken only
+    /// from a local connection of the daemon's own account that may manage,
+    /// never by a daemon that runs as root. At most
+    /// [`crate::window_session::ENV_VARS_MAX`] variables, as
+    /// [`crate::window_session::check_env`] says. Replaces what the
+    /// connection sent before. Answered `Done` or `Error`.
+    ClientEnv {
+        /// Name and value of each variable.
+        vars: Vec<(String, String)>,
+    },
+    /// Client → daemon: start a session with every tab, split and parked
+    /// pane of a layout document at once, without attaching (feature
+    /// `CLIENT_ENV`). The document's ids are the client's own; the daemon
+    /// gives every tab and pane a new one. Answered `SessionBuilt` or
+    /// `Error`.
+    NewSessionLayout {
+        /// The layout: tabs, splits, the active tab, each tab's focus
+        /// (first, so a receiver checks its depth as for `LayoutUpdate`).
+        layout: LayoutDoc,
+        /// Its name (at most 64 bytes); `None`: the daemon picks one.
+        name: Option<String>,
+        /// When `name` is taken, the daemon takes the next free name after
+        /// it instead of refusing.
+        free_name: bool,
+        /// What each pane runs: `launches[i]` for `layout.panes[i]`.
+        launches: Vec<Launch>,
+    },
+    /// The answer to `NewSessionLayout` and `BreakTab` (feature
+    /// `CLIENT_ENV`).
+    SessionBuilt {
+        /// The session.
+        session: SessionId,
+        /// Its name (at most 64 bytes).
+        name: String,
+        /// Its tabs, in the order of the request's document.
+        tabs: Vec<TabId>,
+        /// Its panes, in the order of the request's `layout.panes` (for a
+        /// tab that left its session: the tab's panes, first to last).
+        panes: Vec<PaneId>,
+    },
+    /// Client → daemon: the tab leaves the session this client is attached
+    /// to and becomes a session of its own; its panes keep running with
+    /// their ids (feature `CLIENT_ENV`). Answered `SessionBuilt` or
+    /// `Error`.
+    BreakTab {
+        /// The tab.
+        tab: TabId,
+        /// The new session's name (at most 64 bytes); `None`: the daemon
+        /// picks one.
+        name: Option<String>,
+        /// When `name` is taken, the daemon takes the next free name after
+        /// it instead of refusing.
+        free_name: bool,
+    },
 }
 
 /// What `PairVia` pairs with (supporter-services 7.2, 7.6; J2).
@@ -2665,6 +2721,10 @@ impl Message {
                 | ControlMsg::ScreenFrame { .. }
                 | ControlMsg::ScreenGone { .. }
                 | ControlMsg::ScreenUnwatch { .. } => features::AUTOMATION,
+                ControlMsg::ClientEnv { .. }
+                | ControlMsg::NewSessionLayout { .. }
+                | ControlMsg::SessionBuilt { .. }
+                | ControlMsg::BreakTab { .. } => features::CLIENT_ENV,
                 c => c.phase6_feature(),
             },
             Self::Input(_) => 0,
@@ -2739,6 +2799,8 @@ impl ControlMsg {
                 | Self::SessionTree2 { .. }
                 | Self::PaneCaptured2 { .. }
                 | Self::ScreenFrame { .. }
+                | Self::ClientEnv { .. }
+                | Self::NewSessionLayout { .. }
         )
     }
 

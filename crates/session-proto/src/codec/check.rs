@@ -892,5 +892,33 @@ fn control(c: &ControlMsg, l: &Limits) -> Result<(), ProtoError> {
             part.check()
         }
         C::ScreenUnwatch { panes, .. } => n("unwatched panes", panes.len(), WATCH_LIST_MAX),
+        // A window as a session (feature CLIENT_ENV). The document of
+        // `NewSessionLayout` is validated by the daemon, which refuses an
+        // invalid one whole with an answer (as every layout document).
+        C::ClientEnv { vars } => crate::window_session::check_env(vars),
+        C::NewSessionLayout { name, launches, .. } => {
+            opt("session name", name.as_ref(), NAME_MAX)?;
+            n(
+                "pane launches",
+                launches.len(),
+                l.layout_panes.saturating_add(l.layout_tray),
+            )?;
+            for x in launches {
+                launch(x)?;
+            }
+            Ok(())
+        }
+        C::SessionBuilt {
+            name, tabs, panes, ..
+        } => {
+            s("session name", name, NAME_MAX)?;
+            n("tabs", tabs.len(), l.layout_tabs)?;
+            n(
+                "panes",
+                panes.len(),
+                l.layout_panes.saturating_add(l.layout_tray),
+            )
+        }
+        C::BreakTab { name, .. } => opt("session name", name.as_ref(), NAME_MAX),
     }
 }

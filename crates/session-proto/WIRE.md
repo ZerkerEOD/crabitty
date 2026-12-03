@@ -213,6 +213,7 @@ Caps: H = hello (4 KiB), L = large control (1 MiB), K = hook (1 MiB + 16 ×
 | 0x6C | `ForgetDone` | C | `session: SessionId`, `name: String` (≤ 64) (`AUTOMATION`) |
 | 0x6D | `PaneInput` | C | `call: u32`, `pane: PaneId`, `items: Vec<InputItem>` (1 to 256; text ≤ 65 504 bytes over all) (`AUTOMATION`) |
 | 0x6E | `PaneInputDone` | C | `call: u32`, `written: u32`, `lossy: Vec<bool>` (one per item) (`AUTOMATION`) |
+| 0x6F | `ClientEnv` | L | `vars: Vec<(String, String)>` (≤ 1024; a name 1 to 256 bytes without `=` or NUL, a value ≤ 32 768 bytes without NUL, ≤ 262 144 bytes of names and values together) (`CLIENT_ENV`) |
 
 **The overview** (feature `OVERVIEW`, bit 18). `TreeRequest` is sent by a
 client, attached or not, and answered `SessionTree`: the sessions the
@@ -255,12 +256,35 @@ build sends). At most 2 frames of a pane are unacknowledged at a time; a newer o
 the frame waiting behind them. A daemon that has the bit but not yet a request's handler
 answers `Error{Unsupported}`.
 
+**A window as a session** (feature `CLIENT_ENV`, bit 20). The kinds
+0x6F, 0x9E, 0x9F and 0xB7 need the bit; a peer without it is sent none and
+may send none. A peer from another account is never granted it.
+`ClientEnv` carries the window's whole environment for the panes the
+connection asks for from then on (its `NewSession`, `NewSession2` and
+`NewSessionLayout`, and the new panes of its intents and of its
+`ManageLayout`); it replaces what the connection sent before and goes
+with the connection. The daemon takes it only from a local connection of
+its own account that may manage (no paired device, no SSH bridge, no
+relay or dialled connection, no control connection, no read-only
+attachment) and answers `Done`; it refuses it with `Error{Forbidden}`
+from any other peer and always when it runs as root. The daemon's own
+socket variable, the session and pane variables, every `GSK_*`,
+`GDK_DISABLE` and `GDK_DEBUG` are never taken from it. `NewSessionLayout`
+starts a session with every tab and split of a layout document at once,
+without attaching; the document's ids are the client's own and the
+daemon gives every tab and pane a new one, and `SessionBuilt` lists them
+in the order of the document's `tabs` and `panes`. `BreakTab` moves a tab
+of the session the client is attached to into a new session; its panes
+keep running and keep their ids, the old session's clients see the tab go,
+and the old session ends when it was its last tab. With `free_name`, a
+taken name is replaced by the next free one (`name-2`, `name-3`, …).
+
 **Phase 6 kinds** (`docs/specs/supporter-services.md` 6.4; additive, each
 behind its feature bit of section 10; no version-1 struct changes). Keys
 are 65-byte SEC1 points, signatures 64 bytes `r ‖ s` and tickets 106 bytes
 (supporter-services 8.4), each refused at any other length; names ≤ 64,
 URLs ≤ 2048, addresses and endpoints ≤ 255. Free control kinds, never to be
-reused by accident: 0x6F, 0x9E to 0x9F, 0xB7 to 0xBF, 0xC2 to 0xCF,
+reused by accident: 0xB8 to 0xBF, 0xC2 to 0xCF,
 0xD6 to 0xDF, 0xFA to 0xFF.
 The kinds 0x8D to 0x8F, 0xA7 to 0xAA and 0xB0 to 0xB1 were added at the J2
 integration pass (pairing through the local daemon, the sync commands and
@@ -339,6 +363,8 @@ of a session who is attached to it and needs `ROSTER` (bit 25). 0xD6 to
 | 0x9B | `ScreenFrame` | L | `watch: u32`, `session: SessionId`, `pane: PaneId`, `instance: Instance`, `seq: u64`, `changed: Option<Vec<u16>>` (≤ 4096), `part: ScreenPart` (`AUTOMATION`) |
 | 0x9C | `ScreenGone` | C | `watch: u32`, `session: SessionId`, `pane: PaneId`, `reason: ScreenEnd` (`AUTOMATION`) |
 | 0x9D | `ScreenUnwatch` | C | `watch: u32`, `panes: Vec<PaneId>` (≤ 4096; empty: every pane of the watch) (`AUTOMATION`) |
+| 0x9E | `NewSessionLayout` | L | `layout: LayoutDoc`, `name: Option<String>` (≤ 64), `free_name: bool`, `launches: Vec<Launch>` (≤ 1040; one per `layout.panes`) (`CLIENT_ENV`) |
+| 0x9F | `SessionBuilt` | C | `session: SessionId`, `name: String` (≤ 64), `tabs: Vec<TabId>` (≤ 512), `panes: Vec<PaneId>` (≤ 1040) (`CLIENT_ENV`) |
 | 0xA0 | `JoinDeposit` | C | `inv_id: [u8; 16]`, `wrap: Vec<u8>` (≤ 256) (`SYNC`) |
 | 0xA1 | `SyncStatus` | C | — (`SYNC`) |
 | 0xA2 | `SyncStatusReply` | C | `SyncStatusInfo` (`SYNC`) |
@@ -362,6 +388,7 @@ of a session who is attached to it and needs `ROSTER` (bit 25). 0xD6 to
 | 0xB4 | `KnownDaemonsReply` | L | `daemons: Vec<KnownDaemonInfo>` (≤ 256; `KnownDaemonInfo` = `key_id: [u8; 16]`, `name: String` (≤ 255), `endpoints: Vec<String>` (≤ 4 of ≤ 255), `broker_url: Option<String>` (≤ 2048, no credential), `role: DeviceRole`, `notify_epoch: u32`, `rotating: bool`, `key_changed: bool`, `ticket_exp_ms: Option<u64>`; mobile spec 18.2) (`DEVICES`) |
 | 0xB5 | `DeviceLeave` | C | — (Phase 7, mobile spec 18.2) (`DEVICES`) |
 | 0xB6 | `NotifyEpochAck` | C | `epoch: u32` (Phase 7; sent only when `EPOCH_ACK` was granted) (`DEVICES`) |
+| 0xB7 | `BreakTab` | C | `tab: TabId`, `name: Option<String>` (≤ 64), `free_name: bool` (`CLIENT_ENV`) |
 | 0xC0 | `RotateOwnKey` | C | `finish: bool` (`DEVICES`) |
 | 0xC1 | `OwnKeyRotation` | C | `current_key_id: [u8; 16]`, `next_key_id: Option<[u8; 16]>`, `results: Vec<OwnKeyResult>` (≤ 256; `OwnKeyResult` = `daemon_key_id: [u8; 16]`, `name: String` (≤ 255), `outcome: OwnKeyOutcome`), `finished: bool` (`DEVICES`) |
 | 0xD0 | `WhereAmI` | C | — (the daemon reads the asking process from the local connection, never from the message) (`PROMOTE`) |
@@ -501,6 +528,9 @@ daemon enforces it from `PeerInfo`, the codec is direction-blind):
 | `SharingStatusRequest` | admin; never a peer from another account, which is not granted the bit, and never a control connection | `SharingStatus`, or `Error{Forbidden}` for a peer that is no admin |
 | `SharingStatus` | daemon | — |
 | `Roster` | daemon, to every attached client of the session that was granted `ROSTER`, peers from other accounts included; never to a control connection; at most one a second to each client and none while nothing in it changed | — |
+| `NewSessionLayout` | a client that may write (as `NewSession`); never a peer from another account, which is not granted the bit, and never a control connection | `SessionBuilt`, or `Error` with `Forbidden`, `Invalid` (the document, a launch count other than the document's pane count, a name), `Exists` (the name is taken and `free_name` is not set, or no free name was found), `Limit` or `Failed` |
+| `SessionBuilt` | daemon, to the connection that asked, once | — |
+| `BreakTab` | a client attached to the session as a read-write client that may write; never a peer from another account and never a control connection | `SessionBuilt`, or `Error` with `Forbidden`, `Invalid` (not attached, a name), `NotFound` (no such tab in its session), `Exists`, `Limit` or `Unsupported` (a session that mirrors tmux) |
 
 "Admin" is a local or SSH peer or an admin device (supporter-services 4.3);
 a peer from another account (section 4.3) never is.
@@ -1085,11 +1115,12 @@ rows ≤ `history_rows` (2000); over either the page is refused.
 | 17 | `CONTROL` (the control calls: allows `ControlOpen`, `ControlOpened`, `PaneSend`, `PaneSent`, `PaneCapture`, `PaneCaptured`, `PaneRead`, `PaneRows`, `PaneWait`, `PaneWaited`, `PaneRun`, `PaneRan`, `CallCancel`, `ControlNotice`, `ControlKick`, `TokenMint`, `TokenMinted`, `TokenList`, `TokenListed` and `TokenRevoke`, and `CallError` as their answer; a daemon whose owner turned the control calls off does not grant it.) |
 | 18 | `OVERVIEW` (the overview: allows `TreeRequest`, `SessionTree`, `PanePeek` and `PanePeeked`; granted to peers from other accounts too) |
 | 19 | `AUTOMATION` (programs that drive sessions: allows the kinds 0x63 to 0x6E and 0x99 to 0x9D; granted to peers from other accounts too, whose kind lists leave out what manages) |
+| 20 | `CLIENT_ENV` (a window as a session: allows `ClientEnv`, `NewSessionLayout`, `SessionBuilt` and `BreakTab`; never granted to a peer from another account) |
 | 24 | `SHARING` (sharing with other accounts: allows `SharingStatusRequest` and `SharingStatus`; never granted to a peer from another account) |
 | 25 | `ROSTER` (who is attached: allows `Roster`; granted to peers from other accounts too) |
 
 `features::ALL_V1` stays bits 0 to 9. This build offers bits 0 to 14,
-bits 16 to 19 on every platform, bit 15 on Linux only, where the
+bits 16 to 20 on every platform, bit 15 on Linux only, where the
 hand-over endpoint exists, and bits 24 and 25 on Linux only, where the
 shared socket exists (`features::OFFERED`). Bit 14 allows `NotifyEpochAck`. Bit 13 adds no kind: a connection granted it may send
 `ChannelOpen` (lane 4) with no attachment, and the daemon gives it a
