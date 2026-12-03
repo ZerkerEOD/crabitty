@@ -1,6 +1,6 @@
 [package]
 name = "crabitty-keychain"
-description = "The OS keychain (docs/specs/plugins.md 6.8): the Secret Service over GIO's D-Bus client on Linux (feature `gio`), Credential Manager on Windows; and the session daemon's headless chain (remote-sessions spec 18.3): the plugin tool's `secret` helper, `systemd-creds --user`, then 0600 files."
+description = "The OS keychain (docs/specs/plugins.md 6.8): the Secret Service over GIO's D-Bus client on Linux (feature `gio`), Credential Manager on Windows, the login keychain on macOS; and the session daemon's headless chain (remote-sessions spec 18.3): the plugin tool's `secret` helper, `systemd-creds --user`, then 0600 files (on macOS the helper only)."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -36,6 +36,15 @@ rustix = { workspace = true, features = ["fs", "process", "std"] }
 # dynamically, the AGENTS.md exception). The same version gtk4 0.11 uses.
 [target.'cfg(target_os = "linux")'.dependencies]
 gio = { version = "0.22.11", optional = true }
+
+# The login keychain's generic passwords (`SecItemAdd`, `SecItemCopyMatching`,
+# `SecItemUpdate`, `SecItemDelete`) through safe wrappers, so this crate
+# holds no `unsafe` for it. security-framework 3.7.0 and core-foundation
+# 0.10.1 (MIT OR Apache-2.0) are already in the graph through native-tls
+# and rustls-native-certs, with their licences in deny.toml.
+[target.'cfg(target_os = "macos")'.dependencies]
+security-framework = "3.7.0"
+core-foundation = "0.10.1"
 
 # Credential Manager (`CredReadW`, `CredWriteW`, `CredDeleteW`,
 # `CredEnumerateW`); windows-sys is already in the graph.
