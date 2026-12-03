@@ -214,7 +214,14 @@ impl TerminalWindow {
                             .and_then(|wd| {
                                 crate::integration::validated_cwd_with(wd, &ours, false, &|_| true)
                             })
-                            .or_else(|| st.pane.process_cwd());
+                            .or_else(|| st.pane.process_cwd())
+                            // A session's programs run in the service,
+                            // which is asked (once for all the panes).
+                            .or_else(|| {
+                                self.session
+                                    .as_ref()
+                                    .and_then(|_| self.pane_folder_probe(id).read())
+                            });
                         let started_with = if commands {
                             st.pane.started_with().map(<[_]>::to_vec)
                         } else {

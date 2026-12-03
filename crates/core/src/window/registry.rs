@@ -351,6 +351,25 @@ impl TerminalWindow {
         snap
     }
 
+    /// A reader of the folder the program of pane `id` is in. An ordinary
+    /// window reads it from the pane's process. A session's programs run in
+    /// the service: the link reads their folders, and only from this
+    /// machine's own service (never another host's, an adopted tmux
+    /// session's or another account's). A read through the link may wait a
+    /// short while for the service.
+    pub(super) fn pane_folder_probe(&self, id: PaneId) -> FolderProbe {
+        match &self.session {
+            None => self
+                .panes
+                .get(&id)
+                .map_or_else(FolderProbe::none, |st| st.pane.folder_probe()),
+            Some(s) if s.info.alias.is_none() && !s.info.tmux && !self.is_guest() => {
+                s.link.folder_probe(id)
+            }
+            Some(_) => FolderProbe::none(),
+        }
+    }
+
     fn plain_snapshot(&self) -> SnapshotKind {
         let layout = self.model.layout();
         let ours = local_host_name().unwrap_or_default();
@@ -370,19 +389,10 @@ impl TerminalWindow {
                         crate::integration::validated_cwd_with(wd, &ours, false, &|_| true)
                     })
                     .and_then(|p| p.into_os_string().into_string().ok());
-                // A session's programs run in the service: the link reads
-                // their folders, and only from this machine's own service.
-                let probe = match &self.session {
-                    None => st.pane.folder_probe(),
-                    Some(s) if s.info.alias.is_none() && !s.info.tmux && !self.is_guest() => {
-                        s.link.folder_probe(id)
-                    }
-                    Some(_) => FolderProbe::none(),
-                };
                 Some(PaneSnapshot {
                     pane: id.0,
                     custom_program: st.pane.custom_program(),
-                    probe,
+                    probe: self.pane_folder_probe(id),
                     reported,
                 })
             })
