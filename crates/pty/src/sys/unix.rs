@@ -4,8 +4,10 @@
 //!   slave is opened with `O_NOCTTY | O_CLOEXEC`, on Linux through
 //!   `TIOCGPTPEER` (no path lookup, so no race on the `/dev/pts` name),
 //!   elsewhere and as a fallback through `ptsname`. Size via
-//!   `tcsetwinsize`; `IUTF8` is set on Linux so cooked-mode line editing
-//!   erases whole UTF-8 characters.
+//!   `tcsetwinsize`; `IUTF8` is set on Linux and macOS so cooked-mode line
+//!   editing erases whole UTF-8 characters (macOS defines it in
+//!   `<sys/termios.h>` as `0x00004000`, the value `libc` carries for Apple
+//!   targets).
 //! - Child: `std::process::Command` with the slave as stdio and a `pre_exec`
 //!   hook ([`child_setup`]) that runs between `fork` and `exec`: `setsid`,
 //!   `TIOCSCTTY` on fd 0, empty signal mask, ignored signals back to the
@@ -351,7 +353,7 @@ fn open_pty(size: WinSize) -> io::Result<(OwnedFd, OwnedFd)> {
     rustix::pty::unlockpt(&master)?;
     let slave = open_slave(&master)?;
     rustix::termios::tcsetwinsize(&master, winsize(size))?;
-    #[cfg(any(target_os = "linux", target_os = "android"))]
+    #[cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))]
     {
         let mut termios = rustix::termios::tcgetattr(&slave)?;
         termios.input_modes |= rustix::termios::InputModes::IUTF8;
@@ -674,8 +676,6 @@ fn cloexec_listed_descriptors(first: u32) -> io::Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use std::io::Read;
-
     use super::*;
     use crate::{Command, ConptySource};
 
@@ -697,7 +697,9 @@ mod tests {
         }
     }
 
+    #[cfg(target_os = "linux")]
     fn run_to_end(options: &SpawnOptions) -> String {
+        use std::io::Read;
         let pty = spawn(options).unwrap();
         let mut reader = pty.reader;
         let output = std::thread::spawn(move || {
@@ -835,7 +837,7 @@ mod tests {
             let flags = rustix::io::fcntl_getfd(fd).unwrap();
             assert!(flags.contains(rustix::io::FdFlags::CLOEXEC));
         }
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
         assert!(
             rustix::termios::tcgetattr(&slave)
                 .unwrap()
