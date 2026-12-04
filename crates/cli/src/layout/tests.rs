@@ -2187,7 +2187,14 @@ fn a_path_that_is_not_text_is_shown_and_never_trusted_as_another() {
     let mut name = s.path("work").into_os_string().into_vec();
     name.extend_from_slice(b"/n\xff.toml");
     let file = PathBuf::from(OsString::from_vec(name));
-    std::fs::write(&file, SMALL).unwrap();
+    // macOS's file system takes only names that are text (`EILSEQ`), so
+    // there no file can have such a path.
+    if let Err(e) = std::fs::write(&file, SMALL) {
+        assert_eq!(std::env::consts::OS, "macos", "{e}");
+        assert_eq!(e.raw_os_error(), Some(92), "{e}");
+        eprintln!("skipped: this file system refuses a name that is not text: {e}");
+        return;
+    }
     let words = |words: &[&str], at: usize| {
         let mut words = os(words);
         words.insert(at, file.clone().into_os_string());
