@@ -93,16 +93,37 @@ fn echo_round_trip() {
 #[test]
 fn large_output_is_exact() {
     const N: u32 = 200_000;
-    let pty = spawn(&options(command("seq", &["1", &N.to_string()]))).unwrap();
+    // Output processing off (`stty -opost`): the bytes are the program's
+    // own. With it on, macOS's line discipline was seen to write the
+    // carriage return of a newline twice now and then ("421\r\r\n", a few
+    // in 200 000 lines, not in every run): the system's doing, and this
+    // test is about what the reader passes on.
+    let script = format!("stty -opost && exec seq 1 {N}");
+    let pty = spawn(&options(command("sh", &["-c", &script]))).unwrap();
     let out = Collector::start(pty.reader);
     assert!(wait(pty.child).success());
     let bytes = out.wait_eof();
     let mut expected = Vec::new();
     for n in 1..=N {
-        write!(expected, "{n}\r\n").unwrap();
+        writeln!(expected, "{n}").unwrap();
     }
-    assert_eq!(bytes.len(), expected.len());
-    assert!(bytes == expected, "content differs");
+    if bytes != expected {
+        let at = bytes
+            .iter()
+            .zip(&expected)
+            .position(|(a, b)| a != b)
+            .unwrap_or(bytes.len().min(expected.len()));
+        let around = |v: &[u8]| {
+            String::from_utf8_lossy(&v[at.saturating_sub(40)..(at + 40).min(v.len())]).into_owned()
+        };
+        panic!(
+            "{} bytes read, {} expected; first difference at {at}:\nread     {:?}\nexpected {:?}",
+            bytes.len(),
+            expected.len(),
+            around(&bytes),
+            around(&expected)
+        );
+    }
 }
 
 #[test]

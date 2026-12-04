@@ -589,6 +589,8 @@ mod tests {
         assert!(decode(body(&f), 0).is_err());
     }
 
+    // Descriptors travel with frames only on Linux: live upgrade is Linux's alone.
+    #[cfg(target_os = "linux")]
     #[test]
     fn frames_travel_with_their_descriptors() {
         let (a, b) = std::os::unix::net::UnixStream::pair().unwrap();
@@ -609,6 +611,8 @@ mod tests {
         assert!(b.recv().is_err());
     }
 
+    // Descriptors travel with frames only on Linux: live upgrade is Linux's alone.
+    #[cfg(target_os = "linux")]
     #[test]
     fn a_forged_length_allocates_nothing_it_was_not_sent() {
         let (a, b) = std::os::unix::net::UnixStream::pair().unwrap();

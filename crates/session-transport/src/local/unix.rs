@@ -112,6 +112,11 @@ fn check_dirs(path: &Path, create: bool) -> Result<(), TransportError> {
             .recursive(true)
             .mode(0o700)
             .create(runtime)?;
+    } else if fs::symlink_metadata(runtime).is_err_and(|e| e.kind() == io::ErrorKind::NotFound) {
+        // Nothing was ever started here: the folder that holds the
+        // endpoint's (the state folder when there is no runtime folder) is
+        // made by the first start. A folder that exists is checked below.
+        return Err(TransportError::NotRunning);
     }
     ipc::check_runtime_dir(runtime).map_err(|_| TransportError::Unsafe(runtime.to_path_buf()))?;
     if create {
@@ -755,6 +760,38 @@ mod tests {
             other => panic!("{other:?}"),
         }
         assert!(!below.exists());
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    /// The folder that holds the endpoint's folder (the state folder when
+    /// there is no runtime folder) does not exist before the first start:
+    /// a look finds no service there and makes nothing; a start makes it
+    /// private; once it exists it is checked as before.
+    #[test]
+    fn a_missing_holder_folder_means_no_service_and_a_start_makes_it_private() {
+        if crabitty_privilege::uid::is_root() {
+            eprintln!("skipped: root takes the chain check instead");
+            return;
+        }
+        let base = std::env::temp_dir().join(format!("st-holder-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        DirBuilder::new().mode(0o700).create(&base).unwrap();
+        let holder = base.join("state").join("app");
+        let path = holder.join("run-1").join("s.sock");
+        assert!(matches!(
+            check_dirs(&path, false),
+            Err(TransportError::NotRunning)
+        ));
+        assert!(!base.join("state").exists(), "a look makes nothing");
+        check_dirs(&path, true).unwrap();
+        let mode = fs::metadata(&holder).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o700);
+        // Others may write in it now: refused, as before.
+        fs::set_permissions(&holder, fs::Permissions::from_mode(0o777)).unwrap();
+        match check_dirs(&path, false) {
+            Err(TransportError::Unsafe(p)) => assert_eq!(p, holder),
+            other => panic!("{other:?}"),
+        }
         let _ = fs::remove_dir_all(&base);
     }
 }

@@ -44,6 +44,25 @@ pub const TIMEOUT: Duration = Duration::from_secs(20);
 /// Largest answer: magic, status, length and a value at the cap.
 const ANSWER_MAX: usize = 4 + 1 + 4 + VALUE_MAX;
 
+/// `<ENV_PREFIX>_NO_KEYCHAIN`: when set (to anything), the helper is not
+/// asked and every call is unavailable. On macOS the Keychain belongs to
+/// the login, not to the environment: a process whose `HOME` and other
+/// folders are private still reaches the person's own login keychain. The
+/// end-to-end tests set it so that they never touch it; Linux needs none
+/// (a cleared environment has no session bus there). It only ever takes
+/// the Keychain away: nothing is then stored anywhere.
+#[must_use]
+pub fn no_keychain_variable() -> String {
+    format!("{}_NO_KEYCHAIN", crabitty_brand::ENV_PREFIX)
+}
+
+/// Why the Keychain is not asked, when [`no_keychain_variable`] is set.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn keychain_off(env: &dyn Fn(&str) -> Option<std::ffi::OsString>) -> Option<String> {
+    let var = no_keychain_variable();
+    env(&var).map(|_| format!("the Keychain is not used: {var} is set"))
+}
+
 /// The Secret Service (on macOS the Keychain) through `<tool> secret`.
 #[derive(Clone, Debug)]
 pub struct ToolStore {
@@ -68,6 +87,10 @@ impl ToolStore {
     }
 
     fn call(&self, req: &SecretRequest) -> Result<SecretResponse, KeychainError> {
+        #[cfg(target_os = "macos")]
+        if let Some(why) = keychain_off(&|k| std::env::var_os(k)) {
+            return Err(KeychainError::Unavailable(why));
+        }
         let input = Zeroizing::new(encode_request(req));
         let out = match run(
             Command::new(&self.tool).arg(SUBCOMMAND),
@@ -211,5 +234,21 @@ impl Keychain for ToolStore {
                 "the secret helper did not purge".into(),
             )),
         }
+    }
+}
+
+#[cfg(test)]
+mod off_tests {
+    use super::*;
+
+    #[test]
+    fn the_no_keychain_variable_takes_the_keychain_away_and_nothing_else_does() {
+        let var = no_keychain_variable();
+        assert!(var.ends_with("_NO_KEYCHAIN"));
+        assert!(keychain_off(&|_| None).is_none());
+        let set = |k: &str| (k == var).then(|| std::ffi::OsString::from("1"));
+        assert!(keychain_off(&set).is_some_and(|w| w.contains(&var)));
+        let other = |k: &str| (k == "HOME").then(|| std::ffi::OsString::from("/x"));
+        assert!(keychain_off(&other).is_none());
     }
 }

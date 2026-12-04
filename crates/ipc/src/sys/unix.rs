@@ -44,9 +44,10 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 
+use rustix::event::{PollFd, PollFlags, Timespec};
 use rustix::fs::FlockOperation;
 use rustix::io::Errno;
-use rustix::net::{AddressFamily, SocketAddrUnix, SocketFlags, SocketType};
+use rustix::net::{AddressFamily, RecvFlags, SendFlags, SocketAddrUnix, SocketFlags, SocketType};
 
 use crate::IpcError;
 
@@ -428,19 +429,52 @@ impl SysConn {
     }
 }
 
+impl SysConn {
+    /// Waits until the socket is ready for `events` or the deadline has
+    /// passed (`WouldBlock`, what a socket timeout reported before). The
+    /// wait is `poll(2)`: the socket's own timeouts are never set, because
+    /// macOS refuses `setsockopt` with `EINVAL` once the peer has closed
+    /// its end, even while its last bytes are still to be read.
+    fn ready(&self, events: PollFlags) -> io::Result<()> {
+        loop {
+            let timeout = match self.remaining()? {
+                None => None,
+                Some(left) => Some(Timespec::try_from(left).map_err(io::Error::other)?),
+            };
+            let mut fds = [PollFd::new(&self.stream, events)];
+            match rustix::event::poll(&mut fds, timeout.as_ref()) {
+                Ok(0) => return Err(io::ErrorKind::WouldBlock.into()),
+                Ok(_) => return Ok(()),
+                Err(Errno::INTR) => {}
+                Err(e) => return Err(e.into()),
+            }
+        }
+    }
+}
+
 impl Read for SysConn {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        let left = self.remaining()?;
-        self.stream.set_read_timeout(left)?;
-        self.stream.read(buf)
+        loop {
+            self.ready(PollFlags::IN)?;
+            match rustix::net::recv(&self.stream, &mut *buf, RecvFlags::DONTWAIT) {
+                Ok((n, _)) => return Ok(n),
+                Err(Errno::AGAIN | Errno::INTR) => {}
+                Err(e) => return Err(e.into()),
+            }
+        }
     }
 }
 
 impl Write for SysConn {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        let left = self.remaining()?;
-        self.stream.set_write_timeout(left)?;
-        self.stream.write(buf)
+        loop {
+            self.ready(PollFlags::OUT)?;
+            match rustix::net::send(&self.stream, buf, SendFlags::DONTWAIT) {
+                Ok(n) => return Ok(n),
+                Err(Errno::AGAIN | Errno::INTR) => {}
+                Err(e) => return Err(e.into()),
+            }
+        }
     }
 
     fn flush(&mut self) -> io::Result<()> {
@@ -642,6 +676,12 @@ mod tests {
         let mut refused = UnixStream::connect(&path).unwrap();
         let mut unread = UnixStream::connect(&path).unwrap();
         let _root = UnixStream::connect(&path).unwrap();
+        // Set while the listener still holds the other ends: macOS refuses
+        // a socket option with `EINVAL` once the peer has closed.
+        for s in [&refused, &unread] {
+            s.set_read_timeout(Some(std::time::Duration::from_secs(5)))
+                .unwrap();
+        }
         let said: Said = RefCell::new(vec![
             Ok((0, Some(7))),
             Err(io::Error::other("no credentials")),
@@ -651,8 +691,6 @@ mod tests {
         let (_, pid, uid) = l.accept_by(&peer_or_root, &cred).unwrap().unwrap();
         assert_eq!((uid, pid), (0, Some(7)));
         for s in [&mut refused, &mut unread] {
-            s.set_read_timeout(Some(std::time::Duration::from_secs(5)))
-                .unwrap();
             let mut got = Vec::new();
             s.read_to_end(&mut got).unwrap();
             assert!(got.is_empty());
@@ -672,5 +710,37 @@ mod tests {
         let stop = l.stopper();
         stop.stop();
         assert!(l.accept_by(&peer_or_root, &peer_cred).unwrap().is_none());
+    }
+
+    /// What the peer wrote before it closed is read whole under a
+    /// deadline, a byte at a time, then the end; a silent peer meets the
+    /// deadline. macOS refuses a socket timeout once the peer has closed
+    /// (`EINVAL`), so the deadline never sets one.
+    #[test]
+    fn a_closed_peers_last_bytes_are_read_under_a_deadline() {
+        let (a, b) = UnixStream::pair().unwrap();
+        let mut c = SysConn::new(a);
+        c.set_deadline(Instant::now() + std::time::Duration::from_secs(5));
+        (&b).write_all(b"xy").unwrap();
+        drop(b);
+        let mut one = [0u8; 1];
+        assert_eq!(c.read(&mut one).unwrap(), 1);
+        assert_eq!(c.read(&mut one).unwrap(), 1);
+        assert_eq!(one, *b"y");
+        assert_eq!(c.read(&mut one).unwrap(), 0);
+        assert_eq!(c.write(b"z").unwrap_err().kind(), io::ErrorKind::BrokenPipe);
+        let (a, _b) = UnixStream::pair().unwrap();
+        let mut c = SysConn::new(a);
+        let t = Instant::now();
+        c.set_deadline(t + std::time::Duration::from_millis(100));
+        let e = c.read(&mut one).unwrap_err();
+        assert!(
+            matches!(
+                e.kind(),
+                io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
+            ),
+            "{e:?}"
+        );
+        assert!(t.elapsed() >= std::time::Duration::from_millis(90));
     }
 }

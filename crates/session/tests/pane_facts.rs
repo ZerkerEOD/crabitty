@@ -4,8 +4,9 @@
 //! held, and one whose program was ended by a signal. The process facts
 //! come from the operating system, so a scripted pane cannot show them.
 //!
-//! Linux only (the daemon guard of the harness, and `/proc`).
-#![cfg(target_os = "linux")]
+//! Unix only, as the other end-to-end tests: the facts come from `/proc`
+//! on Linux and from the process table on macOS.
+#![cfg(unix)]
 
 #[macro_use]
 mod support;
@@ -54,14 +55,11 @@ fn panes_tell_their_process_folder_program_and_how_they_ended() {
     }
     // A shell at its prompt: its own process, its folder, its name.
     wait_for(&root, "work", "the shell at its prompt", |p| {
-        p["program"] == "sh" && p["running"] == false
+        support::program_is(p, "sh") && p["running"] == false
     });
     let p = position(&root, "work").unwrap();
     let pid = p["pid"].as_u64().expect("a process id");
-    assert!(
-        std::path::Path::new(&format!("/proc/{pid}")).exists(),
-        "{p}"
-    );
+    assert!(support::alive(u32::try_from(pid).unwrap()), "{p}");
     let cwd = p["cwd"].as_str().expect("a folder");
     assert!(std::path::Path::new(cwd).is_dir(), "{p}");
     assert_eq!(p["exited"], false);

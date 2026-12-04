@@ -8,12 +8,16 @@
 //! - the service removes the toolkit variables a window sets for itself
 //!   from its environment, so a pane never inherits them;
 //! - the commands that only look at sessions never start it;
-//! - `sessiond --start` starts it once and says how.
+//! - `sessiond --start` starts it once and says how;
+//! - without a runtime folder (no `XDG_RUNTIME_DIR`, the usual case on
+//!   macOS) the socket goes under the state folder, which does not exist
+//!   before the first start: the commands say the service is not running,
+//!   and a command that starts it makes the folder and succeeds quietly.
 //!
 //! The systemd paths cannot run here (no user manager in the test
 //! container); their commands are checked in the transport's unit tests.
 
-#![cfg(target_os = "linux")]
+#![cfg(unix)]
 
 #[macro_use]
 mod support;
@@ -155,5 +159,84 @@ fn sessiond_start_starts_the_service_once_and_says_how() {
     assert_eq!(text.code, 0, "{text}");
     assert!(text.stdout.contains("already running"), "{text}");
     let stop = root.ctl(&["kill-server", "-y"]);
+    assert_eq!(stop.code, 0, "{stop}");
+}
+
+/// The commands of a root without a runtime folder and without the socket
+/// variable: the socket is the default one under the state folder.
+fn without_runtime(root: &Root, args: &[&str]) -> support::Ctl {
+    let mut a = vec!["ctl"];
+    a.extend_from_slice(args);
+    let out = root
+        .command(&a)
+        .env_remove("XDG_RUNTIME_DIR")
+        .env_remove(format!("{}_SESSIOND_SOCKET", crabitty_brand::ENV_PREFIX))
+        .output()
+        .unwrap_or_else(|e| panic!("ctl {args:?}: {e}"));
+    support::Ctl::from_output(args, out)
+}
+
+/// Stops the service a test started at the default socket, also when the
+/// test fails (the root's own clean-up reaches only its private socket).
+struct StopAtTheDefault<'a>(&'a Root);
+
+impl Drop for StopAtTheDefault<'_> {
+    fn drop(&mut self) {
+        let _ = without_runtime(self.0, &["kill-server", "-y"]);
+    }
+}
+
+#[test]
+fn without_a_runtime_folder_the_socket_is_made_under_the_state_folder() {
+    needs_tools!();
+    let root = Root::new("");
+    let state = root.dir.join("state").join(crabitty_brand::DIR_NAME);
+    assert!(
+        !state.exists(),
+        "the state folder is made by the first start"
+    );
+    let _stop = StopAtTheDefault(&root);
+    // Before any start: not running, and nothing made.
+    for args in [&["ls"][..], &["ls", "--json"], &["capture", "-t", "work"]] {
+        let r = without_runtime(&root, args);
+        assert_eq!(r.code, 4, "not running: {r}");
+    }
+    assert!(!state.exists(), "a command that only looks makes nothing");
+    // A start makes the folder, private, and says nothing on standard
+    // error when it succeeds.
+    let made = without_runtime(
+        &root,
+        &[
+            "new",
+            "-d",
+            "--json",
+            "-s",
+            "work",
+            "--",
+            "/bin/sh",
+            "-c",
+            "exec sleep 60",
+        ],
+    );
+    assert_eq!(made.code, 0, "{made}");
+    assert_eq!(made.stderr, "", "a success says nothing on standard error");
+    assert_eq!(made.stdout.lines().count(), 1, "{made}");
+    use std::os::unix::fs::PermissionsExt as _;
+    let mode = std::fs::metadata(&state)
+        .expect("the state folder")
+        .permissions()
+        .mode();
+    assert_eq!(mode & 0o077, 0, "made private: {mode:o}");
+    let ls = without_runtime(&root, &["ls", "--json"]);
+    assert_eq!(ls.code, 0, "{ls}");
+    let listed = support::validate_ls_json(&ls.stdout);
+    assert!(
+        listed["sessions"]
+            .as_array()
+            .is_some_and(|a| a.iter().any(|s| s["name"] == "work")),
+        "{}",
+        ls.stdout
+    );
+    let stop = without_runtime(&root, &["kill-server", "-y"]);
     assert_eq!(stop.code, 0, "{stop}");
 }

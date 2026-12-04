@@ -1,18 +1,15 @@
 name: macos
-# THIS WORKFLOW HAS NEVER RUN. It was written while the repository was
-# private, when hosted macOS runners were not available to it, and nothing in
-# it has been tried on a Mac. Expect the first run to find mistakes here as
-# well as in the code. Until it has passed, no part of the program should be
-# taken to work on macOS: the only check so far is a type check from Linux
-# (`just check-macos`), which compiles for the target and runs nothing.
+# The tests of the background session service and the command line on a
+# Mac. It runs on GitHub's Apple silicon runners (`macos-15`). Some tests
+# are still limited to Linux and compile to nothing here; a test that
+# passes here has run on that runner's macOS, under its account, and says
+# nothing about other versions of macOS or about a person's own setup.
 #
-# What it does: on Apple silicon (`macos-15`), with the toolchain pinned in
-# rust-toolchain.toml, it builds the background session service and the
-# command line and runs the tests of the crates they are made of, then the
-# end-to-end tests that drive the commands against a private service. Many of
-# those test files are still limited to Linux and compile to nothing here, and
-# every test that starts a service on its local socket is expected to fail
-# until that socket exists on macOS (today it answers "not implemented yet").
+# What it does: with the toolchain pinned in rust-toolchain.toml, it builds
+# the background session service and the command line, runs the tests of
+# the crates they are made of, each crate in a step of its own with a time
+# limit, then the end-to-end tests that drive the commands against a
+# private service.
 on:
   workflow_dispatch:
   push:
@@ -47,6 +44,8 @@ jobs:
           cargo -V
           sw_vers
           uname -m
+          zsh --version
+          bash --version | head -n 1
       - name: build the session executable and the command line
         run: cargo build -p crabitty-session -p crabitty --bins
       # Every later step runs even when an earlier one failed (`!cancelled()`),
@@ -84,6 +83,12 @@ jobs:
         if: ${{ !cancelled() }}
         timeout-minutes: 20
         run: cargo test --no-fail-fast -p crabitty-pty
+      # The configuration watcher (kqueue on macOS): the service reloads
+      # its settings through it.
+      - name: tests of the configuration watcher
+        if: ${{ !cancelled() }}
+        timeout-minutes: 15
+        run: cargo test --no-fail-fast -p crabitty-config --test watch --test theme_watch
       - name: tests of the ipc crate
         if: ${{ !cancelled() }}
         timeout-minutes: 20

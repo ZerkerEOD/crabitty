@@ -214,8 +214,8 @@ impl Worker {
         }
     }
 
-    /// The directories to watch: each source's parent, or its nearest
-    /// existing ancestor while the parent does not exist.
+    /// The paths to watch: each source's parent, or its nearest existing
+    /// ancestor while the parent does not exist (on macOS the files too).
     fn wanted(&self) -> BTreeSet<PathBuf> {
         let mut dirs: BTreeSet<PathBuf> = self
             .sources
@@ -229,6 +229,15 @@ impl Worker {
         // creation is a relevant event.
         if let Some(d) = self.sources.theme_dir().filter(|d| d.is_dir()) {
             dirs.insert(d);
+        }
+        // macOS's kqueue reports a change of a folder's entries (a file
+        // made, removed or renamed) but not a write to a file already in
+        // it, so the files themselves are watched there as well: each
+        // source that exists and each theme file. A file replaced by a
+        // rename gets a new watch at the rewatch after its event.
+        if cfg!(target_os = "macos") {
+            dirs.extend(self.sources.files().into_iter().filter(|f| f.is_file()));
+            dirs.extend(self.sources.theme_files());
         }
         dirs
     }

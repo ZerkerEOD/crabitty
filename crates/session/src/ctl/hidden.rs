@@ -155,9 +155,13 @@ mod tests {
             assert!(!t.local_modes.contains(LocalModes::ECHO));
             assert!(!t.local_modes.contains(LocalModes::ISIG));
         }
+        // `PENDIN` is the kernel's own state, not a mode the guard sets:
+        // BSD kernels (macOS) raise it when canonical mode comes back on,
+        // to retype input still pending, and clear it on the next read.
+        let after = tcgetattr(slave.as_fd()).unwrap().local_modes;
         assert_eq!(
-            tcgetattr(slave.as_fd()).unwrap().local_modes,
-            before.local_modes
+            after - LocalModes::PENDIN,
+            before.local_modes - LocalModes::PENDIN
         );
         // Restored on an unwinding panic too.
         let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -166,8 +170,8 @@ mod tests {
         }));
         assert!(r.is_err());
         assert_eq!(
-            tcgetattr(slave.as_fd()).unwrap().local_modes,
-            before.local_modes
+            tcgetattr(slave.as_fd()).unwrap().local_modes - LocalModes::PENDIN,
+            before.local_modes - LocalModes::PENDIN
         );
         // Not a terminal: nothing to hide.
         let f = std::fs::File::open("/dev/null").unwrap();

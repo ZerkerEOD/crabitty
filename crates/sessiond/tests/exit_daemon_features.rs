@@ -209,12 +209,30 @@ fn bash() -> Option<&'static str> {
         .find(|p| Path::new(p).is_file())
 }
 
+/// Whether `bash` is 4.4 or later, the oldest the shell integration
+/// installs itself in (it needs `PS0`). macOS ships bash 3.2.
+fn integrates(bash: &str) -> bool {
+    std::process::Command::new(bash)
+        .args([
+            "-c",
+            "(( BASH_VERSINFO[0] > 4 || (BASH_VERSINFO[0] == 4 && BASH_VERSINFO[1] >= 4) ))",
+        ])
+        .status()
+        .is_ok_and(|s| s.success())
+}
+
 #[test]
 fn a_real_integrated_shell_reports_its_jobs_to_clients() {
     const NAME: &str = "exit_daemon_features (jobs from a real integrated shell)";
     let Some(bash) = bash() else {
         return support::skip(NAME, "no bash");
     };
+    if !integrates(bash) {
+        return support::skip(
+            NAME,
+            "bash is older than 4.4, which the shell integration needs",
+        );
+    }
     let root = private_root().expect("root");
     let home = root.join("home");
     std::fs::create_dir_all(&home).unwrap();

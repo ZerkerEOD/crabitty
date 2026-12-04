@@ -337,9 +337,31 @@ fn hostile_peers_do_not_block_accept() {
     bad_preamble.write_all(&p).unwrap();
     drop(raw()); // connects and closes at once
     let mut good = never(&rt.endpoint).expect("good client");
+    // The client that closed at once: on Linux it is handed out and reads
+    // the end at once; on macOS the system no longer tells who it was
+    // (`LOCAL_PEERPID` answers `ENOTCONN` once the peer is gone), so the
+    // listener closes it unread and goes on with the next one.
+    let gone_is_handed_out = cfg!(target_os = "linux");
+    let count = if gone_is_handed_out { 5 } else { 4 };
 
+    // Accepted on a thread, so that a listener that stops handing out
+    // connections fails the test instead of hanging it.
     let t = Instant::now();
-    let mut accepted: Vec<Box<dyn Transport>> = (0..5).map(|_| l.accept().unwrap()).collect();
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        for _ in 0..count {
+            if tx.send(l.accept()).is_err() {
+                return;
+            }
+        }
+    });
+    let mut accepted: Vec<Box<dyn Transport>> = Vec::new();
+    for n in 0..count {
+        match rx.recv_timeout(Duration::from_secs(10)) {
+            Ok(t) => accepted.push(t.unwrap()),
+            Err(_) => panic!("only {n} of the {count} connections were accepted"),
+        }
+    }
     assert!(t.elapsed() < Duration::from_secs(2), "{:?}", t.elapsed());
 
     let mut first = [0u8; 8];
@@ -355,11 +377,13 @@ fn hostile_peers_do_not_block_accept() {
         None,
         "the daemon's reader closes it"
     );
-    let mut none = [0u8; 1];
-    assert_eq!(accepted[3].read(&mut none).unwrap(), 0);
+    if gone_is_handed_out {
+        let mut none = [0u8; 1];
+        assert_eq!(accepted[3].read(&mut none).unwrap(), 0);
+    }
     good.write_all(b"ok").unwrap();
     let mut ok = [0u8; 2];
-    accepted[4].read_exact(&mut ok).unwrap();
+    accepted[count - 1].read_exact(&mut ok).unwrap();
     assert_eq!(&ok, b"ok");
     drop((garbage, staller, bad_preamble));
 }
@@ -511,8 +535,11 @@ fn the_override_variable_names_a_private_endpoint() {
     .unwrap();
     assert_eq!(e, rt.endpoint);
     let server = serve(Listener::bind(&e).unwrap(), 1);
-    never(&e).expect("connect");
+    // Kept open until it is accepted: a client that is gone before that
+    // is never handed out on macOS (its credentials cannot be read).
+    let client = never(&e).expect("connect");
     server.join().unwrap();
+    drop(client);
     // Its directory is checked when the variable is read.
     std::fs::set_permissions(rt.endpoint_dir(), std::fs::Permissions::from_mode(0o750)).unwrap();
     let path = rt.endpoint.path.clone();

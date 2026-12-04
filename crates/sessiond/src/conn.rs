@@ -4196,6 +4196,9 @@ mod tests {
         assert_eq!(slots.used(), 1);
         // The second is refused at once with a reason.
         let (a, mut b) = UnixStream::pair().unwrap();
+        // Set before the refusal closes the other end: macOS refuses a
+        // socket option with `EINVAL` once the peer has closed.
+        b.set_read_timeout(Some(T)).unwrap();
         let (tx, _rx) = mpsc::channel();
         let mut cfg = ConnConfig::new(server(), Arc::new(tx), Connections::default());
         cfg.pending = Some(slots.clone());
@@ -4211,7 +4214,6 @@ mod tests {
             .is_err()
         );
         let mut buf = Vec::new();
-        b.set_read_timeout(Some(T)).unwrap();
         b.read_to_end(&mut buf).unwrap();
         let mut d = Decoder::new(Limits::default());
         d.push(&buf).unwrap();
@@ -4390,8 +4392,11 @@ mod tests {
             Some(Message::Control(ControlMsg::Pong { nonce: 1 }))
         ));
         // The client: `Detach`, then gone, in one go.
+        // Closed, not shut down: after `shutdown` alone a write to the
+        // other end still succeeds on macOS, while a closed client is gone
+        // on every system.
         c.control(ControlMsg::Detach);
-        c.s.shutdown(Shutdown::Both).unwrap();
+        drop(c);
         // The daemon writes to it before reading: the write fails.
         assert!(h.send(Message::Control(ControlMsg::Done)));
         assert!(
@@ -5594,6 +5599,36 @@ mod tests {
             mode: SubscribeMode::Auto,
             resume: None,
         });
+        // The subscription's first screen is read before the history is
+        // asked for: on macOS a Unix socket holds 8 KiB, less than that
+        // screen, so a client that read nothing would hold the scheduler
+        // in its write before any page is made (seen: 8192 bytes unread,
+        // one snapshot, no page). Linux's buffer takes the screen whole.
+        let mut raw = Vec::new();
+        let mut buf = [0u8; 65536];
+        let end = Instant::now() + T;
+        'screen: loop {
+            let left = end.saturating_duration_since(Instant::now());
+            assert!(!left.is_zero(), "the first screen did not arrive");
+            c.s.set_read_timeout(Some(left)).unwrap();
+            match c.s.read(&mut buf) {
+                Ok(0) => panic!("end of file"),
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => continue,
+                Err(e) => panic!("{e}"),
+                Ok(n) => raw.extend_from_slice(&buf[..n]),
+            }
+            while raw.len() >= 8 {
+                let h = FrameHeader::parse(raw[..8].try_into().unwrap()).unwrap();
+                let len = h.len as usize;
+                if raw.len() < 8 + len {
+                    break;
+                }
+                raw.drain(..8 + len);
+                if h.lane == Lane::Stream && h.flags & crabitty_session_proto::FLAG_MORE == 0 {
+                    break 'screen;
+                }
+            }
+        }
         let epoch = pane.history_page(u64::MAX, 0).geometry_epoch;
         const PAGES: usize = 8;
         for _ in 0..PAGES {
@@ -5608,14 +5643,18 @@ mod tests {
         // bulk lane. The client reads nothing until then, so at most the
         // socket buffer and one write batch of them can be out before the
         // scheduler takes `Done`: it has to overtake the rest.
-        assert!(wait_for(|| r.h.stats().stream.pages > 0));
+        assert!(
+            wait_for(|| r.h.stats().stream.pages > 0),
+            "no history page was made; {} bytes wait unread at the client; stats {:?}; log {:?}",
+            rustix::io::ioctl_fionread(&c.s).unwrap_or(u64::MAX),
+            r.h.stats(),
+            lock(&r.logs)
+        );
         r.h.send(Message::Control(ControlMsg::Done));
         // Read raw frames until every page and `Done` are in (the deadline
         // only bounds a hang): no bulk fragment over 16 KiB, no stream
         // fragment over 64 KiB, and the control `Done` is not stuck behind
         // the bulk pages.
-        let mut raw = Vec::new();
-        let mut buf = [0u8; 65536];
         let mut frames: Vec<(Lane, usize, u8)> = Vec::new();
         let end = Instant::now() + T;
         let mut bulk_last = 0usize;

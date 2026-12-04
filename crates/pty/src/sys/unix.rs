@@ -934,11 +934,15 @@ mod tests {
     }
 
     /// A descriptor without close-on-exec does not reach the program: the
-    /// child marks every descriptor above 2 (`cloexec_from`). Listed from
-    /// inside the child through `/dev/fd`, which Linux and macOS both
-    /// have; `ls` adds the folder it reads as descriptor 3.
+    /// child marks every descriptor above 2 (`cloexec_from`). Asked from
+    /// inside the child by the shell itself, one number at a time with
+    /// `test -e /dev/fd/N` (a `stat`, no descriptor of its own), which Linux
+    /// and macOS both answer. Not `ls /dev/fd/`: `ls` opens descriptors of
+    /// its own while it lists, one on Linux and two on macOS, which listed
+    /// `0 1 2 3 4` there for a program that got only `0 1 2`.
     #[test]
     fn a_descriptor_without_close_on_exec_does_not_reach_the_program() {
+        use std::os::fd::AsRawFd as _;
         let _serial = lock(&FD_FLAGS);
         // `pipe` without flags: neither end is close-on-exec.
         let (read, write) = rustix::pipe::pipe().unwrap();
@@ -946,13 +950,16 @@ mod tests {
             let flags = rustix::io::fcntl_getfd(fd).unwrap();
             assert!(!flags.contains(rustix::io::FdFlags::CLOEXEC));
         }
-        let listing = run_to_end(&options("ls", &["/dev/fd/"]));
-        let mut fds: Vec<u32> = listing
+        let highest = read.as_raw_fd().max(write.as_raw_fd()) + 8;
+        let script = format!(
+            "i=0; while [ $i -le {highest} ]; do [ -e /dev/fd/$i ] && printf '%s ' $i; i=$((i+1)); done; echo"
+        );
+        let listing = run_to_end(&options("sh", &["-c", &script]));
+        let fds: Vec<u32> = listing
             .split_whitespace()
             .map(|n| n.parse().unwrap())
             .collect();
-        fds.sort_unstable();
-        assert_eq!(fds, vec![0, 1, 2, 3], "{listing}");
+        assert_eq!(fds, vec![0, 1, 2], "{listing}");
         drop((read, write));
     }
 

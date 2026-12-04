@@ -3,8 +3,8 @@
 //! hold up the program in the pane, and the exit statuses a program that
 //! drives sessions sees before any frame.
 //!
-//! Linux only (the daemon guard of the harness).
-#![cfg(target_os = "linux")]
+//! Unix only, as the other end-to-end tests.
+#![cfg(unix)]
 
 #[macro_use]
 mod support;

@@ -616,6 +616,10 @@ fn the_seventeenth_call_answers_limit() {
         }
         shell(&td, &c, *q);
         let _ = run_when_ready(&td, &c, *q, "sleep 100", 600_000, 0);
+        // The shell reports the start at once: a run still waiting for it
+        // would end after the start wait (five seconds), which a slow
+        // machine reaches before the seventeenth call, and free a place.
+        out(&td, *q, &format!("sleep 100\r\n{C}"));
     }
     std::thread::sleep(Duration::from_millis(1100));
     // Eight waits: sixteen calls wait now.

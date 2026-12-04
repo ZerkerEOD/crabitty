@@ -1176,6 +1176,15 @@ mod tests {
     }
 
     /// The process exists, running or not yet reaped.
+    /// Whether a quiesced pane gives its terminal's descriptors (live
+    /// upgrade, Linux only; elsewhere a quiesce is a pause and no more).
+    const HANDS_OVER: bool = cfg!(target_os = "linux");
+
+    /// Whether a program whose last output is still unread in its terminal
+    /// can finish ending (Linux); macOS keeps it in the exit until the
+    /// output is read (seen as `ps` state `E`).
+    const ENDS_WITH_OUTPUT_UNREAD: bool = cfg!(target_os = "linux");
+
     fn exists(pid: u32) -> bool {
         child_state(pid).is_some()
     }
@@ -1240,7 +1249,11 @@ mod tests {
             );
             if at > 4 && at < expect.len() {
                 mid_flood += 1;
-                assert!(quiet.fds.is_some(), "a running program has descriptors");
+                assert_eq!(
+                    quiet.fds.is_some(),
+                    HANDS_OVER,
+                    "a running program has descriptors where panes are handed over"
+                );
             }
             drop(quiet);
             pane.handover_resume().expect("resume");
@@ -1299,7 +1312,7 @@ mod tests {
         let pane = home.spawn("sleep 30");
         let pid = pane.process_id().expect("pid");
         let quiet = pane.handover_quiesce().expect("quiesce");
-        assert!(quiet.fds.is_some());
+        assert_eq!(quiet.fds.is_some(), HANDS_OVER);
         assert!(quiet.exit.is_none());
         drop(quiet);
         pane.terminate();
@@ -1314,26 +1327,46 @@ mod tests {
     #[test]
     fn the_last_output_of_a_program_that_ended_is_read_before_the_pane_is_quiet() {
         let home = Home::new();
-        let pane = home.spawn("sleep 0.3; printf '%03000d' 7; exit 3");
+        // Less than the terminal holds unread: macOS takes 1024 bytes from
+        // a program nobody reads (Linux several times that).
+        let pane = home.spawn("sleep 0.3; printf '%0900d' 7; exit 3");
         let tape = Tape::on(&pane);
         let pid = pane.process_id().expect("pid");
         // Paused before the program writes: its output waits in the PTY
-        // while it ends and is reaped.
+        // while it ends. Linux reaps it then. macOS does not let it finish
+        // ending while its last output is unread: it stays in the exit
+        // (`ps` state `E`) until the terminal is read, so there the pane
+        // is resumed first and the program ends once its output is in.
         drop(pane.handover_quiesce().expect("quiesce"));
-        until("the program to end", || !exists(pid));
-        assert_eq!(tape.len(), 0);
-        pane.handover_resume().expect("resume");
-        // At once, before the reader can have read anything: given away
-        // as exited, the pane must hold everything the program wrote.
+        if ENDS_WITH_OUTPUT_UNREAD {
+            until("the program to end", || !exists(pid));
+            assert_eq!(tape.len(), 0);
+            pane.handover_resume().expect("resume");
+        } else {
+            std::thread::sleep(Duration::from_millis(600));
+            assert_eq!(tape.len(), 0, "a byte was read from a quiesced pane");
+            pane.handover_resume().expect("resume");
+            until("the program to end", || !exists(pid));
+            // It ended while the pane ran: its exit is reported then.
+            until("the exit", || saw_exit(&pane));
+        }
+        // Given away as exited, the pane must hold everything the program
+        // wrote (on Linux at once, before the reader can have read
+        // anything).
         let quiet = pane.handover_quiesce().expect("quiesce again");
         assert!(quiet.fds.is_none());
         assert_eq!(quiet.exit.and_then(|e| e.code), Some(3));
-        assert_eq!(tape.len(), 3000, "output was left behind in the PTY");
+        assert_eq!(tape.len(), 900, "output was left behind in the PTY");
         assert!(lock(&tape.bytes).ends_with(b"0007"));
-        assert!(!saw_exit(&pane), "an exit was reported for a quiesced pane");
-        drop(quiet);
-        pane.handover_resume().expect("resume");
-        until("the exit", || saw_exit(&pane));
+        if ENDS_WITH_OUTPUT_UNREAD {
+            assert!(!saw_exit(&pane), "an exit was reported for a quiesced pane");
+            drop(quiet);
+            pane.handover_resume().expect("resume");
+            until("the exit", || saw_exit(&pane));
+        } else {
+            drop(quiet);
+            pane.handover_resume().expect("resume");
+        }
     }
 
     #[test]
@@ -1398,6 +1431,9 @@ mod tests {
         pane.terminate();
     }
 
+    // Release gives the terminal to the next owner: live upgrade, Linux's
+    // alone.
+    #[cfg(target_os = "linux")]
     #[test]
     fn a_released_pane_never_signals_its_program_and_still_reaps_it() {
         let home = Home::new();
