@@ -926,6 +926,7 @@ dependencies = [
  "crabitty-pty",
  "crabitty-session-transport",
  "getrandom 0.2.17",
+ "libc",
  "rustix",
  "semver",
  "serde_json",

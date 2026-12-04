@@ -610,7 +610,20 @@ fn fake_gui_role() {
         root: PathBuf::from(dir),
     };
     let h = start(&f, &[], Arc::new(MemoryAudit::default()));
-    std::fs::write(f.path("plugin.pid"), h.pid().to_string()).unwrap();
+    // macOS: the boxed plugin signals its own group and then the watcher
+    // itself, before the main test kills this process.
+    let watcher = watcher_pid(&h);
+    let (group, direct) = if watcher > 0 {
+        (
+            act(&h, "probe", "signal-group:"),
+            act(&h, "probe", &format!("signal-pid:{watcher}")),
+        )
+    } else {
+        (String::new(), String::new())
+    };
+    let report = format!("{}\n{watcher}\n{group}\n{direct}\n", h.pid());
+    std::fs::write(f.path("plugin.pid.part"), report).unwrap();
+    std::fs::rename(f.path("plugin.pid.part"), f.path("plugin.pid")).unwrap();
     std::thread::sleep(Duration::from_secs(60));
     std::mem::forget(f);
     drop(h);
@@ -633,12 +646,9 @@ fn no_orphan_when_the_gui_dies() {
         .unwrap();
     let pid_file = f.path("plugin.pid");
     let t = Instant::now();
-    let pid: i32 = loop {
-        if let Some(p) = std::fs::read_to_string(&pid_file)
-            .ok()
-            .and_then(|s| s.trim().parse().ok())
-        {
-            break p;
+    let report = loop {
+        if let Ok(s) = std::fs::read_to_string(&pid_file) {
+            break s;
         }
         assert!(
             t.elapsed() < Duration::from_secs(20),
@@ -646,7 +656,23 @@ fn no_orphan_when_the_gui_dies() {
         );
         std::thread::sleep(Duration::from_millis(20));
     };
+    let lines: Vec<&str> = report.lines().collect();
+    let pid: i32 = lines[0].parse().unwrap();
+    let watcher: i32 = lines[1].parse().unwrap();
     assert!(process_alive(pid));
+    if cfg!(target_os = "macos") {
+        // The plugin's signals to its own group and to the watcher's id did
+        // not reach the watcher (it has a session of its own and the
+        // sandbox allows signals to the plugin itself only).
+        println!("OBSERVED group signals from the box: {}", lines[2]);
+        assert!(lines[2].starts_with("ok:"), "{}", lines[2]);
+        assert_eq!(
+            lines[3], "err:PermissionDenied err:PermissionDenied",
+            "the plugin signalled its watcher"
+        );
+        assert!(watcher > 0);
+        assert!(process_alive(watcher), "the watcher {watcher} is gone");
+    }
     // SIGKILL: no destructor, no shutdown message; only the kernel's
     // parent-death signal (Linux) or the launcher's watcher (macOS) can
     // end the plugin.
@@ -657,6 +683,70 @@ fn no_orphan_when_the_gui_dies() {
         std::thread::sleep(Duration::from_millis(20));
     }
     assert!(!process_alive(pid), "plugin {pid} outlived its GUI");
+}
+
+/// macOS: the parent watcher's process id from the launcher's report; 0
+/// elsewhere or when there is none.
+fn watcher_pid(h: &ServiceHandle) -> i32 {
+    let line = landlock_line(h);
+    line.split("parent watcher ")
+        .nth(1)
+        .and_then(|r| r.split(|c: char| !c.is_ascii_digit()).next())
+        .and_then(|n| n.parse().ok())
+        .unwrap_or(0)
+}
+
+/// A descriptor the launcher inherits at a number above its open-file
+/// limit of 256 reaches neither the plugin nor (macOS) the watcher: one end
+/// of a socket pair is held at 300 when the launcher starts, this test
+/// drops its own copy, and the other end then reads the end of the stream
+/// while the plugin still runs.
+#[test]
+fn a_descriptor_held_above_256_reaches_neither_plugin_nor_watcher() {
+    use std::io::Read as _;
+    use std::os::fd::AsRawFd as _;
+    use std::os::unix::process::CommandExt as _;
+    let f = Fixture::new("held300");
+    let plan = f.plan("svc");
+    let (host, plugin) = std::os::unix::net::UnixStream::pair().unwrap();
+    let (mut far, held) = std::os::unix::net::UnixStream::pair().unwrap();
+    let held_fd = held.as_raw_fd();
+    let mut cmd = std::process::Command::new(&plan.launcher);
+    cmd.args(crabitty_plugin_host::service_unix::launcher_args(&plan))
+        .env_clear()
+        .stdin(std::process::Stdio::from(std::os::fd::OwnedFd::from(
+            plugin,
+        )))
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+    #[allow(unsafe_code)]
+    // SAFETY: between `fork` and `exec` the closure only calls `dup2`, an
+    // async-signal-safe system call on two integers; it allocates nothing.
+    // The copy at 300 has no close-on-exec flag, as a careless parent's
+    // descriptor would not.
+    unsafe {
+        cmd.pre_exec(move || {
+            if libc::dup2(held_fd, 300) == 300 {
+                Ok(())
+            } else {
+                Err(std::io::Error::last_os_error())
+            }
+        });
+    }
+    let mut child = cmd.spawn().unwrap();
+    drop(held);
+    far.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+    let mut b = [0u8; 1];
+    let got = far.read(&mut b);
+    let running = child.try_wait().unwrap().is_none();
+    let _ = child.kill();
+    let _ = child.wait();
+    drop(host);
+    assert!(
+        matches!(got, Ok(0)),
+        "someone still holds the descriptor: {got:?}"
+    );
+    assert!(running, "the plugin had ended");
 }
 
 /// The temporary folder as the system resolves it (the broker and the

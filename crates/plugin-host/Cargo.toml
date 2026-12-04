@@ -77,6 +77,9 @@ windows-sys = { workspace = true, features = [
 ] }
 
 [dev-dependencies]
+# The descriptor test of the launcher places a descriptor at a high number
+# between fork and exec (`dup2`). Already in the graph.
+libc = "0.2.191"
 # The Windows service tests run the test service from their own executable
 # (Windows CI builds no workspace binaries before testing).
 crabitty-plugin-rpc = { version = "0.0.0", path = "../plugin-rpc", features = ["test-service"] }

@@ -103,6 +103,47 @@ fn probe(what: &str, arg: &str) -> String {
                 kind(&std::io::Error::last_os_error())
             }
         }
+        // Signals its own process group, by `kill(0, …)` and `killpg`, with
+        // SIGTERM ignored in itself: whatever else is in its group (the
+        // macOS parent watcher, if it were) would get it.
+        #[cfg(unix)]
+        "signal-group" => {
+            // SAFETY: integers only; ignoring SIGTERM in this process.
+            unsafe { libc::signal(libc::SIGTERM, libc::SIG_IGN) };
+            // SAFETY: integers only.
+            let zero = unsafe { libc::kill(0, libc::SIGTERM) };
+            let zero = if zero == 0 {
+                "sent".to_owned()
+            } else {
+                kind(&std::io::Error::last_os_error())
+            };
+            // SAFETY: integers only.
+            let group = unsafe { libc::killpg(libc::getpgrp(), libc::SIGTERM) };
+            let group = if group == 0 {
+                "sent".to_owned()
+            } else {
+                kind(&std::io::Error::last_os_error())
+            };
+            format!("ok:kill0 {zero} killpg {group}")
+        }
+        // Signals the process `arg` with SIGTERM, then SIGKILL.
+        #[cfg(unix)]
+        "signal-pid" => {
+            let Ok(pid) = arg.parse::<i32>() else {
+                return "err:bad process id".into();
+            };
+            let mut out = Vec::new();
+            for sig in [libc::SIGTERM, libc::SIGKILL] {
+                // SAFETY: integers only.
+                let r = unsafe { libc::kill(pid, sig) };
+                out.push(if r == 0 {
+                    "sent".to_owned()
+                } else {
+                    kind(&std::io::Error::last_os_error())
+                });
+            }
+            out.join(" ")
+        }
         // Learns which other processes run: Linux through `/proc`, macOS
         // through the kernel's process list.
         #[cfg(target_os = "linux")]
