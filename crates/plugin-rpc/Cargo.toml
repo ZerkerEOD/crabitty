@@ -24,9 +24,9 @@ doc = false
 # rustix (already in the graph through the pty and ipc crates; MIT OR
 # Apache-2.0 OR Apache-2.0 WITH LLVM-exception): safe `sendmsg`/`recvmsg`
 # with `SCM_RIGHTS` for passing descriptors beside frames, and `fstat` to
-# check the adopted channel.
+# check the adopted channel; `pipe` for the descriptor tests.
 [target.'cfg(unix)'.dependencies]
-rustix = { workspace = true, features = ["fs", "net", "std"] }
+rustix = { workspace = true, features = ["fs", "net", "pipe", "std"] }
 
 [dependencies]
 # Test service only (the environment variable prefix, the API version).

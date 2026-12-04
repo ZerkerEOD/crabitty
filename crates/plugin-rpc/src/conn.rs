@@ -5,6 +5,18 @@
 //!   data sent with the bytes of the frame flagged `HANDLE`; the receiver
 //!   queues descriptors in arrival order and gives one to each `HANDLE`
 //!   frame, so where the kernel splits the stream does not matter.
+//!   Linux sends with `MSG_NOSIGNAL` and receives with `MSG_CMSG_CLOEXEC`.
+//!   Apple systems have neither flag: the socket is marked `SO_NOSIGPIPE`
+//!   when the channel is made (a write to a closed peer fails with `EPIPE`
+//!   instead of raising `SIGPIPE`), and a received descriptor is marked
+//!   close-on-exec right after `recvmsg`. Between the two a program
+//!   another thread of the receiver starts could inherit it. The host never
+//!   accepts descriptors at all ([`ConnReader::refuse_descriptors`]): on
+//!   Linux the kernel discards them unseen; macOS installs a passed
+//!   descriptor even when the reader offers no room for it (and does not
+//!   report the cut), so there they are received and closed at once, with
+//!   the same instant of exposure. The plugin that receives descriptors
+//!   cannot start a program in its box.
 //! - **Windows**: two anonymous pipes, one per direction (a synchronous
 //!   duplex handle serialises a blocked read with every write, so one
 //!   handle could not carry pings while a read waits). Handles are
@@ -88,6 +100,7 @@ pub struct ConnReader {
     decoder: FrameDecoder,
     handles: VecDeque<OsHandle>,
     buf: Vec<u8>,
+    refuse: bool,
 }
 
 impl fmt::Debug for ConnReader {
@@ -110,6 +123,10 @@ impl fmt::Debug for ConnWriter {
 /// Both halves of a Unix socket channel.
 #[cfg(unix)]
 pub fn from_socket(socket: std::os::unix::net::UnixStream) -> io::Result<(ConnReader, ConnWriter)> {
+    // No `MSG_NOSIGNAL` on Apple systems: the socket itself is told not to
+    // raise `SIGPIPE` (the clone below shares the same open socket).
+    #[cfg(target_vendor = "apple")]
+    rustix::net::sockopt::set_socket_nosigpipe(&socket, true)?;
     let w = socket.try_clone()?;
     Ok((
         ConnReader::new(ReadSide::Socket(socket)),
@@ -139,7 +156,18 @@ impl ConnReader {
             decoder: FrameDecoder::new(),
             handles: VecDeque::new(),
             buf: vec![0; 64 * 1024],
+            refuse: false,
         }
+    }
+
+    /// From now on no descriptor is accepted: a read that brings one fails
+    /// and the descriptor is not kept. On Linux the reads offer the kernel
+    /// no room for ancillary data, so it discards a passed descriptor
+    /// before it becomes one of this process's; on macOS, which installs
+    /// it anyway, it is received and closed at once. The host calls this on
+    /// every plugin's channel (plugins never pass descriptors to the host).
+    pub fn refuse_descriptors(&mut self) {
+        self.refuse = true;
     }
 
     /// Bounds how long [`Self::recv`] waits for bytes (socket channels;
@@ -200,6 +228,11 @@ impl ConnReader {
         let n = match &mut self.inner {
             #[cfg(unix)]
             ReadSide::Socket(s) => {
+                if self.refuse {
+                    let n = unix::recv_refusing(s, &mut self.buf)?;
+                    self.decoder.push(&self.buf[..n]);
+                    return Ok(n);
+                }
                 let (n, fds) = unix::recv(s, &mut self.buf)?;
                 for fd in fds {
                     if self.handles.len() >= MAX_QUEUED_HANDLES {
@@ -294,7 +327,7 @@ impl ConnWriter {
     }
 }
 
-#[cfg(all(unix, not(target_vendor = "apple")))]
+#[cfg(unix)]
 mod unix {
     use std::io::{self, IoSlice, IoSliceMut};
     use std::mem::MaybeUninit;
@@ -306,6 +339,20 @@ mod unix {
         SendAncillaryMessage, SendFlags,
     };
 
+    /// Linux: no `SIGPIPE` for this send. Apple systems: the socket was
+    /// marked `SO_NOSIGPIPE` by `from_socket`.
+    #[cfg(not(target_vendor = "apple"))]
+    const SEND: SendFlags = SendFlags::NOSIGNAL;
+    #[cfg(target_vendor = "apple")]
+    const SEND: SendFlags = SendFlags::empty();
+
+    /// Linux: received descriptors are close-on-exec atomically. Apple
+    /// systems: marked by [`recv`] right after the call.
+    #[cfg(not(target_vendor = "apple"))]
+    const RECV: RecvFlags = RecvFlags::CMSG_CLOEXEC;
+    #[cfg(target_vendor = "apple")]
+    const RECV: RecvFlags = RecvFlags::empty();
+
     /// Sends the first bytes of `bytes` with `fd`; returns how many went.
     pub(super) fn send(s: &UnixStream, bytes: &[u8], fd: BorrowedFd<'_>) -> io::Result<usize> {
         let mut space = [MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(1))];
@@ -315,7 +362,7 @@ mod unix {
             return Err(io::Error::other("ancillary buffer too small"));
         }
         loop {
-            match rustix::net::sendmsg(s, &[IoSlice::new(bytes)], &mut cmsg, SendFlags::NOSIGNAL) {
+            match rustix::net::sendmsg(s, &[IoSlice::new(bytes)], &mut cmsg, SEND) {
                 Ok(n) => return Ok(n),
                 Err(rustix::io::Errno::INTR) => continue,
                 Err(e) => return Err(e.into()),
@@ -328,12 +375,7 @@ mod unix {
         let mut space = [MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(4))];
         let mut cmsg = RecvAncillaryBuffer::new(&mut space);
         let msg = loop {
-            match rustix::net::recvmsg(
-                s,
-                &mut [IoSliceMut::new(buf)],
-                &mut cmsg,
-                RecvFlags::CMSG_CLOEXEC,
-            ) {
+            match rustix::net::recvmsg(s, &mut [IoSliceMut::new(buf)], &mut cmsg, RECV) {
                 Ok(m) => break m,
                 Err(rustix::io::Errno::INTR) => continue,
                 Err(e) => return Err(e.into()),
@@ -345,6 +387,10 @@ mod unix {
                 fds.extend(it);
             }
         }
+        #[cfg(target_vendor = "apple")]
+        for fd in &fds {
+            rustix::io::fcntl_setfd(fd, rustix::io::FdFlags::CLOEXEC)?;
+        }
         if msg.flags.contains(rustix::net::ReturnFlags::CTRUNC) {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
@@ -353,32 +399,62 @@ mod unix {
         }
         Ok((msg.bytes, fds))
     }
-}
 
-/// Apple targets have neither `MSG_NOSIGNAL` nor `MSG_CMSG_CLOEXEC`, and no
-/// plugin runs as a separate program there yet: a socket connection reports
-/// "unsupported" rather than pass descriptors without those guarantees.
-#[cfg(target_vendor = "apple")]
-mod unix {
-    use std::io;
-    use std::os::fd::{BorrowedFd, OwnedFd};
-    use std::os::unix::net::UnixStream;
+    /// Receives bytes with no room for ancillary data: the kernel discards
+    /// any descriptor that came with them (it is never installed in this
+    /// process) and reports the cut, which is an error here.
+    #[cfg(not(target_vendor = "apple"))]
+    pub(super) fn recv_refusing(s: &UnixStream, buf: &mut [u8]) -> io::Result<usize> {
+        // Empty: a zero length (Linux discards what does not fit).
+        let mut none: [MaybeUninit<u8>; 0] = [];
+        let mut cmsg = RecvAncillaryBuffer::new(&mut none);
+        let msg = loop {
+            match rustix::net::recvmsg(s, &mut [IoSliceMut::new(buf)], &mut cmsg, RECV) {
+                Ok(m) => break m,
+                Err(rustix::io::Errno::INTR) => continue,
+                Err(e) => return Err(e.into()),
+            }
+        };
+        if msg.flags.contains(rustix::net::ReturnFlags::CTRUNC) {
+            return Err(refused());
+        }
+        Ok(msg.bytes)
+    }
 
-    fn unsupported() -> io::Error {
+    /// macOS installs a passed descriptor even into a reader that offers no
+    /// room for it, without reporting the cut (measured on macOS 15.8 in
+    /// the project's macOS workflow): the bytes are received with room for
+    /// as many descriptors as one message can carry (4 KiB of ancillary
+    /// data), and every one that came is closed at once.
+    #[cfg(target_vendor = "apple")]
+    pub(super) fn recv_refusing(s: &UnixStream, buf: &mut [u8]) -> io::Result<usize> {
+        let mut space = [MaybeUninit::<u8>::uninit(); 4096];
+        let mut cmsg = RecvAncillaryBuffer::new(&mut space);
+        let msg = loop {
+            match rustix::net::recvmsg(s, &mut [IoSliceMut::new(buf)], &mut cmsg, RECV) {
+                Ok(m) => break m,
+                Err(rustix::io::Errno::INTR) => continue,
+                Err(e) => return Err(e.into()),
+            }
+        };
+        let mut any = false;
+        for m in cmsg.drain() {
+            if let RecvAncillaryMessage::ScmRights(it) = m {
+                // Each `OwnedFd` closes as it is dropped.
+                any |= it.count() > 0;
+            }
+        }
+        if any || msg.flags.contains(rustix::net::ReturnFlags::CTRUNC) {
+            return Err(refused());
+        }
+        Ok(msg.bytes)
+    }
+
+    fn refused() -> io::Error {
         io::Error::new(
-            io::ErrorKind::Unsupported,
-            "no descriptor passing on this platform",
+            io::ErrorKind::InvalidData,
+            "the peer passed a descriptor on a channel that takes none",
         )
-    }
-
-    pub(super) fn send(s: &UnixStream, bytes: &[u8], fd: BorrowedFd<'_>) -> io::Result<usize> {
-        let _ = (s, bytes, fd);
-        Err(unsupported())
-    }
-
-    pub(super) fn recv(s: &UnixStream, buf: &mut [u8]) -> io::Result<(usize, Vec<OwnedFd>)> {
-        let _ = (s, buf);
-        Err(unsupported())
     }
 }
 
@@ -386,7 +462,7 @@ mod unix {
 mod tests {
     use super::*;
 
-    #[cfg(all(unix, not(target_vendor = "apple")))]
+    #[cfg(unix)]
     #[test]
     fn descriptors_follow_their_frames() {
         use std::io::Seek;
@@ -424,7 +500,7 @@ mod tests {
         assert!(matches!(rb.recv(), Err(ConnError::Closed)));
     }
 
-    #[cfg(all(unix, not(target_vendor = "apple")))]
+    #[cfg(unix)]
     fn tempfile_in_target() -> std::fs::File {
         let dir = std::env::temp_dir().join(format!("rpc-conn-test-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
@@ -438,6 +514,121 @@ mod tests {
             .unwrap();
         let _ = std::fs::remove_dir_all(&dir);
         f
+    }
+
+    /// A descriptor arrives close-on-exec on every Unix (Linux with
+    /// `MSG_CMSG_CLOEXEC`, Apple systems by a `fcntl` right after).
+    #[cfg(unix)]
+    #[test]
+    fn received_descriptors_are_close_on_exec() {
+        use std::os::fd::AsFd;
+        let (a, b) = std::os::unix::net::UnixStream::pair().unwrap();
+        let (_ra, mut wa) = from_socket(a).unwrap();
+        let (mut rb, _wb) = from_socket(b).unwrap();
+        let f = tempfile_in_target();
+        let with = Frame {
+            channel: 1,
+            flags: flags::END | flags::HANDLE,
+            payload: vec![3; 4],
+        };
+        wa.send_with_fd(&with, f.as_fd()).unwrap();
+        let got = rb.recv().unwrap().handle.unwrap();
+        let fl = rustix::io::fcntl_getfd(&got).unwrap();
+        assert!(fl.contains(rustix::io::FdFlags::CLOEXEC));
+    }
+
+    /// A reader that refuses descriptors never holds one: the kernel
+    /// discards it. Shown with the write end of a pipe: once the sender
+    /// drops its own copy, the read end sees the end of the stream, which
+    /// it would not if a copy had been installed in this process.
+    #[cfg(unix)]
+    #[test]
+    fn a_refusing_reader_never_holds_a_passed_descriptor() {
+        use std::os::fd::AsFd;
+        let (a, b) = std::os::unix::net::UnixStream::pair().unwrap();
+        let (_ra, mut wa) = from_socket(a).unwrap();
+        let (mut rb, _wb) = from_socket(b).unwrap();
+        rb.refuse_descriptors();
+        let (r, w) = rustix::pipe::pipe().unwrap();
+        let with = Frame {
+            channel: 2,
+            flags: flags::END | flags::HANDLE,
+            payload: vec![4; 4],
+        };
+        wa.send_with_fd(&with, w.as_fd()).unwrap();
+        drop(w);
+        match rb.recv() {
+            Err(ConnError::Io(e)) => assert_eq!(e.kind(), io::ErrorKind::InvalidData, "{e}"),
+            other => panic!("{other:?}"),
+        }
+        rustix::io::ioctl_fionbio(&r, true).unwrap();
+        let mut byte = [0u8; 1];
+        assert_eq!(
+            rustix::io::read(&r, &mut byte),
+            Ok(0),
+            "a copy of the write end is still open somewhere"
+        );
+    }
+
+    /// A peer that attaches many descriptors to one message (120) leaves
+    /// none of them open in a
+    /// refusing reader: macOS installs every one it was sent, even beyond
+    /// the room the reader gave, so the room must hold them all.
+    #[cfg(unix)]
+    #[test]
+    fn a_refusing_reader_closes_every_descriptor_of_a_full_message() {
+        use rustix::net::{SendAncillaryBuffer, SendAncillaryMessage, SendFlags};
+        use std::mem::MaybeUninit;
+        use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
+        let (a, b) = std::os::unix::net::UnixStream::pair().unwrap();
+        let (mut rb, _wb) = from_socket(b).unwrap();
+        rb.refuse_descriptors();
+        let (r, w) = rustix::pipe::pipe().unwrap();
+        let copies: Vec<OwnedFd> = (0..120)
+            .map(|_| rustix::io::fcntl_dupfd_cloexec(&w, 0).unwrap())
+            .collect();
+        let borrowed: Vec<BorrowedFd<'_>> = copies.iter().map(AsFd::as_fd).collect();
+        let mut out = Vec::new();
+        Frame {
+            channel: 2,
+            flags: flags::END | flags::HANDLE,
+            payload: vec![5; 4],
+        }
+        .encode_into(&mut out)
+        .unwrap();
+        let mut space = vec![MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(120))];
+        let mut cmsg = SendAncillaryBuffer::new(&mut space);
+        assert!(cmsg.push(SendAncillaryMessage::ScmRights(&borrowed)));
+        let sent = rustix::net::sendmsg(
+            &a,
+            &[std::io::IoSlice::new(&out)],
+            &mut cmsg,
+            SendFlags::empty(),
+        )
+        .unwrap();
+        assert_eq!(sent, out.len());
+        drop(borrowed);
+        drop(copies);
+        drop(w);
+        assert!(matches!(rb.recv(), Err(ConnError::Io(_))));
+        rustix::io::ioctl_fionbio(&r, true).unwrap();
+        let mut byte = [0u8; 1];
+        assert_eq!(
+            rustix::io::read(&r, &mut byte),
+            Ok(0),
+            "a passed copy of the write end is still open in this process"
+        );
+    }
+
+    /// Apple systems have no `MSG_NOSIGNAL`: the channel's socket is marked
+    /// not to raise `SIGPIPE` instead.
+    #[cfg(target_vendor = "apple")]
+    #[test]
+    fn the_socket_raises_no_sigpipe() {
+        let (a, _b) = std::os::unix::net::UnixStream::pair().unwrap();
+        let probe = a.try_clone().unwrap();
+        let _halves = from_socket(a).unwrap();
+        assert!(rustix::net::sockopt::socket_nosigpipe(&probe).unwrap());
     }
 
     #[test]
