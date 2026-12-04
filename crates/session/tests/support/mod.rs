@@ -89,6 +89,8 @@ pub struct Root {
     pub bin: PathBuf,
     pub socket: PathBuf,
     daemon: Option<Child>,
+    /// The Keychain may be asked (macOS; see [`Root::allow_keychain`]).
+    keychain: bool,
 }
 
 impl Root {
@@ -124,6 +126,7 @@ impl Root {
             bin: session_binary(),
             dir,
             daemon: None,
+            keychain: false,
         };
         root.write_fake_ssh();
         root
@@ -154,11 +157,18 @@ impl Root {
         }
     }
 
+    /// Lets the processes of this root ask the login keychain (macOS): only
+    /// for a test that runs where `<P>_TEST_KEYCHAIN=1` says the account's
+    /// keychain may be used (the macOS workflow's runner), never by default.
+    pub fn allow_keychain(&mut self) {
+        self.keychain = true;
+    }
+
     /// The whole environment of every process of this root.
     pub fn env(&self) -> Vec<(String, String)> {
         let d = |s: &str| self.dir.join(s).display().to_string();
         let p = crabitty_brand::ENV_PREFIX;
-        vec![
+        let mut env: Vec<(String, String)> = vec![
             ("HOME".into(), d("home")),
             ("XDG_CONFIG_HOME".into(), d("config")),
             ("XDG_STATE_HOME".into(), d("state")),
@@ -174,10 +184,13 @@ impl Root {
                 self.socket.display().to_string(),
             ),
             (format!("{p}_TEST_CHANNELS"), "1".into()),
-            // Never the person's own Keychain (macOS: it belongs to the
-            // login, whatever `HOME` says).
-            (crabitty_keychain::tool::no_keychain_variable(), "1".into()),
-        ]
+        ];
+        // Never the person's own Keychain (macOS: it belongs to the login,
+        // whatever `HOME` says), unless a test was allowed it.
+        if !self.keychain {
+            env.push((crabitty_keychain::tool::no_keychain_variable(), "1".into()));
+        }
+        env
     }
 
     /// `ssh` on the private `PATH`: checks the arguments of spec 7.2 and
@@ -944,25 +957,24 @@ pub fn setsid_words() -> Option<String> {
 }
 
 /// Whether the pane listed in `pos` (`ls --json --panes`) names its
-/// program as expected: `on_linux` there (the kernel names a script after
-/// the script); on macOS the name the process table gives its process
-/// (a `#!/bin/sh` script runs as `bash` there, since `/bin/sh` starts
-/// bash), never empty.
-pub fn program_is(pos: &serde_json::Value, on_linux: &str) -> bool {
-    #[cfg(target_os = "linux")]
-    {
-        pos["program"] == on_linux
+/// program as `name`, as Linux names it: a `#!` script after the script on
+/// both systems. One difference stays: macOS's `/bin/sh` is a small
+/// program that runs bash, so a shell started as `sh` is named as the
+/// process table names it there (`bash`), never empty.
+pub fn program_is(pos: &serde_json::Value, name: &str) -> bool {
+    if pos["program"] == name {
+        return true;
     }
-    #[cfg(not(target_os = "linux"))]
-    {
-        let _ = on_linux;
+    #[cfg(target_os = "macos")]
+    if name == "sh" {
         let Some(pid) = pos["pid"].as_u64().and_then(|p| u32::try_from(p).ok()) else {
             return false;
         };
-        let name = crabitty_pty::process::facts(pid)
+        let table = crabitty_pty::process::facts(pid)
             .ok()
             .flatten()
             .and_then(|f| f.name);
-        name.is_some_and(|n| !n.is_empty() && pos["program"] == n.as_str())
+        return table.is_some_and(|n| !n.is_empty() && pos["program"] == n.as_str());
     }
+    false
 }

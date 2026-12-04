@@ -218,14 +218,17 @@ pub(crate) mod proc_info {
     }
 
     /// macOS: the process table's name of the foreground group's leader
-    /// (`pbi_name`, at most 32 bytes, else `pbi_comm`, at most 15).
+    /// (`pbi_name`, at most 32 bytes, else `pbi_comm`, at most 15); for a
+    /// leader that runs a `#!` script the script's file name, as Linux
+    /// names it (macOS names it after its interpreter).
     #[cfg(target_os = "macos")]
     pub fn foreground_name(pid: u32) -> Option<String> {
         let f = facts(pid)?;
-        match f.tpgid {
-            Some(leader) if leader != pid => facts(leader)?.name,
-            _ => f.name,
-        }
+        let (leader, name) = match f.tpgid {
+            Some(leader) if leader != pid => (leader, facts(leader)?.name),
+            _ => (pid, f.name),
+        };
+        crabitty_pty::process::running_script(leader).or(name)
     }
 
     #[cfg(not(any(target_os = "linux", target_os = "macos")))]

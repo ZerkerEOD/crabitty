@@ -17,15 +17,32 @@
 
 use std::io;
 
+/// A field of an account's entry in the account database.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum AccountField {
+    /// `pw_name`.
+    Name,
+    /// `pw_shell`.
+    Shell,
+    /// `pw_dir`.
+    Home,
+}
+
 /// The login shell (`pw_shell`) of account `uid` as raw bytes;
 /// `Ok(None)` when the database has no such account or no shell.
+pub(crate) fn account_shell(uid: u32) -> io::Result<Option<Vec<u8>>> {
+    account_field(uid, AccountField::Shell)
+}
+
+/// A field of account `uid`'s entry as raw bytes; `Ok(None)` when the
+/// database has no such account or the field is not set.
 ///
 /// `getpwuid_r(3)` (POSIX): the strings the filled `struct passwd` points
 /// to are stored in the caller's buffer; `ERANGE` asks for a larger one.
-/// The buffer starts at 1 KiB and grows to at most 64 KiB. The shell is
+/// The buffer starts at 1 KiB and grows to at most 64 KiB. The field is
 /// read out of our own buffer by offset, so nothing outside it is read
 /// even if the library pointed elsewhere (then: `Ok(None)`).
-pub(crate) fn account_shell(uid: u32) -> io::Result<Option<Vec<u8>>> {
+pub(crate) fn account_field(uid: u32, field: AccountField) -> io::Result<Option<Vec<u8>>> {
     let mut size = 1024usize;
     loop {
         let mut buf: Vec<libc::c_char> = vec![0; size];
@@ -58,15 +75,16 @@ pub(crate) fn account_shell(uid: u32) -> io::Result<Option<Vec<u8>>> {
         // SAFETY: all-zero is a valid `struct passwd` (integers and raw
         // pointers), and on success the call filled it in place.
         let pwd = unsafe { pwd.assume_init() };
-        let shell = pwd.pw_shell;
-        if shell.is_null() {
+        let at = match field {
+            AccountField::Name => pwd.pw_name,
+            AccountField::Shell => pwd.pw_shell,
+            AccountField::Home => pwd.pw_dir,
+        };
+        if at.is_null() {
             return Ok(None);
         }
         let start = buf.as_ptr() as usize;
-        let Some(offset) = (shell as usize)
-            .checked_sub(start)
-            .filter(|o| *o < buf.len())
-        else {
+        let Some(offset) = (at as usize).checked_sub(start).filter(|o| *o < buf.len()) else {
             return Ok(None);
         };
         let bytes: Vec<u8> = buf[offset..]

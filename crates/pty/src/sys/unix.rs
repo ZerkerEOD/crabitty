@@ -448,6 +448,18 @@ pub(crate) fn spawn(options: &SpawnOptions) -> Result<crate::Pty, PtyError> {
             None => cmd.env_remove(key),
         };
     }
+    // The folder as it was asked for, in `PWD` (unless the command sets
+    // that itself): a shell keeps it as its logical folder when it names
+    // the folder it starts in, so `pwd` prints the path that was asked
+    // for, not the path with links resolved (on macOS `/tmp` is a link to
+    // `/private/tmp`), and a `PWD` inherited from whoever started this
+    // process never stands for another folder.
+    if let Some(cwd) = &command.cwd
+        && cwd.is_absolute()
+        && !command.env.iter().any(|(k, _)| k == "PWD")
+    {
+        cmd.env("PWD", cwd);
+    }
     cmd.stdin(Stdio::from(stdin))
         .stdout(Stdio::from(stdout))
         .stderr(Stdio::from(stderr));

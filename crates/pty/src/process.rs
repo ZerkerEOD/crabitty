@@ -156,6 +156,105 @@ pub fn parse_procargs2(buf: &[u8], max_args: usize) -> Option<Vec<&[u8]>> {
     Some(args)
 }
 
+/// The script a command line runs, when it looks like the kernel's own
+/// start of a `#!` script: the word after the interpreter (after one
+/// option word the `#!` line may add), and only when it is a path (holds a
+/// `/`, as the kernel passes the path the script was started by). A
+/// person's `sh x.sh` names a script without a folder and is not one.
+#[must_use]
+pub fn script_candidate<'a>(args: &[&'a [u8]]) -> Option<&'a [u8]> {
+    let mut rest = args.get(1..)?.iter();
+    let first = *rest.next()?;
+    let candidate = if first.starts_with(b"-") {
+        *rest.next()?
+    } else {
+        first
+    };
+    candidate.contains(&b'/').then_some(candidate)
+}
+
+/// Whether the first bytes of a file are a `#!` line that names its
+/// interpreter directly (not through `env`, after which Linux, too, names
+/// the program `env` started rather than the script).
+#[must_use]
+pub fn direct_interpreter(head: &[u8]) -> bool {
+    let Some(line) = head.strip_prefix(b"#!") else {
+        return false;
+    };
+    let line = line.split(|&b| b == b'\n').next().unwrap_or(line);
+    let Some(word) = line
+        .split(|b| b.is_ascii_whitespace())
+        .find(|w| !w.is_empty())
+    else {
+        return false;
+    };
+    let name = word.rsplit(|&b| b == b'/').next().unwrap_or(word);
+    !name.is_empty() && name != b"env"
+}
+
+/// The name Linux gives a process that runs a `#!` script (the script's
+/// file name), from its command line: `None` when it runs no script.
+/// macOS names such a process after its interpreter; this is what makes
+/// `program` the same on both. The script's first bytes are read through
+/// `head` (at most 256 of a regular file, never waiting).
+#[must_use]
+pub fn script_name(
+    args: &[&[u8]],
+    folder: Option<&std::path::Path>,
+    head: &dyn Fn(&std::path::Path) -> Option<Vec<u8>>,
+) -> Option<String> {
+    use std::os::unix::ffi::OsStrExt as _;
+    let candidate = script_candidate(args)?;
+    let path = std::path::Path::new(std::ffi::OsStr::from_bytes(candidate));
+    let path = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        folder?.join(path)
+    };
+    if !direct_interpreter(&head(&path)?) {
+        return None;
+    }
+    shown_name(until_nul(path.file_name()?.as_bytes()))
+}
+
+/// The first bytes (at most 256) of the regular file at `path`, opened
+/// without waiting (a FIFO or a device never blocks here) and checked to
+/// be a regular file before anything is read.
+#[must_use]
+pub fn file_head(path: &std::path::Path) -> Option<Vec<u8>> {
+    use std::io::Read as _;
+    use std::os::unix::fs::OpenOptionsExt as _;
+    let f = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags((rustix::fs::OFlags::NONBLOCK | rustix::fs::OFlags::NOCTTY).bits() as i32)
+        .open(path)
+        .ok()?;
+    if !f.metadata().ok()?.is_file() {
+        return None;
+    }
+    let mut head = Vec::with_capacity(256);
+    f.take(256).read_to_end(&mut head).ok()?;
+    Some(head)
+}
+
+/// [`script_name`] of process `pid` (macOS: its command line and current
+/// folder from the process table); `None` elsewhere or when it runs no
+/// script.
+#[must_use]
+pub fn running_script(pid: u32) -> Option<String> {
+    #[cfg(target_os = "macos")]
+    {
+        let raw = command_line(pid)?;
+        let args: Vec<&[u8]> = raw.iter().map(Vec::as_slice).collect();
+        script_name(&args, current_folder(pid).as_deref(), &file_head)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = pid;
+        None
+    }
+}
+
 /// A folder from a fixed C path buffer (`vip_path`, `MAXPATHLEN` bytes):
 /// the bytes up to the first NUL, when they make an absolute path; `None`
 /// for an empty or relative one.
@@ -328,6 +427,34 @@ pub fn account_shell(uid: u32) -> Option<OsString> {
         .and_then(|b| shell_from(&b))
 }
 
+/// The name of account `uid` in the system's account database
+/// (`getpwuid_r(3)`; on macOS Directory Services, which holds the
+/// accounts `/etc/passwd` does not): a plain name of at most 64 bytes
+/// (letters, digits, `.`, `_`, `-`, `$`), else `None`. Every Unix.
+#[must_use]
+pub fn account_name(uid: u32) -> Option<String> {
+    let bytes = crate::sys::facts::account_field(uid, crate::sys::facts::AccountField::Name)
+        .ok()
+        .flatten()?;
+    let plain = !bytes.is_empty()
+        && bytes.len() <= 64
+        && bytes
+            .iter()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-' | b'$'));
+    plain.then(|| String::from_utf8_lossy(&bytes).into_owned())
+}
+
+/// The home folder of account `uid` in the system's account database
+/// (`getpwuid_r(3)`): an absolute path without control characters, else
+/// `None`. Every Unix.
+#[must_use]
+pub fn account_home(uid: u32) -> Option<PathBuf> {
+    let bytes = crate::sys::facts::account_field(uid, crate::sys::facts::AccountField::Home)
+        .ok()
+        .flatten()?;
+    shell_from(&bytes).map(PathBuf::from)
+}
+
 #[cfg(not(target_os = "macos"))]
 fn unsupported() -> std::io::Error {
     std::io::Error::new(
@@ -455,6 +582,76 @@ mod tests {
     }
 
     #[test]
+    fn a_script_is_named_as_linux_names_it() {
+        let head = |want: &'static [u8]| {
+            move |p: &std::path::Path| {
+                (p == std::path::Path::new("/w/bin/probe") || p == std::path::Path::new("/w/probe"))
+                    .then(|| want.to_vec())
+            }
+        };
+        let sh = head(b"#!/bin/sh\nexec sleep 1\n");
+        // The kernel's start of a script: interpreter, then the path.
+        let args: [&[u8]; 3] = [b"/bin/sh", b"/w/bin/probe", b"x"];
+        assert_eq!(script_name(&args, None, &sh).as_deref(), Some("probe"));
+        // With the option word a `#!` line may add.
+        let args: [&[u8]; 3] = [b"/bin/bash", b"-e", b"/w/bin/probe"];
+        assert_eq!(script_name(&args, None, &sh).as_deref(), Some("probe"));
+        // A relative path, against the process's folder.
+        let args: [&[u8]; 2] = [b"sh", b"./probe"];
+        assert_eq!(
+            script_name(&args, Some(std::path::Path::new("/w")), &sh).as_deref(),
+            Some("probe")
+        );
+        assert_eq!(script_name(&args, None, &sh), None, "no folder known");
+        // `sh x` typed by a person, a program with plain arguments, a
+        // file that is no script, `#!/usr/bin/env`: the interpreter's name
+        // stands, as on Linux.
+        let args: [&[u8]; 2] = [b"sh", b"probe"];
+        assert_eq!(
+            script_name(&args, Some(std::path::Path::new("/w")), &sh),
+            None
+        );
+        let args: [&[u8]; 2] = [b"/bin/sleep", b"30"];
+        assert_eq!(script_name(&args, None, &sh), None);
+        let args: [&[u8]; 2] = [b"/bin/sh", b"/w/bin/probe"];
+        assert_eq!(script_name(&args, None, &head(b"\x7fELF")), None);
+        assert_eq!(
+            script_name(&args, None, &head(b"#!/usr/bin/env bash\n")),
+            None
+        );
+        assert_eq!(script_name(&args, None, &|_| None), None, "unreadable");
+        let alone: [&[u8]; 1] = [b"/bin/sh"];
+        assert_eq!(script_name(&alone, None, &sh), None);
+        assert!(direct_interpreter(b"#! /usr/bin/python3 -u\n"));
+        assert!(!direct_interpreter(b"#!\n"));
+        assert!(!direct_interpreter(b"# comment\n"));
+    }
+
+    #[test]
+    fn a_file_head_is_read_only_from_a_regular_file() {
+        let dir = std::env::temp_dir().join(format!("pty-head-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let f = dir.join("s");
+        std::fs::write(&f, vec![b'#'; 1000]).unwrap();
+        assert_eq!(file_head(&f).map(|h| h.len()), Some(256));
+        assert_eq!(file_head(&dir), None, "a folder");
+        assert_eq!(file_head(&dir.join("none")), None);
+        // A FIFO with no writer: opening it does not wait.
+        let fifo = dir.join("p");
+        let made = std::process::Command::new("mkfifo")
+            .arg("-m")
+            .arg("600")
+            .arg(&fifo)
+            .status()
+            .is_ok_and(|s| s.success());
+        if made {
+            assert_eq!(file_head(&fifo), None);
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn reported_counts_never_reach_past_the_buffer() {
         let buf = [5, 0, -3, 7, 9];
         assert_eq!(pids_from(&buf, 4), [5, 7]);
@@ -492,6 +689,12 @@ mod tests {
         // Far from every uid an account database hands out (macOS's
         // `nobody` is -2).
         assert_eq!(account_shell(u32::MAX - 7), None);
+        // Root is named `root` on every Unix this builds for.
+        assert_eq!(account_name(0).as_deref(), Some("root"));
+        assert_eq!(account_name(u32::MAX - 7), None);
+        if let Some(home) = account_home(0) {
+            assert!(home.is_absolute(), "{home:?}");
+        }
     }
 
     #[test]
