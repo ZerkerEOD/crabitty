@@ -958,6 +958,15 @@ fn stored_output_pieces(data: &Path, secret: &str) -> (usize, usize, Vec<String>
                         .find_map(|o| frames::read_frame(o, &f, None).ok())
                     else {
                         unreadable += 1;
+                        let why: Vec<String> = outs
+                            .iter()
+                            .map(|o| format!("{:?}", frames::read_frame(o, &f, None).err()))
+                            .collect();
+                        println!(
+                            "audit stored output: frame {} unreadable: {}",
+                            f.frame,
+                            why.join("; ")
+                        );
                         continue;
                     };
                     frames_read += 1;
@@ -1019,9 +1028,11 @@ fn sessions_audit_under_xvfb() {
     }
     root.bins.session = bin.join(SESSION_BINARY_NAME);
     // Notifications show while the window has the focus, so the child sees
-    // the audit log's.
+    // the audit log's. Stored output is kept unencrypted, so this test can
+    // read every frame and judge it for the secret.
     root.config(&format!(
-        "{ON}\n[shell]\nprogram = \"/bin/bash\"\n\n[notifications]\nwhen = \"always\"\n"
+        "{ON}\n[shell]\nprogram = \"/bin/bash\"\n\n[notifications]\nwhen = \"always\"\n\n\
+         [plugin.\"io.zerkersec.audit-log\"]\noutput_encrypt = false\n"
     ));
     assert!(root.start_service(), "the private service answers");
     let mut c = Checks::default();

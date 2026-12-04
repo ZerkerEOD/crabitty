@@ -204,6 +204,14 @@ fn json_string(s: &str) -> String {
     out
 }
 
+/// Whether the audit log in `folder` holds the `command` record (not only
+/// the start record) of a command line containing `marker`.
+fn command_record(folder: &str, marker: &str) -> bool {
+    super::bundled::audit_log_text_in(folder)
+        .lines()
+        .any(|l| l.contains("\"kind\":\"command\"") && l.contains(marker))
+}
+
 fn numbers(json: &str, key: &str) -> Vec<u64> {
     let marker = format!("\"{key}\":");
     json.match_indices(&marker)
@@ -741,10 +749,10 @@ impl Run {
         // The service's instance stores the command when it ends, in its
         // own data folder.
         let service_data = format!("data{}", crabitty_plugin_host::remote::DAEMON_SUFFIX);
-        let stored = wait(patient(10), || {
-            super::bundled::audit_log_text_in(&service_data).contains(&marker)
-        })
-        .await;
+        // A command's record is written when the pane's next command
+        // starts or two seconds after its end (its output waits for the
+        // next command line): waited for, not only its start record.
+        let stored = wait(patient(10), || command_record(&service_data, &marker)).await;
         let name = session_name(a).unwrap_or_default();
         let (code, out, err) = cli(&["commands", "-t", &format!("={name}"), "--json"]).await;
         self.say(
@@ -858,6 +866,7 @@ impl Run {
         );
         // The History tab finds the command that ran while recording, with
         // its stored output.
+        let _ = wait(patient(10), || command_record(&service_data, &out)).await;
         self.say("audit_history_recorded", history(a, &out).await);
         // The record list of this session window shows the service's rows
         // with the window's own: the command run while recording and the
