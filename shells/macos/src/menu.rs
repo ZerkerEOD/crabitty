@@ -107,7 +107,9 @@ pub(crate) fn main_menu() -> Vec<Menu> {
             vec![
                 action_titled("show_about", &format!("About {product}"), "", 0),
                 Entry::Separator,
-                action("open_config_file", ",", CMD),
+                action_titled("open_settings", "Settings\u{2026}", ",", CMD),
+                action("choose_theme", "", 0),
+                action("open_config_file", "", 0),
                 action("reload_config", "", 0),
                 Entry::Separator,
                 appkit(&format!("Hide {product}"), "hide:", "h", CMD),
@@ -244,6 +246,8 @@ mod tests {
             ("Select All".to_owned(), "a"),
             ("Split Right".to_owned(), "d"),
             ("Split Down".to_owned(), "d"),
+            ("Settings\u{2026}".to_owned(), ","),
+            ("Open Config File".to_owned(), ""),
         ] {
             let i = find(&title).unwrap_or_else(|| panic!("no item {title}"));
             assert_eq!(i.key, key, "{title}");
