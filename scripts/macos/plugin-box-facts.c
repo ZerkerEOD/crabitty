@@ -70,7 +70,7 @@ static const char *err(int e) {
 }
 
 static int open_fd_count(void) {
-    struct proc_fdinfo fds[2048];
+    static struct proc_fdinfo fds[1 << 17];
     int n = proc_pidinfo(getpid(), PROC_PIDLISTFDS, 0, fds, sizeof fds);
     return n <= 0 ? -1 : n / (int)sizeof(struct proc_fdinfo);
 }
@@ -186,6 +186,134 @@ static void files(void) {
     g = open("/tmp", O_RDONLY | O_NOFOLLOW_ANY | O_DIRECTORY);
     FACT("files", "O_NOFOLLOW_ANY on /tmp", "%s", g >= 0 ? "opened" : err(errno));
     if (g >= 0) close(g);
+}
+
+/* ------------------------------------------- many copies in one message */
+
+/* Sends one byte with `n` copies of `fd` in one SCM_RIGHTS message;
+ * returns 0 or errno. */
+static int send_copies(int s, int fd, int n) {
+    size_t clen = CMSG_SPACE((size_t)n * sizeof(int));
+    char *cbuf = calloc(1, clen);
+    if (!cbuf) return ENOMEM;
+    char byte = 'x';
+    struct iovec iov = {&byte, 1};
+    struct msghdr m = {0};
+    m.msg_iov = &iov;
+    m.msg_iovlen = 1;
+    m.msg_control = cbuf;
+    m.msg_controllen = (socklen_t)clen;
+    struct cmsghdr *c = CMSG_FIRSTHDR(&m);
+    c->cmsg_level = SOL_SOCKET;
+    c->cmsg_type = SCM_RIGHTS;
+    c->cmsg_len = (socklen_t)CMSG_LEN((size_t)n * sizeof(int));
+    for (int i = 0; i < n; i++) memcpy(CMSG_DATA(c) + (size_t)i * sizeof(int), &fd, sizeof(int));
+    int e = sendmsg(s, &m, 0) == 1 ? 0 : errno;
+    free(cbuf);
+    return e;
+}
+
+/* Receives one message with `room` bytes of control space; reports what
+ * the process holds before and after, then closes what it was shown. */
+static void receive_with_room(int s, size_t room, const char *what, int n) {
+    char *cbuf = room ? calloc(1, room) : NULL;
+    char byte;
+    struct iovec iov = {&byte, 1};
+    struct msghdr m = {0};
+    m.msg_iov = &iov;
+    m.msg_iovlen = 1;
+    m.msg_control = cbuf;
+    m.msg_controllen = (socklen_t)room;
+    int before = open_fd_count();
+    ssize_t got = recvmsg(s, &m, 0);
+    int e = errno;
+    int shown = 0;
+    if (got >= 0 && room) {
+        for (struct cmsghdr *c = CMSG_FIRSTHDR(&m); c; c = CMSG_NXTHDR(&m, c)) {
+            if (c->cmsg_type != SCM_RIGHTS) continue;
+            size_t k = (c->cmsg_len - CMSG_LEN(0)) / sizeof(int);
+            size_t fit = ((char *)cbuf + m.msg_controllen - (char *)CMSG_DATA(c)) / sizeof(int);
+            if (k > fit) k = fit;
+            for (size_t i = 0; i < k; i++) {
+                int fd;
+                memcpy(&fd, CMSG_DATA(c) + i * sizeof(int), sizeof fd);
+                close(fd);
+                shown++;
+            }
+        }
+    }
+    int after = open_fd_count();
+    printf("FACT many %d copies, room %s (%zu bytes): recv %s, shown %d, MSG_CTRUNC %s, open descriptors %d -> %d after closing the shown ones\n",
+           n, what, room, got >= 0 ? "ok" : err(e), shown, (m.msg_flags & MSG_CTRUNC) ? "set" : "not set", before, after);
+    fflush(stdout);
+    free(cbuf);
+}
+
+static void many_at_limit(void);
+
+static void many(void) {
+    struct rlimit r;
+    getrlimit(RLIMIT_NOFILE, &r);
+    FACT("many", "open-file limit", "soft %llu, hard %llu", (unsigned long long)r.rlim_cur, (unsigned long long)r.rlim_max);
+    many_at_limit();
+    rlim_t want = r.rlim_max < 65536 ? r.rlim_max : 65536;
+    struct rlimit raised = {want, r.rlim_max};
+    int e = setrlimit(RLIMIT_NOFILE, &raised) == 0 ? 0 : errno;
+    getrlimit(RLIMIT_NOFILE, &r);
+    FACT("many", "open-file limit raised", "%s, soft now %llu", err(e), (unsigned long long)r.rlim_cur);
+    many_at_limit();
+}
+
+static void many_at_limit(void) {
+    int nul = open("/dev/null", O_RDONLY | O_CLOEXEC);
+    /* The largest count sendmsg accepts, by doubling then halving. */
+    int good = 0, bad = 0;
+    for (int n = 1; n <= (1 << 20); n *= 2) {
+        int sv[2];
+        socketpair(AF_UNIX, SOCK_STREAM, 0, sv);
+        int e = send_copies(sv[0], nul, n);
+        close(sv[0]);
+        close(sv[1]);
+        if (e == 0) {
+            good = n;
+        } else {
+            bad = n;
+            FACT("many", "first refused count", "%d copies: %s", n, err(e));
+            break;
+        }
+    }
+    if (bad) {
+        while (bad - good > 1) {
+            int mid = good + (bad - good) / 2;
+            int sv[2];
+            socketpair(AF_UNIX, SOCK_STREAM, 0, sv);
+            int e = send_copies(sv[0], nul, mid);
+            close(sv[0]);
+            close(sv[1]);
+            if (e == 0) good = mid; else bad = mid;
+        }
+    }
+    FACT("many", "largest count sendmsg accepts in one message", "%d (first refused: %d)", good, bad);
+    int counts[] = {16, 1000, good};
+    for (int i = 0; i < 3; i++) {
+        int n = counts[i];
+        if (n > good || n <= 0) continue;
+        size_t rooms[] = {CMSG_SPACE(4 * sizeof(int)), 4096, CMSG_SPACE((size_t)n * sizeof(int))};
+        const char *names[] = {"for four", "4 KiB", "for all"};
+        for (int r = 0; r < 3; r++) {
+            int sv[2];
+            socketpair(AF_UNIX, SOCK_STREAM, 0, sv);
+            int e = send_copies(sv[0], nul, n);
+            if (e) {
+                FACT("many", "send", "%d copies: %s", n, err(e));
+            } else {
+                receive_with_room(sv[1], rooms[r], names[r], n);
+            }
+            close(sv[0]);
+            close(sv[1]);
+        }
+    }
+    close(nul);
 }
 
 /* --------------------------------------------------------------- sockets */
@@ -681,6 +809,7 @@ int main(int argc, char **argv) {
     limits();
     files();
     sockets();
+    many();
     seatbelt_variant("control-allow-default", "inside", 1, 0);
     extra_rules = "(allow mach-lookup)\n";
     seatbelt_variant("full+mach", "inside", 1, 0);
