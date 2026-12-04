@@ -62,6 +62,9 @@ struct Job {
     /// The size was set once more after the window showed (a tab strip or
     /// a bar that came after the first size takes rows away).
     corrected: bool,
+    /// The zoom a window kept through full screen was ended (a window that
+    /// was zoomed before it entered full screen leaves it zoomed).
+    unzoomed: bool,
     started: Instant,
 }
 
@@ -156,6 +159,7 @@ fn serve(plugin: String, token: u64, call: WindowCall) {
                 resize: true,
                 later: false,
                 corrected: false,
+                unzoomed: false,
                 started: Instant::now(),
             }),
             None => reply(&plugin, token, Err(WindowError::Gone)),
@@ -312,6 +316,7 @@ fn open(plugin: String, token: u64, new: NewWindow) {
         resize: false,
         later: false,
         corrected: false,
+        unzoomed: false,
         started: Instant::now(),
     });
 }
@@ -335,6 +340,7 @@ fn begin(mut job: Job) {
         Some(WindowShown::Normal) if zoomed => {
             sys::window_action(&c.window, sel!(performZoom:));
             job.later = true;
+            job.unzoomed = true;
         }
         state => {
             // A window in full screen has the system's frame.
@@ -375,9 +381,16 @@ fn look(plugin: String, token: u64) {
         return reply(&job.plugin, job.token, Err(WindowError::Gone));
     };
     if job.later {
+        let out = out_of_full_screen(&c);
         let zoomed = sys::is_zoomed(&c.window);
-        let left =
-            out_of_full_screen(&c) && !(job.want.state == Some(WindowShown::Normal) && zoomed);
+        let still_zoomed = job.want.state == Some(WindowShown::Normal) && zoomed;
+        if out && still_zoomed && !job.unzoomed {
+            // Out of full screen and zoomed as before it: the zoom is ended
+            // once, and the frame follows at a later look.
+            job.unzoomed = true;
+            sys::window_action(&c.window, sel!(performZoom:));
+        }
+        let left = out && !still_zoomed;
         if left {
             job.later = false;
             set_frame(&c, &job);
@@ -400,6 +413,9 @@ fn look(plugin: String, token: u64) {
         let screens = controls::screens();
         let screen = current_screen(&c, &screens).map(|i| frame_of(screens[i].visible));
         resize(&c, grid, screen);
+        // A new content size keeps the top edge, which moves the corner a
+        // position names.
+        set_corner(&c, &job);
         now = seen(&c);
     }
     let due = waited >= rule::DEADLINE || (!job.later && rule::settled(&job.want, &now, waited));
@@ -445,6 +461,21 @@ fn set_frame(c: &WinCell, job: &Job) {
                 .map(|i| frames[i]),
         );
     }
+    set_corner(c, job);
+}
+
+/// Sets the position `job` asks for on window `c` at the size it has now:
+/// the corner asked for, clamped into its screen, or the middle of a screen
+/// named without a position.
+fn set_corner(c: &WinCell, job: &Job) {
+    let want = &job.want;
+    let screens = controls::screens();
+    let frames: Vec<Frame> = screens.iter().map(|s| frame_of(s.visible)).collect();
+    let named = want.monitor.as_deref().and_then(|m| {
+        screens
+            .iter()
+            .position(|s| placement::connector(s.number) == m)
+    });
     let now = controls::window_frame(&c.window);
     let size = (now.size.width, now.size.height);
     let corner = match (rule::position_of(want), named) {

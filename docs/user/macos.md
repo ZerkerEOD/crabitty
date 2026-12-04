@@ -150,7 +150,9 @@ program that drives sessions finds it with `ls --json --panes`, reads it with
   layouts, as on Linux; the bundled Layouts plugin does this from the
   command palette. macOS does not let an application choose a Space, so a
   plugin that asks for a workspace is told it was not done. Full screen
-  takes a moment, as with the green button.
+  takes a moment, as with the green button. This has run on the build
+  machines, which have one screen; placing a window on a second screen has
+  not been tried.
 - The audit log's history opens as a tab of the window, as on Linux;
   Record This Pane and the record list are in the command palette.
 - Pair a Device…, Pair with a Host…, Devices…, Services… and Settings
