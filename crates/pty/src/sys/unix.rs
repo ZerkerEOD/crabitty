@@ -986,35 +986,4 @@ mod tests {
                 .contains(rustix::termios::InputModes::IUTF8)
         );
     }
-
-    /// Temporary: how many bytes a terminal takes from its program while
-    /// nobody reads it.
-    #[test]
-    fn probe_terminal_capacity() {
-        use rustix::fs::{Mode, OFlags};
-        let master =
-            rustix::pty::openpt(rustix::pty::OpenptFlags::RDWR | rustix::pty::OpenptFlags::NOCTTY)
-                .unwrap();
-        rustix::pty::grantpt(&master).unwrap();
-        rustix::pty::unlockpt(&master).unwrap();
-        let name = rustix::pty::ptsname(&master, Vec::new()).unwrap();
-        let slave = rustix::fs::open(
-            name.as_c_str(),
-            OFlags::RDWR | OFlags::NOCTTY | OFlags::NONBLOCK,
-            Mode::empty(),
-        )
-        .unwrap();
-        let mut total = 0usize;
-        let chunk = [b'x'; 64];
-        let end = loop {
-            match rustix::io::write(&slave, &chunk) {
-                Ok(n) => total += n,
-                Err(e) => break e,
-            }
-            if total > 1 << 20 {
-                break rustix::io::Errno::NOMEM;
-            }
-        };
-        panic!("PROBE a terminal took {total} bytes unread, then {end:?}");
-    }
 }

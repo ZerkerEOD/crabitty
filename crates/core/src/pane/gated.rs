@@ -1322,7 +1322,10 @@ mod tests {
     #[test]
     fn the_last_output_of_a_program_that_ended_is_read_before_the_pane_is_quiet() {
         let home = Home::new();
-        let pane = home.spawn("sleep 0.3; printf '%03000d' 7; exit 3");
+        // Less than the terminal holds unread: macOS takes 1024 bytes from
+        // a program nobody reads (Linux several times that); more would
+        // keep the program from ending while the pane is paused.
+        let pane = home.spawn("sleep 0.3; printf '%0900d' 7; exit 3");
         let tape = Tape::on(&pane);
         let pid = pane.process_id().expect("pid");
         // Paused before the program writes: its output waits in the PTY
@@ -1336,7 +1339,7 @@ mod tests {
         let quiet = pane.handover_quiesce().expect("quiesce again");
         assert!(quiet.fds.is_none());
         assert_eq!(quiet.exit.and_then(|e| e.code), Some(3));
-        assert_eq!(tape.len(), 3000, "output was left behind in the PTY");
+        assert_eq!(tape.len(), 900, "output was left behind in the PTY");
         assert!(lock(&tape.bytes).ends_with(b"0007"));
         assert!(!saw_exit(&pane), "an exit was reported for a quiesced pane");
         drop(quiet);
