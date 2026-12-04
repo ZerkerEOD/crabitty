@@ -316,6 +316,17 @@ fn a_bare_shell_is_a_shell_with_login_flags_at_most() {
         &["-zsh"],
         &["fish", "-l"],
         &["bash", "--login", "-i"],
+        // `cmd` with switches that run nothing: a shell at its prompt.
+        &["cmd.exe", "/d"],
+        &[
+            r"C:\Windows\system32\CMD.EXE",
+            "/D",
+            "/Q",
+            "/e:on",
+            "/V:OFF",
+            "/t:0a",
+        ],
+        &["cmd", "/u"],
     ] {
         assert!(super::bare_shell(&v(shell)), "{shell:?}");
     }
@@ -324,6 +335,14 @@ fn a_bare_shell_is_a_shell_with_login_flags_at_most() {
         &["sh", "-c", "sleep 300"],
         &["/usr/bin/tail", "-f", "x"],
         &["bash", "script.sh"],
+        // `cmd` running a command, or with a switch only `cmd` knows given
+        // to another shell.
+        &["cmd.exe", "/d", "/c", "ping 127.0.0.1"],
+        &["cmd.exe", "/k", "dir"],
+        &["cmd.exe", "/s"],
+        &["cmd.exe", "/e:"],
+        &["cmd.exe", "script.cmd"],
+        &["bash", "/d"],
     ] {
         assert!(!super::bare_shell(&v(program)), "{program:?}");
     }
