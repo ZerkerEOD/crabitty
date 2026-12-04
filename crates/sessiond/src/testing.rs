@@ -1437,6 +1437,10 @@ pub fn attach_params(cols: u16, rows: u16) -> crabitty_session_proto::msg::Attac
 pub struct DaemonGuard {
     endpoint: Endpoint,
     known: Mutex<Vec<(u32, u64)>>,
+    /// When and how each known process was first learnt, with what
+    /// `/proc` said of it then (printed when a check fails).
+    learnt: Mutex<Vec<String>>,
+    born: Instant,
 }
 
 #[cfg(target_os = "linux")]
@@ -1447,24 +1451,52 @@ impl DaemonGuard {
         Self {
             endpoint,
             known: Mutex::new(Vec::new()),
+            learnt: Mutex::new(Vec::new()),
+            born: Instant::now(),
         }
     }
 
     /// The process holding the endpoint (its daemon), remembered.
     pub fn holder(&self) -> Option<u32> {
         let p = crate::upgrade::run::lock_holder(&self.endpoint)?;
-        self.track(p);
+        self.learn(p, "holds the lock");
         Some(p)
     }
 
     /// Remembers a daemon process of this endpoint.
     pub fn track(&self, pid: u32) {
+        self.learn(pid, "told");
+    }
+
+    fn learn(&self, pid: u32, how: &str) {
         if let Some(start) = proc_start_time(pid) {
             let mut k = lock(&self.known);
             if !k.contains(&(pid, start)) {
                 k.push((pid, start));
+                lock(&self.learnt).push(format!(
+                    "{:?}: {how}: {}",
+                    self.born.elapsed(),
+                    proc_describe(pid)
+                ));
             }
         }
+    }
+
+    /// What the guard learnt and what `/proc` says now of `left`, for a
+    /// failed check.
+    fn report(&self, left: &[u32]) -> String {
+        let mut s = String::new();
+        for p in left {
+            s.push_str(&format!("\n  now: {}", proc_describe(*p)));
+        }
+        for l in lock(&self.learnt).iter() {
+            s.push_str(&format!("\n  learnt at {l}"));
+        }
+        s.push_str(&format!(
+            "\n  lock lines now: {:?}",
+            lock_lines(&self.endpoint)
+        ));
+        s
     }
 
     /// The daemons of this endpoint still running (zombies are not).
@@ -1473,7 +1505,7 @@ impl DaemonGuard {
         let _ = self.holder();
         lock(&self.known)
             .iter()
-            .filter(|(p, s)| proc_start_time(*p) == Some(*s) && !proc_zombie(*p))
+            .filter(|(p, s)| proc_running_since(*p) == Some(*s))
             .map(|(p, _)| *p)
             .collect()
     }
@@ -1511,10 +1543,15 @@ impl DaemonGuard {
         let killed = self.stop(grace);
         assert!(
             killed.is_empty(),
-            "daemons {killed:?} ignored SIGTERM for {grace:?}"
+            "daemons {killed:?} ignored SIGTERM for {grace:?}{}",
+            self.report(&killed)
         );
         let left = self.running();
-        assert!(left.is_empty(), "daemons {left:?} are still running");
+        assert!(
+            left.is_empty(),
+            "daemons {left:?} are still running{}",
+            self.report(&left)
+        );
         assert_eq!(
             crate::upgrade::run::lock_holder(&self.endpoint),
             None,
@@ -1551,9 +1588,62 @@ fn proc_start_time(pid: u32) -> Option<u64> {
         .ok()
 }
 
+/// The lines of `/proc/locks` about the endpoint's lock file.
 #[cfg(target_os = "linux")]
-fn proc_zombie(pid: u32) -> bool {
-    proc_stat_tail(pid).is_some_and(|t| t.trim_start().starts_with(['Z', 'X']))
+fn lock_lines(e: &Endpoint) -> Vec<String> {
+    use std::os::unix::fs::MetadataExt;
+    let Ok(m) = std::fs::metadata(e.path.with_extension("lock")) else {
+        return vec!["no lock file".into()];
+    };
+    let tail = format!(":{} ", m.ino());
+    std::fs::read_to_string("/proc/locks")
+        .unwrap_or_default()
+        .lines()
+        .filter(|l| l.contains(&tail))
+        .map(str::to_owned)
+        .collect()
+}
+
+/// A process as `/proc` shows it: pid, state, parent, start time, the
+/// command line, and the parent's command line.
+#[cfg(target_os = "linux")]
+fn proc_describe(pid: u32) -> String {
+    let cmdline = |p: &str| {
+        std::fs::read(format!("/proc/{p}/cmdline")).map_or_else(
+            |e| format!("<{e}>"),
+            |b| {
+                String::from_utf8_lossy(&b)
+                    .replace('\0', " ")
+                    .trim()
+                    .to_owned()
+            },
+        )
+    };
+    let tail = proc_stat_tail(pid).unwrap_or_default();
+    let f: Vec<&str> = tail.split_whitespace().collect();
+    let (state, ppid, start) = (
+        f.first().copied().unwrap_or("?"),
+        f.get(1).copied().unwrap_or("?"),
+        f.get(22 - 3).copied().unwrap_or("?"),
+    );
+    format!(
+        "pid {pid} state {state} start {start} [{}] parent {ppid} [{}]",
+        cmdline(&pid.to_string()),
+        cmdline(ppid)
+    )
+}
+
+/// The start time of a process that runs (not a zombie), from one read
+/// of `/proc/<pid>/stat`. Its state and start time are never read apart: a
+/// zombie reaped between two reads (a daemon whose parent ended is reaped
+/// by whoever adopted it, at any moment) was once counted as running.
+#[cfg(target_os = "linux")]
+fn proc_running_since(pid: u32) -> Option<u64> {
+    let tail = proc_stat_tail(pid)?;
+    if tail.trim_start().starts_with(['Z', 'X']) {
+        return None;
+    }
+    tail.split_whitespace().nth(22 - 3)?.parse().ok()
 }
 
 /// The daemon's behaviour, end to end through the actor (spec 23.3; the

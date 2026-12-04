@@ -211,6 +211,8 @@ impl Drop for Root {
         let killed = self.daemons.stop(Duration::from_secs(5));
         if !killed.is_empty() {
             eprintln!("daemons {killed:?} needed SIGKILL: {}", self.log());
+        } else if std::thread::panicking() {
+            eprintln!("the daemons' log: {}", self.log());
         }
         if let Some(mut c) = self.old.take() {
             let _ = c.kill();

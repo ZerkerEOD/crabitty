@@ -85,6 +85,9 @@ struct Watched {
     since: Instant,
     /// When the last frame was sent.
     last: Option<Instant>,
+    /// What the last frame showed ([`frame_key`]): a look that finds the
+    /// same screen sends nothing.
+    shown: u64,
     /// Look once more an interval after the last frame, whether or not a
     /// change is known: output the pump's nudge folded into an earlier one
     /// is found that way. Cleared by a look that found nothing.
@@ -157,6 +160,25 @@ const fn shown(kind: PeerKind) -> ControlTransport {
 /// The label a stream shows in the clients' list of controlling programs.
 fn label() -> String {
     crate::control::label(&format!("{} stream", crabitty_brand::BINARY_NAME))
+}
+
+/// What a frame shows, as a number to compare with the last frame's: its
+/// session and its screen (rows, cursor, size, alternate screen, modes, the
+/// rows kept), not the history only the first frame carries.
+fn frame_key(sid: SessionId, part: &ScreenPart, kept: Option<&Vec<u16>>) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::hash::DefaultHasher::new();
+    (
+        sid,
+        &part.rows,
+        part.cursor,
+        part.size,
+        part.alt_screen,
+        &part.modes,
+        kept,
+    )
+        .hash(&mut h);
+    h.finish()
 }
 
 /// A pane's screen as a frame carries it: the screen a capture reads
@@ -318,6 +340,7 @@ impl Actor {
                     seen,
                     since: Instant::now(),
                     last: None,
+                    shown: 0,
                     armed: false,
                     ended: false,
                 },
@@ -503,10 +526,19 @@ impl Actor {
             let t = p.lock();
             screen_part(&t, styled, history)
         };
+        let key = frame_key(sid, &part, changed.as_ref());
         let Some(w) = self.watched(conn, watch, pane) else {
             return;
         };
+        // The pump counts output after the engine parsed it: a frame read
+        // in between already showed what the count announces. Nothing is
+        // sent for a screen the last frame showed.
+        if w.seq > 0 && w.shown == key {
+            w.seen = changes;
+            return;
+        }
         w.seq += 1;
+        w.shown = key;
         w.seen = changes;
         w.last = Some(now);
         w.armed = true;
