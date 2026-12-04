@@ -217,9 +217,9 @@ come from `/proc` on Linux and from the system's process information on macOS; t
 them on both. On Windows they come from the system too. Windows has no foreground process group,
 so there `program` names the newest process started under the pane's program, console hosts
 (`conhost.exe`) left out, and the pane's program itself when nothing else runs; `running` is
-`true` while there is such a process. `cwd` is the folder the pane's program is in, except for
-PowerShell, whose `cd` does not move its process's folder: there `cwd` is the folder its shell
-integration last reported, and the folder it started in before that.
+`true` while there is such a process. On every system `cwd` is the folder the pane's program is
+in, except for PowerShell, whose `cd` does not move its process's folder: there `cwd` is the folder
+its shell integration last reported, and the folder it started in before that.
 
 ### `capture --json`
 

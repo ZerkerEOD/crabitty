@@ -122,8 +122,8 @@ pub trait PaneSource: Send + Sync {
     /// The working directory of the pane's own program (Linux
     /// `/proc/<pid>/cwd`, macOS `proc_pidinfo`, Windows the process's
     /// parameters; our child only), for new tabs and splits when the shell
-    /// sent no usable OSC 7 (spec section 3.6). Windows: never for
-    /// PowerShell, whose process folder does not follow its `cd`.
+    /// sent no usable OSC 7 (spec section 3.6). Never for PowerShell, on
+    /// any system: its process folder does not follow its `cd`.
     fn process_cwd(&self) -> Option<std::path::PathBuf> {
         self.process_id().and_then(proc_info::cwd)
     }
@@ -328,15 +328,27 @@ pub(crate) mod proc_info {
         None
     }
 
+    /// Linux: `/proc/<pid>/cwd`. Not for PowerShell (`pwsh`), as on
+    /// Windows below.
     #[cfg(target_os = "linux")]
     pub fn cwd(pid: u32) -> Option<PathBuf> {
+        let comm = std::fs::read_to_string(format!("/proc/{pid}/comm")).unwrap_or_default();
+        if is_powershell(comm.trim_end()) {
+            return None;
+        }
         std::fs::read_link(format!("/proc/{pid}/cwd")).ok()
     }
 
     /// macOS: `proc_pidinfo` with `PROC_PIDVNODEPATHINFO` (this account's
-    /// processes only).
+    /// processes only). Not for PowerShell (`pwsh`), as on Windows below.
     #[cfg(target_os = "macos")]
     pub fn cwd(pid: u32) -> Option<PathBuf> {
+        if facts(pid)
+            .and_then(|f| f.name)
+            .is_some_and(|n| is_powershell(&n))
+        {
+            return None;
+        }
         crabitty_pty::process::current_folder(pid)
     }
 
@@ -355,7 +367,10 @@ pub(crate) mod proc_info {
 
     /// Whether a program's name is PowerShell's (`powershell.exe`,
     /// `pwsh.exe`, with or without `.exe`, case aside).
-    #[cfg_attr(not(windows), allow(dead_code))]
+    #[cfg_attr(
+        not(any(target_os = "linux", target_os = "macos", windows)),
+        allow(dead_code)
+    )]
     pub fn is_powershell(name: &str) -> bool {
         let lower = name.to_ascii_lowercase();
         let base = lower.strip_suffix(".exe").unwrap_or(&lower);
