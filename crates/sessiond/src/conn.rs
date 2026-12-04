@@ -5613,7 +5613,13 @@ mod tests {
         // bulk lane. The client reads nothing until then, so at most the
         // socket buffer and one write batch of them can be out before the
         // scheduler takes `Done`: it has to overtake the rest.
-        assert!(wait_for(|| r.h.stats().stream.pages > 0));
+        assert!(
+            wait_for(|| r.h.stats().stream.pages > 0),
+            "no history page was made; {} bytes wait unread at the client; stats {:?}; log {:?}",
+            rustix::io::ioctl_fionread(&c.s).unwrap_or(u64::MAX),
+            r.h.stats(),
+            lock(&r.logs)
+        );
         r.h.send(Message::Control(ControlMsg::Done));
         // Read raw frames until every page and `Done` are in (the deadline
         // only bounds a hang): no bulk fragment over 16 KiB, no stream

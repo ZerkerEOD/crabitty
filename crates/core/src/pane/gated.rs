@@ -1331,7 +1331,19 @@ mod tests {
         // Paused before the program writes: its output waits in the PTY
         // while it ends and is reaped.
         drop(pane.handover_quiesce().expect("quiesce"));
-        until("the program to end", || !exists(pid));
+        let end = Instant::now() + Duration::from_secs(30);
+        while exists(pid) {
+            if Instant::now() > end {
+                // What the system says the process is doing.
+                let ps = std::process::Command::new("ps")
+                    .args(["-o", "pid,stat,wchan,command", "-p", &pid.to_string()])
+                    .output()
+                    .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+                    .unwrap_or_default();
+                panic!("timed out waiting for the program to end:\n{ps}");
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
         assert_eq!(tape.len(), 0);
         pane.handover_resume().expect("resume");
         // At once, before the reader can have read anything: given away
