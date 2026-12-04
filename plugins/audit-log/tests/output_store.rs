@@ -17,7 +17,7 @@ use crabitty_plugin_audit_log::log::{AuditLog, LogConfig};
 use crabitty_plugin_audit_log::okey::{self, OutputKey};
 use crabitty_plugin_audit_log::outstore::{self, OutStore};
 use crabitty_plugin_audit_log::record::{self, Record};
-use crabitty_plugin_audit_log::recorder::Recorder;
+use crabitty_plugin_audit_log::recorder::{self, Recorder};
 use crabitty_plugin_audit_log::service::{Host, Service, folder_summary_at, status_of};
 use crabitty_plugin_audit_log::settings::Settings;
 use crabitty_plugin_audit_log::store::{DirStore, Failpoint, MemStore, Store};
@@ -154,10 +154,17 @@ fn end(capture: u64, total: u64) -> CaptureEvent {
     })
 }
 
+/// A batch of capture events, then the records their ends hold are
+/// written (as two seconds later, or at the pane's next command).
+fn cap(r: &mut Recorder, batch: &[CaptureEvent]) {
+    r.on_capture(batch);
+    r.write_held();
+}
+
 /// One command that wrote `out`.
 fn command(r: &mut Recorder, capture: u64, out: &[u8]) {
-    r.on_capture(&[begin(capture, 1, "make"), data(capture, 5, out)]);
-    r.on_capture(&[end(capture, out.len() as u64)]);
+    cap(r, &[begin(capture, 1, "make"), data(capture, 5, out)]);
+    cap(r, &[end(capture, out.len() as u64)]);
 }
 
 fn last_command(rig: &Rig) -> Record {
@@ -179,22 +186,111 @@ fn contains(hay: &[u8], needle: &[u8]) -> bool {
 }
 
 #[test]
+fn a_held_record_keeps_the_chain_order_and_is_written_after_two_seconds() {
+    // Command 1's record is held at its end: written before command 2's
+    // start record when command 2 starts at once, so each pane's records
+    // stay in their order; without a next command, after two seconds.
+    let rig = Rig::new();
+    let mut r = rig.recorder(Settings::default(), None);
+    r.on_capture(&[begin(1, 1, "one"), data(1, 1, b"a\n"), end(1, 2)]);
+    assert!(r.holding());
+    assert!(rig.kind("command").is_empty(), "held");
+    r.on_capture(&[begin(2, 1, "two"), data(2, 1, b"b\n"), end(2, 2)]);
+    let order: Vec<(String, u64)> = rig
+        .records()
+        .into_iter()
+        .filter(|x| x.kind == "begin" || x.kind == "command")
+        .map(|x| (x.kind.clone(), x.u64("cmd").unwrap_or(0)))
+        .collect();
+    assert_eq!(
+        order,
+        [
+            ("begin".to_owned(), 1),
+            ("command".to_owned(), 1),
+            ("begin".to_owned(), 2)
+        ]
+    );
+    // Command 2 waits for a next line that does not come.
+    r.tick().unwrap();
+    assert_eq!(rig.kind("command").len(), 1);
+    rig.clock.advance(recorder::HOLD_MS);
+    r.tick().unwrap();
+    assert_eq!(rig.kind("command").len(), 2);
+    assert!(!r.holding());
+    rig.verifies();
+}
+
+/// A command of pane `pane` that wrote a line and ended.
+fn ran_on(capture: u64, pane: u64) -> Vec<CaptureEvent> {
+    vec![
+        begin(capture, pane, "make"),
+        CaptureEvent::Data(OutputData {
+            capture,
+            pane,
+            ms: 1,
+            bytes: b"x\n".to_vec(),
+        }),
+        CaptureEvent::End(CommandEnd {
+            capture,
+            pane,
+            state: EndState::Finished,
+            exit: Some(0),
+            finished: T0 + 2000,
+            total_bytes: 2,
+            typed_by: vec![],
+        }),
+    ]
+}
+
+#[test]
+fn every_write_of_a_held_record_names_its_pane() {
+    // So an open history tab asks that pane again: at the pane's next
+    // command, two seconds on, the pane's close, the limit of records held,
+    // and the end.
+    use std::collections::BTreeSet;
+    let rig = Rig::new();
+    let mut r = rig.recorder(Settings::default(), None);
+    r.on_capture(&ran_on(1, 1));
+    assert!(r.take_released().is_empty(), "held");
+    r.on_capture(&[begin(2, 1, "next")]);
+    assert_eq!(r.take_released(), BTreeSet::from([1]));
+    r.on_capture(&ran_on(3, 2));
+    rig.clock.advance(recorder::HOLD_MS);
+    r.tick().unwrap();
+    assert_eq!(r.take_released(), BTreeSet::from([2]));
+    r.on_capture(&ran_on(4, 3));
+    r.on_events(&[crabitty_plugin_audit_log::wit::Event::PaneClosed(3)]);
+    assert_eq!(r.take_released(), BTreeSet::from([3]));
+    // The limit: the oldest of more than it is written.
+    for p in 10..10 + recorder::MAX_HELD as u64 + 1 {
+        r.on_capture(&ran_on(p, p));
+    }
+    assert_eq!(r.take_released(), BTreeSet::from([10]));
+    r.end("x", true).unwrap();
+    assert_eq!(r.take_released().len(), recorder::MAX_HELD);
+    rig.verifies();
+}
+
+#[test]
 fn a_resize_does_not_cut_a_secret_in_two() {
     // The line held goes on across the resize and is stored after it.
     let rig = Rig::new();
     let mut r = rig.recorder(Settings::default(), None);
-    r.on_capture(&[
-        begin(1, 1, "deploy"),
-        data(1, 3, b"export GITHUB_TOKEN=Pl0kMi9j"),
-        CaptureEvent::Resize(PaneResize {
-            capture: 1,
-            pane: 1,
-            cols: 100,
-            rows: 30,
-        }),
-        data(1, 5, b"Nu8hBy7g\n"),
-        end(1, 40),
-    ]);
+    cap(
+        &mut r,
+        &[
+            begin(1, 1, "deploy"),
+            data(1, 3, b"export GITHUB_TOKEN=Pl0kMi9j"),
+            CaptureEvent::Resize(PaneResize {
+                capture: 1,
+                pane: 1,
+                cols: 100,
+                rows: 30,
+            }),
+            data(1, 5, b"Nu8hBy7g\n"),
+            end(1, 40),
+        ],
+    );
     let c = last_command(&rig);
     assert_eq!(c.list("out_redacted"), ["env-assignment:1"]);
     let f = FrameRef::of(&c).unwrap();
@@ -216,39 +312,45 @@ fn frames_roundtrip() {
     for k in [None, Some(key())] {
         let rig = Rig::new();
         let mut r = rig.recorder(Settings::default(), k.clone());
-        r.on_capture(&[
-            begin(1, 1, "deploy"),
-            data(1, 3, b"hello \x1b[32mgreen\x1b[0m\n"),
-            data(1, 4, b"export GITHUB_TOKEN=abc"),
-            data(1, 5, b"def\n"),
-        ]);
-        r.on_capture(&[
-            CaptureEvent::Cut(OutputCut {
-                capture: 1,
-                pane: 1,
-                skipped: 100,
-                sgr: b"\x1b[1m".to_vec(),
-            }),
-            data(1, 9, b"tail\n"),
-            CaptureEvent::Fullscreen(FullscreenSpan {
-                capture: 1,
-                pane: 1,
-                ms: 1500,
-                bytes: 4000,
-            }),
-            CaptureEvent::Resize(PaneResize {
-                capture: 1,
-                pane: 1,
-                cols: 100,
-                rows: 30,
-            }),
-            CaptureEvent::Lost(LostOutput {
-                pane: 1,
-                capture: Some(1),
-                bytes: 7,
-            }),
-            end(1, 5000),
-        ]);
+        cap(
+            &mut r,
+            &[
+                begin(1, 1, "deploy"),
+                data(1, 3, b"hello \x1b[32mgreen\x1b[0m\n"),
+                data(1, 4, b"export GITHUB_TOKEN=abc"),
+                data(1, 5, b"def\n"),
+            ],
+        );
+        cap(
+            &mut r,
+            &[
+                CaptureEvent::Cut(OutputCut {
+                    capture: 1,
+                    pane: 1,
+                    skipped: 100,
+                    sgr: b"\x1b[1m".to_vec(),
+                }),
+                data(1, 9, b"tail\n"),
+                CaptureEvent::Fullscreen(FullscreenSpan {
+                    capture: 1,
+                    pane: 1,
+                    ms: 1500,
+                    bytes: 4000,
+                }),
+                CaptureEvent::Resize(PaneResize {
+                    capture: 1,
+                    pane: 1,
+                    cols: 100,
+                    rows: 30,
+                }),
+                CaptureEvent::Lost(LostOutput {
+                    pane: 1,
+                    capture: Some(1),
+                    bytes: 7,
+                }),
+                end(1, 5000),
+            ],
+        );
         let c = last_command(&rig);
         assert_eq!(c.str("out_state"), Some("stored"));
         assert_eq!(c.u64("out_bytes"), Some(5000));
@@ -325,13 +427,13 @@ fn a_frame_is_synced_before_its_record() {
     // The record cannot be written: its frame is cut off again (nothing
     // names it), and the next command's frame takes its place.
     let len = rig.files.len(&f.file).unwrap();
-    r.on_capture(&[begin(2, 1, "two"), data(2, 1, b"two\n")]);
+    cap(&mut r, &[begin(2, 1, "two"), data(2, 1, b"two\n")]);
     rig.log.set_failpoint(Failpoint {
         after_bytes: Some(0),
         transient: true,
         ..Failpoint::default()
     });
-    r.on_capture(&[end(2, 4)]);
+    cap(&mut r, &[end(2, 4)]);
     assert_eq!(rig.files.len(&f.file).unwrap(), len);
 }
 
@@ -400,8 +502,11 @@ fn crash_mid_command_finishes_the_spool_as_interrupted() {
     for k in [None, Some(key())] {
         let rig = Rig::new();
         let mut r = rig.recorder(Settings::default(), k.clone());
-        r.on_capture(&[begin(7, 1, "make -j8"), data(7, 2, b"compiling\n")]);
-        r.on_capture(&[data(7, 3, b"PGPASSWORD=hunter2 psql\n")]);
+        cap(
+            &mut r,
+            &[begin(7, 1, "make -j8"), data(7, 2, b"compiling\n")],
+        );
+        cap(&mut r, &[data(7, 3, b"PGPASSWORD=hunter2 psql\n")]);
         let spooled: Vec<u8> = rig
             .spool
             .list()
@@ -493,14 +598,14 @@ fn command_text_off_disables_output() {
     // Switched off while a command runs: what it gathered goes.
     let rig = Rig::new();
     let mut r = rig.recorder(Settings::default(), None);
-    r.on_capture(&[begin(1, 1, "cat"), data(1, 1, b"half\n")]);
+    cap(&mut r, &[begin(1, 1, "cat"), data(1, 1, b"half\n")]);
     assert!(!rig.spool.list().unwrap().is_empty());
     r.apply_settings(Settings {
         output_capture: false,
         ..Settings::default()
     });
     assert!(rig.spool.list().unwrap().is_empty());
-    r.on_capture(&[data(1, 2, b"more\n"), end(1, 10)]);
+    cap(&mut r, &[data(1, 2, b"more\n"), end(1, 10)]);
     assert_eq!(last_command(&rig).str("out_state"), Some("off"));
     assert!(rig.out_files().is_empty());
 }
@@ -509,28 +614,31 @@ fn command_text_off_disables_output() {
 fn a_slice_of_an_unmarked_pane_is_stored_as_output() {
     let rig = Rig::new();
     let mut r = rig.recorder(Settings::default(), Some(key()));
-    r.on_capture(&[
-        CaptureEvent::Slice(SliceBegin {
-            capture: 40,
-            pane: 9,
-            run: RUN.into(),
-            started: T0 + 100,
-            cols: 80,
-            rows: 24,
-        }),
-        CaptureEvent::Data(OutputData {
-            capture: 40,
-            pane: 9,
-            ms: 1,
-            bytes: b"$ ls\r\nfile\r\n".to_vec(),
-        }),
-        CaptureEvent::SliceEnd(SliceFinish {
-            capture: 40,
-            pane: 9,
-            finished: T0 + 900,
-            total_bytes: 12,
-        }),
-    ]);
+    cap(
+        &mut r,
+        &[
+            CaptureEvent::Slice(SliceBegin {
+                capture: 40,
+                pane: 9,
+                run: RUN.into(),
+                started: T0 + 100,
+                cols: 80,
+                rows: 24,
+            }),
+            CaptureEvent::Data(OutputData {
+                capture: 40,
+                pane: 9,
+                ms: 1,
+                bytes: b"$ ls\r\nfile\r\n".to_vec(),
+            }),
+            CaptureEvent::SliceEnd(SliceFinish {
+                capture: 40,
+                pane: 9,
+                finished: T0 + 900,
+                total_bytes: 12,
+            }),
+        ],
+    );
     let o = rig.kind("output");
     assert_eq!(o.len(), 1);
     assert_eq!(
@@ -545,19 +653,22 @@ fn a_slice_of_an_unmarked_pane_is_stored_as_output() {
         output_unmarked: false,
         ..Settings::default()
     });
-    r.on_capture(&[
-        CaptureEvent::Slice(SliceBegin {
-            capture: 41,
-            pane: 9,
-            run: RUN.into(),
-            ..SliceBegin::default()
-        }),
-        CaptureEvent::SliceEnd(SliceFinish {
-            capture: 41,
-            pane: 9,
-            ..SliceFinish::default()
-        }),
-    ]);
+    cap(
+        &mut r,
+        &[
+            CaptureEvent::Slice(SliceBegin {
+                capture: 41,
+                pane: 9,
+                run: RUN.into(),
+                ..SliceBegin::default()
+            }),
+            CaptureEvent::SliceEnd(SliceFinish {
+                capture: 41,
+                pane: 9,
+                ..SliceFinish::default()
+            }),
+        ],
+    );
     assert_eq!(rig.kind("output").len(), 1);
 }
 
@@ -566,31 +677,37 @@ fn lost_and_cut_are_recorded() {
     let rig = Rig::new();
     let mut r = rig.recorder(Settings::default(), None);
     // Only lost: no frame, the state says so.
-    r.on_capture(&[
-        begin(1, 1, "flood"),
-        CaptureEvent::Lost(LostOutput {
-            pane: 1,
-            capture: Some(1),
-            bytes: 9000,
-        }),
-        end(1, 9000),
-    ]);
+    cap(
+        &mut r,
+        &[
+            begin(1, 1, "flood"),
+            CaptureEvent::Lost(LostOutput {
+                pane: 1,
+                capture: Some(1),
+                bytes: 9000,
+            }),
+            end(1, 9000),
+        ],
+    );
     let c = last_command(&rig);
     assert_eq!(
         (c.str("out_state"), c.u64("out_lost")),
         (Some("lost"), Some(9000))
     );
     // Bytes written but none delivered: lost too. Nothing written: none.
-    r.on_capture(&[begin(2, 1, "quiet"), end(2, 50)]);
+    cap(&mut r, &[begin(2, 1, "quiet"), end(2, 50)]);
     assert_eq!(last_command(&rig).str("out_state"), Some("lost"));
-    r.on_capture(&[begin(3, 1, "true"), end(3, 0)]);
+    cap(&mut r, &[begin(3, 1, "true"), end(3, 0)]);
     assert_eq!(last_command(&rig).str("out_state"), Some("none"));
     // A loss no command claims is a gap.
-    r.on_capture(&[CaptureEvent::Lost(LostOutput {
-        pane: 4,
-        capture: None,
-        bytes: 77,
-    })]);
+    cap(
+        &mut r,
+        &[CaptureEvent::Lost(LostOutput {
+            pane: 4,
+            capture: None,
+            bytes: 77,
+        })],
+    );
     let g = rig.kind("gap").pop().unwrap();
     assert_eq!(g.str("reason"), Some("host-limit"));
     assert_eq!(g.list("kinds"), ["output"]);
@@ -601,19 +718,22 @@ fn lost_and_cut_are_recorded() {
     };
     r.apply_settings(small);
     let big = vec![b'x'; 200 * 1024];
-    r.on_capture(&[
-        begin(5, 1, "yes"),
-        CaptureEvent::Cut(OutputCut {
-            capture: 5,
-            pane: 1,
-            skipped: 1000,
-            sgr: vec![],
-        }),
-    ]);
+    cap(
+        &mut r,
+        &[
+            begin(5, 1, "yes"),
+            CaptureEvent::Cut(OutputCut {
+                capture: 5,
+                pane: 1,
+                skipped: 1000,
+                sgr: vec![],
+            }),
+        ],
+    );
     for chunk in big.chunks(64 * 1024) {
-        r.on_capture(&[data(5, 1, chunk)]);
+        cap(&mut r, &[data(5, 1, chunk)]);
     }
-    r.on_capture(&[end(5, 300_000)]);
+    cap(&mut r, &[end(5, 300_000)]);
     let c = last_command(&rig);
     let kept = 2 * 16 * 1024 + 64 * 1024;
     assert_eq!(c.u64("out_cut"), Some(1000 + 200 * 1024 - kept));
@@ -665,6 +785,11 @@ fn host13(keyring_down: bool) -> Host13 {
 
 fn send(svc: &mut Service, h: &mut Host13, batch: Vec<CaptureEvent>) {
     svc.handle(h, names::ON_CAPTURE_EVENTS, &(batch,).to_bytes());
+    // The records a command's end holds are written (as two seconds
+    // later, or at the pane's next command).
+    if let Some(rec) = svc.recorder_mut() {
+        rec.write_held();
+    }
 }
 
 fn frame_flags(dir: &Path) -> Vec<u8> {
@@ -959,7 +1084,10 @@ fn sha2_of(id: &[u8; 16], events: &[u8]) -> [u8; 32] {
 fn a_spool_nobody_can_open_ends_as_lost() {
     let rig = Rig::new();
     let mut r = rig.recorder(Settings::default(), Some(key()));
-    r.on_capture(&[begin(3, 1, "cat secrets"), data(3, 1, b"sealed lines\n")]);
+    cap(
+        &mut r,
+        &[begin(3, 1, "cat secrets"), data(3, 1, b"sealed lines\n")],
+    );
     assert!(!rig.spool.list().unwrap().is_empty());
     drop(r);
     // Restarted without the key: nothing of the spool can be opened.
@@ -975,7 +1103,7 @@ fn a_spool_nobody_can_open_ends_as_lost() {
     // A damaged spool likewise.
     let rig = Rig::new();
     let mut r = rig.recorder(Settings::default(), None);
-    r.on_capture(&[begin(4, 1, "x"), data(4, 1, b"y\n")]);
+    cap(&mut r, &[begin(4, 1, "x"), data(4, 1, b"y\n")]);
     drop(r);
     for n in rig.spool.list().unwrap() {
         rig.spool.put(&n, vec![0xff; 9]);

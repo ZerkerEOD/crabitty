@@ -1305,6 +1305,7 @@ dependencies = [
  "crabitty-ipc",
  "crabitty-placement",
  "crabitty-plugin-api",
+ "crabitty-plugin-audit-log",
  "crabitty-plugin-host",
  "crabitty-plugin-package",
  "crabitty-plugin-ui",

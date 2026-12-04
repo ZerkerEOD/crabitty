@@ -41,7 +41,16 @@ pub struct CastWriter {
     max: u64,
     sr: StreamRedactor,
     last_ms: u64,
+    /// Where in the file the event that held the last command-start mark
+    /// (OSC 133 C) begins.
+    c_mark: Option<u64>,
+    /// Characters hidden afterwards in what was written ([`Self::scrub`]).
+    pub scrubbed: u64,
 }
+
+/// The most of a recording's end that is read again to hide the pieces of
+/// a value recognised later ([`CastWriter::scrub`]).
+pub const SCRUB_MAX: u64 = 4 << 20;
 
 fn time(ms: u64) -> String {
     format!("{}.{:03}", ms / 1000, ms % 1000)
@@ -75,6 +84,8 @@ impl CastWriter {
             max: max.max(header.len() as u64 + 256),
             sr: StreamRedactor::for_recording(),
             last_ms: 0,
+            c_mark: None,
+            scrubbed: 0,
         })
     }
 
@@ -134,6 +145,9 @@ impl CastWriter {
             let to = cuts.get(i + 1).map_or(out.len(), |c| c.0);
             if from < to {
                 let text = String::from_utf8_lossy(&out[from..to]).into_owned();
+                if text.contains("\u{1b}]133;C") {
+                    self.c_mark = Some(self.bytes);
+                }
                 self.event(store, ms, "o", &text)?;
             }
         }
@@ -149,8 +163,13 @@ impl CastWriter {
         data: &[u8],
     ) -> io::Result<()> {
         let mut out = Vec::new();
+        let from = self.c_mark;
         self.sr.push_at(red, offset_ms, data, &mut out);
-        self.write_out(store, &out)
+        self.write_out(store, &out)?;
+        if self.sr.take_recognised() {
+            self.scrub(store, from)?;
+        }
+        Ok(())
     }
 
     /// The pane was resized. A line still held stays held (its secret is
@@ -170,9 +189,114 @@ impl CastWriter {
     /// UTF-8 sequence at the very end is written as U+FFFD).
     pub fn finish(&mut self, store: &mut dyn Store, red: &Redactor) -> io::Result<()> {
         let mut out = Vec::new();
+        let from = self.c_mark;
         self.sr.finish(red, &mut out);
         self.write_out(store, &out)?;
+        if self.sr.take_recognised() {
+            self.scrub(store, from)?;
+        }
         store.sync(&self.name)
+    }
+
+    /// A value was recognised: its pieces (four characters or more) are
+    /// hidden in what this recording already wrote since the event that
+    /// held the last command-start mark before it (`from`; the whole file
+    /// without one), at most the last [`SCRUB_MAX`] bytes. The text is
+    /// read as a person reads it (escape sequences and control characters
+    /// skipped, line ends too), across events; each hidden character
+    /// becomes as many `*` as its bytes in the file, so the file keeps its
+    /// size and every event keeps its time and its escape sequences.
+    pub fn scrub(&mut self, store: &mut dyn Store, from: Option<u64>) -> io::Result<()> {
+        let Some(known) = self.sr.known().filter(|k| !k.is_empty()).cloned() else {
+            return Ok(());
+        };
+        let len = self.bytes;
+        let start = from.unwrap_or(0).max(len.saturating_sub(SCRUB_MAX));
+        let mut region = store.read_at(&self.name, start, len - start)?;
+        // From a line start.
+        let skip = if from.is_some_and(|f| f == start) {
+            0
+        } else {
+            match region.iter().position(|&b| b == b'\n') {
+                Some(i) => i + 1,
+                None => return Ok(()),
+            }
+        };
+        let text = String::from_utf8_lossy(&region[skip..]).into_owned();
+        let lines: Vec<&str> = text.split_inclusive('\n').collect();
+        // Each output event: where its data starts in the line, the data,
+        // and per character of the joined text, (event, char index).
+        let mut events: Vec<(usize, String)> = Vec::new();
+        let mut view = String::new();
+        let mut at: Vec<(usize, usize)> = Vec::new();
+        let mut esc = crate::pieces::TextState::default();
+        for (li, l) in lines.iter().enumerate() {
+            if !l.contains(", \"o\", ") {
+                continue;
+            }
+            let Ok(serde_json::Value::Array(a)) = serde_json::from_str(l.trim_end()) else {
+                continue;
+            };
+            let Some(data) = a.get(2).and_then(|d| d.as_str()) else {
+                continue;
+            };
+            let ei = events.len();
+            events.push((li, data.to_owned()));
+            for (ci, c) in data.chars().enumerate() {
+                if esc.text(c) {
+                    view.push(c);
+                    for _ in 0..c.len_utf8() {
+                        at.push((ei, ci));
+                    }
+                }
+            }
+        }
+        let mut hide: Vec<std::collections::BTreeSet<usize>> =
+            vec![Default::default(); events.len()];
+        let mut n = 0u64;
+        for (sp, _) in known.pieces(&view) {
+            for &(ei, ci) in &at[sp] {
+                if hide[ei].insert(ci) {
+                    n += 1;
+                }
+            }
+        }
+        if n == 0 {
+            return Ok(());
+        }
+        let mut new_lines: Vec<String> = lines.iter().map(|l| (*l).to_owned()).collect();
+        for (ei, (li, data)) in events.iter().enumerate() {
+            if hide[ei].is_empty() {
+                continue;
+            }
+            let mut d = String::with_capacity(data.len());
+            for (ci, c) in data.chars().enumerate() {
+                if hide[ei].contains(&ci) {
+                    let w = json_str(&c.to_string()).len() - 2;
+                    d.extend(std::iter::repeat_n('*', w));
+                } else {
+                    d.push(c);
+                }
+            }
+            let old = &lines[*li];
+            let p = old.find(", \"o\", ").map_or(0, |p| p + 7);
+            let nl = if old.ends_with('\n') { "\n" } else { "" };
+            let line = format!("{}{}]{nl}", &old[..p], json_str(&d));
+            // Same size, or the line is left as it was (never happens: a
+            // text character is never escaped longer than `*`s).
+            if line.len() == old.len() {
+                new_lines[*li] = line;
+            }
+        }
+        let new: String = new_lines.concat();
+        if new.len() != region.len() - skip {
+            return Ok(());
+        }
+        region.truncate(skip);
+        region.extend_from_slice(new.as_bytes());
+        store.overwrite(&self.name, start + skip as u64, &region[skip..])?;
+        self.scrubbed += n;
+        Ok(())
     }
 
     /// Bytes held for line buffering.

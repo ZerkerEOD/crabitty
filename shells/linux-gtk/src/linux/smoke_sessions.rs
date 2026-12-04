@@ -741,8 +741,11 @@ impl Run {
         // The service's instance stores the command when it ends, in its
         // own data folder.
         let service_data = format!("data{}", crabitty_plugin_host::remote::DAEMON_SUFFIX);
+        // A command's record is written when the pane's next command
+        // starts or two seconds after its end (its output waits for the
+        // next command line): waited for, not only its start record.
         let stored = wait(patient(10), || {
-            super::bundled::audit_log_text_in(&service_data).contains(&marker)
+            super::bundled::command_record(&service_data, &marker)
         })
         .await;
         let name = session_name(a).unwrap_or_default();
@@ -858,6 +861,10 @@ impl Run {
         );
         // The History tab finds the command that ran while recording, with
         // its stored output.
+        let _ = wait(patient(10), || {
+            super::bundled::command_record(&service_data, &out)
+        })
+        .await;
         self.say("audit_history_recorded", history(a, &out).await);
         // The record list of this session window shows the service's rows
         // with the window's own: the command run while recording and the

@@ -16,14 +16,18 @@ mod common;
 use common::*;
 use crabitty_plugin_audit_log::cast::CastWriter;
 use crabitty_plugin_audit_log::clock::ManualClock;
+use crabitty_plugin_audit_log::frames::{self, FrameRef, OutEvent};
 use crabitty_plugin_audit_log::keys::KeyState;
 use crabitty_plugin_audit_log::log::{AuditLog, LogConfig};
+use crabitty_plugin_audit_log::outstore::OutStore;
+use crabitty_plugin_audit_log::record::{self, Record};
 use crabitty_plugin_audit_log::recorder::Recorder;
 use crabitty_plugin_audit_log::redact::Redactor;
 use crabitty_plugin_audit_log::redact_stream::StreamRedactor;
 use crabitty_plugin_audit_log::settings::Settings;
 use crabitty_plugin_audit_log::store::{MemStore, Store};
 use crabitty_plugin_audit_log::wit::{Event, PaneInfo};
+use crabitty_plugin_rpc::capture::{CaptureEvent, CommandBegin, CommandEnd, EndState, OutputData};
 use serde_json::Value;
 
 /// One case: events as `(offset in ms, bytes)` and the made-up secret.
@@ -446,74 +450,274 @@ fn a_scan_finds_a_private_key_block_line_by_line() {
 }
 
 /// What the terminal itself echoed of a command typed ahead while the
-/// previous command still ran (`read -rs …; echo`), as captured by the
-/// session smoke test on a loaded machine: keys that came while echo was
-/// off were never echoed, so the value stands without its name, or the
-/// name is cut by the program's own line end. No rule can see a secret in
-/// this text; only the terminal, which knows what was typed, can keep it
-/// out. Ignored until it does.
+/// previous command still ran (`read -rs …; echo`), as the session smoke
+/// test captured it on a loaded machine, and what followed: keys that came
+/// while echo was off were never echoed, so the value stands without its
+/// name, or the program's own line end cuts the name; then the shell shows
+/// the whole line at its prompt, where the rule recognises the value.
 fn typed_ahead_cases() -> Vec<Case> {
+    const PROMPT: &[u8] = b"\x1b]7;file://host/home\x07\x1b]0;@host:~\x07\x1b[?2004h\x1b]133;A\x07[ci@host ~]$ \x1b]133;B\x07";
+    let line = |n: &str| format!("echo recorded-out-{n} PASSWORD=Zq7mWx3kPv9Lt");
+    let at_prompt = |ms: u64, n: &str| {
+        vec![
+            ev(ms, PROMPT),
+            ev(ms + 1, line(n).as_bytes()),
+            ev(ms + 1, b"\r\n\x1b[?2004l\r"),
+            ev(
+                ms + 5,
+                format!("\x1b]133;C\x07recorded-out-{n} PASSWORD=Zq7mWx3kPv9Lt\r\n").as_bytes(),
+            ),
+            ev(ms + 5, b"\x1b]133;D;0\x07"),
+        ]
+    };
+    let mut one = vec![
+        ev(73, b"typed-secret-4071\r\n\x1b[?2004l\r"),
+        ev(73, b"\x1b]133;C\x07"),
+        ev(75, b"bash: typed-secret-4071: command not found\r\n"),
+        ev(75, b"WORD=Zq7mWx3kPv9Lt\r\n"),
+        ev(78, b"\x1b]133;D;127\x07"),
+    ];
+    one.extend(at_prompt(86, "4071"));
+    let mut two = vec![
+        ev(36, b"read -rs -p 'pass: ' typed; echo\r\n\x1b[?2004l\r"),
+        ev(36, b"\x1b]133;C\x07"),
+        ev(38, b"pass: "),
+        ev(60, b" PAS\r\n"),
+        ev(60, b"SW"),
+        ev(61, b"ORD=Zq7mW\x1b]133;D;0\x07x3kPv9Lt\r\n"),
+    ];
+    two.extend(at_prompt(65, "13625"));
+    let mut three = vec![
+        ev(72, b"ad -rs -p 'pass: ' typed; echo\r\n\x1b[?2004l\r"),
+        ev(74, b"\x1b]133;C\x07pass: "),
+        ev(107, b"4118 PASS"),
+        ev(110, b"\r\n"),
+        ev(110, b"\x1b]133;D;0\x07WORD=Zq7mWx3kPv9Lt\r\n"),
+    ];
+    three.extend(at_prompt(110, "34118"));
     vec![
         Case {
             name: "echo began after the name",
-            events: vec![
-                ev(73, b"\x1b]133;C\x07"),
-                ev(75, b"bash: typed-secret-4071: command not found\r\n"),
-                ev(75, b"WORD=Zq7mWx3kPv9Lt\r\n"),
-                ev(78, b"\x1b]133;D;127\x07"),
-            ],
+            events: one,
             secret: "Zq7mWx3kPv9Lt",
         },
         Case {
             name: "the program's line end cut the name",
-            events: vec![
-                ev(36, b"\x1b]133;C\x07"),
-                ev(38, b"pass: "),
-                ev(60, b" PAS\r\n"),
-                ev(60, b"SW"),
-                ev(61, b"ORD=Zq7mW\x1b]133;D;0\x07x3kPv9Lt\r\n"),
-            ],
+            events: two,
             secret: "Zq7mWx3kPv9Lt",
         },
         Case {
             name: "echo after the command's end mark",
-            events: vec![
-                ev(74, b"\x1b]133;C\x07pass: "),
-                ev(107, b"4118 PASS"),
-                ev(110, b"\r\n"),
-                ev(110, b"\x1b]133;D;0\x07WORD=Zq7mWx3kPv9Lt\r\n"),
-            ],
+            events: three,
             secret: "Zq7mWx3kPv9Lt",
         },
     ]
 }
 
-fn check_cases(path: &str, cases: Vec<Case>, run: fn(&Case) -> Vec<u8>) {
+#[test]
+fn a_recording_keeps_no_echo_of_a_secret_typed_ahead() {
     let mut failures = Vec::new();
-    for c in cases {
-        let text = screen_text(&run(&c));
+    for c in typed_ahead_cases() {
+        let stored = through_writer(&c);
+        let text = screen_text(&stored);
         let l = leaked(&text, c.secret);
         if !l.is_empty() {
-            failures.push(format!("{path}: {}: {} piece(s) stored", c.name, l.len()));
+            failures.push(format!("{}: {} piece(s) stored", c.name, l.len()));
         }
+        // The file is still a valid recording that replays with every
+        // escape sequence it had.
+        let input: Vec<u8> = c.events.iter().flat_map(|(_, b)| b.clone()).collect();
+        assert_eq!(sequences(&stored), sequences(&input), "{}", c.name);
     }
     assert!(failures.is_empty(), "\n{}", failures.join("\n"));
 }
 
 #[test]
-#[ignore = "the echo of keys typed ahead needs the terminal to keep it out"]
-fn a_recording_keeps_no_echo_of_a_secret_typed_ahead() {
-    check_cases("recording writer", typed_ahead_cases(), through_writer);
+fn a_piece_is_hidden_in_what_follows_while_the_value_is_kept() {
+    // Recognised at 0 ms: a piece printed 5 s later is hidden; one printed
+    // after the value is forgotten is not (it is not recognised alone).
+    let mut store = MemStore::new();
+    let red = Redactor::builtin();
+    let mut w = CastWriter::start(&mut store, "t.cast", 80, 24, 0, 1 << 20).unwrap();
+    w.output(&mut store, &red, 0, b"export PASSWORD=Hq6wEr4tUy1i\r\n")
+        .unwrap();
+    w.output(&mut store, &red, 5_000, b"later: wEr4tU\r\n")
+        .unwrap();
+    w.output(&mut store, &red, 30_000, b"much later: wEr4tU\r\n")
+        .unwrap();
+    w.finish(&mut store, &red).unwrap();
+    let text = screen_text(&cast_output(&store.read("t.cast").unwrap()));
+    assert!(
+        text.contains("later: [REDACTED:env-assignment]\r\n"),
+        "{text:?}"
+    );
+    assert!(text.contains("much later: wEr4tU"), "{text:?}");
 }
 
 #[test]
-#[ignore = "the echo of keys typed ahead needs the terminal to keep it out"]
+fn a_recording_keeps_its_size_when_pieces_are_hidden_afterwards() {
+    let c = &typed_ahead_cases()[0];
+    let mut store = MemStore::new();
+    let red = Redactor::builtin();
+    let mut w = CastWriter::start(&mut store, "t.cast", 80, 24, 0, 1 << 20).unwrap();
+    for (ms, b) in &c.events {
+        w.output(&mut store, &red, *ms, b).unwrap();
+    }
+    w.finish(&mut store, &red).unwrap();
+    let data = store.read("t.cast").unwrap();
+    assert_eq!(data.len() as u64, w.bytes, "the size the record names");
+    // The hidden characters read as `*`, in the event they were in.
+    let text = String::from_utf8(cast_output(&data)).unwrap();
+    assert!(text.contains("WORD=*************\r\n"), "{text:?}");
+}
+
+/// A recorder that stores output, over memory: its log, output files and
+/// spool.
+struct OutRig {
+    log: MemStore,
+    files: MemStore,
+}
+
+impl OutRig {
+    fn new() -> (Self, Recorder) {
+        let rig = Self {
+            log: MemStore::new(),
+            files: MemStore::new(),
+        };
+        let clock = ManualClock::new(T0 + 1000);
+        let (log, recovery) = AuditLog::open(
+            Box::new(rig.log.clone()),
+            Box::new(clock.clone()),
+            LogConfig::default(),
+            Some(signer()),
+        )
+        .unwrap();
+        let mut r = Recorder::new(
+            log,
+            Box::new(MemStore::new()),
+            Box::new(clock),
+            Settings::default(),
+        );
+        r.start("1.3.0", &recovery, &KeyState::Loaded(signer()));
+        let id = r.log.chain_id().unwrap().to_owned();
+        let out =
+            OutStore::open(Box::new(rig.files.clone()), Box::new(MemStore::new()), &id).unwrap();
+        r.attach_output(out, None, None);
+        r.set_capture_active(true);
+        (rig, r)
+    }
+
+    fn commands(&self) -> Vec<Record> {
+        let mut out = Vec::new();
+        for (_, data) in segs(&self.log) {
+            for l in data.split(|&b| b == b'\n') {
+                if let Ok(r) = record::parse_line(l)
+                    && r.kind == "command"
+                {
+                    out.push(r);
+                }
+            }
+        }
+        out
+    }
+}
+
+fn begin(capture: u64, command: &str) -> CaptureEvent {
+    CaptureEvent::Begin(Box::new(CommandBegin {
+        capture,
+        run: "00000000000000aa".into(),
+        pane: 1,
+        cmd: capture,
+        command: Some(command.into()),
+        ..Default::default()
+    }))
+}
+
+fn data(capture: u64, ms: u32, bytes: &[u8]) -> CaptureEvent {
+    CaptureEvent::Data(OutputData {
+        capture,
+        pane: 1,
+        ms,
+        bytes: bytes.to_vec(),
+    })
+}
+
+fn end(capture: u64, total: u64) -> CaptureEvent {
+    CaptureEvent::End(CommandEnd {
+        capture,
+        pane: 1,
+        state: EndState::Finished,
+        exit: Some(0),
+        finished: T0 + 2000,
+        total_bytes: total,
+        typed_by: vec![],
+    })
+}
+
+/// The text of command `n`'s stored output (the `n`-th command record).
+fn stored_text(rig: &OutRig, n: usize) -> String {
+    let c = rig.commands().into_iter().nth(n).expect("a command record");
+    let f = FrameRef::of(&c).expect("output stored");
+    let ev = frames::read_frame(&rig.files, &f, None).unwrap();
+    let text: Vec<u8> = ev
+        .iter()
+        .filter_map(|e| match e {
+            OutEvent::Data { bytes, .. } => Some(bytes.clone()),
+            _ => None,
+        })
+        .flatten()
+        .collect();
+    String::from_utf8_lossy(&text).into_owned()
+}
+
+/// The pieces of `secret` (four characters or more) in `text`.
+fn pieces_in(text: &str, secret: &str) -> usize {
+    let c: Vec<char> = secret.chars().collect();
+    c.windows(4)
+        .filter(|w| text.contains(&w.iter().collect::<String>()))
+        .count()
+}
+
+#[test]
 fn stored_output_keeps_no_echo_of_a_secret_typed_ahead() {
-    // Stored output is what came between the command's start and end
-    // marks; the second case's echo falls before its end mark.
-    check_cases(
-        "stored output",
-        typed_ahead_cases().into_iter().skip(1).take(1).collect(),
-        through_stored_output,
+    // What the session smoke test captured: keys typed ahead while a
+    // command ran, echoed by the terminal into its output in pieces (the
+    // name never shown, or cut by the program's own line end); the next
+    // command line, which the shell runs milliseconds later, holds the
+    // whole value.
+    let secret = "Zq7mWx3kPv9Lt";
+    let next = format!("echo recorded-out-13625 PASSWORD={secret}");
+    let (rig, mut r) = OutRig::new();
+    r.on_capture(&[
+        begin(1, "typed-secret-4071"),
+        data(1, 2, b"bash: typed-secret-4071: command not found\r\n"),
+        data(1, 2, b"WORD=Zq7mWx3kPv9Lt\r\n"),
+        end(1, 60),
+    ]);
+    r.on_capture(&[begin(2, &next)]);
+    r.on_capture(&[
+        data(2, 1, b"recorded-out-13625 PASSWORD=Zq7mWx3kPv9Lt\r\n"),
+        end(2, 50),
+    ]);
+    r.on_capture(&[
+        begin(3, "read -rs -p 'pass: ' typed; echo"),
+        data(3, 2, b"pass: "),
+        data(3, 24, b" PAS\r\n"),
+        data(3, 24, b"SW"),
+        data(3, 25, b"ORD=Zq7mW"),
+        end(3, 30),
+    ]);
+    r.on_capture(&[begin(4, &next)]);
+    r.end("x", true).unwrap();
+    // Commands 1 to 3 stored output (command 4 was still running).
+    for n in 0..3 {
+        let t = stored_text(&rig, n);
+        assert_eq!(pieces_in(&t, secret), 0, "command {n}: {t:?}");
+    }
+    assert_eq!(
+        stored_text(&rig, 0).lines().nth(1),
+        Some("WORD=[REDACTED:env-assignment]")
     );
+    let first = rig.commands().into_iter().next().unwrap();
+    assert_eq!(first.list("out_redacted"), ["env-assignment:1"]);
 }

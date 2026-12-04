@@ -37,6 +37,20 @@ pub trait Store: Send {
     fn append(&mut self, name: &str, data: &[u8]) -> io::Result<()>;
     /// Cuts a file to `len` bytes.
     fn truncate(&mut self, name: &str, len: u64) -> io::Result<()>;
+    /// Writes `data` over the file's bytes from `offset` (within the file:
+    /// its length does not change).
+    fn overwrite(&mut self, name: &str, offset: u64, data: &[u8]) -> io::Result<()> {
+        let all = self.read(name)?;
+        let start = usize::try_from(offset).unwrap_or(usize::MAX);
+        let end = start.saturating_add(data.len());
+        if end > all.len() {
+            return Err(io::Error::from(io::ErrorKind::InvalidInput));
+        }
+        self.truncate(name, offset)?;
+        let mut rest = data.to_vec();
+        rest.extend_from_slice(&all[end..]);
+        self.append(name, &rest)
+    }
     /// Removes a file.
     fn remove(&mut self, name: &str) -> io::Result<()>;
     /// Makes a file's data durable.
@@ -211,6 +225,18 @@ impl Store for DirStore {
         let f = OpenOptions::new().write(true).open(self.dir.join(name))?;
         f.set_len(len)?;
         f.sync_data()
+    }
+
+    fn overwrite(&mut self, name: &str, offset: u64, data: &[u8]) -> io::Result<()> {
+        use std::io::{Seek, SeekFrom};
+        check_name(name)?;
+        let mut f = OpenOptions::new().write(true).open(self.dir.join(name))?;
+        let size = f.metadata()?.len();
+        if offset.saturating_add(data.len() as u64) > size {
+            return Err(io::Error::from(io::ErrorKind::InvalidInput));
+        }
+        f.seek(SeekFrom::Start(offset))?;
+        f.write_all(data)
     }
 
     fn remove(&mut self, name: &str) -> io::Result<()> {
