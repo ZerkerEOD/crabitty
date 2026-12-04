@@ -13,7 +13,9 @@ use crabitty_session_proto::intent::Launch;
 use crabitty_session_proto::msg::{ClientKind, ControlMsg, ErrorCode, Role, SessionTarget};
 use crabitty_vt_core::grid::{PromptKind, RowId};
 
-use crate::testing::{TestConn, TestDaemon, TestOptions, attach_params, eventually, private_root};
+use crate::testing::{
+    TestConn, TestDaemon, TestOptions, abs, attach_params, eventually, folder_report, private_root,
+};
 
 const A: &str = "\x1b]133;A\x07";
 const B: &str = "\x1b]133;B\x07";
@@ -395,17 +397,18 @@ fn a_folder_reported_for_another_machine_leaves_a_record_without_one() {
         out(&td, p, &format!("{A}$ {B}{name}\r\n{C}{D0}"));
         let _ = heard(&t);
     };
-    out(&td, p, "\x1b]7;file:///srv/app\x07");
+    out(&td, p, &folder_report("/srv/app"));
     run("here");
     // Under `ssh`: the folder is one of the other machine.
     out(&td, p, "\x1b]7;file://far.example/home/guest\x07");
     run("there");
     // Back: a report with no host.
-    out(&td, p, "\x1b]7;file:///srv/app/src\x07");
+    out(&td, p, &folder_report("/srv/app/src"));
     run("back");
     let r = ask(&c, p);
     let cwd: Vec<Option<&str>> = r.records.iter().map(|x| x.cwd.as_deref()).collect();
-    assert_eq!(cwd, [Some("/srv/app"), None, Some("/srv/app/src")]);
+    let (app, src) = (abs("/srv/app"), abs("/srv/app/src"));
+    assert_eq!(cwd, [Some(app.as_str()), None, Some(src.as_str())]);
 }
 
 #[test]
@@ -618,7 +621,7 @@ fn a_finished_command_reaches_the_command_log_as_a_window_fills_it() {
     let t = tail(&td, &["shell.command_ended"]);
     let c = td.connect();
     let (sid, p) = session(&c, "work");
-    out(&td, p, "\x1b]7;file:///srv/app\x07");
+    out(&td, p, &folder_report("/srv/app"));
     out(&td, p, &format!("{A}$ {B}make test\r\n{C}ok\r\n{D1}"));
     let _ = heard(&t);
     // Closed by the next prompt, not by an end mark: no entry.
@@ -638,7 +641,7 @@ fn a_finished_command_reaches_the_command_log_as_a_window_fills_it() {
     assert_eq!(rec.pane, crabitty_core::layout::PaneId(p.0));
     assert_eq!(rec.exit_code, Some(1));
     assert_eq!(rec.command.as_deref(), Some("make test"));
-    assert_eq!(rec.cwd.as_deref(), Some("/srv/app"));
+    assert_eq!(rec.cwd.as_deref(), Some(abs("/srv/app").as_str()));
     let (input, output) = (rec.input_started.unwrap(), rec.output_started.unwrap());
     assert!(input <= output && output <= rec.finished);
     assert_eq!(rec.duration, Some(rec.finished - output));

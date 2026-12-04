@@ -10,6 +10,24 @@ use crabitty_config::layout_trust::{TrustKey, TrustStore, sha256};
 
 use super::*;
 
+/// A made-up absolute folder of the open windows, never opened:
+/// `/srv/api`, and `C:\srv\api` on Windows, where a folder without a drive
+/// is not absolute.
+const API: &str = if cfg!(windows) {
+    r"C:\srv\api"
+} else {
+    "/srv/api"
+};
+
+/// `text` as a TOML basic string writes it (each backslash doubled).
+fn in_toml(text: &str) -> String {
+    text.replace('\\', "\\\\")
+}
+
+// The folders these tests write into a layout file are TOML literal
+// strings (`'…'`), which keep the backslashes of a Windows folder as they
+// are.
+
 /// The folders of one test.
 struct Scratch {
     root: PathBuf,
@@ -288,9 +306,9 @@ fn a_missing_folder_or_profile_is_an_error_before_any_window() {
     let s = Scratch::new("missing");
     let gone = s.root.join("gone");
     let text = format!(
-        "version = 1\n[[window]]\n[[window.tab]]\n[[window.tab.pane]]\ncwd = \"{}\"\n\
+        "version = 1\n[[window]]\n[[window.tab]]\n[[window.tab.pane]]\ncwd = '{}'\n\
          [[window.tab.pane]]\nsplit = \"right\"\nprofile = \"nobody\"\n\
-         [[window.tab.pane]]\nsplit = \"right\"\nprofile = \"work\"\ncwd = \"{}\"\n",
+         [[window.tab.pane]]\nsplit = \"right\"\nprofile = \"work\"\ncwd = '{}'\n",
         gone.display(),
         s.folders.home.display()
     );
@@ -311,7 +329,7 @@ fn a_missing_folder_or_profile_is_an_error_before_any_window() {
 fn the_folder_and_the_profile_are_asked_about_at_use() {
     let s = Scratch::new("asked");
     let text = format!(
-        "version = 1\n[[window]]\n[[window.tab]]\n[[window.tab.pane]]\ncwd = \"{}\"\n\
+        "version = 1\n[[window]]\n[[window.tab]]\n[[window.tab.pane]]\ncwd = '{}'\n\
          profile = \"work\"\n",
         s.folders.home.display()
     );
@@ -458,7 +476,7 @@ fn a_window_of_a_session_is_asked_for_with_its_program_as_an_argument_list() {
     let text = format!(
         "version = 1\n\
          [[window]]\nsession = \"api\"\n[[window.tab]]\n[[window.tab.pane]]\n\
-         cwd = \"{}\"\nprofile = \"work\"\nrun = [\"tool\", \"a b\", \"$(c)\"]\n\
+         cwd = '{}'\nprofile = \"work\"\nrun = [\"tool\", \"a b\", \"$(c)\"]\n\
          [[window]]\nsession = \"web\"\n[[window.tab]]\n[[window.tab.pane]]\nrun = [\"tool\"]\n\
          [[window]]\n",
         s.folders.home.display()
@@ -888,13 +906,13 @@ fn the_windows() -> Vec<OpenWindow> {
         ),
         vec![
             OpenPane {
-                folder: Some(PathBuf::from("/srv/api")),
+                folder: Some(PathBuf::from(API)),
                 profile: Some("work".into()),
                 started_with: Some(vec!["tool".into(), "watch".into()]),
                 ..pane(1)
             },
             OpenPane {
-                folder: Some(PathBuf::from("/srv/api")),
+                folder: Some(PathBuf::from(API)),
                 running: Some(vec!["vim".into(), "notes.md".into()]),
                 ..pane(2)
             },
@@ -957,7 +975,7 @@ fn the_open_windows_are_written_without_any_command() {
     assert!(w.tabs[0].focus);
     let panes = &w.tabs[0].panes;
     assert_eq!(panes.len(), 3);
-    assert_eq!(panes[0].cwd.as_deref(), Some(Path::new("/srv/api")));
+    assert_eq!(panes[0].cwd.as_deref(), Some(Path::new(API)));
     assert_eq!(panes[0].profile.as_deref(), Some("work"));
     let right = panes[1].split.unwrap();
     assert_eq!((right.side, right.of), (SplitSide::Right, 0));
@@ -1073,7 +1091,7 @@ fn a_tree_round_trips_through_a_file_and_an_apply() {
         "again",
         &saved
             .text
-            .replace("/srv/api", s.folders.home.to_str().unwrap()),
+            .replace(&in_toml(API), &in_toml(s.folders.home.to_str().unwrap())),
     );
     let planned = s
         .admit(&Scratch::request(&path, true))

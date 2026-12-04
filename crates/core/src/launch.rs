@@ -2684,8 +2684,14 @@ mod tests {
     #[test]
     fn a_layout_start_takes_a_file_and_its_hash_and_nothing_of_a_window() {
         let hex = "0f".repeat(32);
+        // An absolute path of the system the test runs on.
+        let file = if cfg!(windows) {
+            r"C:\w\dev layout.toml"
+        } else {
+            "/w/dev layout.toml"
+        };
         let start = LayoutStart {
-            path: PathBuf::from("/w/dev layout.toml"),
+            path: PathBuf::from(file),
             file_hash: [0x0f; 32],
             user: true,
             json: false,
@@ -2693,13 +2699,7 @@ mod tests {
         let args = start.gui_args();
         assert_eq!(
             args,
-            [
-                "--layout-file",
-                "/w/dev layout.toml",
-                "--layout-hash",
-                &hex,
-                "--layout-own"
-            ]
+            ["--layout-file", file, "--layout-hash", &hex, "--layout-own"]
         );
         let Ok(Invocation::Run(o)) = parse_args(args) else {
             panic!("the options of a layout start parse");
@@ -2715,51 +2715,36 @@ mod tests {
             panic!("the options of a layout start parse");
         };
         assert_eq!(o.layout.as_deref(), Some(&json));
-        let long = format!("/{}", "a".repeat(MAX_LAYOUT_START_PATH_BYTES));
+        let dev = if cfg!(windows) {
+            r"C:\w\dev.toml"
+        } else {
+            "/w/dev.toml"
+        };
+        let long = format!(
+            "{}{}",
+            &file[..file.len() - "dev layout.toml".len()],
+            "a".repeat(MAX_LAYOUT_START_PATH_BYTES)
+        );
         for wrong in [
-            &["--layout-file", "/w/dev.toml"][..],
+            &["--layout-file", dev][..],
             &["--layout-hash", &hex],
             &["--layout-own"],
             &["--layout-json"],
             &["--layout-file", "dev.toml", "--layout-hash", &hex],
             &["--layout-file", &long, "--layout-hash", &hex],
-            &["--layout-file", "/w/dev.toml", "--layout-hash", "0f"],
+            &["--layout-file", dev, "--layout-hash", "0f"],
+            &["--layout-file", dev, "--layout-hash", &"0g".repeat(32)],
+            &["--layout-file", dev, "--layout-hash", &hex, "--tab"],
+            &["--layout-file", dev, "--layout-hash", &hex, "--session"],
             &[
                 "--layout-file",
-                "/w/dev.toml",
-                "--layout-hash",
-                &"0g".repeat(32),
-            ],
-            &[
-                "--layout-file",
-                "/w/dev.toml",
-                "--layout-hash",
-                &hex,
-                "--tab",
-            ],
-            &[
-                "--layout-file",
-                "/w/dev.toml",
-                "--layout-hash",
-                &hex,
-                "--session",
-            ],
-            &[
-                "--layout-file",
-                "/w/dev.toml",
+                dev,
                 "--layout-hash",
                 &hex,
                 "--profile",
                 "p",
             ],
-            &[
-                "--layout-file",
-                "/w/dev.toml",
-                "--layout-hash",
-                &hex,
-                "-e",
-                "sh",
-            ],
+            &["--layout-file", dev, "--layout-hash", &hex, "-e", "sh"],
         ] {
             assert!(parse(wrong).is_err(), "{wrong:?}");
         }

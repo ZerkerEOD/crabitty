@@ -1367,6 +1367,39 @@ impl PaneFactory for ScriptFactory {
     }
 }
 
+/// A folder written the Unix way (`/srv/app`) as an absolute folder of
+/// the system the test runs on: itself on Linux and macOS, on drive `C:`
+/// on Windows (`C:/srv/app`), where a path without a drive is not
+/// absolute. For made-up folders that are never opened.
+#[must_use]
+pub fn abs(unix: &str) -> String {
+    if cfg!(windows) {
+        format!("C:{unix}")
+    } else {
+        unix.to_owned()
+    }
+}
+
+/// [`abs`] as a path.
+#[must_use]
+pub fn abs_path(unix: &str) -> PathBuf {
+    PathBuf::from(abs(unix))
+}
+
+/// The folder report (OSC 7, no host) a shell on this system sends for
+/// [`abs`]`(unix)`: `file:///srv/app`, on Windows `file:///C:/srv/app`.
+#[must_use]
+pub fn folder_report(unix: &str) -> String {
+    format!(
+        "\x1b]7;file://{}\x07",
+        if cfg!(windows) {
+            format!("/C:{unix}")
+        } else {
+            unix.to_owned()
+        }
+    )
+}
+
 /// Polls `f` until it is true or [`WAIT`] passes.
 pub fn eventually(what: &str, f: impl Fn() -> bool) {
     let until = Instant::now() + WAIT;

@@ -3,7 +3,6 @@
 //! a held pane, and that a tree writes nothing to the access log.
 //! Scripted panes, in-process connections, a private root per test.
 
-use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use crabitty_session_proto::automation::{TreePane2, TreeSession2};
@@ -16,7 +15,7 @@ use crabitty_session_proto::overview::TreePane;
 use super::fit2;
 use crate::actor::Ports;
 use crate::msg::{AccessRecord, LaunchFacts, Persist};
-use crate::testing::{TestConn, TestDaemon, TestOptions, attach_params, eventually};
+use crate::testing::{TestConn, TestDaemon, TestOptions, abs, abs_path, attach_params, eventually};
 
 /// An access log in memory.
 #[derive(Default)]
@@ -100,7 +99,7 @@ fn a_live_pane_has_its_folder_program_and_size_and_no_exit() {
     let (sid, p) = session(&owner, "work");
     td.scripts().set_program_running(p, Some(false));
     td.scripts()
-        .set_process_cwd(p, Some(PathBuf::from("/srv/project")));
+        .set_process_cwd(p, Some(abs_path("/srv/project")));
     td.scripts().output(p, b"\x1b]2;my title\x07$ ");
     eventually("the title", || {
         pane_of(&tree2(&owner), p).is_some_and(|f| f.pane.title == "my title")
@@ -113,7 +112,7 @@ fn a_live_pane_has_its_folder_program_and_size_and_no_exit() {
     // A scripted pane has no process: no id, and its name only because
     // nothing else runs in it.
     assert_eq!(f.pid, None);
-    assert_eq!(f.pane.cwd.as_deref(), Some("/srv/project"));
+    assert_eq!(f.pane.cwd.as_deref(), Some(abs("/srv/project").as_str()));
     assert_eq!(f.pane.program, "script");
     assert_eq!(f.pane.running, Some(false));
     assert!(f.pane.focused);
@@ -133,27 +132,27 @@ fn a_pane_is_listed_where_its_program_is_now_not_where_it_started() {
     let (td, _) = daemon("");
     let owner = td.connect();
     let launch = Launch {
-        cwd: Some("/srv/start".into()),
+        cwd: Some(abs("/srv/start")),
         ..Launch::default()
     };
     let (_, p) = session_in(&owner, "work", launch);
     assert_eq!(
         td.scripts().request(p).cwd.as_deref(),
-        Some(std::path::Path::new("/srv/start"))
+        Some(abs_path("/srv/start").as_path())
     );
     // A connection per tree: each one has the tree's rate to itself.
     let cwd = || pane_of(&tree2(&td.connect()), p).unwrap().pane.cwd;
-    assert_eq!(cwd().as_deref(), Some("/srv/start"));
+    assert_eq!(cwd().as_deref(), Some(abs("/srv/start").as_str()));
     td.scripts()
-        .set_process_cwd(p, Some(PathBuf::from("/srv/moved")));
-    assert_eq!(cwd().as_deref(), Some("/srv/moved"));
+        .set_process_cwd(p, Some(abs_path("/srv/moved")));
+    assert_eq!(cwd().as_deref(), Some(abs("/srv/moved").as_str()));
     if cfg!(target_os = "linux") {
         td.scripts()
-            .set_process_cwd(p, Some(PathBuf::from("/srv/moved (deleted)")));
-        assert_eq!(cwd().as_deref(), Some("/srv/start"));
+            .set_process_cwd(p, Some(abs_path("/srv/moved (deleted)")));
+        assert_eq!(cwd().as_deref(), Some(abs("/srv/start").as_str()));
     }
     td.scripts().set_process_cwd(p, None);
-    assert_eq!(cwd().as_deref(), Some("/srv/start"));
+    assert_eq!(cwd().as_deref(), Some(abs("/srv/start").as_str()));
 }
 
 /// A new tab without a folder of its own starts where the focused pane's
@@ -164,7 +163,7 @@ fn a_new_tab_inherits_the_folder_the_program_is_in_now() {
     let (td, _) = daemon("");
     let owner = td.connect();
     let launch = Launch {
-        cwd: Some("/srv/start".into()),
+        cwd: Some(abs("/srv/start")),
         ..Launch::default()
     };
     let (_, p) = session_in(&owner, "work", launch);
@@ -190,10 +189,10 @@ fn a_new_tab_inherits_the_folder_the_program_is_in_now() {
         td.scripts().request(q).cwd
     };
     td.scripts()
-        .set_process_cwd(p, Some(PathBuf::from("/srv/moved")));
+        .set_process_cwd(p, Some(abs_path("/srv/moved")));
     assert_eq!(
         new_tab(1).as_deref(),
-        Some(std::path::Path::new("/srv/moved"))
+        Some(abs_path("/srv/moved").as_path())
     );
 }
 
@@ -245,7 +244,7 @@ fn a_guest_sees_only_its_sessions_and_no_process_id_or_folder() {
     for x in [p, q] {
         td.scripts().set_program_running(x, Some(false));
         td.scripts()
-            .set_process_cwd(x, Some(PathBuf::from("/home/owner")));
+            .set_process_cwd(x, Some(abs_path("/home/owner")));
     }
     let guest = td.connect_guest(ClientKind::Ctl, Role::ReadOnly, &["shared"]);
     let sessions = tree2(&guest);
@@ -259,7 +258,7 @@ fn a_guest_sees_only_its_sessions_and_no_process_id_or_folder() {
     assert_eq!(f.pane.program, "script");
     // The owner is told the folder.
     let f = pane_of(&tree2(&owner), p).unwrap();
-    assert_eq!(f.pane.cwd.as_deref(), Some("/home/owner"));
+    assert_eq!(f.pane.cwd.as_deref(), Some(abs("/home/owner").as_str()));
 }
 
 #[test]

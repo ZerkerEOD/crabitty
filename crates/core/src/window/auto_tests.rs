@@ -635,7 +635,7 @@ fn a_restored_window_falls_back_to_the_window_its_record_describes() {
     assert_eq!(session.name.as_deref(), Some("session-3"));
     assert!(session.free_name);
     assert_eq!(session.launches.len(), 1);
-    assert_eq!(session.launches[0].cwd.as_deref(), Some("/"));
+    assert_eq!(session.launches[0].cwd.as_deref(), Some(TOP));
     assert_eq!(
         session.launches[0].argv, None,
         "never a command from a record"
@@ -651,7 +651,7 @@ fn a_restored_window_falls_back_to_the_window_its_record_describes() {
     assert_eq!(s.len(), 1, "its one pane");
     assert_eq!(
         s[0].working_directory.as_deref(),
-        Some(std::path::Path::new("/"))
+        Some(std::path::Path::new(TOP))
     );
     assert!(
         w.banner()
@@ -709,6 +709,11 @@ const STAMP: SessionStamp = SessionStamp {
 
 /// The record of a window that was the session "session-3" only because
 /// new windows were kept running: one tab of one pane.
+/// The folder of the record's pane: the top folder of the system, which
+/// exists everywhere (`/`, and `C:\` on Windows, where `/` names no
+/// drive and is not absolute).
+const TOP: &str = if cfg!(windows) { "C:\\" } else { "/" };
+
 fn default_session_record() -> WindowRecord {
     let mut layout = crate::session::one_pane_layout(80, 24, None);
     layout.name = "default-1".into();
@@ -725,7 +730,7 @@ fn default_session_record() -> WindowRecord {
             panes: vec![PaneRecord {
                 pane: 1,
                 profile: None,
-                folder: Some("/".into()),
+                folder: Some(TOP.into()),
                 custom_program: false,
             }],
         },
@@ -1369,7 +1374,7 @@ fn a_restored_window_whose_own_session_cannot_be_reached_becomes_its_record() {
     assert_eq!(s.len(), 1);
     assert_eq!(
         s[0].working_directory.as_deref(),
-        Some(std::path::Path::new("/"))
+        Some(std::path::Path::new(TOP))
     );
     assert!(w.banner().is_some_and(|b| b.contains("ordinary window")));
 }
