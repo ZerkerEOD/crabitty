@@ -34,6 +34,7 @@ capabilities = [
 [entry]
 linux = "bin/ssh-manager"
 windows = "bin/ssh-manager.exe"
+macos = "bin/ssh-manager"
 
 [[actions]]
 name = "connect"

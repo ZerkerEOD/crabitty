@@ -555,6 +555,8 @@ impl Builder {
                 .ok_or("the manifest has no component entry")?,
             crabitty_plugin_api::PluginKind::Service => if cfg!(windows) {
                 manifest.entry.windows.clone()
+            } else if cfg!(target_os = "macos") {
+                manifest.entry.macos.clone()
             } else {
                 manifest.entry.linux.clone()
             }

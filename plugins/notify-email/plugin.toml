@@ -20,6 +20,7 @@ capabilities = [
 [entry]
 linux = "bin/notify-email"
 windows = "bin/notify-email.exe"
+macos = "bin/notify-email"
 
 [[channel_kind]]
 id = "email"

@@ -28,6 +28,7 @@ capabilities = [
 [entry]
 linux = "bin/audit-log"
 windows = "bin/audit-log.exe"
+macos = "bin/audit-log"
 
 [[actions]]
 name = "show"

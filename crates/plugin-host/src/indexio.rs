@@ -37,6 +37,8 @@ pub fn entry_file(dir: &Path, m: &Manifest) -> Option<PathBuf> {
         PluginKind::Service => {
             if cfg!(windows) {
                 m.entry.windows.as_ref()?
+            } else if cfg!(target_os = "macos") {
+                m.entry.macos.as_ref()?
             } else {
                 m.entry.linux.as_ref()?
             }
