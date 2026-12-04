@@ -349,17 +349,8 @@ fn escape_attempts_are_contained() {
     // reason), so a sandboxed failure is the sandbox's doing.
     assert_eq!(control("read", secret), "ok:top secret");
     assert_eq!(control("tcp", ""), "err:ConnectionRefused");
-    // This process reaches the socket; a separate unboxed program should
-    // too. On macOS 15.8 the separate program got `NotFound` (run
-    // 47272836536); it is shown here, and the boxed attempt below must be
-    // refused either way.
-    assert!(std::os::unix::net::UnixStream::connect(sock).is_ok());
-    let unboxed = control("unix", sock);
-    println!("OBSERVED unboxed connect to {sock}: {unboxed}");
-    if cfg!(target_os = "linux") {
-        assert_eq!(unboxed, "ok");
-    }
-    assert_eq!(control("spawn", "/bin/true"), "ok");
+    assert_eq!(control("unix", sock), "ok");
+    assert_eq!(control("spawn", "/usr/bin/true"), "ok");
     assert_eq!(control("listen", ""), "ok");
     assert!(control("processes", "").starts_with("ok"));
     assert_eq!(control("parent-environment", ""), "ok");
@@ -415,7 +406,11 @@ fn escape_attempts_are_contained() {
     assert_eq!(probe("listen", ""), "err:PermissionDenied", "listen");
     #[cfg(target_os = "linux")]
     assert_eq!(probe("ptrace", ""), "err:PermissionDenied");
-    assert_eq!(probe("spawn", "/bin/true"), "err:PermissionDenied", "fork");
+    assert_eq!(
+        probe("spawn", "/usr/bin/true"),
+        "err:PermissionDenied",
+        "fork"
+    );
     assert_eq!(
         probe("exec", "/usr/bin/true"),
         "err:PermissionDenied",
