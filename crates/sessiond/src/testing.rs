@@ -1369,12 +1369,14 @@ impl PaneFactory for ScriptFactory {
 
 /// A folder written the Unix way (`/srv/app`) as an absolute folder of
 /// the system the test runs on: itself on Linux and macOS, on drive `C:`
-/// on Windows (`C:/srv/app`), where a path without a drive is not
-/// absolute. For made-up folders that are never opened.
+/// on Windows, written as Windows writes folders (`C:\srv\app`; a path
+/// without a drive is not absolute there, and the service gives a
+/// reported folder in that form). For made-up folders that are never
+/// opened.
 #[must_use]
 pub fn abs(unix: &str) -> String {
     if cfg!(windows) {
-        format!("C:{unix}")
+        format!("C:{}", unix.replace('/', "\\"))
     } else {
         unix.to_owned()
     }

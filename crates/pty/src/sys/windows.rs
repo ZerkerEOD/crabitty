@@ -14,7 +14,10 @@
 //!   CREATE_UNICODE_ENVIRONMENT`, `bInheritHandles = FALSE`, an environment
 //!   block built from the `Command` only, the program looked up on the
 //!   child's `PATH` by us, and a C-runtime-quoted command line
-//!   (`winargs`).
+//!   (`winargs`). The process is created suspended, put in a job object of
+//!   its own (`winproc::register`) and only then resumed, so everything it
+//!   starts is in that job unless it leaves on purpose; a close with a
+//!   grace ends what is left in it.
 //! - Standard handles: `STARTF_USESTDHANDLES` with all three handles NULL.
 //!   Without the flag, a console child of a process whose own standard
 //!   handles are redirected (a GUI-subsystem build started with pipes, a
@@ -59,10 +62,11 @@ use windows_sys::Win32::System::LibraryLoader::{
     LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW,
 };
 use windows_sys::Win32::System::Threading::{
-    CREATE_UNICODE_ENVIRONMENT, CreateProcessW, DeleteProcThreadAttributeList,
+    CREATE_SUSPENDED, CREATE_UNICODE_ENVIRONMENT, CreateProcessW, DeleteProcThreadAttributeList,
     EXTENDED_STARTUPINFO_PRESENT, GetExitCodeProcess, INFINITE, InitializeProcThreadAttributeList,
     LPPROC_THREAD_ATTRIBUTE_LIST, PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE, PROCESS_INFORMATION,
-    STARTF_USESTDHANDLES, STARTUPINFOEXW, UpdateProcThreadAttribute, WaitForSingleObject,
+    ResumeThread, STARTF_USESTDHANDLES, STARTUPINFOEXW, TerminateProcess,
+    UpdateProcThreadAttribute, WaitForSingleObject,
 };
 use windows_sys::core::HRESULT;
 
@@ -615,7 +619,7 @@ fn create_process(launch: &mut Launch, hpc: HPCON) -> io::Result<(OwnedHandle, u
             std::ptr::null(),
             std::ptr::null(),
             0,
-            EXTENDED_STARTUPINFO_PRESENT | CREATE_UNICODE_ENVIRONMENT,
+            EXTENDED_STARTUPINFO_PRESENT | CREATE_UNICODE_ENVIRONMENT | CREATE_SUSPENDED,
             launch.environment.as_ptr().cast(),
             cwd,
             &startup.StartupInfo,
@@ -632,8 +636,19 @@ fn create_process(launch: &mut Launch, hpc: HPCON) -> io::Result<(OwnedHandle, u
             OwnedHandle::from_raw_handle(info.hThread),
         )
     };
-    drop(thread);
     drop(attributes);
+    // The pane's job is joined before the program runs (module docs).
+    super::winproc::register(info.dwProcessId, &process);
+    // SAFETY: `thread` is the open handle of the program's first thread,
+    // which was created suspended.
+    if unsafe { ResumeThread(thread.as_raw_handle()) } == u32::MAX {
+        let e = io::Error::last_os_error();
+        // SAFETY: `process` is open and ours; a program that cannot run is
+        // ended rather than left suspended.
+        unsafe { TerminateProcess(process.as_raw_handle(), 1) };
+        return Err(e);
+    }
+    drop(thread);
     Ok((process, info.dwProcessId))
 }
 

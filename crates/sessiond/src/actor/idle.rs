@@ -27,13 +27,29 @@ pub(crate) const KEPT_CONTROLLED: &str = "a program is connected to it through t
 pub(crate) const KEPT_TMUX: &str = "it mirrors a tmux session";
 
 /// Whether a pane's `argv` is a shell with no more than login or
-/// interactive flags (the profile's shell when empty).
+/// interactive flags (the profile's shell when empty). For `cmd`, its
+/// switches that only set how the shell behaves at its prompt count as
+/// such flags (`/d`, `/q`, `/a`, `/u`, `/e:`, `/f:`, `/v:`, `/t:`); one
+/// that runs a command (`/c`, `/k`, `/r`, `/s`) does not.
 fn bare_shell(argv: &[String]) -> bool {
+    let cmd = argv.first().is_some_and(|p| {
+        let base = p.rsplit(['/', '\\']).next().unwrap_or(p);
+        base.eq_ignore_ascii_case("cmd") || base.eq_ignore_ascii_case("cmd.exe")
+    });
     crate::persist::argv_is_shell(argv)
         && argv
             .iter()
             .skip(1)
-            .all(|a| matches!(a.as_str(), "-l" | "--login" | "-i"))
+            .all(|a| matches!(a.as_str(), "-l" | "--login" | "-i") || (cmd && cmd_prompt_switch(a)))
+}
+
+/// Whether `a` is a switch of `cmd` that runs no command (`cmd /?`).
+fn cmd_prompt_switch(a: &str) -> bool {
+    let a = a.to_ascii_lowercase();
+    matches!(a.as_str(), "/d" | "/q" | "/a" | "/u")
+        || ["/e:", "/f:", "/v:", "/t:"]
+            .iter()
+            .any(|p| a.strip_prefix(p).is_some_and(|rest| !rest.is_empty()))
 }
 
 impl Actor {

@@ -1,0 +1,741 @@
+//! Windows: facts about the processes of a pane, and the job object that
+//! holds them (allowed to use `unsafe`).
+//!
+//! - The foreground program (`wintree.rs` defines it): a Toolhelp process
+//!   snapshot (Microsoft Learn, "CreateToolhelp32Snapshot",
+//!   "PROCESSENTRY32W"), kept for [`TABLE_FRESH`] so a listing of many
+//!   panes takes one snapshot, and each descendant's creation time
+//!   (`GetProcessTimes`).
+//! - A process's command line: `NtQueryInformationProcess` with
+//!   `ProcessCommandLineInformation` (Windows 8.1 and later), which copies
+//!   the text into our own buffer; where it points inside that buffer is
+//!   checked before it is read.
+//! - A process's current directory: its process parameters
+//!   (`RTL_USER_PROCESS_PARAMETERS.CurrentDirectory.DosPath`), found
+//!   through `NtQueryInformationProcess` (`ProcessBasicInformation`: the
+//!   address of its PEB) and read with `ReadProcessMemory`. The offsets are
+//!   those of a 64-bit process (`PEB.ProcessParameters` at 0x20,
+//!   `CurrentDirectory` at 0x38; the layout `winternl.h` and the public
+//!   symbols give); a 32-bit process under WOW64 keeps another copy, so it
+//!   is not read. The length read from the other process is a 16-bit count
+//!   checked against its own maximum, and the header is read again after
+//!   the text: a text changed meanwhile is read once more, then given up.
+//!   None of these calls waits for the other process.
+//! - The job of a pane ([`register`]): every pane's first program is
+//!   created suspended, put in a job object of its own and only then
+//!   resumed, so every process it starts is in that job, unless it leaves
+//!   on purpose (`CREATE_BREAKAWAY_FROM_JOB`, which the job allows). A
+//!   close with a grace ends what is left in the job
+//!   (`TerminateJobObject`). The registry keeps a handle of the first
+//!   program until its job is empty, so its process id names no other
+//!   process meanwhile (Windows reuses an id only once every handle of the
+//!   process is closed).
+//! - This machine's name (`GetComputerNameW`), which shells write in their
+//!   folder reports.
+
+#![allow(unsafe_code)]
+
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::ffi::{OsString, c_void};
+use std::io;
+use std::mem::offset_of;
+use std::os::windows::ffi::OsStringExt;
+use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, Instant};
+
+use windows_sys::Wdk::System::Threading::{
+    NtQueryInformationProcess, ProcessBasicInformation, ProcessCommandLineInformation,
+};
+use windows_sys::Win32::Foundation::{
+    CloseHandle, ERROR_MORE_DATA, FILETIME, INVALID_HANDLE_VALUE, NTSTATUS, UNICODE_STRING,
+    WAIT_TIMEOUT,
+};
+use windows_sys::Win32::System::Diagnostics::Debug::ReadProcessMemory;
+use windows_sys::Win32::System::Diagnostics::ToolHelp::{
+    CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
+};
+use windows_sys::Win32::System::JobObjects::{
+    AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_BREAKAWAY_OK,
+    JOBOBJECT_BASIC_ACCOUNTING_INFORMATION, JOBOBJECT_BASIC_PROCESS_ID_LIST,
+    JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectBasicAccountingInformation,
+    JobObjectBasicProcessIdList, JobObjectExtendedLimitInformation, QueryInformationJobObject,
+    SetInformationJobObject, TerminateJobObject,
+};
+use windows_sys::Win32::System::Threading::{
+    GetProcessTimes, IsWow64Process, OpenProcess, PROCESS_BASIC_INFORMATION,
+    PROCESS_QUERY_INFORMATION, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_VM_READ,
+    WaitForSingleObject,
+};
+use windows_sys::Win32::System::WindowsProgramming::GetComputerNameW;
+
+use super::wintree::{self, Row};
+
+/// How long a process snapshot is used again.
+pub(crate) const TABLE_FRESH: Duration = Duration::from_millis(100);
+
+/// The longest command line taken, in bytes of UTF-16 (the longest
+/// `CreateProcessW` accepts is 32 767 code units).
+const COMMAND_LINE_MAX: usize = 64 * 1024;
+
+/// `STATUS_INFO_LENGTH_MISMATCH`, `STATUS_BUFFER_TOO_SMALL`,
+/// `STATUS_BUFFER_OVERFLOW` (ntstatus.h): the buffer was too small and the
+/// returned length says how large it must be.
+const TOO_SMALL: [u32; 3] = [0xC000_0004, 0xC000_0023, 0x8000_0005];
+
+/// Offsets in a 64-bit process (module docs).
+#[cfg(target_pointer_width = "64")]
+const PEB_PROCESS_PARAMETERS: usize = 0x20;
+#[cfg(target_pointer_width = "64")]
+const PARAMETERS_CURRENT_DIRECTORY: usize = 0x38;
+
+/// The exit code of the processes a close with a grace ends.
+pub(crate) const ENDED_AFTER_GRACE: u32 = 1;
+
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// A handle of process `pid` with `access`.
+fn open(pid: u32, access: u32) -> Option<OwnedHandle> {
+    if pid == 0 {
+        return None;
+    }
+    // SAFETY: no pointers are passed; the handle is checked and owned
+    // below.
+    let h = unsafe { OpenProcess(access, 0, pid) };
+    if h.is_null() {
+        return None;
+    }
+    // SAFETY: a successful `OpenProcess` returns a handle that is ours to
+    // close.
+    Some(unsafe { OwnedHandle::from_raw_handle(h) })
+}
+
+/// Whether the process of `h` has not ended.
+fn alive(h: &OwnedHandle) -> bool {
+    // SAFETY: `h` is an open process handle; a zero wait never blocks.
+    unsafe { WaitForSingleObject(h.as_raw_handle(), 0) == WAIT_TIMEOUT }
+}
+
+// ------------------------------------------------------------ snapshot
+
+/// Every process with its parent's id and its image name; `None` when the
+/// snapshot fails.
+fn snapshot() -> Option<Vec<Row>> {
+    // SAFETY: no pointers are passed; the handle is checked and closed
+    // below.
+    let snap = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) };
+    if snap == INVALID_HANDLE_VALUE || snap.is_null() {
+        return None;
+    }
+    let mut rows = Vec::new();
+    let mut entry = PROCESSENTRY32W {
+        dwSize: u32::try_from(size_of::<PROCESSENTRY32W>()).unwrap_or(u32::MAX),
+        ..PROCESSENTRY32W::default()
+    };
+    // SAFETY: `snap` is a live snapshot handle and `entry` a writable
+    // PROCESSENTRY32W with `dwSize` set, as the API requires.
+    let mut ok = unsafe { Process32FirstW(snap, &mut entry) } != 0;
+    while ok {
+        let len = entry
+            .szExeFile
+            .iter()
+            .position(|&c| c == 0)
+            .unwrap_or(entry.szExeFile.len());
+        rows.push(Row {
+            pid: entry.th32ProcessID,
+            parent: entry.th32ParentProcessID,
+            name: entry.szExeFile[..len].to_vec(),
+        });
+        // SAFETY: as for `Process32FirstW`.
+        ok = unsafe { Process32NextW(snap, &mut entry) } != 0;
+    }
+    // SAFETY: `snap` is ours and closed once.
+    unsafe { CloseHandle(snap) };
+    (!rows.is_empty()).then_some(rows)
+}
+
+/// The last snapshot and when it was taken.
+static TABLE: Mutex<Option<(Instant, Arc<Vec<Row>>)>> = Mutex::new(None);
+
+/// A snapshot at most [`TABLE_FRESH`] old.
+fn table() -> Option<Arc<Vec<Row>>> {
+    let mut t = lock(&TABLE);
+    if let Some((at, rows)) = t.as_ref()
+        && at.elapsed() < TABLE_FRESH
+    {
+        return Some(Arc::clone(rows));
+    }
+    let rows = Arc::new(snapshot()?);
+    *t = Some((Instant::now(), Arc::clone(&rows)));
+    Some(rows)
+}
+
+/// When process `pid` was created (100 ns since 1601), if the system says.
+fn created(pid: u32) -> Option<u64> {
+    let h = open(pid, PROCESS_QUERY_LIMITED_INFORMATION)?;
+    let (mut c, mut e, mut k, mut u) = (
+        FILETIME::default(),
+        FILETIME::default(),
+        FILETIME::default(),
+        FILETIME::default(),
+    );
+    // SAFETY: `h` is an open process handle; the four out pointers are
+    // valid FILETIMEs of ours.
+    if unsafe { GetProcessTimes(h.as_raw_handle(), &mut c, &mut e, &mut k, &mut u) } == 0 {
+        return None;
+    }
+    Some((u64::from(c.dwHighDateTime) << 32) | u64::from(c.dwLowDateTime))
+}
+
+/// A pane's foreground program (`wintree.rs` defines it).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Foreground {
+    /// Its process id: the pane's own program's when nothing else runs.
+    pub pid: u32,
+    /// The name of its image file (`ping.exe`), without control
+    /// characters, at most 256 characters; `None` when empty. The program
+    /// chose it: untrusted.
+    pub name: Option<String>,
+}
+
+/// The foreground program of the pane whose first program is `pid`;
+/// `None` when `pid` is not running (or the snapshot fails).
+pub fn foreground(pid: u32) -> Option<Foreground> {
+    let rows = table()?;
+    if !rows.iter().any(|r| r.pid == pid) {
+        return None;
+    }
+    let times: RefCell<HashMap<u32, Option<u64>>> = RefCell::new(HashMap::new());
+    let born = |p: u32| -> Option<u64> {
+        if let Some(t) = times.borrow().get(&p) {
+            return *t;
+        }
+        let t = created(p);
+        times.borrow_mut().insert(p, t);
+        t
+    };
+    let fg = wintree::foreground(&rows, pid, &born);
+    let name = rows
+        .iter()
+        .find(|r| r.pid == fg)
+        .and_then(|r| shown_name(&r.name));
+    Some(Foreground { pid: fg, name })
+}
+
+/// The image name of process `pid` (`cmd.exe`), as [`Foreground::name`]
+/// shapes it; `None` when `pid` is not running.
+pub fn image_name(pid: u32) -> Option<String> {
+    let rows = table()?;
+    rows.iter()
+        .find(|r| r.pid == pid)
+        .and_then(|r| shown_name(&r.name))
+}
+
+/// A name for showing: no control characters, at most 256 characters,
+/// `None` when empty.
+fn shown_name(name: &[u16]) -> Option<String> {
+    let s: String = String::from_utf16_lossy(name)
+        .chars()
+        .filter(|c| !c.is_control())
+        .take(256)
+        .collect();
+    (!s.is_empty()).then_some(s)
+}
+
+// -------------------------------------------------------- command line
+
+/// The arguments of process `pid`'s command line (the program first), as
+/// the C runtime splits them, lossy UTF-8; `None` when the system does not
+/// tell it.
+pub fn command_line(pid: u32) -> Option<Vec<String>> {
+    let wide = command_line_wide(pid)?;
+    Some(
+        wintree::split_command_line(&wide)
+            .iter()
+            .map(|a| String::from_utf16_lossy(a))
+            .collect(),
+    )
+}
+
+fn command_line_wide(pid: u32) -> Option<Vec<u16>> {
+    let h = open(pid, PROCESS_QUERY_LIMITED_INFORMATION)?;
+    let header = size_of::<UNICODE_STRING>();
+    let mut want = header + 4096;
+    for _ in 0..2 {
+        // u64 words: the buffer is aligned for the UNICODE_STRING the
+        // system writes at its start.
+        let mut buf = vec![0u64; want.div_ceil(8)];
+        let len = buf.len() * 8;
+        let mut needed = 0u32;
+        // SAFETY: `buf` is a writable buffer of `len` bytes, aligned for a
+        // UNICODE_STRING; `needed` is a valid out pointer; `h` is open.
+        let status: NTSTATUS = unsafe {
+            NtQueryInformationProcess(
+                h.as_raw_handle(),
+                ProcessCommandLineInformation,
+                buf.as_mut_ptr().cast::<c_void>(),
+                u32::try_from(len).ok()?,
+                &mut needed,
+            )
+        };
+        if status >= 0 {
+            let bytes: Vec<u8> = buf.iter().flat_map(|w| w.to_ne_bytes()).collect();
+            return text_in(&bytes, buf.as_ptr() as usize);
+        }
+        let needed = usize::try_from(needed).ok()?;
+        if TOO_SMALL.contains(&status.cast_unsigned())
+            && needed > len
+            && needed <= header + COMMAND_LINE_MAX
+        {
+            want = needed;
+            continue;
+        }
+        return None;
+    }
+    None
+}
+
+/// The text of the UNICODE_STRING at the start of `bytes`, a copy of a
+/// buffer that lived at address `base`: only when its pointer lies inside
+/// that buffer, after the header, and its length fits.
+fn text_in(bytes: &[u8], base: usize) -> Option<Vec<u16>> {
+    let header = size_of::<UNICODE_STRING>();
+    if bytes.len() < header {
+        return None;
+    }
+    let len = usize::from(u16::from_ne_bytes([bytes[0], bytes[1]]));
+    let at = offset_of!(UNICODE_STRING, Buffer);
+    let ptr = usize::from_ne_bytes(bytes[at..at + size_of::<usize>()].try_into().ok()?);
+    if !len.is_multiple_of(2) || ptr < base {
+        return None;
+    }
+    let start = ptr - base;
+    let end = start.checked_add(len)?;
+    if start < header || end > bytes.len() || !start.is_multiple_of(2) {
+        return None;
+    }
+    Some(
+        bytes[start..end]
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|c| u16::from_ne_bytes(*c))
+            .collect(),
+    )
+}
+
+// ---------------------------------------------------- current directory
+
+/// Copies `buf.len()` bytes at `addr` of the process of `h`.
+fn read(h: &OwnedHandle, addr: usize, buf: &mut [u8]) -> Option<()> {
+    let mut n = 0usize;
+    // SAFETY: `buf` is a writable buffer of `buf.len()` bytes of ours;
+    // `addr` is an address in the other process, which the system checks
+    // (a bad one fails the call and writes nothing of ours beyond `buf`).
+    let ok = unsafe {
+        ReadProcessMemory(
+            h.as_raw_handle(),
+            addr as *const c_void,
+            buf.as_mut_ptr().cast::<c_void>(),
+            buf.len(),
+            &mut n,
+        )
+    };
+    (ok != 0 && n == buf.len()).then_some(())
+}
+
+/// The length, the maximum and the address of a UNICODE_STRING at `addr`
+/// of the process of `h`.
+fn read_unicode_string(h: &OwnedHandle, addr: usize) -> Option<(usize, usize, usize)> {
+    let mut b = [0u8; size_of::<UNICODE_STRING>()];
+    read(h, addr, &mut b)?;
+    let len = usize::from(u16::from_ne_bytes([b[0], b[1]]));
+    let max = usize::from(u16::from_ne_bytes([b[2], b[3]]));
+    let at = offset_of!(UNICODE_STRING, Buffer);
+    let ptr = usize::from_ne_bytes(b[at..at + size_of::<usize>()].try_into().ok()?);
+    Some((len, max, ptr))
+}
+
+/// The folder process `pid` is in now (its current directory), as Windows
+/// writes folders; `None` when the system does not tell it (another
+/// account's process, a 32-bit process, a process that ended).
+#[cfg(target_pointer_width = "64")]
+pub fn current_folder(pid: u32) -> Option<PathBuf> {
+    let h = open(pid, PROCESS_QUERY_INFORMATION | PROCESS_VM_READ)
+        .or_else(|| open(pid, PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_VM_READ))?;
+    let mut wow = 0;
+    // SAFETY: `h` is open; `wow` is a valid out pointer.
+    if unsafe { IsWow64Process(h.as_raw_handle(), &mut wow) } == 0 || wow != 0 {
+        return None;
+    }
+    let mut info = PROCESS_BASIC_INFORMATION::default();
+    let mut got = 0u32;
+    // SAFETY: `info` is a PROCESS_BASIC_INFORMATION of ours and its size
+    // is passed; `got` is a valid out pointer; `h` is open.
+    let status = unsafe {
+        NtQueryInformationProcess(
+            h.as_raw_handle(),
+            ProcessBasicInformation,
+            (&raw mut info).cast::<c_void>(),
+            u32::try_from(size_of::<PROCESS_BASIC_INFORMATION>()).ok()?,
+            &mut got,
+        )
+    };
+    if status < 0 || info.PebBaseAddress.is_null() {
+        return None;
+    }
+    let peb = info.PebBaseAddress as usize;
+    let mut p = [0u8; size_of::<usize>()];
+    read(&h, peb.checked_add(PEB_PROCESS_PARAMETERS)?, &mut p)?;
+    let params = usize::from_ne_bytes(p);
+    if params == 0 {
+        return None;
+    }
+    let at = params.checked_add(PARAMETERS_CURRENT_DIRECTORY)?;
+    for _ in 0..2 {
+        let head = read_unicode_string(&h, at)?;
+        let (len, max, ptr) = head;
+        if len == 0 || !len.is_multiple_of(2) || len > max || ptr == 0 {
+            return None;
+        }
+        let mut text = vec![0u8; len];
+        read(&h, ptr, &mut text)?;
+        if read_unicode_string(&h, at)? != head {
+            // Changed while it was read: once more.
+            continue;
+        }
+        let wide: Vec<u16> = text
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|c| u16::from_ne_bytes(*c))
+            .collect();
+        let folder = wintree::folder(&wide)?;
+        return Some(PathBuf::from(OsString::from_wide(&folder)));
+    }
+    None
+}
+
+/// Not read in a 32-bit build (module docs).
+#[cfg(not(target_pointer_width = "64"))]
+pub fn current_folder(pid: u32) -> Option<PathBuf> {
+    let _ = pid;
+    None
+}
+
+// ---------------------------------------------------------- machine name
+
+/// This machine's name as `GetComputerNameW` gives it (the NetBIOS name,
+/// which PowerShell's `[Environment]::MachineName` also gives); `None`
+/// when the call fails.
+pub fn machine_name() -> Option<String> {
+    let mut buf = [0u16; 256];
+    let mut len = u32::try_from(buf.len()).ok()?;
+    // SAFETY: `buf` is writable for `len` code units; `len` is updated to
+    // the count written, without the NUL.
+    if unsafe { GetComputerNameW(buf.as_mut_ptr(), &mut len) } == 0 {
+        return None;
+    }
+    let n = usize::try_from(len).ok()?.min(buf.len());
+    let s = String::from_utf16(&buf[..n]).ok()?;
+    (!s.is_empty()).then_some(s)
+}
+
+// ------------------------------------------------------------------ jobs
+
+/// A pane's first program and its job.
+#[derive(Debug)]
+struct Entry {
+    pid: u32,
+    /// A handle of the first program: its id is not reused meanwhile.
+    process: OwnedHandle,
+    /// `None` when the program could not be put in a job.
+    job: Option<OwnedHandle>,
+}
+
+/// The panes' first programs started by this process, with their jobs.
+static JOBS: Mutex<Vec<Entry>> = Mutex::new(Vec::new());
+
+/// A new job whose processes may leave it on purpose.
+fn new_job() -> Option<OwnedHandle> {
+    // SAFETY: null attributes and name: an unnamed job with default
+    // security; the handle is checked and owned below.
+    let raw = unsafe { CreateJobObjectW(std::ptr::null(), std::ptr::null()) };
+    if raw.is_null() {
+        return None;
+    }
+    // SAFETY: a successful `CreateJobObjectW` returns a handle that is ours
+    // to close.
+    let job = unsafe { OwnedHandle::from_raw_handle(raw) };
+    let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+    limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_BREAKAWAY_OK;
+    // SAFETY: the structure of that information class and its size; `job`
+    // is open.
+    let ok = unsafe {
+        SetInformationJobObject(
+            job.as_raw_handle(),
+            JobObjectExtendedLimitInformation,
+            (&raw const limits).cast::<c_void>(),
+            u32::try_from(size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>()).ok()?,
+        )
+    };
+    (ok != 0).then_some(job)
+}
+
+/// How many processes of `job` are active; `None` when the system does
+/// not say.
+fn active(job: &OwnedHandle) -> Option<u32> {
+    let mut info = JOBOBJECT_BASIC_ACCOUNTING_INFORMATION::default();
+    // SAFETY: the structure of that information class and its size; `job`
+    // is open; no return length is asked for.
+    let ok = unsafe {
+        QueryInformationJobObject(
+            job.as_raw_handle(),
+            JobObjectBasicAccountingInformation,
+            (&raw mut info).cast::<c_void>(),
+            u32::try_from(size_of::<JOBOBJECT_BASIC_ACCOUNTING_INFORMATION>()).ok()?,
+            std::ptr::null_mut(),
+        )
+    };
+    (ok != 0).then_some(info.ActiveProcesses)
+}
+
+/// The ids of the active processes of `job`, ascending.
+fn members(job: &OwnedHandle) -> io::Result<Vec<u32>> {
+    let word = size_of::<usize>();
+    let header = offset_of!(JOBOBJECT_BASIC_PROCESS_ID_LIST, ProcessIdList);
+    let skip = header.div_ceil(word);
+    let mut room = 64usize;
+    for _ in 0..4 {
+        let mut buf = vec![0usize; skip + room];
+        let len = buf.len() * word;
+        // SAFETY: `buf` is a writable buffer of `len` bytes, aligned for
+        // the structure (its largest member is a usize); `job` is open; no
+        // return length is asked for.
+        let ok = unsafe {
+            QueryInformationJobObject(
+                job.as_raw_handle(),
+                JobObjectBasicProcessIdList,
+                buf.as_mut_ptr().cast::<c_void>(),
+                u32::try_from(len).map_err(|_| io::Error::other("a list too long"))?,
+                std::ptr::null_mut(),
+            )
+        };
+        let err = io::Error::last_os_error();
+        let head: Vec<u8> = buf.iter().flat_map(|w| w.to_ne_bytes()).take(8).collect();
+        let assigned = usize::try_from(u32::from_ne_bytes([head[0], head[1], head[2], head[3]]))
+            .unwrap_or(usize::MAX);
+        let listed = usize::try_from(u32::from_ne_bytes([head[4], head[5], head[6], head[7]]))
+            .unwrap_or(usize::MAX);
+        if ok != 0 {
+            let mut ids: Vec<u32> = buf[skip..skip + listed.min(room)]
+                .iter()
+                .filter_map(|&p| u32::try_from(p).ok())
+                .filter(|&p| p != 0)
+                .collect();
+            ids.sort_unstable();
+            ids.dedup();
+            return Ok(ids);
+        }
+        if err.raw_os_error() == i32::try_from(ERROR_MORE_DATA).ok()
+            && assigned > room
+            && assigned <= 65_536
+        {
+            room = assigned + 16;
+            continue;
+        }
+        return Err(err);
+    }
+    Err(io::Error::other("the job's processes kept growing"))
+}
+
+/// Puts the pane's first program `pid` (created suspended; `process` is
+/// its handle) in a job of its own and remembers it. When no job can be
+/// made or joined, it is remembered without one: a close with a grace then
+/// says that it cannot end what is left. Remembered entries whose
+/// processes all ended are dropped here.
+pub(crate) fn register(pid: u32, process: &OwnedHandle) {
+    let job = new_job().filter(|job| {
+        // SAFETY: both handles are open; the process has not run yet.
+        unsafe { AssignProcessToJobObject(job.as_raw_handle(), process.as_raw_handle()) != 0 }
+    });
+    let Ok(own) = process.try_clone() else {
+        return;
+    };
+    let mut jobs = lock(&JOBS);
+    jobs.retain(|e| match &e.job {
+        Some(j) => active(j).is_none_or(|n| n > 0),
+        None => alive(&e.process),
+    });
+    jobs.retain(|e| e.pid != pid);
+    jobs.push(Entry {
+        pid,
+        process: own,
+        job,
+    });
+}
+
+fn unsupported() -> io::Error {
+    io::Error::new(io::ErrorKind::Unsupported, crate::groups::NOT_AVAILABLE)
+}
+
+/// `crate::session_groups` on Windows: the ids of the processes still in
+/// the job of the pane whose first program is `session`, never this
+/// process. Nothing for a program this process did not start (or whose
+/// job is empty, which is then forgotten).
+pub(crate) fn session_groups(session: u32) -> io::Result<Vec<u32>> {
+    let mut jobs = lock(&JOBS);
+    let Some(i) = jobs.iter().position(|e| e.pid == session) else {
+        return Ok(Vec::new());
+    };
+    let me = std::process::id();
+    let found = match &jobs[i].job {
+        Some(job) => members(job)?
+            .into_iter()
+            .filter(|&p| p != me)
+            .collect::<Vec<u32>>(),
+        None if alive(&jobs[i].process) => return Err(unsupported()),
+        None => Vec::new(),
+    };
+    if found.is_empty() {
+        jobs.swap_remove(i);
+    }
+    Ok(found)
+}
+
+/// `crate::terminate_groups` on Windows: ends every process of the job of
+/// the pane whose first program is `session`; how many there were.
+pub(crate) fn terminate_groups(session: u32) -> io::Result<usize> {
+    if session <= 1 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "not a pane's program",
+        ));
+    }
+    let jobs = lock(&JOBS);
+    let Some(e) = jobs.iter().find(|e| e.pid == session) else {
+        return Ok(0);
+    };
+    let Some(job) = &e.job else {
+        return if alive(&e.process) {
+            Err(unsupported())
+        } else {
+            Ok(0)
+        };
+    };
+    let n = members(job)?.len();
+    if n == 0 {
+        return Ok(0);
+    }
+    // SAFETY: `job` is open; every process in it ends.
+    if unsafe { TerminateJobObject(job.as_raw_handle(), ENDED_AFTER_GRACE) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(n)
+}
+
+/// `crate::leads_session` on Windows: whether `pid` is a pane's first
+/// program that this process started and that still runs.
+pub(crate) fn leads_session(pid: u32) -> io::Result<bool> {
+    let jobs = lock(&JOBS);
+    Ok(jobs
+        .iter()
+        .find(|e| e.pid == pid)
+        .is_some_and(|e| alive(&e.process)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_command_line_is_taken_only_from_inside_its_buffer() {
+        let header = size_of::<UNICODE_STRING>();
+        let at = offset_of!(UNICODE_STRING, Buffer);
+        let base = 0x10_000usize;
+        let mut bytes = vec![0u8; header + 8];
+        let text: Vec<u8> = "abcd".encode_utf16().flat_map(u16::to_ne_bytes).collect();
+        bytes[header..].copy_from_slice(&text);
+        let set = |b: &mut Vec<u8>, len: u16, ptr: usize| {
+            b[0..2].copy_from_slice(&len.to_ne_bytes());
+            b[at..at + size_of::<usize>()].copy_from_slice(&ptr.to_ne_bytes());
+        };
+        set(&mut bytes, 8, base + header);
+        assert_eq!(
+            text_in(&bytes, base).map(|w| String::from_utf16_lossy(&w)),
+            Some("abcd".to_owned())
+        );
+        // Past the end, before the text, inside the header, odd: refused.
+        for (len, ptr) in [
+            (10, base + header),
+            (8, base - 2),
+            (8, base),
+            (7, base + header),
+            (8, base + header + 2),
+        ] {
+            set(&mut bytes, len, ptr);
+            assert_eq!(text_in(&bytes, base), None, "{len} {ptr:#x}");
+        }
+    }
+
+    /// What the system tells of this test process and of a child it
+    /// starts (Windows CI): the foreground of `cmd /c ping` is the ping,
+    /// its command line is split as written, the folder is the one the
+    /// child started in.
+    #[test]
+    fn observation_of_the_process_facts() {
+        let dir = std::env::temp_dir().join(format!("winproc-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let dir = std::fs::canonicalize(&dir).unwrap();
+        let shown = dir.display().to_string();
+        let dir_plain = shown.strip_prefix(r"\\?\").unwrap_or(&shown).to_owned();
+        let mut child = std::process::Command::new("cmd")
+            .args(["/d", "/c", "ping -n 30 127.0.0.1 > nul"])
+            .current_dir(&dir_plain)
+            .stdout(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        let cmd = child.id();
+        let end = Instant::now() + Duration::from_secs(10);
+        let mut fg = foreground(cmd);
+        while fg.as_ref().is_none_or(|f| f.pid == cmd) && Instant::now() < end {
+            std::thread::sleep(Duration::from_millis(50));
+            fg = foreground(cmd);
+        }
+        println!("OBSERVED: foreground of cmd /c ping: {fg:?}");
+        let argv = fg.as_ref().and_then(|f| command_line(f.pid));
+        println!("OBSERVED: its command line: {argv:?}");
+        let folder = current_folder(cmd);
+        println!("OBSERVED: cmd's folder: {folder:?} (started in {dir_plain})");
+        println!("OBSERVED: machine name: {:?}", machine_name());
+        let _ = child.kill();
+        let _ = child.wait();
+        let fg = fg.expect("a foreground");
+        assert!(
+            fg.name
+                .as_deref()
+                .is_some_and(|n| n.eq_ignore_ascii_case("ping.exe")),
+            "{fg:?}"
+        );
+        assert_eq!(
+            argv.map(|a| a[1..].to_vec()),
+            Some(vec![
+                "-n".to_owned(),
+                "30".to_owned(),
+                "127.0.0.1".to_owned()
+            ])
+        );
+        assert_eq!(folder, Some(PathBuf::from(&dir_plain)));
+        assert!(machine_name().is_some());
+        // This test process's own facts: no foreground of its own but
+        // itself when it runs nothing (the snapshot may be a moment old).
+        assert_eq!(foreground(u32::MAX - 7), None);
+        assert_eq!(current_folder(u32::MAX - 7), None);
+        assert_eq!(command_line(u32::MAX - 7), None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

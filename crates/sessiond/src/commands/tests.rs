@@ -531,9 +531,13 @@ fn a_folder_report_names_a_folder_of_this_machine_on_each_system() {
     // folder there.
     assert_eq!(
         reported_folder(Some("BUILD-BOX"), "/C:/Users/u/src", local, true),
-        p("C:/Users/u/src")
+        p(r"C:\Users\u\src")
     );
-    assert_eq!(reported_folder(None, "/d:/", local, true), p("d:/"));
+    assert_eq!(reported_folder(None, "/d:/", local, true), p(r"d:\"));
+    assert_eq!(
+        reported_folder(None, r"/C:\Users\u", local, true),
+        p(r"C:\Users\u")
+    );
     assert_eq!(
         reported_folder(Some("prod1"), "/C:/Users/u", local, true),
         None

@@ -19,7 +19,10 @@
 //! answers when the closed panes' terminal sessions are empty or when the
 //! grace is over and what was left in them was ended
 //! (`crabitty_pty::terminate_groups`); a pane's processes that started a
-//! session of their own are never touched.
+//! session of their own are never touched. On Windows a pane's "terminal
+//! session" is the job object its program runs in (`crabitty_pty::session_groups`), named
+//! by the same process id, and a process that left it on purpose is never
+//! touched.
 
 use std::time::{Duration, Instant};
 
