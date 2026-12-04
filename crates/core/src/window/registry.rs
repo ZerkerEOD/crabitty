@@ -351,6 +351,14 @@ impl TerminalWindow {
         snap
     }
 
+    /// A reader of the folder the program of pane `id` is in, for a shell
+    /// that reads it on a thread of its own (a read through a session's
+    /// link may wait a short while for the service): as
+    /// [`pane_folder_probe`](Self::pane_folder_probe).
+    pub fn pane_folder_reader(&self, id: PaneId) -> FolderProbe {
+        self.pane_folder_probe(id)
+    }
+
     /// A reader of the folder the program of pane `id` is in. An ordinary
     /// window reads it from the pane's process. A session's programs run in
     /// the service: the link reads their folders, and only from this

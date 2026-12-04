@@ -549,7 +549,9 @@ impl TerminalWindow {
     }
 
     /// Queues the folder pane `id` reported, for the shell (a project's
-    /// layout file may be offered from it): ordinary windows only, what
+    /// layout file may be offered from it): ordinary windows and windows
+    /// on a session of this machine's own service only (whose programs run
+    /// on this machine, as an ordinary window's do), what
     /// [`integration::validated_cwd`](crate::integration::validated_cwd)
     /// accepts for this machine, one entry per pane. A report naming the
     /// folder of `before`, the pane's previous report, in another form
@@ -562,7 +564,7 @@ impl TerminalWindow {
         id: PaneId,
         before: Option<&crabitty_vt_core::term::WorkingDirectory>,
     ) {
-        if self.session.is_some() {
+        if self.session.is_some() && !self.session_of_this_machine() {
             return;
         }
         let ours = local_host_name().unwrap_or_default();
@@ -590,7 +592,8 @@ impl TerminalWindow {
     /// The panes of this window whose shell reported another folder since
     /// the last call, each with its latest folder: an absolute path for
     /// this machine, not checked against the file system. Always empty
-    /// for a session window.
+    /// for a window on a session of another host, an adopted tmux session
+    /// or another account's session.
     pub fn take_reported_folders(&mut self) -> Vec<(PaneId, PathBuf)> {
         std::mem::take(&mut self.reported_folders)
     }

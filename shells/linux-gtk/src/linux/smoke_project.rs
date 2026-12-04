@@ -25,6 +25,11 @@
 //!   then the shell changes into a folder below (`SMOKE_BELOW`) and
 //!   reports that, and no bar shows.
 //!
+//! With `[sessiond] default_persistent = true` and a private service (the
+//! parent starts it), the window is a session of that service: `ready`
+//! then waits for its first layout and reports the folder the service tells
+//! for its first pane (`window` says what the window is).
+//!
 //! A run ends by closing its windows one by one.
 
 use std::io::Write as _;
@@ -254,8 +259,28 @@ impl Run {
     }
 
     /// The first pane is at its prompt (the shell started where it was
-    /// asked to).
+    /// asked to). A window that is a session reports what it is, and the
+    /// folder the service tells for its first pane (read off the main
+    /// loop, as the look reads it).
     async fn ready(&self) {
+        let session = self
+            .app
+            .shells()
+            .first()
+            .and_then(|s| s.with_term(|t, _| t.is_session()))
+            .unwrap_or(false);
+        if session {
+            return self.ready_session().await;
+        }
+        if let Some(banner) = self
+            .app
+            .shells()
+            .first()
+            .and_then(|s| s.with_term(|t, _| t.banner().map(str::to_owned)))
+            .flatten()
+        {
+            self.say("window", format!("session=false banner={banner}"));
+        }
         let folder = self
             .app
             .shells()
@@ -268,6 +293,42 @@ impl Run {
                 })
             })
             .flatten();
+        self.say(
+            "first_folder",
+            folder.map_or_else(|| "none".to_owned(), |f| f.display().to_string()),
+        );
+    }
+
+    async fn ready_session(&self) {
+        let Some(shell) = self.app.shells().first().cloned() else {
+            return;
+        };
+        let laid_out = wait(patient(20), || {
+            shell
+                .with_term(|t, _| t.session_size().is_some())
+                .unwrap_or(false)
+        })
+        .await;
+        self.say(
+            "window",
+            format!(
+                "session=true auto={} laid_out={laid_out}",
+                shell.with_term(|t, _| t.session_auto()).unwrap_or(false)
+            ),
+        );
+        let probe =
+            first_pane(&shell).and_then(|id| shell.with_term(|t, _| t.pane_folder_reader(id)));
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(probe.and_then(|p| p.read()));
+        });
+        let folder = loop {
+            match rx.try_recv() {
+                Ok(f) => break f,
+                Err(std::sync::mpsc::TryRecvError::Empty) => sleep(20).await,
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => break None,
+            }
+        };
         self.say(
             "first_folder",
             folder.map_or_else(|| "none".to_owned(), |f| f.display().to_string()),

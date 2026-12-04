@@ -166,9 +166,13 @@ after the window has appeared, and no look holds the window up: if a folder does
 - a window another launch of `crabitty` asks the running program for, without a command or a
   session.
 
+A window that is a session only because new windows are kept running counts as an ordinary
+window here. The folder of its first pane is the one the background session service tells, and a
+shell that reports its folder brings the bar as it does in an ordinary window.
+
 It never appears in a window that was restored, opened by a layout or a plugin, moved out of
-another window or handed over, in a session window or in a window started with a command, whatever
-folder its shells change into. When the question about restoring the windows from last time shows,
+another window or handed over, in a session you asked for, or in a window started with a command,
+whatever folder its shells change into. When the question about restoring the windows from last time shows,
 or a restore is under way, no layout is offered; the restore question comes first. Each file is
 offered once while Crabitty runs: a second window in the same project, or a second change into it,
 does not ask again until the next start. A layout file you opened in another way, for example with

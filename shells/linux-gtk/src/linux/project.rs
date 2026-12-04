@@ -49,6 +49,10 @@ struct Watched {
     last: Option<PathBuf>,
     /// The latest folder its shell reported before its first frame.
     early: Option<PathBuf>,
+    /// A window that is a session: its first look waits for the window's
+    /// first layout (before it, the window's first pane is not the
+    /// session's).
+    first_pending: bool,
 }
 
 /// A bar on screen, and the file it offers.
@@ -177,6 +181,14 @@ pub(crate) fn ordinary_start(options: &LaunchOptions) -> bool {
         && options.restore != Some(true)
 }
 
+/// Whether a window opened for `request` may be offered a project's layout
+/// file: no command, and no session, or a session only because new windows
+/// are kept running (`auto`: always this machine's own service). A session
+/// the person asked for is not.
+pub(crate) fn offered_for(request: &crabitty_core::instance::WindowRequest) -> bool {
+    request.command.is_empty() && request.session.as_ref().is_none_or(|s| s.auto)
+}
+
 /// `shell` is an ordinary new window the person opened: it is looked for
 /// once its first frame is on screen, and again whenever its shell reports
 /// another folder.
@@ -186,6 +198,7 @@ pub(crate) fn mark(app: &App, shell: &Rc<Shell>) {
         shell: Rc::downgrade(shell),
         last: None,
         early: None,
+        first_pending: false,
     });
 }
 
@@ -246,20 +259,52 @@ pub(crate) fn folder_changed(app: &Rc<App>, shell: &Rc<Shell>, folder: PathBuf) 
 
 // ------------------------------------------------------------ the look
 
+/// Where a look starts.
+enum LookFrom {
+    /// A folder known on the window's thread.
+    Folder(PathBuf),
+    /// The folder a session's pane is in, as this machine's own service
+    /// tells it: read on the look's own thread, since the read may wait a
+    /// short while for the service.
+    Service(crabitty_core::window_registry::FolderProbe),
+}
+
 /// The look of a window that has just opened: from the folder of its
 /// first pane of the first tab, the kernel's name of its program's folder
 /// (`/proc`), which touches no file of the project. Then from a folder
 /// its shell reported before the first frame, if that is another.
+///
+/// A window that is a session of this machine's own service runs its
+/// programs there: the folder of its first pane is the one the service
+/// tells (`TerminalWindow::pane_folder_reader`), read on the look's thread,
+/// and only once the window's first layout arrived ([`on_wake`] looks
+/// again then).
 fn first_look(app: &Rc<App>, shell: &Rc<Shell>) {
-    let folder = shell
+    let first_pane = |t: &crabitty_core::TerminalWindow| {
+        let tab = t.tabs().into_iter().next()?;
+        t.tab_panes(tab).into_iter().next()
+    };
+    let from = shell
         .with_term(|t, _| {
-            let tab = t.tabs().into_iter().next()?;
-            let pane = t.tab_panes(tab).into_iter().next()?;
-            t.pane_by_id(pane)?.process_cwd()
+            if !t.is_session() {
+                return t
+                    .pane_by_id(first_pane(t)?)?
+                    .process_cwd()
+                    .map(LookFrom::Folder);
+            }
+            t.session_size()?;
+            Some(LookFrom::Service(t.pane_folder_reader(first_pane(t)?)))
         })
         .flatten();
-    if let Some(folder) = folder {
-        start_look(app, shell, folder);
+    let waiting = shell
+        .with_term(|t, _| t.is_session() && t.session_size().is_none())
+        .unwrap_or(false);
+    if waiting {
+        with_watched(app, shell, |w| w.first_pending = true);
+        return;
+    }
+    if let Some(from) = from {
+        start_look_from(app, shell, from);
     }
     if let Some(early) = with_watched(app, shell, |w| w.early.take()).flatten() {
         start_look(app, shell, early);
@@ -269,17 +314,27 @@ fn first_look(app: &Rc<App>, shell: &Rc<Shell>) {
 /// Starts a look for `shell` from `folder` on a thread of its own, for
 /// the window that opened and for a folder its shell reported. Nothing
 /// happens with the setting off, while the restore question shows or a
-/// restore runs, for a session window, when this window's last look
+/// restore runs, for a window on a session of another host, an adopted
+/// tmux session or another account's session, when this window's last look
 /// started from the same folder, or with [`MAX_THREADS`] threads alive.
 fn start_look(app: &Rc<App>, shell: &Rc<Shell>, folder: PathBuf) {
+    start_look_from(app, shell, LookFrom::Folder(folder));
+}
+
+/// [`start_look`] from a folder, or from what the service tells of a
+/// session's pane (read on the look's thread; the last folder is not
+/// known before it, so that look is never skipped as a repeat).
+fn start_look_from(app: &Rc<App>, shell: &Rc<Shell>, from: LookFrom) {
     if !offers(app) || app.restore.busy() {
         return;
     }
-    let session = shell.with_term(|t, _| t.is_session() || t.is_guest());
-    if session != Some(false) {
+    let ours = shell.with_term(|t, _| !t.is_session() || t.session_of_this_machine());
+    if ours != Some(true) {
         return;
     }
-    if with_watched(app, shell, |w| w.last.as_ref() == Some(&folder)) == Some(true) {
+    if let LookFrom::Folder(folder) = &from
+        && with_watched(app, shell, |w| w.last.as_ref() == Some(folder)) == Some(true)
+    {
         return;
     }
     let (Some(home), Some(state)) = (home_dir(), state_dir()) else {
@@ -291,19 +346,26 @@ fn start_look(app: &Rc<App>, shell: &Rc<Shell>, folder: PathBuf) {
     };
     let (tx, rx) = mpsc::channel();
     let waker = app.waker.clone();
-    let start = folder.clone();
+    let (start, last) = match from {
+        LookFrom::Folder(folder) => (Ok(folder.clone()), Some(folder)),
+        LookFrom::Service(probe) => (Err(probe), None),
+    };
     let thread = std::thread::Builder::new()
         .name("project-look".to_owned())
         .spawn(move || {
             let _alive = alive;
-            let _ = tx.send(plan::look(&start, &home, &state));
+            let start = start.map_or_else(|probe| probe.read(), Some);
+            let found = start.and_then(|start| plan::look(&start, &home, &state));
+            let _ = tx.send(found);
             Waker::wake(&*waker);
         });
     if let Err(e) = thread {
         complain("the folder cannot be looked at", &e);
         return;
     }
-    with_watched(app, shell, |w| w.last = Some(folder));
+    if let Some(folder) = last {
+        with_watched(app, shell, |w| w.last = Some(folder));
+    }
     let st = &app.project;
     let token = st.next_token();
     st.started.set(st.started.get() + 1);
@@ -327,8 +389,33 @@ fn start_look(app: &Rc<App>, shell: &Rc<Shell>, folder: PathBuf) {
     });
 }
 
-/// A wake: a look or a read may have answered.
+/// A wake: a look or a read may have answered, or a session window whose
+/// first look waits got its first layout.
 pub(crate) fn on_wake(app: &Rc<App>) {
+    let ready: Vec<Rc<Shell>> = app
+        .project
+        .watched
+        .try_borrow_mut()
+        .map(|mut watched| {
+            watched
+                .iter_mut()
+                .filter(|w| w.first_pending)
+                .filter_map(|w| {
+                    let shell = w.shell.upgrade()?;
+                    let laid_out = shell
+                        .with_term(|t, _| t.session_size().is_some() || !t.is_session())
+                        .unwrap_or(false);
+                    laid_out.then(|| {
+                        w.first_pending = false;
+                        shell
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    for shell in ready {
+        first_look(app, &shell);
+    }
     let st = &app.project;
     let answered: Vec<(Weak<Shell>, Option<Found>)> = {
         let Ok(mut looks) = st.looks.try_borrow_mut() else {

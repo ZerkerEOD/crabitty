@@ -602,6 +602,21 @@ impl TerminalWindow {
             .is_some_and(|s| s.link.guest_of().is_some())
     }
 
+    /// Whether this window shows a session of this machine's own
+    /// background session service, of this account: not over SSH or a
+    /// pairing, not an adopted tmux session, not another account's
+    /// session. `false` for an ordinary window.
+    pub fn session_of_this_machine(&self) -> bool {
+        self.session.as_ref().is_some_and(|s| {
+            s.info.alias.is_none()
+                && !s.info.tmux
+                && s.link.guest_of().is_none()
+                && s.target
+                    .as_ref()
+                    .is_none_or(|t| t.host.is_none() && t.paired.is_none() && t.of.is_none())
+        })
+    }
+
     /// What a session window shows about its link (`None`: a local
     /// window).
     pub fn session_info(&self) -> Option<SessionInfoView> {

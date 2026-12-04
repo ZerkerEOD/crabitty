@@ -224,10 +224,11 @@ pub(crate) fn run_ui(config: RunConfig) -> Outcome {
         shown.as_ref().unwrap_or(&shell).window.present();
     }
     // The first window of an ordinary start, when no restore claims it,
-    // may be offered a project's layout file after its first frame.
+    // may be offered a project's layout file after its first frame; so may
+    // a window that is a session only because new windows are kept running.
     if shown.is_none()
         && first.is_none()
-        && session.is_none()
+        && session.as_ref().is_none_or(project::offered_for)
         && project::ordinary_start(&app.base)
         && !app.restore.claims_start()
     {
