@@ -144,6 +144,13 @@ program that drives sessions finds it with `ls --json --panes`, reads it with
   plugin asks for a file, the system's open or save panel slides down from
   the front window and shows the plugin's name; the app's other windows
   and its menus stay usable while it is open.
+- Plugins allowed to manage windows can open a window, give a window its
+  size, its screen, its position and whether it is zoomed or in full
+  screen, bring back the windows from last time, and open and save your
+  layouts, as on Linux; the bundled Layouts plugin does this from the
+  command palette. macOS does not let an application choose a Space, so a
+  plugin that asks for a workspace is told it was not done. Full screen
+  takes a moment, as with the green button.
 - The audit log's history opens as a tab of the window, as on Linux;
   Record This Pane and the record list are in the command palette.
 - Pair a Device…, Pair with a Host…, Devices…, Services… and Settings
@@ -167,8 +174,6 @@ program that drives sessions finds it with `ls --json --panes`, reads it with
 
 Compared with the Linux app, the macOS window app does not have yet:
 
-- plugins that open, move or arrange windows (a plugin asking for that is
-  told the app cannot do it yet);
 - turning an ordinary window into a session (`promote`);
 - replacing the running background session service with a newly installed
   one while its sessions keep running (`sessiond --upgrade`): on macOS the
