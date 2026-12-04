@@ -60,8 +60,8 @@ pub use crabitty_session_transport::askpass as service_askpass;
 pub mod service_broker;
 pub mod service_calls;
 pub mod service_fs;
-#[cfg(target_os = "linux")]
-pub mod service_linux;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub mod service_unix;
 #[cfg(windows)]
 pub mod service_windows;
 pub mod service_worker;

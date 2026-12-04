@@ -1,8 +1,10 @@
-//! Linux spawning of service plugins (spec 8.2): the GUI never sets up a
-//! sandbox in its own multithreaded process; it starts the plugin tool's
-//! single-threaded `sandbox-exec` with the plugin's end of a socketpair as
-//! standard input, and `sandbox-exec` applies the sandbox and executes the
-//! plugin (see `crates/plugin-tool/src/sandbox_exec.rs`).
+//! Spawning of service plugins on Linux and macOS (spec 8.2): the window
+//! or the background session service never sets up a sandbox in its own
+//! multithreaded process; it starts the plugin tool's single-threaded
+//! `sandbox-exec` with the plugin's end of a socketpair as standard input,
+//! and `sandbox-exec` applies the sandbox and executes the plugin (see
+//! `crates/plugin-tool/src/sandbox_exec.rs`: Landlock and seccomp on
+//! Linux, the system sandbox and a parent watcher on macOS).
 
 use std::os::fd::OwnedFd;
 use std::os::unix::net::UnixStream;
@@ -10,12 +12,14 @@ use std::process::{Command, Stdio};
 
 use crate::service::{Child, ExitInfo, LaunchPlan, ServiceError, Spawned};
 
-struct LinuxChild(std::process::Child);
+struct UnixChild(std::process::Child);
 
-impl Child for LinuxChild {
+impl Child for UnixChild {
     fn kill(&mut self) {
         // The launcher has become the plugin (same process); it cannot
-        // have children of its own (seccomp), so one SIGKILL suffices.
+        // start processes of its own (seccomp on Linux, the sandbox on
+        // macOS, where its one child, the parent watcher, ends with it), so
+        // one SIGKILL suffices.
         let _ = self.0.kill();
     }
 
@@ -55,6 +59,8 @@ pub fn launcher_args(plan: &LaunchPlan) -> Vec<std::ffi::OsString> {
     a.push(plan.memory.to_string().into());
     a.push("--parent".into());
     a.push(std::process::id().to_string().into());
+    // Linux: refuse to run without Landlock. macOS refuses without its
+    // sandbox for every plugin; the flag changes nothing there.
     if plan.require_strong_sandbox {
         a.push("--require-landlock".into());
     }
@@ -83,10 +89,15 @@ pub(crate) fn spawn(plan: &LaunchPlan) -> Result<Spawned, ServiceError> {
     if let Some(e) = child.stderr.take() {
         logs.push(Box::new(e));
     }
-    let (reader, writer) =
+    let (mut reader, writer) =
         crabitty_plugin_rpc::conn::from_socket(host).map_err(ServiceError::Spawn)?;
+    // Plugins never pass descriptors to the host: the kernel discards any
+    // they attach, so none is ever installed in this process (on macOS a
+    // received descriptor would otherwise be open without close-on-exec
+    // for an instant).
+    reader.refuse_descriptors();
     Ok(Spawned {
-        child: Box::new(LinuxChild(child)),
+        child: Box::new(UnixChild(child)),
         reader,
         writer,
         logs,

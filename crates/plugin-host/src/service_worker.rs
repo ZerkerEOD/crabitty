@@ -550,11 +550,18 @@ fn launch(spec: &ServiceSpec) -> Result<ServiceHandle, Failure> {
         },
     };
     launch_with(&plan, &sh.grants.granted_strings(), ctx).map_err(|e| match e {
-        ServiceError::SandboxUnavailable => Failure::ActivateFailed(
-            "needs an OS sandbox this system does not provide (Landlock)".into(),
-        ),
+        ServiceError::SandboxUnavailable => Failure::ActivateFailed(sandbox_missing().into()),
         other => Failure::ActivateFailed(other.to_string()),
     })
+}
+
+/// Why a plugin did not start when the launcher could not close its box.
+fn sandbox_missing() -> &'static str {
+    if cfg!(target_os = "macos") {
+        "needs the macOS sandbox, which could not be applied, so the plugin was not started"
+    } else {
+        "needs an OS sandbox this system does not provide (Landlock)"
+    }
 }
 
 fn run(spec: ServiceSpec, rx: Receiver<WorkerMsg>) {

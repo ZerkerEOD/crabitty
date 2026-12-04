@@ -2750,7 +2750,7 @@ fn service_unavailable(
     s: &Slot,
     sandbox: &mut Option<crate::service::SandboxSupport>,
 ) -> Option<String> {
-    if !cfg!(any(target_os = "linux", windows)) {
+    if !cfg!(any(target_os = "linux", target_os = "macos", windows)) {
         return Some("service plugins are not supported on this platform yet".into());
     }
     if crate::indexio::entry_file(&s.entry.dir, &s.manifest).is_none() {

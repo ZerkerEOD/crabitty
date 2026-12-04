@@ -20,8 +20,16 @@
 //! it again on the next use otherwise.
 //!
 //! No orphans: Linux, `PR_SET_PDEATHSIG` in the launcher (and the plugin
-//! cannot create processes); Windows, a job object with kill-on-close
-//! whose only handle the GUI holds.
+//! cannot create processes); macOS, a watcher process the launcher forks
+//! before the box closes, which kills the plugin when this process ends
+//! (the sandbox keeps the plugin from creating processes or signalling
+//! the watcher); Windows, a job object with kill-on-close whose only
+//! handle the GUI holds.
+//!
+//! Memory: Linux's launcher sets `RLIMIT_DATA`; Windows's job object has a
+//! process memory limit; macOS enforces neither for mapped memory, so on
+//! macOS a fourth thread reads the plugin's footprint every
+//! [`MEMORY_CHECK`] and stops a plugin over its limit.
 
 use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
@@ -64,6 +72,9 @@ pub const LOG_LINES: usize = 1000;
 pub const LOG_LINE: usize = 4096;
 /// Default deadline of a host-to-plugin call.
 pub const CALL_TIMEOUT: Duration = Duration::from_secs(10);
+/// How often the supervisor reads a plugin's memory footprint on macOS,
+/// where no limit of the kernel holds a process to [`SERVICE_MEMORY`].
+pub const MEMORY_CHECK: Duration = Duration::from_millis(250);
 
 /// What the OS sandbox can do on this machine (probed once, after the
 /// first frame, cached for the session).
@@ -81,13 +92,19 @@ pub enum SandboxSupport {
         /// LPAC usable.
         lpac: bool,
     },
+    /// macOS: the system sandbox (`sandbox_init` with a profile).
+    Macos {
+        /// The launcher could apply a profile.
+        seatbelt: bool,
+    },
     /// Not probed yet, or an unsupported platform.
     Unknown,
 }
 
 impl SandboxSupport {
     /// Whether an untrusted service plugin may run (spec 8.4): Linux needs
-    /// Landlock ABI ≥ 1 and seccomp; Windows needs AppContainer.
+    /// Landlock ABI ≥ 1 and seccomp; Windows needs AppContainer; macOS its
+    /// sandbox (which every plugin needs there, see the launcher).
     pub fn allows_untrusted(&self) -> bool {
         match self {
             Self::Linux {
@@ -95,6 +112,7 @@ impl SandboxSupport {
                 seccomp,
             } => *landlock_abi >= 1 && *seccomp,
             Self::Windows { .. } => true,
+            Self::Macos { seatbelt } => *seatbelt,
             Self::Unknown => false,
         }
     }
@@ -119,7 +137,13 @@ impl SandboxSupport {
         {
             Self::Windows { lpac: false }
         }
-        #[cfg(not(any(target_os = "linux", windows)))]
+        // Every macOS this runs on (13 and newer) has the sandbox; the
+        // launcher applies it or refuses to run the plugin.
+        #[cfg(target_os = "macos")]
+        {
+            Self::Macos { seatbelt: true }
+        }
+        #[cfg(not(any(target_os = "linux", windows, target_os = "macos")))]
         {
             Self::Unknown
         }
@@ -176,7 +200,21 @@ impl SandboxSupport {
                 _ => Self::probe(),
             }
         }
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(target_os = "macos")]
+        {
+            let out = std::process::Command::new(launcher)
+                .args(["sandbox-exec", "--probe"])
+                .env_clear()
+                .stdin(std::process::Stdio::null())
+                .output();
+            match out {
+                Ok(o) => Self::Macos {
+                    seatbelt: String::from_utf8_lossy(&o.stdout).trim() == "seatbelt=1",
+                },
+                Err(_) => Self::probe(),
+            }
+        }
+        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
         {
             let _ = launcher;
             Self::probe()
@@ -730,6 +768,17 @@ pub fn launch_with(
         Ok(sdk) => {
             let _ = shared_tx.send(Some(shared.clone()));
             threads.push(supervisor);
+            #[cfg(target_os = "macos")]
+            {
+                let s = shared.clone();
+                let limit = plan.memory;
+                if let Ok(t) = std::thread::Builder::new()
+                    .name("service memory".into())
+                    .spawn(move || watch_memory(&s, limit))
+                {
+                    threads.push(t);
+                }
+            }
             shared
                 .ctx
                 .log
@@ -771,18 +820,52 @@ pub fn launch_with(
 pub const SANDBOX_EXIT: u8 = 78;
 
 fn platform_spawn(plan: &LaunchPlan) -> Result<Spawned, ServiceError> {
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     {
-        crate::service_linux::spawn(plan)
+        crate::service_unix::spawn(plan)
     }
     #[cfg(windows)]
     {
         crate::service_windows::spawn(plan)
     }
-    #[cfg(not(any(target_os = "linux", windows)))]
+    #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
     {
         let _ = plan;
         Err(ServiceError::NotImplemented)
+    }
+}
+
+/// macOS: stops a plugin whose memory footprint is over `limit` (the
+/// kernel enforces no data limit there). Reads it every [`MEMORY_CHECK`]
+/// until the plugin ends or is stopped.
+#[cfg(target_os = "macos")]
+fn watch_memory(shared: &Arc<Shared>, limit: u64) {
+    let pid = shared.child.lock().map_or(0, |c| c.id());
+    loop {
+        {
+            let Ok(st) = shared.state.lock() else { return };
+            let Ok((st, _)) = shared
+                .cond
+                .wait_timeout_while(st, MEMORY_CHECK, |s| s.alive && !s.stopping)
+            else {
+                return;
+            };
+            if !st.alive || st.stopping {
+                return;
+            }
+        }
+        match crabitty_pty::process::memory_footprint(pid) {
+            Ok(Some(used)) if used > limit => {
+                shared.fail(Failure::Service(format!(
+                    "used {} MiB of memory, more than its limit of {} MiB",
+                    used >> 20,
+                    limit >> 20
+                )));
+                return;
+            }
+            Ok(None) => return,
+            _ => {}
+        }
     }
 }
 
