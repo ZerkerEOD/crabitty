@@ -54,6 +54,9 @@ crabitty-plugin-host = { version = "0.0.0", path = "../../crates/plugin-host" }
 # executable installs it, and reads the command line's JSON. Both are
 # already in the workspace's graph; test-only.
 crabitty-gui = { version = "0.0.0", path = "../../crates/gui" }
+# The same scenario reads the audit log's stored output with the audit
+# log's own reader (a workspace crate; test-only).
+crabitty-plugin-audit-log = { version = "0.0.0", path = "../../plugins/audit-log" }
 serde_json.workspace = true
 
 [features]
