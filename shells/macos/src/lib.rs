@@ -21,6 +21,8 @@ use std::process::ExitCode;
 
 use crabitty_core::LaunchOptions;
 
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+mod appearance;
 pub mod bundle;
 // Used only by the AppKit layer; compiled everywhere for the tests.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
@@ -38,6 +40,12 @@ mod mouse;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod open;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+mod placement;
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+mod settings_layout;
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+mod theme_view;
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod waker;
 
 #[cfg(target_os = "macos")]
@@ -51,6 +59,17 @@ pub mod testing {
     pub use crate::mac::testing::{
         WindowFacts, alert_open, close_window, command_key, finish, on_main, press, run, type_line,
         windows,
+    };
+}
+
+/// What the end-to-end test of the settings, appearance and window parts
+/// drives (macOS only; the app never calls it).
+#[cfg(target_os = "macos")]
+#[doc(hidden)]
+pub mod testing_windows {
+    pub use crate::mac::testing_windows::{
+        frame_of, look_of, move_window, open_settings, open_themes, project_bar, restore_question,
+        select_theme, settings_rows, theme_sample, themes_listed,
     };
 }
 
