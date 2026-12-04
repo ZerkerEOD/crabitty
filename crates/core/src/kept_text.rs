@@ -486,14 +486,16 @@ impl KeptText {
     /// its panes: a file is there for it in the restore under way. Reads
     /// names only (no file is opened) and takes nothing. `false` while the
     /// setting is off, for a record of another kind and outside a restore.
-    /// A window with kept text stays an ordinary window when new windows
-    /// are kept running: its text cannot travel to a session.
+    /// A plain window's record and one of a window that was a session
+    /// only because new windows were kept running both have kept text.
     #[must_use]
     pub fn holds(&self, record: &WindowRecord) -> bool {
         if !self.is_on() {
             return false;
         }
-        let WindowKind::Plain { panes, .. } = &record.kind else {
+        let (WindowKind::Plain { panes, .. } | WindowKind::DefaultSession { panes, .. }) =
+            &record.kind
+        else {
             return false;
         };
         let (instance, state_dir) = {
@@ -607,7 +609,10 @@ fn sources(records: &[&Document]) -> Vec<(WindowRecord, Option<InstanceId>)> {
     let mut out: Vec<(WindowRecord, Option<InstanceId>)> = Vec::new();
     for doc in records {
         for w in &doc.windows {
-            if !matches!(w.kind, WindowKind::Plain { .. }) {
+            if !matches!(
+                w.kind,
+                WindowKind::Plain { .. } | WindowKind::DefaultSession { .. }
+            ) {
                 continue;
             }
             match out.iter_mut().find(|(r, _)| r == w) {

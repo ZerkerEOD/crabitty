@@ -398,6 +398,8 @@ impl WindowPlan {
             launches,
             name: Some(name),
             free_name,
+            preludes: Vec::new(),
+            kept_text: false,
         })
     }
 

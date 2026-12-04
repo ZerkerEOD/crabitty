@@ -73,7 +73,9 @@ mod views;
 #[cfg(test)]
 mod views_tests;
 
-pub use auto::{FellBack, Kept, SESSION_TAB_MOVE_REFUSED, fell_back_reason, fell_back_text};
+pub use auto::{
+    FellBack, Kept, SESSION_TAB_MOVE_REFUSED, fell_back_quietly, fell_back_reason, fell_back_text,
+};
 pub use close::{CloseState, QuitPlan, quit_plan};
 pub(crate) use promote::next_window_name;
 pub use registry::DesktopPlace;

@@ -681,8 +681,8 @@ fn sessions_live_under_headless_cage() {
 
 /// Windows brought back at a start become sessions with every pane: a
 /// plain window's record, a record of a window whose session lives, the
-/// same record after its session ended; a window with kept text stays
-/// ordinary.
+/// same record after its session ended, and a window with kept text, which
+/// shows it above its prompt.
 #[test]
 fn sessions_restore_under_xvfb() {
     if skip_unless(&["Xvfb", "xauth"]) {
@@ -889,14 +889,24 @@ fn sessions_restore_under_xvfb() {
         format!("the stranger's session is untouched and alive: before {before}, after {now}"),
     );
 
-    // ---- a window with kept text stays an ordinary window
+    // ---- a window with kept text becomes a session that shows it
     c.at("restore kept text");
     root.put_back("kept");
     root.config(&format!("{on}persist_scrollback = true\n"));
     let run = root.run("sessions-restore-kept", false, "restored", &[]);
     c.common(&run);
-    c.has(&run, "restored_0", "session=false");
+    c.has(&run, "restored_0", "session=true auto=true");
     c.has(&run, "restored_0_rows", "kept-text-line");
+    c.has(&run, "restored_0_rows", "restored scrollback");
+    let name = run
+        .line("restored_0")
+        .and_then(|l| field(&l, "name"))
+        .unwrap_or_default();
+    let listed = json(&run, "ls_restored");
+    c.check(
+        session_named(&sessions(&listed), &name).is_some(),
+        format!("its session {name:?} is listed for programs: {listed}"),
+    );
     if !c.failures.is_empty() {
         println!(
             "SERVICE LOG:\n{}",

@@ -331,21 +331,15 @@ pub(crate) fn set_state(shell: &Shell, state: WindowState, monitor: Option<&str>
 ///
 /// While new windows are kept running (`instance::window_birth` with
 /// `Birth::Restore`), the window becomes a new session of the local
-/// service with every tab and split of the record at once; it falls back
-/// to the plain window of the record when the session cannot be made. A
-/// window with kept text stays an ordinary window: its text cannot travel
-/// to a session.
-fn fill(app: &App, shell: &Rc<Shell>, record: &WindowRecord) -> Option<(plan::Shape, plan::Place)> {
-    let kept_text = app
-        .instance
-        .borrow()
-        .process_state()
-        .kept_text()
-        .holds(record);
+/// service with every tab and split of the record at once, each pane with
+/// its kept text and the lines a restored window shows above its prompt;
+/// it falls back to the plain window of the record when the session cannot
+/// be made (quietly when the service is too old to show kept text).
+fn fill(shell: &Rc<Shell>, record: &WindowRecord) -> Option<(plan::Shape, plan::Place)> {
     shell
         .with_term(|t, host| {
             let placement = t.config().restore.placement;
-            let birth = window_birth(t.config(), &Birth::Restore { kept_text });
+            let birth = window_birth(t.config(), &Birth::Restore);
             let session = birth.and_then(|w| Some((t.layout_session_of(record)?, w.auto)));
             let filled = match session {
                 Some((session, auto)) => {
@@ -392,7 +386,7 @@ pub(crate) fn started(
         // Only session windows come back: the window a start opens is
         // closed at the end if nothing was done in it.
         None => running.spare = Some(Rc::downgrade(shell)),
-        Some(record) => match fill(app, shell, record) {
+        Some(record) => match fill(shell, record) {
             Some((shape, place)) => {
                 set_state(shell, shape.state, place.monitor.as_deref());
                 super::placement::want(app, shell, place);
@@ -912,7 +906,7 @@ fn open_plain(app: &Rc<App>, record: &WindowRecord) -> Result<Rc<Shell>, String>
     let (shape, place) = placed(record, placement);
     // The window starts nothing by itself: its panes come from the record.
     let shell = app.build_blank(shape.grid(), tabs_of(record))?;
-    if fill(app, &shell, record).is_none() {
+    if fill(&shell, record).is_none() {
         shell.discard();
         return Err("its record cannot be used".to_owned());
     }

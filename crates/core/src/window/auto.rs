@@ -57,8 +57,17 @@ pub(super) enum Fallback {
     /// The first pane of the request the window was opened for.
     First(Box<WindowRequest>),
     /// The window a record describes (a restored window), built as a
-    /// plain window is restored.
-    Record(Box<WindowRecord>),
+    /// plain window is restored. `preludes`: what its panes were to show
+    /// above their prompts in the session (the record's pane id and the
+    /// bytes: kept text taken from its files already, and the lines about
+    /// a program or a folder), shown in their place; empty: the window is
+    /// restored as any plain window is, its kept text read from its files.
+    Record {
+        /// The record.
+        record: Box<WindowRecord>,
+        /// What each pane shows first, by the record's pane id.
+        preludes: Vec<(u64, Vec<u8>)>,
+    },
 }
 
 /// The sentence shown when a tab of a session window cannot move to a new
@@ -98,6 +107,20 @@ const OLDER: &str = "the background session service is older";
 const REFUSED: &str = "the background session service refused";
 const NO_COMMON_VERSION: &str = "no common protocol version";
 const SAVED_STATE_NEWER: &str = "saved-state version of the background session service is newer";
+
+/// The words of the client's refusal to ask a service that cannot show a
+/// restored window's kept text (`window_session::NO_KEPT_TEXT`); a test
+/// of the GUI crate checks them against the client's own text.
+const NO_KEPT_TEXT: &str = "cannot show a restored window's kept text";
+
+/// Whether a window that was to be a session becomes an ordinary window
+/// without a notice when the reason is `why`: a restored window whose
+/// kept text the running service cannot show stays ordinary, as such a
+/// window always did, so that its text is shown.
+#[must_use]
+pub fn fell_back_quietly(why: &str) -> bool {
+    why.contains(NO_KEPT_TEXT)
+}
 
 /// Which of the reasons a person can meet `why` (the link's or the
 /// connector's text of the failure) is. The transport's own text is kept
@@ -293,8 +316,16 @@ impl TerminalWindow {
         self.sync_plugin_session();
         let request = match fallback {
             // A restored window: built as a plain window is restored.
-            Some(Fallback::Record(record)) if self.restore_plain(host, &record) => {
-                self.show_banner(fell_back_text(&why), BannerKind::Error);
+            Some(Fallback::Record { record, preludes })
+                if self.restore_plain_with(
+                    host,
+                    &record,
+                    (!preludes.is_empty()).then_some(preludes.as_slice()),
+                ) =>
+            {
+                if !fell_back_quietly(&why) {
+                    self.show_banner(fell_back_text(&why), BannerKind::Error);
+                }
                 host.request_redraw();
                 return true;
             }
@@ -365,7 +396,10 @@ impl TerminalWindow {
         if let Some(s) = self.session.as_mut()
             && s.auto
         {
-            s.fallback = Some(Fallback::Record(Box::new(record.clone())));
+            s.fallback = Some(Fallback::Record {
+                record: Box::new(record.clone()),
+                preludes: Vec::new(),
+            });
             match &record.kind {
                 WindowKind::DefaultSession {
                     stamp: Some(stamp), ..
@@ -404,6 +438,15 @@ impl TerminalWindow {
             }),
             ..WindowRequest::default()
         };
+        // What the panes were to show goes back to them in an ordinary
+        // window: kept text is read from its file only once.
+        let preludes: Vec<(u64, Vec<u8>)> = session
+            .layout
+            .panes
+            .iter()
+            .zip(&session.preludes)
+            .map(|(f, b)| (f.pane.0, b.clone()))
+            .collect();
         let waker = self.pane().waker().clone();
         let link = match crate::instance::session_connector() {
             Some(c) => c.attach_layout(session, waker),
@@ -415,7 +458,10 @@ impl TerminalWindow {
         };
         self.attach_session_for(host, link, &request);
         if let (true, Some(record), Some(s)) = (auto, record, self.session.as_mut()) {
-            s.fallback = Some(Fallback::Record(Box::new(record.clone())));
+            s.fallback = Some(Fallback::Record {
+                record: Box::new(record.clone()),
+                preludes,
+            });
         }
     }
 
@@ -427,8 +473,10 @@ impl TerminalWindow {
     /// `None` for a record that is neither a plain window nor one that was
     /// a session only because new windows were kept running, or that does
     /// not hold together. What a restored plain window shows above a
-    /// pane's prompt (a program that is not started again, a folder that
-    /// is gone) and its kept text do not travel to a session.
+    /// pane's prompt travels with it (`LayoutSession::preludes`): its kept
+    /// text, taken from its file here (which removes the file, as a restore
+    /// of a plain window does), and the lines about a program that is not
+    /// started again or a folder that is gone.
     ///
     /// [`open_layout_session`]: Self::open_layout_session
     #[must_use]
@@ -452,31 +500,44 @@ impl TerminalWindow {
         }
         let detected = self.process.detected();
         let home = super::actions::home_dir();
-        let launches = layout
+        let starts = layout
             .panes
             .iter()
             .map(|f| {
                 let r = records.iter().find(|r| r.pane == f.pane.0)?;
-                let start = crate::window_restore::pane_start(
+                Some(crate::window_restore::pane_start(
                     r,
                     &|n| crate::profile::exists(&self.config, n, &detected),
                     &crate::instance::working_directory_is_acceptable,
                     home.as_deref(),
-                );
-                Some(crabitty_session_proto::intent::Launch {
-                    profile: start.profile,
-                    cwd: start
-                        .folder
-                        .and_then(|p| p.into_os_string().into_string().ok()),
-                    argv: None,
-                })
+                ))
             })
             .collect::<Option<Vec<_>>>()?;
+        // Taken only once the record is known to hold together.
+        let kept = self.process.kept_text();
+        let mut kept_text = false;
+        let mut launches = Vec::with_capacity(starts.len());
+        let mut preludes = Vec::with_capacity(starts.len());
+        for (f, start) in layout.panes.iter().zip(starts) {
+            let mut prelude = kept.take(record, f.pane.0);
+            kept_text |= !prelude.is_empty();
+            prelude.extend_from_slice(&crate::window_restore::notes_prelude(&start.notes));
+            preludes.push(prelude);
+            launches.push(crabitty_session_proto::intent::Launch {
+                profile: start.profile,
+                cwd: start
+                    .folder
+                    .and_then(|p| p.into_os_string().into_string().ok()),
+                argv: None,
+            });
+        }
         Some(LayoutSession {
             layout: layout.clone(),
             launches,
             name: Some(name.clone()),
             free_name: true,
+            preludes,
+            kept_text,
         })
     }
 
