@@ -117,7 +117,6 @@ impl Root {
             .env("TEMP", d("tmp"))
             .env("TMP", d("tmp"))
             .env(format!("{p}_SESSIOND_SOCKET"), &self.pipe)
-            .env(crabitty_keychain::tool::no_keychain_variable(), "1")
             .args(args)
             .current_dir(d("work"))
             .stdin(Stdio::null());
