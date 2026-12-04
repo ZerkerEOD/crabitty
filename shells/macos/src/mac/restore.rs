@@ -1,47 +1,58 @@
 //! The windows of an earlier run: this process's record of its windows,
 //! the question about the records of earlier runs, and bringing their
-//! windows back (window-restore spec 3).
+//! windows back (window-restore spec 3), as the GTK shell does.
 //!
 //! What a start does, which windows come back, in which order, the limits
 //! and every sentence are the core's (`crabitty_core::window_restore`);
-//! this module opens the windows one at a time, asks the question in an
-//! alert, and turns the record on. Compared with the GTK shell it is
-//! smaller, and says so:
+//! this module opens the windows one at a time, shows the question in a bar
+//! over the terminal (`offer`), and turns the record on and off with the
+//! settings.
 //!
-//! - every restore runs after the first frame, next to the window the
-//!   start opened (that window is closed at the end when a restored window
-//!   took its place and nothing was done in it); a start that restores "in
-//!   place" is not built differently;
-//! - windows come back with the configured size, maximised (zoomed) or in
-//!   full screen as their record says, not at their recorded place;
-//! - no kept text (the core keeps none on macOS);
-//! - a reload that changes the restore keys takes effect at the next start.
+//! - A start that restores without a question reads the records before
+//!   its first pane is started; the first plain record becomes the start's
+//!   own window, filled before its first frame ("in place"), and the
+//!   others follow after the first frame. Every other start does its part
+//!   from a turn of the main queue after the first frame.
+//! - Windows come back at their recorded size (cells), zoomed or in full
+//!   screen as they were, and at their place on the screen when the
+//!   setting is `full` and that place is on a screen that is there now
+//!   (`place`).
+//! - The kept text of plain windows (`restore.persist_scrollback`) is the
+//!   core's: it is read ahead on worker threads and shown above the new
+//!   prompt.
+//! - A reload that changes the restore keys takes effect at once: the
+//!   record is turned on or off, a question on screen is asked again
+//!   under the new keys, the kept text follows its key.
 //!
 //! While new windows are kept running, a plain record comes back as a new
-//! session with every tab and split (`Birth::Restore`); a window that was a
-//! session by default and whose session lives attaches to it again
-//! (`Birth::RestoreOwn`); a session window attaches to its session.
+//! session with every tab and split (`Birth::Restore`), unless it has kept
+//! text; a window that was a session by default and whose session lives
+//! attaches to it again (`Birth::RestoreOwn`); a session window attaches to
+//! its session.
 
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
 use std::path::PathBuf;
+use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use crabitty_config::Config;
 use crabitty_config::edit::Edit;
+use crabitty_config::model::RestorePlacement;
 use crabitty_core::instance::{Birth, WindowRequest, window_birth};
+use crabitty_core::kept_text::Prefetch;
 use crabitty_core::launch::SessionWindow;
 use crabitty_core::window_registry::store::Orphan;
-use crabitty_core::window_registry::{InstanceId, Recorder, Recording, WindowRecord, WindowState};
+use crabitty_core::window_registry::{
+    Document, InstanceId, Recorder, Recording, WindowKind, WindowRecord, WindowState,
+};
 use crabitty_core::window_restore::{
-    self as plan, AtStart, Note, Policy, Question, Reading, Run, Step,
+    self as plan, AtStart, Note, Place, Policy, Question, Reading, Run, Step,
 };
 use crabitty_core::{LaunchOptions, TerminalWindow};
 use dispatch2::{DispatchQueue, DispatchTime};
-use objc2::MainThreadMarker;
 
-use super::app;
-use super::{sys, window};
-use crate::dialog::{AlertSpec, FIRST_BUTTON};
+use super::offer::{Act, Bar};
+use super::{app, place, sys, window};
 
 /// How long the list of sessions may take before the session windows are
 /// given up.
@@ -50,11 +61,21 @@ const SESSIONS_WAIT: Duration = Duration::from_secs(10);
 /// What a start does once its first frame is on screen.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 enum After {
+    /// Nothing but this process's own record.
     #[default]
     Record,
+    /// The records are deleted.
     Forget,
+    /// The records are read and their windows offered.
     Look,
+    /// The records looked in use before the first window: they are read
+    /// once more later, and offered.
+    LookLater,
+    /// The records are read and their windows opened next to the window
+    /// the start asked for.
     Run,
+    /// A restore began before the first window and goes on.
+    Continue,
 }
 
 struct Running {
@@ -68,6 +89,8 @@ struct Running {
     listing: Option<u64>,
     /// The next window waits for this window's first frame (its key).
     waiting: Option<u64>,
+    /// Records were left to ask about: the question follows the restore.
+    then_offer: bool,
 }
 
 struct State {
@@ -75,6 +98,12 @@ struct State {
     policy: Policy,
     after: After,
     run: Option<Running>,
+    /// A restore that began before the first window, until it is taken.
+    begun: Option<(Run, Vec<Orphan>)>,
+    /// The kept text of that restore, read ahead.
+    text: Option<Prefetch>,
+    offer_after: bool,
+    offer: Option<Bar>,
     token: u64,
 }
 
@@ -85,6 +114,10 @@ impl Default for State {
             policy: Policy::OFF,
             after: After::Record,
             run: None,
+            begun: None,
+            text: None,
+            offer_after: false,
+            offer: None,
             token: 0,
         }
     }
@@ -92,7 +125,6 @@ impl Default for State {
 
 thread_local! {
     static STATE: RefCell<State> = RefCell::new(State::default());
-    static ASKING: Cell<bool> = const { Cell::new(false) };
 }
 
 fn with<R>(f: impl FnOnce(&mut State) -> R) -> R {
@@ -107,26 +139,171 @@ fn state_dir() -> Option<PathBuf> {
     crabitty_config::dirs::AppDirs::from_env().map(|d| d.state)
 }
 
+fn config() -> Option<Config> {
+    app::with_app(|a| a.config_now()).flatten()
+}
+
+fn max_windows() -> u32 {
+    config()
+        .map(|c| c.restore.max_windows)
+        .unwrap_or_else(|| Config::default().restore.max_windows)
+}
+
+/// Tabs of a plain window's record (the tab bar's height depends on it).
+fn tabs_of(record: &WindowRecord) -> usize {
+    match &record.kind {
+        WindowKind::Plain { layout, .. } | WindowKind::DefaultSession { layout, .. } => {
+            layout.tabs.len()
+        }
+        _ => 1,
+    }
+}
+
+// ------------------------------------------------------------- the start
+
 /// Decides for a start with `options` under `config`, before any window.
-/// Reads nothing.
-pub(crate) fn decide(options: &LaunchOptions, config: &Config) {
+/// Only a start that restores without a question reads the records here
+/// (before the first pane is started, so that no record can look in use
+/// because of a program this process starts). Returns the record the
+/// start's own window is to show instead of starting a program.
+pub(crate) fn decide(options: &LaunchOptions, config: &Config) -> Option<WindowRecord> {
     let on = Recorder::may_record(options);
     let policy = Policy::of(&config.restore);
-    let after = if !on {
-        After::Record
-    } else {
-        match plan::at_start(options, policy) {
-            AtStart::Nothing => After::Record,
-            AtStart::Forget => After::Forget,
-            AtStart::Offer => After::Look,
-            AtStart::Restore { .. } => After::Run,
-        }
-    };
     with(|s| {
         s.on = on;
         s.policy = policy;
-        s.after = after;
+        s.after = After::Record;
     });
+    if !on {
+        return None;
+    }
+    match plan::at_start(options, policy) {
+        AtStart::Nothing => None,
+        AtStart::Forget => {
+            with(|s| s.after = After::Forget);
+            None
+        }
+        AtStart::Offer => {
+            with(|s| s.after = After::Look);
+            None
+        }
+        AtStart::Restore {
+            in_place: false, ..
+        } => {
+            with(|s| s.after = After::Run);
+            None
+        }
+        AtStart::Restore {
+            in_place: true,
+            explicit,
+        } => look_first(config, policy, explicit),
+    }
+}
+
+/// The records read before any pane is started. The records whose key
+/// says so come back now; the others are asked about after the first
+/// frame, or after this restore.
+fn look_first(config: &Config, policy: Policy, explicit: bool) -> Option<WindowRecord> {
+    let dir = state_dir()?;
+    let reading = if explicit {
+        Reading::Everything
+    } else {
+        Reading::Start
+    };
+    let mut found = match plan::look(&dir, config.restore.max_windows, policy, reading) {
+        Ok(Some(found)) => found,
+        Ok(None) => return None,
+        Err(e) => {
+            complain("the windows from last time cannot be read", &e);
+            return None;
+        }
+    };
+    if !found.any() {
+        if found.question.any() {
+            with(|s| s.after = After::Look);
+        } else if found.running > 0 {
+            with(|s| s.after = After::LookLater);
+        }
+        return None;
+    }
+    if !(explicit || found.automatic()) {
+        with(|s| s.after = After::Look);
+        return None;
+    }
+    if let Err(e) = found.begin() {
+        complain("the windows from last time cannot be marked", &e);
+        if !explicit {
+            with(|s| s.after = After::Look);
+            return None;
+        }
+    }
+    let offer_after = found.question.any();
+    let (mut windows, orphans) = found.into_parts();
+    // Every window's kept text is read on worker threads from now on,
+    // while AppKit starts.
+    let docs: Vec<&Document> = orphans.iter().map(Orphan::document).collect();
+    let text = Prefetch::start(
+        config.restore.persist_scrollback,
+        &dir,
+        &docs,
+        &windows.windows,
+    );
+    let first = windows.take_first_plain();
+    let run = Run::new(windows, config.sessiond.resurrect);
+    with(|s| {
+        s.begun = Some((run, orphans));
+        s.text = text;
+        s.offer_after = offer_after;
+        s.after = After::Continue;
+    });
+    first
+}
+
+/// The size the start's own window opens at when it shows `record`.
+pub(crate) fn first_size(record: &WindowRecord, config: &Config) {
+    let shape = plan::shape(record, config.restore.placement);
+    place::size_next(shape.grid(), tabs_of(record));
+}
+
+/// The start's first window (`key`) is open and not yet drawn. With a
+/// restore that began before it, takes that restore over; with `record`,
+/// makes the window that record's window now.
+pub(crate) fn started(key: u64, record: Option<&WindowRecord>) {
+    let Some((mut run, orphans)) = with(|s| s.begun.take()) else {
+        return;
+    };
+    let text = with(|s| s.text.take());
+    kept_restoring(&orphans, text);
+    let mut running = Running {
+        run: Run::new(plan::Plan::default(), Default::default()),
+        orphans,
+        last: None,
+        spare: None,
+        listing: None,
+        waiting: None,
+        then_offer: with(|s| s.offer_after),
+    };
+    match record {
+        None => running.spare = Some(key),
+        Some(record) => {
+            if fill(key, record) {
+                shape_and_place(key, record);
+                run.opened_in_place();
+                running.last = Some(key);
+            } else {
+                // The window was built to be filled and starts nothing by
+                // itself: a usual window takes its place.
+                run.failed_in_place(Note::NotOpened);
+                let usual = app::with_app(|a| a.new_window(None, None)).flatten();
+                window::with_shell(key, |s| s.with_terminal(|_, h| h.close(None)));
+                if usual.is_some() {
+                    running.spare = window::cells().last().map(|c| c.key);
+                }
+            }
+        }
+    }
+    running.run = run;
+    with(|s| s.run = Some(running));
 }
 
 /// The first frame is on screen: the start's part, from a fresh turn of
@@ -137,13 +314,18 @@ pub(crate) fn after_first_frame() {
         if !on {
             return;
         }
+        kept_started();
         match after {
             After::Record => record_on(),
-            After::Forget => forget(),
+            After::Forget => forget(false),
             After::Look => {
                 // Before this process has a record of its own.
-                look_and_offer();
+                look_and_offer(false);
                 record_on();
+            }
+            After::LookLater => {
+                record_on();
+                look_later();
             }
             After::Run => {
                 let spare = window::cells().first().map(|c| c.key);
@@ -151,9 +333,27 @@ pub(crate) fn after_first_frame() {
                     record_on();
                 }
             }
+            After::Continue => advance(),
         }
     });
 }
+
+/// Whether the question shows or a restore is under way: a project's
+/// layout file is not offered then.
+pub(crate) fn busy() -> bool {
+    STATE.with(|s| {
+        s.try_borrow()
+            .map_or(true, |s| s.offer.is_some() || s.run.is_some())
+    })
+}
+
+/// Whether this start restores, or looks at the records once more later:
+/// its first window is not offered a project's layout file.
+pub(crate) fn claims_start() -> bool {
+    with(|s| matches!(s.after, After::LookLater | After::Run | After::Continue))
+}
+
+// ------------------------------------------------------------ the record
 
 fn recorder_do(f: impl FnOnce(&Recorder)) {
     app::with_app(|a| f(a.instance().process_state().window_registry()));
@@ -176,6 +376,7 @@ fn record_on() {
     });
     if ok {
         for c in window::cells() {
+            place::report(c.key);
             window::with_shell(c.key, |s| {
                 if let Some(t) = s.terminal() {
                     t.record_window();
@@ -192,47 +393,69 @@ fn record_off() {
             complain("the record of the open windows cannot be deleted", &e);
         }
     });
+    app::with_app(|a| a.instance().process_state().kept_text().recording_stopped());
 }
 
-fn forget() {
+/// Deletes the records no process holds; one more pass follows when any
+/// looked held (a program being started carries its parent's mark for a
+/// moment).
+fn forget(second: bool) {
     let Some(dir) = state_dir() else { return };
-    if let Err(e) = plan::forget(&dir) {
-        complain("the windows from last time cannot be deleted", &e);
+    let forgotten = plan::forget(&dir);
+    kept_records_gone();
+    match forgotten {
+        Ok(0) => {}
+        Ok(_) if second => {}
+        Ok(_) => after(plan::SECOND_LOOK, || {
+            let (on, records) = with(|s| (s.on, s.policy.records()));
+            if on && !records {
+                forget(true);
+            }
+        }),
+        Err(e) => complain("the windows from last time cannot be deleted", &e),
     }
 }
 
-fn max_windows() -> u32 {
-    app::with_app(|a| a.config_now().map(|c| c.restore.max_windows))
-        .flatten()
-        .unwrap_or_else(|| Config::default().restore.max_windows)
+/// Both keys are off from now on: no record, and the records of earlier
+/// runs go.
+fn turned_off() {
+    with(|s| s.policy = Policy::OFF);
+    dismiss_offer();
+    record_off();
+    app::with_app(|a| a.instance().process_state().set_restore_available(false));
+    forget(false);
 }
 
-/// The question, as an alert: what it offers, and its three answers.
-pub(crate) fn offer_alert(question: &Question, policy: Policy) -> AlertSpec {
-    let mut informative = plan::OFFER_BODY.to_owned();
-    if question.failed_before {
-        informative.push(' ');
-        informative.push_str(plan::OFFER_FAILED);
+/// A reload brought `config`: the record follows the two keys, a question
+/// on screen is asked again under the new keys, and the kept text follows
+/// its key.
+pub(crate) fn config_reloaded(config: &Config) {
+    if !with(|s| s.on) {
+        return;
     }
-    AlertSpec {
-        message: question.title(),
-        informative,
-        buttons: vec![
-            plan::OFFER_RESTORE.to_owned(),
-            plan::OFFER_LATER.to_owned(),
-            question.never_label(policy).to_owned(),
-        ],
-        destructive: Some(2),
-        tick: None,
-        field: None,
+    let new = Policy::of(&config.restore);
+    let old = with(|s| std::mem::replace(&mut s.policy, new));
+    if old.records() != new.records() {
+        if new.records() {
+            record_on();
+        } else {
+            turned_off();
+        }
+    } else if old != new && with(|s| s.offer.is_some()) {
+        dismiss_offer();
+        look_and_offer(false);
     }
+    kept_config_reloaded(config);
 }
+
+// ---------------------------------------------------------- the question
 
 /// Reads the records and, when they hold a window whose key is not off,
-/// asks about them.
-fn look_and_offer() {
+/// shows the question. Records that looked in use and gave nothing are
+/// read once more later (`second`: this is that time).
+fn look_and_offer(second: bool) {
     let (on, policy, running) = with(|s| (s.on, s.policy, s.run.is_some()));
-    if !on || !policy.records() || running || ASKING.with(Cell::get) {
+    if !on || !policy.records() || running {
         return;
     }
     let Some(dir) = state_dir() else { return };
@@ -244,34 +467,75 @@ fn look_and_offer() {
             return;
         }
     };
-    if !found.question.any() {
-        return;
+    kept_records_gone();
+    if found.question.any() {
+        app::with_app(|a| a.instance().process_state().set_restore_available(true));
+        show_offer(found.question, found.asked);
+    } else if found.running > 0 && !second {
+        look_later();
     }
-    app::with_app(|a| a.instance().process_state().set_restore_available(true));
-    let question = found.question;
-    let asked = found.asked;
-    // The alert runs its own loop: on a fresh turn, outside every borrow.
-    DispatchQueue::main().exec_async(move || {
-        let Some(mtm) = MainThreadMarker::new() else {
-            return;
-        };
-        ASKING.with(|a| a.set(true));
-        let answer = sys::run_alert(mtm, &offer_alert(&question, policy));
-        ASKING.with(|a| a.set(false));
-        match answer.response - FIRST_BUTTON {
-            0 => {
-                let spare = window::key_cell().map(|c| c.key);
-                begin(spare, Reading::Asked);
-            }
-            2 => never(&question, &asked),
-            _ => {}
-        }
-    });
 }
 
-/// The question's third answer: the "ask" keys it covers are turned off in
-/// the configuration file, and the records it asked about are deleted.
+fn look_later() {
+    after(plan::SECOND_LOOK, || look_and_offer(true));
+}
+
+/// The question in a bar over the most recent window.
+fn show_offer(question: Question, asked: Vec<InstanceId>) {
+    dismiss_offer();
+    let Some(key) = window::key_cell().map(|c| c.key) else {
+        return;
+    };
+    // The restore question wins: a project's layout offer goes.
+    super::project::restore_asks();
+    let mut lines = vec![question.title(), plan::OFFER_BODY.to_owned()];
+    if question.failed_before {
+        lines.push(plan::OFFER_FAILED.to_owned());
+    }
+    let policy = with(|s| s.policy);
+    let never_label = question.never_label(policy).to_owned();
+    let restore: Act = Rc::new(|shown: Option<u64>| {
+        begin(shown, Reading::Asked);
+    });
+    let later: Act = Rc::new(|_| dismiss_offer());
+    let turn_off: Act = Rc::new(move |_| never(&question, &asked));
+    let bar = Bar::show(
+        key,
+        &lines,
+        vec![
+            (plan::OFFER_RESTORE.to_owned(), restore),
+            (plan::OFFER_LATER.to_owned(), later),
+            (never_label, turn_off),
+        ],
+    );
+    with(|s| s.offer = bar);
+}
+
+/// Takes the question away. The records stay.
+fn dismiss_offer() {
+    if let Some(b) = with(|s| s.offer.take()) {
+        b.dismiss();
+    }
+}
+
+/// The question's text, when it shows (tests).
+pub(crate) fn offer_text() -> Vec<String> {
+    with(|s| s.offer.as_ref().map(Bar::text)).unwrap_or_default()
+}
+
+/// A window closed: the question goes with its window.
+pub(crate) fn window_closed(key: u64) {
+    let here = with(|s| s.offer.as_ref().is_some_and(|b| b.is_in(key)));
+    if here {
+        dismiss_offer();
+    }
+}
+
+/// The question's third answer: of the kinds of record it asked about,
+/// each key that is "ask" is turned off in the configuration file, and the
+/// records it asked about are deleted.
 fn never(question: &Question, asked: &[InstanceId]) {
+    dismiss_offer();
     let old = with(|s| s.policy);
     let edits: Vec<Edit> = question
         .never_keys(old)
@@ -285,11 +549,11 @@ fn never(question: &Question, asked: &[InstanceId]) {
             return;
         }
         let policy = question.never(old);
-        with(|s| s.policy = policy);
         if !policy.records() {
-            record_off();
-            forget();
+            turned_off();
+            return;
         }
+        with(|s| s.policy = policy);
     }
     app::with_app(|a| a.instance().process_state().set_restore_available(false));
     if let Some(dir) = state_dir()
@@ -297,7 +561,10 @@ fn never(question: &Question, asked: &[InstanceId]) {
     {
         complain("the windows from last time cannot be deleted", &e);
     }
+    kept_records_gone();
 }
+
+// ---------------------------------------------------------------- the run
 
 /// The "Restore Windows" action (`Host::restore_windows`), from a fresh
 /// turn of the main queue (the action runs inside its window's borrow).
@@ -314,6 +581,7 @@ fn begin(spare: Option<u64>, reading: Reading) -> bool {
     if !on || running {
         return false;
     }
+    dismiss_offer();
     let Some(dir) = state_dir() else { return false };
     let mut found = match plan::look(&dir, max_windows(), policy, reading) {
         Ok(Some(found)) if found.any() => found,
@@ -331,9 +599,13 @@ fn begin(spare: Option<u64>, reading: Reading) -> bool {
     }
     record_off();
     let (windows, orphans) = found.into_parts();
-    let resurrect = app::with_app(|a| a.config_now().map(|c| c.sessiond.resurrect))
-        .flatten()
-        .unwrap_or_default();
+    // Every window's kept text is read on worker threads at once.
+    let text = config().and_then(|c| {
+        let docs: Vec<&Document> = orphans.iter().map(Orphan::document).collect();
+        Prefetch::start(c.restore.persist_scrollback, &dir, &docs, &windows.windows)
+    });
+    kept_restoring(&orphans, text);
+    let resurrect = config().map(|c| c.sessiond.resurrect).unwrap_or_default();
     with(|s| {
         s.run = Some(Running {
             run: Run::new(windows, resurrect),
@@ -342,6 +614,7 @@ fn begin(spare: Option<u64>, reading: Reading) -> bool {
             spare,
             listing: None,
             waiting: None,
+            then_offer: false,
         });
     });
     advance();
@@ -425,42 +698,79 @@ fn after(d: Duration, f: impl FnOnce() + Send + 'static) {
     }
 }
 
-/// Zoomed or in full screen as the record says.
-fn set_state(key: u64, record: &WindowRecord) {
-    let placement = app::with_app(|a| a.config_now().map(|c| c.restore.placement))
-        .flatten()
-        .unwrap_or_default();
-    let state = plan::shape(record, placement).state;
+fn placement() -> RestorePlacement {
+    config().map(|c| c.restore.placement).unwrap_or_default()
+}
+
+/// The shape and the place `record` gets with the screens there now.
+fn placed(record: &WindowRecord) -> (plan::Shape, Place) {
+    let (desktop, monitors) = place::here();
+    plan::placed(
+        record,
+        placement(),
+        plan::Here {
+            desktop,
+            monitors: &monitors,
+        },
+    )
+}
+
+/// Zoomed or in full screen as the record says, and at its place.
+fn shape_and_place(key: u64, record: &WindowRecord) {
+    let (shape, place_) = placed(record);
+    place::put(key, &place_);
     let Some(c) = window::cell(key) else { return };
-    match state {
+    match shape.state {
         WindowState::Normal => {}
         WindowState::Maximized => sys::window_action(&c.window, objc2::sel!(performZoom:)),
         WindowState::Fullscreen => sys::window_action(&c.window, objc2::sel!(toggleFullScreen:)),
     }
 }
 
-/// A window with the tabs, splits and folders of `record`: a new session
-/// made from the record while new windows are kept running, else a plain
-/// window.
+/// Makes window `key` the window `record` describes: a new session made
+/// from it while new windows are kept running (and it has no kept text),
+/// else the plain window of the record. `false` when the record cannot be
+/// used.
+fn fill(key: u64, record: &WindowRecord) -> bool {
+    let kept_text =
+        app::with_app(|a| a.instance().process_state().kept_text().holds(record)).unwrap_or(false);
+    window::with_shell(key, |s| {
+        s.with_terminal(|t: &mut TerminalWindow, host| {
+            let birth = window_birth(t.config(), &Birth::Restore { kept_text });
+            match birth.and_then(|w| Some((t.layout_session_of(record)?, w.auto))) {
+                Some((session, auto)) => {
+                    t.open_layout_session(host, session, auto, Some(record));
+                    true
+                }
+                None => t.restore_plain(host, record),
+            }
+        })
+    })
+    .flatten()
+    .unwrap_or(false)
+}
+
+/// A window with the tabs, splits and folders of `record`.
 fn open_plain(record: &WindowRecord) -> Option<u64> {
+    let (shape, _) = placed(record);
+    place::size_next(shape.grid(), tabs_of(record));
+    let kept_text =
+        app::with_app(|a| a.instance().process_state().kept_text().holds(record)).unwrap_or(false);
     let record2 = record.clone();
     let key = app::with_app(|a| {
-        a.open_filled(
-            WindowRequest::default(),
-            move |t: &mut TerminalWindow, host| {
-                let birth = window_birth(t.config(), &Birth::Restore { kept_text: false });
-                match birth.and_then(|w| Some((t.layout_session_of(&record2)?, w.auto))) {
-                    Some((session, auto)) => {
-                        t.open_layout_session(host, session, auto, Some(&record2));
-                        true
-                    }
-                    None => t.restore_plain(host, &record2),
+        a.open_filled(WindowRequest::default(), move |t, host| {
+            let birth = window_birth(t.config(), &Birth::Restore { kept_text });
+            match birth.and_then(|w| Some((t.layout_session_of(&record2)?, w.auto))) {
+                Some((session, auto)) => {
+                    t.open_layout_session(host, session, auto, Some(&record2));
+                    true
                 }
-            },
-        )
+                None => t.restore_plain(host, &record2),
+            }
+        })
     })
     .flatten()?;
-    set_state(key, record);
+    shape_and_place(key, record);
     Some(key)
 }
 
@@ -471,6 +781,8 @@ fn open_session(
     independent: bool,
     record: &WindowRecord,
 ) -> Option<u64> {
+    let (shape, _) = placed(record);
+    place::size_next(shape.grid(), 1);
     let request = WindowRequest {
         session: Some(SessionWindow {
             session: Some(name),
@@ -481,19 +793,21 @@ fn open_session(
         ..WindowRequest::default()
     };
     let key = app::with_app(|a| a.open_for_session(request, None)).flatten()?;
-    set_state(key, record);
+    shape_and_place(key, record);
     Some(key)
 }
 
 /// A window attached again to the living session it had as its own.
 fn open_own(name: &str, record: &WindowRecord) -> Option<u64> {
-    let config = app::with_app(|a| a.config_now()).flatten()?;
+    let config = config()?;
+    let (shape, _) = placed(record);
+    place::size_next(shape.grid(), tabs_of(record));
     let request = WindowRequest {
         session: window_birth(&config, &Birth::RestoreOwn { session: name }),
         ..WindowRequest::default()
     };
     let key = app::with_app(|a| a.open_for_session(request, Some(record.clone()))).flatten()?;
-    set_state(key, record);
+    shape_and_place(key, record);
     Some(key)
 }
 
@@ -545,6 +859,9 @@ fn listed(token: u64, list: Result<Vec<crabitty_core::session::SessionInfo>, Str
     }
 }
 
+/// Every window was handled: this process's record takes the windows
+/// over, the old records go, and what did not come back is said once.
+/// Records that were left to ask about are asked about now.
 fn finish() {
     let Some(done) = with(|s| s.run.take()) else {
         return;
@@ -555,6 +872,7 @@ fn finish() {
         plan::finish(done.orphans, process.window_registry());
         process.set_restore_available(false);
     });
+    kept_records_gone();
     let summary = done.run.summary();
     let mut spare = done.spare;
     if summary.restored > 0
@@ -580,18 +898,68 @@ fn finish() {
             });
         }
     }
+    if done.then_offer {
+        look_and_offer(false);
+    }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
+// ------------------------------------------------------- the kept text
 
-    #[test]
-    fn the_question_restores_by_default_and_names_its_third_answer() {
-        let q = Question::default();
-        let a = offer_alert(&q, Policy::OFF);
-        assert_eq!(a.buttons[0], plan::OFFER_RESTORE);
-        assert_eq!(a.buttons[1], plan::OFFER_LATER);
-        assert_eq!(a.destructive, Some(2));
+/// The first frame is on screen: the setting is applied for the first
+/// time, which removes the files it does not keep, on the store's thread.
+fn kept_started() {
+    let (Some(dir), Some(config)) = (state_dir(), config()) else {
+        return;
+    };
+    app::with_app(|a| {
+        a.instance()
+            .process_state()
+            .kept_text()
+            .set_on(config.restore.persist_scrollback, &dir);
+    });
+}
+
+/// A reload: turned off, every file goes; turned on, every open window
+/// reports its panes.
+fn kept_config_reloaded(config: &Config) {
+    let Some(dir) = state_dir() else { return };
+    let on = config.restore.persist_scrollback;
+    let was = app::with_app(|a| {
+        let kept = a.instance().process_state().kept_text();
+        let was = kept.is_on();
+        kept.set_on(on, &dir);
+        was
+    })
+    .unwrap_or(on);
+    if on && !was {
+        for c in window::cells() {
+            window::with_shell(c.key, |s| {
+                if let Some(t) = s.terminal() {
+                    t.report_kept_text();
+                }
+            });
+        }
     }
+}
+
+/// A restore of `orphans` begins: their windows' panes may show their
+/// kept text, read ahead in `text`.
+fn kept_restoring(orphans: &[Orphan], text: Option<Prefetch>) {
+    let (Some(dir), Some(config)) = (state_dir(), config()) else {
+        return;
+    };
+    let docs: Vec<&Document> = orphans.iter().map(Orphan::document).collect();
+    app::with_app(|a| {
+        a.instance().process_state().kept_text().restoring(
+            config.restore.persist_scrollback,
+            &dir,
+            &docs,
+            text,
+        );
+    });
+}
+
+/// Records were consumed or forgotten: the files no record names go.
+fn kept_records_gone() {
+    app::with_app(|a| a.instance().process_state().kept_text().sweep());
 }

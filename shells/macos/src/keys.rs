@@ -16,7 +16,14 @@
 //!   receives the character and not Escape and a letter. When Option
 //!   produces no text (Option+Left, Option with a function key, or a layout
 //!   with nothing on that key), Alt stays and the key is encoded with it.
+//! - `window.option_as_meta` makes the left, the right or both Option keys
+//!   Meta instead: a key pressed with such an Option key skips the text
+//!   system (no accent, no layout character) and reaches the terminal as
+//!   the key without Option, with Alt, which the core encodes as Escape
+//!   and the key. The side is told by the device-dependent flag bits;
+//!   with both keys held, either side that is Meta makes the key Meta.
 
+use crabitty_config::model::OptionAsMeta;
 use crabitty_core::input::{Key, KeyEvent, KeyEventKind, KeypadKey, Modifiers, NamedKey};
 use crabitty_core::{KeyInput, PhysicalKey};
 
@@ -418,6 +425,37 @@ pub(crate) fn key_input(raw: &RawKey, release: bool, text: &str) -> Option<KeyIn
     })
 }
 
+/// Whether the Option key held in `flags` is Meta under `setting`. An
+/// event without the side bits (one a program made up) counts as the left
+/// key.
+pub(crate) fn option_is_meta(flags: u64, setting: OptionAsMeta) -> bool {
+    if flags & flag::OPTION == 0 || setting == OptionAsMeta::None {
+        return false;
+    }
+    let left = flags & flag::LEFT_OPTION != 0;
+    let right = flags & flag::RIGHT_OPTION != 0;
+    if !left && !right {
+        return setting.applies(false);
+    }
+    (left && setting.applies(false)) || (right && setting.applies(true))
+}
+
+/// The core's key event for a key pressed (or released) with an Option
+/// key that is Meta: the key the layout gives without Option (with Shift
+/// when Shift is held), carrying Alt.
+pub(crate) fn meta_key_input(raw: &RawKey, release: bool) -> Option<KeyInput> {
+    let typed = if release {
+        ""
+    } else if raw.flags & flag::SHIFT != 0 {
+        raw.shifted.as_str()
+    } else {
+        raw.plain.as_str()
+    };
+    let mut k = key_input(raw, release, typed)?;
+    k.event.mods = k.event.mods | Modifiers::ALT;
+    Some(k)
+}
+
 /// The key event of a modifier key that changed (`flagsChanged:`).
 pub(crate) fn modifier_input(code: u16, flags: u64) -> Option<KeyInput> {
     let down = modifier_down(code, flags)?;
@@ -652,6 +690,56 @@ mod tests {
         )
         .unwrap();
         assert!(e.event.mods.contains(Modifiers::ALT));
+    }
+
+    #[test]
+    fn option_as_meta_follows_the_side_and_the_setting() {
+        let left = flag::OPTION | flag::LEFT_OPTION;
+        let right = flag::OPTION | flag::RIGHT_OPTION;
+        for (setting, l, r) in [
+            (OptionAsMeta::None, false, false),
+            (OptionAsMeta::Left, true, false),
+            (OptionAsMeta::Right, false, true),
+            (OptionAsMeta::Both, true, true),
+        ] {
+            assert_eq!(option_is_meta(left, setting), l, "{setting:?}");
+            assert_eq!(option_is_meta(right, setting), r, "{setting:?}");
+            // Both held: either side that is Meta counts.
+            assert_eq!(option_is_meta(left | right, setting), l || r);
+            // Without Option nothing is Meta.
+            assert!(!option_is_meta(flag::LEFT_OPTION, setting));
+        }
+        // No side bits: the left key.
+        assert!(option_is_meta(flag::OPTION, OptionAsMeta::Left));
+        assert!(!option_is_meta(flag::OPTION, OptionAsMeta::Right));
+    }
+
+    #[test]
+    fn a_meta_option_sends_the_plain_key_with_alt() {
+        let f = raw(0x03, flag::OPTION | flag::LEFT_OPTION, "f", "F");
+        let e = meta_key_input(&f, false).unwrap();
+        assert_eq!(e.event.key, Key::Char('f'));
+        assert_eq!(e.event.text, "f");
+        assert_eq!(e.event.mods, Modifiers::ALT);
+        // With Shift: the shifted key.
+        let f = raw(0x03, flag::OPTION | flag::SHIFT, "f", "F");
+        let e = meta_key_input(&f, false).unwrap();
+        assert_eq!(e.event.text, "F");
+        assert!(e.event.mods.contains(Modifiers::ALT | Modifiers::SHIFT));
+        // Released: no text, still Alt.
+        let e = meta_key_input(&raw(0x03, flag::OPTION, "f", "F"), true).unwrap();
+        assert!(e.event.text.is_empty());
+        assert_eq!(e.event.kind, KeyEventKind::Release);
+        assert!(e.event.mods.contains(Modifiers::ALT));
+        // An arrow keeps Alt and no text.
+        let e = meta_key_input(
+            &raw(vk::LEFT_ARROW, flag::OPTION, "\u{F702}", "\u{F702}"),
+            false,
+        )
+        .unwrap();
+        assert_eq!(e.event.key, Key::Named(NamedKey::Left));
+        assert!(e.event.text.is_empty());
+        assert_eq!(e.event.mods, Modifiers::ALT);
     }
 
     #[test]
