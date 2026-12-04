@@ -83,6 +83,7 @@ fn the_kind_tables_match_the_codec() {
                 x if x == l.hello_bytes => "H",
                 x if x == l.large_control_bytes => "L",
                 x if x == l.hook_message_bytes() => "K",
+                x if x == crabitty_session_proto::automation::PASTE_BODY_MAX => "P",
                 x if x == l.control_bytes => "C",
                 x => panic!("{name}: cap {x}"),
             };
@@ -100,6 +101,7 @@ fn the_kind_tables_match_the_codec() {
                 features::ROSTER => "(`ROSTER`)",
                 features::AUTOMATION => "(`AUTOMATION`)",
                 features::CLIENT_ENV => "(`CLIENT_ENV`)",
+                features::PASTE => "(`PASTE`)",
                 x => panic!("{name}: feature {x:#x}"),
             };
             assert!(fields.ends_with(bit), "{name}: {fields}");

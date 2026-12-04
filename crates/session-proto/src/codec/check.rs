@@ -880,6 +880,12 @@ fn control(c: &ControlMsg, l: &Limits) -> Result<(), ProtoError> {
         C::Created2 { name, .. } | C::ForgetDone { name, .. } => s("session name", name, NAME_MAX),
         C::ForgetDormant { target: t } => target(t),
         C::PaneInput { items, .. } => check_input(items),
+        C::PanePaste { text, .. } => {
+            if text.is_empty() {
+                return Err(ProtoError::Malformed("an empty paste"));
+            }
+            n("paste text", text.len(), crate::automation::PASTE_TEXT_MAX)
+        }
         C::PaneInputDone { lossy, .. } => n("input items", lossy.len(), INPUT_ITEMS_MAX),
         C::ScreenWatch { panes, .. } => n("watched panes", panes.len(), WATCH_PANES_MAX),
         C::ScreenAck { .. } | C::ScreenGone { .. } => Ok(()),

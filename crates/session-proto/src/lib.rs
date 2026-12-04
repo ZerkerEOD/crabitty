@@ -239,7 +239,7 @@ pub mod features {
     /// the pane's modes), `PaneInput` and `PaneInputDone` (text and named
     /// keys), and the screen stream (`ScreenWatch`, `ScreenAck`,
     /// `ScreenFrame`, `ScreenGone`, `ScreenUnwatch`). Bit 20 is
-    /// [`CLIENT_ENV`]; bits 21 to 23 stay free.
+    /// [`CLIENT_ENV`], bit 21 [`PASTE`]; bits 22 and 23 stay free.
     pub const AUTOMATION: u64 = 1 << 19;
     /// A window that is a session from its first frame
     /// (`window_session`): `ClientEnv` (the window's environment for the
@@ -247,6 +247,10 @@ pub mod features {
     /// layout), `BreakTab` (a tab leaves its session) and their answer
     /// `SessionBuilt`. Never offered to a peer from another account.
     pub const CLIENT_ENV: u64 = 1 << 20;
+    /// One large paste (`PanePaste`, answered `PaneSent`): a text of up to
+    /// 1 MiB written to a pane as one paste, on a control attachment that
+    /// may write.
+    pub const PASTE: u64 = 1 << 21;
     /// Sharing with other accounts of the same machine: the owner asks the
     /// daemon for the state of the shared socket and for the other
     /// accounts attached (`SharingStatusRequest`, answered
@@ -292,6 +296,7 @@ pub mod features {
         | OVERVIEW
         | AUTOMATION
         | CLIENT_ENV
+        | PASTE
         | SHARE
         | ROSTER_OFFERED;
 }

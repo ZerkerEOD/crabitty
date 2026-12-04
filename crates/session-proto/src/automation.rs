@@ -38,6 +38,12 @@ pub const HISTORY_ROWS_MAX: u32 = 2000;
 pub const INPUT_ITEMS_MAX: usize = 256;
 /// Most bytes of text over every item of one `PaneInput`.
 pub const INPUT_TEXT_MAX: usize = crate::control::SEND_MAX;
+/// Most bytes of the text of one `PanePaste`: 1 MiB.
+pub const PASTE_TEXT_MAX: usize = 1 << 20;
+/// The reassembled-body cap of a `PanePaste`: its text at
+/// [`PASTE_TEXT_MAX`] and 64 bytes for its other fields and the length
+/// prefixes.
+pub const PASTE_BODY_MAX: usize = PASTE_TEXT_MAX + 64;
 /// Most panes one `ScreenWatch` names (the daemon's own limit may be lower).
 pub const WATCH_PANES_MAX: usize = 256;
 /// The interval between two frames of a pane when `interval_ms` is 0.

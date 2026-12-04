@@ -490,6 +490,7 @@ pub fn all() -> Vec<Message> {
     v.extend(overview().into_iter().map(c));
     v.extend(automation().into_iter().map(c));
     v.extend(window_session().into_iter().map(c));
+    v.extend(paste().into_iter().map(c));
     v.extend([
         Message::Input(InputMsg::Input {
             pane: PaneId(1),
@@ -628,6 +629,15 @@ pub fn window_session() -> Vec<ControlMsg> {
             free_name: true,
         },
     ]
+}
+
+/// One large paste (feature `PASTE`): one sample.
+pub fn paste() -> Vec<ControlMsg> {
+    vec![ControlMsg::PanePaste {
+        call: 9,
+        pane: PaneId(3),
+        text: "line one\nline two\n".into(),
+    }]
 }
 
 pub fn automation() -> Vec<ControlMsg> {

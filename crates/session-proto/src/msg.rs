@@ -2317,6 +2317,21 @@ pub enum ControlMsg {
         /// apart from another (always false for text and pastes).
         lossy: Vec<bool>,
     },
+    /// Client → daemon: one paste of up to `PASTE_TEXT_MAX` bytes into a
+    /// pane (feature `PASTE`), the whole text in one message of its own
+    /// size class: written to the pane's program as one paste (one pair of
+    /// brackets when it asked for bracketed paste, filtered as a person's
+    /// paste is) in one write. A call of a control attachment that may
+    /// write, as `PaneSend`, with the same budget (one write) and one
+    /// access-log record. Answered `PaneSent` or `CallError`.
+    PanePaste {
+        /// The caller's id for this call; the answer repeats it.
+        call: u32,
+        /// Pane.
+        pane: PaneId,
+        /// The text, 1 to `PASTE_TEXT_MAX` bytes.
+        text: String,
+    },
     /// Client → daemon: follow the screens of panes as they change
     /// (feature `AUTOMATION`). Sent where `PanePeek` may be. Answered with
     /// `ScreenFrame`s and, at the end of a pane, `ScreenGone`; a refusal is
@@ -2729,6 +2744,7 @@ impl Message {
                 | ControlMsg::NewSessionLayout { .. }
                 | ControlMsg::SessionBuilt { .. }
                 | ControlMsg::BreakTab { .. } => features::CLIENT_ENV,
+                ControlMsg::PanePaste { .. } => features::PASTE,
                 c => c.phase6_feature(),
             },
             Self::Input(_) => 0,
@@ -2758,6 +2774,7 @@ impl Message {
             Self::Control(ControlMsg::HookCall { .. } | ControlMsg::HookReply { .. }) => {
                 l.hook_message_bytes()
             }
+            Self::Control(ControlMsg::PanePaste { .. }) => crate::automation::PASTE_BODY_MAX,
             Self::Control(c) => {
                 if c.is_large() {
                     l.large_control_bytes

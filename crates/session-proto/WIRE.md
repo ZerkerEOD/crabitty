@@ -123,7 +123,8 @@ Ids: `SessionId`, `TabId`, `PaneId`, `ClientId` are `u64`; `Instance`,
 Kind 0 is unused on every lane. A kind is never reused for another message.
 The variant order in `src/msg.rs` is not part of the wire; this table is.
 Caps: H = hello (4 KiB), L = large control (1 MiB), K = hook (1 MiB + 16 ×
-4 KiB + 1 KiB = 1 115 136 bytes), C = control (64 KiB), others in section 5.
+4 KiB + 1 KiB = 1 115 136 bytes), P = paste (1 MiB + 64 = 1 048 640 bytes), C = control
+(64 KiB), others in section 5.
 
 ### 4.1 Lane 0, control
 
@@ -390,6 +391,7 @@ of a session who is attached to it and needs `ROSTER` (bit 25). 0xD6 to
 | 0xB5 | `DeviceLeave` | C | — (Phase 7, mobile spec 18.2) (`DEVICES`) |
 | 0xB6 | `NotifyEpochAck` | C | `epoch: u32` (Phase 7; sent only when `EPOCH_ACK` was granted) (`DEVICES`) |
 | 0xB7 | `BreakTab` | C | `tab: TabId`, `name: Option<String>` (≤ 64), `free_name: bool` (`CLIENT_ENV`) |
+| 0xB8 | `PanePaste` | P | `call: u32`, `pane: PaneId`, `text: String` (1 to 1 048 576 bytes) (`PASTE`) |
 | 0xC0 | `RotateOwnKey` | C | `finish: bool` (`DEVICES`) |
 | 0xC1 | `OwnKeyRotation` | C | `current_key_id: [u8; 16]`, `next_key_id: Option<[u8; 16]>`, `results: Vec<OwnKeyResult>` (≤ 256; `OwnKeyResult` = `daemon_key_id: [u8; 16]`, `name: String` (≤ 255), `outcome: OwnKeyOutcome`), `finished: bool` (`DEVICES`) |
 | 0xD0 | `WhereAmI` | C | — (the daemon reads the asking process from the local connection, never from the message) (`PROMOTE`) |
@@ -532,6 +534,7 @@ daemon enforces it from `PeerInfo`, the codec is direction-blind):
 | `NewSessionLayout` | a client that may write (as `NewSession`); never a peer from another account, which is not granted the bit, and never a control connection | `SessionBuilt`, or `Error` with `Forbidden`, `Invalid` (the document, a launch count other than the document's pane count, a name), `Exists` (the name is taken and `free_name` is not set, or no free name was found), `Limit` or `Failed` |
 | `SessionBuilt` | daemon, to the connection that asked, once | — |
 | `BreakTab` | a client attached to the session as a read-write client that may write; never a peer from another account and never a control connection | `SessionBuilt`, or `Error` with `Forbidden`, `Invalid` (not attached, a name), `NotFound` (no such tab in its session), `Exists`, `Limit` or `Unsupported` (a session that mirrors tmux) |
+| `PanePaste` | as `PaneInput`: a control attachment holding `write` (feature `PASTE`); one write of the same rate, one access-log record with the paste's size before the bytes, then one write to the pane | `PaneSent` (`written`: the bytes handed to the program) or `CallError` |
 
 "Admin" is a local or SSH peer or an admin device (supporter-services 4.3);
 a peer from another account (section 4.3) never is.
@@ -599,7 +602,7 @@ until somebody places it.
   `IndependentFocus`, `Subscribe`, `Unsubscribe`, `Ack`, `HistoryRequest`,
   `ResyncRequest`, `BlobRequest`, `CommandsRequest`, `ControlOpen`,
   `PaneSend`, `PaneCapture`, `PaneRead`, `PaneWait`, `PaneRun`,
-  `CallCancel`, `TreeRequest`, `PanePeek`, `TreeRequest2`, `PaneCapture2`, `PaneInput`,
+  `CallCancel`, `TreeRequest`, `PanePeek`, `TreeRequest2`, `PaneCapture2`, `PaneInput`, `PanePaste`,
   `ScreenWatch`, `ScreenAck`, `ScreenUnwatch` and, on lane 1, `Input`. It never sends
   `ManageLayout`, `NewSession2`, `ForgetDormant`, `ControlKick`,
   `EventsSubscribe` or a token request. Once it sent `ControlOpen`, the
@@ -648,6 +651,7 @@ dropped and the stream goes on.
 | reassembled body of a hello | 4096 | close |
 | reassembled body of a large control kind (L) | 1 MiB | close |
 | reassembled body of `HookCall`, `HookReply` (K) | 1 MiB + 16 × 4 KiB + 1 KiB (a 1 MiB payload or reply with every other field at its cap) | close |
+| reassembled body of `PanePaste` (P) | 1 MiB + 64 (a text of 1 MiB with its other fields) | close |
 | reassembled body of another control kind, and `PaneGone` | 64 KiB | close |
 | `Input` body | 64 KiB + 64 | close |
 | `Output` body | 1 MiB + 64 | close |
@@ -931,7 +935,7 @@ formatting characters before it shows one:
 `secret`, `uri`, `proof`, `wrap`, `ticket`, `grant`, `token`, `k_notify`,
 `resume_token`, `recovery_code`, `short_code`, `SecretSet.value`,
 `PaneSend.bytes`, `PaneCaptured.rows`, `PaneRows.rows`, `PaneRows.tail`,
-`PaneRun.command`, `PaneRan.output`, `PanePeeked.container`, `PaneInput.items`,
+`PaneRun.command`, `PaneRan.output`, `PanePeeked.container`, `PaneInput.items`, `PanePaste.text`,
 `PaneCaptured2.part`, `ScreenFrame.part`, or a `url`
 field holding userinfo (`crabitty_session_proto::redact`); the wire is not
 affected.
@@ -1117,11 +1121,12 @@ rows ≤ `history_rows` (2000); over either the page is refused.
 | 18 | `OVERVIEW` (the overview: allows `TreeRequest`, `SessionTree`, `PanePeek` and `PanePeeked`; granted to peers from other accounts too) |
 | 19 | `AUTOMATION` (programs that drive sessions: allows the kinds 0x63 to 0x6E and 0x99 to 0x9D; granted to peers from other accounts too, whose kind lists leave out what manages) |
 | 20 | `CLIENT_ENV` (a window as a session: allows `ClientEnv`, `NewSessionLayout`, `SessionBuilt` and `BreakTab`; never granted to a peer from another account) |
+| 21 | `PASTE` (one large paste: allows `PanePaste`; granted to peers from other accounts too, whose control attachment decides whether they may write) |
 | 24 | `SHARING` (sharing with other accounts: allows `SharingStatusRequest` and `SharingStatus`; never granted to a peer from another account) |
 | 25 | `ROSTER` (who is attached: allows `Roster`; granted to peers from other accounts too) |
 
 `features::ALL_V1` stays bits 0 to 9. This build offers bits 0 to 14,
-bits 16 to 20 on every platform, bit 15 on Linux only, where the
+bits 16 to 21 on every platform, bit 15 on Linux only, where the
 hand-over endpoint exists, and bits 24 and 25 on Linux only, where the
 shared socket exists (`features::OFFERED`). Bit 14 allows `NotifyEpochAck`. Bit 13 adds no kind: a connection granted it may send
 `ChannelOpen` (lane 4) with no attachment, and the daemon gives it a
