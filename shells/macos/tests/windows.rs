@@ -302,6 +302,9 @@ mod mac {
             say("back_frame", format!("{x} {y} {fw} {fh}"));
             say("back_windows", windows().len());
             say("back_session", w.session);
+            // Why a window that was to be a session is an ordinary one.
+            say("back_fell_back", w.fell_back.as_deref().unwrap_or("-"));
+            say("back_banner", w.banner.as_deref().unwrap_or("-"));
             if !back {
                 say("back_rows", w.rows.join(" | "));
             }
@@ -735,16 +738,30 @@ mod mac {
                     get(seed, "seed_text")
                 ),
             );
+            let as_session =
+                get(back, "back_text") == "true" && get(back, "back_session") == "true";
             checks.check(
                 "after a crash it comes back as a session with its text above the prompt",
-                get(back, "back_text") == "true" && get(back, "back_session") == "true",
+                as_session,
                 &format!(
-                    "text={} session={} rows: {}",
+                    "text={} session={} fell back: {} notice: {} rows: {}",
                     get(back, "back_text"),
                     get(back, "back_session"),
+                    get(back, "back_fell_back"),
+                    get(back, "back_banner"),
                     get(back, "back_rows")
                 ),
             );
+            if !as_session {
+                let log = PathBuf::from(format!("/tmp/cmw-kept-{}", std::process::id()))
+                    .join("service.log");
+                let text = std::fs::read_to_string(log).unwrap_or_default();
+                let lines: Vec<&str> = text.lines().collect();
+                println!("SERVICE LOG (kept, last lines):");
+                for l in &lines[lines.len().saturating_sub(40)..] {
+                    println!("    {l}");
+                }
+            }
         }
 
         let out = scenario(&bins, &mut checks, "lay", "", &["layouts"]);
