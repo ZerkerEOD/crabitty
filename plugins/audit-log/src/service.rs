@@ -1215,6 +1215,11 @@ impl Service {
         self.rec.as_ref()
     }
 
+    /// The recorder, to change (tests: write the records held now).
+    pub fn recorder_mut(&mut self) -> Option<&mut Recorder> {
+        self.rec.as_mut()
+    }
+
     fn log_line<H: Host>(host: &mut H, level: u8, msg: &str) {
         let _ = host.call("log.write", &wit::log_write(level, msg));
     }
@@ -2982,6 +2987,12 @@ impl Service {
             let out = rec.on_capture(&keep);
             if out.status_changed || rec.output_status().failed != failed {
                 self.status(host);
+            }
+            if out.held {
+                // The held record is written when the pane's next command
+                // starts, or at this timer.
+                let ms = u32::try_from(recorder::HOLD_MS + 100).unwrap_or(u32::MAX);
+                let _ = call_result::<u64, H>(host, "timers.start", &wit::timer_start(ms, false));
             }
         }
         self.history_grew(host, &grew);

@@ -146,7 +146,11 @@ fn send(svc: &mut Service, h: &mut Win, batch: Vec<CaptureEvent>) {
     assert!(
         matches!(r, Response::Returned(ref b) if b.is_empty()),
         "{r:?}"
-    );
+    ); // The records a command's end holds are written (as two seconds
+    // later, or at the pane's next command).
+    if let Some(rec) = svc.recorder_mut() {
+        rec.write_held();
+    }
 }
 
 /// One finished command in `pane` that wrote `out`.

@@ -105,7 +105,11 @@ fn send(svc: &mut Service, h: &mut Host13, batch: Vec<CaptureEvent>) {
     assert!(
         matches!(r, crabitty_plugin_rpc::call::Response::Returned(ref b) if b.is_empty()),
         "{r:?}"
-    );
+    ); // The records a command's end holds are written (as two seconds
+    // later, or at the pane's next command).
+    if let Some(rec) = svc.recorder_mut() {
+        rec.write_held();
+    }
 }
 
 fn events(svc: &mut Service, h: &mut Host13, batch: &[Event]) {
