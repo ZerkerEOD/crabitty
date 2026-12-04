@@ -160,6 +160,8 @@ struct SharedState {
     /// The window asked for them and the request is out (or was answered
     /// without them): asked once per attach.
     made_asked: bool,
+    /// The session's id in the service, as the last `Attached` said.
+    session: SessionId,
 }
 
 /// What the service last said of the folders of the session's panes
@@ -474,6 +476,7 @@ impl AttachedSession {
                 local: s.wire.peer.kind == PeerKind::Local,
                 made: None,
                 made_asked: false,
+                session: s.attached.session,
             }),
             cmds: Mutex::new(VecDeque::new()),
             tx: s.chan.tx.clone(),
@@ -775,6 +778,48 @@ impl SessionLink for AttachedSession {
             let wire = lock(&ids).wire_pane_of(pane)?;
             shared.folder_of(wire)
         })
+    }
+
+    /// The session's and its panes' ids in the service, read at each
+    /// question (a reconnect may bring a new session id), and how the link
+    /// reaches the service: this machine's own local socket and not
+    /// another account's session, another account's, or another computer.
+    /// The resolver holds the link weakly and never waits.
+    fn service_place(&self) -> Option<Arc<dyn crabitty_core::plugins::ServicePlace>> {
+        Some(Arc::new(LinkPlace {
+            shared: Arc::downgrade(&self.shared),
+            ids: Arc::downgrade(&self.ids),
+        }))
+    }
+}
+
+/// [`AttachedSession::service_place`]'s resolver.
+struct LinkPlace {
+    shared: Weak<Shared>,
+    ids: Weak<Mutex<IdMap>>,
+}
+
+impl crabitty_core::plugins::ServicePlace for LinkPlace {
+    fn place(&self, pane: CorePaneId) -> Option<(crabitty_core::plugins::ServiceLink, u64, u64)> {
+        use crabitty_core::plugins::ServiceLink;
+        let shared = self.shared.upgrade()?;
+        let ids = self.ids.upgrade()?;
+        let (link, session) = {
+            let st = lock(&shared.st);
+            if st.closed {
+                return None;
+            }
+            let link = if st.guest_of.is_some() {
+                ServiceLink::OtherAccount
+            } else if st.local {
+                ServiceLink::ThisService
+            } else {
+                ServiceLink::OtherComputer
+            };
+            (link, st.session)
+        };
+        let wire = lock(&ids).wire_pane_of(pane)?;
+        Some((link, session.0, wire.0))
     }
 }
 
@@ -1495,6 +1540,7 @@ impl Link {
     /// An `Attached` (first attach or reattach).
     fn attached(&mut self, a: Attached, resumed_link: bool) -> Result<(), ClientError> {
         self.session = a.session;
+        lock(&self.shared.st).session = a.session;
         self.client_id = a.client_id;
         if let Err(e) = self.take_layout(a.layout) {
             if let Some(w) = &mut self.wire {

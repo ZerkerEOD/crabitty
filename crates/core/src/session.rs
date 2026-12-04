@@ -515,6 +515,15 @@ pub trait SessionLink: Send {
     fn made(&self) -> Option<crate::window_registry::SessionStamp> {
         None
     }
+
+    /// The ids of this session and its panes in the service that runs
+    /// them, and how this link reaches that service, for plugins
+    /// (`sessions3.pane-place`). Asked on plugin threads at each question,
+    /// so it follows reconnects. The default cannot tell: plugins hear
+    /// that the place is not known.
+    fn service_place(&self) -> Option<Arc<dyn crate::plugins::ServicePlace>> {
+        None
+    }
 }
 
 /// A new session of the local daemon with every tab and split of a window

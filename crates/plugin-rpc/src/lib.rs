@@ -40,6 +40,7 @@ pub mod client;
 pub mod conn;
 #[doc(hidden)]
 pub mod fuzz;
+pub mod place;
 pub mod remote;
 mod sys;
 #[cfg(feature = "test-service")]

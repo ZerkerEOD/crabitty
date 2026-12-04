@@ -138,6 +138,9 @@ pub struct FakePanes {
     pub sinks: Mutex<HashMap<u64, Arc<dyn OutputSink>>>,
     /// The windows a plugin with `windows.read` sees (plugin API 1.2).
     pub windows: Mutex<Vec<WindowSnapshot>>,
+    /// Where panes run (`sessions3.pane-place`, plugin API 1.4), by pane
+    /// id; a listed pane not in it runs here.
+    pub places: Mutex<HashMap<u64, crabitty_core::plugins::PanePlace>>,
 }
 
 impl std::fmt::Debug for FakePanes {
@@ -185,6 +188,17 @@ impl PaneAccess for FakePanes {
     }
     fn windows(&self) -> Vec<WindowSnapshot> {
         self.windows.lock().unwrap().clone()
+    }
+    fn pane_place(&self, pane: PaneId) -> Option<crabitty_core::plugins::PanePlace> {
+        if let Some(p) = self.places.lock().unwrap().get(&pane.0) {
+            return Some(*p);
+        }
+        self.panes
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|p| p.pane == pane)
+            .then_some(crabitty_core::plugins::PanePlace::Here)
     }
     fn read_rows(
         &self,

@@ -216,7 +216,8 @@ fn the_gui_instance_skips_session_panes_completely() {
     assert_eq!(handled, 3);
     // Each pane asked about once.
     assert_eq!(host.info2, vec![5, 9]);
-    // Recording a session pane is refused here.
+    // A host that gives no place (`sessions3`, API 1.4) cannot name a
+    // session pane to the service: recording one is refused here.
     let mut svc = Service::new(&dir);
     returned(svc.handle(
         &mut host,

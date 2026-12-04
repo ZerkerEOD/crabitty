@@ -185,3 +185,21 @@ world service-ext3 {
     include service-ext2;
     include plugin-ext3;
 }
+
+/// API 1.4: `plugin-ext3` plus where a pane runs (`sessions3`). The new
+/// import is gated by a capability; there is no new export, so a component
+/// built for this world still links on a host that serves an older world
+/// when it does not call `sessions3`, and one built for an older world
+/// links here. The SDKs build for this world; the older worlds stay
+/// exactly as they were.
+world plugin-ext4 {
+    include plugin-ext3;
+    import sessions3;
+}
+
+/// API 1.4 for service-tier plugins: `service-ext3` plus everything
+/// `plugin-ext4` adds.
+world service-ext4 {
+    include service-ext3;
+    include plugin-ext4;
+}

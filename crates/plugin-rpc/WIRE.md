@@ -410,6 +410,30 @@ The limits the WIT states (a `data` event at most 64 KiB; a batch at most 256 ev
 value and checked by the side that stores or shows it; the decoder itself accepts any length
 that fits in the message.
 
+### 5.7 Functions of API 1.4 (where a pane runs)
+
+The world `service-ext4` (`crates/plugin-api/wit/worlds.wit`): everything of 5.6 plus the
+interface `sessions3` of `remote.wit`. Same envelope, same encoding; nothing in sections 2 to 4
+changes and `protocol` stays 1 (section 8). The Rust shapes are `plugin_rpc::place`; one request
+and one response are pinned in `tests/fixtures/`.
+
+| Name | Called by | Arguments | Result | Fixtures |
+|---|---|---|---|---|
+| `sessions3.pane-place` | plugin | `pane: u64` | `result<place, error>` | `request-sessions3-pane-place`, `response-sessions3-pane-place` |
+
+Types (case indices from 0 in declaration order):
+
+| Type | Layout |
+|---|---|
+| `service-link` (enum) | 0 `this-service`, 1 `other-computer`, 2 `other-account` |
+| `service-pane` | `session: u64`, `pane: u64`, `link: service-link`, `read-only: bool`, `tmux: bool` |
+| `place` (variant) | 0 `here`, 1 `session(service-pane)` |
+
+The call needs the grant `terminal.info` (`denied` without it). It answers `error.gone` for a pane
+the host does not have, and `error.unsupported` for a pane of a session window whose ids in the
+service the window does not know yet. In the session service every pane is `session` with the
+service's own ids and `this-service`.
+
 ## 6. Worked examples
 
 `Hello{protocol 1, api "1.0.0-draft.1", granted ["fs.read:~/.ssh/config",
@@ -453,7 +477,8 @@ is pairs of hex digits with any whitespace between pairs. Each file is one
 byte string; its first comment line says what it encodes. `tests/golden.rs`
 checks the Rust encoder and decoder against them. Files: `control-*` (every
 control message), `frame-*` (whole frames), `request-*` and `response-*`
-(call payloads; the API 1.1 ones are listed in 5.5, the API 1.3 ones in 5.6),
+(call payloads; the API 1.1 ones are listed in 5.5, the API 1.3 ones in 5.6, the API 1.4
+ones in 5.7),
 `value-integers`.
 
 ## 8. Versioning

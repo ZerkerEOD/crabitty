@@ -31,7 +31,9 @@
 //! - `audit`: with the bundled audit log in the window and in the service,
 //!   the window shows the audit log's status, its History tab lists a
 //!   command of the session's pane with its stored output, and "Record This
-//!   Pane" runs.
+//!   Pane" has the service record the pane: the status item counts it, the
+//!   recording is in the service's data folder, redacted, without a line
+//!   typed with echo off.
 
 use std::io::Write as _;
 use std::path::PathBuf;
@@ -663,23 +665,105 @@ impl Run {
             ),
         );
         self.say("audit_history", history(a, &marker).await);
+        // "Record This Pane": the service's instance records the session
+        // pane, asked by the window's; the status item counts it.
+        let recording =
+            |a: &Rc<Shell>| segment(a, AUDIT).is_some_and(|s| s.contains("Recording 1 pane"));
         let before = segment(a, AUDIT);
         let record = perform(a, &format!("{AUDIT}.record"));
-        sleep(2000).await;
+        let on = wait(patient(10), || recording(a)).await;
         self.say(
             "audit_record",
             format!(
-                "{record} before={before:?} after={:?} {}",
+                "{record} on={on} before={before:?} after={:?} {}",
                 segment(a, AUDIT),
                 describe(a)
             ),
         );
+        // A line typed with echo off (a password at a prompt), then output
+        // with a secret the rules know.
+        let pid = std::process::id();
+        let typed = format!("typed-secret-{pid}");
+        let out = format!("recorded-out-{pid}");
+        type_text(a, "read -rs -p 'pass: ' typed; echo");
+        let _ = wait(patient(10), || grid(a).iter().any(|r| r.contains("pass:"))).await;
+        type_text(a, &typed);
+        type_text(a, &format!("echo {out} PASSWORD=hunter2"));
+        let _ = wait(patient(10), || {
+            grid(a).iter().filter(|r| r.contains(&out)).count() >= 2
+        })
+        .await;
+        let shown = grid(a).iter().any(|r| r.contains(&typed));
         let again = perform(a, &format!("{AUDIT}.record"));
-        sleep(1000).await;
+        let off = wait(patient(10), || !recording(a)).await;
         self.say(
             "audit_record_off",
-            format!("{again} after={:?}", segment(a, AUDIT)),
+            format!("{again} off={off} after={:?}", segment(a, AUDIT)),
         );
+        // The recording on the disk: in the service's data folder, not the
+        // window's; the output there, redacted; what was typed, never.
+        let _ = wait(patient(10), || {
+            super::bundled::audit_recordings_in(&service_data)
+                .iter()
+                .any(|(_, t)| t.contains(&out))
+        })
+        .await;
+        let casts = super::bundled::audit_recordings_in(&service_data);
+        let all: String = casts.iter().map(|(_, t)| t.as_str()).collect();
+        // Each event is `[time, "code", "data"]`.
+        let codes: std::collections::BTreeSet<String> = all
+            .lines()
+            .filter(|l| l.starts_with('['))
+            .filter_map(|l| l.split(", \"").nth(1))
+            .filter_map(|r| r.split('"').next().map(str::to_owned))
+            .collect();
+        // The secret in the line the program printed (one write: redacted
+        // as a whole), and in the echo of the command line as it was typed
+        // (one write per key: pieces held at most half a second each, so a
+        // slow echo can cut the secret in two and neither piece matches).
+        let leaks: Vec<&str> = all
+            .lines()
+            .filter(|l| l.starts_with('[') && l.contains("hunter2"))
+            .collect();
+        let printed = leaks
+            .iter()
+            .any(|l| l.contains(&format!("{out} PASSWORD=")) && !l.contains("echo "));
+        self.say(
+            "audit_recording_echo",
+            format!(
+                "{} {:?}",
+                leaks.len(),
+                leaks.iter().take(4).collect::<Vec<_>>()
+            ),
+        );
+        self.say(
+            "audit_recording",
+            format!(
+                "files={} output={} typed={} shown={shown} redacted={} printed_secret={printed} output_only={} window_files={} codes={}",
+                casts.len(),
+                all.contains(&out),
+                all.contains(&typed),
+                all.contains("[REDACTED"),
+                !codes.is_empty() && codes.iter().all(|c| matches!(c.as_str(), "o" | "r" | "m")),
+                super::bundled::audit_recordings_in("data").len(),
+                codes.into_iter().collect::<Vec<_>>().join(""),
+            ),
+        );
+        // The service's log holds the recording's records.
+        let log = super::bundled::audit_log_text_in(&service_data);
+        self.say(
+            "audit_recording_log",
+            format!(
+                "start={} stop={}",
+                log.matches("\"kind\":\"recording\",\"event\":\"start\"")
+                    .count(),
+                log.matches("\"kind\":\"recording\",\"event\":\"stop\"")
+                    .count(),
+            ),
+        );
+        // The History tab finds the command that ran while recording, with
+        // its stored output.
+        self.say("audit_history_recorded", history(a, &out).await);
         self.leave();
     }
 

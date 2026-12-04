@@ -594,6 +594,56 @@ pub enum CaptureEvent {
     },
 }
 
+/// How a window reaches the background session service that runs a pane
+/// (`sessions3.service-link`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ServiceLink {
+    /// This computer's own service, of the account the window runs as.
+    ThisService,
+    /// A service on another computer (SSH, a paired computer, the broker).
+    OtherComputer,
+    /// Another account's service on this computer (`attach --of`).
+    OtherAccount,
+}
+
+/// A session pane in the ids of the service that runs it
+/// (`sessions3.service-pane`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ServicePane {
+    /// The session's id in the service.
+    pub session: u64,
+    /// The pane's id in the service.
+    pub pane: u64,
+    /// How the window reaches the service.
+    pub link: ServiceLink,
+    /// The window is attached read-only.
+    pub read_only: bool,
+    /// The session mirrors a tmux session the service adopted.
+    pub tmux: bool,
+}
+
+/// Where a pane runs (`sessions3.place`), as [`PaneAccess::pane_place`]
+/// answers it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PanePlace {
+    /// In this process: a pane of an ordinary window.
+    Here,
+    /// In a session of a background session service.
+    Session(ServicePane),
+    /// A session pane whose ids in the service are not known (yet): the
+    /// window's link has not said, or cannot.
+    Unknown,
+}
+
+/// The ids in the service of a session window's panes, and how the window
+/// reaches that service ([`crate::session::SessionLink::service_place`]).
+/// Called on plugin threads: it must not block.
+pub trait ServicePlace: Send + Sync {
+    /// The session's and `pane`'s ids in the service, and the link; `None`
+    /// when not known.
+    fn place(&self, pane: PaneId) -> Option<(ServiceLink, u64, u64)>;
+}
+
 /// A session as plugins see it (`sessions.session-info`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SessionSnapshot {
@@ -1647,6 +1697,21 @@ pub trait PaneAccess: Send + Sync {
     /// pane. Default: none.
     fn host_label(&self) -> Option<String> {
         None
+    }
+
+    /// Where `pane` runs (`sessions3.pane-place`); `None` when there is no
+    /// such pane. Default: [`PanePlace::Here`] for a pane no session holds,
+    /// [`PanePlace::Unknown`] for one a session holds (an implementation
+    /// that knows the service's ids answers itself: the GUI's registry, the
+    /// session daemon).
+    fn pane_place(&self, pane: PaneId) -> Option<PanePlace> {
+        if self.sessions().iter().any(|s| s.panes.contains(&pane)) {
+            return Some(PanePlace::Unknown);
+        }
+        self.panes()
+            .iter()
+            .any(|p| p.pane == pane)
+            .then_some(PanePlace::Here)
     }
 
     /// Whether plugins may write to `pane` (`pty.write`): not to a pane of

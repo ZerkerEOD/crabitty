@@ -2236,6 +2236,24 @@ impl SessionLink for PendingLink {
             probe.read()
         })
     }
+
+    fn service_place(&self) -> Option<Arc<dyn crabitty_core::plugins::ServicePlace>> {
+        // The link of the moment, asked at each question: none before the
+        // connection is made. The lock is let go before the link answers.
+        Some(Arc::new(ConnectorPlace(Arc::downgrade(&self.shared))))
+    }
+}
+
+/// The session window's `service_place` before and after its connection is
+/// made: asks the link of the moment.
+struct ConnectorPlace(std::sync::Weak<Mutex<PendingState>>);
+
+impl crabitty_core::plugins::ServicePlace for ConnectorPlace {
+    fn place(&self, pane: PaneId) -> Option<(crabitty_core::plugins::ServiceLink, u64, u64)> {
+        let shared = self.0.upgrade()?;
+        let inner = lock(&shared).link.as_ref()?.service_place()?;
+        inner.place(pane)
+    }
 }
 
 #[cfg(test)]

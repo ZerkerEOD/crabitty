@@ -120,6 +120,8 @@ fn values(data: &[u8]) {
     round_trip::<c::SetCaptureArgs>(data);
     round_trip::<c::OpenHostArgs>(data);
     round_trip::<c::OnCaptureEventsArgs>(data);
+    // API 1.4 (where a pane runs).
+    round_trip::<crate::place::PanePlaceResult>(data);
 }
 
 /// Frames from the input driven through the call assembler of both sides.

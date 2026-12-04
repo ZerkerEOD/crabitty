@@ -93,8 +93,13 @@ pub const RESTORED_ROWS_MAX: usize = crabitty_core::restore::RESTORED_ROWS_MAX;
 
 // ------------------------------------------------------------- PaneAccess
 
-/// The panes and sessions plugins see, as last published.
-type View = (Arc<Vec<PaneSnapshot>>, Arc<Vec<SessionSnapshot>>);
+/// The panes and sessions plugins see, as last published, and the sessions
+/// that mirror an adopted tmux session.
+type View = (
+    Arc<Vec<PaneSnapshot>>,
+    Arc<Vec<SessionSnapshot>>,
+    Arc<std::collections::BTreeSet<u64>>,
+);
 
 /// What plugins may know about the daemon's panes (`PaneAccess`, spec
 /// 16.1): a view the actor publishes on every layout change, and reads of
@@ -135,12 +140,17 @@ impl DaemonPanes {
             .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(t);
     }
 
-    fn publish(&self, panes: Vec<PaneSnapshot>, sessions: Vec<SessionSnapshot>) {
+    fn publish(
+        &self,
+        panes: Vec<PaneSnapshot>,
+        sessions: Vec<SessionSnapshot>,
+        tmux: std::collections::BTreeSet<u64>,
+    ) {
         *self
             .view
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner) =
-            (Arc::new(panes), Arc::new(sessions));
+            (Arc::new(panes), Arc::new(sessions), Arc::new(tmux));
     }
 
     /// What plugins were handed and the actor has not taken yet.
@@ -257,6 +267,24 @@ impl PaneAccess for DaemonPanes {
 
     fn pane_pid(&self, pane: CorePane) -> Option<u32> {
         self.handle(pane)?.pid()
+    }
+
+    /// Every pane of the service is a session pane, in the service's own
+    /// ids (the ids plugins here already use), on this service.
+    fn pane_place(&self, pane: CorePane) -> Option<crabitty_core::plugins::PanePlace> {
+        use crabitty_core::plugins::{PanePlace, ServiceLink, ServicePane};
+        let v = self
+            .view
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let s = v.1.iter().find(|s| s.panes.contains(&pane))?;
+        Some(PanePlace::Session(ServicePane {
+            session: s.id,
+            pane: pane.0,
+            link: ServiceLink::ThisService,
+            read_only: false,
+            tmux: v.2.contains(&s.id),
+        }))
     }
 
     fn host_label(&self) -> Option<String> {
@@ -553,7 +581,8 @@ impl Actor {
                 clients: u32::try_from(self.connected_clients(s.id)).unwrap_or(u32::MAX),
             });
         }
-        v.publish(panes, sessions);
+        let tmux = self.tmux.keys().map(|s| s.0).collect();
+        v.publish(panes, sessions, tmux);
     }
 
     /// A pane started: the bus learns it and its output clock is touched

@@ -63,8 +63,9 @@ pub const WIT_FILES: &[(&str, &str)] = &[
 /// `plugin-ext` and `service-ext` add the API 1.1 interfaces (remote-sessions
 /// spec 16.2); `plugin-ext2` and `service-ext2` add the API 1.2 interfaces
 /// (windows and starting sessions); `plugin-ext3` and `service-ext3` add the
-/// API 1.3 interfaces (views, capture of command output, channels to a host)
-/// and are what the SDKs build for.
+/// API 1.3 interfaces (views, capture of command output, channels to a
+/// host); `plugin-ext4` and `service-ext4` add the API 1.4 interface (where
+/// a pane runs) and are what the SDKs build for.
 pub mod worlds {
     /// Components, API 1.0.
     pub const PLUGIN: &str = "plugin";
@@ -82,8 +83,12 @@ pub mod worlds {
     pub const PLUGIN_EXT3: &str = "plugin-ext3";
     /// Services, API 1.3.
     pub const SERVICE_EXT3: &str = "service-ext3";
+    /// Components, API 1.4.
+    pub const PLUGIN_EXT4: &str = "plugin-ext4";
+    /// Services, API 1.4.
+    pub const SERVICE_EXT4: &str = "service-ext4";
     /// The newest world for components: what the host serves.
-    pub const NEWEST_PLUGIN: &str = PLUGIN_EXT3;
+    pub const NEWEST_PLUGIN: &str = PLUGIN_EXT4;
 }
 
 #[cfg(test)]

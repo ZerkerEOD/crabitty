@@ -148,3 +148,48 @@ before it (its `prev` is that line's hash and its `seq` one more), and the last 
 signed, carries the pinned key and a valid signature by it (FORMAT.md section 3.4). Only then
 is the record shown as verified. A first connection over a compromised ssh connection could pin
 a wrong key; ssh's own host key check is the defence.
+
+## 6. The `record` channel
+
+How the window's instance asks the session service's instance to record a pane of a session
+window ("Audit Log: Record This Pane"). The pane's output is the service's, so the service's
+instance records it with its own recorder, into its own log and recordings folder, exactly as it
+records any pane switched on: the output is redacted before it is written, input is never
+recorded, and the recording's records are the `recording` and `gap` records of FORMAT.md. The
+channel itself writes nothing to the log. The Rust implementation is `src/winrec.rs`.
+
+```toml
+[[channel]]              # the session service's instance serves it
+name = "record"
+readonly = "deny"
+peers = ["local"]        # only this machine's own connections
+
+[[channel]]              # the window's instance opens it
+name = "record"
+plugin = "io.zerkersec.audit-log"
+```
+
+The window's instance opens it to this machine's own session service (`channels3.open-host` with
+no host), and only for a pane that the host's `sessions3.pane-place` places in a session of that
+service, not attached read-only and not a tmux mirror. The serving plugin serves only a
+connection the host says is an administrator connection, with role read-write; any other gets one
+`refused` (session and pane 0) and the channel closes. It switches only a pane its own host places
+in the session the request names, and refuses a tmux mirror.
+
+Each message is one channel message of at most 1 KiB, in the value encoding of section 2:
+
+```
+message = 0x52, version (byte, 1), op (byte), body
+```
+
+| op | Message | Body |
+|---|---|---|
+| 1 | `toggle` (window → service): switch recording of the pane on or off | session (u64), pane (u64), both the service's ids |
+| 0x81 | `state` (service → window): the pane is now recorded or not | session (u64), pane (u64), on (bool) |
+| 0x82 | `ended` (service → window): a recording this channel switched on ended by itself (the pane closed, the recording could not be written) | session (u64), pane (u64) |
+| 0xFF | `refused` (service → window): not done | session (u64), pane (u64), sentence (string ≤ 512) |
+
+A window has at most 16 `toggle` messages unanswered. A message that cannot be read is answered
+`refused` with session and pane 0. A recording does not end when the channel closes: it belongs
+to the pane and ends when the pane closes or the service stops. When the service stops, its
+channels close, and the window counts none of its recordings any more.
