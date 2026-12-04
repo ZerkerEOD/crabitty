@@ -239,6 +239,7 @@ fn let_go(w: &mut TerminalWindow, host: &mut TestHost, link: &FakeLink) {
 #[test]
 fn with_the_default_off_only_a_persistent_profile_makes_a_session() {
     let mut c = Config::default();
+    c.sessiond.default_persistent = false;
     let launch = LaunchOptions::default();
     for b in [
         Birth::Launch(&launch),
@@ -409,9 +410,18 @@ fn a_launch_decides_through_the_same_point() {
     };
     let r = crate::instance::launch_session(&decided, &c).unwrap();
     assert!(r.session.unwrap().auto);
+    // New windows are sessions by default; with the default off a launch
+    // is an ordinary window.
+    let mut off = Config::default();
+    off.sessiond.default_persistent = false;
     assert_eq!(
-        crate::instance::launch_session(&LaunchOptions::default(), &Config::default()),
+        crate::instance::launch_session(&LaunchOptions::default(), &off),
         None
+    );
+    assert!(
+        crate::instance::launch_session(&LaunchOptions::default(), &Config::default())
+            .and_then(|r| r.session)
+            .is_some_and(|w| w.auto)
     );
 }
 

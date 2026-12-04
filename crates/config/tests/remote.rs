@@ -171,7 +171,7 @@ fn spec_defaults_spelled_out() {
     assert!(!c.sessiond.persist_scrollback);
     assert_eq!(c.sessiond.resurrect, remote::Resurrect::Shells);
     assert_eq!(c.sessiond.dormant_days, 7);
-    assert!(!c.sessiond.default_persistent);
+    assert!(c.sessiond.default_persistent);
     assert_eq!(c.sessiond.host_label, "");
     assert!(c.sessiond.host_tags.is_empty());
     assert!(c.sessiond.plugins);

@@ -309,7 +309,7 @@ fn hover_second(w: &gtk4::Widget, name: &str) {
     }
 }
 
-const BASE: &str = "[cursor]\nblink = false\n";
+const BASE: &str = "[sessiond]\ndefault_persistent = false\n\n[cursor]\nblink = false\n";
 
 fn config_text(theme: &str, glass: bool) -> String {
     let style = if glass { "glass" } else { "solid" };

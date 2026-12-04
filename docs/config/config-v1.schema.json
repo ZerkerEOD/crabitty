@@ -1869,8 +1869,8 @@
           "description": "What programs that control a session, such as scripts and\nAI tools, may do."
         },
         "default_persistent": {
-          "default": false,
-          "description": "Open new windows as sessions that keep running after the application\ncloses, so you can attach to them again. A profile can turn this on\nfor its own windows.",
+          "default": true,
+          "description": "Open new windows as sessions of the background session service, so\nthat their programs keep running after the window closes and you can\nattach to them again. Off: new windows are ordinary windows, and a\nprofile can still turn this on for its own windows.",
           "type": "boolean"
         },
         "dormant_days": {
@@ -2846,7 +2846,7 @@
           "enabled": true,
           "log_text": false
         },
-        "default_persistent": false,
+        "default_persistent": true,
         "dormant_days": 7,
         "exit_when_idle": "60s",
         "host_label": "",

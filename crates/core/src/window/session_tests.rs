@@ -830,6 +830,7 @@ fn persistent_profiles_open_session_windows() {
     use crate::instance::{Birth, window_birth};
     let new_window = |c: &Config, profile| window_birth(c, &Birth::NewWindow { profile });
     let mut c = Config::default();
+    c.sessiond.default_persistent = false;
     assert_eq!(new_window(&c, None), None);
     let p = crabitty_config::model::Profile {
         persistent: true,

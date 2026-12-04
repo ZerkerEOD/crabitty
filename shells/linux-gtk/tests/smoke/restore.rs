@@ -210,7 +210,7 @@ impl Chain {
         let folder = self.dir.join("config").join(DIR_NAME);
         std::fs::create_dir_all(&folder).expect("config folder");
         let mut text = format!(
-            "[cursor]\nblink = false\n\n[restore]\nafter_crash = \"{after_crash}\"\n\
+            "[sessiond]\ndefault_persistent = false\n\n[cursor]\nblink = false\n\n[restore]\nafter_crash = \"{after_crash}\"\n\
              after_quit = \"{after_quit}\"\n"
         );
         if let Some(p) = placement {
@@ -224,7 +224,7 @@ impl Chain {
     fn config_kept(&self) {
         let folder = self.dir.join("config").join(DIR_NAME);
         std::fs::create_dir_all(&folder).expect("config folder");
-        let text = "[cursor]\nblink = false\n\n[restore]\nafter_crash = \"restore\"\npersist_scrollback = true\n";
+        let text = "[sessiond]\ndefault_persistent = false\n\n[cursor]\nblink = false\n\n[restore]\nafter_crash = \"restore\"\npersist_scrollback = true\n";
         std::fs::write(folder.join("config.toml"), text).expect("config file");
     }
 

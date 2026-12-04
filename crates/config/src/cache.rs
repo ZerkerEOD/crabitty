@@ -47,12 +47,13 @@ pub const SNAPSHOT_MAGIC: [u8; 8] = *b"CRBTCF01";
 /// typed after a person allowed it, and under `[restore]` the keys
 /// `after_crash`, `after_quit` and `persist_scrollback` in place of
 /// `windows`. 20: `[layouts]`. 21: `[sessiond.limits.screen_watch]`. 22:
-/// `sessions.on_idle_close`.
+/// `sessions.on_idle_close`. 23: `sessiond.default_persistent` defaults to
+/// true (a snapshot holds defaults too).
 /// Version 5 and 6 snapshots are migrated (the `v5` and `v6` modules: the
-/// new keys take their defaults); a version 7 to 21 snapshot is not
+/// new keys take their defaults); a version 7 to 22 snapshot is not
 /// migrated and is simply not used (the header also names the build, so it
 /// only ever served starts of the same build).
-pub const SNAPSHOT_VERSION: u32 = 22;
+pub const SNAPSHOT_VERSION: u32 = 23;
 
 /// Snapshots larger than this are not decoded.
 const MAX_SNAPSHOT_BYTES: usize = 4 << 20;

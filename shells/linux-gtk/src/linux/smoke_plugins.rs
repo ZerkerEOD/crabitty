@@ -489,7 +489,7 @@ fn button(w: &plugin_panel::PanelWindow, name: &str) -> Option<gtk4::Button> {
         .and_then(|b| b.downcast::<gtk4::Button>().ok())
 }
 
-const CONFIG: &str = "[cursor]\nblink = false\n\n[tabs]\nshow = \"always\"\n";
+const CONFIG: &str = "[sessiond]\ndefault_persistent = false\n\n[cursor]\nblink = false\n\n[tabs]\nshow = \"always\"\n";
 
 fn manifest() -> Option<Manifest> {
     let text = "manifest = 1\nid = \"dev.example.hosts\"\nname = \"Hosts\"\nversion = \"1.2.0\"\n\
@@ -715,7 +715,7 @@ pub(crate) async fn plugins_scenario(shell: Rc<Shell>, plan: Plan, lines: Lines)
         if let Some(p) = &plan.config {
             let _ = std::fs::write(
                 p,
-                "theme = \"crab-crimson\"\n[cursor]\nblink = false\n[tabs]\nshow = \"never\"\n",
+                "theme = \"crab-crimson\"\n[sessiond]\ndefault_persistent = false\n\n[cursor]\nblink = false\n[tabs]\nshow = \"never\"\n",
             );
         }
         let hidden = wait(patient(5), || {

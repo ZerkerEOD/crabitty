@@ -244,7 +244,11 @@ fn run_child_in(
 ) -> Run {
     let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
     let config = dir.join("config.toml");
-    std::fs::write(&config, "[cursor]\nblink = false\n").expect("config");
+    std::fs::write(
+        &config,
+        "[sessiond]\ndefault_persistent = false\n\n[cursor]\nblink = false\n",
+    )
+    .expect("config");
     let exe = std::env::current_exe().expect("test binary path");
     let mut cmd = Command::new(wrapper[0]);
     // Own process group, so a timeout kills the display server and the
@@ -1408,6 +1412,12 @@ fn a_layout_is_applied_and_saved_under_xvfb() {
         .join(crabitty_brand::DIR_NAME)
         .join("layouts");
     std::fs::create_dir_all(&layouts).expect("layouts dir");
+    // Layout files of ordinary windows: new windows are not kept running.
+    std::fs::write(
+        layouts.parent().expect("config folder").join("config.toml"),
+        "[sessiond]\ndefault_persistent = false\n",
+    )
+    .expect("config");
     // What a pane's program leaves behind, for the test to see.
     let marks = |name: &str| {
         format!(
@@ -1841,7 +1851,7 @@ fn install_template(dir: &Path, tool: &Path) -> Vec<(&'static str, String)> {
     let config = config_dir.join("config.toml");
     std::fs::write(
         &config,
-        "[cursor]\nblink = false\n[notifications]\nwhen = \"always\"\n",
+        "[sessiond]\ndefault_persistent = false\n\n[cursor]\nblink = false\n[notifications]\nwhen = \"always\"\n",
     )
     .expect("config");
     let pkg = dir.join("hello.pkg");
@@ -2015,7 +2025,11 @@ fn view_tab_under_xvfb() {
         .expect("manifest");
         std::fs::copy(&svc, plugin.join("bin/svc")).expect("the test service");
         let config = dir.join("view-config.toml");
-        std::fs::write(&config, "[cursor]\nblink = false\n").expect("config");
+        std::fs::write(
+            &config,
+            "[sessiond]\ndefault_persistent = false\n\n[cursor]\nblink = false\n",
+        )
+        .expect("config");
         vec![
             ("SMOKE_BUNDLED", dir.join("bundled").display().to_string()),
             ("SMOKE_CONFIG", config.display().to_string()),
@@ -2092,7 +2106,7 @@ fn bundled_run(theme: &str, theme_name: &str) {
         std::fs::write(
             &config,
             format!(
-                "theme = \"{theme_name}\"\n\n[cursor]\nblink = false\n\n[tabs]\nshow = \"always\"\n\n\
+                "theme = \"{theme_name}\"\n\n[sessiond]\ndefault_persistent = false\n\n[cursor]\nblink = false\n\n[tabs]\nshow = \"always\"\n\n\
                  [shell]\nprogram = \"/bin/bash\"\n\n\
                  [plugin.\"io.zerkersec.ssh-manager\"]\nssh_config_file = \"{}\"\n",
                 ssh.join("config").display()

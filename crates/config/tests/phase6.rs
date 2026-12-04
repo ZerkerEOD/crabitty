@@ -466,6 +466,8 @@ fn a_phase5_config_loads_unchanged() {
     // It writes out the defaults of its day: `parking.ctrl_z` was off.
     let mut then = Config::default();
     then.parking.ctrl_z = false;
+    // New windows were ordinary windows then.
+    then.sessiond.default_persistent = false;
     assert_eq!(accepted(old), then);
     // A Phase 5 file with values set keeps them.
     let c = accepted(include_str!("fixtures/snapshot-v6.toml"));

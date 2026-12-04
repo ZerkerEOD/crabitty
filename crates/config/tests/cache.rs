@@ -145,7 +145,7 @@ fn version5_snapshot(fingerprint: u64) -> Vec<u8> {
 
 #[test]
 fn a_version_5_snapshot_loads_with_the_new_keys_at_their_defaults() {
-    assert_eq!(crabitty_config::SNAPSHOT_VERSION, 22);
+    assert_eq!(crabitty_config::SNAPSHOT_VERSION, 23);
     let want = parse_str(include_str!("fixtures/snapshot-v5.toml"), Layer::User)
         .unwrap()
         .config;
@@ -209,6 +209,8 @@ fn a_version_6_snapshot_loads_with_the_phase6_keys_at_their_defaults() {
     // The snapshot holds every resolved value, so it keeps the default of
     // the build that wrote it: Ctrl+Z parking was off then.
     want.parking.ctrl_z = false;
+    // New windows were ordinary windows then.
+    want.sessiond.default_persistent = false;
     // The fixture sets every Phase 5 table.
     assert_eq!(want.sessiond.host_tags, ["prod", "eu"]);
     assert_eq!(want.notify.rule.entries().len(), 1);

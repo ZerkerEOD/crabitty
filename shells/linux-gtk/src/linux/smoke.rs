@@ -687,7 +687,8 @@ pub(crate) fn write_config(plan: &Plan, extra: &str) {
 }
 
 /// The config the tests start with: no blinking (stable read-backs).
-pub(crate) const BASE_CONFIG: &str = "[cursor]\nblink = false\n";
+pub(crate) const BASE_CONFIG: &str =
+    "[sessiond]\ndefault_persistent = false\n\n[cursor]\nblink = false\n";
 
 async fn shell_scenario(shell: Rc<Shell>, plan: Plan, frames: Frames, lines: Lines) {
     let x11 = if plan.wayland {
