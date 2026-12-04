@@ -156,6 +156,10 @@ style = "solid"
 # Show a short note in the window when something like a copy has
 # happened. (live)
 toasts = true
+# macOS: which Option keys send Escape before the key (Meta), as Alt
+# does elsewhere, instead of typing the other characters of the keyboard
+# layout: "none", "left", "right" or "both". (live)
+option_as_meta = "none"
 
 [shell]
 # Program; unset uses $SHELL then /bin/sh on Unix, and pwsh.exe,

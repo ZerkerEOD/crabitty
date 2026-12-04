@@ -1177,6 +1177,31 @@
         }
       ]
     },
+    "OptionAsMeta": {
+      "description": "`window.option_as_meta` (macOS).",
+      "oneOf": [
+        {
+          "const": "none",
+          "description": "Neither: Option types the other characters of the layout.",
+          "type": "string"
+        },
+        {
+          "const": "left",
+          "description": "The left Option key.",
+          "type": "string"
+        },
+        {
+          "const": "right",
+          "description": "The right Option key.",
+          "type": "string"
+        },
+        {
+          "const": "both",
+          "description": "Both Option keys.",
+          "type": "string"
+        }
+      ]
+    },
     "Osc52Read": {
       "description": "`clipboard.osc52_read`.",
       "oneOf": [
@@ -2489,6 +2514,11 @@
           "minimum": 0.05,
           "type": "number"
         },
+        "option_as_meta": {
+          "$ref": "#/$defs/OptionAsMeta",
+          "default": "none",
+          "description": "Which Option keys send Escape before the key (Meta), as Alt does\non other systems, instead of typing the other characters of the\nkeyboard layout. macOS only."
+        },
         "padding": {
           "default": 2,
           "description": "Space between the window's edge and the text, in pixels before\ndisplay scaling, from 0 to 200.",
@@ -2975,6 +3005,7 @@
         "columns": 80,
         "decorations": "auto",
         "opacity": 1.0,
+        "option_as_meta": "none",
         "padding": 2,
         "rows": 24,
         "style": "solid",

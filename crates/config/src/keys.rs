@@ -277,6 +277,10 @@ pub(crate) const KINDS: &[(&str, Kind)] = &[
     ),
     ("window.style", Kind::Enum(&["solid", "glass"])),
     ("window.toasts", Bool),
+    (
+        "window.option_as_meta",
+        Kind::Enum(&["none", "left", "right", "both"]),
+    ),
     ("shell.program", Str),
     ("shell.args", StrList),
     ("shell.login", Bool),

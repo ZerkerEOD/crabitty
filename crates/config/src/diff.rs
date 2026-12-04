@@ -218,6 +218,7 @@ fn differs(path: &str, a: &Config, b: &Config) -> Option<bool> {
         "window.backdrop" => field!(window.backdrop),
         "window.style" => field!(window.style),
         "window.toasts" => field!(window.toasts),
+        "window.option_as_meta" => field!(window.option_as_meta),
         "clipboard.confirm_multiline_paste" => field!(clipboard.confirm_multiline_paste),
         "selection.word_separators" => field!(selection.word_separators),
         "tabs.show" => field!(tabs.show),
