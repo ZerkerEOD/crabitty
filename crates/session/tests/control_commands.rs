@@ -1,11 +1,14 @@
 //! The control API's commands through the session executable (`ctl send`,
 //! `capture`, `wait`, `run`, `commands`, `token`) against the real daemon
 //! in a private root: the arguments as the launcher hands them over, the
-//! exit statuses and the JSON on standard output. The keychain is never
-//! used here (the cleared environment has no session bus; the token is
-//! moved with `--print` and `--token-stdin` only, and nothing is revoked).
-//! On macOS the service has no secret store in a test (its tokens live in
-//! the Keychain only), so the token half is checked as a refusal there.
+//! exit statuses and the JSON on standard output. On Linux the keychain is
+//! never used here (the cleared environment has no session bus; the token
+//! is moved with `--print` and `--token-stdin` only). On macOS the service
+//! keeps its tokens in the Keychain only: with `<P>_TEST_KEYCHAIN=1` (the
+//! macOS workflow's runner, whose login keychain the test may use) the
+//! round trip runs against it, a token kept in the Keychain by the command
+//! line as well, and every token made is revoked at the end, which removes
+//! its entries; without it the token half is checked as a refusal.
 //!
 //! Unix only, as the other end-to-end tests.
 #![cfg(unix)]
@@ -22,6 +25,12 @@ use support::Root;
 fn the_control_commands_through_the_executable() {
     needs_tools!();
     let mut root = Root::new("");
+    let keychain = cfg!(target_os = "macos")
+        && std::env::var_os(format!("{}_TEST_KEYCHAIN", crabitty_brand::ENV_PREFIX))
+            .is_some_and(|v| v == "1");
+    if keychain {
+        root.allow_keychain();
+    }
     root.start_daemon();
     let made = root.ctl(&["new", "-s", "work", "-d"]);
     assert_eq!(made.code, 0, "{made}");
@@ -75,7 +84,7 @@ fn the_control_commands_through_the_executable() {
     // Keychain, which a test in a private home must not reach (the harness
     // turns it off), so there a mint is refused with its reason and no
     // file takes the Keychain's place; the round trip is Linux's here.
-    if cfg!(target_os = "macos") {
+    if cfg!(target_os = "macos") && !keychain {
         let refused = root.ctl(&["token", "mint", "reader", "--rights", "read", "--print"]);
         assert_eq!(refused.code, 1, "{refused}");
         assert!(refused.stdout.is_empty(), "{refused}");
@@ -85,7 +94,11 @@ fn the_control_commands_through_the_executable() {
         );
         return;
     }
-    let minted = root.ctl(&["token", "mint", "reader", "--rights", "read", "--print"]);
+    // A name of this run only: the runner's keychain may hold entries of
+    // an earlier run that stopped before its revoke.
+    let reader = format!("reader-{}", std::process::id());
+    let reader = reader.as_str();
+    let minted = root.ctl(&["token", "mint", reader, "--rights", "read", "--print"]);
     assert_eq!(minted.code, 0, "{minted}");
     let value = minted.stdout.trim().to_owned();
     assert!(value.starts_with("ct1-"), "{minted}");
@@ -101,7 +114,7 @@ fn the_control_commands_through_the_executable() {
     assert_eq!(out.status.code(), Some(0), "{out:?}");
     let listed = root.ctl(&["token", "ls", "--json"]);
     assert_eq!(listed.code, 0, "{listed}");
-    assert!(listed.stdout.contains("\"reader\""), "{listed}");
+    assert!(listed.stdout.contains(&format!("\"{reader}\"")), "{listed}");
     // The value is in no output but the one that printed it, and not in
     // the daemon's log.
     for r in [&cap, &by_id, &sent, &listed] {
@@ -110,6 +123,35 @@ fn the_control_commands_through_the_executable() {
     assert!(!String::from_utf8_lossy(&out.stdout).contains(&value));
     assert!(!String::from_utf8_lossy(&out.stderr).contains(&value));
     assert!(!root.daemon_log().contains(&value));
-    // (`token revoke` would also ask the keychain for the entry of that
-    // name: not here.)
+    if !keychain {
+        // (`token revoke` would also ask the keychain for the entry of
+        // that name: not here.)
+        return;
+    }
+    // macOS with the runner's Keychain: a token the command line keeps in
+    // the Keychain and reads back by name, then both revoked, which removes
+    // the service's entries and the command line's.
+    let kept = format!("kept-{}", std::process::id());
+    let made = root.ctl(&["token", "mint", &kept, "--rights", "read"]);
+    assert_eq!(made.code, 0, "{made}");
+    assert!(
+        !made.stdout.contains("ct1-"),
+        "the value is not printed: {made}"
+    );
+    let by_name = root.ctl(&["commands", "-t", "work", "--token-name", &kept, "--json"]);
+    assert_eq!(by_name.code, 0, "{by_name}");
+    for name in [reader, kept.as_str()] {
+        let gone = root.ctl(&["token", "revoke", name]);
+        assert_eq!(gone.code, 0, "{gone}");
+    }
+    let listed = root.ctl(&["token", "ls", "--json"]);
+    assert_eq!(listed.code, 0, "{listed}");
+    assert!(
+        !listed.stdout.contains(reader) && !listed.stdout.contains(&kept),
+        "{listed}"
+    );
+    // The command line's entry went with the revoke: the name no longer
+    // opens anything.
+    let after = root.ctl(&["commands", "-t", "work", "--token-name", &kept, "--json"]);
+    assert_ne!(after.code, 0, "{after}");
 }
