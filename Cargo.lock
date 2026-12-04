@@ -1294,6 +1294,7 @@ dependencies = [
  "crabitty-brand",
  "crabitty-config",
  "crabitty-core",
+ "crabitty-gui",
  "crabitty-ipc",
  "crabitty-placement",
  "crabitty-plugin-api",
@@ -1305,6 +1306,7 @@ dependencies = [
  "glow 0.18.0",
  "gtk4",
  "libloading",
+ "serde_json",
 ]
 
 [[package]]

@@ -48,6 +48,14 @@ gdk4-x11 = { workspace = true, optional = true }
 # allows this crate).
 crabitty-plugin-host = { version = "0.0.0", path = "../../crates/plugin-host" }
 
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+# The smoke scenario of windows that are sessions (tests/smoke/sessions.rs)
+# runs the window with the GUI's own session connector, as the GUI
+# executable installs it, and reads the command line's JSON. Both are
+# already in the workspace's graph; test-only.
+crabitty-gui = { version = "0.0.0", path = "../../crates/gui" }
+serde_json.workspace = true
+
 [features]
 default = ["x11"]
 # Workspace placement on X11 desktops (EWMH) and the window's X11 id for

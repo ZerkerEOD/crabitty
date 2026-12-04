@@ -59,11 +59,20 @@ mod restore;
 #[path = "smoke/project.rs"]
 mod project;
 
+/// Windows that are sessions from their first frame (`smoke/sessions.rs`).
+#[path = "smoke/sessions.rs"]
+mod sessions;
+
 /// The child: opens the window and runs the plan from the environment.
 #[test]
 fn smoke_child() {
     if std::env::var_os("SMOKE_CHILD").is_none() {
         return;
+    }
+    // The scenario of windows that are sessions runs with the GUI's own
+    // session connector, installed as the GUI executable installs it.
+    if std::env::var("SMOKE_SCENARIO").is_ok_and(|s| s == "sessions") {
+        crabitty_gui::install(&crabitty_core::LaunchOptions::default());
     }
     match crabitty_shell_gtk::smoke_from_env() {
         Ok(_) => {}
