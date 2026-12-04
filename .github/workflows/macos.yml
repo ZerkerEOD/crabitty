@@ -47,6 +47,17 @@ jobs:
           sw_vers
           cc -O1 -Wall -Wno-deprecated-declarations -o "$RUNNER_TEMP/plugin-box-facts" scripts/macos/plugin-box-facts.c
           "$RUNNER_TEMP/plugin-box-facts"
+      # What the system sandbox denied, and why a program under it ended:
+      # the kernel logs each denial, and a crash leaves a report.
+      - name: sandbox denials and crash reports of the facts run
+        if: ${{ !cancelled() }}
+        run: |
+          sudo log show --last 10m --style compact --predicate 'eventMessage CONTAINS[c] "deny("' | grep -E 'probe|plugin-box|exec|copy' | head -200 || true
+          for f in $(ls -t "$HOME"/Library/Logs/DiagnosticReports/*.ips 2>/dev/null | head -3); do
+            echo "== $f"
+            head -c 4000 "$f"
+            echo
+          done
   macos:
     runs-on: macos-15
     timeout-minutes: 90

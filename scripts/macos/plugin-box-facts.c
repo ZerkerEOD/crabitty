@@ -77,10 +77,17 @@ static int open_fd_count(void) {
 
 /* ---------------------------------------------------------------- limits */
 
+static int cur_only;
+
 static void limit_case(const char *name, int resource, rlim_t value, int try_memory, int try_files) {
     pid_t pid = fork();
     if (pid == 0) {
         struct rlimit r = {value, value};
+        if (cur_only) {
+            getrlimit(resource, &r);
+            r.rlim_cur = value;
+            printf("FACT limits %s (soft limit only, hard stays %llu)\n", name, (unsigned long long)r.rlim_max);
+        }
         int rc = setrlimit(resource, &r);
         int e = rc == 0 ? 0 : errno;
         struct rlimit back;
@@ -119,6 +126,10 @@ static void limits(void) {
     limit_case("RLIMIT_RSS", RLIMIT_RSS, (rlim_t)256 << 20, 1, 0);
     limit_case("RLIMIT_NOFILE", RLIMIT_NOFILE, 256, 0, 1);
     limit_case("RLIMIT_CORE", RLIMIT_CORE, 0, 0, 0);
+    cur_only = 1;
+    limit_case("RLIMIT_DATA", RLIMIT_DATA, (rlim_t)256 << 20, 1, 0);
+    limit_case("RLIMIT_AS", RLIMIT_AS, (rlim_t)256 << 20, 1, 0);
+    cur_only = 0;
     struct rusage_info_v2 ri;
     int rc = proc_pid_rusage(getpid(), RUSAGE_INFO_V2, (rusage_info_t *)&ri);
     FACT("limits", "proc_pid_rusage self footprint", "%s, %llu bytes", err(rc == 0 ? 0 : errno),
@@ -279,6 +290,8 @@ static void sockets(void) {
 /* -------------------------------------------------------------- seatbelt */
 
 /* The profile of the box, with the plugin's folders filled in. */
+static const char *extra_rules = "";
+
 static void profile(char *out, size_t len, int with_cryptexes) {
     const char *cryptex = with_cryptexes
                               ? "(subpath \"/System/Volumes/Preboot/Cryptexes/OS\") (subpath \"/System/Cryptexes/OS\")"
@@ -298,8 +311,8 @@ static void profile(char *out, size_t len, int with_cryptexes) {
              "(allow file-write-data (literal \"/dev/null\"))\n"
              "(allow signal (target self))\n"
              "(allow process-info* (target self))\n"
-             "(allow sysctl-read)\n",
-             cryptex, cryptex, plugin_dir, plugin_dir, plugin_dir, data_dir);
+             "(allow sysctl-read)\n%s",
+             cryptex, cryptex, plugin_dir, plugin_dir, plugin_dir, data_dir, extra_rules);
 }
 
 static void copy_file(const char *from, const char *to) {
@@ -426,6 +439,7 @@ static void inside_exec(const char *variant, const char *what) {
 static void seatbelt_variant(const char *variant, const char *step, int with_cryptexes, int use_cli) {
     char prof[8192];
     profile(prof, sizeof prof, with_cryptexes);
+    if (strncmp(variant, "control", 7) == 0) snprintf(prof, sizeof prof, "(version 1)\n(allow default)\n");
     pid_t pid = fork();
     if (pid == 0) {
         char *args[] = {"probe", (char *)step, (char *)variant, root, NULL};
@@ -487,13 +501,12 @@ static void lifetime(void) {
             pid_t me = getpid();
             pid_t svc = getppid();
             if (fork() == 0) watcher(svc, me);
-            write(pfd[1], &me, sizeof me);
+            (void)!write(pfd[1], &me, sizeof me);
             close(pfd[1]);
             close(pfd[0]);
-            char prof[8192];
-            profile(prof, sizeof prof, 1);
+            /* The watcher is under test here, not the profile. */
             char *errbuf = NULL;
-            sandbox_init(prof, 0, &errbuf);
+            sandbox_init("(version 1)\n(allow default)\n(deny signal)\n(allow signal (target self))\n", 0, &errbuf);
             char *args[] = {"probe", "sleep", NULL};
             execve(plugin_exe, args, environ);
             _exit(1);
@@ -601,6 +614,16 @@ int main(int argc, char **argv) {
     limits();
     files();
     sockets();
+    seatbelt_variant("control-allow-default", "inside", 1, 0);
+    extra_rules = "(allow mach-lookup)\n";
+    seatbelt_variant("full+mach", "inside", 1, 0);
+    extra_rules = "(allow mach-lookup)\n(allow ipc-posix-shm*)\n";
+    seatbelt_variant("full+mach+shm", "inside", 1, 0);
+    extra_rules = "(allow file-read*)\n";
+    seatbelt_variant("full+read-all", "inside", 1, 0);
+    extra_rules = "(allow file-read*)\n(allow mach-lookup)\n(allow ipc-posix-shm*)\n(allow file-map-executable)\n";
+    seatbelt_variant("full+read+mach+shm+map", "inside", 1, 0);
+    extra_rules = "";
     seatbelt_variant("full", "inside", 1, 0);
     seatbelt_variant("full", "exec-data", 1, 0);
     seatbelt_variant("full", "exec-system", 1, 0);
