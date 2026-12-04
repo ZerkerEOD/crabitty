@@ -957,7 +957,7 @@ pub(crate) fn reply_of(c: &ControlMsg) -> Option<fn(&ControlMsg) -> bool> {
         C::NewSession2 { .. } => |m| matches!(m, C::Created2 { .. }),
         C::ForgetDormant { .. } => |m| matches!(m, C::ForgetDone { .. }),
         // A window as a session (feature CLIENT_ENV).
-        C::NewSessionLayout { .. } | C::BreakTab { .. } => {
+        C::NewSessionLayout { .. } | C::NewSessionLayout2 { .. } | C::BreakTab { .. } => {
             |m| matches!(m, C::SessionBuilt { .. })
         }
         C::ClientEnv { .. } => |m| matches!(m, C::Done),
