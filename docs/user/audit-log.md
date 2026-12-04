@@ -121,6 +121,53 @@ When a computer cannot be read, its line says why, for example "proxmox has no C
 service, so it keeps no audit log." or "Only an administrator connection can read the audit log
 of proxmox." Its details offer **Stop reading this computer**.
 
+## What redaction hides, and what it cannot
+
+Before anything reaches the disk, the audit log hides the secrets its rules recognise: a value
+after a name such as `PASSWORD=` or `--token`, a password in a link, an `Authorization` header,
+a private key, and the shapes of the tokens of common services. Each is replaced by a marker
+such as `[REDACTED:env-assignment]`, which names the rule and never the secret. This applies to
+command lines, to stored output and to recordings.
+
+- Output is checked as you would read it on the screen. The terminal's own escape sequences
+  (colours, the marks your shell sets around each prompt, the folder it reports) are skipped
+  wherever they fall, and so is the way the output was split while it arrived.
+- A line is held until it ends, so the rules see it whole. A recording still replays each piece
+  at the time it was printed, and keeps the escape sequences, so it looks as it did; only the
+  characters of a secret are left out.
+- A recording leaves out what a program writes to your clipboard.
+
+What it cannot do:
+
+- Redaction is best effort. A secret its rules do not recognise is stored and shown.
+- It looks at one line at a time. A secret split across two lines, drawn out of order with
+  cursor movement, or corrected with backspace may not be recognised. A line longer than 4 KiB
+  is checked 4 KiB at a time.
+- When the terminal kept only the start and the end of a long output, or could not keep up
+  with it, what comes after the gap is checked on its own.
+- It guards against accidents, not against a program that wants a secret stored: a program can
+  always print a secret in a form no rule recognises, for example one character per line.
+
+Recordings made by earlier versions were checked in pieces as the output arrived, with the
+terminal's escape sequences still in them. The shell's own escape sequences, or a pause while
+a line was printed, could split a secret so that no rule saw it whole, and then the secret was
+written to the recording. To find such recordings, run the audit log's own program on its data
+folders. On Linux, after `just install-user`:
+
+```
+~/.local/lib/crabitty/plugins/io.zerkersec.audit-log/bin/audit-log scan-recordings \
+    ~/.local/share/crabitty/plugins/io.zerkersec.audit-log/data \
+    ~/.local/share/crabitty/plugins/io.zerkersec.audit-log/data@sessiond
+```
+
+The first folder holds what your windows recorded, the second what the background session
+service recorded. The program reads every recording there, checks it with today's rules, and
+prints the file and line numbers where it finds text that a rule matches and that is not hidden,
+with the rule's name. It never prints that text, and it changes nothing. Add `--pattern` before
+each of your own redaction patterns to check those too. What you do with a recording it names is
+up to you: recordings are files beside the log, not part of its signed chain, so the log still
+verifies without them.
+
 ## What it does not do
 
 - Nothing in the tab shows a secret the audit log hid: command lines and output are shown as they

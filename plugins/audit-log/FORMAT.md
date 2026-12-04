@@ -391,9 +391,25 @@ asciicast v2 (asciinema's published format description,
 "height": H, "timestamp": T}` and event lines `[time, "o", data]` (output, time in seconds
 since the start as a decimal number, data a UTF-8 string) and `[time, "r", "COLSxROWS"]`
 (resize), plus `[time, "m", label]` markers this plugin writes when a recording is cut at
-its size limit. Input (`"i"`) is never written. Redaction applies to output before it is
-written (rules of `src/redact.rs`, line-buffered: a secret split across a pause of more than
-0.5 s, or across 4 KiB without a line break, is not seen as one string).
+its size limit. Input (`"i"`) is never written.
+
+Redaction applies to output before it is written, with the rules and the text view of section
+9.1: each line is matched as it reads on the screen, wherever the terminal split it into
+events. Unlike stored output, a recording keeps every escape sequence, so it replays as it
+looked: a match is replaced by `[REDACTED:<rule>]` followed by the escape sequences and control
+bytes that sat inside it, in their order, and no UTF-8 character is cut. Control strings are
+kept, their payload matched on its own; a clipboard write (`OSC 52`) is left out whole. A line
+is held until it ends (`\n` or `\r` outside escape sequences), until the recording ends, or up
+to the window of section 9.1; a resize does not end it. Each `o` event carries the time its
+bytes came (a marker the time of the secret's first character), never earlier than an event
+already written.
+
+Recordings written by earlier versions were redacted on the raw bytes, in chunks that ended at
+a line feed, at 4 KiB, or after a pause of more than 0.5 s: escape sequences inside a secret,
+or a chunk boundary in one, could leave it unredacted. `audit-log scan-recordings <folder|file>…
+[--pattern REGEX]…` reads recordings with today's rules, writes nothing, and prints the file and
+line numbers of every match that is more than a marker, with the rule, never the text (exit 0
+when it finds nothing, 1 when it finds something, 2 on a usage or read error).
 
 ## 8. Durability
 
@@ -433,7 +449,9 @@ also fire on help pages that show options such as `--password X`.
   the bytes from its first character to its last, escape sequences inside included, by
   `[REDACTED:<rule>]`; every other byte is stored as the program wrote it.
 - A line longer than 4 KiB of text (or 16 KiB with its escape sequences) is matched in windows
-  of 4 KiB that overlap by 512 bytes. A secret split across `\r` updates of a progress line,
+  of 4 KiB that overlap by 512 bytes; the last 512 bytes of text already written are matched
+  again with the next window, so a name at the end of one window still hides its value in the
+  next. A `resize` does not end a line. A secret split across `\r` updates of a progress line,
   drawn with cursor movement, or longer than a window may not be recognised.
 - A private key block (`-----BEGIN … PRIVATE KEY-----` to `-----END`) is replaced line by
   line as a whole.
