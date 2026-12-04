@@ -1746,6 +1746,33 @@ impl Service {
         false
     }
 
+    /// GUI only: asks the background session service which of this window
+    /// process's session panes it records, however they were switched on,
+    /// so that the status item counts them (at most every few seconds; see
+    /// [`crate::winrec::Asker::poll`]).
+    fn poll_service_recordings<H: Host>(&mut self, host: &mut H) {
+        if !self.in_gui(host) {
+            return;
+        }
+        let panes: Vec<u64> = self
+            .session_panes
+            .iter()
+            .filter(|(_, s)| **s)
+            .map(|(p, _)| *p)
+            .take(crate::winrec::MAX_ASK)
+            .collect();
+        let places: Vec<(u64, crabitty_plugin_rpc::place::ServicePane)> = panes
+            .into_iter()
+            .filter_map(|p| match crate::winrec::place_of(host, p) {
+                crate::winrec::Where::Session(s) => Some((p, s)),
+                _ => None,
+            })
+            .collect();
+        if self.asker.poll(host, &places) {
+            self.status(host);
+        }
+    }
+
     /// Reads the page on top of [`Self::pages`]: its rows, newest first,
     /// with the line about the service's part first when there is one, and
     /// the number of rows of the logs among them.
@@ -3188,6 +3215,7 @@ impl Service {
                 }
                 self.save_anchor(host);
                 self.panel_news(host, false);
+                self.poll_service_recordings(host);
                 nothing()
             }
             "guest.on-ui" => match UiEvent::from_bytes(args) {
