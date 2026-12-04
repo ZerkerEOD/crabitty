@@ -253,6 +253,15 @@ impl TerminalWindow {
         }
     }
 
+    /// Why this window became an ordinary window in place of a session, in
+    /// the words of the link or the connector (cleaned): the notice gives
+    /// the reason in plain words, this keeps the words for logs and tests.
+    /// `None` for a window that did not fall back.
+    #[must_use]
+    pub fn fell_back_why(&self) -> Option<&str> {
+        self.fell_back_why.as_deref()
+    }
+
     /// Makes an `auto` window whose session could not be made an ordinary
     /// window: the link is let go, the window's first pane starts here as
     /// its request asked (profile, folder, command), and one notice says
@@ -273,6 +282,7 @@ impl TerminalWindow {
             }
             _ => return false,
         };
+        self.fell_back_why = Some(crate::notify::sanitize(&why, 300));
         let mut fallback = None;
         if let Some(mut s) = self.session.take() {
             fallback = s.fallback.take();

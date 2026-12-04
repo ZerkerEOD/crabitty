@@ -308,6 +308,12 @@ impl Run {
 
     async fn live(&self, a: &Rc<Shell>) {
         self.say("window_a_start", describe(a));
+        if let Some(why) = a
+            .with_term(|t, _| t.fell_back_why().map(str::to_owned))
+            .flatten()
+        {
+            self.say("window_a_fell_back", why);
+        }
         if !self.ready(a).await {
             self.say("window_a_late", describe(a));
             return self.leave();

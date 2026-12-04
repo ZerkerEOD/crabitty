@@ -637,6 +637,10 @@ pub struct TerminalWindow {
     /// asked, each with its latest folder (`events`); ordinary windows
     /// only, at most [`MAX_REPORTED_FOLDERS`].
     reported_folders: Vec<(PaneId, PathBuf)>,
+    /// Why the window became an ordinary window in place of a session, as
+    /// the link or the connector said it (`auto`): the notice says it in
+    /// plain words, this keeps the words for logs and tests.
+    fell_back_why: Option<String>,
 }
 
 impl std::fmt::Debug for TerminalWindow {
@@ -812,6 +816,7 @@ impl TerminalWindow {
             local: local_events::LocalState::new(crate::notify::local_events()),
             overview: None,
             reported_folders: Vec::new(),
+            fell_back_why: None,
             config,
         };
         let title_setting = w.config.tabs.title.clone();

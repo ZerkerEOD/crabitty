@@ -279,7 +279,14 @@ impl Run {
             .and_then(|s| s.with_term(|t, _| t.banner().map(str::to_owned)))
             .flatten()
         {
-            self.say("window", format!("session=false banner={banner}"));
+            let why = self
+                .app
+                .shells()
+                .first()
+                .and_then(|s| s.with_term(|t, _| t.fell_back_why().map(str::to_owned)))
+                .flatten()
+                .unwrap_or_default();
+            self.say("window", format!("session=false banner={banner} why={why}"));
         }
         let folder = self
             .app
