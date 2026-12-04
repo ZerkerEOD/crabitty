@@ -18,13 +18,13 @@ postcard.workspace = true
 serde.workspace = true
 
 # rustix (already in the graph through the pty crate): geteuid, flock, a
-# non-blocking connect and the `poll` that bounds a read or write by its
-# deadline, all through safe wrappers. The pty crate (already linked by the
-# launcher) holds the one peer-credentials function
+# non-blocking connect, the `poll` that bounds a read or write by its
+# deadline, and the host's name (`uname`), all through safe wrappers. The
+# pty crate (already linked by the launcher) holds the one peer-credentials function
 # (`SO_PEERCRED` on Linux; `getpeereid` and `LOCAL_PEERPID` on macOS), so
 # its `unsafe` stays there.
 [target.'cfg(any(target_os = "linux", target_os = "macos"))'.dependencies]
-rustix = { workspace = true, features = ["event", "fs", "net", "process", "std"] }
+rustix = { workspace = true, features = ["event", "fs", "net", "process", "std", "system"] }
 crabitty-pty = { version = "0.0.0", path = "../pty" }
 
 # windows-sys 0.61.2 (already in the graph through the pty crate): the

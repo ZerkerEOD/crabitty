@@ -41,9 +41,10 @@ fn invalid(m: impl Into<String>) -> TransportError {
     TransportError::Io(io::Error::new(io::ErrorKind::InvalidInput, m.into()))
 }
 
-/// The host name for the `run-<h>` fallback directory.
+/// The host name for the `run-<h>` fallback directory (the
+/// single-instance endpoint's too).
 fn hostname() -> Vec<u8> {
-    rustix::system::uname().nodename().to_bytes().to_vec()
+    crabitty_ipc::host_name()
 }
 
 /// `<runtime>/sessiond.sock`, else `<state>/run-<h>/sessiond.sock`.
@@ -56,9 +57,7 @@ pub(crate) fn for_user(dirs: &AppDirs) -> Result<Endpoint, TransportError> {
 pub(super) fn endpoint_dir_for(dirs: &AppDirs, host: &[u8]) -> PathBuf {
     match &dirs.runtime {
         Some(r) => r.clone(),
-        None => dirs
-            .state
-            .join(format!("run-{}", crabitty_ipc::display_key(host))),
+        None => crabitty_ipc::state_run_dir(&dirs.state, host),
     }
 }
 
