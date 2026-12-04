@@ -726,7 +726,12 @@ fn push_is_off_registers_nothing_until_turned_on_and_off_withdraws() {
         crabitty_relay_client::encoding::hex_decode(&file(&w).relays[0].push_id).unwrap();
     // Off: the host told, the registration deleted, the token kept.
     set_push_enabled(&w.core, false);
-    wait_until("withdrawn", || file(&w).relays.is_empty());
+    // The registrations go first and the record of the token in use
+    // last: withdrawn is both.
+    wait_until("withdrawn", || {
+        let f = file(&w);
+        f.relays.is_empty() && f.current.is_none()
+    });
     assert!(relay.log.lock().unwrap().registrations.is_empty());
     assert!(w.backend.calls.lock().unwrap().contains(&(
         w.hosts[0].clone(),

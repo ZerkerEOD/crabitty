@@ -18,6 +18,17 @@
 //!   its own (`winproc::register`) and only then resumed, so everything it
 //!   starts is in that job unless it leaves on purpose; a close with a
 //!   grace ends what is left in it.
+//! - Ctrl+C: a process started with `CREATE_NEW_PROCESS_GROUP` ignores
+//!   Ctrl+C, and "this attribute of ignoring or processing CTRL+C is
+//!   inherited by child processes" (Microsoft Learn,
+//!   "SetConsoleCtrlHandler" and "Process Creation Flags"). The background
+//!   session service is started that way, so without more every program of
+//!   its panes that leaves Ctrl+C to the system (`ping`, most command-line
+//!   tools) would never be stopped by it. Before the first program is
+//!   created, this process therefore sets itself back to processing Ctrl+C
+//!   (`SetConsoleCtrlHandler(NULL, FALSE)`), once: its children start with
+//!   the system's own behaviour. A process without a console of its own
+//!   (the service, the window app) gets no Ctrl+C either way.
 //! - Standard handles: `STARTF_USESTDHANDLES` with all three handles NULL.
 //!   Without the flag, a console child of a process whose own standard
 //!   handles are redirected (a GUI-subsystem build started with pipes, a
@@ -56,6 +67,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use windows_sys::Win32::Foundation::{FreeLibrary, HANDLE, HMODULE, WAIT_OBJECT_0};
 use windows_sys::Win32::System::Console::{
     COORD, ClosePseudoConsole, CreatePseudoConsole, HPCON, ResizePseudoConsole,
+    SetConsoleCtrlHandler,
 };
 use windows_sys::Win32::System::LibraryLoader::{
     GetModuleHandleW, GetProcAddress, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR,
@@ -590,7 +602,19 @@ pub(crate) fn spawn(options: &SpawnOptions) -> Result<crate::Pty, PtyError> {
     })
 }
 
+/// Sets this process back to processing Ctrl+C, once, so the programs it
+/// starts do not inherit "ignore Ctrl+C" from it (module docs).
+fn children_get_ctrl_c() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        // SAFETY: no handler routine is passed (NULL), only the flag of
+        // this process is changed; the call takes no pointer of ours.
+        unsafe { SetConsoleCtrlHandler(None, 0) };
+    });
+}
+
 fn create_process(launch: &mut Launch, hpc: HPCON) -> io::Result<(OwnedHandle, u32)> {
+    children_get_ctrl_c();
     let mut attributes = AttributeList::with_pseudoconsole(hpc)?;
     let mut startup = STARTUPINFOEXW::default();
     startup.StartupInfo.cb = u32::try_from(size_of::<STARTUPINFOEXW>()).unwrap_or(u32::MAX);

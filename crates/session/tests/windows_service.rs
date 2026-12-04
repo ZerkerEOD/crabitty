@@ -107,6 +107,11 @@ impl Root {
         let d = |s: &str| self.dir.join(s);
         let mut c = Command::new(&self.bin);
         c.env_clear();
+        // What Windows gives every process of a signed-in person, except
+        // the folders made private below, `COMPUTERNAME` (the service
+        // has to know this machine's name without it) and `PSModulePath`
+        // (the test may be started from PowerShell 7, whose value is not
+        // the one Windows PowerShell gives itself).
         for k in [
             "SystemRoot",
             "windir",
@@ -114,6 +119,23 @@ impl Root {
             "PATH",
             "PATHEXT",
             "SystemDrive",
+            "ProgramData",
+            "ALLUSERSPROFILE",
+            "PUBLIC",
+            "ProgramFiles",
+            "ProgramFiles(x86)",
+            "ProgramW6432",
+            "CommonProgramFiles",
+            "CommonProgramFiles(x86)",
+            "CommonProgramW6432",
+            "USERNAME",
+            "USERDOMAIN",
+            "OS",
+            "NUMBER_OF_PROCESSORS",
+            "PROCESSOR_ARCHITECTURE",
+            "PROCESSOR_IDENTIFIER",
+            "PROCESSOR_LEVEL",
+            "PROCESSOR_REVISION",
         ] {
             if let Some(v) = std::env::var_os(k) {
                 c.env(k, v);
@@ -428,7 +450,7 @@ fn a_program_drives_sessions_on_windows() {
             &pane,
             "--json",
             "--enter",
-            "ping -n 8 127.0.0.1",
+            "ping -n 20 127.0.0.1",
         ],
     );
     let end = Instant::now() + Duration::from_secs(20);
@@ -454,26 +476,46 @@ fn a_program_drives_sessions_on_windows() {
         busy["running"] == true && program_is(&busy, "ping"),
         &r,
     );
-    // Ctrl+C is only observed here; the ping ends by itself after about
-    // seven seconds either way.
+    // Ctrl+C stops it: the ping would run about nineteen seconds by
+    // itself (and so ends either way before the steps below type).
+    let sent = Instant::now();
     root.json(
         "send Ctrl+C to the running program",
         &["send", "-t", &pane, "--json", "--key", "C-c"],
     );
-    std::thread::sleep(Duration::from_secs(2));
-    let after = root.position(p).unwrap_or_default();
+    let end = Instant::now() + Duration::from_secs(8);
+    let mut after = Value::Null;
+    while Instant::now() < end {
+        after = root.position(p).unwrap_or_default();
+        if after["running"] == false && program_is(&after, "cmd") {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(250));
+    }
     println!(
-        "OBSERVED: two seconds after Ctrl+C: running {} program {}",
-        after["running"], after["program"]
+        "OBSERVED: {:?} after Ctrl+C: running {} program {}",
+        sent.elapsed(),
+        after["running"],
+        after["program"]
+    );
+    let r = Ran {
+        code: 0,
+        out: after.to_string(),
+        err: String::new(),
+    };
+    root.step(
+        "Ctrl+C stops the program that runs in the pane",
+        after["running"] == false && program_is(&after, "cmd"),
+        &r,
     );
     let end = Instant::now() + Duration::from_secs(30);
-    let mut idle = Value::Null;
+    let mut idle = after;
     while Instant::now() < end {
-        idle = root.position(p).unwrap_or_default();
         if idle["running"] == false && program_is(&idle, "cmd") {
             break;
         }
         std::thread::sleep(Duration::from_millis(250));
+        idle = root.position(p).unwrap_or_default();
     }
     println!(
         "OBSERVED: cmd after the ping ended: running {} program {}",
@@ -666,22 +708,35 @@ fn a_program_drives_sessions_on_windows() {
             |r| screen_text(r).contains("PS "),
         );
         root.step("PowerShell shows its prompt", ok, &r);
+        // The first line typed into a new PowerShell, sent the moment its
+        // prompt shows, and nothing typed after it: how long until the
+        // line is taken (the pane counts as running) and until the folder
+        // follows. Windows PowerShell loads the module of `cd` at its
+        // first use, so the first line may take a while.
+        let sent = Instant::now();
         root.json(
             "send cd to PowerShell",
             &["send", "-t", &qp, "--json", "--enter", "cd sub"],
         );
-        let end = Instant::now() + Duration::from_secs(15);
+        let end = sent + Duration::from_secs(120);
         let mut cwd = Value::Null;
+        let mut taken: Option<Duration> = None;
         while Instant::now() < end {
-            cwd = root
-                .position(q)
-                .map(|f| f["cwd"].clone())
-                .unwrap_or_default();
+            let f = root.position(q).unwrap_or_default();
+            if taken.is_none() && f["running"] == true {
+                taken = Some(sent.elapsed());
+            }
+            cwd = f["cwd"].clone();
             if cwd.as_str() == Some(sub.as_str()) {
                 break;
             }
             std::thread::sleep(Duration::from_millis(250));
         }
+        let followed = cwd.as_str() == Some(sub.as_str());
+        println!(
+            "OBSERVED: PowerShell's first line: taken after {taken:?}, folder followed {followed} after {:?}",
+            sent.elapsed()
+        );
         let r = Ran {
             code: 0,
             out: cwd.to_string(),
@@ -689,7 +744,7 @@ fn a_program_drives_sessions_on_windows() {
         };
         root.step(
             "PowerShell's folder follows its `cd` (shell integration)",
-            cwd.as_str() == Some(sub.as_str()),
+            followed,
             &r,
         );
         let facts = root.position(q).unwrap_or_default();
@@ -697,25 +752,55 @@ fn a_program_drives_sessions_on_windows() {
             "OBSERVED: PowerShell pane facts: pid {} cwd {} program {} running {}",
             facts["pid"], facts["cwd"], facts["program"], facts["running"]
         );
-        // What the pane shows after the `cd`, and whether it still runs
-        // a typed command.
         let shown = root.ctl(&["capture", "-t", &qp, "--json"]);
         println!(
             "OBSERVED: PowerShell's screen after `cd sub`: {:?}",
             screen_text(&shown)
         );
+        if !followed {
+            // Does one more key make it go on? Observed only.
+            let again = Instant::now();
+            root.json(
+                "send --key Enter to PowerShell",
+                &["send", "-t", &qp, "--json", "--key", "Enter"],
+            );
+            let end = again + Duration::from_secs(30);
+            let mut now = Value::Null;
+            while Instant::now() < end {
+                now = root
+                    .position(q)
+                    .map(|f| f["cwd"].clone())
+                    .unwrap_or_default();
+                if now.as_str() == Some(sub.as_str()) {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(250));
+            }
+            println!(
+                "OBSERVED: after one more Enter: cwd {now} after {:?}",
+                again.elapsed()
+            );
+        }
+        // The next line: PowerShell is warm now.
+        let sent = Instant::now();
         root.json(
             "send a command to PowerShell",
             &["send", "-t", &qp, "--json", "--enter", "echo PS-MARK-7"],
         );
         let (ok, shown) = root.until(
             &["capture", "-t", &qp, "--json"],
-            Duration::from_secs(15),
+            Duration::from_secs(30),
             |r| screen_text(r).lines().any(|l| l.trim() == "PS-MARK-7"),
         );
         println!(
-            "OBSERVED: PowerShell ran a typed command: {ok}; screen: {:?}",
+            "OBSERVED: PowerShell ran the next typed line: {ok} after {:?}; screen: {:?}",
+            sent.elapsed(),
             screen_text(&shown)
+        );
+        root.step(
+            "PowerShell runs a line typed with its Enter",
+            ok && sent.elapsed() < Duration::from_secs(10),
+            &shown,
         );
         let facts = root.position(q).unwrap_or_default();
         println!(

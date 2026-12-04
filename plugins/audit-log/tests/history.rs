@@ -747,8 +747,17 @@ fn a_running_command_is_the_last_block() {
     assert_eq!(last.command, "tail -f app.log");
     assert!(last.badges.contains(&"running".to_owned()));
     assert!(contains(&output(&last.body).bytes, b"so far"));
-    // The empty search marks the pane as running.
-    let hits = search(&mut svc, &mut h, "");
+    // The empty search marks the pane as running. Which panes run is a
+    // question of its own after the list of panes, and its answer may
+    // come with the next refresh (seen once on Windows): asked again for
+    // a bounded time.
+    let until = Instant::now() + Duration::from_secs(10);
+    let mut hits = search(&mut svc, &mut h, "");
+    while !hits.hits[0].badges.contains(&"running".to_owned()) && Instant::now() < until {
+        std::thread::sleep(Duration::from_millis(20));
+        tick(&mut svc, &mut h);
+        hits = search(&mut svc, &mut h, "");
+    }
     assert!(
         hits.hits[0].badges.contains(&"running".to_owned()),
         "{:?}",
