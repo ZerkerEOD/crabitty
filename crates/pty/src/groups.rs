@@ -349,7 +349,24 @@ mod tests {
             if let Ok(s) = std::fs::read_to_string(dir.join("job")) {
                 break s.trim().parse().unwrap();
             }
-            assert!(Instant::now() < end, "the background job never started");
+            if Instant::now() >= end {
+                // What the pane's program is doing and what it left in its
+                // folder, so a failure says where it stopped.
+                let ps = std::process::Command::new("ps")
+                    .args(["-o", "pid,ppid,pgid,stat,tty,command", "-p"])
+                    .arg(session.to_string())
+                    .output()
+                    .map(|o| String::from_utf8_lossy(&o.stdout).into_owned());
+                let files: Vec<_> = std::fs::read_dir(&dir)
+                    .map(|d| d.flatten().map(|e| e.file_name()).collect())
+                    .unwrap_or_default();
+                panic!(
+                    "the background job never started; leads a session: {:?}; \
+                     groups: {:?}; files: {files:?}; ps: {ps:?}",
+                    leads_session(session),
+                    session_groups(session),
+                );
+            }
             std::thread::sleep(Duration::from_millis(20));
         };
         let alive = |pid: u32| {
