@@ -3547,7 +3547,9 @@ mod tests {
                 }
                 let left = end.saturating_duration_since(Instant::now());
                 assert!(!left.is_zero(), "connection still open: {out:?}");
-                self.s.set_read_timeout(Some(left)).unwrap();
+                // macOS refuses the option (EINVAL) on a socket the other
+                // side already shut down; a read then does not wait.
+                let _ = self.s.set_read_timeout(Some(left));
                 match self.s.read(&mut buf) {
                     Ok(0) => return out,
                     Err(e) if e.kind() == std::io::ErrorKind::ConnectionReset => return out,
