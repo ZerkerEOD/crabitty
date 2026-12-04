@@ -1651,7 +1651,14 @@ impl Actor {
                 name,
                 free_name,
                 launches,
-            } => self.new_session_layout(conn, layout, name, free_name, launches),
+            } => self.new_session_layout(conn, layout, name, free_name, launches, None),
+            ControlMsg::NewSessionLayout2 {
+                layout,
+                name,
+                free_name,
+                launches,
+                preludes,
+            } => self.new_session_layout(conn, layout, name, free_name, launches, Some(preludes)),
             ControlMsg::BreakTab {
                 tab,
                 name,
