@@ -44,9 +44,10 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 
+use rustix::event::{PollFd, PollFlags, Timespec};
 use rustix::fs::FlockOperation;
 use rustix::io::Errno;
-use rustix::net::{AddressFamily, SocketAddrUnix, SocketFlags, SocketType};
+use rustix::net::{AddressFamily, RecvFlags, SendFlags, SocketAddrUnix, SocketFlags, SocketType};
 
 use crate::IpcError;
 
@@ -360,19 +361,12 @@ impl SysListener {
         cred: &crate::endpoint::PeerCred<'_>,
     ) -> io::Result<Option<(SysConn, Option<u32>, u32)>> {
         loop {
-            let (stream, _) = self
-                .listener
-                .accept()
-                .map_err(|e| probe("accept_by: accept", e))?;
+            let (stream, _) = self.listener.accept()?;
             if self.stopped() {
                 return Ok(None);
             }
-            let (uid, pid) = match cred(&stream) {
-                Ok(c) => c,
-                Err(e) => {
-                    eprintln!("PROBE accept_by: credentials of an accepted peer: {e:?}");
-                    continue;
-                }
+            let Ok((uid, pid)) = cred(&stream) else {
+                continue;
             };
             if !rule(uid, self.uid) {
                 continue;
@@ -392,12 +386,6 @@ impl Drop for SysListener {
             let _ = fs::remove_file(&self.path);
         }
     }
-}
-
-/// Temporary: names the call an error came from (kind and code kept in
-/// the message).
-fn probe(at: &str, e: io::Error) -> io::Error {
-    io::Error::new(e.kind(), format!("PROBE {at}: {e:?}"))
 }
 
 /// A connection with an overall deadline per phase: each read or write
@@ -441,23 +429,52 @@ impl SysConn {
     }
 }
 
+impl SysConn {
+    /// Waits until the socket is ready for `events` or the deadline has
+    /// passed (`WouldBlock`, what a socket timeout reported before). The
+    /// wait is `poll(2)`: the socket's own timeouts are never set, because
+    /// macOS refuses `setsockopt` with `EINVAL` once the peer has closed
+    /// its end, even while its last bytes are still to be read.
+    fn ready(&self, events: PollFlags) -> io::Result<()> {
+        loop {
+            let timeout = match self.remaining()? {
+                None => None,
+                Some(left) => Some(Timespec::try_from(left).map_err(io::Error::other)?),
+            };
+            let mut fds = [PollFd::new(&self.stream, events)];
+            match rustix::event::poll(&mut fds, timeout.as_ref()) {
+                Ok(0) => return Err(io::ErrorKind::WouldBlock.into()),
+                Ok(_) => return Ok(()),
+                Err(Errno::INTR) => {}
+                Err(e) => return Err(e.into()),
+            }
+        }
+    }
+}
+
 impl Read for SysConn {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        let left = self.remaining()?;
-        self.stream
-            .set_read_timeout(left)
-            .map_err(|e| probe("read: SO_RCVTIMEO", e))?;
-        self.stream.read(buf).map_err(|e| probe("read: read", e))
+        loop {
+            self.ready(PollFlags::IN)?;
+            match rustix::net::recv(&self.stream, &mut *buf, RecvFlags::DONTWAIT) {
+                Ok((n, _)) => return Ok(n),
+                Err(Errno::AGAIN | Errno::INTR) => {}
+                Err(e) => return Err(e.into()),
+            }
+        }
     }
 }
 
 impl Write for SysConn {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        let left = self.remaining()?;
-        self.stream
-            .set_write_timeout(left)
-            .map_err(|e| probe("write: SO_SNDTIMEO", e))?;
-        self.stream.write(buf).map_err(|e| probe("write: write", e))
+        loop {
+            self.ready(PollFlags::OUT)?;
+            match rustix::net::send(&self.stream, buf, SendFlags::DONTWAIT) {
+                Ok(n) => return Ok(n),
+                Err(Errno::AGAIN | Errno::INTR) => {}
+                Err(e) => return Err(e.into()),
+            }
+        }
     }
 
     fn flush(&mut self) -> io::Result<()> {
@@ -470,18 +487,17 @@ pub(crate) fn connect(path: &Path, _deadline: Instant) -> Result<SysConn, IpcErr
     let uid = uid();
     check_endpoint_dir(endpoint_dir(path)?, uid)?;
     let addr = SocketAddrUnix::new(path).map_err(|_| IpcError::Unsupported)?;
-    let fd = client_socket().map_err(|e| probe("connect: client_socket", e))?;
+    let fd = client_socket()?;
     match rustix::net::connect(&fd, &addr) {
         Ok(()) => {}
         Err(Errno::NOENT | Errno::CONNREFUSED) => return Err(IpcError::NoInstance),
         // A full backlog (EAGAIN): the server is not accepting.
         Err(Errno::AGAIN | Errno::INPROGRESS) => return Err(IpcError::Unresponsive),
-        Err(e) => return Err(IpcError::Io(probe("connect: connect", e.into()))),
+        Err(e) => return Err(IpcError::Io(e.into())),
     }
-    rustix::io::ioctl_fionbio(fd.as_fd(), false)
-        .map_err(|e| probe("connect: FIONBIO", e.into()))?;
+    rustix::io::ioctl_fionbio(fd.as_fd(), false).map_err(io::Error::from)?;
     let stream = UnixStream::from(fd);
-    let (server_uid, _) = peer_cred(&stream).map_err(|e| probe("connect: peer_cred", e))?;
+    let (server_uid, _) = peer_cred(&stream)?;
     if !peer_allowed(server_uid, uid) {
         return Err(IpcError::Untrusted(format!(
             "the endpoint's server runs as uid {server_uid}"
@@ -660,6 +676,12 @@ mod tests {
         let mut refused = UnixStream::connect(&path).unwrap();
         let mut unread = UnixStream::connect(&path).unwrap();
         let _root = UnixStream::connect(&path).unwrap();
+        // Set while the listener still holds the other ends: macOS refuses
+        // a socket option with `EINVAL` once the peer has closed.
+        for s in [&refused, &unread] {
+            s.set_read_timeout(Some(std::time::Duration::from_secs(5)))
+                .unwrap();
+        }
         let said: Said = RefCell::new(vec![
             Ok((0, Some(7))),
             Err(io::Error::other("no credentials")),
@@ -669,8 +691,6 @@ mod tests {
         let (_, pid, uid) = l.accept_by(&peer_or_root, &cred).unwrap().unwrap();
         assert_eq!((uid, pid), (0, Some(7)));
         for s in [&mut refused, &mut unread] {
-            s.set_read_timeout(Some(std::time::Duration::from_secs(5)))
-                .unwrap();
             let mut got = Vec::new();
             s.read_to_end(&mut got).unwrap();
             assert!(got.is_empty());
@@ -692,47 +712,35 @@ mod tests {
         assert!(l.accept_by(&peer_or_root, &peer_cred).unwrap().is_none());
     }
 
-    /// Temporary: what this system answers on sockets whose peer is gone.
+    /// What the peer wrote before it closed is read whole under a
+    /// deadline, a byte at a time, then the end; a silent peer meets the
+    /// deadline. macOS refuses a socket timeout once the peer has closed
+    /// (`EINVAL`), so the deadline never sets one.
     #[test]
-    fn probe_socket_facts() {
-        let mut facts = Vec::new();
+    fn a_closed_peers_last_bytes_are_read_under_a_deadline() {
         let (a, b) = UnixStream::pair().unwrap();
+        let mut c = SysConn::new(a);
+        c.set_deadline(Instant::now() + std::time::Duration::from_secs(5));
+        (&b).write_all(b"xy").unwrap();
         drop(b);
-        facts.push(format!(
-            "pair, peer closed: SO_RCVTIMEO {:?}",
-            a.set_read_timeout(Some(std::time::Duration::from_secs(1)))
-        ));
-        facts.push(format!(
-            "pair, peer closed: SO_SNDTIMEO {:?}",
-            a.set_write_timeout(Some(std::time::Duration::from_secs(1)))
-        ));
-        facts.push(format!(
-            "pair, peer closed: peer_cred {:?}",
-            crabitty_pty::peer_cred(&a)
-        ));
-        let rt = Runtime::new();
-        let path = rt.0.join("d").join("s.sock");
-        let l = SysListener::bind(&path).unwrap();
-        drop(UnixStream::connect(&path).unwrap());
-        let (gone, _) = l.listener.accept().unwrap();
-        facts.push(format!(
-            "accepted after the client closed: peer_cred {:?}",
-            crabitty_pty::peer_cred(&gone)
-        ));
-        let mut c = UnixStream::connect(&path).unwrap();
-        let (mut srv, _) = l.listener.accept().unwrap();
-        srv.write_all(b"xy").unwrap();
-        drop(srv);
         let mut one = [0u8; 1];
-        facts.push(format!(
-            "client, server wrote 2 and closed: read {:?}",
-            c.read(&mut one)
-        ));
-        facts.push(format!(
-            "then SO_RCVTIMEO {:?}",
-            c.set_read_timeout(Some(std::time::Duration::from_secs(1)))
-        ));
-        facts.push(format!("then read {:?}", c.read(&mut one)));
-        panic!("PROBE facts:\n{}", facts.join("\n"));
+        assert_eq!(c.read(&mut one).unwrap(), 1);
+        assert_eq!(c.read(&mut one).unwrap(), 1);
+        assert_eq!(one, *b"y");
+        assert_eq!(c.read(&mut one).unwrap(), 0);
+        assert_eq!(c.write(b"z").unwrap_err().kind(), io::ErrorKind::BrokenPipe);
+        let (a, _b) = UnixStream::pair().unwrap();
+        let mut c = SysConn::new(a);
+        let t = Instant::now();
+        c.set_deadline(t + std::time::Duration::from_millis(100));
+        let e = c.read(&mut one).unwrap_err();
+        assert!(
+            matches!(
+                e.kind(),
+                io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
+            ),
+            "{e:?}"
+        );
+        assert!(t.elapsed() >= std::time::Duration::from_millis(90));
     }
 }
