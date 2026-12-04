@@ -884,6 +884,12 @@ fn a_tab_leaves_its_session_with_its_panes_running() {
     for e in watcher.drain(Duration::from_millis(300)) {
         match e {
             TestEvent::Msg(Message::Control(ControlMsg::LayoutUpdate { doc })) => {
+                // A document from before the move (the output's pass can
+                // publish one late) still has both tabs; none may come
+                // once the document without the tab was seen.
+                if !saw_doc && doc.tabs.len() == 2 {
+                    continue;
+                }
                 assert_eq!(doc.tabs.len(), 1);
                 assert_eq!(doc.tabs[0].id, tabs[1]);
                 assert!(!doc.panes.iter().any(|f| moved.contains(&f.pane)));
