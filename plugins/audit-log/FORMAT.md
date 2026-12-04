@@ -404,6 +404,13 @@ to the window of section 9.1; a resize does not end it. Each `o` event carries t
 bytes came (a marker the time of the secret's first character), never earlier than an event
 already written.
 
+A value the rules recognise is also hidden where a piece of it, four characters or longer,
+stands without its name: in what follows for 10 s of the recording, within a line, by its
+rule's marker; and in what was already written since the event that holds the last
+`OSC 133 ; C` before it (the whole file without one), at most the last 4 MiB, read as text
+across events and line ends, each hidden character overwritten in place by as many `*` as its
+bytes in the file, so the file keeps its size and every event its time.
+
 Recordings written by earlier versions were redacted on the raw bytes, in chunks that ended at
 a line feed, at 4 KiB, or after a pause of more than 0.5 s: escape sequences inside a secret,
 or a chunk boundary in one, could leave it unredacted. `audit-log scan-recordings <folder|file>…
@@ -455,6 +462,12 @@ also fire on help pages that show options such as `--password X`.
   drawn with cursor movement, or longer than a window may not be recognised.
 - A private key block (`-----BEGIN … PRIVATE KEY-----` to `-----END`) is replaced line by
   line as a whole.
+- A command's `command` record and frame are written when the pane's next command begins, or
+  2 s after the command's end mark (or when the pane closes or the plugin stops), never after
+  the next command's `begin` record of the same pane. Pieces (four characters or more) of the
+  values the rules recognise in that next command line are hidden in the output too, read as
+  text across `data` events and line ends, each run by the marker of the value's rule, counted
+  in `out_redacted`: keys typed ahead are echoed into the running command's output in pieces.
 - At a `cut` the line state starts again.
 - `out_redacted` lists each rule with how many markers it wrote, and `strings` with how many
   control strings were dropped.
