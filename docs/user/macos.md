@@ -51,6 +51,12 @@ program that drives sessions finds it with `ls --json --panes`, reads it with
   `sessions.on_close` says.
 - Settings and data live in the same folders as on Linux
   (`~/.config`, `~/.local/share`, `~/.local/state`, `~/.cache`).
+- Starting the app again while it runs (from a terminal or the Finder)
+  opens a window of the running app, and `layout save`, `layout apply` and
+  the other commands that need the running app reach it. macOS has no
+  runtime folder (`XDG_RUNTIME_DIR`), so the app's socket for this, like
+  the background session service's, is in a folder of its own under the
+  state folder (`~/.local/state`), as on a Linux system without one.
 
 ## Keys
 
@@ -108,7 +114,10 @@ program that drives sessions finds it with `ls --json --panes`, reads it with
   screen is still there. When the app restores without asking, its first
   window is the first window of last time.
 - With `restore.persist_scrollback`, an ordinary window that comes back
-  shows the text it had above the new prompt, as on Linux.
+  shows the text it had above the new prompt, as on Linux; while new
+  windows are kept running it comes back as a session, with that text
+  above the session's first prompt. The text is written at most once a
+  minute, so the last minute before a crash may be missing.
 - Layout files work as on Linux: `layout apply` and `layout save` reach the
   running app, and a window that opens in a project folder with a layout
   file offers it in a bar ([Layouts](layouts.md)). A layout file names a
@@ -158,8 +167,6 @@ Compared with the Linux app, the macOS window app does not have yet:
 
 - plugins that open, move or arrange windows (a plugin asking for that is
   told the app cannot do it yet);
-- the text a window had before it closed, shown again when it comes back:
-  this is written, but it did not work in the project's own macOS test run;
 - turning an ordinary window into a session (`promote`);
 - a login item that starts the background session service when you log in;
 - a signed and notarised app.
