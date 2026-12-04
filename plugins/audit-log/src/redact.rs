@@ -414,6 +414,11 @@ impl Redactor {
         self.rules.is_empty()
     }
 
+    /// The number of the first rule named `name`.
+    pub fn rule_index(&self, name: &str) -> Option<usize> {
+        self.rules.iter().position(|r| r.name == name)
+    }
+
     /// The name of rule `i` (as [`Found`] numbers them).
     pub fn rule_name(&self, i: usize) -> &str {
         self.rules.get(i).map_or("", |r| r.name.as_str())

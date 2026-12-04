@@ -25,9 +25,9 @@
 //!   ([`Prefetch`]); the take uses a worker's rows while the same file is
 //!   still at the name, and removes the file as before.
 //!
-//! The files exist on Linux only, and only in a build with the feature
-//! `kept-text` (the GTK shell turns it on): elsewhere [`AVAILABLE`] is
-//! `false` and every call returns at once.
+//! The files exist on Linux and macOS only, and only in a build with the
+//! feature `kept-text` (the GTK and macOS shells turn it on): elsewhere
+//! [`AVAILABLE`] is `false` and every call returns at once.
 
 use std::collections::{BTreeMap, VecDeque};
 use std::fmt;
@@ -41,7 +41,7 @@ use crabitty_vt_core::Terminal;
 use crate::layout::WindowId;
 use crate::window_registry::{Document, InstanceId, WindowKind, WindowRecord};
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 mod files;
 mod prefetch;
 
@@ -63,8 +63,9 @@ pub const QUIT_WAIT: Duration = Duration::from_secs(3);
 /// is kept this long (the record is written a moment after the file).
 pub const YOUNG: Duration = Duration::from_secs(120);
 
-/// Whether this build keeps text at all: Linux, with the codec.
-pub const AVAILABLE: bool = cfg!(target_os = "linux") && cfg!(any(feature = "kept-text", test));
+/// Whether this build keeps text at all: Linux or macOS, with the codec.
+pub const AVAILABLE: bool = cfg!(any(target_os = "linux", target_os = "macos"))
+    && cfg!(any(feature = "kept-text", all(test, target_os = "linux")));
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
@@ -464,7 +465,7 @@ impl KeptText {
         if !self.is_on() {
             return Vec::new();
         }
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
         {
             let now = crate::window_registry::now_ms();
             match claim {
@@ -475,7 +476,7 @@ impl KeptText {
                 prefetch::Claim::Nothing => Vec::new(),
             }
         }
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
         {
             let _ = (instance, state_dir, pane, claim);
             Vec::new()
@@ -486,14 +487,16 @@ impl KeptText {
     /// its panes: a file is there for it in the restore under way. Reads
     /// names only (no file is opened) and takes nothing. `false` while the
     /// setting is off, for a record of another kind and outside a restore.
-    /// A window with kept text stays an ordinary window when new windows
-    /// are kept running: its text cannot travel to a session.
+    /// A plain window's record and one of a window that was a session
+    /// only because new windows were kept running both have kept text.
     #[must_use]
     pub fn holds(&self, record: &WindowRecord) -> bool {
         if !self.is_on() {
             return false;
         }
-        let WindowKind::Plain { panes, .. } = &record.kind else {
+        let (WindowKind::Plain { panes, .. } | WindowKind::DefaultSession { panes, .. }) =
+            &record.kind
+        else {
             return false;
         };
         let (instance, state_dir) = {
@@ -503,13 +506,13 @@ impl KeptText {
                 _ => return false,
             }
         };
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
         {
             panes
                 .iter()
                 .any(|p| files::exists(&state_dir, instance, p.pane))
         }
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
         {
             let _ = (instance, state_dir, panes);
             false
@@ -607,7 +610,10 @@ fn sources(records: &[&Document]) -> Vec<(WindowRecord, Option<InstanceId>)> {
     let mut out: Vec<(WindowRecord, Option<InstanceId>)> = Vec::new();
     for doc in records {
         for w in &doc.windows {
-            if !matches!(w.kind, WindowKind::Plain { .. }) {
+            if !matches!(
+                w.kind,
+                WindowKind::Plain { .. } | WindowKind::DefaultSession { .. }
+            ) {
                 continue;
             }
             match out.iter_mut().find(|(r, _)| r == w) {
@@ -747,7 +753,7 @@ fn save_one(save: &Save) -> bool {
             t.engine_params(),
         )
     };
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     {
         files::save(
             &save.state_dir,
@@ -759,7 +765,7 @@ fn save_one(save: &Save) -> bool {
         )
         .is_ok()
     }
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     {
         let _ = (&save.state_dir, save.instance, save.pane, state, params);
         false
@@ -767,7 +773,7 @@ fn save_one(save: &Save) -> bool {
 }
 
 fn run_job(state_dir: &Path, job: Job, mine: Option<InstanceId>) {
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     {
         let _ = match job {
             Job::Sweep => files::sweep(state_dir, mine),
@@ -776,7 +782,7 @@ fn run_job(state_dir: &Path, job: Job, mine: Option<InstanceId>) {
             Job::Remove(id, pane) => files::remove_one(state_dir, id, pane),
         };
     }
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     {
         let _ = (state_dir, job, mine);
     }

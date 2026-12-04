@@ -676,14 +676,68 @@ esac
         assert!(crabitty_config::sharing::resolve_account("12 34").is_err());
         let system = Lookup::system();
         assert_eq!(system.passwd, Path::new("/etc/passwd"));
-        assert_eq!(
-            system.getent,
-            [Path::new("/usr/bin/getent"), Path::new("/bin/getent")]
-        );
+        // macOS has no `getent`; its `id` asks Directory Services.
+        if cfg!(target_os = "macos") {
+            assert_eq!(system.getent, [Path::new("/usr/bin/id")]);
+        } else {
+            assert_eq!(
+                system.getent,
+                [Path::new("/usr/bin/getent"), Path::new("/bin/getent")]
+            );
+        }
         assert_eq!(
             system.loginctl,
             [Path::new("/usr/bin/loginctl"), Path::new("/bin/loginctl")]
         );
         assert_eq!(system.deadline, Duration::from_secs(2));
     }
+}
+
+/// The `id` lookup (macOS's, which has no `getent` and keeps its ordinary
+/// accounts out of `/etc/passwd`), against the system's own `id`: no
+/// passwd file, so every answer comes from `id`.
+#[cfg(unix)]
+#[test]
+fn the_id_program_looks_names_up_where_there_is_no_getent() {
+    use std::path::PathBuf;
+    use std::time::Duration;
+
+    use crabitty_config::sharing::Lookup;
+
+    let id = PathBuf::from("/usr/bin/id");
+    if !id.is_file() {
+        eprintln!("skipped: no /usr/bin/id");
+        return;
+    }
+    let dir = TempDir::new("sharing-id");
+    let lookup = Lookup {
+        passwd: dir.join("no-passwd"),
+        getent: vec![dir.join("missing"), id],
+        loginctl: Vec::new(),
+        deadline: Duration::from_secs(20),
+    };
+    assert_eq!(lookup.resolve("root").unwrap(), Some(0));
+    assert_eq!(
+        lookup.resolve("no-such-account-of-this-test").unwrap(),
+        None
+    );
+    // macOS's `id` takes a number for the account too; the name comes back.
+    if cfg!(target_os = "macos") {
+        assert_eq!(lookup.name_of(0).as_deref(), Some("root"));
+        assert_eq!(lookup.name_of(u32::MAX - 7), None);
+    }
+    // This machine's lookup: on macOS through `id`.
+    let system = Lookup::system();
+    assert_eq!(
+        system
+            .getent
+            .first()
+            .and_then(|p| p.file_name())
+            .and_then(|n| n.to_str()),
+        Some(if cfg!(target_os = "macos") {
+            "id"
+        } else {
+            "getent"
+        })
+    );
 }

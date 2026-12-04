@@ -207,8 +207,49 @@ pub const SERVICE_NOT_SHOWN: &str = "The background session service's records ar
 /// The reason when the service did not answer in time.
 pub const SERVICE_NO_ANSWER: &str = "The background session service did not answer in time.";
 
-/// What an export from a session window adds.
-pub const EXPORT_NOT_SERVICE: &str = "The background session service's records are not in the file: a window cannot export them yet.";
+/// What an export from a session window adds when the background session
+/// service's records are in the file.
+pub const EXPORT_SERVICE: &str = "The background session service's records follow the window's own in the file, marked as the session service's.";
+
+/// The same, when the service's oldest records did not fit.
+pub const EXPORT_SERVICE_CUT: &str = "The background session service's records follow the window's own in the file, marked as the session service's; its oldest records did not fit in 64 MiB and were left out.";
+
+/// What an export from a session window adds when the service's records
+/// could not be read (the reason follows).
+pub const EXPORT_NOT_SERVICE: &str =
+    "The background session service's records are not in the file.";
+
+/// What an export with output from a session window adds: the service's
+/// stored output stays with the service.
+pub const EXPORT_NO_SERVICE_OUTPUT: &str =
+    "The stored output of the session service's commands is not in the file.";
+
+/// The reason when the service is too old to export its records.
+pub const EXPORT_SERVICE_TOO_OLD: &str =
+    "The background session service is older than this window and cannot export its records.";
+
+/// An export from a session window while the background session service's
+/// part is read, a page at a time ([`crate::export`]).
+#[derive(Debug)]
+struct ServiceExport {
+    what: Pending,
+    /// The chosen file.
+    handle: u64,
+    /// The window's own part, read already.
+    own: Vec<u8>,
+    /// What the notice says of the window's own part.
+    note: String,
+    /// The service's chain.
+    chain: String,
+    /// The service's part read so far.
+    bytes: Vec<u8>,
+    /// Where its next page starts.
+    cursor: Option<String>,
+    /// Older segments were left out.
+    cut: bool,
+    /// The last page's arrival (or the start).
+    since: Instant,
+}
 
 /// The least time between two tries of the keyring while signing is
 /// unavailable.
@@ -878,11 +919,18 @@ pub struct Service {
     out_reader: std::sync::Arc<crate::outread::OutReader>,
     /// The history tab's state.
     history: crate::history::History,
+    /// When the background session service will have written the record
+    /// of a session pane's command that just ended (its output waits for
+    /// the next command line, at most [`recorder::HOLD_MS`]): the open
+    /// history tab asks the service again then.
+    service_refresh_at: Option<Instant>,
     /// The window's side of the `record` channel: session panes the
     /// service's instance records at this window's request.
     asker: crate::winrec::Asker,
     /// The service's side of the `record` channel.
     rec_server: crate::winrec::Server,
+    /// An export waiting for the background session service's part.
+    service_export: Option<ServiceExport>,
 }
 
 /// The recorder as the `record` channel's server sees it.
@@ -978,8 +1026,10 @@ impl Service {
             audit: None,
             out_reader: std::sync::Arc::new(crate::outread::OutReader::new(data.clone())),
             history: crate::history::History::default(),
+            service_refresh_at: None,
             asker: crate::winrec::Asker::default(),
             rec_server: crate::winrec::Server::default(),
+            service_export: None,
         }
     }
 
@@ -1213,6 +1263,11 @@ impl Service {
     /// The recorder, once activated.
     pub fn recorder(&self) -> Option<&Recorder> {
         self.rec.as_ref()
+    }
+
+    /// The recorder, to change (tests: write the records held now).
+    pub fn recorder_mut(&mut self) -> Option<&mut Recorder> {
+        self.rec.as_mut()
     }
 
     fn log_line<H: Host>(host: &mut H, level: u8, msg: &str) {
@@ -1644,6 +1699,7 @@ impl Service {
         if let Some(rec) = &mut self.rec {
             let _ = rec.end(&self.api, true);
         }
+        self.held_written(host);
         self.save_anchor(host);
         self.rec = None;
         self.lock = None;
@@ -1656,6 +1712,7 @@ impl Service {
         if let Some(rec) = &mut self.rec {
             let _ = rec.end(&self.api, false);
         }
+        self.held_written(host);
         self.save_anchor(host);
         self.rec = None;
         self.lock = None;
@@ -1744,6 +1801,33 @@ impl Service {
             }
         }
         false
+    }
+
+    /// GUI only: asks the background session service which of this window
+    /// process's session panes it records, however they were switched on,
+    /// so that the status item counts them (at most every few seconds; see
+    /// [`crate::winrec::Asker::poll`]).
+    fn poll_service_recordings<H: Host>(&mut self, host: &mut H) {
+        if !self.in_gui(host) {
+            return;
+        }
+        let panes: Vec<u64> = self
+            .session_panes
+            .iter()
+            .filter(|(_, s)| **s)
+            .map(|(p, _)| *p)
+            .take(crate::winrec::MAX_ASK)
+            .collect();
+        let places: Vec<(u64, crabitty_plugin_rpc::place::ServicePane)> = panes
+            .into_iter()
+            .filter_map(|p| match crate::winrec::place_of(host, p) {
+                crate::winrec::Where::Session(s) => Some((p, s)),
+                _ => None,
+            })
+            .collect();
+        if self.asker.poll(host, &places) {
+            self.status(host);
+        }
     }
 
     /// Reads the page on top of [`Self::pages`]: its rows, newest first,
@@ -2487,9 +2571,36 @@ impl Service {
                 ),
             },
         };
+        // In a session window the list shows the service's records too:
+        // the file holds them after the window's own, read from the
+        // service a page at a time before the file is written.
+        if what != Pending::PublicKey && !data.is_empty() && self.with_service(host) {
+            if let Some(a) = &mut self.audit {
+                a.api().forget(crate::remote::SERVICE);
+            }
+            self.service_export = Some(ServiceExport {
+                what,
+                handle,
+                own: data,
+                note: note.to_owned(),
+                chain: String::new(),
+                bytes: Vec::new(),
+                cursor: None,
+                cut: false,
+                since: Instant::now(),
+            });
+            self.export_news(host);
+            return;
+        }
+        self.write_and_say(host, handle, &data, note);
+    }
+
+    /// Writes `data` to the chosen file and says `note`, or why it could
+    /// not be written.
+    fn write_and_say<H: Host>(&mut self, host: &mut H, handle: u64, data: &[u8], note: &str) {
         if !data.is_empty() {
             if let Err(e) =
-                call_result::<(), H>(host, "files.write", &wit::files_write(handle, &data))
+                call_result::<(), H>(host, "files.write", &wit::files_write(handle, data))
             {
                 let _ = host.call(
                     "ui.notify",
@@ -2502,14 +2613,82 @@ impl Service {
             }
             self.save_anchor(host);
         }
-        // In a session window the list shows the service's records too;
-        // the file holds this window's log only.
-        let note = if what != Pending::PublicKey && self.with_service(host) {
-            format!("{note} {EXPORT_NOT_SERVICE}")
-        } else {
-            note.to_owned()
+        let _ = host.call("ui.notify", &wit::notify("Audit log", note));
+    }
+
+    /// An export waiting for the background session service's part asks
+    /// for its next page, takes what arrived, and writes the file once the
+    /// last page is in, the part fills the export's size, or the service
+    /// cannot be read (it took too long, it is older, it is not running).
+    fn export_news<H: Host>(&mut self, host: &mut H) {
+        use crate::remote::Got;
+        let wait = self.service_wait;
+        loop {
+            let Some(cursor) = self.service_export.as_ref().map(|j| j.cursor.clone()) else {
+                return;
+            };
+            let got = self.audit().with_api(host, |api, h| {
+                api.export_part(h, crate::remote::SERVICE, cursor.as_deref())
+            });
+            let Some(job) = self.service_export.as_mut() else {
+                return;
+            };
+            match got {
+                Got::Loading if job.since.elapsed() < wait => return,
+                Got::Loading => {
+                    return self.finish_export(host, Some(SERVICE_NO_ANSWER.to_owned()));
+                }
+                Got::Ready(Err(why)) if why == crate::remote::SERVICE_TOO_OLD => {
+                    return self.finish_export(host, Some(EXPORT_SERVICE_TOO_OLD.to_owned()));
+                }
+                Got::Ready(Err(why)) => return self.finish_export(host, Some(why)),
+                Got::Ready(Ok(p)) => {
+                    let size = job.own.len() + job.bytes.len() + p.bytes.len() + 512;
+                    if size > MAX_EXPORT {
+                        job.cut = true;
+                        return self.finish_export(host, None);
+                    }
+                    job.chain = p.chain;
+                    job.bytes.extend_from_slice(&p.bytes);
+                    job.cut |= p.cut;
+                    job.since = Instant::now();
+                    match p.next {
+                        Some(n) => job.cursor = Some(n),
+                        None => return self.finish_export(host, None),
+                    }
+                }
+            }
+        }
+    }
+
+    /// Writes an export with the service's part read so far (`failed`:
+    /// none, and why), and says what the file holds.
+    fn finish_export<H: Host>(&mut self, host: &mut H, failed: Option<String>) {
+        let Some(job) = self.service_export.take() else {
+            return;
         };
-        let _ = host.call("ui.notify", &wit::notify("Audit log", &note));
+        if let Some(a) = &mut self.audit {
+            a.api().forget(crate::remote::SERVICE);
+        }
+        let mut data = job.own;
+        let service = match failed {
+            None => {
+                data.extend_from_slice(crate::export::part_header(&job.chain, job.cut).as_bytes());
+                data.push(b'\n');
+                data.extend_from_slice(&job.bytes);
+                if job.cut {
+                    EXPORT_SERVICE_CUT.to_owned()
+                } else {
+                    EXPORT_SERVICE.to_owned()
+                }
+            }
+            Some(why) => format!("{EXPORT_NOT_SERVICE} {}", record::clip(&why, 300)),
+        };
+        let mut note = format!("{} {service}", job.note);
+        if job.what == Pending::ExportOutput {
+            note = format!("{note} {EXPORT_NO_SERVICE_OUTPUT}");
+        }
+        self.write_and_say(host, job.handle, &data, &note);
     }
 
     // ---------------------------------------------------- the history tab
@@ -2595,6 +2774,9 @@ impl Service {
     /// Shows again what waits for the background session service when an
     /// answer came (`changed`) or it waited too long.
     fn panel_news<H: Host>(&mut self, host: &mut H, changed: bool) {
+        if self.service_export.is_some() {
+            self.export_news(host);
+        }
         let wait = self.service_wait;
         let due = |since: Option<Instant>| since.is_some_and(|t| changed || t.elapsed() >= wait);
         if self.list_open && due(self.list_wait) {
@@ -2623,6 +2805,31 @@ impl Service {
         for p in panes {
             Self::invalidate(host, Some(history::pane_id(crate::remote::LOCAL, &run, *p)));
         }
+    }
+
+    /// The panes whose held records the recorder wrote since last asked
+    /// (at a next command, two seconds on, the pane's close, the limit of
+    /// held records, the end): an open history tab asks them again, so a
+    /// command that ended no longer reads as running.
+    fn held_written<H: Host>(&mut self, host: &mut H) {
+        let panes = self
+            .rec
+            .as_mut()
+            .map(Recorder::take_released)
+            .unwrap_or_default();
+        self.history_grew(host, &panes);
+    }
+
+    /// The background session service's log grew (or will have, once its
+    /// held record is written): an open history tab asks it again.
+    fn service_grew<H: Host>(&mut self, host: &mut H) {
+        if !self.history.open {
+            return;
+        }
+        if let Some(a) = &mut self.audit {
+            a.api().forget(crate::remote::SERVICE);
+        }
+        Self::invalidate(host, None);
     }
 
     /// Opens the history tab at `start` (the focused window); where tabs
@@ -2959,6 +3166,8 @@ impl Service {
         }
         let mut keep = Vec::with_capacity(batch.len());
         let mut grew = std::collections::BTreeSet::new();
+        let mut service_began = false;
+        let mut service_ended = false;
         for e in batch {
             let pane = recorder::capture_pane(&e);
             let session = if matches!(e, crabitty_plugin_rpc::capture::CaptureEvent::Begin(_)) {
@@ -2966,7 +3175,16 @@ impl Service {
             } else {
                 self.session_pane(host, pane)
             };
-            if !session {
+            if session {
+                // The service logs it: a command that starts there has
+                // its previous one written at once; one that ends is
+                // written within the hold.
+                match e {
+                    crabitty_plugin_rpc::capture::CaptureEvent::Begin(_) => service_began = true,
+                    crabitty_plugin_rpc::capture::CaptureEvent::End(_) => service_ended = true,
+                    _ => {}
+                }
+            } else {
                 if matches!(
                     e,
                     crabitty_plugin_rpc::capture::CaptureEvent::Begin(_)
@@ -2977,11 +3195,43 @@ impl Service {
                 keep.push(e);
             }
         }
+        if service_began {
+            self.service_grew(host);
+        }
+        if service_ended && self.history.open {
+            let wait = Duration::from_millis(recorder::HOLD_MS + 500);
+            self.service_refresh_at = Some(Instant::now() + wait);
+            let ms = u32::try_from(wait.as_millis()).unwrap_or(u32::MAX);
+            if let Err(e) =
+                call_result::<u64, H>(host, "timers.start", &wit::timer_start(ms, false))
+            {
+                Self::log_line(
+                    host,
+                    2,
+                    &format!("no timer for the service's history ({e})"),
+                );
+            }
+        }
+        let mut status_changed = false;
+        let mut held = false;
         if let Some(rec) = &mut self.rec {
             let failed = rec.output_status().failed;
             let out = rec.on_capture(&keep);
-            if out.status_changed || rec.output_status().failed != failed {
-                self.status(host);
+            status_changed = out.status_changed || rec.output_status().failed != failed;
+            held = out.held;
+            grew.extend(rec.take_released());
+        }
+        if status_changed {
+            self.status(host);
+        }
+        if held {
+            // The held record is written when the pane's next command
+            // starts, or at this timer.
+            let ms = u32::try_from(recorder::HOLD_MS + 100).unwrap_or(u32::MAX);
+            if let Err(e) =
+                call_result::<u64, H>(host, "timers.start", &wit::timer_start(ms, false))
+            {
+                Self::log_line(host, 2, &format!("no timer for a held record ({e})"));
             }
         }
         self.history_grew(host, &grew);
@@ -3070,7 +3320,7 @@ impl Service {
                     } else {
                         batch
                     };
-                    let grew: std::collections::BTreeSet<u64> = batch
+                    let mut grew: std::collections::BTreeSet<u64> = batch
                         .iter()
                         .filter_map(|e| match e {
                             Event::CommandFinished(c) => Some(c.pane),
@@ -3104,6 +3354,9 @@ impl Service {
                     }
                     self.sync_recording(host);
                     self.rec_server.sync(host, &RecOf(&mut self.rec));
+                    if let Some(rec) = &mut self.rec {
+                        grew.extend(rec.take_released());
+                    }
                     self.history_grew(host, &grew);
                     nothing()
                 }
@@ -3180,6 +3433,14 @@ impl Service {
                 if let Some(rec) = &mut self.rec {
                     let _ = rec.tick();
                 }
+                self.held_written(host);
+                if self
+                    .service_refresh_at
+                    .is_some_and(|at| Instant::now() >= at)
+                {
+                    self.service_refresh_at = None;
+                    self.service_grew(host);
+                }
                 self.retry_signing(host);
                 self.retry_output_key(host);
                 self.trim_secondaries(SystemClock::default().now_ms());
@@ -3188,6 +3449,7 @@ impl Service {
                 }
                 self.save_anchor(host);
                 self.panel_news(host, false);
+                self.poll_service_recordings(host);
                 nothing()
             }
             "guest.on-ui" => match UiEvent::from_bytes(args) {

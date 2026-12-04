@@ -636,6 +636,31 @@ fn bash_keeps_the_users_prompt_command() {
     assert_eq!(s.marks.last().map(|m| m.0), Some(PromptKind::CommandStart));
 }
 
+/// A DEBUG trap of the user's own stays theirs: bash before 4.4 writes the
+/// output mark from a DEBUG trap, but never in place of one that is set.
+/// (On bash 4.4 and later the mark comes from PS0 and no trap is set.)
+#[test]
+fn bash_keeps_the_users_debug_trap() {
+    let bash = require!("bash");
+    let scratch = Scratch::new("bash-trap");
+    scratch.write(".bashrc", "trap 'MYTRAP=hit' DEBUG\n");
+    let mut s = Session::start(
+        &scratch,
+        Spec {
+            program: &bash,
+            args: &[],
+            login: false,
+            integration: true,
+            env: &[],
+        },
+    );
+    s.wait_prompt();
+    s.run("unset MYTRAP; echo X${MYTRAP}Y");
+    assert!(s.output_contains("XhitY"), "the user's trap still runs");
+    s.run("trap -p DEBUG");
+    assert!(s.output_contains("MYTRAP=hit"), "and is the one set");
+}
+
 #[test]
 fn bash_without_integration_injects_nothing() {
     let bash = require!("bash");

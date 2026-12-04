@@ -170,6 +170,8 @@ struct SharedState {
 struct Folders {
     /// The folder of each pane the answer named one for.
     by_pane: BTreeMap<PaneId, String>,
+    /// The process id of each pane's program the answer named.
+    pids: BTreeMap<PaneId, u32>,
     /// When the last request was sent.
     asked_at: Option<Instant>,
     /// A request was sent and not answered.
@@ -187,6 +189,9 @@ struct Shared {
     max_channels: usize,
     folders: Mutex<Folders>,
     folders_answered: Condvar,
+    /// The command line each pane was started with, when the window that
+    /// made the session asked for one ([`AttachedSession::set_started`]).
+    started: Mutex<BTreeMap<PaneId, Vec<String>>>,
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -232,6 +237,21 @@ impl Shared {
     /// is unanswered, then waits for the answer at most [`FOLDERS_WAIT`];
     /// the other panes of the same write read that answer.
     fn folder_of(&self, pane: PaneId) -> Option<std::path::PathBuf> {
+        self.facts_now()
+            .by_pane
+            .get(&pane)
+            .map(std::path::PathBuf::from)
+    }
+
+    /// The process id of `pane`'s program as the service last told it,
+    /// asked as [`Shared::folder_of`] asks (the same request answers both).
+    fn pid_of(&self, pane: PaneId) -> Option<u32> {
+        self.facts_now().pids.get(&pane).copied()
+    }
+
+    /// The service's facts of the session's panes, asked again when due
+    /// (see [`Shared::folder_of`]).
+    fn facts_now(&self) -> MutexGuard<'_, Folders> {
         let now = Instant::now();
         let ask = {
             let mut f = lock(&self.folders);
@@ -254,16 +274,17 @@ impl Shared {
             .folders_answered
             .wait_timeout_while(f, FOLDERS_WAIT, |f| f.waiting)
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        f.by_pane.get(&pane).map(std::path::PathBuf::from)
+        f
     }
 
     /// The service answered (`Some`: the folders of the session's panes),
     /// or no answer will come (`None`: what was known stays).
-    fn folders_done(&self, answer: Option<BTreeMap<PaneId, String>>) {
+    fn folders_done(&self, answer: Option<(BTreeMap<PaneId, String>, BTreeMap<PaneId, u32>)>) {
         let mut f = lock(&self.folders);
         f.waiting = false;
-        if let Some(by_pane) = answer {
+        if let Some((by_pane, pids)) = answer {
             f.by_pane = by_pane;
+            f.pids = pids;
         }
         drop(f);
         self.folders_answered.notify_all();
@@ -486,6 +507,7 @@ impl AttachedSession {
             max_channels: limits.channels,
             folders: Mutex::new(Folders::default()),
             folders_answered: Condvar::new(),
+            started: Mutex::new(BTreeMap::new()),
         });
         let ids = Arc::new(Mutex::new(IdMap::default()));
         let mut link = Link {
@@ -568,6 +590,15 @@ impl AttachedSession {
             shared: self.shared.clone(),
             pane: w,
         })
+    }
+
+    /// The command lines the session's panes were started with, by the
+    /// service's pane id, as the window that made the session asked for
+    /// them (a layout file's `run`): what a layout saved from the window
+    /// writes for them, as an ordinary window writes what it started a
+    /// pane with. Replaces what was set before.
+    pub fn set_started(&self, started: Vec<(PaneId, Vec<String>)>) {
+        *lock(&self.shared.started) = started.into_iter().collect();
     }
 
     /// The wire id of a pane of this process (`None`: not this session's).
@@ -778,6 +809,33 @@ impl SessionLink for AttachedSession {
             let wire = lock(&ids).wire_pane_of(pane)?;
             shared.folder_of(wire)
         })
+    }
+
+    /// The process id of `pane`'s program, read from this machine's own
+    /// service as the folders are (never another computer's, where the
+    /// number means nothing here, and never another account's).
+    fn pid_probe(&self, pane: CorePaneId) -> crabitty_core::session::PidProbe {
+        {
+            let st = lock(&self.shared.st);
+            if !st.local || st.guest_of.is_some() {
+                return crabitty_core::session::PidProbe::none();
+            }
+        }
+        let shared: Weak<Shared> = Arc::downgrade(&self.shared);
+        let ids = Arc::downgrade(&self.ids);
+        crabitty_core::session::PidProbe::new(move || {
+            let shared = shared.upgrade()?;
+            let ids = ids.upgrade()?;
+            let wire = lock(&ids).wire_pane_of(pane)?;
+            shared.pid_of(wire)
+        })
+    }
+
+    /// The command line `pane` was started with, as the window that made
+    /// the session asked for it ([`AttachedSession::set_started`]).
+    fn started_with(&self, pane: CorePaneId) -> Option<Vec<String>> {
+        let wire = lock(&self.ids).wire_pane_of(pane)?;
+        lock(&self.shared.started).get(&wire).cloned()
     }
 
     /// The session's and its panes' ids in the service, read at each
@@ -1325,16 +1383,23 @@ impl Link {
                     if let Some(i) = self.asks.iter().position(|a| *a == Ask::Folders) {
                         self.asks.remove(i);
                     }
-                    let by_pane = sessions
+                    let panes: Vec<_> = sessions
                         .into_iter()
                         .filter(|s| s.info.id == self.session)
                         .flat_map(|s| {
                             let parked = s.parked;
                             s.tabs.into_iter().flat_map(|t| t.panes).chain(parked)
                         })
+                        .collect();
+                    let pids = panes
+                        .iter()
+                        .filter_map(|p| Some((p.pane.pane, p.pid?)))
+                        .collect();
+                    let by_pane = panes
+                        .into_iter()
                         .filter_map(|p| Some((p.pane.pane, p.pane.cwd?)))
                         .collect();
-                    self.shared.folders_done(Some(by_pane));
+                    self.shared.folders_done(Some((by_pane, pids)));
                 }
                 // A list answers the oldest of the window's lists and the
                 // link's own request for its session's stamp (the daemon

@@ -15,6 +15,7 @@
 //! - [`frames`]: stored output frames and their bounded reader.
 //! - [`outstore`]: output files, the spool, output retention.
 //! - [`okey`]: the output key (keychain) and per-frame sealing.
+//! - [`pieces`]: pieces of recognised values, hidden nearby.
 //! - [`cast`]: asciicast v2 session recordings.
 //! - [`keys`]: the signing key behind a small trait (keychain or memory).
 //! - [`wit`]: the WIT types this plugin exchanges over the service RPC.
@@ -41,6 +42,7 @@ pub mod cast;
 pub mod chain;
 pub mod clock;
 pub mod describe;
+pub mod export;
 pub mod folder;
 pub mod frames;
 #[doc(hidden)]
@@ -53,6 +55,7 @@ pub mod okey;
 pub mod outread;
 pub mod outstore;
 pub mod pager;
+pub mod pieces;
 pub mod proto;
 pub mod query;
 pub mod reader;

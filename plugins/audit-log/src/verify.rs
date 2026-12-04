@@ -1364,14 +1364,41 @@ pub fn verify_path(path: &Path, opts: &Options) -> io::Result<FolderReport> {
         Ok(single(&name, verify_store(&store, opts)?))
     } else {
         let data = std::fs::read(path)?;
-        if data.starts_with(EXPORT_2) {
-            return Ok(verify_export_with_output(&data, opts));
-        }
-        Ok(single(
-            "export",
-            verify_segments(&[("export".into(), data)], Mode::Export, opts),
-        ))
+        Ok(verify_export_file(&data, opts))
     }
+}
+
+/// Verifies an export file: the window's own part (a plain export or one
+/// with output) with `opts`, then each part of another log it holds
+/// (`crate::export::split_parts`: the background session service's records
+/// of a session window's export) as an export of that log's chain, against
+/// the key its own records carry.
+pub fn verify_export_file(data: &[u8], opts: &Options) -> FolderReport {
+    let (own, parts) = crate::export::split_parts(data);
+    let mut report = if own.starts_with(EXPORT_2) {
+        verify_export_with_output(own, opts)
+    } else {
+        FolderReport {
+            chains: vec![ChainReport {
+                name: "export".into(),
+                report: verify_segments(&[("export".into(), own.to_vec())], Mode::Export, opts),
+            }],
+            links: Vec::new(),
+            frames: None,
+        }
+    };
+    let theirs = Options {
+        expected_key: None,
+        anchor: None,
+        require_signed: opts.require_signed,
+    };
+    for (name, bytes) in parts {
+        report.chains.push(ChainReport {
+            name: name.clone(),
+            report: verify_segments(&[(name, bytes.to_vec())], Mode::Export, &theirs),
+        });
+    }
+    report
 }
 
 /// How an export with output starts.

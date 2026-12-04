@@ -8,7 +8,8 @@
 #
 #   OSC 133 ; A   prompt start        (in PS1)
 #   OSC 133 ; B   command input start (end of PS1)
-#   OSC 133 ; C   command output start (PS0, bash 4.4 and later)
+#   OSC 133 ; C   command output start (PS0 in bash 4.4 and later; before
+#                 that a DEBUG trap, when no other DEBUG trap is set)
 #   OSC 133 ; D ; status   command end (PROMPT_COMMAND, before the next prompt)
 #   OSC 7 ; file://host/path   the working directory (PROMPT_COMMAND)
 #   OSC 6133 ; jobs ; token ; entries   the job table (PROMPT_COMMAND;
@@ -57,12 +58,20 @@ fi
 
 # ---------------------------------------------------------------- marks
 
-# Interactive shells only, once, and only bash 4.4 or later (PS0 and the
-# `@a` attribute expansion).
+# Interactive shells only, once, and bash 3.2 or later (macOS ships 3.2;
+# `+=` and `printf -v` came in 3.1). Bash 4.4 and later write the output
+# mark from PS0; older ones from a DEBUG trap.
 if [[ $- == *i* && -z "${__@NAME@_installed-}" ]] &&
-    (( BASH_VERSINFO[0] > 4 || (BASH_VERSINFO[0] == 4 && BASH_VERSINFO[1] >= 4) )); then
+    (( BASH_VERSINFO[0] > 3 || (BASH_VERSINFO[0] == 3 && BASH_VERSINFO[1] >= 2) )); then
     __@NAME@_installed=1
     __@NAME@_prompted=
+    __@NAME@_ps0=
+    if (( BASH_VERSINFO[0] > 4 || (BASH_VERSINFO[0] == 4 && BASH_VERSINFO[1] >= 4) )); then
+        __@NAME@_ps0=1
+    fi
+    # Set while the shell waits at a prompt; the DEBUG trap clears it at
+    # the first command that runs after it.
+    __@NAME@_waiting=
 
     # OSC 7 with the path percent-encoded (RFC 3986 section 2.1; RFC 8089):
     # unreserved characters and '/' stay, every other byte is %XX.
@@ -134,6 +143,7 @@ if [[ $- == *i* && -z "${__@NAME@_installed-}" ]] &&
     # directory and the job table, and hands the status on unchanged.
     __@NAME@_precmd() {
         builtin local status=$?
+        __@NAME@_waiting=
         if [[ -n "$__@NAME@_prompted" ]]; then
             builtin printf '\e]133;D;%s\a' "$status"
         fi
@@ -151,13 +161,37 @@ if [[ $- == *i* && -z "${__@NAME@_installed-}" ]] &&
         if [[ "$PS1" != *'\e]133;A\a'* ]]; then
             PS1='\[\e]133;A\a\]'"$PS1"'\[\e]133;B\a\]'
         fi
-        if [[ "${PS0-}" != *'\e]133;C\a'* ]]; then
+        if [[ -n "$__@NAME@_ps0" && "${PS0-}" != *'\e]133;C\a'* ]]; then
             PS0="${PS0-}"'\e]133;C\a'
         fi
+        __@NAME@_waiting=1
         return "$status"
     }
 
-    if [[ "${PROMPT_COMMAND@a}" == *a* ]]; then
+    # Bash before 4.4 has no PS0: the DEBUG trap runs before every simple
+    # command, and the first one after a prompt (not one of PROMPT_COMMAND
+    # and not a completion's) writes the output mark. Bash keeps `$?`
+    # across the trap. Only when no DEBUG trap is set already: a user's own
+    # trap (bash-preexec and the like) is never replaced, and then there is
+    # no output mark.
+    __@NAME@_debug() {
+        [[ -n "$__@NAME@_waiting" && -z "${COMP_LINE-}" ]] || return 0
+        case "$BASH_COMMAND" in
+            __@NAME@_precmd* | __@NAME@_prompt*) return 0 ;;
+        esac
+        __@NAME@_waiting=
+        builtin printf '\e]133;C\a'
+    }
+    # A DEBUG trap set already is seen by `trap -p` (in a command
+    # substitution bash prints the shell's own traps), and bash-preexec's
+    # by its mark, whichever this bash shows.
+    if [[ -z "$__@NAME@_ps0" && -z "$(builtin trap -p DEBUG)" && -z "${__bp_imported-}" ]]; then
+        builtin trap '__@NAME@_debug' DEBUG
+    fi
+
+    # The array form of PROMPT_COMMAND (bash 5.1+) is told by `declare -p`,
+    # which every bash has (the `@a` expansion came in 4.4).
+    if [[ "$(builtin declare -p PROMPT_COMMAND 2>/dev/null)" == "declare -a"* ]]; then
         PROMPT_COMMAND=(__@NAME@_precmd "${PROMPT_COMMAND[@]}" __@NAME@_prompt)
     else
         # A string here: the branch above handles the array form (bash 5.1+).

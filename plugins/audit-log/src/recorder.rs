@@ -357,6 +357,25 @@ pub struct Outcome {
     pub settings_changed: bool,
     /// The status segment should be redrawn.
     pub status_changed: bool,
+    /// A command's record is held ([`HOLD_MS`]): ask for a timer.
+    pub held: bool,
+}
+
+/// How long a command's stored output waits at its end for the next
+/// command line of its pane, whose recognised values are then hidden in
+/// it too (keys typed ahead are echoed into the running command's output
+/// in pieces), in milliseconds.
+pub const HOLD_MS: u64 = 2_000;
+/// Commands held at once (the oldest is written first).
+pub const MAX_HELD: usize = 16;
+
+/// A command whose record waits for the next command line of its pane.
+struct Held {
+    run: Running,
+    end: body2::End,
+    total: Option<u64>,
+    matched: bool,
+    at: u64,
 }
 
 /// The recorder.
@@ -381,6 +400,9 @@ pub struct Recorder {
     cmds: BTreeMap<u64, u64>,
     /// Commands started and not ended (capture events), by capture id.
     running: BTreeMap<u64, Running>,
+    held: Vec<Held>,
+    /// Panes whose held records were written since [`Self::take_released`].
+    released: std::collections::BTreeSet<u64>,
     /// Stored output, when attached.
     output: Option<Output>,
     /// Counters.
@@ -442,6 +464,8 @@ impl Recorder {
             who: identity(&crate::runinfo::local(), &crate::folder::Instance::Primary),
             cmds: BTreeMap::new(),
             running: BTreeMap::new(),
+            held: Vec::new(),
+            released: std::collections::BTreeSet::new(),
             output: None,
             stats: Stats::default(),
         };
@@ -779,6 +803,71 @@ impl Recorder {
     /// `total`: the bytes the host says it wrote; `matched`: its `begin`
     /// was seen.
     fn write_end(&mut self, run: Running, end: body2::End, total: Option<u64>, matched: bool) {
+        self.write_end_with(run, end, total, matched, None);
+    }
+
+    /// Writes the commands held for `pane` (all with `None`), hiding the
+    /// pieces of the values recognised in `next`, the pane's next command
+    /// line.
+    fn release_held(&mut self, pane: Option<u64>, next: Option<&str>) {
+        if self.held.is_empty() {
+            return;
+        }
+        let mut known = crate::pieces::Known::new();
+        if let Some(n) = next {
+            for (v, rule) in crate::pieces::values_in(&self.redactor, &clip(n, MAX_COMMAND)) {
+                known.add(&v, &rule, u64::MAX);
+            }
+        }
+        let (go, stay): (Vec<Held>, Vec<Held>) = std::mem::take(&mut self.held)
+            .into_iter()
+            .partition(|h| pane.is_none_or(|p| h.run.begin.pane == p));
+        self.held = stay;
+        for h in go {
+            self.released.insert(h.run.begin.pane);
+            self.write_end_with(h.run, h.end, h.total, h.matched, Some(&known));
+        }
+    }
+
+    /// Writes the commands held [`HOLD_MS`] or longer.
+    pub fn release_due(&mut self) {
+        let now = self.clock.now_ms();
+        while self
+            .held
+            .first()
+            .is_some_and(|h| now.saturating_sub(h.at) >= HOLD_MS)
+        {
+            let h = self.held.remove(0);
+            self.released.insert(h.run.begin.pane);
+            self.write_end_with(h.run, h.end, h.total, h.matched, None);
+        }
+    }
+
+    /// The panes whose held records were written since the last call (an
+    /// open history tab asks them again: the command no longer runs).
+    pub fn take_released(&mut self) -> std::collections::BTreeSet<u64> {
+        std::mem::take(&mut self.released)
+    }
+
+    /// Writes every record held now, without waiting for a next command
+    /// line (as at the end).
+    pub fn write_held(&mut self) {
+        self.release_held(None, None);
+    }
+
+    /// Whether a command's record is held.
+    pub fn holding(&self) -> bool {
+        !self.held.is_empty()
+    }
+
+    fn write_end_with(
+        &mut self,
+        run: Running,
+        end: body2::End,
+        total: Option<u64>,
+        matched: bool,
+        known: Option<&crate::pieces::Known>,
+    ) {
         let mut end = end;
         if end.duration_ms.is_none() && run.begin.started > 0 {
             end.duration_ms = Some(end.finished.saturating_sub(run.begin.started));
@@ -789,7 +878,7 @@ impl Recorder {
         }
         if self.v2() {
             let exit = end.exit.and_then(|e| i32::try_from(e).ok());
-            let (o, written) = self.close_output(run.cap, total, exit, matched);
+            let (o, written) = self.close_output(run.cap, total, exit, matched, known);
             let b = body2::command(&run.begin, &end, &o);
             self.put_naming(&b, written);
         } else {
@@ -844,11 +933,15 @@ impl Recorder {
     pub fn on_capture(&mut self, batch: &[crabitty_plugin_rpc::capture::CaptureEvent]) -> Outcome {
         use crabitty_plugin_rpc::capture::{CaptureEvent as C, EndState};
         let mut out = Outcome::default();
+        self.release_due();
         let limit = self.cap_limit();
         for e in batch {
             self.stats.events += 1;
             match e {
                 C::Begin(b) => {
+                    // The pane's previous command first, with the pieces
+                    // of what this line's rules recognise hidden.
+                    self.release_held(Some(b.pane), b.command.as_deref());
                     let (command, cwd, redacted) =
                         self.redacted(b.command.as_deref(), b.cwd.as_deref());
                     let meta = self.panes.get(&b.pane).cloned().unwrap_or_default();
@@ -974,7 +1067,25 @@ impl Recorder {
                             .take(MAX_TYPED_BY)
                             .collect(),
                     };
-                    self.write_end(run, end, Some(x.total_bytes), matched);
+                    if self.v2() && run.cap.is_some() {
+                        // Held for the pane's next command line.
+                        if self.held.len() >= MAX_HELD {
+                            let h = self.held.remove(0);
+                            self.released.insert(h.run.begin.pane);
+                            self.write_end_with(h.run, h.end, h.total, h.matched, None);
+                        }
+                        let at = self.clock.now_ms();
+                        self.held.push(Held {
+                            run,
+                            end,
+                            total: Some(x.total_bytes),
+                            matched,
+                            at,
+                        });
+                        out.held = true;
+                    } else {
+                        self.write_end(run, end, Some(x.total_bytes), matched);
+                    }
                     out.status_changed |= self.output.as_ref().is_some_and(|o| o.failed);
                 }
                 C::Data(x) => {
@@ -1088,7 +1199,7 @@ impl Recorder {
             return;
         };
         let to = finished.unwrap_or_else(|| self.clock.now_ms());
-        let (o, written) = self.close_output(Some(sl.cap), total, None, true);
+        let (o, written) = self.close_output(Some(sl.cap), total, None, true, None);
         let b = body2::output(&sl.run, sl.pane, sl.from, to.max(sl.from), &o);
         self.put_naming(&b, written);
     }
@@ -1148,6 +1259,7 @@ impl Recorder {
         total: Option<u64>,
         exit: Option<i32>,
         matched: bool,
+        known: Option<&crate::pieces::Known>,
     ) -> (body2::OutRef, Option<outstore::Written>) {
         let limit = self.cap_limit();
         let active = self.output_on();
@@ -1176,6 +1288,28 @@ impl Recorder {
             Vec::new()
         };
         events.extend_from_slice(&cap.pending);
+        // Pieces of the values recognised in the next command line (keys
+        // typed ahead, echoed into this output in pieces).
+        let mut fired = cap.sr.fired_list();
+        if let Some(k) = known.filter(|k| !k.is_empty())
+            && let Ok(mut evs) = frames::decode_events(&events)
+        {
+            let more = crate::pieces::hide_in_output(k, &mut evs);
+            if !more.is_empty() {
+                events.clear();
+                for e in &evs {
+                    frames::encode_event(e, &mut events);
+                }
+                let mut counts: Vec<(String, u64)> = cap.sr.fired().to_vec();
+                for (rule, n) in more {
+                    match counts.iter_mut().find(|(r, _)| *r == rule) {
+                        Some(c) => c.1 += n,
+                        None => counts.push((rule, n)),
+                    }
+                }
+                fired = counts.iter().map(|(r, n)| format!("{r}:{n}")).collect();
+            }
+        }
         if cap.dropped > 0 {
             frames::encode_event(
                 &OutEvent::Cut {
@@ -1191,7 +1325,7 @@ impl Recorder {
             cut: Some(cap.cut.saturating_add(cap.dropped)),
             lost: Some(cap.lost),
             fullscreen_ms: Some(cap.fullscreen_ms),
-            redacted: cap.sr.fired_list(),
+            redacted: fired,
             ..body2::OutRef::off()
         };
         if !cap.any {
@@ -1494,7 +1628,7 @@ impl Recorder {
             let meta = sp.meta.as_deref().and_then(parse_meta);
             match meta {
                 Some(Meta::Slice { run, pane, from }) => {
-                    let (o, w) = self.close_output(Some(cap), None, None, true);
+                    let (o, w) = self.close_output(Some(cap), None, None, true, None);
                     let b = body2::output(&run, pane, from, now.max(from), &o);
                     self.put_naming(&b, w);
                 }
@@ -1688,6 +1822,7 @@ impl Recorder {
     /// Handles a batch of events.
     pub fn on_events(&mut self, batch: &[Event]) -> Outcome {
         let mut out = Outcome::default();
+        self.release_due();
         for e in batch {
             self.stats.events += 1;
             match e {
@@ -1712,6 +1847,7 @@ impl Recorder {
                 }
                 Event::PaneClosed(id) => {
                     // A command still running ends with its pane.
+                    self.release_held(Some(*id), None);
                     let now = self.clock.now_ms();
                     self.end_running(|r| r.begin.pane == *id, "pane-exited", now);
                     self.end_slices(|s| s.pane == *id);
@@ -1779,6 +1915,7 @@ impl Recorder {
 
     /// A timer tick: a checkpoint when due, and output retention.
     pub fn tick(&mut self) -> io::Result<()> {
+        self.release_due();
         self.output_retention();
         self.log.tick()
     }
@@ -1808,6 +1945,7 @@ impl Recorder {
     pub fn end(&mut self, api: &str, switched_off: bool) -> io::Result<()> {
         // Commands still running are written as interrupted: their end
         // will not be seen by this instance.
+        self.release_held(None, None);
         let now = self.clock.now_ms();
         self.end_running(|_| true, "interrupted", now);
         self.end_slices(|_| true);

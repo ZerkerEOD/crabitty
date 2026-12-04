@@ -367,6 +367,13 @@ impl PaneHandle {
         self.0.changes.load(Ordering::Acquire)
     }
 
+    /// Tests only: the pump counts output now, as it does after the engine
+    /// parsed it (the actor is not told: [`crate::actor::ActorHandle::nudge`]).
+    #[cfg(test)]
+    pub(crate) fn test_count_output(&self) {
+        self.0.changes.fetch_add(1, Ordering::AcqRel);
+    }
+
     /// When output last arrived ([`mono_ms`]).
     #[must_use]
     pub fn last_output_ms(&self) -> u64 {

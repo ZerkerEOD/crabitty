@@ -130,6 +130,20 @@ impl TerminalWindow {
     /// together. A program that cannot start leaves its pane with the
     /// reason, as a first window does.
     pub fn restore_plain(&mut self, host: &mut dyn Host, record: &WindowRecord) -> bool {
+        self.restore_plain_with(host, record, None)
+    }
+
+    /// [`restore_plain`](Self::restore_plain); with `preludes`, what each
+    /// pane shows above its prompt is taken from it (by the record's pane
+    /// id; a pane it does not name shows nothing) instead of from the kept
+    /// text's files and the lines worked out now: what a restored window
+    /// that was to be a session had taken already.
+    pub(super) fn restore_plain_with(
+        &mut self,
+        host: &mut dyn Host,
+        record: &WindowRecord,
+        preludes: Option<&[(u64, Vec<u8>)]>,
+    ) -> bool {
         // A window that was a session only because new windows were kept
         // running is built the same way when its session is gone.
         let (WindowKind::Plain {
@@ -181,19 +195,33 @@ impl TerminalWindow {
         let kept = self.process.kept_text();
         let panes = order
             .iter()
-            .map(|id| RebuildPane {
-                id: *id,
-                start: pane_start(
+            .map(|id| {
+                let mut start = pane_start(
                     by_pane[id],
                     &|n| crate::profile::exists(&self.config, n, &detected),
                     &working_directory_is_acceptable,
                     home.as_deref(),
-                ),
-                // A record never names a program.
-                program: None,
-                // Read, checked and removed here; nothing while kept text
-                // is off.
-                text: kept.take(record, by_pane[id].pane),
+                );
+                let text = match preludes {
+                    // The lines are in the prelude already.
+                    Some(p) => {
+                        start.notes.clear();
+                        p.iter()
+                            .find(|(pane, _)| *pane == by_pane[id].pane)
+                            .map(|(_, b)| b.clone())
+                            .unwrap_or_default()
+                    }
+                    // Read, checked and removed here; nothing while kept
+                    // text is off.
+                    None => kept.take(record, by_pane[id].pane),
+                };
+                RebuildPane {
+                    id: *id,
+                    start,
+                    // A record never names a program.
+                    program: None,
+                    text,
+                }
             })
             .collect();
         self.rebuild(

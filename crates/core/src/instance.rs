@@ -2164,12 +2164,11 @@ pub enum Birth<'a> {
         /// The profile asked for.
         profile: Option<&'a str>,
     },
-    /// A window brought back from its record.
-    Restore {
-        /// The window has kept text to show, which a session cannot take:
-        /// it stays ordinary.
-        kept_text: bool,
-    },
+    /// A window brought back from its record. Its kept text and the lines
+    /// a restored window shows above a prompt travel to the session
+    /// (`NewSessionLayout2`); a service too old to show kept text leaves
+    /// such a window ordinary when it answers.
+    Restore,
     /// A restored window that was a session only because new windows were
     /// kept running, whose session still lives: it attaches to that
     /// session as its own again (`auto`), whatever the default says now.
@@ -2205,8 +2204,8 @@ pub enum Birth<'a> {
 ///   `auto` (the person chose it), named after the profile.
 /// - With `default_persistent` on, a window is a new `auto` session of
 ///   the local service, unless it is started with `--config`, `-o` or a
-///   one-off command, is a new tab, is a tab of an ordinary window that
-///   moves out, or is restored with kept text.
+///   one-off command, is a new tab, or is a tab of an ordinary window that
+///   moves out.
 /// - A tab of a session window that moves out is always a session (its
 ///   programs run in the service); the window that shows it gets the name
 ///   from the service later, so the session here names none.
@@ -2254,13 +2253,7 @@ pub fn window_birth(config: &Config, birth: &Birth<'_>) -> Option<crate::launch:
         Birth::NewTabFromPlain { profile } => {
             persistent_profile(config, profile).then(|| stem_session(config, profile))
         }
-        Birth::Restore { kept_text } => {
-            if kept_text {
-                None
-            } else {
-                auto(None)
-            }
-        }
+        Birth::Restore => auto(None),
         Birth::RestoreOwn { session } => Some(crate::launch::SessionWindow {
             session: Some(session.to_owned()),
             new: false,

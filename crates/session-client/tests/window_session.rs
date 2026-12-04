@@ -7,7 +7,7 @@ mod support;
 
 use std::time::Duration;
 
-use crabitty_session_client::window_session::{Built, NO_WINDOW_SESSIONS};
+use crabitty_session_client::window_session::{Built, NO_KEPT_TEXT, NO_WINDOW_SESSIONS, Prelude};
 use crabitty_session_client::{ClientError, Connection};
 use crabitty_session_proto::Message;
 use crabitty_session_proto::features;
@@ -168,4 +168,75 @@ fn an_answer_that_does_not_match_the_layout_breaks_the_protocol() {
         c.new_session_layout(doc(), None, false, vec![Launch::default()]),
         Err(ClientError::Protocol(_))
     ));
+}
+
+fn built() -> ControlMsg {
+    ControlMsg::SessionBuilt {
+        session: SessionId(40),
+        name: "w".into(),
+        tabs: vec![TabId(41)],
+        panes: vec![PaneId(42)],
+    }
+}
+
+#[test]
+fn a_restored_window_s_first_lines_go_only_to_a_service_that_shows_them() {
+    let kept = b"\x1b[31mold row\x1b[m\r\n".to_vec();
+    // A service with the bit gets them in `NewSessionLayout2`.
+    let (mut c, h) = serving(features::OFFERED, |m| {
+        matches!(m, ControlMsg::NewSessionLayout2 { .. }).then(built)
+    });
+    c.new_session_layout_with(
+        doc(),
+        None,
+        true,
+        vec![Launch::default()],
+        Prelude::KeptText(vec![kept.clone()]),
+    )
+    .expect("built");
+    drop(c);
+    let seen = h.join().unwrap();
+    assert!(seen.iter().any(|m| matches!(
+        m,
+        ControlMsg::NewSessionLayout2 { preludes, .. } if *preludes == vec![kept.clone()]
+    )));
+
+    // Without it: lines are left out and the session is made as before;
+    // kept text is never sent, and the window is told why.
+    let (mut c, h) = serving(features::OFFERED & !features::PRELUDE, |m| {
+        matches!(m, ControlMsg::NewSessionLayout { .. }).then(built)
+    });
+    assert_eq!(c.server().features & features::PRELUDE, 0);
+    c.new_session_layout_with(
+        doc(),
+        None,
+        true,
+        vec![Launch::default()],
+        Prelude::Lines(vec![b"a line\r\n".to_vec()]),
+    )
+    .expect("built without the lines");
+    match c.new_session_layout_with(
+        doc(),
+        None,
+        true,
+        vec![Launch::default()],
+        Prelude::KeptText(vec![kept]),
+    ) {
+        Err(ClientError::Unsupported(m)) => assert_eq!(m, NO_KEPT_TEXT),
+        other => panic!("{other:?}"),
+    }
+    drop(c);
+    let seen = h.join().unwrap();
+    assert_eq!(
+        seen.iter()
+            .filter(|m| matches!(m, ControlMsg::NewSessionLayout { .. }))
+            .count(),
+        1,
+        "{seen:?}"
+    );
+    assert!(
+        !seen
+            .iter()
+            .any(|m| matches!(m, ControlMsg::NewSessionLayout2 { .. }))
+    );
 }

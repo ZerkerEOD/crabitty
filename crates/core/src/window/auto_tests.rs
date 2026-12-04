@@ -250,7 +250,7 @@ fn with_the_default_off_only_a_persistent_profile_makes_a_session() {
         },
         Birth::NewWindow { profile: None },
         Birth::NewTabFromPlain { profile: None },
-        Birth::Restore { kept_text: false },
+        Birth::Restore,
         Birth::Layout,
         Birth::TabMove { from_session: None },
         Birth::Plugin {
@@ -358,9 +358,8 @@ fn with_the_default_on_every_origin_decides_as_written() {
     }));
     // A new tab stays a tab.
     assert!(ordinary(Birth::NewTabFromPlain { profile: None }));
-    // A restore, unless kept text would be lost; a layout file's window.
-    assert!(auto(Birth::Restore { kept_text: false }));
-    assert!(ordinary(Birth::Restore { kept_text: true }));
+    // A restore, its kept text with it; a layout file's window.
+    assert!(auto(Birth::Restore));
     assert!(auto(Birth::Layout));
     // A tab of an ordinary window keeps its programs here; a tab of a
     // session window is a session, the window's own when that one was.
@@ -665,6 +664,51 @@ fn a_restored_window_falls_back_to_the_window_its_record_describes() {
     w.open_layout_session(&mut host, session, false, None);
     w.on_wake(&mut host, Instant::now());
     assert!(w.is_session() && spawned.lock().unwrap().is_empty());
+}
+
+#[test]
+fn a_restored_window_s_lines_travel_with_its_session_and_come_back_once() {
+    use crate::window_restore::NOTE_COMMAND;
+    let mut record = default_session_record();
+    if let WindowKind::DefaultSession { panes, .. } = &mut record.kind {
+        panes[0].custom_program = true;
+    }
+    let (w, _, _) = blank_session_window();
+    let session = w.layout_session_of(&record).expect("a layout session");
+    // The line a restored window shows above the prompt goes with the
+    // session, as text and colours; there is no kept text in these tests.
+    assert!(!session.kept_text);
+    assert_eq!(session.preludes.len(), 1);
+    let first = String::from_utf8_lossy(&session.preludes[0]).into_owned();
+    assert!(first.contains(NOTE_COMMAND), "{first:?}");
+    assert_eq!(
+        session.launches[0].argv, None,
+        "never a command from a record"
+    );
+    // The session cannot be made here: the ordinary window shows the same
+    // line, once.
+    let (mut w, mut host, spawned) = blank_session_window();
+    w.open_layout_session(&mut host, session, true, Some(&record));
+    w.on_wake(&mut host, Instant::now());
+    assert!(!w.is_session(), "an ordinary window");
+    let s = spawned.lock().unwrap();
+    assert_eq!(s.len(), 1);
+    assert!(s[0].notes.is_empty(), "{:?}", s[0].notes);
+    let shown = String::from_utf8_lossy(&s[0].restored_text).into_owned();
+    assert_eq!(shown.matches(NOTE_COMMAND).count(), 1, "{shown:?}");
+}
+
+#[test]
+fn a_service_too_old_for_kept_text_leaves_the_window_ordinary_without_a_notice() {
+    // The client's sentence, spelled here: the core does not depend on it
+    // (a test of the GUI crate holds the two together).
+    let why = "the background session service is older and cannot show a restored window's \
+               kept text";
+    assert!(fell_back_quietly(why));
+    assert!(!fell_back_quietly(older_service_text()));
+    assert!(!fell_back_quietly(
+        "the background session service is not running"
+    ));
 }
 
 /// A window built around a placeholder pane, with a recording spawner and
@@ -1702,4 +1746,49 @@ fn a_remote_session_window_records_no_pane_and_no_folder() {
         w.registry_snapshot().kind,
         SnapshotKind::Remote { .. }
     ));
+}
+
+/// The pane `p` of what the window says for a layout file to be written.
+fn open_pane(w: &TerminalWindow, commands: bool, p: PaneId) -> crate::instance::layouts::OpenPane {
+    match w.open_window(commands).kind {
+        crate::instance::layouts::OpenKind::Panes { panes, .. } => {
+            panes.into_iter().find(|x| x.pane == p.0).expect("the pane")
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn a_layout_saved_from_a_session_window_has_its_panes_programs() {
+    let (w, link, p) = fed("plain output\r\n");
+    // A pane the window had the service start with a program: written as
+    // that program, as an ordinary window writes what it started a pane
+    // with; nothing is read without the commands.
+    link.with(|s| {
+        s.started
+            .insert(p, vec!["htop".into(), "-d".into(), "10".into()]);
+        s.pids.insert(p, std::process::id());
+    });
+    let quiet = open_pane(&w, false, p);
+    assert_eq!((quiet.started_with, quiet.running), (None, None));
+    assert_eq!(link.with(|s| s.pid_reads.get(&p).copied().unwrap_or(0)), 0);
+    let full = open_pane(&w, true, p);
+    assert_eq!(
+        full.started_with,
+        Some(vec!["htop".into(), "-d".into(), "10".into()])
+    );
+    assert_eq!(full.running, None);
+    assert_eq!(
+        link.with(|s| s.pid_reads.get(&p).copied().unwrap_or(0)),
+        0,
+        "a known program needs no look"
+    );
+    // A pane of its profile's program: what runs in its foreground is read
+    // from the process the service names for it (this test's own process
+    // has no terminal in its foreground, so nothing runs).
+    link.with(|s| s.started.clear());
+    let shell = open_pane(&w, true, p);
+    assert_eq!(shell.started_with, None);
+    assert_eq!(shell.running, None);
+    assert_eq!(link.with(|s| s.pid_reads.get(&p).copied().unwrap_or(0)), 1);
 }

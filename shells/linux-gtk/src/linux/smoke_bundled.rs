@@ -133,9 +133,14 @@ fn status_diagnosis(shell: &Rc<Shell>) -> String {
         .unwrap_or_default()
 }
 
-/// The records of the window's own instance of the audit log.
-pub(crate) fn audit_log_text() -> String {
-    audit_log_text_in("data")
+/// Whether the audit log in `folder` holds the `command` record (not only
+/// the start record) of a command line containing `marker`: it is written
+/// when the pane's next command starts or two seconds after the command
+/// ended (its output waits for the next command line).
+pub(crate) fn command_record(folder: &str, marker: &str) -> bool {
+    audit_log_text_in(folder)
+        .lines()
+        .any(|l| l.contains("\"kind\":\"command\"") && l.contains(marker))
 }
 
 /// The records of the audit log's instance whose data folder is `folder`
@@ -439,7 +444,7 @@ pub(crate) async fn scenario(shell: Rc<Shell>, plan: Plan, lines: Lines) {
     // A command in the integrated bash pane reaches the audit log.
     let marker = format!("audit-marker-{}", std::process::id());
     type_line(&shell, &plan, &format!("echo {marker}")).await;
-    let logged = wait(patient(20), || audit_log_text().contains(&marker)).await;
+    let logged = wait(patient(20), || command_record("data", &marker)).await;
     // When it did not arrive: was the plugin running then?
     let diag = if logged {
         String::new()

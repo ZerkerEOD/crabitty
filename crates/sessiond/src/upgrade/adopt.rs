@@ -303,8 +303,9 @@ fn serve(deps: &Deps, memory: &Memory, ch: &Channel, peer: PeerCred) -> Result<(
         saved_state_version: crabitty_vt_core::snapshot::SAVED_STATE_VERSION,
     });
     wire::send(ch, &welcome, &[]).map_err(|e| e.to_string())?;
-    let reserve = match wire::recv(ch, step()).map_err(|e| e.to_string())? {
-        (Msg::Reserve(r), _) => r,
+    let (reserve, free_name) = match wire::recv(ch, step()).map_err(|e| e.to_string())? {
+        (Msg::Reserve(r), _) => (r, false),
+        (Msg::ReserveFree(r), _) => (r, true),
         (Msg::Query { session }, _) => return answer_query(deps, memory, ch, session),
         (Msg::Failed(_), _) => return Ok(()),
         _ => return Err("out of order: a reservation or a question was expected".into()),
@@ -322,6 +323,7 @@ fn serve(deps: &Deps, memory: &Memory, ch: &Channel, peer: PeerCred) -> Result<(
         tabs: reserve.tabs,
         panes: reserve.panes,
         parked: reserve.parked,
+        free_name,
         reply: tx,
     });
     // Waited for without a deadline: an answer that came after the
@@ -348,11 +350,19 @@ fn serve(deps: &Deps, memory: &Memory, ch: &Channel, peer: PeerCred) -> Result<(
         hold,
     };
     let sid = held.hold.session;
-    let reserved = Msg::Reserved(Reserved {
+    let ids = Reserved {
         session: sid.0,
         tab_ids: held.hold.tabs.clone(),
         pane_ids: held.hold.panes.iter().map(|p| p.0).collect(),
-    });
+    };
+    let reserved = if free_name {
+        Msg::ReservedAs {
+            name: held.hold.name.clone(),
+            reserved: ids,
+        }
+    } else {
+        Msg::Reserved(ids)
+    };
     wire::send(ch, &reserved, &[]).map_err(|e| e.to_string())?;
 
     // Session: the layout must be the reserved one.
@@ -448,7 +458,7 @@ fn check_session(
     s: SessionDoc,
 ) -> Result<crate::persist::SavedSession, String> {
     let doc = s.doc;
-    if doc.session != hold.session || doc.name != r.name {
+    if doc.session != hold.session || doc.name != hold.name {
         return Err("the layout is not the reserved session".into());
     }
     if (doc.cols, doc.rows) != (r.cols, r.rows) {

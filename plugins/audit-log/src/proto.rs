@@ -81,6 +81,8 @@ pub mod op {
     pub const CANCEL: u8 = 8;
     /// `Records`: a page of the record list.
     pub const RECORDS: u8 = 9;
+    /// `Export`: a page of the serving log's own chain, for an export.
+    pub const EXPORT: u8 = 10;
     /// An answer has the request's op with this bit.
     pub const ANSWER: u8 = 0x80;
     /// An error answer.
@@ -200,6 +202,13 @@ pub enum Request {
         /// Most rows.
         limit: u32,
     },
+    /// A page of the serving log's own chain, for an export.
+    Export {
+        /// Cursor (`None`: the start).
+        cursor: Option<String>,
+        /// Most bytes.
+        max: u32,
+    },
 }
 
 impl Request {
@@ -214,6 +223,7 @@ impl Request {
             Self::Verify => op::VERIFY,
             Self::Cancel(_) => op::CANCEL,
             Self::Records { .. } => op::RECORDS,
+            Self::Export { .. } => op::EXPORT,
         }
     }
 }
@@ -262,6 +272,8 @@ pub enum Reply {
     Cancelled,
     /// To `Records`.
     Records(RecordsPage),
+    /// To `Export`.
+    Export(crate::export::ExportPart),
     /// An error.
     Error(Code, String),
 }
@@ -278,6 +290,7 @@ impl Reply {
             Self::Verify(_) => op::VERIFY | op::ANSWER,
             Self::Cancelled => op::CANCEL | op::ANSWER,
             Self::Records(_) => op::RECORDS | op::ANSWER,
+            Self::Export(_) => op::EXPORT | op::ANSWER,
             Self::Error(..) => op::ERROR,
         }
     }
@@ -958,6 +971,10 @@ pub fn encode_request(id: u32, req: &Request) -> Vec<u8> {
             cursor.encode(&mut w);
             limit.encode(&mut w);
         }
+        Request::Export { cursor, max } => {
+            cursor.encode(&mut w);
+            max.encode(&mut w);
+        }
     }
     w
 }
@@ -1042,6 +1059,10 @@ pub fn decode_request(b: &[u8]) -> Result<(u32, Request), RequestError> {
                 cursor: os_max(&mut r, query::MAX_CURSOR)?,
                 limit: r.u32()?,
             },
+            op::EXPORT => Request::Export {
+                cursor: os_max(&mut r, crate::export::MAX_CURSOR)?,
+                max: r.u32()?,
+            },
             _ => return Ok(None),
         }))
     })();
@@ -1066,6 +1087,7 @@ pub fn encode_reply(id: u32, reply: &Reply) -> Vec<u8> {
         Reply::Verify(v) => v.encode(&mut w),
         Reply::Cancelled => {}
         Reply::Records(p) => p.encode(&mut w),
+        Reply::Export(p) => p.encode(&mut w),
         Reply::Error(c, s) => {
             w.byte(*c as u8);
             w.string(&crate::record::clip(s, MAX_SENTENCE));
@@ -1097,6 +1119,9 @@ pub fn decode_reply(b: &[u8]) -> Result<(u32, Reply), ValueError> {
         o if o == op::VERIFY | op::ANSWER => Reply::Verify(VerifySummary::decode(&mut r)?),
         o if o == op::CANCEL | op::ANSWER => Reply::Cancelled,
         o if o == op::RECORDS | op::ANSWER => Reply::Records(RecordsPage::decode(&mut r)?),
+        o if o == op::EXPORT | op::ANSWER => {
+            Reply::Export(crate::export::ExportPart::decode(&mut r)?)
+        }
         op::ERROR => {
             let c = Code::from_u8(r.byte()?).ok_or(bad("unknown error code"))?;
             Reply::Error(c, s_max(&mut r, MAX_SENTENCE)?)
@@ -1417,7 +1442,7 @@ impl Server {
                             anchor: i.anchor,
                             can: [
                                 "search", "timeline", "details", "output", "panes", "verify",
-                                "records",
+                                "records", "export",
                             ]
                             .iter()
                             .map(|s| (*s).to_owned())
@@ -1470,6 +1495,13 @@ impl Server {
                             running: io.info().running,
                             now: crate::clock::Clock::now_ms(&crate::clock::SystemClock::default()),
                         },
+                    },
+                    // No chain of its own (the log is not running): an
+                    // empty part, which the window says it could not read.
+                    Request::Export { cursor, max } => Ask::Export {
+                        chain: io.info().running.map(|(c, _)| c).unwrap_or_default(),
+                        cursor,
+                        max: (max as usize).clamp(1, crate::export::MAX_PART_BYTES),
                     },
                     Request::Cancel(_) => return,
                 };
@@ -1544,6 +1576,7 @@ impl Server {
             }
             Answer::Verify(v) => Reply::Verify(v),
             Answer::Records(p) => Reply::Records(p),
+            Answer::Export(p) => Reply::Export(p),
             Answer::Failed(e) => error_of(&e),
         };
         self.reply(j.chan, Some(j.id), &r);

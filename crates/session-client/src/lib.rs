@@ -665,9 +665,9 @@ impl Connection {
             return Err(ClientError::Unsupported(phase6::UNPAIRED));
         }
         let mut probe = Message::Control(c.clone());
-        let need = probe.required_feature();
+        let negotiated = probe.feature_negotiated(self.server.features);
         secrets::wipe(&mut probe);
-        if need & !self.server.features != 0 {
+        if !negotiated {
             return Err(ClientError::Unsupported(match phase6::Feature::of(&c) {
                 Some(f) => f.not_granted(),
                 None => "the background session service does not offer this",
@@ -957,7 +957,7 @@ pub(crate) fn reply_of(c: &ControlMsg) -> Option<fn(&ControlMsg) -> bool> {
         C::NewSession2 { .. } => |m| matches!(m, C::Created2 { .. }),
         C::ForgetDormant { .. } => |m| matches!(m, C::ForgetDone { .. }),
         // A window as a session (feature CLIENT_ENV).
-        C::NewSessionLayout { .. } | C::BreakTab { .. } => {
+        C::NewSessionLayout { .. } | C::NewSessionLayout2 { .. } | C::BreakTab { .. } => {
             |m| matches!(m, C::SessionBuilt { .. })
         }
         C::ClientEnv { .. } => |m| matches!(m, C::Done),

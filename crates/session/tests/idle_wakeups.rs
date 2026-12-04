@@ -2,10 +2,13 @@
 //! idle client attached: at most 1 wake-up per second in total"), held by
 //! the real daemon: the session executable as the daemon in a private
 //! root, ten `/bin/sh` panes, the in-terminal client attached. Every
-//! thread of the daemon is counted (voluntary and involuntary context
-//! switches from `/proc/<pid>/task/*/status`) over a quiet window; the
-//! keepalive (spec 6.11: a `Ping` after 5 s without sending, either side)
-//! is the only expected traffic.
+//! thread of the daemon is counted over a quiet window: its voluntary
+//! context switches from `/proc/<pid>/task/*/status`, one each time it
+//! waits again after a wake-up. Involuntary switches are other work
+//! taking the core from a running thread (a loaded host), not a wake-up
+//! the daemon asked for: they are printed, not counted. The keepalive
+//! (spec 6.11: a `Ping` after 5 s without sending, either side) is the
+//! only expected traffic.
 //!
 //! A debug build measures wake-ups as well as a release build does (they
 //! are the code's structure, not its speed); its CPU time is only checked
@@ -37,8 +40,9 @@ fn field(text: &str, key: &str) -> u64 {
         .unwrap_or(0)
 }
 
-/// Context switches per thread (`name/tid`).
-fn switches(pid: u32) -> BTreeMap<String, u64> {
+/// Context switches per thread (`name/tid`): voluntary (the thread
+/// waited: once per wake-up) and involuntary (preempted).
+fn switches(pid: u32) -> BTreeMap<String, (u64, u64)> {
     let mut out = BTreeMap::new();
     let Ok(rd) = std::fs::read_dir(format!("/proc/{pid}/task")) else {
         return out;
@@ -46,8 +50,10 @@ fn switches(pid: u32) -> BTreeMap<String, u64> {
     for t in rd.flatten() {
         let status = std::fs::read_to_string(t.path().join("status")).unwrap_or_default();
         let name = std::fs::read_to_string(t.path().join("comm")).unwrap_or_default();
-        let n = field(&status, "voluntary_ctxt_switches:")
-            + field(&status, "nonvoluntary_ctxt_switches:");
+        let n = (
+            field(&status, "voluntary_ctxt_switches:"),
+            field(&status, "nonvoluntary_ctxt_switches:"),
+        );
         out.insert(
             format!("{}/{}", name.trim(), t.file_name().to_string_lossy()),
             n,
@@ -138,19 +144,27 @@ fn idle_daemon(streamed: bool) {
     let (s1, t1) = (switches(pid), cpu_ticks(pid));
     let secs = start.elapsed().as_secs_f64();
 
-    let mut busy: Vec<(String, u64)> = s1
-        .iter()
-        .map(|(k, v)| (k.clone(), v.saturating_sub(s0.get(k).copied().unwrap_or(0))))
-        .filter(|(_, n)| *n > 0)
-        .collect();
-    busy.sort_by_key(|b| std::cmp::Reverse(b.1));
+    let delta = |pick: fn(&(u64, u64)) -> u64| {
+        let mut v: Vec<(String, u64)> = s1
+            .iter()
+            .map(|(k, n)| {
+                let before = s0.get(k).map_or(0, pick);
+                (k.clone(), pick(n).saturating_sub(before))
+            })
+            .filter(|(_, n)| *n > 0)
+            .collect();
+        v.sort_by_key(|b| std::cmp::Reverse(b.1));
+        v
+    };
+    let busy = delta(|n| n.0);
+    let preempted = delta(|n| n.1);
     let total: u64 = busy.iter().map(|(_, n)| n).sum();
     let rate = total as f64 / secs;
     // `CLK_TCK` is 100 on Linux.
     let cpu = (t1.saturating_sub(t0)) as f64 / 100.0 / secs * 100.0;
     eprintln!(
         "daemon idle: {rate:.2} wake-ups/s ({total} in {secs:.1} s), CPU {cpu:.3} % of a core, \
-         {} threads; by thread: {busy:?}",
+         {} threads; by thread: {busy:?}; preempted (not counted): {preempted:?}",
         s1.len()
     );
     // The stream is one more idle connection: its keep-alive is all it
@@ -159,7 +173,8 @@ fn idle_daemon(streamed: bool) {
     let budget = WAKEUPS_PER_SECOND + if streamed { KEEPALIVE_PER_SECOND } else { 0.0 };
     assert!(
         rate <= budget,
-        "{rate:.2} wake-ups per second (budget {budget}); by thread: {busy:?}"
+        "{rate:.2} wake-ups per second (budget {budget}); by thread: {busy:?}; \
+         preempted (not counted): {preempted:?}"
     );
     if streamed {
         assert!(

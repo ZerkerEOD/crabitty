@@ -768,3 +768,117 @@ fn the_window_refuses_what_it_cannot_ask_in_a_persons_words() {
     returned(svc.handle(&mut host, "guest.deactivate", &[]));
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// The service answers which of the panes a window asks about it records,
+/// however they were switched on: only panes it places in the session
+/// named.
+#[test]
+fn the_service_says_which_session_panes_it_records() {
+    let (mut svc, mut host, dir) = service("winrec-ask");
+    open(&mut svc, &mut host, 9, true, ClientRole::ReadWrite);
+    toggle(&mut svc, &mut host, 9, 5, 31);
+    events(
+        &mut svc,
+        &mut host,
+        &[Event::RecordingChanged(31, 24, 80, true)],
+    );
+    // Another window's channel asks: pane 31 of session 5 is recorded;
+    // pane 32 is not; pane 31 named in another session is not this one.
+    open(&mut svc, &mut host, 10, true, ClientRole::ReadWrite);
+    event(
+        &mut svc,
+        &mut host,
+        ChannelEvent::Data(
+            10,
+            Msg::Ask {
+                panes: vec![(5, 31), (5, 32), (6, 31)],
+            }
+            .encode(),
+        ),
+    );
+    assert_eq!(
+        host.msgs(10).last(),
+        Some(&Msg::Recorded {
+            panes: vec![(5, 31)]
+        })
+    );
+    // Asking switched nothing.
+    assert_eq!(host.set_recording, vec![(31, true)]);
+    returned(svc.handle(&mut host, "guest.deactivate", &[]));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The window counts the session panes the service records for it, also
+/// those switched on elsewhere, and asks no service that cannot answer.
+#[test]
+fn the_window_counts_what_the_service_records_for_its_panes() {
+    let pane = |pane| ServicePane {
+        session: 5,
+        pane,
+        link: ServiceLink::ThisService,
+        read_only: false,
+        tmux: false,
+    };
+    let opened = |chan| {
+        ChannelEvent::Opened(ChannelOpened {
+            chan,
+            client: 0,
+            role: ClientRole::ReadWrite,
+            name: winrec::CHANNEL.into(),
+        })
+    };
+    let mut host = Fake::default();
+    let mut a = winrec::Asker::default();
+    let panes = [(7, pane(31)), (8, pane(33))];
+    assert!(!a.poll(&mut host, &panes));
+    let chan = 701;
+    assert!(
+        host.msgs(chan).is_empty(),
+        "nothing before the channel opens"
+    );
+    assert!(a.on_channel(&mut host, &opened(chan)).is_empty());
+    assert_eq!(
+        host.msgs(chan),
+        vec![Msg::Ask {
+            panes: vec![(5, 31), (5, 33)]
+        }]
+    );
+    let n = a.on_channel(
+        &mut host,
+        &ChannelEvent::Data(
+            chan,
+            Msg::Recorded {
+                panes: vec![(5, 31)],
+            }
+            .encode(),
+        ),
+    );
+    assert_eq!(n, vec![winrec::Notice::Count]);
+    assert_eq!(a.count(), 1);
+    // Not asked again within a few seconds.
+    a.poll(&mut host, &panes);
+    assert_eq!(host.msgs(chan).len(), 1);
+    // The pane closed: it is no longer counted.
+    assert!(a.pane_closed(7));
+    assert_eq!(a.count(), 0);
+
+    // A service that cannot read the question: nobody is told anything.
+    let mut host = Fake::default();
+    let mut a = winrec::Asker::default();
+    a.poll(&mut host, &panes);
+    a.on_channel(&mut host, &opened(701));
+    let n = a.on_channel(
+        &mut host,
+        &ChannelEvent::Data(
+            701,
+            Msg::Refused {
+                session: 0,
+                pane: 0,
+                sentence: winrec::MALFORMED.into(),
+            }
+            .encode(),
+        ),
+    );
+    assert!(n.is_empty(), "{n:?}");
+    assert_eq!(a.count(), 0);
+}

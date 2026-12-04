@@ -214,6 +214,33 @@ fn a_frame_comes_after_a_change_and_none_while_nothing_changes() {
     );
 }
 
+/// The pump counts output after the engine parsed it, so a frame read in
+/// between already shows what the count announces: the look the count
+/// brings finds the same screen and sends nothing (a program that drives
+/// sessions got a second, identical frame).
+#[test]
+fn output_counted_after_the_frame_that_showed_it_sends_no_second_frame() {
+    let (td, _) = daemon();
+    let (sid, p) = detached(&td, "work", 5);
+    let c = td.connect_as(
+        ClientKind::Ctl,
+        crabitty_session_proto::features::OFFERED,
+        Role::ReadWrite,
+    );
+    watch(&c, 1, &[(sid, p)], 0, 50);
+    let (seq, _) = frame(&c, p);
+    ack(&c, 1, p, seq);
+    // The count comes late, for output the frame already showed.
+    td.handle().panes().get(p).unwrap().test_count_output();
+    td.handle().nudge();
+    assert_eq!(quiet(&c), Vec::new());
+    // A real change still sends the next frame.
+    td.scripts().output(p, b"later\r\n");
+    let (seq, part) = frame(&c, p);
+    assert_eq!(seq, 2);
+    assert!(text(&part).contains("later"), "{part:?}");
+}
+
 #[test]
 fn a_reader_that_falls_behind_gets_the_newest_screen_and_not_the_ones_between() {
     let (td, _) = daemon();

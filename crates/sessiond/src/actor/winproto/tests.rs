@@ -628,6 +628,72 @@ fn a_session_is_made_from_a_whole_layout_at_once() {
     let _ = td.stop();
 }
 
+/// Sends `NewSessionLayout2`: the answer's session and panes, or the
+/// error's code.
+fn from_layout_with_text(
+    c: &TestConn,
+    preludes: Vec<Vec<u8>>,
+) -> Result<(SessionId, Vec<PaneId>), ErrorCode> {
+    c.send(ControlMsg::NewSessionLayout2 {
+        layout: window_doc(),
+        name: Some("kept".into()),
+        free_name: true,
+        launches: launches(),
+        preludes,
+    });
+    match c.expect("the answer", |m| {
+        matches!(
+            m,
+            ControlMsg::SessionBuilt { .. } | ControlMsg::Error { .. }
+        )
+    }) {
+        ControlMsg::SessionBuilt { session, panes, .. } => Ok((session, panes)),
+        ControlMsg::Error { code, .. } => Err(code),
+        _ => unreachable!(),
+    }
+}
+
+#[test]
+fn a_restored_window_s_panes_show_their_first_lines_as_text_only() {
+    let td = scripted();
+    let c = td.connect();
+    let (sid, panes) = from_layout_with_text(
+        &c,
+        vec![
+            b"\x1b[31mkept row one\x1b[m\r\n\x1b]0;stolen title\x07\x1b[?1049h".to_vec(),
+            Vec::new(),
+            b"\x1b[2mThe folder is gone.\x1b[0m\r\n".to_vec(),
+        ],
+    )
+    .unwrap();
+    assert_eq!(panes.len(), 3);
+    eventually("the first lines on the panes' screens", || {
+        shown(&td, panes[0], "kept row one") && shown(&td, panes[2], "The folder is gone.")
+    });
+    // Only text and colours were written: no title, no alternate screen.
+    let h = td.handle().panes().get(panes[0]).expect("the pane");
+    {
+        let pane = h.pane();
+        let t = pane.lock();
+        assert!(!t.title().contains("stolen"));
+        assert!(t.alternate_grid().is_none());
+    }
+    assert!(!shown(&td, panes[1], "kept row one"));
+    // A client that attaches later sees the same rows.
+    let viewer = td.connect();
+    let (got, _) = attach(&viewer, SessionTarget::Id(sid));
+    assert_eq!(got, sid);
+    // A prelude count other than the launch count is refused, and starts
+    // nothing.
+    let before = td.scripts().started().len();
+    assert_eq!(
+        from_layout_with_text(&c, vec![Vec::new()]),
+        Err(ErrorCode::Invalid)
+    );
+    assert_eq!(td.scripts().started().len(), before);
+    let _ = td.stop();
+}
+
 #[test]
 fn a_layout_that_cannot_be_used_is_refused_and_starts_nothing() {
     let td = scripted();

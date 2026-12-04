@@ -1,4 +1,4 @@
-//! The Linux launcher guard (remote-sessions spec 3.1, 3.2, 23.6; the
+//! The launcher guard (Linux and macOS) (remote-sessions spec 3.1, 3.2, 23.6; the
 //! launcher half of `scripts/session-guards.sh`): the launcher's own
 //! dependency graph (`cargo tree -p <launcher> -e normal,build`) holds no
 //! session crate except `session-proto`, and that one without its `codec`
@@ -11,7 +11,7 @@
 //! it skips with a message. Crate names are built from the brand's binary
 //! name (the workspace's crate prefix, ADR 0119).
 
-#![cfg(target_os = "linux")]
+#![cfg(any(target_os = "linux", target_os = "macos"))]
 
 use std::path::Path;
 use std::process::Command;

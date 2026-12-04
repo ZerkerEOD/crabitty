@@ -44,6 +44,7 @@
 
 use std::ops::Range;
 
+use crate::pieces::{self, Known, more_than_markers};
 use crate::redact::{MARK_PREFIX, Redactor};
 
 /// Text held for one line before it is matched in windows.
@@ -126,7 +127,16 @@ pub struct StreamRedactor {
     last_point: Option<u64>,
     /// Matches noted for a scan of a stored recording ([`Self::probe`]).
     found: Option<Vec<Found>>,
+    /// Recording mode: values the rules recognised lately, whose pieces
+    /// are hidden too ([`crate::pieces`]).
+    known: Option<Known>,
+    /// A value was recognised since [`Self::take_recognised`].
+    recognised: bool,
 }
+
+/// How long a recording keeps a recognised value to hide its pieces in
+/// what follows, in milliseconds of the recording.
+pub const KEEP_VALUE_MS: u64 = 10_000;
 
 /// A match a scan found ([`StreamRedactor::probe`]): the times (as given
 /// to [`StreamRedactor::push_at`]) of the events that hold its first and
@@ -139,31 +149,6 @@ pub struct Found {
     pub last: u64,
     /// The rule (the marker's name).
     pub rule: String,
-}
-
-/// Whether `matched` holds anything but markers and spaces (a stored
-/// marker matched again is no secret).
-fn more_than_markers(matched: &str) -> bool {
-    let mut rest = matched;
-    loop {
-        let Some(i) = rest.find(MARK_PREFIX) else {
-            return rest.chars().any(|c| !c.is_whitespace());
-        };
-        if rest[..i].chars().any(|c| !c.is_whitespace()) {
-            return true;
-        }
-        let after = &rest[i + MARK_PREFIX.len()..];
-        match after.find(']') {
-            Some(j)
-                if after[..j]
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || b == b'-') =>
-            {
-                rest = &after[j + 1..];
-            }
-            _ => return true,
-        }
-    }
 }
 
 impl Default for StreamRedactor {
@@ -209,15 +194,31 @@ fn tail_of(mut s: String, n: usize) -> String {
 /// everything goes now. Otherwise all but the last [`OVERLAP`] bytes go,
 /// and a match is never cut: one that crosses that point goes whole, or
 /// stays whole when it reaches the end of what is held.
-fn plan(r: &Redactor, ctx: &str, text: &str, last: bool) -> (Vec<(Range<usize>, usize)>, usize) {
-    let found = if ctx.is_empty() {
-        r.find(text)
+fn plan(
+    r: &Redactor,
+    known: Option<&Known>,
+    ctx: &str,
+    text: &str,
+    last: bool,
+) -> (Vec<(Range<usize>, usize)>, usize) {
+    let joined;
+    let full = if ctx.is_empty() {
+        text
     } else {
-        r.find(&format!("{ctx}{text}"))
+        joined = format!("{ctx}{text}");
+        &joined
     };
+    let mut found = r.find(full).spans;
+    if let Some(k) = known.filter(|k| !k.is_empty()) {
+        let extra: Vec<(Range<usize>, usize)> = k
+            .pieces(full)
+            .into_iter()
+            .map(|(sp, rule)| (sp, r.rule_index(&rule).unwrap_or(0)))
+            .collect();
+        found = pieces::merge(found, extra);
+    }
     let c = ctx.len();
     let spans: Vec<(Range<usize>, usize)> = found
-        .spans
         .into_iter()
         .filter(|(sp, _)| sp.end > c)
         .map(|(sp, ri)| (sp.start.saturating_sub(c)..sp.end - c, ri))
@@ -285,6 +286,8 @@ impl StreamRedactor {
             points: Vec::new(),
             last_point: None,
             found: None,
+            known: keep.then(Known::new),
+            recognised: false,
         }
     }
 
@@ -297,6 +300,30 @@ impl StreamRedactor {
     /// The matches noted since the last call.
     pub fn take_found(&mut self) -> Vec<Found> {
         self.found.as_mut().map(std::mem::take).unwrap_or_default()
+    }
+
+    /// Recording mode: keeps a value the rules recognised, to hide its
+    /// pieces (a value that is only markers, or shorter than four
+    /// characters, is not kept).
+    fn remember(&mut self, matched: &str, rule: &str) {
+        let until = self.now.saturating_add(KEEP_VALUE_MS);
+        if let Some(k) = self.known.as_mut()
+            && more_than_markers(matched)
+            && k.add(matched, rule, until)
+        {
+            self.recognised = true;
+        }
+    }
+
+    /// Recording mode: whether a new value was recognised since the last
+    /// call (the writer then hides its pieces in what it wrote already).
+    pub fn take_recognised(&mut self) -> bool {
+        std::mem::take(&mut self.recognised)
+    }
+
+    /// Recording mode: the values kept now.
+    pub fn known(&self) -> Option<&Known> {
+        self.known.as_ref()
     }
 
     fn note(&mut self, matched: &str, first: u64, last: u64, rule: &str) {
@@ -339,6 +366,9 @@ impl StreamRedactor {
     /// its time until it is written).
     pub fn push_at(&mut self, r: &Redactor, ms: u64, input: &[u8], out: &mut Vec<u8>) {
         self.now = ms;
+        if let Some(k) = self.known.as_mut() {
+            k.expire(ms);
+        }
         self.push(r, input, out);
     }
 
@@ -678,7 +708,7 @@ impl StreamRedactor {
         let text = String::from_utf8_lossy(&self.strbuf[..body]).into_owned();
         let tail = self.strbuf[body..].to_vec();
         let ctx = std::mem::take(&mut self.str_ctx);
-        let (spans, cut) = plan(r, &ctx, &text, last);
+        let (spans, cut) = plan(r, self.known.as_ref(), &ctx, &text, last);
         let mut written: Vec<u8> = Vec::with_capacity(cut);
         let mut at = 0;
         for (sp, ri) in &spans {
@@ -693,6 +723,7 @@ impl StreamRedactor {
             self.count(&name, 1);
             let now = self.now;
             self.note(&text[sp.clone()], now, now, &name);
+            self.remember(&text[sp.clone()], &name);
             at = sp.end;
         }
         written.extend_from_slice(&text.as_bytes()[at..cut]);
@@ -748,6 +779,10 @@ impl StreamRedactor {
             let e = self.ends[sp.end - 1] as usize;
             if a < at || e > src {
                 continue;
+            }
+            if self.known.is_some() {
+                let m = String::from_utf8_lossy(&self.text[sp.clone()]).into_owned();
+                self.remember(&m, r.rule_name(*ri));
             }
             if self.found.is_some() {
                 let m = String::from_utf8_lossy(&self.text[sp.clone()]).into_owned();
@@ -821,7 +856,7 @@ impl StreamRedactor {
         }
         let text = String::from_utf8_lossy(&self.text).into_owned();
         let ctx = std::mem::take(&mut self.ctx);
-        let (spans, mut cut) = plan(r, &ctx, &text, false);
+        let (spans, mut cut) = plan(r, self.known.as_ref(), &ctx, &text, false);
         let tl = text.len();
         let mut src = if cut >= tl {
             self.complete_end()
@@ -890,7 +925,7 @@ impl StreamRedactor {
             return;
         }
         let text = String::from_utf8_lossy(&self.text).into_owned();
-        let (spans, _) = plan(r, &ctx, &text, true);
+        let (spans, _) = plan(r, self.known.as_ref(), &ctx, &text, true);
         if let Some(b) = text.find("-----BEGIN ")
             && text[b..].contains("PRIVATE KEY")
             && !text[b..].contains("-----END")

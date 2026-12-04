@@ -15,7 +15,8 @@ on:
   workflow_dispatch:
   push:
     # macos/mac-plugins runs macos-plugins.yml, the plugin steps alone.
-    branches: ["macos/**", "!macos/mac-plugins"]
+    # macos/app-** branches run macos-app.yml, the window app alone.
+    branches: ["macos/**", "!macos/mac-plugins", "!macos/app-**"]
 permissions:
   contents: read
 concurrency:
@@ -156,11 +157,45 @@ jobs:
         if: ${{ !cancelled() }}
         timeout-minutes: 20
         run: cargo test --no-fail-fast -p crabitty --lib --bins
+      # The protocol's kinds and feature bits as this build offers them.
+      - name: tests of the session protocol
+        if: ${{ !cancelled() }}
+        timeout-minutes: 15
+        run: cargo test --no-fail-fast -p crabitty-session-proto
+      # Shell integration with the system's bash 3.2 and the other shells
+      # the runner has, and the look at who runs a pane's command.
+      - name: shell integration and the elevation look of the core library
+        if: ${{ !cancelled() }}
+        timeout-minutes: 20
+        run: |
+          cargo test --no-fail-fast -p crabitty-core --test integration_shells
+          cargo test --no-fail-fast -p crabitty-core --lib -- elevation::
+      # Sharing with other accounts: the account lookup through `id`, and
+      # the guest client against a shared socket in a private folder.
+      - name: tests of sharing with other accounts
+        if: ${{ !cancelled() }}
+        timeout-minutes: 15
+        run: |
+          cargo test --no-fail-fast -p crabitty-config --test sharing
+          cargo test --no-fail-fast -p crabitty-session-client --lib -- guest::
+      # The secret helper the service keeps its tokens through, beside the
+      # session executable for the token test below; and every package of
+      # the lock file, which the launcher guard's offline `cargo tree` reads.
+      - name: build the plugin tool for the token test
+        if: ${{ !cancelled() }}
+        timeout-minutes: 20
+        run: |
+          cargo build -p crabitty-plugin-tool --bins
+          cargo fetch --locked
       # The commands against a private service: each test isolates HOME,
-      # every XDG folder and the service socket.
+      # every XDG folder and the service socket. The token test may use the
+      # runner's login keychain (it removes what it made); one test starts
+      # the service through launchd as a job of its own and unloads it.
       - name: end-to-end command tests
         if: ${{ !cancelled() }}
-        timeout-minutes: 30
+        timeout-minutes: 40
+        env:
+          CRABITTY_TEST_KEYCHAIN: "1"
         run: cargo test --no-fail-fast -p crabitty-session -p crabitty --test '*'
       # Service plugins: the launcher's box (the system sandbox, a watcher
       # that ends a plugin whose service ended), the supervisor, and the

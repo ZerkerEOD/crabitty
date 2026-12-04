@@ -6,7 +6,7 @@
 //! process. Every process runs with a cleared environment and a private
 //! `XDG_RUNTIME_DIR`; nothing reaches the user's session, daemon or GUI.
 
-#![cfg(target_os = "linux")]
+#![cfg(any(target_os = "linux", target_os = "macos"))]
 
 use std::os::unix::fs::{DirBuilderExt as _, PermissionsExt as _};
 use std::path::{Path, PathBuf};

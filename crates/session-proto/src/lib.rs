@@ -239,7 +239,8 @@ pub mod features {
     /// the pane's modes), `PaneInput` and `PaneInputDone` (text and named
     /// keys), and the screen stream (`ScreenWatch`, `ScreenAck`,
     /// `ScreenFrame`, `ScreenGone`, `ScreenUnwatch`). Bit 20 is
-    /// [`CLIENT_ENV`], bit 21 [`PASTE`]; bits 22 and 23 stay free.
+    /// [`CLIENT_ENV`], bit 21 [`PASTE`], bit 22 [`PRELUDE`]; bit 23 stays
+    /// free.
     pub const AUTOMATION: u64 = 1 << 19;
     /// A window that is a session from its first frame
     /// (`window_session`): `ClientEnv` (the window's environment for the
@@ -251,37 +252,57 @@ pub mod features {
     /// 1 MiB written to a pane as one paste, on a control attachment that
     /// may write.
     pub const PASTE: u64 = 1 << 21;
+    /// A restored window as a session with what an ordinary restored
+    /// window shows above each pane's prompt (`NewSessionLayout2`,
+    /// answered `SessionBuilt`): its kept text and the lines about a
+    /// program not started again or a folder that is gone. Never offered
+    /// to a peer from another account.
+    pub const PRELUDE: u64 = 1 << 22;
     /// Sharing with other accounts of the same machine: the owner asks the
     /// daemon for the state of the shared socket and for the other
     /// accounts attached (`SharingStatusRequest`, answered
     /// `SharingStatus`). Never offered to a peer from another account.
     pub const SHARING: u64 = 1 << 24;
-    /// The sharing bit where this build has the shared socket (Linux),
-    /// nothing elsewhere.
-    #[cfg(target_os = "linux")]
+    /// The sharing bit where this build has the shared socket (Linux and
+    /// macOS), nothing elsewhere.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     pub const SHARE: u64 = SHARING;
-    /// The sharing bit where this build has the shared socket (Linux),
-    /// nothing elsewhere.
-    #[cfg(not(target_os = "linux"))]
+    /// The sharing bit where this build has the shared socket (Linux and
+    /// macOS), nothing elsewhere.
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     pub const SHARE: u64 = 0;
     /// Who is attached to a session (`Roster`): the daemon tells every
     /// client of a session, peers from other accounts included, which
     /// attachments it has, with a name, a role, the pane each one's keys
     /// go to and a coarse mark of typing.
     pub const ROSTER: u64 = 1 << 25;
-    /// The roster bit where this build has the shared socket (Linux),
-    /// nothing elsewhere.
-    #[cfg(target_os = "linux")]
+    /// The roster bit where this build has the shared socket (Linux and
+    /// macOS), nothing elsewhere.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     pub const ROSTER_OFFERED: u64 = ROSTER;
-    /// The roster bit where this build has the shared socket (Linux),
-    /// nothing elsewhere.
-    #[cfg(not(target_os = "linux"))]
+    /// The roster bit where this build has the shared socket (Linux and
+    /// macOS), nothing elsewhere.
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     pub const ROSTER_OFFERED: u64 = 0;
+    /// The which-pane question on its own (`WhereAmI` and its answers
+    /// `Here` and `Nowhere`), without window hand-over: a daemon that reads
+    /// the asking process's ancestry offers it. [`PROMOTE`] allows the same
+    /// three kinds, so a daemon or client from before this bit still
+    /// understands them; a client asks when either was negotiated.
+    pub const WHERE_AM_I: u64 = 1 << 26;
+    /// The which-pane bit where this build reads a process's ancestry
+    /// (Linux's `/proc`, macOS's process table), nothing elsewhere.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    pub const WHERE_AM_I_OFFERED: u64 = WHERE_AM_I;
+    /// The which-pane bit where this build reads a process's ancestry
+    /// (Linux's `/proc`, macOS's process table), nothing elsewhere.
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    pub const WHERE_AM_I_OFFERED: u64 = 0;
     /// What this build offers in its hello: every version-1 bit, the
     /// Phase 6 bits, the Phase 7 bits, command records, the control calls,
     /// the overview, the commands of programs that drive sessions, the
-    /// window's session requests and, on Linux, window hand-over, sharing
-    /// and the roster.
+    /// window's session requests, on Linux and macOS the which-pane
+    /// question, sharing and the roster, and on Linux window hand-over.
     /// `ZSTD` is
     /// offered again since the linked ruzstd is 0.9.1, which fixes
     /// RUSTSEC-2026-0344 (a decompression bomb); decompression is bounded
@@ -297,8 +318,10 @@ pub mod features {
         | AUTOMATION
         | CLIENT_ENV
         | PASTE
+        | PRELUDE
         | SHARE
-        | ROSTER_OFFERED;
+        | ROSTER_OFFERED
+        | WHERE_AM_I_OFFERED;
 }
 
 /// The 8-byte frame header, little-endian (spec 6.2). Complete: parsing

@@ -491,6 +491,7 @@ pub fn all() -> Vec<Message> {
     v.extend(automation().into_iter().map(c));
     v.extend(window_session().into_iter().map(c));
     v.extend(paste().into_iter().map(c));
+    v.extend(prelude().into_iter().map(c));
     v.extend([
         Message::Input(InputMsg::Input {
             pane: PaneId(1),
@@ -629,6 +630,22 @@ pub fn window_session() -> Vec<ControlMsg> {
             free_name: true,
         },
     ]
+}
+
+/// A restored window's first lines (feature `PRELUDE`): one sample.
+pub fn prelude() -> Vec<ControlMsg> {
+    vec![ControlMsg::NewSessionLayout2 {
+        layout: layout(),
+        name: Some("work".into()),
+        free_name: true,
+        launches: vec![launch(), Launch::default(), launch(), Launch::default()],
+        preludes: vec![
+            b"\x1b[2mkept row\x1b[m\r\n".to_vec(),
+            Vec::new(),
+            b"\x1b[2mThe folder is gone.\x1b[0m\r\n".to_vec(),
+            Vec::new(),
+        ],
+    }]
 }
 
 /// One large paste (feature `PASTE`): one sample.

@@ -267,6 +267,9 @@ pub(crate) const CONTROL: &[(u8, &str, Cap)] = &[
     (0xB7, "BreakTab", Cap::Control),
     // One large paste (feature PASTE).
     (0xB8, "PanePaste", Cap::Paste),
+    // A restored window as a session with its panes' first lines (feature
+    // PRELUDE).
+    (0xB9, "NewSessionLayout2", Cap::LargeControl),
     // After Phase 6 (feature DEVICES; `devices rotate-key`).
     (0xC0, "RotateOwnKey", Cap::Control),
     (0xC1, "OwnKeyRotation", Cap::Control),
@@ -658,6 +661,7 @@ mod tests {
                 "ScreenFrame",
                 "ClientEnv",
                 "NewSessionLayout",
+                "NewSessionLayout2",
             ]
             .contains(name);
             assert_eq!(*cap == Cap::LargeControl, large, "{name}");

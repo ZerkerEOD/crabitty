@@ -681,8 +681,8 @@ fn sessions_live_under_headless_cage() {
 
 /// Windows brought back at a start become sessions with every pane: a
 /// plain window's record, a record of a window whose session lives, the
-/// same record after its session ended; a window with kept text stays
-/// ordinary.
+/// same record after its session ended, and a window with kept text, which
+/// shows it above its prompt.
 #[test]
 fn sessions_restore_under_xvfb() {
     if skip_unless(&["Xvfb", "xauth"]) {
@@ -889,14 +889,24 @@ fn sessions_restore_under_xvfb() {
         format!("the stranger's session is untouched and alive: before {before}, after {now}"),
     );
 
-    // ---- a window with kept text stays an ordinary window
+    // ---- a window with kept text becomes a session that shows it
     c.at("restore kept text");
     root.put_back("kept");
     root.config(&format!("{on}persist_scrollback = true\n"));
     let run = root.run("sessions-restore-kept", false, "restored", &[]);
     c.common(&run);
-    c.has(&run, "restored_0", "session=false");
+    c.has(&run, "restored_0", "session=true auto=true");
     c.has(&run, "restored_0_rows", "kept-text-line");
+    c.has(&run, "restored_0_rows", "restored scrollback");
+    let name = run
+        .line("restored_0")
+        .and_then(|l| field(&l, "name"))
+        .unwrap_or_default();
+    let listed = json(&run, "ls_restored");
+    c.check(
+        session_named(&sessions(&listed), &name).is_some(),
+        format!("its session {name:?} is listed for programs: {listed}"),
+    );
     if !c.failures.is_empty() {
         println!(
             "SERVICE LOG:\n{}",
@@ -904,6 +914,89 @@ fn sessions_restore_under_xvfb() {
         );
     }
     c.finish();
+}
+
+/// The made-up secret the audit scenario prints (as the window's smoke
+/// scenario names it).
+const SECRET: &str = "Zq7mWx3kPv9Lt";
+
+/// Every stored output the audit log's instances keep under the data folder
+/// `data`: how many frames were read, how many could not be, and the text
+/// of each that holds a piece (four characters or more) of `secret`.
+fn stored_output_pieces(data: &Path, secret: &str) -> (usize, usize, Vec<String>) {
+    use crabitty_plugin_audit_log::frames::{self, FrameRef, OutEvent};
+    use crabitty_plugin_audit_log::record;
+    use crabitty_plugin_audit_log::store::DirStore;
+    let plugin = data
+        .join(crabitty_brand::DIR_NAME)
+        .join("plugins")
+        .join("io.zerkersec.audit-log");
+    let chars: Vec<char> = secret.chars().collect();
+    let pieces: Vec<String> = chars.windows(4).map(|w| w.iter().collect()).collect();
+    let (mut frames_read, mut unreadable, mut leaks) = (0, 0, Vec::new());
+    let Ok(instances) = std::fs::read_dir(&plugin) else {
+        return (0, 0, leaks);
+    };
+    for inst in instances.flatten().map(|e| e.path()).filter(|p| p.is_dir()) {
+        let Ok(folders) = std::fs::read_dir(&inst) else {
+            continue;
+        };
+        let names: Vec<String> = folders
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
+        let outs: Vec<DirStore> = names
+            .iter()
+            .filter(|n| n.starts_with("out"))
+            .filter_map(|n| DirStore::open_existing(&inst.join(n)).ok())
+            .collect();
+        for log in names.iter().filter(|n| n.starts_with("log")) {
+            let Ok(segs) = std::fs::read_dir(inst.join(log)) else {
+                continue;
+            };
+            for seg in segs.flatten() {
+                let text = std::fs::read(seg.path()).unwrap_or_default();
+                for line in text.split(|&b| b == b'\n') {
+                    let Ok(r) = record::parse_line(line) else {
+                        continue;
+                    };
+                    let Some(f) = FrameRef::of(&r) else {
+                        continue;
+                    };
+                    let Some(ev) = outs
+                        .iter()
+                        .find_map(|o| frames::read_frame(o, &f, None).ok())
+                    else {
+                        unreadable += 1;
+                        let why: Vec<String> = outs
+                            .iter()
+                            .map(|o| format!("{:?}", frames::read_frame(o, &f, None).err()))
+                            .collect();
+                        println!(
+                            "audit stored output: frame {} unreadable: {}",
+                            f.frame,
+                            why.join("; ")
+                        );
+                        continue;
+                    };
+                    frames_read += 1;
+                    let out: Vec<u8> = ev
+                        .iter()
+                        .filter_map(|e| match e {
+                            OutEvent::Data { bytes, .. } => Some(bytes.clone()),
+                            _ => None,
+                        })
+                        .flatten()
+                        .collect();
+                    let t = String::from_utf8_lossy(&out).into_owned();
+                    if pieces.iter().any(|p| t.contains(p.as_str())) {
+                        leaks.push(t);
+                    }
+                }
+            }
+        }
+    }
+    (frames_read, unreadable, leaks)
 }
 
 /// The audit log in a session window: the bundled audit log runs in the
@@ -945,9 +1038,11 @@ fn sessions_audit_under_xvfb() {
     }
     root.bins.session = bin.join(SESSION_BINARY_NAME);
     // Notifications show while the window has the focus, so the child sees
-    // the audit log's.
+    // the audit log's. Stored output is kept unencrypted, so this test can
+    // read every frame and judge it for the secret.
     root.config(&format!(
-        "{ON}\n[shell]\nprogram = \"/bin/bash\"\n\n[notifications]\nwhen = \"always\"\n"
+        "{ON}\n[shell]\nprogram = \"/bin/bash\"\n\n[notifications]\nwhen = \"always\"\n\n\
+         [plugin.\"io.zerkersec.audit-log\"]\noutput_encrypt = false\n"
     ));
     assert!(root.start_service(), "the private service answers");
     let mut c = Checks::default();
@@ -996,6 +1091,23 @@ fn sessions_audit_under_xvfb() {
     // typed, wherever the shell's escape sequences and the keys' timing
     // fell.
     c.starts(&run, "audit_recording_secret", "lines=0 pieces=0");
+    // Nor the stored output of any command, the ones that ran while the
+    // keys were typed ahead included.
+    let (frames, unreadable, leaks) = stored_output_pieces(&root.dir.join("data"), SECRET);
+    println!(
+        "audit stored output: frames={frames} unreadable={unreadable} pieces={}",
+        leaks.len()
+    );
+    for l in &leaks {
+        println!("audit stored output with a piece: {l:?}");
+    }
+    c.check(
+        frames > 0 && unreadable == 0 && leaks.is_empty(),
+        format!(
+            "stored output: frames={frames} unreadable={unreadable} pieces={}",
+            leaks.len()
+        ),
+    );
     // The service's chain holds its start and its stop.
     c.starts(&run, "audit_recording_log", "start=1 stop=1");
     // The person read the same two sentences as in an ordinary window.

@@ -179,7 +179,8 @@ pub(crate) struct Live {
 impl Live {
     /// Control commands; `events` also offers `EVENTS`, and `COMMANDS` so
     /// that a tail that names the prompt and command events of a shell
-    /// hears them. The window hand-over bit is offered for `WhereAmI`
+    /// hears them. The which-pane bit (and on Linux the window hand-over
+    /// bit, which allows the same question) is offered for `WhereAmI`
     /// (`detach` without `-s` in a shell that has no session variable),
     /// and the bit of programs that drive sessions for their requests, with
     /// the overview's for the tree `stream` resolves its targets in.
@@ -189,6 +190,7 @@ impl Live {
         let mut f = features::ZSTD
             | features::TMUX_SESSIONS
             | features::HANDOVER
+            | features::WHERE_AM_I_OFFERED
             | features::AUTOMATION
             | features::OVERVIEW;
         if events {

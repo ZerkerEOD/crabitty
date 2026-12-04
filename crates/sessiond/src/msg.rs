@@ -220,6 +220,9 @@ pub enum RelayMsg {
 pub struct AdoptHold {
     /// The session's id.
     pub session: SessionId,
+    /// The name held: the one asked for, or with `free_name` the first
+    /// free one after it.
+    pub name: String,
     /// One id per tab.
     pub tabs: Vec<u64>,
     /// One id per pane, parked ones included.
@@ -273,6 +276,10 @@ pub enum ActorMsg {
     /// changes in place.
     #[cfg(test)]
     TestRole(ConnId, Role),
+    /// Tests only: how many output passes ran, and the number of the last
+    /// one that found output.
+    #[cfg(test)]
+    TestPasses(std::sync::mpsc::Sender<(u64, u64)>),
     /// The sharing list as configured and resolved (at start, after an
     /// applied reload, and again every few minutes): the actor applies it
     /// in one turn, closing every connection of another account that the
@@ -307,6 +314,9 @@ pub enum ActorMsg {
         panes: u32,
         /// Parked panes.
         parked: u32,
+        /// A taken name is replaced by the first free one after it
+        /// (`name-2`, …), as for a new window's session.
+        free_name: bool,
         /// The held ids, or why not.
         reply: std::sync::mpsc::Sender<Result<AdoptHold, AdoptRefusal>>,
     },

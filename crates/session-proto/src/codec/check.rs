@@ -926,5 +926,20 @@ fn control(c: &ControlMsg, l: &Limits) -> Result<(), ProtoError> {
             )
         }
         C::BreakTab { name, .. } => opt("session name", name.as_ref(), NAME_MAX),
+        C::NewSessionLayout2 {
+            name,
+            launches,
+            preludes,
+            ..
+        } => {
+            opt("session name", name.as_ref(), NAME_MAX)?;
+            let most = l.layout_panes.saturating_add(l.layout_tray);
+            n("pane launches", launches.len(), most)?;
+            n("pane preludes", preludes.len(), most)?;
+            for x in launches {
+                launch(x)?;
+            }
+            crate::window_session::check_preludes(preludes)
+        }
     }
 }

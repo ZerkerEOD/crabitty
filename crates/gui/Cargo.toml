@@ -69,6 +69,14 @@ serde.workspace = true
 zeroize = "1.9.1"
 rustix = { workspace = true, features = ["std", "process", "event"] }
 
+[target.'cfg(target_os = "macos")'.dependencies]
+# macOS: the window app (the AppKit shell), the launch steps it shares with
+# the launcher, and channel secrets from the login keychain. Workspace
+# crates; the shell's Objective-C crates are already in the lock file.
+crabitty = { version = "0.0.0", path = "../cli" }
+crabitty-shell-macos = { version = "0.0.0", path = "../../shells/macos" }
+crabitty-keychain = { version = "0.0.0", path = "../keychain" }
+
 [target.'cfg(target_os = "linux")'.dev-dependencies]
 # The instance test's hello probe (already in the graph through the
 # launcher).

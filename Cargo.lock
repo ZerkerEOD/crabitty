@@ -683,6 +683,7 @@ dependencies = [
  "crabitty-session-transport",
  "crabitty-sessiond",
  "crabitty-shell-gtk",
+ "crabitty-shell-macos",
  "crabitty-text",
  "crabitty-vt-core",
  "getrandom 0.2.17",
@@ -1305,6 +1306,7 @@ dependencies = [
  "crabitty-ipc",
  "crabitty-placement",
  "crabitty-plugin-api",
+ "crabitty-plugin-audit-log",
  "crabitty-plugin-host",
  "crabitty-plugin-package",
  "crabitty-plugin-ui",
@@ -1314,6 +1316,25 @@ dependencies = [
  "gtk4",
  "libloading",
  "serde_json",
+]
+
+[[package]]
+name = "crabitty-shell-macos"
+version = "0.0.0"
+dependencies = [
+ "crabitty-brand",
+ "crabitty-config",
+ "crabitty-core",
+ "crabitty-gui",
+ "crabitty-ipc",
+ "crabitty-render-wgpu",
+ "crabitty-text",
+ "dispatch2",
+ "objc2",
+ "objc2-foundation",
+ "raw-window-handle",
+ "serde_json",
+ "wgpu",
 ]
 
 [[package]]

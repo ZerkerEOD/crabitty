@@ -30,7 +30,7 @@ use sha2::{Digest, Sha256};
 
 pub mod fuzz;
 pub mod recorder;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 pub mod store;
 
 pub use recorder::{
@@ -375,6 +375,11 @@ pub enum Desktop {
     Kde,
     /// GNOME on Wayland.
     Gnome,
+    /// macOS: the window server, read through AppKit. The position is the
+    /// window's bottom left corner and the size its frame, in points of
+    /// the screen coordinates AppKit uses (origin at the bottom left of
+    /// the main screen).
+    Macos,
 }
 
 impl WindowRecord {

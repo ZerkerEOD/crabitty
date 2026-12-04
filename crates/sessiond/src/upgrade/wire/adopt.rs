@@ -13,8 +13,8 @@
 //! window → daemon  Hello
 //! daemon → window  Welcome | Refused
 //! then either
-//!   window → daemon  Reserve
-//!   daemon → window  Reserved | Refused
+//!   window → daemon  Reserve | ReserveFree
+//!   daemon → window  Reserved | ReservedAs | Refused
 //!   window → daemon  Session, Pane × every pane of the document, End
 //!   daemon → window  Bound | Failed
 //! or
@@ -172,6 +172,18 @@ pub enum Msg {
     },
     /// Daemon: no such session.
     Unknown,
+    /// Window: hold the name, or the first free one after it when a
+    /// session has it (`name-2`, …), and ids. A daemon before this kind
+    /// cannot read it and answers `Failed`; the window then asks with
+    /// `Reserve`.
+    ReserveFree(Reserve),
+    /// Daemon: held, under this name (the answer to `ReserveFree`).
+    ReservedAs {
+        /// The name held.
+        name: String,
+        /// The ids held.
+        reserved: Reserved,
+    },
 }
 
 impl Msg {
@@ -251,7 +263,7 @@ fn validate(m: &Msg) -> Result<(), WireError> {
                 return Err(bad("message"));
             }
         }
-        Msg::Reserve(r) => {
+        Msg::Reserve(r) | Msg::ReserveFree(r) => {
             if r.name.is_empty() || r.name.len() > MAX_NAME {
                 return Err(bad("name"));
             }
@@ -269,6 +281,14 @@ fn validate(m: &Msg) -> Result<(), WireError> {
             }
         }
         Msg::Reserved(r) => {
+            if !ids_ok(&r.tab_ids, MAX_TABS) || !ids_ok(&r.pane_ids, MAX_WINDOW_PANES) {
+                return Err(bad("id count"));
+            }
+        }
+        Msg::ReservedAs { name, reserved: r } => {
+            if name.is_empty() || name.len() > MAX_NAME || !text_ok(name) {
+                return Err(bad("name"));
+            }
             if !ids_ok(&r.tab_ids, MAX_TABS) || !ids_ok(&r.pane_ids, MAX_WINDOW_PANES) {
                 return Err(bad("id count"));
             }
@@ -455,6 +475,22 @@ pub(crate) mod samples {
             Msg::Failed("no".into()),
             Msg::Query { session: 7 },
             Msg::Unknown,
+            Msg::ReserveFree(Reserve {
+                name: "work".into(),
+                cols: 80,
+                rows: 24,
+                tabs: 1,
+                panes: 1,
+                parked: 0,
+            }),
+            Msg::ReservedAs {
+                name: "work-2".into(),
+                reserved: Reserved {
+                    session: 7,
+                    tab_ids: vec![8],
+                    pane_ids: vec![9],
+                },
+            },
         ]
     }
 }
@@ -560,6 +596,22 @@ mod tests {
                 session: 1,
                 not_started: vec![0; MAX_WINDOW_PANES as usize + 1],
             },
+            Msg::ReservedAs {
+                name: "n".repeat(MAX_NAME + 1),
+                reserved: Reserved {
+                    session: 1,
+                    tab_ids: vec![1],
+                    pane_ids: vec![1],
+                },
+            },
+            Msg::ReservedAs {
+                name: String::new(),
+                reserved: Reserved {
+                    session: 1,
+                    tab_ids: vec![1],
+                    pane_ids: vec![1],
+                },
+            },
         ] {
             let f = encode(&m).unwrap();
             assert!(decode(body(&f), 0).is_err(), "{m:?}");
@@ -656,7 +708,7 @@ mod tests {
             kinds.insert(format!("{:?}", std::mem::discriminant(&m)));
             fuzz(&seed);
         }
-        assert_eq!(kinds.len(), 12, "every kind");
+        assert_eq!(kinds.len(), 14, "every kind");
     }
 
     #[test]

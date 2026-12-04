@@ -5,8 +5,11 @@
 //! and moves to another; the folder read follows, and the link sends at
 //! most one request per debounce of the record however often it is read.
 //!
-//! Linux only (the daemon guard of the harness, and `/proc`).
-#![cfg(target_os = "linux")]
+//! Linux and macOS: the service reads the folder from `/proc` on Linux and
+//! from the process table on macOS, which gives the folder's real path
+//! (`/tmp` is a link to `/private/tmp` there), so both sides are compared
+//! as the system resolves them.
+#![cfg(any(target_os = "linux", target_os = "macos"))]
 
 #[macro_use]
 mod support;

@@ -94,8 +94,9 @@ pub struct GuestDialer {
     as_root: bool,
 }
 
-/// How root reaches an account (Linux; elsewhere sharing is refused before
-/// a dialer exists).
+/// How root reaches an account (Linux; on macOS root's reach into other
+/// accounts' services is not built, and elsewhere sharing is refused
+/// before a dialer exists).
 #[cfg(target_os = "linux")]
 fn root_reach() -> Reach {
     Arc::new(|_, uid| crate::root::reach(uid))
@@ -105,7 +106,7 @@ fn root_reach() -> Reach {
 fn root_reach() -> Reach {
     Arc::new(|_, _| {
         Err(TransportError::Unsupported(
-            "sharing sessions with other accounts on this system",
+            "root reaching another account's sessions on this system",
         ))
     })
 }
@@ -217,7 +218,7 @@ pub fn connect(
     Connection::dial(d, hello, timing).map_err(|_| say(&owner))
 }
 
-#[cfg(all(test, target_os = "linux"))]
+#[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
 mod tests {
     use std::io::Read as _;
     use std::os::unix::fs::DirBuilderExt as _;

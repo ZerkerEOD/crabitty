@@ -518,6 +518,9 @@ pub(crate) struct Actor {
     /// Panes that printed in the last output pass: the next pass reads
     /// whether a program runs in them once more (`running`).
     running_watch: BTreeSet<PaneId>,
+    /// Tests only: output passes run, and the last one that found output.
+    #[cfg(test)]
+    test_passes: (u64, u64),
     /// The relay requests' workers and refusals, the watchers'
     /// diagnostic (15).
     pub(crate) relay: relay_glue::RelayGlue,
@@ -630,6 +633,8 @@ impl Actor {
             killing: false,
             last_preview: Instant::now(),
             running_watch: BTreeSet::new(),
+            #[cfg(test)]
+            test_passes: (0, 0),
             relay: relay_glue::RelayGlue::default(),
             phase6: phase6::Phase6Glue::default(),
             tmux: BTreeMap::new(),
@@ -789,9 +794,10 @@ impl Actor {
                 tabs,
                 panes,
                 parked,
+                free_name,
                 reply,
             } => {
-                let _ = reply.send(self.adopt_reserve(&name, tabs, panes, parked));
+                let _ = reply.send(self.adopt_reserve(&name, tabs, panes, parked, free_name));
             }
             ActorMsg::AdoptRelease(sid) => {
                 if self
@@ -827,6 +833,10 @@ impl Actor {
                 {
                     slot.role = role;
                 }
+            }
+            #[cfg(test)]
+            ActorMsg::TestPasses(reply) => {
+                let _ = reply.send(self.test_passes);
             }
         }
     }
@@ -1651,7 +1661,14 @@ impl Actor {
                 name,
                 free_name,
                 launches,
-            } => self.new_session_layout(conn, layout, name, free_name, launches),
+            } => self.new_session_layout(conn, layout, name, free_name, launches, None),
+            ControlMsg::NewSessionLayout2 {
+                layout,
+                name,
+                free_name,
+                launches,
+                preludes,
+            } => self.new_session_layout(conn, layout, name, free_name, launches, Some(preludes)),
             ControlMsg::BreakTab {
                 tab,
                 name,
@@ -3772,6 +3789,13 @@ impl Actor {
                     marked.insert(sid);
                 }
             }
+            #[cfg(test)]
+            {
+                self.test_passes.0 += 1;
+                if !printed.is_empty() {
+                    self.test_passes.1 = self.test_passes.0;
+                }
+            }
             marked.extend(self.running_changed(printed));
             for sid in marked {
                 self.publish(sid);
@@ -4527,16 +4551,17 @@ pub fn watch_config(
     }
 }
 
-/// The shared socket's service for the daemon (Linux): the base is `/tmp`
-/// unless `<ENV_PREFIX>_SHARE_BASE` names another (tests), the owner is this
-/// process's uid, names are looked up on this machine. Elsewhere `None`,
-/// and a list in the configuration is said to be ignored.
+/// The shared socket's service for the daemon (Linux and macOS): the base
+/// is `/tmp` (macOS: `/private/tmp`) unless `<ENV_PREFIX>_SHARE_BASE`
+/// names another (tests), the owner is this process's uid, names are
+/// looked up on this machine. Elsewhere `None`, and a list in the
+/// configuration is said to be ignored.
 #[must_use]
 pub fn share_port(
     config: &crabitty_config::Config,
     server: &Arc<dyn ConnServer>,
 ) -> Option<Arc<dyn crate::sharing::SharePort>> {
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     {
         let _ = config;
         // Root's sessions are never shared.
@@ -4551,7 +4576,7 @@ pub fn share_port(
             crate::sharing::system_resolver(),
         )))
     }
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     {
         let _ = server;
         if !config.sharing.accounts.is_empty() {

@@ -70,7 +70,10 @@ What you may see in place of output:
 - "Output not shown here: open the command's details." when a page holds too much output.
 
 A command still running is the last one, marked **running**; its output so far is shown for this
-window's own panes, and when it has ended for the others.
+window's own panes, and when it has ended for the others. A command that has just ended can stay
+marked **running** for about two seconds (in a session window, a little longer), or until the
+next command starts: its stored output waits for the next command line (see **What redaction
+cannot see**).
 
 ## A command's details
 
@@ -101,8 +104,11 @@ line says "The background session service's records are not shown." with the rea
 The filter applies to both logs; a pane number is a pane of either log, and each row says which
 log it is from. **Details** on a service row asks the service for the record and says whether it
 checks out against the service's audit key. **Verify** checks the window's log, then shows the
-service's own check of its log. **Export…** and **Export with output…** write the window's log
-only: a window cannot export the service's records yet. Other computers' logs are not in the
+service's own check of its log. **Export…** and **Export with output…** write the window's log,
+then the service's log after a line that marks it as the session service's; the service's
+stored output is not in the file. The notice says when the service's records could not be read
+(the file then holds the window's log only), and when its oldest records did not fit in 64 MiB.
+`audit-log verify` checks both parts of such a file. Other computers' logs are not in the
 record list: read them in the History tab.
 
 **Audit Log: Record This Pane (on/off)** works in a session window too. The background session
@@ -110,7 +116,8 @@ service records the pane's output, in its own log and its own recordings folder,
 rules as in an ordinary window: secrets the rules recognise are hidden before anything is
 written, input is never recorded, a recording keeps nothing past its size limit, and it ends
 when the pane closes or when the session service stops. A recording goes on while no window
-shows the pane. It
+shows the pane. The status item of a session window counts the panes the session service
+records for that window, also those switched on from another window. It
 cannot be switched from a window that shows a session of another computer or of another account,
 from a window attached read-only, or for a pane that mirrors a tmux session; the message says
 which.
@@ -148,9 +155,32 @@ command lines, to stored output and to recordings.
 - A line is held until it ends, so the rules see it whole. A recording still replays each piece
   at the time it was printed, and keeps the escape sequences, so it looks as it did; only the
   characters of a secret are left out.
+- When the rules recognise a value, pieces of it four characters or longer are hidden too where
+  they stand nearby without their name. In a recording they become `*`, one for each byte, in
+  what was recorded since the last command started and in what follows for ten seconds. In
+  stored output they are hidden when the next command line, run within two seconds, shows the
+  whole value.
 - A recording leaves out what a program writes to your clipboard.
 
-What it cannot do:
+### What redaction cannot see
+
+A secret is recognised by its shape, or by the name in front of it, such as `PASSWORD=`. Text
+where the name is missing is not recognised: a value a program prints on its own, or a password
+typed before its prompt appeared, which the shell then shows as a command.
+
+Keys you type while a program is still running are shown by the terminal as you type them, but
+only in part: keys that came while the program had their display switched off, as a password
+prompt does, are never shown. A secret typed this way can stand on the screen in pieces, without
+its name. Those pieces are hidden only when the whole line is recognised soon after, as it is
+when the shell then shows the line you typed:
+
+- in stored output, when that line is run within two seconds of the end of the program that was
+  running;
+- in a recording, when the pieces were recorded since the last command started, within the last
+  4 MiB of the recording, or within ten seconds after the line was recognised;
+- never for a piece shorter than four characters.
+
+Other limits:
 
 - Redaction is best effort. A secret its rules do not recognise is stored and shown.
 - It looks at one line at a time. A secret split across two lines, drawn out of order with
@@ -160,6 +190,10 @@ What it cannot do:
   with it, what comes after the gap is checked on its own.
 - It guards against accidents, not against a program that wants a secret stored: a program can
   always print a secret in a form no rule recognises, for example one character per line.
+
+What you can do: wait for the prompt before you type a line that holds a secret, and check
+recordings with `audit-log scan-recordings` and a `--pattern` of your own that matches the
+secret's shape (below).
 
 Recordings made by earlier versions were checked in pieces as the output arrived, with the
 terminal's escape sequences still in them. The shell's own escape sequences, or a pause while

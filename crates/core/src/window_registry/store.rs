@@ -132,15 +132,16 @@ impl Store {
     }
 
     /// As [`open`](Self::open), but a record file must belong to `uid`
-    /// instead of this user (a test of the owner check).
-    #[cfg(test)]
+    /// instead of this user (a test of the owner check; those tests run on
+    /// Linux).
+    #[cfg(all(test, target_os = "linux"))]
     pub(crate) fn with_record_uid(mut self, uid: u32) -> Self {
         self.record_uid = uid;
         self
     }
 
-    /// The folder (a test puts files into it).
-    #[cfg(test)]
+    /// The folder (a test puts files into it; those tests run on Linux).
+    #[cfg(all(test, target_os = "linux"))]
     pub(crate) fn dir(&self) -> &Path {
         &self.dir
     }

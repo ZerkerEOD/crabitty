@@ -984,6 +984,8 @@ fn the_cap_table_covers_every_phase6_kind_with_a_variable_field() {
         "BreakTab",
         // One large paste: its cap is in `tests/paste.rs`.
         "PanePaste",
+        // A restored window's first lines: in `tests/window_session.rs`.
+        "NewSessionLayout2",
     ];
     for (lane, k, name) in kind_table() {
         if lane != Lane::Control || k < 0x70 {
@@ -1186,8 +1188,8 @@ fn every_unassigned_kind_on_every_lane_closes() {
     // The gaps WIRE.md leaves between the Phase 6 groups stay free (0x63
     // to 0x6E and 0x99 to 0x9D went to programs that drive sessions, 0x6F,
     // 0x9E, 0x9F and 0xB7 to a window as a session, 0xB8 to one large
-    // paste).
-    for k in (0xB9..=0xBF)
+    // paste, 0xB9 to a restored window's first lines).
+    for k in (0xBA..=0xBF)
         .chain(0xC2..=0xCF)
         .chain(0xD6..=0xDF)
         .chain(0xFA..=0xFF)
@@ -1259,6 +1261,7 @@ fn feature_of(name: &str) -> u64 {
     ];
     const CLIENT_ENV: &[&str] = &["NewSessionLayout", "SessionBuilt", "BreakTab"];
     const PASTE: &[&str] = &["PanePaste"];
+    const PRELUDE: &[&str] = &["NewSessionLayout2"];
     const COMMANDS: &[&str] = &["CommandsRequest", "CommandsReply", "CallError"];
     const CONTROL: &[&str] = &[
         "CallCancel",
@@ -1290,6 +1293,8 @@ fn feature_of(name: &str) -> u64 {
         features::CLIENT_ENV
     } else if PASTE.contains(&name) {
         features::PASTE
+    } else if PRELUDE.contains(&name) {
+        features::PRELUDE
     } else if SHARING.contains(&name) {
         features::SHARING
     } else if ROSTER.contains(&name) {
@@ -1346,39 +1351,55 @@ fn the_phase6_bits_extend_version_1_without_changing_it() {
             | features::AUTOMATION
             | features::CLIENT_ENV
             | features::PASTE
+            | features::PRELUDE
             | features::SHARE
             | features::ROSTER_OFFERED
+            | features::WHERE_AM_I_OFFERED
     );
+    let unix = cfg!(any(target_os = "linux", target_os = "macos"));
     // Sharing: bit 24, with `SharingStatusRequest` and its answer; offered
-    // where the build has the shared socket (Linux), nowhere else.
+    // where the build has the shared socket (Linux and macOS), nowhere
+    // else.
     assert_eq!(features::SHARING, 1 << 24);
-    assert_eq!(
-        features::SHARE,
-        if cfg!(target_os = "linux") {
-            features::SHARING
-        } else {
-            0
-        }
-    );
+    assert_eq!(features::SHARE, if unix { features::SHARING } else { 0 });
     // The roster: bit 25, with `Roster`; offered where sharing is.
     assert_eq!(features::ROSTER, 1 << 25);
     assert_eq!(
         features::ROSTER_OFFERED,
-        if cfg!(target_os = "linux") {
-            features::ROSTER
-        } else {
-            0
-        }
+        if unix { features::ROSTER } else { 0 }
     );
+    // The which-pane question on its own: bit 26, offered where a
+    // process's ancestry is read (Linux and macOS); `PROMOTE` allows the
+    // same kinds.
+    assert_eq!(features::WHERE_AM_I, 1 << 26);
+    assert_eq!(
+        features::WHERE_AM_I_OFFERED,
+        if unix { features::WHERE_AM_I } else { 0 }
+    );
+    for m in [
+        ControlMsg::WhereAmI,
+        ControlMsg::Nowhere,
+        ControlMsg::Here {
+            session: SessionId(1),
+            pane: PaneId(2),
+        },
+    ] {
+        let m = Message::Control(m);
+        assert!(m.feature_negotiated(features::PROMOTE));
+        assert!(m.feature_negotiated(features::WHERE_AM_I));
+        assert!(
+            !m.feature_negotiated(features::OFFERED & !(features::PROMOTE | features::WHERE_AM_I))
+        );
+    }
 }
 
 #[test]
 fn each_phase6_kind_needs_its_feature_bit_in_the_decoder() {
     let samples = phase6_samples();
     // 95, the five kinds of the screen stream (0x99 to 0x9D), the three of
-    // a window as a session at 0x9E, 0x9F and 0xB7, and one large paste at
-    // 0xB8.
-    assert_eq!(samples.len(), 104);
+    // a window as a session at 0x9E, 0x9F and 0xB7, one large paste at
+    // 0xB8, and a restored window's first lines at 0xB9.
+    assert_eq!(samples.len(), 105);
     for c in samples {
         let m = Message::Control(c.clone());
         let (_, k, name) = kind_of(&m);
@@ -1396,6 +1417,14 @@ fn each_phase6_kind_needs_its_feature_bit_in_the_decoder() {
                 "{name}"
             );
             features::COMMANDS | features::CONTROL
+        } else if matches!(name, "WhereAmI" | "Here" | "Nowhere") {
+            // The which-pane kinds: window hand-over's bit or their own.
+            assert_eq!(
+                decode(&wire, features::WHERE_AM_I),
+                Ok(Some(m.clone())),
+                "{name}"
+            );
+            features::PROMOTE | features::WHERE_AM_I
         } else {
             bit
         };

@@ -307,6 +307,7 @@ enum Done {
     Panes(Vec<PaneSummary>),
     Verify(VerifySummary),
     Records(crate::records::RecordsPage),
+    Export(crate::export::ExportPart),
     Failed(String),
 }
 
@@ -320,6 +321,7 @@ impl Done {
             Self::Panes(p) => p.len() * 256,
             Self::Verify(v) => v.to_bytes().len(),
             Self::Records(p) => p.to_bytes().len(),
+            Self::Export(p) => p.to_bytes().len(),
             Self::Failed(s) => s.len(),
         }
         .max(64)
@@ -827,6 +829,7 @@ impl QueryApi {
             Answer::Panes(p) => Done::Panes(p),
             Answer::Verify(v) => Done::Verify(v),
             Answer::Records(p) => Done::Records(p),
+            Answer::Export(p) => Done::Export(p),
             Answer::Failed(e) => Done::Failed(e.sentence()),
         };
         // A cancelled search is asked again when the view asks.
@@ -990,6 +993,7 @@ impl QueryApi {
                     .collect();
                 Done::Records(p)
             }
+            Reply::Export(p) => Done::Export(p),
             // A request this server does not know: only a newer one than
             // the server's version asks one (every server of version 1
             // knows the others).
@@ -1300,6 +1304,26 @@ impl QueryApi {
         }
     }
 
+    /// A page of `source`'s own chain for an export (`Export`), from
+    /// `cursor` (`None`: the start). Each page is asked once: forget the
+    /// source's answers ([`QueryApi::forget`]) to ask the first page again.
+    pub fn export_part<H: Host + ?Sized>(
+        &mut self,
+        host: &mut H,
+        source: &str,
+        cursor: Option<&str>,
+    ) -> Got<Result<crate::export::ExportPart, String>> {
+        let req = Request::Export {
+            cursor: cursor.map(str::to_owned),
+            max: crate::export::MAX_PART_BYTES as u32,
+        };
+        match self.want(host, source, req) {
+            Got::Loading => Got::Loading,
+            Got::Ready(Done::Export(p)) => Got::Ready(Ok(p)),
+            Got::Ready(d) => Got::Ready(Err(failed(d))),
+        }
+    }
+
     /// A record of `source` as its `Details` answer gives it, with what its
     /// proof says checked against the source's key, in words.
     pub fn record_details<H: Host + ?Sized>(
@@ -1372,7 +1396,10 @@ fn ask_of(req: Request) -> Option<Ask> {
         Request::Panes { from, to } => Ask::Panes { from, to },
         Request::Verify => Ask::Verify,
         // This window's own list reads its log directly.
-        Request::Hello(_) | Request::Cancel(_) | Request::Records { .. } => return None,
+        Request::Hello(_)
+        | Request::Cancel(_)
+        | Request::Records { .. }
+        | Request::Export { .. } => return None,
     })
 }
 

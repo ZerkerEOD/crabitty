@@ -1467,11 +1467,8 @@ toor:x:0:0::/root:/bin/sh
     #[test]
     fn other_platforms_answer_and_write_nothing() {
         assert_eq!(sharing::platform_refusal("linux"), None);
-        for (os, name) in [
-            ("windows", "Windows"),
-            ("macos", "macOS"),
-            ("freebsd", "FreeBSD"),
-        ] {
+        assert_eq!(sharing::platform_refusal("macos"), None);
+        for (os, name) in [("windows", "Windows"), ("freebsd", "FreeBSD")] {
             assert_eq!(
                 sharing::platform_refusal(os).unwrap(),
                 format!("Sharing sessions with other accounts is not available on {name} yet.")

@@ -13,9 +13,9 @@
 //! when it is not installed; the MCP test also needs the launcher binary
 //! beside the session executable (`cargo build --workspace --bins`).
 //!
-//! Linux only (the MCP test's launcher and the daemon guard of the
-//! harness).
-#![cfg(target_os = "linux")]
+//! Linux and macOS (on macOS bash is the system's 3.2, which the
+//! integration supports).
+#![cfg(any(target_os = "linux", target_os = "macos"))]
 
 #[macro_use]
 mod support;

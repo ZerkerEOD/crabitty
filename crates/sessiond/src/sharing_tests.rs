@@ -766,7 +766,9 @@ fn accept_as(td: &TestDaemon, uid: u32) -> (Accepted, UnixStream) {
 
 /// The other end saw nothing but the close.
 fn closed_unread(mut b: UnixStream) {
-    b.set_read_timeout(Some(SHORT)).unwrap();
+    // macOS refuses the option (`EINVAL`) once the other end has closed;
+    // a read then ends at once anyway.
+    let _ = b.set_read_timeout(Some(SHORT));
     let mut got = Vec::new();
     b.read_to_end(&mut got).unwrap();
     assert!(got.is_empty(), "{got:?}");
@@ -968,7 +970,9 @@ fn guests_wait_for_their_hello_in_their_own_slots() {
     }
     // A third of the same account is refused before its hello.
     let (_, mut b) = accept_as(&td, 61_800);
-    b.set_read_timeout(Some(SHORT)).unwrap();
+    // macOS refuses the option (`EINVAL`) once the other end has closed;
+    // a read then ends at once anyway.
+    let _ = b.set_read_timeout(Some(SHORT));
     let mut got = Vec::new();
     let _ = b.read_to_end(&mut got);
     assert!(!got.is_empty(), "a Refused before the close");
@@ -982,7 +986,9 @@ fn guests_wait_for_their_hello_in_their_own_slots() {
     }
     assert_eq!(silent.len(), GUEST_PENDING);
     let (_, mut b) = accept_as(&td, 61_804);
-    b.set_read_timeout(Some(SHORT)).unwrap();
+    // macOS refuses the option (`EINVAL`) once the other end has closed;
+    // a read then ends at once anyway.
+    let _ = b.set_read_timeout(Some(SHORT));
     let mut got = Vec::new();
     let _ = b.read_to_end(&mut got);
     assert!(!got.is_empty(), "a Refused before the close");

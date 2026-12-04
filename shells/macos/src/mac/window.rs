@@ -1,0 +1,1024 @@
+//! A terminal window: its state, the [`Host`] the core talks to, drawing,
+//! input, the pasteboard, the questions and closing.
+//!
+//! Re-entrancy rule: a window's state is a `RefCell` borrowed while the
+//! core handles one thing. Anything that makes AppKit call back into the
+//! window before it returns (a modal alert, closing, resizing, a menu) is
+//! queued as a [`Deferred`] and runs after the borrow is released. Calls
+//! that call nothing back (title, pointer, pasteboard, beep) run at once.
+//! Wakes, timers and redraws reach the main thread through its dispatch
+//! queue, so they never arrive inside a borrow.
+
+use std::cell::RefCell;
+use std::collections::BTreeSet;
+use std::rc::Rc;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use crabitty_config::ActionRef;
+use crabitty_core::chrome::CaptionMode;
+use crabitty_core::instance::WindowRequest;
+use crabitty_core::layout::{TabId, WindowId};
+use crabitty_core::render::BackendError;
+use crabitty_core::{
+    ClipboardKind, ClipboardToken, CloseChoice, ClosePrompt, CloseState, ConfirmRequest,
+    DetachedTab, ExitAfter, ExitStatus, FilePurpose, Host, InputEvent, MenuItem, MouseInput,
+    MouseInputKind, PointerShape, PromptId, QuitPlan, TerminalWindow, Waker, trace,
+};
+use crabitty_render_wgpu::{GpuContext, SurfaceTarget, WgpuBackend, WgpuTarget};
+use dispatch2::{DispatchQueue, DispatchTime};
+use objc2::rc::Retained;
+use objc2::runtime::AnyObject;
+use objc2::{MainThreadMarker, sel};
+
+use super::app::{self, AppEvent};
+use super::sys;
+use super::view::TerminalView;
+use crate::mouse::{self, ScrollAccumulator};
+use crate::waker::WakeFlag;
+use crate::{dialog, geometry, keys, open};
+
+/// The [`Waker`] handed to the core: one post to the main queue per batch
+/// of wakes.
+#[derive(Debug)]
+pub(crate) struct MacWaker {
+    key: u64,
+    flag: Arc<WakeFlag>,
+}
+
+impl MacWaker {
+    /// A waker for window `key` (0: the process).
+    pub(crate) fn new(key: u64) -> Arc<Self> {
+        Arc::new(Self {
+            key,
+            flag: Arc::new(WakeFlag::default()),
+        })
+    }
+}
+
+impl Waker for MacWaker {
+    fn wake(&self) {
+        if self.flag.arm() {
+            let key = self.key;
+            let flag = Arc::clone(&self.flag);
+            DispatchQueue::main().exec_async(move || {
+                flag.take();
+                if key == 0 {
+                    app::process_wake();
+                } else {
+                    wake(key);
+                }
+            });
+        }
+    }
+}
+
+/// Work that must run outside the state borrow.
+#[derive(Debug)]
+pub(crate) enum Deferred {
+    /// Answer a pasteboard read (`false`: the primary selection, which
+    /// macOS does not have: answered empty).
+    ReadClipboard(ClipboardToken, bool),
+    /// Ask whether a program may read the pasteboard.
+    Prompt(PromptId),
+    /// Size the content to physical pixels (unless full screen or zoomed).
+    ResizeContent(u32, u32),
+    /// Close the window.
+    Close,
+    /// A yes or no question.
+    Confirm(PromptId, ConfirmRequest),
+    /// The close question.
+    AskClose(PromptId, ClosePrompt),
+    /// The one question of an application that quits.
+    AskQuit(QuitPlan),
+    /// A menu at a point of the view (physical pixels).
+    Menu(Vec<MenuItem>, f64, f64),
+    /// Minimise.
+    Minimize,
+    /// Zoom or unzoom.
+    ToggleMaximize,
+    /// Enter or leave full screen.
+    ToggleFullscreen,
+    /// Open a checked link.
+    OpenUri(String),
+    /// Show a file in the Finder.
+    Reveal(std::path::PathBuf),
+    /// Open the configuration file in its handler.
+    OpenFile(std::path::PathBuf),
+    /// Bring the window to the front.
+    Present,
+}
+
+/// What the [`Host`] calls change, apart from the terminal so both can be
+/// borrowed at once.
+#[derive(Debug, Default)]
+struct HostState {
+    wake_at: Option<Instant>,
+    pointer: Option<PointerShape>,
+    ime_cell: Option<[u32; 4]>,
+    focused: bool,
+    title: String,
+    /// The core asked to close (`Host::close`).
+    close_requested: bool,
+    /// The core asked for a frame.
+    redraw: bool,
+}
+
+struct MacHost<'a> {
+    key: u64,
+    window: &'a AnyObject,
+    view: &'a AnyObject,
+    st: &'a mut HostState,
+    deferred: &'a mut Vec<Deferred>,
+}
+
+impl Host for MacHost<'_> {
+    fn request_redraw(&mut self) {
+        self.st.redraw = true;
+    }
+
+    fn schedule_wake(&mut self, at: Instant) {
+        if self.st.wake_at.is_some_and(|w| w <= at) {
+            return;
+        }
+        self.st.wake_at = Some(at);
+        after(at, self.key, timer);
+    }
+
+    fn set_title(&mut self, title: &str) {
+        let t = geometry::window_title(title);
+        if t != self.st.title {
+            sys::set_title(self.window, &t);
+            self.st.title = t;
+        }
+    }
+
+    fn bell(&mut self) {
+        if self.st.focused {
+            sys::beep();
+        } else {
+            sys::request_attention();
+        }
+    }
+
+    fn set_clipboard(&mut self, kind: ClipboardKind, text: String) {
+        // macOS has no primary selection.
+        if kind == ClipboardKind::Clipboard {
+            sys::pasteboard_set(&text);
+        }
+    }
+
+    fn read_clipboard(&mut self, kind: ClipboardKind, token: ClipboardToken) {
+        self.deferred.push(Deferred::ReadClipboard(
+            token,
+            kind == ClipboardKind::Clipboard,
+        ));
+    }
+
+    fn ask_clipboard_read(&mut self, id: PromptId) {
+        self.deferred.push(Deferred::Prompt(id));
+    }
+
+    fn set_pointer(&mut self, shape: PointerShape) {
+        if self.st.pointer != Some(shape) {
+            self.st.pointer = Some(shape);
+            sys::set_cursor(mouse::cursor(shape));
+        }
+    }
+
+    fn set_ime_cursor_area(&mut self, rect: [u32; 4]) {
+        self.st.ime_cell = Some(rect);
+    }
+
+    fn request_surface_size(&mut self, width: u32, height: u32) {
+        self.deferred.push(Deferred::ResizeContent(width, height));
+    }
+
+    fn set_decorations(&mut self, visible: bool) {
+        // The window keeps the system's title bar on macOS.
+        let _ = visible;
+    }
+
+    fn close(&mut self, status: Option<ExitStatus>) {
+        let _ = status;
+        self.st.close_requested = true;
+    }
+
+    fn confirm(&mut self, id: PromptId, request: &ConfirmRequest) -> bool {
+        self.deferred.push(Deferred::Confirm(id, request.clone()));
+        true
+    }
+
+    fn ask_close(&mut self, id: PromptId, prompt: &ClosePrompt) -> bool {
+        self.deferred.push(Deferred::AskClose(id, prompt.clone()));
+        true
+    }
+
+    fn quit(&mut self) -> bool {
+        app::send(AppEvent::Quit(self.key));
+        true
+    }
+
+    fn open_uri(&mut self, uri: &str) {
+        if open::uri_allowed(uri) {
+            self.deferred.push(Deferred::OpenUri(uri.to_owned()));
+        }
+    }
+
+    fn reveal_path(&mut self, path: &std::path::Path) {
+        if open::reveal_allowed(path) {
+            self.deferred.push(Deferred::Reveal(path.to_path_buf()));
+        }
+    }
+
+    fn open_file(&mut self, path: &std::path::Path) -> bool {
+        if !open::open_file_allowed(path) {
+            return false;
+        }
+        self.deferred.push(Deferred::OpenFile(path.to_path_buf()));
+        true
+    }
+
+    fn minimize(&mut self) {
+        self.deferred.push(Deferred::Minimize);
+    }
+
+    fn toggle_maximize(&mut self) {
+        self.deferred.push(Deferred::ToggleMaximize);
+    }
+
+    fn toggle_fullscreen(&mut self) {
+        self.deferred.push(Deferred::ToggleFullscreen);
+    }
+
+    fn show_menu(&mut self, items: &[MenuItem], x: f64, y: f64) {
+        if !items.is_empty() {
+            self.deferred.push(Deferred::Menu(items.to_vec(), x, y));
+        }
+    }
+
+    fn show_about(&mut self) {
+        app::send(AppEvent::ShowAbout);
+    }
+
+    fn open_settings(&mut self) {
+        super::controls::defer(super::settings::open);
+    }
+
+    fn open_theme_chooser(&mut self) -> bool {
+        super::controls::defer(super::themes::open);
+        true
+    }
+
+    fn pick_file(&mut self, token: ClipboardToken, purpose: FilePurpose) {
+        // No file chooser yet: the import is answered with nothing.
+        let _ = (token, purpose);
+    }
+
+    fn present_window(&mut self, activation_token: Option<&str>) {
+        let _ = activation_token;
+        self.deferred.push(Deferred::Present);
+    }
+
+    fn restore_windows(&mut self) {
+        super::restore::requested();
+    }
+
+    fn set_tooltip(&mut self, text: Option<&str>) {
+        sys::set_tooltip(self.view, text);
+    }
+
+    fn request_window(&mut self, request: WindowRequest) {
+        app::send(AppEvent::NewWindow(request));
+    }
+
+    fn move_tab_to_new_window(&mut self, tab: DetachedTab) -> Result<(), DetachedTab> {
+        app::send(AppEvent::Detached(Box::new(tab)));
+        Ok(())
+    }
+}
+
+/// The window's state.
+pub(crate) struct Shell {
+    key: u64,
+    window: Retained<AnyObject>,
+    view: Retained<TerminalView>,
+    terminal: Option<TerminalWindow>,
+    backend: Option<WgpuBackend>,
+    host: HostState,
+    /// Kept with the window that its panes wake.
+    _waker: Arc<MacWaker>,
+    scale: f64,
+    scroll: ScrollAccumulator,
+    /// Buttons held, for drags.
+    buttons: u8,
+    id: Option<WindowId>,
+    exit_after: Option<ExitAfter>,
+    first_frame: bool,
+    first_content: bool,
+    drew_after_close_request: bool,
+    closing: bool,
+    reported_error: bool,
+    /// Work for after the borrow (see [`Deferred`]).
+    deferred_out: Vec<Deferred>,
+}
+
+/// A window and what AppKit needs to keep alive with it.
+pub(crate) struct WinCell {
+    pub key: u64,
+    pub window: Retained<AnyObject>,
+    pub view: Retained<TerminalView>,
+    pub _delegate: Retained<super::view::WindowDelegate>,
+    pub shell: RefCell<Shell>,
+}
+
+thread_local! {
+    static WINDOWS: RefCell<Vec<Rc<WinCell>>> = const { RefCell::new(Vec::new()) };
+    /// The context menu shown last: its window and the actions of its items.
+    static CONTEXT: RefCell<(u64, Vec<ActionRef>)> = const { RefCell::new((0, Vec::new())) };
+}
+
+/// Registers a window.
+pub(crate) fn register(cell: Rc<WinCell>) {
+    WINDOWS.with(|w| w.borrow_mut().push(cell));
+}
+
+/// The window `key`.
+pub(crate) fn cell(key: u64) -> Option<Rc<WinCell>> {
+    WINDOWS.with(|w| w.borrow().iter().find(|c| c.key == key).cloned())
+}
+
+/// Every window, in the order they opened.
+pub(crate) fn cells() -> Vec<Rc<WinCell>> {
+    WINDOWS.with(|w| w.borrow().clone())
+}
+
+/// The window that has the keyboard, else the last one opened.
+pub(crate) fn key_cell() -> Option<Rc<WinCell>> {
+    let all = cells();
+    all.iter()
+        .find(|c| sys::is_key(&c.window))
+        .cloned()
+        .or_else(|| all.last().cloned())
+}
+
+/// Runs `f` with window `key`'s state, then its deferred work. `None` when
+/// the window is gone or busy (an alert of its own is open).
+pub(crate) fn with_shell<R>(key: u64, f: impl FnOnce(&mut Shell) -> R) -> Option<R> {
+    let c = cell(key)?;
+    let (r, deferred, redraw) = {
+        let mut s = c.shell.try_borrow_mut().ok()?;
+        let r = f(&mut s);
+        let d = std::mem::take(&mut s.deferred_out);
+        let redraw = std::mem::take(&mut s.host.redraw);
+        s.check_close();
+        let d2 = std::mem::take(&mut s.deferred_out);
+        (r, d.into_iter().chain(d2).collect::<Vec<_>>(), redraw)
+    };
+    for op in deferred {
+        run_deferred(&c, op);
+    }
+    if redraw {
+        schedule_draw(key);
+    }
+    Some(r)
+}
+
+impl Shell {
+    pub(crate) fn new(
+        key: u64,
+        window: Retained<AnyObject>,
+        view: Retained<TerminalView>,
+        waker: Arc<MacWaker>,
+        exit_after: Option<ExitAfter>,
+    ) -> Self {
+        let scale = geometry::scale(sys::backing_scale(&window));
+        Self {
+            key,
+            window,
+            view,
+            terminal: None,
+            backend: None,
+            host: HostState {
+                focused: true,
+                ..HostState::default()
+            },
+            _waker: waker,
+            scale,
+            scroll: ScrollAccumulator::default(),
+            buttons: 0,
+            id: None,
+            exit_after,
+            first_frame: false,
+            first_content: false,
+            drew_after_close_request: false,
+            closing: false,
+            reported_error: false,
+            deferred_out: Vec::new(),
+        }
+    }
+}
+
+// The deferred list lives in the shell so that `with_shell` can collect it
+// after any call; kept out of the struct literal above for readability.
+impl Shell {
+    fn host_parts(&mut self) -> (Option<&mut TerminalWindow>, MacHost<'_>) {
+        let host = MacHost {
+            key: self.key,
+            window: &self.window,
+            view: &self.view,
+            st: &mut self.host,
+            deferred: &mut self.deferred_out,
+        };
+        (self.terminal.as_mut(), host)
+    }
+
+    /// Runs `f` with the terminal and a host.
+    pub(crate) fn with_terminal<R>(
+        &mut self,
+        f: impl FnOnce(&mut TerminalWindow, &mut dyn Host) -> R,
+    ) -> Option<R> {
+        let (t, mut host) = self.host_parts();
+        let t = t?;
+        Some(f(t, &mut host))
+    }
+
+    /// The terminal, once attached.
+    pub(crate) fn terminal(&self) -> Option<&TerminalWindow> {
+        self.terminal.as_ref()
+    }
+
+    /// The terminal, once attached.
+    pub(crate) fn terminal_mut(&mut self) -> Option<&mut TerminalWindow> {
+        self.terminal.as_mut()
+    }
+
+    /// The device, for another window.
+    pub(crate) fn shared_gpu(&self) -> Option<GpuContext> {
+        self.backend.as_ref().map(|b| {
+            let c = b.context();
+            GpuContext {
+                instance: c.instance.clone(),
+                adapter: c.adapter.clone(),
+                device: c.device.clone(),
+                queue: c.queue.clone(),
+            }
+        })
+    }
+
+    /// Makes the surface see-through or opaque (glass, `window.opacity`);
+    /// whether it is see-through now.
+    pub(crate) fn set_translucent(&mut self, on: bool) -> bool {
+        self.backend.as_mut().is_some_and(|b| b.set_translucent(on))
+    }
+
+    /// What closing this window involves.
+    pub(crate) fn close_state(&self) -> Option<CloseState> {
+        self.terminal.as_ref().map(TerminalWindow::close_state)
+    }
+
+    /// Installs the terminal and the backend.
+    pub(crate) fn attach(&mut self, terminal: TerminalWindow, backend: WgpuBackend) {
+        self.id = Some(terminal.id());
+        self.terminal = Some(terminal);
+        self.backend = Some(backend);
+        self.with_terminal(|t, h| t.set_caption_mode(h, CaptionMode::System));
+        self.host.redraw = true;
+    }
+
+    /// Binds the window to a session (remote-sessions spec 10.1).
+    pub(crate) fn open_session(&mut self, request: &WindowRequest) {
+        self.with_terminal(|t, h| t.open_session_window(h, request));
+    }
+
+    /// A checked single-instance request opens a tab here.
+    pub(crate) fn open_request(
+        &mut self,
+        request: &WindowRequest,
+    ) -> Option<Result<TabId, String>> {
+        self.with_terminal(|t, h| t.open_request(h, request).map_err(|e| e.to_string()))
+    }
+
+    /// The application quits: this window asks its one question.
+    pub(crate) fn ask_quit(&mut self, plan: QuitPlan) {
+        self.deferred_out.push(Deferred::AskQuit(plan));
+    }
+
+    /// This window's part of an application that quits.
+    pub(crate) fn quit_close(&mut self, choice: Option<CloseChoice>) {
+        self.with_terminal(|t, h| t.quit_close(h, choice));
+        self.host.redraw = true;
+    }
+
+    /// A configuration reload reaches this window.
+    pub(crate) fn reload(&mut self, event: crabitty_config::ReloadEvent) {
+        self.with_terminal(|t, h| t.config_reloaded(h, event));
+    }
+
+    /// Closes once the core asked for it (`Host::close`); with
+    /// `--exit-after` one more frame first.
+    fn check_close(&mut self) {
+        if !self.host.close_requested || self.closing {
+            return;
+        }
+        let waiting = match self.exit_after {
+            Some(ExitAfter::FirstFrame) => !self.first_frame,
+            Some(ExitAfter::FirstContent) => !self.first_content,
+            None => false,
+        };
+        if waiting && !self.drew_after_close_request && self.backend.is_some() {
+            self.host.redraw = true;
+            return;
+        }
+        self.close();
+    }
+
+    fn close(&mut self) {
+        if !self.closing {
+            self.closing = true;
+            self.deferred_out.push(Deferred::Close);
+        }
+    }
+
+    /// The person closes the window (the red button, Close Window): the
+    /// core may ask first.
+    fn user_close(&mut self) {
+        let now = self
+            .with_terminal(|t, h| t.close_requested(h))
+            .unwrap_or(true);
+        if now {
+            self.close();
+        }
+    }
+
+    fn input(&mut self, event: InputEvent) {
+        if let InputEvent::Focus(f) = event {
+            self.host.focused = f;
+            if !f {
+                self.scroll.reset();
+                self.buttons = 0;
+            }
+        }
+        self.with_terminal(|t, h| t.handle_input(h, event));
+    }
+
+    fn wake(&mut self) {
+        let now = Instant::now();
+        self.with_terminal(|t, h| t.on_wake(h, now));
+    }
+
+    /// Reads the view's size and scale again and tells the backend and the
+    /// core.
+    fn refresh_surface(&mut self) {
+        self.scale = geometry::scale(sys::backing_scale(&self.window));
+        let (w, h) = sys::view_size(&self.view);
+        let surface = geometry::surface(w, h, self.scale);
+        if let Some(b) = self.backend.as_mut() {
+            b.resize(surface.width, surface.height);
+        }
+        self.with_terminal(|t, h| t.surface_changed(h, surface));
+    }
+
+    fn draw(&mut self) -> Option<Duration> {
+        let (Some(t), Some(backend)) = (self.terminal.as_mut(), self.backend.as_mut()) else {
+            return None;
+        };
+        if self.host.close_requested {
+            self.drew_after_close_request = true;
+        }
+        let mut retry = None;
+        match t.render(backend, WgpuTarget::Surface, Instant::now()) {
+            Ok(report) => {
+                if let Some(at) = report.wake_at {
+                    after(at, self.key, schedule_draw);
+                }
+                if !self.first_frame {
+                    self.first_frame = true;
+                    trace::mark("first_frame_presented");
+                    if let Some(id) = self.id {
+                        app::send(AppEvent::FirstFrame(id));
+                    }
+                    self.with_terminal(|t, h| t.first_frame_presented(h));
+                    if self.exit_after == Some(ExitAfter::FirstFrame) {
+                        trace::finish();
+                        self.close();
+                    }
+                }
+                if report.first_content {
+                    self.first_content = true;
+                    trace::mark("first_content_presented");
+                    trace::finish();
+                    if self.exit_after == Some(ExitAfter::FirstContent) {
+                        self.close();
+                    }
+                }
+            }
+            Err(BackendError::Outdated) => {
+                // Occluded, or resized under us: drawn again when the
+                // window can be seen (`windowDidChangeOcclusionState:`), or
+                // shortly when it can.
+                if sys::is_visible(&self.window) {
+                    self.refresh_surface();
+                    retry = Some(Duration::from_millis(16));
+                }
+            }
+            Err(BackendError::Lost) => {
+                if let Some(t) = self.terminal.as_mut() {
+                    t.gpu_reset();
+                }
+                if !self.reported_error {
+                    self.reported_error = true;
+                    eprintln!("{}: the GPU device was lost", crabitty_brand::BINARY_NAME);
+                }
+            }
+            Err(e) => {
+                if !self.reported_error {
+                    self.reported_error = true;
+                    eprintln!("{}: {e}", crabitty_brand::BINARY_NAME);
+                }
+            }
+        }
+        retry
+    }
+
+    fn ime_rect(&self) -> Option<objc2_foundation::NSRect> {
+        let rect = self.host.ime_cell?;
+        Some(sys::view_rect_to_screen(
+            &self.view,
+            &self.window,
+            geometry::ime_rect(rect, self.scale),
+        ))
+    }
+}
+
+// ------------------------------------------------------------ free calls
+
+/// Input for window `key`.
+pub(crate) fn input(key: u64, event: InputEvent) {
+    with_shell(key, |s| s.input(event));
+}
+
+/// What a mouse event was.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum MouseKind {
+    Down,
+    Up,
+    Moved,
+    Left,
+}
+
+/// A mouse event over window `key`'s view.
+pub(crate) fn mouse(key: u64, view: &TerminalView, event: &AnyObject, kind: MouseKind) {
+    let (x, y) = sys::event_location(view, event);
+    let flags = sys::event_flags(event);
+    let (number, count) = match kind {
+        MouseKind::Down | MouseKind::Up => sys::mouse_facts(event),
+        _ => (0, 0),
+    };
+    with_shell(key, |s| {
+        let (px, py) = geometry::to_pixels(x, y, s.scale);
+        let mods = keys::modifiers(flags);
+        let kind = match kind {
+            MouseKind::Down => {
+                let Some(b) = mouse::button(number) else {
+                    return;
+                };
+                s.buttons = s.buttons.saturating_add(1);
+                MouseInputKind::Press(b)
+            }
+            MouseKind::Up => {
+                let Some(b) = mouse::button(number) else {
+                    return;
+                };
+                s.buttons = s.buttons.saturating_sub(1);
+                MouseInputKind::Release(b)
+            }
+            MouseKind::Moved => MouseInputKind::Motion,
+            MouseKind::Left => MouseInputKind::Leave,
+        };
+        let clicks = if matches!(kind, MouseInputKind::Press(_)) {
+            mouse::clicks(count)
+        } else {
+            1
+        };
+        s.input(InputEvent::Mouse(MouseInput {
+            kind,
+            x: px,
+            y: py,
+            mods,
+            clicks,
+        }));
+    });
+}
+
+/// A scroll event over window `key`'s view.
+pub(crate) fn scroll(key: u64, view: &TerminalView, event: &AnyObject) {
+    let (x, y) = sys::event_location(view, event);
+    let flags = sys::event_flags(event);
+    let raw = sys::scroll_facts(event);
+    let ended = sys::scroll_ended(event);
+    with_shell(key, |s| {
+        let Some(t) = s.terminal.as_ref() else {
+            return;
+        };
+        let g = t.geometry();
+        let cell = (
+            geometry::points(f64::from(g.cell_width), s.scale),
+            geometry::points(f64::from(g.cell_height), s.scale),
+        );
+        let lines = t.config().mouse.scroll_lines;
+        let at = geometry::to_pixels(x, y, s.scale);
+        let input = s.scroll.feed(raw, cell, lines, at, keys::modifiers(flags));
+        if ended {
+            s.scroll.reset();
+        }
+        if let Some(i) = input {
+            s.input(InputEvent::Scroll(i));
+        }
+    });
+}
+
+/// Window `key`'s view changed size or sharpness: drawn again at once (a
+/// live resize shows each step).
+pub(crate) fn resized(key: u64) {
+    let retry = with_shell(key, |s| {
+        s.refresh_surface();
+        s.draw()
+    })
+    .flatten();
+    if let Some(d) = retry {
+        after(Instant::now() + d, key, schedule_draw);
+    }
+}
+
+/// Window `key` can be seen again, or wants a frame.
+pub(crate) fn redraw(key: u64) {
+    schedule_draw(key);
+}
+
+/// The person asks to close window `key`.
+pub(crate) fn user_close(key: u64) {
+    with_shell(key, Shell::user_close);
+}
+
+/// Window `key` gained the keyboard.
+pub(crate) fn became_key(key: u64) {
+    if let Some(id) = with_shell(key, |s| s.id).flatten() {
+        app::send(AppEvent::Focused(id));
+    }
+}
+
+/// Window `key` entered or left full screen.
+pub(crate) fn full_screen(key: u64, on: bool) {
+    with_shell(key, |s| {
+        s.with_terminal(|t, h| t.set_fullscreen(h, on));
+    });
+}
+
+/// Where the input method puts its window, in screen coordinates.
+pub(crate) fn ime_screen_rect(key: u64) -> Option<objc2_foundation::NSRect> {
+    let c = cell(key)?;
+    let s = c.shell.try_borrow().ok()?;
+    s.ime_rect()
+}
+
+/// Window `key` is closing (`windowWillClose:`): its panes end or detach as
+/// the core decided, its surface goes before its view.
+pub(crate) fn will_close(key: u64) {
+    let Some(c) = cell(key) else { return };
+    let id = {
+        let Ok(mut s) = c.shell.try_borrow_mut() else {
+            return;
+        };
+        s.closing = true;
+        if let Some(t) = s.terminal.as_mut() {
+            t.shutdown();
+        }
+        s.backend = None;
+        s.id
+    };
+    WINDOWS.with(|w| w.borrow_mut().retain(|x| x.key != key));
+    if let Some(id) = id {
+        app::send(AppEvent::Closed(id));
+    }
+}
+
+/// Text dropped on window `key`.
+pub(crate) fn drop_text(key: u64, text: &str) {
+    with_shell(key, |s| {
+        s.with_terminal(|t, h| t.drop_text(h, text));
+    });
+}
+
+/// A wake of window `key`.
+pub(crate) fn wake(key: u64) {
+    with_shell(key, Shell::wake);
+    super::project::window_woke(key);
+}
+
+/// A timer of window `key`: a wake when it is due.
+fn timer(key: u64) {
+    with_shell(key, |s| {
+        if s.host.wake_at.is_some_and(|at| at <= Instant::now()) {
+            s.host.wake_at = None;
+            s.wake();
+        } else if let Some(at) = s.host.wake_at {
+            after(at, s.key, timer);
+        }
+    });
+}
+
+thread_local! {
+    static DRAWS: RefCell<BTreeSet<u64>> = const { RefCell::new(BTreeSet::new()) };
+}
+
+/// Queues a frame of window `key` on the main queue (once until drawn).
+pub(crate) fn schedule_draw(key: u64) {
+    let fresh = DRAWS.with(|d| d.borrow_mut().insert(key));
+    if fresh {
+        DispatchQueue::main().exec_async(move || {
+            DRAWS.with(|d| d.borrow_mut().remove(&key));
+            let retry = with_shell(key, Shell::draw).flatten();
+            if let Some(d) = retry {
+                after(Instant::now() + d, key, schedule_draw);
+            }
+        });
+    }
+}
+
+/// Runs `f(key)` on the main queue at `at`.
+fn after(at: Instant, key: u64, f: fn(u64)) {
+    let d = at.saturating_duration_since(Instant::now());
+    match DispatchTime::try_from(d) {
+        Ok(when) => {
+            let _ = DispatchQueue::main().after(when, move || f(key));
+        }
+        Err(()) => DispatchQueue::main().exec_async(move || f(key)),
+    }
+}
+
+/// A context menu item was chosen.
+pub(crate) fn context_item(tag: isize) {
+    let picked = CONTEXT.with(|c| {
+        let c = c.borrow();
+        usize::try_from(tag)
+            .ok()
+            .and_then(|i| c.1.get(i).cloned())
+            .map(|a| (c.0, a))
+    });
+    if let Some((key, action)) = picked {
+        perform(key, &action);
+    }
+}
+
+/// Runs a core action in window `key`.
+pub(crate) fn perform(key: u64, action: &ActionRef) {
+    with_shell(key, |s| {
+        s.with_terminal(|t, h| {
+            if let Err(e) = t.perform(h, action) {
+                eprintln!("{}: {e}", crabitty_brand::BINARY_NAME);
+            }
+        });
+    });
+}
+
+/// Deferred work, outside the borrow.
+fn run_deferred(c: &Rc<WinCell>, op: Deferred) {
+    let Some(mtm) = MainThreadMarker::new() else {
+        return;
+    };
+    let key = c.key;
+    match op {
+        Deferred::ReadClipboard(token, general) => {
+            let text = if general { sys::pasteboard_get() } else { None };
+            if let Ok(mut s) = c.shell.try_borrow_mut()
+                && let Some(t) = s.terminal.as_mut()
+            {
+                t.clipboard_text(token, text);
+            }
+            schedule_draw(key);
+        }
+        Deferred::Prompt(id) => {
+            let a = sys::run_alert(mtm, &dialog::clipboard_read_alert());
+            let allow = dialog::confirmed(a.response);
+            if let Ok(mut s) = c.shell.try_borrow_mut()
+                && let Some(t) = s.terminal.as_mut()
+            {
+                t.answer_clipboard_prompt(id, allow);
+            }
+            schedule_draw(key);
+        }
+        Deferred::ResizeContent(w, h) => {
+            if !sys::is_full_screen(&c.window) && !sys::is_zoomed(&c.window) {
+                let scale = geometry::scale(sys::backing_scale(&c.window));
+                sys::set_content_size(
+                    &c.window,
+                    geometry::points(f64::from(w), scale),
+                    geometry::points(f64::from(h), scale),
+                );
+            }
+        }
+        Deferred::Close => sys::close(&c.window),
+        Deferred::Confirm(id, req) => {
+            let a = sys::run_alert(mtm, &dialog::confirm_alert(&req));
+            let yes = dialog::confirmed(a.response);
+            with_shell(key, |s| {
+                s.with_terminal(|t, h| t.answer_prompt(h, id, yes));
+            });
+        }
+        Deferred::AskClose(id, prompt) => {
+            let answer = ask_close(mtm, &prompt);
+            with_shell(key, |s| {
+                s.with_terminal(|t, h| t.answer_close(h, id, answer));
+            });
+        }
+        Deferred::AskQuit(plan) => {
+            let choice = match plan {
+                QuitPlan::Close => Some(None),
+                QuitPlan::Ask(prompt) => {
+                    let answer = ask_close(mtm, &prompt);
+                    let stored = answer.choice == CloseChoice::Cancel
+                        || !answer.remember
+                        || with_shell(key, |s| {
+                            s.with_terminal(|t, h| t.remember_close(h, answer.choice))
+                        })
+                        .flatten()
+                            == Some(true);
+                    (answer.choice != CloseChoice::Cancel && stored).then_some(Some(answer.choice))
+                }
+                QuitPlan::Confirm(req) => {
+                    let a = sys::run_alert(mtm, &dialog::confirm_alert(&req));
+                    dialog::confirmed(a.response).then_some(None)
+                }
+            };
+            app::send(AppEvent::QuitAnswered(choice));
+        }
+        Deferred::Menu(items, x, y) => {
+            let scale = geometry::scale(sys::backing_scale(&c.window));
+            let actions: Vec<ActionRef> = items
+                .iter()
+                .filter_map(|i| match i {
+                    MenuItem::Action { action, .. } => Some(action.clone()),
+                    MenuItem::Separator => None,
+                })
+                .collect();
+            CONTEXT.with(|cx| *cx.borrow_mut() = (key, actions));
+            super::menu::pop_up(
+                mtm,
+                &items,
+                &c.view,
+                geometry::points(x, scale),
+                geometry::points(y, scale),
+            );
+        }
+        Deferred::Minimize => sys::window_action(&c.window, sel!(performMiniaturize:)),
+        Deferred::ToggleMaximize => sys::window_action(&c.window, sel!(performZoom:)),
+        Deferred::ToggleFullscreen => sys::window_action(&c.window, sel!(toggleFullScreen:)),
+        Deferred::OpenUri(u) => {
+            let _ = sys::open_url(&u);
+        }
+        Deferred::Reveal(p) => {
+            let _ = sys::reveal(&p);
+        }
+        Deferred::OpenFile(p) => {
+            let _ = sys::open_file(&p);
+        }
+        Deferred::Present => sys::present(&c.window),
+    }
+}
+
+/// The close question, asked again while a typed session name breaks the
+/// rule.
+fn ask_close(mtm: MainThreadMarker, prompt: &ClosePrompt) -> crabitty_core::CloseAnswer {
+    let mut p = prompt.clone();
+    let mut broken = false;
+    loop {
+        let a = sys::run_alert(mtm, &dialog::close_alert(&p, broken));
+        match dialog::close_answer(&p, a.response, a.ticked, a.field) {
+            Ok(answer) => return answer,
+            Err(name) => {
+                p.name = Some(name);
+                broken = true;
+            }
+        }
+    }
+}
+
+/// Makes the window's surface: wgpu puts a Metal layer on the view.
+pub(crate) fn backend_for(
+    view: &TerminalView,
+    ctx: GpuContext,
+    width: u32,
+    height: u32,
+) -> Result<WgpuBackend, String> {
+    let ptr = std::ptr::NonNull::new(sys::as_raw(view)).ok_or("no view")?;
+    let target = SurfaceTarget::Window {
+        display: raw_window_handle::RawDisplayHandle::AppKit(
+            raw_window_handle::AppKitDisplayHandle::new(),
+        ),
+        window: raw_window_handle::RawWindowHandle::AppKit(
+            raw_window_handle::AppKitWindowHandle::new(ptr),
+        ),
+    };
+    WgpuBackend::with_surface(ctx, target, width.max(1), height.max(1)).map_err(|e| e.to_string())
+}

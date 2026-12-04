@@ -45,7 +45,7 @@ host's own documentation for where it goes:
 | `--rights LIST` | Ask for fewer rights: `read_screen`, `read_history` (`read` is both) and `write`, separated by commas. Without it the server asks for all three, as the other commands do; it never gets more than `sessiond.control.default_rights` or its token allows. With `--rights read` the server can read but never type. |
 | `--token-name NAME` | Open with the token of that name from the OS keychain (`crabitty token mint`). A token can allow less, or give `write` where `sessiond.control.default_rights` leaves it out. A wrong, ended or revoked token is refused; the server never falls back to opening without it. Not with `-H`, `--of` or `-D`: the keychain holds this machine's tokens. |
 | `-H HOST` | Every tool works on your sessions on `HOST`, over SSH (as `crabitty attach -H`; `ssh` runs in batch mode, so it needs a key or an agent and a known host key). |
-| `--of ACCOUNT` | Every tool works on the sessions the account `ACCOUNT` of this machine shares with yours, with the role its allow list gives you: with the read-only role the reading tools work and `pane_send` and `pane_run` are refused. No token. Linux only. |
+| `--of ACCOUNT` | Every tool works on the sessions the account `ACCOUNT` of this machine shares with yours, with the role its allow list gives you: with the read-only role the reading tools work and `pane_send` and `pane_run` are refused. No token. Linux and macOS. |
 | `-D NAME` | Every tool works on your sessions on the paired device `NAME` (`--via direct` or `--via hosted` as for `crabitty attach -D`). |
 
 One of `-H`, `--of` and `-D` at a time; without them the server works on this machine's sessions.

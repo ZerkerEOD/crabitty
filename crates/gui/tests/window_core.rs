@@ -191,6 +191,8 @@ fn two_tabs() -> LayoutSession {
         ],
         name: Some("restored".into()),
         free_name: true,
+        preludes: Vec::new(),
+        kept_text: false,
     }
 }
 
@@ -310,4 +312,38 @@ fn a_session_is_made_from_a_whole_layout_and_a_tab_leaves_it() {
     assert_eq!(moved.info().name, broken.name);
     // Attaching started nothing: the tab's program is the one that ran.
     assert_eq!(td.scripts().started().len(), 4);
+}
+
+#[test]
+fn a_restored_window_s_kept_text_reaches_its_session() {
+    let td = TestDaemon::scripted().expect("test daemon");
+    let connector = Connector::new(&Config::default()).with_endpoint(td.endpoint());
+    let mut session = two_tabs();
+    session.preludes = vec![
+        b"\x1b[33mkept line of the first pane\x1b[m\r\n".to_vec(),
+        b"\x1b[2mThe program of this pane was not started again.\x1b[0m\r\n".to_vec(),
+    ];
+    session.kept_text = true;
+    let link = connector
+        .attach_layout(session, Arc::new(NoWake))
+        .expect("starts");
+    eventually("attached", || connected(&*link));
+    let panes = td.scripts().started();
+    assert_eq!(panes.len(), 2);
+    let shown = |p: wire::PaneId, needle: &str| {
+        td.handle().panes().get(p).is_some_and(|h| {
+            let pane = h.pane();
+            let t = pane.lock();
+            (0..t.size().rows).any(|r| {
+                t.grid()
+                    .active_row(r)
+                    .is_some_and(|row| row.text().contains(needle))
+            })
+        })
+    };
+    eventually("each pane shows its own first lines", || {
+        shown(panes[0], "kept line of the first pane")
+            && shown(panes[1], "was not started again")
+            && !shown(panes[1], "kept line")
+    });
 }

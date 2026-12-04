@@ -151,6 +151,20 @@ install-user:
 uninstall-user:
     scripts/install-linux.sh uninstall
 
+# macOS: builds the release launcher, session executable and plugin tool
+# and installs them (<prefix>/bin, <prefix>/lib/<dir name>/) with the
+# launchd agent of the background session service in
+# ~/Library/LaunchAgents (read at login, never started then: the first
+# window or command that needs the service starts it). PREFIX defaults to
+# ~/.local (docs/user/daemon.md).
+install-user-macos:
+    scripts/macos/install.sh install
+
+# Removes what `install-user-macos` installed (same PREFIX). Settings,
+# sessions and data are kept.
+uninstall-user-macos:
+    scripts/macos/install.sh uninstall
+
 # Type-checks and lints the Windows build from Linux. Needs
 # `rustup target add x86_64-pc-windows-msvc`; nothing is linked, so no Windows
 # SDK is needed. The test-only crates are excluded because ring's build script

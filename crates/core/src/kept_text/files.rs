@@ -1,4 +1,4 @@
-//! The files of the kept text (Linux): the private folder, the names, the
+//! The files of the kept text (Linux and macOS): the private folder, the names, the
 //! atomic write, the checked read and the removals.
 //!
 //! The checks are the window registry's: the folder must be a real folder
@@ -65,7 +65,7 @@ fn is_temp(name: &str) -> bool {
 
 /// The session field of a file's body: the first eight bytes of the
 /// process id.
-#[cfg(any(feature = "kept-text", test))]
+#[cfg(any(feature = "kept-text", all(test, target_os = "linux")))]
 pub(super) fn session_of(instance: InstanceId) -> u64 {
     let mut b = [0u8; 8];
     b.copy_from_slice(&instance.0[..8]);
@@ -200,7 +200,7 @@ fn entries(dir: &Path) -> io::Result<(Vec<(String, fs::Metadata)>, bool)> {
 
 // ------------------------------------------------------------- the codec
 
-#[cfg(any(feature = "kept-text", test))]
+#[cfg(any(feature = "kept-text", all(test, target_os = "linux")))]
 fn encode(
     instance: InstanceId,
     pane: u64,
@@ -219,7 +219,7 @@ fn encode(
     .ok()
 }
 
-#[cfg(not(any(feature = "kept-text", test)))]
+#[cfg(not(any(feature = "kept-text", all(test, target_os = "linux"))))]
 fn encode(_: InstanceId, _: u64, _: u64, _: &SavedState, _: &EngineParams) -> Option<Vec<u8>> {
     None
 }
@@ -227,7 +227,7 @@ fn encode(_: InstanceId, _: u64, _: u64, _: &SavedState, _: &EngineParams) -> Op
 /// The state and the save time of a file's bytes, after every check of
 /// the format (frame, check sum, ids equal to the name's, bounded
 /// decompression, the snapshot decoder's validation, no blob).
-#[cfg(any(feature = "kept-text", test))]
+#[cfg(any(feature = "kept-text", all(test, target_os = "linux")))]
 pub(super) fn decode(bytes: &[u8], instance: InstanceId, pane: u64) -> Option<(SavedState, u64)> {
     use crabitty_session_proto::ids::{PaneId, SessionId};
     let saved = crabitty_session_proto::scrollback_file::decode_scrollback(
@@ -238,7 +238,7 @@ pub(super) fn decode(bytes: &[u8], instance: InstanceId, pane: u64) -> Option<(S
     Some((saved.snapshot.state, saved.saved_ms))
 }
 
-#[cfg(not(any(feature = "kept-text", test)))]
+#[cfg(not(any(feature = "kept-text", all(test, target_os = "linux"))))]
 pub(super) fn decode(_: &[u8], _: InstanceId, _: u64) -> Option<(SavedState, u64)> {
     None
 }
@@ -487,7 +487,9 @@ fn records(state_dir: &Path) -> Option<Named> {
             continue;
         }
         for w in &doc.windows {
-            if let WindowKind::Plain { panes, .. } = &w.kind {
+            if let WindowKind::Plain { panes, .. } | WindowKind::DefaultSession { panes, .. } =
+                &w.kind
+            {
                 named.extend(panes.iter().map(|p| (id, p.pane)));
             }
         }

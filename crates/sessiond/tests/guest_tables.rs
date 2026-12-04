@@ -75,6 +75,9 @@ const MAY_NOT_SEND: &[&str] = &[
     "NewSessionLayout",
     "BreakTab",
     "SessionBuilt",
+    // Added on 2026-12-04: a restored window's session with its panes'
+    // first lines.
+    "NewSessionLayout2",
     // Added on 2026-12-03: managing from programs that drive sessions, and
     // the answers of programs' requests (a daemon sends those).
     "ManageLayout",
@@ -293,6 +296,8 @@ const IS_NEVER_SENT: &[&str] = &[
     "ClientEnv",
     "NewSessionLayout",
     "BreakTab",
+    // Added on 2026-12-04: a restored window's session request.
+    "NewSessionLayout2",
     // Added on 2026-12-03: the answers to managing requests it may not
     // make, and the requests of programs that drive sessions.
     "ManageDone",
@@ -621,6 +626,7 @@ fn the_two_directions_fit_together() {
         ("Created2", "NewSession2"),
         ("ForgetDone", "ForgetDormant"),
         ("SessionBuilt", "NewSessionLayout"),
+        ("SessionBuilt", "NewSessionLayout2"),
         ("SessionBuilt", "BreakTab"),
     ] {
         assert!(IS_NEVER_SENT.contains(&request), "{request}");

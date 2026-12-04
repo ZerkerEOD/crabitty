@@ -17,10 +17,12 @@
 //!   not yet run on a Mac.
 //! - **Autostart** ([`Autostart`], [`start_local`]): under
 //!   `sessiond.start.lock`, retry, then the installed user unit or a
-//!   transient one (Linux, default endpoint with a user manager only), else
-//!   `<session> daemon --detach` spawned without `fork` (the only start on
-//!   macOS); the daemon calls [`detach`] first. A service that would run
-//!   as root is refused on macOS ([`root_service_refusal`]).
+//!   transient one (Linux, default endpoint with a user manager only), or
+//!   the installed launchd agent or a launchd job of its own (macOS, an
+//!   endpoint the socket variable does not name), else `<session> daemon
+//!   --detach` spawned without `fork`; the daemon calls [`detach`] first.
+//!   A service that would run as root is refused on macOS
+//!   ([`root_service_refusal`]).
 //! - **SSH** ([`connect_ssh`]): the argv of spec 7.2 ([`ssh_args`]), the
 //!   askpass environment ([`ssh_env`]), [`validate_alias`],
 //!   [`validate_remote_command`] and the stderr classifier
@@ -52,6 +54,8 @@ mod ssh;
 pub use local::detach;
 #[cfg(target_os = "linux")]
 pub use local::transient_unit_args;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub use local::{agent_file_name, agent_label, launchd_domains, transient_agent_label};
 pub use net::{
     BindClass, MAX_ENDPOINT_BYTES, NetEndpoint, check_bind, classify_bind, connect_tcp,
     format_endpoint, parse_endpoint,
@@ -565,6 +569,12 @@ pub enum Started {
     Unit,
     /// A transient systemd user unit (`systemd-run --user`).
     TransientUnit,
+    /// The installed launchd agent (macOS: `launchctl bootstrap` and
+    /// `kickstart` in the account's domain).
+    Agent,
+    /// A launchd job of its own for this endpoint (macOS, no installed
+    /// agent applies).
+    TransientAgent,
     /// `<session_binary> daemon --detach`, spawned by this process.
     Detached,
 }
@@ -577,6 +587,8 @@ impl Started {
             Self::AlreadyRunning => "already-running",
             Self::Unit => "unit",
             Self::TransientUnit => "transient-unit",
+            Self::Agent => "agent",
+            Self::TransientAgent => "transient-agent",
             Self::Detached => "detached",
         }
     }
@@ -588,7 +600,8 @@ impl Started {
 /// installed user unit, else a transient user unit (default endpoint
 /// with a user manager only), else the detached spawn, so a started
 /// daemon never stays in the starter's control group where a user
-/// manager exists.
+/// manager exists. On macOS it is the installed launchd agent, else a
+/// launchd job of its own, else the detached spawn.
 pub fn start_local(
     e: &Endpoint,
     session_binary: &Path,

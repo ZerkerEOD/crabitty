@@ -3,7 +3,8 @@
 # aarch64-apple-darwin of the background session service and the command line:
 # the `crabitty-session` and `crabitty` executables, the plugin tool (the
 # service and the command line run its `secret` helper, which serves the
-# Keychain on macOS, though neither depends on it as a crate), and every
+# Keychain on macOS, though neither depends on it as a crate), the window
+# app (the `crabitty-gui` executable and the AppKit shell it links), and every
 # workspace crate in their dependency trees (normal, build and the
 # executables' test dependencies), found with `cargo tree` on each run.
 #
@@ -24,9 +25,14 @@
 #   archiver and writes an empty object and an empty archive. A type check
 #   never links them.
 #
-# The rest of the workspace (the GTK and Windows shells, the GUI crates and
-# renderers, the bundled plugins, the phone crates and the test-only tools) is
-# not in these trees and is left out.
+# The window app adds the renderer, wgpu with its Metal backend and the
+# Objective-C runtime crates; they are pure Rust here and need no stand-in
+# beyond the two above. The AppKit, CoreGraphics and CoreFoundation
+# frameworks are only named for the linker, which a type check never runs.
+#
+# The rest of the workspace (the GTK and Windows shells, the OpenGL renderer,
+# the bundled plugins, the phone crates and the test-only tools) is not in
+# these trees and is left out.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 target=aarch64-apple-darwin
@@ -38,6 +44,7 @@ fi
 root=$(pwd)
 mapfile -t crates < <(
     cargo tree -p crabitty -p crabitty-session -p crabitty-plugin-tool \
+        -p crabitty-gui -p crabitty-shell-macos \
         -e normal,build,dev --target "$target" \
         --prefix none --format '{p}' |
         awk -v root="($root/" 'index($0, root) { print $1 }' | sort -u

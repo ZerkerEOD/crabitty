@@ -83,7 +83,7 @@ mod plugin_runtime;
 pub mod plugin_ui;
 pub mod plugins;
 pub mod profile;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 pub mod project_layout;
 pub mod restore;
 pub mod search;
@@ -99,6 +99,7 @@ pub mod stream;
 #[cfg(feature = "desktop")]
 pub mod sync_page;
 mod tap;
+pub mod theme_choice;
 pub mod trace;
 #[cfg(feature = "desktop")]
 pub mod tray;
@@ -141,7 +142,8 @@ pub use window::session_picker;
 #[cfg(feature = "desktop")]
 pub use window::{
     CloseState, DesktopPlace, DetachedTab, FellBack, Kept, QuitPlan, RenderReport,
-    SESSION_TAB_MOVE_REFUSED, TerminalWindow, fell_back_reason, fell_back_text, quit_plan,
+    SESSION_TAB_MOVE_REFUSED, TerminalWindow, fell_back_quietly, fell_back_reason, fell_back_text,
+    quit_plan,
 };
 
 /// The in-process event list of finished commands (daily-driver spec

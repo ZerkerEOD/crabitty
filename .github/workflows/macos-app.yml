@@ -1,0 +1,124 @@
+name: macos-app
+# The macOS window app on GitHub's Apple silicon runners (`macos-15`). The
+# runners are virtual machines with a logged-in desktop, one screen at
+# scale 1, and a paravirtual Metal device: windows open and draw there. A
+# step that passes here has run on that runner's macOS, under its account,
+# and says nothing about other versions of macOS or about a person's own
+# setup (their screens, input methods, keyboard layouts, or the first open of
+# an unsigned app from the Finder).
+#
+# What it does, with the toolchain pinned in rust-toolchain.toml: the drawing
+# probe (one frame through wgpu into an AppKit window, and the system's
+# picture of that window); the executables; the shell's unit tests; the app's
+# end-to-end test (its windows as sessions of a private background session
+# service, driven with the command line); the application bundle, unsigned,
+# opened once with private folders; and it keeps the bundle and the
+# pictures as artifacts.
+on:
+  workflow_dispatch:
+  push:
+    branches: ["macos/mac-app", "macos/round5", "macos/app-**"]
+permissions:
+  contents: read
+concurrency:
+  group: macos-app-${{ github.ref }}
+  cancel-in-progress: true
+env:
+  CARGO_TERM_COLOR: always
+  # As the Linux job: no debug info and no incremental cache, to keep the
+  # target folder small. Panics still name file and line.
+  CARGO_PROFILE_DEV_DEBUG: 0
+  CARGO_PROFILE_TEST_DEBUG: 0
+  CARGO_INCREMENTAL: 0
+jobs:
+  app:
+    runs-on: macos-15
+    timeout-minutes: 150
+    steps:
+      # Pinned by commit; the comment names the release.
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      # rustup is on the runner image; this installs the toolchain and
+      # components rust-toolchain.toml names.
+      - name: pinned toolchain
+        run: |
+          rustup toolchain install
+          rustc -vV
+          cargo -V
+          sw_vers
+          uname -m
+          system_profiler SPDisplaysDataType || true
+      # One frame into a window, then the system's picture of it. The
+      # probe's exit code says how far it got (see its header); the step
+      # fails unless the frame was presented and seen.
+      - name: drawing probe
+        if: ${{ !cancelled() }}
+        timeout-minutes: 40
+        env:
+          PROBE_SHOTS: ${{ github.workspace }}/out/shots
+        run: cargo run -p crabitty-shell-macos --example draw_probe
+      # Every later step runs even when an earlier one failed (`!cancelled()`),
+      # so one run reports every failure; the job still fails if any step did.
+      - name: build the launcher, the window app, the service and the plugin tool
+        if: ${{ !cancelled() }}
+        timeout-minutes: 40
+        run: cargo build -p crabitty -p crabitty-gui -p crabitty-session -p crabitty-plugin-tool --bins
+      - name: unit tests of the macOS shell
+        if: ${{ !cancelled() }}
+        timeout-minutes: 20
+        run: cargo test --no-fail-fast -p crabitty-shell-macos --lib --examples
+      # The settings rows and the theme chooser's model the macOS shell shares
+      # with the other shells, the configuration (Option as Meta), and the
+      # window record and kept text it builds on.
+      - name: tests of the shared settings, theme and window record logic
+        if: ${{ !cancelled() }}
+        timeout-minutes: 30
+        run: |
+          cargo test --no-fail-fast -p crabitty-core --lib -- settings:: theme_choice:: window_restore:: window_registry::
+          cargo test --no-fail-fast -p crabitty-config
+      # Each check prints `ok` or `FAILED`; the child runs' reports follow
+      # them in the log.
+      - name: end-to-end test of the window app
+        if: ${{ !cancelled() }}
+        timeout-minutes: 20
+        env:
+          SMOKE_SHOTS: ${{ github.workspace }}/out/shots
+        run: cargo test --no-fail-fast -p crabitty-shell-macos --test app
+      # The settings window and the theme chooser, glass, Option as Meta, a
+      # window put back at its place with its kept text, layout files and a
+      # project's layout offer.
+      - name: end-to-end test of the settings, appearance and window parts
+        if: ${{ !cancelled() }}
+        timeout-minutes: 30
+        env:
+          SMOKE_SHOTS: ${{ github.workspace }}/out/shots
+        run: cargo test --no-fail-fast -p crabitty-shell-macos --test windows
+      - name: application bundle
+        if: ${{ !cancelled() }}
+        timeout-minutes: 10
+        run: scripts/macos/bundle.sh debug out/bundle
+      - name: open the bundle once
+        if: ${{ !cancelled() }}
+        timeout-minutes: 5
+        run: scripts/macos/bundle-check.sh out/bundle/*.app out/shots
+      - name: pack the bundle
+        if: ${{ !cancelled() }}
+        run: |
+          cd out/bundle
+          for a in *.app; do ditto -c -k --keepParent "$a" "${a%.app}-macos-arm64-unsigned.zip"; done
+          ls -l
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: ${{ !cancelled() }}
+        with:
+          name: macos-app-shots
+          path: out/shots
+          retention-days: 7
+          if-no-files-found: warn
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: ${{ !cancelled() }}
+        with:
+          name: macos-app-bundle
+          path: out/bundle/*.zip
+          retention-days: 7
+          if-no-files-found: warn
