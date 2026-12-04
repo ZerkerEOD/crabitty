@@ -30,7 +30,7 @@ use sha2::{Digest, Sha256};
 
 pub mod fuzz;
 pub mod recorder;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 pub mod store;
 
 pub use recorder::{

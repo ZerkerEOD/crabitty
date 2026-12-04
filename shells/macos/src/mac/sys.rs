@@ -642,6 +642,84 @@ pub(crate) fn run_alert(_mtm: MainThreadMarker, spec: &AlertSpec) -> AlertAnswer
     }
 }
 
+/// The view's tooltip (`toolTip`, an NSString property of NSView); `None`
+/// takes it away.
+pub(crate) fn set_tooltip(view: &AnyObject, text: Option<&str>) {
+    let s = text.map(ns_string);
+    // SAFETY: NSView.h `toolTip` is a copied, nullable NSString property.
+    unsafe {
+        let _: () = msg_send![view, setToolTip: s.as_deref()];
+    }
+}
+
+/// Lets `view` take dropped files and text.
+pub(crate) fn accept_drops(view: &AnyObject) {
+    let types = [
+        ns_string("public.file-url"),
+        ns_string("public.utf8-plain-text"),
+    ];
+    let ptrs: Vec<*const AnyObject> = types
+        .iter()
+        .map(|s| Retained::as_ptr(s).cast::<AnyObject>())
+        .collect();
+    // SAFETY: NSArray.h `+arrayWithObjects:count:` takes a C array of
+    // `count` objects (alive in `types` for the call; the array retains
+    // them); NSView.h `-registerForDraggedTypes:` takes an NSArray of
+    // pasteboard type strings.
+    unsafe {
+        let array: Retained<AnyObject> = msg_send![
+            class!(NSArray),
+            arrayWithObjects: ptrs.as_ptr(),
+            count: ptrs.len()
+        ];
+        let _: () = msg_send![view, registerForDraggedTypes: &*array];
+    }
+}
+
+/// What a drag carries: the paths of its local files, else its text.
+pub(crate) fn dragged(info: &AnyObject) -> (Vec<String>, Option<String>) {
+    let mut paths = Vec::new();
+    // SAFETY: NSDragging.h `draggingPasteboard` (of the `NSDraggingInfo`
+    // AppKit passes to `performDragOperation:`) is an NSPasteboard;
+    // NSPasteboard.h `-readObjectsForClasses:options:` takes an NSArray of
+    // classes and a dictionary (nil) and returns an NSArray or nil;
+    // NSArray `count` NSUInteger, `objectAtIndex:` an object; NSURL.h
+    // `fileURL` (getter `isFileURL`) BOOL and `path` an NSString or nil;
+    // `-stringForType:` as in `pasteboard_get`.
+    unsafe {
+        let pb: Retained<AnyObject> = msg_send![info, draggingPasteboard];
+        let classes: Retained<AnyObject> =
+            msg_send![class!(NSArray), arrayWithObject: class!(NSURL)];
+        let urls: Option<Retained<AnyObject>> = msg_send![
+            &*pb,
+            readObjectsForClasses: &*classes,
+            options: Option::<&AnyObject>::None
+        ];
+        if let Some(urls) = urls {
+            let n: usize = msg_send![&*urls, count];
+            for i in 0..n.min(1024) {
+                let u: Retained<AnyObject> = msg_send![&*urls, objectAtIndex: i];
+                let file: bool = msg_send![&*u, isFileURL];
+                if !file {
+                    continue;
+                }
+                let p: Option<Retained<NSString>> = msg_send![&*u, path];
+                if let Some(p) = p {
+                    paths.push(p.to_string());
+                }
+            }
+        }
+        let text = if paths.is_empty() {
+            let ty = ns_string("public.utf8-plain-text");
+            let s: Option<Retained<NSString>> = msg_send![&*pb, stringForType: &*ty];
+            s.map(|s| s.to_string())
+        } else {
+            None
+        };
+        (paths, text)
+    }
+}
+
 /// A raw pointer to `object`, for the wgpu surface (it needs the view).
 pub(crate) fn as_raw(object: &AnyObject) -> *mut c_void {
     (object as *const AnyObject).cast_mut().cast::<c_void>()

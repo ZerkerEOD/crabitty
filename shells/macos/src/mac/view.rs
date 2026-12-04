@@ -222,6 +222,26 @@ define_class!(
             window::resized(self.ivars().key);
         }
 
+        #[unsafe(method(draggingEntered:))]
+        fn dragging_entered(&self, _sender: &AnyObject) -> usize {
+            // NSDragOperationCopy: the drop types a copy of what was
+            // dragged.
+            1
+        }
+
+        #[unsafe(method(performDragOperation:))]
+        fn perform_drag_operation(&self, sender: &AnyObject) -> bool {
+            let (paths, text) = sys::dragged(sender);
+            let typed = crate::drop::paths_text(&paths).or(text);
+            match typed {
+                Some(t) if !t.is_empty() => {
+                    window::drop_text(self.ivars().key, &t);
+                    true
+                }
+                _ => false,
+            }
+        }
+
         #[unsafe(method(updateTrackingAreas))]
         fn update_tracking_areas(&self) {
             self.track_mouse_exits();
@@ -401,6 +421,7 @@ impl TerminalView {
             let _: () = msg_send![&*view, setWantsLayer: true];
         }
         view.track_mouse_exits();
+        sys::accept_drops(&view);
         view
     }
 

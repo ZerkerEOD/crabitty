@@ -87,6 +87,8 @@ mod mac {
                 match step.as_str() {
                     "live" => live(),
                     "fallback" => fallback(),
+                    "seed" => seed(),
+                    "restored" => restored(),
                     other => say("unknown_step", other),
                 }
                 say("exiting", "");
@@ -303,12 +305,27 @@ mod mac {
         );
         shot("live", a.number);
 
-        // Closing the idle window ends its session, without a question.
-        let _ = wait(Duration::from_secs(10), || {
-            first().is_some_and(|w| at_prompt(&w))
+        // New Window from the menu bar (Command+N) is a session too. A
+        // window that nothing drove from outside, closed while nothing
+        // runs, ends its session without a question. (The first window was
+        // driven by the command line above, as a program that drives
+        // sessions does.)
+        testing::on_main(|| testing::command_key(0x2D, "n", false));
+        let c_ready = wait(Duration::from_secs(60), || {
+            windows()
+                .iter()
+                .any(|w| w.key != a.key && w.laid_out && at_prompt(w))
         });
+        let Some(c) = windows().into_iter().find(|w| w.key != a.key) else {
+            say("window_c", "none");
+            return;
+        };
+        say("window_c", format!("{c_ready} {}", describe(&c)));
+        let c_name = c.name.clone();
+        let listed = ls_until(|j| session(j, &c_name).is_some());
+        say("ls_with_c", &listed);
         std::thread::sleep(Duration::from_millis(500));
-        let key = a.key;
+        let key = c.key;
         testing::on_main(move || testing::close_window(key));
         let asked = wait(Duration::from_secs(2), || {
             testing::on_main(testing::alert_open)
@@ -318,8 +335,61 @@ mod mac {
             windows().iter().all(|w| w.key != key)
         });
         say("idle_window_closed", gone);
-        let after = ls_until(|j| session(j, &name).is_none());
+        let after = ls_until(|j| session(j, &c_name).is_none());
         say("ls_after_idle_close", &after);
+        // The first window is left: closing it detaches or ends as the
+        // close settings say; the parent ends the service.
+        let k = a.key;
+        testing::on_main(move || testing::close_window(k));
+        let _ = wait(Duration::from_secs(10), || windows().is_empty());
+    }
+
+    /// A window of two tabs, recorded; then the process ends as a crash
+    /// does (no quit), so the next start brings it back.
+    fn seed() {
+        let ready = wait(Duration::from_secs(60), || {
+            first().is_some_and(|w| w.laid_out && at_prompt(&w))
+        });
+        say("seed_ready", ready);
+        testing::on_main(|| testing::command_key(0x11, "t", false));
+        let two = wait(Duration::from_secs(20), || {
+            first().is_some_and(|w| w.tabs == 2)
+        });
+        let name = first().map(|w| w.name).unwrap_or_default();
+        say("seed_window", format!("{two} {name}"));
+        let folder = std::env::var_os("XDG_STATE_HOME")
+            .map(PathBuf::from)
+            .map(|d| d.join(crabitty_brand::DIR_NAME).join("windows"));
+        let recorded = wait(Duration::from_secs(30), || {
+            folder
+                .as_ref()
+                .is_some_and(|f| std::fs::read_dir(f).is_ok_and(|mut d| d.next().is_some()))
+        });
+        // Give the record a moment to hold the second tab too.
+        std::thread::sleep(Duration::from_secs(2));
+        say("seed_recorded", recorded);
+        say("seed_name", &name);
+        // Ends without quitting: the record has no mark of a quit.
+        std::process::exit(0);
+    }
+
+    /// The start after the crash: the window of the record comes back.
+    fn restored() {
+        let name = std::env::var("SMOKE_SEED_NAME").unwrap_or_default();
+        let back = wait(Duration::from_secs(60), || {
+            windows()
+                .iter()
+                .any(|w| w.name == name && w.laid_out && w.tabs == 2)
+        });
+        say("restored", back);
+        for w in windows() {
+            say("restored_window", describe(&w));
+        }
+        for w in windows() {
+            let k = w.key;
+            testing::on_main(move || testing::close_window(k));
+        }
+        let _ = wait(Duration::from_secs(10), || windows().is_empty());
     }
 
     fn fallback() {
@@ -505,6 +575,40 @@ mod mac {
         j["sessions"].as_array().and_then(|a| a.first())
     }
 
+    /// Starts a private service in `root` and waits until it answers.
+    fn start_service(root: &Root, bins: &Bins) -> (std::process::Child, bool) {
+        let log = std::fs::File::create(root.dir.join("service.log")).expect("log");
+        let service = root
+            .command(&bins.session)
+            .args(["daemon", "--foreground"])
+            .stdout(Stdio::null())
+            .stderr(log)
+            .spawn()
+            .expect("start the service");
+        let end = Instant::now() + Duration::from_secs(30);
+        let mut ok = false;
+        while Instant::now() < end {
+            let s = root.command(&bins.cli).args(["ls"]).output();
+            if s.is_ok_and(|o| o.status.success()) {
+                ok = true;
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        if !ok {
+            let log = std::fs::read_to_string(root.dir.join("service.log")).unwrap_or_default();
+            println!("    the service's log:\n{log}");
+        }
+        (service, ok)
+    }
+
+    fn stop_service(mut service: std::process::Child) {
+        let _ = Command::new("kill")
+            .args(["-TERM", &service.id().to_string()])
+            .status();
+        let _ = service.wait();
+    }
+
     fn parent() -> ExitCode {
         let bins = match bins() {
             Ok(b) => b,
@@ -639,10 +743,26 @@ mod mac {
                     get(&lines, "window_after_cli_split")
                 ),
             );
+            let c = get(&lines, "window_c");
+            let c_name = c
+                .split_whitespace()
+                .find_map(|w| w.strip_prefix("name="))
+                .unwrap_or("")
+                .to_owned();
+            checks.check(
+                "New Window from the menu bar is an auto session of its own",
+                c.starts_with("true")
+                    && c.contains("session=true")
+                    && c.contains("auto=true")
+                    && !c_name.is_empty()
+                    && c_name != name,
+                c,
+            );
             let after = json(get(&lines, "ls_after_idle_close"));
-            let still = after["sessions"]
-                .as_array()
-                .is_some_and(|a| a.iter().any(|s| s["name"].as_str() == Some(name.as_str())));
+            let still = after["sessions"].as_array().is_some_and(|a| {
+                a.iter()
+                    .any(|s| s["name"].as_str() == Some(c_name.as_str()))
+            });
             checks.check(
                 "closing the idle window ends its session without a question",
                 get(&lines, "idle_close_asks") == "false"
@@ -661,6 +781,45 @@ mod mac {
             .args(["-TERM", &service.id().to_string()])
             .status();
         let _ = service.wait();
+
+        // ---- restore: a window of two tabs comes back after a crash.
+        let root = Root::new("rest");
+        let config_dir = root.dir.join("config").join(crabitty_brand::DIR_NAME);
+        std::fs::create_dir_all(&config_dir).expect("config folder");
+        std::fs::write(
+            config_dir.join("config.toml"),
+            "[restore]\nafter_crash = \"restore\"\n",
+        )
+        .expect("config");
+        let (service, up) = start_service(&root, &bins);
+        if up {
+            let lines = run_child(&root, "seed", &[], &bins.cli);
+            let name = get(&lines, "seed_name").to_owned();
+            checks.check(
+                "a window of two tabs is recorded",
+                get(&lines, "seed_recorded") == "true"
+                    && get(&lines, "seed_window").starts_with("true"),
+                &format!(
+                    "{} {}",
+                    get(&lines, "seed_window"),
+                    get(&lines, "seed_recorded")
+                ),
+            );
+            let lines = run_child(
+                &root,
+                "restored",
+                &[("SMOKE_SEED_NAME".to_owned(), name.clone())],
+                &bins.cli,
+            );
+            checks.check(
+                "after a crash the window comes back on its own session with its two tabs",
+                get(&lines, "restored") == "true",
+                &format!("seed={name} {}", get(&lines, "restored_window")),
+            );
+        } else {
+            checks.check("the restore scenario's service answers", false, "");
+        }
+        stop_service(service);
 
         // ---- fallback: no service runs, and the window cannot start one
         // (no session executable beside this test).

@@ -26,6 +26,8 @@ pub mod bundle;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod dialog;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+mod drop;
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod geometry;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod keys;

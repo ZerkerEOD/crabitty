@@ -127,6 +127,7 @@ struct HostState {
 struct MacHost<'a> {
     key: u64,
     window: &'a AnyObject,
+    view: &'a AnyObject,
     st: &'a mut HostState,
     deferred: &'a mut Vec<Deferred>,
 }
@@ -270,6 +271,14 @@ impl Host for MacHost<'_> {
         self.deferred.push(Deferred::Present);
     }
 
+    fn restore_windows(&mut self) {
+        super::restore::requested();
+    }
+
+    fn set_tooltip(&mut self, text: Option<&str>) {
+        sys::set_tooltip(self.view, text);
+    }
+
     fn request_window(&mut self, request: WindowRequest) {
         app::send(AppEvent::NewWindow(request));
     }
@@ -408,6 +417,7 @@ impl Shell {
         let host = MacHost {
             key: self.key,
             window: &self.window,
+            view: &self.view,
             st: &mut self.host,
             deferred: &mut self.deferred_out,
         };
@@ -776,6 +786,13 @@ pub(crate) fn will_close(key: u64) {
     if let Some(id) = id {
         app::send(AppEvent::Closed(id));
     }
+}
+
+/// Text dropped on window `key`.
+pub(crate) fn drop_text(key: u64, text: &str) {
+    with_shell(key, |s| {
+        s.with_terminal(|t, h| t.drop_text(h, text));
+    });
 }
 
 /// A wake of window `key`.

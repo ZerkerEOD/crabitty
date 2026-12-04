@@ -27,6 +27,7 @@ use objc2::runtime::AnyObject;
 
 mod app;
 mod menu;
+mod restore;
 mod sys;
 pub(crate) mod testing;
 mod view;
@@ -71,6 +72,9 @@ pub(crate) fn run_with_instance(
     let key = app::next_key();
     let waker = window::MacWaker::new(key);
     let startup = Startup::load(&options);
+    // Restore: what this start does with the windows of earlier runs is
+    // decided now, done after the first frame.
+    restore::decide(&options, &startup.config);
     let session = crabitty_core::instance::launch_session(&options, &startup.config);
     let pane = app::first_pane(&startup, &options, session.is_some(), &waker);
 

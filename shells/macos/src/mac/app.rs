@@ -216,6 +216,9 @@ impl App {
                     mark_mapped(id);
                 }
                 self.first_frame(id);
+                if let Some(key) = self.key_of(id) {
+                    super::restore::window_shown(key);
+                }
             }
             AppEvent::Focused(id) => self.instance.note_focus(id),
             AppEvent::Closed(id) => self.closed(id),
@@ -274,6 +277,7 @@ impl App {
         };
         self.started = true;
         super::testing::first_frame();
+        super::restore::after_first_frame();
         let mode = config.instance.mode;
         if let Err(e) = self.instance.start_config_service(
             info,
@@ -385,6 +389,77 @@ impl App {
         };
         let exit_after = self.exit_after;
         open_window(mtm, self, key, startup, content, ctx, waker, exit_after)
+    }
+
+    /// The core's process state and windows.
+    pub(crate) fn instance(&self) -> &Instance {
+        &self.instance
+    }
+
+    /// The same, to change a setting.
+    pub(crate) fn instance_mut(&mut self) -> &mut Instance {
+        &mut self.instance
+    }
+
+    /// The configuration in force.
+    pub(crate) fn config_now(&self) -> Option<crabitty_config::Config> {
+        self.config_in_force()
+    }
+
+    /// A window that starts nothing by itself, filled by `fill` (a record
+    /// of an earlier run); closed again when `fill` says it could not.
+    /// Returns its key.
+    pub(crate) fn open_filled(
+        &mut self,
+        request: WindowRequest,
+        fill: impl FnOnce(&mut TerminalWindow, &mut dyn crabitty_core::Host) -> bool,
+    ) -> Option<u64> {
+        let mtm = MainThreadMarker::new()?;
+        let startup = self.instance.startup_for(&request).ok()?;
+        let ctx = window::cells()
+            .iter()
+            .find_map(|c| window::with_shell(c.key, |s| s.shared_gpu()).flatten())?;
+        let key = next_key();
+        let waker = MacWaker::new(key);
+        let w = Arc::clone(&waker) as Arc<dyn Waker>;
+        let pane = TerminalWindow::session_placeholder(&startup.config, "", w);
+        let exit_after = self.exit_after;
+        open_window(
+            mtm,
+            self,
+            key,
+            startup,
+            Content::Pane(pane, None),
+            ctx,
+            waker,
+            exit_after,
+        )?;
+        let filled = window::with_shell(key, |s| s.with_terminal(fill))
+            .flatten()
+            .unwrap_or(false);
+        if !filled {
+            window::with_shell(key, |s| s.with_terminal(|_, h| h.close(None)));
+            return None;
+        }
+        Some(key)
+    }
+
+    /// A window attached to the session `request` names; with `record`,
+    /// a restored window's own session, which falls back to its record.
+    /// Returns its key.
+    pub(crate) fn open_for_session(
+        &mut self,
+        request: WindowRequest,
+        record: Option<crabitty_core::window_registry::WindowRecord>,
+    ) -> Option<u64> {
+        let req = request.clone();
+        self.open_filled(request, move |t, h| {
+            match &record {
+                Some(r) => t.open_restored_session(h, &req, r),
+                None => t.open_session_window(h, &req),
+            }
+            true
+        })
     }
 
     // --------------------------------------------------------------- IPC
