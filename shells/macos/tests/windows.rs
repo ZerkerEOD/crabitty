@@ -24,7 +24,7 @@ fn main() -> std::process::ExitCode {
 mod mac {
     use std::path::{Path, PathBuf};
     use std::process::{Command, ExitCode, Stdio};
-    use std::time::{Duration, Instant};
+    use std::time::{Duration, Instant, SystemTime};
 
     use crabitty_brand::{BINARY_NAME, DIR_NAME, SESSION_BINARY_NAME};
     use crabitty_shell_macos::testing::{self, WindowFacts};
@@ -58,23 +58,28 @@ mod mac {
         crabitty_gui::connector::set_transport_events(Some(events));
         let step = step.to_owned();
         say("step", &step);
-        testing::run(
-            options,
-            Box::new(move || {
-                match step.as_str() {
-                    "settings" => settings(),
-                    "glass" => glass(),
-                    "meta" => meta(),
-                    "place_seed" => place_seed(),
-                    "place_back" => place_back(),
-                    "layouts" => layouts(),
-                    "project" => project(),
-                    other => say("unknown_step", other),
-                }
-                say("exiting", "");
-                testing::on_main(testing::finish);
-            }),
-        )
+        // The layout commands reach the app through its single-instance
+        // endpoint, as they reach the window app executable.
+        let serving = step == "layouts";
+        let driver = Box::new(move || {
+            match step.as_str() {
+                "settings" => settings(),
+                "glass" => glass(),
+                "meta" => meta(),
+                "place_seed" => place_seed(),
+                "place_back" => place_back(),
+                "layouts" => layouts(),
+                "project" => project(),
+                other => say("unknown_step", other),
+            }
+            say("exiting", "");
+            testing::on_main(testing::finish);
+        });
+        if serving {
+            testing::run_serving(options, driver)
+        } else {
+            testing::run(options, driver)
+        }
     }
 
     fn windows() -> Vec<WindowFacts> {
@@ -231,8 +236,23 @@ mod mac {
         close_all();
     }
 
+    /// The newest change of a file of the kept text, if there is one.
+    fn kept_written(state: Option<&Path>) -> Option<SystemTime> {
+        let dir = state?.join(crabitty_core::kept_text::FOLDER);
+        std::fs::read_dir(dir)
+            .ok()?
+            .flatten()
+            .filter_map(|e| e.metadata().ok()?.modified().ok())
+            .max()
+    }
+
     /// The first start: a plain window moved and sized, with text, recorded;
     /// then the process ends as a crash would.
+    ///
+    /// A pane's text is written when the window is first recorded (before
+    /// anything was typed) and then at most once every
+    /// `kept_text::SAVE_INTERVAL`: the crash comes after the write that
+    /// holds the typed line, as a crash a minute after it would.
     fn place_seed() {
         let Some(w) = ready() else {
             say("seed", "no window");
@@ -240,6 +260,10 @@ mod mac {
         };
         let key = w.key;
         testing::on_main(|| testing::type_line("echo kept77"));
+        let shown = wait(Duration::from_secs(20), || {
+            first().is_some_and(|w| w.rows.iter().any(|r| r.trim() == "kept77"))
+        });
+        let since = SystemTime::now();
         testing::on_main(move || tw::move_window(key, 180.0, 140.0, 720.0, 430.0));
         let state = std::env::var_os("XDG_STATE_HOME")
             .map(PathBuf::from)
@@ -252,10 +276,15 @@ mod mac {
         let recorded = wait(Duration::from_secs(40), || {
             has("windows") && has(crabitty_core::kept_text::FOLDER)
         });
-        // The record of the new place and the text a moment later.
+        let limit = crabitty_core::kept_text::SAVE_INTERVAL + Duration::from_secs(20);
+        let saved = wait(limit, || {
+            kept_written(state.as_deref()).is_some_and(|t| t > since)
+        });
+        // The record of the new place a moment later.
         std::thread::sleep(Duration::from_secs(3));
         let (x, y, fw, fh) = testing::on_main(move || tw::frame_of(key));
         say("seed_recorded", recorded);
+        say("seed_text", format!("{shown} {saved}"));
         say("seed_frame", format!("{x} {y} {fw} {fh}"));
         std::process::exit(0);
     }
@@ -272,6 +301,10 @@ mod mac {
             let (x, y, fw, fh) = testing::on_main(move || tw::frame_of(key));
             say("back_frame", format!("{x} {y} {fw} {fh}"));
             say("back_windows", windows().len());
+            say("back_session", w.session);
+            if !back {
+                say("back_rows", w.rows.join(" | "));
+            }
         }
         close_all();
     }
@@ -501,7 +534,7 @@ mod mac {
         let _ = service.wait();
     }
 
-    /// Runs `step` in a fresh root with `config` and a private service.
+    /// Runs `steps` in a fresh root with `config` and a private service.
     fn scenario(
         bins: &Bins,
         checks: &mut Checks,
@@ -509,9 +542,24 @@ mod mac {
         config: &str,
         steps: &[&str],
     ) -> Vec<Vec<(String, String)>> {
+        let steps: Vec<(&str, &str)> = steps.iter().map(|s| (*s, config)).collect();
+        scenario_steps(bins, checks, tag, &steps)
+    }
+
+    /// Runs each step in one fresh root with a private service, the
+    /// configuration file written with the step's text before it starts.
+    fn scenario_steps(
+        bins: &Bins,
+        checks: &mut Checks,
+        tag: &str,
+        steps: &[(&str, &str)],
+    ) -> Vec<Vec<(String, String)>> {
         let root = Root::new(tag);
-        let config = config.replace("@HOME@", &root.dir.join("home").display().to_string());
-        root.config(&config);
+        let home = root.dir.join("home").display().to_string();
+        let config_of = |text: &str| text.replace("@HOME@", &home);
+        if let Some((_, first)) = steps.first() {
+            root.config(&config_of(first));
+        }
         if tag == "proj" {
             let d = root
                 .dir
@@ -531,7 +579,10 @@ mod mac {
         let out = if up {
             steps
                 .iter()
-                .map(|s| run_child(&root, s, &bins.cli))
+                .map(|(s, config)| {
+                    root.config(&config_of(config));
+                    run_child(&root, s, &bins.cli)
+                })
                 .collect()
         } else {
             Vec::new()
@@ -617,12 +668,15 @@ mod mac {
             );
         }
 
+        // A plain window (new windows are not kept running) comes back as a
+        // plain window.
+        let plain = "[restore]\nafter_crash = \"restore\"\nplacement = \"full\"\npersist_scrollback = true\n\
+             [sessiond]\ndefault_persistent = false\n";
         let out = scenario(
             &bins,
             &mut checks,
             "place",
-            "[restore]\nafter_crash = \"restore\"\nplacement = \"full\"\npersist_scrollback = true\n\
-             [sessiond]\ndefault_persistent = false\n",
+            plain,
             &["place_seed", "place_back"],
         );
         if let [seed, back] = out.as_slice() {
@@ -630,13 +684,23 @@ mod mac {
             let b = numbers(get(back, "back_frame"));
             checks.check(
                 "a moved and resized window is recorded with its text",
-                get(seed, "seed_recorded") == "true",
-                get(seed, "seed_frame"),
+                get(seed, "seed_recorded") == "true" && get(seed, "seed_text") == "true true",
+                &format!(
+                    "recorded={} text shown, then written={} frame={}",
+                    get(seed, "seed_recorded"),
+                    get(seed, "seed_text"),
+                    get(seed, "seed_frame")
+                ),
             );
             checks.check(
                 "after a crash it comes back with its text above the prompt",
-                get(back, "back_text") == "true",
-                get(back, "back_text"),
+                get(back, "back_text") == "true" && get(back, "back_session") == "false",
+                &format!(
+                    "text={} session={} rows: {}",
+                    get(back, "back_text"),
+                    get(back, "back_session"),
+                    get(back, "back_rows")
+                ),
             );
             checks.check(
                 "it comes back at its place and size",
@@ -647,6 +711,39 @@ mod mac {
                     && (s[2] - b[2]).abs() <= 24.0
                     && (s[3] - b[3]).abs() <= 40.0,
                 &format!("seed {:?} back {:?}", s, b),
+            );
+        }
+
+        // The same plain window brought back while new windows are kept
+        // running: it becomes a session of the service, and its text travels
+        // with it to be shown above the session's first prompt.
+        let kept = "[restore]\nafter_crash = \"restore\"\nplacement = \"full\"\npersist_scrollback = true\n\
+             [sessiond]\ndefault_persistent = true\n";
+        let out = scenario_steps(
+            &bins,
+            &mut checks,
+            "kept",
+            &[("place_seed", plain), ("place_back", kept)],
+        );
+        if let [seed, back] = out.as_slice() {
+            checks.check(
+                "a window whose text is written is recorded again",
+                get(seed, "seed_recorded") == "true" && get(seed, "seed_text") == "true true",
+                &format!(
+                    "recorded={} text shown, then written={}",
+                    get(seed, "seed_recorded"),
+                    get(seed, "seed_text")
+                ),
+            );
+            checks.check(
+                "after a crash it comes back as a session with its text above the prompt",
+                get(back, "back_text") == "true" && get(back, "back_session") == "true",
+                &format!(
+                    "text={} session={} rows: {}",
+                    get(back, "back_text"),
+                    get(back, "back_session"),
+                    get(back, "back_rows")
+                ),
             );
         }
 
