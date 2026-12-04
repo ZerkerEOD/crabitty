@@ -99,6 +99,7 @@ pub mod stream;
 #[cfg(feature = "desktop")]
 pub mod sync_page;
 mod tap;
+pub mod theme_choice;
 pub mod trace;
 #[cfg(feature = "desktop")]
 pub mod tray;
