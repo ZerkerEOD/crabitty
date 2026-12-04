@@ -214,8 +214,10 @@ fn the_gui_instance_skips_session_panes_completely() {
     // Pane 9's events never reached the recorder (opened, command,
     // closed): only pane 5's three did.
     assert_eq!(handled, 3);
-    // Each pane asked about once.
-    assert_eq!(host.info2, vec![5, 9]);
+    // Each pane asked about when it opened, and a pane not known as a
+    // session pane again at its command (its window may have been linked
+    // to its session since).
+    assert_eq!(host.info2, vec![5, 9, 5]);
     // A host that gives no place (`sessions3`, API 1.4) cannot name a
     // session pane to the service: recording one is refused here.
     let mut svc = Service::new(&dir);
@@ -237,6 +239,32 @@ fn the_gui_instance_skips_session_panes_completely() {
     let r = Result::<(), String>::from_bytes(&r).unwrap();
     assert!(r.is_err_and(|e| e.contains("cannot be recorded from a window yet")));
     assert!(host.recording.is_empty());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_pane_linked_to_its_session_after_it_was_seen_is_left_to_the_service() {
+    // Pane 9 is first described before its window is linked to its
+    // session (no session), then linked: its next command is the
+    // service's to log, not this window's.
+    let dir = std::env::temp_dir().join(format!("audit-api11-late-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let mut host = Fake::default();
+    let mut svc = Service::new(&dir);
+    returned(svc.handle(
+        &mut host,
+        "guest.activate",
+        &(Activation::default(),).to_bytes(),
+    ));
+    let batch = vec![pane_opened(9), command(9, "echo before-link")];
+    returned(svc.handle(&mut host, "guest.on-events", &batch.to_bytes()));
+    host.session_panes.push(9);
+    let batch = vec![command(9, "echo after-link")];
+    returned(svc.handle(&mut host, "guest.on-events", &batch.to_bytes()));
+    returned(svc.handle(&mut host, "guest.deactivate", &[]));
+    let log = logged(&dir);
+    assert!(log.contains("before-link"), "{log}");
+    assert!(!log.contains("after-link"), "{log}");
     let _ = std::fs::remove_dir_all(&dir);
 }
 

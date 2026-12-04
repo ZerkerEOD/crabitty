@@ -1113,6 +1113,19 @@ impl Service {
         s
     }
 
+    /// [`Self::session_pane`], asked again when the answer kept is "not a
+    /// session pane": a window can be linked to its session after the
+    /// host first described its pane, and from then on the pane's
+    /// commands and output are the service's to log, not this window's.
+    /// Asked at a command's end and at a capture's start, so a command is
+    /// never logged by both instances once the window is linked.
+    fn session_pane_now<H: Host>(&mut self, host: &mut H, pane: u64) -> bool {
+        if self.session_panes.get(&pane) == Some(&false) {
+            self.session_panes.remove(&pane);
+        }
+        self.session_pane(host, pane)
+    }
+
     /// The batch without the events of session panes (GUI only).
     fn local_events<H: Host>(&mut self, host: &mut H, batch: Vec<Event>) -> Vec<Event> {
         if !self.in_gui(host) {
@@ -1133,7 +1146,10 @@ impl Service {
                 Event::CommandFinished(c) => Some(c.pane),
                 Event::SettingsChanged | Event::AppearanceChanged(_) | Event::Lost(..) => None,
             };
-            let skip = pane.is_some_and(|p| self.session_pane(host, p));
+            let skip = match &e {
+                Event::CommandFinished(c) => self.session_pane_now(host, c.pane),
+                _ => pane.is_some_and(|p| self.session_pane(host, p)),
+            };
             if let Event::PaneClosed(p) = &e {
                 self.session_panes.remove(p);
             }
@@ -2945,7 +2961,12 @@ impl Service {
         let mut grew = std::collections::BTreeSet::new();
         for e in batch {
             let pane = recorder::capture_pane(&e);
-            if !self.session_pane(host, pane) {
+            let session = if matches!(e, crabitty_plugin_rpc::capture::CaptureEvent::Begin(_)) {
+                self.session_pane_now(host, pane)
+            } else {
+                self.session_pane(host, pane)
+            };
+            if !session {
                 if matches!(
                     e,
                     crabitty_plugin_rpc::capture::CaptureEvent::Begin(_)
