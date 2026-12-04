@@ -5599,6 +5599,36 @@ mod tests {
             mode: SubscribeMode::Auto,
             resume: None,
         });
+        // The subscription's first screen is read before the history is
+        // asked for: on macOS a Unix socket holds 8 KiB, less than that
+        // screen, so a client that read nothing would hold the scheduler
+        // in its write before any page is made (seen: 8192 bytes unread,
+        // one snapshot, no page). Linux's buffer takes the screen whole.
+        let mut raw = Vec::new();
+        let mut buf = [0u8; 65536];
+        let end = Instant::now() + T;
+        'screen: loop {
+            let left = end.saturating_duration_since(Instant::now());
+            assert!(!left.is_zero(), "the first screen did not arrive");
+            c.s.set_read_timeout(Some(left)).unwrap();
+            match c.s.read(&mut buf) {
+                Ok(0) => panic!("end of file"),
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => continue,
+                Err(e) => panic!("{e}"),
+                Ok(n) => raw.extend_from_slice(&buf[..n]),
+            }
+            while raw.len() >= 8 {
+                let h = FrameHeader::parse(raw[..8].try_into().unwrap()).unwrap();
+                let len = h.len as usize;
+                if raw.len() < 8 + len {
+                    break;
+                }
+                raw.drain(..8 + len);
+                if h.lane == Lane::Stream && h.flags & crabitty_session_proto::FLAG_MORE == 0 {
+                    break 'screen;
+                }
+            }
+        }
         let epoch = pane.history_page(u64::MAX, 0).geometry_epoch;
         const PAGES: usize = 8;
         for _ in 0..PAGES {
@@ -5625,8 +5655,6 @@ mod tests {
         // only bounds a hang): no bulk fragment over 16 KiB, no stream
         // fragment over 64 KiB, and the control `Done` is not stuck behind
         // the bulk pages.
-        let mut raw = Vec::new();
-        let mut buf = [0u8; 65536];
         let mut frames: Vec<(Lane, usize, u8)> = Vec::new();
         let end = Instant::now() + T;
         let mut bulk_last = 0usize;

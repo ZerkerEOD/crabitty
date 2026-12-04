@@ -1180,6 +1180,11 @@ mod tests {
     /// upgrade, Linux only; elsewhere a quiesce is a pause and no more).
     const HANDS_OVER: bool = cfg!(target_os = "linux");
 
+    /// Whether a program whose last output is still unread in its terminal
+    /// can finish ending (Linux); macOS keeps it in the exit until the
+    /// output is read (seen as `ps` state `E`).
+    const ENDS_WITH_OUTPUT_UNREAD: bool = cfg!(target_os = "linux");
+
     fn exists(pid: u32) -> bool {
         child_state(pid).is_some()
     }
@@ -1323,40 +1328,45 @@ mod tests {
     fn the_last_output_of_a_program_that_ended_is_read_before_the_pane_is_quiet() {
         let home = Home::new();
         // Less than the terminal holds unread: macOS takes 1024 bytes from
-        // a program nobody reads (Linux several times that); more would
-        // keep the program from ending while the pane is paused.
+        // a program nobody reads (Linux several times that).
         let pane = home.spawn("sleep 0.3; printf '%0900d' 7; exit 3");
         let tape = Tape::on(&pane);
         let pid = pane.process_id().expect("pid");
         // Paused before the program writes: its output waits in the PTY
-        // while it ends and is reaped.
+        // while it ends. Linux reaps it then. macOS does not let it finish
+        // ending while its last output is unread: it stays in the exit
+        // (`ps` state `E`) until the terminal is read, so there the pane
+        // is resumed first and the program ends once its output is in.
         drop(pane.handover_quiesce().expect("quiesce"));
-        let end = Instant::now() + Duration::from_secs(30);
-        while exists(pid) {
-            if Instant::now() > end {
-                // What the system says the process is doing.
-                let ps = std::process::Command::new("ps")
-                    .args(["-o", "pid,stat,wchan,command", "-p", &pid.to_string()])
-                    .output()
-                    .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
-                    .unwrap_or_default();
-                panic!("timed out waiting for the program to end:\n{ps}");
-            }
-            std::thread::sleep(Duration::from_millis(5));
+        if ENDS_WITH_OUTPUT_UNREAD {
+            until("the program to end", || !exists(pid));
+            assert_eq!(tape.len(), 0);
+            pane.handover_resume().expect("resume");
+        } else {
+            std::thread::sleep(Duration::from_millis(600));
+            assert_eq!(tape.len(), 0, "a byte was read from a quiesced pane");
+            pane.handover_resume().expect("resume");
+            until("the program to end", || !exists(pid));
+            // It ended while the pane ran: its exit is reported then.
+            until("the exit", || saw_exit(&pane));
         }
-        assert_eq!(tape.len(), 0);
-        pane.handover_resume().expect("resume");
-        // At once, before the reader can have read anything: given away
-        // as exited, the pane must hold everything the program wrote.
+        // Given away as exited, the pane must hold everything the program
+        // wrote (on Linux at once, before the reader can have read
+        // anything).
         let quiet = pane.handover_quiesce().expect("quiesce again");
         assert!(quiet.fds.is_none());
         assert_eq!(quiet.exit.and_then(|e| e.code), Some(3));
         assert_eq!(tape.len(), 900, "output was left behind in the PTY");
         assert!(lock(&tape.bytes).ends_with(b"0007"));
-        assert!(!saw_exit(&pane), "an exit was reported for a quiesced pane");
-        drop(quiet);
-        pane.handover_resume().expect("resume");
-        until("the exit", || saw_exit(&pane));
+        if ENDS_WITH_OUTPUT_UNREAD {
+            assert!(!saw_exit(&pane), "an exit was reported for a quiesced pane");
+            drop(quiet);
+            pane.handover_resume().expect("resume");
+            until("the exit", || saw_exit(&pane));
+        } else {
+            drop(quiet);
+            pane.handover_resume().expect("resume");
+        }
     }
 
     #[test]
