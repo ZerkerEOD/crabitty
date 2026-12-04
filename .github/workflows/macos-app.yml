@@ -76,6 +76,15 @@ jobs:
         env:
           SMOKE_SHOTS: ${{ github.workspace }}/out/shots
         run: cargo test --no-fail-fast -p crabitty-shell-macos --test app
+      # The settings window and the theme chooser, glass, Option as Meta, a
+      # window put back at its place with its kept text, layout files and a
+      # project's layout offer.
+      - name: end-to-end test of the settings, appearance and window parts
+        if: ${{ !cancelled() }}
+        timeout-minutes: 25
+        env:
+          SMOKE_SHOTS: ${{ github.workspace }}/out/shots
+        run: cargo test --no-fail-fast -p crabitty-shell-macos --test windows
       - name: application bundle
         if: ${{ !cancelled() }}
         timeout-minutes: 10
