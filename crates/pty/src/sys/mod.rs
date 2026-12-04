@@ -24,6 +24,8 @@ pub(crate) mod handover;
 
 #[cfg(unix)]
 pub(crate) mod facts;
+
+#[cfg(unix)]
 pub(crate) mod peer;
 
 // Safe, platform-neutral helpers for the Windows backend; also compiled for
