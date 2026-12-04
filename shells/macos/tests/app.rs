@@ -399,6 +399,14 @@ mod mac {
             let dir = PathBuf::from(format!("/tmp/cma-{tag}-{}", std::process::id()));
             let _ = std::fs::remove_dir_all(&dir);
             let mut env = Vec::new();
+            // The root holds the service's socket: a folder of this account
+            // that nobody else can open, as the service demands.
+            {
+                use std::os::unix::fs::PermissionsExt as _;
+                std::fs::create_dir_all(&dir).expect("make the private root");
+                std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700))
+                    .expect("private root mode");
+            }
             for (var, sub) in [
                 ("HOME", "home"),
                 ("XDG_CONFIG_HOME", "config"),
@@ -543,6 +551,10 @@ mod mac {
             ok
         };
         checks.check("the private service answers", up, "ls never succeeded");
+        if !up {
+            let log = std::fs::read_to_string(root.dir.join("service.log")).unwrap_or_default();
+            println!("    the service's log:\n{log}");
+        }
         if up {
             let lines = run_child(&root, "live", &service_env, &bins.cli);
             let a = get(&lines, "window_a");
