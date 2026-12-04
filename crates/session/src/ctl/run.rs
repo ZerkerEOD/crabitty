@@ -697,8 +697,29 @@ fn kill_server(
         sessions.len()
     );
     con.confirm(yes, &q).map_err(Fail::Code)?;
-    expect_done(p.control(ControlMsg::KillServer { confirm: true })?)?;
+    match p.control(ControlMsg::KillServer { confirm: true }) {
+        Ok(reply) => expect_done(reply)?,
+        // The service answers and stops at once. On this computer, when it
+        // has closed the connection before its answer was read, it has
+        // stopped all the same: that is what was asked. Over SSH a lost
+        // connection looks the same and says nothing about the service, so
+        // there the failure stands.
+        Err(ClientError::Transport(crabitty_session_transport::TransportError::Io(e)))
+            if host.is_none() && stopped_before_answering(&e) => {}
+        Err(e) => return Err(e.into()),
+    }
     Ok(exit_code::SUCCESS)
+}
+
+/// Whether `e` is what a request sees when the other end went away while
+/// it waited for the answer.
+fn stopped_before_answering(e: &std::io::Error) -> bool {
+    matches!(
+        e.kind(),
+        std::io::ErrorKind::UnexpectedEof
+            | std::io::ErrorKind::ConnectionReset
+            | std::io::ErrorKind::BrokenPipe
+    )
 }
 
 /// Whether `kill --idle` offers to end a session: live, not a tmux

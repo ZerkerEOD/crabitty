@@ -1025,6 +1025,32 @@ fn kill_server_and_sessiond_stop_confirm_then_send() {
     assert_eq!(f.connects()[0].0.as_deref(), Some("h"));
 }
 
+/// The service stops as soon as it has answered: when it closed the
+/// connection before the answer was read, the service on this computer has
+/// stopped and the command succeeds. Over SSH a lost connection says
+/// nothing about the service, and any other failure stands everywhere.
+#[test]
+fn kill_server_succeeds_when_the_local_service_closed_before_its_answer() {
+    use crabitty_session_transport::TransportError;
+    let closed = || {
+        ClientError::Transport(TransportError::Io(std::io::Error::new(
+            std::io::ErrorKind::UnexpectedEof,
+            "the background session service closed the connection",
+        )))
+    };
+    let f = Fake::with(sessions());
+    f.fail_control(closed);
+    let r = run(&["kill-server", "-y"], &f);
+    assert_eq!(r.code, 0, "{}", r.err);
+    assert_eq!(f.sent(), [ControlMsg::KillServer { confirm: true }]);
+    let f = Fake::with(sessions());
+    f.fail_control(closed);
+    assert_ne!(run(&["kill-server", "-y", "-H", "h"], &f).code, 0);
+    let f = Fake::with(sessions());
+    f.fail_control(|| ClientError::Timeout);
+    assert_ne!(run(&["kill-server", "-y"], &f).code, 0);
+}
+
 /// Sessions for `kill --idle`: two idle and detached ones, one with a
 /// client, one with a running program, a tmux mirror and a dormant one.
 fn idle_sessions() -> Vec<SessionInfo> {
