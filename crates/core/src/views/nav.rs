@@ -814,6 +814,12 @@ impl ViewNav {
             s.cuts.unreadable += cuts.unreadable;
             s.hits.extend(new);
             s.rows.extend(rows);
+            // A list that was empty (its first page came while a source was
+            // still loading) selects its first hit, as a first page does:
+            // Enter opens what the person sees.
+            if s.selected.is_none() && !s.hits.is_empty() {
+                s.selected = Some(0);
+            }
             return vec![ViewEffect::Show(Rebuild::Append(bytes)), ViewEffect::Redraw];
         }
         let same = s.shown.as_deref() == Some(query.as_str());

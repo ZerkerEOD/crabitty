@@ -1029,6 +1029,39 @@ fn a_stale_answer_is_dropped() {
     );
 }
 
+/// A search whose first page is empty because a source is still loading
+/// gets its hits in the next page, which the empty list asks for as soon as
+/// it is shown. The first of them is selected, as in a first page: Enter
+/// opens it at once, without waiting for the search to be asked again.
+#[test]
+fn hits_that_arrive_in_a_later_page_of_an_empty_list_are_selected() {
+    let (mut nav, fx) = ViewNav::new(ViewStart::Search("make".into()), utc(), 80);
+    let (id, _, _) = asked(&fx);
+    let _ = nav.answer(
+        id,
+        ViewAnswer::Hits(Ok(Hits {
+            next: Some("q1".into()),
+            pending: true,
+            ..Hits::default()
+        })),
+    );
+    assert_eq!(nav.selected_rows(), None);
+    assert!(nav.key(ViewKey::Enter).is_empty(), "nothing to open yet");
+    // The empty list is shown: its end is in view, the next page is asked.
+    let (id, req, _) = asked(&nav.scrolled(0, 20));
+    assert!(matches!(req, ViewRequest::Search { next: Some(ref n), .. } if n == "q1"));
+    let fx = nav.answer(id, ViewAnswer::Hits(Ok(two_hits())));
+    assert!(matches!(shown(&fx), Some(Rebuild::Append(_))));
+    assert_eq!(nav.selected_rows(), Some(0..2));
+    let (_, req, _) = asked(&nav.key(ViewKey::Enter));
+    assert!(matches!(
+        req,
+        ViewRequest::Timeline { ref source, ref anchor, .. }
+            if source == "s1" && anchor.as_deref() == Some("b002")
+    ));
+    assert_eq!(nav.breadcrumb(), "Search › Timeline");
+}
+
 #[test]
 fn typing_asks_a_debounced_search() {
     let (mut nav, _) = ViewNav::new(ViewStart::Search(String::new()), utc(), 80);

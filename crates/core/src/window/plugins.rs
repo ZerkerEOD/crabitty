@@ -995,6 +995,14 @@ impl TerminalWindow {
                 );
                 true
             }
+            PluginRequest::Refused { plugin, message } => {
+                let name = self.plugin_name(&plugin);
+                self.show_banner(
+                    format!("{name}: {}", clip_chars(&message, 200)),
+                    BannerKind::Warning,
+                );
+                true
+            }
         }
     }
 

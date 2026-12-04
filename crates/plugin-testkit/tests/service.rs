@@ -92,13 +92,14 @@ fn unhex(s: &str) -> Vec<u8> {
 fn act(kit: &mut Testkit, name: &str, arg: Option<&str>) -> String {
     kit.take_requests();
     kit.run_action(name, arg);
-    let prefix = format!("{name}: ");
+    // The manifest's titles are the names.
+    let prefix = format!("{name} did not run: ");
     let id = kit.id().to_owned();
     kit.take_requests()
         .into_iter()
         .rev()
         .find_map(|r| match r {
-            PluginRequest::Problem { plugin, message } if plugin == id => {
+            PluginRequest::Refused { plugin, message } if plugin == id => {
                 message.strip_prefix(&prefix).map(str::to_owned)
             }
             _ => None,
@@ -385,11 +386,11 @@ echo "len=${#pw} force=$SSH_ASKPASS_REQUIRE""#,
         .take_requests()
         .into_iter()
         .find_map(|r| match r {
-            PluginRequest::Problem { plugin, message } if plugin == ID => Some(message),
+            PluginRequest::Refused { plugin, message } if plugin == ID => Some(message),
             _ => None,
         })
         .unwrap();
-    assert_eq!(report, "process: ok:Some(0):len=7 force=force");
+    assert_eq!(report, "process did not run: ok:Some(0):len=7 force=force");
     // The answer reached the program, not the plugin: not in its log, not
     // in anything the host sent.
     assert!(!kit.log().iter().any(|l| l.contains("hunter2")));
@@ -422,11 +423,11 @@ echo "len=${#pw} force=$SSH_ASKPASS_REQUIRE""#,
         .take_requests()
         .into_iter()
         .find_map(|r| match r {
-            PluginRequest::Problem { plugin, message } if plugin == ID => Some(message),
+            PluginRequest::Refused { plugin, message } if plugin == ID => Some(message),
             _ => None,
         })
         .unwrap();
-    assert_eq!(report, "process: ok:Some(1):cancelled");
+    assert_eq!(report, "process did not run: ok:Some(1):cancelled");
 }
 
 /// `secrets` in a real keychain (the Secret Service client against a fake

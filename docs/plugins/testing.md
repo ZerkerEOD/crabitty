@@ -63,10 +63,11 @@ fn without_consent_it_is_denied() {
         .start()
         .unwrap();
     kit.run_action("greet", None);
-    // The action's error reaches the user as a banner (a `Problem` request).
+    // The action's error reaches the user as a banner saying the action did
+    // not run and why (a `Refused` request).
     assert!(kit.requests().iter().any(|r| matches!(
         r,
-        PluginRequest::Problem { message, .. } if message.contains("denied: ui.notify")
+        PluginRequest::Refused { message, .. } if message.contains("denied: ui.notify")
     )));
 }
 ```
@@ -100,7 +101,7 @@ others when an action runs.
 | `run_action(name, arg)` | runs an action (by its name) and waits until no call is running |
 | `run_action_in(name, arg, Invocation { window, pane })` | with a context |
 | `start_action(name, arg, Invocation::default())` | without waiting (for actions that wait for an answer, such as `terminal.open`) |
-| `requests()` / `take_requests()` | what the plugin asked the terminal to do, as `PluginRequest` values: `Notify { plugin, title, body, urgency }`, `ShowPanel(PanelModel)`, `ClosePanel { plugin, panel }`, `Confirm { plugin, prompt, window, request }`, `TextPrompt { plugin, prompt, window, label, initial, secret }`, `Pick { plugin, prompt, window, items }`, `ClosePrompt { plugin, prompt }`, `ChooseFile { plugin, prompt, save, title, suggested }`, `OpenPane { plugin, token, profile, argv, cwd, window, placement }`, `Focus(PaneId)`, `SendText { pane, text, paste }`, `SetClipboard(String)`, `Problem { plugin, message }` (an error banner), `ContributionsChanged` |
+| `requests()` / `take_requests()` | what the plugin asked the terminal to do, as `PluginRequest` values: `Notify { plugin, title, body, urgency }`, `ShowPanel(PanelModel)`, `ClosePanel { plugin, panel }`, `Confirm { plugin, prompt, window, request }`, `TextPrompt { plugin, prompt, window, label, initial, secret }`, `Pick { plugin, prompt, window, items }`, `ClosePrompt { plugin, prompt }`, `ChooseFile { plugin, prompt, save, title, suggested }`, `OpenPane { plugin, token, profile, argv, cwd, window, placement }`, `Focus(PaneId)`, `SendText { pane, text, paste }`, `SetClipboard(String)`, `Problem { plugin, message }` (a banner: the plugin stopped or could not start), `Refused { plugin, message }` (a banner: an action did not run, with the plugin's reason; the plugin keeps running), `ContributionsChanged` |
 | `wait_request(what, \|r\| ...)` | waits for a request the closure picks (and returns what it returns) |
 | `contributions()` | what the terminal shows, as a shared snapshot (`Arc<Contributions>`: bind it, then iterate by reference): `palette` entries, `status` segments (`StatusSegment { plugin, item, window, text, tooltip, action, tone, right, priority }`; `text` and `item` are `String`s, `action` is an `Option<ActionRef>` holding the full action id `<plugin id>.<name>`, compare with `a.to_string()`), `profiles`, `settings`, `plugins` |
 | `ui_event(UiEvent::...)` | the user answers: `Confirmed(id, yes)`, `Text(id, s)`, `Picked(id, item)`, `Cancelled(id)`, `Button { panel, button }`, `Row { panel, row, action }`, `Submitted { panel, button, values }`, `PanelClosed(panel)`, `FileChosen(id, path)` |

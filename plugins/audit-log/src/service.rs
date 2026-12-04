@@ -2438,11 +2438,16 @@ impl Service {
             "filter" => self.show_filter(host, &BTreeMap::new()),
             "record" => {
                 let Some(pane) = ctx.pane else {
-                    return Err("Run this from a pane".into());
+                    return Err(
+                        "There is no pane to record. Run it while a pane has the keyboard.".into(),
+                    );
                 };
                 if self.session_pane(host, pane) {
+                    // The pane's output is the background session service's:
+                    // a window cannot yet name the pane to the service's own
+                    // instance of this plugin, which would record it.
                     return Err(
-                        "This pane belongs to a session, and the session keeps its own audit log"
+                        "This pane runs in the background session service, and its output cannot be recorded from a window yet."
                             .into(),
                     );
                 }

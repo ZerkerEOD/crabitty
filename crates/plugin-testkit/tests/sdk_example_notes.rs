@@ -70,7 +70,7 @@ fn notes_example_uses_several_capabilities() {
     assert!(
         kit.requests().iter().any(|r| matches!(
             r,
-            PluginRequest::Problem { message, .. } if message.contains("at most 2 notes")
+            PluginRequest::Refused { message, .. } if message.contains("at most 2 notes")
         )),
         "{:#?}",
         kit.requests()

@@ -343,7 +343,8 @@ fn script(lang: &str, granted: bool) -> Vec<String> {
     step(&mut k, "fail");
     assert!(k.requests().iter().any(|r| matches!(
         r,
-        PluginRequest::Problem { message, .. } if message.contains("boom")
+        PluginRequest::Refused { message, .. }
+            if message.contains(" did not run: ") && message.contains("boom")
     )));
     // Live disable deactivates.
     k.set_enabled(false);

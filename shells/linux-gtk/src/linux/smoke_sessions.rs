@@ -624,9 +624,11 @@ impl Run {
             grid(a).iter().filter(|r| r.contains(&marker)).count() >= 2
         })
         .await;
-        // The service's instance stores the command when it ends.
+        // The service's instance stores the command when it ends, in its
+        // own data folder.
+        let service_data = format!("data{}", crabitty_plugin_host::remote::DAEMON_SUFFIX);
         let stored = wait(patient(10), || {
-            super::bundled::audit_log_text().contains(&marker)
+            super::bundled::audit_log_text_in(&service_data).contains(&marker)
         })
         .await;
         let name = session_name(a).unwrap_or_default();

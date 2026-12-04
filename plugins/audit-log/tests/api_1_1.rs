@@ -234,7 +234,7 @@ fn the_gui_instance_skips_session_panes_completely() {
         .to_bytes();
     let r = returned(svc.handle(&mut host, "guest.run-action", &args));
     let r = Result::<(), String>::from_bytes(&r).unwrap();
-    assert!(r.is_err_and(|e| e.contains("its own audit log")));
+    assert!(r.is_err_and(|e| e.contains("cannot be recorded from a window yet")));
     assert!(host.recording.is_empty());
     let _ = std::fs::remove_dir_all(&dir);
 }

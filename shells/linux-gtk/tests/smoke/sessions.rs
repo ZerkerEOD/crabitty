@@ -862,18 +862,23 @@ fn sessions_audit_under_xvfb() {
     c.common(&run);
     c.starts(&run, "ready", "session=true prompt=true");
     c.starts(&run, "audit_pill", "entry=true pill=true");
+    // The service's instance stored the command, in its own data folder.
+    c.starts(&run, "audit_stored", "true commands: exit=0");
+    // The History tab finds the command, and Enter on it shows the pane's
+    // timeline with the command's stored output under it.
     c.starts(
         &run,
         "audit_history",
-        "entry=true ran=ok opened=true found=true",
+        "entry=true ran=ok opened=true found=true timeline=true body=output closed=true",
     );
-    // The pane's timeline with the stored output under the command showed
-    // in one CI run of two and not in the other: reported, not judged.
-    println!("AUDIT HISTORY: {:?}", run.line("audit_history"));
-    // "Record This Pane" is reported, not judged: in a session window the
-    // window's instance of the audit log declines it (the session's own
-    // log is the service's).
-    println!("AUDIT RECORD: {:?}", run.line("audit_record"));
+    // "Record This Pane" is refused in a session window: the banner says
+    // which action did not run and why, and never that the plugin stopped.
+    c.has(
+        &run,
+        "audit_record",
+        "banner=Audit Log: Record This Pane (on/off) did not run: This pane runs in the background session service",
+    );
+    c.lacks(&run, "audit_record", "stopped");
     if !c.failures.is_empty() {
         println!(
             "SERVICE LOG:\n{}",

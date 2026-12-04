@@ -1240,9 +1240,17 @@ impl HostLoop {
             SlotState::Idle | SlotState::Stopping if reason.is_none() => {}
             SlotState::Activating | SlotState::Stopping | SlotState::Idle => {
                 if s.pending.len() >= MAX_PENDING {
-                    self.env.requests.push(PluginRequest::Problem {
+                    let message = match &call {
+                        Call::Action { name, .. } => not_run(
+                            &action_title(&s.manifest, name),
+                            "the plugin is still starting. Try again in a moment.",
+                        ),
+                        _ => "It is still starting and could not take a request. Try again in a moment."
+                            .to_owned(),
+                    };
+                    self.env.requests.push(PluginRequest::Refused {
                         plugin: id.to_owned(),
-                        message: "is still starting; the request was refused".into(),
+                        message,
                     });
                     return;
                 }
@@ -1272,23 +1280,28 @@ impl HostLoop {
         let Some(i) = self.slot_idx(&id) else { return };
         let s = &self.slots[i];
         let Some(decl) = s.manifest.action(name.as_str()) else {
-            self.env.requests.push(PluginRequest::Problem {
+            self.env.requests.push(PluginRequest::Refused {
                 plugin: id,
-                message: format!("has no action {:?}", name.as_str()),
+                message: format!(
+                    "There is no action called \u{201c}{}\u{201d}.",
+                    crate::sanitize::line(name.as_str(), 64)
+                ),
             });
             return;
         };
         use crabitty_plugin_api::manifest::ArgumentKind;
         let arg = action.arg().map(str::to_owned);
-        match (decl.argument, &arg) {
-            (ArgumentKind::None, Some(_)) | (ArgumentKind::Required, None) => {
-                self.env.requests.push(PluginRequest::Problem {
-                    plugin: id,
-                    message: format!("{}: wrong argument", name.as_str()),
-                });
-                return;
-            }
-            _ => {}
+        let why = match (decl.argument, &arg) {
+            (ArgumentKind::None, Some(_)) => Some("it takes no argument."),
+            (ArgumentKind::Required, None) => Some("it needs an argument."),
+            _ => None,
+        };
+        if let Some(why) = why {
+            self.env.requests.push(PluginRequest::Refused {
+                plugin: id,
+                message: not_run(&action_title(&s.manifest, name.as_str()), why),
+            });
+            return;
         }
         let reason = format!("onCommand:{}", name.as_str());
         self.call(
@@ -1748,9 +1761,15 @@ impl HostLoop {
                 };
                 if let (Some(e), Some(name)) = (error, what) {
                     s.log.host(&format!("{name} failed: {e}"));
-                    self.env.requests.push(PluginRequest::Problem {
+                    // The plugin answered: it refused or could not do what
+                    // was asked, and it is still running.
+                    let message = match &call {
+                        Call::Action { name, .. } => not_run(&action_title(&s.manifest, name), &e),
+                        _ => format!("The link did not open: {}", e.trim()),
+                    };
+                    self.env.requests.push(PluginRequest::Refused {
                         plugin: id.to_owned(),
-                        message: format!("{name}: {e}"),
+                        message,
                     });
                 }
                 let s = &mut self.slots[i];
@@ -2771,6 +2790,31 @@ fn service_unavailable(
     None
 }
 
+/// An action's palette title without the plugin's name (or the start of
+/// it) in front: "Audit Log: Record This Pane" of the plugin "Audit Log"
+/// is "Record This Pane", "SSH: Connect to…" of "SSH Manager" is "Connect
+/// to…". For a sentence shown after the plugin's name; the action's name
+/// when the manifest declares no such action.
+fn action_title(m: &Manifest, name: &str) -> String {
+    let title = m.action(name).map_or(name, |a| a.title.as_str());
+    let short = title
+        .split_once(": ")
+        .filter(|(front, rest)| {
+            !front.is_empty() && m.name.starts_with(front) && !rest.trim().is_empty()
+        })
+        .map_or(title, |(_, rest)| rest.trim_start());
+    crate::sanitize::line(short, 128)
+}
+
+/// "<action> did not run: <why>": a request a running plugin refused or
+/// could not carry out. The plugin's own words follow unchanged.
+fn not_run(title: &str, why: &str) -> String {
+    match why.trim() {
+        "" => format!("{title} did not run."),
+        w => format!("{title} did not run: {w}"),
+    }
+}
+
 /// Whether a plugin starts at start-up: `onStartupFinished` in a band
 /// that the start activates (`on-demand` never starts at start).
 fn starts_at_startup(m: &Manifest) -> bool {
@@ -2784,6 +2828,49 @@ fn dev_stamps(dir: &std::path::Path, m: &Manifest) -> (FileStamp, FileStamp) {
             .and_then(|p| FileStamp::of(&p).ok())
             .unwrap_or_default(),
     )
+}
+
+#[cfg(test)]
+mod refused_tests {
+    use super::*;
+
+    fn manifest() -> Manifest {
+        let text = "manifest = 1\nid = \"dev.example.words\"\nname = \"Audit Log\"\n\
+                    version = \"1.0.0\"\napi = \"1.0\"\nkind = \"component\"\n\
+                    [entry]\ncomponent = \"x.wasm\"\n\
+                    [[actions]]\nname = \"record\"\ntitle = \"Audit Log: Record This Pane (on/off)\"\n\
+                    [[actions]]\nname = \"show\"\ntitle = \"Audit Log\"\n\
+                    [[actions]]\nname = \"other\"\ntitle = \"Something Else\"\n\
+                    [[actions]]\nname = \"short\"\ntitle = \"Audit: Verify\"\n\
+                    [[actions]]\nname = \"else\"\ntitle = \"SSH: Connect\"\n";
+        Manifest::parse(text.as_bytes()).unwrap()
+    }
+
+    /// A refused action is named by its title without the plugin's name,
+    /// which the banner puts in front: it never reads as a plugin that
+    /// stopped.
+    #[test]
+    fn a_refused_action_says_what_did_not_run_and_why() {
+        let m = manifest();
+        assert_eq!(
+            not_run(
+                &action_title(&m, "record"),
+                "This pane belongs to a session on another computer."
+            ),
+            "Record This Pane (on/off) did not run: This pane belongs to a session on another computer."
+        );
+        assert_eq!(action_title(&m, "show"), "Audit Log");
+        assert_eq!(action_title(&m, "other"), "Something Else");
+        assert_eq!(action_title(&m, "short"), "Verify", "the start of the name");
+        assert_eq!(action_title(&m, "else"), "SSH: Connect", "another name");
+        assert_eq!(action_title(&m, "gone"), "gone");
+        // The plugin's own words follow unchanged.
+        assert_eq!(
+            not_run("Export", "denied: files.write"),
+            "Export did not run: denied: files.write"
+        );
+        assert_eq!(not_run("Export", "  "), "Export did not run.");
+    }
 }
 
 #[cfg(test)]
