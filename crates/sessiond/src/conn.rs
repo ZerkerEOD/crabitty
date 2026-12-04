@@ -1595,6 +1595,9 @@ struct Shared {
     input_acks: Mutex<BTreeMap<PaneId, u32>>,
     reason: Mutex<Option<CloseReason>>,
     closed: AtomicBool,
+    /// The actor closed the connection: its scheduler writes what is
+    /// queued (the last answer, `Bye`) and then shuts it.
+    closing: AtomicBool,
     accepted: AtomicBool,
     wake_queued: AtomicBool,
     last_rx_ms: AtomicU64,
@@ -1860,6 +1863,7 @@ impl ConnHandle {
     /// transport is shut down. The reader posts `ConnClosed(Closed)`.
     pub fn close(&self, bye: Option<ByeReason>) {
         self.0.set_reason(CloseReason::Closed);
+        self.0.closing.store(true, Ordering::Release);
         if !self.0.cmd(Cmd::Close { bye, error: None }) {
             self.0.shut(CloseReason::Closed);
         }
@@ -1950,7 +1954,21 @@ impl Connections {
     /// on Windows a pipe instance a
     /// connection still holds keeps the pipe's name taken, so the next
     /// daemon could not bind it.
+    ///
+    /// A connection the actor closed first writes what was queued for it
+    /// (the answer to `kill-server`, `Bye`): it is shut down only once its
+    /// scheduler did so, or after [`CLOSE_FLUSH_WAIT`] (a peer that does
+    /// not read holds the stop no longer).
     pub fn close_all(&self, deadline: Instant) -> bool {
+        let flush_until = deadline.min(Instant::now() + CLOSE_FLUSH_WAIT);
+        while Instant::now() < flush_until
+            && self
+                .all()
+                .iter()
+                .any(|c| c.0.closing.load(Ordering::Acquire) && !c.is_closed())
+        {
+            std::thread::sleep(Duration::from_millis(5));
+        }
         for c in self.all() {
             c.shutdown();
         }
@@ -2151,6 +2169,7 @@ pub fn spawn(
         input_acks: Mutex::new(BTreeMap::new()),
         reason: Mutex::new(None),
         closed: AtomicBool::new(false),
+        closing: AtomicBool::new(false),
         accepted: AtomicBool::new(false),
         wake_queued: AtomicBool::new(false),
         last_rx_ms: AtomicU64::new(0),
@@ -2948,6 +2967,12 @@ struct Scheduler {
 /// client that closed is read to its end at once; this only bounds a peer
 /// that stopped reading but keeps the connection open).
 pub const WRITE_FAILED_DRAIN: Duration = Duration::from_secs(2);
+
+/// At a stop, how long [`Connections::close_all`] lets the connections the
+/// actor closed write what was queued for them before it shuts them (our
+/// number: a client that reads takes milliseconds; this only bounds a peer
+/// that does not read).
+pub const CLOSE_FLUSH_WAIT: Duration = Duration::from_secs(1);
 
 impl Scheduler {
     fn new(
@@ -4277,6 +4302,79 @@ mod tests {
         assert!(r.c.rest().is_empty());
         assert_eq!(closed_with(&r), CloseReason::Closed);
         assert!(!r.h.send(Message::Control(ControlMsg::Done)));
+    }
+
+    /// The daemon's stop: an answer and `Bye` the actor queued just before
+    /// it closed the connection are written before the stop shuts it (the
+    /// answer to `kill-server` was lost when the stop came first).
+    #[test]
+    fn the_stop_writes_what_the_actor_queued_before_it_shuts_a_connection() {
+        for round in 0..50 {
+            let Rig {
+                mut c,
+                h,
+                registry,
+                actor: _actor,
+                ..
+            } = rig();
+            assert!(h.send(Message::Control(ControlMsg::Done)));
+            h.close(Some(ByeReason::ServerExit));
+            // The actor lets go of the connection at its stop.
+            drop(h);
+            assert!(registry.close_all(Instant::now() + T), "round {round}");
+            let rest = c.rest();
+            assert!(
+                matches!(
+                    rest.as_slice(),
+                    [
+                        Message::Control(ControlMsg::Done),
+                        Message::Control(ControlMsg::Bye {
+                            reason: ByeReason::ServerExit
+                        })
+                    ]
+                ),
+                "round {round}: {rest:?}"
+            );
+        }
+    }
+
+    /// A peer that does not read holds the stop no longer than
+    /// [`CLOSE_FLUSH_WAIT`]: then it is shut down all the same.
+    #[test]
+    fn a_peer_that_does_not_read_holds_the_stop_only_briefly() {
+        let Rig {
+            h,
+            registry,
+            c,
+            actor: _actor,
+            ..
+        } = rig();
+        // Far more than a socket buffer holds (and nothing compression
+        // shrinks): the scheduler's write blocks.
+        let mut x: u32 = 1;
+        for _ in 0..2000 {
+            let message = (0..1000)
+                .map(|_| {
+                    x = x.wrapping_mul(1_103_515_245).wrapping_add(12345);
+                    char::from(b'a' + ((x >> 16) % 26) as u8)
+                })
+                .collect();
+            h.send(Message::Control(ControlMsg::Error {
+                code: ErrorCode::Invalid,
+                message,
+                about: ErrorAbout::Request,
+            }));
+        }
+        h.close(Some(ByeReason::ServerExit));
+        drop(h);
+        let t0 = Instant::now();
+        assert!(registry.close_all(t0 + T));
+        let took = t0.elapsed();
+        assert!(
+            took >= CLOSE_FLUSH_WAIT && took < CLOSE_FLUSH_WAIT + Duration::from_secs(2),
+            "{took:?}"
+        );
+        drop(c);
     }
 
     /// A transport whose reads wait while its gate is shut, and whose
