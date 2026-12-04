@@ -25,5 +25,7 @@ pub mod manage;
 pub mod models;
 #[cfg(target_os = "linux")]
 pub mod pages;
+#[cfg(target_os = "macos")]
+pub mod pages_macos;
 
 pub use connector::{Connector, install};
