@@ -73,7 +73,7 @@ gio = "0.22.11"
 # The macOS launcher (`sandbox-exec`): rustix for the session, limits,
 # `fstat` and `dup2` to standard input; libc for `dup2` to descriptor 3,
 # `fork`, `kqueue` and `kill` of the parent watcher; the pty crate's
-# close-on-exec marking of inherited descriptors (the kernel's list). All
+# closing of inherited descriptors (the kernel's list). All
 # already in the graph; `sandbox_init` is part of the system library.
 [target.'cfg(target_os = "macos")'.dependencies]
 rustix = { workspace = true, features = ["fs", "process", "stdio", "std"] }

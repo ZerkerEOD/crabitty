@@ -690,6 +690,91 @@ fn cloexec_up_to_the_limit(first: u32) {
     }
 }
 
+/// macOS: closes every descriptor numbered `first` or above that the
+/// kernel lists for this process (`proc_pidinfo` with `PROC_PIDLISTFDS`),
+/// for a process that forks a child that never executes (where a
+/// close-on-exec mark does nothing). Lists again afterwards and fails if
+/// any is left. Allocates: not for use between `fork` and `exec`.
+///
+/// Only for a single-threaded process that owns no object on those
+/// numbers (the plugin launcher before it opens anything).
+#[cfg(target_os = "macos")]
+pub fn close_from(first: u32) -> io::Result<()> {
+    for _ in 0..2 {
+        let open = listed_descriptors()?;
+        let mut closed = false;
+        for fd in open.into_iter().filter(|fd| *fd >= first) {
+            let Ok(raw) = i32::try_from(fd) else { continue };
+            // SAFETY: the number came from the kernel's list of this
+            // process's open descriptors; the caller owns no object on it
+            // (see above), so closing it invalidates nothing in use.
+            unsafe { libc::close(raw) };
+            closed = true;
+        }
+        if !closed {
+            return Ok(());
+        }
+    }
+    if listed_descriptors()?.into_iter().any(|fd| fd >= first) {
+        return Err(io::Error::other(
+            "inherited descriptors could not be closed",
+        ));
+    }
+    Ok(())
+}
+
+/// Every open descriptor of this process, from the kernel's list, with a
+/// buffer grown until the answer no longer fills it.
+#[cfg(target_os = "macos")]
+fn listed_descriptors() -> io::Result<Vec<u32>> {
+    let pid = rustix::process::getpid().as_raw_nonzero().get();
+    let mut cap = 1024usize;
+    loop {
+        let mut list = vec![
+            libc::proc_fdinfo {
+                proc_fd: 0,
+                proc_fdtype: 0,
+            };
+            cap
+        ];
+        let size = std::mem::size_of_val(list.as_slice());
+        let size = libc::c_int::try_from(size).map_err(|_| io::Error::other("too many"))?;
+        // SAFETY: `list` holds `cap` plain-data entries, `size` bytes, and
+        // outlives the call, which writes at most `size` bytes into it.
+        let bytes = unsafe {
+            libc::proc_pidinfo(
+                pid,
+                libc::PROC_PIDLISTFDS,
+                0,
+                list.as_mut_ptr().cast(),
+                size,
+            )
+        };
+        let Ok(bytes) = usize::try_from(bytes) else {
+            return Err(io::Error::last_os_error());
+        };
+        if bytes == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        if bytes < size_of_list(cap) {
+            let n = bytes / std::mem::size_of::<libc::proc_fdinfo>();
+            return Ok(list[..n]
+                .iter()
+                .filter_map(|i| u32::try_from(i.proc_fd).ok())
+                .collect());
+        }
+        if cap >= 1 << 20 {
+            return Err(io::Error::other("the descriptor list does not end"));
+        }
+        cap *= 2;
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn size_of_list(cap: usize) -> usize {
+    cap * std::mem::size_of::<libc::proc_fdinfo>()
+}
+
 /// How many descriptors one `PROC_PIDLISTFDS` answer may hold here: 8 KiB
 /// of stack (8 bytes each). A process with more falls back to the walk.
 #[cfg(target_os = "macos")]

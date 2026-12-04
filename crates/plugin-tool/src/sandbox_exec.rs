@@ -860,7 +860,11 @@ mod macos {
         if !is_socket {
             return fail(EXIT_SETUP, "standard input is not the RPC socket");
         }
-        if let Err(e) = crabitty_pty::cloexec_from(3) {
+        // Closed, not marked: the watcher forked below never executes, so
+        // a close-on-exec mark would leave it holding whatever this process
+        // inherited (a terminal's end, another program's pipe) for the
+        // plugin's whole life.
+        if let Err(e) = crabitty_pty::close_from(3) {
             return fail(EXIT_SETUP, format!("closing inherited descriptors: {e}"));
         }
         if let Err(e) = sys::stdin_to_fd3() {
@@ -1088,15 +1092,44 @@ mod macos {
             }
         }
 
+        /// Signals the watcher ignores: whatever reaches its group or
+        /// session by accident (a terminal's hang-up, a stop request) must
+        /// not end it. `SIGKILL` and `SIGSTOP` cannot be ignored; the
+        /// sandbox keeps the plugin from sending any signal to it.
+        const IGNORED: [c_int; 13] = [
+            libc::SIGHUP,
+            libc::SIGINT,
+            libc::SIGQUIT,
+            libc::SIGTERM,
+            libc::SIGUSR1,
+            libc::SIGUSR2,
+            libc::SIGPIPE,
+            libc::SIGALRM,
+            libc::SIGTSTP,
+            libc::SIGTTIN,
+            libc::SIGTTOU,
+            libc::SIGXCPU,
+            libc::SIGXFSZ,
+        ];
+
         /// The watcher's whole life. Async-signal-safe calls only.
         fn watch(service: c_int, plugin: c_int) -> ! {
             // Hold nothing of the launcher: above all not the channel,
             // whose end the service must see when the plugin ends. The
-            // open-file limit is 256 at this point.
-            for fd in 0..256 {
+            // launcher closed every inherited descriptor from 3 up before
+            // the fork, so 0 to 3 are all it has.
+            for fd in 0..=3 {
                 // SAFETY: closing numbers this child owns as a copy; no
                 // Rust object of the child is used after this.
                 unsafe { libc::close(fd) };
+            }
+            // A session and group of its own: a signal the plugin sends to
+            // its group or session does not include the watcher.
+            // SAFETY: no arguments; this child leads no group yet.
+            unsafe { libc::setsid() };
+            for sig in IGNORED {
+                // SAFETY: integers only; `SIG_IGN` installs no handler.
+                unsafe { libc::signal(sig, libc::SIG_IGN) };
             }
             let kill_plugin = || {
                 // SAFETY: integers only. The plugin is this process's
