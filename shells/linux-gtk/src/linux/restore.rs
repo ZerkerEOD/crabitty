@@ -15,7 +15,7 @@
 use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
 use std::rc::{Rc, Weak};
-use std::sync::mpsc;
+use std::sync::{Arc, mpsc};
 use std::time::Duration;
 
 use crabitty_config::Config;
@@ -43,6 +43,11 @@ use super::window::Shell;
 /// How long the list of sessions may take before the session windows are
 /// given up.
 const SESSIONS_WAIT: Duration = Duration::from_secs(10);
+
+/// How often, and how many times, the list of sessions waits for a window
+/// of this process that is making its session to learn its name.
+const NAMES_WAIT_STEP: Duration = Duration::from_millis(50);
+const NAMES_WAIT_STEPS: u32 = 100;
 
 /// What a start does once its first frame is on screen.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -229,6 +234,8 @@ pub(crate) struct State {
     held: Cell<bool>,
     /// Where the windows are on the desktop.
     place: super::placement::State,
+    /// Times the list of sessions waited for a window's session name.
+    naming_waits: Cell<u32>,
 }
 
 impl State {
@@ -976,17 +983,10 @@ fn list_sessions(app: &Rc<App>) {
         return listed(app, Err("sessions are not available".to_owned()));
     };
     let (tx, rx) = mpsc::channel();
-    let waker = app.waker.clone();
-    let thread = std::thread::Builder::new()
-        .name("restore-sessions".to_owned())
-        .spawn(move || {
-            let _ = tx.send(connector.list_starting());
-            Waker::wake(&*waker);
-        });
-    if let Err(e) = thread {
-        return listed(app, Err(e.to_string()));
-    }
+    // Held from now on: the restore waits for this answer.
     with_run(app, |r| r.sessions = Some(rx));
+    app.restore.naming_waits.set(0);
+    read_sessions(app, connector, tx);
     let weak = Rc::downgrade(app);
     glib::timeout_add_local_once(SESSIONS_WAIT, move || {
         let Some(app) = weak.upgrade() else { return };
@@ -997,6 +997,45 @@ fn list_sessions(app: &Rc<App>) {
             );
         }
     });
+}
+
+/// Reads the list on a thread of its own. A window of this process that is
+/// making its own session (the start's window, while new windows are kept
+/// running) may take the name a record names: the list is read once each
+/// such session has its name ([`listed`] leaves them out), or after
+/// [`NAMES_WAIT_STEPS`] waits.
+fn read_sessions(
+    app: &Rc<App>,
+    connector: Arc<dyn crabitty_core::session::SessionConnector>,
+    tx: mpsc::Sender<Result<Vec<SessionInfo>, String>>,
+) {
+    let naming = app.shells().iter().any(|s| {
+        s.with_term(|t, _| t.is_session() && t.session_size().is_none())
+            .unwrap_or(false)
+    });
+    let waited = app.restore.naming_waits.get();
+    if naming && waited < NAMES_WAIT_STEPS {
+        app.restore.naming_waits.set(waited + 1);
+        let weak = Rc::downgrade(app);
+        glib::timeout_add_local_once(NAMES_WAIT_STEP, move || {
+            if let Some(app) = weak.upgrade() {
+                read_sessions(&app, connector, tx);
+            }
+        });
+        return;
+    }
+    let waker = app.waker.clone();
+    let thread = std::thread::Builder::new()
+        .name("restore-sessions".to_owned())
+        .spawn(move || {
+            let _ = tx.send(connector.list_starting());
+            Waker::wake(&*waker);
+        });
+    if let Err(e) = thread
+        && with_run(app, |r| r.sessions.take().is_some()) == Some(true)
+    {
+        listed(app, Err(e.to_string()));
+    }
 }
 
 /// A wake: the list of sessions may be there.
@@ -1020,7 +1059,20 @@ pub(crate) fn on_wake(app: &Rc<App>) {
 }
 
 /// The list of sessions, or why there is none: the restore goes on.
+///
+/// The sessions this process's own windows show are left out: they were
+/// made now, so none of them is the living session a record of the last
+/// run names, even when it took the same name.
 fn listed(app: &Rc<App>, list: Result<Vec<SessionInfo>, String>) {
+    let shown: Vec<String> = app
+        .shells()
+        .iter()
+        .filter_map(|s| {
+            s.with_term(|t, _| t.session_info().map(|i| i.name))
+                .flatten()
+        })
+        .collect();
+    let list = list.map(|l| l.into_iter().filter(|s| !shown.contains(&s.name)).collect());
     with_run(app, |r| r.run.sessions_listed(list));
     advance(app);
 }
