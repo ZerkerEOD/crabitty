@@ -3043,23 +3043,27 @@ impl Service {
                 );
             }
         }
+        let mut status_changed = false;
+        let mut held = false;
         if let Some(rec) = &mut self.rec {
             let failed = rec.output_status().failed;
             let out = rec.on_capture(&keep);
-            if out.status_changed || rec.output_status().failed != failed {
-                self.status(host);
-            }
-            if out.held {
-                // The held record is written when the pane's next command
-                // starts, or at this timer.
-                let ms = u32::try_from(recorder::HOLD_MS + 100).unwrap_or(u32::MAX);
-                if let Err(e) =
-                    call_result::<u64, H>(host, "timers.start", &wit::timer_start(ms, false))
-                {
-                    Self::log_line(host, 2, &format!("no timer for a held record ({e})"));
-                }
-            }
+            status_changed = out.status_changed || rec.output_status().failed != failed;
+            held = out.held;
             grew.extend(rec.take_released());
+        }
+        if status_changed {
+            self.status(host);
+        }
+        if held {
+            // The held record is written when the pane's next command
+            // starts, or at this timer.
+            let ms = u32::try_from(recorder::HOLD_MS + 100).unwrap_or(u32::MAX);
+            if let Err(e) =
+                call_result::<u64, H>(host, "timers.start", &wit::timer_start(ms, false))
+            {
+                Self::log_line(host, 2, &format!("no timer for a held record ({e})"));
+            }
         }
         self.history_grew(host, &grew);
     }
