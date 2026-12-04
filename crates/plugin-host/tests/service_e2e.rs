@@ -324,7 +324,14 @@ fn sandboxed_service_end_to_end() {
 fn escape_attempts_are_contained() {
     let f = Fixture::new("escape");
     let audit = Arc::new(MemoryAudit::default());
+    // A file this process holds open without close-on-exec, as a careless
+    // part of the host might: the launcher must not hand it on.
+    let leak_path = f.path("home/leak.txt");
+    std::fs::write(&leak_path, "held by the host").unwrap();
+    let leak = std::fs::File::open(&leak_path).unwrap();
+    rustix::io::fcntl_setfd(&leak, rustix::io::FdFlags::empty()).unwrap();
     let mut h = start(&f, &[], audit);
+    drop(leak);
     let secret = f.path("home/secret.txt");
     let secret = secret.to_str().unwrap();
     let home = f.path("home");
@@ -350,6 +357,24 @@ fn escape_attempts_are_contained() {
 
     // Sandboxed.
     let probe = |what: &str, arg: &str| act(&h, "probe", &format!("{what}:{arg}"));
+    // What the launcher sets up before the plugin runs: no inherited
+    // descriptor, a session of its own, no core files and 256 open files,
+    // and an environment with nothing but the channel's number.
+    assert_eq!(
+        probe("held", leak_path.to_str().unwrap()),
+        "ok:not held",
+        "a descriptor the host held reached the plugin"
+    );
+    assert_eq!(probe("session", ""), "ok:leader");
+    assert_eq!(probe("limits", ""), "ok:core 0 files 256");
+    assert_eq!(
+        probe("environment", ""),
+        format!(
+            "ok:{}{}",
+            crabitty_brand::ENV_PREFIX,
+            crabitty_plugin_rpc::RPC_FD_ENV_SUFFIX
+        )
+    );
     assert_eq!(
         probe("read", secret),
         "err:PermissionDenied",
