@@ -15,8 +15,10 @@
 //! Everything read here is what programs made of themselves: a mark is a
 //! claim for the log, never a decision.
 //!
-//! Linux only: elsewhere [`look_pane`] reports nothing. The parsing and
-//! [`look`] take the folder they read, so tests give them a fake one.
+//! Linux reads the proc file system, macOS the process table
+//! (`crabitty_pty::process`, [`ProcTable`]); elsewhere [`look_pane`]
+//! reports nothing. The parsing and [`look`] take the folder they read, so
+//! tests give them a fake one; [`look_in`] takes any [`Procs`].
 
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -180,6 +182,98 @@ fn read(path: &Path) -> Option<String> {
     Some(s)
 }
 
+/// What a look reads of a process: from the proc file system
+/// ([`Sources`]) or the process table ([`ProcTable`]).
+pub trait Procs {
+    /// The effective uid of `pid`.
+    fn euid(&self, pid: i64) -> Option<u32>;
+    /// The program name of `pid`, cleaned and cut to [`MAX_NAME`] bytes.
+    fn name(&self, pid: i64) -> Option<String>;
+    /// The process group of `pid` and the foreground group of its
+    /// terminal (0 or less: none).
+    fn groups(&self, pid: i64) -> Option<(i64, i64)>;
+    /// A child of `pid` (the first the system lists).
+    fn first_child(&self, pid: i64) -> Option<i64>;
+    /// The name of account `uid`, else the number.
+    fn account(&self, uid: u32) -> String;
+}
+
+impl Procs for Sources {
+    fn euid(&self, pid: i64) -> Option<u32> {
+        euid_of(self, pid)
+    }
+
+    fn name(&self, pid: i64) -> Option<String> {
+        comm_of(self, pid)
+    }
+
+    fn groups(&self, pid: i64) -> Option<(i64, i64)> {
+        let stat = read(&proc_file(self, pid, "stat"))?;
+        Some((stat_pgrp(&stat)?, stat_tpgid(&stat)?))
+    }
+
+    fn first_child(&self, pid: i64) -> Option<i64> {
+        first_child(self, pid)
+    }
+
+    fn account(&self, uid: u32) -> String {
+        account_of(self, uid)
+    }
+}
+
+/// The process table of macOS (`crabitty_pty::process`): the same facts
+/// as the proc file system, read with `proc_pidinfo`; account names from
+/// the account database (`getpwuid_r`, which knows the accounts
+/// `/etc/passwd` does not hold there).
+#[cfg(target_os = "macos")]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct ProcTable;
+
+#[cfg(target_os = "macos")]
+impl ProcTable {
+    fn facts(pid: i64) -> Option<crabitty_pty::process::Facts> {
+        crabitty_pty::process::facts(u32::try_from(pid).ok()?)
+            .ok()
+            .flatten()
+            .filter(|f| !f.ended)
+    }
+}
+
+#[cfg(target_os = "macos")]
+impl Procs for ProcTable {
+    fn euid(&self, pid: i64) -> Option<u32> {
+        Some(Self::facts(pid)?.euid)
+    }
+
+    fn name(&self, pid: i64) -> Option<String> {
+        clean(&Self::facts(pid)?.name?, MAX_NAME)
+    }
+
+    fn groups(&self, pid: i64) -> Option<(i64, i64)> {
+        let f = Self::facts(pid)?;
+        Some((i64::from(f.pgid), f.tpgid.map_or(0, i64::from)))
+    }
+
+    /// The child with the lowest id: the process table cannot say which
+    /// was started first, and an elevator has one child.
+    fn first_child(&self, pid: i64) -> Option<i64> {
+        let parent = u32::try_from(pid).ok()?;
+        crabitty_pty::process::all_pids()
+            .ok()?
+            .into_iter()
+            .filter(|p| *p != parent)
+            .filter(|p| Self::facts(i64::from(*p)).is_some_and(|f| f.ppid == parent))
+            .min()
+            .map(i64::from)
+    }
+
+    fn account(&self, uid: u32) -> String {
+        crabitty_pty::process::account_name(uid)
+            .and_then(|n| clean(&n, MAX_NAME))
+            .unwrap_or_else(|| uid.to_string())
+    }
+}
+
 fn proc_file(src: &Sources, pid: i64, name: &str) -> PathBuf {
     src.proc.join(pid.to_string()).join(name)
 }
@@ -226,36 +320,39 @@ fn account_of(src: &Sources, uid: u32) -> String {
 /// `own_uid`: what is seen now, or `None` (nothing other than the pane's
 /// own account, or a read failed).
 pub fn look(src: &Sources, shell: u32, own_uid: u32) -> Option<Mark> {
+    look_in(src, shell, own_uid)
+}
+
+/// [`look`] through any [`Procs`].
+pub fn look_in(src: &dyn Procs, shell: u32, own_uid: u32) -> Option<Mark> {
     let shell = i64::from(shell);
-    if euid_of(src, shell)? == 0 {
+    if src.euid(shell)? == 0 {
         return Some(Mark {
             how: ROOT_SHELL.to_owned(),
             by: None,
         });
     }
-    let stat = read(&proc_file(src, shell, "stat"))?;
-    let tpgid = stat_tpgid(&stat)?;
-    let own_group = stat_pgrp(&stat)?;
+    let (own_group, tpgid) = src.groups(shell)?;
     if tpgid <= 0 || tpgid == own_group || tpgid == shell {
         return None;
     }
-    let name = comm_of(src, tpgid);
-    let leader = euid_of(src, tpgid)?;
+    let name = src.name(tpgid);
+    let leader = src.euid(tpgid)?;
     let euid = if name.as_deref().is_some_and(is_elevator) {
         // It runs set-uid: the command it started says who it became. With
         // a terminal of its own for the command (sudo's default), sudo's
         // child is a second sudo that watches the command: follow first
         // children while they are still the elevator, a few steps at most.
-        let mut pid = first_child(src, tpgid)?;
+        let mut pid = src.first_child(tpgid)?;
         let mut steps = 0;
-        while comm_of(src, pid).as_deref().is_some_and(is_elevator) {
+        while src.name(pid).as_deref().is_some_and(is_elevator) {
             steps += 1;
             if steps > MAX_ELEVATOR_STEPS {
                 return None;
             }
-            pid = first_child(src, pid)?;
+            pid = src.first_child(pid)?;
         }
-        euid_of(src, pid)?
+        src.euid(pid)?
     } else {
         leader
     };
@@ -266,7 +363,7 @@ pub fn look(src: &Sources, shell: u32, own_uid: u32) -> Option<Mark> {
         })
     } else if euid != own_uid {
         Some(Mark {
-            how: format!("user:{}", account_of(src, euid)),
+            how: format!("user:{}", src.account(euid)),
             by: name,
         })
     } else {
@@ -274,13 +371,18 @@ pub fn look(src: &Sources, shell: u32, own_uid: u32) -> Option<Mark> {
     }
 }
 
-/// [`look`] at this system's pane `shell` (Linux); `None` elsewhere.
+/// [`look`] at this system's pane `shell`: the proc file system on Linux,
+/// the process table on macOS; `None` elsewhere.
 pub fn look_pane(shell: u32) -> Option<Mark> {
     #[cfg(target_os = "linux")]
     {
         look(&Sources::system(), shell, own_uid()?)
     }
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(target_os = "macos")]
+    {
+        look_in(&ProcTable, shell, own_uid()?)
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     {
         let _ = shell;
         None
@@ -648,6 +750,47 @@ mod tests {
         // A status without a Uid line.
         std::fs::write(f.root.join("proc/100/status"), "Name:\tbash\n").unwrap();
         assert_eq!(look(&f.src(), 100, 1000), None);
+    }
+
+    /// The process table answers as the proc file system does: this test
+    /// process's own uid and name, its group, and a child it started.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn the_process_table_answers_for_a_look() {
+        let me = i64::from(std::process::id());
+        let t = ProcTable;
+        assert_eq!(t.euid(me), own_uid());
+        assert!(t.name(me).is_some_and(|n| !n.is_empty()));
+        let (group, _) = t.groups(me).expect("its groups");
+        assert_eq!(
+            group,
+            i64::from(rustix::process::getpgrp().as_raw_nonzero().get())
+        );
+        // A shell whose one child is `sleep`: that child is found.
+        let mut child = std::process::Command::new("/bin/sh")
+            .args(["-c", "/bin/sleep 3 & wait"])
+            .spawn()
+            .expect("a child");
+        let sh = i64::from(child.id());
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let mut seen = None;
+        while seen.is_none() && Instant::now() < deadline {
+            seen = t
+                .first_child(sh)
+                .and_then(|c| t.name(c))
+                .filter(|n| n == "sleep");
+            if seen.is_none() {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        }
+        let _ = child.kill();
+        let _ = child.wait();
+        assert_eq!(seen.as_deref(), Some("sleep"), "the child is found");
+        assert_eq!(t.account(0), "root");
+        // A shell of this account running a program of this account: no
+        // mark (the same account), and a process that is gone: none.
+        assert_eq!(look_in(&t, std::process::id(), own_uid().unwrap()), None);
+        assert_eq!(look_in(&t, u32::MAX - 1, 501), None);
     }
 
     #[test]
