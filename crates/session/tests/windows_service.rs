@@ -76,7 +76,13 @@ impl Root {
         // the person's.
         let cfg = dir.join("appdata").join(crabitty_brand::DIR_NAME);
         std::fs::create_dir_all(&cfg).expect("the settings folder");
-        std::fs::write(cfg.join("config.toml"), "").expect("the settings file");
+        // The shell of a pane started without a program: Windows
+        // PowerShell, with the shell integration (on by default).
+        std::fs::write(
+            cfg.join("config.toml"),
+            "shell.program = 'powershell.exe'\nshell.args = ['-NoLogo']\n",
+        )
+        .expect("the settings file");
         Self {
             // Canonical: the folder a pane reports is the one the system
             // names (no short 8.3 names).
@@ -346,9 +352,21 @@ fn a_program_drives_sessions_on_windows() {
         facts["cwd"].as_str() == Some(work.as_str()),
         &r,
     );
+    // The program is named while nothing else runs in the pane; asked
+    // again for a while, so a moment's start-up is not taken for more.
+    let end = Instant::now() + Duration::from_secs(10);
+    let mut named = facts;
+    while !named["program"].as_str().is_some_and(|s| !s.is_empty()) && Instant::now() < end {
+        std::thread::sleep(Duration::from_millis(250));
+        named = root.position(p).unwrap_or_default();
+    }
+    println!(
+        "OBSERVED: ten seconds later: program {} running {}",
+        named["program"], named["running"]
+    );
     root.step(
         "the pane is listed with its program",
-        facts["program"].as_str().is_some_and(|s| !s.is_empty()),
+        named["program"].as_str().is_some_and(|s| !s.is_empty()),
         &r,
     );
 
@@ -495,21 +513,12 @@ fn a_program_drives_sessions_on_windows() {
         .map(|f| f["cwd"].clone())
         .unwrap_or_default();
     println!("OBSERVED: cmd after `cd sub`: cwd {cwd}");
-    // PowerShell with the shell integration reports its folder.
+    // PowerShell with the shell integration reports its folder: the
+    // configured shell, started without a program of the caller's (shell
+    // integration is for the shell a pane starts on its own).
     let ps = root.json(
         "new -d with PowerShell",
-        &[
-            "new",
-            "-d",
-            "--json",
-            "-s",
-            "ps-1",
-            "-c",
-            &work,
-            "--",
-            "powershell.exe",
-            "-NoLogo",
-        ],
+        &["new", "-d", "--json", "-s", "ps-1", "-c", &work],
     );
     if let Some(ps) = ps {
         let q = id(&ps["pane"]);

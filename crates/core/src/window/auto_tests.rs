@@ -1694,8 +1694,14 @@ fn recorded_folder(feed: &str) -> Option<String> {
 #[test]
 fn a_session_pane_that_reported_its_folder_is_recorded_with_it() {
     let host = super::super::actions::local_host_name().unwrap_or_default();
-    let osc7 = format!("\u{1b}]7;file://{host}/tmp\u{7}");
-    assert_eq!(recorded_folder(&osc7).as_deref(), Some("/tmp"));
+    // A shell on Windows reports a drive as `/C:/tmp`, the folder `C:/tmp`.
+    let (path, folder) = if cfg!(windows) {
+        ("/C:/tmp", "C:/tmp")
+    } else {
+        ("/tmp", "/tmp")
+    };
+    let osc7 = format!("\u{1b}]7;file://{host}{path}\u{7}");
+    assert_eq!(recorded_folder(&osc7).as_deref(), Some(folder));
 }
 
 #[test]
