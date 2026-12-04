@@ -397,6 +397,46 @@ fn working_directory() {
     assert_eq!(out.wait_eof(), expected);
 }
 
+/// The folder a program starts in is in its `PWD` as it was given, also
+/// through a link, so a shell's `pwd` prints it unresolved (as on Linux,
+/// where `/tmp` is no link); a `PWD` the command sets itself wins.
+#[test]
+fn pwd_names_the_folder_as_given() {
+    let base = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("pty pwd");
+    let _ = std::fs::remove_dir_all(&base);
+    std::fs::create_dir_all(base.join("real")).unwrap();
+    std::os::unix::fs::symlink("real", base.join("link")).unwrap();
+    let link = base.join("link");
+    let run = |cmd: crabitty_pty::Command| {
+        let pty = spawn(&options(cmd)).unwrap();
+        let out = Collector::start(pty.reader);
+        assert!(wait(pty.child).success());
+        String::from_utf8(out.wait_eof()).unwrap()
+    };
+    let mut cmd = sh("printf '%s|' \"$PWD\"; pwd");
+    cmd.cwd = Some(link.clone());
+    let want = format!("{0}|{0}\r\n", link.display());
+    assert_eq!(run(cmd), want);
+    // Not inherited either: the environment is exactly what was given,
+    // and the folder.
+    let mut cmd = sh("printf '%s|' \"$PWD\"; pwd");
+    cmd.cwd = Some(link.clone());
+    cmd.inherit_env = false;
+    cmd.env = vec![("PATH".into(), Some("/usr/bin:/bin".into()))];
+    assert_eq!(run(cmd), want);
+    // The command's own value is what the program gets (a shell would
+    // check it against its folder; `env` shows it as given).
+    let mut cmd = command("env", &[]);
+    cmd.cwd = Some(link.clone());
+    cmd.env = vec![("PWD".into(), Some("/elsewhere".into()))];
+    let said = run(cmd);
+    assert!(
+        said.lines().any(|l| l.trim_end() == "PWD=/elsewhere"),
+        "{said}"
+    );
+    let _ = std::fs::remove_dir_all(&base);
+}
+
 /// Fields 1..=8 of `/proc/<pid>/stat`: pid, state, ppid, pgrp, session,
 /// tty_nr, tpgid (the command name in parentheses is skipped).
 #[cfg(target_os = "linux")]

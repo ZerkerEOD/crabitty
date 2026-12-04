@@ -19,7 +19,8 @@ Nothing on this page is needed for that.
 
 You can let a co-worker's account on the same machine attach to your sessions with their own
 client. There is no invitation, code or key to pass on: you put their account on a list, and the
-daemon lets that account in. Sharing works on Linux only, for now.
+daemon lets that account in. Sharing works on Linux and macOS; on macOS it has not yet been
+tried between two real accounts.
 
 ### Giving access
 
@@ -157,7 +158,8 @@ kill-server` ends every session.
 ### How it works, and what it costs
 
 While your list is not empty, the daemon opens a second socket that other accounts can reach:
-`/tmp/crabitty-share-<your uid>/s`. It is the only way in for another account; your own
+`/tmp/crabitty-share-<your uid>/s` (on macOS `/private/tmp/crabitty-share-<your uid>/s`, the
+folder its `/tmp` stands for). It is the only way in for another account; your own
 socket stays private. Every local account can see that this folder exists, and so can learn
 that you share something, but not with whom. The daemon decides on every connection by the
 account the system reports for it, never by file permissions, and closes any connection of an
@@ -173,7 +175,8 @@ Sharing stops when your daemon stops, for example when you log out and your syst
 programs at logout. `loginctl enable-linger` keeps your daemon and your sessions running while
 you are logged out; `crabitty access allow` reminds you when it is off.
 
-Root can reach every session on the machine whatever the list says; see [Root](#root).
+Root can reach every session on the machine whatever the list says; see [Root](#root). On macOS
+root's reach is not built yet: as root, `attach --of` and `ls --users` say so and do nothing.
 
 There are limits, so that other accounts can never crowd you out: at most 32 accounts can be
 listed, one account can hold 4 connections at a time, all other accounts together 16, and at

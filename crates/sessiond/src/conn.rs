@@ -3971,13 +3971,16 @@ mod tests {
         )));
     }
 
-    /// The which-pane question is behind the window hand-over bit: on a
-    /// connection without the bit the decoder refuses it as it refuses
-    /// every gated kind and the actor never sees it; with the bit the
-    /// actor gets the question.
+    /// The which-pane question is behind the window hand-over bit or its
+    /// own bit: on a connection with neither the decoder refuses it as it
+    /// refuses every gated kind and the actor never sees it; with one of
+    /// them the actor gets the question.
     #[test]
     fn the_which_pane_question_needs_its_feature_bit() {
-        let mut r = rig_with(features::OFFERED & !features::PROMOTE, |_| {});
+        let mut r = rig_with(
+            features::OFFERED & !(features::PROMOTE | features::WHERE_AM_I),
+            |_| {},
+        );
         r.c.control(ControlMsg::WhereAmI);
         let rest = r.c.rest();
         assert!(
@@ -4003,10 +4006,10 @@ mod tests {
                 .all(|m| !matches!(m, ActorMsg::Control(..))),
             "the question reached the actor"
         );
-        // The bit is offered where a window can hand its shells over.
-        #[cfg(target_os = "linux")]
+        // A bit is offered where the asker's ancestry can be read.
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
         {
-            let mut r = rig();
+            let mut r = rig_with(features::OFFERED & !features::PROMOTE, |_| {});
             r.c.control(ControlMsg::WhereAmI);
             loop {
                 match r.actor.recv_timeout(T).expect("the question") {

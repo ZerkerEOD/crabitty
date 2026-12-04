@@ -5,10 +5,9 @@
 //!
 //! What differs between the two sits in small functions: who the listener
 //! admits ([`session_rule`]: root as a guest on Linux only), the service
-//! manager's start (`manager_start`: systemd on Linux, none on macOS),
+//! manager's start (`manager_start`: systemd on Linux, launchd on macOS),
 //! the longest socket path (`crabitty_ipc::endpoint::check_path_fits`)
-//! and a service that runs as root (refused on macOS). The macOS side is
-//! written and type-checked, and has not run on a Mac.
+//! and a service that runs as root (refused on macOS).
 
 use std::fs::{self, DirBuilder, File, OpenOptions};
 use std::io::{self, Read, Write};
@@ -54,7 +53,7 @@ pub(crate) fn for_user(dirs: &AppDirs) -> Result<Endpoint, TransportError> {
     })
 }
 
-fn endpoint_dir_for(dirs: &AppDirs, host: &[u8]) -> PathBuf {
+pub(super) fn endpoint_dir_for(dirs: &AppDirs, host: &[u8]) -> PathBuf {
     match &dirs.runtime {
         Some(r) => r.clone(),
         None => dirs
@@ -469,8 +468,9 @@ fn start_lock(path: &Path) -> Result<File, TransportError> {
 
 /// Lock, retry, start, wait. The ways to start are
 /// tried in order: on Linux the installed user unit, else a transient user
-/// unit (both only for the default endpoint with a user manager); then,
-/// and on macOS only, the detached spawn.
+/// unit (both only for the default endpoint with a user manager); on macOS
+/// the installed launchd agent, else a launchd job of its own (both never
+/// for an endpoint the socket variable names); then the detached spawn.
 fn autostart(
     path: &Path,
     session_binary: &Path,
@@ -526,16 +526,10 @@ fn autostart(
 #[cfg(target_os = "linux")]
 use super::systemd::start as manager_start;
 
-/// macOS has no service manager start in this stage: launchd is not used,
-/// so the detached spawn is the only start.
-#[cfg(not(target_os = "linux"))]
-fn manager_start<T>(
-    _path: &Path,
-    _session_binary: &Path,
-    _up: &mut dyn FnMut() -> Option<T>,
-) -> Option<(Started, T)> {
-    None
-}
+/// The service manager's start, tried before the detached spawn: launchd
+/// on macOS ([`super::launchd::start`]).
+#[cfg(target_os = "macos")]
+use super::launchd::start as manager_start;
 
 /// Polls for the socket for [`START_WAIT`]; a child that exits first ends
 /// the wait.

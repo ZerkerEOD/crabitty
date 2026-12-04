@@ -136,11 +136,11 @@ fn new_split_new_tab_kill_and_forget_through_the_executable() {
         positions(&root, "agent"),
         [(tab1, p1), (tab1, p2), (tab2, p3)]
     );
-    // The same folder, compared as the system resolves it: on macOS `/tmp`
-    // is a link to `/private/tmp`, and `pwd` may print either.
-    let same = |w: &str| std::fs::canonicalize(w.trim()).ok() == std::fs::canonicalize(&dir).ok();
+    // The folder as it was given: the pane's `PWD` names it, so `pwd`
+    // prints it unresolved on macOS too, where `/tmp` is a link to
+    // `/private/tmp`.
     root.wait_until("the new pane's folder", || {
-        std::fs::read_to_string(dir.join("where")).is_ok_and(|w| same(&w))
+        std::fs::read_to_string(dir.join("where")).is_ok_and(|w| w.trim() == dir.to_str().unwrap())
     });
 
     // Close a pane, then a tab, by id and by position.

@@ -11,8 +11,15 @@
 //! the host cannot reach any display and exits; the tests only watch
 //! which program the process became (`/proc/<pid>/exe`) and with which
 //! arguments. No window opens anywhere.
+//!
+//! On macOS every test runs but the two that start the real window app
+//! (one execs it, one runs it under a private X server): macOS has no
+//! private display a test could give it, so it would open a window on the
+//! screen of whoever runs the tests. The macOS window app's own tests
+//! cover its start; the launcher's single-instance client and its stub
+//! host run here as on Linux.
 
-#![cfg(target_os = "linux")]
+#![cfg(any(target_os = "linux", target_os = "macos"))]
 
 use std::os::unix::fs::{DirBuilderExt as _, PermissionsExt as _};
 use std::path::{Path, PathBuf};
@@ -26,6 +33,7 @@ use std::time::{Duration, Instant};
 /// it accepts connections. `xvfb-run -a` raced when several tests (or test
 /// binaries) started servers at once: two runs chose one display number,
 /// the loser's command ran on the winner's server and died with it.
+#[cfg(target_os = "linux")]
 const XVFB_PRIVATE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../scripts/xvfb-private.sh");
 
 use crabitty_ipc::{InstanceRequest, Listener, Response};
@@ -48,6 +56,7 @@ fn launcher() -> PathBuf {
 
 /// `cargo test --workspace` builds every binary; testing this package
 /// alone does not build the GTK host.
+#[cfg(target_os = "linux")]
 fn require_gui() {
     let gui = target_dir().join(crabitty_brand::GUI_BINARY_NAME);
     assert!(
@@ -341,6 +350,7 @@ fn becomes_gui(sb: &Sandbox, args: &[&str]) -> (Duration, Vec<String>, String) {
 }
 
 /// The real GTK host: the launcher's process becomes it (same pid).
+#[cfg(target_os = "linux")]
 #[test]
 fn without_an_instance_the_launcher_execs_the_real_gtk_host() {
     require_gui();
@@ -588,6 +598,7 @@ fn terminfo_and_import_theme_from_the_command_line() {
 /// Under Xvfb the endpoint is keyed by `DISPLAY` (which the private server picks),
 /// not by the sandbox's made-up `WAYLAND_DISPLAY`, so the script waits for
 /// any instance socket in the sandbox's endpoint directory.
+#[cfg(target_os = "linux")]
 #[test]
 fn second_launch_opens_a_window_in_the_first_process_under_xvfb() {
     require_gui();

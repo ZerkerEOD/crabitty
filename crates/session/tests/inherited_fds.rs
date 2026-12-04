@@ -7,9 +7,10 @@
 //!
 //! Its own test binary with one test: while the inheritable descriptor
 //! exists, any other process this test process started would inherit it
-//! too.
+//! too. The daemon lists its descriptors in `/proc/self/fd` on Linux and
+//! `/dev/fd` on macOS.
 
-#![cfg(target_os = "linux")]
+#![cfg(any(target_os = "linux", target_os = "macos"))]
 
 #[macro_use]
 mod support;

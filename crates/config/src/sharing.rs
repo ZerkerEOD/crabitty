@@ -200,15 +200,14 @@ pub fn account_ref(user: &str) -> Result<AccountRef<'_>, String> {
 }
 
 /// Why sharing sessions with other accounts is not offered on `os` (a
-/// `std::env::consts::OS` value), or `None` on Linux, the one system with
-/// the shared socket. The one sentence for the `access` commands and for
+/// `std::env::consts::OS` value), or `None` on Linux and macOS, the
+/// systems with the shared socket. The one sentence for the `access` commands and for
 /// every client of another account's sessions.
 #[must_use]
 pub fn platform_refusal(os: &str) -> Option<String> {
     let name = match os {
-        "linux" => return None,
+        "linux" | "macos" => return None,
         "windows" => "Windows",
-        "macos" => "macOS",
         "ios" => "iOS",
         "android" => "Android",
         "freebsd" => "FreeBSD",
@@ -371,7 +370,9 @@ pub struct Lookup {
     /// The passwd file.
     pub passwd: PathBuf,
     /// The `getent` programs to try, in order; the first that is a file
-    /// is run. Absolute paths only: nothing is searched on `PATH`.
+    /// is run. Absolute paths only: nothing is searched on `PATH`. A
+    /// program whose file name is `id` is asked as `id(1)` instead (macOS,
+    /// which has no `getent`; its `id` asks Directory Services).
     pub getent: Vec<PathBuf>,
     /// The `loginctl` programs to try, in the same way (whether an
     /// account's user manager stays after logout, [`Lookup::lingering`]).
@@ -381,14 +382,20 @@ pub struct Lookup {
 }
 
 impl Lookup {
-    /// This machine's passwd file, `getent` and `loginctl`.
+    /// This machine's passwd file, `getent` (on macOS `id`, as macOS
+    /// keeps its ordinary accounts in Directory Services, not in
+    /// `/etc/passwd`, and has no `getent`) and `loginctl`.
     pub fn system() -> Self {
         Self {
             passwd: PathBuf::from("/etc/passwd"),
-            getent: vec![
-                PathBuf::from("/usr/bin/getent"),
-                PathBuf::from("/bin/getent"),
-            ],
+            getent: if cfg!(target_os = "macos") {
+                vec![PathBuf::from("/usr/bin/id")]
+            } else {
+                vec![
+                    PathBuf::from("/usr/bin/getent"),
+                    PathBuf::from("/bin/getent"),
+                ]
+            },
             loginctl: vec![
                 PathBuf::from("/usr/bin/loginctl"),
                 PathBuf::from("/bin/loginctl"),
@@ -426,11 +433,26 @@ impl Lookup {
     }
 
     /// The name of the account `uid` in the passwd file, when it has the
-    /// form of [`account_ref`]. Directory services are not asked.
+    /// form of [`account_ref`]. Directory services are not asked, except
+    /// through `id` where that is the lookup program (macOS, whose passwd
+    /// file holds no ordinary account).
     pub fn name_of(&self, uid: u32) -> Option<String> {
-        let text = read_capped(&self.passwd)?;
-        let name = passwd_name(&text, uid)?;
-        matches!(account_ref(name), Ok(AccountRef::Name(_))).then(|| name.to_owned())
+        let plain = |name: &str| matches!(account_ref(name), Ok(AccountRef::Name(_)));
+        if let Some(name) = read_capped(&self.passwd)
+            .as_deref()
+            .and_then(|text| passwd_name(text, uid).map(str::to_owned))
+        {
+            return plain(&name).then_some(name);
+        }
+        let program = first_program(&self.getent).filter(|p| is_id(p))?;
+        let uid = uid.to_string();
+        let (code, out) = run_bounded(program, &["-un", "--", &uid], self.deadline).ok()?;
+        if code != Some(0) {
+            return None;
+        }
+        let text = String::from_utf8_lossy(&out);
+        let name = text.lines().next()?.trim();
+        plain(name).then(|| name.to_owned())
     }
 
     /// `getent passwd -- NAME`. getent(1): exit status 0 with the entry on
@@ -442,6 +464,19 @@ impl Lookup {
         let Some(program) = first_program(&self.getent) else {
             return Ok(None);
         };
+        if is_id(program) {
+            // id(1): `id -u -- NAME` prints the uid and exits 0; an
+            // unknown name exits 1 (both BSD's and GNU's).
+            let (code, out) = run_bounded(program, &["-u", "--", name], self.deadline)?;
+            return match code {
+                Some(0) => Ok(String::from_utf8_lossy(&out)
+                    .lines()
+                    .next()
+                    .and_then(|l| l.trim().parse().ok())),
+                Some(1) => Ok(None),
+                _ => Err(io::Error::other("the account lookup failed")),
+            };
+        }
         let (code, out) = run_bounded(program, &["passwd", "--", name], self.deadline)?;
         match code {
             Some(0) => {
@@ -481,6 +516,11 @@ impl Lookup {
             _ => None,
         }
     }
+}
+
+/// Whether the lookup program is `id(1)` (by its file name).
+fn is_id(program: &Path) -> bool {
+    program.file_name().is_some_and(|n| n == "id")
 }
 
 /// The first of `programs` that is an absolute path to a file.
@@ -750,9 +790,9 @@ mod tests {
     #[test]
     fn sharing_is_refused_by_name_on_every_other_system() {
         assert_eq!(platform_refusal("linux"), None);
+        assert_eq!(platform_refusal("macos"), None);
         for (os, name) in [
             ("windows", "Windows"),
-            ("macos", "macOS"),
             ("ios", "iOS"),
             ("android", "Android"),
             ("freebsd", "FreeBSD"),

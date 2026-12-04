@@ -23,7 +23,8 @@ crabitty sessiond --start          # says how it was started, or that it was alr
 crabitty sessiond --start --json   # {"v":1,"started":"unit"} for a program
 ```
 
-`started` is one of `already-running`, `unit`, `transient-unit` and `detached` (see below). The
+`started` is one of `already-running`, `unit`, `transient-unit`, `agent`, `transient-agent` and
+`detached` (see below; `agent` and `transient-agent` only on macOS). The
 exit code is 0, or 4 when the service did not come up, 5 when it is older than the command, and
 1 for anything else, with a sentence on standard error (with `--json`, an error object on
 standard output instead).
@@ -51,6 +52,29 @@ The first two apply only to the default socket under `$XDG_RUNTIME_DIR`, without
 stopping or restarting whatever started it (for example a program that is itself a systemd
 service) does not stop the service or the shells in it. A separate process (way 3) stays in
 the control group of whatever started it.
+
+On macOS the service is started through launchd, in this order:
+
+1. **The installed agent.** When the launchd agent `io.zerkersec.Crabitty.sessiond.plist` is in
+   `~/Library/LaunchAgents` or `/Library/LaunchAgents` (`just install-user-macos` puts it in the
+   first), with `launchctl bootstrap gui/<uid> <file>` and `launchctl kickstart
+   gui/<uid>/io.zerkersec.Crabitty.sessiond` (`user/<uid>` in place of `gui/<uid>` when you are
+   not logged in at the screen, for example over SSH). launchd reads the file at login but does
+   not start the service then (`RunAtLoad` is false), as the Linux unit is installed but not
+   enabled. It is used only when your folders are the defaults of your home: no `XDG_*` folder
+   variable, no `CRABITTY_CONFIG`, no `CRABITTY_SESSIOND_SOCKET`.
+2. **A launchd job of its own.** Otherwise, the same command as a launchd job made for the
+   socket in use: its property list is written beside the socket, its label is
+   `io.zerkersec.Crabitty.sessiond.<key>`, and it gets your folder variables and the
+   `CRABITTY_*` variables, so the service uses the same folders as whatever started it. The job
+   stays loaded, not running, after the service stops, until you log out; the next start
+   replaces it.
+3. **A separate process**, as on Linux, when launchd refused or the service did not answer, and
+   always for a socket named by `CRABITTY_SESSIOND_SOCKET`.
+
+Started through launchd, the service is launchd's process: it does not stop with whatever
+started it and is in none of its process groups. To have it running from login on, change
+`RunAtLoad` in the installed agent's file to `true`; it then starts at your next login.
 
 A window of this computer gives the service its whole environment when it connects, and the
 panes it asks for (a new session, a new tab or split from the window) get that environment, as

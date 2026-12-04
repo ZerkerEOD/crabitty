@@ -4,9 +4,9 @@
 //! starting the daemon, and say how), `connect_halves` (the bridge's split
 //! connection) and `detach`.
 //!
-//! `unix.rs` serves Linux and macOS (macOS: written and type-checked, not
-//! yet run on a Mac); `systemd.rs` is Linux's start through the user
-//! manager; other systems, the phones among them, get `other.rs`.
+//! `unix.rs` serves Linux and macOS; `systemd.rs` is Linux's start
+//! through the user manager, `launchd.rs` macOS's through launchd; other
+//! systems, the phones among them, get `other.rs`.
 
 use std::io::{Read, Write};
 
@@ -21,6 +21,15 @@ pub(crate) use unix::*;
 mod systemd;
 #[cfg(target_os = "linux")]
 pub use systemd::transient_unit_args;
+
+// macOS's start through launchd; its plan, property list and calls are
+// plain data, so Linux compiles and tests them too.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+mod launchd;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub use launchd::{
+    agent_file_name, agent_label, domains as launchd_domains, transient_agent_label,
+};
 
 #[cfg(windows)]
 mod windows;

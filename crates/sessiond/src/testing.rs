@@ -304,7 +304,7 @@ pub struct TestDaemon {
     #[cfg(target_os = "linux")]
     adopt: Option<crate::upgrade::adopt::Server>,
     /// The shared socket's service (with [`TestOptions::share_base`]).
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     share: Option<Arc<crate::sharing::ShareService>>,
     /// The entries [`TestDaemon::connect_guest`] added to the sharing list,
     /// and the next uid it gives out.
@@ -558,9 +558,9 @@ impl TestDaemon {
             s.dial = ports.dial.clone();
             s
         });
-        #[cfg_attr(not(target_os = "linux"), allow(unused_mut))]
+        #[cfg_attr(not(any(target_os = "linux", target_os = "macos")), allow(unused_mut))]
         let mut ports = ports;
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
         let share = o.share_base.clone().map(|base| {
             let resolver = o.share_resolver.clone().unwrap_or_else(|| {
                 Arc::new(|a: &[crabitty_config::sharing::SharedAccount]| {
@@ -574,7 +574,7 @@ impl TestDaemon {
                 resolver,
             ))
         });
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
         if let Some(s) = &share {
             ports.share = Some(Arc::clone(s) as Arc<dyn crate::sharing::SharePort>);
         }
@@ -665,7 +665,7 @@ impl TestDaemon {
             tls,
             #[cfg(target_os = "linux")]
             adopt,
-            #[cfg(target_os = "linux")]
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
             share,
             guests: Mutex::new((Vec::new(), 60_001)),
         })
@@ -766,7 +766,7 @@ impl TestDaemon {
     }
 
     /// The shared socket's service (with [`TestOptions::share_base`]).
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[must_use]
     pub fn share(&self) -> Option<&Arc<crate::sharing::ShareService>> {
         self.share.as_ref()

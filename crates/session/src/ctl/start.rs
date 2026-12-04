@@ -3,7 +3,8 @@
 //!
 //! The start is the one every command that may start the service uses
 //! (`crabitty_session_transport::start_local`): on Linux the installed
-//! systemd user unit, else a transient user unit, else a detached process
+//! systemd user unit, else a transient user unit, on macOS the installed
+//! launchd agent, else a launchd job of its own; else a detached process
 //! of its own. A hello then checks that the service answers.
 //!
 //! `--json`: see `start-schema.json`; a failure prints the object of
@@ -26,7 +27,7 @@ pub(crate) fn run(c: &dyn Connector, con: &mut Console<'_>, json: bool) -> u8 {
         Ok(how) => {
             if json {
                 // Written by hand so that `v` comes first; the word is one
-                // of four fixed ones.
+                // of six fixed ones.
                 let _ = writeln!(con.out, "{{\"v\":1,\"started\":\"{}\"}}", how.word());
             } else {
                 let _ = writeln!(con.out, "{}", sentence(how));
@@ -45,6 +46,13 @@ pub(crate) fn sentence(how: Started) -> &'static str {
         Started::Unit => "Started the background session service through its systemd user unit.",
         Started::TransientUnit => {
             "Started the background session service as a temporary systemd user unit, as none is installed."
+        }
+        Started::Agent => "Started the background session service through its launchd agent.",
+        Started::TransientAgent => {
+            "Started the background session service through launchd, as a job of its own for this socket."
+        }
+        Started::Detached if cfg!(target_os = "macos") => {
+            "Started the background session service as a separate process, without launchd."
         }
         Started::Detached => {
             "Started the background session service as a separate process, without a systemd user manager."

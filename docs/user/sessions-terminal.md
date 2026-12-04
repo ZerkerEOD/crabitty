@@ -224,7 +224,7 @@ crabitty send -D laptop -t work --enter ls       # your sessions on a paired dev
   key. As with `attach -H`, the other side starts the session daemon there if it is not running.
 - `--of ACCOUNT` works as `attach --of` does: only the sessions that account's allow list gives
   you, with the role it gives you (see [Sharing sessions with other accounts](sharing.md)). A
-  session it does not give you is reported as one that does not exist. Linux only.
+  session it does not give you is reported as one that does not exist. Linux and macOS.
 - `-D NAME [--via direct|hosted]` reaches your sessions on a paired device as `attach -D` does.
   The other side decides by this machine's role there: it types with the read-write or admin
   role, and only reads with the read-only role.

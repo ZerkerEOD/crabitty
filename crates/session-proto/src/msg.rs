@@ -2659,11 +2659,18 @@ impl Message {
     /// Whether a connection that negotiated `features` may carry this
     /// message: its bit of [`Message::required_feature`] is there. One
     /// kind has two bits that allow it: `CallError` answers a refused call
-    /// of either `COMMANDS` or `CONTROL`, so either bit is enough.
+    /// of either `COMMANDS` or `CONTROL`, so either bit is enough; and the
+    /// which-pane kinds (`WhereAmI`, `Here`, `Nowhere`) are allowed by
+    /// `PROMOTE` or `WHERE_AM_I`.
     #[must_use]
     pub fn feature_negotiated(&self, features: u64) -> bool {
         if let Self::Control(ControlMsg::CallError { .. }) = self {
             return features & (features::COMMANDS | features::CONTROL) != 0;
+        }
+        if let Self::Control(ControlMsg::WhereAmI | ControlMsg::Here { .. } | ControlMsg::Nowhere) =
+            self
+        {
+            return features & (features::PROMOTE | features::WHERE_AM_I) != 0;
         }
         self.required_feature() & !features == 0
     }
@@ -2671,7 +2678,8 @@ impl Message {
     /// The feature bit that must have been negotiated before this message
     /// may be sent (0: none). Sending it otherwise is a protocol error
     /// (spec 6.3). For `CallError` this names `COMMANDS`; `CONTROL` allows
-    /// it too ([`Message::feature_negotiated`]).
+    /// it too, and for `WhereAmI`, `Here` and `Nowhere` it names `PROMOTE`,
+    /// which `WHERE_AM_I` stands in for ([`Message::feature_negotiated`]).
     #[must_use]
     pub fn required_feature(&self) -> u64 {
         match self {

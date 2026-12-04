@@ -1348,28 +1348,43 @@ fn the_phase6_bits_extend_version_1_without_changing_it() {
             | features::PASTE
             | features::SHARE
             | features::ROSTER_OFFERED
+            | features::WHERE_AM_I_OFFERED
     );
+    let unix = cfg!(any(target_os = "linux", target_os = "macos"));
     // Sharing: bit 24, with `SharingStatusRequest` and its answer; offered
-    // where the build has the shared socket (Linux), nowhere else.
+    // where the build has the shared socket (Linux and macOS), nowhere
+    // else.
     assert_eq!(features::SHARING, 1 << 24);
-    assert_eq!(
-        features::SHARE,
-        if cfg!(target_os = "linux") {
-            features::SHARING
-        } else {
-            0
-        }
-    );
+    assert_eq!(features::SHARE, if unix { features::SHARING } else { 0 });
     // The roster: bit 25, with `Roster`; offered where sharing is.
     assert_eq!(features::ROSTER, 1 << 25);
     assert_eq!(
         features::ROSTER_OFFERED,
-        if cfg!(target_os = "linux") {
-            features::ROSTER
-        } else {
-            0
-        }
+        if unix { features::ROSTER } else { 0 }
     );
+    // The which-pane question on its own: bit 26, offered where a
+    // process's ancestry is read (Linux and macOS); `PROMOTE` allows the
+    // same kinds.
+    assert_eq!(features::WHERE_AM_I, 1 << 26);
+    assert_eq!(
+        features::WHERE_AM_I_OFFERED,
+        if unix { features::WHERE_AM_I } else { 0 }
+    );
+    for m in [
+        ControlMsg::WhereAmI,
+        ControlMsg::Nowhere,
+        ControlMsg::Here {
+            session: SessionId(1),
+            pane: PaneId(2),
+        },
+    ] {
+        let m = Message::Control(m);
+        assert!(m.feature_negotiated(features::PROMOTE));
+        assert!(m.feature_negotiated(features::WHERE_AM_I));
+        assert!(
+            !m.feature_negotiated(features::OFFERED & !(features::PROMOTE | features::WHERE_AM_I))
+        );
+    }
 }
 
 #[test]
@@ -1396,6 +1411,14 @@ fn each_phase6_kind_needs_its_feature_bit_in_the_decoder() {
                 "{name}"
             );
             features::COMMANDS | features::CONTROL
+        } else if matches!(name, "WhereAmI" | "Here" | "Nowhere") {
+            // The which-pane kinds: window hand-over's bit or their own.
+            assert_eq!(
+                decode(&wire, features::WHERE_AM_I),
+                Ok(Some(m.clone())),
+                "{name}"
+            );
+            features::PROMOTE | features::WHERE_AM_I
         } else {
             bit
         };

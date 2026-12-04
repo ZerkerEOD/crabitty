@@ -1945,6 +1945,8 @@ fn sessiond_start_says_how_the_service_was_found_or_started() {
         (Started::AlreadyRunning, "already-running"),
         (Started::Unit, "unit"),
         (Started::TransientUnit, "transient-unit"),
+        (Started::Agent, "agent"),
+        (Started::TransientAgent, "transient-agent"),
         (Started::Detached, "detached"),
     ] {
         let f = Fake::default();
