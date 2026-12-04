@@ -71,6 +71,18 @@ program that drives sessions finds it with `ls --json --panes`, reads it with
   terminal until you choose it. This is written but has not been tried with
   a real input method yet.
 
+## Windows from last time, dropping, full screen
+
+- With `restore.after_crash` or `restore.after_quit` set, the app keeps a
+  record of its windows (in the state folder, as on Linux) and the next
+  start brings them back or asks first, as the settings say; the Window menu
+  has the command that brings them back by hand. Windows come back with
+  their tabs, splits and folders, and zoomed or in full screen as they were,
+  but at the configured size and not at the place on the screen they had.
+- Files dragged onto a window are typed as their paths, quoted for the
+  shell; dragged text is pasted.
+- Control+Command+F or the green button fills the screen.
+
 ## What the macOS app does not have yet
 
 Compared with the Linux app, the macOS window app does not have yet:
@@ -79,12 +91,10 @@ Compared with the Linux app, the macOS window app does not have yet:
   your editor instead), the theme chooser, and the Plugins page;
 - plugins in the window (the plugins the background session service runs do
   run);
-- dialogs for pasting many lines or text that looks unsafe, beyond the
-  questions the terminal asks itself;
-- dragging files and text into the window, tooltips, and moving a tab out by
-  dragging it (the Move Tab to New Window command works);
-- windows coming back at the next start, layout files and the project bar,
-  and the overview;
+- layout files (`layout apply` and the layout file a project folder offers);
+- the text a window had before it closed, shown again when it comes back;
+- windows put back at their place on the screen;
+- turning an ordinary window into a session (`promote`);
 - notifications in Notification Centre;
 - pairing, devices and the other management pages;
 - a login item that starts the background session service when you log in;
