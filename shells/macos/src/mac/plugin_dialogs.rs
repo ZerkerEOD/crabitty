@@ -213,12 +213,21 @@ pub(crate) fn choose(ask: &Ask, parent: Option<Retained<AnyObject>>, done: Chose
         panel
     };
     PANEL.with(|p| *p.borrow_mut() = Some(panel.clone()));
-    let done = Cell::new(Some(done));
-    let ended = panel.clone();
+    // Taken at the first call: the block then holds the panel no longer, so
+    // the two do not keep each other alive.
+    let pending = Cell::new(Some((done, panel.clone())));
     let handler = RcBlock::new(move |response: isize| {
-        // The handler runs once; a second call finds nothing to do.
-        let Some(done) = done.take() else { return };
-        PANEL.with(|p| p.borrow_mut().take());
+        let Some((done, ended)) = pending.take() else {
+            return;
+        };
+        PANEL.with(|p| {
+            let mut p = p.borrow_mut();
+            if p.as_ref()
+                .is_some_and(|x| Retained::as_ptr(x) == Retained::as_ptr(&ended))
+            {
+                *p = None;
+            }
+        });
         let path = if response == MODAL_OK {
             path_of(&ended)
         } else {
