@@ -40,7 +40,7 @@ pub const MAX_QUEUED_HANDLES: usize = 8;
 const REFUSE_ROOM: usize = rustix::cmsg_space!(ScmRights(MOST_PASSED));
 
 /// The most descriptors [`REFUSE_ROOM`] holds in one message.
-#[cfg(any(target_vendor = "apple", test))]
+#[cfg(any(target_vendor = "apple", all(test, unix)))]
 const MOST_PASSED: usize = 65_536;
 
 #[cfg(unix)]
