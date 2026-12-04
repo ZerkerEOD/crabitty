@@ -62,6 +62,8 @@ const MAY_SEND: &[&str] = &[
     "ScreenWatch",
     "ScreenAck",
     "ScreenUnwatch",
+    // Added on 2026-12-03: one large paste, as `PaneInput`.
+    "PanePaste",
 ];
 
 /// What a guest may not send.
@@ -302,6 +304,7 @@ const IS_NEVER_SENT: &[&str] = &[
     "NewSession2",
     "ForgetDormant",
     "PaneInput",
+    "PanePaste",
     "ScreenWatch",
     "ScreenAck",
     "ScreenUnwatch",
@@ -464,6 +467,8 @@ const CONTROL_MAY_SEND: &[&str] = &[
     // Added on 2026-12-03: the same calls with colours, modes and keys.
     "PaneCapture2",
     "PaneInput",
+    // Added on 2026-12-03: one large paste.
+    "PanePaste",
     "Ping",
     "Pong",
     "Bye",
@@ -599,6 +604,7 @@ fn the_two_directions_fit_together() {
         ("TreeRequest2", "SessionTree2"),
         ("PaneCapture2", "PaneCaptured2"),
         ("PaneInput", "PaneInputDone"),
+        ("PanePaste", "PaneSent"),
         ("ScreenWatch", "ScreenFrame"),
         ("ScreenWatch", "ScreenGone"),
     ] {
