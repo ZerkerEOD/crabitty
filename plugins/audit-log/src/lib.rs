@@ -41,6 +41,7 @@ pub mod cast;
 pub mod chain;
 pub mod clock;
 pub mod describe;
+pub mod export;
 pub mod folder;
 pub mod frames;
 #[doc(hidden)]

@@ -13,8 +13,8 @@ use std::time::{Duration, Instant};
 use crabitty_plugin_audit_log::proto::{self, Code, Reply, Request};
 use crabitty_plugin_audit_log::remote::SERVICE_TOO_OLD;
 use crabitty_plugin_audit_log::service::{
-    EXPORT_NOT_SERVICE, Host, SERVICE_LOADING, SERVICE_NO_ANSWER, SERVICE_NOT_SHOWN, SERVICE_ROW,
-    SERVICE_STATE_ROW, Service,
+    EXPORT_NO_SERVICE_OUTPUT, EXPORT_NOT_SERVICE, EXPORT_SERVICE, EXPORT_SERVICE_TOO_OLD, Host,
+    SERVICE_LOADING, SERVICE_NO_ANSWER, SERVICE_NOT_SHOWN, SERVICE_ROW, SERVICE_STATE_ROW, Service,
 };
 use crabitty_plugin_audit_log::wit::{self, Event, ListRow, Tone, UiEvent};
 use crabitty_plugin_rpc::api::WitError;
@@ -553,19 +553,78 @@ fn verify_shows_the_service_check_after_the_windows_own() {
 }
 
 #[test]
-fn an_export_from_a_session_window_says_the_service_records_are_not_in_it() {
+fn an_export_from_a_session_window_holds_the_service_records_after_its_own() {
     let mut p = pair("rl-export", Svc::Answers, true);
     p.action("list");
     p.ui(UiEvent::Button("log".into(), "export".into()));
     p.ui(UiEvent::FileChosen(77, 3));
+    p.until(|h| !h.written.is_empty());
     assert_eq!(p.wh.written.len(), 1);
     let note = p.wh.notes.last().unwrap();
     assert!(note.starts_with("Exported the whole log."), "{note}");
-    assert!(note.ends_with(EXPORT_NOT_SERVICE), "{note}");
-    // The file holds the window's log, not the service's.
-    let file = String::from_utf8_lossy(&p.wh.written[0]).into_owned();
-    assert!(file.contains("make window-own"));
-    assert!(!file.contains("make service-"));
+    assert!(note.ends_with(EXPORT_SERVICE), "{note}");
+    // The window's log, then the service's behind the line that marks it,
+    // as the record list marks its rows.
+    let file = p.wh.written[0].clone();
+    let (own, parts) = crabitty_plugin_audit_log::export::split_parts(&file);
+    assert!(String::from_utf8_lossy(own).contains("make window-own"));
+    assert!(!String::from_utf8_lossy(own).contains("make service-"));
+    assert_eq!(parts.len(), 1);
+    assert!(
+        parts[0].0.starts_with("session service (log2"),
+        "{}",
+        parts[0].0
+    );
+    let theirs = String::from_utf8_lossy(parts[0].1).into_owned();
+    assert!(theirs.contains("make service-first"), "{theirs}");
+    assert!(theirs.contains("make service-second"), "{theirs}");
+    // Both parts verify, each as an export of its own chain.
+    let path = std::env::temp_dir().join(format!("rl-export-{}.jsonl", std::process::id()));
+    std::fs::write(&path, &file).unwrap();
+    let report = crabitty_plugin_audit_log::verify::verify_path(
+        &path,
+        &crabitty_plugin_audit_log::verify::Options::default(),
+    )
+    .unwrap();
+    let _ = std::fs::remove_file(&path);
+    assert_eq!(report.chains.len(), 2, "{report:?}");
+    assert!(report.ok(), "{report:?}");
+    // With output: the service's stored output stays with the service.
+    p.ui(UiEvent::Button("log".into(), "export-output".into()));
+    p.ui(UiEvent::FileChosen(77, 4));
+    p.until(|h| h.written.len() == 2);
+    let note = p.wh.notes.last().unwrap();
+    assert!(note.ends_with(EXPORT_NO_SERVICE_OUTPUT), "{note}");
+    assert!(note.contains(EXPORT_SERVICE), "{note}");
+}
+
+#[test]
+fn an_export_says_when_the_service_records_cannot_be_read() {
+    for (tag, mode, why) in [
+        ("rl-export-older", Svc::Older, EXPORT_SERVICE_TOO_OLD),
+        (
+            "rl-export-down",
+            Svc::NotRunning,
+            "The background session service is not running.",
+        ),
+    ] {
+        let mut p = pair(tag, mode, true);
+        p.action("list");
+        p.ui(UiEvent::Button("log".into(), "export".into()));
+        p.ui(UiEvent::FileChosen(77, 3));
+        p.until(|h| !h.written.is_empty());
+        let note = p.wh.notes.last().unwrap();
+        assert!(
+            note.ends_with(&format!("{EXPORT_NOT_SERVICE} {why}")),
+            "{note}"
+        );
+        let file = p.wh.written[0].clone();
+        assert!(
+            crabitty_plugin_audit_log::export::split_parts(&file)
+                .1
+                .is_empty()
+        );
+    }
 }
 
 #[test]

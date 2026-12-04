@@ -833,6 +833,69 @@ fn records_pages_carry_the_list_rows_within_48k() {
 }
 
 #[test]
+fn an_export_reads_the_services_own_chain_byte_for_byte_within_48k() {
+    use crabitty_plugin_audit_log::export::MAX_PART_BYTES;
+    let (mut svc, mut host, dir) = service("ch-export", 120, true);
+    peer(&mut svc, &mut host, CHAN, true);
+    open(&mut svc, &mut host, CHAN, ClientRole::ReadWrite);
+    ask(&mut svc, &mut host, CHAN, 1, &Request::Hello(vec![1]));
+    let Reply::Hello(h) = host.replies(CHAN)[0].1.clone() else {
+        panic!("no hello");
+    };
+    assert!(h.can.contains(&"export".to_owned()), "{:?}", h.can);
+    let mut cursor = None;
+    let mut bytes = Vec::new();
+    let mut chain = String::new();
+    let mut pages = 0u32;
+    loop {
+        pages += 1;
+        let n = host.replies(CHAN).len();
+        ask(
+            &mut svc,
+            &mut host,
+            CHAN,
+            1 + pages,
+            &Request::Export {
+                cursor: cursor.clone(),
+                max: MAX_PART_BYTES as u32,
+            },
+        );
+        pump(&mut svc, &mut host, |h| h.replies(CHAN).len() > n);
+        let (_, b) = host.sent.last().unwrap();
+        assert!(b.len() <= MAX_ANSWER, "{}", b.len());
+        let Reply::Export(p) = host.replies(CHAN).pop().unwrap().1 else {
+            panic!("not an export page");
+        };
+        assert!(!p.cut);
+        chain = p.chain;
+        bytes.extend_from_slice(&p.bytes);
+        match p.next {
+            Some(n) => cursor = Some(n),
+            None => break,
+        }
+        assert!(pages < 10_000);
+    }
+    assert!(pages >= 2, "a long log takes several answers");
+    // The chain's segments, in order, as they are on the disk at the
+    // end (the channel's own access record may be newer than the last
+    // page: the export ends at what was there when it was read).
+    let folder = dir.join(&chain);
+    let mut names: Vec<String> = std::fs::read_dir(&folder)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .filter(|n| n.starts_with("seg-"))
+        .collect();
+    names.sort();
+    let mut disk = Vec::new();
+    for n in names {
+        disk.extend_from_slice(&std::fs::read(folder.join(n)).unwrap());
+    }
+    assert!(disk.starts_with(&bytes), "the pages are the chain's bytes");
+    assert!(bytes.ends_with(b"\n"));
+    assert!(bytes.len() > MAX_PART_BYTES);
+}
+
+#[test]
 fn a_records_cursor_not_kept_is_gone_and_another_filter_is_refused() {
     let (mut svc, mut host, _dir) = service("ch-records-gone", 30, false);
     peer(&mut svc, &mut host, CHAN, true);
