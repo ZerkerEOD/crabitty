@@ -223,8 +223,11 @@ mod mac {
         if !shown && let Some(w) = first() {
             say("meta_rows", w.rows.join(" | "));
         }
-        // Control+C ends `cat`.
-        testing::on_main(|| testing::press(0x08, "\u{3}", 1 << 18));
+        // Control+D (`kVK_ANSI_D` 0x02) ends `cat`; the prompt comes back.
+        testing::on_main(|| testing::press(0x02, "\u{4}", 1 << 18));
+        let _ = wait(Duration::from_secs(10), || {
+            first().is_some_and(|w| at_prompt(&w))
+        });
         close_all();
     }
 
@@ -374,6 +377,9 @@ mod mac {
         fn config(&self, text: &str) {
             let d = self.dir.join("config").join(DIR_NAME);
             std::fs::create_dir_all(&d).expect("config folder");
+            // Closing a window never asks: a question would wait for a
+            // person.
+            let text = format!("{text}\n[sessions]\non_close = \"close\"\n");
             std::fs::write(d.join("config.toml"), text).expect("config");
         }
 
@@ -393,6 +399,9 @@ mod mac {
         }
     }
 
+    /// The longest a child may run.
+    const CHILD_LIMIT: Duration = Duration::from_secs(150);
+
     fn run_child(root: &Root, step: &str, cli: &Path) -> Vec<(String, String)> {
         let exe = std::env::current_exe().expect("this test");
         let mut c = root.command(&exe);
@@ -404,11 +413,32 @@ mod mac {
             c.env("SMOKE_SHOTS", s);
         }
         let started = Instant::now();
-        let out = c.output().expect("run the child");
-        let text = String::from_utf8_lossy(&out.stdout).into_owned();
+        c.stdout(Stdio::piped());
+        let mut child = c.spawn().expect("run the child");
+        let mut stdout = child.stdout.take().expect("the child's output");
+        let reader = std::thread::spawn(move || {
+            let mut text = String::new();
+            let _ = std::io::Read::read_to_string(&mut stdout, &mut text);
+            text
+        });
+        // A child that hangs (a question nobody answers) is ended, so one
+        // step cannot hold up the others.
+        let status = loop {
+            match child.try_wait() {
+                Ok(Some(s)) => break s.code(),
+                Ok(None) if started.elapsed() > CHILD_LIMIT => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    println!("child {step}: ended after {CHILD_LIMIT:?}");
+                    break None;
+                }
+                Ok(None) => std::thread::sleep(Duration::from_millis(200)),
+                Err(_) => break None,
+            }
+        };
+        let text = reader.join().unwrap_or_default();
         println!(
-            "child {step}: exit {:?} after {:?}\n{text}",
-            out.status.code(),
+            "child {step}: exit {status:?} after {:?}\n{text}",
             started.elapsed()
         );
         text.lines()
