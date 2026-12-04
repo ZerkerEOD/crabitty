@@ -132,13 +132,16 @@ program that drives sessions finds it with `ls --json --panes`, reads it with
 - A plugin's own windows (lists, forms and text) open as windows of the
   app, with the plugin's name and where it comes from at the top. In a
   list, click a row to select it and click it again to open it. When a
-  plugin asks for a file, the system's open or save panel shows the
-  plugin's name.
+  plugin asks for a file, the system's open or save panel slides down from
+  the front window and shows the plugin's name; the app's other windows
+  and its menus stay usable while it is open.
 - The audit log's history opens as a tab of the window, as on Linux;
   Record This Pane and the record list are in the command palette.
 - Pair a Device…, Pair with a Host…, Devices…, Services… and Settings
   Sync… are in the Shell menu and open a window each.
-- Import Theme… opens the system's open panel.
+- Import Theme… opens the system's open panel as a sheet of the window it
+  was chosen in; Install from File… in the Plugins window does the same
+  there.
 - Notifications go to Notification Centre. The first one makes macOS ask
   whether the app may show notifications; you can change the answer in
   System Settings, Notifications. This has only run on the build
