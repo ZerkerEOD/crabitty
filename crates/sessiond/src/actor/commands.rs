@@ -130,6 +130,14 @@ fn local_host() -> Option<&'static str> {
     (!name.is_empty()).then_some(name.as_str())
 }
 
+/// The folder of this machine a pane's folder report names
+/// ([`commands::reported_folder`] on this system).
+pub(super) fn reported_cwd(
+    wd: &crabitty_vt_core::term::WorkingDirectory,
+) -> Option<std::path::PathBuf> {
+    commands::reported_folder(wd.host.as_deref(), &wd.path, local_host(), cfg!(windows))
+}
+
 /// Sets what an old mark says in a pane's jobs state: a prompt start or a
 /// command line start is "at a prompt", the second with its position; an
 /// output start or a command end is "not at a prompt".

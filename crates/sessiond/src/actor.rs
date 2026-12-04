@@ -3459,11 +3459,7 @@ impl Actor {
                 let cwd = self.h.panes().get(p).and_then(|h| {
                     let pane = h.pane();
                     let t = pane.lock();
-                    let wd = t.working_directory()?;
-                    wd.host
-                        .is_none()
-                        .then(|| PathBuf::from(&wd.path))
-                        .filter(|p| p.is_absolute())
+                    commands::reported_cwd(t.working_directory()?)
                 });
                 if let (Some(st), Some(c)) = (self.panes.get_mut(&p), cwd) {
                     // Only a report of another folder owes a save.
