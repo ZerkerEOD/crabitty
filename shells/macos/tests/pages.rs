@@ -103,6 +103,13 @@ mod mac {
         crabitty_gui::pages_macos::install(&options);
         let events = crabitty_gui::events::install(None);
         crabitty_gui::connector::set_transport_events(Some(events));
+        // A step that never ends (a modal panel holding the main thread)
+        // ends the child with what it said so far.
+        std::thread::spawn(|| {
+            std::thread::sleep(Duration::from_secs(600));
+            say("watchdog", "the steps did not end within ten minutes");
+            std::process::exit(3);
+        });
         testing::run(
             options,
             Box::new(move || {
@@ -294,13 +301,6 @@ mod mac {
             say("page_closed", gone);
         }
 
-        // The file panel of Import Theme, cancelled.
-        on_main(move || pt::perform(key, "import_theme"));
-        let shown = wait(Duration::from_secs(10), || on_main(pt::file_panel_open));
-        on_main(pt::cancel_file_panel);
-        let ended = wait(Duration::from_secs(5), || !on_main(pt::file_panel_open));
-        say("file_panel", format!("{shown} {ended}"));
-
         // A notification outside a bundle: the Dock icon instead, said once.
         on_main(move || pt::notify(key, "probe"));
         std::thread::sleep(Duration::from_millis(500));
@@ -331,6 +331,14 @@ mod mac {
                     .unwrap_or_default()
             ),
         );
+
+        // The file panel of Import Theme, cancelled. Last: a modal panel that
+        // never ends holds the main thread, and the watchdog ends the run.
+        on_main(move || pt::perform(key, "import_theme"));
+        let shown = wait(Duration::from_secs(10), || on_main(pt::file_panel_open));
+        on_main(pt::cancel_file_panel);
+        let ended = wait(Duration::from_secs(5), || !on_main(pt::file_panel_open));
+        say("file_panel", format!("{shown} {ended}"));
 
         for w in on_main(testing::windows) {
             let k = w.key;
@@ -442,9 +450,20 @@ mod mac {
             if let Some(s) = std::env::var_os("SMOKE_SHOTS") {
                 c.env("SMOKE_SHOTS", s);
             }
-            let out = c.output().expect("run the child");
-            let text = String::from_utf8_lossy(&out.stdout).into_owned();
-            println!("child: exit {:?}\n{text}", out.status.code());
+            // Each line is printed as it comes, so a child that hangs
+            // still shows how far it got.
+            c.stdout(Stdio::piped());
+            let mut child = c.spawn().expect("run the child");
+            let mut text = String::new();
+            if let Some(out) = child.stdout.take() {
+                use std::io::BufRead as _;
+                for line in std::io::BufReader::new(out).lines().map_while(Result::ok) {
+                    println!("child: {line}");
+                    text.push_str(&line);
+                    text.push('\n');
+                }
+            }
+            println!("child: exit {:?}", child.wait().ok().and_then(|s| s.code()));
             let lines: Vec<(String, String)> = text
                 .lines()
                 .filter_map(|l| l.strip_prefix("smoke "))
