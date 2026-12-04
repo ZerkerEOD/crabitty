@@ -1699,7 +1699,35 @@ impl Service {
     /// Whether the record list shows the background session service's
     /// records too: this window process has a session pane.
     fn with_service<H: Host>(&mut self, host: &mut H) -> bool {
-        self.in_gui(host) && self.session_panes.values().any(|s| *s)
+        if !self.in_gui(host) {
+            return false;
+        }
+        if self.session_panes.values().any(|s| *s) {
+            return true;
+        }
+        // A pane first seen before its window was linked to its session
+        // was answered "not a session pane": asked again (the newest 64).
+        let again: Vec<u64> = self
+            .session_panes
+            .iter()
+            .filter(|(_, s)| !**s)
+            .map(|(p, _)| *p)
+            .rev()
+            .take(64)
+            .collect();
+        for pane in again {
+            let s = call_result::<crabitty_plugin_rpc::remote::PaneDetails, H>(
+                host,
+                crabitty_plugin_rpc::remote::names::SESSIONS_PANE_INFO2,
+                &(pane,).to_bytes(),
+            )
+            .is_ok_and(|d| d.session.is_some());
+            if s {
+                self.session_panes.insert(pane, true);
+                return true;
+            }
+        }
+        false
     }
 
     /// Reads the page on top of [`Self::pages`]: its rows, newest first,
@@ -2795,7 +2823,18 @@ impl Service {
                 host,
                 crabitty_plugin_rpc::views::ViewStart::Search(String::new()),
             ),
-            "list" => self.show_list(host),
+            "list" => {
+                // The pane with the keyboard, asked again when it was not
+                // known as a session pane: its window may have been linked
+                // to its session since.
+                if let Some(p) = ctx.pane
+                    && self.session_panes.get(&p) != Some(&true)
+                {
+                    self.session_panes.remove(&p);
+                    self.session_pane(host, p);
+                }
+                self.show_list(host)
+            }
             "add-host" => self.show_add_host(host, "", None),
             "verify" => self.show_verify(host),
             "export" => self.ask_file(host, Pending::Export),

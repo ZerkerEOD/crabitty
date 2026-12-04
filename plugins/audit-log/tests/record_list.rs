@@ -59,6 +59,9 @@ struct Fake {
     /// Messages sent: (channel, bytes).
     sent: VecDeque<(u64, Vec<u8>)>,
     not_running: bool,
+    /// The window is not linked to its session yet: no pane is a session
+    /// pane.
+    unlinked: bool,
     next_chan: u64,
     written: Vec<Vec<u8>>,
 }
@@ -176,7 +179,7 @@ impl Host for Fake {
                 let (pane,) = <(u64,)>::from_bytes(args).unwrap();
                 Ok::<PaneDetails, WitError>(PaneDetails {
                     info: Default::default(),
-                    session: (pane == SESSION_PANE).then_some(5),
+                    session: (pane == SESSION_PANE && !self.unlinked).then_some(5),
                     host: None,
                     pid: None,
                 })
@@ -612,4 +615,27 @@ fn a_service_that_does_not_answer_is_given_up_and_a_closed_list_stays_closed() {
         std::thread::sleep(Duration::from_millis(10));
     }
     assert_eq!(p.wh.lists.len(), n, "a closed list was shown again");
+}
+
+#[test]
+fn a_pane_seen_before_its_window_was_linked_still_makes_a_session_window() {
+    let mut p = pair("rl-late", Svc::Answers, false);
+    // The session pane's first event came before the window was linked to
+    // its session: the host said it was no session pane then.
+    p.wh.unlinked = true;
+    let opened = [Event::PaneOpened(wit::PaneInfo {
+        id: SESSION_PANE,
+        ..Default::default()
+    })];
+    p.win
+        .handle(&mut p.wh, "guest.on-events", &wit::encode_batch(&opened));
+    p.wh.unlinked = false;
+    p.action("list");
+    p.until(settled);
+    let (_, rows, _) = p.last_list().clone();
+    assert!(
+        rows.iter()
+            .any(|r| r.title == "make service-first" && r.id.starts_with(SERVICE_ROW)),
+        "{rows:?}"
+    );
 }
