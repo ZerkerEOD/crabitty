@@ -13,9 +13,11 @@
 //! The pane's program is a small script that logs every byte it reads as
 //! hexadecimal, so what each command typed is seen as the program got it.
 //!
-//! Linux only: the harness's daemon guard, `/proc` for the process facts,
-//! and the grace of a close.
-#![cfg(target_os = "linux")]
+//! Unix only, as the other end-to-end tests. The test's own look at the
+//! processes (a parent, whether one runs) is `/proc` on Linux and the
+//! process table on macOS; the environment of a pane's process is the one
+//! it wrote itself.
+#![cfg(unix)]
 
 #[macro_use]
 mod support;
@@ -48,7 +50,7 @@ const ERROR: &str = include_str!("../src/ctl/error-schema.json");
 /// application cursor keys and xterm's modifyOtherKeys level 2.
 const PROBE: &str = r#"#!/bin/sh
 echo $$ > probe.pid
-sleep 600 &
+sh -c 'env > child.env.t && mv child.env.t child.env; exec sleep 600' &
 echo $! > child.pid
 printf '\033[32mOLD-MARK\033[m\n'
 i=1
@@ -121,19 +123,20 @@ fn live(root: &Root, name: &str) -> Option<Value> {
     root.sessions(&[]).into_iter().find(|s| s["name"] == name)
 }
 
-/// The parent of process `pid`, from `/proc`.
+/// The parent of process `pid`.
 fn parent(pid: u32) -> Option<u32> {
-    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
-    let rest = &stat[stat.rfind(')')? + 1..];
-    rest.split_ascii_whitespace().nth(1)?.parse().ok()
+    support::parent(pid)
 }
 
-/// The environment of process `pid`, from `/proc`.
-fn environ(pid: u32) -> HashMap<String, String> {
-    let raw = std::fs::read(format!("/proc/{pid}/environ")).unwrap_or_default();
-    raw.split(|b| *b == 0)
+/// The environment the child of the probe in `dir` started with, as it
+/// wrote it (`env`) before it became `sleep`.
+fn environ(root: &Root, dir: &Path) -> HashMap<String, String> {
+    let file = dir.join("child.env");
+    root.wait_until("the child's environment", || file.exists());
+    std::fs::read_to_string(&file)
+        .unwrap_or_default()
+        .lines()
         .filter_map(|kv| {
-            let kv = String::from_utf8_lossy(kv);
             let (k, v) = kv.split_once('=')?;
             Some((k.to_owned(), v.to_owned()))
         })
@@ -142,11 +145,7 @@ fn environ(pid: u32) -> HashMap<String, String> {
 
 /// Whether process `pid` runs (not gone, not a zombie).
 fn alive(pid: u32) -> bool {
-    std::fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|l| {
-        l.rfind(')')
-            .and_then(|i| l[i + 1..].trim_start().chars().next())
-            .is_some_and(|c| c != 'Z' && c != 'X')
-    })
+    support::alive(pid)
 }
 
 fn read_pid(path: &Path) -> Option<u32> {
@@ -416,7 +415,7 @@ fn a_program_that_drives_sessions_runs_as_it_did_with_tmux() {
         at = parent(pid);
     }
     assert_eq!(found, Some(p), "the child's parents lead to its pane");
-    let env = environ(child);
+    let env = environ(&root, &work);
     let session_var = env
         .get(&crabitty_core::env::session_variable())
         .expect("the session variable in the child's environment");

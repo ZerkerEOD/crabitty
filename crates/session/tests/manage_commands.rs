@@ -6,15 +6,13 @@
 //! them, attached clients and held or parked panes are tested in the
 //! service crate (`actor/manage/tests.rs`).
 //!
-//! Unix only, as the other end-to-end tests; the grace needs Linux.
+//! Unix only, as the other end-to-end tests.
 #![cfg(unix)]
 
 #[macro_use]
 mod support;
 
-#[cfg(target_os = "linux")]
 use std::path::Path;
-#[cfg(target_os = "linux")]
 use std::time::{Duration, Instant};
 
 use support::{Root, validate_json};
@@ -138,8 +136,11 @@ fn new_split_new_tab_kill_and_forget_through_the_executable() {
         positions(&root, "agent"),
         [(tab1, p1), (tab1, p2), (tab2, p3)]
     );
+    // The same folder, compared as the system resolves it: on macOS `/tmp`
+    // is a link to `/private/tmp`, and `pwd` may print either.
+    let same = |w: &str| std::fs::canonicalize(w.trim()).ok() == std::fs::canonicalize(&dir).ok();
     root.wait_until("the new pane's folder", || {
-        std::fs::read_to_string(dir.join("where")).is_ok_and(|w| w.trim() == dir.to_str().unwrap())
+        std::fs::read_to_string(dir.join("where")).is_ok_and(|w| same(&w))
     });
 
     // Close a pane, then a tab, by id and by position.
@@ -244,32 +245,19 @@ fn new_split_new_tab_kill_and_forget_through_the_executable() {
     assert_eq!(ids, [live], "{all:?}");
 }
 
-/// The state letter of process `pid` (`None`: it is gone).
-#[cfg(target_os = "linux")]
-fn state(pid: u32) -> Option<char> {
-    let line = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
-    line[line.rfind(')')? + 1..].trim_start().chars().next()
-}
-
-#[cfg(target_os = "linux")]
 fn alive(pid: u32) -> bool {
-    state(pid).is_some_and(|c| c != 'Z' && c != 'X')
+    support::alive(pid)
 }
 
-#[cfg(target_os = "linux")]
 fn read_pid(path: &Path) -> Option<u32> {
     std::fs::read_to_string(path).ok()?.trim().parse().ok()
 }
 
-#[cfg(target_os = "linux")]
 #[test]
 fn a_grace_ends_what_ignores_the_hang_up_and_spares_what_left() {
     needs_tools!();
-    let setsid = ["/usr/bin/setsid", "/bin/setsid"]
-        .into_iter()
-        .find(|p| Path::new(p).exists());
-    let Some(setsid) = setsid else {
-        eprintln!("skipped: setsid is not installed");
+    let Some(setsid) = support::setsid_words() else {
+        eprintln!("skipped: neither setsid nor perl is installed");
         return;
     };
     let mut root = Root::new("");

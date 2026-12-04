@@ -5,8 +5,8 @@
 //! whether closing it asks, so it must follow a program that starts and
 //! ends without any change to the layout.
 //!
-//! Linux only (the daemon guard of the harness).
-#![cfg(target_os = "linux")]
+//! Unix only, as the other end-to-end tests.
+#![cfg(unix)]
 
 #[macro_use]
 mod support;

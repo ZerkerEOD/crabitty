@@ -174,6 +174,9 @@ impl Root {
                 self.socket.display().to_string(),
             ),
             (format!("{p}_TEST_CHANNELS"), "1".into()),
+            // Never the person's own Keychain (macOS: it belongs to the
+            // login, whatever `HOME` says).
+            (crabitty_keychain::tool::no_keychain_variable(), "1".into()),
         ]
     }
 
@@ -430,6 +433,11 @@ pub struct Ctl {
 }
 
 impl Ctl {
+    /// A finished command's outcome, for a command a test built itself.
+    pub fn from_output(args: &[&str], o: Output) -> Self {
+        Self::from(args, o)
+    }
+
     fn from(args: &[&str], o: Output) -> Self {
         Self {
             args: args.iter().map(|s| (*s).to_owned()).collect(),
@@ -883,4 +891,54 @@ pub fn text(t: &Terminal) -> String {
         s.push('\n');
     }
     s
+}
+
+/// Whether process `pid` runs (not gone, not ended and waiting to be
+/// reaped): `/proc` on Linux, the process table on macOS.
+pub fn alive(pid: u32) -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        std::fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|l| {
+            l.rfind(')')
+                .and_then(|i| l[i + 1..].trim_start().chars().next())
+                .is_some_and(|c| c != 'Z' && c != 'X')
+        })
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        crabitty_pty::process::facts(pid).is_ok_and(|f| f.is_some_and(|f| !f.ended))
+    }
+}
+
+/// The parent of process `pid`: `/proc` on Linux, the process table on
+/// macOS.
+pub fn parent(pid: u32) -> Option<u32> {
+    #[cfg(target_os = "linux")]
+    {
+        let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+        let rest = &stat[stat.rfind(')')? + 1..];
+        rest.split_ascii_whitespace().nth(1)?.parse().ok()
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        crabitty_pty::process::facts(pid)
+            .ok()
+            .flatten()
+            .map(|f| f.ppid)
+    }
+}
+
+/// A program that leaves the terminal session of whoever starts it, then
+/// runs the words after it: `setsid(1)` where it is installed (Linux),
+/// else Perl's `POSIX::setsid` (macOS has no `setsid` command; it ships
+/// Perl). `None` when neither is there.
+pub fn setsid_words() -> Option<String> {
+    for p in ["/usr/bin/setsid", "/bin/setsid"] {
+        if Path::new(p).exists() {
+            return Some(p.to_owned());
+        }
+    }
+    Path::new("/usr/bin/perl")
+        .exists()
+        .then(|| "/usr/bin/perl -MPOSIX -e 'POSIX::setsid(); exec @ARGV or die'".to_owned())
 }
