@@ -450,8 +450,7 @@ What is applied to a window:
 A window with `session`:
 
 - If no session has that name, the session is created and its window opens. The session starts
-  with the folder, the profile and the program of the window's first pane. The other tabs and
-  panes of that window are not opened from a layout yet, and the window's line says so.
+  with every tab and pane of that window, each with its folder, its profile and its program.
 - If the session exists, `if_exists` decides. With `"attach"` the session's window opens and
   nothing else of that window is applied. With `"new"` a session is created under the next free
   name: `api-2`, then `api-3`, and so on. With `"fail"` nothing of the whole layout opens, and
