@@ -70,7 +70,10 @@ What you may see in place of output:
 - "Output not shown here: open the command's details." when a page holds too much output.
 
 A command still running is the last one, marked **running**; its output so far is shown for this
-window's own panes, and when it has ended for the others.
+window's own panes, and when it has ended for the others. A command that has just ended can stay
+marked **running** for about two seconds, until the next command starts: its stored output waits
+for the next command line (see **What redaction cannot see**). For the session service, the
+list can show that for a little longer, until it reads the service's log again.
 
 ## A command's details
 
