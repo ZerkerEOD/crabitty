@@ -135,16 +135,31 @@ impl Root {
             .unwrap_or_else(|e| panic!("ctl {args:?}: {e}"));
         let out = child.stdout.take().unwrap();
         let err = child.stderr.take().unwrap();
+        // Read as it comes: a stream another process still holds open
+        // (a service started by the command that inherited it) never ends,
+        // and that is a failure to see, not a hang of the test.
         let read = |mut r: Box<dyn std::io::Read + Send>| {
+            let text = std::sync::Arc::new(std::sync::Mutex::new((String::new(), false)));
+            let t = text.clone();
             std::thread::spawn(move || {
-                let mut s = String::new();
-                let _ = r.read_to_string(&mut s);
-                s
-            })
+                let mut buf = [0u8; 4096];
+                loop {
+                    match r.read(&mut buf) {
+                        Ok(0) | Err(_) => break,
+                        Ok(n) => t
+                            .lock()
+                            .unwrap()
+                            .0
+                            .push_str(&String::from_utf8_lossy(&buf[..n])),
+                    }
+                }
+                t.lock().unwrap().1 = true;
+            });
+            text
         };
         let (o, e) = (read(Box::new(out)), read(Box::new(err)));
         let end = Instant::now() + WAIT;
-        let code = loop {
+        let mut code = loop {
             if let Some(st) = child.try_wait().expect("wait") {
                 break st.code().unwrap_or(-1);
             }
@@ -155,10 +170,21 @@ impl Root {
             }
             std::thread::sleep(Duration::from_millis(20));
         };
+        let ended = Instant::now() + Duration::from_secs(5);
+        while !(o.lock().unwrap().1 && e.lock().unwrap().1) && Instant::now() < ended {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let mut err = e.lock().unwrap().0.clone();
+        if !(o.lock().unwrap().1 && e.lock().unwrap().1) {
+            err.push_str(
+                " [the command ended, but its output stayed open: another process holds it]",
+            );
+            code = -3;
+        }
         Ran {
             code,
-            out: o.join().unwrap_or_default(),
-            err: e.join().unwrap_or_default(),
+            out: o.lock().unwrap().0.clone(),
+            err,
         }
     }
 

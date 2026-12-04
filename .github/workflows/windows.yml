@@ -71,7 +71,9 @@ jobs:
       - name: tests of the workspace
         if: ${{ !cancelled() }}
         timeout-minutes: 90
-        run: cargo test --workspace --all-features --no-fail-fast --exclude crabitty-pty --exclude crabitty-shell-windows --exclude crabitty-render-wgpu
+        # The test that drives a background session service has a step of
+        # its own below, where its observations are printed.
+        run: cargo test --workspace --all-features --no-fail-fast --exclude crabitty-pty --exclude crabitty-shell-windows --exclude crabitty-render-wgpu -- --skip a_program_drives_sessions_on_windows
       # These tests print what they observed (the Windows build, the terminal
       # backend, the graphics adapter) on lines starting with OBSERVED, and
       # SKIPPED where the session has no desktop or no adapter; --nocapture
