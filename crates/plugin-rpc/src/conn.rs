@@ -483,8 +483,17 @@ mod tests {
             flags: flags::END | flags::HANDLE,
             payload: vec![2; 10],
         };
-        wa.send(&plain).unwrap();
-        wa.send_with_fd(&with, f.as_fd()).unwrap();
+        // From a thread: the first frame is larger than a socket's buffer
+        // on macOS (a few KiB), so the sender waits for the reader.
+        let sender = {
+            let plain = plain.clone();
+            let with = with.clone();
+            std::thread::spawn(move || {
+                wa.send(&plain).unwrap();
+                wa.send_with_fd(&with, f.as_fd()).unwrap();
+                (wa, f)
+            })
+        };
         let r1 = rb.recv().unwrap();
         assert_eq!(r1.frame, plain);
         assert!(r1.handle.is_none());
@@ -495,6 +504,8 @@ mod tests {
             .read_to_string(&mut got)
             .unwrap();
         assert_eq!(got, "secret");
+        let (wa, f) = sender.join().unwrap();
+        drop(f);
         drop(wa);
         drop(_ra);
         assert!(matches!(rb.recv(), Err(ConnError::Closed)));
