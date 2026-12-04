@@ -121,7 +121,13 @@ jobs:
         timeout-minutes: 20
         env:
           SMOKE_SHOTS: ${{ github.workspace }}/out/shots
-        run: cargo test --no-fail-fast -p crabitty-shell-macos --test plugin_windows
+        run: |
+          if ! cargo test --no-fail-fast -p crabitty-shell-macos --test plugin_windows; then
+            # A child that ended by a signal leaves the system's crash
+            # report: the newest one of the test, if there is one.
+            ls -t ~/Library/Logs/DiagnosticReports/plugin_windows* 2>/dev/null | head -n 1 | xargs -I{} head -c 20000 {} || true
+            exit 1
+          fi
       # What Notification Centre answers an unsigned app: the probe runs in
       # a bundle of its own and prints the system's answers; the step fails
       # only when the probe could not ask.

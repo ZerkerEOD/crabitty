@@ -330,6 +330,7 @@ mod mac {
             ("fullscreen", WindowShown::Fullscreen),
             ("normal", WindowShown::Normal),
         ] {
+            say("step", step);
             let answer = place(
                 new_key,
                 id,
@@ -619,7 +620,13 @@ mod mac {
                     text.push('\n');
                 }
             }
-            println!("child: exit {:?}", child.wait().ok().and_then(|s| s.code()));
+            // A child ended by a signal says which.
+            let status = child.wait().ok();
+            println!(
+                "child: exit {:?} signal {:?}",
+                status.and_then(|s| s.code()),
+                status.and_then(|s| std::os::unix::process::ExitStatusExt::signal(&s))
+            );
             let lines: Vec<(String, String)> = text
                 .lines()
                 .filter_map(|l| l.strip_prefix("smoke "))
