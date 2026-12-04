@@ -310,18 +310,20 @@ fn text_in(bytes: &[u8], base: usize) -> Option<Vec<u16>> {
     let len = usize::from(u16::from_ne_bytes([bytes[0], bytes[1]]));
     let at = offset_of!(UNICODE_STRING, Buffer);
     let ptr = usize::from_ne_bytes(bytes[at..at + size_of::<usize>()].try_into().ok()?);
-    if len % 2 != 0 || ptr < base {
+    if !len.is_multiple_of(2) || ptr < base {
         return None;
     }
     let start = ptr - base;
     let end = start.checked_add(len)?;
-    if start < header || end > bytes.len() || start % 2 != 0 {
+    if start < header || end > bytes.len() || !start.is_multiple_of(2) {
         return None;
     }
     Some(
         bytes[start..end]
-            .chunks_exact(2)
-            .map(|c| u16::from_ne_bytes([c[0], c[1]]))
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|c| u16::from_ne_bytes(*c))
             .collect(),
     )
 }
@@ -397,7 +399,7 @@ pub fn current_folder(pid: u32) -> Option<PathBuf> {
     for _ in 0..2 {
         let head = read_unicode_string(&h, at)?;
         let (len, max, ptr) = head;
-        if len == 0 || len % 2 != 0 || len > max || ptr == 0 {
+        if len == 0 || !len.is_multiple_of(2) || len > max || ptr == 0 {
             return None;
         }
         let mut text = vec![0u8; len];
@@ -407,8 +409,10 @@ pub fn current_folder(pid: u32) -> Option<PathBuf> {
             continue;
         }
         let wide: Vec<u16> = text
-            .chunks_exact(2)
-            .map(|c| u16::from_ne_bytes([c[0], c[1]]))
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|c| u16::from_ne_bytes(*c))
             .collect();
         let folder = wintree::folder(&wide)?;
         return Some(PathBuf::from(OsString::from_wide(&folder)));
