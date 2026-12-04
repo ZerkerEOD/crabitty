@@ -83,7 +83,8 @@ rustix = { workspace = true, features = ["std", "time", "param", "fs", "process"
 # `uname` (already in the graph through the pty crate), and this process's
 # uid from `geteuid` (`process`).
 [target.'cfg(target_os = "macos")'.dependencies]
-rustix = { workspace = true, features = ["std", "system", "process"] }
+# `fs`: the window registry's files (window restore), as on Linux.
+rustix = { workspace = true, features = ["std", "system", "process", "fs"] }
 
 [dev-dependencies]
 # The generated test fonts for window and end-to-end tests (spec 13.2).

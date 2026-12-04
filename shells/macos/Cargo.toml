@@ -1,0 +1,66 @@
+[package]
+name = "crabitty-shell-macos"
+description = "The macOS shell: an AppKit application and window with a Metal layer drawn by the shared renderer through wgpu, AppKit keyboard, text input, mouse and pasteboard."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+# The logic modules (key codes, modifiers, mouse, menu, geometry, pasteboard
+# text, the close question) compile and are tested on every system; the
+# AppKit layer (`src/mac`) exists only on macOS.
+[dependencies]
+crabitty-brand = { version = "0.0.0", path = "../../crates/brand" }
+crabitty-core = { version = "0.0.0", path = "../../crates/core" }
+crabitty-config = { version = "0.0.0", path = "../../crates/config" }
+crabitty-ipc = { version = "0.0.0", path = "../../crates/ipc" }
+crabitty-text = { version = "0.0.0", path = "../../crates/text" }
+
+# AppKit through the Objective-C runtime. objc2 0.6.5 and objc2-foundation
+# 0.3.2 (both MIT) are already in the lock file through wgpu's Metal backend.
+# The AppKit classes this shell subclasses are declared in `src/mac/view.rs`
+# with objc2's own macros, so no AppKit binding crate is added.
+[target.'cfg(target_os = "macos")'.dependencies]
+crabitty-render-wgpu = { version = "0.0.0", path = "../../crates/render-wgpu" }
+raw-window-handle.workspace = true
+# The main queue for wakes and timers (Grand Central Dispatch); already in
+# the lock file through objc2-core-foundation. Zlib OR Apache-2.0 OR MIT.
+dispatch2 = { version = "0.3.1", default-features = false, features = ["std"] }
+objc2 = "0.6.5"
+objc2-foundation = { version = "0.3.2", default-features = false, features = [
+  "std",
+  "objc2-core-foundation",
+  "NSArray",
+  "NSAttributedString",
+  "NSDate",
+  "NSGeometry",
+  "NSObjCRuntime",
+  "NSObject",
+  "NSRange",
+  "NSRunLoop",
+  "NSString",
+  "NSThread",
+  "NSURL",
+  "NSValue",
+] }
+
+# The drawing probe (examples/draw_probe.rs): one frame through wgpu into an
+# AppKit window, without the renderer. The end-to-end test of the app
+# (tests/app.rs) runs it with the GUI's own session connector, as the window
+# app executable installs it, and reads the command line's JSON. Workspace
+# crates and crates already in the lock file; test-only.
+[target.'cfg(target_os = "macos")'.dev-dependencies]
+wgpu.workspace = true
+crabitty-gui = { version = "0.0.0", path = "../../crates/gui" }
+serde_json.workspace = true
+
+# AppKit must run on the process's main thread, which the test harness does
+# not give a test: the end-to-end test has a `main` of its own.
+[[test]]
+name = "app"
+harness = false
+
+[lints]
+workspace = true

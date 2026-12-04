@@ -4,7 +4,7 @@ Crabitty can keep your shells running in a per-user **session daemon**. You can 
 reattach later, from the GUI or from a plain terminal, on this machine or on a server you
 reach over SSH. Several clients can show one session at the same time.
 
-Installing from source on Linux: [Installing](install.md).
+Installing from source on Linux: [Installing](install.md). The window app on macOS: [macOS](macos.md).
 
 | Page | What it covers |
 |---|---|

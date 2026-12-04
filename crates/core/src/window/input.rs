@@ -1207,6 +1207,15 @@ impl TerminalWindow {
         }
     }
 
+    /// Text dropped on the window (files dragged in are their quoted
+    /// paths): pasted into the focused pane as the clipboard is, bracketed
+    /// when the program asked for that.
+    pub fn drop_text(&mut self, host: &mut dyn Host, text: &str) {
+        let id = self.focused_pane();
+        self.paste(host, id, text);
+        host.request_redraw();
+    }
+
     pub(super) fn answer_read(
         &mut self,
         id: PaneId,
