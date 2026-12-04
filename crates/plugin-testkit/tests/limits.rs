@@ -214,6 +214,20 @@ fn three_failures_in_five_minutes_suspend() {
 fn a_failing_action_is_a_banner_not_a_crash() {
     let mut kit = probe(|_| {});
     kit.run_action("fail", None);
-    assert!(problem(&mut kit).contains("the action failed on purpose"));
+    // It says which action did not run and why; the plugin did not stop.
+    let refused = kit.wait_request("a refused banner", |r| match r {
+        PluginRequest::Refused { message, .. } => Some(message.clone()),
+        _ => None,
+    });
+    assert!(refused.starts_with("fail did not run: "), "{refused}");
+    assert!(
+        refused.contains("the action failed on purpose"),
+        "{refused}"
+    );
+    assert!(
+        !kit.requests()
+            .iter()
+            .any(|r| matches!(r, PluginRequest::Problem { .. }))
+    );
     assert_eq!(kit.state(), Some(PluginState::Active));
 }

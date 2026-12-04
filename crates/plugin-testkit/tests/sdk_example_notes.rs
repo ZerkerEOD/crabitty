@@ -70,7 +70,7 @@ fn notes_example_uses_several_capabilities() {
     assert!(
         kit.requests().iter().any(|r| matches!(
             r,
-            PluginRequest::Problem { message, .. } if message.contains("at most 2 notes")
+            PluginRequest::Refused { message, .. } if message.contains("at most 2 notes")
         )),
         "{:#?}",
         kit.requests()
@@ -112,7 +112,7 @@ fn without_consent_the_status_is_denied_and_reported() {
     // unsigned plugin: without consent the first host call is denied and
     // the action's error names it in the SDK's text.
     kit.wait_request("problem", |r| match r {
-        PluginRequest::Problem { message, .. } if message.contains("denied: ui.status") => Some(()),
+        PluginRequest::Refused { message, .. } if message.contains("denied: ui.status") => Some(()),
         _ => None,
     });
 }

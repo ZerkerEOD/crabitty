@@ -503,7 +503,11 @@ fn uri_links_reach_on_uri_and_an_error_is_a_banner() {
         "plugtest://fail".into(),
     ));
     kit.wait_request("the banner", |r| match r {
-        PluginRequest::Problem { .. } => Some(()),
+        PluginRequest::Refused { message, .. }
+            if message.starts_with("The link did not open: ") =>
+        {
+            Some(())
+        }
         _ => None,
     });
 }
@@ -543,11 +547,10 @@ fn uri_links_activate_and_a_missing_export_is_harmless() {
         "other://h/x".into(),
     ));
     kit.wait_idle();
-    assert!(
-        !kit.take_requests()
-            .iter()
-            .any(|r| matches!(r, PluginRequest::Problem { .. }))
-    );
+    assert!(!kit.take_requests().iter().any(|r| matches!(
+        r,
+        PluginRequest::Problem { .. } | PluginRequest::Refused { .. }
+    )));
 }
 
 /// A compile on a cache miss that takes longer than 300 ms shows

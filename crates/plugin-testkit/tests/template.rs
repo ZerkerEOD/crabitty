@@ -79,7 +79,7 @@ fn without_consent_the_notification_is_denied() {
     // SDK's error text, `denied: <capability>`).
     assert!(kit.requests().iter().any(|r| matches!(
         r,
-        PluginRequest::Problem { message, .. } if message.contains("denied: ui.notify")
+        PluginRequest::Refused { message, .. } if message.contains("denied: ui.notify")
     )));
     // Bundled: granted by the declaration.
     let mut kit = Testkit::load(fixtures_dir().join("hello.wasm"))

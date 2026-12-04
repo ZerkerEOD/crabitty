@@ -606,7 +606,8 @@ impl DaemonPlugins {
                         reply,
                     });
                 }
-                PluginRequest::Problem { plugin, message } => {
+                PluginRequest::Problem { plugin, message }
+                | PluginRequest::Refused { plugin, message } => {
                     clients.log(&format!(
                         "plugin {}: {}",
                         clip(&plugin, 255),

@@ -1376,6 +1376,15 @@ pub enum PluginRequest {
         /// What happened, plain text.
         message: String,
     },
+    /// A running plugin did not carry out a request (an action it refused
+    /// or that failed, an action it does not have, a wrong argument): show
+    /// the sentence after the plugin's name. The plugin did not stop.
+    Refused {
+        /// Plugin.
+        plugin: String,
+        /// What was not done and why, plain text, as whole sentences.
+        message: String,
+    },
 }
 
 /// The action of the palette entry that opens a plugin's view:
