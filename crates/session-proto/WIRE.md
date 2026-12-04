@@ -281,12 +281,26 @@ keep running and keep their ids, the old session's clients see the tab go,
 and the old session ends when it was its last tab. With `free_name`, a
 taken name is replaced by the next free one (`name-2`, `name-3`, …).
 
+**A restored window as a session** (feature `PRELUDE`, bit 22). The kind
+0xB9 needs the bit; a peer without it is sent none and may send none, and
+a peer from another account is never granted it. `NewSessionLayout2` is
+`NewSessionLayout` with one more list: `preludes[i]` is what the pane of
+`launches[i]` shows above its first prompt (a restored window's kept text
+and its lines about a program not started again or a folder that is
+gone), parsed before the pane's program writes, so every client that
+attaches sees the same rows. The daemon writes only text, carriage
+returns, line feeds and colour sequences (`ESC [` digits, `;` and `:`,
+then `m`) of it, never another control character or sequence. The
+preludes hold at most 786 432 bytes together; a window cuts each pane's
+oldest rows to fit. An older daemon without the bit is sent
+`NewSessionLayout` as before, without the preludes.
+
 **Phase 6 kinds** (`docs/specs/supporter-services.md` 6.4; additive, each
 behind its feature bit of section 10; no version-1 struct changes). Keys
 are 65-byte SEC1 points, signatures 64 bytes `r ‖ s` and tickets 106 bytes
 (supporter-services 8.4), each refused at any other length; names ≤ 64,
 URLs ≤ 2048, addresses and endpoints ≤ 255. Free control kinds, never to be
-reused by accident: 0xB8 to 0xBF, 0xC2 to 0xCF,
+reused by accident: 0xBA to 0xBF, 0xC2 to 0xCF,
 0xD6 to 0xDF, 0xFA to 0xFF.
 The kinds 0x8D to 0x8F, 0xA7 to 0xAA and 0xB0 to 0xB1 were added at the J2
 integration pass (pairing through the local daemon, the sync commands and
@@ -392,6 +406,7 @@ of a session who is attached to it and needs `ROSTER` (bit 25). 0xD6 to
 | 0xB6 | `NotifyEpochAck` | C | `epoch: u32` (Phase 7; sent only when `EPOCH_ACK` was granted) (`DEVICES`) |
 | 0xB7 | `BreakTab` | C | `tab: TabId`, `name: Option<String>` (≤ 64), `free_name: bool` (`CLIENT_ENV`) |
 | 0xB8 | `PanePaste` | P | `call: u32`, `pane: PaneId`, `text: String` (1 to 1 048 576 bytes) (`PASTE`) |
+| 0xB9 | `NewSessionLayout2` | L | `layout: LayoutDoc`, `name: Option<String>` (≤ 64), `free_name: bool`, `launches: Vec<Launch>` (≤ 1040; one per `layout.panes`), `preludes: Vec<Vec<u8>>` (≤ 1040; one per launch; ≤ 786 432 bytes together) (`PRELUDE`) |
 | 0xC0 | `RotateOwnKey` | C | `finish: bool` (`DEVICES`) |
 | 0xC1 | `OwnKeyRotation` | C | `current_key_id: [u8; 16]`, `next_key_id: Option<[u8; 16]>`, `results: Vec<OwnKeyResult>` (≤ 256; `OwnKeyResult` = `daemon_key_id: [u8; 16]`, `name: String` (≤ 255), `outcome: OwnKeyOutcome`), `finished: bool` (`DEVICES`) |
 | 0xD0 | `WhereAmI` | C | — (the daemon reads the asking process from the local connection, never from the message) (`PROMOTE`) |
@@ -534,6 +549,7 @@ daemon enforces it from `PeerInfo`, the codec is direction-blind):
 | `NewSessionLayout` | a client that may write (as `NewSession`); never a peer from another account, which is not granted the bit, and never a control connection | `SessionBuilt`, or `Error` with `Forbidden`, `Invalid` (the document, a launch count other than the document's pane count, a name), `Exists` (the name is taken and `free_name` is not set, or no free name was found), `Limit` or `Failed` |
 | `SessionBuilt` | daemon, to the connection that asked, once | — |
 | `BreakTab` | a client attached to the session as a read-write client that may write; never a peer from another account and never a control connection | `SessionBuilt`, or `Error` with `Forbidden`, `Invalid` (not attached, a name), `NotFound` (no such tab in its session), `Exists`, `Limit` or `Unsupported` (a session that mirrors tmux) |
+| `NewSessionLayout2` | as `NewSessionLayout` (feature `PRELUDE`, never granted to a peer from another account) | as `NewSessionLayout`; `Invalid` also for a prelude count other than the launch count |
 | `PanePaste` | as `PaneInput`: a control attachment holding `write` (feature `PASTE`); one write of the same rate, one access-log record with the paste's size before the bytes, then one write to the pane | `PaneSent` (`written`: the bytes handed to the program) or `CallError` |
 
 "Admin" is a local or SSH peer or an admin device (supporter-services 4.3);
@@ -936,7 +952,7 @@ formatting characters before it shows one:
 `resume_token`, `recovery_code`, `short_code`, `SecretSet.value`,
 `PaneSend.bytes`, `PaneCaptured.rows`, `PaneRows.rows`, `PaneRows.tail`,
 `PaneRun.command`, `PaneRan.output`, `PanePeeked.container`, `PaneInput.items`, `PanePaste.text`,
-`PaneCaptured2.part`, `ScreenFrame.part`, or a `url`
+`NewSessionLayout2.preludes`, `PaneCaptured2.part`, `ScreenFrame.part`, or a `url`
 field holding userinfo (`crabitty_session_proto::redact`); the wire is not
 affected.
 
@@ -1122,11 +1138,12 @@ rows ≤ `history_rows` (2000); over either the page is refused.
 | 19 | `AUTOMATION` (programs that drive sessions: allows the kinds 0x63 to 0x6E and 0x99 to 0x9D; granted to peers from other accounts too, whose kind lists leave out what manages) |
 | 20 | `CLIENT_ENV` (a window as a session: allows `ClientEnv`, `NewSessionLayout`, `SessionBuilt` and `BreakTab`; never granted to a peer from another account) |
 | 21 | `PASTE` (one large paste: allows `PanePaste`; granted to peers from other accounts too, whose control attachment decides whether they may write) |
+| 22 | `PRELUDE` (a restored window as a session with what each pane shows first: allows `NewSessionLayout2`; never granted to a peer from another account) |
 | 24 | `SHARING` (sharing with other accounts: allows `SharingStatusRequest` and `SharingStatus`; never granted to a peer from another account) |
 | 25 | `ROSTER` (who is attached: allows `Roster`; granted to peers from other accounts too) |
 
 `features::ALL_V1` stays bits 0 to 9. This build offers bits 0 to 14,
-bits 16 to 21 on every platform, bit 15 on Linux only, where the
+bits 16 to 22 on every platform, bit 15 on Linux only, where the
 hand-over endpoint exists, and bits 24 and 25 on Linux only, where the
 shared socket exists (`features::OFFERED`). Bit 14 allows `NotifyEpochAck`. Bit 13 adds no kind: a connection granted it may send
 `ChannelOpen` (lane 4) with no attachment, and the daemon gives it a

@@ -295,9 +295,9 @@ impl Decoder {
         };
         if lane == Lane::Control {
             match kinds::CONTROL.iter().find(|e| e.0 == kind).map(|e| e.1) {
-                // `NewSessionLayout` holds its document first, as
-                // `LayoutUpdate` does.
-                Some("LayoutUpdate" | "NewSessionLayout") => {
+                // `NewSessionLayout` and `NewSessionLayout2` hold their
+                // document first, as `LayoutUpdate` does.
+                Some("LayoutUpdate" | "NewSessionLayout" | "NewSessionLayout2") => {
                     scan::layout_doc(&body[prefix..], l.layout_depth)?;
                 }
                 Some("Attached") => scan::attached(&body[prefix..], l.layout_depth)?,

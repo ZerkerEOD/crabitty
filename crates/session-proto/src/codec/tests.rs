@@ -605,9 +605,9 @@ fn oversize_strings_and_lists() {
 fn unknown_kind_lane_flags_and_fragment_mixups_close() {
     for bytes in [
         frame(Lane::Control, 0x00, 0, &[]),
-        // 0x7F is `RotateDeviceKey` since Phase 6, 0xB8 `PanePaste`; 0xB9
-        // and 0xFF stay free.
-        frame(Lane::Control, 0xB9, 0, &[]),
+        // 0x7F is `RotateDeviceKey` since Phase 6, 0xB8 `PanePaste`, 0xB9
+        // `NewSessionLayout2`; 0xBA and 0xFF stay free.
+        frame(Lane::Control, 0xBA, 0, &[]),
         frame(Lane::Control, 0xFF, 0, &[]),
         frame(Lane::Input, 0x02, 0, &[]),
         frame(Lane::Plugin, 0x06, 0, &[]),
