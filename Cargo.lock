@@ -1314,6 +1314,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "crabitty-shell-macos"
+version = "0.0.0"
+dependencies = [
+ "crabitty-brand",
+ "crabitty-config",
+ "crabitty-core",
+ "crabitty-ipc",
+ "crabitty-render-wgpu",
+ "crabitty-text",
+ "objc2",
+ "objc2-foundation",
+ "raw-window-handle",
+ "wgpu",
+]
+
+[[package]]
 name = "crabitty-shell-windows"
 version = "0.0.0"
 dependencies = [
