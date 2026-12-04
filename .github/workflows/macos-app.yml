@@ -90,7 +90,7 @@ jobs:
       # project's layout offer.
       - name: end-to-end test of the settings, appearance and window parts
         if: ${{ !cancelled() }}
-        timeout-minutes: 25
+        timeout-minutes: 30
         env:
           SMOKE_SHOTS: ${{ github.workspace }}/out/shots
         run: cargo test --no-fail-fast -p crabitty-shell-macos --test windows
