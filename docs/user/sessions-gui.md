@@ -364,15 +364,19 @@ session:
   (`restore.persist_scrollback`) stays an ordinary window, so that its text is not lost. A
   window restored as a session does not show the lines an ordinary restored window shows above
   its prompt, such as that a command was not started again or that a folder is gone. A window
-  that was a session the last time attaches to that session again while it still runs.
-- **Project layouts.** The bar that offers a project's layout file does not appear in a session
-  window (see [layout files](layouts.md)).
+  that was a session the last time attaches to that session again while it still runs, and only
+  to that very session: if another session has taken its name since (after the background
+  session service was restarted, for example), the window comes back as a new session and the
+  other session is left alone.
+- **Project layouts.** The bar that offers a project's layout file appears in such a window as
+  it does in an ordinary window (see [layout files](layouts.md)), but not in a session you asked
+  for.
 - **Its programs' environment.** The panes get the window's whole environment, as an ordinary
   window's shells do (see [the session daemon](daemon.md#how-it-is-started)).
 - **When the service is not there.** If the session cannot be made (the service does not start,
   refuses, or is older than this window), the window becomes an ordinary window with its shell
-  running, and a notice says why and that this window is not kept by the background session
-  service. A session you asked for by name instead shows why it is not connected, and stays a
+  running, and a notice says why in plain words (for example that the service could not be
+  started, or that a folder it uses is not safe) and that closing the window ends its programs. A session you asked for by name instead shows why it is not connected, and stays a
   session window.
 - **When its last shell exits**, the window does what `shell.on_exit` says, as an ordinary
   window does: it closes, or holds and closes on a key.
@@ -395,7 +399,8 @@ session:
   whether something runs, `sessions.on_close` decides as for any session window. With
   `on_close = "ask"` and `tabs.confirm_close = "always"` the question still comes.
 - **Moving a tab out.** "Move Tab to New Window" in any session window makes the tab a session of
-  its own, with its programs still running, and opens a window on it. A tab cannot move from one
+  its own, with its programs still running, and opens a window on it. The new session is named
+  as a new window's is (`session-2`, the first free number). A tab cannot move from one
   session window into another.
 
 **After an upgrade.** Windows that were open before you upgraded stay ordinary windows until you
