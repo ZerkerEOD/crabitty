@@ -3,10 +3,11 @@
 //! root. Standard output carries JSON-RPC lines only, the process opens no
 //! listening socket, and it ends with 0 when standard input closes.
 //!
-//! Linux only (it reads `/proc`). Needs the launcher binary beside the
-//! session executable (`cargo build --workspace --bins` builds it); without
-//! it the test says `skipping:` and returns.
-#![cfg(target_os = "linux")]
+//! Linux and macOS: the listening sockets of the process are read from
+//! `/proc` on Linux and from `lsof` on macOS. Needs the launcher binary
+//! beside the session executable (`cargo build --workspace --bins` builds
+//! it); without it the test says `skipping:` and returns.
+#![cfg(any(target_os = "linux", target_os = "macos"))]
 
 #[macro_use]
 mod support;
@@ -20,7 +21,47 @@ use support::Root;
 
 const META: &str = r#"{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{},"io.modelcontextprotocol/clientInfo":{"name":"e2e","version":"1"}}"#;
 
+/// The sockets of `pid` that listen (unix, TCP, both families), as
+/// `lsof` lists them: a Unix socket with a name of its own (a connected
+/// one is named by its peer, `->0x…`), a TCP socket in state `LISTEN`.
+/// UDP is listed as well: an MCP server over standard streams opens none.
+#[cfg(target_os = "macos")]
+fn listening(pid: u32) -> Vec<String> {
+    let lsof = |args: &[&str]| -> String {
+        let out = std::process::Command::new("/usr/sbin/lsof")
+            .args(["-nP", "-a", "-p", &pid.to_string()])
+            .args(args)
+            .args(["-F", "n"])
+            .output()
+            .expect("lsof");
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    };
+    let mut out = Vec::new();
+    // `-F n`: one `p` line for the process, then an `f` and an `n` line
+    // per descriptor.
+    for l in lsof(&["-U"]).lines() {
+        if let Some(name) = l.strip_prefix('n')
+            && !name.starts_with("->")
+            && !name.is_empty()
+        {
+            out.push(format!("unix {name}"));
+        }
+    }
+    for l in lsof(&["-iTCP", "-sTCP:LISTEN"]).lines() {
+        if let Some(name) = l.strip_prefix('n') {
+            out.push(format!("tcp {name}"));
+        }
+    }
+    for l in lsof(&["-iUDP"]).lines() {
+        if let Some(name) = l.strip_prefix('n') {
+            out.push(format!("udp {name}"));
+        }
+    }
+    out
+}
+
 /// The socket inodes of `pid` that listen (unix, TCP, both families).
+#[cfg(target_os = "linux")]
 fn listening(pid: u32) -> Vec<String> {
     let mut inodes = Vec::new();
     for e in std::fs::read_dir(format!("/proc/{pid}/fd")).unwrap() {

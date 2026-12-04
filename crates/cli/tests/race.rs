@@ -5,7 +5,7 @@
 //! (`crabitty_launch::bind_instance_at` is what the GTK host runs before
 //! the toolkit starts.)
 
-#![cfg(target_os = "linux")]
+#![cfg(any(target_os = "linux", target_os = "macos"))]
 
 use std::os::unix::fs::DirBuilderExt as _;
 use std::process::ExitCode;

@@ -11,8 +11,9 @@
 //! session in the daemon with `new -d`, which is all the commands can
 //! see of one.
 //!
-//! Linux only: windows hand their programs over there only, and the
-//! parents of a process are read from `/proc`. Every process gets the
+//! Linux only: windows hand their programs over there only (on macOS a
+//! window cannot be turned into a session, so this feature does not exist
+//! there), and the parents of a process are read from `/proc`. Every process gets the
 //! private root's environment (home, the five XDG directories, the
 //! daemon's socket) and nothing else; the instance's socket lies in the
 //! root's runtime directory.

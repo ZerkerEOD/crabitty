@@ -5,7 +5,7 @@
 //! would leave a mark, with a cleared environment in which the home folder
 //! and every XDG folder is private and standard input is no terminal.
 
-#![cfg(target_os = "linux")]
+#![cfg(any(target_os = "linux", target_os = "macos"))]
 
 use std::os::unix::fs::{DirBuilderExt as _, PermissionsExt as _};
 use std::path::{Path, PathBuf};
