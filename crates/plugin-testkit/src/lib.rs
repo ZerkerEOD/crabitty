@@ -534,7 +534,7 @@ impl Builder {
         }
         let own_root = self.root.is_none();
         let root = self.root.clone().unwrap_or_else(|| {
-            std::env::temp_dir().join(format!(
+            canonical_temp_dir().join(format!(
                 "plugin-testkit-{}-{}",
                 std::process::id(),
                 NEXT.fetch_add(1, Ordering::Relaxed)
@@ -569,6 +569,8 @@ impl Builder {
                 .ok_or("the manifest has no component entry")?,
             crabitty_plugin_api::PluginKind::Service => if cfg!(windows) {
                 manifest.entry.windows.clone()
+            } else if cfg!(target_os = "macos") {
+                manifest.entry.macos.clone()
             } else {
                 manifest.entry.linux.clone()
             }
@@ -1000,4 +1002,18 @@ impl Drop for Testkit {
             let _ = std::fs::remove_dir_all(&self.root);
         }
     }
+}
+
+/// The temporary folder as the system resolves it (the broker and the
+/// sandbox compare resolved paths). macOS: `/tmp` (really `/private/tmp`),
+/// not the per-user `TMPDIR` under `/var/folders`, whose length leaves no
+/// room under macOS's 103-byte socket path limit for the sockets the
+/// fixtures make (the askpass endpoint among them).
+fn canonical_temp_dir() -> std::path::PathBuf {
+    let t = if cfg!(target_os = "macos") {
+        std::path::PathBuf::from("/tmp")
+    } else {
+        std::env::temp_dir()
+    };
+    std::fs::canonicalize(&t).unwrap_or(t)
 }

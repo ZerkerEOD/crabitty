@@ -1,5 +1,6 @@
-//! The audit-log service end to end on Linux: the real supervisor starts
-//! the real `sandbox-exec` launcher (Landlock and seccomp), which executes
+//! The audit-log service end to end on Linux and macOS: the real
+//! supervisor starts the real `sandbox-exec` launcher (Landlock and seccomp
+//! on Linux, the system sandbox on macOS), which executes
 //! the `audit-log` binary; the test plays the host's part the service-host
 //! wiring will take over: it delivers command events over the RPC
 //! (`guest.on-events`) and answers the plugin's host calls (`secrets`,
@@ -12,7 +13,7 @@
 //! user's home, keychain or session bus. Needs the workspace binaries
 //! (`just test` builds them first).
 
-#![cfg(target_os = "linux")]
+#![cfg(any(target_os = "linux", target_os = "macos"))]
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -438,6 +439,7 @@ fn service_logs_commands_over_rpc_and_the_log_verifies() {
     );
 }
 
+/// Linux: the peak resident size (`VmHWM`); `None` elsewhere.
 fn vm_hwm_kib(pid: u32) -> Option<u64> {
     let s = std::fs::read_to_string(format!("/proc/{pid}/status")).ok()?;
     let l = s.lines().find(|l| l.starts_with("VmHWM:"))?;

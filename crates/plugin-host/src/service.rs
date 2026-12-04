@@ -20,8 +20,16 @@
 //! it again on the next use otherwise.
 //!
 //! No orphans: Linux, `PR_SET_PDEATHSIG` in the launcher (and the plugin
-//! cannot create processes); Windows, a job object with kill-on-close
-//! whose only handle the GUI holds.
+//! cannot create processes); macOS, a watcher process the launcher forks
+//! before the box closes, which kills the plugin when this process ends
+//! (the sandbox keeps the plugin from creating processes or signalling
+//! the watcher); Windows, a job object with kill-on-close whose only
+//! handle the GUI holds.
+//!
+//! Memory: Linux's launcher sets `RLIMIT_DATA`; Windows's job object has a
+//! process memory limit; macOS enforces neither for mapped memory, so on
+//! macOS a fourth thread reads the plugin's footprint every
+//! [`MEMORY_CHECK`] and stops a plugin over its limit.
 
 use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
@@ -64,6 +72,9 @@ pub const LOG_LINES: usize = 1000;
 pub const LOG_LINE: usize = 4096;
 /// Default deadline of a host-to-plugin call.
 pub const CALL_TIMEOUT: Duration = Duration::from_secs(10);
+/// How often the supervisor reads a plugin's memory footprint on macOS,
+/// where no limit of the kernel holds a process to [`SERVICE_MEMORY`].
+pub const MEMORY_CHECK: Duration = Duration::from_millis(250);
 
 /// What the OS sandbox can do on this machine (probed once, after the
 /// first frame, cached for the session).
@@ -81,13 +92,19 @@ pub enum SandboxSupport {
         /// LPAC usable.
         lpac: bool,
     },
+    /// macOS: the system sandbox (`sandbox_init` with a profile).
+    Macos {
+        /// The launcher could apply a profile.
+        seatbelt: bool,
+    },
     /// Not probed yet, or an unsupported platform.
     Unknown,
 }
 
 impl SandboxSupport {
     /// Whether an untrusted service plugin may run (spec 8.4): Linux needs
-    /// Landlock ABI ≥ 1 and seccomp; Windows needs AppContainer.
+    /// Landlock ABI ≥ 1 and seccomp; Windows needs AppContainer; macOS its
+    /// sandbox (which every plugin needs there, see the launcher).
     pub fn allows_untrusted(&self) -> bool {
         match self {
             Self::Linux {
@@ -95,6 +112,7 @@ impl SandboxSupport {
                 seccomp,
             } => *landlock_abi >= 1 && *seccomp,
             Self::Windows { .. } => true,
+            Self::Macos { seatbelt } => *seatbelt,
             Self::Unknown => false,
         }
     }
@@ -119,7 +137,13 @@ impl SandboxSupport {
         {
             Self::Windows { lpac: false }
         }
-        #[cfg(not(any(target_os = "linux", windows)))]
+        // Every macOS this runs on (13 and newer) has the sandbox; the
+        // launcher applies it or refuses to run the plugin.
+        #[cfg(target_os = "macos")]
+        {
+            Self::Macos { seatbelt: true }
+        }
+        #[cfg(not(any(target_os = "linux", windows, target_os = "macos")))]
         {
             Self::Unknown
         }
@@ -176,7 +200,21 @@ impl SandboxSupport {
                 _ => Self::probe(),
             }
         }
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(target_os = "macos")]
+        {
+            let out = std::process::Command::new(launcher)
+                .args(["sandbox-exec", "--probe"])
+                .env_clear()
+                .stdin(std::process::Stdio::null())
+                .output();
+            match out {
+                Ok(o) => Self::Macos {
+                    seatbelt: String::from_utf8_lossy(&o.stdout).trim() == "seatbelt=1",
+                },
+                Err(_) => Self::probe(),
+            }
+        }
+        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
         {
             let _ = launcher;
             Self::probe()
@@ -730,6 +768,17 @@ pub fn launch_with(
         Ok(sdk) => {
             let _ = shared_tx.send(Some(shared.clone()));
             threads.push(supervisor);
+            #[cfg(target_os = "macos")]
+            {
+                let s = shared.clone();
+                let limit = plan.memory;
+                if let Ok(t) = std::thread::Builder::new()
+                    .name("service memory".into())
+                    .spawn(move || watch_memory(&s, limit))
+                {
+                    threads.push(t);
+                }
+            }
             shared
                 .ctx
                 .log
@@ -771,18 +820,118 @@ pub fn launch_with(
 pub const SANDBOX_EXIT: u8 = 78;
 
 fn platform_spawn(plan: &LaunchPlan) -> Result<Spawned, ServiceError> {
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     {
-        crate::service_linux::spawn(plan)
+        crate::service_unix::spawn(plan)
     }
     #[cfg(windows)]
     {
         crate::service_windows::spawn(plan)
     }
-    #[cfg(not(any(target_os = "linux", windows)))]
+    #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
     {
         let _ = plan;
         Err(ServiceError::NotImplemented)
+    }
+}
+
+/// Reads of a plugin's footprint that may fail in a row before the
+/// plugin is stopped ([`MEMORY_CHECK`] apart: two seconds).
+pub const MEMORY_READ_FAILURES: u32 = 8;
+
+/// What the memory watch does after one read of the footprint.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum MemoryStep {
+    /// Read again later.
+    Go,
+    /// Read again later; this failure is the first of a run: log it once.
+    FirstFailure(String),
+    /// Stop the plugin with this failure.
+    Stop(String),
+    /// The process is gone: nothing more to watch.
+    Gone,
+}
+
+/// The memory watch's decision (pure, so it is tested on every system):
+/// `read` is one footprint read (`Ok(None)`: no such process), `failures`
+/// counts failed reads in a row and is updated here. Fails closed: a
+/// footprint that cannot be read [`MEMORY_READ_FAILURES`] times in a row
+/// stops the plugin, so no plugin runs without its limit unnoticed.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub(crate) fn memory_step(
+    read: Result<Option<u64>, String>,
+    limit: u64,
+    failures: &mut u32,
+) -> MemoryStep {
+    match read {
+        Ok(None) => MemoryStep::Gone,
+        Ok(Some(used)) => {
+            *failures = 0;
+            if used > limit {
+                MemoryStep::Stop(format!(
+                    "used {} MiB of memory, more than its limit of {} MiB",
+                    used >> 20,
+                    limit >> 20
+                ))
+            } else {
+                MemoryStep::Go
+            }
+        }
+        Err(e) => {
+            *failures += 1;
+            if *failures >= MEMORY_READ_FAILURES {
+                MemoryStep::Stop(format!(
+                    "its memory use could not be read for {} s, so its memory limit could not be kept ({e})",
+                    (MEMORY_CHECK * MEMORY_READ_FAILURES).as_secs()
+                ))
+            } else if *failures == 1 {
+                MemoryStep::FirstFailure(e)
+            } else {
+                MemoryStep::Go
+            }
+        }
+    }
+}
+
+/// macOS: stops a plugin whose memory footprint is over `limit` (the
+/// kernel enforces no data limit there), or whose footprint cannot be
+/// read for two seconds. Reads it every [`MEMORY_CHECK`] until the plugin
+/// ends or is stopped.
+#[cfg(target_os = "macos")]
+fn watch_memory(shared: &Arc<Shared>, limit: u64) {
+    let pid = shared.child.lock().map_or(0, |c| c.id());
+    let mut failures = 0;
+    let mut logged = false;
+    loop {
+        {
+            let Ok(st) = shared.state.lock() else { return };
+            let Ok((st, _)) = shared
+                .cond
+                .wait_timeout_while(st, MEMORY_CHECK, |s| s.alive && !s.stopping)
+            else {
+                return;
+            };
+            if !st.alive || st.stopping {
+                return;
+            }
+        }
+        let read = crabitty_pty::process::memory_footprint(pid).map_err(|e| e.to_string());
+        match memory_step(read, limit, &mut failures) {
+            MemoryStep::Go => {}
+            MemoryStep::FirstFailure(e) => {
+                if !logged {
+                    logged = true;
+                    shared.ctx.log.push(&format!(
+                        "supervisor: the plugin's memory use could not be read ({e}); trying again"
+                    ));
+                }
+            }
+            MemoryStep::Stop(why) => {
+                shared.fail(Failure::Service(why));
+                return;
+            }
+            MemoryStep::Gone => return,
+        }
     }
 }
 
@@ -1409,6 +1558,47 @@ mod tests {
             }
             .allows_untrusted()
         );
+    }
+
+    /// The memory watch fails closed: reads that keep failing stop the
+    /// plugin after [`MEMORY_READ_FAILURES`]; one good read resets the
+    /// count; the first failure of a run is logged once; over the limit
+    /// stops at once; a vanished process ends the watch.
+    #[test]
+    fn the_memory_watch_fails_closed() {
+        let limit = 256 << 20;
+        let mut n = 0;
+        assert_eq!(
+            memory_step(Ok(Some(1 << 20)), limit, &mut n),
+            MemoryStep::Go
+        );
+        assert!(matches!(
+            memory_step(Ok(Some(300 << 20)), limit, &mut n),
+            MemoryStep::Stop(m) if m.contains("300 MiB")
+        ));
+        assert_eq!(memory_step(Ok(None), limit, &mut n), MemoryStep::Gone);
+        let err = || Err::<Option<u64>, String>("refused".into());
+        assert_eq!(
+            memory_step(err(), limit, &mut n),
+            MemoryStep::FirstFailure("refused".into())
+        );
+        for _ in 2..MEMORY_READ_FAILURES {
+            assert_eq!(memory_step(err(), limit, &mut n), MemoryStep::Go);
+        }
+        // A good read in between starts the count again.
+        assert_eq!(memory_step(Ok(Some(1)), limit, &mut n), MemoryStep::Go);
+        assert_eq!(n, 0);
+        for i in 1..=MEMORY_READ_FAILURES {
+            let step = memory_step(err(), limit, &mut n);
+            if i < MEMORY_READ_FAILURES {
+                assert!(!matches!(step, MemoryStep::Stop(_)), "{i}");
+            } else {
+                assert!(
+                    matches!(&step, MemoryStep::Stop(m) if m.contains("could not be read for 2 s")),
+                    "{step:?}"
+                );
+            }
+        }
     }
 
     #[test]

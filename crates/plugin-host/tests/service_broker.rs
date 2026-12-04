@@ -26,7 +26,7 @@ struct Fx {
 impl Fx {
     fn new(tag: &str) -> Self {
         static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
-        let root = std::env::temp_dir().join(format!(
+        let root = canonical_temp_dir().join(format!(
             "svc-broker-{}-{}-{tag}",
             std::process::id(),
             N.fetch_add(1, Ordering::Relaxed)
@@ -510,4 +510,18 @@ fn the_capability_log_writes_json_lines() {
         allowed: true,
         time_ms: 0,
     };
+}
+
+/// The temporary folder as the system resolves it (the broker and the
+/// sandbox compare resolved paths). macOS: `/tmp` (really `/private/tmp`),
+/// not the per-user `TMPDIR` under `/var/folders`, whose length leaves no
+/// room under macOS's 103-byte socket path limit for the sockets the
+/// fixtures make (the askpass endpoint among them).
+fn canonical_temp_dir() -> std::path::PathBuf {
+    let t = if cfg!(target_os = "macos") {
+        std::path::PathBuf::from("/tmp")
+    } else {
+        std::env::temp_dir()
+    };
+    std::fs::canonicalize(&t).unwrap_or(t)
 }

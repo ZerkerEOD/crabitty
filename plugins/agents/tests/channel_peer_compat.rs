@@ -14,7 +14,7 @@
 //! `just test` builds them with every feature): without them the test
 //! skips with a message.
 
-#![cfg(target_os = "linux")]
+#![cfg(any(target_os = "linux", target_os = "macos"))]
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -45,6 +45,7 @@ capabilities = []
 [entry]
 linux = "bin/svc"
 windows = "bin/svc.exe"
+macos = "bin/svc"
 
 [[channel]]
 name = "agents"

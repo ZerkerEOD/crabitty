@@ -2,7 +2,8 @@
 //! (`docs/specs/plugins.md` 8.6, 12.1, 12.3): the test kit's
 //! `load_service` installs the workspace's `ssh-manager` binary with the
 //! shipped manifest at trust level Bundled, the host activates it in its
-//! band through the real `sandbox-exec` launcher (Landlock and seccomp),
+//! band through the real `sandbox-exec` launcher (Landlock and seccomp on
+//! Linux, the system sandbox on macOS),
 //! and every call goes through the host: UI, profiles, palette and settings
 //! through the component host's implementations, `fs` and `process`
 //! through the broker running the system's OpenSSH. No stand-in answers any
@@ -17,7 +18,7 @@
 //!
 //! Needs the workspace binaries (`just test` builds them first).
 
-#![cfg(target_os = "linux")]
+#![cfg(any(target_os = "linux", target_os = "macos"))]
 
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -36,7 +37,7 @@ struct Fixture {
 
 impl Fixture {
     fn new(tag: &str) -> Self {
-        let root = std::env::temp_dir().join(format!("sshm-host-{}-{tag}", std::process::id()));
+        let root = canonical_temp_dir().join(format!("sshm-host-{}-{tag}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         for d in ["home/.ssh/config.d", "sshd", "kit"] {
             std::fs::create_dir_all(root.join(d)).unwrap();
@@ -141,16 +142,17 @@ fn bundled_ssh_manager_lists_edits_and_asks_ssh_through_the_host() {
     let mut kit = f.start();
 
     // Sandboxed by the real launcher.
+    let report = if cfg!(target_os = "macos") {
+        "sandbox-exec: seatbelt applied"
+    } else {
+        "sandbox-exec: landlock"
+    };
     kit.wait_for("the launcher's report", |k| {
-        k.log().iter().any(|l| l.contains("sandbox-exec: landlock"))
+        k.log().iter().any(|l| l.contains(report))
     });
-    let line = kit
-        .log()
-        .into_iter()
-        .find(|l| l.contains("sandbox-exec: landlock"))
-        .unwrap();
+    let line = kit.log().into_iter().find(|l| l.contains(report)).unwrap();
     assert!(
-        line.contains("enforced") && !line.contains("not enforced"),
+        cfg!(target_os = "macos") || (line.contains("enforced") && !line.contains("not enforced")),
         "{line}"
     );
 
@@ -638,4 +640,18 @@ fn bundled_ssh_manager_connects_and_handles_a_changed_host_key() {
             .unwrap()
             .contains("[127.0.0.1]")
     );
+}
+
+/// The temporary folder as the system resolves it (the broker and the
+/// sandbox compare resolved paths). macOS: `/tmp` (really `/private/tmp`),
+/// not the per-user `TMPDIR` under `/var/folders`, whose length leaves no
+/// room under macOS's 103-byte socket path limit for the sockets the
+/// fixtures make (the askpass endpoint among them).
+fn canonical_temp_dir() -> std::path::PathBuf {
+    let t = if cfg!(target_os = "macos") {
+        std::path::PathBuf::from("/tmp")
+    } else {
+        std::env::temp_dir()
+    };
+    std::fs::canonicalize(&t).unwrap_or(t)
 }

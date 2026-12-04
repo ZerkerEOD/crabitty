@@ -21,24 +21,30 @@ pub fn run(args: &[String]) -> Outcome {
     };
     let mut entries = Vec::new();
     collect(Path::new(dir), Path::new(dir), &mut entries)?;
-    // The Linux service executable is marked executable whatever the
-    // file system says (Windows has no execute bit).
-    let linux = entries
+    // The Linux and macOS service executables are marked executable
+    // whatever the file system says (Windows has no execute bit).
+    let unix: Vec<String> = entries
         .iter()
         .find(|e| e.path == crabitty_plugin_package::archive::MANIFEST_NAME)
         .and_then(|e| crabitty_plugin_api::Manifest::parse(&e.data).ok())
-        .and_then(|m| m.entry.linux);
-    if let Some(l) = linux {
-        for e in entries.iter_mut().filter(|e| e.path == l) {
+        .map(|m| m.entry.linux.into_iter().chain(m.entry.macos).collect())
+        .unwrap_or_default();
+    for l in &unix {
+        for e in entries.iter_mut().filter(|e| &e.path == l) {
             e.executable = true;
         }
     }
     let bytes = pack(&entries).map_err(|e| e.to_string())?;
     let s = scan(&bytes, &Limits::default()).map_err(|e| e.to_string())?;
     let m = crabitty_plugin_api::Manifest::parse(&s.manifest).map_err(|e| e.to_string())?;
-    for p in [&m.entry.component, &m.entry.linux, &m.entry.windows]
-        .into_iter()
-        .flatten()
+    for p in [
+        &m.entry.component,
+        &m.entry.linux,
+        &m.entry.windows,
+        &m.entry.macos,
+    ]
+    .into_iter()
+    .flatten()
     {
         if s.file(p).is_none() {
             return Err(format!("{p} (named in plugin.toml) is not in {dir}"));

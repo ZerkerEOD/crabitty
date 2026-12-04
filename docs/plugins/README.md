@@ -24,7 +24,7 @@ test, package and publish a plugin. (The product is called Crabitty below; the c
 
 | | Component plugin | Service plugin |
 |---|---|---|
-| What it is | A WebAssembly component the terminal runs in its own process, in a sandbox with no files, no sockets, no environment | A native executable the terminal starts in an OS sandbox (Linux: Landlock + seccomp; Windows: AppContainer) and talks to over a pipe |
+| What it is | A WebAssembly component the terminal runs in its own process, in a sandbox with no files, no sockets, no environment | A native executable the terminal starts in an OS sandbox (Linux: Landlock + seccomp; macOS: the system sandbox; Windows: AppContainer) and talks to over a pipe |
 | Languages | Rust, Go | Go (this SDK); any language that implements the wire protocol |
 | Extra powers | none | brokered file access (`fs.read:`, `fs.write:`) and brokered program runs (`process.spawn:`) |
 | Start-up cost | under a millisecond (Rust), a few milliseconds (Go) | a process start |

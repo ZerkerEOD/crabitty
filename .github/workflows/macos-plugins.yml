@@ -1,0 +1,104 @@
+name: macos-plugins
+# The service plugins on macOS alone: the facts of the system the plugin box
+# relies on, then the build and tests of the plugin channel, the box, the
+# supervisor and the four bundled service plugins. The same steps are in
+# macos.yml, which runs everything; this file runs only them, with a cache
+# of the build, so a change to the plugin box is tried on a Mac in minutes
+# rather than after a full cold build. No secret is used.
+on:
+  workflow_dispatch:
+  push:
+    branches: ["macos/mac-plugins"]
+permissions:
+  contents: read
+concurrency:
+  group: macos-plugins-${{ github.ref }}
+  cancel-in-progress: true
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_PROFILE_DEV_DEBUG: 0
+  CARGO_PROFILE_TEST_DEBUG: 0
+  CARGO_INCREMENTAL: 0
+jobs:
+  plugin-box-facts:
+    runs-on: macos-15
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: facts the plugin box relies on
+        run: |
+          sw_vers
+          cc -O1 -Wall -Wno-deprecated-declarations -o "$RUNNER_TEMP/plugin-box-facts" scripts/macos/plugin-box-facts.c
+          "$RUNNER_TEMP/plugin-box-facts"
+  plugins:
+    runs-on: macos-15
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: pinned toolchain
+        run: |
+          rustup toolchain install
+          rustc -vV
+      # The registry and the build folder, keyed on the lock file and the
+      # toolchain; a miss starts from the newest earlier cache. Saved at the
+      # end of the job (the last step).
+      - id: cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            target
+          key: macos-plugins-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}-${{ github.sha }}
+          restore-keys: |
+            macos-plugins-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}-
+      - name: build the plugin tool, the test service and the bundled service plugins
+        run: >-
+          cargo build --bins
+          -p crabitty-plugin-tool
+          -p crabitty-plugin-rpc --features crabitty-plugin-rpc/test-service
+          -p crabitty-plugin-audit-log -p crabitty-plugin-ssh-manager
+          -p crabitty-plugin-notify-email -p crabitty-plugin-agents
+      - name: tests of the plugin channel and its descriptor passing
+        if: ${{ !cancelled() }}
+        # A hung test ends its own step, not the job.
+        timeout-minutes: 20
+        run: cargo test --no-fail-fast -p crabitty-plugin-rpc --all-features
+      - name: tests of the plugin box, the supervisor and the file broker
+        if: ${{ !cancelled() }}
+        # A hung test ends its own step, not the job.
+        timeout-minutes: 20
+        run: >-
+          cargo test --no-fail-fast -p crabitty-plugin-host
+          --lib --test service_e2e --test service_broker
+      - name: unit tests of the launcher
+        if: ${{ !cancelled() }}
+        # A hung test ends its own step, not the job.
+        timeout-minutes: 20
+        run: cargo test --no-fail-fast -p crabitty-plugin-tool --bin crabitty-plugin
+      - name: a service plugin driven through the real plugin host
+        if: ${{ !cancelled() }}
+        # A hung test ends its own step, not the job.
+        timeout-minutes: 20
+        run: cargo test --no-fail-fast -p crabitty-plugin-testkit --test service
+      - name: tests of the bundled service plugins
+        if: ${{ !cancelled() }}
+        # A hung test ends its own step, not the job.
+        timeout-minutes: 20
+        run: >-
+          cargo test --no-fail-fast
+          -p crabitty-plugin-audit-log -p crabitty-plugin-ssh-manager
+          -p crabitty-plugin-notify-email -p crabitty-plugin-agents
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        # Last, so the tests' builds are kept too, also when a test failed.
+        if: ${{ !cancelled() && steps.cache.outputs.cache-hit != 'true' }}
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            target
+          key: macos-plugins-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}-${{ github.sha }}

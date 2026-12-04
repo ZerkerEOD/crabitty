@@ -15,7 +15,10 @@ and logs it:
 
 Choose a service plugin only for these powers or for existing native code: components are cheaper
 and work everywhere the terminal runs. Untrusted (signed or unsigned) service plugins run only where
-the sandbox is strong (Linux with Landlock, Windows AppContainer); macOS is not supported yet.
+the sandbox is strong (Linux with Landlock, Windows AppContainer, macOS with its system sandbox). On
+macOS no service plugin runs without the sandbox, bundled ones included. Service plugins on macOS
+have so far run only in the project's own macOS test runs (macOS 15.8 on Apple silicon), not yet
+on a person's Mac.
 
 ## The Go SDK
 
@@ -96,7 +99,9 @@ windows = "bin/hello-service.exe"
 
 Build both executables into the package directory (`GOOS=linux go build -o pkg/bin/hello-service .`,
 `GOOS=windows go build -o pkg/bin/hello-service.exe .`), add `plugin.toml`, then `pack`; the Linux
-executable is marked executable in the package.
+executable is marked executable in the package. For macOS add `macos = "bin/hello-service-macos"`
+to `[entry]` and build it with `GOOS=darwin GOARCH=arm64`; it is marked executable too. Hosts older
+than the one that reads `macos` refuse a manifest that names it.
 
 ## The process
 
@@ -105,6 +110,14 @@ executable is marked executable in the package.
   `ptrace`, no new processes, no sockets except Unix, no `execve`), no new privileges, its own
   session, and killed with the terminal. The channel is a Unix socket at descriptor 3
   (`CRABITTY_RPC_FD=3`); the environment is otherwise empty and the working directory unspecified.
+- macOS: started through the same launcher, which applies the system sandbox to the plugin before
+  it runs: everything is denied except reading and executing its install folder, reading and
+  writing (never executing) its data folder, reading the system libraries and time zone files, and
+  sending signals to itself. No network, no new processes, no other program's services, no facts
+  about other processes. Its own session, at most 256 open files, no core files, and a watcher
+  process ends it when the terminal or the background session service ends. The kernel enforces
+  no memory limit there: the host reads the plugin's memory use four times a second and stops it
+  above 256 MiB. The channel and the environment are as on Linux.
 - Windows: an AppContainer with no capabilities, a job object (one process, a memory limit, killed
   when the terminal exits), and two inherited pipe handles (`CRABITTY_RPC_HANDLES=<read>,<write>`).
 - Memory: 256 MiB. Standard output and standard error go to the plugin's log (last 1000 lines).

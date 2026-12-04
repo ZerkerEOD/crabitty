@@ -16,7 +16,7 @@
 //! source works inside the sandbox). Needs the workspace binaries (`just
 //! test` builds them).
 
-#![cfg(target_os = "linux")]
+#![cfg(any(target_os = "linux", target_os = "macos"))]
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{SocketAddr, TcpListener};

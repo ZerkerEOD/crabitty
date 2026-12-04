@@ -18,6 +18,12 @@ pub(crate) use stub::*;
 mod unix;
 #[cfg(unix)]
 pub(crate) use unix::*;
+// The macOS launcher of service plugins marks inherited descriptors with
+// the same function as a pane's child.
+#[cfg(unix)]
+pub use unix::cloexec_from;
+#[cfg(target_os = "macos")]
+pub use unix::close_from;
 
 #[cfg(unix)]
 pub(crate) mod handover;

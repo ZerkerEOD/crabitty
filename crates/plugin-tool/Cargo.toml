@@ -70,6 +70,16 @@ libc = "0.2.191"
 # and `notify-desktop`'s `org.freedesktop.Notifications.Notify` call.
 gio = "0.22.11"
 
+# The macOS launcher (`sandbox-exec`): rustix for the session, limits,
+# `fstat` and `dup2` to standard input; libc for `dup2` to descriptor 3,
+# `fork`, `kqueue` and `kill` of the parent watcher; the pty crate's
+# closing of inherited descriptors (the kernel's list). All
+# already in the graph; `sandbox_init` is part of the system library.
+[target.'cfg(target_os = "macos")'.dependencies]
+rustix = { workspace = true, features = ["fs", "process", "stdio", "std"] }
+libc = "0.2.191"
+crabitty-pty = { version = "0.0.0", path = "../pty" }
+
 [dev-dependencies]
 # The layout test starts the GUI's plugin host over what the tool installed.
 crabitty-core = { version = "0.0.0", path = "../core" }

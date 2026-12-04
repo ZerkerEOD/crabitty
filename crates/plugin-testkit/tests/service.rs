@@ -1,7 +1,8 @@
 //! A native service plugin driven like a component (spec 8, 14.4, 14.7):
 //! the real host thread activates it on an action, the real supervisor
 //! starts it through the real `sandbox-exec` launcher (Landlock and
-//! seccomp), its host calls run through the component host's
+//! seccomp on Linux, the system sandbox on macOS), its host calls run
+//! through the component host's
 //! implementation, its `fs` and `process` calls through the broker
 //! against the same grants, and the crash policy, restart and live disable
 //! are the host's. The plugin is `plugin-rpc-test-service`, which reports
@@ -11,7 +12,7 @@
 //! nothing touches the user's home, runtime directory or keychain.
 //! Needs the workspace binaries (`just test` builds them first).
 
-#![cfg(target_os = "linux")]
+#![cfg(any(target_os = "linux", target_os = "macos"))]
 
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -56,6 +57,7 @@ capabilities = [{}]
 [entry]
 linux = "bin/svc"
 windows = "bin/svc.exe"
+macos = "bin/svc"
 "#,
         act.join(", "),
         caps.join(", ")
@@ -117,7 +119,28 @@ fn host_call(kit: &mut Testkit, name: &str, args: &[u8]) -> Vec<u8> {
     unhex(h)
 }
 
+/// Process ids of running processes whose executable is under `root`
+/// (macOS: as `ps` names each process's program, with the full path).
+#[cfg(target_os = "macos")]
+fn processes_under(root: &Path) -> Vec<u32> {
+    let root = std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+    let out = std::process::Command::new("ps")
+        .args(["-A", "-o", "pid=,comm="])
+        .output()
+        .unwrap();
+    String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .filter_map(|l| {
+            let (pid, comm) = l.trim().split_once(' ')?;
+            Path::new(comm.trim())
+                .starts_with(&root)
+                .then(|| pid.parse().ok())?
+        })
+        .collect()
+}
+
 /// Process ids of running processes whose executable is under `root`.
+#[cfg(target_os = "linux")]
 fn processes_under(root: &Path) -> Vec<u32> {
     let mut out = Vec::new();
     for e in std::fs::read_dir("/proc").unwrap().flatten() {
@@ -192,7 +215,13 @@ fn service_plugin_end_to_end() {
     // host reads on a thread of its own: it can reach the log after the
     // plugin's first answer.
     kit.wait_for("the launcher's sandbox report", |k| {
-        k.log().iter().any(|l| l.contains("sandbox-exec: landlock"))
+        k.log().iter().any(|l| {
+            l.contains(if cfg!(target_os = "macos") {
+                "sandbox-exec: seatbelt applied"
+            } else {
+                "sandbox-exec: landlock"
+            })
+        })
     });
 
     // A plugin-world host call through the component host's code:
@@ -253,7 +282,7 @@ fn service_plugin_end_to_end() {
         act(&mut kit, "fs-open", Some("read:~/secret.txt")),
         "wit:denied: needs fs.read"
     );
-    // The plugin itself cannot read it (Landlock).
+    // The plugin itself cannot read it (Landlock; the macOS sandbox).
     let secret = root.join("home/secret.txt");
     assert_eq!(
         act(
@@ -432,7 +461,9 @@ echo "len=${#pw} force=$SSH_ASKPASS_REQUIRE""#,
 
 /// `secrets` in a real keychain (the Secret Service client against a fake
 /// service on a private bus): each plugin's entries live under its own
-/// service, so one plugin never reads another's.
+/// service, so one plugin never reads another's. Linux: the Secret
+/// Service is Linux's keychain.
+#[cfg(target_os = "linux")]
 #[test]
 fn secrets_are_namespaced_per_plugin_in_the_keychain() {
     use crabitty_keychain::fake::{Fake, PrivateBus};
@@ -500,7 +531,8 @@ fn secrets_are_namespaced_per_plugin_in_the_keychain() {
 }
 
 /// With no keychain running, `secrets` is a clear refusal and nothing is
-/// written anywhere else.
+/// written anywhere else (Linux's Secret Service).
+#[cfg(target_os = "linux")]
 #[test]
 fn secrets_without_a_keychain_are_refused() {
     use crabitty_keychain::secret_service::SecretService;

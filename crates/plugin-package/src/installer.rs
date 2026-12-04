@@ -1155,8 +1155,8 @@ pub fn read_dev_manifest(dir: &Path) -> Result<Manifest, InstallError> {
     Manifest::parse(&b).map_err(InstallError::Manifest)
 }
 
-/// The files the manifest names must be in the archive (a Linux service
-/// executable must be marked executable).
+/// The files the manifest names must be in the archive (a Linux or macOS
+/// service executable must be marked executable).
 fn check_entry_files(m: &Manifest, scan: &archive::Scan) -> Result<(), InstallError> {
     let mut need: Vec<&str> = Vec::new();
     need.extend(m.entry.component.as_deref());
@@ -1169,7 +1169,10 @@ fn check_entry_files(m: &Manifest, scan: &archive::Scan) -> Result<(), InstallEr
             )));
         }
     }
-    if let Some(l) = m.entry.linux.as_deref() {
+    for l in [m.entry.linux.as_deref(), m.entry.macos.as_deref()]
+        .into_iter()
+        .flatten()
+    {
         match scan.file(l) {
             None => {
                 return Err(InstallError::Archive(format!(

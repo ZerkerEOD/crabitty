@@ -54,6 +54,12 @@ wasmtime = { version = "=48.0.10", default-features = false, features = ["runtim
 [target.'cfg(unix)'.dependencies]
 rustix = { workspace = true, features = ["fs", "net", "process", "std"] }
 
+# macOS: the supervisor reads a service plugin's memory footprint (the
+# kernel enforces no data limit there); the pty crate holds the system
+# call. A workspace crate already in the service's graph.
+[target.'cfg(target_os = "macos")'.dependencies]
+crabitty-pty = { version = "0.0.0", path = "../pty" }
+
 # windows-sys (already in the graph): AppContainer profile, job object,
 # process creation with attributes, anonymous pipes, DACL entries for the
 # container on the plugin's own directories, `GetFinalPathNameByHandleW`.
@@ -71,6 +77,9 @@ windows-sys = { workspace = true, features = [
 ] }
 
 [dev-dependencies]
+# The descriptor test of the launcher places a descriptor at a high number
+# between fork and exec (`dup2`). Already in the graph.
+libc = "0.2.191"
 # The Windows service tests run the test service from their own executable
 # (Windows CI builds no workspace binaries before testing).
 crabitty-plugin-rpc = { version = "0.0.0", path = "../plugin-rpc", features = ["test-service"] }

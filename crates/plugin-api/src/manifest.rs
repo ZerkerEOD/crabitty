@@ -206,6 +206,8 @@ pub struct Entry {
     pub linux: Option<String>,
     /// Service tier, Windows: the executable, relative.
     pub windows: Option<String>,
+    /// Service tier, macOS (Apple silicon): the executable, relative.
+    pub macos: Option<String>,
 }
 
 /// Whether an action takes an argument.
@@ -914,6 +916,7 @@ impl Manifest {
                 if self.entry.component.is_none()
                     || self.entry.linux.is_some()
                     || self.entry.windows.is_some()
+                    || self.entry.macos.is_some()
                 {
                     return inv("a component names entry.component only".into());
                 }
@@ -923,9 +926,14 @@ impl Manifest {
             }
             PluginKind::Service => {
                 if self.entry.component.is_some()
-                    || (self.entry.linux.is_none() && self.entry.windows.is_none())
+                    || (self.entry.linux.is_none()
+                        && self.entry.windows.is_none()
+                        && self.entry.macos.is_none())
                 {
-                    return inv("a service names entry.linux and/or entry.windows".into());
+                    return inv(
+                        "a service names at least one of entry.linux, entry.windows and entry.macos"
+                            .into(),
+                    );
                 }
             }
         }
@@ -933,6 +941,7 @@ impl Manifest {
             &self.entry.component,
             &self.entry.linux,
             &self.entry.windows,
+            &self.entry.macos,
         ]
         .into_iter()
         .flatten()

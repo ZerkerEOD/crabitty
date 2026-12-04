@@ -9,11 +9,13 @@ name: macos
 # the background session service and the command line, runs the tests of
 # the crates they are made of, each crate in a step of its own with a time
 # limit, then the end-to-end tests that drive the commands against a
-# private service.
+# private service, then the service plugins in their box. A first, short
+# job prints the facts of this macOS that the box relies on.
 on:
   workflow_dispatch:
   push:
-    branches: ["macos/**"]
+    # macos/mac-plugins runs macos-plugins.yml, the plugin steps alone.
+    branches: ["macos/**", "!macos/mac-plugins"]
 permissions:
   contents: read
 concurrency:
@@ -27,6 +29,34 @@ env:
   CARGO_PROFILE_TEST_DEBUG: 0
   CARGO_INCREMENTAL: 0
 jobs:
+  # A few minutes, no Rust: a small C program, built with the system
+  # compiler, prints the facts of this macOS that the box of service plugins
+  # relies on (resource limits, the system sandbox, descriptor passing, the
+  # end of a plugin whose service is killed). It decides nothing; the Rust
+  # tests below do.
+  plugin-box-facts:
+    runs-on: macos-15
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: facts the plugin box relies on
+        run: |
+          sw_vers
+          cc -O1 -Wall -Wno-deprecated-declarations -o "$RUNNER_TEMP/plugin-box-facts" scripts/macos/plugin-box-facts.c
+          "$RUNNER_TEMP/plugin-box-facts"
+      # What the system sandbox denied, and why a program under it ended:
+      # the kernel logs each denial, and a crash leaves a report.
+      - name: sandbox denials and crash reports of the facts run
+        if: ${{ !cancelled() }}
+        run: |
+          sudo log show --last 10m --style compact --predicate 'eventMessage CONTAINS[c] "deny("' | grep -E 'probe|plugin-box|exec|copy' | head -200 || true
+          for f in $(ls -t "$HOME"/Library/Logs/DiagnosticReports/*.ips 2>/dev/null | head -3); do
+            echo "== $f"
+            head -c 4000 "$f"
+            echo
+          done
   macos:
     runs-on: macos-15
     timeout-minutes: 180
@@ -132,3 +162,37 @@ jobs:
         if: ${{ !cancelled() }}
         timeout-minutes: 30
         run: cargo test --no-fail-fast -p crabitty-session -p crabitty --test '*'
+      # Service plugins: the launcher's box (the system sandbox, a watcher
+      # that ends a plugin whose service ended), the supervisor, and the
+      # four bundled service plugins. The tests start the workspace's own
+      # executables, so they are built first.
+      - name: build the plugin tool, the test service and the bundled service plugins
+        if: ${{ !cancelled() }}
+        timeout-minutes: 45
+        run: >-
+          cargo build --bins
+          -p crabitty-plugin-tool
+          -p crabitty-plugin-rpc --features crabitty-plugin-rpc/test-service
+          -p crabitty-plugin-audit-log -p crabitty-plugin-ssh-manager
+          -p crabitty-plugin-notify-email -p crabitty-plugin-agents
+      - name: tests of the plugin channel and its descriptor passing
+        if: ${{ !cancelled() }}
+        timeout-minutes: 20
+        run: cargo test --no-fail-fast -p crabitty-plugin-rpc --all-features
+      - name: tests of the plugin box, the supervisor and the file broker
+        if: ${{ !cancelled() }}
+        timeout-minutes: 20
+        run: >-
+          cargo test --no-fail-fast -p crabitty-plugin-host
+          --lib --test service_e2e --test service_broker
+      - name: a service plugin driven through the real plugin host
+        if: ${{ !cancelled() }}
+        timeout-minutes: 20
+        run: cargo test --no-fail-fast -p crabitty-plugin-testkit --test service
+      - name: tests of the bundled service plugins
+        if: ${{ !cancelled() }}
+        timeout-minutes: 30
+        run: >-
+          cargo test --no-fail-fast
+          -p crabitty-plugin-audit-log -p crabitty-plugin-ssh-manager
+          -p crabitty-plugin-notify-email -p crabitty-plugin-agents

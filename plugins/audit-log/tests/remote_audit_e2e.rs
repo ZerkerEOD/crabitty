@@ -11,10 +11,10 @@
 //!
 //! Needs the workspace binaries (`cargo build --workspace --all-features
 //! --bins`: the plugin tool and the plugin's executable); without them, or
-//! where the sandbox cannot start a service plugin, it skips with a
-//! `skipping:` message. Every folder is private to the test.
+//! where the sandbox cannot start a service plugin (Linux only), it skips
+//! with a `skipping:` message. Every folder is private to the test.
 
-#![cfg(target_os = "linux")]
+#![cfg(any(target_os = "linux", target_os = "macos"))]
 
 mod common;
 
@@ -245,7 +245,9 @@ fn the_window_reads_the_service_log_over_the_channel() {
         }
         match deliver(&mut svc, &mut b, Duration::from_millis(100)) {
             Ok(_) => {}
-            Err(m) if sandbox_unavailable(&m) => {
+            // Linux containers may lack Landlock or namespaces; macOS
+            // always has its sandbox, so there a refusal is a failure.
+            Err(m) if cfg!(target_os = "linux") && sandbox_unavailable(&m) => {
                 crabitty_sessiond::testing::skip(
                     "remote_audit_e2e",
                     &format!("the service plugin cannot start here: {m}"),
@@ -461,4 +463,181 @@ fn the_window_reads_the_service_log_over_the_channel() {
     assert!(!window_data.join("remotes").exists());
     drop(td);
     let _ = std::fs::remove_dir_all(&root);
+}
+
+/// A command of a pane of the background session service, with its
+/// output, reaches the bundled audit log running in that service (in its
+/// box) and comes back through the history view over the channel. The
+/// pane is the test service's scripted pane: it prints what a shell with
+/// shell integration prints (OSC 133 prompt, command, output and end
+/// marks).
+#[test]
+fn a_service_panes_command_and_its_output_reach_the_services_log() {
+    let tool = built_binary(crabitty_brand::PLUGIN_TOOL_BINARY_NAME);
+    let exe = built_binary("audit-log");
+    let (Some(tool), Some(exe)) = (tool, exe) else {
+        crabitty_sessiond::testing::skip(
+            "remote_audit_e2e",
+            "the plugin tool or the audit plugin's executable is not built beside the tests \
+             (`cargo build --workspace --all-features --bins`)",
+        );
+        return;
+    };
+    let root = private_root().unwrap();
+    let bundled = root.join("bundled");
+    stage(&bundled, &exe);
+    let home = root.join("home");
+    std::fs::create_dir_all(&home).unwrap();
+    let td = TestDaemon::start_with(TestOptions {
+        scripted: true,
+        services: true,
+        root: Some(root.clone()),
+        plugin_tool: Some(tool),
+        plugin_service_home: Some(home),
+        plugin_bundled: Some(bundled),
+        ..TestOptions::default()
+    })
+    .unwrap();
+    let port = td.ports().plugins.clone().expect("the plugin port");
+    let window_data = common::temp_dir("e2e-pane-window");
+    let mut svc = Service::new(&window_data);
+    let mut b = Bridge {
+        port: Arc::clone(&port),
+        conn: td.connect(),
+        next: 0,
+        detail: None,
+    };
+    // The first ask starts the service's plugin host and the audit log.
+    let sources = vec!["service".to_owned()];
+    let until = Instant::now() + SLOW;
+    loop {
+        assert!(Instant::now() < until, "no answer within {SLOW:?}");
+        let p = svc
+            .query_api()
+            .search(&mut b, &sources, &Filter::default(), None, 50);
+        if !p.pending {
+            break;
+        }
+        match deliver(&mut svc, &mut b, Duration::from_millis(100)) {
+            Ok(_) => {}
+            Err(m) if cfg!(target_os = "linux") && sandbox_unavailable(&m) => {
+                crabitty_sessiond::testing::skip(
+                    "remote_audit_e2e",
+                    &format!("the service plugin cannot start here: {m}"),
+                );
+                return;
+            }
+            Err(m) if m.contains("no such plugin") => {
+                drop(svc);
+                svc = Service::new(&window_data);
+            }
+            Err(m) => panic!("refused: {m}"),
+        }
+    }
+
+    // A session of the service, and one command in its pane.
+    let user = td.connect();
+    user.send(crabitty_session_proto::msg::ControlMsg::NewSession {
+        name: Some("audited".into()),
+        launch: crabitty_session_proto::intent::Launch::default(),
+        size: None,
+        attach: None,
+    });
+    user.expect("Created", |m| {
+        matches!(m, crabitty_session_proto::msg::ControlMsg::Created { .. })
+    });
+    let pane = *td.scripts().started().last().expect("the session's pane");
+    let s = td.scripts();
+    let ask = |svc: &mut Service, b: &mut Bridge, name: &str, args: Vec<u8>| -> Vec<u8> {
+        match svc.handle(b, name, &args) {
+            crabitty_plugin_rpc::call::Response::Returned(v) => v,
+            other => panic!("{other:?}"),
+        }
+    };
+    use crabitty_plugin_rpc::views::{self as vw, names as vn};
+    let search = |svc: &mut Service, b: &mut Bridge, query: &str| {
+        let a = (
+            "history".to_owned(),
+            query.to_owned(),
+            None::<String>,
+            50u32,
+        )
+            .to_bytes();
+        vw::SearchResult::from_bytes(&ask(svc, b, vn::SEARCH, a))
+            .unwrap()
+            .expect("hits")
+    };
+    // A first command: once the log has it, the service's plugin host
+    // follows this pane's commands, and captures their output from then
+    // on. Output a pane prints before that is not captured; a person's
+    // shell types its first command long after the pane opens, this
+    // script at once.
+    s.output(
+        pane,
+        b"\x1b]133;A\x07$ \x1b]133;B\x07echo e2e-warm-up\r\n\x1b]133;C\x07\x1b]133;D;0\x07",
+    );
+    let until = Instant::now() + SLOW;
+    loop {
+        assert!(
+            Instant::now() < until,
+            "the first command never reached the log"
+        );
+        let h = search(&mut svc, &mut b, "e2e-warm-up");
+        if !h.pending && !h.hits.is_empty() {
+            break;
+        }
+        let _ = deliver(&mut svc, &mut b, Duration::from_millis(100));
+    }
+    s.output(pane, b"\x1b]133;A\x07$ \x1b]133;B\x07");
+    s.output(pane, b"echo e2e-pane-marker\r\n\x1b]133;C\x07");
+    s.output(pane, b"\x1b[35mpane-output-violet\x1b[0m\r\n");
+    s.output(pane, b"\x1b]133;D;0\x07\x1b]133;A\x07$ ");
+
+    let until = Instant::now() + SLOW;
+    let hits = loop {
+        assert!(
+            Instant::now() < until,
+            "the pane's command never reached the log"
+        );
+        let h = search(&mut svc, &mut b, "e2e-pane-marker");
+        if !h.pending && !h.hits.is_empty() {
+            break h;
+        }
+        let _ = deliver(&mut svc, &mut b, Duration::from_millis(100));
+    };
+    // The output is stored when the command ends, which may be after the
+    // command is found: ask again until its block holds the output.
+    let until = Instant::now() + SLOW;
+    let mut last = String::new();
+    loop {
+        assert!(
+            Instant::now() < until,
+            "the pane's output never reached the log; last block: {last}"
+        );
+        let a = (
+            "history".to_owned(),
+            hits.hits[0].source.clone(),
+            hits.hits[0].block.clone(),
+            vw::Direction::Around,
+            50u32,
+        )
+            .to_bytes();
+        let p = vw::TimelineResult::from_bytes(&ask(&mut svc, &mut b, vn::TIMELINE, a))
+            .unwrap()
+            .expect("a page");
+        let block = p
+            .blocks
+            .iter()
+            .find(|x| x.command.contains("e2e-pane-marker"));
+        if let Some(vw::Body::Output(o)) = block.map(|x| &x.body)
+            && o.bytes
+                .windows(b"pane-output-violet".len())
+                .any(|w| w == b"pane-output-violet")
+        {
+            break;
+        }
+        last = format!("{block:?}");
+        let _ = deliver(&mut svc, &mut b, Duration::from_millis(100));
+    }
+    drop(td);
 }

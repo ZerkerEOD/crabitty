@@ -34,7 +34,7 @@
 //! cd plugins/agents && cargo test --test exit_agents -- --ignored long_permission_hold
 //! ```
 
-#![cfg(target_os = "linux")]
+#![cfg(any(target_os = "linux", target_os = "macos"))]
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -102,7 +102,7 @@ impl Harness {
             return None;
         };
         static N: AtomicU64 = AtomicU64::new(0);
-        let root = std::env::temp_dir().join(format!(
+        let root = canonical_temp_dir().join(format!(
             "agents-exit-{}-{}",
             std::process::id(),
             N.fetch_add(1, Ordering::Relaxed)
@@ -626,4 +626,18 @@ fn long_permission_hold_is_not_cut() {
     assert!(rx.try_recv().is_err(), "nothing ended the hold");
     h.say(rw, &ClientMsg::Decide { id, allow: true });
     assert_eq!(behavior(&answer(&rx, SLOW).unwrap()), "allow");
+}
+
+/// The temporary folder as the system resolves it (the broker and the
+/// sandbox compare resolved paths). macOS: `/tmp` (really `/private/tmp`),
+/// not the per-user `TMPDIR` under `/var/folders`, whose length leaves no
+/// room under macOS's 103-byte socket path limit for the sockets the
+/// fixtures make (the askpass endpoint among them).
+fn canonical_temp_dir() -> std::path::PathBuf {
+    let t = if cfg!(target_os = "macos") {
+        std::path::PathBuf::from("/tmp")
+    } else {
+        std::env::temp_dir()
+    };
+    std::fs::canonicalize(&t).unwrap_or(t)
 }

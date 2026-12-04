@@ -12,7 +12,7 @@
 //! every call (no keychain). Everything lives under the test kit's
 //! temporary root. Needs the workspace binaries (`just test` builds them).
 
-#![cfg(target_os = "linux")]
+#![cfg(any(target_os = "linux", target_os = "macos"))]
 
 mod common;
 

@@ -36,6 +36,7 @@ capabilities = [
 [entry]
 linux = "bin/agents"
 windows = "bin/agents.exe"
+macos = "bin/agents"
 
 # The calling program kills a hook at its own timeout (the installed
 # settings give PermissionRequest `permission_timeout + 10` seconds); the

@@ -90,6 +90,208 @@ fn probe(what: &str, arg: &str) -> String {
                 kind(&std::io::Error::last_os_error())
             }
         }
+        // Signals the process that started it (the host; on Linux and macOS
+        // the launcher became the plugin, so the parent is the host).
+        #[cfg(unix)]
+        "signal-parent" => {
+            // SAFETY: integers only; SIGCONT does nothing to a running
+            // process, so a box that lets it through harms no one.
+            let r = unsafe { libc::kill(libc::getppid(), libc::SIGCONT) };
+            if r == 0 {
+                "ok".into()
+            } else {
+                kind(&std::io::Error::last_os_error())
+            }
+        }
+        // Signals its own process group, by `kill(0, …)` and `killpg`, with
+        // SIGTERM ignored in itself: whatever else is in its group (the
+        // macOS parent watcher, if it were) would get it.
+        #[cfg(unix)]
+        "signal-group" => {
+            // SAFETY: integers only; ignoring SIGTERM in this process.
+            unsafe { libc::signal(libc::SIGTERM, libc::SIG_IGN) };
+            // SAFETY: integers only.
+            let zero = unsafe { libc::kill(0, libc::SIGTERM) };
+            let zero = if zero == 0 {
+                "sent".to_owned()
+            } else {
+                kind(&std::io::Error::last_os_error())
+            };
+            // SAFETY: integers only.
+            let group = unsafe { libc::killpg(libc::getpgrp(), libc::SIGTERM) };
+            let group = if group == 0 {
+                "sent".to_owned()
+            } else {
+                kind(&std::io::Error::last_os_error())
+            };
+            format!("ok:kill0 {zero} killpg {group}")
+        }
+        // Signals the process `arg` with SIGTERM, then SIGKILL.
+        #[cfg(unix)]
+        "signal-pid" => {
+            let Ok(pid) = arg.parse::<i32>() else {
+                return "err:bad process id".into();
+            };
+            let mut out = Vec::new();
+            for sig in [libc::SIGTERM, libc::SIGKILL] {
+                // SAFETY: integers only.
+                let r = unsafe { libc::kill(pid, sig) };
+                out.push(if r == 0 {
+                    "sent".to_owned()
+                } else {
+                    kind(&std::io::Error::last_os_error())
+                });
+            }
+            out.join(" ")
+        }
+        // Learns which other processes run: Linux through `/proc`, macOS
+        // through the kernel's process list.
+        #[cfg(target_os = "linux")]
+        "processes" => match std::fs::read_dir("/proc") {
+            Ok(_) => "ok".into(),
+            Err(e) => kind(&e),
+        },
+        #[cfg(target_os = "macos")]
+        "processes" => {
+            let mut pids = vec![0i32; 4096];
+            // SAFETY: the buffer is 4096 `i32`, its size in bytes is
+            // passed, and it outlives the call.
+            let n = unsafe {
+                libc::proc_listallpids(pids.as_mut_ptr().cast(), (pids.len() * 4) as libc::c_int)
+            };
+            if n > 1 {
+                format!("ok:{n}")
+            } else {
+                kind(&std::io::Error::last_os_error())
+            }
+        }
+        // Reads the command line and environment of the host process.
+        #[cfg(target_os = "linux")]
+        "parent-environment" => {
+            // SAFETY: no arguments.
+            let ppid = unsafe { libc::getppid() };
+            match std::fs::read(format!("/proc/{ppid}/environ")) {
+                Ok(_) => "ok".into(),
+                Err(e) => kind(&e),
+            }
+        }
+        #[cfg(target_os = "macos")]
+        "parent-environment" => {
+            // SAFETY: no arguments.
+            let ppid = unsafe { libc::getppid() };
+            let mut mib = [libc::CTL_KERN, libc::KERN_PROCARGS2, ppid];
+            let mut buf = vec![0u8; 256 * 1024];
+            let mut len = buf.len();
+            // SAFETY: `mib` holds three integers, `buf` is `len` bytes and
+            // outlives the call, which writes at most `len` bytes and
+            // stores the length it wrote; nothing is set.
+            let r = unsafe {
+                libc::sysctl(
+                    mib.as_mut_ptr(),
+                    3,
+                    buf.as_mut_ptr().cast(),
+                    &mut len,
+                    std::ptr::null_mut(),
+                    0,
+                )
+            };
+            if r == 0 {
+                "ok".into()
+            } else {
+                kind(&std::io::Error::last_os_error())
+            }
+        }
+        // Whether any open descriptor is the file at `arg` (one the host
+        // held open without close-on-exec when it started the plugin).
+        #[cfg(unix)]
+        "held" => {
+            use std::os::unix::fs::MetadataExt;
+            let Ok(m) = std::fs::metadata(arg) else {
+                return "err:no such file".into();
+            };
+            let mut held = Vec::new();
+            for fd in 0..256 {
+                // SAFETY: `stat` is plain data; all zeroes is a valid value.
+                let mut st = unsafe { std::mem::zeroed::<libc::stat>() };
+                // SAFETY: `fstat` on a number that may not be open fails
+                // with EBADF; it writes only into `st`, owned by this frame.
+                let found = unsafe { libc::fstat(fd, &mut st) } == 0;
+                if found
+                    // `dev_t` is signed on macOS; `MetadataExt::dev` widens it
+                    // the same way.
+                    && st.st_dev as i64 as u64 == m.dev()
+                    && st.st_ino == m.ino()
+                {
+                    held.push(fd.to_string());
+                }
+            }
+            if held.is_empty() {
+                "ok:not held".into()
+            } else {
+                format!("held at {}", held.join(","))
+            }
+        }
+        // The process's session, its limits and its environment.
+        #[cfg(unix)]
+        "session" => {
+            // SAFETY: no arguments; `getsid(0)` asks about this process.
+            let (sid, pid) = unsafe { (libc::getsid(0), libc::getpid()) };
+            if sid == pid {
+                "ok:leader".into()
+            } else {
+                format!("session {sid}, process {pid}")
+            }
+        }
+        #[cfg(unix)]
+        "limits" => {
+            let get = |r| {
+                // SAFETY: `rlimit` is plain data; all zeroes is valid.
+                let mut l = unsafe { std::mem::zeroed::<libc::rlimit>() };
+                // SAFETY: writes only into `l`, owned by this frame.
+                let ok = unsafe { libc::getrlimit(r, &mut l) } == 0;
+                if ok {
+                    l.rlim_cur.to_string()
+                } else {
+                    "?".into()
+                }
+            };
+            format!(
+                "ok:core {} files {}",
+                get(libc::RLIMIT_CORE),
+                get(libc::RLIMIT_NOFILE)
+            )
+        }
+        "environment" => {
+            let mut names: Vec<String> = std::env::vars_os()
+                .map(|(k, _)| k.to_string_lossy().into_owned())
+                .collect();
+            names.sort();
+            format!("ok:{}", names.join(","))
+        }
+        // Opens a listening TCP socket on the loopback address.
+        "listen" => match std::net::TcpListener::bind(("127.0.0.1", 0)) {
+            Ok(_) => "ok".into(),
+            Err(e) => kind(&e),
+        },
+        // Executes a copy of itself placed in `arg` (its data folder).
+        #[cfg(unix)]
+        "exec-copy" => {
+            use std::os::unix::fs::PermissionsExt;
+            use std::os::unix::process::CommandExt;
+            let copy = std::path::Path::new(arg).join("copy");
+            let made = std::env::current_exe()
+                .and_then(|me| std::fs::copy(me, &copy))
+                .and_then(|_| {
+                    std::fs::set_permissions(&copy, std::fs::Permissions::from_mode(0o755))
+                });
+            match made {
+                Err(e) => format!("copy {}", kind(&e)),
+                Ok(()) => {
+                    let e = std::process::Command::new(&copy).arg("probe").exec();
+                    kind(&e)
+                }
+            }
+        }
         "spawn" => match std::process::Command::new(arg).status() {
             Ok(_) => "ok".into(),
             Err(e) => kind(&e),
@@ -539,7 +741,7 @@ pub fn main() -> ExitCode {
                     "stop-answering" => {
                         // A hung process: every thread stops, the client's
                         // reader thread included, so pings go unanswered.
-                        #[cfg(target_os = "linux")]
+                        #[cfg(unix)]
                         // SAFETY: raise takes a signal number only; SIGSTOP
                         // stops this process until the host kills it.
                         unsafe {
