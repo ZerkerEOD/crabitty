@@ -1,9 +1,10 @@
-//! The Linux transport end to end (spec 10.2 to 10.5, 21): real sockets in
+//! The Unix transport end to end (spec 10.2 to 10.5, 21): real sockets in
 //! a private runtime directory made for each test (never the session's
 //! `XDG_RUNTIME_DIR`), servers in this process and in child processes
-//! (this test binary re-executed with `IPC_TEST_ROLE`).
+//! (this test binary re-executed with `IPC_TEST_ROLE`). Written to run
+//! unchanged on Linux and macOS; only Linux has run it so far.
 
-#![cfg(target_os = "linux")]
+#![cfg(any(target_os = "linux", target_os = "macos"))]
 
 use std::ffi::OsString;
 use std::io::{Read as _, Write as _};
@@ -33,7 +34,8 @@ struct Runtime {
 impl Runtime {
     fn new(name: &str) -> Self {
         static N: AtomicUsize = AtomicUsize::new(0);
-        // Under /tmp itself: a socket address holds at most 107 bytes.
+        // Under /tmp itself: a socket address holds at most 107 bytes (103
+        // on macOS).
         let dir = Path::new("/tmp").join(format!(
             "ipc-t-{}-{}-{name}",
             std::process::id(),
@@ -166,7 +168,7 @@ fn open_request_reaches_the_ui_thread_and_done_comes_back() {
     let (InstanceRequest::Open(w), pid) = &seen[0] else {
         panic!("{seen:?}")
     };
-    assert_eq!(*pid, Some(std::process::id()), "SO_PEERCRED pid");
+    assert_eq!(*pid, Some(std::process::id()), "the peer's pid");
     assert_eq!(w.command, [OsString::from("htop"), "-d 10".into()]);
     assert_eq!(w.working_directory.as_deref(), Some(Path::new("/")));
     assert_eq!(w.profile.as_deref(), Some("fish"));

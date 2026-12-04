@@ -42,6 +42,10 @@ pub use groups::{
 // account's login shell.
 #[cfg(unix)]
 pub mod process;
+// Who is at the other end of a Unix socket (peer credentials): the one
+// function every endpoint of the workspace asks.
+#[cfg(unix)]
+pub use sys::peer::{PeerCred, peer_cred};
 
 /// Grid size plus pixel size, as `TIOCSWINSZ` and `ResizePseudoConsole`
 /// take it.

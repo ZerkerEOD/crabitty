@@ -1,6 +1,13 @@
-//! Linux: a Unix stream socket in a private directory (spec 10.2). No
-//! `unsafe`: `std::os::unix::net` plus rustix's safe wrappers for
-//! `SO_PEERCRED`, `geteuid`, `flock` and a non-blocking `connect`.
+//! Linux and macOS: a Unix stream socket in a private directory (spec
+//! 10.2). No `unsafe`: `std::os::unix::net`, rustix's safe wrappers for
+//! `geteuid`, `flock` and a non-blocking `connect`, and the pty crate's
+//! peer credentials ([`crabitty_pty::peer_cred`]: `SO_PEERCRED` on Linux,
+//! `getpeereid` and `LOCAL_PEERPID` on macOS).
+//!
+//! What differs between the two sits in small functions: the peer's
+//! credentials ([`peer_cred`]), the socket a client opens
+//! ([`client_socket`]) and the longest socket path ([`check_path_fits`]).
+//! The macOS side is written and type-checked, and has not run on a Mac.
 //!
 //! Access control:
 //! - `$XDG_RUNTIME_DIR` must be absolute, owned by us, and not writable by
@@ -16,11 +23,13 @@
 //!   is alive, so a socket found then is stale; it is removed only after a
 //!   connect to it was refused (spec 10.4). Launches racing at start-up
 //!   serialise on the lock: exactly one binds.
-//! - Every accepted connection: `SO_PEERCRED` uid must equal ours, else it
-//!   is closed without a byte read.
+//! - Every accepted connection: the peer's uid must equal ours, else it is
+//!   closed without a byte read.
 //! - Client: the same directory check before connecting, a non-blocking
-//!   connect (a full backlog is "unresponsive", never a hang), then
-//!   `SO_PEERCRED` on the server's side: its uid must equal ours.
+//!   connect (a full backlog is "unresponsive", never a hang), then the
+//!   server's uid must equal ours.
+//! - macOS: a socket path longer than the system allows is refused with a
+//!   sentence that names the folder, never shortened.
 //! - No abstract-namespace socket (anyone in the network namespace could
 //!   bind the name first).
 
@@ -116,14 +125,83 @@ pub(crate) fn peer_or_root(peer_uid: u32, our_uid: u32) -> bool {
     peer_uid == our_uid || peer_uid == 0
 }
 
-/// A connected peer's uid and pid as the kernel recorded them when it
-/// connected (`SO_PEERCRED`).
+/// A connected peer's uid and pid as the kernel recorded them
+/// ([`crabitty_pty::peer_cred`]).
 pub(crate) fn peer_cred(s: &UnixStream) -> io::Result<(u32, Option<u32>)> {
-    let c = rustix::net::sockopt::socket_peercred(s).map_err(io::Error::from)?;
-    Ok((
-        c.uid.as_raw(),
-        u32::try_from(c.pid.as_raw_nonzero().get()).ok(),
-    ))
+    let c = crabitty_pty::peer_cred(s)?;
+    Ok((c.uid, Some(c.pid)))
+}
+
+/// The longest socket path macOS takes, in bytes: `sun_path` in
+/// `<sys/un.h>` is 104 bytes, and the terminating NUL that std and rustix
+/// write needs one of them.
+#[cfg(any(target_os = "macos", test))]
+pub(crate) const MACOS_PATH_MAX: usize = 103;
+
+/// The socket path must fit the system's socket address (macOS: at most
+/// [`MACOS_PATH_MAX`] bytes): a longer one is refused with a sentence that
+/// names the folder. Linux keeps its own handling (the bind or connect
+/// fails), unchanged.
+pub(crate) fn check_path_fits(path: &Path) -> Result<(), IpcError> {
+    #[cfg(target_os = "macos")]
+    {
+        path_fits(path, MACOS_PATH_MAX, "macOS")
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = path;
+        Ok(())
+    }
+}
+
+/// [`check_path_fits`] for a system named `system` that takes at most
+/// `max` bytes.
+#[cfg(any(target_os = "macos", test))]
+pub(crate) fn path_fits(path: &Path, max: usize, system: &str) -> Result<(), IpcError> {
+    let len = path.as_os_str().len();
+    if len <= max {
+        return Ok(());
+    }
+    let folder = path
+        .parent()
+        .map_or_else(|| path.display().to_string(), |p| p.display().to_string());
+    Err(IpcError::Io(io::Error::new(
+        io::ErrorKind::InvalidInput,
+        format!(
+            "The socket cannot be made in the folder {folder}: its path would be {len} bytes long, \
+             and {system} allows at most {max}. Use a folder with a shorter path."
+        ),
+    )))
+}
+
+/// The socket a client connects with: close-on-exec and non-blocking. On
+/// Linux both flags come with the socket; macOS has no `SOCK_CLOEXEC` or
+/// `SOCK_NONBLOCK`, so they are set right after it is made (another
+/// thread's `fork` and `exec` in between could inherit it, as with any
+/// socket std makes there).
+fn client_socket() -> io::Result<std::os::fd::OwnedFd> {
+    #[cfg(target_os = "linux")]
+    {
+        rustix::net::socket_with(
+            AddressFamily::UNIX,
+            SocketType::STREAM,
+            SocketFlags::CLOEXEC | SocketFlags::NONBLOCK,
+            None,
+        )
+        .map_err(io::Error::from)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let fd = rustix::net::socket_with(
+            AddressFamily::UNIX,
+            SocketType::STREAM,
+            SocketFlags::empty(),
+            None,
+        )?;
+        rustix::io::fcntl_setfd(&fd, rustix::io::FdFlags::CLOEXEC)?;
+        rustix::io::ioctl_fionbio(&fd, true)?;
+        Ok(fd)
+    }
 }
 
 fn endpoint_dir(endpoint: &Path) -> Result<&Path, IpcError> {
@@ -171,6 +249,7 @@ fn lock_path(endpoint: &Path) -> PathBuf {
 
 impl SysListener {
     pub(crate) fn bind(path: &Path) -> Result<Self, IpcError> {
+        check_path_fits(path)?;
         let uid = uid();
         let dir = endpoint_dir(path)?;
         if let Some(runtime) = dir.parent() {
@@ -258,14 +337,12 @@ impl SysListener {
             if self.stopped() {
                 return Ok(None);
             }
-            let cred = match rustix::net::sockopt::socket_peercred(&stream) {
-                Ok(c) => c,
-                Err(_) => continue,
+            let Ok((peer_uid, pid)) = peer_cred(&stream) else {
+                continue;
             };
-            if !peer_allowed(cred.uid.as_raw(), self.uid) {
+            if !peer_allowed(peer_uid, self.uid) {
                 continue;
             }
-            let pid = u32::try_from(cred.pid.as_raw_nonzero().get()).ok();
             return Ok(Some((SysConn::new(stream), pid)));
         }
     }
@@ -273,7 +350,7 @@ impl SysListener {
 
 impl SysListener {
     /// The next connection whose peer `rule(peer_uid, our_uid)` admits,
-    /// with the peer's pid and uid as `cred` reads them (`SO_PEERCRED` in
+    /// with the peer's pid and uid as `cred` reads them ([`peer_cred`] in
     /// the product; a test stands in another uid). `Ok(None)` once
     /// stopped. A peer the rule refuses, or whose credentials cannot be
     /// read, is closed before a byte is read and skipped.
@@ -372,16 +449,11 @@ impl Write for SysConn {
 }
 
 pub(crate) fn connect(path: &Path, _deadline: Instant) -> Result<SysConn, IpcError> {
+    check_path_fits(path)?;
     let uid = uid();
     check_endpoint_dir(endpoint_dir(path)?, uid)?;
     let addr = SocketAddrUnix::new(path).map_err(|_| IpcError::Unsupported)?;
-    let fd = rustix::net::socket_with(
-        AddressFamily::UNIX,
-        SocketType::STREAM,
-        SocketFlags::CLOEXEC | SocketFlags::NONBLOCK,
-        None,
-    )
-    .map_err(io::Error::from)?;
+    let fd = client_socket()?;
     match rustix::net::connect(&fd, &addr) {
         Ok(()) => {}
         Err(Errno::NOENT | Errno::CONNREFUSED) => return Err(IpcError::NoInstance),
@@ -391,11 +463,10 @@ pub(crate) fn connect(path: &Path, _deadline: Instant) -> Result<SysConn, IpcErr
     }
     rustix::io::ioctl_fionbio(fd.as_fd(), false).map_err(io::Error::from)?;
     let stream = UnixStream::from(fd);
-    let cred = rustix::net::sockopt::socket_peercred(&stream).map_err(io::Error::from)?;
-    if !peer_allowed(cred.uid.as_raw(), uid) {
+    let (server_uid, _) = peer_cred(&stream)?;
+    if !peer_allowed(server_uid, uid) {
         return Err(IpcError::Untrusted(format!(
-            "the endpoint's server runs as uid {}",
-            cred.uid.as_raw()
+            "the endpoint's server runs as uid {server_uid}"
         )));
     }
     Ok(SysConn::new(stream))
@@ -448,6 +519,71 @@ mod tests {
                 .ends_with(&format!("instance-{}.sock", crate::display_key(b":1")))
         );
         assert_ne!(p, x);
+    }
+
+    /// The macOS limit, checked on every system: at the limit the path
+    /// passes; one byte over, the sentence names the folder and both
+    /// lengths, and nothing is shortened.
+    #[test]
+    fn a_socket_path_over_the_limit_is_refused_with_a_sentence() {
+        let folder = format!("/Users/someone/{}", "f".repeat(80));
+        let fits = format!("{folder}/{}", "s".repeat(MACOS_PATH_MAX - folder.len() - 1));
+        assert_eq!(fits.len(), MACOS_PATH_MAX);
+        assert!(path_fits(Path::new(&fits), MACOS_PATH_MAX, "macOS").is_ok());
+        let over = format!("{fits}x");
+        match path_fits(Path::new(&over), MACOS_PATH_MAX, "macOS") {
+            Err(IpcError::Io(e)) => {
+                assert_eq!(e.kind(), io::ErrorKind::InvalidInput);
+                assert_eq!(
+                    e.to_string(),
+                    format!(
+                        "The socket cannot be made in the folder {folder}: its path would be \
+                         104 bytes long, and macOS allows at most 103. Use a folder with a \
+                         shorter path."
+                    )
+                );
+            }
+            other => panic!("{other:?}"),
+        }
+        // This system's own check: Linux keeps its handling (nothing
+        // refused here); macOS refuses the same path.
+        let here = check_path_fits(Path::new(&over));
+        assert_eq!(here.is_err(), cfg!(target_os = "macos"), "{here:?}");
+    }
+
+    /// macOS: binding and connecting refuse an over-long path before any
+    /// folder is made (Linux fails these in `bind` and `connect` instead,
+    /// as before).
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn bind_and_connect_refuse_an_over_long_path_on_macos() {
+        let rt = Runtime::new();
+        let dir = rt.0.join("d".repeat(MACOS_PATH_MAX));
+        let path = dir.join("s.sock");
+        for r in [
+            SysListener::bind(&path).map(|_| ()),
+            connect(&path, Instant::now()).map(|_| ()),
+        ] {
+            match r {
+                Err(IpcError::Io(e)) => {
+                    assert_eq!(e.kind(), io::ErrorKind::InvalidInput);
+                    assert!(e.to_string().contains(&dir.display().to_string()), "{e}");
+                }
+                other => panic!("{other:?}"),
+            }
+        }
+        assert!(!dir.exists(), "nothing made");
+    }
+
+    /// A client's socket is close-on-exec and non-blocking on every
+    /// system (macOS sets both after making it).
+    #[test]
+    fn the_client_socket_is_close_on_exec_and_non_blocking() {
+        let fd = client_socket().unwrap();
+        let fd_flags = rustix::io::fcntl_getfd(&fd).unwrap();
+        assert!(fd_flags.contains(rustix::io::FdFlags::CLOEXEC));
+        let fl = rustix::fs::fcntl_getfl(&fd).unwrap();
+        assert!(fl.contains(rustix::fs::OFlags::NONBLOCK));
     }
 
     #[test]

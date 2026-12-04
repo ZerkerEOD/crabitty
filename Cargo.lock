@@ -709,6 +709,7 @@ name = "crabitty-ipc"
 version = "0.0.0"
 dependencies = [
  "crabitty-brand",
+ "crabitty-pty",
  "postcard",
  "rustix",
  "serde",
@@ -1246,6 +1247,7 @@ dependencies = [
  "crabitty-config",
  "crabitty-ipc",
  "crabitty-privilege",
+ "crabitty-pty",
  "crabitty-session-proto",
  "getrandom 0.2.17",
  "rustix",

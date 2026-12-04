@@ -1,0 +1,124 @@
+//! Who is at the other end of a Unix socket ([`crabitty_pty::peer_cred`]),
+//! on the two systems with an implementation: Linux (`SO_PEERCRED`) and
+//! macOS (`getpeereid` and `LOCAL_PEERPID`). Written to run unchanged on
+//! both; only Linux has run it so far. The other process is this test
+//! executable started again with `PEER_TEST_ROLE` set.
+
+#![cfg(any(target_os = "linux", target_os = "macos"))]
+
+use std::io::{BufRead as _, BufReader, Read as _, Write as _};
+use std::os::unix::fs::DirBuilderExt as _;
+use std::os::unix::net::{UnixListener, UnixStream};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::time::Duration;
+
+use crabitty_pty::peer_cred;
+
+const ROLE: &str = "PEER_TEST_ROLE";
+const SOCKET: &str = "PEER_TEST_SOCKET";
+
+fn our_uid() -> u32 {
+    rustix::process::geteuid().as_raw()
+}
+
+/// A private folder for one test under `/tmp` (a socket path is short
+/// there on both systems), removed when dropped.
+struct Dir(PathBuf);
+
+impl Dir {
+    fn new(tag: &str) -> Self {
+        let p = Path::new("/tmp").join(format!("pty-peer-{}-{tag}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&p);
+        std::fs::DirBuilder::new().mode(0o700).create(&p).unwrap();
+        Self(p)
+    }
+}
+
+impl Drop for Dir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+#[test]
+fn a_socket_pair_reports_this_process_on_both_ends() {
+    let (a, b) = UnixStream::pair().unwrap();
+    for s in [&a, &b] {
+        let c = peer_cred(s).unwrap();
+        assert_eq!(c.pid, std::process::id());
+        assert_eq!(c.uid, our_uid());
+    }
+}
+
+/// A client in another process: the server sees that process's pid and
+/// our uid, and the client sees the server's (this process's) pid.
+#[test]
+fn each_side_of_a_connection_sees_the_other_process() {
+    let dir = Dir::new("two");
+    let path = dir.0.join("s");
+    let listener = UnixListener::bind(&path).unwrap();
+    let mut child = Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "helper_process",
+            "--nocapture",
+            "--test-threads=1",
+        ])
+        .env(ROLE, "client")
+        .env(SOCKET, &path)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let (server_side, _) = listener.accept().unwrap();
+    let c = peer_cred(&server_side).unwrap();
+    assert_eq!(c.pid, child.id(), "the server sees the client's process");
+    assert_eq!(c.uid, our_uid());
+    // The client's view of the server, printed as one line.
+    let out = BufReader::new(child.stdout.take().unwrap());
+    let line = out
+        .lines()
+        .map_while(Result::ok)
+        .find_map(|l| l.find("ROLE:").map(|at| l[at + 5..].to_owned()))
+        .expect("the helper's answer");
+    assert_eq!(
+        line,
+        format!("pid={} uid={}", std::process::id(), our_uid()),
+        "the client sees the server's process"
+    );
+    // Let the helper go: it waits for its standard input to close.
+    drop(child.stdin.take());
+    drop(server_side);
+    let _ = child.wait();
+}
+
+/// A peer that went away: the credentials were recorded at connect time,
+/// so asking still answers (or fails cleanly); it never hangs or panics.
+#[test]
+fn asking_after_the_peer_closed_does_not_hang() {
+    let (a, b) = UnixStream::pair().unwrap();
+    drop(b);
+    if let Ok(c) = peer_cred(&a) {
+        assert_eq!(c.uid, our_uid());
+    }
+}
+
+/// Not a test of its own: the body of the helper process.
+#[test]
+fn helper_process() {
+    let Some(role) = std::env::var_os(ROLE) else {
+        return;
+    };
+    assert_eq!(role, "client");
+    let path = PathBuf::from(std::env::var_os(SOCKET).unwrap());
+    let s = UnixStream::connect(&path).unwrap();
+    let c = peer_cred(&s).unwrap();
+    println!("ROLE:pid={} uid={}", c.pid, c.uid);
+    let _ = std::io::stdout().flush();
+    // Stay connected until the test is done with this side.
+    let mut rest = Vec::new();
+    let _ = std::io::stdin().read_to_end(&mut rest);
+    s.set_read_timeout(Some(Duration::from_secs(1))).unwrap();
+}

@@ -8,17 +8,19 @@
 //! TCP. Phase 6 adds TLS and broker transports behind the same trait.
 //!
 //! - **Local endpoint** ([`Endpoint`], [`Listener`], [`connect_local`]):
-//!   Linux reuses `crabitty_ipc::endpoint` (directory checks, `flock`,
-//!   stale socket handling, `SO_PEERCRED`); Windows reuses its named pipe
-//!   (first instance, remote clients rejected, a DACL for the user's SID,
-//!   identity and integrity checks). Every accepted peer is checked before
-//!   a byte is read. Other platforms answer
-//!   [`TransportError::Unsupported`].
+//!   Linux and macOS reuse `crabitty_ipc::endpoint` (directory checks,
+//!   `flock`, stale socket handling, the peer's credentials); Windows
+//!   reuses its named pipe (first instance, remote clients rejected, a DACL
+//!   for the user's SID, identity and integrity checks). Every accepted
+//!   peer is checked before a byte is read. Other platforms answer
+//!   [`TransportError::Unsupported`]. macOS is written and type-checked,
+//!   not yet run on a Mac.
 //! - **Autostart** ([`Autostart`], [`start_local`]): under
 //!   `sessiond.start.lock`, retry, then the installed user unit or a
 //!   transient one (Linux, default endpoint with a user manager only), else
-//!   `<session> daemon --detach` spawned without `fork`; the daemon calls
-//!   [`detach`] first.
+//!   `<session> daemon --detach` spawned without `fork` (the only start on
+//!   macOS); the daemon calls [`detach`] first. A service that would run
+//!   as root is refused on macOS ([`root_service_refusal`]).
 //! - **SSH** ([`connect_ssh`]): the argv of spec 7.2 ([`ssh_args`]), the
 //!   askpass environment ([`ssh_env`]), [`validate_alias`],
 //!   [`validate_remote_command`] and the stderr classifier
@@ -58,6 +60,18 @@ pub use ssh::{
     SshOptions, connect_ssh_with, remote_words, ssh_args, ssh_env, ssh_failure,
     validate_remote_command,
 };
+
+/// Why the background session service may not run as root on `os` (a
+/// `std::env::consts::OS` value), or `None` where it may (Linux). On macOS
+/// a root service is not built in this stage: the starter refuses before
+/// it spawns one, and the service refuses before it binds.
+#[must_use]
+pub fn root_service_refusal(os: &str) -> Option<&'static str> {
+    (os == "macos").then_some(
+        "The background session service does not run as root on macOS yet. \
+         Start it from your own account.",
+    )
+}
 
 /// Why a transport operation failed.
 #[derive(Debug)]
@@ -518,10 +532,12 @@ impl std::fmt::Debug for SshTarget {
 /// Connects to this user's daemon, starting it when allowed (spec 4.2).
 ///
 /// The endpoint's directories are checked first ([`Listener`]'s rules; a
-/// failure is [`TransportError::Unsafe`]); on Linux a socket file that is
-/// not a socket of ours is refused the same way, and the server's
-/// `SO_PEERCRED` uid must be ours ([`TransportError::Peer`]); on Windows
-/// the pipe server's SID and integrity level must be ours.
+/// failure is [`TransportError::Unsafe`]); on Linux and macOS a socket file
+/// that is not a socket of ours is refused the same way, and the server's
+/// uid must be ours ([`TransportError::Peer`]); on Windows the pipe
+/// server's SID and integrity level must be ours. On macOS a socket path
+/// longer than the system takes is refused with a sentence that names its
+/// folder.
 ///
 /// No daemon ([`TransportError::NotRunning`] with [`Autostart::Never`]):
 /// with [`Autostart::Spawn`] the caller takes an exclusive `flock` on
@@ -770,6 +786,24 @@ pub enum BadAlias {
 /// the host to a local shell through `%h` (CVE-2023-51385 class).
 pub fn validate_alias(a: &str) -> Result<(), BadAlias> {
     ssh::validate_alias(a)
+}
+
+#[cfg(test)]
+mod refusal_tests {
+    /// A root service is refused with a sentence on macOS and nowhere
+    /// else; checked on every system.
+    #[test]
+    fn a_root_service_is_refused_on_macos_only() {
+        assert_eq!(super::root_service_refusal("linux"), None);
+        assert_eq!(super::root_service_refusal("windows"), None);
+        assert_eq!(
+            super::root_service_refusal("macos"),
+            Some(
+                "The background session service does not run as root on macOS yet. \
+                 Start it from your own account."
+            )
+        );
+    }
 }
 
 // Unix only: systemd user units, with Unix paths throughout.
