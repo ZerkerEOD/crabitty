@@ -502,7 +502,14 @@ mod tests {
 
     #[cfg(unix)]
     fn tempfile_in_target() -> std::fs::File {
-        let dir = std::env::temp_dir().join(format!("rpc-conn-test-{}", std::process::id()));
+        // One folder per call: tests run at once, and one removing a shared
+        // folder while another creates its file made the open fail on macOS.
+        static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        let dir = std::env::temp_dir().join(format!(
+            "rpc-conn-test-{}-{}",
+            std::process::id(),
+            N.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        ));
         std::fs::create_dir_all(&dir).unwrap();
         let p = dir.join("f");
         let f = std::fs::OpenOptions::new()
