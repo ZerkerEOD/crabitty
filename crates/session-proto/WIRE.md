@@ -299,7 +299,8 @@ The kinds 0xB5 (`DeviceLeave`, mobile spec 18.2) and 0xB6 (`NotifyEpochAck`,
 supporter-services 10.2 as amended in Phase 7; sent only on a connection
 granted `EPOCH_ACK`, bit 14) were added in Phase 7.
 The kinds 0xD0 to 0xD2 (`WhereAmI` and its answers `Here` and `Nowhere`)
-came with window hand-over and need `PROMOTE` (bit 15). They are not Phase 6
+came with window hand-over and need `PROMOTE` (bit 15) or, without
+hand-over, `WHERE_AM_I` (bit 26), either of which allows all three. They are not Phase 6
 kinds; they are listed here because they follow the same rules: additive,
 behind a feature bit, refused by the decoder without it.
 The kinds 0xE0 to 0xE2 (`CommandsRequest` and its answers `CommandsReply`
@@ -1124,10 +1125,12 @@ rows ≤ `history_rows` (2000); over either the page is refused.
 | 21 | `PASTE` (one large paste: allows `PanePaste`; granted to peers from other accounts too, whose control attachment decides whether they may write) |
 | 24 | `SHARING` (sharing with other accounts: allows `SharingStatusRequest` and `SharingStatus`; never granted to a peer from another account) |
 | 25 | `ROSTER` (who is attached: allows `Roster`; granted to peers from other accounts too) |
+| 26 | `WHERE_AM_I` (the which-pane question without window hand-over: allows `WhereAmI`, `Here` and `Nowhere`, as `PROMOTE` does) |
 
 `features::ALL_V1` stays bits 0 to 9. This build offers bits 0 to 14,
 bits 16 to 21 on every platform, bit 15 on Linux only, where the
-hand-over endpoint exists, and bits 24 and 25 on Linux only, where the
-shared socket exists (`features::OFFERED`). Bit 14 allows `NotifyEpochAck`. Bit 13 adds no kind: a connection granted it may send
+hand-over endpoint exists, and bits 24, 25 and 26 on Linux and macOS, where
+the shared socket exists and a process's ancestry is read
+(`features::OFFERED`). Bit 14 allows `NotifyEpochAck`. Bit 13 adds no kind: a connection granted it may send
 `ChannelOpen` (lane 4) with no attachment, and the daemon gives it a
 channel-only client slot (mobile spec 18.1).

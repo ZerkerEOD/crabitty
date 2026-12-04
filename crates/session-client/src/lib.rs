@@ -665,9 +665,9 @@ impl Connection {
             return Err(ClientError::Unsupported(phase6::UNPAIRED));
         }
         let mut probe = Message::Control(c.clone());
-        let need = probe.required_feature();
+        let negotiated = probe.feature_negotiated(self.server.features);
         secrets::wipe(&mut probe);
-        if need & !self.server.features != 0 {
+        if !negotiated {
             return Err(ClientError::Unsupported(match phase6::Feature::of(&c) {
                 Some(f) => f.not_granted(),
                 None => "the background session service does not offer this",

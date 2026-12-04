@@ -26,8 +26,7 @@ impl Connection {
             return Err(ClientError::Unsupported(phase6::UNPAIRED));
         }
         let mut probe = Message::Control(c);
-        let need = probe.required_feature();
-        if need & !self.server.features != 0 {
+        if !probe.feature_negotiated(self.server.features) {
             crate::secrets::wipe(&mut probe);
             return Err(ClientError::Unsupported(
                 "the background session service does not offer this",
