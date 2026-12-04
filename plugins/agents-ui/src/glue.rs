@@ -245,10 +245,11 @@ fn action(ui: &mut Ui, id: &str) -> Result<(), String> {
                 "remove-codex" => (Agent::Codex, 2),
                 _ => return Err(format!("unknown action {a}")),
             };
-            let (chan, session, cwd) = target(ui).ok_or("No session daemon is attached.")?;
+            let (chan, session, cwd) =
+                target(ui).ok_or("This window is not attached to a background session service.")?;
             match kind {
                 0 => {
-                    let cwd = cwd.ok_or("The focused pane reports no directory.")?;
+                    let cwd = cwd.ok_or("The focused pane does not report its folder.")?;
                     send(
                         chan,
                         &ClientMsg::Spawn {

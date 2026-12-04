@@ -1398,7 +1398,7 @@ impl Service {
             "guest.on-events" | "guest.on-ui" => ok_unit(),
             "guest.run-action" => Response::Returned(
                 Result::<(), String>::Err(
-                    "this plugin has no actions in the session daemon".into(),
+                    "this plugin has no actions in the background session service".into(),
                 )
                 .to_bytes(),
             ),

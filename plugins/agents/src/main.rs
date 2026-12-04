@@ -12,7 +12,9 @@ use crabitty_plugin_rpc::client::{Incoming, PluginConn, env_var};
 
 fn main() -> ExitCode {
     if std::env::var_os(env_var(crabitty_brand::ENV_PREFIX)).is_none() {
-        eprintln!("agents: a service plugin the session daemon starts; it takes no arguments");
+        eprintln!(
+            "agents: a service plugin that the background session service starts; it takes no arguments"
+        );
         return ExitCode::from(2);
     }
     let sdk = format!("agents/{}", crabitty_plugin_agents::VERSION);
