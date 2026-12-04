@@ -152,13 +152,18 @@ mod tests {
         let c = td.connect();
         let p = attached(&c);
         td.scripts().output(p, b"$ ");
-        // The pass after the output and the one after it are over.
-        let _ = c.drain(Duration::from_millis(700));
+        // The pass after the output and the one after it are over: the
+        // second is owed a quarter of a second after the first, and the
+        // wait is eight times that, since on a busy machine the actor
+        // has been seen to get to it later than 700 ms after the output.
+        let _ = c.drain(Duration::from_secs(2));
         td.scripts().set_program_running(p, Some(true));
-        assert_eq!(documents(&c.drain(Duration::from_millis(700))), 0);
+        let sent = c.drain(Duration::from_millis(700));
+        assert_eq!(documents(&sent), 0, "{sent:?}");
         // The same fact again after output: nothing to send either.
         td.scripts().set_program_running(p, None);
         td.scripts().output(p, b"x");
-        assert_eq!(documents(&c.drain(Duration::from_millis(700))), 0);
+        let sent = c.drain(Duration::from_millis(700));
+        assert_eq!(documents(&sent), 0, "{sent:?}");
     }
 }
