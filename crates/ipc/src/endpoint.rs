@@ -195,6 +195,24 @@ mod windows {
     /// and waited for, and a cancelled pipe read transfers nothing).
     const READ_POLL: Duration = Duration::from_millis(250);
 
+    /// Keeps this process's standard input, output and error out of every
+    /// process it starts afterwards: a detached background process would
+    /// otherwise inherit them (`CreateProcess` with handle inheritance
+    /// passes every inheritable handle) and hold the pipe of whoever reads
+    /// this process's output open for as long as it runs. A child that is
+    /// to get one is given a copy made for it (Rust's `Stdio::inherit`
+    /// duplicates the handle as inheritable), so nothing else changes.
+    pub fn std_handles_not_inherited() {
+        use std::os::windows::io::AsRawHandle as _;
+        for h in [
+            io::stdin().as_raw_handle(),
+            io::stdout().as_raw_handle(),
+            io::stderr().as_raw_handle(),
+        ] {
+            sys::not_inherited(h);
+        }
+    }
+
     /// This process's token user SID in string form (`S-1-5-21-…`).
     pub fn user_sid() -> io::Result<String> {
         Ok(sys::our_identity()?.sid)
@@ -259,8 +277,17 @@ mod windows {
 
     impl Shared {
         fn shutdown(&self) {
-            if !self.shut.swap(true, Ordering::SeqCst) && self.server_side {
-                sys::disconnect(&self.handle);
+            if !self.shut.swap(true, Ordering::SeqCst) {
+                if self.server_side {
+                    sys::disconnect(&self.handle);
+                } else {
+                    // A client cannot end its side but by closing its
+                    // last handle, which the reading thread holds: its
+                    // read is cancelled, so it sees the shutdown now, not
+                    // a READ_POLL later, and the server sees the end as
+                    // soon as that thread lets its handle go.
+                    sys::cancel_all(&self.handle);
+                }
             }
         }
     }

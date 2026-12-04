@@ -6,10 +6,11 @@ name: windows
 # passes here has run on that runner's Windows, under its account, and says
 # nothing about other versions of Windows or about a person's own setup.
 #
-# The same steps as the `windows` job of ci.yml, which runs on pull requests
-# to main; this file runs them on demand and on pushes to `windows/**`
-# branches, each step with a time limit of its own, with a cache of the
-# build. No secret is used.
+# The steps of the `windows` job of ci.yml, which runs on pull requests to
+# main, and two more: the background session service driven by its
+# commands, and a window of its own as a session. This file runs them on
+# demand and on pushes to `windows/**` branches, each step with a time
+# limit of its own, with a cache of the build. No secret is used.
 on:
   workflow_dispatch:
   push:
@@ -70,7 +71,9 @@ jobs:
       - name: tests of the workspace
         if: ${{ !cancelled() }}
         timeout-minutes: 90
-        run: cargo test --workspace --all-features --no-fail-fast --exclude crabitty-pty --exclude crabitty-shell-windows --exclude crabitty-render-wgpu
+        # The test that drives a background session service has a step of
+        # its own below, where its observations are printed.
+        run: cargo test --workspace --all-features --no-fail-fast --exclude crabitty-pty --exclude crabitty-shell-windows --exclude crabitty-render-wgpu -- --skip a_program_drives_sessions_on_windows
       # These tests print what they observed (the Windows build, the terminal
       # backend, the graphics adapter) on lines starting with OBSERVED, and
       # SKIPPED where the session has no desktop or no adapter; --nocapture
@@ -91,6 +94,12 @@ jobs:
         if: ${{ !cancelled() }}
         timeout-minutes: 20
         run: cargo test --all-features --no-fail-fast -p crabitty-ipc --test pipe -- --nocapture
+      # A program that drives sessions, against a private background
+      # session service started on demand: each step prints OBSERVED.
+      - name: the background session service and its commands (observations in the log)
+        if: ${{ !cancelled() }}
+        timeout-minutes: 20
+        run: cargo test --all-features --no-fail-fast -p crabitty-session --test windows_service -- --nocapture
       - name: fuzz seeds and regressions replay
         if: ${{ !cancelled() }}
         timeout-minutes: 30
@@ -151,6 +160,68 @@ jobs:
             $failed | ForEach-Object { Write-Host "::error::first window: $_" }
             exit 1
           }
+      # A window started with nothing to run is a session of the
+      # background session service, which the window starts: with private
+      # folders and a pipe of its own, the window runs to its first
+      # content while the service's list is read. Observations only: what
+      # is listed is printed, and a failure to list is an error.
+      - name: a window of its own as a session (observations in the log)
+        if: ${{ !cancelled() }}
+        shell: pwsh
+        timeout-minutes: 45
+        run: |
+          $ErrorActionPreference = 'Stop'
+          cargo build --release -p crabitty -p crabitty-session
+          if ($LASTEXITCODE -ne 0) { throw "release build failed" }
+          # The commands' standard error is read, never a reason to stop.
+          $ErrorActionPreference = 'Continue'
+          $exe = Join-Path $PWD 'target\release\crabitty.exe'
+          $ses = Join-Path $PWD 'target\release\crabitty-session.exe'
+          $root = Join-Path $env:RUNNER_TEMP 'window-session'
+          foreach ($d in @('profile', 'appdata', 'local', 'smoke')) {
+            New-Item -ItemType Directory -Force (Join-Path $root $d) | Out-Null
+          }
+          $env:USERPROFILE = Join-Path $root 'profile'
+          $env:APPDATA = Join-Path $root 'appdata'
+          $env:LOCALAPPDATA = Join-Path $root 'local'
+          $env:CRABITTY_SESSIOND_SOCKET = "\\.\pipe\crabitty-window-session-$PID"
+          $env:CRABITTY_NO_KEYCHAIN = '1'
+          $dir = Join-Path $root 'smoke'
+          $before = & $ses ctl ls --json 2>&1
+          Write-Host "OBSERVED: ls before the window: exit $LASTEXITCODE, $before"
+          $session = (Get-Process -Id $PID).SessionId
+          if ($session -eq 0 -or -not [Environment]::UserInteractive) {
+            Write-Host "SKIPPED: no interactive desktop in this session"
+            exit 0
+          }
+          $trace = Join-Path $dir 'trace.jsonl'
+          $p = Start-Process -FilePath $exe -ArgumentList @("--startup-trace=$trace", '--exit-after', 'first-content') `
+            -PassThru -NoNewWindow `
+            -RedirectStandardOutput (Join-Path $dir 'window.stdout.txt') `
+            -RedirectStandardError (Join-Path $dir 'window.stderr.txt')
+          $null = $p.Handle
+          $listed = $null
+          $deadline = (Get-Date).AddSeconds(120)
+          while ((Get-Date) -lt $deadline) {
+            $out = & $ses ctl ls --json --panes 2>&1
+            if ($LASTEXITCODE -eq 0 -and "$out" -match '"positions":\[\{') { $listed = "$out"; break }
+            if ($p.HasExited) { break }
+            Start-Sleep -Milliseconds 250
+          }
+          if ($listed) { Write-Host "OBSERVED: listed while the window ran: $listed" }
+          else { Write-Host "OBSERVED: no session with a pane was listed while the window ran (last: exit $LASTEXITCODE, $out)" }
+          if (-not $p.WaitForExit(120000)) {
+            Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue
+            Write-Host "OBSERVED: the window did not end by itself"
+          } else {
+            Write-Host "OBSERVED: the window ended with exit $($p.ExitCode)"
+          }
+          Get-Content (Join-Path $dir 'window.stderr.txt') -ErrorAction SilentlyContinue | ForEach-Object { Write-Host "stderr: $_" }
+          if (Test-Path $trace) { Get-Content $trace | ForEach-Object { Write-Host "trace: $_" } }
+          $after = & $ses ctl ls --json --all 2>&1
+          Write-Host "OBSERVED: ls --all after the window: exit $LASTEXITCODE, $after"
+          & $ses ctl kill-server -y 2>&1 | ForEach-Object { Write-Host "kill-server: $_" }
+          if (-not $listed) { Write-Host "::error::no session of the window was listed"; exit 1 }
       - name: collect the built programs
         if: ${{ !cancelled() }}
         shell: pwsh

@@ -282,7 +282,9 @@ mod tests {
     use super::*;
     use crate::actor::Ports;
     use crate::msg::{AccessRecord, LaunchFacts, Persist};
-    use crate::testing::{TestConn, TestDaemon, TestOptions, attach_params, eventually};
+    use crate::testing::{
+        TestConn, TestDaemon, TestOptions, abs, abs_path, attach_params, eventually, folder_report,
+    };
 
     /// The interval of the check in these tests.
     const CHECK: Duration = Duration::from_millis(200);
@@ -358,9 +360,10 @@ mod tests {
 
     #[test]
     fn the_real_folder_comes_first() {
-        let stored = PathBuf::from("/reported");
-        assert_eq!(saved_folder(path("/real"), Some(&stored)), path("/real"));
-        assert_eq!(saved_folder(path("/real"), None), path("/real"));
+        let stored = abs_path("/reported");
+        let real = || Some(abs_path("/real"));
+        assert_eq!(saved_folder(real(), Some(&stored)), real());
+        assert_eq!(saved_folder(real(), None), real());
     }
 
     #[test]
@@ -482,15 +485,16 @@ mod tests {
         let c = td.connect();
         let p = session(&c);
         assert_eq!(saves.last(), None);
-        td.scripts()
-            .set_process_cwd(p, Some(PathBuf::from("/srv/one")));
+        td.scripts().set_process_cwd(p, Some(abs_path("/srv/one")));
         // Without input the folder is not read again.
         let before = saves.count();
         std::thread::sleep(QUIET);
         assert_eq!(saves.count(), before);
         let typed = Instant::now();
         c.input(p, b"cd /srv/one\n").unwrap();
-        eventually("the folder is saved", || saves.last() == path("/srv/one"));
+        eventually("the folder is saved", || {
+            saves.last() == path(&abs("/srv/one"))
+        });
         // Within the interval (and some room for a loaded machine).
         assert!(typed.elapsed() < CHECK + Duration::from_secs(5));
         assert_eq!(saves.count(), before + 1);
@@ -503,10 +507,11 @@ mod tests {
         let (td, saves) = daemon(true);
         let c = td.connect();
         let p = session(&c);
-        td.scripts()
-            .set_process_cwd(p, Some(PathBuf::from("/srv/one")));
+        td.scripts().set_process_cwd(p, Some(abs_path("/srv/one")));
         c.input(p, b"cd /srv/one\n").unwrap();
-        eventually("the folder is saved", || saves.last() == path("/srv/one"));
+        eventually("the folder is saved", || {
+            saves.last() == path(&abs("/srv/one"))
+        });
         let before = saves.count();
         let until = Instant::now() + QUIET;
         while Instant::now() < until {
@@ -525,11 +530,13 @@ mod tests {
         let c = td.connect();
         let p = session(&c);
         let before = saves.count();
-        td.scripts().output(p, b"\x1b]7;file:///srv/two\x07");
-        eventually("the report is saved", || saves.last() == path("/srv/two"));
+        td.scripts().output(p, folder_report("/srv/two").as_bytes());
+        eventually("the report is saved", || {
+            saves.last() == path(&abs("/srv/two"))
+        });
         assert_eq!(saves.count(), before + 1);
         // The same report again owes nothing.
-        td.scripts().output(p, b"\x1b]7;file:///srv/two\x07");
+        td.scripts().output(p, folder_report("/srv/two").as_bytes());
         std::thread::sleep(QUIET);
         assert_eq!(saves.count(), before + 1);
     }
@@ -541,30 +548,32 @@ mod tests {
         let (td, saves) = daemon(true);
         let c = td.connect();
         let p = session(&c);
-        td.scripts().output(p, b"\x1b]7;file:///srv/two\x07");
-        eventually("the report is saved", || saves.last() == path("/srv/two"));
+        td.scripts().output(p, folder_report("/srv/two").as_bytes());
+        eventually("the report is saved", || {
+            saves.last() == path(&abs("/srv/two"))
+        });
         // Readable now, and elsewhere: the report is not believed over it.
-        td.scripts()
-            .set_process_cwd(p, Some(PathBuf::from("/srv/one")));
+        td.scripts().set_process_cwd(p, Some(abs_path("/srv/one")));
         c.input(p, b"\n").unwrap();
         eventually("the real folder is saved", || {
-            saves.last() == path("/srv/one")
+            saves.last() == path(&abs("/srv/one"))
         });
         // Removed under the program: back to what it reported.
         td.scripts()
-            .set_process_cwd(p, Some(PathBuf::from("/srv/one (deleted)")));
+            .set_process_cwd(p, Some(abs_path("/srv/one (deleted)")));
         std::thread::sleep(CHECK * 2);
         c.input(p, b"\n").unwrap();
         if cfg!(target_os = "linux") {
             eventually("the report is saved again", || {
-                saves.last() == path("/srv/two")
+                saves.last() == path(&abs("/srv/two"))
             });
         }
         // Not readable at all (a program that changed user).
         td.scripts().set_process_cwd(p, None);
-        td.scripts().output(p, b"\x1b]7;file:///srv/three\x07");
+        td.scripts()
+            .output(p, folder_report("/srv/three").as_bytes());
         eventually("the new report is saved", || {
-            saves.last() == path("/srv/three")
+            saves.last() == path(&abs("/srv/three"))
         });
     }
 
@@ -629,11 +638,10 @@ mod tests {
         .unwrap();
         let c = td.connect();
         let p = session(&c);
-        td.scripts()
-            .set_process_cwd(p, Some(PathBuf::from("/srv/one")));
+        td.scripts().set_process_cwd(p, Some(abs_path("/srv/one")));
         let before = saves.count();
         td.stop();
         assert_eq!(saves.count(), before + 1);
-        assert_eq!(saves.last(), path("/srv/one"));
+        assert_eq!(saves.last(), path(&abs("/srv/one")));
     }
 }

@@ -507,6 +507,42 @@ fn a_folder_reported_for_another_host_gives_records_no_folder() {
     assert_eq!(record_folder(None, false), None);
 }
 
+#[test]
+fn a_folder_report_names_a_folder_of_this_machine_on_each_system() {
+    use std::path::PathBuf;
+    let local = Some("build-box");
+    let p = |s: &str| Some(PathBuf::from(s));
+    // Linux and macOS: an absolute path, with no host, `localhost` or
+    // this machine's own name (shells send that name).
+    for host in [None, Some("localhost"), Some("Build-Box")] {
+        assert_eq!(
+            reported_folder(host, "/srv/app", local, false),
+            p("/srv/app")
+        );
+    }
+    assert_eq!(
+        reported_folder(Some("prod1"), "/srv/app", local, false),
+        None
+    );
+    assert_eq!(reported_folder(None, "srv/app", local, false), None);
+    assert_eq!(reported_folder(None, "", local, false), None);
+    // Windows: the drive form of a file URI, as PowerShell's integration
+    // sends it with the machine's name; a path without a drive is not a
+    // folder there.
+    assert_eq!(
+        reported_folder(Some("BUILD-BOX"), "/C:/Users/u/src", local, true),
+        p("C:/Users/u/src")
+    );
+    assert_eq!(reported_folder(None, "/d:/", local, true), p("d:/"));
+    assert_eq!(
+        reported_folder(Some("prod1"), "/C:/Users/u", local, true),
+        None
+    );
+    for path in ["/srv/app", "/C:", "C:/Users/u", "/1:/x", "", "/"] {
+        assert_eq!(reported_folder(None, path, local, true), None, "{path}");
+    }
+}
+
 // --- The rate of the quiet events ---
 
 #[test]

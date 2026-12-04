@@ -12,6 +12,7 @@ use crabitty_core::launch::control::Reach;
 use crabitty_core::launch::{exit_code, parse_session_command};
 use crabitty_session_proto::features;
 use crabitty_session_proto::msg::Role;
+use crabitty_sessiond::testing::{abs, abs_path};
 
 use super::control_tests::{Guests, Keys, Ran, ctl_with, daemon, eventually, out, session, valid};
 use super::port::{Connector, Live, Port};
@@ -129,7 +130,7 @@ fn ls_panes_lists_each_panes_facts_in_one_request() {
     let held = session(&owner2, "held");
     let s = td.scripts();
     s.set_program_running(p, Some(false));
-    s.set_process_cwd(p, Some(PathBuf::from("/srv/project")));
+    s.set_process_cwd(p, Some(abs_path("/srv/project")));
     out(s, p, "\x1b]2;my \u{202e}title\x07$ ");
     s.exit(held, 3);
     let c = at(&td.socket, true);
@@ -161,7 +162,7 @@ fn ls_panes_lists_each_panes_facts_in_one_request() {
         (1.into(), 1.into(), p.0.into())
     );
     assert_eq!(w["pid"], serde_json::Value::Null, "a scripted pane");
-    assert_eq!(w["cwd"], "/srv/project");
+    assert_eq!(w["cwd"], abs("/srv/project"));
     assert_eq!(w["program"], "script");
     assert_eq!(w["title"], "my title");
     assert_eq!(

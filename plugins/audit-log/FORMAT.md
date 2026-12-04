@@ -54,7 +54,8 @@ and is never trusted.
 A writer takes the lock before it reads the end of any chain. One that cannot take it (another
 process holds it) does not touch `log2/`: it writes its own chain in `log2@<run>/`, holding the
 `LOCK` in that folder, and its `session` records say `"instance":"secondary"` and name the
-holder as the data folder's `LOCK` file names it.
+holder as the data folder's `LOCK` file names it. On Windows a locked file cannot be read by
+another process, so a secondary instance there names no holder.
 
 ### 1.2 The session service's part of an export
 

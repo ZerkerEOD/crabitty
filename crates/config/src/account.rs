@@ -397,6 +397,11 @@ mod tests {
         assert_eq!(none("HOME"), None);
     }
 
+    // Unix only: the check is of a program running as root, which Windows
+    // has not (`AppDirs::resolve_on` and `platform_sources_on` never make
+    // it there), and the places it names are joined the way the system
+    // joins folders, so `/root/.config` is `/root\.config` on Windows.
+    #[cfg(unix)]
     #[test]
     fn each_variable_naming_another_place_is_reported_once_with_what_is_used() {
         let dir = crabitty_brand::DIR_NAME;

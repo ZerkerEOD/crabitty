@@ -97,7 +97,8 @@ use std::time::{Duration, Instant};
 use windows_sys::Win32::Foundation::{
     ERROR_ACCESS_DENIED, ERROR_BROKEN_PIPE, ERROR_FILE_NOT_FOUND, ERROR_INSUFFICIENT_BUFFER,
     ERROR_IO_PENDING, ERROR_NO_DATA, ERROR_PIPE_BUSY, ERROR_PIPE_CONNECTED, GENERIC_READ,
-    GENERIC_WRITE, HANDLE, HLOCAL, INVALID_HANDLE_VALUE, LocalFree, WAIT_OBJECT_0,
+    GENERIC_WRITE, HANDLE, HANDLE_FLAG_INHERIT, HLOCAL, INVALID_HANDLE_VALUE, LocalFree,
+    SetHandleInformation, WAIT_OBJECT_0,
 };
 use windows_sys::Win32::Security::Authorization::{
     ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
@@ -427,6 +428,29 @@ fn create_instance(name: &[u16], sd: &Descriptor, first: bool) -> io::Result<Own
         )
     };
     owned(h).ok_or_else(io::Error::last_os_error)
+}
+
+/// Cancels every operation pending on the pipe `pipe` names, issued
+/// through any of its handles by any thread ("CancelIoEx" with no
+/// OVERLAPPED). Each cancelled operation completes with
+/// `ERROR_OPERATION_ABORTED`, which its own waiter handles.
+pub(crate) fn cancel_all(pipe: &OwnedHandle) {
+    // SAFETY: our pipe handle; a null OVERLAPPED asks for every operation
+    // on it, and no OVERLAPPED of ours is touched or freed here.
+    unsafe { CancelIoEx(raw(pipe), std::ptr::null()) };
+}
+
+/// Clears the inherit flag of `h` (a handle of this process, or null),
+/// so that no process started later with handle inheritance gets it
+/// ("SetHandleInformation", `HANDLE_FLAG_INHERIT`). A failure leaves the
+/// handle as it was.
+pub(crate) fn not_inherited(h: RawHandle) {
+    if h.is_null() {
+        return;
+    }
+    // SAFETY: plain call on a handle this process holds; only its
+    // inherit flag changes, and an invalid handle makes the call fail.
+    unsafe { SetHandleInformation(h as HANDLE, HANDLE_FLAG_INHERIT, 0) };
 }
 
 pub(crate) fn disconnect(pipe: &OwnedHandle) {

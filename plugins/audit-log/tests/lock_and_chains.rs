@@ -66,8 +66,14 @@ fn second_instance_writes_secondary_chain() {
     let Instance::Secondary { holder } = b.instance().clone() else {
         panic!("the second instance is secondary");
     };
-    let holder = holder.expect("the lock file names the holder");
-    assert!(holder.starts_with("pid "), "{holder}");
+    // The lock file names the holder; on Windows a locked file cannot be
+    // read, and the holder is not known.
+    if cfg!(windows) {
+        assert_eq!(holder, None);
+    } else {
+        let h = holder.as_deref().expect("the lock file names the holder");
+        assert!(h.starts_with("pid "), "{h}");
+    }
     let chain_b = b.chain().to_owned();
     let run = chain_b.strip_prefix("log2@").expect("its own chain");
     assert!(folder::is_chain_name(&chain_b), "{run}");
@@ -86,7 +92,7 @@ fn second_instance_writes_secondary_chain() {
     let starts = session_starts(&dir.join(&chain_b));
     assert_eq!(starts.len(), 1);
     assert_eq!(starts[0].str("instance"), Some("secondary"));
-    assert_eq!(starts[0].str("holder"), Some(holder.as_str()));
+    assert_eq!(starts[0].str("holder"), holder.as_deref());
     assert_eq!(starts[0].str("run"), Some(run));
     // Each chain has its own commands, and both verify.
     let cmds = |d: &Path| -> Vec<String> {
@@ -158,9 +164,11 @@ fn lock_released_after_crash() {
         seen.push(l);
         assert!(seen.len() < 100, "{seen:?}");
     }
-    // Held by the child: busy, and its note is read back.
+    // Held by the child: busy, and its note is read back (not on Windows,
+    // where a locked file cannot be read).
     match folder::try_lock(&dir, "parent").unwrap() {
-        Taken::Busy(Some(h)) => assert!(h.contains("held by the test"), "{h}"),
+        Taken::Busy(Some(h)) if !cfg!(windows) => assert!(h.contains("held by the test"), "{h}"),
+        Taken::Busy(None) if cfg!(windows) => {}
         other => panic!("the child holds the lock: {other:?} ({seen:?})"),
     }
     // Killed without a chance to clean up: the kernel drops the lock.

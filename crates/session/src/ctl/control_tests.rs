@@ -569,6 +569,44 @@ fn the_schema_files_are_json_schemas() {
 
 // ------------------------------------------------------------ tests
 
+/// A program that reads a session and ends gives its place back as it
+/// ends: many in a row against one session, each started when the one
+/// before ended, never meet the limit of programs working on it. A call
+/// refused for the limit is tried again until it goes through, and how
+/// long that took is said, so a place given back late is measured.
+#[test]
+fn programs_that_end_give_their_places_back() {
+    let td = daemon("");
+    let owner = td.connect();
+    let _p = session(&owner, "work");
+    let keys = Keys::default();
+    let mut late = Vec::new();
+    for i in 0..24 {
+        let start = Instant::now();
+        let mut refused = 0;
+        loop {
+            let r = ctl_at(&td.socket, &["capture", "-t", "work"], b"", &keys);
+            if r.code == 0 {
+                break;
+            }
+            assert!(r.err.contains("its limit"), "call {i}: {r}");
+            assert!(
+                start.elapsed() < Duration::from_secs(10),
+                "call {i} still refused: {r}"
+            );
+            refused += 1;
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        if refused > 0 {
+            late.push((i, refused, start.elapsed()));
+        }
+    }
+    assert!(
+        late.is_empty(),
+        "calls refused for the limit (call, refusals, until it went through): {late:?}"
+    );
+}
+
 #[test]
 fn capture_commands_and_wait_on_their_good_paths() {
     let td = daemon("");

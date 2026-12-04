@@ -522,7 +522,9 @@ fn new_with_an_answer_sends_its_size_and_end_and_prints_the_ids() {
         panic!("{:?}", f.sent())
     };
     assert_eq!(name.as_deref(), Some("agent"));
-    assert_eq!(launch.cwd.as_deref(), Some("/home/me/src"));
+    // Joined the way this system joins folders (`\` on Windows).
+    let src = Path::new("/home/me").join("src");
+    assert_eq!(launch.cwd.as_deref(), src.to_str());
     assert_eq!(launch.argv, Some(vec!["top".to_owned()]));
     assert_eq!(
         *size,

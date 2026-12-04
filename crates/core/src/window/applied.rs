@@ -207,13 +207,19 @@ impl TerminalWindow {
                     .filter_map(|id| {
                         let st = self.panes.get(&id)?;
                         // What the program reported is taken only for this
-                        // machine and as an absolute path; else where the
+                        // machine and as an absolute path (on Windows its
+                        // drive form as the folder); else where the
                         // program is. The writer checks it again.
                         let folder = st
                             .cwd
                             .as_ref()
                             .and_then(|wd| {
-                                crate::integration::validated_cwd_with(wd, &ours, false, &|_| true)
+                                crate::integration::validated_cwd_with(
+                                    wd,
+                                    &ours,
+                                    cfg!(windows),
+                                    &|_| true,
+                                )
                             })
                             .or_else(|| st.pane.process_cwd())
                             // A session's programs run in the service,

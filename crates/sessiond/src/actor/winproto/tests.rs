@@ -244,30 +244,45 @@ fn a_real_pane_sees_the_window_environment_and_the_service_variables() {
     let out = dir.join("env.txt");
     let p = crabitty_brand::ENV_PREFIX;
     let c = td.connect();
-    send_env(
-        &c,
-        vars(&[
-            ("PATH", "/usr/local/bin:/usr/bin:/bin:/winproto-marker"),
-            ("HOME", &dir.to_string_lossy()),
-            ("WINPROTO_UNLISTED", "yes it is here"),
-            ("GSK_RENDERER", "ngl"),
-            ("GDK_DEBUG", "portals"),
-            (&format!("{p}_SESSION"), "/nowhere,1,2"),
-            (&format!("{p}_PANE"), "999999"),
-            (&format!("{p}_SESSIOND_SOCKET"), "/nowhere/socket"),
-        ]),
-    )
-    .unwrap();
-    let script = format!(
-        "env > '{0}.part' && mv '{0}.part' '{0}'",
-        out.to_string_lossy()
-    );
+    let home = dir.to_string_lossy().into_owned();
+    let mut sent = vars(&[
+        ("PATH", "/usr/local/bin:/usr/bin:/bin:/winproto-marker"),
+        ("HOME", &home),
+        ("WINPROTO_UNLISTED", "yes it is here"),
+        ("GSK_RENDERER", "ngl"),
+        ("GDK_DEBUG", "portals"),
+        (&format!("{p}_SESSION"), "/nowhere,1,2"),
+        (&format!("{p}_PANE"), "999999"),
+        (&format!("{p}_SESSIOND_SOCKET"), "/nowhere/socket"),
+    ]);
+    // The pane's program writes its environment to a file, and renames it
+    // when it is whole: `sh` here, `cmd` on Windows (by its full path, as
+    // the window's `PATH` above names no folder of Windows; a window on
+    // Windows sends `SystemRoot`, which `cmd` needs).
+    let argv = if cfg!(windows) {
+        let system = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into());
+        sent.extend(vars(&[("SystemRoot", &system), ("USERPROFILE", &home)]));
+        let out = out.to_string_lossy();
+        vec![
+            format!(r"{system}\System32\cmd.exe"),
+            "/d".into(),
+            "/c".into(),
+            format!("set > {out}.part && move /y {out}.part {out} > nul"),
+        ]
+    } else {
+        let script = format!(
+            "env > '{0}.part' && mv '{0}.part' '{0}'",
+            out.to_string_lossy()
+        );
+        vec!["/bin/sh".into(), "-c".into(), script]
+    };
+    send_env(&c, sent).unwrap();
     c.send(ControlMsg::NewSession {
         name: Some("real".into()),
         launch: Launch {
             profile: None,
             cwd: None,
-            argv: Some(vec!["/bin/sh".into(), "-c".into(), script]),
+            argv: Some(argv),
         },
         size: Some(Area { cols: 80, rows: 24 }),
         attach: None,
@@ -280,7 +295,10 @@ fn a_real_pane_sees_the_window_environment_and_the_service_variables() {
     };
     eventually("the pane wrote its environment", || out.exists());
     let text = std::fs::read_to_string(&out).unwrap();
-    let env: Vec<(&str, &str)> = text.lines().filter_map(|l| l.split_once('=')).collect();
+    let env: Vec<(&str, &str)> = text
+        .lines()
+        .filter_map(|l| l.trim_end_matches('\r').split_once('='))
+        .collect();
     let val = |k: &str| env.iter().find(|(n, _)| *n == k).map(|(_, v)| *v);
     assert_eq!(
         val("PATH"),

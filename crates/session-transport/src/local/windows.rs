@@ -215,6 +215,10 @@ fn autostart(path: &Path, session_binary: &Path) -> Result<ipc::PipeConn, Transp
             "the session executable must be an absolute path",
         )));
     }
+    // The service runs on after this process: it must not hold this
+    // process's standard streams (a program that reads this command's
+    // output to its end would wait for as long as the service runs).
+    ipc::std_handles_not_inherited();
     let spawn = |flags: u32| {
         Command::new(session_binary)
             .args(["daemon", "--detach"])

@@ -61,6 +61,9 @@ mod tests {
         assert!(!uri_allowed(&format!("https://{}", "a".repeat(9000))));
     }
 
+    /// Paths as macOS writes them: on Windows a path without a drive is
+    /// not absolute, and this module is only used on macOS.
+    #[cfg(unix)]
     #[test]
     fn files() {
         assert!(reveal_allowed(Path::new("/Users/a/x.txt")));

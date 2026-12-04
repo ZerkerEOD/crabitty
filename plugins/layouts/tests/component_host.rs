@@ -82,8 +82,8 @@ fn the_committed_component_is_built_from_these_sources() {
 
 // ------------------------------------------------------------ isolation
 
-/// In the parent: runs `test` again in a child process with private HOME
-/// and XDG folders and no desktop, and returns `false`. In that child:
+/// In the parent: runs `test` again in a child process with private HOME,
+/// XDG and Windows folders and no desktop, and returns `false`. In that child:
 /// returns `true`, and the test goes on.
 fn isolated(test: &str) -> bool {
     if std::env::var_os(CHILD).is_some() {
@@ -110,6 +110,10 @@ fn isolated(test: &str) -> bool {
         .env("XDG_STATE_HOME", sub("state"))
         .env("XDG_CACHE_HOME", sub("cache"))
         .env("XDG_RUNTIME_DIR", sub("runtime"))
+        // Where Windows keeps a person's settings and data.
+        .env("USERPROFILE", sub("profile"))
+        .env("APPDATA", sub("appdata"))
+        .env("LOCALAPPDATA", sub("localappdata"))
         .env_remove("DBUS_SESSION_BUS_ADDRESS")
         .env_remove("DISPLAY")
         .env_remove("WAYLAND_DISPLAY")

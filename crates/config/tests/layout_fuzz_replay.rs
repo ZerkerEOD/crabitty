@@ -101,11 +101,18 @@ fn the_committed_layout_seeds_are_current() {
 #[test]
 fn some_seeds_are_accepted_layouts() {
     use crabitty_config::layout::{LayoutKind, LayoutSource, parse_layout};
+    // Absolute folders of the system the test runs on: a folder without a
+    // drive is not absolute on Windows.
+    let (file, folder, home) = if cfg!(windows) {
+        (r"C:\work\proj\dev.toml", r"C:\work\proj", r"C:\home\u")
+    } else {
+        ("/work/proj/dev.toml", "/work/proj", "/home/u")
+    };
     let source = LayoutSource {
         kind: LayoutKind::Project,
-        file: Path::new("/work/proj/dev.toml"),
-        folder: Path::new("/work/proj"),
-        home: Path::new("/home/u"),
+        file: Path::new(file),
+        folder: Path::new(folder),
+        home: Path::new(home),
     };
     let accepted: Vec<&str> = seeds()
         .iter()

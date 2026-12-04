@@ -45,6 +45,37 @@ pub fn host_is_foreign(host: Option<&str>, local: Option<&str>) -> bool {
     }
 }
 
+/// The folder of this machine that a folder report (OSC 7) names: its
+/// path when the report is about this machine ([`host_is_foreign`]: no
+/// host, `localhost` or this machine's name `local`) and the path is
+/// absolute; else `None`. On Windows (`windows`) a report names a drive
+/// as `/C:/Users/u` (RFC 8089 appendix E.2), which is the folder
+/// `C:/Users/u`; a path without a drive is not absolute there. The text
+/// is passed on as it is: only ever used as a folder, never run.
+#[must_use]
+pub fn reported_folder(
+    host: Option<&str>,
+    path: &str,
+    local: Option<&str>,
+    windows: bool,
+) -> Option<std::path::PathBuf> {
+    if host_is_foreign(host, local) {
+        return None;
+    }
+    let folder = if windows {
+        let b = path.as_bytes();
+        let drive = b.len() >= 4
+            && b[0] == b'/'
+            && b[1].is_ascii_alphabetic()
+            && b[2] == b':'
+            && matches!(b[3], b'/' | b'\\');
+        drive.then(|| &path[1..])?
+    } else {
+        path.starts_with('/').then_some(path)?
+    };
+    Some(std::path::PathBuf::from(folder))
+}
+
 /// The folder a new record gets: the pane's folder, unless the last
 /// report named another machine (the folder kept is then one of this
 /// machine, and the command runs elsewhere).

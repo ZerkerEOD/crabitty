@@ -123,7 +123,8 @@ impl Drop for Lock {
 pub enum Taken {
     /// Ours.
     Held(Lock),
-    /// Another process holds it; what its lock file says, cleaned.
+    /// Another process holds it; what its lock file says, cleaned (never
+    /// on Windows, where a locked file cannot be read).
     Busy(Option<String>),
 }
 
@@ -139,6 +140,10 @@ pub fn holder_text(raw: &[u8]) -> Option<String> {
     let s = s.trim();
     (!s.is_empty()).then(|| record::clip(s, 128))
 }
+
+/// `ERROR_LOCK_VIOLATION` (winerror.h): a read of a range another open
+/// file holds locked.
+const LOCK_VIOLATION: i32 = 33;
 
 /// Tries to take the lock `dir/LOCK` without waiting. On success the file
 /// says `note` (diagnosis only).
@@ -168,8 +173,16 @@ pub fn try_lock(dir: &Path, note: &str) -> io::Result<Taken> {
         }
         Err(TryLockError::WouldBlock) => {
             let mut raw = Vec::new();
-            (&file).take(MAX_HOLDER as u64).read_to_end(&mut raw)?;
-            Ok(Taken::Busy(holder_text(&raw)))
+            match (&file).take(MAX_HOLDER as u64).read_to_end(&mut raw) {
+                Ok(_) => Ok(Taken::Busy(holder_text(&raw))),
+                // Windows: the holder's lock covers the whole file, and
+                // nobody else may read a locked range
+                // (`ERROR_LOCK_VIOLATION`): the holder is not known.
+                Err(e) if cfg!(windows) && e.raw_os_error() == Some(LOCK_VIOLATION) => {
+                    Ok(Taken::Busy(None))
+                }
+                Err(e) => Err(e),
+            }
         }
         Err(TryLockError::Error(e)) => Err(e),
     }
