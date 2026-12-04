@@ -111,17 +111,19 @@ pub trait PaneSource: Send + Sync {
     /// foreground process group (`tpgid` in `/proc/<pid>/stat`, which is
     /// what `tcgetpgrp` on the master returns) differs from the shell's
     /// process group; macOS reads the same two numbers from its process
-    /// table. On Windows the shell has a descendant process (a
-    /// Toolhelp snapshot, `crabitty_pty::has_child_processes`). Elsewhere:
+    /// table. On Windows the pane's foreground program
+    /// (`crabitty_pty::winprocess::foreground`: the youngest descendant of
+    /// the shell that is not a console host) is not the shell. Elsewhere:
     /// `None`.
     fn program_running(&self) -> Option<bool> {
         self.process_id().and_then(proc_info::program_running)
     }
 
     /// The working directory of the pane's own program (Linux
-    /// `/proc/<pid>/cwd`, macOS `proc_pidinfo`; our child only), for new
-    /// tabs and splits when
-    /// the shell sent no usable OSC 7 (spec section 3.6).
+    /// `/proc/<pid>/cwd`, macOS `proc_pidinfo`, Windows the process's
+    /// parameters; our child only), for new tabs and splits when the shell
+    /// sent no usable OSC 7 (spec section 3.6). Windows: never for
+    /// PowerShell, whose process folder does not follow its `cd`.
     fn process_cwd(&self) -> Option<std::path::PathBuf> {
         self.process_id().and_then(proc_info::cwd)
     }
@@ -129,7 +131,10 @@ pub trait PaneSource: Send + Sync {
 
 /// Facts about our own child process, read without `unsafe`: through the
 /// proc file system on Linux, through the pty crate's
-/// [`crabitty_pty::process`] on macOS (not run on a Mac yet).
+/// [`crabitty_pty::process`] on macOS (not run on a Mac yet), and through
+/// its `winprocess` on Windows, which has no foreground process group: there
+/// the foreground program is the youngest live descendant of the pane's
+/// program that is not a console host, else the pane's program itself.
 pub(crate) mod proc_info {
     use std::path::PathBuf;
 
@@ -142,7 +147,10 @@ pub(crate) mod proc_info {
     /// A command line for showing: empty arguments dropped, at most 32
     /// arguments of at most 256 bytes, lossy UTF-8 without control
     /// characters; `None` when no argument is left.
-    #[cfg_attr(not(any(target_os = "linux", target_os = "macos")), allow(dead_code))]
+    #[cfg_attr(
+        not(any(target_os = "linux", target_os = "macos", windows)),
+        allow(dead_code)
+    )]
     pub fn shown_argv<'a>(args: impl IntoIterator<Item = &'a [u8]>) -> Option<Vec<String>> {
         let argv: Vec<String> = args
             .into_iter()
@@ -177,11 +185,10 @@ pub(crate) mod proc_info {
         Some(tpgid > 0 && tpgid != pgrp)
     }
 
-    /// Windows: the shell has a descendant process (a Toolhelp snapshot in
-    /// the pty crate; type-checked here, verified on Windows CI).
+    /// Windows: the pane's foreground program is not its own program.
     #[cfg(windows)]
     pub fn program_running(pid: u32) -> Option<bool> {
-        crabitty_pty::has_child_processes(pid)
+        Some(crabitty_pty::winprocess::foreground(pid)?.pid != pid)
     }
 
     /// macOS: the terminal's foreground process group (`e_tpgid`, the
@@ -231,7 +238,13 @@ pub(crate) mod proc_info {
         crabitty_pty::process::running_script(leader).or(name)
     }
 
-    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    /// Windows: the image name of the foreground program (`ping.exe`).
+    #[cfg(windows)]
+    pub fn foreground_name(pid: u32) -> Option<String> {
+        crabitty_pty::winprocess::foreground(pid)?.name
+    }
+
+    #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
     pub fn foreground_name(_pid: u32) -> Option<String> {
         None
     }
@@ -258,7 +271,16 @@ pub(crate) mod proc_info {
         shown_argv(raw.iter().map(Vec::as_slice))
     }
 
-    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    /// Windows: the foreground program's command line, split as the C
+    /// runtime splits it, shaped as on Linux.
+    #[cfg(windows)]
+    pub fn foreground_argv(pid: u32) -> Option<Vec<String>> {
+        let fg = crabitty_pty::winprocess::foreground(pid)?;
+        let raw = crabitty_pty::winprocess::command_line(fg.pid)?;
+        shown_argv(raw.iter().map(String::as_bytes))
+    }
+
+    #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
     pub fn foreground_argv(_pid: u32) -> Option<Vec<String>> {
         None
     }
@@ -289,7 +311,19 @@ pub(crate) mod proc_info {
         foreground_argv(pid)
     }
 
-    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    /// Windows: [`foreground_argv`] when the foreground program is not the
+    /// pane's own.
+    #[cfg(windows)]
+    pub fn foreground_command(pid: u32) -> Option<Vec<String>> {
+        let fg = crabitty_pty::winprocess::foreground(pid)?;
+        if fg.pid == pid {
+            return None;
+        }
+        let raw = crabitty_pty::winprocess::command_line(fg.pid)?;
+        shown_argv(raw.iter().map(String::as_bytes))
+    }
+
+    #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
     pub fn foreground_command(_pid: u32) -> Option<Vec<String>> {
         None
     }
@@ -306,7 +340,29 @@ pub(crate) mod proc_info {
         crabitty_pty::process::current_folder(pid)
     }
 
-    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    /// Windows: the current directory in the process's parameters. Not for
+    /// PowerShell (`powershell.exe`, `pwsh.exe`): its `cd` moves its own
+    /// location and leaves the process's folder where it started, so there
+    /// the folder it reports is the one to use (the caller's fallback).
+    #[cfg(windows)]
+    pub fn cwd(pid: u32) -> Option<PathBuf> {
+        let name = crabitty_pty::winprocess::image_name(pid)?;
+        if is_powershell(&name) {
+            return None;
+        }
+        crabitty_pty::winprocess::current_folder(pid)
+    }
+
+    /// Whether a program's name is PowerShell's (`powershell.exe`,
+    /// `pwsh.exe`, with or without `.exe`, case aside).
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub fn is_powershell(name: &str) -> bool {
+        let lower = name.to_ascii_lowercase();
+        let base = lower.strip_suffix(".exe").unwrap_or(&lower);
+        matches!(base, "powershell" | "pwsh")
+    }
+
+    #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
     pub fn cwd(_pid: u32) -> Option<PathBuf> {
         None
     }
@@ -328,6 +384,154 @@ pub(crate) mod proc_info {
             let shown = shown_argv(many).unwrap();
             assert_eq!(shown.len(), 32);
             assert!(shown.iter().all(|a| a.len() == 256));
+        }
+
+        #[test]
+        fn powershell_is_known_by_its_names() {
+            for name in [
+                "powershell.exe",
+                "PowerShell.EXE",
+                "pwsh.exe",
+                "pwsh",
+                "powershell",
+            ] {
+                assert!(is_powershell(name), "{name}");
+            }
+            for name in ["cmd.exe", "powershell_ise.exe", "pwsh.exe.bak", ""] {
+                assert!(!is_powershell(name), "{name}");
+            }
+        }
+
+        /// Windows (CI): the facts of a real `cmd` on a real
+        /// pseudoconsole: idle, nothing else runs and its folder is the one
+        /// it started in; with a `ping` it starts, the ping is the
+        /// foreground with its command line; after a `cd`, the new folder.
+        /// PowerShell's folder is never read from the system.
+        #[cfg(windows)]
+        #[test]
+        fn a_foreground_program_its_command_line_and_its_folder_are_seen_on_windows() {
+            use std::io::Write as _;
+            use std::time::{Duration, Instant};
+            let dir = std::env::temp_dir().join(format!("proc-info-{}", std::process::id()));
+            std::fs::create_dir_all(dir.join("sub")).unwrap();
+            let shown = std::fs::canonicalize(&dir).unwrap().display().to_string();
+            let dir = PathBuf::from(shown.strip_prefix(r"\\?\").unwrap_or(&shown));
+            let mut pty = crabitty_pty::spawn(&crabitty_pty::SpawnOptions {
+                command: crabitty_pty::Command {
+                    program: "cmd.exe".into(),
+                    args: vec!["/d".into()],
+                    cwd: Some(dir.clone()),
+                    inherit_env: true,
+                    ..crabitty_pty::Command::default()
+                },
+                size: crabitty_pty::WinSize {
+                    cols: 80,
+                    rows: 24,
+                    ..crabitty_pty::WinSize::default()
+                },
+                ..crabitty_pty::SpawnOptions::default()
+            })
+            .unwrap();
+            // The pseudoconsole writes its first frame and waits until it
+            // is read.
+            let mut reader = pty.reader;
+            std::thread::spawn(move || {
+                let mut buf = [0u8; 4096];
+                while matches!(std::io::Read::read(&mut reader, &mut buf), Ok(n) if n > 0) {}
+            });
+            let shell = pty.child.id();
+            let end = Instant::now() + Duration::from_secs(20);
+            let wait = |what: &str, f: &dyn Fn() -> bool| {
+                while !f() {
+                    assert!(Instant::now() < end, "{what}");
+                    std::thread::sleep(Duration::from_millis(50));
+                }
+            };
+            wait("cmd is seen", &|| program_running(shell).is_some());
+            println!(
+                "OBSERVED: idle cmd: running {:?} name {:?} argv {:?} command {:?} cwd {:?}",
+                program_running(shell),
+                foreground_name(shell),
+                foreground_argv(shell),
+                foreground_command(shell),
+                cwd(shell)
+            );
+            assert_eq!(program_running(shell), Some(false));
+            assert!(
+                foreground_name(shell).is_some_and(|n| n.eq_ignore_ascii_case("cmd.exe")),
+                "{:?}",
+                foreground_name(shell)
+            );
+            assert_eq!(foreground_command(shell), None);
+            assert_eq!(cwd(shell), Some(dir.clone()));
+            pty.writer
+                .write_all(b"cd sub\rping -n 30 127.0.0.1\r")
+                .unwrap();
+            wait("ping in the foreground", &|| {
+                program_running(shell) == Some(true)
+            });
+            println!(
+                "OBSERVED: cmd running ping: name {:?} command {:?} cwd {:?}",
+                foreground_name(shell),
+                foreground_command(shell),
+                cwd(shell)
+            );
+            assert!(
+                foreground_name(shell).is_some_and(|n| n.eq_ignore_ascii_case("ping.exe")),
+                "{:?}",
+                foreground_name(shell)
+            );
+            assert_eq!(
+                foreground_command(shell).map(|a| a[1..].to_vec()),
+                Some(vec![
+                    "-n".to_owned(),
+                    "30".to_owned(),
+                    "127.0.0.1".to_owned()
+                ])
+            );
+            assert_eq!(cwd(shell), Some(dir.join("sub")));
+            pty.control.terminate();
+            let _ = pty.child.wait();
+            // PowerShell: its folder is not read from the system.
+            let ps = crabitty_pty::spawn(&crabitty_pty::SpawnOptions {
+                command: crabitty_pty::Command {
+                    program: "powershell.exe".into(),
+                    args: vec!["-NoLogo".into(), "-NoProfile".into()],
+                    cwd: Some(dir.clone()),
+                    inherit_env: true,
+                    ..crabitty_pty::Command::default()
+                },
+                size: crabitty_pty::WinSize {
+                    cols: 80,
+                    rows: 24,
+                    ..crabitty_pty::WinSize::default()
+                },
+                ..crabitty_pty::SpawnOptions::default()
+            });
+            if let Ok(mut ps) = ps {
+                let mut reader = ps.reader;
+                std::thread::spawn(move || {
+                    let mut buf = [0u8; 4096];
+                    while matches!(std::io::Read::read(&mut reader, &mut buf), Ok(n) if n > 0) {}
+                });
+                let pid = ps.child.id();
+                wait("PowerShell is seen", &|| program_running(pid).is_some());
+                println!(
+                    "OBSERVED: PowerShell: name {:?} cwd {:?}",
+                    foreground_name(pid),
+                    cwd(pid)
+                );
+                assert_eq!(cwd(pid), None);
+                ps.control.terminate();
+                let _ = ps.child.wait();
+            }
+            let nobody = u32::MAX - 7;
+            assert_eq!(program_running(nobody), None);
+            assert_eq!(foreground_name(nobody), None);
+            assert_eq!(foreground_argv(nobody), None);
+            assert_eq!(foreground_command(nobody), None);
+            assert_eq!(cwd(nobody), None);
+            let _ = std::fs::remove_dir_all(&dir);
         }
 
         /// The facts of a real program on a real pseudoterminal, written to
