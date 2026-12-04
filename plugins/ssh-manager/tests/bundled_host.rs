@@ -37,7 +37,7 @@ struct Fixture {
 
 impl Fixture {
     fn new(tag: &str) -> Self {
-        let root = std::env::temp_dir().join(format!("sshm-host-{}-{tag}", std::process::id()));
+        let root = canonical_temp_dir().join(format!("sshm-host-{}-{tag}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         for d in ["home/.ssh/config.d", "sshd", "kit"] {
             std::fs::create_dir_all(root.join(d)).unwrap();
@@ -640,4 +640,12 @@ fn bundled_ssh_manager_connects_and_handles_a_changed_host_key() {
             .unwrap()
             .contains("[127.0.0.1]")
     );
+}
+
+/// The temporary folder as the system resolves it: on macOS `TMPDIR` is
+/// under `/var`, a link to `/private/var`, and the broker and the sandbox
+/// compare resolved paths.
+fn canonical_temp_dir() -> std::path::PathBuf {
+    let t = std::env::temp_dir();
+    std::fs::canonicalize(&t).unwrap_or(t)
 }

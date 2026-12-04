@@ -102,7 +102,7 @@ impl Harness {
             return None;
         };
         static N: AtomicU64 = AtomicU64::new(0);
-        let root = std::env::temp_dir().join(format!(
+        let root = canonical_temp_dir().join(format!(
             "agents-exit-{}-{}",
             std::process::id(),
             N.fetch_add(1, Ordering::Relaxed)
@@ -626,4 +626,12 @@ fn long_permission_hold_is_not_cut() {
     assert!(rx.try_recv().is_err(), "nothing ended the hold");
     h.say(rw, &ClientMsg::Decide { id, allow: true });
     assert_eq!(behavior(&answer(&rx, SLOW).unwrap()), "allow");
+}
+
+/// The temporary folder as the system resolves it: on macOS `TMPDIR` is
+/// under `/var`, a link to `/private/var`, and the broker and the sandbox
+/// compare resolved paths.
+fn canonical_temp_dir() -> std::path::PathBuf {
+    let t = std::env::temp_dir();
+    std::fs::canonicalize(&t).unwrap_or(t)
 }

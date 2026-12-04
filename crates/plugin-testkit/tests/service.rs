@@ -460,7 +460,9 @@ echo "len=${#pw} force=$SSH_ASKPASS_REQUIRE""#,
 
 /// `secrets` in a real keychain (the Secret Service client against a fake
 /// service on a private bus): each plugin's entries live under its own
-/// service, so one plugin never reads another's.
+/// service, so one plugin never reads another's. Linux: the Secret
+/// Service is Linux's keychain.
+#[cfg(target_os = "linux")]
 #[test]
 fn secrets_are_namespaced_per_plugin_in_the_keychain() {
     use crabitty_keychain::fake::{Fake, PrivateBus};
@@ -528,7 +530,8 @@ fn secrets_are_namespaced_per_plugin_in_the_keychain() {
 }
 
 /// With no keychain running, `secrets` is a clear refusal and nothing is
-/// written anywhere else.
+/// written anywhere else (Linux's Secret Service).
+#[cfg(target_os = "linux")]
 #[test]
 fn secrets_without_a_keychain_are_refused() {
     use crabitty_keychain::secret_service::SecretService;

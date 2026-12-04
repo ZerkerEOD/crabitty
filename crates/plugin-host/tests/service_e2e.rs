@@ -54,7 +54,7 @@ struct Fixture {
 impl Fixture {
     fn new(tag: &str) -> Self {
         static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
-        let root = std::env::temp_dir().join(format!(
+        let root = canonical_temp_dir().join(format!(
             "svc-e2e-{}-{}-{tag}",
             std::process::id(),
             N.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
@@ -653,4 +653,12 @@ fn no_orphan_when_the_gui_dies() {
         std::thread::sleep(Duration::from_millis(20));
     }
     assert!(!process_alive(pid), "plugin {pid} outlived its GUI");
+}
+
+/// The temporary folder as the system resolves it: on macOS `TMPDIR` is
+/// under `/var`, a link to `/private/var`, and the broker and the sandbox
+/// compare resolved paths.
+fn canonical_temp_dir() -> std::path::PathBuf {
+    let t = std::env::temp_dir();
+    std::fs::canonicalize(&t).unwrap_or(t)
 }

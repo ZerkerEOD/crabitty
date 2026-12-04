@@ -520,7 +520,7 @@ impl Builder {
         }
         let own_root = self.root.is_none();
         let root = self.root.clone().unwrap_or_else(|| {
-            std::env::temp_dir().join(format!(
+            canonical_temp_dir().join(format!(
                 "plugin-testkit-{}-{}",
                 std::process::id(),
                 NEXT.fetch_add(1, Ordering::Relaxed)
@@ -988,4 +988,12 @@ impl Drop for Testkit {
             let _ = std::fs::remove_dir_all(&self.root);
         }
     }
+}
+
+/// The temporary folder as the system resolves it: on macOS `TMPDIR` is
+/// under `/var`, a link to `/private/var`, and the broker and the sandbox
+/// compare resolved paths.
+fn canonical_temp_dir() -> std::path::PathBuf {
+    let t = std::env::temp_dir();
+    std::fs::canonicalize(&t).unwrap_or(t)
 }

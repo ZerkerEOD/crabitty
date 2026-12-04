@@ -26,7 +26,7 @@ struct Fx {
 impl Fx {
     fn new(tag: &str) -> Self {
         static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
-        let root = std::env::temp_dir().join(format!(
+        let root = canonical_temp_dir().join(format!(
             "svc-broker-{}-{}-{tag}",
             std::process::id(),
             N.fetch_add(1, Ordering::Relaxed)
@@ -510,4 +510,12 @@ fn the_capability_log_writes_json_lines() {
         allowed: true,
         time_ms: 0,
     };
+}
+
+/// The temporary folder as the system resolves it: on macOS `TMPDIR` is
+/// under `/var`, a link to `/private/var`, and the broker and the sandbox
+/// compare resolved paths.
+fn canonical_temp_dir() -> std::path::PathBuf {
+    let t = std::env::temp_dir();
+    std::fs::canonicalize(&t).unwrap_or(t)
 }
