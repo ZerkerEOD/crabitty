@@ -17,7 +17,7 @@ name: macos-app
 on:
   workflow_dispatch:
   push:
-    branches: ["macos/mac-app", "macos/round5"]
+    branches: ["macos/mac-app", "macos/round5", "macos/app-**"]
 permissions:
   contents: read
 concurrency:
