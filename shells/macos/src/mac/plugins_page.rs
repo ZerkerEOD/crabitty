@@ -318,31 +318,35 @@ fn revoke(member: &str, index: usize) {
     }
 }
 
-/// Asks for a package file, then installs it.
+/// Asks for a package file in a sheet of the Plugins window, then installs
+/// it.
 fn choose_package() {
     form::later(Duration::ZERO, || {
-        let Some(mtm) = MainThreadMarker::new() else {
-            return;
-        };
         let ask = plugin_dialogs::Ask {
             title: "Install a plugin from a file".to_owned(),
             save: false,
             name: None,
             types: vec![crabitty_brand::PLUGIN_PACKAGE_EXTENSION.to_owned()],
         };
-        let Some(path) = plugin_dialogs::choose(mtm, &ask) else {
-            return;
-        };
-        let Some(layout) = crabitty_plugin_package::store::Layout::platform() else {
-            report("Not installed: there is no plugin store (no home folder).");
-            return;
-        };
-        let allow = config().is_some_and(|c| c.plugins.allow_untrusted);
-        match crabitty_plugin_ui::install::FileInstall::stage(layout, &path, allow) {
-            Ok(f) => install_step(f),
-            Err(e) => report(format!("Not installed: {e}")),
-        }
+        let parent = window_key().and_then(form::window);
+        plugin_dialogs::choose(&ask, parent, Box::new(install_from));
     });
+}
+
+/// Installs the package at `path`, when one was chosen.
+fn install_from(path: Option<std::path::PathBuf>) {
+    let Some(path) = path else {
+        return;
+    };
+    let Some(layout) = crabitty_plugin_package::store::Layout::platform() else {
+        report("Not installed: there is no plugin store (no home folder).");
+        return;
+    };
+    let allow = config().is_some_and(|c| c.plugins.allow_untrusted);
+    match crabitty_plugin_ui::install::FileInstall::stage(layout, &path, allow) {
+        Ok(f) => install_step(f),
+        Err(e) => report(format!("Not installed: {e}")),
+    }
 }
 
 /// The next question of an install from a file (downgrade and key

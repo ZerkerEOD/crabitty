@@ -9,17 +9,21 @@
 //!   the accept button stays off for [`ARM_DELAY`] after the window
 //!   appears and while the install is blocked; individual capabilities
 //!   start unticked. Nothing a plugin does reaches these windows.
-//! - **Files**: the system's `NSOpenPanel` and `NSSavePanel`, run modally
-//!   from a fresh turn of the main queue; a plugin's panel is titled with
-//!   the plugin's attribution, a save panel starts with the name the
-//!   plugin suggested (checked by the host).
+//! - **Files**: the system's `NSOpenPanel` and `NSSavePanel`, shown from a
+//!   fresh turn of the main queue as a sheet of the window that asked (the
+//!   terminal window for a colour scheme, the window with the keyboard for
+//!   a plugin, the Plugins window for a package), with a completion
+//!   handler: no modal loop, so the rest of the app stays usable. A
+//!   plugin's panel is titled with the plugin's attribution, a save panel
+//!   starts with the name the plugin suggested (checked by the host).
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::Duration;
 
+use block2::RcBlock;
 use crabitty_core::ClipboardToken;
 use crabitty_core::plugins::UiEvent;
 use crabitty_plugin_api::Capability;
@@ -156,24 +160,29 @@ pub(crate) struct Ask {
 /// `NSModalResponseOK`.
 const MODAL_OK: isize = 1;
 
+/// What is done with the chosen path (`None`: cancelled).
+pub(crate) type Chosen = Box<dyn FnOnce(Option<PathBuf>)>;
+
 thread_local! {
     /// The panel shown now, for the end-to-end test.
     static PANEL: RefCell<Option<Retained<AnyObject>>> = const { RefCell::new(None) };
 }
 
-/// Runs a file panel modally and returns the chosen path. Runs a modal
-/// loop: never call it while a window's state is borrowed.
-pub(crate) fn choose(_mtm: MainThreadMarker, ask: &Ask) -> Option<PathBuf> {
+/// Shows a file panel and hands the chosen path to `done` from a fresh turn
+/// of the main queue once the panel ends. The panel is a sheet of `parent`
+/// when that window is on screen, else a panel of its own; either way it
+/// runs no loop of its own, so every other window, the menu bar and the
+/// main queue go on while it shows. Call it outside any window's borrow
+/// (showing a sheet tells the window's delegate).
+pub(crate) fn choose(ask: &Ask, parent: Option<Retained<AnyObject>>, done: Chosen) {
     // SAFETY: NSOpenPanel.h `+openPanel`, NSSavePanel.h `+savePanel` return
     // a panel; NSSavePanel `title`, `message`, `nameFieldStringValue`
     // (NSString properties), `allowedFileTypes` (an NSArray of NSString,
-    // deprecated in macOS 12 and still honoured), `-runModal`
-    // (NSModalResponse, NSInteger), `URL` (an NSURL or nil); NSOpenPanel
+    // deprecated in macOS 12 and still honoured); NSOpenPanel
     // `canChooseFiles`, `canChooseDirectories`, `allowsMultipleSelection`
-    // BOOL; NSURL `path` an NSString or nil; NSArray
-    // `+arrayWithObjects:count:` takes a C array of `count` objects alive
-    // for the call.
-    unsafe {
+    // BOOL; NSArray `+arrayWithObjects:count:` takes a C array of `count`
+    // objects alive for the call.
+    let panel: Retained<AnyObject> = unsafe {
         let panel: Retained<AnyObject> = if ask.save {
             msg_send![class!(NSSavePanel), savePanel]
         } else {
@@ -201,13 +210,61 @@ pub(crate) fn choose(_mtm: MainThreadMarker, ask: &Ask) -> Option<PathBuf> {
             ];
             let _: () = msg_send![&*panel, setAllowedFileTypes: &*array];
         }
-        PANEL.with(|p| *p.borrow_mut() = Some(panel.clone()));
-        let response: isize = msg_send![&*panel, runModal];
-        PANEL.with(|p| p.borrow_mut().take());
-        if response != MODAL_OK {
-            return None;
+        panel
+    };
+    PANEL.with(|p| *p.borrow_mut() = Some(panel.clone()));
+    // Taken at the first call: the block then holds the panel no longer, so
+    // the two do not keep each other alive.
+    let pending = Cell::new(Some((done, panel.clone())));
+    let handler = RcBlock::new(move |response: isize| {
+        let Some((done, ended)) = pending.take() else {
+            return;
+        };
+        PANEL.with(|p| {
+            let mut p = p.borrow_mut();
+            if p.as_ref()
+                .is_some_and(|x| Retained::as_ptr(x) == Retained::as_ptr(&ended))
+            {
+                *p = None;
+            }
+        });
+        let path = if response == MODAL_OK {
+            path_of(&ended)
+        } else {
+            None
+        };
+        form::later(Duration::ZERO, move || done(path));
+    });
+    // SAFETY: NSWindow.h `isVisible` is BOOL. NSSavePanel.h
+    // `-beginSheetModalForWindow:completionHandler:` takes the window and
+    // `-beginWithCompletionHandler:` takes only the block; both take a block
+    // `void (^)(NSModalResponse)` (NSInteger), which the panel copies and
+    // calls once on the main thread when it ends, and both return at once.
+    unsafe {
+        match parent.filter(|w| {
+            let shown: bool = msg_send![&**w, isVisible];
+            shown
+        }) {
+            Some(w) => {
+                let _: () = msg_send![
+                    &*panel,
+                    beginSheetModalForWindow: &*w,
+                    completionHandler: &*handler
+                ];
+            }
+            None => {
+                let _: () = msg_send![&*panel, beginWithCompletionHandler: &*handler];
+            }
         }
-        let url: Option<Retained<AnyObject>> = msg_send![&*panel, URL];
+    }
+}
+
+/// The path a panel that ended with OK chose.
+fn path_of(panel: &AnyObject) -> Option<PathBuf> {
+    // SAFETY: NSSavePanel.h `URL` is an NSURL or nil; NSURL `path` an
+    // NSString or nil.
+    unsafe {
+        let url: Option<Retained<AnyObject>> = msg_send![panel, URL];
         let path: Option<Retained<NSString>> = match url {
             Some(u) => msg_send![&*u, path],
             None => None,
@@ -221,20 +278,29 @@ pub(crate) fn panel_open() -> bool {
     PANEL.with(|p| p.borrow().is_some())
 }
 
+/// Whether `window` shows a sheet (the end-to-end test).
+pub(crate) fn has_sheet(window: &AnyObject) -> bool {
+    // SAFETY: NSWindow.h `attachedSheet` is an NSWindow or nil.
+    let sheet: Option<Retained<AnyObject>> = unsafe { msg_send![window, attachedSheet] };
+    sheet.is_some()
+}
+
 /// Ends the open file panel as Cancel does (the end-to-end test).
 pub(crate) fn cancel_panel() {
     let p = PANEL.with(|p| p.borrow().clone());
     if let Some(p) = p {
         // SAFETY: NSSavePanel.h `-cancel:` takes the sender (nil) and ends
-        // the panel's modal loop as its Cancel button does.
+        // the panel as its Cancel button does: its completion handler is
+        // called with NSModalResponseCancel.
         unsafe {
             let _: () = msg_send![&*p, cancel: Option::<&AnyObject>::None];
         }
     }
 }
 
-/// `Host::choose_plugin_file_named`: the panel from a fresh turn, the
-/// answer to the plugin's host (`FileChosen` or `Cancelled`).
+/// `Host::choose_plugin_file_named`: the panel from a fresh turn, as a
+/// sheet of the window that has the keyboard; the answer to the plugin's
+/// host (`FileChosen` or `Cancelled`).
 pub(crate) fn plugin_file(
     plugin: String,
     prompt: u64,
@@ -243,9 +309,6 @@ pub(crate) fn plugin_file(
     name: Option<String>,
 ) {
     form::later(Duration::ZERO, move || {
-        let Some(mtm) = MainThreadMarker::new() else {
-            return;
-        };
         let who = plugins::attribution(&plugin).line();
         let ask = Ask {
             title: file_dialog_title(&who, &title),
@@ -253,30 +316,41 @@ pub(crate) fn plugin_file(
             name,
             types: Vec::new(),
         };
-        let event = match choose(mtm, &ask) {
-            Some(p) => UiEvent::FileChosen(prompt, p),
-            None => UiEvent::Cancelled(prompt),
-        };
-        plugins::send(&plugin, event);
+        let parent = window::key_cell().map(|c| c.window.clone());
+        choose(
+            &ask,
+            parent,
+            Box::new(move |path| {
+                let event = match path {
+                    Some(p) => UiEvent::FileChosen(prompt, p),
+                    None => UiEvent::Cancelled(prompt),
+                };
+                plugins::send(&plugin, event);
+            }),
+        );
     });
 }
 
-/// `Host::pick_file` for a colour scheme: the panel from a fresh turn, the
-/// answer to window `key` (`TerminalWindow::file_picked`).
+/// `Host::pick_file` for a colour scheme: the panel from a fresh turn, as a
+/// sheet of window `key`; the answer to that window
+/// (`TerminalWindow::file_picked`).
 pub(crate) fn theme_file(key: u64, token: ClipboardToken) {
     form::later(Duration::ZERO, move || {
-        let Some(mtm) = MainThreadMarker::new() else {
-            return;
-        };
         let ask = Ask {
             title: "Import Colour Scheme".to_owned(),
             save: false,
             name: None,
             types: Vec::new(),
         };
-        let path = choose(mtm, &ask);
-        window::with_shell(key, |s| {
-            s.with_terminal(|t, h| t.file_picked(h, token, path));
-        });
+        let parent = window::cell(key).map(|c| c.window.clone());
+        choose(
+            &ask,
+            parent,
+            Box::new(move |path| {
+                window::with_shell(key, |s| {
+                    s.with_terminal(|t, h| t.file_picked(h, token, path));
+                });
+            }),
+        );
     });
 }

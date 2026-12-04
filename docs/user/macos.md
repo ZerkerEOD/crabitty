@@ -51,6 +51,12 @@ program that drives sessions finds it with `ls --json --panes`, reads it with
   `sessions.on_close` says.
 - Settings and data live in the same folders as on Linux
   (`~/.config`, `~/.local/share`, `~/.local/state`, `~/.cache`).
+- Starting the app again while it runs (from a terminal or the Finder)
+  opens a window of the running app, and `layout save`, `layout apply` and
+  the other commands that need the running app reach it. macOS has no
+  runtime folder (`XDG_RUNTIME_DIR`), so the app's socket for this, like
+  the background session service's, is in a folder of its own under the
+  state folder (`~/.local/state`), as on a Linux system without one.
 
 ## Keys
 
@@ -108,7 +114,10 @@ program that drives sessions finds it with `ls --json --panes`, reads it with
   screen is still there. When the app restores without asking, its first
   window is the first window of last time.
 - With `restore.persist_scrollback`, an ordinary window that comes back
-  shows the text it had above the new prompt, as on Linux.
+  shows the text it had above the new prompt, as on Linux; while new
+  windows are kept running it comes back as a session, with that text
+  above the session's first prompt. The text is written at most once a
+  minute, so the last minute before a crash may be missing.
 - Layout files work as on Linux: `layout apply` and `layout save` reach the
   running app, and a window that opens in a project folder with a layout
   file offers it in a bar ([Layouts](layouts.md)). A layout file names a
@@ -132,13 +141,16 @@ program that drives sessions finds it with `ls --json --panes`, reads it with
 - A plugin's own windows (lists, forms and text) open as windows of the
   app, with the plugin's name and where it comes from at the top. In a
   list, click a row to select it and click it again to open it. When a
-  plugin asks for a file, the system's open or save panel shows the
-  plugin's name.
+  plugin asks for a file, the system's open or save panel slides down from
+  the front window and shows the plugin's name; the app's other windows
+  and its menus stay usable while it is open.
 - The audit log's history opens as a tab of the window, as on Linux;
   Record This Pane and the record list are in the command palette.
 - Pair a Device…, Pair with a Host…, Devices…, Services… and Settings
   Sync… are in the Shell menu and open a window each.
-- Import Theme… opens the system's open panel.
+- Import Theme… opens the system's open panel as a sheet of the window it
+  was chosen in; Install from File… in the Plugins window does the same
+  there.
 - Notifications go to Notification Centre. The first one makes macOS ask
   whether the app may show notifications; you can change the answer in
   System Settings, Notifications. This has only run on the build
@@ -155,8 +167,6 @@ Compared with the Linux app, the macOS window app does not have yet:
 
 - plugins that open, move or arrange windows (a plugin asking for that is
   told the app cannot do it yet);
-- the text a window had before it closed, shown again when it comes back:
-  this is written, but it did not work in the project's own macOS test run;
 - turning an ordinary window into a session (`promote`);
 - a login item that starts the background session service when you log in;
 - a signed and notarised app.

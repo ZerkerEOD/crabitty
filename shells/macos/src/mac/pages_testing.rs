@@ -126,6 +126,12 @@ pub fn file_panel_open() -> bool {
     plugin_dialogs::panel_open()
 }
 
+/// Whether terminal window `key` shows a sheet (the file panel shows as
+/// one).
+pub fn sheet_on(key: u64) -> bool {
+    window::cell(key).is_some_and(|c| plugin_dialogs::has_sheet(&c.window))
+}
+
 /// Ends the open file panel as Cancel does.
 pub fn cancel_file_panel() {
     plugin_dialogs::cancel_panel();

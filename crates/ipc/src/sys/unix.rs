@@ -14,6 +14,12 @@
 //!   group or others (the XDG Base Directory specification requires 0700);
 //!   otherwise there is no single-instance mode (silently: it is the
 //!   environment, not an attack we can report usefully).
+//! - Without an absolute `$XDG_RUNTIME_DIR` (macOS has none) the endpoint
+//!   is in the background session service's folder
+//!   `<state>/run-<host key>/`, the state folder taking the place of the
+//!   runtime folder in every check; the server makes a missing state folder
+//!   0700, as the service's first start does. Without a home folder there
+//!   is no single-instance mode.
 //! - `<runtime>/<DIR_NAME>` is created 0700 and then checked with
 //!   `lstat`: a real directory (not a symlink), owned by us, no group or
 //!   other permission bits. Anything else is `Untrusted` on both sides.
@@ -60,19 +66,54 @@ pub(crate) fn uid() -> u32 {
 }
 
 pub(crate) fn endpoint_from(env: &dyn Fn(&str) -> Option<OsString>) -> Result<PathBuf, IpcError> {
-    let runtime = env("XDG_RUNTIME_DIR")
-        .filter(|v| !v.is_empty())
-        .map(PathBuf::from)
-        .filter(|p| p.is_absolute())
-        .ok_or(IpcError::Unsupported)?;
+    endpoint_on(env, &host_name())
+}
+
+/// [`endpoint_from`] on the host named `host` (tests).
+pub(crate) fn endpoint_on(
+    env: &dyn Fn(&str) -> Option<OsString>,
+    host: &[u8],
+) -> Result<PathBuf, IpcError> {
+    let abs = |name: &str| {
+        env(name)
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from)
+            .filter(|p| p.is_absolute())
+    };
     let display = env("WAYLAND_DISPLAY")
         .filter(|v| !v.is_empty())
         .or_else(|| env("DISPLAY").filter(|v| !v.is_empty()))
         .unwrap_or_default();
     let key = crate::display_key(display.as_encoded_bytes());
-    Ok(runtime
-        .join(crabitty_brand::DIR_NAME)
-        .join(format!("instance-{key}.sock")))
+    let file = format!("instance-{key}.sock");
+    if let Some(runtime) = abs("XDG_RUNTIME_DIR") {
+        return Ok(runtime.join(crabitty_brand::DIR_NAME).join(file));
+    }
+    // No runtime folder (macOS has none): the background session service's
+    // folder under the state folder, as the configuration crate places the
+    // state folder (`AppDirs::resolve`).
+    let state = abs("XDG_STATE_HOME")
+        .or_else(|| abs("HOME").map(|h| h.join(".local").join("state")))
+        .ok_or(IpcError::Unsupported)?
+        .join(crabitty_brand::DIR_NAME);
+    Ok(crate::state_run_dir(&state, host).join(file))
+}
+
+/// This host's name, which names the `run-<key>` folder under the state
+/// folder.
+pub(crate) fn host_name() -> Vec<u8> {
+    rustix::system::uname().nodename().to_bytes().to_vec()
+}
+
+/// The folder that holds `dir`, when the server may make it: the state
+/// folder above a `run-<key>` endpoint folder (the background session
+/// service makes it the same way). A runtime folder is never made.
+fn made_on_bind(dir: &Path) -> Option<&Path> {
+    let run = dir
+        .file_name()
+        .and_then(|n| n.to_str())
+        .is_some_and(|n| n.starts_with(crate::RUN_PREFIX));
+    if run { dir.parent() } else { None }
 }
 
 /// The runtime directory (the endpoint directory's parent): ours and not
@@ -253,6 +294,15 @@ impl SysListener {
         check_path_fits(path)?;
         let uid = uid();
         let dir = endpoint_dir(path)?;
+        if let Some(state) = made_on_bind(dir)
+            && fs::symlink_metadata(state).is_err_and(|e| e.kind() == io::ErrorKind::NotFound)
+        {
+            DirBuilder::new()
+                .recursive(true)
+                .mode(0o700)
+                .create(state)
+                .map_err(IpcError::Io)?;
+        }
         if let Some(runtime) = dir.parent() {
             check_runtime_dir(runtime, uid)?;
         }
@@ -520,6 +570,7 @@ mod tests {
                     .map(|(_, v)| OsString::from(v))
             }
         };
+        // Neither a runtime folder nor a home: nowhere.
         assert!(matches!(
             endpoint_from(&env(vec![])),
             Err(IpcError::Unsupported)
@@ -553,6 +604,93 @@ mod tests {
                 .ends_with(&format!("instance-{}.sock", crate::display_key(b":1")))
         );
         assert_ne!(p, x);
+    }
+
+    /// Without an absolute runtime folder (macOS, or a Linux session
+    /// without one) the endpoint is in the background session service's
+    /// `run-<host key>` folder under the state folder; with one, nothing
+    /// changes.
+    #[test]
+    fn without_a_runtime_folder_the_endpoint_is_under_the_state_folder() {
+        let env = |pairs: Vec<(&'static str, &'static str)>| {
+            move |k: &str| {
+                pairs
+                    .iter()
+                    .find(|(n, _)| *n == k)
+                    .map(|(_, v)| OsString::from(v))
+            }
+        };
+        let dir = crabitty_brand::DIR_NAME;
+        let file = format!("instance-{}.sock", crate::display_key(b""));
+        let run = format!("run-{}", crate::display_key(b"alpha"));
+        let home = endpoint_on(&env(vec![("HOME", "/Users/a")]), b"alpha").unwrap();
+        assert_eq!(
+            home,
+            Path::new("/Users/a/.local/state")
+                .join(dir)
+                .join(&run)
+                .join(&file)
+        );
+        let state = endpoint_on(
+            &env(vec![
+                ("HOME", "/Users/a"),
+                ("XDG_STATE_HOME", "/s"),
+                ("XDG_RUNTIME_DIR", "relative"),
+            ]),
+            b"alpha",
+        )
+        .unwrap();
+        assert_eq!(state, Path::new("/s").join(dir).join(&run).join(&file));
+        // A relative state folder counts as unset.
+        let rel = endpoint_on(
+            &env(vec![("HOME", "/Users/a"), ("XDG_STATE_HOME", "s")]),
+            b"alpha",
+        )
+        .unwrap();
+        assert_eq!(rel, home);
+        // Another host, another folder.
+        let other = endpoint_on(&env(vec![("HOME", "/Users/a")]), b"beta").unwrap();
+        assert_ne!(other, home);
+        // With a runtime folder: exactly as before.
+        let runtime = endpoint_on(
+            &env(vec![("HOME", "/h"), ("XDG_RUNTIME_DIR", "/run/user/1000")]),
+            b"alpha",
+        )
+        .unwrap();
+        assert_eq!(runtime, Path::new("/run/user/1000").join(dir).join(&file));
+    }
+
+    /// The server makes the state folder above a `run-` folder (0700), never
+    /// a runtime folder, and binds there; a client finds it.
+    #[test]
+    fn a_server_without_a_runtime_folder_makes_the_state_folder_and_binds() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let base = PathBuf::from(format!("/tmp/ipc-state-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(&base).unwrap();
+        fs::set_permissions(&base, fs::Permissions::from_mode(0o700)).unwrap();
+        let state = base.join("state").join(crabitty_brand::DIR_NAME);
+        let path = crate::state_run_dir(&state, b"alpha").join("instance-0.sock");
+        assert_eq!(made_on_bind(path.parent().unwrap()), Some(state.as_path()));
+        assert_eq!(made_on_bind(&base.join(crabitty_brand::DIR_NAME)), None);
+        // A client before any server: nothing runs.
+        assert!(matches!(
+            connect(&path, Instant::now()),
+            Err(IpcError::NoInstance)
+        ));
+        let server = SysListener::bind(&path).unwrap();
+        let m = fs::metadata(&state).unwrap();
+        assert_eq!(m.mode() & 0o777, 0o700);
+        assert!(connect(&path, Instant::now()).is_ok());
+        drop(server);
+        // A missing runtime folder is still never made.
+        let runtime = base
+            .join("no-runtime")
+            .join(crabitty_brand::DIR_NAME)
+            .join("i.sock");
+        assert!(SysListener::bind(&runtime).is_err());
+        assert!(fs::symlink_metadata(base.join("no-runtime")).is_err());
+        let _ = fs::remove_dir_all(&base);
     }
 
     /// The macOS limit, checked on every system: at the limit the path

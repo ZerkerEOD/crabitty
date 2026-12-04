@@ -852,20 +852,42 @@ pub fn display_key(display: &[u8]) -> String {
     format!("{h:016x}")
 }
 
+/// The start of the name of a per-host folder under the state folder.
+pub const RUN_PREFIX: &str = "run-";
+
+/// The folder under the state folder `state` (`<state home>/<DIR_NAME>`)
+/// that holds the sockets of a user without a runtime folder on the host
+/// named `host`: `run-<key>`, `<key>` being [`display_key`] of the name.
+/// The background session service and the single-instance endpoint share
+/// it.
+pub fn state_run_dir(state: &Path, host: &[u8]) -> PathBuf {
+    state.join(format!("{RUN_PREFIX}{}", display_key(host)))
+}
+
+/// This host's name, as the `run-<key>` folder under the state folder is
+/// named after it ([`state_run_dir`]).
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub fn host_name() -> Vec<u8> {
+    sys::host_name()
+}
+
 /// Where the endpoint lives for this user and desktop session (spec
 /// section 10.2): Linux and macOS
 /// `$XDG_RUNTIME_DIR/<DIR_NAME>/instance-<key>.sock`,
 /// where `<key>` is [`display_key`] of `WAYLAND_DISPLAY`, else `DISPLAY`;
+/// without an absolute `XDG_RUNTIME_DIR` (macOS) the same file name in
+/// [`state_run_dir`] of the state folder and this host's name;
 /// Windows `\\.\pipe\<DIR_NAME>-instance-<user SID>-<session id>`.
 ///
-/// [`IpcError::Unsupported`] without an absolute `XDG_RUNTIME_DIR` (no
-/// `/tmp` fallback) and on other platforms.
+/// [`IpcError::Unsupported`] without a runtime folder and without a home
+/// (no `/tmp` fallback), and on other platforms.
 pub fn endpoint() -> Result<PathBuf, IpcError> {
     endpoint_from(&|k| std::env::var_os(k))
 }
 
-/// [`endpoint`] with an explicit environment lookup (tests; Linux only
-/// reads `XDG_RUNTIME_DIR`, `WAYLAND_DISPLAY` and `DISPLAY`; Windows reads
+/// [`endpoint`] with an explicit environment lookup (tests; Linux and
+/// macOS read `XDG_RUNTIME_DIR`, `WAYLAND_DISPLAY` and `DISPLAY`, and
+/// without a runtime folder `XDG_STATE_HOME` and `HOME`; Windows reads
 /// nothing from it).
 pub fn endpoint_from(env: &dyn Fn(&str) -> Option<OsString>) -> Result<PathBuf, IpcError> {
     sys::endpoint_from(env)
