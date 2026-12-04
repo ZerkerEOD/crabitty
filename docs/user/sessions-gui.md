@@ -358,6 +358,14 @@ like an ordinary window wherever you did not ask for a session:
   in, and `instance.open = "tab"` still opens tabs. The session is named after the profile and
   the first free number (`session-1`, `work-2`); the service picks the number, so windows that
   open at the same moment never ask for the same name.
+- **Restored windows and layout files.** A restored window, and a window of a layout file, comes
+  back as one session with all its tabs and splits. A restored window whose text was kept
+  (`restore.persist_scrollback`) stays an ordinary window, so that its text is not lost. A
+  window restored as a session does not show the lines an ordinary restored window shows above
+  its prompt, such as that a command was not started again or that a folder is gone. A window
+  that was a session the last time attaches to that session again while it still runs.
+- **Project layouts.** The bar that offers a project's layout file does not appear in a session
+  window (see [layout files](layouts.md)).
 - **Its programs' environment.** The panes get the window's whole environment, as an ordinary
   window's shells do (see [the session daemon](daemon.md#how-it-is-started)).
 - **When the service is not there.** If the session cannot be made (the service does not start,

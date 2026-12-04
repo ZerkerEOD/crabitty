@@ -598,6 +598,18 @@ impl App {
         request: &WindowRequest,
         grid: Option<(u16, u16)>,
     ) -> Result<Rc<Shell>, String> {
+        self.build_window_for(request, grid, None)
+    }
+
+    /// [`build_window`](Self::build_window); a session window of a restore
+    /// that attaches to the window's own living session (`record`: what
+    /// the window becomes when that attach fails).
+    pub(crate) fn build_window_for(
+        self: &Rc<Self>,
+        request: &WindowRequest,
+        grid: Option<(u16, u16)>,
+        record: Option<&crabitty_core::window_registry::WindowRecord>,
+    ) -> Result<Rc<Shell>, String> {
         let options = LaunchOptions {
             config: self.base.config.clone(),
             overrides: self.base.overrides.clone(),
@@ -626,13 +638,48 @@ impl App {
         );
         if let Some(request) = &session {
             // A session window (remote-sessions 10.1, 10.2).
-            shell.with_term(|t, host| t.open_session_window(host, request));
+            shell.with_term(|t, host| match record {
+                Some(record) => t.open_restored_session(host, request, record),
+                None => t.open_session_window(host, request),
+            });
         }
         Ok(shell)
     }
 
+    /// A window that starts no program by itself, not yet shown: its one
+    /// pane is a placeholder until a record, a layout or a session fills
+    /// it. Sized for `grid` (else the configured size) and `tabs` tabs.
+    pub(crate) fn build_blank(
+        self: &Rc<Self>,
+        grid: Option<(u16, u16)>,
+        tabs: usize,
+    ) -> Result<Rc<Shell>, String> {
+        let startup = self
+            .instance
+            .borrow()
+            .startup_for(&WindowRequest::default())?;
+        let display = gdk::Display::default().ok_or("no display")?;
+        let waker: Arc<dyn crabitty_core::Waker> = self.waker.clone();
+        let prepared = bridge::prepare_blank(startup, waker);
+        let (term, size) =
+            bridge::build_sized(prepared, &display, grid, tabs).map_err(|e| e.to_string())?;
+        Ok(self.add_window(
+            term,
+            size,
+            ExitWhen::Closed,
+            Hooks::default(),
+            Stages::default(),
+        ))
+    }
+
     /// `move_tab_to_new_window`: a window around a tab taken out of
     /// another one; its panes keep running.
+    ///
+    /// Only a tab of an ordinary window comes here: its programs run in
+    /// this process, so the new window is ordinary too (`Birth::TabMove`
+    /// without a session). A tab of a session window leaves through the
+    /// service instead and comes back as a request for a window attached
+    /// to a session of its own (`Host::request_window`).
     pub(crate) fn window_from_tab(self: &Rc<Self>, tab: DetachedTab) -> Result<Rc<Shell>, String> {
         // The window it left: its configuration (the panes keep their
         // profiles) and the process's cached primary face.

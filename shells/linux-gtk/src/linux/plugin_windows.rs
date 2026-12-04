@@ -23,7 +23,7 @@ use std::path::PathBuf;
 use std::rc::{Rc, Weak};
 use std::time::Duration;
 
-use crabitty_core::instance::WindowRequest;
+use crabitty_core::instance::{Birth, WindowRequest, window_birth};
 use crabitty_core::launch::SessionWindow;
 use crabitty_core::layout::{PaneId, WindowId};
 use crabitty_core::plugins::PaneAccess as _;
@@ -197,16 +197,30 @@ fn open(app: &Rc<App>, plugin: String, token: u64, new: NewWindow) {
         want,
     } = new;
     let of_session = session.is_some();
+    // A session of this computer's daemon that exists: never another host,
+    // never tmux, never a new session. Without one, the window is decided
+    // as every window a plugin asks for (`Birth::Plugin`): a new session
+    // while new windows are kept running, unless it runs a command.
+    let session = match session {
+        Some(name) => Some(SessionWindow {
+            session: Some(name),
+            ..SessionWindow::default()
+        }),
+        None => app.config_in_force().and_then(|config| {
+            window_birth(
+                &config,
+                &Birth::Plugin {
+                    profile: profile.as_deref(),
+                    command: !argv.is_empty(),
+                },
+            )
+        }),
+    };
     let request = WindowRequest {
         profile,
         command: argv.into_iter().map(OsString::from).collect(),
         working_directory: cwd,
-        // A session of this computer's daemon that exists: never another
-        // host, never tmux, never a new session.
-        session: session.map(|name| SessionWindow {
-            session: Some(name),
-            ..SessionWindow::default()
-        }),
+        session,
         ..WindowRequest::default()
     };
     // The shell's own sentence about a window that did not open can name
