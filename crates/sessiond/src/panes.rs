@@ -1230,6 +1230,9 @@ mod tests {
             ("PATH".into(), "/home/alex/.cargo/bin:/usr/bin".into()),
             ("HOME".into(), "/home/alex".into()),
             ("SHELL".into(), "/usr/bin/zsh".into()),
+            // What a window on Windows sends for its shell and home.
+            ("COMSPEC".into(), r"C:\Windows\system32\cmd.exe".into()),
+            ("USERPROFILE".into(), r"C:\Users\alex".into()),
             ("HYPRLAND_INSTANCE_SIGNATURE".into(), "abc_123".into()),
             ("EDITOR".into(), "first".into()),
             ("EDITOR".into(), "hx".into()),
@@ -1273,9 +1276,16 @@ mod tests {
         let launch = LaunchOptions::default();
         let pc = pane_command_as(&config, &launch, None, &service, Some(&env));
         let c = &pc.command;
-        // The window's shell, folder and variables, unlisted ones too.
-        assert_eq!(c.program, OsString::from("/usr/bin/zsh"));
-        assert_eq!(c.cwd.as_deref(), Some(std::path::Path::new("/home/alex")));
+        // The window's shell, folder and variables, unlisted ones too: on
+        // Windows its `COMSPEC` (no PowerShell on that `PATH`) and its
+        // `USERPROFILE`.
+        let (shell, home) = if cfg!(windows) {
+            (r"C:\Windows\system32\cmd.exe", r"C:\Users\alex")
+        } else {
+            ("/usr/bin/zsh", "/home/alex")
+        };
+        assert_eq!(c.program, OsString::from(shell));
+        assert_eq!(c.cwd.as_deref(), Some(std::path::Path::new(home)));
         assert_eq!(
             child_value(c, "PATH").as_deref(),
             Some("/home/alex/.cargo/bin:/usr/bin")
