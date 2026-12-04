@@ -160,6 +160,73 @@ fn probe(what: &str, arg: &str) -> String {
                 kind(&std::io::Error::last_os_error())
             }
         }
+        // Whether any open descriptor is the file at `arg` (one the host
+        // held open without close-on-exec when it started the plugin).
+        #[cfg(unix)]
+        "held" => {
+            use std::os::unix::fs::MetadataExt;
+            let Ok(m) = std::fs::metadata(arg) else {
+                return "err:no such file".into();
+            };
+            let mut held = Vec::new();
+            for fd in 0..256 {
+                // SAFETY: `stat` is plain data; all zeroes is a valid value.
+                let mut st = unsafe { std::mem::zeroed::<libc::stat>() };
+                // SAFETY: `fstat` on a number that may not be open fails
+                // with EBADF; it writes only into `st`, owned by this frame.
+                let found = unsafe { libc::fstat(fd, &mut st) } == 0;
+                if found
+                    // `dev_t` is signed on macOS; `MetadataExt::dev` widens it
+                    // the same way.
+                    && st.st_dev as i64 as u64 == m.dev()
+                    && st.st_ino == m.ino()
+                {
+                    held.push(fd.to_string());
+                }
+            }
+            if held.is_empty() {
+                "ok:not held".into()
+            } else {
+                format!("held at {}", held.join(","))
+            }
+        }
+        // The process's session, its limits and its environment.
+        #[cfg(unix)]
+        "session" => {
+            // SAFETY: no arguments; `getsid(0)` asks about this process.
+            let (sid, pid) = unsafe { (libc::getsid(0), libc::getpid()) };
+            if sid == pid {
+                "ok:leader".into()
+            } else {
+                format!("session {sid}, process {pid}")
+            }
+        }
+        #[cfg(unix)]
+        "limits" => {
+            let get = |r| {
+                // SAFETY: `rlimit` is plain data; all zeroes is valid.
+                let mut l = unsafe { std::mem::zeroed::<libc::rlimit>() };
+                // SAFETY: writes only into `l`, owned by this frame.
+                let ok = unsafe { libc::getrlimit(r, &mut l) } == 0;
+                if ok {
+                    l.rlim_cur.to_string()
+                } else {
+                    "?".into()
+                }
+            };
+            format!(
+                "ok:core {} files {}",
+                get(libc::RLIMIT_CORE),
+                get(libc::RLIMIT_NOFILE)
+            )
+        }
+        "environment" => {
+            let mut names: Vec<String> = std::env::vars_os()
+                .map(|(k, _)| k.to_string_lossy().into_owned())
+                .collect();
+            names.sort();
+            format!("ok:{}", names.join(","))
+        }
         // Opens a listening TCP socket on the loopback address.
         "listen" => match std::net::TcpListener::bind(("127.0.0.1", 0)) {
             Ok(_) => "ok".into(),
