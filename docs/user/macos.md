@@ -83,19 +83,47 @@ program that drives sessions finds it with `ls --json --panes`, reads it with
   shell; dragged text is pasted.
 - Control+Command+F or the green button fills the screen.
 
+## Plugins, pages and notifications
+
+- Plugins run in the window app too, as on Linux, unless running plugins is
+  turned off (`plugins.enabled`). The plugins that come with the app are in
+  the app itself. Plugins… in the application menu opens the Plugins
+  window: one card per plugin with its switch, what it is doing, Restart
+  when it stopped, its settings, its permissions (with Revoke), the last
+  lines of its log and its folder, and Install from File… for a plugin
+  package. A plugin that asks to be installed shows what it may do first;
+  the Install button waits a moment before it can be pressed.
+- A plugin's own windows (lists, forms and text) open as windows of the
+  app, with the plugin's name and where it comes from at the top. In a
+  list, click a row to select it and click it again to open it. When a
+  plugin asks for a file, the system's open or save panel shows the
+  plugin's name.
+- The audit log's history opens as a tab of the window, as on Linux;
+  Record This Pane and the record list are in the command palette.
+- Pair a Device…, Pair with a Host…, Devices…, Services… and Settings
+  Sync… are in the Shell menu and open a window each.
+- Import Theme… opens the system's open panel.
+- Notifications go to Notification Centre. The first one makes macOS ask
+  whether the app may show notifications; you can change the answer in
+  System Settings, Notifications. This has only run on the build
+  machines, and macOS may treat an app that is not signed differently; when
+  the app is not started from its bundle, the Dock icon bounces instead.
+- Errors that the app would otherwise only write to its standard error,
+  which nobody sees when it is started from the Finder, show as the
+  window's notice; when the app cannot open its first window it says why
+  in an alert.
+
 ## What the macOS app does not have yet
 
 Compared with the Linux app, the macOS window app does not have yet:
 
 - a settings window (the application menu opens the configuration file in
-  your editor instead), the theme chooser, and the Plugins page;
-- plugins in the window (the plugins the background session service runs do
-  run);
+  your editor instead), and the theme chooser;
+- plugins that open, move or arrange windows (a plugin asking for that is
+  told the app cannot do it yet);
 - layout files (`layout apply` and the layout file a project folder offers);
 - the text a window had before it closed, shown again when it comes back;
 - windows put back at their place on the screen;
 - turning an ordinary window into a session (`promote`);
-- notifications in Notification Centre;
-- pairing, devices and the other management pages;
 - a login item that starts the background session service when you log in;
 - a signed and notarised app.
