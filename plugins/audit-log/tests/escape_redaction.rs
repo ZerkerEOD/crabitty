@@ -378,3 +378,69 @@ fn a_resize_does_not_cut_a_secret_in_two() {
     let codes: Vec<String> = events(&data).into_iter().map(|e| e.1).collect();
     assert_eq!(codes.first().map(String::as_str), Some("r"));
 }
+
+#[test]
+fn a_scan_lists_where_an_older_recording_holds_a_match_and_never_the_text() {
+    use crabitty_plugin_audit_log::cast;
+    // As an earlier writer could have stored them: a secret behind a
+    // folder report (line 2), a marker only (line 3, not a finding), a
+    // secret split across two events (lines 4 and 5), a resize (line 6).
+    let lines = [
+        r#"{"version":2,"width":80,"height":24,"timestamp":0}"#,
+        r#"[0.1, "o", "PASSWORD\u001b]7;file://h/\u0007=Rj5tYp8wQz2v\r\n"]"#,
+        r#"[0.2, "o", "TOKEN=[REDACTED:env-assignment]\r\n"]"#,
+        r#"[0.3, "o", "export GITHUB_TOKEN=Pl0kMi9j"]"#,
+        r#"[1.3, "o", "Nu8hBy7g\r\n"]"#,
+        r#"[1.4, "r", "100x30"]"#,
+        "not json",
+    ];
+    let file = lines.join("\n") + "\n";
+    let s = cast::scan(&Redactor::builtin(), file.as_bytes()).unwrap();
+    assert_eq!(s.lines, 7);
+    assert_eq!(s.skipped, 1);
+    let at: Vec<(u64, u64, &str)> = s
+        .found
+        .iter()
+        .map(|f| (f.first, f.last, f.rule.as_str()))
+        .collect();
+    assert_eq!(
+        at,
+        [(2, 2, "env-assignment"), (4, 5, "env-assignment")],
+        "{s:?}"
+    );
+    let shown = format!("{s:?}");
+    for secret in ["Rj5t", "Pl0k", "Nu8h"] {
+        assert!(!shown.contains(secret));
+    }
+    // A recording written now holds nothing a scan finds.
+    for c in cases() {
+        let mut store = MemStore::new();
+        let red = Redactor::builtin();
+        let mut w = CastWriter::start(&mut store, "t.cast", 80, 24, 0, 1 << 20).unwrap();
+        for (ms, b) in &c.events {
+            w.output(&mut store, &red, *ms, b).unwrap();
+        }
+        w.finish(&mut store, &red).unwrap();
+        let data = store.read("t.cast").unwrap();
+        let s = cast::scan(&red, data.as_slice()).unwrap();
+        assert!(s.found.is_empty(), "{}: {:?}", c.name, s.found);
+    }
+}
+
+#[test]
+fn a_scan_finds_a_private_key_block_line_by_line() {
+    use crabitty_plugin_audit_log::cast;
+    let lines = [
+        r#"{"version":2,"width":80,"height":24,"timestamp":0}"#,
+        r#"[0.1, "o", "-----BEGIN OPENSSH PRIVATE KEY-----\r\n"]"#,
+        r#"[0.2, "o", "b3BlbnNzaC1rZXktdjEAAAAABG5vbmUAAAAEbm9uZQ\r\n"]"#,
+        r#"[0.3, "o", "-----END OPENSSH PRIVATE KEY-----\r\n"]"#,
+        r#"[0.4, "o", "$ \r\n"]"#,
+    ];
+    let file = lines.join("\n") + "\n";
+    let s = cast::scan(&Redactor::builtin(), file.as_bytes()).unwrap();
+    let lines: Vec<u64> = s.found.iter().map(|f| f.first).collect();
+    assert!(lines.contains(&2) && lines.contains(&3), "{s:?}");
+    assert!(s.found.iter().all(|f| f.rule == "private-key"), "{s:?}");
+    assert!(!format!("{s:?}").contains("b3Bl"));
+}

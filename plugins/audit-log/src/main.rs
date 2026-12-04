@@ -10,6 +10,13 @@
 //!   chain in it and the links between them (the anchor applies to the
 //!   main chain). It prints one result per chain and exits 0 when all
 //!   verify, 1 at a break (a fork included), 2 on a usage or read error.
+//! - `audit-log scan-recordings <folder|file>… [--pattern REGEX]…` reads
+//!   recordings (`.cast` files; a folder's own and those of its
+//!   `recordings` folder) and runs today's redaction rules, plus the
+//!   patterns given, on their output, writing nothing: it prints the file
+//!   and line numbers of each match that is more than a marker written
+//!   when it was recorded, and the rule, never the text. Exits 0 when
+//!   nothing is found, 1 when something is, 2 on a usage or read error.
 
 #![forbid(unsafe_code)]
 
@@ -20,7 +27,137 @@ use crabitty_plugin_audit_log::service::Service;
 use crabitty_plugin_audit_log::verify::{self, Options};
 use crabitty_plugin_rpc::client::{Incoming, PluginConn, env_var};
 
-const USAGE: &str = "usage: audit-log verify <data-dir|log-dir|export-file> [--pubkey HEX | --pubkey-file FILE] [--anchor SEQ:HASH] [--require-signed]";
+const USAGE: &str = "usage: audit-log verify <data-dir|log-dir|export-file> [--pubkey HEX | --pubkey-file FILE] [--anchor SEQ:HASH] [--require-signed]\n       audit-log scan-recordings <folder|file>... [--pattern REGEX]...";
+
+/// A name from the disk, printable on a terminal.
+fn shown(p: &std::path::Path) -> String {
+    p.display()
+        .to_string()
+        .chars()
+        .map(|c| if c.is_control() { '?' } else { c })
+        .collect()
+}
+
+/// The recordings `path` names: itself when a file, else the `.cast`
+/// files in it and in its `recordings` folder, sorted.
+fn recordings_in(path: &std::path::Path) -> std::io::Result<Vec<std::path::PathBuf>> {
+    if !path.is_dir() {
+        return Ok(vec![path.to_owned()]);
+    }
+    let mut files = Vec::new();
+    for dir in [path.to_owned(), path.join("recordings")] {
+        let Ok(rd) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for e in rd {
+            let p = e?.path();
+            if p.extension().is_some_and(|x| x == "cast") && p.is_file() {
+                files.push(p);
+            }
+        }
+    }
+    files.sort();
+    Ok(files)
+}
+
+fn scan_cli(args: &[String]) -> ExitCode {
+    use crabitty_plugin_audit_log::cast;
+    use crabitty_plugin_audit_log::redact::Redactor;
+
+    let mut paths = Vec::new();
+    let mut patterns = Vec::new();
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        match a.as_str() {
+            "--pattern" => match it.next() {
+                Some(p) => patterns.push(p.clone()),
+                None => {
+                    eprintln!("{USAGE}");
+                    return ExitCode::from(2);
+                }
+            },
+            p if !p.starts_with("--") => paths.push(std::path::PathBuf::from(p)),
+            _ => {
+                eprintln!("{USAGE}");
+                return ExitCode::from(2);
+            }
+        }
+    }
+    if paths.is_empty() {
+        eprintln!("{USAGE}");
+        return ExitCode::from(2);
+    }
+    let (red, rejected) = Redactor::with_user(&patterns);
+    if let Some(r) = rejected.first() {
+        eprintln!("pattern {} cannot be used: {}", r.index + 1, r.reason);
+        return ExitCode::from(2);
+    }
+    let mut files = Vec::new();
+    for p in &paths {
+        match recordings_in(p) {
+            Ok(f) => files.extend(f),
+            Err(e) => {
+                eprintln!("{}: {e}", shown(p));
+                return ExitCode::from(2);
+            }
+        }
+    }
+    let (mut read, mut holding, mut failed) = (0u64, 0u64, false);
+    for f in &files {
+        let res = std::fs::File::open(f).and_then(|h| cast::scan(&red, std::io::BufReader::new(h)));
+        match res {
+            Ok(s) => {
+                read += 1;
+                if !s.found.is_empty() {
+                    holding += 1;
+                }
+                for x in &s.found {
+                    let at = if x.first == x.last {
+                        format!("line {}", x.first)
+                    } else {
+                        format!("lines {} to {}", x.first, x.last)
+                    };
+                    println!(
+                        "{}: {at}: the rule {} matches text that is not hidden",
+                        shown(f),
+                        x.rule
+                    );
+                }
+                if s.skipped > 0 {
+                    println!(
+                        "{}: {} lines could not be read as a recording's events and were skipped",
+                        shown(f),
+                        s.skipped
+                    );
+                }
+            }
+            Err(e) => {
+                eprintln!("{}: {e}", shown(f));
+                failed = true;
+            }
+        }
+    }
+    if read == 0 && !failed {
+        println!("No recordings were found there.");
+    } else {
+        let files_word = if read == 1 { "recording" } else { "recordings" };
+        let held = match holding {
+            0 => "none holds".to_owned(),
+            1 => "1 holds".to_owned(),
+            n => format!("{n} hold"),
+        };
+        println!(
+            "Read {read} {files_word}: {held} text that a redaction rule matches and that is not hidden."
+        );
+    }
+    if failed {
+        ExitCode::from(2)
+    } else if holding > 0 {
+        ExitCode::from(1)
+    } else {
+        ExitCode::SUCCESS
+    }
+}
 
 fn verify_cli(args: &[String]) -> ExitCode {
     let mut path = None;
@@ -142,6 +279,9 @@ fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.first().map(String::as_str) == Some("verify") {
         return verify_cli(&args[1..]);
+    }
+    if args.first().map(String::as_str) == Some("scan-recordings") {
+        return scan_cli(&args[1..]);
     }
     if std::env::var_os(env_var(crabitty_brand::ENV_PREFIX)).is_some() {
         return serve();

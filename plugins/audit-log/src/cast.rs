@@ -15,11 +15,14 @@
 //! already written). The file is bounded; past the limit a marker says so
 //! and the rest is counted, not written.
 
-use std::io;
+use std::io::{self, BufRead, Read};
 
 use crate::redact::Redactor;
-use crate::redact_stream::StreamRedactor;
+use crate::redact_stream::{Found, StreamRedactor};
 use crate::store::Store;
+
+/// The longest line [`scan`] reads; a longer one is skipped and counted.
+pub const MAX_SCAN_LINE: u64 = 4 << 20;
 
 /// Default size limit of one recording.
 pub const DEFAULT_MAX: u64 = 64 << 20;
@@ -176,4 +179,81 @@ impl CastWriter {
     pub fn held(&self) -> usize {
         self.sr.held()
     }
+}
+
+/// What [`scan`] found in one stored recording.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Scan {
+    /// Lines read (the header is line 1).
+    pub lines: u64,
+    /// Lines that were not a recording's event or header (skipped).
+    pub skipped: u64,
+    /// Matches that are more than a marker written when it was recorded,
+    /// by the file's line numbers of their first and last character.
+    pub found: Vec<Found>,
+}
+
+/// Reads a stored recording and runs the rules on its output events the
+/// way a recording is redacted now, without writing anything: what a
+/// recording made by an earlier writer still holds that the rules match.
+/// The matched text is never returned, only where it is and the rule.
+pub fn scan(red: &Redactor, mut file: impl BufRead) -> io::Result<Scan> {
+    let mut sr = StreamRedactor::for_recording();
+    sr.probe();
+    let mut res = Scan::default();
+    let mut line = Vec::new();
+    let mut sink = Vec::new();
+    loop {
+        line.clear();
+        let n = file
+            .by_ref()
+            .take(MAX_SCAN_LINE)
+            .read_until(b'\n', &mut line)?;
+        if n == 0 {
+            break;
+        }
+        res.lines += 1;
+        if line.last() != Some(&b'\n') && n as u64 == MAX_SCAN_LINE {
+            // Too long: skip to the end of this line.
+            res.skipped += 1;
+            let mut rest = Vec::new();
+            while file
+                .by_ref()
+                .take(MAX_SCAN_LINE)
+                .read_until(b'\n', &mut rest)?
+                > 0
+            {
+                if rest.last() == Some(&b'\n') {
+                    break;
+                }
+                rest.clear();
+            }
+            continue;
+        }
+        if res.lines == 1 {
+            continue;
+        }
+        let event: Option<(String, String)> = serde_json::from_slice::<serde_json::Value>(&line)
+            .ok()
+            .and_then(|v| {
+                let a = v.as_array()?;
+                Some((
+                    a.get(1)?.as_str()?.to_owned(),
+                    a.get(2)?.as_str()?.to_owned(),
+                ))
+            });
+        match event {
+            Some((code, data)) if code == "o" => {
+                sink.clear();
+                sr.push_at(red, res.lines, data.as_bytes(), &mut sink);
+                sr.take_points();
+            }
+            Some(_) => {}
+            None => res.skipped += 1,
+        }
+    }
+    sink.clear();
+    sr.finish(red, &mut sink);
+    res.found = sr.take_found();
+    Ok(res)
 }
