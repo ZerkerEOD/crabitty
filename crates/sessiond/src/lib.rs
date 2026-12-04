@@ -82,7 +82,7 @@ mod services_tests;
 #[cfg(all(test, unix))]
 mod roles_tests;
 
-#[cfg(all(test, target_os = "linux"))]
+#[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
 mod sharing_tests;
 
 pub use msg::{DaemonError, DaemonOptions};

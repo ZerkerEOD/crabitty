@@ -37,7 +37,9 @@
 //! started in a guest's environment, use root's folders and never read the
 //! guest's config.
 
-// Sharing with other accounts is built on Linux only.
+// Linux only: the guests run through `setpriv`, and the accounts are made
+// by the job script in a throwaway Linux container. Sharing is built on
+// macOS too; there no test runs it between two real accounts yet.
 #![cfg(target_os = "linux")]
 
 use std::collections::BTreeMap;

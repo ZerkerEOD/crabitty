@@ -1,8 +1,9 @@
 //! The shared socket: the one endpoint of the daemon that other accounts
 //! of the same machine can reach, at `<base>/<DIR_NAME>-share-<uid>/s`.
 //!
-//! The base is `/tmp`, the one folder every account can reach without
-//! root. That folder is shared and anyone may create names in it, so
+//! The base is `/tmp` (on macOS `/private/tmp`, the folder its `/tmp`
+//! link names: the base itself must be no link), the one folder every
+//! account can reach without root. That folder is shared and anyone may create names in it, so
 //! nothing here is trusted because of a path or a file mode:
 //!
 //! - The daemon's side ([`SharedSocket::create`]) takes its folder step by
@@ -15,7 +16,8 @@
 //!   only then is a stale socket of ours removed and the new one bound.
 //!   A failed step ends the attempt with a reason; there is no other path.
 //! - Who may come in is decided by the peer's uid as the kernel reports it
-//!   ([`peer_cred`], `SO_PEERCRED`), by the daemon, at accept time. The
+//!   ([`peer_cred`]: `SO_PEERCRED` on Linux, `getpeereid` on macOS), by
+//!   the daemon, at accept time. The
 //!   socket is 0666 and the folder 0711 so that every account can connect
 //!   at all; the modes decide nothing.
 //! - The other account's side ([`connect_shared`]) computes the path from
@@ -23,7 +25,7 @@
 //!   server end of the connection to run as the owner, and never starts a
 //!   daemon.
 //!
-//! Linux only; elsewhere every operation says it is not available.
+//! Linux and macOS; elsewhere every operation says it is not available.
 
 use std::ffi::OsString;
 use std::fmt;
@@ -32,8 +34,13 @@ use std::path::{Path, PathBuf};
 /// The socket's file name inside the folder.
 pub const SOCKET_NAME: &str = "s";
 
-/// The base folder when nothing else is set.
-pub const DEFAULT_BASE: &str = "/tmp";
+/// The base folder when nothing else is set: `/tmp`, on macOS the folder
+/// its `/tmp` link names (the base is checked without following a link).
+pub const DEFAULT_BASE: &str = if cfg!(target_os = "macos") {
+    "/private/tmp"
+} else {
+    "/tmp"
+};
 
 /// `<ENV_PREFIX>_SHARE_BASE`: a folder that replaces `/tmp` on both sides
 /// (tests only; nothing sets it otherwise). It must pass the same checks.
@@ -43,7 +50,7 @@ pub fn base_env_var() -> String {
 }
 
 /// The base folder: `<ENV_PREFIX>_SHARE_BASE` when it is set to an
-/// absolute path, else `/tmp`. `TMPDIR` is not read: the other account
+/// absolute path, else [`DEFAULT_BASE`]. `TMPDIR` is not read: the other account
 /// must find the same path from the owner's uid alone.
 #[must_use]
 pub fn base_from(env: &dyn Fn(&str) -> Option<OsString>) -> PathBuf {
@@ -94,14 +101,14 @@ impl fmt::Display for ShareError {
 
 impl std::error::Error for ShareError {}
 
-#[cfg(target_os = "linux")]
-pub use linux::{
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub use unix::{
     ShareStopper, SharedSocket, connect_account, connect_account_with, connect_shared,
     connect_shared_with, guest_transport, peer_cred,
 };
 
-#[cfg(target_os = "linux")]
-mod linux {
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+mod unix {
     use std::fs::{self, File, OpenOptions};
     use std::io;
     use std::os::unix::fs::{
@@ -200,30 +207,51 @@ mod linux {
         dir_id: (u64, u64),
         sock_id: (u64, u64),
         stop: Arc<AtomicBool>,
+        /// macOS: the end of a pipe `accept` waits on beside the socket;
+        /// a stopper writes to the other end.
+        #[cfg(not(target_os = "linux"))]
+        wake: std::io::PipeReader,
+        #[cfg(not(target_os = "linux"))]
+        waker: Arc<std::io::PipeWriter>,
     }
 
     /// Stops [`SharedSocket::accept`] from another thread.
     #[derive(Clone, Debug)]
     pub struct ShareStopper {
+        #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
         listener: Arc<UnixListener>,
+        #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
         path: PathBuf,
         stop: Arc<AtomicBool>,
+        #[cfg(not(target_os = "linux"))]
+        waker: Arc<std::io::PipeWriter>,
     }
 
     impl ShareStopper {
         /// Makes `accept` return `Ok(None)`, now and on every later call.
         pub fn stop(&self) {
             self.stop.store(true, Ordering::SeqCst);
-            // Wake a blocked `accept` by shutting the listening socket
-            // down: on Linux the call then returns with an error, at once
-            // and every time after. This needs nothing of the socket's
-            // name, which another process may have removed (a cleaner of
-            // the base folder), so the thread that accepts always ends.
-            let shut = rustix::net::shutdown(&*self.listener, rustix::net::Shutdown::Read);
-            // If that was refused: a connection, which `accept` drops at
-            // once because the flag is set.
-            if shut.is_err() {
-                let _ = UnixStream::connect(&self.path);
+            // macOS: `accept` waits on a pipe beside the socket (a
+            // listening socket there may not wake when shut down, and its
+            // name may be gone); one byte ends the wait.
+            #[cfg(not(target_os = "linux"))]
+            {
+                use std::io::Write as _;
+                let _ = (&*self.waker).write(&[1]);
+            }
+            // Linux: wake a blocked `accept` by shutting the listening
+            // socket down: the call then returns with an error, at once and
+            // every time after. This needs nothing of the socket's name,
+            // which another process may have removed (a cleaner of the base
+            // folder), so the thread that accepts always ends.
+            #[cfg(target_os = "linux")]
+            {
+                let shut = rustix::net::shutdown(&*self.listener, rustix::net::Shutdown::Read);
+                // If that was refused: a connection, which `accept` drops
+                // at once because the flag is set.
+                if shut.is_err() {
+                    let _ = UnixStream::connect(&self.path);
+                }
             }
         }
     }
@@ -345,15 +373,39 @@ mod linux {
                     )));
                 }
             };
+            #[cfg(not(target_os = "linux"))]
+            let (wake, waker) = {
+                let made = std::io::pipe().and_then(|(r, w)| {
+                    // Never blocks the stopper; the listener is read only
+                    // once `poll` says a connection waits.
+                    rustix::io::ioctl_fionbio(&w, true)?;
+                    listener.set_nonblocking(true)?;
+                    Ok((r, w))
+                });
+                match made {
+                    Ok(p) => p,
+                    Err(e) => {
+                        let _ = rustix::fs::unlinkat(&dir, SOCKET_NAME, AtFlags::empty());
+                        return Err(ShareError(format!(
+                            "the socket {} cannot be served: {}",
+                            shown(&path),
+                            why(&e)
+                        )));
+                    }
+                }
+            };
             Ok(Self {
                 listener: Arc::new(listener),
                 dir,
                 dir_path: p,
                 path,
                 dir_id: (dm.dev(), dm.ino()),
-                #[allow(clippy::useless_conversion)] // the types differ by target
-                sock_id: (u64::from(st.st_dev), u64::from(st.st_ino)),
+                sock_id: dev_ino(&st),
                 stop: Arc::new(AtomicBool::new(false)),
+                #[cfg(not(target_os = "linux"))]
+                wake,
+                #[cfg(not(target_os = "linux"))]
+                waker: Arc::new(waker),
             })
         }
 
@@ -370,6 +422,8 @@ mod linux {
                 listener: Arc::clone(&self.listener),
                 path: self.path.clone(),
                 stop: Arc::clone(&self.stop),
+                #[cfg(not(target_os = "linux"))]
+                waker: Arc::clone(&self.waker),
             }
         }
 
@@ -377,6 +431,9 @@ mod linux {
         /// why that could not be read). Reads nothing from the peer.
         /// `Ok(None)` once stopped.
         pub fn accept(&self) -> io::Result<Option<(UnixStream, io::Result<PeerCred>)>> {
+            #[cfg(not(target_os = "linux"))]
+            let accepted = self.wait_and_accept();
+            #[cfg(target_os = "linux")]
             let accepted = self.listener.accept();
             // Stopped: whatever the call gave (the error of a listener
             // that was shut down, or a connection, which is dropped).
@@ -389,12 +446,50 @@ mod linux {
         }
     }
 
+    #[cfg(not(target_os = "linux"))]
+    impl SharedSocket {
+        /// macOS: waits in `poll` (no time limit, so an idle socket costs
+        /// no wake-up) until a connection waits or a stopper wrote to the
+        /// pipe, then accepts without blocking. An accepted socket takes
+        /// the listener's non-blocking mode on macOS, so it is made
+        /// blocking again.
+        fn wait_and_accept(&self) -> io::Result<(UnixStream, std::os::unix::net::SocketAddr)> {
+            use rustix::event::{PollFd, PollFlags, poll};
+            loop {
+                if self.stop.load(Ordering::SeqCst) {
+                    return Err(io::Error::new(
+                        io::ErrorKind::ConnectionAborted,
+                        "the shared socket was stopped",
+                    ));
+                }
+                let mut fds = [
+                    PollFd::new(&*self.listener, PollFlags::IN),
+                    PollFd::new(&self.wake, PollFlags::IN),
+                ];
+                match poll(&mut fds, None) {
+                    Ok(_) | Err(Errno::INTR) => {}
+                    Err(e) => return Err(e.into()),
+                }
+                if !fds[0].revents().is_empty() {
+                    match self.listener.accept() {
+                        Ok((stream, addr)) => {
+                            stream.set_nonblocking(false)?;
+                            return Ok((stream, addr));
+                        }
+                        Err(e) if e.kind() == io::ErrorKind::WouldBlock => {}
+                        Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+                        Err(e) => return Err(e),
+                    }
+                }
+            }
+        }
+    }
+
     impl Drop for SharedSocket {
         fn drop(&mut self) {
             // The socket only if it is still the one bound here.
-            #[allow(clippy::useless_conversion)] // the types differ by target
             let ours = rustix::fs::statat(&self.dir, SOCKET_NAME, AtFlags::SYMLINK_NOFOLLOW)
-                .is_ok_and(|st| (u64::from(st.st_dev), u64::from(st.st_ino)) == self.sock_id);
+                .is_ok_and(|st| dev_ino(&st) == self.sock_id);
             if ours {
                 let _ = rustix::fs::unlinkat(&self.dir, SOCKET_NAME, AtFlags::empty());
             }
@@ -406,6 +501,43 @@ mod linux {
                 let _ = fs::remove_dir(&self.dir_path);
             }
             // The descriptor, and with it the lock, goes after this.
+        }
+    }
+
+    /// Device and inode of a `stat`, as numbers to compare. The types
+    /// differ by target (macOS's device is an `i32`): the device is taken
+    /// bit for bit, which keeps it the same number for the comparison.
+    #[allow(clippy::unnecessary_cast, clippy::useless_conversion)]
+    fn dev_ino(st: &rustix::fs::Stat) -> (u64, u64) {
+        (st.st_dev as u64, u64::from(st.st_ino))
+    }
+
+    /// A Unix stream socket, close-on-exec and non-blocking: on Linux both
+    /// flags come with the socket; macOS has neither flag, so they are set
+    /// right after it is made (another thread's `fork` and `exec` in between
+    /// could inherit it, as with any socket std makes there).
+    fn client_socket() -> io::Result<std::os::fd::OwnedFd> {
+        #[cfg(target_os = "linux")]
+        {
+            rustix::net::socket_with(
+                rustix::net::AddressFamily::UNIX,
+                rustix::net::SocketType::STREAM,
+                rustix::net::SocketFlags::CLOEXEC | rustix::net::SocketFlags::NONBLOCK,
+                None,
+            )
+            .map_err(io::Error::from)
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            let fd = rustix::net::socket_with(
+                rustix::net::AddressFamily::UNIX,
+                rustix::net::SocketType::STREAM,
+                rustix::net::SocketFlags::empty(),
+                None,
+            )?;
+            rustix::io::fcntl_setfd(&fd, rustix::io::FdFlags::CLOEXEC)?;
+            rustix::io::ioctl_fionbio(&fd, true)?;
+            Ok(fd)
         }
     }
 
@@ -470,13 +602,7 @@ mod linux {
         let path = dir.join(SOCKET_NAME);
         let addr =
             rustix::net::SocketAddrUnix::new(&path).map_err(|e| TransportError::Io(e.into()))?;
-        let fd = rustix::net::socket_with(
-            rustix::net::AddressFamily::UNIX,
-            rustix::net::SocketType::STREAM,
-            rustix::net::SocketFlags::CLOEXEC | rustix::net::SocketFlags::NONBLOCK,
-            None,
-        )
-        .map_err(|e| TransportError::Io(e.into()))?;
+        let fd = client_socket().map_err(TransportError::Io)?;
         match rustix::net::connect(&fd, &addr) {
             Ok(()) => {}
             Err(Errno::NOENT | Errno::CONNREFUSED) => return Err(TransportError::NotRunning),
@@ -568,13 +694,7 @@ mod linux {
         }
         let addr =
             rustix::net::SocketAddrUnix::new(path).map_err(|e| TransportError::Io(e.into()))?;
-        let fd = rustix::net::socket_with(
-            rustix::net::AddressFamily::UNIX,
-            rustix::net::SocketType::STREAM,
-            rustix::net::SocketFlags::CLOEXEC | rustix::net::SocketFlags::NONBLOCK,
-            None,
-        )
-        .map_err(|e| TransportError::Io(e.into()))?;
+        let fd = client_socket().map_err(TransportError::Io)?;
         match rustix::net::connect(&fd, &addr) {
             Ok(()) => {}
             Err(Errno::NOENT | Errno::CONNREFUSED) => return Err(TransportError::NotRunning),
@@ -613,26 +733,26 @@ mod linux {
 }
 
 /// Not available on this system (no shared socket is built here).
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
 const UNAVAILABLE: &str = "sharing sessions with other accounts on this system";
 
 /// The shared socket (not built on this system).
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
 #[derive(Debug)]
 pub struct SharedSocket(());
 
 /// Stops [`SharedSocket::accept`] (not built on this system).
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
 #[derive(Clone, Debug)]
 pub struct ShareStopper(());
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
 impl ShareStopper {
     /// Does nothing here.
     pub fn stop(&self) {}
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
 impl SharedSocket {
     /// Always fails on this system.
     pub fn create(_base: &Path, _uid: u32) -> Result<Self, ShareError> {
@@ -653,7 +773,7 @@ impl SharedSocket {
 }
 
 /// Not available on this system.
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
 pub fn connect_account(
     _path: &Path,
     _owner_uid: u32,
@@ -662,7 +782,7 @@ pub fn connect_account(
 }
 
 /// Not available on this system.
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
 pub fn connect_shared(
     _base: &Path,
     _owner_uid: u32,
@@ -670,7 +790,7 @@ pub fn connect_shared(
     Err(crate::TransportError::Unsupported(UNAVAILABLE))
 }
 
-#[cfg(all(test, target_os = "linux"))]
+#[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
 mod tests {
     use std::fs;
     use std::io::Read as _;
@@ -728,7 +848,7 @@ mod tests {
     #[test]
     fn a_reason_ends_in_plain_words() {
         use std::io::{Error, ErrorKind};
-        let why = super::linux::why;
+        let why = super::unix::why;
         for (kind, said) in [
             (
                 ErrorKind::PermissionDenied,
@@ -755,15 +875,27 @@ mod tests {
 
     #[test]
     fn the_path_comes_from_the_owners_uid_alone() {
+        // The system's `/tmp`; on macOS the folder its `/tmp` link names,
+        // since the base must be no link.
+        let default = if cfg!(target_os = "macos") {
+            Path::new("/private/tmp")
+        } else {
+            Path::new("/tmp")
+        };
+        assert_eq!(DEFAULT_BASE, default.to_str().unwrap());
         let none = |_: &str| None;
-        assert_eq!(base_from(&none), Path::new("/tmp"));
+        assert_eq!(base_from(&none), default);
         let set = |k: &str| (k == base_env_var()).then(|| OsString::from("/x/y"));
         assert_eq!(base_from(&set), Path::new("/x/y"));
         // Relative or empty: the default.
         let rel = |k: &str| (k == base_env_var()).then(|| OsString::from("rel"));
-        assert_eq!(base_from(&rel), Path::new("/tmp"));
+        assert_eq!(base_from(&rel), default);
         let empty = |k: &str| (k == base_env_var()).then(OsString::new);
-        assert_eq!(base_from(&empty), Path::new("/tmp"));
+        assert_eq!(base_from(&empty), default);
+        // The default base passes the base check: a sticky folder of
+        // root's, never a link.
+        let m = fs::symlink_metadata(default).expect("the system's temporary folder");
+        assert!(m.file_type().is_dir(), "{default:?} is no link");
         assert_eq!(
             socket_for(Path::new("/tmp"), 1000),
             PathBuf::from(format!("/tmp/{}-share-1000/s", crabitty_brand::DIR_NAME))

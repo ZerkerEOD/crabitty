@@ -796,7 +796,7 @@ pub enum Accepted {
 /// The accept path after `accept`: the decision and the hand-over to the
 /// connection layer. Apart from the socket, so that a test can give it any
 /// peer uid.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 #[derive(Clone)]
 pub struct Acceptor {
     /// The owner's uid.
@@ -811,7 +811,7 @@ pub struct Acceptor {
     pub tally: Arc<UnlistedTally>,
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 impl std::fmt::Debug for Acceptor {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Acceptor")
@@ -820,7 +820,7 @@ impl std::fmt::Debug for Acceptor {
     }
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 impl Acceptor {
     /// Decides on one accepted connection, before any byte is read: the
     /// credentials, the owner, root, the table. Only a listed uid costs
@@ -860,9 +860,9 @@ impl Acceptor {
     }
 }
 
-/// The shared socket's service (Linux): makes the socket when the actor
+/// The shared socket's service (Linux and macOS): makes the socket when the actor
 /// asks, runs its accept thread, and removes it again.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 pub struct ShareService {
     base: std::path::PathBuf,
     acceptor: Acceptor,
@@ -870,14 +870,14 @@ pub struct ShareService {
     running: Mutex<Option<Running>>,
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 struct Running {
     path: String,
     stopper: crabitty_session_transport::share::ShareStopper,
     thread: Option<std::thread::JoinHandle<()>>,
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 impl std::fmt::Debug for ShareService {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("ShareService")
@@ -886,7 +886,7 @@ impl std::fmt::Debug for ShareService {
     }
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 impl ShareService {
     /// A service for the owner `owner` with its socket under `base`, the
     /// connection layer `server` and the lookup `resolver`. Nothing is made
@@ -925,7 +925,7 @@ impl ShareService {
     }
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 impl SharePort for ShareService {
     fn resolve(&self, accounts: &[SharedAccount]) -> Vec<ResolvedAccount> {
         (self.resolver)(accounts)
@@ -984,7 +984,7 @@ impl SharePort for ShareService {
     }
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 impl Drop for ShareService {
     fn drop(&mut self) {
         self.close();
@@ -994,7 +994,7 @@ impl Drop for ShareService {
 /// The accept thread: at most [`ACCEPTS_PER_SEC`] accepts a second; each
 /// connection decided by [`Acceptor::handle`]. Ends when stopped; the
 /// socket goes with it.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 fn accept_loop(
     socket: &crabitty_session_transport::share::SharedSocket,
     acceptor: &Acceptor,

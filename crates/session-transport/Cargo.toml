@@ -26,7 +26,8 @@ getrandom = "0.2.17"
 
 # setsid, flock and Unix sockets through safe wrappers.
 [target.'cfg(unix)'.dependencies]
-rustix = { workspace = true, features = ["fs", "net", "process", "std", "system"] }
+# `event`: the shared socket's accept waits in `poll` on macOS.
+rustix = { workspace = true, features = ["event", "fs", "net", "process", "std", "system"] }
 # The one peer-credentials function of the workspace (`SO_PEERCRED` on
 # Linux, `getpeereid` and `LOCAL_PEERPID` on macOS), so that the `unsafe`
 # stays in the pty crate.
