@@ -10,12 +10,18 @@
 //! Every check of a chain is collected and reported at its end. Nothing
 //! leaves the scratch directory: the child has its home, its XDG folders
 //! and its runtime folder there.
+//!
+//! The session chain runs the same offer in a window that is a session of
+//! a private background session service (the real session executable, its
+//! socket in `<P>_SESSIOND_SOCKET` inside the scratch directory, started
+//! before each run and stopped after it).
 
 use std::os::unix::fs::{DirBuilderExt as _, PermissionsExt as _};
+use std::os::unix::process::CommandExt as _;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use crabitty_brand::DIR_NAME;
+use crabitty_brand::{DIR_NAME, ENV_PREFIX, SESSION_BINARY_NAME};
 use crabitty_core::project_layout::{
     DECLINED_FILE, OFFER_BODY, OFFER_LATER, OFFER_NEVER, OFFER_OPEN, TRUST_CANCEL, TRUST_OPEN,
     offer_title,
@@ -54,6 +60,9 @@ struct Chain {
     cage: bool,
     label: String,
     failures: Vec<String>,
+    /// New windows are sessions of a private service: its executable.
+    sessions: Option<PathBuf>,
+    service: Option<std::process::Child>,
 }
 
 impl Chain {
@@ -78,9 +87,91 @@ impl Chain {
             cage: wayland,
             label: String::new(),
             failures: Vec::new(),
+            sessions: None,
+            service: None,
         };
         c.write_layout(LAYOUT);
         c
+    }
+
+    /// New windows are sessions of a private service run from `session`
+    /// (the session executable): the child gets the GUI's connector and
+    /// the service's socket.
+    fn with_sessions(mut self, session: PathBuf) -> Self {
+        self.sessions = Some(session);
+        self.env.push(("SMOKE_CONNECTOR", "1".into()));
+        let var: &'static str = Box::leak(socket_variable().into_boxed_str());
+        self.env.push((var, self.socket().display().to_string()));
+        self
+    }
+
+    fn socket(&self) -> PathBuf {
+        self.dir.join("s").join("sessiond.sock")
+    }
+
+    /// Starts the private service with the child's folders and waits until
+    /// its socket answers.
+    fn start_service(&mut self) -> bool {
+        let Some(exe) = self.sessions.clone() else {
+            return false;
+        };
+        for sub in ["s", "run"] {
+            std::fs::DirBuilder::new()
+                .mode(0o700)
+                .recursive(true)
+                .create(self.dir.join(sub))
+                .expect("a private folder");
+        }
+        let d = |s: &str| self.dir.join(s);
+        let log = std::fs::File::create(d("service.log")).expect("the service's log");
+        let child = Command::new(exe)
+            .args(["daemon", "--foreground"])
+            .env_clear()
+            .env("HOME", d("home"))
+            .env("XDG_CONFIG_HOME", d("config"))
+            .env("XDG_CACHE_HOME", d("cache"))
+            .env("XDG_DATA_HOME", d("data"))
+            .env("XDG_STATE_HOME", d("state"))
+            .env("XDG_RUNTIME_DIR", d("run"))
+            .env(socket_variable(), self.socket())
+            .env("PATH", "/usr/bin:/bin")
+            .env("SHELL", "/bin/sh")
+            .env("LANG", "C.UTF-8")
+            .current_dir("/")
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(log)
+            .process_group(0)
+            .spawn()
+            .expect("start the service");
+        self.service = Some(child);
+        let limit = Instant::now() + Duration::from_secs(30);
+        while Instant::now() < limit {
+            if std::os::unix::net::UnixStream::connect(self.socket()).is_ok() {
+                return true;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        false
+    }
+
+    /// Stops the service: its sessions' programs end with it.
+    fn stop_service(&mut self) {
+        let Some(mut child) = self.service.take() else {
+            return;
+        };
+        let _ = Command::new("kill")
+            .args(["-TERM", &child.id().to_string()])
+            .status();
+        let limit = Instant::now() + Duration::from_secs(10);
+        while Instant::now() < limit {
+            if child.try_wait().ok().flatten().is_some() {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        let _ = child.kill();
+        let _ = child.wait();
     }
 
     fn layout_file(&self) -> PathBuf {
@@ -110,9 +201,17 @@ impl Chain {
         std::fs::create_dir_all(&folder).expect("config folder");
         let after_crash = if restore { "restore" } else { "off" };
         let text = format!(
-            "[sessiond]\ndefault_persistent = false\n\n[cursor]\nblink = false\n\n[shell]\nworking_directory = \"{}\"\n\n[restore]\n\
+            "[sessiond]\ndefault_persistent = {}\n{}\n[cursor]\nblink = false\n\n[shell]\nworking_directory = \"{}\"\n\n[restore]\n\
              after_crash = \"{after_crash}\"\nafter_quit = \"off\"\n\n[layouts]\n\
              offer_project = {offer}\n",
+            self.sessions.is_some(),
+            // The private service does not stop by itself while the run
+            // waits for its turn at the display.
+            if self.sessions.is_some() {
+                "exit_when_idle = \"0s\"\n"
+            } else {
+                ""
+            },
             start.display()
         );
         std::fs::write(folder.join("config.toml"), text).expect("config file");
@@ -145,6 +244,10 @@ impl Chain {
                 vec![("XDG_RUNTIME_DIR", own.display().to_string())]
             },
         );
+        // The programs of a session end with the service.
+        if self.service.is_some() {
+            self.stop_service();
+        }
         self.settle();
         run
     }
@@ -225,7 +328,14 @@ impl Chain {
         );
     }
 
-    fn finish(self) {
+    fn finish(mut self) {
+        if !self.failures.is_empty() && self.sessions.is_some() {
+            println!(
+                "SERVICE LOG:\n{}",
+                std::fs::read_to_string(self.dir.join("service.log")).unwrap_or_default()
+            );
+        }
+        self.stop_service();
         let _ = std::fs::remove_dir_all(&self.dir);
         assert!(
             self.failures.is_empty(),
@@ -422,6 +532,105 @@ fn project_chain(name: &'static str, wayland: bool) {
     );
 
     c.finish();
+}
+
+fn socket_variable() -> String {
+    format!("{ENV_PREFIX}_SESSIOND_SOCKET")
+}
+
+/// The session executable beside the test's `deps` folder.
+fn session_binary() -> Option<PathBuf> {
+    let exe = std::env::current_exe().ok()?;
+    let p = exe.parent()?.parent()?.join(SESSION_BINARY_NAME);
+    if p.is_file() {
+        Some(p)
+    } else {
+        eprintln!(
+            "SKIPPED: {} missing: build the executables first (cargo build --bins)",
+            p.display()
+        );
+        None
+    }
+}
+
+/// The offer in a window that is a session of this machine's own service
+/// (new windows are kept running): the bar shows from the folder the
+/// service tells for the first pane, "Trust and Open" opens the file's
+/// window; a shell of a session window that changes into the project and
+/// reports it brings the bar, as in an ordinary window.
+fn project_session_chain(name: &'static str, wayland: bool) {
+    let Some(session) = session_binary() else {
+        return;
+    };
+    let mut c = Chain::new(name, wayland).with_sessions(session);
+
+    // 1. The window is a session; the bar shows; "Trust and Open" opens
+    //    the file's window with its two panes.
+    c.config(false, true);
+    let started = c.start_service();
+    c.check(started, "the private service answers");
+    let run = c.run("session-trust", "offer", &[("SMOKE_ANSWER", "trust")]);
+    c.line(&run, "window", "session=true auto=true laid_out=true");
+    offered(&mut c, &run, OFFER_OPEN, false);
+    dialog(&mut c, &run, TRUST_OPEN, false);
+    c.line(&run, "opened", "true");
+    c.line(&run, "banners", "");
+    c.line(&run, "after", "windows=2 panes=3 trusted=true bar=false");
+
+    // 2. A window that opens outside any project; its shell, which runs in
+    //    the service, changes into the project and says so: the bar shows.
+    let other = c.dir.join("home").join("other");
+    std::fs::create_dir_all(&other).expect("a folder outside the project");
+    let other = std::fs::canonicalize(&other).expect("a folder outside the project");
+    let below = c.project.join("sub");
+    std::fs::create_dir_all(&below).expect("a folder in the project");
+    c.config_at(false, true, &other);
+    let project = c.project.display().to_string();
+    let below = below.display().to_string();
+    let started = c.start_service();
+    c.check(started, "the private service answers again");
+    let run = c.run(
+        "session-moved",
+        "moved",
+        &[
+            ("SMOKE_PROJECT", project.as_str()),
+            ("SMOKE_BELOW", below.as_str()),
+        ],
+    );
+    c.common(&run);
+    c.line(&run, "window", "session=true auto=true laid_out=true");
+    c.line(&run, "first_folder", &other.display().to_string());
+    c.line(
+        &run,
+        "before",
+        "windows=1 panes=1 bar=false started=1 ended=1",
+    );
+    c.line(&run, "prompt", "true");
+    c.line(&run, "first_report", "bar=true started=2 ended=2");
+    c.line(&run, "bar_gone", "true");
+    c.line(&run, "looked", "true");
+    c.line(
+        &run,
+        "second_report",
+        "windows=1 panes=1 bar=false started=3 ended=3",
+    );
+    c.finish();
+}
+
+#[test]
+fn project_layout_in_a_session_window_under_xvfb() {
+    if skip_unless(&["Xvfb", "xauth", "sh", "sleep", "kill"]) {
+        return;
+    }
+    project_session_chain("proj-ses-x11", false);
+}
+
+#[test]
+fn project_layout_in_a_session_window_under_headless_cage() {
+    if skip_unless(&["cage", "sh", "sleep", "kill"]) {
+        return;
+    }
+    project_session_chain("proj-ses-wl", true);
 }
 
 #[test]

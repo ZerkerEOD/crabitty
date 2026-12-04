@@ -194,6 +194,13 @@ pub(super) struct SessionView {
     /// An `auto` session ended and the window holds as `shell.on_exit`
     /// says: the exit shows on the pane, and a key closes the window.
     pub(super) held: Option<Option<crabitty_pty::ExitStatus>>,
+    /// The session's id and time of making, as the link last said
+    /// ([`SessionLink::made`]); the window's record holds it.
+    pub(super) made: Option<crate::window_registry::SessionStamp>,
+    /// The session a restored window's record named as its own: when the
+    /// link says the attached session is another, it is not the window's
+    /// own (`auto`).
+    pub(super) expect: Option<crate::window_registry::SessionStamp>,
 }
 
 impl std::fmt::Debug for SessionView {
@@ -239,6 +246,8 @@ impl SessionView {
             made_as: None,
             fallback: None,
             held: None,
+            made: None,
+            expect: None,
         }
     }
 
@@ -600,6 +609,21 @@ impl TerminalWindow {
         self.session
             .as_ref()
             .is_some_and(|s| s.link.guest_of().is_some())
+    }
+
+    /// Whether this window shows a session of this machine's own
+    /// background session service, of this account: not over SSH or a
+    /// pairing, not an adopted tmux session, not another account's
+    /// session. `false` for an ordinary window.
+    pub fn session_of_this_machine(&self) -> bool {
+        self.session.as_ref().is_some_and(|s| {
+            s.info.alias.is_none()
+                && !s.info.tmux
+                && s.link.guest_of().is_none()
+                && s.target
+                    .as_ref()
+                    .is_none_or(|t| t.host.is_none() && t.paired.is_none() && t.of.is_none())
+        })
     }
 
     /// What a session window shows about its link (`None`: a local
@@ -1134,7 +1158,13 @@ impl TerminalWindow {
         let info = s.link.info();
         let mut redraw = info != s.info;
         s.info = info;
-        if redraw {
+        let made = s.link.made();
+        let learned = made != s.made;
+        if learned {
+            s.made = made;
+            self.session_made_learned();
+        }
+        if redraw || learned {
             self.record_sync();
         }
         // Plugin channel traffic first, on every wake (the requests filed

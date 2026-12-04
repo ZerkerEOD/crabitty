@@ -567,8 +567,9 @@ impl App {
             }
             None => match self.open_window(&request) {
                 // A window another launch asked for, with no command and
-                // no session: a project's layout file may be offered in it.
-                Ok(shell) if request.command.is_empty() && request.session.is_none() => {
+                // no session the person asked for: a project's layout file
+                // may be offered in it.
+                Ok(shell) if super::project::offered_for(&request) => {
                     super::project::mark(self, &shell);
                 }
                 Ok(_) => {}

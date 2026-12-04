@@ -224,8 +224,26 @@ fn a_session_is_made_from_a_whole_layout_and_a_tab_leaves_it() {
         .map(|p| td.scripts().request(*p).launch.cwd)
         .collect();
     assert_eq!(cwd.iter().filter(|c| c.as_deref() == Some("/")).count(), 2);
-    // The second tab leaves for a session of its own.
-    assert!(link.break_tab(tabs[1]), "the link can ask");
+    // The link learns which session it shows: the id and the time of
+    // making the service lists for it.
+    eventually("the link knows its session's stamp", || {
+        link.made().is_some()
+    });
+    let made = link.made().expect("the stamp");
+    let mine = connector
+        .list(None)
+        .expect("the list")
+        .into_iter()
+        .find(|s| s.name == "restored-2")
+        .expect("listed");
+    assert_eq!(
+        (made.id, made.created_ms),
+        (mine.id.0, mine.created_ms),
+        "the stamp is the listed session's"
+    );
+    // The second tab leaves for a session of its own, named as a new
+    // window's session is: the stem and the first free number.
+    assert!(link.break_tab(tabs[1], "session"), "the link can ask");
     // The answer and the layout without the tab, in whichever order
     // (one batch of updates may hold both).
     let (mut broken, mut one_tab) = (None, false);
@@ -250,7 +268,7 @@ fn a_session_is_made_from_a_whole_layout_and_a_tab_leaves_it() {
         std::thread::sleep(Duration::from_millis(5));
     }
     let broken = broken.expect("the answer");
-    assert!(!broken.name.is_empty());
+    assert_eq!(broken.name, "session-1");
     let listed = connector.list(None).expect("the list");
     assert!(
         listed

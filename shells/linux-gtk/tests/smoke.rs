@@ -69,9 +69,12 @@ fn smoke_child() {
     if std::env::var_os("SMOKE_CHILD").is_none() {
         return;
     }
-    // The scenario of windows that are sessions runs with the GUI's own
-    // session connector, installed as the GUI executable installs it.
-    if std::env::var("SMOKE_SCENARIO").is_ok_and(|s| s == "sessions") {
+    // The scenario of windows that are sessions, and any run that asks for
+    // it, runs with the GUI's own session connector, installed as the GUI
+    // executable installs it.
+    if std::env::var("SMOKE_SCENARIO").is_ok_and(|s| s == "sessions")
+        || std::env::var("SMOKE_CONNECTOR").is_ok_and(|v| v == "1")
+    {
         crabitty_gui::install(&crabitty_core::LaunchOptions::default());
     }
     match crabitty_shell_gtk::smoke_from_env() {

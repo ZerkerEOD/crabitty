@@ -156,6 +156,9 @@ pub enum SnapshotKind {
     DefaultSession {
         /// The session's name.
         session: String,
+        /// The session's id and time of making, once the window knows
+        /// them.
+        stamp: Option<super::SessionStamp>,
         /// The window's name.
         name: String,
         /// Its tabs and splits, as for [`SnapshotKind::Plain`].
@@ -258,18 +261,21 @@ fn kind_shape_eq(a: &SnapshotKind, b: &SnapshotKind) -> bool {
         (
             DefaultSession {
                 session: a_s,
+                stamp: a_t,
                 name: an,
                 layout: al,
                 panes: ap,
             },
             DefaultSession {
                 session: b_s,
+                stamp: b_t,
                 name: bn,
                 layout: bl,
                 panes: bp,
             },
         ) => {
             a_s == b_s
+                && a_t == b_t
                 && an == bn
                 && ap.len() == bp.len()
                 && ap
@@ -400,6 +406,7 @@ fn record_of(w: DraftWindow) -> Option<WindowRecord> {
         }
         SnapshotKind::DefaultSession {
             session,
+            stamp,
             name,
             mut layout,
             panes,
@@ -407,6 +414,7 @@ fn record_of(w: DraftWindow) -> Option<WindowRecord> {
             let records = plain_records(&mut layout, &name, &panes, snap.cols, snap.rows);
             WindowKind::DefaultSession {
                 session,
+                stamp,
                 name,
                 layout,
                 panes: records,

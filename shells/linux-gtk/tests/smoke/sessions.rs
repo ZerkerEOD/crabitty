@@ -70,6 +70,17 @@ fn private_dir(p: &Path) {
         .expect("private folder");
 }
 
+/// `text` with `[sessiond] exit_when_idle = "0s"`: the service does not
+/// stop by itself while a test waits for its turn.
+fn keep_running(text: &str) -> String {
+    const KEEP: &str = "exit_when_idle = \"0s\"\n";
+    if text.contains("[sessiond]\n") {
+        text.replacen("[sessiond]\n", &format!("[sessiond]\n{KEEP}"), 1)
+    } else {
+        format!("{text}\n[sessiond]\n{KEEP}")
+    }
+}
+
 /// A private root and its background session service.
 struct Root {
     dir: PathBuf,
@@ -107,12 +118,15 @@ impl Root {
         ]
     }
 
+    fn config_file(&self) -> PathBuf {
+        self.dir.join("config").join(DIR_NAME).join("config.toml")
+    }
+
+    /// Writes the configuration, with the private service kept running
+    /// while it is idle: a test may wait minutes for its turn at the
+    /// display, longer than the service's idle limit.
     fn config(&self, text: &str) {
-        std::fs::write(
-            self.dir.join("config").join(DIR_NAME).join("config.toml"),
-            text,
-        )
-        .expect("config");
+        std::fs::write(self.config_file(), keep_running(text)).expect("config");
     }
 
     fn command(&self, program: &Path) -> Command {
@@ -143,6 +157,9 @@ impl Root {
 
     /// Starts the service in the foreground and waits until it answers.
     fn start_service(&mut self) -> bool {
+        if !self.config_file().exists() {
+            self.config("");
+        }
         let log = std::fs::File::create(self.dir.join("service.log")).expect("log");
         let child = self
             .command(&self.bins.session)
@@ -496,6 +513,13 @@ fn live(wayland: bool) {
         now.first().is_some_and(|n| n.0 == b_name),
         format!("the new window shows that session: {b_name:?} {now:?}"),
     );
+    // Named as a new window's session is, never the service's bare counter.
+    c.check(
+        b_name
+            .strip_prefix("session-")
+            .is_some_and(|n| n.parse::<u32>().is_ok_and(|n| n >= 1)),
+        format!("the moved tab's session has a window's name: {b_name:?}"),
+    );
     c.starts(&run, "busy_close_asks", "true");
     c.starts(&run, "busy_close_kept", "true");
     c.starts(&run, "new_window", "ok");
@@ -615,16 +639,19 @@ fn live(wayland: bool) {
     c.common(&run);
     c.starts(&run, "fallback", "true");
     c.has(&run, "fallback", "session=false");
+    // The reason in a person's words, with the folder that is not safe;
+    // never the transport's own text.
     c.has(
         &run,
         "fallback",
-        "banner=This window could not be kept by the background session service (",
+        &format!(
+            "banner=The background session service was not used because {} is not safe: it \
+             must be a folder of your own that other users cannot open. This window is an \
+             ordinary window: closing it ends its programs.",
+            blocker.display()
+        ),
     );
-    c.has(
-        &run,
-        "fallback",
-        "It is an ordinary window: closing it ends its programs.",
-    );
+    c.lacks(&run, "fallback", "refusing");
     c.starts(&run, "fallback_prompt", "true");
     c.starts(&run, "fallback_shell", "true");
     let line = run.line("fallback_variables").unwrap_or_default();
@@ -790,6 +817,76 @@ fn sessions_restore_under_xvfb() {
     c.check(
         session_named(&sessions(&listed), &name).is_some_and(|s| s["panes"] == 3),
         format!("a new session {name:?} with every pane: {listed}"),
+    );
+
+    // ---- the record's name taken by another session
+    // The window of the last run made a session of that name; it ends, and
+    // a stranger's session takes the name. The record's window must not
+    // attach to it, and closing that window idle must not end it.
+    c.at("restore own, name taken");
+    let limit = Instant::now() + Duration::from_secs(20);
+    while Instant::now() < limit && root.cli(&["ls", "--json", "--all"]).1.contains(&named) {
+        let _ = root.cli(&["kill", "-t", &format!("={own}"), "-y"]);
+        let _ = root.cli(&["kill", "--dormant", "-t", &own, "-y"]);
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    let (code, out) = root.cli(&["new", "-d", "-s", &own, "--json"]);
+    c.check(
+        code == 0,
+        format!("a stranger's session took the name: exit {code} {out}"),
+    );
+    let stranger =
+        |list: &Value| -> Option<Value> { session_named(&sessions(list), &own).cloned() };
+    let listed: Value = serde_json::from_str(&root.cli(&["ls", "--json"]).1).unwrap_or(Value::Null);
+    let before = stranger(&listed).unwrap_or(Value::Null);
+    c.check(
+        before["id"].is_u64(),
+        format!("the stranger's session is listed: {listed}"),
+    );
+    root.put_back("own");
+    let run = root.run(
+        "sessions-restore-taken",
+        false,
+        "restored",
+        &[("SMOKE_CLOSE_IDLE", "1".into())],
+    );
+    // The run ends when its last window closes, before the scenario says
+    // it finished: the child's own end is what is judged.
+    c.check(run.ok, format!("the child ended well: {:?}", run.status));
+    c.has(&run, "restored_0", "session=true auto=true");
+    c.lacks(&run, "restored_0", &format!("name={own} "));
+    c.has(&run, "restored_0", "tabs=2 panes=3");
+    c.check(run.line("restored_1").is_none(), "one window came back");
+    c.starts(&run, "closing_idle", "1");
+    let rebuilt = run
+        .line("restored_0")
+        .and_then(|l| field(&l, "name"))
+        .unwrap_or_default();
+    // The restored window's own new session ended with it; the stranger's
+    // is untouched: the same id, alive, with its one pane.
+    let rebuilt_gone = |text: &str| {
+        serde_json::from_str::<Value>(text)
+            .is_ok_and(|v| session_named(&sessions(&v), &rebuilt).is_none())
+    };
+    let limit = Instant::now() + Duration::from_secs(20);
+    let mut after = root.cli(&["ls", "--json", "--all"]).1;
+    while Instant::now() < limit && !rebuilt_gone(&after) {
+        std::thread::sleep(Duration::from_millis(100));
+        after = root.cli(&["ls", "--json", "--all"]).1;
+    }
+    c.check(
+        !rebuilt.is_empty() && rebuilt != own && rebuilt_gone(&after),
+        format!("closing the restored window ended its own session {rebuilt:?}: {after}"),
+    );
+    let after: Value = serde_json::from_str(&after).unwrap_or(Value::Null);
+    let now = stranger(&after).unwrap_or(Value::Null);
+    c.check(
+        before["id"].is_u64()
+            && now["id"] == before["id"]
+            && now["created_ms"] == before["created_ms"]
+            && now["dormant"] != true
+            && now["panes"] == 1,
+        format!("the stranger's session is untouched and alive: before {before}, after {now}"),
     );
 
     // ---- a window with kept text stays an ordinary window

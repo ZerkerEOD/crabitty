@@ -25,6 +25,7 @@
 //! - `seed`: builds a window of two tabs, one split in two, and ends as a
 //!   crash does once its record holds it;
 //! - `restored`: reports the windows a restore at the start brought back;
+//!   with `SMOKE_CLOSE_IDLE=1` it then closes them as a person does, idle;
 //! - `layout`: applies a layout file of two tabs and a split through the
 //!   command line, and reports the window it opened;
 //! - `audit`: with the bundled audit log in the window and in the service,
@@ -307,6 +308,12 @@ impl Run {
 
     async fn live(&self, a: &Rc<Shell>) {
         self.say("window_a_start", describe(a));
+        if let Some(why) = a
+            .with_term(|t, _| t.fell_back_why().map(str::to_owned))
+            .flatten()
+        {
+            self.say("window_a_fell_back", why);
+        }
         if !self.ready(a).await {
             self.say("window_a_late", describe(a));
             return self.leave();
@@ -556,7 +563,12 @@ impl Run {
             let saved = wait(patient(30), || kept_files() > 0).await;
             self.say("seed_text", format!("{saved} files={}", kept_files()));
         }
-        let recorded = wait(patient(20), || record_panes() == Some(3)).await;
+        // A window that is a session is recorded with its session's stamp
+        // once the window knows it.
+        let recorded = wait(patient(20), || {
+            record_panes() == Some(3) && (!session || record_stamped())
+        })
+        .await;
         self.say("seed_recorded", format!("{recorded} {:?}", record_panes()));
         if session {
             self.say("seed_session", session_name(a).unwrap_or_default());
@@ -604,6 +616,16 @@ impl Run {
             self.say(&format!("restored_{i}_rows"), grid(s).join("|"));
         }
         self.say("ls_restored", ls().await);
+        if std::env::var("SMOKE_CLOSE_IDLE").is_ok_and(|v| v == "1") {
+            // Closed as a person closes them, with nothing running: the
+            // last one ends the run.
+            self.say("closing_idle", self.app.shells().len());
+            let _ = std::io::stdout().flush();
+            for s in self.app.shells() {
+                s.window.close();
+            }
+            return;
+        }
         self.leave();
     }
 
@@ -693,6 +715,29 @@ fn kept_files() -> usize {
     std::fs::read_dir(dirs.state.join(crabitty_core::kept_text::FOLDER))
         .map(|d| d.flatten().count())
         .unwrap_or(0)
+}
+
+/// Whether this process's record on the disk holds a window that is a
+/// session only because new windows are kept running, with its session's
+/// stamp.
+fn record_stamped() -> bool {
+    use crabitty_core::window_registry::{WindowKind, decode, store};
+    let Some(dirs) = crabitty_config::dirs::AppDirs::from_env() else {
+        return false;
+    };
+    let Ok(d) = std::fs::read_dir(dirs.state.join(store::FOLDER)) else {
+        return false;
+    };
+    d.flatten().any(|e| {
+        std::fs::read(e.path())
+            .ok()
+            .and_then(|b| decode(&b).ok())
+            .is_some_and(|doc| {
+                doc.windows
+                    .iter()
+                    .any(|w| matches!(w.kind, WindowKind::DefaultSession { stamp: Some(_), .. }))
+            })
+    })
 }
 
 /// The panes this process's record on the disk holds, over all its

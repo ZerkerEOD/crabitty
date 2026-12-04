@@ -266,13 +266,23 @@ pub enum WindowKind {
     },
     /// A window that was a session of the local daemon only because new
     /// windows are kept running (`[sessiond] default_persistent`): the
-    /// session's name, to attach to it again while it lives, and what a
-    /// plain window records, to build the window again when it is gone.
-    /// The last variant, so that every record written before it reads as
-    /// it did.
+    /// session's name and what tells that session from every other, to
+    /// attach to it again while it lives, and what a plain window records,
+    /// to build the window again when it is gone. The last variant, so
+    /// that every record written before it reads as it did.
+    ///
+    /// No released build has written this variant yet, so its fields may
+    /// still change shape (as `stamp` was added): a record of an earlier
+    /// shape fails to read and is deleted, as any record that fails a
+    /// check is.
     DefaultSession {
         /// The session's name.
         session: String,
+        /// The session's id and when it was made, when the window knew
+        /// them at the write. Names repeat (the service numbers them again
+        /// after a restart): a record without its stamp is never attached
+        /// as the window's own, only built again from `layout`.
+        stamp: Option<SessionStamp>,
         /// The window's name.
         name: String,
         /// Tabs and splits, as for [`WindowKind::Plain`].
@@ -281,6 +291,28 @@ pub enum WindowKind {
         #[serde(deserialize_with = "panes_seq")]
         panes: Vec<PaneRecord>,
     },
+}
+
+/// What tells one session of the local service from every other for good:
+/// its id and when the service made it (`SessionInfo::created_ms`, which a
+/// saved session keeps). A name says neither: after a restart of the
+/// service the first new session takes the name and the id an older one
+/// had, but never also its time.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct SessionStamp {
+    /// The session's id.
+    pub id: u64,
+    /// When it was made (the service's clock, ms since the Unix epoch).
+    pub created_ms: u64,
+}
+
+impl SessionStamp {
+    /// Whether `info` is the session this stamp names: the same id and
+    /// the same time of making (the name is the caller's to compare).
+    #[must_use]
+    pub fn names(&self, info: &crabitty_session_proto::msg::SessionInfo) -> bool {
+        info.id.0 == self.id && info.created_ms == self.created_ms
+    }
 }
 
 /// One pane of a plain window.
@@ -536,6 +568,7 @@ fn check_window(w: &WindowRecord) -> Result<(), Refusal> {
             name,
             layout,
             panes,
+            ..
         } => {
             if !name_ok(session) {
                 return Err(bad("a session name"));

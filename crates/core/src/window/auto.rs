@@ -44,6 +44,10 @@ pub enum Kept {
     Renamed,
     /// The person detached the window from it by hand.
     Detached,
+    /// A restored window attached a session that is not the one its
+    /// record named (another id, or the same id made at another time):
+    /// it may be someone else's.
+    Stranger,
 }
 
 /// What an `auto` window starts as an ordinary window when its session
@@ -62,15 +66,99 @@ pub(super) enum Fallback {
 /// windows that both show sessions, which is not done.
 pub const SESSION_TAB_MOVE_REFUSED: &str = "a session window's tabs cannot move to another window";
 
+/// Why a window that was to be a session is an ordinary window, as a
+/// person can meet it ([`fell_back_reason`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum FellBack {
+    /// The background session service is not running and could not be
+    /// started, or stopped while it started.
+    NotStarted,
+    /// The service that runs is older than this window: it cannot take a
+    /// window's environment or layout.
+    Older,
+    /// The service that runs speaks another version of the protocol (or
+    /// keeps its saved state in a newer one).
+    OtherVersion,
+    /// The service refused the window.
+    Refused,
+    /// A folder (or the socket) the service is reached through is not
+    /// safe to use: the path, cleaned for showing.
+    Unsafe(String),
+    /// Anything else: the reason as it came, cleaned for showing.
+    Other(String),
+}
+
+/// The words the link and the connector use for the reasons
+/// [`fell_back_reason`] maps; a test of the GUI crate checks them against
+/// the client's own texts.
+const UNSAFE_PATH: &str = "refusing unsafe path ";
+const NOT_RUNNING: &str = "the background session service is not running";
+const STOPPED_STARTING: &str = "the background session service stopped while starting";
+const OLDER: &str = "the background session service is older";
+const REFUSED: &str = "the background session service refused";
+const NO_COMMON_VERSION: &str = "no common protocol version";
+const SAVED_STATE_NEWER: &str = "saved-state version of the background session service is newer";
+
+/// Which of the reasons a person can meet `why` (the link's or the
+/// connector's text of the failure) is. The transport's own text is kept
+/// only when it is none of them.
+#[must_use]
+pub fn fell_back_reason(why: &str) -> FellBack {
+    let why = crate::notify::sanitize(why.trim(), 300);
+    if let Some(at) = why.find(UNSAFE_PATH) {
+        let path = why[at + UNSAFE_PATH.len()..].trim().trim_end_matches('.');
+        return FellBack::Unsafe(path.to_owned());
+    }
+    if why.contains(NOT_RUNNING) || why.contains(STOPPED_STARTING) {
+        return FellBack::NotStarted;
+    }
+    if why.contains(OLDER) {
+        return FellBack::Older;
+    }
+    if why.contains(REFUSED) {
+        if why.contains(NO_COMMON_VERSION) || why.contains(SAVED_STATE_NEWER) {
+            return FellBack::OtherVersion;
+        }
+        return FellBack::Refused;
+    }
+    if why.starts_with("Forbidden:") {
+        return FellBack::Refused;
+    }
+    FellBack::Other(why.trim_end_matches('.').to_owned())
+}
+
+/// The second sentence of every notice of [`fell_back_text`].
+const ORDINARY: &str = "This window is an ordinary window: closing it ends its programs.";
+
 /// The notice of a window that was to be a session and is an ordinary
-/// window: why, and what that means for closing it.
+/// window: why, in plain words where the reason is one a person can meet
+/// ([`fell_back_reason`]), and what that means for closing it.
 #[must_use]
 pub fn fell_back_text(why: &str) -> String {
-    let why = why.trim().trim_end_matches('.');
-    format!(
-        "This window could not be kept by the background session service ({why}). It is an \
-         ordinary window: closing it ends its programs."
-    )
+    let first = match fell_back_reason(why) {
+        FellBack::NotStarted => "The background session service could not be started.".to_owned(),
+        FellBack::Older => {
+            "The background session service that is running is older than this window and \
+             cannot keep it."
+                .to_owned()
+        }
+        FellBack::OtherVersion => {
+            "The background session service that is running is a different version from this \
+             window and cannot keep it."
+                .to_owned()
+        }
+        FellBack::Refused => {
+            "The background session service refused to keep this window.".to_owned()
+        }
+        FellBack::Unsafe(path) => format!(
+            "The background session service was not used because {path} is not safe: it must be \
+             a folder of your own that other users cannot open."
+        ),
+        FellBack::Other(why) => {
+            format!("The background session service could not keep this window ({why}).")
+        }
+    };
+    format!("{first} {ORDINARY}")
 }
 
 /// Notes the session's name from a layout: the first one is the name it
@@ -151,6 +239,29 @@ impl TerminalWindow {
         }
     }
 
+    /// The link said which session the window shows ([`SessionLink::made`]):
+    /// a restored window that expected another one (its record's) keeps the
+    /// session as not its own, so that closing the window never ends it.
+    pub(super) fn session_made_learned(&mut self) {
+        let Some(s) = self.session.as_mut() else {
+            return;
+        };
+        if let (Some(expect), Some(made)) = (s.expect, s.made)
+            && expect != made
+        {
+            s.kept.get_or_insert(Kept::Stranger);
+        }
+    }
+
+    /// Why this window became an ordinary window in place of a session, in
+    /// the words of the link or the connector (cleaned): the notice gives
+    /// the reason in plain words, this keeps the words for logs and tests.
+    /// `None` for a window that did not fall back.
+    #[must_use]
+    pub fn fell_back_why(&self) -> Option<&str> {
+        self.fell_back_why.as_deref()
+    }
+
     /// Makes an `auto` window whose session could not be made an ordinary
     /// window: the link is let go, the window's first pane starts here as
     /// its request asked (profile, folder, command), and one notice says
@@ -171,6 +282,7 @@ impl TerminalWindow {
             }
             _ => return false,
         };
+        self.fell_back_why = Some(crate::notify::sanitize(&why, 300));
         let mut fallback = None;
         if let Some(mut s) = self.session.take() {
             fallback = s.fallback.take();
@@ -229,7 +341,11 @@ impl TerminalWindow {
     /// [`open_session_window`](Self::open_session_window) does; when that
     /// attach fails before the first layout, the window becomes the plain
     /// window `record` describes, with the notice of
-    /// [`fall_back_to_plain`](Self::fall_back_to_plain).
+    /// [`fall_back_to_plain`](Self::fall_back_to_plain). The record's stamp
+    /// is the session the window expects: when the link says it attached
+    /// another ([`SessionLink::made`]), or the record has none, the session
+    /// is not the window's own ([`Kept::Stranger`]) and closing the window
+    /// never ends it.
     pub fn open_restored_session(
         &mut self,
         host: &mut dyn Host,
@@ -237,11 +353,29 @@ impl TerminalWindow {
         record: &WindowRecord,
     ) {
         self.open_session_window(host, request);
+        self.restored_from(record);
+    }
+
+    /// What a window attached to its own session again keeps of `record`:
+    /// the plain window to fall back to, and the session it expects. A
+    /// record without its stamp is never attached as the window's own
+    /// (`window_restore::own_session`); one that got here all the same is
+    /// not the window's own either.
+    pub(super) fn restored_from(&mut self, record: &WindowRecord) {
         if let Some(s) = self.session.as_mut()
             && s.auto
         {
             s.fallback = Some(Fallback::Record(Box::new(record.clone())));
+            match &record.kind {
+                WindowKind::DefaultSession {
+                    stamp: Some(stamp), ..
+                } => s.expect = Some(*stamp),
+                _ => {
+                    s.kept.get_or_insert(Kept::Stranger);
+                }
+            }
         }
+        self.session_made_learned();
     }
 
     /// Binds this window, built around a
@@ -396,9 +530,10 @@ impl TerminalWindow {
     }
 
     /// A tab of this session window moves to a new window: the service
-    /// makes it a session of its own (its programs keep running), and once
-    /// it says which, the window asks the shell for a new window attached
-    /// to it ([`Host::request_window`]). The new session is the new
+    /// makes it a session of its own (its programs keep running), named as
+    /// a new window's session is ([`crate::instance::session_stem`] and the
+    /// first free number), and once it says which, the window asks the
+    /// shell for a new window attached to it ([`Host::request_window`]). The new session is the new
     /// window's own when this window's session was its own.
     ///
     /// # Errors
@@ -422,7 +557,8 @@ impl TerminalWindow {
         if self.model.index_of(tab).is_none() {
             return Err(ActionError::Unavailable("the tab is not in this window"));
         }
-        if s.end.is_some() || !s.link.break_tab(tab) {
+        let stem = crate::instance::session_stem(&self.config);
+        if s.end.is_some() || !s.link.break_tab(tab, &stem) {
             return Err(ActionError::Unavailable(SESSION_TAB_MOVE_REFUSED));
         }
         host.request_redraw();

@@ -51,6 +51,10 @@ pub(super) struct Script {
     pub(super) kicks: Vec<u64>,
     /// The tabs the window asked to leave the session (`BreakTab`).
     pub(super) breaks: Vec<TabId>,
+    /// The name stem each of those asked for.
+    pub(super) break_stems: Vec<String>,
+    /// The session's id and time of making, as the link says them.
+    pub(super) made: Option<crate::window_registry::SessionStamp>,
     /// The link cannot ask for a tab to leave (an older daemon).
     pub(super) no_break: bool,
     /// The folder the service tells for each pane (`folder_probe`).
@@ -145,13 +149,17 @@ impl SessionLink for FakeLink {
         self.with(|s| s.kicks.push(control));
         true
     }
-    fn break_tab(&self, tab: TabId) -> bool {
+    fn break_tab(&self, tab: TabId, stem: &str) -> bool {
         self.with(|s| {
             if !s.no_break {
                 s.breaks.push(tab);
+                s.break_stems.push(stem.to_owned());
             }
             !s.no_break
         })
+    }
+    fn made(&self) -> Option<crate::window_registry::SessionStamp> {
+        self.with(|s| s.made)
     }
     fn folder_probe(&self, pane: PaneId) -> crate::window_registry::FolderProbe {
         let script = Arc::clone(&self.0);

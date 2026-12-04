@@ -29,8 +29,8 @@ use crabitty_core::session::{
     SessionUpdate, ViewMode,
 };
 use crabitty_core::session_layout::{LayoutError, RevisionGate, SessionLayout};
-use crabitty_core::window_registry::FolderProbe;
 use crabitty_core::window_registry::recorder::DEBOUNCE;
+use crabitty_core::window_registry::{FolderProbe, SessionStamp};
 use crabitty_core::{Pane, PaneSource, Waker};
 use crabitty_session_proto::control::{CONTROLS_MAX, LABEL_MAX, TOKEN_NAME_MAX};
 use crabitty_session_proto::ids::Instance as WireInstance;
@@ -94,6 +94,8 @@ enum Ask {
     Break(CoreTabId),
     /// `TreeRequest2` for the folders of this session's panes.
     Folders,
+    /// `ListSessions` for this session's id and time of making.
+    Made,
 }
 
 /// What the window asked for.
@@ -126,8 +128,9 @@ enum Cmd {
     },
     List,
     Kick(u64),
-    BreakTab(CoreTabId),
+    BreakTab(CoreTabId, Option<String>),
     Folders,
+    Made,
     Detach,
 }
 
@@ -151,6 +154,12 @@ struct SharedState {
     /// The first connection was to a service on this machine's own local
     /// socket ([`PeerKind::Local`]); its dialer reconnects the same way.
     local: bool,
+    /// The attached session's id and time of making, once the service's
+    /// list said them ([`SessionLink::made`]).
+    made: Option<SessionStamp>,
+    /// The window asked for them and the request is out (or was answered
+    /// without them): asked once per attach.
+    made_asked: bool,
 }
 
 /// What the service last said of the folders of the session's panes
@@ -463,6 +472,8 @@ impl AttachedSession {
                 server_role: (s.server.admin, s.server.role_ceiling),
                 guest_of: s.opts.dialer.as_ref().and_then(|d| d.guest_of()),
                 local: s.wire.peer.kind == PeerKind::Local,
+                made: None,
+                made_asked: false,
             }),
             cmds: Mutex::new(VecDeque::new()),
             tx: s.chan.tx.clone(),
@@ -708,7 +719,7 @@ impl SessionLink for AttachedSession {
         self.shared.cmd(Cmd::List);
     }
 
-    fn break_tab(&self, tab: CoreTabId) -> bool {
+    fn break_tab(&self, tab: CoreTabId, stem: &str) -> bool {
         {
             let st = lock(&self.shared.st);
             if st.closed
@@ -719,8 +730,30 @@ impl SessionLink for AttachedSession {
                 return false;
             }
         }
-        self.shared.cmd(Cmd::BreakTab(tab));
+        // A stem outside the name rule gives the daemon's own name.
+        let name = Some(format!("{stem}-1")).filter(|n| text::is_session_name(n));
+        self.shared.cmd(Cmd::BreakTab(tab, name));
         true
+    }
+
+    /// Asks the service's list once, at the first call after an attach
+    /// that needs it, and only for this machine's own service, of this
+    /// account, never for a tmux session; `None` until the answer came.
+    /// A link nobody asks sends nothing more than before.
+    fn made(&self) -> Option<SessionStamp> {
+        let ask = {
+            let mut st = lock(&self.shared.st);
+            if st.made.is_some() || st.made_asked {
+                return st.made;
+            }
+            let ask = !st.closed && st.local && st.guest_of.is_none() && !st.info.tmux;
+            st.made_asked = ask;
+            ask
+        };
+        if ask {
+            self.shared.cmd(Cmd::Made);
+        }
+        None
     }
 
     /// Reads the folder from the service's tree (`TreeRequest2`), only for
@@ -1017,7 +1050,7 @@ impl Link {
                     tab,
                     result: Err(BREAK_CLOSED.into()),
                 }),
-                Ask::List | Ask::Folders => {}
+                Ask::List | Ask::Folders | Ask::Made => {}
             }
         }
         self.close_channels(ChannelCloseCause::LinkEnded, "the session link closed");
@@ -1258,15 +1291,35 @@ impl Link {
                         .collect();
                     self.shared.folders_done(Some(by_pane));
                 }
-                C::SessionList { mut sessions } if self.lists > 0 => {
-                    self.lists -= 1;
-                    if let Some(i) = self.asks.iter().position(|a| *a == Ask::List) {
-                        self.asks.remove(i);
+                // A list answers the oldest of the window's lists and the
+                // link's own request for its session's stamp (the daemon
+                // answers in order).
+                C::SessionList { mut sessions }
+                    if self.lists > 0 || self.asks.contains(&Ask::Made) =>
+                {
+                    let i = self
+                        .asks
+                        .iter()
+                        .position(|a| matches!(a, Ask::List | Ask::Made));
+                    if i.and_then(|i| self.asks.remove(i)) == Some(Ask::Made) {
+                        let made = sessions
+                            .iter()
+                            .find(|s| s.id == self.session && !s.dormant)
+                            .map(|s| SessionStamp {
+                                id: s.id.0,
+                                created_ms: s.created_ms,
+                            });
+                        if made.is_some() {
+                            self.shared.stats().made = made;
+                            self.shared.waker.wake();
+                        }
+                    } else {
+                        self.lists = self.lists.saturating_sub(1);
+                        for s in &mut sessions {
+                            s.name = text::sanitize(&s.name, text::NAME_MAX);
+                        }
+                        self.shared.update(SessionUpdate::Sessions(sessions));
                     }
-                    for s in &mut sessions {
-                        s.name = text::sanitize(&s.name, text::NAME_MAX);
-                    }
-                    self.shared.update(SessionUpdate::Sessions(sessions));
                 }
                 C::Bye { reason } => self.bye(reason),
                 C::Error {
@@ -1467,6 +1520,15 @@ impl Link {
                 }
             }
         }
+        // A new daemon life may give the session another id: its stamp
+        // is asked again.
+        {
+            let mut st = self.shared.stats();
+            if st.made.is_some_and(|m| m.id != self.session.0) {
+                st.made = None;
+                st.made_asked = false;
+            }
+        }
         Ok(())
     }
 
@@ -1536,6 +1598,9 @@ impl Link {
                     self.shared.folders_done(None);
                     return;
                 }
+                // Not known: the record holds no stamp, which is the safe
+                // side (the window is built again, never attached).
+                Some(Ask::Made) => return,
                 Some(Ask::List) | None => {}
             }
         }
@@ -2283,7 +2348,7 @@ impl Link {
                     self.control(ControlMsg::ControlKick { control });
                 }
             }
-            Cmd::BreakTab(tab) => {
+            Cmd::BreakTab(tab, name) => {
                 let wire = lock(&self.ids).wire_tab_of(tab);
                 let waiting = self
                     .asks
@@ -2302,16 +2367,32 @@ impl Link {
                 match (refused, wire) {
                     (None, Some(w)) => {
                         self.asks.push_back(Ask::Break(tab));
+                        // Named as a new window's session is: the stem and
+                        // the first free number, which the daemon picks.
+                        let free_name = name.is_some();
                         self.control(ControlMsg::BreakTab {
                             tab: w,
-                            name: None,
-                            free_name: false,
+                            name,
+                            free_name,
                         });
                     }
                     (why, _) => self.shared.update(SessionUpdate::TabBroken {
                         tab,
                         result: Err(why.unwrap_or(BREAK_CLOSED).into()),
                     }),
+                }
+            }
+            Cmd::Made => {
+                let local = self
+                    .wire
+                    .as_ref()
+                    .is_some_and(|w| w.peer.kind == PeerKind::Local);
+                if !self.live() || !local {
+                    // Asked again at the window's next look.
+                    self.shared.stats().made_asked = false;
+                } else if !self.asks.contains(&Ask::Made) {
+                    self.asks.push_back(Ask::Made);
+                    self.control(ControlMsg::ListSessions { dormant: false });
                 }
             }
             Cmd::Folders => {
@@ -2432,6 +2513,7 @@ impl Link {
                     result: Err(BREAK_LOST.into()),
                 }),
                 Ask::List => {}
+                Ask::Made => self.shared.stats().made_asked = false,
                 Ask::Folders => self.shared.folders_done(None),
             }
         }

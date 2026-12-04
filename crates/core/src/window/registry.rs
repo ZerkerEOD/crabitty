@@ -291,8 +291,9 @@ impl TerminalWindow {
 
     pub(super) fn registry_snapshot(&self) -> WindowSnapshot {
         let (cols, rows) = self.available_cells();
-        let kind = match self.session.as_ref().map(|s| &s.info) {
-            Some(info) => {
+        let kind = match self.session.as_ref() {
+            Some(s) => {
+                let info = &s.info;
                 let name = info.name.clone();
                 if info.tmux {
                     SnapshotKind::Tmux {
@@ -305,7 +306,8 @@ impl TerminalWindow {
                     }
                 } else if self.session_auto() {
                     // A session that is the window's own only: its name
-                    // to attach again, and the window to build again.
+                    // and stamp to attach again, and the window to build
+                    // again.
                     match self.plain_snapshot() {
                         SnapshotKind::Plain {
                             name: window,
@@ -313,6 +315,7 @@ impl TerminalWindow {
                             panes,
                         } => SnapshotKind::DefaultSession {
                             session: name,
+                            stamp: s.made,
                             name: window,
                             layout,
                             panes,
@@ -349,6 +352,14 @@ impl TerminalWindow {
             snap.desktop = Some(place.desktop);
         }
         snap
+    }
+
+    /// A reader of the folder the program of pane `id` is in, for a shell
+    /// that reads it on a thread of its own (a read through a session's
+    /// link may wait a short while for the service): as
+    /// [`pane_folder_probe`](Self::pane_folder_probe).
+    pub fn pane_folder_reader(&self, id: PaneId) -> FolderProbe {
+        self.pane_folder_probe(id)
     }
 
     /// A reader of the folder the program of pane `id` is in. An ordinary

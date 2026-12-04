@@ -698,11 +698,17 @@ impl Connector {
                 launch: launch.unwrap_or_default(),
                 size: Some(Area { cols, rows }),
             },
-            (_, false) => AttachKind::Existing(
-                session
-                    .clone()
-                    .map_or(SessionTarget::MostRecent, SessionTarget::Name),
-            ),
+            // `$ID` is the session with that id, a saved one too (a
+            // restored window's own session is reached by its id alone).
+            (_, false) => AttachKind::Existing(match session.as_deref() {
+                None => SessionTarget::MostRecent,
+                Some(s) => match crabitty_core::launch::SessionSel::parse(s) {
+                    Some(crabitty_core::launch::SessionSel::Id(id)) => {
+                        SessionTarget::Id(crabitty_session_proto::ids::SessionId(id))
+                    }
+                    _ => SessionTarget::Name(s.to_owned()),
+                },
+            }),
         };
         self.attach_on(conn, kind, o.role, o.view, (cols, rows, cell_px), waker)
     }
@@ -2210,9 +2216,13 @@ impl SessionLink for PendingLink {
         self.with(|s| s.link.as_ref().is_some_and(|l| l.control_kick(control)))
     }
 
-    fn break_tab(&self, tab: TabId) -> bool {
+    fn break_tab(&self, tab: TabId, stem: &str) -> bool {
         // Nothing to ask before the connection is made.
-        self.with(|s| s.link.as_ref().is_some_and(|l| l.break_tab(tab)))
+        self.with(|s| s.link.as_ref().is_some_and(|l| l.break_tab(tab, stem)))
+    }
+
+    fn made(&self) -> Option<crabitty_core::window_registry::SessionStamp> {
+        self.with(|s| s.link.as_ref().and_then(|l| l.made()))
     }
 
     fn folder_probe(&self, pane: PaneId) -> crabitty_core::window_registry::FolderProbe {
@@ -2638,6 +2648,80 @@ mod host_channel_tests {
             "{s:?}"
         );
         assert!(s.chars().count() <= MAX_SENTENCE + 1);
+    }
+
+    /// What a window that falls back to an ordinary window says is mapped
+    /// from the text this connector gives for each failure the client can
+    /// report: the client's own error types and words (the detail of a
+    /// refused hello and of a start that stopped are spelled here, as the
+    /// client writes them).
+    #[test]
+    fn the_fallback_notice_knows_each_reason_the_client_gives() {
+        use crabitty_core::{FellBack, fell_back_reason};
+        use crabitty_session_proto::msg::RefuseReason;
+        let reason = |e: ClientError| fell_back_reason(&text(&e));
+        assert_eq!(
+            reason(ClientError::Transport(TransportError::NotRunning)),
+            FellBack::NotStarted
+        );
+        assert_eq!(
+            reason(ClientError::Transport(TransportError::Io(
+                std::io::Error::other(
+                    "the background session service stopped while starting (exit status: 1): \
+                     cannot bind"
+                )
+            ))),
+            FellBack::NotStarted
+        );
+        assert_eq!(
+            reason(ClientError::Unsupported(
+                crabitty_session_client::window_session::NO_WINDOW_SESSIONS
+            )),
+            FellBack::Older
+        );
+        assert_eq!(
+            reason(ClientError::Refused {
+                reason: RefuseReason::Version,
+                message: "no common protocol version (the background session service speaks 1 \
+                          to 1)"
+                    .into(),
+            }),
+            FellBack::OtherVersion
+        );
+        assert_eq!(
+            reason(ClientError::Refused {
+                reason: RefuseReason::SavedState,
+                message: "the saved-state version of the background session service is newer: \
+                          update this program"
+                    .into(),
+            }),
+            FellBack::OtherVersion
+        );
+        assert_eq!(
+            reason(ClientError::Refused {
+                reason: RefuseReason::Forbidden,
+                message: "not allowed on this transport".into(),
+            }),
+            FellBack::Refused
+        );
+        assert_eq!(
+            reason(ClientError::Daemon {
+                code: ErrorCode::Forbidden,
+                message: "this connection may not send a window's environment".into(),
+            }),
+            FellBack::Refused
+        );
+        assert_eq!(
+            reason(ClientError::Transport(TransportError::Unsafe(
+                "/run/user/1000/x".into()
+            ))),
+            FellBack::Unsafe("/run/user/1000/x".into())
+        );
+        // Anything else keeps the client's words.
+        assert_eq!(
+            reason(ClientError::Timeout),
+            FellBack::Other("the background session service did not answer in time".into())
+        );
     }
 
     /// The test daemon offers every bit, so the sentence for one without
