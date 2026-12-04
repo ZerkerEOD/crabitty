@@ -278,16 +278,19 @@ pub(crate) fn is_zoomed(window: &AnyObject) -> bool {
 /// Sends `selector` with a nil sender to `window` (`toggleFullScreen:`,
 /// `performMiniaturize:`, `performZoom:`).
 pub(crate) fn window_action(window: &AnyObject, selector: Sel) {
-    // SAFETY: the three selectors the callers pass are NSWindow actions
-    // declared in NSWindow.h, each taking one `id` sender (nil allowed)
-    // and returning nothing; `performSelector:withObject:` (NSObject.h)
-    // sends it with that one argument.
+    // SAFETY: the selectors the callers pass are NSWindow actions declared
+    // in NSWindow.h (`toggleFullScreen:`, `performMiniaturize:`,
+    // `performZoom:`, `performClose:`), each taking one `id` sender (nil
+    // allowed) and returning void: the message is sent as such, with a
+    // null object pointer and no result. (Sent through
+    // `performSelector:withObject:`, whose result for a void method is
+    // undefined, the result was retained as an object.)
     unsafe {
-        let _: Option<Retained<AnyObject>> = msg_send![
+        let _: () = objc2::runtime::MessageReceiver::send_message(
             window,
-            performSelector: selector,
-            withObject: Option::<&AnyObject>::None
-        ];
+            selector,
+            (std::ptr::null_mut::<AnyObject>(),),
+        );
     }
 }
 

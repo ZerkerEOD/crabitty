@@ -112,6 +112,22 @@ jobs:
         env:
           SMOKE_SHOTS: ${{ github.workspace }}/out/shots
         run: cargo test --no-fail-fast -p crabitty-shell-macos --test pages
+      # The plugins' calls about windows: a window opened and placed where a
+      # plugin asks, what macOS lets a plugin do, the windows of the last
+      # run, a layout's text, and the bundled Layouts plugin's own use of
+      # them. Each check prints `ok` or `FAILED`.
+      - name: plugin window calls end to end
+        if: ${{ !cancelled() }}
+        timeout-minutes: 20
+        env:
+          SMOKE_SHOTS: ${{ github.workspace }}/out/shots
+        run: |
+          if ! cargo test --no-fail-fast -p crabitty-shell-macos --test plugin_windows; then
+            # A child that ended by a signal leaves the system's crash
+            # report: the newest one of the test, if there is one.
+            ls -t ~/Library/Logs/DiagnosticReports/plugin_windows* 2>/dev/null | head -n 1 | xargs -I{} head -c 20000 {} || true
+            exit 1
+          fi
       # What Notification Centre answers an unsigned app: the probe runs in
       # a bundle of its own and prints the system's answers; the step fails
       # only when the probe could not ask.

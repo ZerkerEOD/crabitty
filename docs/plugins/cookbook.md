@@ -277,9 +277,14 @@ fn run_action(_: String, _: Option<String>, _: ActionContext) -> Result<(), Stri
 }
 ```
 
-`can-place` also carries one sentence for the user about what is missing on this desktop. A window
-that is already on screen can be made maximized, full screen or normal with `windows::place`; the
-other parts are given when a window opens. No call closes or hides a window or gives it the focus.
+`can-place` also carries one sentence for the user about what is missing on this desktop. On Linux
+a window that is already on screen can be made maximized, full screen or normal with
+`windows::place`; the other parts are given when a window opens. On macOS `windows::place` can also
+give a window on screen a new size, screen and position; a position there is the window's lower left
+corner in points, counted from the lower left corner of the main screen, a screen is named
+`display-` and its number, and no window is ever put on a workspace (a Space). `can-place` tells
+which parts each system allows, so a plugin that asks only for those never has to know which system
+it runs on. No call closes or hides a window or gives it the focus.
 
 Saved layouts are reached by name only: `windows::layouts()` lists them with their counts,
 `windows::apply_layout("work")` opens one (the user is asked first when it starts programs), and

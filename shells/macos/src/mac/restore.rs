@@ -574,6 +574,33 @@ pub(crate) fn requested() {
     });
 }
 
+/// How many windows of the last run a restore would bring back now: none
+/// while one is under way, and none where the open windows are not
+/// recorded (as the GTK shell counts them).
+pub(crate) fn pending() -> u32 {
+    let (on, policy, running) = with(|s| (s.on, s.policy, s.run.is_some()));
+    if !on || !policy.records() || running {
+        return 0;
+    }
+    let Some(dir) = state_dir() else { return 0 };
+    match plan::look(&dir, max_windows(), policy, Reading::Asked) {
+        Ok(Some(found)) => u32::try_from(found.plan.windows.len()).unwrap_or(u32::MAX),
+        _ => 0,
+    }
+}
+
+/// A plugin asks for the windows of the last run, as [`requested`] does
+/// for the person: how many windows the restore starts to open. Called
+/// from a fresh turn of the main queue.
+pub(crate) fn requested_by_plugin() -> u32 {
+    let count = pending();
+    if count > 0 && begin(None, Reading::Asked) {
+        count
+    } else {
+        0
+    }
+}
+
 /// Reads the records for `reading` and starts opening their windows.
 /// `false`: nothing to bring back, or a restore is under way.
 fn begin(spare: Option<u64>, reading: Reading) -> bool {

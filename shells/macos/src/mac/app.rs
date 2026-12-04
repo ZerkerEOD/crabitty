@@ -102,6 +102,11 @@ pub(crate) fn uninstall() -> Option<App> {
     APP.with(|a| a.borrow_mut().take())
 }
 
+/// Whether the process state is installed (it may be busy).
+pub(crate) fn installed() -> bool {
+    APP.with(|a| a.try_borrow().map_or(true, |a| a.is_some()))
+}
+
 /// Runs `f` with the process state.
 pub(crate) fn with_app<R>(f: impl FnOnce(&mut App) -> R) -> Option<R> {
     APP.with(|a| a.try_borrow_mut().ok().and_then(|mut a| a.as_mut().map(f)))
@@ -222,6 +227,9 @@ impl App {
                 }
                 self.first_frame(id);
                 if let Some(key) = self.key_of(id) {
+                    // What plugins see of the window names its screen from
+                    // the start.
+                    super::place::report(key);
                     super::restore::window_shown(key);
                     super::layouts::window_shown(key);
                     super::project::first_frame(key);
@@ -389,8 +397,18 @@ impl App {
         request: Option<WindowRequest>,
         detached: Option<DetachedTab>,
     ) -> Option<WindowId> {
+        self.open_new(request.unwrap_or_default(), detached, true)
+    }
+
+    /// [`new_window`](Self::new_window); `offer`: a project's layout file
+    /// may be offered in it.
+    fn open_new(
+        &mut self,
+        request: WindowRequest,
+        detached: Option<DetachedTab>,
+        offer: bool,
+    ) -> Option<WindowId> {
         let mtm = MainThreadMarker::new()?;
-        let request = request.unwrap_or_default();
         let mut startup = match self.instance.startup_for(&request) {
             Ok(s) => s,
             Err(e) => {
@@ -421,12 +439,20 @@ impl App {
             }
         };
         let exit_after = self.exit_after;
-        let offered = detached_none && super::project::offered_for(&request);
+        let offered = offer && detached_none && super::project::offered_for(&request);
         let id = open_window(mtm, self, key, startup, content, ctx, waker, exit_after)?;
         if offered {
             super::project::mark(key);
         }
         Some(id)
+    }
+
+    /// A window a plugin asked for (`mac::plugin_windows`): as
+    /// [`new_window`](Self::new_window), but never offered a project's
+    /// layout file. Returns its key.
+    pub(crate) fn new_plugin_window(&mut self, request: WindowRequest) -> Option<u64> {
+        let id = self.open_new(request, None, false)?;
+        self.key_of(id)
     }
 
     /// The core's process state and windows.
