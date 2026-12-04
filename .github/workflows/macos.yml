@@ -32,7 +32,7 @@ env:
 jobs:
   macos:
     runs-on: macos-15
-    timeout-minutes: 90
+    timeout-minutes: 180
     steps:
       # Pinned by commit; the comment names the release.
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
@@ -51,17 +51,57 @@ jobs:
         run: cargo build -p crabitty-session -p crabitty --bins
       # Every later step runs even when an earlier one failed (`!cancelled()`),
       # so one run reports every failure; the job still fails if any step did.
-      - name: tests of the pty, ipc, transport and service crates
+      # The programs this run built, to try by hand on a Mac: the launcher,
+      # the session executable, the plugin tool, and the pty crate's test
+      # programs (the smallest ones that show whether a terminal can be
+      # waited on). Kept three days.
+      - name: build the test programs of the pty crate
         if: ${{ !cancelled() }}
-        run: >-
-          cargo test --no-fail-fast
-          -p crabitty-pty -p crabitty-ipc -p crabitty-session-transport
-          -p crabitty-sessiond
+        timeout-minutes: 20
+        run: cargo test --no-run -p crabitty-pty
+      - name: collect the built programs
+        if: ${{ !cancelled() }}
+        run: |
+          mkdir -p out/tests
+          for f in crabitty crabitty-session crabitty-plugin; do
+            if [ -f "target/debug/$f" ]; then cp "target/debug/$f" out/; fi
+          done
+          find target/debug/deps -maxdepth 1 -type f -perm +111 \
+            \( -name 'crabitty_pty-*' -o -name 'unix-*' -o -name 'unix_gate-*' \
+            -o -name 'unix_handover-*' -o -name 'unix_leaks-*' -o -name 'peer-*' \
+            -o -name 'shell_resize-*' \) ! -name '*.d' -exec cp {} out/tests/ \;
+          ls -l out out/tests
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: ${{ !cancelled() }}
+        with:
+          name: macos-arm64-debug
+          path: out
+          retention-days: 3
+          if-no-files-found: warn
+      # Each crate in a step of its own, with its own time limit: a test that
+      # hangs ends its step and the next crate still runs.
+      - name: tests of the pty crate
+        if: ${{ !cancelled() }}
+        timeout-minutes: 20
+        run: cargo test --no-fail-fast -p crabitty-pty
+      - name: tests of the ipc crate
+        if: ${{ !cancelled() }}
+        timeout-minutes: 20
+        run: cargo test --no-fail-fast -p crabitty-ipc
+      - name: tests of the session transport crate
+        if: ${{ !cancelled() }}
+        timeout-minutes: 20
+        run: cargo test --no-fail-fast -p crabitty-session-transport
+      - name: tests of the service crate
+        if: ${{ !cancelled() }}
+        timeout-minutes: 30
+        run: cargo test --no-fail-fast -p crabitty-sessiond
       # The pane reader (its wait on the terminal and its wake-up) is tested
       # in the core library; only those tests, since the rest of that crate
       # belongs to the window app, which is not built for macOS yet.
       - name: pane tests of the core library
         if: ${{ !cancelled() }}
+        timeout-minutes: 20
         run: "cargo test --no-fail-fast -p crabitty-core --lib -- pane::"
       # The login keychain of the runner's own account: the variable lets the
       # test that stores, reads and removes an entry of its own run here. It
@@ -69,17 +109,21 @@ jobs:
       # keychain alone.
       - name: tests of the keychain and the secret helper
         if: ${{ !cancelled() }}
+        timeout-minutes: 20
         env:
           CRABITTY_TEST_KEYCHAIN: "1"
         run: cargo test --no-fail-fast -p crabitty-keychain -p crabitty-plugin-tool
       - name: unit tests of the session executable
         if: ${{ !cancelled() }}
+        timeout-minutes: 20
         run: cargo test --no-fail-fast -p crabitty-session --bins
       - name: unit tests of the command line
         if: ${{ !cancelled() }}
+        timeout-minutes: 20
         run: cargo test --no-fail-fast -p crabitty --lib --bins
       # The commands against a private service: each test isolates HOME,
       # every XDG folder and the service socket.
       - name: end-to-end command tests
         if: ${{ !cancelled() }}
+        timeout-minutes: 30
         run: cargo test --no-fail-fast -p crabitty-session -p crabitty --test '*'
