@@ -60,7 +60,7 @@ mod mac {
         say("step", &step);
         // The layout commands reach the app through its single-instance
         // endpoint, as they reach the window app executable.
-        let serving = step == "layouts";
+        let serving = step == "layouts" || step == "no_runtime";
         let driver = Box::new(move || {
             match step.as_str() {
                 "settings" => settings(),
@@ -69,6 +69,7 @@ mod mac {
                 "place_seed" => place_seed(),
                 "place_back" => place_back(),
                 "layouts" => layouts(),
+                "no_runtime" => no_runtime(),
                 "project" => project(),
                 other => say("unknown_step", other),
             }
@@ -328,6 +329,63 @@ mod mac {
         close_all();
     }
 
+    /// Without `XDG_RUNTIME_DIR`, as a Mac has it: the app's endpoint is in
+    /// the state folder, a second launch joins this app (a second window,
+    /// no second app) and `layout save` reaches it.
+    fn no_runtime() {
+        let Some(_) = ready() else {
+            say("no_runtime", "no window");
+            return;
+        };
+        say("runtime_set", std::env::var_os("XDG_RUNTIME_DIR").is_some());
+        let endpoint = crabitty_ipc::endpoint().ok();
+        say(
+            "endpoint",
+            format!(
+                "{} {}",
+                endpoint
+                    .as_ref()
+                    .is_some_and(|p| std::fs::symlink_metadata(p).is_ok()),
+                endpoint
+                    .as_ref()
+                    .map_or_else(String::new, |p| p.display().to_string())
+            ),
+        );
+        // The launcher with no arguments, as a second start from a shell or
+        // the Finder. Joined, it asks this app for a window and ends; not
+        // joined, it would start an app of its own, which is ended here.
+        let joined = match std::env::var_os("SMOKE_CLI") {
+            Some(bin) => match Command::new(bin).stdin(Stdio::null()).spawn() {
+                Ok(mut c) => {
+                    let end = Instant::now() + Duration::from_secs(20);
+                    let mut status = None;
+                    while Instant::now() < end {
+                        if let Ok(Some(s)) = c.try_wait() {
+                            status = s.code();
+                            break;
+                        }
+                        std::thread::sleep(Duration::from_millis(100));
+                    }
+                    if status.is_none() {
+                        let _ = c.kill();
+                        let _ = c.wait();
+                    }
+                    format!("exit={status:?}")
+                }
+                Err(e) => format!("not started: {e}"),
+            },
+            None => "SMOKE_CLI is not set".to_owned(),
+        };
+        let two = wait(Duration::from_secs(30), || windows().len() >= 2);
+        say(
+            "second_launch",
+            format!("{joined} {two} {}", windows().len()),
+        );
+        let (code, out, err) = cli(&["layout", "save", "mac"]);
+        say("no_runtime_save", format!("exit={code} {out} {err}"));
+        close_all();
+    }
+
     /// A window that opens in a project folder with a layout file offers it.
     fn project() {
         let Some(_) = ready() else {
@@ -407,6 +465,13 @@ mod mac {
                 env.push((var.to_owned(), p.display().to_string()));
             }
             Root { dir, env }
+        }
+
+        /// Every process of this root runs without `XDG_RUNTIME_DIR`, as on
+        /// a Mac.
+        fn without_runtime(mut self) -> Root {
+            self.env.retain(|(k, _)| k != "XDG_RUNTIME_DIR");
+            self
         }
 
         /// Writes the configuration file.
@@ -557,7 +622,11 @@ mod mac {
         tag: &str,
         steps: &[(&str, &str)],
     ) -> Vec<Vec<(String, String)>> {
-        let root = Root::new(tag);
+        let root = if tag == "norun" {
+            Root::new(tag).without_runtime()
+        } else {
+            Root::new(tag)
+        };
         let home = root.dir.join("home").display().to_string();
         let config_of = |text: &str| text.replace("@HOME@", &home);
         if let Some((_, first)) = steps.first() {
@@ -672,9 +741,12 @@ mod mac {
         }
 
         // A plain window (new windows are not kept running) comes back as a
-        // plain window.
+        // plain window. The seed waits more than a minute with no session:
+        // the scenario's service must not end when idle meanwhile (the test
+        // executable has no session executable beside it to start another,
+        // as the app has).
         let plain = "[restore]\nafter_crash = \"restore\"\nplacement = \"full\"\npersist_scrollback = true\n\
-             [sessiond]\ndefault_persistent = false\n";
+             [sessiond]\ndefault_persistent = false\nexit_when_idle = \"0s\"\n";
         let out = scenario(
             &bins,
             &mut checks,
@@ -721,7 +793,7 @@ mod mac {
         // running: it becomes a session of the service, and its text travels
         // with it to be shown above the session's first prompt.
         let kept = "[restore]\nafter_crash = \"restore\"\nplacement = \"full\"\npersist_scrollback = true\n\
-             [sessiond]\ndefault_persistent = true\n";
+             [sessiond]\ndefault_persistent = true\nexit_when_idle = \"0s\"\n";
         let out = scenario_steps(
             &bins,
             &mut checks,
@@ -777,6 +849,29 @@ mod mac {
                     get(l, "layout_apply"),
                     get(l, "layout_windows")
                 ),
+            );
+        }
+
+        let out = scenario(&bins, &mut checks, "norun", "", &["no_runtime"]);
+        if let Some(l) = out.first() {
+            checks.check(
+                "without a runtime folder the app serves its endpoint in the state folder",
+                get(l, "runtime_set") == "false" && get(l, "endpoint").starts_with("true "),
+                &format!(
+                    "set={} endpoint={}",
+                    get(l, "runtime_set"),
+                    get(l, "endpoint")
+                ),
+            );
+            checks.check(
+                "without a runtime folder a second launch joins the running app",
+                get(l, "second_launch").starts_with("exit=Some(0) true"),
+                get(l, "second_launch"),
+            );
+            checks.check(
+                "without a runtime folder layout save reaches the running app",
+                get(l, "no_runtime_save").starts_with("exit=0"),
+                get(l, "no_runtime_save"),
             );
         }
 
