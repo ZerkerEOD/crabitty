@@ -201,10 +201,17 @@ impl Chain {
         std::fs::create_dir_all(&folder).expect("config folder");
         let after_crash = if restore { "restore" } else { "off" };
         let text = format!(
-            "[sessiond]\ndefault_persistent = {}\n\n[cursor]\nblink = false\n\n[shell]\nworking_directory = \"{}\"\n\n[restore]\n\
+            "[sessiond]\ndefault_persistent = {}\n{}\n[cursor]\nblink = false\n\n[shell]\nworking_directory = \"{}\"\n\n[restore]\n\
              after_crash = \"{after_crash}\"\nafter_quit = \"off\"\n\n[layouts]\n\
              offer_project = {offer}\n",
             self.sessions.is_some(),
+            // The private service does not stop by itself while the run
+            // waits for its turn at the display.
+            if self.sessions.is_some() {
+                "exit_when_idle = \"0s\"\n"
+            } else {
+                ""
+            },
             start.display()
         );
         std::fs::write(folder.join("config.toml"), text).expect("config file");

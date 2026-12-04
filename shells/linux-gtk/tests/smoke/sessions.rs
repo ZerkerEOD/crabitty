@@ -70,6 +70,17 @@ fn private_dir(p: &Path) {
         .expect("private folder");
 }
 
+/// `text` with `[sessiond] exit_when_idle = "0s"`: the service does not
+/// stop by itself while a test waits for its turn.
+fn keep_running(text: &str) -> String {
+    const KEEP: &str = "exit_when_idle = \"0s\"\n";
+    if text.contains("[sessiond]\n") {
+        text.replacen("[sessiond]\n", &format!("[sessiond]\n{KEEP}"), 1)
+    } else {
+        format!("{text}\n[sessiond]\n{KEEP}")
+    }
+}
+
 /// A private root and its background session service.
 struct Root {
     dir: PathBuf,
@@ -107,12 +118,15 @@ impl Root {
         ]
     }
 
+    fn config_file(&self) -> PathBuf {
+        self.dir.join("config").join(DIR_NAME).join("config.toml")
+    }
+
+    /// Writes the configuration, with the private service kept running
+    /// while it is idle: a test may wait minutes for its turn at the
+    /// display, longer than the service's idle limit.
     fn config(&self, text: &str) {
-        std::fs::write(
-            self.dir.join("config").join(DIR_NAME).join("config.toml"),
-            text,
-        )
-        .expect("config");
+        std::fs::write(self.config_file(), keep_running(text)).expect("config");
     }
 
     fn command(&self, program: &Path) -> Command {
@@ -143,6 +157,9 @@ impl Root {
 
     /// Starts the service in the foreground and waits until it answers.
     fn start_service(&mut self) -> bool {
+        if !self.config_file().exists() {
+            self.config("");
+        }
         let log = std::fs::File::create(self.dir.join("service.log")).expect("log");
         let child = self
             .command(&self.bins.session)
