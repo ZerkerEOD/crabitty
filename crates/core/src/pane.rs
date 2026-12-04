@@ -122,8 +122,8 @@ pub trait PaneSource: Send + Sync {
     /// The working directory of the pane's own program (Linux
     /// `/proc/<pid>/cwd`, macOS `proc_pidinfo`, Windows the process's
     /// parameters; our child only), for new tabs and splits when the shell
-    /// sent no usable OSC 7 (spec section 3.6). Never for PowerShell, on
-    /// any system: its process folder does not follow its `cd`.
+    /// sent no usable OSC 7. Never for PowerShell, on any system: its
+    /// process folder does not follow its `cd`.
     fn process_cwd(&self) -> Option<std::path::PathBuf> {
         self.process_id().and_then(proc_info::cwd)
     }
