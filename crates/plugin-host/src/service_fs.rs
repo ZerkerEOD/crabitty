@@ -429,10 +429,10 @@ mod sys {
 
     use super::{OpenMode, not_regular, temp_name};
 
-    /// Without `O_PATH` (Linux only) the walk below would need read access
-    /// to every directory on the way; plugins that run as separate programs
-    /// do not run on other systems yet, so the broker refuses there.
-    #[cfg(not(any(target_os = "linux", target_os = "android")))]
+    /// Systems with neither `O_PATH` nor `O_SEARCH`: the walk below would
+    /// need read access to every directory on the way, so the broker
+    /// refuses there.
+    #[cfg(not(any(target_os = "linux", target_os = "android", target_os = "macos")))]
     fn parent(canonical: &Path) -> io::Result<(OwnedFd, &std::ffi::OsStr)> {
         let _ = canonical;
         Err(io::Error::new(
@@ -441,9 +441,27 @@ mod sys {
         ))
     }
 
+    /// How each directory on the way is opened: Linux's `O_PATH` (no access
+    /// to the directory is needed or given); macOS's `O_SEARCH` (macOS 13
+    /// and newer: `O_EXEC | O_DIRECTORY`, values from `<sys/fcntl.h>` as
+    /// the `libc` crate 0.2.191 declares them, `src/unix/bsd/apple/mod.rs`
+    /// lines 2298 and 2303 to 2304), which needs and gives search
+    /// permission only, never read, so a folder on the way that the
+    /// account may pass through but not list is no obstacle.
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    fn walk_flags() -> OFlags {
+        OFlags::PATH | OFlags::DIRECTORY
+    }
+
+    #[cfg(target_os = "macos")]
+    fn walk_flags() -> OFlags {
+        const O_EXEC: u32 = 0x4000_0000;
+        OFlags::from_bits_retain(O_EXEC) | OFlags::DIRECTORY
+    }
+
     /// The parent directory of `canonical`, reached without following any
     /// link, and the final name.
-    #[cfg(any(target_os = "linux", target_os = "android"))]
+    #[cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))]
     fn parent(canonical: &Path) -> io::Result<(OwnedFd, &std::ffi::OsStr)> {
         use std::path::Component;
         let name = canonical
@@ -452,11 +470,7 @@ mod sys {
         let dir_path = canonical
             .parent()
             .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "no parent"))?;
-        let mut dir = rustix::fs::open(
-            "/",
-            OFlags::PATH | OFlags::DIRECTORY | OFlags::CLOEXEC,
-            Mode::empty(),
-        )?;
+        let mut dir = rustix::fs::open("/", walk_flags() | OFlags::CLOEXEC, Mode::empty())?;
         for c in dir_path.components() {
             match c {
                 Component::RootDir => {}
@@ -464,7 +478,7 @@ mod sys {
                     dir = rustix::fs::openat(
                         &dir,
                         n,
-                        OFlags::PATH | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+                        walk_flags() | OFlags::NOFOLLOW | OFlags::CLOEXEC,
                         Mode::empty(),
                     )
                     .map_err(link_error)?;
@@ -715,6 +729,46 @@ mod tests {
                 "{raw}"
             );
         }
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// The walk to a brokered file needs only search permission on the
+    /// folders on the way (Linux `O_PATH`, macOS `O_SEARCH`), and a link on
+    /// the way is refused, also one that appears after the check.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn the_walk_needs_no_read_access_and_follows_no_link() {
+        use std::io::Read as _;
+        use std::os::unix::fs::PermissionsExt as _;
+        let root = std::env::temp_dir().join(format!("fs-walk-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let pass = root.join("pass");
+        std::fs::create_dir_all(pass.join("inner")).unwrap();
+        std::fs::write(pass.join("inner/file"), b"reached").unwrap();
+        let root = std::fs::canonicalize(&root).unwrap();
+        let pass = root.join("pass");
+        let file = pass.join("inner/file");
+        // Search only: the account may pass through but not list it.
+        std::fs::set_permissions(&pass, std::fs::Permissions::from_mode(0o100)).unwrap();
+        let opened = open(&file, OpenMode::Read).map(|mut f| {
+            let mut s = String::new();
+            f.read_to_string(&mut s).map(|_| s)
+        });
+        let listed = std::fs::read_dir(&pass).is_ok();
+        std::fs::set_permissions(&pass, std::fs::Permissions::from_mode(0o700)).unwrap();
+        assert_eq!(opened.unwrap().unwrap(), "reached");
+        // Root reads any folder; for everyone else the folder is unlistable.
+        if !listed {
+            eprintln!("the folder on the way could not be listed, and the walk passed it");
+        }
+        // A link swapped in on the way after the check.
+        std::fs::rename(pass.join("inner"), pass.join("moved")).unwrap();
+        std::os::unix::fs::symlink(pass.join("moved"), pass.join("inner")).unwrap();
+        match open(&file, OpenMode::Read) {
+            Err(e) => assert_eq!(e.kind(), io::ErrorKind::PermissionDenied, "{e}"),
+            Ok(_) => panic!("followed a link on the way"),
+        }
+        assert!(stat(&file).is_err());
         let _ = std::fs::remove_dir_all(&root);
     }
 
