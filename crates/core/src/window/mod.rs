@@ -1836,6 +1836,14 @@ impl TerminalWindow {
         });
     }
 
+    /// Shows `text` as the window's warning notice: an error of the
+    /// shell's own that a person must see (the macOS app, started from the
+    /// Finder, has a standard error nobody reads).
+    pub fn show_warning(&mut self, host: &mut dyn Host, text: String) {
+        self.show_banner(text, BannerKind::Warning);
+        host.request_redraw();
+    }
+
     // ------------------------------------------------------------- render
 
     /// Captures (under each pane's lock) and draws one frame with
