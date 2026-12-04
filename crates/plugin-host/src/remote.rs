@@ -28,7 +28,7 @@ use crabitty_plugin_rpc::remote as r;
 use crabitty_plugin_rpc::value::Value;
 
 use crate::bindings::plugin::crabitty::plugin::{
-    channels, events2, hooks, sessions, terminal, terminal2, types,
+    channels, events2, hooks, sessions, sessions3, terminal, terminal2, types,
 };
 use crate::ctx::{OPEN_WAIT, PluginCtx};
 use crate::env::{HostEnv, lock};
@@ -770,6 +770,33 @@ impl PluginCtx {
         })
     }
 
+    /// `sessions3.pane-place` (API 1.4): where a pane runs, in the ids of
+    /// the service that runs it. Ids and the kind of link only; logged as a
+    /// `terminal.info` use with the pane.
+    pub(crate) fn pane_place(&mut self, pane: u64) -> R<sessions3::Place> {
+        use crabitty_core::plugins::{PanePlace, ServiceLink};
+        self.need(Capability::TerminalInfo)?;
+        self.used("terminal.info", &pane.to_string());
+        match self.shared.env.panes.pane_place(PaneId(pane)) {
+            None => Err(Error::Gone),
+            Some(PanePlace::Here) => Ok(sessions3::Place::Here),
+            Some(PanePlace::Unknown) => Err(Error::Unsupported(
+                "the background session service's ids of this pane are not known yet".into(),
+            )),
+            Some(PanePlace::Session(s)) => Ok(sessions3::Place::Session(sessions3::ServicePane {
+                session: s.session,
+                pane: s.pane,
+                link: match s.link {
+                    ServiceLink::ThisService => sessions3::ServiceLink::ThisService,
+                    ServiceLink::OtherComputer => sessions3::ServiceLink::OtherComputer,
+                    ServiceLink::OtherAccount => sessions3::ServiceLink::OtherAccount,
+                },
+                read_only: s.read_only,
+                tmux: s.tmux,
+            })),
+        }
+    }
+
     /// `sessions.open-in-session`.
     pub(crate) fn open_in_session(
         &mut self,
@@ -907,6 +934,31 @@ impl channels::Host for PluginCtx {
     }
 }
 
+impl sessions3::Host for PluginCtx {
+    fn pane_place(&mut self, pane: u64) -> R<sessions3::Place> {
+        PluginCtx::pane_place(self, pane)
+    }
+}
+
+/// The wire shape of a place (the service RPC).
+fn place_wire(p: sessions3::Place) -> crabitty_plugin_rpc::place::Place {
+    use crabitty_plugin_rpc::place as w;
+    match p {
+        sessions3::Place::Here => w::Place::Here,
+        sessions3::Place::Session(s) => w::Place::Session(w::ServicePane {
+            session: s.session,
+            pane: s.pane,
+            link: match s.link {
+                sessions3::ServiceLink::ThisService => w::ServiceLink::ThisService,
+                sessions3::ServiceLink::OtherComputer => w::ServiceLink::OtherComputer,
+                sessions3::ServiceLink::OtherAccount => w::ServiceLink::OtherAccount,
+            },
+            read_only: s.read_only,
+            tmux: s.tmux,
+        }),
+    }
+}
+
 impl sessions::Host for PluginCtx {
     fn list_sessions(&mut self) -> R<Vec<sessions::SessionInfo>> {
         Ok(self
@@ -996,8 +1048,9 @@ fn run<A: Value, T: Value>(name: &str, args: &[u8], f: impl FnOnce(A) -> T) -> R
 }
 
 /// Runs one API 1.1 host call of a service (`HOST_1_1` except
-/// `net-connect.connect`, which the broker serves). `None` when `name` is
-/// not one of them.
+/// `net-connect.connect`, which the broker serves), or the API 1.4 one
+/// (`plugin_rpc::place::names::HOST`). `None` when `name` is not one of
+/// them.
 pub fn dispatch(c: &mut PluginCtx, name: &str, args: &[u8]) -> Option<Response> {
     use r::names as n;
     Some(match name {
@@ -1027,6 +1080,13 @@ pub fn dispatch(c: &mut PluginCtx, name: &str, args: &[u8]) -> Option<Response> 
                 pid: d.pid,
             })
         }),
+        crabitty_plugin_rpc::place::names::PANE_PLACE => run(
+            name,
+            args,
+            |(p,): crabitty_plugin_rpc::place::PanePlaceArgs| {
+                PluginCtx::pane_place(c, p).map(place_wire)
+            },
+        ),
         n::SESSIONS_OPEN_IN_SESSION => run(name, args, |(s, l, cwd): r::OpenInSessionArgs| {
             PluginCtx::open_in_session(c, s, l, cwd)
         }),

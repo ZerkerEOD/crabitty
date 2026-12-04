@@ -56,6 +56,10 @@
 //! them `unsupported`). The other 1.3 calls answer `unsupported` on hosts
 //! that do not have them yet. Defaults in [`Plugin`] answer nothing.
 //!
+//! API 1.4 (WIT world `plugin-ext4`): where a pane runs
+//! ([`sessions::place`]): here, or the ids of its session and pane in the
+//! background session service that runs it.
+//!
 //! Tests: build the component, then drive it from `cargo test` with the
 //! test kit in `crates/plugin-testkit` (the real host with fake panes and
 //! UI; `docs/plugins/testing.md`).
@@ -80,13 +84,13 @@
 mod generated {
     wit_bindgen::generate!({
         path: "../../crates/plugin-api/wit",
-        // API 1.3 (`plugin` plus the remote-sessions interfaces of 1.1,
-        // the windows interfaces of 1.2, and the views, capture and host
-        // channels of 1.3). A component imports only the interfaces it
-        // calls, and the 1.1, 1.2 and 1.3 exports carry their own types,
-        // so a plugin that uses only 1.0 interfaces still runs on a host
-        // serving the 1.0 `plugin` world.
-        world: "plugin-ext3",
+        // API 1.4 (`plugin` plus the remote-sessions interfaces of 1.1,
+        // the windows interfaces of 1.2, the views, capture and host
+        // channels of 1.3, and where a pane runs of 1.4). A component
+        // imports only the interfaces it calls, and the 1.1, 1.2 and 1.3
+        // exports carry their own types, so a plugin that uses only 1.0
+        // interfaces still runs on a host serving the 1.0 `plugin` world.
+        world: "plugin-ext4",
         pub_export_macro: true,
         default_bindings_module: "crabitty_plugin_sdk::bindings",
     });
@@ -167,8 +171,8 @@ use generated::exports::crabitty::plugin::{capture_guest as capg, views_guest as
 pub mod host {
     pub use crate::generated::crabitty::plugin::{
         capture, channels, channels3, clipboard, events, events2, files, hooks, log, net, palette,
-        profiles, secrets, sessions, sessions2, settings, storage, terminal, terminal2, timers, ui,
-        views, windows,
+        profiles, secrets, sessions, sessions2, sessions3, settings, storage, terminal, terminal2,
+        timers, ui, views, windows,
     };
 }
 

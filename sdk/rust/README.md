@@ -5,14 +5,16 @@ Component plugins in Rust: `wit-bindgen` 0.63 bindings generated at build time f
 `Plugin` trait with a default for every export, `export!`, one module per host interface with the
 SDK's `Error` type and builders for UI elements.
 
-The bindings are for the WIT world `plugin-ext3`: the 1.0 world `plugin`, the API 1.1 interfaces
+The bindings are for the WIT world `plugin-ext4`: the 1.0 world `plugin`, the API 1.1 interfaces
 of remote sessions (modules `bus`, `hooks`, `channels`, `notify`, `sessions`, `terminal2`; `Plugin`
 methods `on_bus_events`, `on_hook`, `on_channel`, `validate_channel`, `deliver`,
 `on_terminal_events` with defaults), the API 1.2 interfaces of windows (module `windows`,
 `sessions::create`; `Plugin` method `on_window_event` with a default) and the API 1.3 interfaces
 of views, capture of command output and channels to a host (`host::views`, `host::capture`,
 `host::channels3`; types in `view_answers` and `captured`; `Plugin` methods `search`, `timeline`,
-`details`, `on_view_action`, `on_view_closed`, `on_capture_events` with defaults). In the terminal
+`details`, `on_view_action`, `on_view_closed`, `on_capture_events` with defaults) and the API 1.4
+interface that says where a pane runs (`sessions::place`: here, or the ids of its session and pane
+in the background session service that runs it). In the terminal
 window, `channels3.open-host` opens a channel to the local session service or to a host by its ssh
 alias (only for plugins that come with the terminal; its session service may be started for it and
 ends again by its own idle rule), and

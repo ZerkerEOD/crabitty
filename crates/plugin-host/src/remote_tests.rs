@@ -768,6 +768,84 @@ fn the_tally_counts_high_risk_uses_and_every_refusal() {
     assert!(t.take().is_empty());
 }
 
+/// Panes that know where they run: 7 in a session of this computer's own
+/// service (its ids 40 and 41), 9 here, 11 in a session whose ids the
+/// window does not know yet.
+struct Placed;
+
+impl PaneAccess for Placed {
+    fn panes(&self) -> Vec<PaneSnapshot> {
+        Panes.panes()
+    }
+    fn read_rows(
+        &self,
+        _: PaneId,
+        _: u32,
+        _: u32,
+        _: usize,
+    ) -> Result<Vec<String>, PaneAccessError> {
+        Ok(Vec::new())
+    }
+    fn pane_place(&self, pane: PaneId) -> Option<crabitty_core::plugins::PanePlace> {
+        use crabitty_core::plugins::{PanePlace, ServiceLink, ServicePane};
+        match pane.0 {
+            7 => Some(PanePlace::Session(ServicePane {
+                session: 40,
+                pane: 41,
+                link: ServiceLink::OtherAccount,
+                read_only: true,
+                tmux: true,
+            })),
+            9 => Some(PanePlace::Here),
+            11 => Some(PanePlace::Unknown),
+            _ => None,
+        }
+    }
+}
+
+#[test]
+fn pane_place_needs_terminal_info_and_tells_the_services_ids() {
+    use crate::bindings::plugin::crabitty::plugin::sessions3::{Place, ServiceLink};
+    let mut f = fixture_over(HostMode::Gui, "", &[], Arc::new(Placed));
+    denied(f.ctx.pane_place(7));
+    let mut f = fixture_over(HostMode::Gui, "", &["terminal.info"], Arc::new(Placed));
+    let Ok(Place::Session(s)) = f.ctx.pane_place(7) else {
+        panic!("not a session pane")
+    };
+    assert_eq!((s.session, s.pane), (40, 41));
+    assert!(matches!(s.link, ServiceLink::OtherAccount));
+    assert!(s.read_only && s.tmux);
+    assert!(matches!(f.ctx.pane_place(9), Ok(Place::Here)));
+    assert!(matches!(f.ctx.pane_place(11), Err(Error::Unsupported(_))));
+    assert_r!(f.ctx.pane_place(8).map(|_| ()), "Err(Error::Gone)");
+    // The service RPC answers the same, in the wire's shape.
+    let r = crate::remote::dispatch(
+        &mut f.ctx,
+        crabitty_plugin_rpc::place::names::PANE_PLACE,
+        &crabitty_plugin_rpc::value::Value::to_bytes(&(7u64,)),
+    );
+    let Some(crabitty_plugin_rpc::call::Response::Returned(b)) = r else {
+        panic!("{r:?}")
+    };
+    let p = <crabitty_plugin_rpc::place::PanePlaceResult as crabitty_plugin_rpc::value::Value>::from_bytes(&b)
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        p,
+        crabitty_plugin_rpc::place::Place::Session(crabitty_plugin_rpc::place::ServicePane {
+            session: 40,
+            pane: 41,
+            link: crabitty_plugin_rpc::place::ServiceLink::OtherAccount,
+            read_only: true,
+            tmux: true,
+        })
+    );
+    // The default of a registry that does not know the service's ids: a
+    // pane a session holds is not known, never guessed.
+    let mut f = fixture(HostMode::Headless, "", &["terminal.info"]);
+    assert!(matches!(f.ctx.pane_place(7), Err(Error::Unsupported(_))));
+}
+
 #[test]
 fn service_dispatch_serves_every_host_1_1_function_but_net_connect() {
     let mut f = fixture(HostMode::Headless, "", &[]);

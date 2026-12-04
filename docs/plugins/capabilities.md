@@ -22,7 +22,7 @@ may appear more than once; scopes are merged. At most 64 capabilities, 512 bytes
 | `ui.file-dialog` | ask the user for a file, and read or write that one file | `ui.choose-file`, `files.*` | low |
 | `clipboard.write` | put text on the clipboard | `clipboard.write-text` | low |
 | `clipboard.read` | read the clipboard | `clipboard.read-text` | high (asked at first use, every session) |
-| `terminal.info` | list panes and see their titles, directories, foreground program names, focus; focus a pane; pane, focus, title, directory and bell events | `terminal.list-panes`, `pane`, `focus`; events `panes`, `pane-state`, `bell` | medium |
+| `terminal.info` | list panes and see their titles, directories, foreground program names, focus; focus a pane; pane, focus, title, directory and bell events; (API 1.4) where a pane runs: here, or the ids of its session and pane in the background session service that runs it and how the window reaches that service | `terminal.list-panes`, `pane`, `focus`, `sessions3.pane-place`; events `panes`, `pane-state`, `bell` | medium |
 | `terminal.commands` | receive finished commands with their command lines and exit codes | events `commands` | high, indicator |
 | `scrollback.read` | read pane text and completed output lines | `terminal.read-rows`; events `output` | high, indicator |
 | `terminal.record` | receive raw output of panes the user switched recording on for | events `recording` | high, indicator |
