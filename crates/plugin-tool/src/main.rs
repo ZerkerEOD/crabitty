@@ -2,13 +2,14 @@
 //!
 //! Users reach it as `<launcher> +plugin <command>`; the launcher execs
 //! this binary with the same arguments. The GUI runs `compile` (AOT cache)
-//! and `sandbox-exec` (Linux service plugins).
+//! and `sandbox-exec` (service plugins on Linux and macOS).
 //!
 //! Skeleton: `check` and `verify` work; the other commands are specified
 //! and print that they are not implemented yet (exit status 2).
 
-// `unsafe` stays denied; only the launcher's two descriptor calls opt in
-// (`sandbox_exec::linux::sys`, each with its safety argument).
+// `unsafe` stays denied; only the launcher's system calls opt in
+// (`sandbox_exec::linux::sys` and `sandbox_exec::macos::sys`, each block
+// with its safety argument).
 #![deny(unsafe_code)]
 
 mod sandbox_exec;

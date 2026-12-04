@@ -1,8 +1,9 @@
-//! `sandbox-exec`: the Linux launcher of service plugins
+//! `sandbox-exec`: the launcher of service plugins on Linux and macOS
 //! (`docs/specs/plugins.md` 8.2, ADR 0114 and its amendments).
 //!
-//! The GUI's supervisor starts this subcommand with the plugin's end of
-//! the RPC socketpair as standard input. Still single-threaded, it:
+//! The supervisor (in the window or the background session service)
+//! starts this subcommand with the plugin's end of the RPC socketpair as
+//! standard input. On Linux, still single-threaded, it:
 //!
 //! 1. checks its parent and asks for `SIGKILL` when the parent dies
 //!    (`PR_SET_PDEATHSIG`; checked again afterwards, closing the race);
@@ -31,10 +32,21 @@
 //! When Landlock cannot be enforced and `--require-landlock` is given
 //! (untrusted plugins, spec 8.4), it exits with [`EXIT_SANDBOX`] before
 //! running anything of the plugin.
+//!
+//! On macOS the same eight steps, each with the nearest means the system
+//! has (see the `macos` module): parent death through a watcher process
+//! forked before the box closes, descriptors as on Linux, a new session,
+//! the core and open-file limits (memory is watched by the supervisor, as
+//! the kernel does not enforce a data limit there), no exec outside the
+//! plugin's own folder instead of no-new-privileges, the system sandbox
+//! (`sandbox_init` with a deny-by-default profile) in place of Landlock and
+//! seccomp, and the same cleared environment. When the sandbox cannot be
+//! applied it exits with [`EXIT_SANDBOX`] for every plugin, bundled ones
+//! included: macOS has no second layer to fall back on.
 
-// Only Linux runs the launcher; elsewhere the parser and constants stay
-// for the tests and the message.
-#![cfg_attr(not(target_os = "linux"), allow(dead_code))]
+// Only Linux and macOS run the launcher; elsewhere the parser and
+// constants stay for the tests and the message.
+#![cfg_attr(not(any(target_os = "linux", target_os = "macos")), allow(dead_code))]
 
 use std::process::ExitCode;
 
@@ -193,12 +205,136 @@ pub fn main(args: &[String]) -> ExitCode {
         }
         linux::run(&a)
     }
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(target_os = "macos")]
+    {
+        if a.probe {
+            return macos::probe();
+        }
+        macos::run(&a)
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     {
         let _ = a;
-        eprintln!("sandbox-exec: only Linux uses this launcher");
+        eprintln!("sandbox-exec: only Linux and macOS use this launcher");
         ExitCode::from(EXIT_SANDBOX)
     }
+}
+
+/// What every plugin on macOS may read besides its own folders: the
+/// dynamic loader, the system libraries and the shared cache of them (on
+/// macOS 13 and newer in the cryptex of the operating system), the time
+/// zone files, and the null and random devices. Paths as the system
+/// resolves them (`/etc` and `/var` are links into `/private`). The
+/// counterpart of Linux's `/usr/lib`, `/lib` and `ld.so.cache`.
+pub const MACOS_SYSTEM_READ: &[&str] = &[
+    "/usr/lib",
+    "/System/Library",
+    "/System/Volumes/Preboot/Cryptexes/OS",
+    "/System/Cryptexes/OS",
+    "/private/var/db/timezone",
+    "/usr/share/zoneinfo",
+    "/private/etc/localtime",
+    "/dev/null",
+    "/dev/urandom",
+    "/dev/random",
+];
+
+/// Where the loader may map code from: the system libraries (and their
+/// shared cache). The plugin's own folders are added per launch.
+pub const MACOS_SYSTEM_CODE: &[&str] = &[
+    "/usr/lib",
+    "/System/Library",
+    "/System/Volumes/Preboot/Cryptexes/OS",
+    "/System/Cryptexes/OS",
+];
+
+/// A path as a string of the sandbox profile language. Only absolute,
+/// UTF-8 paths without quotes, backslashes or control characters are
+/// accepted (nothing needs escaping, so nothing can break out of the
+/// string); anything else is refused, never escaped.
+pub fn profile_string(p: &std::path::Path) -> Result<String, String> {
+    let s = p
+        .to_str()
+        .ok_or_else(|| format!("{} is not UTF-8", p.display()))?;
+    if !s.starts_with('/') {
+        return Err(format!("{s} is not absolute"));
+    }
+    if s.chars().any(|c| c == '"' || c == '\\' || c.is_control()) {
+        return Err(format!(
+            "{} holds a quote, a backslash or a control character",
+            s.escape_debug()
+        ));
+    }
+    Ok(format!("\"{s}\""))
+}
+
+/// The macOS sandbox profile of one plugin: everything denied, then read
+/// and code in its program's folders (`exec`, where it may also execute
+/// programs), read in `read`, read and write in `write` (never executable),
+/// read of [`MACOS_SYSTEM_READ`], code from [`MACOS_SYSTEM_CODE`], metadata
+/// of every path (as Landlock, which does not confine `stat`), the list of
+/// names in the root folder (every program's start needs it), writing to
+/// `/dev/null`, signals to itself only, facts about itself only, and
+/// reading system settings (`sysctl`) except those about processes. No
+/// network, no new processes, no services of other programs (Mach
+/// lookups), no shared memory.
+///
+/// The folders must be canonical: the system matches the paths it
+/// resolved, so a folder named through a link would match nothing.
+pub fn seatbelt_profile(
+    exec: &[std::path::PathBuf],
+    read: &[std::path::PathBuf],
+    write: &[std::path::PathBuf],
+) -> Result<String, String> {
+    let list = |paths: &mut dyn Iterator<Item = Result<String, String>>| -> Result<String, String> {
+        let mut out = String::new();
+        for p in paths {
+            out.push_str(" (subpath ");
+            out.push_str(&p?);
+            out.push(')');
+        }
+        Ok(out)
+    };
+    let fixed = |l: &[&str]| l.iter().map(|p| profile_string(std::path::Path::new(p)));
+    let system_read = list(&mut fixed(MACOS_SYSTEM_READ))?;
+    let system_code = list(&mut fixed(MACOS_SYSTEM_CODE))?;
+    let exec_dirs = list(&mut exec.iter().map(|p| profile_string(p)))?;
+    let read_dirs = list(&mut read.iter().map(|p| profile_string(p)))?;
+    let write_dirs = list(&mut write.iter().map(|p| profile_string(p)))?;
+    // Reading the root folder itself (not below it): every program's start
+    // reads it, and one that may not ends at once (`SIGABRT`; seen on
+    // macOS 15.8 in the project's macOS workflow). It shows only the names
+    // of the top-level folders.
+    let mut prof = String::from(
+        "(version 1)\n(deny default)\n(allow file-read-metadata)\n\
+         (allow file-read-data (literal \"/\"))\n",
+    );
+    prof.push_str(&format!("(allow file-read*{system_read})\n"));
+    prof.push_str(&format!(
+        "(allow file-map-executable{system_code}{exec_dirs})\n"
+    ));
+    if !exec.is_empty() {
+        prof.push_str(&format!("(allow file-read*{exec_dirs})\n"));
+        prof.push_str(&format!("(allow process-exec{exec_dirs})\n"));
+    }
+    if !read.is_empty() {
+        prof.push_str(&format!("(allow file-read*{read_dirs})\n"));
+    }
+    if !write.is_empty() {
+        prof.push_str(&format!("(allow file-read* file-write*{write_dirs})\n"));
+    }
+    prof.push_str("(allow file-write-data (literal \"/dev/null\"))\n");
+    prof.push_str("(allow signal (target self))\n");
+    prof.push_str("(allow sysctl-read)\n");
+    // `(deny default)` does not cover these on macOS 15.8: without the
+    // rules below a boxed program listed every process and read another
+    // process's facts, current folder, and command line with its
+    // environment (`KERN_PROCARGS2`), the service's included (seen in the
+    // project's macOS workflow). The later rule wins.
+    prof.push_str("(deny process-info*)\n");
+    prof.push_str("(allow process-info* (target self))\n");
+    prof.push_str("(deny sysctl-read (sysctl-name-prefix \"kern.proc\"))\n");
+    Ok(prof)
 }
 
 #[cfg(target_os = "linux")]
@@ -655,6 +791,360 @@ mod linux {
     }
 }
 
+/// The macOS launcher. The same eight steps as Linux's, each with the
+/// nearest means the system has.
+#[cfg(target_os = "macos")]
+mod macos {
+    use std::os::fd::AsFd;
+    use std::os::unix::process::CommandExt;
+    use std::path::PathBuf;
+    use std::process::ExitCode;
+
+    use rustix::process::{Resource, Rlimit};
+
+    use super::{Args, EXIT_EXEC, EXIT_SANDBOX, EXIT_SETUP};
+
+    fn fail(code: u8, msg: impl std::fmt::Display) -> ExitCode {
+        eprintln!("sandbox-exec: {msg}");
+        ExitCode::from(code)
+    }
+
+    /// `--probe`: one line, `seatbelt=<0|1>`: whether this system applies
+    /// a sandbox profile (tried on this short-lived process itself with a
+    /// profile that allows everything).
+    pub(super) fn probe() -> ExitCode {
+        let ok = sys::sandbox_init("(version 1)\n(allow default)\n").is_ok();
+        println!("seatbelt={}", u8::from(ok));
+        ExitCode::SUCCESS
+    }
+
+    /// The folders that exist, canonical (the sandbox matches the paths
+    /// the system resolved; a temporary folder under `/var` is really
+    /// under `/private/var`).
+    fn canonical(paths: &[PathBuf]) -> Vec<PathBuf> {
+        paths
+            .iter()
+            .filter_map(|p| std::fs::canonicalize(p).ok())
+            .collect()
+    }
+
+    pub(super) fn run(a: &Args) -> ExitCode {
+        let (Some(program), Some(memory), Some(parent)) = (&a.program, a.memory, a.parent) else {
+            return fail(EXIT_SETUP, "incomplete arguments");
+        };
+        // 1. Parent death: checked here; enforced by the watcher (below).
+        let service = match i32::try_from(parent) {
+            Ok(p) if p > 1 => p,
+            _ => return fail(EXIT_SETUP, "bad supervisor process id"),
+        };
+        let parent_ok =
+            || rustix::process::getppid().map(|p| p.as_raw_nonzero().get()) == Some(service);
+        if !parent_ok() {
+            return fail(EXIT_SETUP, "the supervisor is gone");
+        }
+
+        // 2. Descriptors: only 0 to 2 and the channel at 3 reach the plugin.
+        let is_socket = rustix::fs::fstat(std::io::stdin().as_fd()).is_ok_and(|st| {
+            rustix::fs::FileType::from_raw_mode(st.st_mode) == rustix::fs::FileType::Socket
+        });
+        if !is_socket {
+            return fail(EXIT_SETUP, "standard input is not the RPC socket");
+        }
+        if let Err(e) = crabitty_pty::cloexec_from(3) {
+            return fail(EXIT_SETUP, format!("closing inherited descriptors: {e}"));
+        }
+        if let Err(e) = sys::stdin_to_fd3() {
+            return fail(EXIT_SETUP, format!("moving the channel: {e}"));
+        }
+        match std::fs::File::open("/dev/null") {
+            Ok(null) => {
+                if let Err(e) = rustix::stdio::dup2_stdin(&null) {
+                    return fail(EXIT_SETUP, format!("stdin: {e}"));
+                }
+            }
+            Err(e) => return fail(EXIT_SETUP, format!("/dev/null: {e}")),
+        }
+
+        // 3. Session.
+        let _ = rustix::process::setsid();
+
+        // 4. Limits: no core files, 256 open descriptors. Not the memory
+        // limit: macOS refuses `RLIMIT_DATA` and `RLIMIT_AS` of 256 MiB
+        // (`EINVAL`) and holds no mapped memory to either (measured on
+        // macOS 15.8 in the project's macOS workflow); the supervisor reads
+        // the plugin's footprint instead (`plugin-host`, `service.rs`).
+        let _ = memory;
+        let limit = |r, v: u64| {
+            rustix::process::setrlimit(
+                r,
+                Rlimit {
+                    current: Some(v),
+                    maximum: Some(v),
+                },
+            )
+        };
+        for (r, v, name) in [
+            (Resource::Core, 0, "RLIMIT_CORE"),
+            (Resource::Nofile, 256, "RLIMIT_NOFILE"),
+        ] {
+            if let Err(e) = limit(r, v) {
+                return fail(EXIT_SETUP, format!("{name}: {e}"));
+            }
+        }
+
+        // 5. No new privileges: macOS has no such switch. The profile lets
+        // the plugin execute only programs in its own folder, which holds
+        // files of this account, so no exec can gain privileges.
+
+        // 6. and 7. The profile, built before anything is forked so that a
+        // bad path fails here.
+        let exec = canonical(&a.exec_dirs);
+        let read = canonical(&a.read_dirs);
+        let write = canonical(&a.write_dirs);
+        let profile = match super::seatbelt_profile(&exec, &read, &write) {
+            Ok(p) => p,
+            Err(e) => return fail(EXIT_SETUP, format!("sandbox profile: {e}")),
+        };
+
+        // 1. (continued) The watcher: a process forked while this one is
+        // single-threaded and before the box closes, that ends the plugin
+        // when the service ends.
+        let watcher = match sys::start_watcher(service) {
+            Ok(pid) => pid,
+            Err(e) => return fail(EXIT_SETUP, format!("parent watcher: {e}")),
+        };
+
+        if let Err(e) = sys::sandbox_init(&profile) {
+            // Every trust level: without the sandbox nothing confines the
+            // plugin at all (macOS has no second layer like seccomp).
+            sys::stop_watcher(watcher);
+            return fail(
+                EXIT_SANDBOX,
+                format!(
+                    "the macOS sandbox refused the plugin's profile ({e}); the plugin was not started"
+                ),
+            );
+        }
+        eprintln!(
+            "sandbox-exec: seatbelt applied (deny by default, {} folders), parent watcher {watcher}, \
+             limits core 0 and 256 open files, memory watched by the supervisor",
+            exec.len() + read.len() + write.len()
+        );
+
+        // 8. Execute.
+        let mut cmd = std::process::Command::new(program);
+        cmd.env_clear().env(
+            format!(
+                "{}{}",
+                crabitty_brand::ENV_PREFIX,
+                crabitty_plugin_rpc::RPC_FD_ENV_SUFFIX
+            ),
+            crabitty_plugin_rpc::RPC_FD.to_string(),
+        );
+        for (k, v) in &a.env {
+            cmd.env(k, v);
+        }
+        if let Some(d) = a.write_dirs.first() {
+            cmd.current_dir(d);
+        }
+        let e = cmd.exec();
+        fail(EXIT_EXEC, format!("{}: {e}", program.display()))
+    }
+
+    /// The calls with no safe form: moving the channel, the system sandbox
+    /// and the watcher process.
+    #[allow(unsafe_code)]
+    mod sys {
+        use std::ffi::{CStr, CString, c_char, c_int};
+        use std::io;
+
+        // `<sandbox.h>`: deprecated by Apple since macOS 10.8 but present
+        // and honoured on the systems this runs on (verified by the macOS
+        // workflow's tests); part of `libSystem`, which every program
+        // links.
+        unsafe extern "C" {
+            #[link_name = "sandbox_init"]
+            fn sys_sandbox_init(
+                profile: *const c_char,
+                flags: u64,
+                errorbuf: *mut *mut c_char,
+            ) -> c_int;
+            #[link_name = "sandbox_free_error"]
+            fn sys_sandbox_free_error(errorbuf: *mut c_char);
+        }
+
+        /// Applies `profile` (the profile language as text; flags 0) to
+        /// this process and everything it executes. Irreversible.
+        pub(super) fn sandbox_init(profile: &str) -> Result<(), String> {
+            let text = CString::new(profile).map_err(|_| "NUL in the profile".to_owned())?;
+            let mut err: *mut c_char = std::ptr::null_mut();
+            // SAFETY: `text` is a NUL-terminated string that lives across
+            // the call; `err` is a valid place for the library to store a
+            // pointer to its own error string, which is read and freed
+            // with `sandbox_free_error` below and not used after.
+            let r = unsafe { sys_sandbox_init(text.as_ptr(), 0, &mut err) };
+            if r == 0 {
+                return Ok(());
+            }
+            let msg = if err.is_null() {
+                format!("status {r}")
+            } else {
+                // SAFETY: on failure the library sets `err` to a
+                // NUL-terminated string it allocated; it is only read here.
+                let m = unsafe { CStr::from_ptr(err) }
+                    .to_string_lossy()
+                    .into_owned();
+                // SAFETY: the library's own error string, freed once with
+                // its own function and not used afterwards (`m` is a copy).
+                unsafe { sys_sandbox_free_error(err) };
+                m
+            };
+            Err(msg)
+        }
+
+        /// Duplicates standard input (the channel) to descriptor 3,
+        /// without close-on-exec.
+        pub(super) fn stdin_to_fd3() -> io::Result<()> {
+            // SAFETY: `dup2` takes integers. Descriptor 3 is not owned by
+            // any object in this process: this single-threaded launcher
+            // has opened nothing that is still open, and whatever was
+            // inherited at 3 belongs to no one here (it was just marked
+            // close-on-exec); `dup2` replaces it atomically.
+            let r = unsafe { libc::dup2(0, crabitty_plugin_rpc::RPC_FD) };
+            if r == crabitty_plugin_rpc::RPC_FD {
+                Ok(())
+            } else {
+                Err(io::Error::last_os_error())
+            }
+        }
+
+        /// Forks the watcher and returns its process id. The watcher waits
+        /// for the service (`service`) or the plugin (this process, whose
+        /// id survives the exec) to end; when the service ends first it
+        /// kills the plugin. It is this process's child, unsandboxed, holds
+        /// no descriptor of it, and the sandboxed plugin cannot signal it.
+        pub(super) fn start_watcher(service: c_int) -> io::Result<c_int> {
+            let plugin = std::process::id() as c_int;
+            // SAFETY: this launcher is single-threaded (it runs before the
+            // plugin tool starts any thread), so the child is a complete
+            // copy with no lock held by another thread; the child runs
+            // only `watch`, which makes async-signal-safe system calls and
+            // ends with `_exit`, never returning into Rust code.
+            let pid = unsafe { libc::fork() };
+            match pid {
+                -1 => Err(io::Error::last_os_error()),
+                0 => watch(service, plugin),
+                p => Ok(p),
+            }
+        }
+
+        /// Ends a watcher that is no longer needed (the launcher fails).
+        pub(super) fn stop_watcher(pid: c_int) {
+            // SAFETY: integers only; `pid` is this process's own child,
+            // not reaped yet, so the number cannot name another process.
+            unsafe {
+                libc::kill(pid, libc::SIGKILL);
+                libc::waitpid(pid, std::ptr::null_mut(), 0);
+            }
+        }
+
+        /// `EVFILT_PROC` with `NOTE_EXIT` for `pid` on `kq`: `Ok(false)`
+        /// when there is no such process (it has ended).
+        fn watch_exit(kq: c_int, pid: c_int) -> Result<bool, c_int> {
+            let change = libc::kevent {
+                ident: pid as libc::uintptr_t,
+                filter: libc::EVFILT_PROC,
+                flags: libc::EV_ADD | libc::EV_ONESHOT,
+                fflags: libc::NOTE_EXIT,
+                data: 0,
+                udata: std::ptr::null_mut(),
+            };
+            loop {
+                // SAFETY: one change read from this frame, no event list
+                // (registration only, errors come back as -1 and errno),
+                // no timeout.
+                let r = unsafe {
+                    libc::kevent(kq, &change, 1, std::ptr::null_mut(), 0, std::ptr::null())
+                };
+                if r == 0 {
+                    return Ok(true);
+                }
+                let e = io::Error::last_os_error().raw_os_error().unwrap_or(0);
+                match e {
+                    libc::EINTR => continue,
+                    libc::ESRCH => return Ok(false),
+                    other => return Err(other),
+                }
+            }
+        }
+
+        /// The watcher's whole life. Async-signal-safe calls only.
+        fn watch(service: c_int, plugin: c_int) -> ! {
+            // Hold nothing of the launcher: above all not the channel,
+            // whose end the service must see when the plugin ends. The
+            // open-file limit is 256 at this point.
+            for fd in 0..256 {
+                // SAFETY: closing numbers this child owns as a copy; no
+                // Rust object of the child is used after this.
+                unsafe { libc::close(fd) };
+            }
+            let kill_plugin = || {
+                // SAFETY: integers only. The plugin is this process's
+                // parent while `getppid` names it, so the number cannot
+                // have been reused for another process.
+                unsafe {
+                    if libc::getppid() == plugin {
+                        libc::kill(plugin, libc::SIGKILL);
+                    }
+                    libc::_exit(0)
+                }
+            };
+            // SAFETY: no arguments.
+            let kq = unsafe { libc::kqueue() };
+            if kq < 0 {
+                // Cannot watch: fail closed.
+                kill_plugin();
+            }
+            match watch_exit(kq, service) {
+                Ok(true) => {}
+                // The service already ended, or it cannot be watched.
+                Ok(false) | Err(_) => kill_plugin(),
+            }
+            match watch_exit(kq, plugin) {
+                Ok(true) => {}
+                // SAFETY: no arguments; the plugin is gone.
+                Ok(false) => unsafe { libc::_exit(0) },
+                Err(_) => kill_plugin(),
+            }
+            let mut ev = libc::kevent {
+                ident: 0,
+                filter: 0,
+                flags: 0,
+                fflags: 0,
+                data: 0,
+                udata: std::ptr::null_mut(),
+            };
+            loop {
+                // SAFETY: no changes, one event written into `ev` in this
+                // frame, no timeout (waits until one of the two ends).
+                let n =
+                    unsafe { libc::kevent(kq, std::ptr::null(), 0, &mut ev, 1, std::ptr::null()) };
+                if n == 1 {
+                    if ev.ident == service as libc::uintptr_t {
+                        kill_plugin();
+                    }
+                    // The plugin ended.
+                    // SAFETY: no arguments.
+                    unsafe { libc::_exit(0) };
+                }
+                if n < 0 && io::Error::last_os_error().raw_os_error() != Some(libc::EINTR) {
+                    kill_plugin();
+                }
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -709,6 +1199,65 @@ mod tests {
             assert!(parse(&s(bad)).is_err(), "{bad:?}");
         }
         assert!(parse(&s(&["--probe"])).unwrap().probe);
+    }
+
+    /// The macOS profile (built and checked on every system; applied only
+    /// on macOS): everything denied first; the data folder readable and
+    /// writable but never executable; the plugin's folder readable and
+    /// executable; nothing for the network, new processes or other
+    /// programs' services; paths that could break out of a string refused.
+    #[test]
+    fn the_macos_profile_denies_by_default_and_never_executes_data() {
+        use std::path::PathBuf;
+        let exec = [PathBuf::from("/Users/a b/plugins/x")];
+        let write = [PathBuf::from("/Users/a b/data/x")];
+        let p = seatbelt_profile(&exec, &[], &write).unwrap();
+        let lines: Vec<&str> = p.lines().collect();
+        assert_eq!(lines[0], "(version 1)");
+        assert_eq!(lines[1], "(deny default)");
+        let with = |op: &str| -> Vec<&str> {
+            lines
+                .iter()
+                .copied()
+                .filter(|l| l.starts_with(&format!("(allow {op}")))
+                .collect()
+        };
+        let data = "(subpath \"/Users/a b/data/x\")";
+        let plugin = "(subpath \"/Users/a b/plugins/x\")";
+        assert!(
+            with("file-read* file-write*")
+                .iter()
+                .any(|l| l.contains(data))
+        );
+        for op in ["process-exec", "file-map-executable"] {
+            assert!(with(op).iter().all(|l| !l.contains(data)), "{op}");
+            assert!(with(op).iter().any(|l| l.contains(plugin)), "{op}");
+        }
+        for absent in [
+            "network",
+            "process-fork",
+            "mach-lookup",
+            "ipc-posix",
+            "(allow default)",
+            "iokit",
+        ] {
+            assert!(!p.contains(absent), "{absent}");
+        }
+        assert!(p.contains("(allow signal (target self))"));
+        // Facts about other processes: denied after the general allows.
+        let deny_info = p.find("(deny process-info*)").unwrap();
+        assert!(deny_info < p.find("(allow process-info* (target self))").unwrap());
+        assert!(
+            p.find("(allow sysctl-read)").unwrap()
+                < p.find("(deny sysctl-read (sysctl-name-prefix \"kern.proc\"))")
+                    .unwrap()
+        );
+        for bad in ["/a\"b", "/a\\b", "/a\nb", "rel/x"] {
+            assert!(
+                seatbelt_profile(&[PathBuf::from(bad)], &[], &[]).is_err(),
+                "{bad:?}"
+            );
+        }
     }
 
     #[test]
