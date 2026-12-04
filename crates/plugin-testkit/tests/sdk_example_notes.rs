@@ -112,7 +112,7 @@ fn without_consent_the_status_is_denied_and_reported() {
     // unsigned plugin: without consent the first host call is denied and
     // the action's error names it in the SDK's text.
     kit.wait_request("problem", |r| match r {
-        PluginRequest::Refused { message, .. } if message.contains("denied: ui.status") => Some(()),
+        PluginRequest::Problem { message, .. } if message.contains("denied: ui.status") => Some(()),
         _ => None,
     });
 }
