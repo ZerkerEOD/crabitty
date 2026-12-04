@@ -32,6 +32,17 @@ use crate::{Frame, FrameDecoder, ProtocolError, flags};
 /// Most descriptors queued without a `HANDLE` frame to claim them.
 pub const MAX_QUEUED_HANDLES: usize = 8;
 
+/// Bytes of ancillary room a refusing reader offers on Apple systems: one
+/// `SCM_RIGHTS` message of 65 536 descriptors and its header. The test
+/// `a_refusing_reader_closes_every_descriptor_of_the_largest_message`
+/// fails if the system lets a sender build a larger message.
+#[cfg(target_vendor = "apple")]
+const REFUSE_ROOM: usize = rustix::cmsg_space!(ScmRights(MOST_PASSED));
+
+/// The most descriptors [`REFUSE_ROOM`] holds in one message.
+#[cfg(any(target_vendor = "apple", test))]
+const MOST_PASSED: usize = 65_536;
+
 #[cfg(unix)]
 pub use std::os::fd::OwnedFd as OsHandle;
 #[cfg(windows)]
@@ -101,6 +112,9 @@ pub struct ConnReader {
     handles: VecDeque<OsHandle>,
     buf: Vec<u8>,
     refuse: bool,
+    /// Apple systems: room for every descriptor one message can carry,
+    /// allocated when descriptors are refused.
+    refuse_room: Vec<std::mem::MaybeUninit<u8>>,
 }
 
 impl fmt::Debug for ConnReader {
@@ -157,6 +171,7 @@ impl ConnReader {
             handles: VecDeque::new(),
             buf: vec![0; 64 * 1024],
             refuse: false,
+            refuse_room: Vec::new(),
         }
     }
 
@@ -168,6 +183,10 @@ impl ConnReader {
     /// every plugin's channel (plugins never pass descriptors to the host).
     pub fn refuse_descriptors(&mut self) {
         self.refuse = true;
+        #[cfg(target_vendor = "apple")]
+        {
+            self.refuse_room = vec![std::mem::MaybeUninit::uninit(); REFUSE_ROOM];
+        }
     }
 
     /// Bounds how long [`Self::recv`] waits for bytes (socket channels;
@@ -229,7 +248,7 @@ impl ConnReader {
             #[cfg(unix)]
             ReadSide::Socket(s) => {
                 if self.refuse {
-                    let n = unix::recv_refusing(s, &mut self.buf)?;
+                    let n = unix::recv_refusing(s, &mut self.buf, &mut self.refuse_room)?;
                     self.decoder.push(&self.buf[..n]);
                     return Ok(n);
                 }
@@ -404,7 +423,11 @@ mod unix {
     /// any descriptor that came with them (it is never installed in this
     /// process) and reports the cut, which is an error here.
     #[cfg(not(target_vendor = "apple"))]
-    pub(super) fn recv_refusing(s: &UnixStream, buf: &mut [u8]) -> io::Result<usize> {
+    pub(super) fn recv_refusing(
+        s: &UnixStream,
+        buf: &mut [u8],
+        _room: &mut [MaybeUninit<u8>],
+    ) -> io::Result<usize> {
         // Empty: a zero length (Linux discards what does not fit).
         let mut none: [MaybeUninit<u8>; 0] = [];
         let mut cmsg = RecvAncillaryBuffer::new(&mut none);
@@ -421,15 +444,21 @@ mod unix {
         Ok(msg.bytes)
     }
 
-    /// macOS installs a passed descriptor even into a reader that offers no
-    /// room for it, without reporting the cut (measured on macOS 15.8 in
-    /// the project's macOS workflow): the bytes are received with room for
-    /// as many descriptors as one message can carry (4 KiB of ancillary
-    /// data), and every one that came is closed at once.
+    /// macOS installs every passed descriptor in the receiver, also those
+    /// that do not fit the room it gave, and loses their numbers (measured
+    /// on macOS 15.8 in the project's macOS workflow). So the room here is
+    /// [`super::REFUSE_ROOM`], more than the largest message the system
+    /// lets a sender build (measured by the test
+    /// `a_refusing_reader_closes_every_descriptor_of_the_largest_message`),
+    /// and every descriptor that came is closed at once. A message the
+    /// room did not hold whole is an error as well.
     #[cfg(target_vendor = "apple")]
-    pub(super) fn recv_refusing(s: &UnixStream, buf: &mut [u8]) -> io::Result<usize> {
-        let mut space = [MaybeUninit::<u8>::uninit(); 4096];
-        let mut cmsg = RecvAncillaryBuffer::new(&mut space);
+    pub(super) fn recv_refusing(
+        s: &UnixStream,
+        buf: &mut [u8],
+        room: &mut [MaybeUninit<u8>],
+    ) -> io::Result<usize> {
+        let mut cmsg = RecvAncillaryBuffer::new(room);
         let msg = loop {
             match rustix::net::recvmsg(s, &mut [IoSliceMut::new(buf)], &mut cmsg, RECV) {
                 Ok(m) => break m,
@@ -588,24 +617,18 @@ mod tests {
         );
     }
 
-    /// A peer that attaches many descriptors to one message (120) leaves
-    /// none of them open in a
-    /// refusing reader: macOS installs every one it was sent, even beyond
-    /// the room the reader gave, so the room must hold them all.
+    /// One message with as many copies of one descriptor as the system
+    /// lets a sender put in it (found here by trying: doubling, then
+    /// halving), sent to a refusing reader, leaves none of them open in
+    /// the reader: macOS installs every one, even beyond the room the reader
+    /// gave, so the room must hold the largest message. Fails if that
+    /// largest message is bigger than the room ([`MOST_PASSED`]).
     #[cfg(unix)]
     #[test]
-    fn a_refusing_reader_closes_every_descriptor_of_a_full_message() {
+    fn a_refusing_reader_closes_every_descriptor_of_the_largest_message() {
         use rustix::net::{SendAncillaryBuffer, SendAncillaryMessage, SendFlags};
         use std::mem::MaybeUninit;
-        use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
-        let (a, b) = std::os::unix::net::UnixStream::pair().unwrap();
-        let (mut rb, _wb) = from_socket(b).unwrap();
-        rb.refuse_descriptors();
-        let (r, w) = rustix::pipe::pipe().unwrap();
-        let copies: Vec<OwnedFd> = (0..120)
-            .map(|_| rustix::io::fcntl_dupfd_cloexec(&w, 0).unwrap())
-            .collect();
-        let borrowed: Vec<BorrowedFd<'_>> = copies.iter().map(AsFd::as_fd).collect();
+        use std::os::fd::{AsFd, BorrowedFd};
         let mut out = Vec::new();
         Frame {
             channel: 2,
@@ -614,19 +637,58 @@ mod tests {
         }
         .encode_into(&mut out)
         .unwrap();
-        let mut space = vec![MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(120))];
-        let mut cmsg = SendAncillaryBuffer::new(&mut space);
-        assert!(cmsg.push(SendAncillaryMessage::ScmRights(&borrowed)));
-        let sent = rustix::net::sendmsg(
-            &a,
-            &[std::io::IoSlice::new(&out)],
-            &mut cmsg,
-            SendFlags::empty(),
-        )
-        .unwrap();
-        assert_eq!(sent, out.len());
-        drop(borrowed);
-        drop(copies);
+        // Sends `n` copies of `fd` with the frame; `Ok` when the system took
+        // the message.
+        let send = |s: &std::os::unix::net::UnixStream, fd: BorrowedFd<'_>, n: usize| {
+            let fds = vec![fd; n];
+            let mut space = vec![MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(n))];
+            let mut cmsg = SendAncillaryBuffer::new(&mut space);
+            assert!(cmsg.push(SendAncillaryMessage::ScmRights(&fds)));
+            rustix::net::sendmsg(
+                s,
+                &[std::io::IoSlice::new(&out)],
+                &mut cmsg,
+                SendFlags::empty(),
+            )
+        };
+        let (probe_r, probe_w) = rustix::pipe::pipe().unwrap();
+        drop(probe_r);
+        let accepted = |n: usize| {
+            let (a, _b) = std::os::unix::net::UnixStream::pair().unwrap();
+            send(&a, probe_w.as_fd(), n).is_ok()
+        };
+        let (mut good, mut bad) = (1, 0);
+        let mut n = 1;
+        while n <= MOST_PASSED * 4 {
+            if accepted(n) {
+                good = n;
+                n *= 2;
+            } else {
+                bad = n;
+                break;
+            }
+        }
+        assert!(
+            bad != 0,
+            "the system took a message of {good} descriptors, more than a refusing \
+             reader's room of {MOST_PASSED}: no bound is shown"
+        );
+        while bad - good > 1 {
+            let mid = good + (bad - good) / 2;
+            if accepted(mid) {
+                good = mid;
+            } else {
+                bad = mid;
+            }
+        }
+        println!("OBSERVED largest message: {good} descriptors (refused at {bad})");
+        assert!(good <= MOST_PASSED, "{good} descriptors fit one message");
+
+        let (a, b) = std::os::unix::net::UnixStream::pair().unwrap();
+        let (mut rb, _wb) = from_socket(b).unwrap();
+        rb.refuse_descriptors();
+        let (r, w) = rustix::pipe::pipe().unwrap();
+        assert_eq!(send(&a, w.as_fd(), good).unwrap(), out.len());
         drop(w);
         assert!(matches!(rb.recv(), Err(ConnError::Io(_))));
         rustix::io::ioctl_fionbio(&r, true).unwrap();
