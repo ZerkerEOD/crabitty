@@ -30,6 +30,8 @@
 //! - [`remote`]: reading this log, the session service's and hosts'.
 //! - [`outread`]: stored output read for the questions.
 //! - [`history`]: the history tab (the view's questions, the query words).
+//! - [`winrec`]: "Record This Pane" for a pane of a session window (the
+//!   `record` channel).
 
 #![forbid(unsafe_code)]
 
@@ -62,6 +64,7 @@ pub mod service;
 pub mod settings;
 pub mod store;
 pub mod verify;
+pub mod winrec;
 pub mod wit;
 
 /// This plugin's version, written into `session` records.

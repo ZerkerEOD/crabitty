@@ -92,6 +92,16 @@ Panes of session windows are recorded by the audit log of the background session
 the window's. The History tab reads that log too: its panes and commands are listed with the
 others, marked **session service**.
 
+**Audit Log: Record This Pane (on/off)** works in a session window too. The background session
+service records the pane's output, in its own log and its own recordings folder, with the same
+rules as in an ordinary window: secrets the rules recognise are hidden before anything is
+written, input is never recorded, a recording keeps nothing past its size limit, and it ends
+when the pane closes or when the session service stops. A recording goes on while no window
+shows the pane. It
+cannot be switched from a window that shows a session of another computer or of another account,
+from a window attached read-only, or for a pane that mirrors a tmux session; the message says
+which.
+
 To read the audit log of another computer you reach over ssh, run **Audit Log: Read Another
 Computer's Log…** from the palette, or open **Read another computer's audit log…** in the tab
 and press Enter, then 1. Type the computer's SSH alias, as your ssh configuration names it. Its

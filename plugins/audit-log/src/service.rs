@@ -235,7 +235,13 @@ pub fn used_of(used: u64, budget: u64) -> String {
 
 /// The status item: text, tone and a plain tooltip.
 pub fn status_of(rec: &Recorder) -> Status {
-    let n = rec.switched_on().len();
+    status_with(rec, 0)
+}
+
+/// [`status_of`], counting also `remote` panes that the background session
+/// service records at this window's request (`crate::winrec`).
+pub fn status_with(rec: &Recorder, remote: usize) -> Status {
+    let n = rec.switched_on().len() + remote;
     let s = rec.settings();
     let out = rec.output_status();
     let (text, tone) = if n > 0 {
@@ -772,6 +778,26 @@ pub struct Service {
     out_reader: std::sync::Arc<crate::outread::OutReader>,
     /// The history tab's state.
     history: crate::history::History,
+    /// The window's side of the `record` channel: session panes the
+    /// service's instance records at this window's request.
+    asker: crate::winrec::Asker,
+    /// The service's side of the `record` channel.
+    rec_server: crate::winrec::Server,
+}
+
+/// The recorder as the `record` channel's server sees it.
+struct RecOf<'a>(&'a mut Option<Recorder>);
+
+impl crate::winrec::Recordings for RecOf<'_> {
+    fn toggle(&mut self, pane: u64) -> Option<bool> {
+        self.0.as_mut().map(|r| r.toggle_recording(pane))
+    }
+    fn on(&self) -> std::collections::BTreeSet<u64> {
+        self.0
+            .as_ref()
+            .map(|r| r.switched_on().into_iter().collect())
+            .unwrap_or_default()
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -833,6 +859,8 @@ impl Service {
             audit: None,
             out_reader: std::sync::Arc::new(crate::outread::OutReader::new(data.clone())),
             history: crate::history::History::default(),
+            asker: crate::winrec::Asker::default(),
+            rec_server: crate::winrec::Server::default(),
         }
     }
 
@@ -1089,7 +1117,7 @@ impl Service {
             let _ = host.call("ui.set-status", &wit::set_status("state", None));
             return;
         };
-        let st = status_of(rec);
+        let st = status_with(rec, self.asker.count());
         let _ = host.call("ui.set-status", &wit::set_status("state", Some(&st)));
     }
 
@@ -2419,6 +2447,18 @@ impl Service {
         })
     }
 
+    /// What the `record` channel's window side has to tell.
+    fn notices<H: Host>(&mut self, host: &mut H, notices: Vec<crate::winrec::Notice>) {
+        for n in notices {
+            match n {
+                crate::winrec::Notice::Say(s) => {
+                    let _ = host.call("ui.notify", &wit::notify("Audit log", &s));
+                }
+                crate::winrec::Notice::Count => self.status(host),
+            }
+        }
+    }
+
     fn run_action<H: Host>(&mut self, host: &mut H, args: &RunActionArgs) -> Result<(), String> {
         let (id, _arg, ctx) = args;
         if self.rec.is_none() {
@@ -2442,14 +2482,30 @@ impl Service {
                         "There is no pane to record. Run it while a pane has the keyboard.".into(),
                     );
                 };
-                if self.session_pane(host, pane) {
-                    // The pane's output is the background session service's:
-                    // a window cannot yet name the pane to the service's own
-                    // instance of this plugin, which would record it.
-                    return Err(
-                        "This pane runs in the background session service, and its output cannot be recorded from a window yet."
-                            .into(),
-                    );
+                if self.in_gui(host) {
+                    use crate::winrec::{self, Where};
+                    match winrec::place_of(host, pane) {
+                        Where::Here => {}
+                        // The pane's output is the background session
+                        // service's: its own instance of this plugin
+                        // records it, asked over the `record` channel.
+                        Where::Session(p) => {
+                            if let Some(why) = winrec::refusal(&p) {
+                                return Err(why.into());
+                            }
+                            return self.asker.toggle(host, pane, &p);
+                        }
+                        Where::NotKnown => return Err(winrec::NOT_KNOWN.into()),
+                        // A host without `sessions3` cannot name the pane
+                        // to the service.
+                        Where::Unanswered if self.session_pane(host, pane) => {
+                            return Err(
+                                "This pane runs in the background session service, and its output cannot be recorded from a window yet."
+                                    .into(),
+                            );
+                        }
+                        Where::Unanswered => {}
+                    }
                 }
                 if let Some(rec) = &mut self.rec {
                     let on = rec.toggle_recording(pane);
@@ -2603,6 +2659,17 @@ impl Service {
                         // The capture `end` writes these commands.
                         batch.retain(|e| !matches!(e, Event::CommandFinished(_)));
                     }
+                    // A window pane that closed is no longer counted as
+                    // recorded by the service for this window.
+                    let mut closed = false;
+                    for e in &batch {
+                        if let Event::PaneClosed(p) = e {
+                            closed |= self.asker.pane_closed(*p);
+                        }
+                    }
+                    if closed {
+                        self.status(host);
+                    }
                     let batch = if self.rec.is_some() {
                         self.local_events(host, batch)
                     } else {
@@ -2641,6 +2708,7 @@ impl Service {
                         }
                     }
                     self.sync_recording(host);
+                    self.rec_server.sync(host, &RecOf(&mut self.rec));
                     self.history_grew(host, &grew);
                     nothing()
                 }
@@ -2650,6 +2718,7 @@ impl Service {
                 match crabitty_plugin_rpc::remote::OnTerminalEventsArgs::from_bytes(args) {
                     Ok((batch,)) => {
                         self.on_terminal_events(host, &batch);
+                        self.rec_server.sync(host, &RecOf(&mut self.rec));
                         nothing()
                     }
                     Err(e) => Response::Failed(e.to_string()),
@@ -2672,6 +2741,24 @@ impl Service {
             crabitty_plugin_rpc::remote::names::ON_CHANNEL => {
                 match crabitty_plugin_rpc::remote::OnChannelArgs::from_bytes(args) {
                     Ok((e,)) => {
+                        let chan = match &e {
+                            crabitty_plugin_rpc::remote::ChannelEvent::Opened(o) => o.chan,
+                            crabitty_plugin_rpc::remote::ChannelEvent::Data(c, _)
+                            | crabitty_plugin_rpc::remote::ChannelEvent::Closed(c, _) => *c,
+                        };
+                        if self.asker.owns(chan) {
+                            let notices = self.asker.on_channel(host, &e);
+                            self.notices(host, notices);
+                            return nothing();
+                        }
+                        if self
+                            .rec_server
+                            .on_channel(host, &mut RecOf(&mut self.rec), &e)
+                        {
+                            self.sync_recording(host);
+                            self.status(host);
+                            return nothing();
+                        }
                         let info = self.serve_info();
                         self.audit();
                         if let Some(a) = &mut self.audit {
@@ -2686,6 +2773,7 @@ impl Service {
             crabitty_plugin_rpc::remote::names::ON_CHANNEL_PEER => {
                 match crabitty_plugin_rpc::remote::OnChannelPeerArgs::from_bytes(args) {
                     Ok((p,)) => {
+                        self.rec_server.on_peer(p);
                         self.audit().on_peer(p);
                         nothing()
                     }
