@@ -16,6 +16,9 @@
 //!
 //! The systemd paths cannot run here (no user manager in the test
 //! container); their commands are checked in the transport's unit tests.
+//! On macOS one test starts the service through launchd, as a job of its
+//! own whose label is made from this root's socket (never the installed
+//! agent's label), and unloads it at the end.
 
 #![cfg(unix)]
 
@@ -239,4 +242,150 @@ fn without_a_runtime_folder_the_socket_is_made_under_the_state_folder() {
     );
     let stop = without_runtime(&root, &["kill-server", "-y"]);
     assert_eq!(stop.code, 0, "{stop}");
+}
+
+/// The commands of a root without the socket variable: the socket is the
+/// default one under the root's runtime folder, which a start may hand to
+/// launchd.
+#[cfg(target_os = "macos")]
+fn without_override(root: &Root, args: &[&str]) -> support::Ctl {
+    let mut a = vec!["ctl"];
+    a.extend_from_slice(args);
+    let out = root
+        .command(&a)
+        .env_remove(format!("{}_SESSIOND_SOCKET", crabitty_brand::ENV_PREFIX))
+        .env(
+            format!("{}_SESSIOND_START_DEBUG", crabitty_brand::ENV_PREFIX),
+            "1",
+        )
+        .output()
+        .unwrap_or_else(|e| panic!("ctl {args:?}: {e}"));
+    support::Ctl::from_output(args, out)
+}
+
+/// What `launchctl print` says of `label` in each domain this account has
+/// (for the log of a failure, and the service's process id).
+#[cfg(target_os = "macos")]
+fn launchd_print(label: &str) -> Vec<(String, String)> {
+    let uid = rustix::process::getuid().as_raw();
+    crabitty_session_transport::launchd_domains(uid)
+        .into_iter()
+        .map(|d| {
+            let target = format!("{d}/{label}");
+            let out = std::process::Command::new("/bin/launchctl")
+                .args(["print", &target])
+                .output();
+            let said = match out {
+                Ok(o) => format!(
+                    "{}: {}{}",
+                    o.status,
+                    String::from_utf8_lossy(&o.stdout),
+                    String::from_utf8_lossy(&o.stderr)
+                ),
+                Err(e) => e.to_string(),
+            };
+            (target, said)
+        })
+        .collect()
+}
+
+/// The `pid = N` line of a `launchctl print` answer.
+#[cfg(target_os = "macos")]
+fn printed_pid(said: &str) -> Option<u32> {
+    said.lines()
+        .filter_map(|l| l.trim().strip_prefix("pid = "))
+        .find_map(|p| p.trim().parse().ok())
+}
+
+/// Unloads the job of the test's label from every domain at the end, also
+/// when the test fails: launchd would keep it loaded until the runner's
+/// login ends.
+#[cfg(target_os = "macos")]
+struct Unload(String);
+
+#[cfg(target_os = "macos")]
+impl Drop for Unload {
+    fn drop(&mut self) {
+        let uid = rustix::process::getuid().as_raw();
+        for d in crabitty_session_transport::launchd_domains(uid) {
+            let _ = std::process::Command::new("/bin/launchctl")
+                .args(["bootout", &format!("{d}/{}", self.0)])
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status();
+        }
+    }
+}
+
+/// macOS: the default socket of a root (no socket variable) is started
+/// through launchd as a job of its own; the service then is launchd's
+/// child, in a process group and terminal session of its own, and stops
+/// as any service does.
+#[cfg(target_os = "macos")]
+#[test]
+fn on_macos_a_start_runs_the_service_as_a_launchd_job_of_its_own() {
+    needs_tools!();
+    let root = Root::new("");
+    let socket = root
+        .dir
+        .join("run")
+        .join(crabitty_brand::DIR_NAME)
+        .join(format!("{}.sock", crabitty_brand::SESSION_SOCKET_NAME));
+    let label = crabitty_session_transport::transient_agent_label(&socket);
+    assert_ne!(label, crabitty_session_transport::agent_label());
+    let _unload = Unload(label.clone());
+    let started = without_override(&root, &["sessiond", "--start", "--json"]);
+    let printed = launchd_print(&label);
+    let job = socket.with_file_name(format!("{label}.plist"));
+    let lint = std::process::Command::new("/usr/bin/plutil")
+        .arg("-lint")
+        .arg(&job)
+        .output()
+        .map(|o| String::from_utf8_lossy(&o.stdout).into_owned());
+    eprintln!("plutil -lint of the job's file: {lint:?}");
+    eprintln!("the start: {started}");
+    for (target, said) in &printed {
+        eprintln!("launchctl print {target}: {said}");
+    }
+    assert_eq!(started.code, 0, "{started}");
+    assert_eq!(
+        started.stdout, "{\"v\":1,\"started\":\"transient-agent\"}\n",
+        "{started}"
+    );
+    assert!(
+        socket.exists(),
+        "the service bound the root's default socket"
+    );
+    let pid = printed
+        .iter()
+        .find_map(|(_, said)| printed_pid(said))
+        .expect("launchd names the service's process");
+    let facts = crabitty_pty::process::facts(pid)
+        .expect("the process table")
+        .expect("the service runs");
+    assert_eq!(facts.ppid, 1, "launchd is its parent: {facts:?}");
+    let own_group = rustix::process::getpgrp()
+        .as_raw_nonzero()
+        .get()
+        .unsigned_abs();
+    assert_ne!(facts.pgid, own_group, "not in the starter's process group");
+    let own_session = crabitty_pty::process::session_of(std::process::id())
+        .expect("own session")
+        .expect("this process");
+    assert_ne!(
+        crabitty_pty::process::session_of(pid).ok().flatten(),
+        Some(own_session),
+        "not in the starter's terminal session"
+    );
+    // It serves the root's folders: a session made through it is listed.
+    let made = without_override(&root, &["new", "-d", "-s", "work", "--json"]);
+    assert_eq!(made.code, 0, "{made}");
+    let ls = without_override(&root, &["ls", "--json"]);
+    assert_eq!(ls.code, 0, "{ls}");
+    assert!(ls.stdout.contains("\"work\""), "{ls}");
+    let again = without_override(&root, &["sessiond", "--start", "--json"]);
+    assert_eq!(again.stdout, "{\"v\":1,\"started\":\"already-running\"}\n");
+    let stop = without_override(&root, &["kill-server", "-y"]);
+    assert_eq!(stop.code, 0, "{stop}");
+    root.wait_until("the service stopped", || !support::alive(pid));
 }
