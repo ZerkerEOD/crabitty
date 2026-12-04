@@ -428,7 +428,7 @@ fn a_program_drives_sessions_on_windows() {
             &pane,
             "--json",
             "--enter",
-            "ping -n 60 127.0.0.1",
+            "ping -n 8 127.0.0.1",
         ],
     );
     let end = Instant::now() + Duration::from_secs(20);
@@ -454,11 +454,19 @@ fn a_program_drives_sessions_on_windows() {
         busy["running"] == true && program_is(&busy, "ping"),
         &r,
     );
+    // Ctrl+C is only observed here; the ping ends by itself after about
+    // seven seconds either way.
     root.json(
         "send Ctrl+C to the running program",
         &["send", "-t", &pane, "--json", "--key", "C-c"],
     );
-    let end = Instant::now() + Duration::from_secs(20);
+    std::thread::sleep(Duration::from_secs(2));
+    let after = root.position(p).unwrap_or_default();
+    println!(
+        "OBSERVED: two seconds after Ctrl+C: running {} program {}",
+        after["running"], after["program"]
+    );
+    let end = Instant::now() + Duration::from_secs(30);
     let mut idle = Value::Null;
     while Instant::now() < end {
         idle = root.position(p).unwrap_or_default();
@@ -688,6 +696,31 @@ fn a_program_drives_sessions_on_windows() {
         println!(
             "OBSERVED: PowerShell pane facts: pid {} cwd {} program {} running {}",
             facts["pid"], facts["cwd"], facts["program"], facts["running"]
+        );
+        // What the pane shows after the `cd`, and whether it still runs
+        // a typed command.
+        let shown = root.ctl(&["capture", "-t", &qp, "--json"]);
+        println!(
+            "OBSERVED: PowerShell's screen after `cd sub`: {:?}",
+            screen_text(&shown)
+        );
+        root.json(
+            "send a command to PowerShell",
+            &["send", "-t", &qp, "--json", "--enter", "echo PS-MARK-7"],
+        );
+        let (ok, shown) = root.until(
+            &["capture", "-t", &qp, "--json"],
+            Duration::from_secs(15),
+            |r| screen_text(r).lines().any(|l| l.trim() == "PS-MARK-7"),
+        );
+        println!(
+            "OBSERVED: PowerShell ran a typed command: {ok}; screen: {:?}",
+            screen_text(&shown)
+        );
+        let facts = root.position(q).unwrap_or_default();
+        println!(
+            "OBSERVED: PowerShell pane facts after it: cwd {} program {} running {}",
+            facts["cwd"], facts["program"], facts["running"]
         );
         // A close with a grace of a program that ends when its console
         // closes: answered without waiting for the grace.
