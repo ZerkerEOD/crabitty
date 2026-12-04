@@ -346,10 +346,11 @@ replaces into the tray.
 
 ## When every window is a session
 
-With `[sessiond] default_persistent = true` ("Keep new windows running" in Settings) a new
-window is a session of the background session service from its first frame: you can detach it,
-list it with `crabitty ls` and drive it from a program, as any session. Such a window behaves
-like an ordinary window wherever you did not ask for a session:
+A new window is a session of the background session service from its first frame: you can detach
+it, list it with `crabitty ls` and drive it from a program, as any session. This is the setting
+"Keep new windows running" in Settings, `[sessiond] default_persistent`, which is on unless you
+turn it off. Such a window behaves like an ordinary window wherever you did not ask for a
+session:
 
 - **Which windows.** The first window, a window opened from another `crabitty` launch, "New
   Window", a plugin's window, a restored window and a window of a layout file are sessions. A
@@ -358,6 +359,14 @@ like an ordinary window wherever you did not ask for a session:
   in, and `instance.open = "tab"` still opens tabs. The session is named after the profile and
   the first free number (`session-1`, `work-2`); the service picks the number, so windows that
   open at the same moment never ask for the same name.
+- **Restored windows and layout files.** A restored window, and a window of a layout file, comes
+  back as one session with all its tabs and splits. A restored window whose text was kept
+  (`restore.persist_scrollback`) stays an ordinary window, so that its text is not lost. A
+  window restored as a session does not show the lines an ordinary restored window shows above
+  its prompt, such as that a command was not started again or that a folder is gone. A window
+  that was a session the last time attaches to that session again while it still runs.
+- **Project layouts.** The bar that offers a project's layout file does not appear in a session
+  window (see [layout files](layouts.md)).
 - **Its programs' environment.** The panes get the window's whole environment, as an ordinary
   window's shells do (see [the session daemon](daemon.md#how-it-is-started)).
 - **When the service is not there.** If the session cannot be made (the service does not start,
@@ -389,6 +398,16 @@ like an ordinary window wherever you did not ask for a session:
   its own, with its programs still running, and opens a window on it. A tab cannot move from one
   session window into another.
 
+**After an upgrade.** Windows that were open before you upgraded stay ordinary windows until you
+close them; `crabitty promote --all` makes every one of them a session now. New windows are
+sessions from then on. To keep new windows ordinary, turn off "Keep new windows running" in
+Settings, or write:
+
+```toml
+[sessiond]
+default_persistent = false
+```
+
 Ordinary windows' panes carry `CRABITTY_WINDOW` with the window's name (the name `crabitty ls`
 lists under its windows); a pane of a session never carries it. `crabitty promote -t NAME` takes
 that name, and `crabitty promote --all` makes every ordinary window of the running instance a
@@ -406,7 +425,7 @@ program = "/bin/zsh"
 persistent = true
 ```
 
-`[sessiond] default_persistent = true` makes it the default for every profile (see
+`[sessiond] default_persistent`, on unless you turn it off, does the same for every profile (see
 [When every window is a session](#when-every-window-is-a-session)). The session is named after
 the profile and the first free number: `work-1`, `work-2`, … (`session-1` without a profile).
 A persistent profile's window is the session you asked for: closing it while nothing runs

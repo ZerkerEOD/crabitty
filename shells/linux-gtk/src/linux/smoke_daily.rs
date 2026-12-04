@@ -322,7 +322,7 @@ fn close_window(shell: &Rc<Shell>) {
 
 /// The config the daily scenario starts with: a comment the settings
 /// window must keep.
-const DAILY_CONFIG: &str = "# smoke: this comment survives the settings window\n[cursor]\nblink = false # inline comment\n\n[splits]\ninactive_dim = 0.35\n";
+const DAILY_CONFIG: &str = "# smoke: this comment survives the settings window\n[sessiond]\ndefault_persistent = false\n\n[cursor]\nblink = false # inline comment\n\n[splits]\ninactive_dim = 0.35\n";
 
 pub(crate) async fn daily_scenario(shell: Rc<Shell>, plan: Plan, frames: Frames, lines: Lines) {
     let _ = &frames;
@@ -1170,7 +1170,7 @@ pub(crate) async fn notify_scenario(shell: Rc<Shell>, plan: Plan, lines: Lines) 
     if let Some(p) = &plan.config {
         let _ = std::fs::write(
             p,
-            "[cursor]\nblink = false\n[notifications]\nwhen = \"always\"\n",
+            "[sessiond]\ndefault_persistent = false\n\n[cursor]\nblink = false\n[notifications]\nwhen = \"always\"\n",
         );
     }
     let prompt = wait(patient(10), || {

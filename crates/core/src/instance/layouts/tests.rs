@@ -404,14 +404,9 @@ fn a_new_session_is_created_under_its_name() {
     assert_eq!(w[2].opening(), Opening::Create("web-2"));
     let report = planned.report(&[Opened::Yes(Placed::default()); 4]);
     assert_eq!(report.programs, 1);
-    // What is left out of a session's window is said.
-    assert!(
-        report.windows[0]
-            .note
-            .as_deref()
-            .unwrap()
-            .contains("Only the first pane")
-    );
+    // A session's window opens with every tab and pane of the file, so
+    // nothing is said to be left out.
+    assert_eq!(report.windows[0].note, None);
     assert_eq!(report.windows[1].note, None);
 }
 

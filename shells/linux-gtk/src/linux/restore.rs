@@ -15,14 +15,13 @@
 use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
 use std::rc::{Rc, Weak};
-use std::sync::Arc;
-use std::sync::mpsc;
+use std::sync::{Arc, mpsc};
 use std::time::Duration;
 
 use crabitty_config::Config;
 use crabitty_config::edit::Edit;
 use crabitty_config::model::RestorePlacement;
-use crabitty_core::instance::WindowRequest;
+use crabitty_core::instance::{Birth, WindowRequest, window_birth};
 use crabitty_core::kept_text::Prefetch;
 use crabitty_core::launch::SessionWindow;
 use crabitty_core::session::SessionInfo;
@@ -34,18 +33,21 @@ use crabitty_core::window_restore::{
     self as plan, AtStart, Note, Policy, Question, Reading, Run, Step,
 };
 use crabitty_core::{LaunchOptions, Waker};
+use gtk4::glib;
 use gtk4::prelude::*;
-use gtk4::{gdk, glib};
 
 use super::app::App;
-use super::bridge;
 use super::offer_bar::{Act, OfferBar};
-use super::timing::Stages;
-use super::window::{ExitWhen, Hooks, Shell};
+use super::window::Shell;
 
 /// How long the list of sessions may take before the session windows are
 /// given up.
 const SESSIONS_WAIT: Duration = Duration::from_secs(10);
+
+/// How often, and how many times, the list of sessions waits for a window
+/// of this process that is making its session to learn its name.
+const NAMES_WAIT_STEP: Duration = Duration::from_millis(50);
+const NAMES_WAIT_STEPS: u32 = 100;
 
 /// What a start does once its first frame is on screen.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -232,6 +234,8 @@ pub(crate) struct State {
     held: Cell<bool>,
     /// Where the windows are on the desktop.
     place: super::placement::State,
+    /// Times the list of sessions waited for a window's session name.
+    naming_waits: Cell<u32>,
 }
 
 impl State {
@@ -289,7 +293,9 @@ fn state_dir() -> Option<PathBuf> {
 /// Tabs of a plain window's record (the strip's height depends on it).
 fn tabs_of(record: &WindowRecord) -> usize {
     match &record.kind {
-        WindowKind::Plain { layout, .. } => layout.tabs.len(),
+        WindowKind::Plain { layout, .. } | WindowKind::DefaultSession { layout, .. } => {
+            layout.tabs.len()
+        }
         _ => 1,
     }
 }
@@ -329,12 +335,33 @@ pub(crate) fn set_state(shell: &Shell, state: WindowState, monitor: Option<&str>
 
 /// Makes `shell` the window `record` describes; its shape and its place
 /// when it did.
-fn fill(shell: &Rc<Shell>, record: &WindowRecord) -> Option<(plan::Shape, plan::Place)> {
+///
+/// While new windows are kept running (`instance::window_birth` with
+/// `Birth::Restore`), the window becomes a new session of the local
+/// service with every tab and split of the record at once; it falls back
+/// to the plain window of the record when the session cannot be made. A
+/// window with kept text stays an ordinary window: its text cannot travel
+/// to a session.
+fn fill(app: &App, shell: &Rc<Shell>, record: &WindowRecord) -> Option<(plan::Shape, plan::Place)> {
+    let kept_text = app
+        .instance
+        .borrow()
+        .process_state()
+        .kept_text()
+        .holds(record);
     shell
         .with_term(|t, host| {
             let placement = t.config().restore.placement;
-            t.restore_plain(host, record)
-                .then(|| placed(record, placement))
+            let birth = window_birth(t.config(), &Birth::Restore { kept_text });
+            let session = birth.and_then(|w| Some((t.layout_session_of(record)?, w.auto)));
+            let filled = match session {
+                Some((session, auto)) => {
+                    t.open_layout_session(host, session, auto, Some(record));
+                    true
+                }
+                None => t.restore_plain(host, record),
+            };
+            filled.then(|| placed(record, placement))
         })
         .flatten()
 }
@@ -372,7 +399,7 @@ pub(crate) fn started(
         // Only session windows come back: the window a start opens is
         // closed at the end if nothing was done in it.
         None => running.spare = Some(Rc::downgrade(shell)),
-        Some(record) => match fill(shell, record) {
+        Some(record) => match fill(app, shell, record) {
             Some((shape, place)) => {
                 set_state(shell, shape.state, place.monitor.as_deref());
                 super::placement::want(app, shell, place);
@@ -822,6 +849,8 @@ fn advance(app: &Rc<App>) {
     let Some(step) = with_run(app, |r| r.sessions.is_none().then(|| r.run.step())).flatten() else {
         return;
     };
+    // The window's own living session: attached again as its own.
+    let own = step.own_session();
     let opened = match step {
         Step::Done => {
             // The states held back are asked for now; the end waits for
@@ -834,6 +863,7 @@ fn advance(app: &Rc<App>) {
         }
         Step::ListSessions => return list_sessions(app),
         Step::Plain(record) => open_plain(app, &record),
+        Step::Session { name, record, .. } if own => open_own(app, &name, &record),
         Step::Session {
             name,
             read_only,
@@ -882,27 +912,14 @@ fn next_after(app: &Weak<App>, token: u64) {
     }
 }
 
-/// A window with the tabs, splits and folders of `record`, not yet shown.
+/// A window with the tabs, splits and folders of `record`, not yet shown:
+/// a plain window, or a session made from the record ([`fill`]).
 fn open_plain(app: &Rc<App>, record: &WindowRecord) -> Result<Rc<Shell>, String> {
-    let startup = app
-        .instance
-        .borrow()
-        .startup_for(&WindowRequest::default())?;
-    let display = gdk::Display::default().ok_or("no display")?;
-    let (shape, place) = placed(record, startup.config.restore.placement);
-    let waker: Arc<dyn Waker> = app.waker.clone();
+    let placement = config(app).map(|c| c.restore.placement).unwrap_or_default();
+    let (shape, place) = placed(record, placement);
     // The window starts nothing by itself: its panes come from the record.
-    let prepared = bridge::prepare_blank(startup, waker);
-    let (term, size) = bridge::build_sized(prepared, &display, shape.grid(), tabs_of(record))
-        .map_err(|e| e.to_string())?;
-    let shell = app.add_window(
-        term,
-        size,
-        ExitWhen::Closed,
-        Hooks::default(),
-        Stages::default(),
-    );
-    if fill(&shell, record).is_none() {
+    let shell = app.build_blank(shape.grid(), tabs_of(record))?;
+    if fill(app, &shell, record).is_none() {
         shell.discard();
         return Err("its record cannot be used".to_owned());
     }
@@ -939,6 +956,25 @@ fn open_session(
     Ok(shell)
 }
 
+/// A window attached again to the living session it had as its own (a
+/// window that was a session only because new windows were kept running),
+/// not yet shown: `Birth::RestoreOwn`, whatever the setting says now. When
+/// that attach fails before its first layout, the window becomes the plain
+/// window of its record.
+fn open_own(app: &Rc<App>, name: &str, record: &WindowRecord) -> Result<Rc<Shell>, String> {
+    let config = config(app).ok_or("no configuration")?;
+    let (shape, place) = placed(record, config.restore.placement);
+    let request = WindowRequest {
+        session: window_birth(&config, &Birth::RestoreOwn { session: name }),
+        ..WindowRequest::default()
+    };
+    let shell = app.build_window_for(&request, shape.grid(), Some(record))?;
+    set_state(&shell, shape.state, place.monitor.as_deref());
+    super::placement::want(app, &shell, place);
+    shell.mark_mapped_on_map();
+    Ok(shell)
+}
+
 /// Fetches the local daemon's sessions on a thread of its own; the
 /// answer arrives with a wake ([`on_wake`]) or is given up after
 /// [`SESSIONS_WAIT`].
@@ -947,17 +983,10 @@ fn list_sessions(app: &Rc<App>) {
         return listed(app, Err("sessions are not available".to_owned()));
     };
     let (tx, rx) = mpsc::channel();
-    let waker = app.waker.clone();
-    let thread = std::thread::Builder::new()
-        .name("restore-sessions".to_owned())
-        .spawn(move || {
-            let _ = tx.send(connector.list_starting());
-            Waker::wake(&*waker);
-        });
-    if let Err(e) = thread {
-        return listed(app, Err(e.to_string()));
-    }
+    // Held from now on: the restore waits for this answer.
     with_run(app, |r| r.sessions = Some(rx));
+    app.restore.naming_waits.set(0);
+    read_sessions(app, connector, tx);
     let weak = Rc::downgrade(app);
     glib::timeout_add_local_once(SESSIONS_WAIT, move || {
         let Some(app) = weak.upgrade() else { return };
@@ -968,6 +997,45 @@ fn list_sessions(app: &Rc<App>) {
             );
         }
     });
+}
+
+/// Reads the list on a thread of its own. A window of this process that is
+/// making its own session (the start's window, while new windows are kept
+/// running) may take the name a record names: the list is read once each
+/// such session has its name ([`listed`] leaves them out), or after
+/// [`NAMES_WAIT_STEPS`] waits.
+fn read_sessions(
+    app: &Rc<App>,
+    connector: Arc<dyn crabitty_core::session::SessionConnector>,
+    tx: mpsc::Sender<Result<Vec<SessionInfo>, String>>,
+) {
+    let naming = app.shells().iter().any(|s| {
+        s.with_term(|t, _| t.is_session() && t.session_size().is_none())
+            .unwrap_or(false)
+    });
+    let waited = app.restore.naming_waits.get();
+    if naming && waited < NAMES_WAIT_STEPS {
+        app.restore.naming_waits.set(waited + 1);
+        let weak = Rc::downgrade(app);
+        glib::timeout_add_local_once(NAMES_WAIT_STEP, move || {
+            if let Some(app) = weak.upgrade() {
+                read_sessions(&app, connector, tx);
+            }
+        });
+        return;
+    }
+    let waker = app.waker.clone();
+    let thread = std::thread::Builder::new()
+        .name("restore-sessions".to_owned())
+        .spawn(move || {
+            let _ = tx.send(connector.list_starting());
+            Waker::wake(&*waker);
+        });
+    if let Err(e) = thread
+        && with_run(app, |r| r.sessions.take().is_some()) == Some(true)
+    {
+        listed(app, Err(e.to_string()));
+    }
 }
 
 /// A wake: the list of sessions may be there.
@@ -991,7 +1059,20 @@ pub(crate) fn on_wake(app: &Rc<App>) {
 }
 
 /// The list of sessions, or why there is none: the restore goes on.
+///
+/// The sessions this process's own windows show are left out: they were
+/// made now, so none of them is the living session a record of the last
+/// run names, even when it took the same name.
 fn listed(app: &Rc<App>, list: Result<Vec<SessionInfo>, String>) {
+    let shown: Vec<String> = app
+        .shells()
+        .iter()
+        .filter_map(|s| {
+            s.with_term(|t, _| t.session_info().map(|i| i.name))
+                .flatten()
+        })
+        .collect();
+    let list = list.map(|l| l.into_iter().filter(|s| !shown.contains(&s.name)).collect());
     with_run(app, |r| r.run.sessions_listed(list));
     advance(app);
 }

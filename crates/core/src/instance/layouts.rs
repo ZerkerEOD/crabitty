@@ -554,7 +554,10 @@ impl WindowPlan {
                             s.wanted
                         );
                     }
-                    if self.panes().count() > 1 {
+                    // The window is made with every tab and split at once
+                    // (`session_layout`); only a plan that gives no such
+                    // document opens with its first pane alone.
+                    if self.panes().count() > 1 && self.document().is_none() {
                         if !note.is_empty() {
                             note.push(' ');
                         }
@@ -587,7 +590,7 @@ fn workspace_number(name: &str) -> Option<i32> {
 const NOT_OPENED: &str = "This window could not be opened.";
 
 /// The note of a new session's window whose layout has more than one
-/// pane.
+/// pane and could not be made a session's layout.
 const FIRST_PANE_ONLY: &str = "Only the first pane of this window was opened: the other tabs and \
                                panes of a session's window are not opened from a layout yet.";
 

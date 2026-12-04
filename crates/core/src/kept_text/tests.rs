@@ -637,6 +637,38 @@ fn a_restored_pane_shows_its_rows_and_the_dim_line_and_the_file_goes() {
 }
 
 #[test]
+fn a_restored_window_holds_text_while_a_file_of_its_panes_is_there() {
+    let state = scratch("holds");
+    let with = plain(&[4, 5]);
+    let without = plain(&[6]);
+    plant(
+        &file(&state, id(1), 5),
+        &encoded(id(1), 5, "kept\r\n", window_registry::now_ms() - 120_000),
+    );
+    let store = KeptText::new();
+    // Outside a restore nothing holds text.
+    assert!(!store.holds(&with));
+    store.restoring(
+        true,
+        &state,
+        &[&document(id(1), vec![with.clone(), without.clone()])],
+        None,
+    );
+    assert!(store.holds(&with));
+    assert!(!store.holds(&without));
+    // Asking takes nothing; taking the text ends it.
+    assert!(store.holds(&with));
+    assert!(!store.take(&with, 5).is_empty());
+    assert!(!store.holds(&with));
+    // With the setting off nothing holds text.
+    plant(&file(&state, id(1), 4), &encoded(id(1), 4, "x\r\n", 0));
+    let off = KeptText::new();
+    off.restoring(false, &state, &[&document(id(1), vec![with.clone()])], None);
+    assert!(!off.holds(&with));
+    let _ = fs::remove_dir_all(&state);
+}
+
+#[test]
 fn a_window_equal_in_two_records_gets_no_text() {
     let state = scratch("twice");
     let record = plain(&[1]);

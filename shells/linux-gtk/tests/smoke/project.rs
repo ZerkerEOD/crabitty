@@ -110,7 +110,7 @@ impl Chain {
         std::fs::create_dir_all(&folder).expect("config folder");
         let after_crash = if restore { "restore" } else { "off" };
         let text = format!(
-            "[cursor]\nblink = false\n\n[shell]\nworking_directory = \"{}\"\n\n[restore]\n\
+            "[sessiond]\ndefault_persistent = false\n\n[cursor]\nblink = false\n\n[shell]\nworking_directory = \"{}\"\n\n[restore]\n\
              after_crash = \"{after_crash}\"\nafter_quit = \"off\"\n\n[layouts]\n\
              offer_project = {offer}\n",
             start.display()

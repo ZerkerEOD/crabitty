@@ -130,7 +130,7 @@ const NON_DEFAULT: &[(&str, &str)] = &[
     ("sessiond.persist_scrollback", "true"),
     ("sessiond.resurrect", "\"ask\""),
     ("sessiond.dormant_days", "1"),
-    ("sessiond.default_persistent", "true"),
+    ("sessiond.default_persistent", "false"),
     ("sessiond.host_label", "\"Build box\""),
     ("sessiond.host_tags", "[\"prod\"]"),
     ("sessiond.plugins", "false"),

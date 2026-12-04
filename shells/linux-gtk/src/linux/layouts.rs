@@ -26,31 +26,29 @@ use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 use std::io::Write;
 use std::rc::{Rc, Weak};
-use std::sync::{Arc, OnceLock, mpsc};
+use std::sync::{OnceLock, mpsc};
 use std::time::{Duration, Instant};
 
 use crabitty_config::Config;
 use crabitty_core::Waker;
 use crabitty_core::cache::CachedFace;
 use crabitty_core::instance::layouts::{
-    self as plan, Admitted, OpenWindow, Opened, Placed, Planned, WindowPlan,
+    self as plan, Admitted, OpenWindow, Opened, Opening, Placed, Planned, WindowPlan,
 };
-use crabitty_core::instance::{StartupInfo, WindowRequest};
+use crabitty_core::instance::{Birth, StartupInfo, WindowRequest, window_birth};
 use crabitty_core::session::SessionInfo;
 use crabitty_core::window_restore::{NEXT_WINDOW_WAIT, Place};
 use crabitty_ipc::{
     ApplyLayout, IncomingLayout, LayoutOutcome, LayoutReport, LayoutRequest, LayoutSaved,
     MAX_LAYOUT_WINDOWS, Replier, Response, SaveLayout,
 };
+use gtk4::glib;
 use gtk4::prelude::*;
-use gtk4::{gdk, glib};
 
 use super::app::App;
-use super::bridge;
 use super::placement;
 use super::restore::set_state;
-use super::timing::Stages;
-use super::window::{ExitWhen, Hooks, Shell};
+use super::window::Shell;
 
 /// How long the list of sessions may take before the layout is given up.
 const SESSIONS_WAIT: Duration = Duration::from_secs(10);
@@ -534,10 +532,7 @@ fn advance(app: &Rc<App>) {
         Some(Step::Done) => return finish(app),
         Some(Step::Open(window)) => window,
     };
-    let opened = match window.session_request(&plan::folder_usable) {
-        Some(request) => open_session(app, &request, &window),
-        None => open_plain(app, &window),
-    };
+    let opened = open_window(app, &window);
     match opened {
         Ok((shell, asked)) => {
             with_run(app, |r| {
@@ -651,27 +646,60 @@ fn shape_and_place(app: &Rc<App>, shell: &Rc<Shell>, window: &WindowPlan) -> boo
     placement::want_of_layout(app, shell, place)
 }
 
+/// Opens one window of the file, not yet shown, and says whether the
+/// desktop will say where it put it.
+///
+/// - A window the file names a session that exists for attaches to it.
+/// - A window the file names a new session for becomes that session with
+///   every tab and split at once.
+/// - A plain window becomes a new session of the local service the same
+///   way while new windows are kept running (`instance::window_birth`
+///   with `Birth::Layout`); otherwise it is a plain window.
+///
+/// A plan that cannot be made a session's layout opens as before: a
+/// window of a new session with its first pane, or a plain window.
+fn open_window(app: &Rc<App>, window: &WindowPlan) -> Result<(Rc<Shell>, bool), String> {
+    let auto = match window.opening() {
+        Opening::Attach(_) => None,
+        Opening::Create(_) => Some(false),
+        Opening::Plain => {
+            let config = app.config_in_force().unwrap_or_default();
+            window_birth(&config, &Birth::Layout).map(|w| w.auto)
+        }
+    };
+    if let Some(auto) = auto
+        && let Some(session) = window.session_layout(&plan::folder_usable)
+    {
+        return open_layout(app, window, session, auto);
+    }
+    match window.session_request(&plan::folder_usable) {
+        Some(request) => open_session(app, &request, window),
+        None => open_plain(app, window),
+    }
+}
+
+/// A window of a new session of the local service made from the whole
+/// plan of `window`, not yet shown; `auto`: a session only because new
+/// windows are kept running (it falls back to a window of one shell when
+/// the session cannot be made).
+fn open_layout(
+    app: &Rc<App>,
+    window: &WindowPlan,
+    session: crabitty_core::session::LayoutSession,
+    auto: bool,
+) -> Result<(Rc<Shell>, bool), String> {
+    let shell = app.build_blank(window.shape().grid(), window.tabs().len())?;
+    shell.with_term(|t, host| t.open_layout_session(host, session, auto, None));
+    let asked = shape_and_place(app, &shell, window);
+    shell.mark_mapped_on_map();
+    Ok((shell, asked))
+}
+
 /// A window with the tabs, splits, folders and programs of `window`, not
 /// yet shown, and whether the desktop will say where it put it.
 fn open_plain(app: &Rc<App>, window: &WindowPlan) -> Result<(Rc<Shell>, bool), String> {
-    let startup = app
-        .instance
-        .borrow()
-        .startup_for(&WindowRequest::default())?;
-    let display = gdk::Display::default().ok_or("no display")?;
-    let shape = window.shape();
-    let waker: Arc<dyn Waker> = app.waker.clone();
     // The window starts nothing by itself: its panes come from the plan.
-    let prepared = bridge::prepare_blank(startup, waker);
-    let (term, size) = bridge::build_sized(prepared, &display, shape.grid(), window.tabs().len())
-        .map_err(|e| e.to_string())?;
-    let shell = app.add_window(
-        term,
-        size,
-        ExitWhen::Closed,
-        Hooks::default(),
-        Stages::default(),
-    );
+    let shell = app.build_blank(window.shape().grid(), window.tabs().len())?;
     if shell.with_term(|t, host| t.apply_layout(host, window)) != Some(true) {
         shell.discard();
         return Err("its tabs and panes cannot be built".to_owned());

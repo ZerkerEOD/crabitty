@@ -73,6 +73,10 @@ mod project;
 /// puts them back where they were.
 #[path = "smoke_restore.rs"]
 mod restoring;
+/// Windows that are sessions of the background session service from
+/// their first frame, with the GUI's own session connector.
+#[path = "smoke_sessions.rs"]
+mod sessions;
 /// The look of the settings window, plugin panels, dialogs, About and
 /// menus: one style sheet, solid and glass.
 #[path = "smoke_window_style.rs"]
@@ -683,7 +687,8 @@ pub(crate) fn write_config(plan: &Plan, extra: &str) {
 }
 
 /// The config the tests start with: no blinking (stable read-backs).
-pub(crate) const BASE_CONFIG: &str = "[cursor]\nblink = false\n";
+pub(crate) const BASE_CONFIG: &str =
+    "[sessiond]\ndefault_persistent = false\n\n[cursor]\nblink = false\n";
 
 async fn shell_scenario(shell: Rc<Shell>, plan: Plan, frames: Frames, lines: Lines) {
     let x11 = if plan.wayland {
@@ -1071,7 +1076,10 @@ pub(crate) fn run_from_env() -> Result<Vec<String>, String> {
     if plan.scenario == "plugin_e2e" {
         plugin_e2e::install_host();
     }
-    if plan.scenario == "bundled" || plan.scenario == "view_tab" {
+    if plan.scenario == "bundled"
+        || plan.scenario == "view_tab"
+        || (plan.scenario == "sessions" && std::env::var_os("SMOKE_BUNDLED").is_some())
+    {
         bundled::install_host();
     }
     startup::set_identity();
@@ -1096,7 +1104,9 @@ pub(crate) fn run_from_env() -> Result<Vec<String>, String> {
     };
     // The restore scenarios start as the product does: from the files in
     // the private folders, with the decision about last time's windows.
-    let started = restoring::start(&plan, &waker).or_else(|| project::start(&plan, &waker));
+    let started = restoring::start(&plan, &waker)
+        .or_else(|| project::start(&plan, &waker))
+        .or_else(|| sessions::start(&plan, &waker));
     let (options, prepared, restore) = match started {
         Some(start) => start,
         None => {
@@ -1155,6 +1165,7 @@ pub(crate) fn run_from_env() -> Result<Vec<String>, String> {
                 "theme_chooser" => ctx.spawn_local(theme_chooser::scenario(shell, plan, lines)),
                 "restore" | "placement" => ctx.spawn_local(restoring::scenario(shell, plan, lines)),
                 "project" => ctx.spawn_local(project::scenario(shell, plan, lines)),
+                "sessions" => ctx.spawn_local(sessions::scenario(shell, plan, lines)),
                 _ => ctx.spawn_local(shell_scenario(shell, plan, frames, lines)),
             };
         })),

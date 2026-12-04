@@ -29,7 +29,7 @@ use super::{
 };
 
 /// The config of the scenario: the default dark theme first.
-const PARK_CONFIG: &str = "[cursor]\nblink = false\n\n[parking]\npreview_rows = 3\n";
+const PARK_CONFIG: &str = "[sessiond]\ndefault_persistent = false\n\n[cursor]\nblink = false\n\n[parking]\npreview_rows = 3\n";
 
 /// A way to the session daemon that leads nowhere: enough for a window
 /// to offer Detach. Nothing here connects to anything.

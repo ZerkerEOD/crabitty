@@ -94,7 +94,7 @@ pub(crate) fn install_host() {
     crabitty_core::plugins::set_bridge_factory(std::sync::Arc::new(f));
 }
 
-fn listed(shell: &Rc<Shell>, action: &str) -> bool {
+pub(crate) fn listed(shell: &Rc<Shell>, action: &str) -> bool {
     shell
         .with_term(|t, _| {
             t.plugin_contributions()
@@ -105,7 +105,7 @@ fn listed(shell: &Rc<Shell>, action: &str) -> bool {
         .unwrap_or(false)
 }
 
-fn segment(shell: &Rc<Shell>, plugin: &str) -> Option<String> {
+pub(crate) fn segment(shell: &Rc<Shell>, plugin: &str) -> Option<String> {
     shell
         .with_term(|t, _| {
             t.plugin_status()
@@ -133,7 +133,7 @@ fn status_diagnosis(shell: &Rc<Shell>) -> String {
         .unwrap_or_default()
 }
 
-fn audit_log_text() -> String {
+pub(crate) fn audit_log_text() -> String {
     let Some(data) = std::env::var_os("XDG_DATA_HOME") else {
         return String::new();
     };
@@ -260,7 +260,7 @@ fn shown(shell: &Rc<Shell>) -> String {
 /// command as a block, three Esc close the tab again. The block's body is
 /// the command's stored output (`body=output`), or `not-stored` when the
 /// sentence for output that was not stored shows in its place.
-async fn history(shell: &Rc<Shell>, marker: &str) -> String {
+pub(crate) async fn history(shell: &Rc<Shell>, marker: &str) -> String {
     let open = format!("plugin_view.open:{AUDIT}/history");
     let entry = wait(patient(20), || listed(shell, &open)).await;
     let ran = perform(shell, &open);

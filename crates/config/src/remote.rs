@@ -115,9 +115,10 @@ pub struct Sessiond {
     /// 0 to 365.
     #[schemars(range(min = 0, max = 365))]
     pub dormant_days: u32,
-    /// Open new windows as sessions that keep running after the application
-    /// closes, so you can attach to them again. A profile can turn this on
-    /// for its own windows.
+    /// Open new windows as sessions of the background session service, so
+    /// that their programs keep running after the window closes and you can
+    /// attach to them again. Off: new windows are ordinary windows, and a
+    /// profile can still turn this on for its own windows.
     pub default_persistent: bool,
     /// The name this computer shows to other devices and in notifications,
     /// up to 255 bytes. When empty, the system's host name is used.
@@ -148,7 +149,7 @@ impl Default for Sessiond {
             persist_scrollback: false,
             resurrect: Resurrect::Shells,
             dormant_days: 7,
-            default_persistent: false,
+            default_persistent: true,
             host_label: String::new(),
             host_tags: Vec::new(),
             plugins: true,
