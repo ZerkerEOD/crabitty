@@ -88,5 +88,11 @@ harness = false
 name = "pages"
 harness = false
 
+# The plugins' calls about windows end to end (macOS); a `main` of its own
+# for the same reason.
+[[test]]
+name = "plugin_windows"
+harness = false
+
 [lints]
 workspace = true
