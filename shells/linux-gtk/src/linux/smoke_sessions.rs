@@ -938,7 +938,9 @@ async fn record_list(a: &Rc<Shell>, marker: &str) -> String {
                 .join("|")
         )
     };
-    if let Some(p) = app.panels.borrow().get(AUDIT, "log") {
+    // Taken out of the registry first: closing the window updates it.
+    let panel = app.panels.borrow().get(AUDIT, "log");
+    if let Some(p) = panel {
         p.window.close();
     }
     format!("ran={ran} command={cmd} start={start} stop={stop} state_line={state_line}{diag}")
