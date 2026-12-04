@@ -61,8 +61,8 @@ pub(super) struct Script {
     pub(super) folders: std::collections::BTreeMap<PaneId, String>,
     /// The process id the service tells for each pane (`pid_probe`).
     pub(super) pids: std::collections::BTreeMap<PaneId, u32>,
-    /// How often a pane's process id was read.
-    pub(super) pid_reads: usize,
+    /// How often each pane's process id was read.
+    pub(super) pid_reads: std::collections::BTreeMap<PaneId, usize>,
     /// The command line the window had a pane started with.
     pub(super) started: std::collections::BTreeMap<PaneId, Vec<String>>,
 }
@@ -182,7 +182,7 @@ impl SessionLink for FakeLink {
         let script = Arc::clone(&self.0);
         crate::session::PidProbe::new(move || {
             let mut s = script.lock().unwrap();
-            s.pid_reads += 1;
+            *s.pid_reads.entry(pane).or_default() += 1;
             s.pids.get(&pane).copied()
         })
     }

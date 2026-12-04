@@ -845,7 +845,7 @@ fn an_export_reads_the_services_own_chain_byte_for_byte_within_48k() {
     assert!(h.can.contains(&"export".to_owned()), "{:?}", h.can);
     let mut cursor = None;
     let mut bytes = Vec::new();
-    let mut chain = String::new();
+    let mut chain: Option<String> = None;
     let mut pages = 0u32;
     loop {
         pages += 1;
@@ -867,7 +867,7 @@ fn an_export_reads_the_services_own_chain_byte_for_byte_within_48k() {
             panic!("not an export page");
         };
         assert!(!p.cut);
-        chain = p.chain;
+        chain.get_or_insert(p.chain);
         bytes.extend_from_slice(&p.bytes);
         match p.next {
             Some(n) => cursor = Some(n),
@@ -879,7 +879,7 @@ fn an_export_reads_the_services_own_chain_byte_for_byte_within_48k() {
     // The chain's segments, in order, as they are on the disk at the
     // end (the channel's own access record may be newer than the last
     // page: the export ends at what was there when it was read).
-    let folder = dir.join(&chain);
+    let folder = dir.join(chain.expect("a page names its chain"));
     let mut names: Vec<String> = std::fs::read_dir(&folder)
         .unwrap()
         .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())

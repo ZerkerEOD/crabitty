@@ -924,6 +924,7 @@ mod tests {
             path: path.clone(),
             line: None,
             daemon: None,
+            names_as_asked: false,
         };
         let got = ch.query(7);
         drop(ch);

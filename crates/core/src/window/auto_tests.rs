@@ -1766,7 +1766,7 @@ fn a_layout_saved_from_a_session_window_has_its_panes_programs() {
     });
     let quiet = open_pane(&w, false, p);
     assert_eq!((quiet.started_with, quiet.running), (None, None));
-    assert_eq!(link.with(|s| s.pid_reads), 0);
+    assert_eq!(link.with(|s| s.pid_reads.get(&p).copied().unwrap_or(0)), 0);
     let full = open_pane(&w, true, p);
     assert_eq!(
         full.started_with,
@@ -1774,7 +1774,7 @@ fn a_layout_saved_from_a_session_window_has_its_panes_programs() {
     );
     assert_eq!(full.running, None);
     assert_eq!(
-        link.with(|s| s.pid_reads),
+        link.with(|s| s.pid_reads.get(&p).copied().unwrap_or(0)),
         0,
         "a known program needs no look"
     );
@@ -1785,5 +1785,5 @@ fn a_layout_saved_from_a_session_window_has_its_panes_programs() {
     let shell = open_pane(&w, true, p);
     assert_eq!(shell.started_with, None);
     assert_eq!(shell.running, None);
-    assert_eq!(link.with(|s| s.pid_reads), 1);
+    assert_eq!(link.with(|s| s.pid_reads.get(&p).copied().unwrap_or(0)), 1);
 }
