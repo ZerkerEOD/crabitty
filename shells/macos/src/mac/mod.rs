@@ -26,7 +26,16 @@ use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
 
 mod app;
+mod form;
 mod menu;
+mod notice;
+pub(crate) mod notify;
+pub(crate) mod pages;
+pub(crate) mod pages_testing;
+mod plugin_dialogs;
+mod plugin_panel;
+pub(crate) mod plugins;
+pub(crate) mod plugins_page;
 mod restore;
 mod sys;
 pub(crate) mod testing;
@@ -38,6 +47,16 @@ fn fail(what: &str, err: impl std::fmt::Display) -> ExitCode {
     eprintln!("{}: {what}: {err}", crabitty_brand::BINARY_NAME);
     trace::finish();
     ExitCode::FAILURE
+}
+
+/// [`fail`] once the application exists: also an alert, which a person who
+/// started the app from the Finder sees (not with `--exit-after`).
+fn fail_shown(options: &LaunchOptions, what: &str, err: impl std::fmt::Display) -> ExitCode {
+    let why = err.to_string();
+    if options.exit_after.is_none() {
+        notice::startup_failure(what, &why);
+    }
+    fail(what, why)
 }
 
 /// The device: the default adapter, else the system's software one.
@@ -98,7 +117,7 @@ pub(crate) fn run_with_instance(
             );
             c
         }
-        Err(e) => return fail("no usable GPU", e),
+        Err(e) => return fail_shown(&options, "no usable GPU", e),
     };
     // `--exit-after` runs are single-shot automation: no server.
     let listener = listener.filter(|_| options.exit_after.is_none());
@@ -117,7 +136,8 @@ pub(crate) fn run_with_instance(
     })
     .flatten();
     if opened.is_none() {
-        return fail("cannot open the window", "see above");
+        let why = notice::last().unwrap_or_else(|| "see above".to_owned());
+        return fail_shown(&options, "cannot open the window", why);
     }
     sys::run(&application);
     if let Some(mut a) = app::uninstall() {
