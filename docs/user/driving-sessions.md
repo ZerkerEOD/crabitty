@@ -25,7 +25,7 @@ prints one line, answered from a table built into the command, without connectin
 | `v` | integer | always 1 |
 | `version` | string | the version of this command line |
 | `build` | string | the commit it was built from (with `-dirty` when the source had changes), what a distribution build set, or `unknown` |
-| `features` | array of strings | what works with a background session service of the same build: `target.exact`, `target.id`, `target.bare_id`, `kill.pane`, `kill.grace`, `new.json`, `new.size`, `new.on_exit`, `new_tab`, `split`, `forget`, `ls.pane_facts`, `ls.tab_name`, `capture.styled`, `capture.history`, `send.keys`, `stream` |
+| `features` | array of strings | what works with a background session service of the same build: `target.exact`, `target.id`, `target.bare_id`, `kill.pane`, `kill.grace`, `new.json`, `new.size`, `new.on_exit`, `new_tab`, `split`, `forget`, `ls.pane_facts`, `ls.tab_name`, `capture.styled`, `capture.history`, `send.keys`, `send.paste_large`, `stream` |
 
 `features` tells what the command line can do. Whether the service that runs now can do it is
 what `crabitty ls --json --panes` says in `"service":{"automation":true}`. A service of an older
@@ -84,7 +84,7 @@ and `CRABITTY_PANE` (the pane's id) in their environment, and their children inh
 | `list-panes -a -F '…'` | `crabitty ls --json --panes` | one request; the service's own pane facts |
 | `display-message -p -t %ID '#{window_name}'` | `tab_name` of the pane's position in `crabitty ls --json --panes` | the name `new-tab --title` gave; `null` for a tab without one |
 | `send-keys -t %ID -l -- TEXT` | `crabitty send -t %ID --json TEXT` | |
-| `set-buffer` and `paste-buffer -p -t %ID` | `crabitty send -t %ID --json --paste -- TEXT` | bracketed when the program asked for it |
+| `set-buffer` and `paste-buffer -p -t %ID` | `crabitty send -t %ID --json --paste -- TEXT`, or the text on standard input with `-` | one paste of up to 1 MiB, bracketed when the program asked for it |
 | `send-keys -t %ID Enter C-c …` | `crabitty send -t %ID --json --key Enter C-c …` | tmux's key names |
 | `capture-pane -p -e -t %ID -S -200` and `display-message` of the cursor and size | `crabitty capture -t %ID --json --styled --screen --history 200` | history and screen apart; cursor and size in the answer |
 | `capture-pane -p -e -t %ID` | `crabitty capture -t %ID --json --styled` | |
@@ -114,8 +114,10 @@ and `CRABITTY_PANE` (the pane's id) in their environment, and their children inh
   capture always reads the live screen.
 - **Environment per session.** `new` has no `-e NAME=VALUE`. A pane gets the environment of the
   service and the session's own variables.
-- **Size of a text.** One `send` types at most 65504 bytes (`send -` reads at most 64 KiB of
-  standard input); a larger paste has to be sent in parts, each its own paste.
+- **Size of a text.** Typed text (without `--paste`) is at most 65504 bytes in one `send`
+  (`send -` reads at most 64 KiB of standard input). A paste is up to 1 MiB (1 048 576 bytes),
+  and `send --paste -` reads that much of standard input: tmux's buffers have no such limit. A
+  paste arrives as one paste either way.
 
 ## Commands and their answers
 
@@ -256,6 +258,21 @@ bracketed paste and filtered as a person's paste is (control characters other th
 return and line feed are removed). `--enter` adds a carriage return. Put `--` before a text that
 starts with `-`. The answer is `{"v":1,"pane":…,"written":…}`, the bytes handed to the program.
 
+A paste of more than 65504 bytes, up to 1 MiB, goes to the service as one large paste
+(feature `send.paste_large`) and arrives in the program as one paste: one pair of brackets when
+it asked for bracketed paste, every byte, and nothing typed by anyone else inside it, because
+the service hands the pane the whole paste as one write; what others type lands before or
+after it. It counts as one write of the budget and leaves one record in the access log with
+its size. A program that reads slowly takes it at its own pace: the pane's writer passes the
+paste on as the program reads, and keystrokes of an attached window wait while more than 1 MiB
+is queued for the pane. Over 1 MiB, the command refuses with exit status 2 before anything is
+sent. Against a background session service without the large paste, a paste over 65504 bytes is
+refused with exit status 2 and the sentence that names that limit.
+
+```sh
+crabitty send -t %12 --paste --json - < big.log
+```
+
 `--key` presses keys by tmux's names: `Enter`, `Escape`, `Tab`, `BTab`, `Space`, `BSpace`, `Up`,
 `Down`, `Left`, `Right`, `Home`, `End`, `PPage` or `PageUp`, `NPage` or `PageDown`, `IC` or
 `Insert`, `DC` or `Delete`, `F1` to `F12`, or one character, each after any of `C-`, `M-` and
@@ -389,6 +406,7 @@ so a program that runs one command per call starts afresh with each.
 | rows in one capture or frame | 2000, screen and history together | none |
 | text in one capture or frame | 960 KiB, `text` and `ansi` together | none |
 | text of one `send` | 65504 bytes | none |
+| one paste (`send --paste`) | 1 MiB (1 048 576 bytes), one write of the budget | none |
 | keys in one `send --key` | 256 | none |
 | `ls --json --panes` answer | 1 MiB; over it, folders and program names go first | none |
 | `--grace` | 5 minutes | none |
