@@ -8,7 +8,10 @@
 //! (which starts the service), list every pane with its facts, type text,
 //! a key and a paste, read the screen with colours and history, add a tab
 //! and a split, follow a pane's screen, close a pane, a tab and a session,
-//! and whether a pane's folder follows a `cd`. Every step prints what it
+//! the pane facts with a program running and idle, a pane's folder after a
+//! `cd` in `cmd` and in PowerShell, a close with a grace of a program that
+//! ends in time and of one the close does not reach, and a process that
+//! outlives its pane on purpose. Every step prints what it
 //! saw on a line starting with `OBSERVED`, and the test goes on after a
 //! step that failed: at its end it fails with the list of every step that
 //! did not do what the product says it does, so one run answers them all.
@@ -253,6 +256,40 @@ impl Drop for Root {
     }
 }
 
+/// Whether process `pid` runs (`tasklist`, which every Windows has).
+fn alive(pid: u64) -> bool {
+    let out = Command::new("tasklist")
+        .args(["/FI", &format!("PID eq {pid}"), "/NH", "/FO", "CSV"])
+        .stdin(Stdio::null())
+        .output();
+    out.is_ok_and(|o| String::from_utf8_lossy(&o.stdout).contains(&format!("\"{pid}\"")))
+}
+
+/// The process id a pane's program wrote to `file`, waited for.
+fn pid_in(file: &Path, wait: Duration) -> Option<u64> {
+    let end = Instant::now() + wait;
+    loop {
+        if let Some(pid) = std::fs::read_to_string(file)
+            .ok()
+            .and_then(|s| s.trim().parse().ok())
+        {
+            return Some(pid);
+        }
+        if Instant::now() >= end {
+            return None;
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    }
+}
+
+/// Whether a listed program name is `name` (`.exe` and case aside).
+fn program_is(v: &Value, name: &str) -> bool {
+    v["program"].as_str().is_some_and(|p| {
+        let p = p.to_ascii_lowercase();
+        p.strip_suffix(".exe").unwrap_or(&p) == name
+    })
+}
+
 /// `p` canonical, without the `\\?\` prefix `canonicalize` adds on
 /// Windows (the form a shell reports).
 fn dunce(p: &Path) -> PathBuf {
@@ -364,9 +401,84 @@ fn a_program_drives_sessions_on_windows() {
         "OBSERVED: ten seconds later: program {} running {}",
         named["program"], named["running"]
     );
+    let r = Ran {
+        code: 0,
+        out: named.to_string(),
+        err: String::new(),
+    };
     root.step(
         "the pane is listed with its program",
         named["program"].as_str().is_some_and(|s| !s.is_empty()),
+        &r,
+    );
+    // An idle `cmd` (started with switches that run nothing) is a shell at
+    // its prompt: nothing runs, and the program is `cmd` itself.
+    root.step(
+        "an idle cmd is not running and is its own program",
+        named["running"] == false && program_is(&named, "cmd"),
+        &r,
+    );
+
+    // ---- The facts while a program runs in the pane, and after it ended.
+    root.json(
+        "send ping to cmd",
+        &[
+            "send",
+            "-t",
+            &pane,
+            "--json",
+            "--enter",
+            "ping -n 60 127.0.0.1",
+        ],
+    );
+    let end = Instant::now() + Duration::from_secs(20);
+    let mut busy = Value::Null;
+    while Instant::now() < end {
+        busy = root.position(p).unwrap_or_default();
+        if busy["running"] == true && program_is(&busy, "ping") {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(250));
+    }
+    println!(
+        "OBSERVED: cmd running ping: running {} program {}",
+        busy["running"], busy["program"]
+    );
+    let r = Ran {
+        code: 0,
+        out: busy.to_string(),
+        err: String::new(),
+    };
+    root.step(
+        "a running program is listed as running, by its name",
+        busy["running"] == true && program_is(&busy, "ping"),
+        &r,
+    );
+    root.json(
+        "send Ctrl+C to the running program",
+        &["send", "-t", &pane, "--json", "--key", "C-c"],
+    );
+    let end = Instant::now() + Duration::from_secs(20);
+    let mut idle = Value::Null;
+    while Instant::now() < end {
+        idle = root.position(p).unwrap_or_default();
+        if idle["running"] == false && program_is(&idle, "cmd") {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(250));
+    }
+    println!(
+        "OBSERVED: cmd after the ping ended: running {} program {}",
+        idle["running"], idle["program"]
+    );
+    let r = Ran {
+        code: 0,
+        out: idle.to_string(),
+        err: String::new(),
+    };
+    root.step(
+        "after the program ended the pane is idle again",
+        idle["running"] == false && program_is(&idle, "cmd"),
         &r,
     );
 
@@ -502,17 +614,34 @@ fn a_program_drives_sessions_on_windows() {
     root.step("stream gives a first frame", ok, &r);
 
     // ---- Folders: does the listing follow a `cd`? `cmd` reports no
-    // folder, and Windows gives no other process's folder to read.
+    // folder; the system tells the folder its process is in.
     root.json(
         "send cd to cmd",
         &["send", "-t", &pane, "--json", "--enter", r"cd sub"],
     );
-    std::thread::sleep(Duration::from_secs(3));
-    let cwd = root
-        .position(p)
-        .map(|f| f["cwd"].clone())
-        .unwrap_or_default();
+    let end = Instant::now() + Duration::from_secs(15);
+    let mut cwd = Value::Null;
+    while Instant::now() < end {
+        cwd = root
+            .position(p)
+            .map(|f| f["cwd"].clone())
+            .unwrap_or_default();
+        if cwd.as_str() == Some(sub.as_str()) {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(250));
+    }
     println!("OBSERVED: cmd after `cd sub`: cwd {cwd}");
+    let r = Ran {
+        code: 0,
+        out: cwd.to_string(),
+        err: String::new(),
+    };
+    root.step(
+        "cmd's folder follows its `cd` (read from the system)",
+        cwd.as_str() == Some(sub.as_str()),
+        &r,
+    );
     // PowerShell with the shell integration reports its folder: the
     // configured shell, started without a program of the caller's (shell
     // integration is for the shell a pane starts on its own).
@@ -555,20 +684,124 @@ fn a_program_drives_sessions_on_windows() {
             cwd.as_str() == Some(sub.as_str()),
             &r,
         );
-        // A close with a grace ends what is left of the pane's processes
-        // after it; Windows has no way of reading them yet, and the
-        // service says so before it closes anything. Observed only.
-        let r = root.ctl(&["kill", "-t", "=ps-1", "-y", "--json", "--grace", "2s"]);
+        let facts = root.position(q).unwrap_or_default();
         println!(
-            "OBSERVED: kill --grace: exit {} stdout: {} stderr: {}",
+            "OBSERVED: PowerShell pane facts: pid {} cwd {} program {} running {}",
+            facts["pid"], facts["cwd"], facts["program"], facts["running"]
+        );
+        // A close with a grace of a program that ends when its console
+        // closes: answered without waiting for the grace.
+        let started = Instant::now();
+        let r = root.ctl(&["kill", "-t", "=ps-1", "-y", "--json", "--grace", "20s"]);
+        let took = started.elapsed();
+        println!(
+            "OBSERVED: kill --grace 20s of PowerShell: {took:?}, exit {} stdout: {} stderr: {}",
             r.code,
             r.out.trim_end(),
             r.err.trim_end()
         );
-        root.json(
-            "kill a session (PowerShell)",
-            &["kill", "-t", "=ps-1", "-y", "--json"],
+        let ended = r
+            .json()
+            .is_some_and(|v| v["v"] == 1 && v["closed"] == "session" && v["session_ended"] == true);
+        root.step(
+            "kill --grace of a program that ends in time answers before the grace is over",
+            r.code == 0 && ended && took < Duration::from_secs(15),
+            &r,
         );
+        // Gone already when the step passed.
+        let _ = root.ctl(&["kill", "-t", "=ps-1", "-y"]);
+    }
+
+    // ---- A close with a grace of a pane whose program started a process
+    // the close does not reach (in a console of its own), and a process
+    // that outlives its pane on purpose (started through the system's
+    // management service, outside the pane).
+    let g = root.json(
+        "new -d for the grace",
+        &[
+            "new", "-d", "--json", "-s", "grace-1", "-c", &work, "--", "cmd.exe", "/d",
+        ],
+    );
+    if let Some(g) = g {
+        let gp = format!("%{}", id(&g["pane"]));
+        let (ok, r) = root.until(&["capture", "-t", &gp, "--json"], WAIT, |r| {
+            screen_text(r).contains('>')
+        });
+        root.step("the grace pane shows its prompt", ok, &r);
+        let stray_file = root.dir.join("work").join("stray.pid");
+        let kept_file = root.dir.join("work").join("kept.pid");
+        let stray_line = format!(
+            "powershell -NoProfile -Command \"$p = Start-Process ping -ArgumentList '-n','300','127.0.0.1' -WindowStyle Hidden -PassThru; Set-Content -Path '{}' -Value $p.Id\"",
+            stray_file.display()
+        );
+        root.json(
+            "send: start a process in a console of its own",
+            &["send", "-t", &gp, "--json", "--enter", &stray_line],
+        );
+        let stray = pid_in(&stray_file, Duration::from_secs(60));
+        let kept_line = format!(
+            "powershell -NoProfile -Command \"$r = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{{CommandLine='ping -n 300 127.0.0.1'}}; Set-Content -Path '{}' -Value $r.ProcessId\"",
+            kept_file.display()
+        );
+        root.json(
+            "send: start a process outside the pane",
+            &["send", "-t", &gp, "--json", "--enter", &kept_line],
+        );
+        let kept = pid_in(&kept_file, Duration::from_secs(60));
+        println!(
+            "OBSERVED: started in a console of its own: {stray:?} (alive {:?}); outside the pane: {kept:?} (alive {:?})",
+            stray.map(alive),
+            kept.map(alive)
+        );
+        let started = Instant::now();
+        let r = root.ctl(&["kill", "-t", "=grace-1", "-y", "--json", "--grace", "3s"]);
+        let took = started.elapsed();
+        println!(
+            "OBSERVED: kill --grace 3s: {took:?}, exit {} stdout: {} stderr: {}",
+            r.code,
+            r.out.trim_end(),
+            r.err.trim_end()
+        );
+        let ended = r
+            .json()
+            .is_some_and(|v| v["v"] == 1 && v["closed"] == "session" && v["session_ended"] == true);
+        root.step(
+            "kill --grace waits for the grace while a process is left",
+            r.code == 0 && ended && took >= Duration::from_millis(2500),
+            &r,
+        );
+        let end = Instant::now() + Duration::from_secs(15);
+        while stray.is_some_and(alive) && Instant::now() < end {
+            std::thread::sleep(Duration::from_millis(250));
+        }
+        let r = Ran {
+            code: 0,
+            out: format!(
+                "stray {stray:?} alive {:?}; kept {kept:?} alive {:?}",
+                stray.map(alive),
+                kept.map(alive)
+            ),
+            err: String::new(),
+        };
+        println!("OBSERVED: after the grace: {}", r.out);
+        root.step(
+            "after the grace the process the close did not reach is ended",
+            stray.is_some_and(|p| !alive(p)),
+            &r,
+        );
+        root.step(
+            "a process outside the pane is never touched",
+            kept.is_some_and(alive),
+            &r,
+        );
+        // Gone already when the step passed.
+        let _ = root.ctl(&["kill", "-t", "=grace-1", "-y"]);
+        for pid in [stray, kept].into_iter().flatten() {
+            let _ = Command::new("taskkill")
+                .args(["/PID", &pid.to_string(), "/F"])
+                .stdin(Stdio::null())
+                .output();
+        }
     }
 
     // ---- Closing: a pane, a tab, the session.
