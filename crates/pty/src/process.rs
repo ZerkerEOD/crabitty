@@ -299,6 +299,23 @@ pub fn all_pids() -> std::io::Result<Vec<u32>> {
     }
 }
 
+/// The physical memory footprint of process `pid` in bytes (macOS:
+/// `proc_pid_rusage`); `Ok(None)` when there is no such process.
+///
+/// # Errors
+/// The system refused; elsewhere [`std::io::ErrorKind::Unsupported`].
+pub fn memory_footprint(pid: u32) -> std::io::Result<Option<u64>> {
+    #[cfg(target_os = "macos")]
+    {
+        crate::sys::facts::phys_footprint(pid)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = pid;
+        Err(unsupported())
+    }
+}
+
 /// The login shell of account `uid` from the system's account database
 /// (`getpwuid_r(3)`, which on macOS asks Directory Services, not only
 /// `/etc/passwd`); `None` when the account or its shell is unknown or the

@@ -633,7 +633,7 @@ fn cloexec_above_stdio() -> io::Result<()> {
 ///   and the walk below only when the list may be cut short.
 /// - Elsewhere: every number from `first` up to the open-file limit (at
 ///   most 65 536).
-pub(crate) fn cloexec_from(first: u32) -> io::Result<()> {
+pub fn cloexec_from(first: u32) -> io::Result<()> {
     // Android's libc bindings lack `CLOSE_RANGE_CLOEXEC`: walk the
     // descriptor list there (mobile spec 19.5; no pane spawns on a phone).
     #[cfg(target_os = "android")]

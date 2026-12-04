@@ -284,6 +284,38 @@ mod apple {
     /// Most process ids listed (far above any Mac's process limit).
     const MAX_PIDS: usize = 1 << 20;
 
+    /// `proc_pid_rusage(pid, RUSAGE_INFO_V2)` (`<libproc.h>`; `libc`
+    /// 0.2.191 `src/unix/bsd/apple/mod.rs` lines 1126 and 4251): the
+    /// process's physical footprint in bytes (`ri_phys_footprint`, the
+    /// figure Activity Monitor shows as memory). `Ok(None)` for no such
+    /// process. The macOS launcher of service plugins has no enforced data
+    /// limit (the kernel ignores `RLIMIT_DATA` for mapped memory), so the
+    /// service reads this to end a plugin over its memory limit.
+    pub(crate) fn phys_footprint(pid: u32) -> io::Result<Option<u64>> {
+        let Ok(pid) = c_int::try_from(pid) else {
+            return Ok(None);
+        };
+        if pid <= 0 {
+            return Ok(None);
+        }
+        let mut out = MaybeUninit::<libc::rusage_info_v2>::zeroed();
+        // SAFETY: `out` is owned by this frame and is a `rusage_info_v2`,
+        // the structure the flavour `RUSAGE_INFO_V2` writes (and nothing
+        // more); it holds only integers and byte arrays, so every bit
+        // pattern is valid.
+        let r =
+            unsafe { libc::proc_pid_rusage(pid, libc::RUSAGE_INFO_V2, out.as_mut_ptr().cast()) };
+        if r != 0 {
+            let e = io::Error::last_os_error();
+            return match e.raw_os_error() {
+                Some(libc::ESRCH) => Ok(None),
+                _ => Err(e),
+            };
+        }
+        // SAFETY: zero-initialised and written by the call that succeeded.
+        Ok(Some(unsafe { out.assume_init() }.ri_phys_footprint))
+    }
+
     /// `proc_listallpids` (mod.rs:5469): every process id.
     ///
     /// From memory (`<libproc.h>`): with a null buffer it answers how

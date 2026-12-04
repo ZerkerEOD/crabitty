@@ -46,6 +46,10 @@ pub mod process;
 // function every endpoint of the workspace asks.
 #[cfg(unix)]
 pub use sys::peer::{PeerCred, peer_cred};
+// Every inherited descriptor from a number up close-on-exec (the macOS
+// launcher of service plugins, before it executes the plugin).
+#[cfg(unix)]
+pub use sys::cloexec_from;
 
 /// Grid size plus pixel size, as `TIOCSWINSZ` and `ResizePseudoConsole`
 /// take it.
