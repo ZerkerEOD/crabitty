@@ -835,12 +835,73 @@ fn platform_spawn(plan: &LaunchPlan) -> Result<Spawned, ServiceError> {
     }
 }
 
+/// Reads of a plugin's footprint that may fail in a row before the
+/// plugin is stopped ([`MEMORY_CHECK`] apart: two seconds).
+pub const MEMORY_READ_FAILURES: u32 = 8;
+
+/// What the memory watch does after one read of the footprint.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum MemoryStep {
+    /// Read again later.
+    Go,
+    /// Read again later; this failure is the first of a run: log it once.
+    FirstFailure(String),
+    /// Stop the plugin with this failure.
+    Stop(String),
+    /// The process is gone: nothing more to watch.
+    Gone,
+}
+
+/// The memory watch's decision (pure, so it is tested on every system):
+/// `read` is one footprint read (`Ok(None)`: no such process), `failures`
+/// counts failed reads in a row and is updated here. Fails closed: a
+/// footprint that cannot be read [`MEMORY_READ_FAILURES`] times in a row
+/// stops the plugin, so no plugin runs without its limit unnoticed.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub(crate) fn memory_step(
+    read: Result<Option<u64>, String>,
+    limit: u64,
+    failures: &mut u32,
+) -> MemoryStep {
+    match read {
+        Ok(None) => MemoryStep::Gone,
+        Ok(Some(used)) => {
+            *failures = 0;
+            if used > limit {
+                MemoryStep::Stop(format!(
+                    "used {} MiB of memory, more than its limit of {} MiB",
+                    used >> 20,
+                    limit >> 20
+                ))
+            } else {
+                MemoryStep::Go
+            }
+        }
+        Err(e) => {
+            *failures += 1;
+            if *failures >= MEMORY_READ_FAILURES {
+                MemoryStep::Stop(format!(
+                    "its memory use could not be read for {} s, so its memory limit could not be kept ({e})",
+                    (MEMORY_CHECK * MEMORY_READ_FAILURES).as_secs()
+                ))
+            } else if *failures == 1 {
+                MemoryStep::FirstFailure(e)
+            } else {
+                MemoryStep::Go
+            }
+        }
+    }
+}
+
 /// macOS: stops a plugin whose memory footprint is over `limit` (the
-/// kernel enforces no data limit there). Reads it every [`MEMORY_CHECK`]
-/// until the plugin ends or is stopped.
+/// kernel enforces no data limit there), or whose footprint cannot be
+/// read for two seconds. Reads it every [`MEMORY_CHECK`] until the plugin
+/// ends or is stopped.
 #[cfg(target_os = "macos")]
 fn watch_memory(shared: &Arc<Shared>, limit: u64) {
     let pid = shared.child.lock().map_or(0, |c| c.id());
+    let mut failures = 0;
+    let mut logged = false;
     loop {
         {
             let Ok(st) = shared.state.lock() else { return };
@@ -854,17 +915,22 @@ fn watch_memory(shared: &Arc<Shared>, limit: u64) {
                 return;
             }
         }
-        match crabitty_pty::process::memory_footprint(pid) {
-            Ok(Some(used)) if used > limit => {
-                shared.fail(Failure::Service(format!(
-                    "used {} MiB of memory, more than its limit of {} MiB",
-                    used >> 20,
-                    limit >> 20
-                )));
+        let read = crabitty_pty::process::memory_footprint(pid).map_err(|e| e.to_string());
+        match memory_step(read, limit, &mut failures) {
+            MemoryStep::Go => {}
+            MemoryStep::FirstFailure(e) => {
+                if !logged {
+                    logged = true;
+                    shared.ctx.log.push(&format!(
+                        "supervisor: the plugin's memory use could not be read ({e}); trying again"
+                    ));
+                }
+            }
+            MemoryStep::Stop(why) => {
+                shared.fail(Failure::Service(why));
                 return;
             }
-            Ok(None) => return,
-            _ => {}
+            MemoryStep::Gone => return,
         }
     }
 }
@@ -1492,6 +1558,47 @@ mod tests {
             }
             .allows_untrusted()
         );
+    }
+
+    /// The memory watch fails closed: reads that keep failing stop the
+    /// plugin after [`MEMORY_READ_FAILURES`]; one good read resets the
+    /// count; the first failure of a run is logged once; over the limit
+    /// stops at once; a vanished process ends the watch.
+    #[test]
+    fn the_memory_watch_fails_closed() {
+        let limit = 256 << 20;
+        let mut n = 0;
+        assert_eq!(
+            memory_step(Ok(Some(1 << 20)), limit, &mut n),
+            MemoryStep::Go
+        );
+        assert!(matches!(
+            memory_step(Ok(Some(300 << 20)), limit, &mut n),
+            MemoryStep::Stop(m) if m.contains("300 MiB")
+        ));
+        assert_eq!(memory_step(Ok(None), limit, &mut n), MemoryStep::Gone);
+        let err = || Err::<Option<u64>, String>("refused".into());
+        assert_eq!(
+            memory_step(err(), limit, &mut n),
+            MemoryStep::FirstFailure("refused".into())
+        );
+        for _ in 2..MEMORY_READ_FAILURES {
+            assert_eq!(memory_step(err(), limit, &mut n), MemoryStep::Go);
+        }
+        // A good read in between starts the count again.
+        assert_eq!(memory_step(Ok(Some(1)), limit, &mut n), MemoryStep::Go);
+        assert_eq!(n, 0);
+        for i in 1..=MEMORY_READ_FAILURES {
+            let step = memory_step(err(), limit, &mut n);
+            if i < MEMORY_READ_FAILURES {
+                assert!(!matches!(step, MemoryStep::Stop(_)), "{i}");
+            } else {
+                assert!(
+                    matches!(&step, MemoryStep::Stop(m) if m.contains("could not be read for 2 s")),
+                    "{step:?}"
+                );
+            }
+        }
     }
 
     #[test]
