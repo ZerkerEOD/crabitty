@@ -49,6 +49,8 @@
 use crabitty_config::edit::{self, Edit, Table, Value};
 use crabitty_config::{ApplyScope, Config, SETTINGS, Sources};
 
+pub mod view;
+
 /// The input control for one key.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Widget {
