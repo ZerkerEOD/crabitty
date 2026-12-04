@@ -196,7 +196,16 @@ fn a_live_ticket_dials_the_broker_after_the_direct_budget() {
     let t = agent();
     let b = Identity::generate().unwrap();
     let mut d = entry(&b.public(), &["192.0.2.1:7443".into()]);
-    d.broker = Some((format!("http://{}", closed_port()), [7; 16]));
+    let broker = closed_port();
+    // What the system takes to refuse a connection to that port: at once
+    // on Linux; on Windows about two seconds, as it tries again after the
+    // refusal. The dial to the broker pays it once on top of the budget.
+    let refused = {
+        let at = Instant::now();
+        assert!(std::net::TcpStream::connect(&broker).is_err());
+        at.elapsed()
+    };
+    d.broker = Some((format!("http://{broker}"), [7; 16]));
     plant(&t, d);
     let live = ticket_for(&b, [7; 16], now_ms() + 3_600_000);
     store::put_ticket(&*t.keys, &b.key_id(), &live.to_bytes()).unwrap();
@@ -206,7 +215,12 @@ fn a_live_ticket_dials_the_broker_after_the_direct_budget() {
         .connect(&b.key_id(), RoutePref::Auto, None, soon())
         .unwrap_err();
     assert!(matches!(e, AgentError::Unreachable(_)), "{e:?}");
-    assert!(start.elapsed() < Duration::from_secs(4), "the 2 s budget");
+    let took = start.elapsed();
+    println!("OBSERVED: a refused connection took {refused:?}; the attempt took {took:?}");
+    assert!(
+        took < Duration::from_secs(4) + refused,
+        "the 2 s budget: {took:?} (a refusal takes {refused:?})"
+    );
 }
 
 // ------------------------------------------------------------- pairing
