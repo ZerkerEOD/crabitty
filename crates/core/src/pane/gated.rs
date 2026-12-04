@@ -1176,6 +1176,10 @@ mod tests {
     }
 
     /// The process exists, running or not yet reaped.
+    /// Whether a quiesced pane gives its terminal's descriptors (live
+    /// upgrade, Linux only; elsewhere a quiesce is a pause and no more).
+    const HANDS_OVER: bool = cfg!(target_os = "linux");
+
     fn exists(pid: u32) -> bool {
         child_state(pid).is_some()
     }
@@ -1240,7 +1244,11 @@ mod tests {
             );
             if at > 4 && at < expect.len() {
                 mid_flood += 1;
-                assert!(quiet.fds.is_some(), "a running program has descriptors");
+                assert_eq!(
+                    quiet.fds.is_some(),
+                    HANDS_OVER,
+                    "a running program has descriptors where panes are handed over"
+                );
             }
             drop(quiet);
             pane.handover_resume().expect("resume");
@@ -1299,7 +1307,7 @@ mod tests {
         let pane = home.spawn("sleep 30");
         let pid = pane.process_id().expect("pid");
         let quiet = pane.handover_quiesce().expect("quiesce");
-        assert!(quiet.fds.is_some());
+        assert_eq!(quiet.fds.is_some(), HANDS_OVER);
         assert!(quiet.exit.is_none());
         drop(quiet);
         pane.terminate();
@@ -1398,6 +1406,9 @@ mod tests {
         pane.terminate();
     }
 
+    // Release gives the terminal to the next owner: live upgrade, Linux's
+    // alone.
+    #[cfg(target_os = "linux")]
     #[test]
     fn a_released_pane_never_signals_its_program_and_still_reaps_it() {
         let home = Home::new();
