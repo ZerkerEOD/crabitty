@@ -220,6 +220,57 @@ fn a_held_record_keeps_the_chain_order_and_is_written_after_two_seconds() {
     rig.verifies();
 }
 
+/// A command of pane `pane` that wrote a line and ended.
+fn ran_on(capture: u64, pane: u64) -> Vec<CaptureEvent> {
+    vec![
+        begin(capture, pane, "make"),
+        CaptureEvent::Data(OutputData {
+            capture,
+            pane,
+            ms: 1,
+            bytes: b"x\n".to_vec(),
+        }),
+        CaptureEvent::End(CommandEnd {
+            capture,
+            pane,
+            state: EndState::Finished,
+            exit: Some(0),
+            finished: T0 + 2000,
+            total_bytes: 2,
+            typed_by: vec![],
+        }),
+    ]
+}
+
+#[test]
+fn every_write_of_a_held_record_names_its_pane() {
+    // So an open history tab asks that pane again: at the pane's next
+    // command, two seconds on, the pane's close, the limit of records held,
+    // and the end.
+    use std::collections::BTreeSet;
+    let rig = Rig::new();
+    let mut r = rig.recorder(Settings::default(), None);
+    r.on_capture(&ran_on(1, 1));
+    assert!(r.take_released().is_empty(), "held");
+    r.on_capture(&[begin(2, 1, "next")]);
+    assert_eq!(r.take_released(), BTreeSet::from([1]));
+    r.on_capture(&ran_on(3, 2));
+    rig.clock.advance(recorder::HOLD_MS);
+    r.tick().unwrap();
+    assert_eq!(r.take_released(), BTreeSet::from([2]));
+    r.on_capture(&ran_on(4, 3));
+    r.on_events(&[crabitty_plugin_audit_log::wit::Event::PaneClosed(3)]);
+    assert_eq!(r.take_released(), BTreeSet::from([3]));
+    // The limit: the oldest of more than it is written.
+    for p in 10..10 + recorder::MAX_HELD as u64 + 1 {
+        r.on_capture(&ran_on(p, p));
+    }
+    assert_eq!(r.take_released(), BTreeSet::from([10]));
+    r.end("x", true).unwrap();
+    assert_eq!(r.take_released().len(), recorder::MAX_HELD);
+    rig.verifies();
+}
+
 #[test]
 fn a_resize_does_not_cut_a_secret_in_two() {
     // The line held goes on across the resize and is stored after it.

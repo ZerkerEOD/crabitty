@@ -878,6 +878,11 @@ pub struct Service {
     out_reader: std::sync::Arc<crate::outread::OutReader>,
     /// The history tab's state.
     history: crate::history::History,
+    /// When the background session service will have written the record
+    /// of a session pane's command that just ended (its output waits for
+    /// the next command line, at most [`recorder::HOLD_MS`]): the open
+    /// history tab asks the service again then.
+    service_refresh_at: Option<Instant>,
     /// The window's side of the `record` channel: session panes the
     /// service's instance records at this window's request.
     asker: crate::winrec::Asker,
@@ -978,6 +983,7 @@ impl Service {
             audit: None,
             out_reader: std::sync::Arc::new(crate::outread::OutReader::new(data.clone())),
             history: crate::history::History::default(),
+            service_refresh_at: None,
             asker: crate::winrec::Asker::default(),
             rec_server: crate::winrec::Server::default(),
         }
@@ -1649,6 +1655,7 @@ impl Service {
         if let Some(rec) = &mut self.rec {
             let _ = rec.end(&self.api, true);
         }
+        self.held_written(host);
         self.save_anchor(host);
         self.rec = None;
         self.lock = None;
@@ -1661,6 +1668,7 @@ impl Service {
         if let Some(rec) = &mut self.rec {
             let _ = rec.end(&self.api, false);
         }
+        self.held_written(host);
         self.save_anchor(host);
         self.rec = None;
         self.lock = None;
@@ -2630,6 +2638,31 @@ impl Service {
         }
     }
 
+    /// The panes whose held records the recorder wrote since last asked
+    /// (at a next command, two seconds on, the pane's close, the limit of
+    /// held records, the end): an open history tab asks them again, so a
+    /// command that ended no longer reads as running.
+    fn held_written<H: Host>(&mut self, host: &mut H) {
+        let panes = self
+            .rec
+            .as_mut()
+            .map(Recorder::take_released)
+            .unwrap_or_default();
+        self.history_grew(host, &panes);
+    }
+
+    /// The background session service's log grew (or will have, once its
+    /// held record is written): an open history tab asks it again.
+    fn service_grew<H: Host>(&mut self, host: &mut H) {
+        if !self.history.open {
+            return;
+        }
+        if let Some(a) = &mut self.audit {
+            a.api().forget(crate::remote::SERVICE);
+        }
+        Self::invalidate(host, None);
+    }
+
     /// Opens the history tab at `start` (the focused window); where tabs
     /// cannot be shown, the record list instead.
     fn open_history<H: Host>(
@@ -2964,6 +2997,8 @@ impl Service {
         }
         let mut keep = Vec::with_capacity(batch.len());
         let mut grew = std::collections::BTreeSet::new();
+        let mut service_began = false;
+        let mut service_ended = false;
         for e in batch {
             let pane = recorder::capture_pane(&e);
             let session = if matches!(e, crabitty_plugin_rpc::capture::CaptureEvent::Begin(_)) {
@@ -2971,7 +3006,16 @@ impl Service {
             } else {
                 self.session_pane(host, pane)
             };
-            if !session {
+            if session {
+                // The service logs it: a command that starts there has
+                // its previous one written at once; one that ends is
+                // written within the hold.
+                match e {
+                    crabitty_plugin_rpc::capture::CaptureEvent::Begin(_) => service_began = true,
+                    crabitty_plugin_rpc::capture::CaptureEvent::End(_) => service_ended = true,
+                    _ => {}
+                }
+            } else {
                 if matches!(
                     e,
                     crabitty_plugin_rpc::capture::CaptureEvent::Begin(_)
@@ -2980,6 +3024,23 @@ impl Service {
                     grew.insert(pane);
                 }
                 keep.push(e);
+            }
+        }
+        if service_began {
+            self.service_grew(host);
+        }
+        if service_ended && self.history.open {
+            let wait = Duration::from_millis(recorder::HOLD_MS + 500);
+            self.service_refresh_at = Some(Instant::now() + wait);
+            let ms = u32::try_from(wait.as_millis()).unwrap_or(u32::MAX);
+            if let Err(e) =
+                call_result::<u64, H>(host, "timers.start", &wit::timer_start(ms, false))
+            {
+                Self::log_line(
+                    host,
+                    2,
+                    &format!("no timer for the service's history ({e})"),
+                );
             }
         }
         if let Some(rec) = &mut self.rec {
@@ -2998,6 +3059,7 @@ impl Service {
                     Self::log_line(host, 2, &format!("no timer for a held record ({e})"));
                 }
             }
+            grew.extend(rec.take_released());
         }
         self.history_grew(host, &grew);
     }
@@ -3085,7 +3147,7 @@ impl Service {
                     } else {
                         batch
                     };
-                    let grew: std::collections::BTreeSet<u64> = batch
+                    let mut grew: std::collections::BTreeSet<u64> = batch
                         .iter()
                         .filter_map(|e| match e {
                             Event::CommandFinished(c) => Some(c.pane),
@@ -3119,6 +3181,9 @@ impl Service {
                     }
                     self.sync_recording(host);
                     self.rec_server.sync(host, &RecOf(&mut self.rec));
+                    if let Some(rec) = &mut self.rec {
+                        grew.extend(rec.take_released());
+                    }
                     self.history_grew(host, &grew);
                     nothing()
                 }
@@ -3194,6 +3259,14 @@ impl Service {
                 let failed = self.rec.as_ref().is_some_and(|r| r.output_status().failed);
                 if let Some(rec) = &mut self.rec {
                     let _ = rec.tick();
+                }
+                self.held_written(host);
+                if self
+                    .service_refresh_at
+                    .is_some_and(|at| Instant::now() >= at)
+                {
+                    self.service_refresh_at = None;
+                    self.service_grew(host);
                 }
                 self.retry_signing(host);
                 self.retry_output_key(host);

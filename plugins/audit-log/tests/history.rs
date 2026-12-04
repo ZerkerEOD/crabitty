@@ -36,6 +36,8 @@ struct Win {
     inner: FakeHost,
     /// `channels3.open-host` gives this channel to hosts.
     chan: u64,
+    /// Panes of a session window (`sessions.pane-info2` names a session).
+    session_panes: Vec<u64>,
 }
 
 impl Host for Win {
@@ -70,6 +72,14 @@ impl Host for Win {
                     }
                 })
             }
+            "sessions.pane-info2" => {
+                let (pane,) = <(u64,)>::from_bytes(args).map_err(|e| e.to_string())?;
+                let d = crabitty_plugin_rpc::remote::PaneDetails {
+                    session: self.session_panes.contains(&pane).then_some(1),
+                    ..Default::default()
+                };
+                Ok(Ok::<_, WitError>(d).to_bytes())
+            }
             _ => self.inner.call(name, args),
         }
     }
@@ -79,6 +89,7 @@ fn win() -> Win {
     Win {
         inner: FakeHost::default(),
         chan: 100,
+        session_panes: Vec::new(),
     }
 }
 
@@ -1050,5 +1061,103 @@ fn nothing_shown_is_unredacted() {
             .hits
             .is_empty()
     );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A batch of capture events as the host sends it, with no stand-in for
+/// time passing (records a command's end holds stay held).
+fn send_now(svc: &mut Service, h: &mut Win, batch: Vec<CaptureEvent>) {
+    let r = svc.handle(h, cap::ON_CAPTURE_EVENTS, &(batch,).to_bytes());
+    assert!(matches!(r, Response::Returned(_)), "{r:?}");
+}
+
+/// The delays of the one-shot timers the plugin started.
+fn one_shot_timers(h: &Win) -> Vec<u32> {
+    h.inner
+        .calls
+        .iter()
+        .filter(|(n, _)| n == "timers.start")
+        .filter_map(|(_, a)| <(u32, bool)>::from_bytes(a).ok())
+        .filter(|(_, repeat)| !repeat)
+        .map(|(d, _)| d)
+        .collect()
+}
+
+#[test]
+fn a_held_record_written_later_has_the_open_tab_ask_again() {
+    // A command's record waits at its end for the pane's next command
+    // line; when it is written later (here as by the timer), the open
+    // tab asks that pane again, so the command no longer reads as
+    // running.
+    let dir = temp_dir("hist-held");
+    let mut h = win();
+    let mut svc = service(&dir, &mut h);
+    command(&mut svc, &mut h, 1, 2, "first", b"", T);
+    let _ = timeline(&mut svc, &mut h, &pane(2), None, Direction::Older).unwrap();
+    send_now(
+        &mut svc,
+        &mut h,
+        vec![
+            begin(2, 2, 2, "second", None, T + 10),
+            data(2, 2, b"out\n"),
+            end(2, 2, 0, T + 20, 4),
+        ],
+    );
+    assert!(svc.recorder().unwrap().holding());
+    assert!(
+        one_shot_timers(&h).contains(&2100),
+        "{:?}",
+        one_shot_timers(&h)
+    );
+    let n = invalidated(&h).len();
+    svc.recorder_mut().unwrap().write_held();
+    let r = svc.handle(&mut h, "guest.on-timer", &[]);
+    assert!(matches!(r, Response::Returned(_)), "{r:?}");
+    assert!(
+        invalidated(&h)[n..].contains(&Some(pane(2))),
+        "{:?}",
+        invalidated(&h)
+    );
+    // The timeline asked again shows the command ended, with its output.
+    let p = timeline(&mut svc, &mut h, &pane(2), None, Direction::Older).unwrap();
+    assert_eq!(p.blocks.last().unwrap().command, "second");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_session_panes_command_has_the_service_asked_again() {
+    // Pane 9 belongs to a session: the background session service logs
+    // it. When its next command starts there, the service has written
+    // the previous one: the open tab asks the service again at once. When
+    // a command ends, the service writes it within its hold: the tab asks
+    // again once that time has passed, not before.
+    let dir = temp_dir("hist-service-grew");
+    let mut h = win();
+    h.session_panes = vec![9];
+    let mut svc = service(&dir, &mut h);
+    command(&mut svc, &mut h, 1, 2, "first", b"", T);
+    let _ = timeline(&mut svc, &mut h, &pane(2), None, Direction::Older).unwrap();
+    let n = invalidated(&h).len();
+    send_now(
+        &mut svc,
+        &mut h,
+        vec![begin(5, 9, 1, "remote", None, T + 10)],
+    );
+    assert!(
+        invalidated(&h)[n..].contains(&None),
+        "{:?}",
+        invalidated(&h)
+    );
+    let t = one_shot_timers(&h).len();
+    send_now(&mut svc, &mut h, vec![end(5, 9, 0, T + 20, 0)]);
+    let timers = one_shot_timers(&h);
+    assert_eq!(timers.len(), t + 1, "{timers:?}");
+    assert_eq!(timers.last(), Some(&2500));
+    // A timer that fires before then (the regular tick) asks nothing yet.
+    let n = invalidated(&h).len();
+    let _ = svc.handle(&mut h, "guest.on-timer", &[]);
+    assert_eq!(invalidated(&h).len(), n);
+    // The window's own recorder holds nothing of pane 9.
+    assert!(!svc.recorder().unwrap().holding());
     let _ = std::fs::remove_dir_all(&dir);
 }

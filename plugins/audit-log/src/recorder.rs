@@ -401,6 +401,8 @@ pub struct Recorder {
     /// Commands started and not ended (capture events), by capture id.
     running: BTreeMap<u64, Running>,
     held: Vec<Held>,
+    /// Panes whose held records were written since [`Self::take_released`].
+    released: std::collections::BTreeSet<u64>,
     /// Stored output, when attached.
     output: Option<Output>,
     /// Counters.
@@ -463,6 +465,7 @@ impl Recorder {
             cmds: BTreeMap::new(),
             running: BTreeMap::new(),
             held: Vec::new(),
+            released: std::collections::BTreeSet::new(),
             output: None,
             stats: Stats::default(),
         };
@@ -821,6 +824,7 @@ impl Recorder {
             .partition(|h| pane.is_none_or(|p| h.run.begin.pane == p));
         self.held = stay;
         for h in go {
+            self.released.insert(h.run.begin.pane);
             self.write_end_with(h.run, h.end, h.total, h.matched, Some(&known));
         }
     }
@@ -834,8 +838,15 @@ impl Recorder {
             .is_some_and(|h| now.saturating_sub(h.at) >= HOLD_MS)
         {
             let h = self.held.remove(0);
+            self.released.insert(h.run.begin.pane);
             self.write_end_with(h.run, h.end, h.total, h.matched, None);
         }
+    }
+
+    /// The panes whose held records were written since the last call (an
+    /// open history tab asks them again: the command no longer runs).
+    pub fn take_released(&mut self) -> std::collections::BTreeSet<u64> {
+        std::mem::take(&mut self.released)
     }
 
     /// Writes every record held now, without waiting for a next command
@@ -1060,6 +1071,7 @@ impl Recorder {
                         // Held for the pane's next command line.
                         if self.held.len() >= MAX_HELD {
                             let h = self.held.remove(0);
+                            self.released.insert(h.run.begin.pane);
                             self.write_end_with(h.run, h.end, h.total, h.matched, None);
                         }
                         let at = self.clock.now_ms();
