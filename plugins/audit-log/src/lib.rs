@@ -27,6 +27,8 @@
 //! - [`query`]: search, timelines, details with proof, output pages.
 //! - [`reader`]: the thread that answers questions off the main loop.
 //! - [`proto`]: the `audit` protocol and serving it.
+//! - [`records`]: the record list over the `audit` channel (the server's
+//!   pages, the window's merge).
 //! - [`remote`]: reading this log, the session service's and hosts'.
 //! - [`outread`]: stored output read for the questions.
 //! - [`history`]: the history tab (the view's questions, the query words).
@@ -56,6 +58,7 @@ pub mod query;
 pub mod reader;
 pub mod record;
 pub mod recorder;
+pub mod records;
 pub mod redact;
 pub mod redact_stream;
 pub mod remote;

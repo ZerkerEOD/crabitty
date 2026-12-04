@@ -81,6 +81,8 @@ pub enum QueryError {
     Busy,
     /// Stored output could not be given.
     Output(OutErr),
+    /// The state of a record list's page is no longer kept.
+    PageGone,
 }
 
 impl QueryError {
@@ -94,6 +96,7 @@ impl QueryError {
             Self::Cancelled => "A newer question replaced this one.".into(),
             Self::Busy => "Too many questions are waiting; ask again in a moment.".into(),
             Self::Output(e) => e.sentence(),
+            Self::PageGone => crate::records::PAGE_GONE.into(),
         }
     }
 }
@@ -934,6 +937,8 @@ pub struct Engine {
     data: PathBuf,
     chains: BTreeMap<String, ChainIndex>,
     out: Arc<dyn OutputSource>,
+    /// Pages of the record list for readers over the channel.
+    lister: crate::records::Lister,
 }
 
 impl std::fmt::Debug for Engine {
@@ -951,7 +956,28 @@ impl Engine {
             data: data.into(),
             chains: BTreeMap::new(),
             out,
+            lister: crate::records::Lister::default(),
         }
+    }
+
+    /// Writes the record list's times in `local` (tests).
+    pub fn with_local_time(mut self, local: crate::clock::LocalTime) -> Self {
+        self.lister = crate::records::Lister::with_local_time(local);
+        self
+    }
+
+    /// A page of the record list as this log's own list shows it
+    /// ([`crate::records::Lister::page`]).
+    pub fn records(
+        &mut self,
+        filter: &crate::service::Filter,
+        cursor: Option<&str>,
+        limit: usize,
+        bytes: usize,
+        ctx: &crate::records::ListCtx,
+    ) -> Result<crate::records::RecordsPage, QueryError> {
+        self.lister
+            .page(&self.data, filter, cursor, limit, bytes, ctx)
     }
 
     /// The data folder.

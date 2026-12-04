@@ -377,6 +377,30 @@ fn the_window_reads_the_service_log_over_the_channel() {
         }
         let _ = deliver(&mut svc, &mut b, Duration::from_millis(100));
     };
+    // The record list's request: the service's list rows, the command
+    // among them, named by its position in the service's log.
+    let until = Instant::now() + SLOW;
+    let list = loop {
+        assert!(Instant::now() < until, "no records answer");
+        match svc.query_api().records(
+            &mut b,
+            "service",
+            &crabitty_plugin_audit_log::service::Filter::default(),
+            None,
+            500,
+        ) {
+            Got::Ready(r) => break r.expect("a page of the record list"),
+            Got::Loading => {
+                let _ = deliver(&mut svc, &mut b, Duration::from_millis(100));
+            }
+        }
+    };
+    assert!(
+        list.rows
+            .iter()
+            .any(|r| r.row.title == "e2e-history-marker" && r.row.id.starts_with("local|log2@")),
+        "{list:?}"
+    );
     let block = page
         .blocks
         .iter()

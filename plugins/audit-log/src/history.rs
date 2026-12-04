@@ -380,7 +380,7 @@ fn alias_of(log: &str) -> Option<&str> {
 }
 
 /// The badge of a log.
-fn log_badge(log: &str) -> String {
+pub(crate) fn log_badge(log: &str) -> String {
     match log {
         remote::LOCAL => "this computer".to_owned(),
         remote::SERVICE => "session service".to_owned(),

@@ -21,6 +21,7 @@ use crate::query::{
 };
 use crate::reader::{Answer, Ask, Ticket};
 use crate::record::{Body, body2};
+use crate::records::{self, RecordsPage};
 
 /// First byte of every message.
 pub const MAGIC: u8 = 0x41;
@@ -78,6 +79,8 @@ pub mod op {
     pub const VERIFY: u8 = 7;
     /// `Cancel { id }`.
     pub const CANCEL: u8 = 8;
+    /// `Records`: a page of the record list.
+    pub const RECORDS: u8 = 9;
     /// An answer has the request's op with this bit.
     pub const ANSWER: u8 = 0x80;
     /// An error answer.
@@ -188,6 +191,15 @@ pub enum Request {
     Verify,
     /// Cancel a request.
     Cancel(u32),
+    /// A page of the record list.
+    Records {
+        /// The list's filter.
+        filter: crate::service::Filter,
+        /// Cursor.
+        cursor: Option<String>,
+        /// Most rows.
+        limit: u32,
+    },
 }
 
 impl Request {
@@ -201,6 +213,7 @@ impl Request {
             Self::Panes { .. } => op::PANES,
             Self::Verify => op::VERIFY,
             Self::Cancel(_) => op::CANCEL,
+            Self::Records { .. } => op::RECORDS,
         }
     }
 }
@@ -247,6 +260,8 @@ pub enum Reply {
     Verify(VerifySummary),
     /// To `Cancel`.
     Cancelled,
+    /// To `Records`.
+    Records(RecordsPage),
     /// An error.
     Error(Code, String),
 }
@@ -262,6 +277,7 @@ impl Reply {
             Self::Panes(_) => op::PANES | op::ANSWER,
             Self::Verify(_) => op::VERIFY | op::ANSWER,
             Self::Cancelled => op::CANCEL | op::ANSWER,
+            Self::Records(_) => op::RECORDS | op::ANSWER,
             Self::Error(..) => op::ERROR,
         }
     }
@@ -933,6 +949,15 @@ pub fn encode_request(id: u32, req: &Request) -> Vec<u8> {
         }
         Request::Verify => {}
         Request::Cancel(id) => id.encode(&mut w),
+        Request::Records {
+            filter,
+            cursor,
+            limit,
+        } => {
+            records::encode_filter(filter, &mut w);
+            cursor.encode(&mut w);
+            limit.encode(&mut w);
+        }
     }
     w
 }
@@ -1012,6 +1037,11 @@ pub fn decode_request(b: &[u8]) -> Result<(u32, Request), RequestError> {
             },
             op::VERIFY => Request::Verify,
             op::CANCEL => Request::Cancel(r.u32()?),
+            op::RECORDS => Request::Records {
+                filter: records::decode_filter(&mut r)?,
+                cursor: os_max(&mut r, query::MAX_CURSOR)?,
+                limit: r.u32()?,
+            },
             _ => return Ok(None),
         }))
     })();
@@ -1035,6 +1065,7 @@ pub fn encode_reply(id: u32, reply: &Reply) -> Vec<u8> {
         Reply::Panes(p) => p.encode(&mut w),
         Reply::Verify(v) => v.encode(&mut w),
         Reply::Cancelled => {}
+        Reply::Records(p) => p.encode(&mut w),
         Reply::Error(c, s) => {
             w.byte(*c as u8);
             w.string(&crate::record::clip(s, MAX_SENTENCE));
@@ -1065,6 +1096,7 @@ pub fn decode_reply(b: &[u8]) -> Result<(u32, Reply), ValueError> {
         o if o == op::PANES | op::ANSWER => Reply::Panes(PanesPage::decode(&mut r)?),
         o if o == op::VERIFY | op::ANSWER => Reply::Verify(VerifySummary::decode(&mut r)?),
         o if o == op::CANCEL | op::ANSWER => Reply::Cancelled,
+        o if o == op::RECORDS | op::ANSWER => Reply::Records(RecordsPage::decode(&mut r)?),
         op::ERROR => {
             let c = Code::from_u8(r.byte()?).ok_or(bad("unknown error code"))?;
             Reply::Error(c, s_max(&mut r, MAX_SENTENCE)?)
@@ -1097,6 +1129,9 @@ pub struct ServeInfo {
     pub anchor: Option<(u64, String)>,
     /// The chains of the data folder.
     pub chains: Vec<String>,
+    /// The chain it writes and its `session start` sequence number (its
+    /// run is the one running).
+    pub running: Option<(String, u64)>,
 }
 
 /// What the server needs done (the service does it with host calls, the
@@ -1380,10 +1415,13 @@ impl Server {
                             chains: i.chains.into_iter().take(MAX_HELLO_CHAINS).collect(),
                             public_key: i.public_key,
                             anchor: i.anchor,
-                            can: ["search", "timeline", "details", "output", "panes", "verify"]
-                                .iter()
-                                .map(|s| (*s).to_owned())
-                                .collect(),
+                            can: [
+                                "search", "timeline", "details", "output", "panes", "verify",
+                                "records",
+                            ]
+                            .iter()
+                            .map(|s| (*s).to_owned())
+                            .collect(),
                         };
                         self.reply(chan, Some(id), &Reply::Hello(h));
                         return;
@@ -1419,6 +1457,20 @@ impl Server {
                     },
                     Request::Panes { from, to } => Ask::Panes { from, to },
                     Request::Verify => Ask::Verify,
+                    Request::Records {
+                        filter,
+                        cursor,
+                        limit,
+                    } => Ask::Records {
+                        filter,
+                        cursor,
+                        limit: (limit as usize).clamp(1, records::MAX_ROWS),
+                        bytes: ROWS_BUDGET,
+                        ctx: records::ListCtx {
+                            running: io.info().running,
+                            now: crate::clock::Clock::now_ms(&crate::clock::SystemClock::default()),
+                        },
+                    },
                     Request::Cancel(_) => return,
                 };
                 self.next += 1;
@@ -1491,6 +1543,7 @@ impl Server {
                 Reply::Panes(PanesPage { panes: p, cut })
             }
             Answer::Verify(v) => Reply::Verify(v),
+            Answer::Records(p) => Reply::Records(p),
             Answer::Failed(e) => error_of(&e),
         };
         self.reply(j.chan, Some(j.id), &r);
@@ -1536,7 +1589,7 @@ impl Server {
 /// The error answer of a failed question.
 pub fn error_of(e: &QueryError) -> Reply {
     let code = match e {
-        QueryError::NoSuchRow | QueryError::Removed => Code::Gone,
+        QueryError::NoSuchRow | QueryError::Removed | QueryError::PageGone => Code::Gone,
         QueryError::Cancelled => Code::Cancelled,
         QueryError::Busy => Code::Busy,
         QueryError::Invalid(_) => Code::Malformed,

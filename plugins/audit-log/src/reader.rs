@@ -75,6 +75,19 @@ pub enum Ask {
     },
     /// [`Engine::verify`].
     Verify,
+    /// [`Engine::records`].
+    Records {
+        /// The list's filter.
+        filter: crate::service::Filter,
+        /// Where to go on.
+        cursor: Option<String>,
+        /// Most rows.
+        limit: usize,
+        /// Most bytes of rows as the protocol encodes them.
+        bytes: usize,
+        /// The serving instance's running run; now.
+        ctx: crate::records::ListCtx,
+    },
 }
 
 /// An answer.
@@ -92,6 +105,8 @@ pub enum Answer {
     Panes(Vec<PaneSummary>),
     /// To verify.
     Verify(VerifySummary),
+    /// To records.
+    Records(crate::records::RecordsPage),
     /// No answer.
     Failed(QueryError),
 }
@@ -156,6 +171,15 @@ pub(crate) fn run(e: &mut Engine, a: Ask) -> Answer {
         Ask::Output { row, from, max } => e.output(&row, from, max).map(Answer::Output),
         Ask::Panes { from, to } => e.panes(from, to).map(Answer::Panes),
         Ask::Verify => e.verify().map(Answer::Verify),
+        Ask::Records {
+            filter,
+            cursor,
+            limit,
+            bytes,
+            ctx,
+        } => e
+            .records(&filter, cursor.as_deref(), limit, bytes, &ctx)
+            .map(Answer::Records),
     };
     r.unwrap_or_else(Answer::Failed)
 }

@@ -205,6 +205,8 @@ pub struct Cursor(Vec<PartCursor>);
 pub struct Page {
     /// Rows, newest first.
     pub rows: Vec<ListRow>,
+    /// The time each row sorts by (ms), one per row.
+    pub times: Vec<u64>,
     /// Where the next (older) page starts; `None` when there is none.
     pub next: Option<Cursor>,
 }
@@ -781,6 +783,7 @@ pub fn page(
         }
     }
     let mut rows = Vec::new();
+    let mut times = Vec::new();
     loop {
         let mut best: Option<(usize, u64)> = None;
         for (i, sc) in scanners.iter_mut().enumerate() {
@@ -791,13 +794,18 @@ pub fn page(
             }
         }
         let Some((i, _)) = best else {
-            return Ok(Page { rows, next: None });
+            return Ok(Page {
+                rows,
+                times,
+                next: None,
+            });
         };
         if rows.len() == limit {
             break;
         }
-        if let Some((_, row)) = scanners[i].state.out.pop_front() {
+        if let Some((t, row)) = scanners[i].state.out.pop_front() {
             rows.push(row);
+            times.push(t);
         }
     }
     let next = Cursor(
@@ -809,8 +817,41 @@ pub fn page(
     );
     Ok(Page {
         rows,
+        times,
         next: Some(next),
     })
+}
+
+/// Where the forks' foreign branches of the sealed version 1 log in the
+/// data folder `data` are (bounded like the link at the first start: a log
+/// too large to read gives none).
+pub fn foreign_of_v1(data: &std::path::Path) -> Vec<(Place, Place)> {
+    use crate::store::DirStore;
+    let dir = data.join(crate::folder::V1_CHAIN);
+    DirStore::open_existing(&dir)
+        .ok()
+        .and_then(|st| {
+            let segs = segments(&st).ok()?;
+            let mut total = 0u64;
+            let mut all = Vec::new();
+            for s in segs {
+                let d = st.read(&s.file()).ok()?;
+                total += d.len() as u64;
+                if total > crate::folder::MAX_BRIDGE_BYTES {
+                    return None;
+                }
+                all.push((s.file(), d));
+            }
+            Some(
+                crate::verify::verify_segments(
+                    &all,
+                    crate::verify::Mode::Directory,
+                    &crate::verify::Options::default(),
+                )
+                .foreign(),
+            )
+        })
+        .unwrap_or_default()
 }
 
 fn saved_pos(from: Option<&Cursor>, chain: &str, part: Part) -> Option<Pos> {
