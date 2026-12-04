@@ -31,8 +31,8 @@ use crabitty_session_proto::msg::SessionInfo;
 use crate::launch::LaunchOptions;
 use crate::session_layout::{IdentityIds, SessionLayout};
 use crate::window_registry::{
-    Desktop, Document, MAX_PIXELS, MAX_WINDOWS, PaneRecord, Recorder, WindowKind, WindowRecord,
-    WindowState, WorkspaceRecord, name_ok, place_name_ok,
+    Desktop, Document, MAX_PIXELS, MAX_WINDOWS, PaneRecord, Recorder, SessionStamp, WindowKind,
+    WindowRecord, WindowState, WorkspaceRecord, name_ok, place_name_ok,
 };
 
 /// Panes one restore starts, over all its windows.
@@ -473,6 +473,7 @@ fn usable(w: &WindowRecord) -> bool {
             name,
             layout,
             panes,
+            ..
         } => name_ok(session) && name_ok(name) && holds_together(layout, panes),
         WindowKind::Session { name, .. } => name_ok(name),
         WindowKind::Remote { .. } | WindowKind::Tmux { .. } => false,
@@ -793,6 +794,29 @@ pub fn session_fate(name: &str, sessions: &[SessionInfo], resurrect: Resurrect) 
     }
 }
 
+/// The id of the session a window that was a session only because new
+/// windows were kept running had as its own (its record's `session` and
+/// `stamp`), when the local daemon's list holds it under that name with
+/// that id and that time of making, living, or saved and brought back on
+/// an attach (`resurrect`, as [`session_fate`] says). `None` for every
+/// other case, a record without its stamp among them: the window is then
+/// built again from its record, never attached to a session that may be
+/// someone else's.
+#[must_use]
+pub fn own_session(
+    name: &str,
+    stamp: Option<&SessionStamp>,
+    sessions: &[SessionInfo],
+    resurrect: Resurrect,
+) -> Option<u64> {
+    let stamp = stamp?;
+    let s = sessions
+        .iter()
+        .find(|s| s.name == name && !s.tmux && stamp.names(s))?;
+    let fate = session_fate(name, std::slice::from_ref(s), resurrect);
+    (fate == SessionFate::Attach).then_some(stamp.id)
+}
+
 // ---------------------------------------------------------- the summary
 
 /// What a restore did, for the one message at its end.
@@ -943,7 +967,8 @@ pub enum Step {
     Plain(Box<WindowRecord>),
     /// Attach a window to this session of the local daemon, then report.
     Session {
-        /// The session.
+        /// The session: its name, or `$ID` for a window's own session
+        /// ([`Step::own_session`]), which is reached by its id alone.
         name: String,
         /// Without the right to type.
         read_only: bool,
@@ -963,7 +988,8 @@ pub enum Step {
 impl Step {
     /// The session of this step is the window's own: the window was a
     /// session only because new windows were kept running
-    /// ([`WindowKind::DefaultSession`]), and that session lives. Its window
+    /// ([`WindowKind::DefaultSession`]), and that session lives under the
+    /// record's name, id and time of making ([`own_session`]). Its window
     /// is opened with [`Birth::RestoreOwn`](crate::instance::Birth::RestoreOwn)
     /// and `TerminalWindow::open_restored_session`, so that it stays the
     /// window's own and falls back to the plain window of its record when
@@ -1030,24 +1056,27 @@ impl Run {
             // A window that was a session only because new windows are
             // kept running: its session again while it lives, else the
             // window built again from its record, as a plain window's is.
-            if let WindowKind::DefaultSession { session, .. } = &w.kind {
-                let attach = match &self.sessions {
+            // Attached by its id, and only when name, id and time of
+            // making all match: closing a window of its own idle ends the
+            // session, so a session that only took the name (after a
+            // restart of the service, or another window's) is never one.
+            if let WindowKind::DefaultSession { session, stamp, .. } = &w.kind {
+                let own = match &self.sessions {
                     None => return Step::ListSessions,
-                    Some(Ok(list)) => {
-                        session_fate(session, list, self.resurrect) == SessionFate::Attach
-                    }
-                    Some(Err(_)) => false,
+                    Some(Ok(list)) => own_session(session, stamp.as_ref(), list, self.resurrect),
+                    Some(Err(_)) => None,
                 };
-                let name = session.clone();
                 self.open = true;
                 return match self.queue.pop_front() {
-                    Some(record) if attach => Step::Session {
-                        name,
-                        read_only: false,
-                        independent: false,
-                        record: Box::new(record),
+                    Some(record) => match own {
+                        Some(id) => Step::Session {
+                            name: format!("${id}"),
+                            read_only: false,
+                            independent: false,
+                            record: Box::new(record),
+                        },
+                        None => Step::Plain(Box::new(record)),
                     },
-                    Some(record) => Step::Plain(Box::new(record)),
                     None => Step::Done,
                 };
             }

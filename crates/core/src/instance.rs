@@ -2284,6 +2284,17 @@ fn persistent_profile(config: &Config, profile: Option<&str>) -> bool {
         .is_some_and(|p| p.persistent)
 }
 
+/// The stem of the name a new window's session gets with no profile named
+/// (`default_profile`, else `session`): the session is called `stem-1`,
+/// else the next free number. A tab that leaves its session for a window
+/// of its own is named the same way.
+#[must_use]
+pub fn session_stem(config: &Config) -> String {
+    let mut stem = stem_session(config, None).session.unwrap_or_default();
+    stem.pop();
+    stem
+}
+
 /// A new session of the local daemon, named after `profile` (else
 /// `default_profile`, else `session`) and a counter: the trailing `-`
 /// asks the connector for the first free name (spec 10.2).

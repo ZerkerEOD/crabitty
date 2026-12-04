@@ -28,7 +28,8 @@ use crate::session::{
 };
 use crate::session_layout::{Effect, IntentCtx, SessionLayout};
 use crate::window_registry::{
-    Document, InstanceId, PaneRecord, SnapshotKind, WindowKind, WindowRecord, decode, encode,
+    Document, InstanceId, PaneRecord, SessionStamp, SnapshotKind, WindowKind, WindowRecord, decode,
+    encode,
 };
 use crate::{LaunchOptions, Pane};
 
@@ -700,6 +701,12 @@ fn blank_session_window() -> (TerminalWindow, TestHost, Spawned) {
     (w, TestHost::default(), spawned)
 }
 
+/// The session of [`default_session_record`]: id 1, made at 1000.
+const STAMP: SessionStamp = SessionStamp {
+    id: 1,
+    created_ms: 1_000,
+};
+
 /// The record of a window that was the session "session-3" only because
 /// new windows were kept running: one tab of one pane.
 fn default_session_record() -> WindowRecord {
@@ -712,6 +719,7 @@ fn default_session_record() -> WindowRecord {
     WindowRecord::new(
         WindowKind::DefaultSession {
             session: "session-3".into(),
+            stamp: Some(STAMP),
             name: "default-1".into(),
             layout,
             panes: vec![PaneRecord {
@@ -1022,6 +1030,9 @@ fn a_tab_of_a_session_window_leaves_for_a_new_window_of_its_own_session() {
     )
     .unwrap();
     assert_eq!(link.with(|s| s.breaks.clone()), vec![tab]);
+    // Named as a new window's session is, never left to the service's
+    // bare counter.
+    assert_eq!(link.with(|s| s.break_stems.clone()), vec!["session"]);
     assert!(host.windows.is_empty(), "not before the service answers");
     link.push(SessionUpdate::TabBroken {
         tab,
@@ -1100,14 +1111,30 @@ fn a_tab_that_cannot_leave_says_why() {
 
 #[test]
 fn an_auto_window_is_recorded_as_one_and_a_named_one_as_a_session() {
-    let (w, _, _) = idle(config());
+    let (mut w, mut host, link) = idle(config());
     match w.registry_snapshot().kind {
-        SnapshotKind::DefaultSession { session, name, .. } => {
+        SnapshotKind::DefaultSession {
+            session,
+            stamp,
+            name,
+            ..
+        } => {
             assert_eq!(session, "session-1");
             assert_eq!(name, w.window_name());
+            assert_eq!(stamp, None, "not known before the link says it");
         }
         k => panic!("{k:?}"),
     }
+    // Once the link knows the session's id and time, the record has them.
+    link.with(|s| s.made = Some(STAMP));
+    w.on_wake(&mut host, Instant::now());
+    assert!(matches!(
+        w.registry_snapshot().kind,
+        SnapshotKind::DefaultSession {
+            stamp: Some(STAMP),
+            ..
+        }
+    ));
     let (w, _, _) = shown(config(), &named_request(), Some(false));
     assert!(matches!(
         w.registry_snapshot().kind,
@@ -1149,6 +1176,25 @@ fn the_new_record_variant_is_the_last_and_older_ones_keep_their_bytes() {
     );
     assert_eq!(tag(WindowKind::Tmux { name: "w".into() }), 3);
     assert_eq!(tag(record.kind.clone()), 4);
+    // The new variant's own bytes, pinned: its tag, the session's name,
+    // then the stamp (present: id 1, made at 1000 ms) before the window's
+    // name. A change here is a change of the record's format.
+    let bytes = postcard::to_allocvec(&record.kind).unwrap();
+    let mut want = vec![4u8, 9];
+    want.extend_from_slice(b"session-3");
+    want.extend_from_slice(&[1, 1, 0xE8, 0x07, 9]);
+    want.extend_from_slice(b"default-1");
+    assert_eq!(&bytes[..want.len()], &want[..], "{bytes:02x?}");
+    // Without a stamp: one byte, none.
+    let mut unstamped = record.kind.clone();
+    if let WindowKind::DefaultSession { stamp, .. } = &mut unstamped {
+        *stamp = None;
+    }
+    let bytes = postcard::to_allocvec(&unstamped).unwrap();
+    assert_eq!(
+        &bytes[..13],
+        &[&[4u8, 9][..], b"session-3", &[0, 9]].concat()[..]
+    );
     // A whole document with every kind round-trips; the format version
     // stays.
     let mut doc = Document {
@@ -1196,27 +1242,13 @@ fn a_restore_attaches_to_a_living_session_and_builds_the_window_when_it_is_gone(
         found: 1,
         ..Plan::default()
     };
-    let info = |name: &str| crate::session::SessionInfo {
-        id: crabitty_session_proto::ids::SessionId(1),
-        name: name.into(),
-        tabs: 1,
-        panes: 1,
-        cols: 80,
-        rows: 24,
-        policy: SizePolicy::default(),
-        clients: 0,
-        created_ms: 0,
-        last_attached_ms: None,
-        dormant: false,
-        tmux: false,
-        last_active_ms: None,
-        running: false,
-    };
+    let info = session_info;
     let mut run = Run::new(plan.clone(), crabitty_config::model::Resurrect::default());
     assert!(matches!(run.step(), Step::ListSessions));
     run.sessions_listed(Ok(vec![info("session-3")]));
     match run.step() {
-        Step::Session { name, .. } => assert_eq!(name, "session-3"),
+        // Reached by its id alone.
+        Step::Session { name, .. } => assert_eq!(name, "$1"),
         s => panic!("{s:?}"),
     }
     let mut run = Run::new(plan.clone(), crabitty_config::model::Resurrect::default());
@@ -1377,6 +1409,185 @@ fn a_tab_moved_out_whose_session_cannot_be_reached_keeps_its_banner() {
     );
 }
 
+// ------------------------------------- only the session that was its own
+
+/// The step a restore of [`default_session_record`] (or `record`) takes
+/// for `list` under `resurrect`.
+fn step_for(
+    record: WindowRecord,
+    list: Vec<crate::session::SessionInfo>,
+    resurrect: crabitty_config::remote::Resurrect,
+) -> crate::window_restore::Step {
+    use crate::window_restore::{Plan, Run, Step};
+    let plan = Plan {
+        windows: vec![record],
+        found: 1,
+        ..Plan::default()
+    };
+    let mut run = Run::new(plan, resurrect);
+    assert!(matches!(run.step(), Step::ListSessions));
+    run.sessions_listed(Ok(list));
+    run.step()
+}
+
+/// Closing a window of its own session while idle ends that session, so a
+/// restore attaches a record's window only to the session with the
+/// record's name, id and time of making. Every other session of that name
+/// (a new one after a restart of the service, another window's, a
+/// program's) gets the window built again from its record instead.
+#[test]
+fn a_restore_attaches_only_the_session_with_the_records_name_id_and_time() {
+    use crate::window_restore::Step;
+    use crabitty_config::remote::Resurrect;
+    let attached = |step: &Step| match step {
+        Step::Session { name, .. } if step.own_session() => Some(name.clone()),
+        _ => None,
+    };
+    let with = |f: &dyn Fn(&mut crate::session::SessionInfo)| {
+        let mut i = session_info("session-3");
+        f(&mut i);
+        i
+    };
+    // The session itself: attached, by its id.
+    let step = step_for(
+        default_session_record(),
+        vec![session_info("session-3")],
+        Resurrect::Shells,
+    );
+    assert_eq!(attached(&step).as_deref(), Some("$1"));
+    // The same name with another id: built again.
+    let other_id = with(&|i| i.id = crabitty_session_proto::ids::SessionId(2));
+    let step = step_for(
+        default_session_record(),
+        vec![other_id.clone()],
+        Resurrect::Shells,
+    );
+    assert!(matches!(step, Step::Plain(_)), "another id: {step:?}");
+    // The same name and id, made at another time (the service was
+    // restarted and counted from the same start): built again.
+    let other_time = with(&|i| i.created_ms = 2_000);
+    let step = step_for(
+        default_session_record(),
+        vec![other_time],
+        Resurrect::Shells,
+    );
+    assert!(matches!(step, Step::Plain(_)), "another time: {step:?}");
+    // The same id and time under another name: built again.
+    let step = step_for(
+        default_session_record(),
+        vec![session_info("session-9")],
+        Resurrect::Shells,
+    );
+    assert!(matches!(step, Step::Plain(_)), "another name: {step:?}");
+    // A record without the stamp is never attached, even to the session
+    // that matches by name, id and time.
+    let mut unstamped = default_session_record();
+    if let WindowKind::DefaultSession { stamp, .. } = &mut unstamped.kind {
+        *stamp = None;
+    }
+    let step = step_for(
+        unstamped,
+        vec![session_info("session-3")],
+        Resurrect::Shells,
+    );
+    assert!(matches!(step, Step::Plain(_)), "no stamp: {step:?}");
+    // A tmux session never.
+    let tmux = with(&|i| i.tmux = true);
+    let step = step_for(default_session_record(), vec![tmux], Resurrect::Shells);
+    assert!(matches!(step, Step::Plain(_)), "tmux: {step:?}");
+    // A stranger of the same name listed first does not hide the own one.
+    let step = step_for(
+        default_session_record(),
+        vec![other_id, session_info("session-3")],
+        Resurrect::Shells,
+    );
+    assert_eq!(attached(&step).as_deref(), Some("$1"));
+    // Saved (dormant): attached only where an attach brings it back.
+    let saved = with(&|i| i.dormant = true);
+    let step = step_for(
+        default_session_record(),
+        vec![saved.clone()],
+        Resurrect::Shells,
+    );
+    assert_eq!(attached(&step).as_deref(), Some("$1"));
+    for r in [Resurrect::Ask, Resurrect::Never] {
+        let step = step_for(default_session_record(), vec![saved.clone()], r);
+        assert!(matches!(step, Step::Plain(_)), "{r:?}: {step:?}");
+    }
+}
+
+#[test]
+fn own_session_wants_the_stamp_and_every_part_of_it() {
+    use crate::window_restore::own_session;
+    use crabitty_config::remote::Resurrect;
+    let list = vec![session_info("session-3")];
+    let r = Resurrect::Shells;
+    assert_eq!(own_session("session-3", Some(&STAMP), &list, r), Some(1));
+    assert_eq!(own_session("session-3", None, &list, r), None);
+    let other_id = SessionStamp { id: 2, ..STAMP };
+    assert_eq!(own_session("session-3", Some(&other_id), &list, r), None);
+    let other_time = SessionStamp {
+        created_ms: 999,
+        ..STAMP
+    };
+    assert_eq!(own_session("session-3", Some(&other_time), &list, r), None);
+    assert_eq!(own_session("session-4", Some(&STAMP), &list, r), None);
+    assert_eq!(own_session("session-3", Some(&STAMP), &[], r), None);
+}
+
+/// A restored window attached to its own session again: closed idle, the
+/// session ends when the link says it is the record's session, and is
+/// only let go when the link says it is another or the record had no
+/// stamp.
+#[test]
+fn a_restored_window_never_ends_a_session_that_is_not_the_records() {
+    let config = || {
+        let mut c = on_idle(OnIdleClose::End);
+        c.sessiond.default_persistent = false;
+        c
+    };
+    // The record's own session: ended.
+    let (mut w, mut host, link) = shown(config(), &own_request(), Some(false));
+    w.restored_from(&default_session_record());
+    link.with(|s| s.made = Some(STAMP));
+    w.on_wake(&mut host, Instant::now());
+    assert!(w.session_auto());
+    assert!(!w.close_requested(&mut host));
+    assert!(told_to_end(&link));
+    // Another session (another id, or another time): let go.
+    for other in [
+        SessionStamp { id: 2, ..STAMP },
+        SessionStamp {
+            created_ms: 2_000,
+            ..STAMP
+        },
+    ] {
+        let (mut w, mut host, link) = shown(config(), &own_request(), Some(false));
+        w.restored_from(&default_session_record());
+        link.with(|s| s.made = Some(other));
+        w.on_wake(&mut host, Instant::now());
+        assert!(!w.session_auto(), "{other:?}");
+        assert_eq!(w.session_kept(), Some(Kept::Stranger));
+        let_go(&mut w, &mut host, &link);
+    }
+    // The link said it before the window learned what to expect: the same.
+    let (mut w, mut host, link) = shown(config(), &own_request(), Some(false));
+    link.with(|s| s.made = Some(SessionStamp { id: 2, ..STAMP }));
+    w.on_wake(&mut host, Instant::now());
+    w.restored_from(&default_session_record());
+    assert_eq!(w.session_kept(), Some(Kept::Stranger));
+    let_go(&mut w, &mut host, &link);
+    // A record without its stamp: never the window's own.
+    let mut unstamped = default_session_record();
+    if let WindowKind::DefaultSession { stamp, .. } = &mut unstamped.kind {
+        *stamp = None;
+    }
+    let (mut w, mut host, link) = shown(config(), &own_request(), Some(false));
+    w.restored_from(&unstamped);
+    assert_eq!(w.session_kept(), Some(Kept::Stranger));
+    let_go(&mut w, &mut host, &link);
+}
+
 fn session_info(name: &str) -> crate::session::SessionInfo {
     crate::session::SessionInfo {
         id: crabitty_session_proto::ids::SessionId(1),
@@ -1387,7 +1598,7 @@ fn session_info(name: &str) -> crate::session::SessionInfo {
         rows: 24,
         policy: SizePolicy::default(),
         clients: 0,
-        created_ms: 0,
+        created_ms: 1_000,
         last_attached_ms: None,
         dormant: false,
         tmux: false,

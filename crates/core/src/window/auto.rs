@@ -44,6 +44,10 @@ pub enum Kept {
     Renamed,
     /// The person detached the window from it by hand.
     Detached,
+    /// A restored window attached a session that is not the one its
+    /// record named (another id, or the same id made at another time):
+    /// it may be someone else's.
+    Stranger,
 }
 
 /// What an `auto` window starts as an ordinary window when its session
@@ -235,6 +239,20 @@ impl TerminalWindow {
         }
     }
 
+    /// The link said which session the window shows ([`SessionLink::made`]):
+    /// a restored window that expected another one (its record's) keeps the
+    /// session as not its own, so that closing the window never ends it.
+    pub(super) fn session_made_learned(&mut self) {
+        let Some(s) = self.session.as_mut() else {
+            return;
+        };
+        if let (Some(expect), Some(made)) = (s.expect, s.made)
+            && expect != made
+        {
+            s.kept.get_or_insert(Kept::Stranger);
+        }
+    }
+
     /// Makes an `auto` window whose session could not be made an ordinary
     /// window: the link is let go, the window's first pane starts here as
     /// its request asked (profile, folder, command), and one notice says
@@ -313,7 +331,11 @@ impl TerminalWindow {
     /// [`open_session_window`](Self::open_session_window) does; when that
     /// attach fails before the first layout, the window becomes the plain
     /// window `record` describes, with the notice of
-    /// [`fall_back_to_plain`](Self::fall_back_to_plain).
+    /// [`fall_back_to_plain`](Self::fall_back_to_plain). The record's stamp
+    /// is the session the window expects: when the link says it attached
+    /// another ([`SessionLink::made`]), or the record has none, the session
+    /// is not the window's own ([`Kept::Stranger`]) and closing the window
+    /// never ends it.
     pub fn open_restored_session(
         &mut self,
         host: &mut dyn Host,
@@ -321,11 +343,29 @@ impl TerminalWindow {
         record: &WindowRecord,
     ) {
         self.open_session_window(host, request);
+        self.restored_from(record);
+    }
+
+    /// What a window attached to its own session again keeps of `record`:
+    /// the plain window to fall back to, and the session it expects. A
+    /// record without its stamp is never attached as the window's own
+    /// (`window_restore::own_session`); one that got here all the same is
+    /// not the window's own either.
+    pub(super) fn restored_from(&mut self, record: &WindowRecord) {
         if let Some(s) = self.session.as_mut()
             && s.auto
         {
             s.fallback = Some(Fallback::Record(Box::new(record.clone())));
+            match &record.kind {
+                WindowKind::DefaultSession {
+                    stamp: Some(stamp), ..
+                } => s.expect = Some(*stamp),
+                _ => {
+                    s.kept.get_or_insert(Kept::Stranger);
+                }
+            }
         }
+        self.session_made_learned();
     }
 
     /// Binds this window, built around a
@@ -480,9 +520,10 @@ impl TerminalWindow {
     }
 
     /// A tab of this session window moves to a new window: the service
-    /// makes it a session of its own (its programs keep running), and once
-    /// it says which, the window asks the shell for a new window attached
-    /// to it ([`Host::request_window`]). The new session is the new
+    /// makes it a session of its own (its programs keep running), named as
+    /// a new window's session is ([`crate::instance::session_stem`] and the
+    /// first free number), and once it says which, the window asks the
+    /// shell for a new window attached to it ([`Host::request_window`]). The new session is the new
     /// window's own when this window's session was its own.
     ///
     /// # Errors
@@ -506,7 +547,8 @@ impl TerminalWindow {
         if self.model.index_of(tab).is_none() {
             return Err(ActionError::Unavailable("the tab is not in this window"));
         }
-        if s.end.is_some() || !s.link.break_tab(tab) {
+        let stem = crate::instance::session_stem(&self.config);
+        if s.end.is_some() || !s.link.break_tab(tab, &stem) {
             return Err(ActionError::Unavailable(SESSION_TAB_MOVE_REFUSED));
         }
         host.request_redraw();

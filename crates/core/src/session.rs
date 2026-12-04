@@ -484,12 +484,14 @@ pub trait SessionLink: Send {
     }
 
     /// Asks the daemon to make `tab` a session of its own (`BreakTab`):
-    /// its panes keep running and the daemon names the new session. The
-    /// answer arrives as [`SessionUpdate::TabBroken`]. `false`: this link
-    /// cannot ask (a daemon without the feature, a read-only or closed
-    /// link, another account's session), and no answer follows.
-    fn break_tab(&self, tab: TabId) -> bool {
-        let _ = tab;
+    /// its panes keep running, and the new session is named as a new
+    /// window's would be: `stem` and the first free number (`stem-1`,
+    /// else the next free one, which the daemon picks). The answer arrives
+    /// as [`SessionUpdate::TabBroken`]. `false`: this link cannot ask (a
+    /// daemon without the feature, a read-only or closed link, another
+    /// account's session), and no answer follows.
+    fn break_tab(&self, tab: TabId, stem: &str) -> bool {
+        let _ = (tab, stem);
         false
     }
 
@@ -502,6 +504,16 @@ pub trait SessionLink: Send {
     fn folder_probe(&self, pane: PaneId) -> crate::window_registry::FolderProbe {
         let _ = pane;
         crate::window_registry::FolderProbe::none()
+    }
+
+    /// The attached session's id and when the service made it, once the
+    /// link knows them: a link to this machine's own service asks the
+    /// service once, at the first call after an attach. `None` until then, and always for a link to
+    /// another host, another account's session or a tmux session. The
+    /// window records it, so that a restore attaches this session again
+    /// and no other of the same name.
+    fn made(&self) -> Option<crate::window_registry::SessionStamp> {
+        None
     }
 }
 

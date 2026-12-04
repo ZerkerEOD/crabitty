@@ -698,11 +698,17 @@ impl Connector {
                 launch: launch.unwrap_or_default(),
                 size: Some(Area { cols, rows }),
             },
-            (_, false) => AttachKind::Existing(
-                session
-                    .clone()
-                    .map_or(SessionTarget::MostRecent, SessionTarget::Name),
-            ),
+            // `$ID` is the session with that id, a saved one too (a
+            // restored window's own session is reached by its id alone).
+            (_, false) => AttachKind::Existing(match session.as_deref() {
+                None => SessionTarget::MostRecent,
+                Some(s) => match crabitty_core::launch::SessionSel::parse(s) {
+                    Some(crabitty_core::launch::SessionSel::Id(id)) => {
+                        SessionTarget::Id(crabitty_session_proto::ids::SessionId(id))
+                    }
+                    _ => SessionTarget::Name(s.to_owned()),
+                },
+            }),
         };
         self.attach_on(conn, kind, o.role, o.view, (cols, rows, cell_px), waker)
     }
@@ -2210,9 +2216,13 @@ impl SessionLink for PendingLink {
         self.with(|s| s.link.as_ref().is_some_and(|l| l.control_kick(control)))
     }
 
-    fn break_tab(&self, tab: TabId) -> bool {
+    fn break_tab(&self, tab: TabId, stem: &str) -> bool {
         // Nothing to ask before the connection is made.
-        self.with(|s| s.link.as_ref().is_some_and(|l| l.break_tab(tab)))
+        self.with(|s| s.link.as_ref().is_some_and(|l| l.break_tab(tab, stem)))
+    }
+
+    fn made(&self) -> Option<crabitty_core::window_registry::SessionStamp> {
+        self.with(|s| s.link.as_ref().and_then(|l| l.made()))
     }
 
     fn folder_probe(&self, pane: PaneId) -> crabitty_core::window_registry::FolderProbe {

@@ -1616,6 +1616,10 @@ mod recording {
             WindowSnapshot::new(
                 SnapshotKind::DefaultSession {
                     session: "session-1".into(),
+                    stamp: Some(crate::window_registry::SessionStamp {
+                        id: 7,
+                        created_ms: 1_700_000_000_000,
+                    }),
                     name: "w".into(),
                     layout: layout("w", 80, 24, &[&[1, 2, 3, 4, 5]]),
                     panes: vec![
@@ -1645,6 +1649,17 @@ mod recording {
             ]
         };
         assert_eq!(folders(&record(&dir, &rec), 0), expected("/srv/project"));
+        // The session's stamp is written as the window gave it.
+        assert!(matches!(
+            record(&dir, &rec).windows[0].kind,
+            crate::window_registry::WindowKind::DefaultSession {
+                stamp: Some(crate::window_registry::SessionStamp {
+                    id: 7,
+                    created_ms: 1_700_000_000_000,
+                }),
+                ..
+            }
+        ));
         moving.cd("/srv/project/src");
         rec.window_changed(WindowId(1), snap(&moving), Mark::Dirty);
         assert!(pass(&rec, NOW + 1000));

@@ -291,8 +291,9 @@ impl TerminalWindow {
 
     pub(super) fn registry_snapshot(&self) -> WindowSnapshot {
         let (cols, rows) = self.available_cells();
-        let kind = match self.session.as_ref().map(|s| &s.info) {
-            Some(info) => {
+        let kind = match self.session.as_ref() {
+            Some(s) => {
+                let info = &s.info;
                 let name = info.name.clone();
                 if info.tmux {
                     SnapshotKind::Tmux {
@@ -305,7 +306,8 @@ impl TerminalWindow {
                     }
                 } else if self.session_auto() {
                     // A session that is the window's own only: its name
-                    // to attach again, and the window to build again.
+                    // and stamp to attach again, and the window to build
+                    // again.
                     match self.plain_snapshot() {
                         SnapshotKind::Plain {
                             name: window,
@@ -313,6 +315,7 @@ impl TerminalWindow {
                             panes,
                         } => SnapshotKind::DefaultSession {
                             session: name,
+                            stamp: s.made,
                             name: window,
                             layout,
                             panes,
