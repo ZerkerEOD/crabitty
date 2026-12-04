@@ -285,7 +285,10 @@ impl App {
             faces,
             Arc::clone(&self.waker) as Arc<dyn Waker>,
         ) {
-            eprintln!("{}: {e}", crabitty_brand::BINARY_NAME);
+            super::notice::report(crate::notice::sentence(
+                "the configuration is not followed",
+                &e.to_string(),
+            ));
         }
         self.instance.set_prefers_dark(Some(sys::prefers_dark()));
         self.serve(mode);
@@ -365,7 +368,10 @@ impl App {
         let mut startup = match self.instance.startup_for(&request) {
             Ok(s) => s,
             Err(e) => {
-                eprintln!("{}: cannot open a window: {e}", crabitty_brand::BINARY_NAME);
+                super::notice::report(crate::notice::sentence(
+                    "cannot open a window",
+                    &e.to_string(),
+                ));
                 return None;
             }
         };
@@ -555,7 +561,7 @@ impl App {
                         return;
                     }
                     Some(Err(e)) => {
-                        eprintln!("{}: {e}", crabitty_brand::BINARY_NAME);
+                        super::notice::report(crate::notice::sentence("cannot open the tab", &e));
                         return;
                     }
                     None => WindowRequest {
@@ -628,7 +634,10 @@ pub(crate) fn open_window(
     let fonts = match startup.load_fonts(crabitty_core::Scale(scale as f32)) {
         Ok(f) => f,
         Err(e) => {
-            eprintln!("{}: cannot load the font: {e}", crabitty_brand::BINARY_NAME);
+            super::notice::report(crate::notice::sentence(
+                "cannot load the font",
+                &e.to_string(),
+            ));
             return None;
         }
     };
@@ -679,10 +688,10 @@ pub(crate) fn open_window(
     let backend = match window::backend_for(&view, ctx, surface.width, surface.height) {
         Ok(b) => b,
         Err(e) => {
-            eprintln!(
-                "{}: cannot make the window's surface: {e}",
-                crabitty_brand::BINARY_NAME
-            );
+            super::notice::report(crate::notice::sentence(
+                "cannot make the window's surface",
+                &e,
+            ));
             app.instance.remove_window(id);
             app.ids.retain(|(w, _)| *w != id);
             terminal.shutdown();
