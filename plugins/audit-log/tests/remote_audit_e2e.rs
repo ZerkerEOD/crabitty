@@ -441,16 +441,14 @@ fn the_window_reads_the_service_log_over_the_channel() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
-/// A command of a pane of the background session service reaches the
-/// bundled audit log running in that service (in its box) and comes back
-/// through the history view over the channel. Its output is not passed on
-/// by the service yet: the test shows what was stored without asserting
-/// it. The
+/// A command of a pane of the background session service, with its
+/// output, reaches the bundled audit log running in that service (in its
+/// box) and comes back through the history view over the channel. The
 /// pane is the test service's scripted pane: it prints what a shell with
 /// shell integration prints (OSC 133 prompt, command, output and end
 /// marks).
 #[test]
-fn a_service_panes_command_reaches_the_services_log() {
+fn a_service_panes_command_and_its_output_reach_the_services_log() {
     let tool = built_binary(crabitty_brand::PLUGIN_TOOL_BINARY_NAME);
     let exe = built_binary("audit-log");
     let (Some(tool), Some(exe)) = (tool, exe) else {
@@ -526,11 +524,6 @@ fn a_service_panes_command_reaches_the_services_log() {
     });
     let pane = *td.scripts().started().last().expect("the session's pane");
     let s = td.scripts();
-    s.output(pane, b"\x1b]133;A\x07$ \x1b]133;B\x07");
-    s.output(pane, b"echo e2e-pane-marker\r\n\x1b]133;C\x07");
-    s.output(pane, b"\x1b[35mpane-output-violet\x1b[0m\r\n");
-    s.output(pane, b"\x1b]133;D;0\x07\x1b]133;A\x07$ ");
-
     let ask = |svc: &mut Service, b: &mut Bridge, name: &str, args: Vec<u8>| -> Vec<u8> {
         match svc.handle(b, name, &args) {
             crabitty_plugin_rpc::call::Response::Returned(v) => v,
@@ -538,30 +531,65 @@ fn a_service_panes_command_reaches_the_services_log() {
         }
     };
     use crabitty_plugin_rpc::views::{self as vw, names as vn};
+    let search = |svc: &mut Service, b: &mut Bridge, query: &str| {
+        let a = (
+            "history".to_owned(),
+            query.to_owned(),
+            None::<String>,
+            50u32,
+        )
+            .to_bytes();
+        vw::SearchResult::from_bytes(&ask(svc, b, vn::SEARCH, a))
+            .unwrap()
+            .expect("hits")
+    };
+    // A first command: once the log has it, the service's plugin host
+    // follows this pane's commands, and captures their output from then
+    // on. Output a pane prints before that is not captured; a person's
+    // shell types its first command long after the pane opens, this
+    // script at once.
+    s.output(
+        pane,
+        b"\x1b]133;A\x07$ \x1b]133;B\x07echo e2e-warm-up\r\n\x1b]133;C\x07\x1b]133;D;0\x07",
+    );
+    let until = Instant::now() + SLOW;
+    loop {
+        assert!(
+            Instant::now() < until,
+            "the first command never reached the log"
+        );
+        let h = search(&mut svc, &mut b, "e2e-warm-up");
+        if !h.pending && !h.hits.is_empty() {
+            break;
+        }
+        let _ = deliver(&mut svc, &mut b, Duration::from_millis(100));
+    }
+    s.output(pane, b"\x1b]133;A\x07$ \x1b]133;B\x07");
+    s.output(pane, b"echo e2e-pane-marker\r\n\x1b]133;C\x07");
+    s.output(pane, b"\x1b[35mpane-output-violet\x1b[0m\r\n");
+    s.output(pane, b"\x1b]133;D;0\x07\x1b]133;A\x07$ ");
+
     let until = Instant::now() + SLOW;
     let hits = loop {
         assert!(
             Instant::now() < until,
             "the pane's command never reached the log"
         );
-        let a = (
-            "history".to_owned(),
-            "e2e-pane-marker".to_owned(),
-            None::<String>,
-            50u32,
-        )
-            .to_bytes();
-        let h = vw::SearchResult::from_bytes(&ask(&mut svc, &mut b, vn::SEARCH, a))
-            .unwrap()
-            .expect("hits");
+        let h = search(&mut svc, &mut b, "e2e-pane-marker");
         if !h.pending && !h.hits.is_empty() {
             break h;
         }
         let _ = deliver(&mut svc, &mut b, Duration::from_millis(100));
     };
+    // The output is stored when the command ends, which may be after the
+    // command is found: ask again until its block holds the output.
     let until = Instant::now() + SLOW;
-    let page = loop {
-        assert!(Instant::now() < until, "no timeline of the pane's command");
+    let mut last = String::new();
+    loop {
+        assert!(
+            Instant::now() < until,
+            "the pane's output never reached the log; last block: {last}"
+        );
         let a = (
             "history".to_owned(),
             hits.hits[0].source.clone(),
@@ -573,27 +601,19 @@ fn a_service_panes_command_reaches_the_services_log() {
         let p = vw::TimelineResult::from_bytes(&ask(&mut svc, &mut b, vn::TIMELINE, a))
             .unwrap()
             .expect("a page");
-        if !p.pending {
-            break p;
-        }
-        let _ = deliver(&mut svc, &mut b, Duration::from_millis(100));
-    };
-    let block = page
-        .blocks
-        .iter()
-        .find(|x| x.command.contains("e2e-pane-marker"))
-        .unwrap_or_else(|| panic!("the command: {page:?}"));
-    // The output: the service does not hand a pane's output to its audit
-    // log yet (the command arrives, its output does not; seen on Linux).
-    // Shown, not asserted, until that is built.
-    match &block.body {
-        vw::Body::Output(o) => println!(
-            "OBSERVED the pane's output reached the log: {}",
-            o.bytes
+        let block = p
+            .blocks
+            .iter()
+            .find(|x| x.command.contains("e2e-pane-marker"));
+        if let Some(vw::Body::Output(o)) = block.map(|x| &x.body)
+            && o.bytes
                 .windows(b"pane-output-violet".len())
                 .any(|w| w == b"pane-output-violet")
-        ),
-        other => println!("OBSERVED no output stored for the pane's command: {other:?}"),
+        {
+            break;
+        }
+        last = format!("{block:?}");
+        let _ = deliver(&mut svc, &mut b, Duration::from_millis(100));
     }
     drop(td);
 }
