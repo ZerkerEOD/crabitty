@@ -4196,6 +4196,9 @@ mod tests {
         assert_eq!(slots.used(), 1);
         // The second is refused at once with a reason.
         let (a, mut b) = UnixStream::pair().unwrap();
+        // Set before the refusal closes the other end: macOS refuses a
+        // socket option with `EINVAL` once the peer has closed.
+        b.set_read_timeout(Some(T)).unwrap();
         let (tx, _rx) = mpsc::channel();
         let mut cfg = ConnConfig::new(server(), Arc::new(tx), Connections::default());
         cfg.pending = Some(slots.clone());
@@ -4211,7 +4214,6 @@ mod tests {
             .is_err()
         );
         let mut buf = Vec::new();
-        b.set_read_timeout(Some(T)).unwrap();
         b.read_to_end(&mut buf).unwrap();
         let mut d = Decoder::new(Limits::default());
         d.push(&buf).unwrap();
@@ -4390,8 +4392,11 @@ mod tests {
             Some(Message::Control(ControlMsg::Pong { nonce: 1 }))
         ));
         // The client: `Detach`, then gone, in one go.
+        // Closed, not shut down: after `shutdown` alone a write to the
+        // other end still succeeds on macOS, while a closed client is gone
+        // on every system.
         c.control(ControlMsg::Detach);
-        c.s.shutdown(Shutdown::Both).unwrap();
+        drop(c);
         // The daemon writes to it before reading: the write fails.
         assert!(h.send(Message::Control(ControlMsg::Done)));
         assert!(

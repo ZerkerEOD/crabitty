@@ -11,8 +11,11 @@
 //! `POST /v1/deny` reaching the fake grant service (both need the Go
 //! broker and the grant agent with a credential and in-process
 //! exchanges in the test daemon).
+//!
+//! Linux only: whether a connection is still open is read from the
+//! kernel's table of TCP connections, `/proc/net/tcp`.
 
-#![cfg(unix)]
+#![cfg(target_os = "linux")]
 
 mod exit6_common;
 
