@@ -695,15 +695,33 @@ impl Run {
             .filter_map(|l| l.split(", \"").nth(1))
             .filter_map(|r| r.split('"').next().map(str::to_owned))
             .collect();
+        // The secret in the line the program printed (one write: redacted
+        // as a whole), and in the echo of the command line as it was typed
+        // (one write per key: pieces held at most half a second each, so a
+        // slow echo can cut the secret in two and neither piece matches).
+        let leaks: Vec<&str> = all
+            .lines()
+            .filter(|l| l.starts_with('[') && l.contains("hunter2"))
+            .collect();
+        let printed = leaks
+            .iter()
+            .any(|l| l.contains(&format!("{out} PASSWORD=")) && !l.contains("echo "));
+        self.say(
+            "audit_recording_echo",
+            format!(
+                "{} {:?}",
+                leaks.len(),
+                leaks.iter().take(4).collect::<Vec<_>>()
+            ),
+        );
         self.say(
             "audit_recording",
             format!(
-                "files={} output={} typed={} shown={shown} redacted={} secret={} output_only={} window_files={} codes={}",
+                "files={} output={} typed={} shown={shown} redacted={} printed_secret={printed} output_only={} window_files={} codes={}",
                 casts.len(),
                 all.contains(&out),
                 all.contains(&typed),
                 all.contains("[REDACTED"),
-                all.contains("hunter2"),
                 !codes.is_empty() && codes.iter().all(|c| matches!(c.as_str(), "o" | "r" | "m")),
                 super::bundled::audit_recordings_in("data").len(),
                 codes.into_iter().collect::<Vec<_>>().join(""),

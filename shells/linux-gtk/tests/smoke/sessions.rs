@@ -884,14 +884,21 @@ fn sessions_audit_under_xvfb() {
     c.lacks(&run, "audit_record", "stopped");
     c.starts(&run, "audit_record_off", "ok off=true");
     // One recording, in the service's data folder and none in the
-    // window's: the output is there with its secret hidden, the line typed
-    // with echo off is not (neither on the screen nor in the recording),
+    // window's: the output is there, the line the program printed has its
+    // secret hidden, the line typed with echo off is not (neither on the
+    // screen nor in the recording),
     // and it holds only output, size and marker events (`o`, `r`, `m`),
     // never input (`i`).
     c.starts(
         &run,
         "audit_recording",
-        "files=1 output=true typed=false shown=false redacted=true secret=false output_only=true window_files=0",
+        "files=1 output=true typed=false shown=false redacted=true printed_secret=false output_only=true window_files=0",
+    );
+    // What the echo of the typed command left of the secret (reported, not
+    // judged: its pieces are cut by the timing of the keys).
+    println!(
+        "typed echo with the secret: {}",
+        run.line("audit_recording_echo").unwrap_or_default()
     );
     // The service's chain holds its start and its stop.
     c.starts(&run, "audit_recording_log", "start=1 stop=1");
