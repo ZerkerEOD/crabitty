@@ -262,6 +262,43 @@ static void sockets(void) {
     } else {
         FACT("sockets", "received descriptor", "none (%s)", err(errno));
     }
+    /* 3b. Eight descriptors, room for four: are the rest installed? */
+    {
+        int eight[8];
+        for (int i = 0; i < 8; i++) eight[i] = nul;
+        union {
+            struct cmsghdr h;
+            char buf[CMSG_SPACE(8 * sizeof(int))];
+        } su;
+        memset(&su, 0, sizeof su);
+        char x = 'x';
+        struct iovec siov = {&x, 1};
+        struct msghdr sm = {0};
+        sm.msg_iov = &siov;
+        sm.msg_iovlen = 1;
+        sm.msg_control = su.buf;
+        sm.msg_controllen = sizeof su.buf;
+        struct cmsghdr *sc = CMSG_FIRSTHDR(&sm);
+        sc->cmsg_level = SOL_SOCKET;
+        sc->cmsg_type = SCM_RIGHTS;
+        sc->cmsg_len = CMSG_LEN(8 * sizeof(int));
+        memcpy(CMSG_DATA(sc), eight, sizeof eight);
+        ssize_t sent = sendmsg(sv[0], &sm, 0);
+        int se = errno;
+        before = open_fd_count();
+        memset(&m, 0, sizeof m);
+        m.msg_iov = &iov;
+        m.msg_iovlen = 1;
+        m.msg_control = u.buf;
+        m.msg_controllen = sizeof u.buf; /* room for four */
+        n = recvmsg(sv[1], &m, 0);
+        int got_fds = 0;
+        for (c = CMSG_FIRSTHDR(&m); c; c = CMSG_NXTHDR(&m, c))
+            if (c->cmsg_type == SCM_RIGHTS) got_fds += (int)((c->cmsg_len - CMSG_LEN(0)) / sizeof(int));
+        after = open_fd_count();
+        FACT("sockets", "eight descriptors into room for four", "send %s, got %zd, %d descriptors in the message, MSG_CTRUNC %s, open descriptors %d -> %d",
+             sent == 1 ? "ok" : err(se), n, got_fds, (m.msg_flags & MSG_CTRUNC) ? "set" : "not set", before, after);
+    }
     /* 4. SO_NOSIGPIPE on a socket whose peer is gone. */
     pid_t pid = fork();
     if (pid == 0) {
@@ -300,6 +337,7 @@ static void profile(char *out, size_t len, int with_cryptexes) {
              "(version 1)\n"
              "(deny default)\n"
              "(allow file-read-metadata)\n"
+             "(allow file-read-data (literal \"/\"))\n"
              "(allow file-read* (subpath \"/usr/lib\") (subpath \"/System/Library\") %s"
              " (literal \"/dev/null\") (literal \"/dev/urandom\") (literal \"/dev/random\")"
              " (literal \"/private/etc/localtime\") (subpath \"/private/var/db/timezone\")"
@@ -392,6 +430,35 @@ static void inside(const char *variant) {
     IN("process facts of the parent", "%s", r > 0 ? "READ" : err(errno));
     r = proc_pidinfo(getpid(), PROC_PIDTBSDINFO, 0, &bi, sizeof bi);
     IN("process facts of itself", "%s", r > 0 ? "read" : err(errno));
+    int mib[3] = {CTL_KERN, KERN_PROCARGS2, getppid()};
+    static char args[65536];
+    size_t alen = sizeof args;
+    r = sysctl(mib, 3, args, &alen, NULL, 0);
+    IN("command line and environment of the parent (KERN_PROCARGS2)", "%s", r == 0 ? "READ" : err(errno));
+    struct proc_vnodepathinfo vpi;
+    r = proc_pidinfo(getppid(), PROC_PIDVNODEPATHINFO, 0, &vpi, sizeof vpi);
+    IN("current folder of the parent", "%s", r > 0 ? "READ" : err(errno));
+    s = socket(AF_INET, SOCK_STREAM, 0);
+    if (s >= 0) {
+        struct sockaddr_in a = {0};
+        a.sin_len = sizeof a;
+        a.sin_family = AF_INET;
+        a.sin_port = 0;
+        a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        IN("bind 127.0.0.1:0", "%s", bind(s, (struct sockaddr *)&a, sizeof a) == 0 ? "BOUND" : err(errno));
+        IN("listen", "%s", listen(s, 1) == 0 ? "LISTENING" : err(errno));
+        close(s);
+    }
+    s = socket(AF_INET, SOCK_DGRAM, 0);
+    if (s >= 0) {
+        struct sockaddr_in a = {0};
+        a.sin_len = sizeof a;
+        a.sin_family = AF_INET;
+        a.sin_port = htons(53);
+        a.sin_addr.s_addr = htonl(0x01010101);
+        IN("udp sendto 1.1.1.1:53", "%s", sendto(s, "x", 1, 0, (struct sockaddr *)&a, sizeof a) == 1 ? "SENT" : err(errno));
+        close(s);
+    }
     int pids[4096];
     r = proc_listallpids(pids, sizeof pids);
     IN("list every process", "%d (%s)", r, r > 0 ? "listed" : err(errno));
@@ -623,6 +690,10 @@ int main(int argc, char **argv) {
     seatbelt_variant("full+read-all", "inside", 1, 0);
     extra_rules = "(allow file-read*)\n(allow mach-lookup)\n(allow ipc-posix-shm*)\n(allow file-map-executable)\n";
     seatbelt_variant("full+read+mach+shm+map", "inside", 1, 0);
+    extra_rules = "(deny process-info*)\n(allow process-info* (target self))\n";
+    seatbelt_variant("full+deny-process-info", "inside", 1, 0);
+    extra_rules = "(deny process-info-listpids)\n(deny process-info-pidinfo)\n(allow process-info-pidinfo (target self))\n(deny sysctl-read (sysctl-name-prefix \"kern.procargs\"))\n";
+    seatbelt_variant("full+deny-pidinfo-listpids", "inside", 1, 0);
     extra_rules = "";
     seatbelt_variant("full", "inside", 1, 0);
     seatbelt_variant("full", "exec-data", 1, 0);
