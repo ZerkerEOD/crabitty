@@ -34,7 +34,7 @@
 //! cd plugins/agents && cargo test --test exit_agents -- --ignored long_permission_hold
 //! ```
 
-#![cfg(target_os = "linux")]
+#![cfg(any(target_os = "linux", target_os = "macos"))]
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;

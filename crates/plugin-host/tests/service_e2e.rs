@@ -1,12 +1,14 @@
-//! Service plugins end to end on Linux (spec 14.4, 8.2): the real
+//! Service plugins end to end on Linux and macOS (spec 14.4, 8.2): the real
 //! supervisor starts the real `sandbox-exec` launcher, which sandboxes and
 //! executes the small native test service (`plugin-rpc-test-service`),
 //! which speaks the protocol. Every file and directory lives in a fixture
 //! tree under the temporary directory; nothing touches the user's home.
+//! Linux's box is Landlock and seccomp; macOS's is the system sandbox and
+//! a parent watcher, with the memory limit kept by the supervisor.
 //!
 //! Needs the workspace binaries (`just test` builds them first).
 
-#![cfg(target_os = "linux")]
+#![cfg(any(target_os = "linux", target_os = "macos"))]
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -177,15 +179,19 @@ fn control(what: &str, arg: &str) -> String {
     String::from_utf8_lossy(&out.stdout).trim().to_owned()
 }
 
+/// What the launcher reports once the box is closed: Landlock's line on
+/// Linux, the system sandbox's on macOS.
+const BOX_LINE: &str = if cfg!(target_os = "macos") {
+    "sandbox-exec: seatbelt applied"
+} else {
+    "sandbox-exec: landlock"
+};
+
 /// The launcher's report, once the log thread has read it.
 fn landlock_line(h: &ServiceHandle) -> String {
     let t = Instant::now();
     loop {
-        let line = h
-            .log()
-            .lines()
-            .into_iter()
-            .find(|l| l.contains("sandbox-exec: landlock"));
+        let line = h.log().lines().into_iter().find(|l| l.contains(BOX_LINE));
         match line {
             Some(l) => return l,
             None if t.elapsed() > Duration::from_secs(5) => return String::new(),
@@ -208,14 +214,18 @@ fn sandboxed_service_end_to_end() {
     assert_eq!(h.sdk(), "rust-test/0");
     assert!(h.alive());
     let line = landlock_line(&h);
-    // "fully" where the kernel offers the ABI the launcher asks for (9),
-    // "partially" on older kernels; never "not enforced" here.
     println!("OBSERVED {line}");
-    assert!(
-        line.contains("enforced") && !line.contains("not enforced"),
-        "{line}"
-    );
-    assert!(line.contains("seccomp on"), "{line}");
+    if cfg!(target_os = "linux") {
+        // "fully" where the kernel offers the ABI the launcher asks for (9),
+        // "partially" on older kernels; never "not enforced" here.
+        assert!(
+            line.contains("enforced") && !line.contains("not enforced"),
+            "{line}"
+        );
+        assert!(line.contains("seccomp on"), "{line}");
+    } else {
+        assert!(line.contains("parent watcher"), "{line}");
+    }
 
     let info = Activation {
         reason: "onStartupFinished".into(),
@@ -320,13 +330,23 @@ fn escape_attempts_are_contained() {
     let home = f.path("home");
     let outside = f.path("home/planted.txt");
     let own = f.path("data/own.txt");
+    // A listening socket of this account (an agent, a session bus, another
+    // program's control socket stand in for it).
+    let sock = f.path("home/agent.sock");
+    let _listener = std::os::unix::net::UnixListener::bind(&sock).unwrap();
+    let sock = sock.to_str().unwrap();
+    let data = f.path("data");
+    let data = data.to_str().unwrap();
 
     // Control: unsandboxed, every probe works (or fails for an ordinary
     // reason), so a sandboxed failure is the sandbox's doing.
     assert_eq!(control("read", secret), "ok:top secret");
     assert_eq!(control("tcp", ""), "err:ConnectionRefused");
-    assert_eq!(control("unix", "/nonexistent/sock"), "err:NotFound");
+    assert_eq!(control("unix", sock), "ok");
     assert_eq!(control("spawn", "/bin/true"), "ok");
+    assert_eq!(control("listen", ""), "ok");
+    assert!(control("processes", "").starts_with("ok"));
+    assert_eq!(control("parent-environment", ""), "ok");
 
     // Sandboxed.
     let probe = |what: &str, arg: &str| act(&h, "probe", &format!("{what}:{arg}"));
@@ -354,8 +374,12 @@ fn escape_attempts_are_contained() {
         "ok"
     );
     assert_eq!(probe("read", "/etc/passwd"), "err:PermissionDenied");
-    assert_eq!(probe("tcp", ""), "err:PermissionDenied", "socket()");
-    assert_eq!(probe("unix", "/nonexistent/sock"), "err:PermissionDenied");
+    // Linux refuses the socket itself; macOS creates it and refuses the
+    // connection.
+    assert_eq!(probe("tcp", ""), "err:PermissionDenied", "tcp");
+    assert_eq!(probe("unix", sock), "err:PermissionDenied", "unix socket");
+    assert_eq!(probe("listen", ""), "err:PermissionDenied", "listen");
+    #[cfg(target_os = "linux")]
     assert_eq!(probe("ptrace", ""), "err:PermissionDenied");
     assert_eq!(probe("spawn", "/bin/true"), "err:PermissionDenied", "fork");
     assert_eq!(
@@ -364,11 +388,54 @@ fn escape_attempts_are_contained() {
         "execve"
     );
     assert_eq!(probe("exec", "/bin/sh"), "err:PermissionDenied", "execve");
-    // Over the 256 MiB data limit.
-    assert_eq!(probe("memory", ""), "err:OutOfMemory");
-    assert!(h.alive());
-    let exit = h.shutdown().unwrap();
-    assert_eq!(exit.code, Some(0));
+    // A program written into the data folder never runs.
+    assert_eq!(
+        probe("exec-copy", data),
+        "err:PermissionDenied",
+        "exec from the data folder"
+    );
+    // The host's own environment (secrets in variables) and command line.
+    assert_eq!(
+        probe("parent-environment", ""),
+        "err:PermissionDenied",
+        "the host's environment"
+    );
+    // Signals to the host: Linux scopes signals from Landlock ABI 6 on.
+    let line = landlock_line(&h);
+    let abi = line
+        .split("enforced ABI ")
+        .nth(1)
+        .and_then(|r| r.split(|c: char| !c.is_ascii_digit()).next())
+        .and_then(|n| n.parse::<u32>().ok())
+        .unwrap_or(0);
+    if cfg!(target_os = "macos") || abi >= 6 {
+        assert_eq!(probe("signal-parent", ""), "err:PermissionDenied", "signal");
+    } else {
+        println!("OBSERVED Landlock ABI {abi} does not scope signals: {line}");
+    }
+    assert_eq!(
+        probe("processes", ""),
+        "err:PermissionDenied",
+        "the process list"
+    );
+    // Over the 256 MiB memory limit: Linux refuses the allocation
+    // (`RLIMIT_DATA`); macOS has no such limit, and the supervisor stops
+    // the plugin when its footprint passes the limit.
+    if cfg!(target_os = "linux") {
+        assert_eq!(probe("memory", ""), "err:OutOfMemory");
+        assert!(h.alive());
+        let exit = h.shutdown().unwrap();
+        assert_eq!(exit.code, Some(0));
+    } else {
+        let r = h.run_action("probe", Some("memory:"), ActionContext::default());
+        assert!(matches!(r, Err(CallError::Dead)), "{r:?}");
+        match h.failure() {
+            Some(Failure::Service(m)) => assert!(m.contains("memory"), "{m}"),
+            other => panic!("{other:?}"),
+        }
+        assert!(!h.alive());
+        let _ = h.shutdown();
+    }
 }
 
 #[test]
@@ -487,14 +554,17 @@ fn crashes_restart_until_suspended() {
     slot.stop();
 }
 
+/// Whether `pid` runs: `ps` lists it and it is not a zombie (which is
+/// dead and only waits for its new parent to reap it). `ps` answers the
+/// same way on Linux and macOS.
 fn process_alive(pid: i32) -> bool {
-    match std::fs::read_to_string(format!("/proc/{pid}/stat")) {
-        // A zombie is dead; it only waits for its new parent to reap it.
-        Ok(s) => !s
-            .rsplit_once(')')
-            .is_some_and(|(_, rest)| rest.trim_start().starts_with('Z')),
-        Err(_) => false,
-    }
+    let out = std::process::Command::new("ps")
+        .args(["-o", "stat=", "-p", &pid.to_string()])
+        .output()
+        .unwrap();
+    let state = String::from_utf8_lossy(&out.stdout);
+    let state = state.trim();
+    !state.is_empty() && !state.starts_with('Z')
 }
 
 const FAKE_GUI_ENV: &str = "SVC_E2E_FAKE_GUI_DIR";
@@ -549,7 +619,8 @@ fn no_orphan_when_the_gui_dies() {
     };
     assert!(process_alive(pid));
     // SIGKILL: no destructor, no shutdown message; only the kernel's
-    // parent-death signal can end the plugin.
+    // parent-death signal (Linux) or the launcher's watcher (macOS) can
+    // end the plugin.
     gui.kill().unwrap();
     gui.wait().unwrap();
     let t = Instant::now();

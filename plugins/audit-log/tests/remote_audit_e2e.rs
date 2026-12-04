@@ -11,10 +11,10 @@
 //!
 //! Needs the workspace binaries (`cargo build --workspace --all-features
 //! --bins`: the plugin tool and the plugin's executable); without them, or
-//! where the sandbox cannot start a service plugin, it skips with a
-//! `skipping:` message. Every folder is private to the test.
+//! where the sandbox cannot start a service plugin (Linux only), it skips
+//! with a `skipping:` message. Every folder is private to the test.
 
-#![cfg(target_os = "linux")]
+#![cfg(any(target_os = "linux", target_os = "macos"))]
 
 mod common;
 
@@ -245,7 +245,9 @@ fn the_window_reads_the_service_log_over_the_channel() {
         }
         match deliver(&mut svc, &mut b, Duration::from_millis(100)) {
             Ok(_) => {}
-            Err(m) if sandbox_unavailable(&m) => {
+            // Linux containers may lack Landlock or namespaces; macOS
+            // always has its sandbox, so there a refusal is a failure.
+            Err(m) if cfg!(target_os = "linux") && sandbox_unavailable(&m) => {
                 crabitty_sessiond::testing::skip(
                     "remote_audit_e2e",
                     &format!("the service plugin cannot start here: {m}"),
