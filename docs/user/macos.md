@@ -64,21 +64,57 @@ program that drives sessions finds it with `ls --json --panes`, reads it with
 - Option works as it does everywhere on macOS: it types the other characters
   of your keyboard layout (Option+E then E types é, Option+F types ƒ). When
   Option types nothing (Option with an arrow key, for example), the program
-  receives the key with Alt. There is no setting yet to make Option send
-  Escape and a letter (Meta) instead.
+  receives the key with Alt.
+- To make Option send Escape and the key instead (Meta, as Alt does on
+  other systems), set `window.option_as_meta` to `"left"`, `"right"` or
+  `"both"`, in the configuration file or on the Window page of the
+  settings. A key pressed with such an Option key never starts an accent
+  and never types a character of the layout; the other Option key keeps
+  doing that.
 - Dead keys and input methods (Japanese, Chinese, Korean and the rest) go
   through the macOS text system: the text being composed shows in the
   terminal until you choose it. This is written but has not been tried with
   a real input method yet.
 
-## Windows from last time, dropping, full screen
+## Settings, themes and the look of the window
+
+- Settings… in the application menu (Command+comma) opens the settings
+  window: the pages on the left, a search field on top, and each setting
+  with where its value comes from, its control and Reset. A change is
+  written to your configuration file at once and every window follows.
+  Key bindings, profiles and the environment are edited in the file (the
+  row opens it).
+- Choose Theme… (in the application menu and on the theme's row of the
+  settings) opens the theme chooser: every theme with its colours, sample
+  output in the selected theme, a line when some of its colours are hard to
+  read on its background, and the switch that follows the system's dark and
+  light mode. It also sets the window style, the background opacity and the
+  minimum contrast.
+- `window.style = "glass"`, or `window.opacity` below 1, makes the window
+  see-through; with glass, or with `window.blur`, what is behind it is
+  blurred by the system. The title bar stays the system's. More Opaque and
+  More Transparent in the command palette change the opacity a step at a
+  time.
+
+## Windows from last time, layouts, dropping, full screen
 
 - With `restore.after_crash` or `restore.after_quit` set, the app keeps a
   record of its windows (in the state folder, as on Linux) and the next
-  start brings them back or asks first, as the settings say; the Window menu
-  has the command that brings them back by hand. Windows come back with
-  their tabs, splits and folders, and zoomed or in full screen as they were,
-  but at the configured size and not at the place on the screen they had.
+  start brings them back or asks first in a bar at the top of the window,
+  as the settings say; the Window menu has the command that brings them
+  back by hand. Windows come back with their tabs, splits and folders, at
+  their size, zoomed or in full screen as they were, and, with
+  `restore.placement = "full"`, at their place on the screen when that
+  screen is still there. When the app restores without asking, its first
+  window is the first window of last time.
+- With `restore.persist_scrollback`, an ordinary window that comes back
+  shows the text it had above the new prompt, as on Linux.
+- Layout files work as on Linux: `layout apply` and `layout save` reach the
+  running app, and a window that opens in a project folder with a layout
+  file offers it in a bar ([Layouts](layouts.md)). A layout file names a
+  screen as `display-` and the screen's number, as `layout save` writes it;
+  a workspace (a Space) cannot be chosen by an application on macOS and is
+  reported as not applied.
 - Files dragged onto a window are typed as their paths, quoted for the
   shell; dragged text is pasted.
 - Control+Command+F or the green button fills the screen.
@@ -87,13 +123,9 @@ program that drives sessions finds it with `ls --json --panes`, reads it with
 
 Compared with the Linux app, the macOS window app does not have yet:
 
-- a settings window (the application menu opens the configuration file in
-  your editor instead), the theme chooser, and the Plugins page;
+- the Plugins page;
 - plugins in the window (the plugins the background session service runs do
   run);
-- layout files (`layout apply` and the layout file a project folder offers);
-- the text a window had before it closed, shown again when it comes back;
-- windows put back at their place on the screen;
 - turning an ordinary window into a session (`promote`);
 - notifications in Notification Centre;
 - pairing, devices and the other management pages;

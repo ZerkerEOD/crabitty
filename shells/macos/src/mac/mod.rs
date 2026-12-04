@@ -9,6 +9,15 @@
 //! | `menu.rs` | the menu bar and context menus |
 //! | `sys.rs` | the AppKit, Foundation and CoreGraphics messages not part of a defined class |
 //! | `testing.rs` | what the end-to-end test of the app drives (never called by the app) |
+//! | `controls.rs` | the controls of the windows that are not terminals, and their one action target |
+//! | `look.rs` | glass and see-through terminal windows |
+//! | `meta.rs` | "Option as Meta" |
+//! | `settings.rs` | the settings window |
+//! | `themes.rs` | the theme chooser |
+//! | `offer.rs` | the bar that offers something over a terminal |
+//! | `place.rs` | a window's size and place: restored windows, the record |
+//! | `layouts.rs` | layout files: apply and save |
+//! | `project.rs` | a project's layout file, offered in a bar |
 //!
 //! `unsafe` is allowed in this module tree only: every Objective-C message
 //! is `unsafe` to send, and each block says which declaration it follows.
@@ -26,10 +35,20 @@ use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
 
 mod app;
+mod controls;
+mod layouts;
+mod look;
 mod menu;
+mod meta;
+mod offer;
+mod place;
+mod project;
 mod restore;
+mod settings;
 mod sys;
 pub(crate) mod testing;
+pub(crate) mod testing_windows;
+mod themes;
 mod view;
 mod window;
 
@@ -73,10 +92,26 @@ pub(crate) fn run_with_instance(
     let waker = window::MacWaker::new(key);
     let startup = Startup::load(&options);
     // Restore: what this start does with the windows of earlier runs is
-    // decided now, done after the first frame.
-    restore::decide(&options, &startup.config);
-    let session = crabitty_core::instance::launch_session(&options, &startup.config);
-    let pane = app::first_pane(&startup, &options, session.is_some(), &waker);
+    // decided now, done after the first frame. A start that restores
+    // without a question may make its own window the first record's: it
+    // then starts nothing here and is filled before its first frame.
+    let first = restore::decide(&options, &startup.config);
+    let session = match first {
+        Some(_) => None,
+        None => crabitty_core::instance::launch_session(&options, &startup.config),
+    };
+    let pane = app::first_pane(
+        &startup,
+        &options,
+        session.is_some() || first.is_some(),
+        &waker,
+    );
+    if let Some(record) = &first {
+        restore::first_size(record, &startup.config);
+    }
+    let offered = first.is_none()
+        && project::ordinary_start(&options)
+        && session.as_ref().is_none_or(project::offered_for);
 
     let application = sys::application(mtm);
     let delegate = view::AppDelegate::new(mtm);
@@ -118,6 +153,13 @@ pub(crate) fn run_with_instance(
     .flatten();
     if opened.is_none() {
         return fail("cannot open the window", "see above");
+    }
+    restore::started(key, first.as_ref());
+    if offered && !restore::claims_start() {
+        project::mark(key);
+    }
+    if let Some(layout) = options.layout.as_deref() {
+        layouts::start(layout, key);
     }
     sys::run(&application);
     if let Some(mut a) = app::uninstall() {

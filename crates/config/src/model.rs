@@ -434,6 +434,10 @@ pub struct Window {
     pub style: WindowStyle,
     /// A short note in the window when something like a copy has happened.
     pub toasts: bool,
+    /// Which Option keys send Escape before the key (Meta), as Alt does
+    /// on other systems, instead of typing the other characters of the
+    /// keyboard layout. macOS only.
+    pub option_as_meta: OptionAsMeta,
 }
 
 impl Default for Window {
@@ -448,6 +452,7 @@ impl Default for Window {
             backdrop: Backdrop::Auto,
             style: WindowStyle::Solid,
             toasts: true,
+            option_as_meta: OptionAsMeta::None,
         }
     }
 }
@@ -461,6 +466,34 @@ pub enum WindowStyle {
     Solid,
     /// A see-through window with translucent bars and panels.
     Glass,
+}
+
+/// `window.option_as_meta` (macOS).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum OptionAsMeta {
+    /// Neither: Option types the other characters of the layout.
+    #[default]
+    None,
+    /// The left Option key.
+    Left,
+    /// The right Option key.
+    Right,
+    /// Both Option keys.
+    Both,
+}
+
+impl OptionAsMeta {
+    /// Whether the left (`right` false) or right Option key sends Meta.
+    #[must_use]
+    pub fn applies(self, right: bool) -> bool {
+        match self {
+            Self::None => false,
+            Self::Left => !right,
+            Self::Right => right,
+            Self::Both => true,
+        }
+    }
 }
 
 /// `window.decorations`.

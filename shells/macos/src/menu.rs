@@ -107,7 +107,9 @@ pub(crate) fn main_menu() -> Vec<Menu> {
             vec![
                 action_titled("show_about", &format!("About {product}"), "", 0),
                 Entry::Separator,
-                action("open_config_file", ",", CMD),
+                action_titled("open_settings", "Settings\u{2026}", ",", CMD),
+                action("choose_theme", "", 0),
+                action("open_config_file", "", 0),
                 action("reload_config", "", 0),
                 Entry::Separator,
                 appkit(&format!("Hide {product}"), "hide:", "h", CMD),
@@ -182,6 +184,20 @@ pub(crate) fn main_menu() -> Vec<Menu> {
     ]
 }
 
+/// The standard AppKit action (its selector) a terminal item stands for
+/// when the window in front is not a terminal (the settings window, the
+/// theme chooser): Copy, Paste and Select All edit its text fields, the
+/// close items close it.
+pub(crate) fn panel_selector(action: &str) -> Option<&'static str> {
+    match action {
+        "copy" => Some("copy:"),
+        "paste" => Some("paste:"),
+        "select_all" => Some("selectAll:"),
+        "close_pane" | "close_tab" | "close_window" => Some("performClose:"),
+        _ => None,
+    }
+}
+
 /// Every item of the menu bar, in order.
 #[cfg(test)]
 pub(crate) fn items(menus: &[Menu]) -> impl Iterator<Item = &Item> {
@@ -207,6 +223,16 @@ mod tests {
                 assert!(ActionRef::parse(id).is_ok(), "{id}");
             }
         }
+    }
+
+    #[test]
+    fn a_panel_in_front_gets_editing_and_closing() {
+        assert_eq!(panel_selector("paste"), Some("paste:"));
+        assert_eq!(panel_selector("select_all"), Some("selectAll:"));
+        assert_eq!(panel_selector("close_window"), Some("performClose:"));
+        // Everything else still goes to the terminal.
+        assert_eq!(panel_selector("new_tab"), None);
+        assert_eq!(panel_selector("open_settings"), None);
     }
 
     #[test]
@@ -244,6 +270,8 @@ mod tests {
             ("Select All".to_owned(), "a"),
             ("Split Right".to_owned(), "d"),
             ("Split Down".to_owned(), "d"),
+            ("Settings\u{2026}".to_owned(), ","),
+            ("Open Config File".to_owned(), ""),
         ] {
             let i = find(&title).unwrap_or_else(|| panic!("no item {title}"));
             assert_eq!(i.key, key, "{title}");

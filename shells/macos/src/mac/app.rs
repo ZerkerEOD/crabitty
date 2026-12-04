@@ -140,6 +140,11 @@ pub(crate) fn menu_item(tag: isize) {
     let Ok(action) = ActionRef::parse(id) else {
         return;
     };
+    // The settings window or the theme chooser is in front: editing and
+    // closing are theirs.
+    if super::controls::panel_action(id) {
+        return;
+    }
     match window::key_cell() {
         Some(c) => window::perform(c.key, &action),
         // No window: only quitting and a new window make sense.
@@ -218,6 +223,8 @@ impl App {
                 self.first_frame(id);
                 if let Some(key) = self.key_of(id) {
                     super::restore::window_shown(key);
+                    super::layouts::window_shown(key);
+                    super::project::first_frame(key);
                 }
             }
             AppEvent::Focused(id) => self.instance.note_focus(id),
@@ -303,6 +310,7 @@ impl App {
         let options = crabitty_ipc::ServeOptions {
             sessions: true,
             windows: true,
+            layouts: true,
             ..crabitty_ipc::ServeOptions::default()
         };
         match listener.serve_with(env!("CARGO_PKG_VERSION"), options, move || {
@@ -322,6 +330,10 @@ impl App {
     }
 
     fn closed(&mut self, id: WindowId) {
+        if let Some(key) = self.key_of(id) {
+            super::restore::window_closed(key);
+            super::project::window_closed(key);
+        }
         self.ids.retain(|(w, _)| *w != id);
         self.mapping.retain(|w| *w != id);
         let last = self.instance.remove_window(id);
@@ -350,7 +362,21 @@ impl App {
                 let ev = ev.clone();
                 window::with_shell(c.key, |s| s.reload(ev));
             }
+            super::look::apply(c.key);
         }
+        if let Some(crabitty_config::ReloadEvent::Applied { config, .. }) = events
+            .iter()
+            .rfind(|e| matches!(e, crabitty_config::ReloadEvent::Applied { .. }))
+        {
+            // Outside the process's borrow: both write through it.
+            let config = config.clone();
+            super::controls::defer(move || {
+                super::restore::config_reloaded(&config);
+                super::project::config_reloaded(&config);
+            });
+        }
+        super::settings::config_reloaded();
+        super::themes::config_reloaded();
     }
 
     /// Opens a window for `request` or around a detached tab, on the device
@@ -377,6 +403,7 @@ impl App {
             .find_map(|c| window::with_shell(c.key, |s| s.shared_gpu()).flatten())?;
         let key = next_key();
         let waker = MacWaker::new(key);
+        let detached_none = detached.is_none();
         let mut launch = request.launch_options();
         launch.session.clone_from(&request.session);
         let content = match detached {
@@ -388,7 +415,12 @@ impl App {
             }
         };
         let exit_after = self.exit_after;
-        open_window(mtm, self, key, startup, content, ctx, waker, exit_after)
+        let offered = detached_none && super::project::offered_for(&request);
+        let id = open_window(mtm, self, key, startup, content, ctx, waker, exit_after)?;
+        if offered {
+            super::project::mark(key);
+        }
+        Some(id)
     }
 
     /// The core's process state and windows.
@@ -484,6 +516,11 @@ impl App {
             if let Some(id) = self.new_window(Some(request), None) {
                 self.mapping.push(id);
             }
+        }
+        while let Some(inc) = self.server.as_ref().and_then(Server::try_next_layout) {
+            trace::mark_instant("ipc_request_received", inc.received, &[]);
+            // Outside the process's borrow: the apply opens windows.
+            super::controls::defer(move || super::layouts::serve(inc));
         }
         while let Some(inc) = self.server.as_ref().and_then(Server::try_next_windows) {
             trace::mark_instant("ipc_request_received", inc.received, &[]);
@@ -632,11 +669,8 @@ pub(crate) fn open_window(
             return None;
         }
     };
-    let (pw, ph) = startup.surface_size_for(
-        &fonts,
-        crabitty_core::Scale(scale as f32),
-        crabitty_core::chrome::CaptionMode::System,
-    );
+    // A restored window, or one of a layout file, opens at its own grid.
+    let (pw, ph) = super::place::window_size(&startup, &fonts, scale);
     let (w, h) = (
         geometry::points(f64::from(pw), scale),
         geometry::points(f64::from(ph), scale),
@@ -704,6 +738,7 @@ pub(crate) fn open_window(
     if let Some(request) = &session {
         window::with_shell(key, |s| s.open_session(request));
     }
+    super::look::apply(key);
     sys::show(&ns_window);
     // Wakes that came before the window was registered.
     window::wake(key);

@@ -83,7 +83,7 @@ mod plugin_runtime;
 pub mod plugin_ui;
 pub mod plugins;
 pub mod profile;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 pub mod project_layout;
 pub mod restore;
 pub mod search;
@@ -99,6 +99,7 @@ pub mod stream;
 #[cfg(feature = "desktop")]
 pub mod sync_page;
 mod tap;
+pub mod theme_choice;
 pub mod trace;
 #[cfg(feature = "desktop")]
 pub mod tray;

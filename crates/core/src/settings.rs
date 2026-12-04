@@ -49,6 +49,8 @@
 use crabitty_config::edit::{self, Edit, Table, Value};
 use crabitty_config::{ApplyScope, Config, SETTINGS, Sources};
 
+pub mod view;
+
 /// The input control for one key.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Widget {
@@ -980,6 +982,11 @@ pub const LAYOUT: &[(&str, &str, &str)] = &[
     ("window.backdrop", "window", "Windows backdrop"),
     ("window.style", "window", "Window style"),
     ("window.toasts", "window", "Show confirmations"),
+    (
+        "window.option_as_meta",
+        "window",
+        "Option keys as Meta (macOS)",
+    ),
     ("instance.mode", "window", "Running copies"),
     ("instance.open", "window", "When launched again"),
     ("restore.after_crash", "window", "After a crash or restart"),
@@ -1341,6 +1348,10 @@ pub const CHOICE_LABELS: &[(&str, &str, &str)] = &[
     ("window.backdrop", "none", "None"),
     ("window.style", "solid", "Solid"),
     ("window.style", "glass", "Glass"),
+    ("window.option_as_meta", "none", "Neither"),
+    ("window.option_as_meta", "left", "Left Option key"),
+    ("window.option_as_meta", "right", "Right Option key"),
+    ("window.option_as_meta", "both", "Both Option keys"),
     ("instance.mode", "single", "One for all windows"),
     ("instance.mode", "multiple", "One per launch"),
     ("instance.open", "window", "A new window"),

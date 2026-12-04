@@ -13,7 +13,9 @@ publish.workspace = true
 # AppKit layer (`src/mac`) exists only on macOS.
 [dependencies]
 crabitty-brand = { version = "0.0.0", path = "../../crates/brand" }
-crabitty-core = { version = "0.0.0", path = "../../crates/core" }
+# `kept-text`: the kept text of plain windows (`restore.persist_scrollback`),
+# as the GTK shell builds it.
+crabitty-core = { version = "0.0.0", path = "../../crates/core", features = ["kept-text"] }
 crabitty-config = { version = "0.0.0", path = "../../crates/config" }
 crabitty-ipc = { version = "0.0.0", path = "../../crates/ipc" }
 crabitty-text = { version = "0.0.0", path = "../../crates/text" }
@@ -60,6 +62,11 @@ serde_json.workspace = true
 # not give a test: the end-to-end test has a `main` of its own.
 [[test]]
 name = "app"
+harness = false
+
+# The settings, appearance and window parts end to end (also its own `main`).
+[[test]]
+name = "windows"
 harness = false
 
 [lints]

@@ -372,6 +372,44 @@ impl WgpuBackend {
         self.config.as_ref().map(|c| c.alpha_mode)
     }
 
+    /// Makes the window surface see-through (`true`) or opaque again, and
+    /// returns whether it is see-through now.
+    ///
+    /// A surface that composites with premultiplied alpha is see-through
+    /// already, and stays so. On Apple systems the Metal surface offers
+    /// only `Opaque` and `PostMultiplied`; wgpu's Metal backend turns
+    /// `PostMultiplied` into a layer that is not opaque, and Core
+    /// Animation composites every layer's pixels as premultiplied, which
+    /// is what the renderer writes (spec 7.4). So there `PostMultiplied`
+    /// is taken for a see-through window and `Opaque` again for an opaque
+    /// one. Elsewhere nothing changes. A surface-less backend answers
+    /// `false`.
+    pub fn set_translucent(&mut self, on: bool) -> bool {
+        let (Some(surface), Some(config)) = (&self.surface, &mut self.config) else {
+            return false;
+        };
+        if config.alpha_mode == wgpu::CompositeAlphaMode::PreMultiplied {
+            return true;
+        }
+        if !cfg!(target_vendor = "apple") {
+            return false;
+        }
+        let modes = surface.get_capabilities(&self.ctx.adapter).alpha_modes;
+        let want = if on {
+            wgpu::CompositeAlphaMode::PostMultiplied
+        } else {
+            wgpu::CompositeAlphaMode::Opaque
+        };
+        if !modes.contains(&want) {
+            return false;
+        }
+        if config.alpha_mode != want {
+            config.alpha_mode = want;
+            surface.configure(&self.ctx.device, config);
+        }
+        on
+    }
+
     /// Waits until the GPU has finished all submitted work (tests and
     /// measurements).
     pub fn finish(&self) {
@@ -1073,10 +1111,13 @@ impl Backend for WgpuBackend {
     fn caps(&self) -> BackendCaps {
         BackendCaps {
             max_texture_size: self.ctx.device.limits().max_texture_dimension_2d,
-            transparent: self
-                .config
-                .as_ref()
-                .is_some_and(|c| c.alpha_mode == wgpu::CompositeAlphaMode::PreMultiplied),
+            // Apple's `PostMultiplied` is premultiplied in effect
+            // (`set_translucent`).
+            transparent: self.config.as_ref().is_some_and(|c| {
+                c.alpha_mode == wgpu::CompositeAlphaMode::PreMultiplied
+                    || (cfg!(target_vendor = "apple")
+                        && c.alpha_mode == wgpu::CompositeAlphaMode::PostMultiplied)
+            }),
         }
     }
 
