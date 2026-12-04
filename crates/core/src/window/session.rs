@@ -1458,6 +1458,10 @@ impl TerminalWindow {
             self.send_focus(after, true);
             self.reset_blink(host);
         }
+        // A window that is a session only because new windows are kept
+        // running records its tabs and splits, to be built again when its
+        // session is gone at the next start: a new layout may change them.
+        self.record_sync();
     }
 
     pub(super) fn session_pane_added(&mut self, pane: PaneId, handle: Pane) {
