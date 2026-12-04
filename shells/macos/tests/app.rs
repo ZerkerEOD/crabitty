@@ -15,7 +15,7 @@
 //! Every run has a private root: home, every XDG folder and the runtime
 //! folder in a scratch folder under `/tmp` (short, for the 103-byte socket
 //! path limit), and a private background session service (the real session
-//! executable, its socket in `<P>_SESSIOND_SOCKET` inside the root).
+//! executable, its socket in the private runtime folder).
 //! Nothing reaches the account's own service, configuration or keychain.
 //!
 //! The executables are the ones `cargo build` puts beside this test's
@@ -29,8 +29,7 @@
 //!   variables and no window variable; New Tab and Split from the window
 //!   appear in `positions`; `new-tab` and `split` from the command line
 //!   appear in the window; closing the idle window ends its session.
-//! - `fallback`: the service cannot be reached (its socket path is under a
-//!   file); the window opens as an ordinary window with the notice and a
+//! - `fallback`: no service runs and the window cannot start one; the window opens as an ordinary window with the notice and a
 //!   working shell whose first pane carries the window variable.
 
 #[cfg(not(target_os = "macos"))]
@@ -441,10 +440,6 @@ mod mac {
         }
     }
 
-    fn socket_var() -> String {
-        format!("{ENV_PREFIX}_SESSIOND_SOCKET")
-    }
-
     /// Runs `step` in a child; returns its `smoke` lines as (key, value).
     fn run_child(
         root: &Root,
@@ -521,14 +516,16 @@ mod mac {
         let mut checks = Checks { failed: Vec::new() };
 
         // ---- live: a private service, the window a session of it.
+        // Its socket is in the private runtime folder, where the window's
+        // connector and the command line look for it. (The socket override
+        // variable is not used: on macOS the service refuses a socket folder
+        // below `/tmp`, which is a link there.)
         let root = Root::new("live");
-        let sock = root.dir.join("s.sock");
-        let mut service_env = vec![(socket_var(), sock.display().to_string())];
+        let service_env: Vec<(String, String)> = Vec::new();
         let log = std::fs::File::create(root.dir.join("service.log")).expect("log");
         let mut service = root
             .command(&bins.session)
             .args(["daemon", "--foreground"])
-            .env(&service_env[0].0, &service_env[0].1)
             .stdout(Stdio::null())
             .stderr(log)
             .spawn()
@@ -537,11 +534,7 @@ mod mac {
             let end = Instant::now() + Duration::from_secs(30);
             let mut ok = false;
             while Instant::now() < end {
-                let s = root
-                    .command(&bins.cli)
-                    .args(["ls"])
-                    .env(&service_env[0].0, &service_env[0].1)
-                    .output();
+                let s = root.command(&bins.cli).args(["ls"]).output();
                 if s.is_ok_and(|o| o.status.success()) {
                     ok = true;
                     break;
@@ -668,13 +661,11 @@ mod mac {
             .args(["-TERM", &service.id().to_string()])
             .status();
         let _ = service.wait();
-        service_env.clear();
 
-        // ---- fallback: the service cannot be reached.
+        // ---- fallback: no service runs, and the window cannot start one
+        // (no session executable beside this test).
         let root = Root::new("fall");
-        let file = root.dir.join("not-a-folder");
-        std::fs::write(&file, b"").expect("a file");
-        let unreachable = vec![(socket_var(), file.join("s.sock").display().to_string())];
+        let unreachable: Vec<(String, String)> = Vec::new();
         let lines = run_child(&root, "fallback", &unreachable, &bins.cli);
         let f = get(&lines, "fallback");
         checks.check(
