@@ -51,6 +51,9 @@ jobs:
           bash --version | head -n 1
           locale -a | grep -i -E '^c\.utf' || echo "no C.UTF-8 locale"
           infocmp -1 xterm-256color | grep -E 'am,|xenl|cuu=|ed=|el=' || true
+          # Temporary: whether this bash takes the job-table pattern of the
+          # shell integration, and what `jobs -r` prints.
+          /bin/bash -c 'line="[1]+  Running                 sleep 300 &"; [[ "$line" =~ ^\[([0-9]+)\][-+\ ]?\ *[^\ ]+(\ [^\ ]+)*\ \ +(.*)$ ]]; echo "match=$? [${BASH_REMATCH[1]}] [${BASH_REMATCH[3]}]"; sleep 30 & jobs -r; kill %1' || true
       - name: build the session executable and the command line
         run: cargo build -p crabitty-session -p crabitty --bins
       # Every later step runs even when an earlier one failed (`!cancelled()`),
@@ -88,22 +91,12 @@ jobs:
         if: ${{ !cancelled() }}
         timeout-minutes: 20
         run: cargo test --no-fail-fast -p crabitty-pty
-      # Temporary: the bytes zsh writes during the resize test, to compare
-      # with a Linux run of the same test.
-      - name: zsh resize capture
+      # The configuration watcher (kqueue on macOS): the service reloads
+      # its settings through it.
+      - name: tests of the configuration watcher
         if: ${{ !cancelled() }}
-        timeout-minutes: 10
-        run: |
-          mkdir -p capture
-          CRABITTY_RESIZE_CAPTURE="$PWD/capture" cargo test -p crabitty-pty --test shell_resize -- zsh_ --nocapture || true
-          ls -l capture
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        if: ${{ !cancelled() }}
-        with:
-          name: zsh-resize-capture
-          path: capture
-          retention-days: 3
-          if-no-files-found: warn
+        timeout-minutes: 15
+        run: cargo test --no-fail-fast -p crabitty-config --test watch --test theme_watch
       - name: tests of the ipc crate
         if: ${{ !cancelled() }}
         timeout-minutes: 20
