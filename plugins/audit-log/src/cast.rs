@@ -4,23 +4,28 @@
 //! the start. This writer emits `"o"` (output), `"r"` (resize,
 //! `COLSxROWS`) and `"m"` (marker) events; never `"i"` (input).
 //!
-//! Output is redacted before it is written, line by line: bytes are held
-//! until a line feed, 4 KiB, or a pause of more than 0.5 s, so a secret
-//! printed in two chunks of one line is still seen as one string. The file
-//! is bounded; past the limit a marker says so and the rest is counted,
-//! not written.
+//! Output is redacted before it is written by a recording-mode
+//! [`StreamRedactor`]: the rules run on each line as a person would read
+//! it (escape sequences taken out), wherever the events split it, and
+//! every escape sequence is kept so the recording still replays. A line
+//! is held until it ends (`\n` or `\r`), the recording ends, or it is
+//! longer than the redactor's window; a resize does not end it. Each
+//! output event keeps the time its bytes came, so held bytes are written
+//! later but replay when the program wrote them (never before an event
+//! already written). The file is bounded; past the limit a marker says so
+//! and the rest is counted, not written.
 
-use std::io;
+use std::io::{self, BufRead, Read};
 
 use crate::redact::Redactor;
+use crate::redact_stream::{Found, StreamRedactor};
 use crate::store::Store;
+
+/// The longest line [`scan`] reads; a longer one is skipped and counted.
+pub const MAX_SCAN_LINE: u64 = 4 << 20;
 
 /// Default size limit of one recording.
 pub const DEFAULT_MAX: u64 = 64 << 20;
-/// Held bytes are flushed after this pause.
-pub const FLUSH_PAUSE_MS: u64 = 500;
-/// Held bytes are flushed beyond this.
-pub const MAX_CARRY: usize = 4096;
 
 /// One recording.
 #[derive(Debug)]
@@ -34,8 +39,7 @@ pub struct CastWriter {
     /// The limit was reached.
     pub truncated: bool,
     max: u64,
-    carry: Vec<u8>,
-    carry_ms: u64,
+    sr: StreamRedactor,
     last_ms: u64,
 }
 
@@ -69,8 +73,7 @@ impl CastWriter {
             dropped: 0,
             truncated: false,
             max: max.max(header.len() as u64 + 256),
-            carry: Vec::new(),
-            carry_ms: 0,
+            sr: StreamRedactor::for_recording(),
             last_ms: 0,
         })
     }
@@ -100,29 +103,41 @@ impl CastWriter {
         Ok(())
     }
 
-    /// Emits held bytes up to `upto` (exclusive), keeping an incomplete
-    /// UTF-8 sequence at the end.
-    fn emit(
-        &mut self,
-        store: &mut dyn Store,
-        red: &Redactor,
-        upto: usize,
-        ms: u64,
-    ) -> io::Result<()> {
-        let mut end = upto.min(self.carry.len());
-        if let Err(e) = std::str::from_utf8(&self.carry[..end])
-            && e.error_len().is_none()
-        {
-            // Incomplete sequence at the end: hold it (at most 3 bytes).
-            end = e.valid_up_to();
-        }
-        if end == 0 {
+    /// Writes redacted bytes as output events, one per time they came at.
+    /// An event never ends inside a UTF-8 character (invalid UTF-8 is
+    /// written as U+FFFD, as before).
+    fn write_out(&mut self, store: &mut dyn Store, out: &[u8]) -> io::Result<()> {
+        let points = self.sr.take_points();
+        if out.is_empty() {
             return Ok(());
         }
-        let chunk: Vec<u8> = self.carry.drain(..end).collect();
-        let text = String::from_utf8_lossy(&chunk);
-        let red = red.redact(&text);
-        self.event(store, ms, "o", &red.text)
+        let mut cuts: Vec<(usize, u64)> = Vec::with_capacity(points.len());
+        for (at, ms) in points {
+            let mut at = at.min(out.len());
+            // A character's bytes stay in one event.
+            let mut n = 0;
+            while at < out.len() && n < 3 && out[at] & 0xc0 == 0x80 {
+                at += 1;
+                n += 1;
+            }
+            match cuts.last_mut() {
+                Some(last) if last.0 >= at => last.1 = last.1.max(ms),
+                _ => cuts.push((at, ms)),
+            }
+        }
+        if cuts.first().is_none_or(|c| c.0 > 0) {
+            let ms = self.last_ms;
+            cuts.insert(0, (0, ms));
+        }
+        for i in 0..cuts.len() {
+            let (from, ms) = cuts[i];
+            let to = cuts.get(i + 1).map_or(out.len(), |c| c.0);
+            if from < to {
+                let text = String::from_utf8_lossy(&out[from..to]).into_owned();
+                self.event(store, ms, "o", &text)?;
+            }
+        }
+        Ok(())
     }
 
     /// Output bytes at `offset_ms` since the start.
@@ -133,59 +148,112 @@ impl CastWriter {
         offset_ms: u64,
         data: &[u8],
     ) -> io::Result<()> {
-        if !self.carry.is_empty() && offset_ms.saturating_sub(self.carry_ms) > FLUSH_PAUSE_MS {
-            let ms = self.carry_ms;
-            self.emit(store, red, self.carry.len(), ms)?;
-        }
-        if self.carry.is_empty() {
-            self.carry_ms = offset_ms;
-        }
-        self.carry.extend_from_slice(data);
-        if let Some(nl) = self.carry.iter().rposition(|&b| b == b'\n') {
-            self.emit(store, red, nl + 1, offset_ms)?;
-            // What is left came with this chunk.
-            self.carry_ms = offset_ms;
-        }
-        while self.carry.len() > MAX_CARRY {
-            let before = self.carry.len();
-            self.emit(store, red, MAX_CARRY, offset_ms)?;
-            self.carry_ms = offset_ms;
-            if self.carry.len() == before {
-                break;
-            }
-        }
-        Ok(())
+        let mut out = Vec::new();
+        self.sr.push_at(red, offset_ms, data, &mut out);
+        self.write_out(store, &out)
     }
 
-    /// The pane was resized.
+    /// The pane was resized. A line still held stays held (its secret is
+    /// not cut in two) and is written after the resize.
     pub fn resize(
         &mut self,
         store: &mut dyn Store,
-        red: &Redactor,
+        _red: &Redactor,
         offset_ms: u64,
         cols: u16,
         rows: u16,
     ) -> io::Result<()> {
-        let ms = self.carry_ms;
-        self.emit(store, red, self.carry.len(), ms)?;
         self.event(store, offset_ms, "r", &format!("{cols}x{rows}"))
     }
 
-    /// Ends the recording: flushes held bytes (an incomplete UTF-8
-    /// sequence at the very end is written as U+FFFD).
+    /// Ends the recording: writes what is held, redacted (an incomplete
+    /// UTF-8 sequence at the very end is written as U+FFFD).
     pub fn finish(&mut self, store: &mut dyn Store, red: &Redactor) -> io::Result<()> {
-        let ms = self.carry_ms;
-        self.emit(store, red, self.carry.len(), ms)?;
-        if !self.carry.is_empty() {
-            let rest: Vec<u8> = std::mem::take(&mut self.carry);
-            let text = String::from_utf8_lossy(&rest).into_owned();
-            self.event(store, ms, "o", &red.redact(&text).text)?;
-        }
+        let mut out = Vec::new();
+        self.sr.finish(red, &mut out);
+        self.write_out(store, &out)?;
         store.sync(&self.name)
     }
 
     /// Bytes held for line buffering.
     pub fn held(&self) -> usize {
-        self.carry.len()
+        self.sr.held()
     }
+}
+
+/// What [`scan`] found in one stored recording.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Scan {
+    /// Lines read (the header is line 1).
+    pub lines: u64,
+    /// Lines that were not a recording's event or header (skipped).
+    pub skipped: u64,
+    /// Matches that are more than a marker written when it was recorded,
+    /// by the file's line numbers of their first and last character.
+    pub found: Vec<Found>,
+}
+
+/// Reads a stored recording and runs the rules on its output events the
+/// way a recording is redacted now, without writing anything: what a
+/// recording made by an earlier writer still holds that the rules match.
+/// The matched text is never returned, only where it is and the rule.
+pub fn scan(red: &Redactor, mut file: impl BufRead) -> io::Result<Scan> {
+    let mut sr = StreamRedactor::for_recording();
+    sr.probe();
+    let mut res = Scan::default();
+    let mut line = Vec::new();
+    let mut sink = Vec::new();
+    loop {
+        line.clear();
+        let n = file
+            .by_ref()
+            .take(MAX_SCAN_LINE)
+            .read_until(b'\n', &mut line)?;
+        if n == 0 {
+            break;
+        }
+        res.lines += 1;
+        if line.last() != Some(&b'\n') && n as u64 == MAX_SCAN_LINE {
+            // Too long: skip to the end of this line.
+            res.skipped += 1;
+            let mut rest = Vec::new();
+            while file
+                .by_ref()
+                .take(MAX_SCAN_LINE)
+                .read_until(b'\n', &mut rest)?
+                > 0
+            {
+                if rest.last() == Some(&b'\n') {
+                    break;
+                }
+                rest.clear();
+            }
+            continue;
+        }
+        if res.lines == 1 {
+            continue;
+        }
+        let event: Option<(String, String)> = serde_json::from_slice::<serde_json::Value>(&line)
+            .ok()
+            .and_then(|v| {
+                let a = v.as_array()?;
+                Some((
+                    a.get(1)?.as_str()?.to_owned(),
+                    a.get(2)?.as_str()?.to_owned(),
+                ))
+            });
+        match event {
+            Some((code, data)) if code == "o" => {
+                sink.clear();
+                sr.push_at(red, res.lines, data.as_bytes(), &mut sink);
+                sr.take_points();
+            }
+            Some(_) => {}
+            None => res.skipped += 1,
+        }
+    }
+    sink.clear();
+    sr.finish(red, &mut sink);
+    res.found = sr.take_found();
+    Ok(res)
 }

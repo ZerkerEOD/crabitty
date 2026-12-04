@@ -197,6 +197,27 @@ pub fn stream_redact(data: &[u8]) {
     s.finish(r, &mut out);
     assert_eq!(out, whole, "a split changed the output");
     assert_eq!(s.fired(), fired.as_slice());
+    // Recording mode: the same for any split, and every time point lies
+    // within what was written.
+    let rec_whole = crate::redact_stream::redact_all_recording(r, input);
+    let mut s = StreamRedactor::for_recording();
+    let mut out = Vec::new();
+    let mut at = 0;
+    for (i, c) in cuts2(points, input.len()).into_iter().enumerate() {
+        s.push_at(r, i as u64, &input[at..c], &mut out);
+        at = c;
+    }
+    s.finish(r, &mut out);
+    assert_eq!(out, rec_whole, "a split changed the recording");
+    assert!(s.take_points().iter().all(|(p, _)| *p <= out.len()));
+}
+
+/// The split points of [`stream_redact`], with the end.
+fn cuts2(points: &[u8], len: usize) -> Vec<usize> {
+    let mut cuts: Vec<usize> = points.iter().map(|&p| usize::from(p) * len / 255).collect();
+    cuts.sort_unstable();
+    cuts.push(len);
+    cuts
 }
 
 /// The `proto` target: the bytes as one request message on an admin's

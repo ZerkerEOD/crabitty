@@ -75,7 +75,7 @@ fn writer_output_is_valid_and_line_buffered_redaction_sees_split_secrets() {
     w.output(&mut store, &red, 100, &[b'a', snow[0]]).unwrap();
     w.output(&mut store, &red, 120, &snow[1..]).unwrap();
     w.output(&mut store, &red, 140, b"\n").unwrap();
-    // A prompt without a line feed is flushed after a pause.
+    // A prompt without a line feed is held until its line ends.
     w.output(&mut store, &red, 200, b"$ ").unwrap();
     w.output(&mut store, &red, 2000, b"ls\r\n").unwrap();
     w.resize(&mut store, &red, 2100, 120, 40).unwrap();

@@ -128,7 +128,11 @@ impl Capture {
     }
 
     fn event(&mut self, r: &Redactor, e: &OutEvent, limit: u64) {
-        self.settle(r, limit);
+        // A resize does not end the line held: a secret printed across it
+        // is still matched whole (the line is stored after the resize).
+        if !matches!(e, OutEvent::Resize { .. }) {
+            self.settle(r, limit);
+        }
         match e {
             OutEvent::Cut { skipped, .. } => {
                 self.cut = self.cut.saturating_add(*skipped);
