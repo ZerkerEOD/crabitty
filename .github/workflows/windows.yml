@@ -1,0 +1,180 @@
+name: windows
+# The whole workspace on Windows, on GitHub's `windows-2022` runners: lint,
+# every test, the tests that print what they observed about the terminal
+# backend, the window and the graphics adapter, the service plugins' box,
+# shell integration, and the release program's first window. A test that
+# passes here has run on that runner's Windows, under its account, and says
+# nothing about other versions of Windows or about a person's own setup.
+#
+# The same steps as the `windows` job of ci.yml, which runs on pull requests
+# to main; this file runs them on demand and on pushes to `windows/**`
+# branches, each step with a time limit of its own, with a cache of the
+# build. No secret is used.
+on:
+  workflow_dispatch:
+  push:
+    branches: ["windows/**"]
+permissions:
+  contents: read
+concurrency:
+  group: windows-${{ github.ref }}
+  cancel-in-progress: true
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+jobs:
+  windows:
+    runs-on: windows-2022
+    timeout-minutes: 240
+    steps:
+      # Pinned by commit; the comment names the release.
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      # rustup is on the runner image; this installs the toolchain and
+      # components rust-toolchain.toml names.
+      - name: pinned toolchain
+        shell: pwsh
+        run: |
+          rustup toolchain install
+          rustc -vV
+          cargo -V
+          cmd /c ver
+          Get-ComputerInfo -Property OsName, OsVersion, OsBuildNumber | Format-List
+      # The registry and the build folder, keyed on the lock file and the
+      # toolchain; a miss starts from the newest earlier cache. Saved at the
+      # end of the job (the last step).
+      - id: cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            target
+          key: windows-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}-${{ github.sha }}
+          restore-keys: |
+            windows-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}-
+      # The only real Windows build of the crates that link aws-lc-rs: the
+      # type check from Linux replaces that crate's build script.
+      - name: lint the workspace
+        timeout-minutes: 90
+        run: cargo clippy --workspace --all-targets --all-features --keep-going -- -D warnings
+      # Every later step runs even when an earlier one failed (`!cancelled()`),
+      # so one run reports every failure; the job still fails if any step did.
+      # The service plugin tests start the small test service program as the
+      # plugin.
+      - name: build the test service program
+        if: ${{ !cancelled() }}
+        timeout-minutes: 45
+        run: cargo build --all-features -p crabitty-plugin-rpc --bin plugin-rpc-test-service
+      - name: tests of the workspace
+        if: ${{ !cancelled() }}
+        timeout-minutes: 90
+        run: cargo test --workspace --all-features --no-fail-fast --exclude crabitty-pty --exclude crabitty-shell-windows --exclude crabitty-render-wgpu
+      # These tests print what they observed (the Windows build, the terminal
+      # backend, the graphics adapter) on lines starting with OBSERVED, and
+      # SKIPPED where the session has no desktop or no adapter; --nocapture
+      # keeps those lines in the log of passing tests too.
+      - name: terminal backend, window and graphics tests (observations in the log)
+        if: ${{ !cancelled() }}
+        timeout-minutes: 30
+        run: cargo test --all-features --no-fail-fast -p crabitty-pty -p crabitty-shell-windows -p crabitty-render-wgpu -- --nocapture
+      - name: service plugin tests (observations in the log)
+        if: ${{ !cancelled() }}
+        timeout-minutes: 20
+        run: cargo test --all-features --no-fail-fast -p crabitty-plugin-host --test service_windows -- --nocapture --test-threads=1
+      - name: shell integration and profile detection (observations in the log)
+        if: ${{ !cancelled() }}
+        timeout-minutes: 20
+        run: cargo test --all-features --no-fail-fast -p crabitty-core --test windows_shells -- --nocapture --test-threads=1
+      - name: the named pipe between threads (observations in the log)
+        if: ${{ !cancelled() }}
+        timeout-minutes: 20
+        run: cargo test --all-features --no-fail-fast -p crabitty-ipc --test pipe -- --nocapture
+      - name: fuzz seeds and regressions replay
+        if: ${{ !cancelled() }}
+        timeout-minutes: 30
+        run: cargo test --manifest-path crates/vt-core/fuzz/harness/Cargo.toml
+      # The release program: --version must reach a redirected standard
+      # output, and on a desktop session a window must reach its first
+      # content and exit by itself. Every run is bounded; a hang is ended
+      # and reported, never waited on.
+      - name: release program, first window
+        if: ${{ !cancelled() }}
+        shell: pwsh
+        timeout-minutes: 60
+        run: |
+          $ErrorActionPreference = 'Stop'
+          cargo build --release -p crabitty
+          if ($LASTEXITCODE -ne 0) { throw "release build failed" }
+          $exe = Join-Path $PWD 'target\release\crabitty.exe'
+          $dir = Join-Path $PWD 'smoke'
+          New-Item -ItemType Directory -Force $dir | Out-Null
+          function Invoke-Bounded([string[]]$arguments, [string]$name, [int]$seconds) {
+            $p = Start-Process -FilePath $exe -ArgumentList $arguments -PassThru -NoNewWindow `
+              -RedirectStandardOutput (Join-Path $dir "$name.stdout.txt") `
+              -RedirectStandardError (Join-Path $dir "$name.stderr.txt")
+            $null = $p.Handle  # keeps the exit code readable after WaitForExit
+            if (-not $p.WaitForExit($seconds * 1000)) {
+              Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue
+              return 'timeout'
+            }
+            return $p.ExitCode
+          }
+          $failed = @()
+          $code = Invoke-Bounded @('--version') 'version' 30
+          $out = Get-Content -Raw (Join-Path $dir 'version.stdout.txt') -ErrorAction SilentlyContinue
+          Write-Host "OBSERVED: --version exit $code, stdout: $out"
+          if ($code -ne 0 -or $out -notmatch '\d+\.\d+\.\d+') { $failed += "--version (exit $code)" }
+          $session = (Get-Process -Id $PID).SessionId
+          $interactive = [Environment]::UserInteractive
+          Write-Host "OBSERVED: session $session, UserInteractive $interactive"
+          if ($session -eq 0 -or -not $interactive) {
+            Write-Host "SKIPPED: first window: no interactive desktop in this session"
+          } else {
+            $trace = Join-Path $dir 'trace.jsonl'
+            $code = Invoke-Bounded @("--startup-trace=$trace", '--exit-after', 'first-content', '-e', 'cmd.exe', '/c', 'echo', 'ok') 'window' 120
+            Write-Host "OBSERVED: first window exit $code"
+            Get-Content (Join-Path $dir 'window.stderr.txt') -ErrorAction SilentlyContinue | ForEach-Object { Write-Host "stderr: $_" }
+            if (Test-Path $trace) {
+              Get-Content $trace | ForEach-Object { Write-Host "trace: $_" }
+              $text = Get-Content -Raw $trace
+              foreach ($mark in @('toolkit_init', 'window_realized', 'gpu_context_ready', 'first_frame_presented', 'first_content_presented')) {
+                if ($text -notmatch "`"name`":`"$mark`"") { $failed += "trace mark $mark missing" }
+              }
+            } else {
+              $failed += 'no trace written'
+            }
+            if ($code -ne 0) { $failed += "first window (exit $code)" }
+          }
+          if ($failed.Count -gt 0) {
+            $failed | ForEach-Object { Write-Host "::error::first window: $_" }
+            exit 1
+          }
+      - name: collect the built programs
+        if: ${{ !cancelled() }}
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force out | Out-Null
+          foreach ($f in @('crabitty.exe', 'crabitty-session.exe', 'crabitty-plugin.exe')) {
+            $p = Join-Path 'target\release' $f
+            if (Test-Path $p) { Copy-Item $p out\ }
+          }
+          if (Test-Path smoke) { Copy-Item -Recurse smoke out\smoke }
+          Get-ChildItem -Recurse out | Format-Table FullName, Length
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: ${{ !cancelled() }}
+        with:
+          name: windows-x64
+          path: out
+          retention-days: 3
+          if-no-files-found: warn
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        # Last, so the tests' builds are kept too, also when a test failed.
+        if: ${{ !cancelled() && steps.cache.outputs.cache-hit != 'true' }}
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            target
+          key: windows-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}-${{ github.sha }}
