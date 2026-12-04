@@ -1312,7 +1312,13 @@ mod tests {
             ]
         );
         // The row action waits for a selected row.
-        let actions = nodes.iter().rev().nth(1).cloned();
+        let actions = nodes
+            .iter()
+            .find(|n| {
+                matches!(n, Node::Row(b)
+                    if matches!(&b[0], Node::Button { id, .. } if id == "action:ssh"))
+            })
+            .cloned();
         assert!(
             matches!(actions, Some(Node::Row(b)) if matches!(&b[0], Node::Button { enabled: false, .. }))
         );

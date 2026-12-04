@@ -45,7 +45,7 @@ pub(crate) type InstallAnswer = Box<dyn FnOnce(Option<Vec<(Capability, GrantHow)
 pub(crate) type YesNo = Box<dyn FnOnce(bool)>;
 
 enum Pending {
-    Install(InstallConsent, InstallAnswer),
+    Install(Box<InstallConsent>, InstallAnswer),
     FirstUse(YesNo),
 }
 
@@ -77,7 +77,7 @@ pub(crate) fn install_consent(consent: &InstallConsent, answer: InstallAnswer) -
     let key = form::open(mtm, &consent.title, SIZE, consent_nodes(consent), handler);
     OPEN.with(|o| {
         o.borrow_mut()
-            .insert(key, Pending::Install(consent.clone(), answer))
+            .insert(key, Pending::Install(Box::new(consent.clone()), answer))
     });
     if consent.blocked.is_none() {
         arm(key);
