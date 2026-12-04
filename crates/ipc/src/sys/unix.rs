@@ -360,12 +360,19 @@ impl SysListener {
         cred: &crate::endpoint::PeerCred<'_>,
     ) -> io::Result<Option<(SysConn, Option<u32>, u32)>> {
         loop {
-            let (stream, _) = self.listener.accept()?;
+            let (stream, _) = self
+                .listener
+                .accept()
+                .map_err(|e| probe("accept_by: accept", e))?;
             if self.stopped() {
                 return Ok(None);
             }
-            let Ok((uid, pid)) = cred(&stream) else {
-                continue;
+            let (uid, pid) = match cred(&stream) {
+                Ok(c) => c,
+                Err(e) => {
+                    eprintln!("PROBE accept_by: credentials of an accepted peer: {e:?}");
+                    continue;
+                }
             };
             if !rule(uid, self.uid) {
                 continue;
@@ -385,6 +392,12 @@ impl Drop for SysListener {
             let _ = fs::remove_file(&self.path);
         }
     }
+}
+
+/// Temporary: names the call an error came from (kind and code kept in
+/// the message).
+fn probe(at: &str, e: io::Error) -> io::Error {
+    io::Error::new(e.kind(), format!("PROBE {at}: {e:?}"))
 }
 
 /// A connection with an overall deadline per phase: each read or write
@@ -431,16 +444,20 @@ impl SysConn {
 impl Read for SysConn {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         let left = self.remaining()?;
-        self.stream.set_read_timeout(left)?;
-        self.stream.read(buf)
+        self.stream
+            .set_read_timeout(left)
+            .map_err(|e| probe("read: SO_RCVTIMEO", e))?;
+        self.stream.read(buf).map_err(|e| probe("read: read", e))
     }
 }
 
 impl Write for SysConn {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
         let left = self.remaining()?;
-        self.stream.set_write_timeout(left)?;
-        self.stream.write(buf)
+        self.stream
+            .set_write_timeout(left)
+            .map_err(|e| probe("write: SO_SNDTIMEO", e))?;
+        self.stream.write(buf).map_err(|e| probe("write: write", e))
     }
 
     fn flush(&mut self) -> io::Result<()> {
@@ -453,17 +470,18 @@ pub(crate) fn connect(path: &Path, _deadline: Instant) -> Result<SysConn, IpcErr
     let uid = uid();
     check_endpoint_dir(endpoint_dir(path)?, uid)?;
     let addr = SocketAddrUnix::new(path).map_err(|_| IpcError::Unsupported)?;
-    let fd = client_socket()?;
+    let fd = client_socket().map_err(|e| probe("connect: client_socket", e))?;
     match rustix::net::connect(&fd, &addr) {
         Ok(()) => {}
         Err(Errno::NOENT | Errno::CONNREFUSED) => return Err(IpcError::NoInstance),
         // A full backlog (EAGAIN): the server is not accepting.
         Err(Errno::AGAIN | Errno::INPROGRESS) => return Err(IpcError::Unresponsive),
-        Err(e) => return Err(IpcError::Io(e.into())),
+        Err(e) => return Err(IpcError::Io(probe("connect: connect", e.into()))),
     }
-    rustix::io::ioctl_fionbio(fd.as_fd(), false).map_err(io::Error::from)?;
+    rustix::io::ioctl_fionbio(fd.as_fd(), false)
+        .map_err(|e| probe("connect: FIONBIO", e.into()))?;
     let stream = UnixStream::from(fd);
-    let (server_uid, _) = peer_cred(&stream)?;
+    let (server_uid, _) = peer_cred(&stream).map_err(|e| probe("connect: peer_cred", e))?;
     if !peer_allowed(server_uid, uid) {
         return Err(IpcError::Untrusted(format!(
             "the endpoint's server runs as uid {server_uid}"
@@ -672,5 +690,49 @@ mod tests {
         let stop = l.stopper();
         stop.stop();
         assert!(l.accept_by(&peer_or_root, &peer_cred).unwrap().is_none());
+    }
+
+    /// Temporary: what this system answers on sockets whose peer is gone.
+    #[test]
+    fn probe_socket_facts() {
+        let mut facts = Vec::new();
+        let (a, b) = UnixStream::pair().unwrap();
+        drop(b);
+        facts.push(format!(
+            "pair, peer closed: SO_RCVTIMEO {:?}",
+            a.set_read_timeout(Some(std::time::Duration::from_secs(1)))
+        ));
+        facts.push(format!(
+            "pair, peer closed: SO_SNDTIMEO {:?}",
+            a.set_write_timeout(Some(std::time::Duration::from_secs(1)))
+        ));
+        facts.push(format!(
+            "pair, peer closed: peer_cred {:?}",
+            crabitty_pty::peer_cred(&a)
+        ));
+        let rt = Runtime::new();
+        let path = rt.0.join("d").join("s.sock");
+        let l = SysListener::bind(&path).unwrap();
+        drop(UnixStream::connect(&path).unwrap());
+        let (gone, _) = l.listener.accept().unwrap();
+        facts.push(format!(
+            "accepted after the client closed: peer_cred {:?}",
+            crabitty_pty::peer_cred(&gone)
+        ));
+        let mut c = UnixStream::connect(&path).unwrap();
+        let (mut srv, _) = l.listener.accept().unwrap();
+        srv.write_all(b"xy").unwrap();
+        drop(srv);
+        let mut one = [0u8; 1];
+        facts.push(format!(
+            "client, server wrote 2 and closed: read {:?}",
+            c.read(&mut one)
+        ));
+        facts.push(format!(
+            "then SO_RCVTIMEO {:?}",
+            c.set_read_timeout(Some(std::time::Duration::from_secs(1)))
+        ));
+        facts.push(format!("then read {:?}", c.read(&mut one)));
+        panic!("PROBE facts:\n{}", facts.join("\n"));
     }
 }

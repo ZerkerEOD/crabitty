@@ -338,8 +338,24 @@ fn hostile_peers_do_not_block_accept() {
     drop(raw()); // connects and closes at once
     let mut good = never(&rt.endpoint).expect("good client");
 
+    // Accepted on a thread, so that a listener that stops handing out
+    // connections fails the test instead of hanging it.
     let t = Instant::now();
-    let mut accepted: Vec<Box<dyn Transport>> = (0..5).map(|_| l.accept().unwrap()).collect();
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        for _ in 0..5 {
+            if tx.send(l.accept()).is_err() {
+                return;
+            }
+        }
+    });
+    let mut accepted: Vec<Box<dyn Transport>> = Vec::new();
+    for n in 0..5 {
+        match rx.recv_timeout(Duration::from_secs(10)) {
+            Ok(t) => accepted.push(t.unwrap()),
+            Err(_) => panic!("only {n} of the 5 connections were accepted"),
+        }
+    }
     assert!(t.elapsed() < Duration::from_secs(2), "{:?}", t.elapsed());
 
     let mut first = [0u8; 8];
