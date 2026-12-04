@@ -17,8 +17,19 @@
 //! (`getsid`) and, for those in the session, the group and whether it
 //! ended ([`crate::process::facts`]); that code has not run on a Mac yet.
 //! A process the system will not answer about is left out, so on any doubt
-//! nothing is signalled. Elsewhere the calls fail with
-//! [`std::io::ErrorKind::Unsupported`] and say so.
+//! nothing is signalled.
+//!
+//! Windows has no terminal sessions: there the "session" of a pane is the
+//! job object its first program was put in before it ran (`sys/winproc.rs`),
+//! and the number that names it is still the first program's process id.
+//! The "groups" are the processes still in that job, and ending them ends
+//! the job (`TerminateJobObject`). A process that left the job on purpose
+//! (`CREATE_BREAKAWAY_FROM_JOB`) is never touched; nor is any process of a
+//! pane that another process started. A first program that could not be
+//! put in a job is said so ([`NOT_AVAILABLE`]).
+//!
+//! Elsewhere the calls fail with [`std::io::ErrorKind::Unsupported`] and
+//! say so.
 
 use std::io;
 
@@ -221,7 +232,12 @@ mod imp {
     }
 }
 
-#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+#[cfg(windows)]
+mod imp {
+    pub(super) use crate::sys::winproc::{leads_session, session_groups, terminate_groups};
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
 mod imp {
     use std::io;
 
@@ -312,6 +328,68 @@ mod tests {
             assert!(Instant::now() < end, "the background job outlived the end");
             std::thread::sleep(Duration::from_millis(20));
         }
+    }
+
+    /// Windows (CI): a pane's program and what it starts are in the pane's
+    /// job, a process started in a console of its own too, which the
+    /// hang-up (closing the pseudoconsole) does not reach; ending the job
+    /// ends it. A process id that is no pane's program names nothing.
+    #[cfg(windows)]
+    #[test]
+    fn a_pane_job_holds_what_its_program_started_and_its_end_ends_it() {
+        use std::time::{Duration, Instant};
+        let pty = crate::spawn(&crate::SpawnOptions {
+            command: crate::Command {
+                program: "cmd.exe".into(),
+                args: vec![
+                    "/d".into(),
+                    "/c".into(),
+                    "start /min ping -n 120 127.0.0.1 & ping -n 120 127.0.0.1".into(),
+                ],
+                inherit_env: true,
+                ..crate::Command::default()
+            },
+            size: crate::WinSize {
+                cols: 80,
+                rows: 24,
+                ..crate::WinSize::default()
+            },
+            ..crate::SpawnOptions::default()
+        })
+        .unwrap();
+        let first = pty.child.id();
+        let end = Instant::now() + Duration::from_secs(20);
+        let mut seen = session_groups(first).unwrap();
+        while seen.len() < 3 && Instant::now() < end {
+            std::thread::sleep(Duration::from_millis(50));
+            seen = session_groups(first).unwrap();
+        }
+        println!("OBSERVED: the pane's job before the hang-up: {seen:?} (first program {first})");
+        assert!(seen.contains(&first) && seen.len() >= 3, "{seen:?}");
+        assert!(leads_session(first).unwrap());
+        assert!(!leads_session(u32::MAX - 7).unwrap());
+        assert!(session_groups(u32::MAX - 7).unwrap().is_empty());
+        assert!(terminate_groups(0).is_err() && terminate_groups(1).is_err());
+        assert_eq!(terminate_groups(u32::MAX - 7).unwrap(), 0);
+        // The hang-up: the program and the ping on its console end; the
+        // ping in a console of its own does not.
+        pty.control.terminate();
+        let mut left = session_groups(first).unwrap();
+        while left.contains(&first) && Instant::now() < end {
+            std::thread::sleep(Duration::from_millis(50));
+            left = session_groups(first).unwrap();
+        }
+        println!("OBSERVED: the pane's job after the hang-up: {left:?}");
+        assert!(!left.contains(&first) && !left.is_empty(), "{left:?}");
+        assert!(!leads_session(first).unwrap());
+        let n = terminate_groups(first).unwrap();
+        println!("OBSERVED: ended {n} processes");
+        assert!(n >= 1);
+        while !session_groups(first).unwrap().is_empty() {
+            assert!(Instant::now() < end, "the job's processes outlived its end");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        drop(pty);
     }
 
     /// The same through a pane's own pseudoterminal, whose program leads a

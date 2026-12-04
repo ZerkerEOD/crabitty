@@ -9,7 +9,8 @@ repository.workspace = true
 publish.workspace = true
 
 # Own crate rather than portable-pty (report 12, section 7; ADR 0112). All
-# FFI is in src/sys/{unix,windows}.rs, the only modules that may use `unsafe`
+# FFI is in src/sys/{unix,windows,winproc}.rs (and the Unix helpers listed in
+# src/sys/mod.rs), the only modules that may use `unsafe`
 # (renderer spec section 15). `pipe`: the wake-up of a pane's gate where
 # there is no eventfd (macOS).
 [target.'cfg(unix)'.dependencies]
@@ -20,16 +21,27 @@ rustix = { workspace = true, features = ["event", "fs", "net", "pipe", "process"
 # (memmap2, gtk4, notify, mio and others depend on it); MIT OR Apache-2.0.
 libc = "0.2.191"
 
+# `Wdk_System_Threading` (`NtQueryInformationProcess`), `Win32_System_Kernel`
+# (`PROCESS_BASIC_INFORMATION`), `Win32_System_Diagnostics_Debug`
+# (`ReadProcessMemory`), `Win32_System_JobObjects` and
+# `Win32_System_WindowsProgramming` (`GetComputerNameW`): the facts of a
+# pane's processes and its job (`src/sys/winproc.rs`). Features of the same
+# windows-sys release; no other crate.
 [target.'cfg(windows)'.dependencies]
 windows-sys = { workspace = true, features = [
+  "Wdk_System_Threading",
   "Win32_Foundation",
   "Win32_Security",
   "Win32_Storage_FileSystem",
   "Win32_System_Console",
+  "Win32_System_Diagnostics_Debug",
   "Win32_System_Diagnostics_ToolHelp",
+  "Win32_System_JobObjects",
+  "Win32_System_Kernel",
   "Win32_System_LibraryLoader",
   "Win32_System_Pipes",
   "Win32_System_Threading",
+  "Win32_System_WindowsProgramming",
 ] }
 
 [dev-dependencies]

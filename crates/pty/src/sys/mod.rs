@@ -1,7 +1,8 @@
 //! Platform implementations. `unix.rs`, `handover.rs` (Unix: the live
 //! upgrade's pidfds, gated I/O and descriptor passing), `facts.rs` (Unix:
 //! the system calls behind `crate::process`), `peer.rs` (Unix: who is at
-//! the other end of a socket) and `windows.rs` are the only files in this
+//! the other end of a socket), `windows.rs` and `winproc.rs` (Windows: the
+//! facts of a pane's processes and its job) are the only files in this
 //! crate allowed to use `unsafe`; each block carries a `// SAFETY:`
 //! argument (AGENTS.md).
 //!
@@ -44,3 +45,12 @@ mod winargs;
 mod windows;
 #[cfg(windows)]
 pub(crate) use windows::*;
+
+// Safe helpers of the Windows process facts (the foreground program, a
+// command line's arguments, a current directory); also compiled for tests
+// everywhere.
+#[cfg(any(windows, test))]
+mod wintree;
+
+#[cfg(windows)]
+pub(crate) mod winproc;

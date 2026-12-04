@@ -42,6 +42,19 @@ pub use groups::{
 // account's login shell.
 #[cfg(unix)]
 pub mod process;
+/// Windows: what the system tells of a pane's processes. A pane's
+/// foreground program is the youngest live descendant of its first program
+/// that is not a console host (`conhost.exe`, `OpenConsole.exe`), found
+/// through the parent ids of a process snapshot, a child never older than
+/// its parent; when there is none, the first program. Its name, its
+/// command line, a process's image name and current folder, and this
+/// machine's name.
+#[cfg(windows)]
+pub mod winprocess {
+    pub use crate::sys::winproc::{
+        Foreground, command_line, current_folder, foreground, image_name, machine_name,
+    };
+}
 // Who is at the other end of a Unix socket (peer credentials): the one
 // function every endpoint of the workspace asks.
 #[cfg(unix)]
