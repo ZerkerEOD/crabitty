@@ -2640,6 +2640,80 @@ mod host_channel_tests {
         assert!(s.chars().count() <= MAX_SENTENCE + 1);
     }
 
+    /// What a window that falls back to an ordinary window says is mapped
+    /// from the text this connector gives for each failure the client can
+    /// report: the client's own error types and words (the detail of a
+    /// refused hello and of a start that stopped are spelled here, as the
+    /// client writes them).
+    #[test]
+    fn the_fallback_notice_knows_each_reason_the_client_gives() {
+        use crabitty_core::{FellBack, fell_back_reason};
+        use crabitty_session_proto::msg::RefuseReason;
+        let reason = |e: ClientError| fell_back_reason(&text(&e));
+        assert_eq!(
+            reason(ClientError::Transport(TransportError::NotRunning)),
+            FellBack::NotStarted
+        );
+        assert_eq!(
+            reason(ClientError::Transport(TransportError::Io(
+                std::io::Error::other(
+                    "the background session service stopped while starting (exit status: 1): \
+                     cannot bind"
+                )
+            ))),
+            FellBack::NotStarted
+        );
+        assert_eq!(
+            reason(ClientError::Unsupported(
+                crabitty_session_client::window_session::NO_WINDOW_SESSIONS
+            )),
+            FellBack::Older
+        );
+        assert_eq!(
+            reason(ClientError::Refused {
+                reason: RefuseReason::Version,
+                message: "no common protocol version (the background session service speaks 1 \
+                          to 1)"
+                    .into(),
+            }),
+            FellBack::OtherVersion
+        );
+        assert_eq!(
+            reason(ClientError::Refused {
+                reason: RefuseReason::SavedState,
+                message: "the saved-state version of the background session service is newer: \
+                          update this program"
+                    .into(),
+            }),
+            FellBack::OtherVersion
+        );
+        assert_eq!(
+            reason(ClientError::Refused {
+                reason: RefuseReason::Forbidden,
+                message: "not allowed on this transport".into(),
+            }),
+            FellBack::Refused
+        );
+        assert_eq!(
+            reason(ClientError::Daemon {
+                code: ErrorCode::Forbidden,
+                message: "this connection may not send a window's environment".into(),
+            }),
+            FellBack::Refused
+        );
+        assert_eq!(
+            reason(ClientError::Transport(TransportError::Unsafe(
+                "/run/user/1000/x".into()
+            ))),
+            FellBack::Unsafe("/run/user/1000/x".into())
+        );
+        // Anything else keeps the client's words.
+        assert_eq!(
+            reason(ClientError::Timeout),
+            FellBack::Other("the background session service did not answer in time".into())
+        );
+    }
+
     /// The test daemon offers every bit, so the sentence for one without
     /// channels on unattached connections is pinned here.
     #[test]

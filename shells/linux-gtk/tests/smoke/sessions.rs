@@ -615,16 +615,19 @@ fn live(wayland: bool) {
     c.common(&run);
     c.starts(&run, "fallback", "true");
     c.has(&run, "fallback", "session=false");
+    // The reason in a person's words, with the folder that is not safe;
+    // never the transport's own text.
     c.has(
         &run,
         "fallback",
-        "banner=This window could not be kept by the background session service (",
+        &format!(
+            "banner=The background session service was not used because {} is not safe: it \
+             must be a folder of your own that other users cannot open. This window is an \
+             ordinary window: closing it ends its programs.",
+            blocker.display()
+        ),
     );
-    c.has(
-        &run,
-        "fallback",
-        "It is an ordinary window: closing it ends its programs.",
-    );
+    c.lacks(&run, "fallback", "refusing");
     c.starts(&run, "fallback_prompt", "true");
     c.starts(&run, "fallback_shell", "true");
     let line = run.line("fallback_variables").unwrap_or_default();

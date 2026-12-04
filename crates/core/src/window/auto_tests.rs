@@ -525,6 +525,75 @@ fn a_service_that_is_too_old_also_gives_an_ordinary_window() {
     assert_eq!(spawned.lock().unwrap().len(), 1);
 }
 
+/// Each reason a person can meet has its own plain sentence; the
+/// transport's own text shows only for a reason that is none of them.
+#[test]
+fn the_notice_of_a_window_that_fell_back_says_why_in_plain_words() {
+    let ordinary = "This window is an ordinary window: closing it ends its programs.";
+    let cases: [(&str, FellBack, &str); 9] = [
+        (
+            "the background session service is not running",
+            FellBack::NotStarted,
+            "The background session service could not be started.",
+        ),
+        (
+            "the background session service stopped while starting (exit status: 1): cannot bind",
+            FellBack::NotStarted,
+            "The background session service could not be started.",
+        ),
+        (
+            older_service_text(),
+            FellBack::Older,
+            "The background session service that is running is older than this window and \
+             cannot keep it.",
+        ),
+        (
+            "the background session service refused: no common protocol version (the \
+             background session service speaks 1 to 1)",
+            FellBack::OtherVersion,
+            "The background session service that is running is a different version from this \
+             window and cannot keep it.",
+        ),
+        (
+            "the background session service refused: the saved-state version of the background \
+             session service is newer: update this program",
+            FellBack::OtherVersion,
+            "The background session service that is running is a different version from this \
+             window and cannot keep it.",
+        ),
+        (
+            "the background session service refused: not allowed on this transport",
+            FellBack::Refused,
+            "The background session service refused to keep this window.",
+        ),
+        (
+            "Forbidden: this connection may not send a window's environment",
+            FellBack::Refused,
+            "The background session service refused to keep this window.",
+        ),
+        (
+            "refusing unsafe path /run/user/1000/sessiond",
+            FellBack::Unsafe("/run/user/1000/sessiond".into()),
+            "The background session service was not used because /run/user/1000/sessiond is \
+             not safe: it must be a folder of your own that other users cannot open.",
+        ),
+        (
+            "connection reset by peer.",
+            FellBack::Other("connection reset by peer".into()),
+            "The background session service could not keep this window (connection reset by \
+             peer).",
+        ),
+    ];
+    for (why, reason, first) in cases {
+        assert_eq!(fell_back_reason(why), reason, "{why}");
+        assert_eq!(fell_back_text(why), format!("{first} {ordinary}"), "{why}");
+    }
+    // A path is shown cleaned: no control character reaches the window.
+    let text = fell_back_text("refusing unsafe path /tmp/a\u{1b}[31mb");
+    assert!(!text.contains('\u{1b}'), "{text}");
+    assert!(text.contains("/tmp/a"), "{text}");
+}
+
 /// The sentence of an older service (the client crate's, spelled here: the
 /// core does not depend on it).
 fn older_service_text() -> &'static str {

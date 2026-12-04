@@ -62,15 +62,99 @@ pub(super) enum Fallback {
 /// windows that both show sessions, which is not done.
 pub const SESSION_TAB_MOVE_REFUSED: &str = "a session window's tabs cannot move to another window";
 
+/// Why a window that was to be a session is an ordinary window, as a
+/// person can meet it ([`fell_back_reason`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum FellBack {
+    /// The background session service is not running and could not be
+    /// started, or stopped while it started.
+    NotStarted,
+    /// The service that runs is older than this window: it cannot take a
+    /// window's environment or layout.
+    Older,
+    /// The service that runs speaks another version of the protocol (or
+    /// keeps its saved state in a newer one).
+    OtherVersion,
+    /// The service refused the window.
+    Refused,
+    /// A folder (or the socket) the service is reached through is not
+    /// safe to use: the path, cleaned for showing.
+    Unsafe(String),
+    /// Anything else: the reason as it came, cleaned for showing.
+    Other(String),
+}
+
+/// The words the link and the connector use for the reasons
+/// [`fell_back_reason`] maps; a test of the GUI crate checks them against
+/// the client's own texts.
+const UNSAFE_PATH: &str = "refusing unsafe path ";
+const NOT_RUNNING: &str = "the background session service is not running";
+const STOPPED_STARTING: &str = "the background session service stopped while starting";
+const OLDER: &str = "the background session service is older";
+const REFUSED: &str = "the background session service refused";
+const NO_COMMON_VERSION: &str = "no common protocol version";
+const SAVED_STATE_NEWER: &str = "saved-state version of the background session service is newer";
+
+/// Which of the reasons a person can meet `why` (the link's or the
+/// connector's text of the failure) is. The transport's own text is kept
+/// only when it is none of them.
+#[must_use]
+pub fn fell_back_reason(why: &str) -> FellBack {
+    let why = crate::notify::sanitize(why.trim(), 300);
+    if let Some(at) = why.find(UNSAFE_PATH) {
+        let path = why[at + UNSAFE_PATH.len()..].trim().trim_end_matches('.');
+        return FellBack::Unsafe(path.to_owned());
+    }
+    if why.contains(NOT_RUNNING) || why.contains(STOPPED_STARTING) {
+        return FellBack::NotStarted;
+    }
+    if why.contains(OLDER) {
+        return FellBack::Older;
+    }
+    if why.contains(REFUSED) {
+        if why.contains(NO_COMMON_VERSION) || why.contains(SAVED_STATE_NEWER) {
+            return FellBack::OtherVersion;
+        }
+        return FellBack::Refused;
+    }
+    if why.starts_with("Forbidden:") {
+        return FellBack::Refused;
+    }
+    FellBack::Other(why.trim_end_matches('.').to_owned())
+}
+
+/// The second sentence of every notice of [`fell_back_text`].
+const ORDINARY: &str = "This window is an ordinary window: closing it ends its programs.";
+
 /// The notice of a window that was to be a session and is an ordinary
-/// window: why, and what that means for closing it.
+/// window: why, in plain words where the reason is one a person can meet
+/// ([`fell_back_reason`]), and what that means for closing it.
 #[must_use]
 pub fn fell_back_text(why: &str) -> String {
-    let why = why.trim().trim_end_matches('.');
-    format!(
-        "This window could not be kept by the background session service ({why}). It is an \
-         ordinary window: closing it ends its programs."
-    )
+    let first = match fell_back_reason(why) {
+        FellBack::NotStarted => "The background session service could not be started.".to_owned(),
+        FellBack::Older => {
+            "The background session service that is running is older than this window and \
+             cannot keep it."
+                .to_owned()
+        }
+        FellBack::OtherVersion => {
+            "The background session service that is running is a different version from this \
+             window and cannot keep it."
+                .to_owned()
+        }
+        FellBack::Refused => {
+            "The background session service refused to keep this window.".to_owned()
+        }
+        FellBack::Unsafe(path) => format!(
+            "The background session service was not used because {path} is not safe: it must be \
+             a folder of your own that other users cannot open."
+        ),
+        FellBack::Other(why) => {
+            format!("The background session service could not keep this window ({why}).")
+        }
+    };
+    format!("{first} {ORDINARY}")
 }
 
 /// Notes the session's name from a layout: the first one is the name it
