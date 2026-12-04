@@ -16,7 +16,8 @@ name: macos
 on:
   workflow_dispatch:
   push:
-    branches: ["macos/**"]
+    # macos/mac-plugins runs macos-plugins.yml, the plugin steps alone.
+    branches: ["macos/**", "!macos/mac-plugins"]
 permissions:
   contents: read
 concurrency:
