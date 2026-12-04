@@ -33,7 +33,8 @@
 //!   command of the session's pane with its stored output, and "Record This
 //!   Pane" has the service record the pane: the status item counts it, the
 //!   recording is in the service's data folder, redacted, without a line
-//!   typed with echo off.
+//!   typed with echo off; the record list shows the pane's command and the
+//!   recording's start and stop as the service's rows.
 
 use std::io::Write as _;
 use std::path::PathBuf;
@@ -851,6 +852,10 @@ impl Run {
         // The History tab finds the command that ran while recording, with
         // its stored output.
         self.say("audit_history_recorded", history(a, &out).await);
+        // The record list of this session window shows the service's rows
+        // with the window's own: the command run while recording and the
+        // recording's start and stop, marked as the service's.
+        self.say("audit_list", record_list(a, &out).await);
         self.leave();
     }
 
@@ -879,6 +884,68 @@ impl Run {
 }
 
 /// Files of kept text in the state folder.
+/// "Audit Log: Open the Record List" in a session window: whether the list
+/// shows the service's row of the command `echo <marker>…` and the rows of
+/// a recording's start and stop, each marked as the service's (its id and
+/// its first badge, "session service"); whether the line about the
+/// service's part is still there. Closes the list again.
+async fn record_list(a: &Rc<Shell>, marker: &str) -> String {
+    use super::bundled::AUDIT;
+    use crabitty_core::plugins::PanelRow;
+    let Some(app) = a.app() else {
+        return "no app".into();
+    };
+    let ran = perform(a, &format!("{AUDIT}.list"));
+    let rows = || {
+        app.panels
+            .borrow()
+            .get(AUDIT, "log")
+            .map(|p| p.rows())
+            .unwrap_or_default()
+    };
+    let command = format!("echo {marker}");
+    let service = |r: &PanelRow| {
+        r.id.starts_with("service|")
+            && r.badges.first().map(String::as_str) == Some("session service")
+    };
+    let seen = |rows: &[PanelRow]| {
+        let has = |f: &dyn Fn(&PanelRow) -> bool| rows.iter().any(|r| service(r) && f(r));
+        (
+            has(&|r| r.title.starts_with(&command)),
+            has(&|r| r.title.starts_with("Recording of pane") && r.title.ends_with(" started")),
+            has(&|r| r.title.starts_with("Recording of pane") && r.title.ends_with(" stopped")),
+        )
+    };
+    let all = wait(patient(20), || {
+        let s = seen(&rows());
+        s.0 && s.1 && s.2
+    })
+    .await;
+    let shown = rows();
+    let (cmd, start, stop) = seen(&shown);
+    let state_line = shown.iter().any(|r| r.id == "service-state");
+    // What the list showed instead, when a row did not come.
+    let diag = if all {
+        String::new()
+    } else {
+        format!(
+            " rows={}",
+            shown
+                .iter()
+                .take(12)
+                .map(|r| format!("{}:{}:{:?}", r.id, r.title, r.badges))
+                .collect::<Vec<_>>()
+                .join("|")
+        )
+    };
+    // Taken out of the registry first: closing the window updates it.
+    let panel = app.panels.borrow().get(AUDIT, "log");
+    if let Some(p) = panel {
+        p.window.close();
+    }
+    format!("ran={ran} command={cmd} start={start} stop={stop} state_line={state_line}{diag}")
+}
+
 fn kept_files() -> usize {
     let Some(dirs) = crabitty_config::dirs::AppDirs::from_env() else {
         return 0;

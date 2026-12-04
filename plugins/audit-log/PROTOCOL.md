@@ -61,6 +61,12 @@ answer came.
 | 6 | `Panes`: from (u64?), to (u64?) (ms) | panes (list ≤ 500 of 3.5), cut (bool: some did not fit) |
 | 7 | `Verify` | ok (bool), chains (list ≤ 64 of 3.6), text (string ≤ 4096) |
 | 8 | `Cancel`: request id (u32) | (empty) |
+| 9 | `Records`: list filter (3.7), cursor (string? ≤ 512), limit (u32, 1 to 500) | rows (list ≤ 500 of 3.8), next (string? ≤ 512) |
+
+`Hello`'s "what it can do" names the requests the server knows besides `Hello` and `Cancel`:
+`search`, `timeline`, `details`, `output`, `panes`, `verify`, and `records` from the version of
+the plugin that added it. A server that does not know a request answers `unsupported` (section 4)
+and keeps the channel open, so a reader can ask an older server and say what it cannot do.
 
 A search page is newest first; `next` continues below its last row, and the same cursor gives
 the same page while the log only grows. A cursor whose rows were removed by retention gives the
@@ -113,6 +119,29 @@ first, last (u64 ms), count (u64).
 name (a chain folder name), ok (bool), records, signed, unsigned tail (u64), first break
 (string? ≤ 256), forks (u64), key (string?).
 
+### 3.7 List filter
+
+from, to (u64? ms: records at or after, and before), exit (byte: 0 any, 1 succeeded, 2 failed;
+commands only), pane (u64?), text (string ≤ 256: case-insensitive, in the command line, folder,
+gap reason and note, profile, recording file or kind), checkpoints (bool: also list checkpoints
+and the start of each log file), housekeeping (bool: list every start, stop, settings change and
+pane on its own row instead of one row per run). The record list's own filter.
+
+### 3.8 List row
+
+id (string ≤ 128: a row id as in 3.2, a position in the server's log), at (u64 ms: the time the
+list sorts the row by), title (string ≤ 512), detail (string? ≤ 512), group (string? ≤ 64: a day
+heading), badges (list ≤ 8 of strings ≤ 32), tone (byte: 0 normal, 1 accent, 2 warning, 3
+error).
+
+`Records` answers with the rows the server's own record list shows for the filter, newest first,
+as that list words them (a run of the audit log as one row unless housekeeping is asked, the
+server's local time in the words): its records of every kind the list shows, never stored output
+or a recording. A page ends at 500 rows or when the next row would not fit in the answer; `next`
+continues after its last row. The server keeps the state of at most 16 lists; the same cursor
+gives the same rows while it is kept (and a new `next`), and a cursor no longer kept is answered
+`gone`. A cursor asked with another filter than the one its list started with is `malformed`.
+
 ## 4. Errors and limits
 
 An error answer is op `0xFF` with a code (byte) and a sentence (string ≤ 512):
@@ -124,7 +153,7 @@ An error answer is op `0xFF` with a code (byte) and a sentence (string ≤ 512):
 | 3 malformed | a message that cannot be read (request id 0 when even the id cannot), or an id that is open already |
 | 4 refused | this connection may not read the log (sent once, then the channel closes) |
 | 5 cancelled | cancelled by `Cancel`, or replaced by a newer search |
-| 6 gone | the row is not in the log, or was removed after the retention period |
+| 6 gone | the row is not in the log, or was removed after the retention period; a `Records` cursor no longer kept |
 | 7 failed | anything else; the sentence says |
 
 At most four requests are open per channel: a request is open until its answer has been sent.

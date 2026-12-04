@@ -57,6 +57,9 @@ pub const LOCAL: &str = "local";
 pub const SERVICE: &str = "service";
 /// The note of a search whose cursor was forgotten.
 pub const NOTE_RESTARTED: &str = "This list was started again from the newest entries.";
+/// What the record list says when the background session service is older
+/// than the window and cannot list its records.
+pub const SERVICE_TOO_OLD: &str = "The background session service is older than this window and cannot list its records. Its commands are in the History tab.";
 /// What a host's log holds (the view says it where it lists a host).
 pub const HOST_NOTE: &str = concat!(
     "This holds only what ran in sessions of the session service on that machine, ",
@@ -303,6 +306,7 @@ enum Done {
     Output(OutPage),
     Panes(Vec<PaneSummary>),
     Verify(VerifySummary),
+    Records(crate::records::RecordsPage),
     Failed(String),
 }
 
@@ -315,6 +319,7 @@ impl Done {
             Self::Output(o) => o.to_bytes().len(),
             Self::Panes(p) => p.len() * 256,
             Self::Verify(v) => v.to_bytes().len(),
+            Self::Records(p) => p.to_bytes().len(),
             Self::Failed(s) => s.len(),
         }
         .max(64)
@@ -735,6 +740,19 @@ impl QueryApi {
         if need {
             let id = source.to_owned();
             self.connect(host, &id);
+            // A source that cannot be reached says so now: nothing would
+            // ask again.
+            if let Some(r) = self.remotes.get_mut(source) {
+                let done = match &r.state {
+                    SourceState::Failed(s) => Some(Done::Failed(s.clone())),
+                    SourceState::NotRunning => Some(Done::Failed(String::new())),
+                    _ => None,
+                };
+                if let Some(d) = done {
+                    r.waiting.clear();
+                    return Got::Ready(d);
+                }
+            }
         }
         self.send_waiting(host, source);
         Got::Loading
@@ -808,6 +826,7 @@ impl QueryApi {
             Answer::Output(o) => Done::Output(o),
             Answer::Panes(p) => Done::Panes(p),
             Answer::Verify(v) => Done::Verify(v),
+            Answer::Records(p) => Done::Records(p),
             Answer::Failed(e) => Done::Failed(e.sentence()),
         };
         // A cancelled search is asked again when the view asks.
@@ -960,6 +979,27 @@ impl QueryApi {
                 v.text = query::clean_lines(&v.text, 4096);
                 Done::Verify(v)
             }
+            Reply::Records(mut p) => {
+                p.rows = p
+                    .rows
+                    .into_iter()
+                    .map(|mut x| {
+                        x.row = crate::records::cleaned(x.row);
+                        x
+                    })
+                    .collect();
+                Done::Records(p)
+            }
+            // A request this server does not know: only a newer one than
+            // the server's version asks one (every server of version 1
+            // knows the others).
+            Reply::Error(Code::Unsupported, _) => Done::Failed(match &r.alias {
+                Some(_) => format!(
+                    "{} runs an older version that cannot answer this.",
+                    r.label()
+                ),
+                None => SERVICE_TOO_OLD.to_owned(),
+            }),
             Reply::Error(_, s) => Done::Failed(format!("{}: {}", r.label(), query::clean(&s, 256))),
             Reply::Hello(_) | Reply::Cancelled => return,
         };
@@ -1237,6 +1277,59 @@ impl QueryApi {
     }
 }
 
+impl QueryApi {
+    /// A page of the record list of `source` as its own list shows it
+    /// (`Records`), for the list's `filter`.
+    pub fn records<H: Host + ?Sized>(
+        &mut self,
+        host: &mut H,
+        source: &str,
+        filter: &crate::service::Filter,
+        cursor: Option<&str>,
+        limit: usize,
+    ) -> Got<Result<crate::records::RecordsPage, String>> {
+        let req = Request::Records {
+            filter: filter.clone(),
+            cursor: cursor.map(str::to_owned),
+            limit: limit.clamp(1, crate::records::MAX_ROWS) as u32,
+        };
+        match self.want(host, source, req) {
+            Got::Loading => Got::Loading,
+            Got::Ready(Done::Records(p)) => Got::Ready(Ok(p)),
+            Got::Ready(d) => Got::Ready(Err(failed(d))),
+        }
+    }
+
+    /// A record of `source` as its `Details` answer gives it, with what its
+    /// proof says checked against the source's key, in words.
+    pub fn record_details<H: Host + ?Sized>(
+        &mut self,
+        host: &mut H,
+        source: &str,
+        row: &str,
+    ) -> Got<Result<(Box<WireDetails>, String), String>> {
+        match self.want(host, source, Request::Details(row.to_owned())) {
+            Got::Loading => Got::Loading,
+            Got::Ready(Done::Details(d)) => {
+                let key = self.key_for(source);
+                let verdict = check_proof(&d.lines, &d.state, key.as_ref());
+                let verdict = if d
+                    .lines
+                    .first()
+                    .and_then(|l| record::parse_line(l.as_bytes()).ok())
+                    .is_some_and(|r| r.seq != d.seq)
+                {
+                    Verdict::Failed("the record is not the one asked for".into())
+                } else {
+                    verdict
+                };
+                Got::Ready(Ok((d, verdict_text(&verdict, &self.owner(source)))))
+            }
+            Got::Ready(d) => Got::Ready(Err(failed(d))),
+        }
+    }
+}
+
 fn failed(d: Done) -> String {
     match d {
         Done::Failed(s) if s.is_empty() => "The background session service is not running.".into(),
@@ -1278,7 +1371,8 @@ fn ask_of(req: Request) -> Option<Ask> {
         },
         Request::Panes { from, to } => Ask::Panes { from, to },
         Request::Verify => Ask::Verify,
-        Request::Hello(_) | Request::Cancel(_) => return None,
+        // This window's own list reads its log directly.
+        Request::Hello(_) | Request::Cancel(_) | Request::Records { .. } => return None,
     })
 }
 

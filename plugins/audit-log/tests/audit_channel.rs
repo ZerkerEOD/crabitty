@@ -13,7 +13,7 @@ use crabitty_plugin_audit_log::proto::{
 use crabitty_plugin_audit_log::query::{Filter, Hits, ProofState};
 use crabitty_plugin_audit_log::record::Record;
 use crabitty_plugin_audit_log::remote::{QueryApi, SourceState};
-use crabitty_plugin_audit_log::service::{Host, Service};
+use crabitty_plugin_audit_log::service::{Filter as ListFilter, Host, Service};
 use crabitty_plugin_audit_log::wit::{self, Event};
 use crabitty_plugin_rpc::api::WitError;
 use crabitty_plugin_rpc::remote::{
@@ -723,4 +723,191 @@ fn proto_fuzz_seeds_replay() {
         }
     }
     assert!(n >= 10, "the seeds are there");
+}
+
+/// The rows the record list over `dir` shows for `filter`, as the list in a
+/// window of that folder reads them (every page).
+fn list_ids(dir: &std::path::Path, filter: &ListFilter) -> Vec<String> {
+    use crabitty_plugin_audit_log::clock::LocalTime;
+    use crabitty_plugin_audit_log::pager::{self, Chain, View};
+    use crabitty_plugin_audit_log::store::DirStore;
+    let names = crabitty_plugin_audit_log::folder::chains(dir).unwrap();
+    let stores: Vec<(String, DirStore)> = names
+        .into_iter()
+        .map(|n| {
+            let st = DirStore::open_existing(&dir.join(&n)).unwrap();
+            (n, st)
+        })
+        .collect();
+    let chains: Vec<Chain<'_>> = stores
+        .iter()
+        .map(|(n, st)| Chain {
+            name: n,
+            store: st,
+            foreign: &[],
+        })
+        .collect();
+    let local = LocalTime::unknown();
+    let view = View {
+        filter,
+        local: &local,
+        now: common::T0,
+        running: None,
+    };
+    let mut out = Vec::new();
+    let mut cursor = None;
+    loop {
+        let p = pager::page(&chains, cursor.as_ref(), &view, 500).unwrap();
+        out.extend(p.rows.into_iter().map(|r| r.id));
+        match p.next {
+            Some(n) => cursor = Some(n),
+            None => return out,
+        }
+    }
+}
+
+fn records(cursor: Option<String>, filter: &ListFilter) -> Request {
+    Request::Records {
+        filter: filter.clone(),
+        cursor,
+        limit: 500,
+    }
+}
+
+#[test]
+fn records_pages_carry_the_list_rows_within_48k() {
+    let (mut svc, mut host, dir) = service("ch-records", 120, true);
+    peer(&mut svc, &mut host, CHAN, true);
+    open(&mut svc, &mut host, CHAN, ClientRole::ReadWrite);
+    ask(&mut svc, &mut host, CHAN, 1, &Request::Hello(vec![1]));
+    let Reply::Hello(h) = host.replies(CHAN)[0].1.clone() else {
+        panic!("no hello");
+    };
+    assert!(h.can.contains(&"records".to_owned()), "{:?}", h.can);
+    let filter = ListFilter::default();
+    let mut cursor = None;
+    let mut seen = Vec::new();
+    let mut pages = 0;
+    loop {
+        pages += 1;
+        let n = host.replies(CHAN).len();
+        ask(
+            &mut svc,
+            &mut host,
+            CHAN,
+            1 + pages,
+            &records(cursor.clone(), &filter),
+        );
+        pump(&mut svc, &mut host, |h| h.replies(CHAN).len() > n);
+        let (_, b) = host.sent.last().unwrap();
+        assert!(b.len() <= MAX_ANSWER, "{}", b.len());
+        let Reply::Records(p) = host.replies(CHAN).pop().unwrap().1 else {
+            panic!("not records");
+        };
+        assert!(!p.rows.is_empty());
+        // Every row is a position in the service's log, as its list names it.
+        assert!(p.rows.iter().all(|r| r.row.id.starts_with("local|log2|")));
+        seen.extend(p.rows.into_iter().map(|r| r.row.id));
+        match p.next {
+            Some(n) => cursor = Some(n),
+            None => break,
+        }
+    }
+    assert!(pages >= 2, "long rows take several answers");
+    // The rows the service's own list shows, each once, in its order.
+    assert_eq!(seen, list_ids(&dir, &filter));
+    // The commands, the run's row, the access record of this channel.
+    assert_eq!(seen.len(), 122, "{seen:?}");
+    // A filter is the list's own: only failed commands are none here.
+    let failed = ListFilter {
+        exit: "failed".into(),
+        ..ListFilter::default()
+    };
+    let n = host.replies(CHAN).len();
+    ask(&mut svc, &mut host, CHAN, 500, &records(None, &failed));
+    pump(&mut svc, &mut host, |h| h.replies(CHAN).len() > n);
+    let Reply::Records(p) = host.replies(CHAN).pop().unwrap().1 else {
+        panic!("not records");
+    };
+    assert!(p.rows.is_empty() && p.next.is_none(), "{p:?}");
+}
+
+#[test]
+fn a_records_cursor_not_kept_is_gone_and_another_filter_is_refused() {
+    let (mut svc, mut host, _dir) = service("ch-records-gone", 30, false);
+    peer(&mut svc, &mut host, CHAN, true);
+    open(&mut svc, &mut host, CHAN, ClientRole::ReadWrite);
+    let filter = ListFilter::default();
+    ask(
+        &mut svc,
+        &mut host,
+        CHAN,
+        1,
+        &records(Some("l999".into()), &filter),
+    );
+    pump(&mut svc, &mut host, |h| !h.replies(CHAN).is_empty());
+    match &host.replies(CHAN)[0] {
+        (1, Reply::Error(Code::Gone, s)) => {
+            assert_eq!(s, crabitty_plugin_audit_log::records::PAGE_GONE)
+        }
+        other => panic!("{other:?}"),
+    }
+    ask(
+        &mut svc,
+        &mut host,
+        CHAN,
+        2,
+        &Request::Records {
+            filter: filter.clone(),
+            cursor: None,
+            limit: 1,
+        },
+    );
+    pump(&mut svc, &mut host, |h| h.replies(CHAN).len() >= 2);
+    let Reply::Records(p) = host.replies(CHAN)[1].1.clone() else {
+        panic!("not records");
+    };
+    assert_eq!(p.rows.len(), 1);
+    let next = p.next.expect("more rows");
+    // The same cursor gives the same page.
+    for id in [3, 4] {
+        ask(
+            &mut svc,
+            &mut host,
+            CHAN,
+            id,
+            &Request::Records {
+                filter: filter.clone(),
+                cursor: Some(next.clone()),
+                limit: 1,
+            },
+        );
+    }
+    pump(&mut svc, &mut host, |h| h.replies(CHAN).len() >= 4);
+    let r = host.replies(CHAN);
+    let page = |id: u32| {
+        r.iter()
+            .find(|(i, _)| *i == id)
+            .map(|(_, a)| a.clone())
+            .unwrap()
+    };
+    // The same cursor gives the same rows (each answer its own next cursor).
+    let rows = |a: Reply| match a {
+        Reply::Records(p) => p.rows,
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(rows(page(3)), rows(page(4)));
+    // With another filter, the cursor is refused.
+    let other = ListFilter {
+        text: "target".into(),
+        ..ListFilter::default()
+    };
+    ask(&mut svc, &mut host, CHAN, 5, &records(Some(next), &other));
+    pump(&mut svc, &mut host, |h| h.replies(CHAN).len() >= 5);
+    assert!(matches!(
+        host.replies(CHAN)[4],
+        (5, Reply::Error(Code::Malformed, _))
+    ));
+    // The channel goes on answering.
+    assert!(host.closed.is_empty());
 }

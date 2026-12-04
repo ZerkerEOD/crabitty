@@ -92,6 +92,19 @@ Panes of session windows are recorded by the audit log of the background session
 the window's. The History tab reads that log too: its panes and commands are listed with the
 others, marked **session service**.
 
+In a session window, **Audit Log: Open the Record List** lists the session service's records
+with the window's own, in one list by time, the service's marked **session service**: the
+commands of session panes, the start and stop of their recordings, and everything else that log
+holds. While they load, the first line says "Loading the background session service's
+records…" and the window's own records are listed already; when they cannot be read, the first
+line says "The background session service's records are not shown." with the reason under it.
+The filter applies to both logs; a pane number is a pane of either log, and each row says which
+log it is from. **Details** on a service row asks the service for the record and says whether it
+checks out against the service's audit key. **Verify** checks the window's log, then shows the
+service's own check of its log. **Export…** and **Export with output…** write the window's log
+only: a window cannot export the service's records yet. Other computers' logs are not in the
+record list: read them in the History tab.
+
 **Audit Log: Record This Pane (on/off)** works in a session window too. The background session
 service records the pane's output, in its own log and its own recordings folder, with the same
 rules as in an ordinary window: secrets the rules recognise are hidden before anything is

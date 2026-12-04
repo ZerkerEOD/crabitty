@@ -1016,6 +1016,15 @@ fn sessions_audit_under_xvfb() {
         "audit_history_recorded",
         "entry=true ran=ok opened=true found=true timeline=true body=output closed=true",
     );
+    // The record list of the session window shows the service's rows with
+    // the window's own: the command run while recording, the recording's
+    // start and stop, each marked as the service's; no line says the
+    // service's part is loading or could not be read.
+    c.starts(
+        &run,
+        "audit_list",
+        "ran=ok command=true start=true stop=true state_line=false",
+    );
     if !c.failures.is_empty() {
         println!(
             "SERVICE LOG:\n{}",

@@ -608,6 +608,11 @@ impl PanelWindow {
             .collect()
     }
 
+    /// The rows of the list shown now, as the plugin sent them (tests).
+    pub(crate) fn rows(&self) -> Vec<PanelRow> {
+        self.state.borrow().rows.clone()
+    }
+
     /// Selects the view position of row `id` (tests).
     pub(crate) fn select_row(&self, id: &str) -> Option<u32> {
         let pos = self.list_items().iter().position(|r| r == id)? as u32;

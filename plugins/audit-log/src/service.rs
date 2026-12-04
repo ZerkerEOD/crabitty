@@ -28,6 +28,7 @@ use crate::outstore::{self, OutStore};
 use crate::pager::{self, Cursor, PAGE_ROWS, RowId, View};
 use crate::record::{self, Record};
 use crate::recorder::{self, Recorder};
+use crate::records::{self, Fetch, OtherState, Part};
 use crate::runinfo::{self, HostKind};
 use crate::settings::Settings;
 use crate::store::{DirStore, Store};
@@ -184,6 +185,30 @@ pub const VIEW_SETTLE: Duration = Duration::from_millis(250);
 
 /// The form panel that adds a host.
 pub const ADD_HOST_PANEL: &str = "add-host";
+
+/// How long the record list, its check and a record's details wait for the
+/// background session service before they say it did not answer.
+pub const SERVICE_WAIT: Duration = Duration::from_secs(10);
+
+/// The start of the id of a row of the background session service in the
+/// record list (the rest is the row id in the service's log).
+pub const SERVICE_ROW: &str = "service|";
+
+/// The id of the record list's line about the service's part.
+pub const SERVICE_STATE_ROW: &str = "service-state";
+
+/// The record list's first line while the service's rows load.
+pub const SERVICE_LOADING: &str = "Loading the background session service's records\u{2026}";
+
+/// The record list's first line when the service's rows cannot be read
+/// (the reason is its detail).
+pub const SERVICE_NOT_SHOWN: &str = "The background session service's records are not shown.";
+
+/// The reason when the service did not answer in time.
+pub const SERVICE_NO_ANSWER: &str = "The background session service did not answer in time.";
+
+/// What an export from a session window adds.
+pub const EXPORT_NOT_SERVICE: &str = "The background session service's records are not in the file: a window cannot export them yet.";
 
 /// The least time between two tries of the keyring while signing is
 /// unavailable.
@@ -375,6 +400,10 @@ struct Located<'a> {
     folder: &'a str,
     local: &'a LocalTime,
     now: u64,
+    /// A record of the background session service's log: what its proof
+    /// says, in words (in place of "Signed"); `file` and `folder` then name
+    /// where it is in that log.
+    checked: Option<&'a str>,
 }
 
 /// The details view: a labelled list in words, then the raw record.
@@ -483,29 +512,75 @@ fn details(x: &Located<'_>) -> String {
     {
         item("Recording file", f.to_owned());
     }
-    item(
-        "Signed",
-        match x.covered {
-            Coverage::Itself(true) => "yes".into(),
-            Coverage::Itself(false) => "no, there was no signing key".into(),
-            Coverage::By(true, t) => {
-                format!("yes, by the checkpoint at {}", x.local.short(t, x.now))
-            }
-            Coverage::By(false, _) => "no, the checkpoint after it is not signed".into(),
-            Coverage::NotYet(true) => "not yet, the next checkpoint will cover it".into(),
-            Coverage::NotYet(false) => "no checkpoint follows it in its file".into(),
-        },
-    );
-    item("File", format!("{}, line {}", x.file, x.line_no));
-    item("Log folder", x.folder.to_owned());
+    if let Some(c) = x.checked {
+        item("Checked", c.to_owned());
+        item("Kept by", "the background session service".to_owned());
+        item(
+            "Place in its log",
+            format!("{}, {}, line {}", x.folder, x.file, x.line_no),
+        );
+    } else {
+        item(
+            "Signed",
+            match x.covered {
+                Coverage::Itself(true) => "yes".into(),
+                Coverage::Itself(false) => "no, there was no signing key".into(),
+                Coverage::By(true, t) => {
+                    format!("yes, by the checkpoint at {}", x.local.short(t, x.now))
+                }
+                Coverage::By(false, _) => "no, the checkpoint after it is not signed".into(),
+                Coverage::NotYet(true) => "not yet, the next checkpoint will cover it".into(),
+                Coverage::NotYet(false) => "no checkpoint follows it in its file".into(),
+            },
+        );
+        item("File", format!("{}, line {}", x.file, x.line_no));
+        item("Log folder", x.folder.to_owned());
+    }
     out.push_str("\nRaw record\n");
     out.push_str(&format!("hash {}\n", chain::link(x.line)));
-    let pretty = serde_json::from_slice::<serde_json::Value>(x.line)
+    out.push_str(&pretty_line(x.line));
+    out
+}
+
+/// A record's line as indented JSON.
+fn pretty_line(line: &[u8]) -> String {
+    serde_json::from_slice::<serde_json::Value>(line)
         .ok()
         .and_then(|v| serde_json::to_string_pretty(&v).ok())
-        .unwrap_or_default();
-    out.push_str(&pretty);
-    out
+        .unwrap_or_default()
+}
+
+/// The details view of a record of the background session service's log,
+/// from its `Details` answer: the proof's first line is the record;
+/// `checked` says what its proof says.
+pub fn service_details_text(
+    d: &crate::proto::WireDetails,
+    checked: &str,
+    local: &LocalTime,
+    now: u64,
+) -> String {
+    let Some(first) = d.lines.first() else {
+        return "The background session service sent no record.".into();
+    };
+    let Ok(r) = record::parse_line(first.as_bytes()) else {
+        return "The record the background session service sent cannot be read.".into();
+    };
+    let at = RowId::parse(&d.id);
+    let text = details(&Located {
+        r: &r,
+        line: first.as_bytes(),
+        prev: None,
+        covered: Coverage::NotYet(false),
+        file: &at
+            .as_ref()
+            .map_or_else(String::new, |a| format!("file {}", a.seg)),
+        line_no: at.as_ref().map_or(0, |a| a.line as usize),
+        folder: at.as_ref().map_or("", |a| a.chain.as_str()),
+        local,
+        now,
+        checked: Some(checked),
+    });
+    crate::query::clean_lines(&text, 256 << 10)
 }
 
 /// The top of the check panel, in words.
@@ -581,6 +656,20 @@ fn chain_title(name: &str) -> &'static str {
         folder::V1_CHAIN => "The log kept before this version",
         folder::V2_CHAIN => "The current log",
         _ => "The log of a second audit log process",
+    }
+}
+
+/// The check panel's text with the background session service's part
+/// after this window's own summary (before the public key and the technical
+/// report).
+pub fn with_service_check(own: &str, part: &str) -> String {
+    let section = format!("\nThe background session service's log\n{part}");
+    let at = own
+        .find("\nThis installation's public key")
+        .or_else(|| own.find("\nThere is no signing key"));
+    match at {
+        Some(i) => format!("{}{section}{}", &own[..i], &own[i..]),
+        None => format!("{own}{section}"),
     }
 }
 
@@ -739,7 +828,18 @@ pub struct Service {
     /// of rows before it; the last is the page on screen.
     pages: Vec<PageStart>,
     /// Where the next older page starts, if there is one.
-    older: Option<Cursor>,
+    older: Option<PageStart>,
+    /// The record list is open.
+    list_open: bool,
+    /// The list's page waits for the service since then.
+    list_wait: Option<Instant>,
+    /// The check panel waits for the service's part since then; this
+    /// window's own part, already written.
+    verify_wait: Option<(Instant, String)>,
+    /// The details panel waits for this row of the service since then.
+    detail_wait: Option<(Instant, String)>,
+    /// How long those wait for the service ([`SERVICE_WAIT`]).
+    service_wait: Duration,
     /// First sequence number of the own chain's segments read (by index).
     first_seqs: BTreeMap<u64, u64>,
     /// Rows on the page on screen.
@@ -800,10 +900,24 @@ impl crate::winrec::Recordings for RecOf<'_> {
     }
 }
 
+/// Where a page of the record list starts: this window's log, the
+/// background session service's (in a session window), and the number of
+/// rows before it.
 #[derive(Clone, Debug)]
 struct PageStart {
-    cursor: Option<Cursor>,
+    own: Part<Cursor>,
+    service: Option<Part<String>>,
     rows_before: usize,
+}
+
+impl PageStart {
+    fn newest(service: bool) -> Self {
+        Self {
+            own: Part::default(),
+            service: service.then(Part::default),
+            rows_before: 0,
+        }
+    }
 }
 
 impl std::fmt::Debug for Service {
@@ -843,6 +957,11 @@ impl Service {
             local: None,
             pages: Vec::new(),
             older: None,
+            list_open: false,
+            list_wait: None,
+            verify_wait: None,
+            detail_wait: None,
+            service_wait: SERVICE_WAIT,
             first_seqs: BTreeMap::new(),
             shown: 0,
             lock: None,
@@ -918,12 +1037,24 @@ impl Service {
             public_key: self.public.clone(),
             anchor: self.anchor.map(|(s, h)| (s, chain::hex(&h))),
             chains: folder::chains(&self.data).unwrap_or_default(),
+            running: self
+                .rec
+                .as_ref()
+                .and_then(Recorder::started_seq)
+                .map(|s| (self.chain.clone(), s)),
         }
     }
 
     /// Tries the keyring again after `d` at the soonest (tests).
     pub fn with_key_retry(mut self, d: Duration) -> Self {
         self.key_retry = d;
+        self
+    }
+
+    /// Waits `d` for the background session service before the record
+    /// list and its panels say it did not answer (tests).
+    pub fn with_service_wait(mut self, d: Duration) -> Self {
+        self.service_wait = d;
         self
     }
 
@@ -1560,40 +1691,60 @@ impl Service {
         if let Some(f) = &self.foreign_v1 {
             return f.clone();
         }
-        let dir = self.data.join(folder::V1_CHAIN);
-        let found = DirStore::open_existing(&dir)
-            .ok()
-            .and_then(|st| {
-                let segs = crate::log::segments(&st).ok()?;
-                let mut total = 0u64;
-                let mut all = Vec::new();
-                for s in segs {
-                    let d = st.read(&s.file()).ok()?;
-                    total += d.len() as u64;
-                    if total > folder::MAX_BRIDGE_BYTES {
-                        return None;
-                    }
-                    all.push((s.file(), d));
-                }
-                Some(
-                    verify::verify_segments(&all, verify::Mode::Directory, &Options::default())
-                        .foreign(),
-                )
-            })
-            .unwrap_or_default();
+        let found = pager::foreign_of_v1(&self.data);
         self.foreign_v1 = Some(found.clone());
         found
     }
 
-    /// Reads the page on top of [`Self::pages`].
-    fn read_page(&mut self, now: u64) -> Vec<ListRow> {
+    /// Whether the record list shows the background session service's
+    /// records too: this window process has a session pane.
+    fn with_service<H: Host>(&mut self, host: &mut H) -> bool {
+        if !self.in_gui(host) {
+            return false;
+        }
+        if self.session_panes.values().any(|s| *s) {
+            return true;
+        }
+        // A pane first seen before its window was linked to its session
+        // was answered "not a session pane": asked again (the newest 64).
+        let again: Vec<u64> = self
+            .session_panes
+            .iter()
+            .filter(|(_, s)| !**s)
+            .map(|(p, _)| *p)
+            .rev()
+            .take(64)
+            .collect();
+        for pane in again {
+            let s = call_result::<crabitty_plugin_rpc::remote::PaneDetails, H>(
+                host,
+                crabitty_plugin_rpc::remote::names::SESSIONS_PANE_INFO2,
+                &(pane,).to_bytes(),
+            )
+            .is_ok_and(|d| d.session.is_some());
+            if s {
+                self.session_panes.insert(pane, true);
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Reads the page on top of [`Self::pages`]: its rows, newest first,
+    /// with the line about the service's part first when there is one, and
+    /// the number of rows of the logs among them.
+    fn read_page<H: Host>(&mut self, host: &mut H, now: u64) -> (Vec<ListRow>, usize) {
         let local = self.local();
         let foreign = self.foreign_v1();
+        self.older = None;
+        if self.pages.last().is_some_and(|p| p.service.is_some()) {
+            self.audit();
+        }
         let Some(rec) = &self.rec else {
-            return Vec::new();
+            return (Vec::new(), 0);
         };
         let Some(start) = self.pages.last().cloned() else {
-            return Vec::new();
+            return (Vec::new(), 0);
         };
         let names = folder::chains(&self.data).unwrap_or_default();
         let stores: Vec<(String, DirStore)> = names
@@ -1621,37 +1772,132 @@ impl Service {
             now,
             running: rec.started_seq().map(|s| (self.chain.as_str(), s)),
         };
-        match pager::page(&chains, start.cursor.as_ref(), &view, PAGE_ROWS) {
-            Ok(p) => {
-                self.older = p.next;
-                p.rows
+        let fetch_own = |c: Option<&Cursor>| match pager::page(&chains, c, &view, PAGE_ROWS) {
+            Ok(p) => Fetch::Got(p.times.into_iter().zip(p.rows).collect(), p.next),
+            Err(e) => Fetch::Failed(e.to_string()),
+        };
+        let mut own = start.own.clone();
+        let wait = self.service_wait;
+        let give_up = self.list_wait.is_some_and(|t| t.elapsed() >= wait);
+        let (rows, state, service) = match start.service.clone() {
+            None => {
+                let mut none = Part::<String> {
+                    done: true,
+                    ..Part::default()
+                };
+                let (rows, _) = records::merge(&mut own, &mut none, PAGE_ROWS, fetch_own, |_| {
+                    Fetch::Got(Vec::new(), None)
+                });
+                (rows, OtherState::Done, None)
             }
-            Err(_) => {
-                self.older = None;
-                Vec::new()
+            Some(mut svc) => {
+                let filter = self.filter.clone();
+                let Some(audit) = self.audit.as_mut() else {
+                    return (Vec::new(), 0);
+                };
+                let badge = history::log_badge(crate::remote::SERVICE);
+                let (rows, state) = audit.with_api(host, |api, h| {
+                    let fetch_service = |c: Option<&String>| match api.records(
+                        h,
+                        crate::remote::SERVICE,
+                        &filter,
+                        c.map(String::as_str),
+                        PAGE_ROWS,
+                    ) {
+                        crate::remote::Got::Loading if give_up => {
+                            Fetch::Failed(SERVICE_NO_ANSWER.to_owned())
+                        }
+                        crate::remote::Got::Loading => Fetch::Loading,
+                        crate::remote::Got::Ready(Ok(p)) => Fetch::Got(
+                            p.rows
+                                .into_iter()
+                                .map(|x| {
+                                    let mut row = x.row;
+                                    row.id = format!("{SERVICE_ROW}{}", row.id);
+                                    row.badges.insert(0, badge.clone());
+                                    row.group = Some(local.day(x.at, now));
+                                    (x.at, row)
+                                })
+                                .collect(),
+                            p.next,
+                        ),
+                        crate::remote::Got::Ready(Err(s)) => Fetch::Failed(s),
+                    };
+                    records::merge(&mut own, &mut svc, PAGE_ROWS, fetch_own, fetch_service)
+                });
+                (rows, state, Some(svc))
+            }
+        };
+        // A service that cannot be read has nothing more to page through.
+        let more = own.more()
+            || (!matches!(state, OtherState::Failed(_))
+                && service.as_ref().is_some_and(|s| s.more()));
+        let mut shown: Vec<ListRow> = Vec::with_capacity(rows.len() + 1);
+        match &state {
+            OtherState::Done => self.list_wait = None,
+            OtherState::Loading => {
+                self.list_wait.get_or_insert_with(Instant::now);
+                shown.push(ListRow {
+                    id: SERVICE_STATE_ROW.into(),
+                    title: SERVICE_LOADING.into(),
+                    detail: None,
+                    group: None,
+                    badges: Vec::new(),
+                    tone: Tone::Normal,
+                });
+            }
+            OtherState::Failed(why) => {
+                self.list_wait = None;
+                shown.push(ListRow {
+                    id: SERVICE_STATE_ROW.into(),
+                    title: SERVICE_NOT_SHOWN.into(),
+                    detail: Some(record::clip(why, 512)),
+                    group: None,
+                    badges: Vec::new(),
+                    tone: Tone::Warning,
+                });
             }
         }
+        let n = rows.len();
+        shown.extend(rows.into_iter().map(|(_, r)| r));
+        // While the service's part loads, the page is not final: no older
+        // page yet.
+        if state != OtherState::Loading && more {
+            self.older = Some(PageStart {
+                own,
+                service: if matches!(state, OtherState::Failed(_)) {
+                    start.service
+                } else {
+                    service
+                },
+                rows_before: 0,
+            });
+        }
+        (shown, n)
     }
 
     /// The newest page.
     fn show_list<H: Host>(&mut self, host: &mut H) {
-        self.pages = vec![PageStart {
-            cursor: None,
-            rows_before: 0,
-        }];
+        let service = self.with_service(host);
+        if service && let Some(a) = &mut self.audit {
+            // The service's newest rows: asked again.
+            a.api().forget(crate::remote::SERVICE);
+        }
+        self.list_wait = None;
+        self.pages = vec![PageStart::newest(service)];
         self.show_page(host);
     }
 
     fn show_page<H: Host>(&mut self, host: &mut H) {
         let now = SystemClock::default().now_ms();
-        let rows = self.read_page(now);
+        let (rows, n) = self.read_page(host, now);
         let before = self.pages.last().map_or(0, |p| p.rows_before);
         let kept = if self.filter.selects() {
             None
         } else {
             self.records_kept()
         };
-        let title = list_title(before, rows.len(), self.filter.selects(), kept);
+        let title = list_title(before, n, self.filter.selects(), kept);
         let mut buttons = vec![
             Button::new("filter", "Filter\u{2026}"),
             Button::new("verify", "Verify"),
@@ -1675,22 +1921,21 @@ impl Service {
         if let Err(e) = call_result::<(), H>(host, "ui.show-list-panel", &args) {
             Self::log_line(host, 3, &format!("could not show the list: {e}"));
         }
-        self.shown = rows.len();
+        self.list_open = true;
+        self.shown = n;
     }
 
     /// The next older page.
     fn show_older<H: Host>(&mut self, host: &mut H) {
-        let Some(cursor) = self.older.take() else {
+        let Some(mut start) = self.older.take() else {
             return self.show_page(host);
         };
-        let before = self.pages.last().map_or(0, |p| p.rows_before) + self.shown;
+        start.rows_before = self.pages.last().map_or(0, |p| p.rows_before) + self.shown;
         if self.pages.len() >= 10_000 {
             self.pages.remove(1);
         }
-        self.pages.push(PageStart {
-            cursor: Some(cursor),
-            rows_before: before,
-        });
+        self.pages.push(start);
+        self.list_wait = None;
         self.show_page(host);
     }
 
@@ -1699,6 +1944,7 @@ impl Service {
         if self.pages.len() > 1 {
             self.pages.pop();
         }
+        self.list_wait = None;
         self.show_page(host);
     }
 
@@ -1932,6 +2178,7 @@ impl Service {
             folder: &folder.display().to_string(),
             local: &local,
             now,
+            checked: None,
         });
         if foreign && let Some(end) = text.find('\n') {
             text.insert_str(end + 1, &format!("{}.\n", pager::FOREIGN));
@@ -1940,9 +2187,55 @@ impl Service {
     }
 
     fn show_details<H: Host>(&mut self, host: &mut H, id: &str) {
+        if id == SERVICE_STATE_ROW {
+            return;
+        }
+        if let Some(row) = id.strip_prefix(SERVICE_ROW) {
+            self.detail_wait = Some((Instant::now(), row.to_owned()));
+            return self.show_service_details(host);
+        }
+        self.detail_wait = None;
         let text = self.details_text(id);
-        let args = wit::show_text_panel("detail", "Record details", &text, &[]);
+        self.show_detail_text(host, &text);
+    }
+
+    fn show_detail_text<H: Host>(&mut self, host: &mut H, text: &str) {
+        let args = wit::show_text_panel("detail", "Record details", text, &[]);
         let _ = call_result::<(), H>(host, "ui.show-text-panel", &args);
+    }
+
+    /// The details of the background session service's row the details
+    /// panel waits for: asked over the `audit` channel, shown when they
+    /// come.
+    fn show_service_details<H: Host>(&mut self, host: &mut H) {
+        let Some((since, row)) = self.detail_wait.clone() else {
+            return;
+        };
+        let local = self.local();
+        let now = SystemClock::default().now_ms();
+        let got = self.with_query_api(host, |api, h| {
+            api.record_details(h, crate::remote::SERVICE, &row)
+        });
+        let (text, waiting) = match got {
+            crate::remote::Got::Loading if since.elapsed() < self.service_wait => (
+                "Loading this record from the background session service\u{2026}".to_owned(),
+                true,
+            ),
+            crate::remote::Got::Loading => (
+                format!("This record could not be read. {SERVICE_NO_ANSWER}"),
+                false,
+            ),
+            crate::remote::Got::Ready(Ok((d, checked))) => {
+                (service_details_text(&d, &checked, &local, now), false)
+            }
+            crate::remote::Got::Ready(Err(why)) => {
+                (format!("This record could not be read. {why}"), false)
+            }
+        };
+        if !waiting {
+            self.detail_wait = None;
+        }
+        self.show_detail_text(host, &text);
     }
 
     /// Verifies the log (after a fresh checkpoint) against the own key
@@ -1996,9 +2289,44 @@ impl Service {
 
     fn show_verify<H: Host>(&mut self, host: &mut H) {
         let text = self.verify_text(host);
+        if self.with_service(host) {
+            // The service's log is checked again each time.
+            if let Some(a) = &mut self.audit {
+                a.api().forget(crate::remote::SERVICE);
+            }
+            self.verify_wait = Some((Instant::now(), text));
+            self.show_service_verify(host);
+        } else {
+            self.verify_wait = None;
+            let args = wit::show_text_panel("verify", "Audit log check", &text, &[]);
+            let _ = call_result::<(), H>(host, "ui.show-text-panel", &args);
+        }
+        self.status(host);
+    }
+
+    /// The check panel with the background session service's part: its
+    /// check as it says it, or that it is still checking, or why not.
+    fn show_service_verify<H: Host>(&mut self, host: &mut H) {
+        let Some((since, own)) = self.verify_wait.clone() else {
+            return;
+        };
+        let got = self.with_query_api(host, |api, h| api.verify(h, crate::remote::SERVICE));
+        let (part, done) = match got {
+            crate::remote::Got::Loading if since.elapsed() < self.service_wait => {
+                ("Checking\u{2026}\n".to_owned(), false)
+            }
+            crate::remote::Got::Loading => (format!("{SERVICE_NO_ANSWER}\n"), true),
+            crate::remote::Got::Ready(Ok(v)) => (format!("{}\n", v.text.trim_end()), true),
+            crate::remote::Got::Ready(Err(why)) => {
+                (format!("It could not be checked. {why}\n"), true)
+            }
+        };
+        if done {
+            self.verify_wait = None;
+        }
+        let text = with_service_check(&own, &part);
         let args = wit::show_text_panel("verify", "Audit log check", &text, &[]);
         let _ = call_result::<(), H>(host, "ui.show-text-panel", &args);
-        self.status(host);
     }
 
     fn ask_file<H: Host>(&mut self, host: &mut H, what: Pending) {
@@ -2158,7 +2486,14 @@ impl Service {
             }
             self.save_anchor(host);
         }
-        let _ = host.call("ui.notify", &wit::notify("Audit log", note));
+        // In a session window the list shows the service's records too;
+        // the file holds this window's log only.
+        let note = if what != Pending::PublicKey && self.with_service(host) {
+            format!("{note} {EXPORT_NOT_SERVICE}")
+        } else {
+            note.to_owned()
+        };
+        let _ = host.call("ui.notify", &wit::notify("Audit log", &note));
     }
 
     // ---------------------------------------------------- the history tab
@@ -2227,18 +2562,34 @@ impl Service {
     }
 
     /// Answers arrived (the fast timer, a channel event): the timeline's
-    /// output fetches go on and the open tab asks again.
+    /// output fetches go on and the open tab asks again; the record list,
+    /// its check and a record's details that wait for the background
+    /// session service are shown again (also when it took too long).
     fn history_news<H: Host>(&mut self, host: &mut H) {
-        if !self.history.open {
-            return;
-        }
         let Some(a) = &mut self.audit else { return };
-        if !a.take_changed() {
-            return;
+        let changed = a.take_changed();
+        if changed && self.history.open {
+            let history = &mut self.history;
+            a.with_api(host, |api, h| history.continue_fetches(api, h));
+            Self::invalidate(host, None);
         }
-        let history = &mut self.history;
-        a.with_api(host, |api, h| history.continue_fetches(api, h));
-        Self::invalidate(host, None);
+        self.panel_news(host, changed);
+    }
+
+    /// Shows again what waits for the background session service when an
+    /// answer came (`changed`) or it waited too long.
+    fn panel_news<H: Host>(&mut self, host: &mut H, changed: bool) {
+        let wait = self.service_wait;
+        let due = |since: Option<Instant>| since.is_some_and(|t| changed || t.elapsed() >= wait);
+        if self.list_open && due(self.list_wait) {
+            self.show_page(host);
+        }
+        if due(self.verify_wait.as_ref().map(|w| w.0)) {
+            self.show_service_verify(host);
+        }
+        if due(self.detail_wait.as_ref().map(|w| w.0)) {
+            self.show_service_details(host);
+        }
     }
 
     /// This instance's own log has new commands of these panes: its kept
@@ -2295,6 +2646,9 @@ impl Service {
         if let Some(a) = &mut self.audit {
             a.api().close(host);
         }
+        // Questions of the list and its panels went with the channel: they
+        // are asked again.
+        self.panel_news(host, true);
         if never_shown {
             // A window that shows no view tabs closes it at once: the list
             // panel for the rest of the run.
@@ -2469,7 +2823,18 @@ impl Service {
                 host,
                 crabitty_plugin_rpc::views::ViewStart::Search(String::new()),
             ),
-            "list" => self.show_list(host),
+            "list" => {
+                // The pane with the keyboard, asked again when it was not
+                // known as a session pane: its window may have been linked
+                // to its session since.
+                if let Some(p) = ctx.pane
+                    && self.session_panes.get(&p) != Some(&true)
+                {
+                    self.session_panes.remove(&p);
+                    self.session_pane(host, p);
+                }
+                self.show_list(host)
+            }
             "add-host" => self.show_add_host(host, "", None),
             "verify" => self.show_verify(host),
             "export" => self.ask_file(host, Pending::Export),
@@ -2536,6 +2901,15 @@ impl Service {
                 _ => self.show_list(host),
             },
             UiEvent::Row(p, row, _) if p == "log" => self.show_details(host, &row),
+            UiEvent::PanelClosed(p) => match p.as_str() {
+                "log" => {
+                    self.list_open = false;
+                    self.list_wait = None;
+                }
+                "verify" => self.verify_wait = None,
+                "detail" => self.detail_wait = None,
+                _ => {}
+            },
             UiEvent::Submitted(p, b, values) if p == "filter" => {
                 if b == "reset" {
                     self.filter = Filter::default();
@@ -2792,6 +3166,7 @@ impl Service {
                     self.status(host);
                 }
                 self.save_anchor(host);
+                self.panel_news(host, false);
                 nothing()
             }
             "guest.on-ui" => match UiEvent::from_bytes(args) {
