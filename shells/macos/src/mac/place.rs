@@ -16,9 +16,13 @@ use super::controls;
 use super::{sys, window};
 use crate::placement;
 
+/// A window's grid (columns, rows; `None`: the configured size) and its
+/// number of tabs.
+type Size = (Option<(u16, u16)>, usize);
+
 thread_local! {
     /// The grid and number of tabs the next window opens with.
-    static NEXT: Cell<Option<(Option<(u16, u16)>, usize)>> = const { Cell::new(None) };
+    static NEXT: Cell<Option<Size>> = const { Cell::new(None) };
 }
 
 /// The next window opened is sized for `grid` (else the configured size)

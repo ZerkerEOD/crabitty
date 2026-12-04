@@ -194,8 +194,11 @@ pub(crate) fn frame(w: f64, h: f64) -> Frame {
     }
 }
 
-/// One line of the list as laid out.
+/// One line of the list as laid out. A list holds a hundred lines at
+/// most, made again only when the filter or the search changes: the size
+/// of a line does not matter.
 #[derive(Clone, Debug, PartialEq)]
+#[allow(clippy::large_enum_variant)]
 pub(crate) enum ListRow {
     /// A group heading.
     Heading {

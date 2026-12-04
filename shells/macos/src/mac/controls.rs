@@ -718,14 +718,6 @@ pub(crate) fn set_text(control: &AnyObject, text: &str) {
     }
 }
 
-/// Enables or disables a control.
-pub(crate) fn set_enabled(control: &AnyObject, on: bool) {
-    // SAFETY: NSControl.h `enabled` is a BOOL property.
-    unsafe {
-        let _: () = msg_send![control, setEnabled: on];
-    }
-}
-
 /// Shows `runs` in a label as one attributed text in the fixed-width
 /// font at `size` points.
 pub(crate) fn set_runs(l: &AnyObject, runs: &[crate::theme_view::Run], size: f64) {
@@ -1062,4 +1054,40 @@ pub(crate) fn scroll_to_top(s: &AnyObject) {
 /// Brings `window` to the front with the keyboard.
 pub(crate) fn show(window: &AnyObject) {
     super::sys::present(window);
+}
+
+/// When the key window is not a terminal window and `action` stands for a
+/// standard action there (`crate::menu::panel_selector`), sends that action
+/// along the key window's responder chain and returns `true`.
+pub(crate) fn panel_action(action: &str) -> bool {
+    let Some(name) = crate::menu::panel_selector(action) else {
+        return false;
+    };
+    let Ok(name) = std::ffi::CString::new(name) else {
+        return false;
+    };
+    let selector = objc2::runtime::Sel::register(&name);
+    let app = super::sys::app();
+    // SAFETY: NSApplication.h `keyWindow` is an NSWindow or nil.
+    let key: Option<Retained<AnyObject>> = unsafe { msg_send![&*app, keyWindow] };
+    let Some(key) = key else { return false };
+    let terminal = super::window::cells()
+        .iter()
+        .any(|c| std::ptr::eq::<AnyObject>(&*c.window, &*key));
+    if terminal {
+        return false;
+    }
+    // SAFETY: NSApplication.h `-sendAction:to:from:` takes a SEL, a target
+    // (nil: the key window's responder chain) and a sender, and returns
+    // BOOL. The selectors are the standard edit and close actions, each
+    // taking one sender.
+    unsafe {
+        let _: bool = msg_send![
+            &*app,
+            sendAction: selector,
+            to: Option::<&AnyObject>::None,
+            from: Option::<&AnyObject>::None
+        ];
+    }
+    true
 }
