@@ -980,6 +980,18 @@ impl Engine {
             .page(&self.data, filter, cursor, limit, bytes, ctx)
     }
 
+    /// A page of the bytes of this log's chain `chain` for an export
+    /// ([`crate::export::page`]), the newest segments that fit the
+    /// export's size.
+    pub fn export(
+        &mut self,
+        chain: &str,
+        cursor: Option<&str>,
+        max: usize,
+    ) -> Result<crate::export::ExportPart, QueryError> {
+        crate::export::page(&self.data, chain, cursor, max, crate::service::MAX_EXPORT)
+    }
+
     /// The data folder.
     pub fn data(&self) -> &Path {
         &self.data

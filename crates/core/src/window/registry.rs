@@ -255,8 +255,10 @@ impl TerminalWindow {
         }
     }
 
-    /// Hands this window's plain panes to the process's kept text: none
-    /// for a session window. Called with every report to the registry; a
+    /// Hands this window's panes to the process's kept text: those of an
+    /// ordinary window, and those of a window that is a session only
+    /// because new windows are kept running (it comes back as a window);
+    /// none for any other session window. Called with every report to the registry; a
     /// shell calls it for every open window after it turned kept text on.
     /// Nothing happens while kept text is off or the process keeps no
     /// record (the files are named after the record).
@@ -268,7 +270,10 @@ impl TerminalWindow {
         let Some(instance) = self.process.window_registry().instance_id() else {
             return;
         };
-        let panes = if self.session.is_none() {
+        // A window that is a session only because new windows are kept
+        // running is restored as a window, so its text is kept as an
+        // ordinary window's is: the rows its panes show here.
+        let panes = if self.session.is_none() || self.session_auto() {
             self.model
                 .layout()
                 .pane_ids()

@@ -2453,6 +2453,26 @@ pub enum ControlMsg {
         /// it instead of refusing.
         free_name: bool,
     },
+    /// Client → daemon: `NewSessionLayout` with what each pane shows above
+    /// its new prompt before its program writes (feature `PRELUDE`): a
+    /// restored window's kept text and its lines about a program not
+    /// started again or a folder that is gone. The daemon writes only text
+    /// and colours of it (`window_session::clean_prelude`). Answered
+    /// `SessionBuilt` or `Error`, as `NewSessionLayout`.
+    NewSessionLayout2 {
+        /// As `NewSessionLayout.layout`.
+        layout: LayoutDoc,
+        /// As `NewSessionLayout.name`.
+        name: Option<String>,
+        /// As `NewSessionLayout.free_name`.
+        free_name: bool,
+        /// As `NewSessionLayout.launches`.
+        launches: Vec<Launch>,
+        /// What `layout.panes[i]` shows first: `preludes[i]`, one per
+        /// launch; at most `window_session::PRELUDES_TOTAL_MAX` bytes
+        /// together.
+        preludes: Vec<Vec<u8>>,
+    },
 }
 
 /// What `PairVia` pairs with (supporter-services 7.2, 7.6; J2).
@@ -2753,6 +2773,7 @@ impl Message {
                 | ControlMsg::SessionBuilt { .. }
                 | ControlMsg::BreakTab { .. } => features::CLIENT_ENV,
                 ControlMsg::PanePaste { .. } => features::PASTE,
+                ControlMsg::NewSessionLayout2 { .. } => features::PRELUDE,
                 c => c.phase6_feature(),
             },
             Self::Input(_) => 0,
@@ -2830,6 +2851,7 @@ impl ControlMsg {
                 | Self::ScreenFrame { .. }
                 | Self::ClientEnv { .. }
                 | Self::NewSessionLayout { .. }
+                | Self::NewSessionLayout2 { .. }
         )
     }
 

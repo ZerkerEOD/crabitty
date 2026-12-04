@@ -8,7 +8,10 @@
 //!   own service (`channels3.open-host(none)`), sends `toggle` with the
 //!   service's ids of the pane (`sessions3.pane-place`), and keeps which
 //!   panes the service says it records for this window process (the status
-//!   item counts them).
+//!   item counts them). Every few seconds it also asks which of this
+//!   window process's session panes the service records however they were
+//!   switched on (`ask`): from another window, from the service's own
+//!   instance, from a window that closed since.
 //! - [`Server`]: the service's side. It serves only a connection the host
 //!   says is an administrator connection and read-write, and only a pane
 //!   its own host places in the session named, not a tmux mirror. The
@@ -43,6 +46,10 @@ pub const MAX_SENTENCE: usize = 512;
 /// Channels the service keeps, and the administrator flags it remembers
 /// for channels not opened yet.
 pub const MAX_CHANNELS: usize = 16;
+/// Panes one `ask` names at most.
+pub const MAX_ASK: usize = 32;
+/// The least time between two `ask`s of one window process.
+pub const ASK_EVERY: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// What the person reads when recording starts (the same words as for a
 /// pane of an ordinary window).
@@ -104,6 +111,17 @@ pub enum Msg {
         /// The pane.
         pane: u64,
     },
+    /// op 2: which of these panes does the service record now (at most
+    /// [`MAX_ASK`]: session, pane)?
+    Ask {
+        /// The panes asked about.
+        panes: Vec<(u64, u64)>,
+    },
+    /// op 0x83: of the panes asked about, those it records now.
+    Recorded {
+        /// The panes.
+        panes: Vec<(u64, u64)>,
+    },
     /// op 0xFF: not done, and why (a sentence for the person).
     Refused {
         /// The session (0 when the refusal is not about a pane).
@@ -135,6 +153,19 @@ impl Msg {
                 w.byte(0x82);
                 session.encode(&mut w);
                 pane.encode(&mut w);
+            }
+            Self::Ask { panes } | Self::Recorded { panes } => {
+                w.byte(if matches!(self, Self::Ask { .. }) {
+                    2
+                } else {
+                    0x83
+                });
+                let panes = &panes[..panes.len().min(MAX_ASK)];
+                Writer::len(&mut w, panes.len());
+                for (session, pane) in panes {
+                    session.encode(&mut w);
+                    pane.encode(&mut w);
+                }
             }
             Self::Refused {
                 session,
@@ -172,6 +203,21 @@ impl Msg {
                 session: r.u64().ok()?,
                 pane: r.u64().ok()?,
             },
+            op @ (2 | 0x83) => {
+                let n = r.len(1).ok()?;
+                if n > MAX_ASK {
+                    return None;
+                }
+                let mut panes = Vec::with_capacity(n);
+                for _ in 0..n {
+                    panes.push((r.u64().ok()?, r.u64().ok()?));
+                }
+                if op == 2 {
+                    Self::Ask { panes }
+                } else {
+                    Self::Recorded { panes }
+                }
+            }
             0xFF => Self::Refused {
                 session: r.u64().ok()?,
                 pane: r.u64().ok()?,
@@ -284,12 +330,100 @@ pub struct Asker {
     asked: BTreeMap<(u64, u64), u64>,
     /// Panes the service says it records for this window process.
     on: BTreeMap<(u64, u64), u64>,
+    /// This window process's session panes the service said it records
+    /// at the last `ask`, however they were switched on.
+    seen_on: BTreeMap<(u64, u64), u64>,
+    /// The panes of the `ask` out: (session, pane) → the window's pane.
+    asking: Option<BTreeMap<(u64, u64), u64>>,
+    /// When the last `ask` went out.
+    asked_at: Option<std::time::Instant>,
+    /// The service cannot answer an `ask` (it is older): none is sent.
+    no_ask: bool,
 }
 
 impl Asker {
-    /// Panes the service records for this window process.
+    /// Panes the service records for this window process: those switched
+    /// on from here, and those its last answer to `ask` named.
     pub fn count(&self) -> usize {
-        self.on.len()
+        self.on
+            .keys()
+            .chain(self.seen_on.keys())
+            .collect::<BTreeSet<_>>()
+            .len()
+    }
+
+    /// Asks the service, at most every [`ASK_EVERY`], which of `panes`
+    /// (this window process's session panes of this machine's own
+    /// service: the window's pane and the service's ids) it records now,
+    /// however they were switched on; the answer changes [`count`]. No
+    /// panes: what was seen is forgotten. Nothing is asked of a service
+    /// that cannot answer.
+    ///
+    /// [`count`]: Self::count
+    pub fn poll<H: Host + ?Sized>(&mut self, host: &mut H, panes: &[(u64, ServicePane)]) -> bool {
+        if panes.is_empty() {
+            let had = !self.seen_on.is_empty();
+            self.seen_on.clear();
+            return had;
+        }
+        if self.no_ask
+            || self.asking.is_some()
+            || self.asked_at.is_some_and(|t| t.elapsed() < ASK_EVERY)
+        {
+            return false;
+        }
+        if self.chan.is_none() && !self.open(host) {
+            return false;
+        }
+        let asked: BTreeMap<(u64, u64), u64> = panes
+            .iter()
+            .filter(|(_, p)| refusal(p).is_none())
+            .take(MAX_ASK)
+            .map(|(w, p)| ((p.session, p.pane), *w))
+            .collect();
+        if asked.is_empty() {
+            return false;
+        }
+        self.asked_at = Some(std::time::Instant::now());
+        self.asking = Some(asked);
+        if self.opened {
+            self.send_ask(host);
+        }
+        false
+    }
+
+    fn send_ask<H: Host + ?Sized>(&mut self, host: &mut H) {
+        let (Some(chan), Some(asked)) = (self.chan, self.asking.as_ref()) else {
+            return;
+        };
+        let m = Msg::Ask {
+            panes: asked.keys().copied().collect(),
+        };
+        if !send(host, chan, &m) {
+            self.asking = None;
+        }
+    }
+
+    /// Opens the channel to this machine's own service.
+    fn open<H: Host + ?Sized>(&mut self, host: &mut H) -> bool {
+        let opened = call::<H, Result<u64, WitError>>(
+            host,
+            crabitty_plugin_rpc::capture::names::OPEN_HOST,
+            &(
+                None::<String>,
+                crate::remote::PLUGIN_ID.to_owned(),
+                CHANNEL.to_owned(),
+            )
+                .to_bytes(),
+        );
+        match opened {
+            Ok(Ok(c)) => {
+                self.chan = Some(c);
+                self.opened = false;
+                true
+            }
+            _ => false,
+        }
     }
 
     /// Whether `chan` is this side's channel.
@@ -313,24 +447,8 @@ impl Asker {
         if self.asked.len() >= MAX_OPEN {
             return Err(BUSY.into());
         }
-        if self.chan.is_none() {
-            let opened = call::<H, Result<u64, WitError>>(
-                host,
-                crabitty_plugin_rpc::capture::names::OPEN_HOST,
-                &(
-                    None::<String>,
-                    crate::remote::PLUGIN_ID.to_owned(),
-                    CHANNEL.to_owned(),
-                )
-                    .to_bytes(),
-            );
-            match opened {
-                Ok(Ok(c)) => {
-                    self.chan = Some(c);
-                    self.opened = false;
-                }
-                _ => return Err(NOT_ASKED.into()),
-            }
+        if self.chan.is_none() && !self.open(host) {
+            return Err(NOT_ASKED.into());
         }
         self.asked.insert(key, window_pane);
         if self.opened {
@@ -355,10 +473,11 @@ impl Asker {
     /// The window's pane closed: the window no longer counts it (the
     /// service ends the recording itself when its pane ends).
     pub fn pane_closed(&mut self, window_pane: u64) -> bool {
-        let before = self.on.len();
+        let before = self.count();
         self.on.retain(|_, w| *w != window_pane);
+        self.seen_on.retain(|_, w| *w != window_pane);
         self.asked.retain(|_, w| *w != window_pane);
-        self.on.len() != before
+        self.count() != before
     }
 
     /// A channel event of this side's channel.
@@ -369,6 +488,9 @@ impl Asker {
                 self.opened = true;
                 while let Some(k) = self.queue.pop_front() {
                     self.send_toggle(host, k);
+                }
+                if self.asking.is_some() {
+                    self.send_ask(host);
                 }
             }
             ChannelEvent::Data(_, bytes) => match Msg::decode(bytes) {
@@ -391,6 +513,29 @@ impl Asker {
                         out.push(Notice::Count);
                     }
                 }
+                Some(Msg::Recorded { panes }) => {
+                    if let Some(asked) = self.asking.take() {
+                        let seen: BTreeMap<(u64, u64), u64> = panes
+                            .into_iter()
+                            .filter_map(|k| Some((k, *asked.get(&k)?)))
+                            .collect();
+                        if seen != self.seen_on {
+                            self.seen_on = seen;
+                            out.push(Notice::Count);
+                        }
+                    }
+                }
+                // A service that cannot read `ask` says so as for any
+                // message it cannot read: it is not asked again, and the
+                // person is told nothing (they asked nothing).
+                Some(Msg::Refused {
+                    session: 0,
+                    pane: 0,
+                    sentence,
+                }) if self.asking.is_some() && sentence == MALFORMED => {
+                    self.asking = None;
+                    self.no_ask = true;
+                }
                 Some(Msg::Refused {
                     session,
                     pane,
@@ -400,15 +545,17 @@ impl Asker {
                     out.push(Notice::Say(clean(&sentence)));
                 }
                 // The service sends nothing else; anything else is ignored.
-                Some(Msg::Toggle { .. }) | None => {}
+                Some(Msg::Toggle { .. } | Msg::Ask { .. }) | None => {}
             },
             ChannelEvent::Closed(..) => {
                 // The service stopped or refused the channel: its
                 // recordings ended with it, and questions not answered
                 // are not.
                 let asked = !self.asked.is_empty() || !self.queue.is_empty();
-                let had = !self.on.is_empty();
+                let had = self.count() > 0;
+                let no_ask = self.no_ask;
                 *self = Self::default();
+                self.no_ask = no_ask;
                 if asked {
                     out.push(Notice::Say(NOT_ASKED.into()));
                 }
@@ -417,15 +564,18 @@ impl Asker {
                 }
             }
         }
-        // Nothing recorded and nothing asked: the channel goes.
+        // Nothing recorded and nothing asked: the channel goes (an `ask`
+        // opens it again when it is due).
         if let Some(chan) = self.chan
             && self.opened
             && self.on.is_empty()
             && self.asked.is_empty()
             && self.queue.is_empty()
+            && self.asking.is_none()
         {
             close(host, chan);
-            *self = Self::default();
+            self.chan = None;
+            self.opened = false;
         }
         out
     }
@@ -539,8 +689,27 @@ impl Server {
                 },
             );
         };
-        let Some(Msg::Toggle { session, pane }) = Msg::decode(bytes) else {
-            return refuse(host, 0, 0, MALFORMED);
+        let (session, pane) = match Msg::decode(bytes) {
+            Some(Msg::Toggle { session, pane }) => (session, pane),
+            // Which of these panes are recorded now, however they were
+            // switched on: only panes its own host places in the session
+            // named, as for a toggle.
+            Some(Msg::Ask { panes }) => {
+                let on = rec.on();
+                let recorded = panes
+                    .into_iter()
+                    .filter(|(session, pane)| {
+                        on.contains(pane)
+                            && matches!(
+                                place_of(host, *pane),
+                                Where::Session(p) if p.session == *session && p.pane == *pane
+                            )
+                    })
+                    .collect();
+                let _ = send(host, chan, &Msg::Recorded { panes: recorded });
+                return;
+            }
+            _ => return refuse(host, 0, 0, MALFORMED),
         };
         // The service decides: its own host says where the pane is.
         match place_of(host, pane) {
@@ -615,9 +784,23 @@ mod tests {
                 pane: 0,
                 sentence: NOT_ALLOWED.into(),
             },
+            Msg::Ask {
+                panes: vec![(1, 2), (3, u64::MAX)],
+            },
+            Msg::Recorded {
+                panes: vec![(1, 2)],
+            },
+            Msg::Recorded { panes: Vec::new() },
         ] {
             assert_eq!(Msg::decode(&m.encode()), Some(m));
         }
+        // An ask names at most its bound.
+        let mut many = vec![0x52, 1, 2];
+        Writer::len(&mut many, MAX_ASK + 1);
+        for _ in 0..=MAX_ASK {
+            many.extend([1, 1]);
+        }
+        assert_eq!(Msg::decode(&many), None);
         let t = Msg::Toggle {
             session: 1,
             pane: 2,

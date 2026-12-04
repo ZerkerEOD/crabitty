@@ -54,6 +54,12 @@ pub(crate) fn wipe_control(c: &mut ControlMsg) -> bool {
                 v.zeroize();
             }
         }
+        // A restored window's kept text: what was on its screens.
+        C::NewSessionLayout2 { preludes, .. } => {
+            for p in preludes.iter_mut() {
+                p.zeroize();
+            }
+        }
         // Answers, for a caller that holds one (the validators move the
         // fields they keep).
         C::Invitation {

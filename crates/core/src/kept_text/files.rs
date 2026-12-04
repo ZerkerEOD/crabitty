@@ -487,7 +487,9 @@ fn records(state_dir: &Path) -> Option<Named> {
             continue;
         }
         for w in &doc.windows {
-            if let WindowKind::Plain { panes, .. } = &w.kind {
+            if let WindowKind::Plain { panes, .. } | WindowKind::DefaultSession { panes, .. } =
+                &w.kind
+            {
                 named.extend(panes.iter().map(|p| (id, p.pane)));
             }
         }

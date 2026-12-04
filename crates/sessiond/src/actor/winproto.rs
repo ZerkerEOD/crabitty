@@ -27,7 +27,9 @@ use crabitty_session_proto::intent::{Intent, Launch};
 use crabitty_session_proto::layout::LayoutDoc;
 use crabitty_session_proto::msg::{ControlMsg, ErrorAbout, ErrorCode};
 use crabitty_session_proto::text::NAME_MAX;
-use crabitty_session_proto::window_session::{FREE_NAME_TRIES, check_env, name_after};
+use crabitty_session_proto::window_session::{
+    FREE_NAME_TRIES, check_env, check_preludes, clean_prelude, name_after,
+};
 use crabitty_session_transport::PeerKind;
 
 use super::services::{BuildPane, SessionBuild};
@@ -188,7 +190,7 @@ impl Actor {
     /// `free_name`, the first free one after it (`name-2`, `name-3`, …,
     /// skipping dormant sessions' names too); without a name, the lowest
     /// free number.
-    fn choose_name(
+    pub(super) fn choose_name(
         &self,
         name: Option<String>,
         free_name: bool,
@@ -236,7 +238,10 @@ impl Actor {
 
     // ------------------------------------------------- a session from a layout
 
-    /// `NewSessionLayout`.
+    /// `NewSessionLayout`, and `NewSessionLayout2` with `preludes`: what
+    /// each pane shows above its first prompt, of which only text and
+    /// colours are written (`window_session::clean_prelude`), parsed
+    /// before its program's first output.
     pub(super) fn new_session_layout(
         &mut self,
         conn: ConnId,
@@ -244,6 +249,7 @@ impl Actor {
         name: Option<String>,
         free_name: bool,
         launches: Vec<Launch>,
+        preludes: Option<Vec<Vec<u8>>>,
     ) {
         let refuse = |a: &Self, code: ErrorCode, m: &str| {
             a.error(conn, code, m, ErrorAbout::Request);
@@ -260,6 +266,20 @@ impl Actor {
             );
             return;
         }
+        let preludes = match preludes {
+            None => vec![Vec::new(); launches.len()],
+            Some(p) if p.len() == launches.len() && check_preludes(&p).is_ok() => {
+                p.iter().map(|b| clean_prelude(b)).collect()
+            }
+            Some(_) => {
+                refuse(
+                    self,
+                    ErrorCode::Invalid,
+                    "a session from a layout needs one prelude for each of its panes",
+                );
+                return;
+            }
+        };
         let name = match self.choose_name(name, free_name) {
             Ok(n) => n,
             Err((code, m)) => {
@@ -320,10 +340,11 @@ impl Actor {
             panes: panes
                 .iter()
                 .zip(launches)
-                .map(|(p, launch)| BuildPane {
+                .zip(preludes)
+                .map(|((p, launch), prelude)| BuildPane {
                     pane: *p,
                     launch,
-                    prelude: Vec::new(),
+                    prelude,
                 })
                 .collect(),
             seed: false,

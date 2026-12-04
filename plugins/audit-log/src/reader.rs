@@ -88,6 +88,15 @@ pub enum Ask {
         /// The serving instance's running run; now.
         ctx: crate::records::ListCtx,
     },
+    /// [`Engine::export`].
+    Export {
+        /// The serving instance's chain.
+        chain: String,
+        /// Where to go on.
+        cursor: Option<String>,
+        /// Most bytes.
+        max: usize,
+    },
 }
 
 /// An answer.
@@ -107,6 +116,8 @@ pub enum Answer {
     Verify(VerifySummary),
     /// To records.
     Records(crate::records::RecordsPage),
+    /// To an export page.
+    Export(crate::export::ExportPart),
     /// No answer.
     Failed(QueryError),
 }
@@ -180,6 +191,9 @@ pub(crate) fn run(e: &mut Engine, a: Ask) -> Answer {
         } => e
             .records(&filter, cursor.as_deref(), limit, bytes, &ctx)
             .map(Answer::Records),
+        Ask::Export { chain, cursor, max } => {
+            e.export(&chain, cursor.as_deref(), max).map(Answer::Export)
+        }
     };
     r.unwrap_or_else(Answer::Failed)
 }

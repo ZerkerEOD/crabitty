@@ -39,6 +39,7 @@ use crabitty_core::session::{OverviewLink, OverviewTarget};
 use crabitty_session_client::{
     AttachKind, AttachRequest, BlobCache, ClientError, Connection, Dialer, HelloOptions, Timing,
 };
+use crabitty_session_proto::ids::SessionId;
 use crabitty_session_proto::intent::{Intent, IntentOutcome};
 use crabitty_session_proto::msg::{Area, AttachParams, ClientKind, SessionTarget, Subscription};
 use crabitty_session_transport::askpass::{AskKind, AskRequest, AskpassServer, AskpassUi};
@@ -666,15 +667,24 @@ impl Connector {
             // The local service picks the free name itself, so that two
             // windows opened at once never ask for the same one: the
             // session is made (`NewSessionLayout` with `free_name`), then
-            // attached by its id.
+            // attached by its id, and ended again when that attach fails.
             (Some(stem), true) if local && free_names => {
                 let launch = launch.unwrap_or_default();
                 let layout =
                     crabitty_core::session::one_pane_layout(cols, rows, launch.profile.clone());
+                let argv = launch.argv.clone();
                 let built = conn
                     .new_session_layout(layout, Some(format!("{stem}-1")), true, vec![launch])
                     .map_err(|e| text(&e))?;
-                AttachKind::Existing(SessionTarget::Id(built.session))
+                let started = started_of(&built.panes, &[argv]);
+                return self.attach_made(
+                    conn,
+                    built.session,
+                    started,
+                    (o.role, o.view),
+                    (cols, rows, cell_px),
+                    waker,
+                );
             }
             // Another host, or an older service: the first counter its
             // list does not have.
@@ -704,7 +714,7 @@ impl Connector {
                 None => SessionTarget::MostRecent,
                 Some(s) => match crabitty_core::launch::SessionSel::parse(s) {
                     Some(crabitty_core::launch::SessionSel::Id(id)) => {
-                        SessionTarget::Id(crabitty_session_proto::ids::SessionId(id))
+                        SessionTarget::Id(SessionId(id))
                     }
                     _ => SessionTarget::Name(s.to_owned()),
                 },
@@ -720,9 +730,67 @@ impl Connector {
         kind: AttachKind,
         role: Role,
         view: ViewMode,
-        (cols, rows, cell_px): (u16, u16, (u16, u16)),
+        area: (u16, u16, (u16, u16)),
         waker: Arc<dyn Waker>,
     ) -> Result<Box<dyn SessionLink>, String> {
+        let session = self.attach_session(conn, kind, role, view, area, waker)?;
+        Ok(Box::new(session))
+    }
+
+    /// Attaches on `conn` to the session `made` that this connector has
+    /// just made for the window. When the attach fails, the session is
+    /// ended again (on a new connection: the one that made it went with
+    /// the attach), so that no session is left in the service without the
+    /// window it was made for. `started`: the command lines its panes were
+    /// started with, for a layout saved from the window.
+    fn attach_made(
+        &self,
+        conn: Connection,
+        made: SessionId,
+        started: Vec<(crabitty_session_proto::ids::PaneId, Vec<String>)>,
+        (role, view): (Role, ViewMode),
+        area: (u16, u16, (u16, u16)),
+        waker: Arc<dyn Waker>,
+    ) -> Result<Box<dyn SessionLink>, String> {
+        let session = attach_or_end(
+            made,
+            || {
+                self.attach_session(
+                    conn,
+                    AttachKind::Existing(SessionTarget::Id(made)),
+                    role,
+                    view,
+                    area,
+                    waker,
+                )
+            },
+            |id| self.end_made(id),
+        )?;
+        session.set_started(started);
+        Ok(Box::new(session))
+    }
+
+    /// Ends the session `id` this connector made for a window that could
+    /// not attach to it. Best effort: a service that is gone ended it
+    /// already.
+    fn end_made(&self, id: SessionId) {
+        if let Ok(mut c) = self.connection(None, false) {
+            let _ = c.control(crabitty_session_proto::msg::ControlMsg::KillSession {
+                target: SessionTarget::Id(id),
+            });
+        }
+    }
+
+    /// Attaches on `conn` as `kind` says, with the window's area.
+    fn attach_session(
+        &self,
+        conn: Connection,
+        kind: AttachKind,
+        role: Role,
+        view: ViewMode,
+        (cols, rows, cell_px): (u16, u16, (u16, u16)),
+        waker: Arc<dyn Waker>,
+    ) -> Result<crabitty_session_client::AttachedSession, String> {
         let params = AttachParams {
             role,
             view,
@@ -740,45 +808,58 @@ impl Connector {
             resume_token: [0; 16],
             resume: None,
         };
-        let session = conn
-            .attach(
-                AttachRequest {
-                    kind,
-                    params,
-                    detach_others: false,
-                },
-                waker,
-            )
-            .map_err(|e| text(&e))?;
-        Ok(Box::new(session))
+        conn.attach(
+            AttachRequest {
+                kind,
+                params,
+                detach_others: false,
+            },
+            waker,
+        )
+        .map_err(|e| text(&e))
     }
 
     /// Makes a session of the local service from a whole layout and
     /// attaches to it (on the pending link's thread): the window's
-    /// environment first, then `NewSessionLayout`, then `Attach` by the
-    /// session's id. A service without the feature is too old for it.
+    /// environment first, then `NewSessionLayout` (`NewSessionLayout2`
+    /// with what the panes show first, for a restored window), then
+    /// `Attach` by the session's id; the session is ended again when that
+    /// attach fails. A service without the feature is too old for it; one
+    /// that cannot show a restored window's kept text is not asked for
+    /// such a window, which stays an ordinary window.
     fn connect_layout(
         &self,
         l: &crabitty_core::session::LayoutSession,
         area: Option<(u16, u16, (u16, u16))>,
         waker: Arc<dyn Waker>,
     ) -> Result<Box<dyn SessionLink>, String> {
+        use crabitty_session_client::window_session::Prelude;
         let mut conn = self.window_connection(self.dialer(None, true)?)?;
         self.send_env(&mut conn);
+        let prelude = if l.kept_text {
+            Prelude::KeptText(l.preludes.clone())
+        } else if l.preludes.iter().any(|p| !p.is_empty()) {
+            Prelude::Lines(l.preludes.clone())
+        } else {
+            Prelude::None
+        };
         let built = conn
-            .new_session_layout(
+            .new_session_layout_with(
                 l.layout.clone(),
                 l.name.clone(),
                 l.free_name,
                 l.launches.clone(),
+                prelude,
             )
             .map_err(|e| text(&e))?;
+        let argv: Vec<Option<Vec<String>>> = l.launches.iter().map(|x| x.argv.clone()).collect();
+        let started = started_of(&built.panes, &argv);
         let area = area.unwrap_or((FIRST_AREA.cols, FIRST_AREA.rows, (0, 0)));
-        self.attach_on(
+        self.attach_made(
             conn,
-            AttachKind::Existing(SessionTarget::Id(built.session)),
-            Role::ReadWrite,
-            ViewMode::Follow,
+            built.session,
+            started,
+            (Role::ReadWrite, ViewMode::Follow),
             area,
             waker,
         )
@@ -813,6 +894,29 @@ impl Connector {
         };
         crabitty_session_client::tmux::attach_tmux(&target, session)
     }
+}
+
+/// `attach()`; when it fails, `end(made)` first: the session made for the
+/// attach is not left without its window.
+fn attach_or_end<T>(
+    made: SessionId,
+    attach: impl FnOnce() -> Result<T, String>,
+    end: impl FnOnce(SessionId),
+) -> Result<T, String> {
+    attach().inspect_err(|_| end(made))
+}
+
+/// The command lines of the panes `panes` (the service's ids, in the order
+/// of the request) that were started with one: `argv[i]` for `panes[i]`.
+fn started_of(
+    panes: &[crabitty_session_proto::ids::PaneId],
+    argv: &[Option<Vec<String>>],
+) -> Vec<(crabitty_session_proto::ids::PaneId, Vec<String>)> {
+    panes
+        .iter()
+        .zip(argv)
+        .filter_map(|(p, a)| Some((*p, a.clone()?)))
+        .collect()
 }
 
 /// The hello of a connection for `purpose`. A session window of the
@@ -2740,6 +2844,14 @@ mod host_channel_tests {
             reason(ClientError::Timeout),
             FellBack::Other("the background session service did not answer in time".into())
         );
+        // A service too old to show a restored window's kept text leaves
+        // the window ordinary without a notice; no other reason does.
+        assert!(crabitty_core::fell_back_quietly(&text(
+            &ClientError::Unsupported(crabitty_session_client::window_session::NO_KEPT_TEXT)
+        )));
+        assert!(!crabitty_core::fell_back_quietly(&text(
+            &ClientError::Unsupported(crabitty_session_client::window_session::NO_WINDOW_SESSIONS)
+        )));
     }
 
     /// The test daemon offers every bit, so the sentence for one without
@@ -2846,5 +2958,78 @@ mod host_channel_tests {
             std::thread::sleep(Duration::from_millis(10));
         }
         let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod made_tests {
+    use super::*;
+    use crabitty_session_proto::intent::Launch;
+    use crabitty_sessiond::testing::TestDaemon;
+
+    #[test]
+    fn a_failed_attach_ends_the_session_made_for_it_and_only_then() {
+        let ended = std::cell::Cell::new(None);
+        let r: Result<(), String> = attach_or_end(
+            SessionId(7),
+            || Err("no".into()),
+            |id| {
+                ended.set(Some(id));
+            },
+        );
+        assert_eq!(r, Err("no".into()));
+        assert_eq!(ended.get(), Some(SessionId(7)));
+        let ended = std::cell::Cell::new(None);
+        let r = attach_or_end(SessionId(8), || Ok(5), |id| ended.set(Some(id)));
+        assert_eq!(r, Ok(5));
+        assert_eq!(ended.get(), None);
+    }
+
+    #[test]
+    fn a_session_made_for_a_window_is_ended_when_it_is_not_used() {
+        let td = TestDaemon::scripted().expect("test daemon");
+        let connector = Connector::new(&Config::default()).with_endpoint(td.endpoint());
+        let mut conn = connector.connection(None, false).expect("a connection");
+        let layout = crabitty_core::session::one_pane_layout(80, 24, None);
+        let built = conn
+            .new_session_layout(layout, Some("made-1".into()), true, vec![Launch::default()])
+            .expect("made");
+        let other = conn
+            .new_session_layout(
+                crabitty_core::session::one_pane_layout(80, 24, None),
+                Some("other-1".into()),
+                true,
+                vec![Launch::default()],
+            )
+            .expect("made");
+        drop(conn);
+        connector.end_made(built.session);
+        let names: Vec<String> = connector
+            .list(None)
+            .expect("the list")
+            .into_iter()
+            .map(|s| s.name)
+            .collect();
+        assert_eq!(names, [other.name]);
+    }
+
+    #[test]
+    fn the_command_lines_a_window_started_its_panes_with_are_kept_by_pane() {
+        use crabitty_session_proto::ids::PaneId;
+        let got = started_of(
+            &[PaneId(1), PaneId(2), PaneId(3)],
+            &[
+                Some(vec!["htop".into()]),
+                None,
+                Some(vec!["make".into(), "run".into()]),
+            ],
+        );
+        assert_eq!(
+            got,
+            vec![
+                (PaneId(1), vec!["htop".to_owned()]),
+                (PaneId(3), vec!["make".to_owned(), "run".to_owned()])
+            ]
+        );
     }
 }

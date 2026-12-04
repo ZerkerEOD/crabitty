@@ -16,7 +16,9 @@ use crabitty_session_proto::ids::{PaneId, SessionId, TabId};
 use crabitty_session_proto::intent::Launch;
 use crabitty_session_proto::layout::LayoutDoc;
 use crabitty_session_proto::msg::ControlMsg;
-use crabitty_session_proto::window_session::{check_env, service_owned};
+use crabitty_session_proto::window_session::{
+    PRELUDES_TOTAL_MAX, check_env, fit_preludes, service_owned,
+};
 use crabitty_session_proto::{ProtoError, features, text};
 
 use crate::{ClientError, Connection};
@@ -25,6 +27,29 @@ use crate::{ClientError, Connection};
 /// nothing was sent.
 pub const NO_WINDOW_SESSIONS: &str =
     "the background session service is older and cannot take a window's environment or layout";
+
+/// [`ClientError::Unsupported`]'s text for a service without the bit
+/// `PRELUDE` asked for a session whose panes have kept text: nothing was
+/// sent, and the window stays an ordinary window so that its text is
+/// shown.
+pub const NO_KEPT_TEXT: &str =
+    "the background session service is older and cannot show a restored window's kept text";
+
+/// What the panes of a session made from a layout show above their first
+/// prompt ([`Connection::new_session_layout_with`]).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum Prelude {
+    /// Nothing.
+    #[default]
+    None,
+    /// Lines a service without the feature may leave out (a restored
+    /// window's lines about a program not started again or a folder that
+    /// is gone): one per launch.
+    Lines(Vec<Vec<u8>>),
+    /// At least one pane's kept text, with those lines: one per launch. A
+    /// service without the feature is not asked at all.
+    KeptText(Vec<Vec<u8>>),
+}
 
 /// What a session made from a layout (or from a tab that left its session)
 /// is: its id, its name and the ids the service gave its tabs and panes,
@@ -99,16 +124,65 @@ impl Connection {
         free_name: bool,
         launches: Vec<Launch>,
     ) -> Result<Built, ClientError> {
+        self.new_session_layout_with(layout, name, free_name, launches, Prelude::None)
+    }
+
+    /// [`Connection::new_session_layout`] with what each pane shows above
+    /// its first prompt (`NewSessionLayout2`, feature `PRELUDE`): a
+    /// restored window's kept text and its lines about a program not
+    /// started again or a folder that is gone, `preludes[i]` for
+    /// `launches[i]`, cut to the message's limit by their oldest rows
+    /// ([`fit_preludes`]). A service without the bit gets
+    /// `NewSessionLayout`: without the lines ([`Prelude::Lines`]), or not
+    /// at all when a pane has kept text ([`Prelude::KeptText`]), which
+    /// must not be lost.
+    ///
+    /// # Errors
+    /// As [`Connection::new_session_layout`];
+    /// [`ClientError::Unsupported`] with [`NO_KEPT_TEXT`] for kept text
+    /// and a service without the bit (nothing is sent).
+    pub fn new_session_layout_with(
+        &mut self,
+        layout: LayoutDoc,
+        name: Option<String>,
+        free_name: bool,
+        launches: Vec<Launch>,
+        prelude: Prelude,
+    ) -> Result<Built, ClientError> {
         if self.server.features & features::CLIENT_ENV == 0 {
             return Err(ClientError::Unsupported(NO_WINDOW_SESSIONS));
         }
+        let with_bit = self.server.features & features::PRELUDE != 0;
+        let preludes = match prelude {
+            Prelude::None => None,
+            Prelude::Lines(_) if !with_bit => None,
+            Prelude::KeptText(_) if !with_bit => {
+                return Err(ClientError::Unsupported(NO_KEPT_TEXT));
+            }
+            Prelude::Lines(mut p) | Prelude::KeptText(mut p) => {
+                // One per launch, whatever the caller gave.
+                p.resize(launches.len(), Vec::new());
+                fit_preludes(&mut p, PRELUDES_TOTAL_MAX);
+                p.iter().any(|b| !b.is_empty()).then_some(p)
+            }
+        };
         let (tabs, panes) = (layout.tabs.len(), layout.panes.len());
-        let answer = self.control(ControlMsg::NewSessionLayout {
-            layout,
-            name,
-            free_name,
-            launches,
-        })?;
+        let request = match preludes {
+            None => ControlMsg::NewSessionLayout {
+                layout,
+                name,
+                free_name,
+                launches,
+            },
+            Some(preludes) => ControlMsg::NewSessionLayout2 {
+                layout,
+                name,
+                free_name,
+                launches,
+                preludes,
+            },
+        };
+        let answer = self.control(request)?;
         match answer {
             ControlMsg::SessionBuilt {
                 session,

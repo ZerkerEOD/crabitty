@@ -382,8 +382,9 @@ back once: the process that reads a file first restores it, and no other process
 
 ## Kept text
 
-Plain windows can also come back with the text their panes showed: the screen and the
-scrollback, shown above the new prompt. This is off by default, because the text is written to
+Plain windows, and windows that are sessions only because new windows are kept running, can
+also come back with the text their panes showed: the screen and the scrollback, shown above the
+new prompt. This is off by default, because the text is written to
 disk and is not encrypted. The text of your terminals can include passwords, keys and other
 secrets that were shown on screen. Turn it on only if you accept that this text is stored on
 your disk.
@@ -401,7 +402,7 @@ Text is kept only for windows that Crabitty records. With both `restore.after_cr
 
 What is written, and where:
 
-- One file per pane of a plain window, in the folder `windows-text` inside Crabitty's state
+- One file per pane of such a window, in the folder `windows-text` inside Crabitty's state
   folder (usually `~/.local/state/crabitty/windows-text`). The folder and the files can be read
   only by your user. The window record described above still holds no screen text.
 - Each file holds the pane's screen and at most 10,000 lines of its scrollback. All the files

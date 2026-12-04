@@ -40,7 +40,9 @@ On Unix every folder is created with mode 0700 and every file with 0600; a write
 wider rights on these folders or files narrows them when it opens the folder.
 
 An **export** is the concatenation of one chain's retained segments in index order, written to
-a file the user chose; it verifies with the same rules (section 5, "export mode").
+a file the user chose; it verifies with the same rules (section 5, "export mode"). An export
+from a window that is a session of the background session service holds that service's records
+too (section 1.2).
 
 ### 1.1 The lock
 
@@ -53,6 +55,17 @@ A writer takes the lock before it reads the end of any chain. One that cannot ta
 process holds it) does not touch `log2/`: it writes its own chain in `log2@<run>/`, holding the
 `LOCK` in that folder, and its `session` records say `"instance":"secondary"` and name the
 holder as the data folder's `LOCK` file names it.
+
+### 1.2 The session service's part of an export
+
+In a window that is a session of the background session service, an export (plain or with
+output) holds the window's own export as described here, then one line
+`{"audit_export_part":1,"source":"session service","chain":<folder>,"cut":<bool>}`, then the
+lines of the service's own chain exactly as it keeps them (its newest segments that fit the
+export's 64 MiB, `cut` true when older ones were left out), read from the service a page at a
+time (PROTOCOL.md op 10). The service's stored output is not in the file. `audit-log verify` of
+such a file verifies the window's part as before (with `--pubkey` and `--anchor` applying to it)
+and the service's part as an export of its own chain, against the key its own records carry.
 
 ## 2. Lines
 

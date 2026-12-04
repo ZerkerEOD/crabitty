@@ -664,7 +664,11 @@ pub(super) mod linux {
         }
 
         /// Reserves under the window's name, or under the next free one
-        /// when the daemon has a session of that name.
+        /// when the daemon has a session of that name: the daemon picks
+        /// it, as it does for a new window's session, so two windows
+        /// handed over at once never ask for the same name. A daemon that
+        /// cannot pick refuses a taken name, and the next one is asked
+        /// for here, as before.
         fn reserve(
             &self,
             ch: &mut dyn HandoverChannel,
@@ -679,9 +683,13 @@ pub(super) mod linux {
                     tabs: u32::try_from(self.tabs.len()).unwrap_or(u32::MAX),
                     panes: self.in_tabs,
                     parked: self.parked,
+                    free_name: true,
                 };
                 match ch.reserve(&r) {
-                    Ok(ids) => return Ok((name, ids)),
+                    Ok(ids) => {
+                        let held = ids.name.clone().unwrap_or(name);
+                        return Ok((held, ids));
+                    }
                     Err(
                         e @ HandoverError::Refused {
                             reason: Refusal::NameTaken,

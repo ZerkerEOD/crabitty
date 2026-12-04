@@ -550,6 +550,7 @@ pub fn client_may_send(m: &Message) -> bool {
             // connection it comes on).
             | ControlMsg::ClientEnv { .. }
             | ControlMsg::NewSessionLayout { .. }
+            | ControlMsg::NewSessionLayout2 { .. }
             | ControlMsg::BreakTab { .. } => true,
             // Phase 6 requests (supporter-services spec 6.4); the actor
             // applies their transport and role rules (`actor::phase6`).
@@ -782,6 +783,7 @@ pub fn guest_may_send_control(c: &ControlMsg) -> bool {
         ControlMsg::NewSession { .. }
         | ControlMsg::ClientEnv { .. }
         | ControlMsg::NewSessionLayout { .. }
+        | ControlMsg::NewSessionLayout2 { .. }
         | ControlMsg::BreakTab { .. }
         | ControlMsg::ManageLayout { .. }
         | ControlMsg::NewSession2 { .. }
@@ -1037,6 +1039,7 @@ pub fn control_may_send_control(c: &ControlMsg) -> bool {
         // control attachment's.
         | ControlMsg::ClientEnv { .. }
         | ControlMsg::NewSessionLayout { .. }
+        | ControlMsg::NewSessionLayout2 { .. }
         | ControlMsg::BreakTab { .. }
         // A token cannot make, list or end a token.
         | ControlMsg::TokenMint { .. }
@@ -1389,6 +1392,7 @@ pub fn guest_may_receive(m: &Message) -> bool {
             | ControlMsg::ScreenUnwatch { .. }
             | ControlMsg::ClientEnv { .. }
             | ControlMsg::NewSessionLayout { .. }
+            | ControlMsg::NewSessionLayout2 { .. }
             | ControlMsg::BreakTab { .. }
             | ControlMsg::PairRequest { .. }
             | ControlMsg::InviteCreate { .. }

@@ -269,6 +269,7 @@ impl Daemon {
             tabs: 1,
             panes: 1,
             parked: 0,
+            free_name: false,
             reply: tx,
         }));
         let r = rx.recv_timeout(WAIT).expect("the actor answers");
@@ -1300,6 +1301,46 @@ fn panes_and_layouts_outside_the_reservation_fail() {
     r.pane_ids.pop();
     p.send(&session(doc("res", SIZE, &[1], &r)));
     after(&p, "other counts");
+}
+
+#[test]
+fn a_window_that_asks_for_a_free_name_gets_the_next_one_and_is_bound_under_it() {
+    let d = Daemon::start();
+    let c = d.conn();
+    assert!(matches!(c.new_session("work"), ControlMsg::Created { .. }));
+    assert!(matches!(
+        c.new_session("work-2"),
+        ControlMsg::Created { .. }
+    ));
+    let p = Peer::greeted(&d);
+    p.send(&Msg::ReserveFree(reserve("work", SIZE, &[1], 0)));
+    let (name, r) = match p.recv() {
+        Msg::ReservedAs { name, reserved } => (name, reserved),
+        m => panic!("no reservation: {m:?}"),
+    };
+    assert_eq!(name, "work-3");
+    // Held for everybody else from now on.
+    assert!(matches!(c.new_session("work-3"), ControlMsg::Error { .. }));
+    // The layout names the session as the daemon held it; the name the
+    // window asked for is not the one held.
+    p.send(&session(doc("work", SIZE, &[1], &r)));
+    let _ = p.failed();
+    d.holds_nothing();
+    let p = Peer::greeted(&d);
+    p.send(&Msg::ReserveFree(reserve("work", SIZE, &[1], 0)));
+    let r = match p.recv() {
+        Msg::ReservedAs { name, reserved } if name == "work-3" => reserved,
+        m => panic!("no reservation: {m:?}"),
+    };
+    p.send(&session(doc("work-3", SIZE, &[1], &r)));
+    // A free name is taken as it is.
+    drop(p);
+    d.holds_nothing();
+    let p = Peer::greeted(&d);
+    p.send(&Msg::ReserveFree(reserve("fresh", SIZE, &[1], 0)));
+    assert!(matches!(p.recv(), Msg::ReservedAs { name, .. } if name == "fresh"));
+    drop(p);
+    d.holds_nothing();
 }
 
 #[test]

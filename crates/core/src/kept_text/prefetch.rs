@@ -383,7 +383,8 @@ fn keys(records: &[&Document], windows: &[WindowRecord]) -> Vec<Key> {
     let mut seen = BTreeSet::new();
     let mut out = Vec::new();
     for w in windows {
-        let WindowKind::Plain { panes, .. } = &w.kind else {
+        let (WindowKind::Plain { panes, .. } | WindowKind::DefaultSession { panes, .. }) = &w.kind
+        else {
             continue;
         };
         let Some(instance) = source_of(&sources, w) else {

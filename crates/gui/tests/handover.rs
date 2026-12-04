@@ -804,6 +804,14 @@ fn to_daemon() -> Vec<ours::Msg> {
         ours::Msg::End,
         ours::Msg::Query { session: 9 },
         ours::Msg::Failed("stopped".into()),
+        ours::Msg::ReserveFree(ours::Reserve {
+            name: "work".into(),
+            cols: 120,
+            rows: 40,
+            tabs: 1,
+            panes: 1,
+            parked: 0,
+        }),
     ]
 }
 
@@ -826,6 +834,14 @@ fn from_daemon() -> Vec<theirs::Msg> {
         },
         theirs::Msg::Failed("no".into()),
         theirs::Msg::Unknown,
+        theirs::Msg::ReservedAs {
+            name: "work-2".into(),
+            reserved: theirs::Reserved {
+                session: 9,
+                tab_ids: vec![21],
+                pane_ids: vec![31],
+            },
+        },
     ];
     for reason in [
         theirs::RefuseReason::NameTaken,
@@ -848,6 +864,7 @@ fn window_sends(m: &theirs::Msg) -> bool {
     match m {
         theirs::Msg::Hello(_)
         | theirs::Msg::Reserve(_)
+        | theirs::Msg::ReserveFree(_)
         | theirs::Msg::Session(_)
         | theirs::Msg::Pane(_)
         | theirs::Msg::End
@@ -856,6 +873,7 @@ fn window_sends(m: &theirs::Msg) -> bool {
         theirs::Msg::Welcome(_)
         | theirs::Msg::Refused { .. }
         | theirs::Msg::Reserved(_)
+        | theirs::Msg::ReservedAs { .. }
         | theirs::Msg::Bound { .. }
         | theirs::Msg::Unknown => false,
     }
@@ -871,6 +889,7 @@ fn both_sides_agree_on_the_endpoints_numbers() {
     assert_eq!(ours::MAX_PENDING_INPUT, base::MAX_PENDING_INPUT);
     assert_eq!(ours::MAX_TEXT, base::MAX_TEXT);
     assert_eq!(ours::MAX_TABS, theirs::MAX_TABS as usize);
+    assert_eq!(ours::MAX_NAME, theirs::MAX_NAME);
     assert_eq!(ours::MAX_WINDOW_PANES, theirs::MAX_WINDOW_PANES as usize);
 }
 
@@ -889,7 +908,7 @@ fn the_daemon_reads_every_frame_the_window_writes() {
         assert_eq!(back[..], frame[..], "{m:?}");
         kinds.insert(std::mem::discriminant(&seen));
     }
-    assert_eq!(kinds.len(), 7, "one of every kind the window sends");
+    assert_eq!(kinds.len(), 8, "one of every kind the window sends");
 }
 
 #[test]
@@ -909,7 +928,7 @@ fn the_window_reads_every_frame_the_daemon_writes() {
         assert_eq!(back[..], frame[..], "{m:?}");
         kinds.insert(std::mem::discriminant(&m));
     }
-    assert_eq!(kinds.len(), 6, "one of every kind the daemon sends");
+    assert_eq!(kinds.len(), 7, "one of every kind the daemon sends");
 }
 
 #[test]
@@ -1416,8 +1435,8 @@ fn a_session_the_daemon_did_not_take_gives_the_panes_back() {
 }
 
 #[test]
-fn a_name_the_daemon_has_moves_on_to_the_next_counter() {
-    if !private("a_name_the_daemon_has_moves_on_to_the_next_counter") {
+fn a_name_the_daemon_has_is_replaced_by_the_daemons_next_free_one() {
+    if !private("a_name_the_daemon_has_is_replaced_by_the_daemons_next_free_one") {
         return;
     }
     let td = daemon();
@@ -1439,8 +1458,9 @@ fn a_name_the_daemon_has_moves_on_to_the_next_counter() {
     b.until("the second window to become a session", |w| {
         w.window.is_session() && !w.window.handover_active()
     });
+    // The daemon picked the free name: one question.
     assert_eq!(b.window.window_name(), "work-8");
-    assert_eq!(b.tap.log.lock().unwrap().names, ["work-7", "work-8"]);
+    assert_eq!(b.tap.log.lock().unwrap().names, ["work-7"]);
     let mut names: Vec<String> = sessions(&td).into_iter().map(|s| s.name).collect();
     names.sort();
     assert_eq!(names, ["work-7", "work-8"]);

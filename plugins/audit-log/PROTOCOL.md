@@ -62,10 +62,11 @@ answer came.
 | 7 | `Verify` | ok (bool), chains (list ≤ 64 of 3.6), text (string ≤ 4096) |
 | 8 | `Cancel`: request id (u32) | (empty) |
 | 9 | `Records`: list filter (3.7), cursor (string? ≤ 512), limit (u32, 1 to 500) | rows (list ≤ 500 of 3.8), next (string? ≤ 512) |
+| 10 | `Export`: cursor (string? ≤ 64), max (u32, 1 to 40 960) | chain (string ≤ 64: a chain folder name), bytes (≤ 40 960), next (string? ≤ 64), cut (bool) |
 
 `Hello`'s "what it can do" names the requests the server knows besides `Hello` and `Cancel`:
-`search`, `timeline`, `details`, `output`, `panes`, `verify`, and `records` from the version of
-the plugin that added it. A server that does not know a request answers `unsupported` (section 4)
+`search`, `timeline`, `details`, `output`, `panes`, `verify`, and `records` and `export` from the
+version of the plugin that added each. A server that does not know a request answers `unsupported` (section 4)
 and keeps the channel open, so a reader can ask an older server and say what it cannot do.
 
 A search page is newest first; `next` continues below its last row, and the same cursor gives
@@ -141,6 +142,13 @@ or a recording. A page ends at 500 rows or when the next row would not fit in th
 continues after its last row. The server keeps the state of at most 16 lists; the same cursor
 gives the same rows while it is kept (and a new `next`), and a cursor no longer kept is answered
 `gone`. A cursor asked with another filter than the one its list started with is `malformed`.
+
+`Export` answers with the bytes of the server's own chain (the one its running log writes), as
+an export of it holds them (FORMAT.md section 1): its newest segments that fit 64 MiB together,
+oldest first, `cut` true when older ones were left out. A page ends at the end of a line unless
+one line is longer than a page; `next` continues after it, and the last page has none. The bytes
+are the chain's lines exactly, records of every kind, never stored output or a recording. A
+window that is a session of the server puts them in its own export (FORMAT.md section 1.2).
 
 ## 4. Errors and limits
 

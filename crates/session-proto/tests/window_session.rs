@@ -1,6 +1,6 @@
-//! A window as a session (0x6F, 0x9E, 0x9F, 0xB7; feature `CLIENT_ENV`):
-//! the numbers and the bit, and the caps at their edges in the sender and
-//! in the receiver. The golden bytes of one sample of each kind are in
+//! A window as a session (0x6F, 0x9E, 0x9F, 0xB7; feature `CLIENT_ENV`;
+//! and 0xB9, feature `PRELUDE`): the numbers and the bits, and the caps at
+//! their edges in the sender and in the receiver. The golden bytes of one sample of each kind are in
 //! `golden.rs` with every other kind.
 #![cfg(feature = "codec")]
 
@@ -244,4 +244,56 @@ fn an_environment_is_redacted_in_debug() {
     let text = format!("{c:?}");
     assert!(!text.contains("TESTKEY-secret-value"), "{text}");
     assert!(!text.contains("API_TOKEN"), "{text}");
+}
+
+#[test]
+fn a_layout_with_first_lines_has_its_number_its_bit_and_its_cap() {
+    use crabitty_session_proto::window_session::PRELUDES_TOTAL_MAX;
+    assert_eq!(features::PRELUDE, 1 << 22);
+    assert_eq!(features::OFFERED & features::PRELUDE, features::PRELUDE);
+    let all = samples::prelude();
+    assert_eq!(all.len(), 1);
+    let c = &all[0];
+    let m = Message::Control(c.clone());
+    assert_eq!(kind_of(&m), (Lane::Control, 0xB9, "NewSessionLayout2"));
+    assert_eq!(m.required_feature(), features::PRELUDE);
+    let l = Limits::default();
+    assert_eq!(m.size_cap(&l), l.large_control_bytes);
+    let wire = raw(0xB9, &body(c));
+    assert_eq!(
+        decode(&wire, features::OFFERED & !features::PRELUDE),
+        Err(ProtoError::Feature(features::PRELUDE))
+    );
+    assert_eq!(decode(&wire, features::PRELUDE), Ok(Some(m)));
+    // The first lines together: exactly the limit passes, one byte more
+    // does not, in the sender and in the receiver.
+    let with = |preludes: Vec<Vec<u8>>| ControlMsg::NewSessionLayout2 {
+        layout: samples::layout(),
+        name: None,
+        free_name: true,
+        launches: vec![Launch::default(); preludes.len()],
+        preludes,
+    };
+    let fits = with(vec![vec![b'x'; PRELUDES_TOTAL_MAX / 2]; 2]);
+    let wire = raw(0xB9, &body(&fits));
+    assert_eq!(
+        decode(&wire, features::PRELUDE),
+        Ok(Some(Message::Control(fits.clone())))
+    );
+    let over = with(vec![
+        vec![b'x'; PRELUDES_TOTAL_MAX / 2],
+        vec![b'x'; PRELUDES_TOTAL_MAX / 2 + 1],
+    ]);
+    assert!(
+        Encoder::new(MAX_MAX_FRAME, false)
+            .encode(&Message::Control(over.clone()), &mut Vec::new())
+            .is_err()
+    );
+    assert!(matches!(
+        decode(&raw(0xB9, &body(&over)), features::PRELUDE),
+        Err(ProtoError::TooLarge { .. })
+    ));
+    // The kept text is redacted in debug output, as a screen is.
+    let text = format!("{c:?}");
+    assert!(text.contains("preludes: <redacted>"), "{text}");
 }

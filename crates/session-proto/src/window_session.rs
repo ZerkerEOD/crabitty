@@ -4,6 +4,13 @@
 //! (`NewSessionLayout`), a tab that leaves its session and becomes a
 //! session of its own (`BreakTab`), both answered `SessionBuilt`.
 //!
+//! A restored window becomes such a session with what an ordinary
+//! restored window shows above each pane's prompt (feature `PRELUDE`,
+//! `NewSessionLayout2`): the text it kept and the lines about a program
+//! that is not started again or a folder that is gone. The service writes
+//! only text and colours of it ([`clean_prelude`]); the window fits it to
+//! the message ([`fit_preludes`]).
+//!
 //! The environment is the window's whole environment, not a list of
 //! chosen names: the service takes it only from a local connection of its
 //! own account that may manage, a peer that could type any command into a
@@ -117,6 +124,124 @@ pub fn name_after(name: &str, max: usize) -> String {
     format!("{}{tail}", &stem[..keep])
 }
 
+/// Most bytes of every pane's prelude of one `NewSessionLayout2`
+/// together: the rest of the 1 MiB message is left for its layout and
+/// launches.
+pub const PRELUDES_TOTAL_MAX: usize = 768 << 10;
+
+/// The longest parameter list of one colour sequence a prelude keeps.
+const SGR_PARAMS_MAX: usize = 256;
+
+/// What the service writes of a pane's prelude above its new prompt: text
+/// (bytes that are not UTF-8 become U+FFFD), carriage returns and line
+/// feeds, and colour and style sequences (`ESC [ … m` with digits, `;`
+/// and `:` only). Every other control character and every other escape
+/// sequence is dropped whole, so a prelude cannot set a title, write the
+/// clipboard, change a mode or answer for the terminal: it shows what an
+/// ordinary restored window shows, as rows of text.
+#[must_use]
+pub fn clean_prelude(bytes: &[u8]) -> Vec<u8> {
+    let text = String::from_utf8_lossy(bytes);
+    let mut out = String::with_capacity(text.len());
+    let mut it = text.chars().peekable();
+    while let Some(c) = it.next() {
+        match c {
+            '\r' | '\n' => out.push(c),
+            '\u{1b}' => {
+                if it.peek() != Some(&'[') {
+                    // A two-character sequence (or a string's start): the
+                    // escape and the character after it go.
+                    it.next();
+                    continue;
+                }
+                it.next();
+                let mut params = String::new();
+                let mut plain = true;
+                let mut last = None;
+                while let Some(&d) = it.peek() {
+                    if ('\u{20}'..='\u{3f}').contains(&d) {
+                        plain &= d.is_ascii_digit() || d == ';' || d == ':';
+                        if params.len() < SGR_PARAMS_MAX {
+                            params.push(d);
+                        } else {
+                            plain = false;
+                        }
+                        it.next();
+                    } else {
+                        if ('\u{40}'..='\u{7e}').contains(&d) {
+                            last = Some(d);
+                            it.next();
+                        }
+                        break;
+                    }
+                }
+                if plain && last == Some('m') {
+                    out.push_str("\u{1b}[");
+                    out.push_str(&params);
+                    out.push('m');
+                }
+            }
+            c if c.is_control() => {}
+            c => out.push(c),
+        }
+    }
+    out.into_bytes()
+}
+
+/// Cuts `preludes` so that together they hold at most `total` bytes: each
+/// pane keeps an equal share at least (a pane that needs less leaves the
+/// rest to the others), and a pane over its share loses its oldest rows,
+/// cut where a row ends, so its newest rows and the lines at its end stay.
+pub fn fit_preludes(preludes: &mut [Vec<u8>], total: usize) {
+    let sum = preludes
+        .iter()
+        .map(Vec::len)
+        .fold(0usize, usize::saturating_add);
+    if sum <= total {
+        return;
+    }
+    let mut order: Vec<usize> = (0..preludes.len()).collect();
+    order.sort_by_key(|&i| preludes[i].len());
+    let mut left = total;
+    let mut caps = vec![0usize; preludes.len()];
+    for (k, &i) in order.iter().enumerate() {
+        let share = left / (preludes.len() - k).max(1);
+        let cap = preludes[i].len().min(share);
+        caps[i] = cap;
+        left -= cap;
+    }
+    for (p, cap) in preludes.iter_mut().zip(caps) {
+        if p.len() > cap {
+            let start = p.len() - cap;
+            match p[start..].windows(2).position(|w| w == b"\r\n") {
+                Some(i) => {
+                    p.drain(..start + i + 2);
+                }
+                None => p.clear(),
+            }
+        }
+    }
+}
+
+/// Checks the preludes of a `NewSessionLayout2`: at most [`PRELUDES_TOTAL_MAX`]
+/// bytes together.
+///
+/// # Errors
+/// [`ProtoError::TooLarge`] over the limit.
+pub fn check_preludes(preludes: &[Vec<u8>]) -> Result<(), ProtoError> {
+    let total = preludes
+        .iter()
+        .map(Vec::len)
+        .fold(0usize, usize::saturating_add);
+    if total > PRELUDES_TOTAL_MAX {
+        return Err(ProtoError::TooLarge {
+            what: "pane preludes",
+            limit: PRELUDES_TOTAL_MAX as u64,
+        });
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -222,5 +347,46 @@ mod tests {
         assert_eq!(name_after(&next, 64), format!("{}-3", "n".repeat(62)));
         // A counter at its end stays there rather than wrapping.
         assert_eq!(name_after("a-4294967295", 64), "a-4294967295");
+    }
+
+    #[test]
+    fn a_prelude_keeps_text_and_colours_only() {
+        let raw = b"\x1b[1;38;2;1:2:3mred\x1b[m row\r\n\x1b]0;title\x07\x1b]52;c;aGk=\x07\x1b[?1049h\x1b[6n\x1b7plain\x07\x08\x7f\r\n";
+        let got = clean_prelude(raw);
+        assert_eq!(
+            String::from_utf8(got).unwrap(),
+            "\x1b[1;38;2;1:2:3mred\x1b[m row\r\n0;title52;c;aGk=plain\r\n"
+        );
+        // Bytes that are not text become the replacement character; C1
+        // controls go.
+        assert_eq!(clean_prelude(b"a\xffb\xc2\x9bc"), "a\u{fffd}bc".as_bytes());
+        // A colour sequence with a private marker is not a colour sequence.
+        assert_eq!(clean_prelude(b"\x1b[>4;2m!"), b"!");
+    }
+
+    #[test]
+    fn preludes_are_cut_to_the_total_at_row_ends_keeping_the_newest() {
+        let row = |n: usize, tag: &str| -> Vec<u8> {
+            (0..n)
+                .flat_map(|i| format!("{tag}{i:04}\r\n").into_bytes())
+                .collect()
+        };
+        let mut p = vec![row(10, "a"), row(1000, "b"), Vec::new()];
+        let small = p[0].clone();
+        fit_preludes(&mut p, 4000);
+        // The small one is whole; the large one lost its oldest rows and
+        // starts at a row.
+        assert_eq!(p[0], small);
+        assert!(p[1].len() <= 4000 - small.len());
+        assert!(p[1].starts_with(b"b"));
+        assert!(p[1].ends_with(b"b0999\r\n"));
+        assert!(p.iter().map(Vec::len).sum::<usize>() <= 4000);
+        // Within the total nothing changes.
+        let mut q = vec![row(3, "c")];
+        let before = q.clone();
+        fit_preludes(&mut q, 1 << 20);
+        assert_eq!(q, before);
+        assert!(check_preludes(&[vec![0; PRELUDES_TOTAL_MAX]]).is_ok());
+        assert!(check_preludes(&[vec![0; PRELUDES_TOTAL_MAX], vec![1]]).is_err());
     }
 }

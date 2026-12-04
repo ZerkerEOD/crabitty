@@ -69,6 +69,8 @@ pub mod wire {
     pub const MAX_TABS: usize = 512;
     /// Panes in one window, parked ones included.
     pub const MAX_WINDOW_PANES: usize = 1024;
+    /// Bytes of a session name.
+    pub const MAX_NAME: usize = 64;
 
     /// Who the window is.
     #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -256,6 +258,16 @@ pub mod wire {
         },
         /// Daemon: no such session.
         Unknown,
+        /// Window: hold the name, or the first free one after it, and ids
+        /// (a daemon before this kind answers `Failed`).
+        ReserveFree(Reserve),
+        /// Daemon: held, under this name.
+        ReservedAs {
+            /// The name held.
+            name: String,
+            /// The ids held.
+            reserved: Reserved,
+        },
     }
 
     impl Msg {
@@ -316,6 +328,13 @@ pub mod wire {
         let ok = match &m {
             Msg::Refused { text, .. } | Msg::Failed(text) => text.len() <= MAX_TEXT,
             Msg::Reserved(r) => r.tab_ids.len() <= MAX_TABS && r.pane_ids.len() <= MAX_WINDOW_PANES,
+            Msg::ReservedAs { name, reserved: r } => {
+                !name.is_empty()
+                    && name.len() <= MAX_NAME
+                    && !name.chars().any(char::is_control)
+                    && r.tab_ids.len() <= MAX_TABS
+                    && r.pane_ids.len() <= MAX_WINDOW_PANES
+            }
             Msg::Bound { not_started, .. } => not_started.len() <= MAX_WINDOW_PANES,
             _ => true,
         };
@@ -576,6 +595,9 @@ struct Channel {
     line: Option<Line>,
     /// The daemon's process as it was at the last connect.
     daemon: Option<OwnedFd>,
+    /// The daemon could not read `ReserveFree` (it is older): names are
+    /// asked for as they are.
+    names_as_asked: bool,
 }
 
 impl Channel {
@@ -584,6 +606,7 @@ impl Channel {
             path,
             line: None,
             daemon: None,
+            names_as_asked: false,
         };
         ch.reconnect()?;
         Ok(ch)
@@ -618,34 +641,55 @@ impl HandoverChannel for Channel {
             self.reconnect()?;
         }
         let line = self.line()?;
-        let asked = line
-            .send(
-                &Msg::Reserve(wire::Reserve {
-                    name: r.name.clone(),
-                    cols: r.cols,
-                    rows: r.rows,
-                    tabs: r.tabs,
-                    panes: r.panes,
-                    parked: r.parked,
-                }),
-                &[],
-            )
-            .and_then(|()| line.answer(STEP_WAIT));
+        let free = r.free_name && !self.names_as_asked;
+        let ask = wire::Reserve {
+            name: r.name.clone(),
+            cols: r.cols,
+            rows: r.rows,
+            tabs: r.tabs,
+            panes: r.panes,
+            parked: r.parked,
+        };
+        let ask = if free {
+            Msg::ReserveFree(ask)
+        } else {
+            Msg::Reserve(ask)
+        };
+        let asked = line.send(&ask, &[]).and_then(|()| line.answer(STEP_WAIT));
+        let counts = |got: &wire::Reserved| {
+            got.tab_ids.len() == r.tabs as usize
+                && got.pane_ids.len() == (r.panes as usize).saturating_add(r.parked as usize)
+        };
         match asked {
-            Ok(Msg::Reserved(got))
-                if got.tab_ids.len() == r.tabs as usize
-                    && got.pane_ids.len()
-                        == (r.panes as usize).saturating_add(r.parked as usize) =>
-            {
-                Ok(Reserved {
-                    session: got.session,
-                    tab_ids: got.tab_ids,
-                    pane_ids: got.pane_ids,
-                })
-            }
+            Ok(Msg::Reserved(got)) if counts(&got) => Ok(Reserved {
+                session: got.session,
+                tab_ids: got.tab_ids,
+                pane_ids: got.pane_ids,
+                name: None,
+            }),
+            Ok(Msg::ReservedAs {
+                name,
+                reserved: got,
+            }) if free && counts(&got) => Ok(Reserved {
+                session: got.session,
+                tab_ids: got.tab_ids,
+                pane_ids: got.pane_ids,
+                name: Some(name),
+            }),
             Ok(_) => {
                 self.line = None;
                 Err(HandoverError::Channel(NOT_UNDERSTOOD.into()))
+            }
+            // A daemon from before `ReserveFree` cannot read it and says
+            // so with `Failed` (it holds nothing then): asked again, on a
+            // new connection, for the name as it is.
+            Err(HandoverError::Failed(_)) if free => {
+                self.line = None;
+                self.names_as_asked = true;
+                self.reserve(&Reserve {
+                    free_name: false,
+                    ..r.clone()
+                })
             }
             Err(e) => {
                 self.line = None;
@@ -880,6 +924,7 @@ mod tests {
             path: path.clone(),
             line: None,
             daemon: None,
+            names_as_asked: false,
         };
         let got = ch.query(7);
         drop(ch);
