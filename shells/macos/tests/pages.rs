@@ -152,15 +152,22 @@ mod mac {
             ),
         );
 
-        // The audit log's history as a tab of the window.
-        let tabs = win.tabs;
+        // The audit log's history as a tab of the window: a view tab in the
+        // tab strip, after the layout's tabs, and the one the window shows.
+        // A view tab is not a tab of the layout, so the layout's count stays.
+        let views = win.view_tabs.len();
         on_main(move || pt::perform(key, "plugin_view.open:io.zerkersec.audit-log/history"));
-        let more = wait(Duration::from_secs(20), || {
+        let shown = wait(Duration::from_secs(20), || {
             on_main(testing::windows)
                 .iter()
-                .any(|w| w.key == key && w.tabs > tabs)
+                .any(|w| w.key == key && w.view_tabs.len() > views && w.view_shown)
         });
-        say("history_tab", more);
+        let strip = on_main(testing::windows)
+            .into_iter()
+            .find(|w| w.key == key)
+            .map(|w| format!("tabs={} views={:?}", w.tabs, w.view_tabs))
+            .unwrap_or_default();
+        say("history_tab", format!("{shown} {strip}"));
         shot("history", win.number);
 
         // The Plugins window.
@@ -332,13 +339,20 @@ mod mac {
             ),
         );
 
-        // The file panel of Import Theme, cancelled. Last: a modal panel that
-        // never ends holds the main thread, and the watchdog ends the run.
+        // The file panel of Import Theme, a sheet of the window, cancelled.
+        // Last: should the panel ever hold the main thread again, the
+        // watchdog ends the run with what was said so far.
         on_main(move || pt::perform(key, "import_theme"));
         let shown = wait(Duration::from_secs(10), || on_main(pt::file_panel_open));
+        let sheet = wait(Duration::from_secs(5), || {
+            on_main(move || pt::sheet_on(key))
+        });
+        shot("import-theme", win.number);
         on_main(pt::cancel_file_panel);
-        let ended = wait(Duration::from_secs(5), || !on_main(pt::file_panel_open));
-        say("file_panel", format!("{shown} {ended}"));
+        let ended = wait(Duration::from_secs(5), || {
+            !on_main(pt::file_panel_open) && !on_main(move || pt::sheet_on(key))
+        });
+        say("file_panel", format!("{shown} {sheet} {ended}"));
 
         for w in on_main(testing::windows) {
             let k = w.key;
@@ -485,7 +499,7 @@ mod mac {
             );
             check(
                 "the audit log's history opens as a tab of the window",
-                get(&lines, "history_tab") == "true",
+                get(&lines, "history_tab").starts_with("true "),
                 get(&lines, "history_tab"),
             );
             check(
@@ -524,8 +538,8 @@ mod mac {
                 &format!("{page} texts={}", get(&lines, "page_texts")),
             );
             check(
-                "Import Theme shows the system's open panel, and Cancel ends it",
-                get(&lines, "file_panel") == "true true",
+                "Import Theme shows the system's open panel as a sheet of the window, and Cancel ends it",
+                get(&lines, "file_panel") == "true true true",
                 get(&lines, "file_panel"),
             );
             let n = get(&lines, "notification");

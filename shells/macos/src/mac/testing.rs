@@ -52,6 +52,24 @@ pub fn run(options: LaunchOptions, driver: Driver) -> ExitCode {
     super::run_with_instance(options, None)
 }
 
+/// [`run`], serving single-instance requests as the window app
+/// executable does: the endpoint is bound before the app starts, in the
+/// runtime folder of the test's environment (a private one), so the
+/// command line run with that environment reaches this app (`layout save`,
+/// `layout apply`, a second launch).
+pub fn run_serving(options: LaunchOptions, driver: Driver) -> ExitCode {
+    ACTIVE.with(|a| a.set(true));
+    DRIVER.with(|d| *d.borrow_mut() = Some(driver));
+    let listener = match crabitty_ipc::Listener::bind() {
+        Ok(l) => Some(l),
+        Err(e) => {
+            eprintln!("the test's single-instance endpoint cannot be bound: {e}");
+            None
+        }
+    };
+    super::run_with_instance(options, listener)
+}
+
 /// Runs `f` on the main thread and returns what it returned.
 pub fn on_main<R: Send>(f: impl FnOnce() -> R + Send) -> R {
     let mut out = None;
@@ -75,8 +93,13 @@ pub struct WindowFacts {
     pub name: String,
     /// The session's first layout arrived and the window is connected.
     pub laid_out: bool,
-    /// Tabs, and panes in every tab.
+    /// Tabs of the window's layout (a plugin's view tab is not one).
     pub tabs: usize,
+    /// The titles of the plugins' view tabs the tab strip shows after the
+    /// layout's tabs.
+    pub view_tabs: Vec<String>,
+    /// The strip shows one of the view tabs now (it is the selected tab).
+    pub view_shown: bool,
     /// Panes in every tab together.
     pub panes: usize,
     /// The window's notice.
@@ -119,6 +142,14 @@ pub fn windows() -> Vec<WindowFacts> {
                         .collect()
                 };
                 let info = t.session_info();
+                let strip = t.chrome_model();
+                let view_tabs = strip
+                    .tabs
+                    .iter()
+                    .filter(|c| c.view)
+                    .map(|c| c.title.clone())
+                    .collect();
+                let view_shown = strip.tabs.get(strip.active).is_some_and(|c| c.view);
                 Some(WindowFacts {
                     key: c.key,
                     session: t.is_session(),
@@ -133,6 +164,8 @@ pub fn windows() -> Vec<WindowFacts> {
                         })
                         && t.session_size().is_some(),
                     tabs: tabs.len(),
+                    view_tabs,
+                    view_shown,
                     panes,
                     banner: t.banner().map(str::to_owned),
                     fell_back: t.fell_back_why().map(str::to_owned),
