@@ -50,8 +50,10 @@ pub fn host_is_foreign(host: Option<&str>, local: Option<&str>) -> bool {
 /// host, `localhost` or this machine's name `local`) and the path is
 /// absolute; else `None`. On Windows (`windows`) a report names a drive
 /// as `/C:/Users/u` (RFC 8089 appendix E.2), which is the folder
-/// `C:/Users/u`; a path without a drive is not absolute there. The text
-/// is passed on as it is: only ever used as a folder, never run.
+/// `C:\Users\u`, written as Windows writes folders (the form the system
+/// gives for a pane whose shell reports nothing); a path without a drive
+/// is not absolute there. The text is otherwise passed on as it is: only
+/// ever used as a folder, never run.
 #[must_use]
 pub fn reported_folder(
     host: Option<&str>,
@@ -62,18 +64,17 @@ pub fn reported_folder(
     if host_is_foreign(host, local) {
         return None;
     }
-    let folder = if windows {
+    if windows {
         let b = path.as_bytes();
         let drive = b.len() >= 4
             && b[0] == b'/'
             && b[1].is_ascii_alphabetic()
             && b[2] == b':'
             && matches!(b[3], b'/' | b'\\');
-        drive.then(|| &path[1..])?
-    } else {
-        path.starts_with('/').then_some(path)?
-    };
-    Some(std::path::PathBuf::from(folder))
+        return drive.then(|| std::path::PathBuf::from(path[1..].replace('/', "\\")));
+    }
+    path.starts_with('/')
+        .then(|| std::path::PathBuf::from(path))
 }
 
 /// The folder a new record gets: the pane's folder, unless the last

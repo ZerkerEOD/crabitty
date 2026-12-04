@@ -11,8 +11,11 @@
 //! no window is told of it, as for `TreeRequest`.
 //!
 //! The process facts come from the functions the overview and `running`
-//! already use (`/proc` on Linux). Where the system tells nothing, the
-//! fact is left out (`None`, an empty name), never guessed.
+//! already use (`/proc` on Linux, the process table on macOS, a process
+//! snapshot and the process's parameters on Windows, where the foreground
+//! program is the youngest descendant of the pane's program that is not a
+//! console host). Where the system tells nothing, the fact is left out
+//! (`None`, an empty name), never guessed.
 
 use crabitty_session_proto::automation::{TreePane2, TreeSession2, TreeTab2};
 use crabitty_session_proto::features;

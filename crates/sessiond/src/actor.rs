@@ -5382,7 +5382,16 @@ fn host_name() -> String {
             .to_string_lossy()
             .into_owned()
     }
-    #[cfg(not(unix))]
+    // Windows: the system's name for this machine (what PowerShell's
+    // folder reports carry), whatever environment the service has; the
+    // variable where the system does not say.
+    #[cfg(windows)]
+    {
+        crabitty_pty::winprocess::machine_name()
+            .or_else(|| std::env::var("COMPUTERNAME").ok())
+            .unwrap_or_default()
+    }
+    #[cfg(not(any(unix, windows)))]
     {
         std::env::var("COMPUTERNAME").unwrap_or_default()
     }
