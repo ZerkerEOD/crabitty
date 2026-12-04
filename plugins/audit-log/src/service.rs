@@ -2992,7 +2992,11 @@ impl Service {
                 // The held record is written when the pane's next command
                 // starts, or at this timer.
                 let ms = u32::try_from(recorder::HOLD_MS + 100).unwrap_or(u32::MAX);
-                let _ = call_result::<u64, H>(host, "timers.start", &wit::timer_start(ms, false));
+                if let Err(e) =
+                    call_result::<u64, H>(host, "timers.start", &wit::timer_start(ms, false))
+                {
+                    Self::log_line(host, 2, &format!("no timer for a held record ({e})"));
+                }
             }
         }
         self.history_grew(host, &grew);
