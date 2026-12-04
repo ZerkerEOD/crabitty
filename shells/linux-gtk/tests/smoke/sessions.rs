@@ -813,7 +813,8 @@ fn sessions_restore_under_xvfb() {
 /// window and in the service (staged beside a copy of the session
 /// executable, as an install lays them out); the window shows its status,
 /// its History tab lists the session pane's command with the stored
-/// output, and "Record This Pane" runs.
+/// output, and "Record This Pane" has the service's instance record the
+/// pane: redacted, in the service's data folder, output only.
 #[test]
 fn sessions_audit_under_xvfb() {
     if skip_unless(&["Xvfb", "xauth", "bash"]) {
@@ -846,7 +847,11 @@ fn sessions_audit_under_xvfb() {
         std::fs::copy(exe, &to).expect("copy an executable");
     }
     root.bins.session = bin.join(SESSION_BINARY_NAME);
-    root.config(&format!("{ON}\n[shell]\nprogram = \"/bin/bash\"\n"));
+    // Notifications show while the window has the focus, so the child sees
+    // the audit log's.
+    root.config(&format!(
+        "{ON}\n[shell]\nprogram = \"/bin/bash\"\n\n[notifications]\nwhen = \"always\"\n"
+    ));
     assert!(root.start_service(), "the private service answers");
     let mut c = Checks::default();
     c.at("audit");
@@ -871,14 +876,43 @@ fn sessions_audit_under_xvfb() {
         "audit_history",
         "entry=true ran=ok opened=true found=true timeline=true body=output closed=true",
     );
-    // "Record This Pane" is refused in a session window: the banner says
-    // which action did not run and why, and never that the plugin stopped.
-    c.has(
-        &run,
-        "audit_record",
-        "banner=Audit Log: Record This Pane (on/off) did not run: This pane runs in the background session service",
-    );
+    // "Record This Pane" in a session window: the service's instance
+    // records the pane, and the window's status item counts it; no banner
+    // says an action did not run or a plugin stopped.
+    c.starts(&run, "audit_record", "ok on=true");
+    c.lacks(&run, "audit_record", "did not run");
     c.lacks(&run, "audit_record", "stopped");
+    c.starts(&run, "audit_record_off", "ok off=true");
+    // One recording, in the service's data folder and none in the
+    // window's: the output is there with its secret hidden, the line typed
+    // with echo off is not (neither on the screen nor in the recording),
+    // and it holds only output, size and marker events (`o`, `r`, `m`),
+    // never input (`i`).
+    c.starts(
+        &run,
+        "audit_recording",
+        "files=1 output=true typed=false shown=false redacted=true secret=false output_only=true window_files=0",
+    );
+    // The service's chain holds its start and its stop.
+    c.starts(&run, "audit_recording_log", "start=1 stop=1");
+    // The person read the same two sentences as in an ordinary window.
+    for said in [
+        "Recording this pane's output from now on. Input is never recorded.",
+        "Stopped recording this pane.",
+    ] {
+        let seen = run
+            .stdout
+            .lines()
+            .any(|l| l.contains("smoke notification_policy") && l.contains(said));
+        c.check(seen, format!("no notification saying {said:?}"));
+    }
+    // The History tab finds the command run while recording, with its
+    // stored output.
+    c.starts(
+        &run,
+        "audit_history_recorded",
+        "entry=true ran=ok opened=true found=true timeline=true body=output closed=true",
+    );
     if !c.failures.is_empty() {
         println!(
             "SERVICE LOG:\n{}",

@@ -169,6 +169,34 @@ pub(crate) fn audit_log_text_in(folder: &str) -> String {
     out
 }
 
+/// The recordings of the audit log's instance whose data folder is
+/// `folder` (`data`, `data@sessiond`): each file's name and text, by name.
+pub(crate) fn audit_recordings_in(folder: &str) -> Vec<(String, String)> {
+    let Some(data) = std::env::var_os("XDG_DATA_HOME") else {
+        return Vec::new();
+    };
+    let dir = Path::new(&data)
+        .join(crabitty_brand::DIR_NAME)
+        .join("plugins")
+        .join(AUDIT)
+        .join(folder)
+        .join("recordings");
+    let mut out: Vec<(String, String)> = std::fs::read_dir(dir)
+        .map(|d| {
+            d.flatten()
+                .map(|e| {
+                    (
+                        e.file_name().to_string_lossy().into_owned(),
+                        std::fs::read_to_string(e.path()).unwrap_or_default(),
+                    )
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    out.sort();
+    out
+}
+
 /// The Agents ids of the window and of the background session service.
 const AGENTS: [&str; 2] = ["io.zerkersec.agents-ui", "io.zerkersec.agents"];
 /// The plugins whose cards must read "Running".
