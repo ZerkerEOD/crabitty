@@ -1411,6 +1411,14 @@ fn each_phase6_kind_needs_its_feature_bit_in_the_decoder() {
                 "{name}"
             );
             features::COMMANDS | features::CONTROL
+        } else if matches!(name, "WhereAmI" | "Here" | "Nowhere") {
+            // The which-pane kinds: window hand-over's bit or their own.
+            assert_eq!(
+                decode(&wire, features::WHERE_AM_I),
+                Ok(Some(m.clone())),
+                "{name}"
+            );
+            features::PROMOTE | features::WHERE_AM_I
         } else {
             bit
         };

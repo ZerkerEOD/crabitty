@@ -43,7 +43,10 @@ struct Sandbox {
 
 impl Sandbox {
     fn new(name: &str) -> Self {
-        let root = std::env::temp_dir().join(format!("launch-l-{}-{name}", std::process::id()));
+        // Under `/tmp` itself: a socket address holds at most 103 bytes on
+        // macOS, which its long temporary folder would overflow.
+        let root =
+            std::path::Path::new("/tmp").join(format!("launch-l-{}-{name}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         for dir in [
             "", "bin", "tools", "home", "config", "data", "state", "run", "cache", "work",

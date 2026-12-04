@@ -369,14 +369,21 @@ fn on_macos_a_start_runs_the_service_as_a_launchd_job_of_its_own() {
         .get()
         .unsigned_abs();
     assert_ne!(facts.pgid, own_group, "not in the starter's process group");
+    // No terminal: launchd starts its jobs in its own session (1), which
+    // is the session of a starter that launchd started too (the runner);
+    // a starter in a terminal has a session of its own, which the service
+    // is never in.
+    assert_eq!(facts.tpgid, None, "no controlling terminal: {facts:?}");
     let own_session = crabitty_pty::process::session_of(std::process::id())
         .expect("own session")
         .expect("this process");
-    assert_ne!(
-        crabitty_pty::process::session_of(pid).ok().flatten(),
-        Some(own_session),
-        "not in the starter's terminal session"
-    );
+    if own_session != 1 {
+        assert_ne!(
+            crabitty_pty::process::session_of(pid).ok().flatten(),
+            Some(own_session),
+            "not in the starter's terminal session"
+        );
+    }
     // It serves the root's folders: a session made through it is listed.
     let made = without_override(&root, &["new", "-d", "-s", "work", "--json"]);
     assert_eq!(made.code, 0, "{made}");

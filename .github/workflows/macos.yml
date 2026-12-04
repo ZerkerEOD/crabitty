@@ -178,11 +178,14 @@ jobs:
           cargo test --no-fail-fast -p crabitty-config --test sharing
           cargo test --no-fail-fast -p crabitty-session-client --lib -- guest::
       # The secret helper the service keeps its tokens through, beside the
-      # session executable for the token test below.
+      # session executable for the token test below; and every package of
+      # the lock file, which the launcher guard's offline `cargo tree` reads.
       - name: build the plugin tool for the token test
         if: ${{ !cancelled() }}
         timeout-minutes: 20
-        run: cargo build -p crabitty-plugin-tool --bins
+        run: |
+          cargo build -p crabitty-plugin-tool --bins
+          cargo fetch --locked
       # The commands against a private service: each test isolates HOME,
       # every XDG folder and the service socket. The token test may use the
       # runner's login keychain (it removes what it made); one test starts

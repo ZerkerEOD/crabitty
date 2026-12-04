@@ -676,10 +676,15 @@ esac
         assert!(crabitty_config::sharing::resolve_account("12 34").is_err());
         let system = Lookup::system();
         assert_eq!(system.passwd, Path::new("/etc/passwd"));
-        assert_eq!(
-            system.getent,
-            [Path::new("/usr/bin/getent"), Path::new("/bin/getent")]
-        );
+        // macOS has no `getent`; its `id` asks Directory Services.
+        if cfg!(target_os = "macos") {
+            assert_eq!(system.getent, [Path::new("/usr/bin/id")]);
+        } else {
+            assert_eq!(
+                system.getent,
+                [Path::new("/usr/bin/getent"), Path::new("/bin/getent")]
+            );
+        }
         assert_eq!(
             system.loginctl,
             [Path::new("/usr/bin/loginctl"), Path::new("/bin/loginctl")]

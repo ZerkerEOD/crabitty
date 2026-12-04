@@ -186,8 +186,19 @@ impl Root {
             (format!("{p}_TEST_CHANNELS"), "1".into()),
         ];
         // Never the person's own Keychain (macOS: it belongs to the login,
-        // whatever `HOME` says), unless a test was allowed it.
-        if !self.keychain {
+        // whatever `HOME` says), unless a test was allowed it. A test that
+        // is gets the account's own `HOME`: with a private one the
+        // Keychain answers "locked" (seen on the macOS runner); the
+        // service's folders stay the private ones the XDG variables name.
+        if self.keychain {
+            if let Some(home) = std::env::var_os("HOME").and_then(|h| h.into_string().ok()) {
+                for (k, v) in &mut env {
+                    if k == "HOME" {
+                        *v = home.clone();
+                    }
+                }
+            }
+        } else {
             env.push((crabitty_keychain::tool::no_keychain_variable(), "1".into()));
         }
         env
