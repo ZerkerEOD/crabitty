@@ -270,9 +270,57 @@ impl Host for MacHost<'_> {
         true
     }
 
+    /// The system's open panel (`plugin_dialogs::theme_file`).
     fn pick_file(&mut self, token: ClipboardToken, purpose: FilePurpose) {
-        // No file chooser yet: the import is answered with nothing.
-        let _ = (token, purpose);
+        match purpose {
+            FilePurpose::ImportTheme => super::plugin_dialogs::theme_file(self.key, token),
+        }
+    }
+
+    /// Notification Centre (`mac::notify`).
+    fn show_notification(&mut self, n: &crabitty_core::notify::DesktopNotification) {
+        super::notify::show(n);
+    }
+
+    /// A window of the process built from the model (`mac::plugin_panel`),
+    /// from a fresh turn of the main queue.
+    fn show_plugin_panel(&mut self, panel: &crabitty_core::plugins::PanelModel) -> bool {
+        let model = panel.clone();
+        super::form::later(Duration::ZERO, move || super::plugin_panel::show(&model));
+        true
+    }
+
+    fn close_plugin_panel(&mut self, plugin: &str, panel: &str) {
+        super::plugin_panel::close(plugin, panel);
+    }
+
+    /// Plugins' views open as tabs of the window, drawn by the core.
+    fn view_tabs(&self) -> bool {
+        true
+    }
+
+    fn choose_plugin_file(&mut self, plugin: &str, prompt: u64, save: bool, title: &str) -> bool {
+        self.choose_plugin_file_named(plugin, prompt, save, title, None)
+    }
+
+    /// The system's open or save panel titled with the plugin's
+    /// attribution (`plugin_dialogs::plugin_file`).
+    fn choose_plugin_file_named(
+        &mut self,
+        plugin: &str,
+        prompt: u64,
+        save: bool,
+        title: &str,
+        suggested: Option<&str>,
+    ) -> bool {
+        super::plugin_dialogs::plugin_file(
+            plugin.to_owned(),
+            prompt,
+            save,
+            title.to_owned(),
+            suggested.map(str::to_owned),
+        );
+        true
     }
 
     fn present_window(&mut self, activation_token: Option<&str>) {
@@ -634,7 +682,9 @@ impl Shell {
             Err(e) => {
                 if !self.reported_error {
                     self.reported_error = true;
-                    eprintln!("{}: {e}", crabitty_brand::BINARY_NAME);
+                    let text = crate::notice::sentence("the window cannot draw", &e.to_string());
+                    eprintln!("{}: {text}", crabitty_brand::BINARY_NAME);
+                    self.with_terminal(|t, h| t.show_warning(h, text));
                 }
             }
         }
@@ -871,14 +921,11 @@ pub(crate) fn context_item(tag: isize) {
     }
 }
 
-/// Runs a core action in window `key`.
+/// Runs a core action in window `key`; what cannot be done shows as the
+/// window's notice (as the GTK shell's menus do).
 pub(crate) fn perform(key: u64, action: &ActionRef) {
     with_shell(key, |s| {
-        s.with_terminal(|t, h| {
-            if let Err(e) = t.perform(h, action) {
-                eprintln!("{}: {e}", crabitty_brand::BINARY_NAME);
-            }
-        });
+        s.with_terminal(|t, h| t.menu_selected(h, action));
     });
 }
 

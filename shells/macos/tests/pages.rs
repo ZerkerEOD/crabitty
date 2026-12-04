@@ -1,0 +1,556 @@
+//! The window app's plugin host, plugin windows, dialogs, management pages
+//! and notices end to end on a Mac.
+//!
+//! A test of its own `main` (AppKit must run on the process's main
+//! thread), built like `app.rs`: the parent starts a private background
+//! session service in a private root (home, every XDG folder and the
+//! runtime folder under `/tmp`), then runs the steps in a child process of
+//! this same executable, which starts the app as the window app executable
+//! does (the session connector, the event bus and the plugin host's
+//! factory) and drives it from a thread. The child reports `smoke <key>
+//! <value>` lines; the parent judges them.
+//!
+//! The bundled plugins are found as the window app finds them, beside the
+//! executable: the workflow stages them in the target folder
+//! (`scripts/stage-bundled-plugins.sh`) and the parent links that folder
+//! beside this test. Without them the plugin checks fail and say so.
+//!
+//! Pictures of the windows go to `SMOKE_SHOTS` when it is set.
+
+#[cfg(not(target_os = "macos"))]
+fn main() {
+    println!("the window app's pages test runs on macOS only");
+}
+
+#[cfg(target_os = "macos")]
+fn main() -> std::process::ExitCode {
+    mac::main()
+}
+
+#[cfg(target_os = "macos")]
+mod mac {
+    use std::path::{Path, PathBuf};
+    use std::process::{Command, ExitCode, Stdio};
+    use std::time::{Duration, Instant};
+
+    use crabitty_brand::{BINARY_NAME, PLUGIN_TOOL_BINARY_NAME, SESSION_BINARY_NAME};
+    use crabitty_core::plugins::{PanelContent, PanelModel, PanelRow, Tone};
+    use crabitty_shell_macos::pages_testing as pt;
+    use crabitty_shell_macos::testing::{self, on_main};
+
+    pub(super) fn main() -> ExitCode {
+        match std::env::var("SMOKE_STEP") {
+            Ok(_) => child(),
+            Err(_) => parent(),
+        }
+    }
+
+    fn say(key: &str, value: impl std::fmt::Display) {
+        let v = value.to_string().replace('\n', " ");
+        println!("smoke {key} {v}");
+    }
+
+    fn wait(limit: Duration, mut cond: impl FnMut() -> bool) -> bool {
+        let end = Instant::now() + limit;
+        while Instant::now() < end {
+            if cond() {
+                return true;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        cond()
+    }
+
+    fn shot(name: &str, number: isize) {
+        let Some(dir) = std::env::var_os("SMOKE_SHOTS") else {
+            return;
+        };
+        let _ = std::fs::create_dir_all(&dir);
+        let path = Path::new(&dir).join(format!("pages-{name}.png"));
+        let ok = Command::new("screencapture")
+            .arg("-x")
+            .arg(format!("-l{number}"))
+            .arg(&path)
+            .status()
+            .is_ok_and(|s| s.success());
+        say(&format!("shot_{name}"), ok);
+    }
+
+    /// The system's number of form window `key` (for a picture).
+    fn form_number(key: u64) -> isize {
+        on_main(move || pt::window_number(key))
+    }
+
+    // ------------------------------------------------------------ child
+
+    fn child() -> ExitCode {
+        let options =
+            match crabitty_core::launch::parse_args(std::iter::empty::<std::ffi::OsString>()) {
+                Ok(crabitty_core::Invocation::Run(o)) => o,
+                _ => {
+                    say("error", "no launch options");
+                    return ExitCode::FAILURE;
+                }
+            };
+        // As the window app executable does.
+        let tool = std::env::var_os("SMOKE_TOOL").map(PathBuf::from);
+        let mut factory = crabitty_plugin_host::platform::PlatformFactory::new();
+        if let Some(t) = tool {
+            factory = factory.with_tool(t);
+        }
+        crabitty_core::plugins::set_bridge_factory(std::sync::Arc::new(factory));
+        crabitty_gui::install(&options);
+        crabitty_gui::pages_macos::install(&options);
+        let events = crabitty_gui::events::install(None);
+        crabitty_gui::connector::set_transport_events(Some(events));
+        // A step that never ends (a modal panel holding the main thread)
+        // ends the child with what it said so far.
+        std::thread::spawn(|| {
+            std::thread::sleep(Duration::from_secs(600));
+            say("watchdog", "the steps did not end within ten minutes");
+            std::process::exit(3);
+        });
+        testing::run(
+            options,
+            Box::new(move || {
+                steps();
+                say("exiting", "");
+                on_main(testing::finish);
+            }),
+        )
+    }
+
+    fn steps() {
+        let ready = wait(Duration::from_secs(60), || {
+            on_main(testing::windows)
+                .first()
+                .is_some_and(|w| w.laid_out)
+        });
+        say("ready", ready);
+        let Some(win) = on_main(testing::windows).into_iter().next() else {
+            say("window", "none");
+            return;
+        };
+        let key = win.key;
+
+        // The plugin host of the window app.
+        let mut listed = None;
+        let up = wait(Duration::from_secs(60), || {
+            listed = on_main(pt::host_plugins);
+            listed.as_ref().is_some_and(|l| !l.is_empty())
+        });
+        say(
+            "host_plugins",
+            format!(
+                "{up} {}",
+                listed
+                    .unwrap_or_default()
+                    .iter()
+                    .map(|(id, st)| format!("{id}={st}"))
+                    .collect::<Vec<_>>()
+                    .join(",")
+            ),
+        );
+
+        // The audit log's history as a tab of the window.
+        let tabs = win.tabs;
+        on_main(move || pt::perform(key, "plugin_view.open:io.zerkersec.audit-log/history"));
+        let more = wait(Duration::from_secs(20), || {
+            on_main(testing::windows)
+                .iter()
+                .any(|w| w.key == key && w.tabs > tabs)
+        });
+        say("history_tab", more);
+        shot("history", win.number);
+
+        // The Plugins window.
+        let plugins = on_main(pt::open_plugins);
+        say("plugins_window", plugins.is_some());
+        if let Some(k) = plugins {
+            let named = wait(Duration::from_secs(10), || {
+                on_main(move || pt::texts(k))
+                    .iter()
+                    .any(|t| t == "Audit Log")
+            });
+            say("plugins_card", named);
+            say("plugins_texts", on_main(move || pt::texts(k)).join(" | "));
+            shot("plugins", form_number(k));
+            on_main(move || pt::close(k));
+        }
+
+        // A plugin panel: a list, a row selected then opened, closed by the
+        // plugin.
+        let model = PanelModel {
+            plugin: "io.zerkersec.audit-log".into(),
+            panel: "smoke".into(),
+            title: "Smoke".into(),
+            window: None,
+            content: PanelContent::List {
+                rows: ["alpha", "beta"]
+                    .iter()
+                    .map(|r| PanelRow {
+                        id: (*r).into(),
+                        title: (*r).into(),
+                        detail: None,
+                        group: None,
+                        badges: Vec::new(),
+                        tone: Tone::Normal,
+                    })
+                    .collect(),
+                row_actions: vec![("open".into(), "Open".into(), Tone::Accent)],
+            },
+            buttons: vec![("done".into(), "Done".into(), Tone::Normal)],
+        };
+        let m = model.clone();
+        on_main(move || pt::show_panel(&m));
+        let mut panel = None;
+        wait(Duration::from_secs(5), || {
+            panel = on_main(pt::panels)
+                .into_iter()
+                .find(|(_, p, _)| p == "smoke")
+                .map(|(_, _, k)| k);
+            panel.is_some()
+        });
+        say("panel_open", panel.is_some());
+        if let Some(k) = panel {
+            let off = on_main(move || pt::enabled(k, "action:open"));
+            on_main(move || pt::click(k, "row:1"));
+            let on = wait(Duration::from_secs(5), || {
+                on_main(move || pt::enabled(k, "action:open")) == Some(true)
+            });
+            say("panel_row_action", format!("{off:?} {on}"));
+            shot("panel", form_number(k));
+            on_main(|| pt::close_panel("io.zerkersec.audit-log", "smoke"));
+            let gone = wait(Duration::from_secs(5), || !on_main(move || pt::is_open(k)));
+            say("panel_closed", gone);
+        }
+
+        // The first-use question: accept off, then armed, then answered.
+        let q = crabitty_plugin_ui::FirstUse::new(
+            "Hosts (unsigned plugin)",
+            Some("unsigned".into()),
+            &crabitty_plugin_api::Capability::ClipboardRead,
+        );
+        let k = on_main(move || pt::first_use(&q));
+        if let Some(k) = k {
+            let before = on_main(move || pt::enabled(k, "accept"));
+            let armed = wait(Duration::from_secs(5), || {
+                on_main(move || pt::enabled(k, "accept")) == Some(true)
+            });
+            shot("consent", form_number(k));
+            on_main(move || pt::click(k, "accept"));
+            let answered = wait(Duration::from_secs(5), || {
+                on_main(pt::consent_answer).is_some()
+            });
+            say(
+                "first_use",
+                format!(
+                    "{before:?} {armed} {answered} {:?} {}",
+                    on_main(pt::consent_answer),
+                    on_main(move || pt::is_open(k))
+                ),
+            );
+        } else {
+            say("first_use", "no window");
+        }
+
+        // The install consent: cancelled.
+        let manifest = crabitty_plugin_api::Manifest::parse(
+            "manifest = 1\nid = \"dev.example.hosts\"\nname = \"Hosts\"\nversion = \"1.2.0\"\n\
+             api = \"1.0\"\nkind = \"component\"\npublisher = \"Example Corp\"\n\
+             description = \"Lists hosts.\"\ncapabilities = [\"ui.status\", \"clipboard.read\"]\n\
+             [entry]\ncomponent = \"x.wasm\"\n"
+                .as_bytes(),
+        );
+        match manifest {
+            Ok(m) => {
+                let c = crabitty_plugin_ui::InstallConsent::new(
+                    &m,
+                    crabitty_plugin_api::TrustLevel::Unsigned,
+                    true,
+                    None,
+                );
+                let k = on_main(move || pt::install_consent(&c));
+                if let Some(k) = k {
+                    on_main(move || pt::click(k, "cancel"));
+                    let answered = wait(Duration::from_secs(5), || {
+                        on_main(pt::consent_answer).as_deref() == Some("cancelled")
+                    });
+                    say("install_consent", answered);
+                }
+            }
+            Err(e) => say("install_consent", format!("manifest: {e}")),
+        }
+
+        // A management page: Devices, from the window's action.
+        on_main(move || pt::perform(key, "manage_devices"));
+        let mut page = None;
+        wait(Duration::from_secs(10), || {
+            page = on_main(pt::page_windows).into_iter().next();
+            page.is_some()
+        });
+        say("page", format!("{page:?}"));
+        if let Some((k, _)) = page {
+            std::thread::sleep(Duration::from_secs(3));
+            say("page_texts", on_main(move || pt::texts(k)).join(" | "));
+            shot("devices", form_number(k));
+            on_main(move || pt::close_by_person(k));
+            let gone = wait(Duration::from_secs(5), || {
+                on_main(pt::page_windows).is_empty()
+            });
+            say("page_closed", gone);
+        }
+
+        // A notification outside a bundle: the Dock icon instead, said once.
+        on_main(move || pt::notify(key, "probe"));
+        std::thread::sleep(Duration::from_millis(500));
+        say(
+            "notification",
+            format!(
+                "bundle={:?} said={}",
+                on_main(pt::bundle_id),
+                on_main(pt::notifications_said).join(" / ")
+            ),
+        );
+
+        // An error a person must see: an action that cannot run shows as
+        // the window's notice.
+        on_main(move || pt::perform(key, "restore_windows"));
+        let notice = wait(Duration::from_secs(5), || {
+            on_main(testing::windows)
+                .iter()
+                .any(|w| w.key == key && w.banner.is_some())
+        });
+        say(
+            "notice",
+            format!(
+                "{notice} {}",
+                on_main(testing::windows)
+                    .first()
+                    .and_then(|w| w.banner.clone())
+                    .unwrap_or_default()
+            ),
+        );
+
+        // The file panel of Import Theme, cancelled. Last: a modal panel that
+        // never ends holds the main thread, and the watchdog ends the run.
+        on_main(move || pt::perform(key, "import_theme"));
+        let shown = wait(Duration::from_secs(10), || on_main(pt::file_panel_open));
+        on_main(pt::cancel_file_panel);
+        let ended = wait(Duration::from_secs(5), || !on_main(pt::file_panel_open));
+        say("file_panel", format!("{shown} {ended}"));
+
+        for w in on_main(testing::windows) {
+            let k = w.key;
+            on_main(move || testing::close_window(k));
+        }
+        let _ = wait(Duration::from_secs(10), || {
+            on_main(testing::windows).is_empty()
+        });
+    }
+
+    // ----------------------------------------------------------- parent
+
+    fn command(root: &Path, env: &[(String, String)], bin: &Path) -> Command {
+        let mut c = Command::new(bin);
+        c.env_clear();
+        for v in ["PATH", "USER", "LOGNAME", "TMPDIR", "LANG"] {
+            if let Some(x) = std::env::var_os(v) {
+                c.env(v, x);
+            }
+        }
+        c.env("SHELL", "/bin/zsh");
+        for (k, v) in env {
+            c.env(k, v);
+        }
+        let _ = root;
+        c
+    }
+
+    fn get<'a>(lines: &'a [(String, String)], key: &str) -> &'a str {
+        lines
+            .iter()
+            .find(|(k, _)| k == key)
+            .map_or("", |(_, v)| v.as_str())
+    }
+
+    fn parent() -> ExitCode {
+        use std::os::unix::fs::PermissionsExt as _;
+        let exe = std::env::current_exe().expect("this test");
+        let deps = exe.parent().expect("deps").to_path_buf();
+        let target = deps.parent().expect("target").to_path_buf();
+        let cli = target.join(BINARY_NAME);
+        let session = target.join(SESSION_BINARY_NAME);
+        let tool = target.join(PLUGIN_TOOL_BINARY_NAME);
+        for p in [&cli, &session] {
+            if !p.is_file() {
+                println!(
+                    "FAILED: {} is missing: build the executables first",
+                    p.display()
+                );
+                return ExitCode::FAILURE;
+            }
+        }
+        // The bundled plugins beside this test, as beside the window app.
+        let staged = target.join("plugins");
+        let beside = deps.join("plugins");
+        if staged.is_dir() && !beside.exists() {
+            let _ = std::os::unix::fs::symlink(&staged, &beside);
+        }
+        println!("bundled plugins staged: {}", staged.is_dir());
+
+        let dir = PathBuf::from(format!("/tmp/cmp-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("root");
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).expect("mode");
+        let mut env = Vec::new();
+        for (var, sub) in [
+            ("HOME", "home"),
+            ("XDG_CONFIG_HOME", "config"),
+            ("XDG_DATA_HOME", "data"),
+            ("XDG_STATE_HOME", "state"),
+            ("XDG_CACHE_HOME", "cache"),
+            ("XDG_RUNTIME_DIR", "run"),
+        ] {
+            let p = dir.join(sub);
+            std::fs::create_dir_all(&p).expect("folders");
+            std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o700)).expect("mode");
+            env.push((var.to_owned(), p.display().to_string()));
+        }
+        let log = std::fs::File::create(dir.join("service.log")).expect("log");
+        let mut service = command(&dir, &env, &session)
+            .args(["daemon", "--foreground"])
+            .stdout(Stdio::null())
+            .stderr(log)
+            .spawn()
+            .expect("start the service");
+        let up = wait(Duration::from_secs(30), || {
+            command(&dir, &env, &cli)
+                .arg("ls")
+                .output()
+                .is_ok_and(|o| o.status.success())
+        });
+        let mut failed = Vec::new();
+        let mut check = |what: &str, ok: bool, detail: &str| {
+            println!("{} {what}", if ok { "ok" } else { "FAILED" });
+            if !ok {
+                println!("    {detail}");
+                failed.push(what.to_owned());
+            }
+        };
+        check("the private service answers", up, "ls never succeeded");
+        if up {
+            let mut c = command(&dir, &env, &exe);
+            c.env("SMOKE_STEP", "pages")
+                .stdin(Stdio::null())
+                .stderr(Stdio::inherit());
+            if tool.is_file() {
+                c.env("SMOKE_TOOL", &tool);
+            }
+            if let Some(s) = std::env::var_os("SMOKE_SHOTS") {
+                c.env("SMOKE_SHOTS", s);
+            }
+            // Each line is printed as it comes, so a child that hangs
+            // still shows how far it got.
+            c.stdout(Stdio::piped());
+            let mut child = c.spawn().expect("run the child");
+            let mut text = String::new();
+            if let Some(out) = child.stdout.take() {
+                use std::io::BufRead as _;
+                for line in std::io::BufReader::new(out).lines().map_while(Result::ok) {
+                    println!("child: {line}");
+                    text.push_str(&line);
+                    text.push('\n');
+                }
+            }
+            println!("child: exit {:?}", child.wait().ok().and_then(|s| s.code()));
+            let lines: Vec<(String, String)> = text
+                .lines()
+                .filter_map(|l| l.strip_prefix("smoke "))
+                .map(|l| {
+                    let (k, v) = l.split_once(' ').unwrap_or((l, ""));
+                    (k.to_owned(), v.to_owned())
+                })
+                .collect();
+            check(
+                "the window opened",
+                get(&lines, "ready") == "true",
+                get(&lines, "ready"),
+            );
+            let host = get(&lines, "host_plugins");
+            check(
+                "the window app runs a plugin host with the bundled plugins",
+                host.starts_with("true") && host.contains("io.zerkersec.audit-log"),
+                host,
+            );
+            check(
+                "the audit log's history opens as a tab of the window",
+                get(&lines, "history_tab") == "true",
+                get(&lines, "history_tab"),
+            );
+            check(
+                "the Plugins window shows the audit log in a card",
+                get(&lines, "plugins_window") == "true" && get(&lines, "plugins_card") == "true",
+                get(&lines, "plugins_texts"),
+            );
+            check(
+                "a plugin panel opens, a row selected turns its action on, the plugin closes it",
+                get(&lines, "panel_open") == "true"
+                    && get(&lines, "panel_row_action") == "Some(false) true"
+                    && get(&lines, "panel_closed") == "true",
+                &format!(
+                    "open={} action={} closed={}",
+                    get(&lines, "panel_open"),
+                    get(&lines, "panel_row_action"),
+                    get(&lines, "panel_closed")
+                ),
+            );
+            check(
+                "the first-use question arms its button after a moment and is answered",
+                get(&lines, "first_use") == "Some(false) true true Some(\"allowed\") false",
+                get(&lines, "first_use"),
+            );
+            check(
+                "the install consent's Cancel answers no",
+                get(&lines, "install_consent") == "true",
+                get(&lines, "install_consent"),
+            );
+            let page = get(&lines, "page");
+            check(
+                "Devices opens a page window that shows something and closes",
+                page.starts_with("Some(")
+                    && !get(&lines, "page_texts").is_empty()
+                    && get(&lines, "page_closed") == "true",
+                &format!("{page} texts={}", get(&lines, "page_texts")),
+            );
+            check(
+                "Import Theme shows the system's open panel, and Cancel ends it",
+                get(&lines, "file_panel") == "true true",
+                get(&lines, "file_panel"),
+            );
+            let n = get(&lines, "notification");
+            check(
+                "a notification outside a bundle says why it is not shown",
+                n.contains("bundle=None") && n.contains("needs the app bundle"),
+                n,
+            );
+            let notice = get(&lines, "notice");
+            check(
+                "an action that cannot run shows as the window's notice",
+                notice.starts_with("true") && notice.contains("from last time"),
+                notice,
+            );
+        }
+        let _ = Command::new("kill")
+            .args(["-TERM", &service.id().to_string()])
+            .status();
+        let _ = service.wait();
+        if failed.is_empty() {
+            println!("all checks passed");
+            ExitCode::SUCCESS
+        } else {
+            println!("{} checks failed: {failed:?}", failed.len());
+            ExitCode::FAILURE
+        }
+    }
+}

@@ -94,6 +94,39 @@ jobs:
         env:
           SMOKE_SHOTS: ${{ github.workspace }}/out/shots
         run: cargo test --no-fail-fast -p crabitty-shell-macos --test windows
+      # The bundled plugins, built and laid out beside the executables, as
+      # the window app's plugin host and the bundle find them.
+      - name: build and stage the bundled plugins
+        if: ${{ !cancelled() }}
+        timeout-minutes: 30
+        run: |
+          cargo build --bins -p crabitty-plugin-audit-log -p crabitty-plugin-ssh-manager -p crabitty-plugin-notify-email -p crabitty-plugin-agents
+          scripts/stage-bundled-plugins.sh target/debug
+      # The plugin host in the window, plugin panels, the consent dialogs,
+      # the Plugins window, a management page, the file panel, a
+      # notification without a bundle and an error notice. Each check
+      # prints `ok` or `FAILED`.
+      - name: pages, plugin windows and notices end to end
+        if: ${{ !cancelled() }}
+        timeout-minutes: 30
+        env:
+          SMOKE_SHOTS: ${{ github.workspace }}/out/shots
+        run: cargo test --no-fail-fast -p crabitty-shell-macos --test pages
+      # What Notification Centre answers an unsigned app: the probe runs in
+      # a bundle of its own and prints the system's answers; the step fails
+      # only when the probe could not ask.
+      - name: notification probe in a bundle
+        if: ${{ !cancelled() }}
+        timeout-minutes: 10
+        run: |
+          cargo build -p crabitty-shell-macos --example notify_probe
+          app=out/probe/NotifyProbe.app
+          rm -rf out/probe
+          mkdir -p "$app/Contents/MacOS"
+          target/debug/examples/notify_probe --plist >"$app/Contents/Info.plist"
+          plutil -lint "$app/Contents/Info.plist"
+          cp target/debug/examples/notify_probe "$app/Contents/MacOS/"
+          "$app/Contents/MacOS/notify_probe"
       - name: application bundle
         if: ${{ !cancelled() }}
         timeout-minutes: 10
