@@ -65,20 +65,30 @@ jobs:
           -p crabitty-plugin-notify-email -p crabitty-plugin-agents
       - name: tests of the plugin channel and its descriptor passing
         if: ${{ !cancelled() }}
+        # A hung test ends its own step, not the job.
+        timeout-minutes: 20
         run: cargo test --no-fail-fast -p crabitty-plugin-rpc --all-features
       - name: tests of the plugin box, the supervisor and the file broker
         if: ${{ !cancelled() }}
+        # A hung test ends its own step, not the job.
+        timeout-minutes: 20
         run: >-
           cargo test --no-fail-fast -p crabitty-plugin-host
           --lib --test service_e2e --test service_broker
       - name: unit tests of the launcher
         if: ${{ !cancelled() }}
+        # A hung test ends its own step, not the job.
+        timeout-minutes: 20
         run: cargo test --no-fail-fast -p crabitty-plugin-tool --bin crabitty-plugin
       - name: a service plugin driven through the real plugin host
         if: ${{ !cancelled() }}
+        # A hung test ends its own step, not the job.
+        timeout-minutes: 20
         run: cargo test --no-fail-fast -p crabitty-plugin-testkit --test service
       - name: tests of the bundled service plugins
         if: ${{ !cancelled() }}
+        # A hung test ends its own step, not the job.
+        timeout-minutes: 20
         run: >-
           cargo test --no-fail-fast
           -p crabitty-plugin-audit-log -p crabitty-plugin-ssh-manager
