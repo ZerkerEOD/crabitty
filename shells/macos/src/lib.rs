@@ -48,6 +48,8 @@ mod open;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod placement;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+mod plugin_place;
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod settings_layout;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod theme_view;
@@ -77,6 +79,15 @@ pub mod testing_windows {
         frame_of, look_of, move_window, open_settings, open_themes, project_bar, restore_question,
         select_theme, settings_rows, theme_sample, themes_listed,
     };
+}
+
+/// What the end-to-end test of the plugins' calls about windows
+/// (`tests/plugin_windows.rs`) drives (macOS only; the app never calls
+/// it).
+#[cfg(target_os = "macos")]
+#[doc(hidden)]
+pub mod testing_plugin_windows {
+    pub use crate::mac::testing_plugin_windows::*;
 }
 
 /// The management pages (pairing, devices, services, sync): the window app
