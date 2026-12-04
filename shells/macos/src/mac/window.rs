@@ -261,6 +261,15 @@ impl Host for MacHost<'_> {
         app::send(AppEvent::ShowAbout);
     }
 
+    fn open_settings(&mut self) {
+        super::controls::defer(super::settings::open);
+    }
+
+    fn open_theme_chooser(&mut self) -> bool {
+        super::controls::defer(super::themes::open);
+        true
+    }
+
     fn pick_file(&mut self, token: ClipboardToken, purpose: FilePurpose) {
         // No file chooser yet: the import is answered with nothing.
         let _ = (token, purpose);
@@ -455,6 +464,12 @@ impl Shell {
                 queue: c.queue.clone(),
             }
         })
+    }
+
+    /// Makes the surface see-through or opaque (glass, `window.opacity`);
+    /// whether it is see-through now.
+    pub(crate) fn set_translucent(&mut self, on: bool) -> bool {
+        self.backend.as_mut().is_some_and(|b| b.set_translucent(on))
     }
 
     /// What closing this window involves.
@@ -798,6 +813,7 @@ pub(crate) fn drop_text(key: u64, text: &str) {
 /// A wake of window `key`.
 pub(crate) fn wake(key: u64) {
     with_shell(key, Shell::wake);
+    super::project::window_woke(key);
 }
 
 /// A timer of window `key`: a wake when it is due.
