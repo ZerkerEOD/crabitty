@@ -140,6 +140,11 @@ pub(crate) fn menu_item(tag: isize) {
     let Ok(action) = ActionRef::parse(id) else {
         return;
     };
+    // The settings window or the theme chooser is in front: editing and
+    // closing are theirs.
+    if super::controls::panel_action(id) {
+        return;
+    }
     match window::key_cell() {
         Some(c) => window::perform(c.key, &action),
         // No window: only quitting and a new window make sense.
