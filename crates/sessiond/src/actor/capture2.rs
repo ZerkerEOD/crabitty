@@ -13,8 +13,11 @@
 //! a read-only one holds no right to write, so its `PaneInput` is refused,
 //! and its attachment reaches only a session of its entry.
 
-use crabitty_session_proto::automation::{CaptureWhat2, HISTORY_ROWS_MAX, InputItem, check_input};
+use crabitty_session_proto::automation::{
+    CaptureWhat2, HISTORY_ROWS_MAX, InputItem, PASTE_TEXT_MAX, check_input,
+};
 use crabitty_session_proto::command::Refusal;
+use crabitty_session_proto::control::SendMode;
 use crabitty_session_proto::control::{CaptureWhat, ReadCursor, Rights};
 use crabitty_session_proto::ids::PaneId;
 use crabitty_session_proto::msg::{ControlMsg, ErrorAbout, ErrorCode};
@@ -28,6 +31,10 @@ use crate::msg::ConnId;
 /// The answer to a call of a connection that did not negotiate the bit
 /// (its reader refuses the kind before it gets here).
 const NO_AUTOMATION: &str = "the commands of programs that drive sessions were not negotiated";
+
+/// The answer to a `PanePaste` of a connection that did not negotiate the
+/// control calls and the large paste.
+const NO_PASTE: &str = "a large paste was not negotiated on this connection";
 
 impl Actor {
     /// Whether `conn` negotiated both the control calls and the bit;
@@ -216,6 +223,51 @@ impl Actor {
             return;
         };
         self.write_arrived(id, call, pane, What::Input { items });
+    }
+
+    /// `PanePaste`: one paste of up to [`PASTE_TEXT_MAX`] bytes, as a
+    /// `PaneSend` of a paste in everything but its size. The whole text
+    /// came in one message (the codec reassembled its frames within the
+    /// kind's own cap), so nothing is collected here between messages. It
+    /// goes the way of every write of the attachment: in order, one write of
+    /// the budget, one access-log record with its size before the bytes,
+    /// then one write to the pane, which the pane's writer hands to the
+    /// program whole before anything queued after it.
+    pub(super) fn pane_paste(&mut self, conn: ConnId, call: u32, pane: PaneId, text: String) {
+        let negotiated = self
+            .h
+            .port(conn)
+            .is_some_and(|i| i.features & features::PASTE != 0);
+        if !self.control_negotiated(conn) || !negotiated {
+            self.error(conn, ErrorCode::Unsupported, NO_PASTE, ErrorAbout::Request);
+            return;
+        }
+        // 1. What can be said of the message alone (the codec checked it
+        // too; a path that skips the codec is covered here).
+        if text.len() > PASTE_TEXT_MAX {
+            let m = format!("a paste is at most {PASTE_TEXT_MAX} bytes");
+            self.call_error(conn, call, Refusal::TooLarge, &m);
+            return;
+        }
+        let bytes = text.into_bytes();
+        if let Err(e) = control::check_send(SendMode::Paste, &bytes) {
+            self.call_error(conn, call, Refusal::Invalid, e.message());
+            return;
+        }
+        // 2. The rights, and 3. the rate (one write of the budget), and
+        // the rest in the order of the writes of this attachment.
+        let Some(id) = self.control_admit_write(conn, call) else {
+            return;
+        };
+        self.write_arrived(
+            id,
+            call,
+            pane,
+            What::Send {
+                mode: SendMode::Paste,
+                bytes,
+            },
+        );
     }
 }
 

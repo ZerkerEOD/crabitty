@@ -403,7 +403,8 @@ pub enum TokenSource {
 pub enum SendText {
     /// The words, joined with one space (decoded already with `--hex`).
     Bytes(Vec<u8>),
-    /// `-`: standard input, at most [`SEND_STDIN_MAX`] bytes.
+    /// `-`: standard input, at most [`SEND_STDIN_MAX`] bytes (1 MiB with
+    /// `--paste`).
     Stdin,
     /// `--key NAME...`: named keys, in order ([`super::keys`]).
     Keys(Vec<crabitty_session_proto::automation::KeyPress>),
@@ -1051,8 +1052,14 @@ fn parse_send(w: &mut Words<'_>) -> Result<ControlCommand, ArgsError> {
         } else {
             joined.into_bytes()
         };
-        if bytes.len() + usize::from(enter && !paste) > SEND_MAX {
-            return Err(usage(format!("send: the text is over {SEND_MAX} bytes")));
+        // A paste may be one large paste (`send.paste_large`).
+        let max = if paste {
+            crabitty_session_proto::automation::PASTE_TEXT_MAX
+        } else {
+            SEND_MAX
+        };
+        if bytes.len() + usize::from(enter && !paste) > max {
+            return Err(usage(format!("send: the text is over {max} bytes")));
         }
         if bytes.is_empty() && !enter {
             return Err(usage("send: the text is empty"));

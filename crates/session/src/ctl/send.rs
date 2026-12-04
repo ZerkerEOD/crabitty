@@ -24,7 +24,7 @@ use std::io::Read as _;
 
 use crabitty_core::launch::control::{SEND_STDIN_MAX, SendArgs, SendText, decode_hex};
 use crabitty_core::launch::exit_code;
-use crabitty_session_proto::automation::{INPUT_ITEMS_MAX, InputItem, KeyPress};
+use crabitty_session_proto::automation::{INPUT_ITEMS_MAX, InputItem, KeyPress, PASTE_TEXT_MAX};
 use crabitty_session_proto::control::{Rights, SEND_MAX, SendMode};
 use crabitty_session_proto::features;
 use crabitty_session_proto::msg::ControlMsg;
@@ -48,16 +48,22 @@ pub(crate) fn run(a: &SendArgs, c: &dyn Connector, con: &mut Console<'_>, env: &
     }
 }
 
-/// Standard input for `send -`: at most [`SEND_STDIN_MAX`] bytes.
-fn read_stdin(con: &mut Console<'_>) -> Result<Vec<u8>, CtlError> {
+/// Standard input for `send -`: at most [`SEND_STDIN_MAX`] bytes, or
+/// [`PASTE_TEXT_MAX`] for a paste.
+fn read_stdin(con: &mut Console<'_>, paste: bool) -> Result<Vec<u8>, CtlError> {
+    let max = if paste {
+        PASTE_TEXT_MAX
+    } else {
+        SEND_STDIN_MAX
+    };
     let mut v = Vec::new();
     con.stdin
-        .take(SEND_STDIN_MAX as u64 + 1)
+        .take(max as u64 + 1)
         .read_to_end(&mut v)
         .map_err(|_| CtlError::Failed("cannot read standard input".into()))?;
-    if v.len() > SEND_STDIN_MAX {
+    if v.len() > max {
         return Err(CtlError::Usage(format!(
-            "send -: standard input is over {SEND_STDIN_MAX} bytes"
+            "send -: standard input is over {max} bytes"
         )));
     }
     Ok(v)
@@ -75,7 +81,7 @@ fn bytes(a: &SendArgs, con: &mut Console<'_>) -> Result<(Vec<u8>, bool), CtlErro
             ));
         }
         SendText::Stdin => {
-            let raw = read_stdin(con)?;
+            let raw = read_stdin(con, a.paste)?;
             if a.hex {
                 let text = std::str::from_utf8(&raw)
                     .ok()
@@ -111,9 +117,12 @@ pub(crate) fn plan(mut b: Vec<u8>, paste: bool, enter: bool) -> Result<(Vec<u8>,
     if enter && !paste {
         b.push(b'\r');
     }
-    if b.len() > SEND_MAX {
+    // A paste over a write's size goes as one large paste
+    // ([`ControlMsg::PanePaste`]) where the service has it.
+    let max = if paste { PASTE_TEXT_MAX } else { SEND_MAX };
+    if b.len() > max {
         return Err(CtlError::Usage(format!(
-            "send: the text is over {SEND_MAX} bytes"
+            "send: the text is over {max} bytes"
         )));
     }
     if b.is_empty() && !separate_enter {
@@ -155,7 +164,13 @@ pub(crate) fn sent_json(pane: u64, written: u32) -> serde_json::Value {
     })
 }
 
-/// One `PaneSend`.
+/// The sentence for a text over a write's size against a service that
+/// takes no larger paste: today's refusal, which names the limit.
+fn over_send_max() -> CtlError {
+    CtlError::Usage(format!("send: the text is over {SEND_MAX} bytes"))
+}
+
+/// One `PaneSend`, or one `PanePaste` for a paste over a write's size.
 fn write(
     att: &mut control::Attachment,
     env: &CtlEnv<'_>,
@@ -167,15 +182,26 @@ fn write(
         interrupt: Some(env.interrupt),
         other: None,
     };
-    match att.call(
-        |call| ControlMsg::PaneSend {
-            call,
-            pane,
-            mode,
-            bytes,
-        },
-        &mut hooks,
-    )? {
+    let large = bytes.len() > SEND_MAX;
+    if large && (mode != SendMode::Paste || att.features() & features::PASTE == 0) {
+        return Err(over_send_max());
+    }
+    let msg = move |call| {
+        if large {
+            // UTF-8 was checked by `plan`.
+            let text = String::from_utf8(bytes)
+                .unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned());
+            ControlMsg::PanePaste { call, pane, text }
+        } else {
+            ControlMsg::PaneSend {
+                call,
+                pane,
+                mode,
+                bytes,
+            }
+        }
+    };
+    match att.call(msg, &mut hooks)? {
         ControlMsg::PaneSent { written, .. } => Ok(written),
         _ => Err(CtlError::Failed(
             "unexpected answer from the background session service".into(),
@@ -267,6 +293,12 @@ fn go(
     }
     let token = control::token_value(a.token.as_ref(), env.keychain, con.stdin)?;
     let (first, separate_enter) = bytes(a, con)?;
+    // A paste over a write's size needs the large paste.
+    let extra = if a.paste && first.len() > SEND_MAX {
+        features::PASTE
+    } else {
+        0
+    };
     let mut att = control::open(
         c,
         &control::place(con, env),
@@ -274,7 +306,7 @@ fn go(
         token,
         Rights(Rights::WRITE),
         &control::label("send"),
-        0,
+        extra,
     )?;
     let written = writes(first, separate_enter, a.paste, |mode, b| {
         write(&mut att, env, mode, b)

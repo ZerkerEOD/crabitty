@@ -33,6 +33,8 @@ pub(crate) enum Cap {
     /// `HookCall` and `HookReply`: a payload of up to 1 MiB plus the other
     /// fields ([`crate::Limits::hook_message_bytes`]).
     Hook,
+    /// `PanePaste`: a text of up to 1 MiB plus its other fields.
+    Paste,
     /// Every other control kind (and `PaneGone`): 64 KiB.
     Control,
     /// `Input`.
@@ -63,6 +65,7 @@ impl Cap {
             Self::Hello => l.hello_bytes,
             Self::LargeControl => l.large_control_bytes,
             Self::Hook => l.hook_message_bytes(),
+            Self::Paste => crate::automation::PASTE_BODY_MAX,
             Self::Control => l.control_bytes,
             Self::Input => l.input_bytes + OVERHEAD,
             Self::Snapshot => l.snapshot_bytes + OVERHEAD,
@@ -262,6 +265,8 @@ pub(crate) const CONTROL: &[(u8, &str, Cap)] = &[
     (0xB6, "NotifyEpochAck", Cap::Control),
     // A window as a session (feature CLIENT_ENV): a tab leaves its session.
     (0xB7, "BreakTab", Cap::Control),
+    // One large paste (feature PASTE).
+    (0xB8, "PanePaste", Cap::Paste),
     // After Phase 6 (feature DEVICES; `devices rotate-key`).
     (0xC0, "RotateOwnKey", Cap::Control),
     (0xC1, "OwnKeyRotation", Cap::Control),
@@ -658,6 +663,7 @@ mod tests {
             assert_eq!(*cap == Cap::LargeControl, large, "{name}");
             let hook = ["HookCall", "HookReply"].contains(name);
             assert_eq!(*cap == Cap::Hook, hook, "{name}");
+            assert_eq!(*cap == Cap::Paste, *name == "PanePaste", "{name}");
         }
     }
 }

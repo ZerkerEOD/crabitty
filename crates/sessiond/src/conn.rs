@@ -542,6 +542,7 @@ pub fn client_may_send(m: &Message) -> bool {
             | ControlMsg::NewSession2 { .. }
             | ControlMsg::ForgetDormant { .. }
             | ControlMsg::PaneInput { .. }
+            | ControlMsg::PanePaste { .. }
             | ControlMsg::ScreenWatch { .. }
             | ControlMsg::ScreenAck { .. }
             | ControlMsg::ScreenUnwatch { .. }
@@ -706,6 +707,7 @@ pub const GUEST_FEATURES: u64 = features::ZSTD
     | features::CONTROL
     | features::OVERVIEW
     | features::AUTOMATION
+    | features::PASTE
     | features::ROSTER;
 
 /// The answer to a request that a client may make and a peer from another
@@ -771,6 +773,7 @@ pub fn guest_may_send_control(c: &ControlMsg) -> bool {
         | ControlMsg::TreeRequest2 { .. }
         | ControlMsg::PaneCapture2 { .. }
         | ControlMsg::PaneInput { .. }
+        | ControlMsg::PanePaste { .. }
         | ControlMsg::ScreenWatch { .. }
         | ControlMsg::ScreenAck { .. }
         | ControlMsg::ScreenUnwatch { .. } => true,
@@ -972,7 +975,8 @@ pub fn control_may_send_control(c: &ControlMsg) -> bool {
         | ControlMsg::EventsSubscribe { .. }
         // The same calls with colours, modes and key names.
         | ControlMsg::PaneCapture2 { .. }
-        | ControlMsg::PaneInput { .. } => true,
+        | ControlMsg::PaneInput { .. }
+        | ControlMsg::PanePaste { .. } => true,
         // Everything a client does for a person: attaching, a size, focus,
         // the stream, plugins, the daemon and its services. Also the kinds
         // only a daemon sends.
@@ -1379,6 +1383,7 @@ pub fn guest_may_receive(m: &Message) -> bool {
             | ControlMsg::NewSession2 { .. }
             | ControlMsg::ForgetDormant { .. }
             | ControlMsg::PaneInput { .. }
+            | ControlMsg::PanePaste { .. }
             | ControlMsg::ScreenWatch { .. }
             | ControlMsg::ScreenAck { .. }
             | ControlMsg::ScreenUnwatch { .. }

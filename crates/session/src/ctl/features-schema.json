@@ -10,7 +10,7 @@
     "build": { "type": "string", "pattern": "^[!-~]+$", "description": "The build's id: the commit it was built from (with -dirty when the source had changes), what a distribution build set, or unknown." },
     "features": {
       "type": "array",
-      "description": "Names such as target.exact, target.id, target.bare_id, kill.pane, kill.grace, new.json, new.size, new.on_exit, new_tab, split, forget, ls.pane_facts, ls.tab_name, capture.styled, capture.history, send.keys and stream.",
+      "description": "Names such as target.exact, target.id, target.bare_id, kill.pane, kill.grace, new.json, new.size, new.on_exit, new_tab, split, forget, ls.pane_facts, ls.tab_name, capture.styled, capture.history, send.keys, send.paste_large and stream.",
       "items": { "type": "string", "pattern": "^[a-z_]+(\\.[a-z_]+)?$" }
     }
   }

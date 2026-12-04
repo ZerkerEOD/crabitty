@@ -21,7 +21,7 @@
 //! redacted wherever it appears. `SecretSet.value`, `PaneSend.bytes`,
 //! `PaneCaptured.rows`, `PaneRows.rows` and `.tail`, `PaneRun.command`,
 //! `PaneRan.output`, `PanePeeked.container`, `PaneInput.items`,
-//! `PaneCaptured2.part`, `ScreenFrame.part` and `ClientEnv.vars` are
+//! `PanePaste.text`, `PaneCaptured2.part`, `ScreenFrame.part` and `ClientEnv.vars` are
 //! redacted by their variant.
 
 use std::fmt;
@@ -65,6 +65,7 @@ const SECRET_IN: &[(&str, &str)] = &[
     // What a program types into a pane and reads from one, with keys and
     // colours.
     ("PaneInput", "items"),
+    ("PanePaste", "text"),
     ("PaneCaptured2", "part"),
     ("ScreenFrame", "part"),
     // A window's whole environment: tokens and keys live there.

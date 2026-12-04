@@ -1046,3 +1046,186 @@ fn a_pane_id_alone_names_its_pane_in_any_session() {
     ]);
     assert_ne!(r.code, 3, "wait finds the pane: {r}");
 }
+
+/// A program that takes what it reads whole: in raw mode, with bracketed
+/// paste asked for unless its argument says `plain`, it writes the next
+/// `$2` bytes it reads to `got.bin` in its folder.
+const TAKER: &str = r#"#!/bin/sh
+if [ "$1" != plain ]; then printf '\033[?2004h'; fi
+stty raw -echo
+printf 'READY\r\n'
+head -c "$2" > got.bin
+printf 'GOT\r\n'
+exec sleep 600
+"#;
+
+/// `ctl ARGS` with `input` on its standard input, waited for.
+fn ctl_with_input(root: &Root, args: &[&str], input: Vec<u8>) -> std::process::Child {
+    let mut a = vec!["ctl"];
+    a.extend_from_slice(args);
+    let mut child = root
+        .command(&a)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("send");
+    let mut stdin = child.stdin.take().expect("stdin");
+    std::thread::spawn(move || {
+        use std::io::Write as _;
+        let _ = stdin.write_all(&input);
+    });
+    child
+}
+
+/// How often `needle` occurs in `hay`.
+fn count(hay: &[u8], needle: &[u8]) -> usize {
+    hay.windows(needle.len()).filter(|w| *w == needle).count()
+}
+
+/// A text of `len` bytes of lines.
+fn lines_of(len: usize) -> Vec<u8> {
+    let mut t = Vec::with_capacity(len + 64);
+    let mut i = 0u32;
+    while t.len() < len {
+        t.extend_from_slice(format!("line {i:06} of a long paste\n").as_bytes());
+        i += 1;
+    }
+    t.truncate(len);
+    t
+}
+
+/// `set-buffer` and `paste-buffer -p` of a large text: one `send --paste`
+/// of 256 KiB arrives as one paste, with one pair of brackets when the
+/// program asked for them and every byte, while a second writer types:
+/// what it typed lands before or after the paste, never inside. Without
+/// bracketed paste the line feeds arrive as carriage returns. Over 1 MiB
+/// nothing is sent.
+#[test]
+fn a_paste_of_256_kib_arrives_as_one_paste() {
+    needs_tools!();
+    let mut root = Root::new("");
+    root.start_daemon();
+    let taker = root.dir.join("home").join("taker");
+    root.script(&taker, TAKER);
+    let taker = taker.to_str().unwrap().to_owned();
+    let text = lines_of(256 << 10);
+    let (start, end) = (b"\x1b[200~".as_slice(), b"\x1b[201~".as_slice());
+    let others = 5usize;
+    for bracketed in [true, false] {
+        let name = if bracketed { "br" } else { "plain" };
+        let dir = folder(&root, name);
+        let expect = if bracketed {
+            start.len() + text.len() + end.len() + others
+        } else {
+            text.len()
+        };
+        let made = json(
+            &root,
+            NEW,
+            &[
+                "new",
+                "-d",
+                "--json",
+                "-s",
+                name,
+                "-c",
+                dir.to_str().unwrap(),
+                "--",
+                &taker,
+                if bracketed { "brackets" } else { "plain" },
+                &expect.to_string(),
+            ],
+        );
+        let pane = format!("%{}", id(&made["pane"]));
+        root.wait_until("the program at its prompt", || {
+            root.ctl(&["capture", "-t", &pane]).stdout.contains("READY")
+        });
+        let paste = ctl_with_input(
+            &root,
+            &["send", "-t", &pane, "--paste", "--json", "-"],
+            text.clone(),
+        );
+        if bracketed {
+            // A second writer types while the paste goes.
+            for _ in 0..others {
+                let r = root.ctl(&["send", "-t", &pane, "Z"]);
+                assert_eq!(r.code, 0, "{r}");
+            }
+        }
+        let out = paste.wait_with_output().expect("send");
+        assert_eq!(
+            out.status.code(),
+            Some(0),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let v = validate_json(SEND, &String::from_utf8_lossy(&out.stdout));
+        let written = if bracketed {
+            start.len() + text.len() + end.len()
+        } else {
+            text.len()
+        };
+        assert_eq!(v["written"].as_u64(), Some(written as u64));
+        root.wait_until("everything read", || {
+            root.ctl(&["capture", "-t", &pane]).stdout.contains("GOT")
+        });
+        let got = std::fs::read(dir.join("got.bin")).expect("what the program read");
+        assert_eq!(got.len(), expect);
+        if bracketed {
+            assert_eq!((count(&got, start), count(&got, end)), (1, 1));
+            let a = got.windows(start.len()).position(|w| w == start).unwrap();
+            let b = got.windows(end.len()).position(|w| w == end).unwrap();
+            // Every byte of the text between the one pair, nothing else.
+            assert!(got[a + start.len()..b] == text[..], "the paste is whole");
+            // The other writer's bytes before and after it.
+            let outside = [&got[..a], &got[b + end.len()..]].concat();
+            assert_eq!(outside, vec![b'Z'; others]);
+        } else {
+            assert_eq!(count(&got, start), 0);
+            let want: Vec<u8> = text
+                .iter()
+                .map(|&b| if b == b'\n' { b'\r' } else { b })
+                .collect();
+            assert!(got == want, "every line feed a carriage return");
+        }
+    }
+    // One record in the access log for the whole bracketed paste.
+    let size = format!("\"bytes\":{}", start.len() + text.len() + end.len());
+    root.wait_until("the paste in the access log", || {
+        root.find("access.log").iter().any(|f| {
+            std::fs::read_to_string(f).is_ok_and(|s| {
+                s.lines()
+                    .filter(|l| l.contains("\"action\":\"control_send\"") && l.contains(&size))
+                    .count()
+                    == 1
+            })
+        })
+    });
+    // Over 1 MiB: refused before anything is sent.
+    let sends = || {
+        root.find("access.log")
+            .iter()
+            .filter_map(|f| std::fs::read_to_string(f).ok())
+            .map(|s| s.matches("\"action\":\"control_send\"").count())
+            .sum::<usize>()
+    };
+    let before = sends();
+    let over = ctl_with_input(
+        &root,
+        &["send", "-t", "=br", "--paste", "--json", "-"],
+        vec![b'x'; (1 << 20) + 1],
+    )
+    .wait_with_output()
+    .expect("send");
+    assert_eq!(out_code(&over), 2);
+    assert_eq!(
+        validate_json(ERROR, &String::from_utf8_lossy(&over.stdout))["error"]["name"],
+        "usage"
+    );
+    assert_eq!(sends(), before, "nothing was written");
+}
+
+fn out_code(o: &std::process::Output) -> i32 {
+    o.status.code().unwrap_or(-1)
+}

@@ -1634,6 +1634,7 @@ impl Actor {
                 styled,
             } => self.pane_capture2(conn, call, pane, what, max_rows, max_bytes, styled),
             ControlMsg::PaneInput { call, pane, items } => self.pane_input(conn, call, pane, items),
+            ControlMsg::PanePaste { call, pane, text } => self.pane_paste(conn, call, pane, text),
             ControlMsg::ScreenWatch {
                 watch,
                 panes,
