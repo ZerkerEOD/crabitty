@@ -518,6 +518,9 @@ pub(crate) struct Actor {
     /// Panes that printed in the last output pass: the next pass reads
     /// whether a program runs in them once more (`running`).
     running_watch: BTreeSet<PaneId>,
+    /// Tests only: output passes run, and the last one that found output.
+    #[cfg(test)]
+    test_passes: (u64, u64),
     /// The relay requests' workers and refusals, the watchers'
     /// diagnostic (15).
     pub(crate) relay: relay_glue::RelayGlue,
@@ -630,6 +633,8 @@ impl Actor {
             killing: false,
             last_preview: Instant::now(),
             running_watch: BTreeSet::new(),
+            #[cfg(test)]
+            test_passes: (0, 0),
             relay: relay_glue::RelayGlue::default(),
             phase6: phase6::Phase6Glue::default(),
             tmux: BTreeMap::new(),
@@ -827,6 +832,10 @@ impl Actor {
                 {
                     slot.role = role;
                 }
+            }
+            #[cfg(test)]
+            ActorMsg::TestPasses(reply) => {
+                let _ = reply.send(self.test_passes);
             }
         }
     }
@@ -3774,6 +3783,13 @@ impl Actor {
                     && s.layout.note_activity(core_pane(*p), now_ms())
                 {
                     marked.insert(sid);
+                }
+            }
+            #[cfg(test)]
+            {
+                self.test_passes.0 += 1;
+                if !printed.is_empty() {
+                    self.test_passes.1 = self.test_passes.0;
                 }
             }
             marked.extend(self.running_changed(printed));

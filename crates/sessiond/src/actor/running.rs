@@ -105,6 +105,15 @@ mod tests {
         });
     }
 
+    /// The actor's output passes so far, and the number of the last one
+    /// that found output.
+    fn passes(td: &TestDaemon) -> (u64, u64) {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let _ = td.handle().post(crate::msg::ActorMsg::TestPasses(tx));
+        rx.recv_timeout(Duration::from_secs(10))
+            .expect("the actor answers")
+    }
+
     /// Documents among `events`.
     fn documents(events: &[TestEvent]) -> usize {
         events
@@ -151,12 +160,14 @@ mod tests {
         let td = daemon();
         let c = td.connect();
         let p = attached(&c);
+        let (_, before) = passes(&td);
         td.scripts().output(p, b"$ ");
-        // The pass after the output and the one after it are over: the
-        // second is owed a quarter of a second after the first, and the
-        // wait is eight times that, since on a busy machine the actor
-        // has been seen to get to it later than 700 ms after the output.
-        let _ = c.drain(Duration::from_secs(2));
+        // The pass that found the output and the one after it are over.
+        crate::testing::eventually("the pass after the output and the next one", || {
+            let (n, printed) = passes(&td);
+            printed > before && n > printed
+        });
+        let _ = c.drain(Q);
         td.scripts().set_program_running(p, Some(true));
         let sent = c.drain(Duration::from_millis(700));
         assert_eq!(documents(&sent), 0, "{sent:?}");
