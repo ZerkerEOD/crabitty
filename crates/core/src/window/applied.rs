@@ -11,7 +11,8 @@
 //! The other way, [`TerminalWindow::open_window`] says what the window
 //! shows for a layout file to be written from it. The command a pane was
 //! started with and what its shell runs are read only when the commands
-//! were asked for.
+//! were asked for; in a session window they come from the service (what
+//! the window asked it to start, and the process it names for a pane).
 
 use std::collections::HashSet;
 use std::path::Path;
@@ -222,16 +223,29 @@ impl TerminalWindow {
                                     .as_ref()
                                     .and_then(|_| self.pane_folder_probe(id).read())
                             });
-                        let started_with = if commands {
-                            st.pane.started_with().map(<[_]>::to_vec)
-                        } else {
-                            None
+                        // A session's programs run in the service: what
+                        // the window asked it to start a pane with, and
+                        // what runs in the pane's foreground there, read
+                        // from the process the service names (this
+                        // machine's own service only).
+                        let started_with = match (commands, self.session.as_ref()) {
+                            (false, _) => None,
+                            (true, None) => st.pane.started_with().map(<[_]>::to_vec),
+                            (true, Some(s)) => s
+                                .link
+                                .started_with(id)
+                                .map(|v| v.into_iter().map(Into::into).collect()),
                         };
-                        let running = if commands && started_with.is_none() {
-                            st.pane.foreground_command()
-                        } else {
-                            None
-                        };
+                        let running =
+                            match (commands && started_with.is_none(), self.session.as_ref()) {
+                                (false, _) => None,
+                                (true, None) => st.pane.foreground_command(),
+                                (true, Some(s)) => s
+                                    .link
+                                    .pid_probe(id)
+                                    .read()
+                                    .and_then(crate::pane::proc_info::foreground_command),
+                            };
                         Some(OpenPane {
                             pane: id.0,
                             profile: st.pane.launch().profile.clone(),

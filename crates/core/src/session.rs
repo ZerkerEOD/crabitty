@@ -506,6 +506,26 @@ pub trait SessionLink: Send {
         crate::window_registry::FolderProbe::none()
     }
 
+    /// A reader of the process id of `pane`'s program, as this machine's
+    /// own background session service tells it (a read may wait a short
+    /// while for the service): what a layout saved from the window reads
+    /// the program in the pane's foreground from, as an ordinary window
+    /// reads it from its own pane. The default knows none: a link to
+    /// another host, another account's session, or a service without the
+    /// request.
+    fn pid_probe(&self, pane: PaneId) -> PidProbe {
+        let _ = pane;
+        PidProbe::none()
+    }
+
+    /// The command line `pane` was started with in place of its profile's
+    /// program, when this window asked the service for it (a layout file's
+    /// `run`); `None` otherwise, and for a pane started any other way.
+    fn started_with(&self, pane: PaneId) -> Option<Vec<String>> {
+        let _ = pane;
+        None
+    }
+
     /// The attached session's id and when the service made it, once the
     /// link knows them: a link to this machine's own service asks the
     /// service once, at the first call after an attach. `None` until then, and always for a link to
@@ -523,6 +543,40 @@ pub trait SessionLink: Send {
     /// that the place is not known.
     fn service_place(&self) -> Option<Arc<dyn crate::plugins::ServicePlace>> {
         None
+    }
+}
+
+/// Reads the process id of a session pane's program
+/// ([`SessionLink::pid_probe`]).
+#[derive(Clone)]
+pub struct PidProbe(Option<Arc<dyn Fn() -> Option<u32> + Send + Sync>>);
+
+impl PidProbe {
+    /// A probe that calls `read` at every read.
+    pub fn new(read: impl Fn() -> Option<u32> + Send + Sync + 'static) -> Self {
+        Self(Some(Arc::new(read)))
+    }
+
+    /// A probe that never knows one.
+    #[must_use]
+    pub fn none() -> Self {
+        Self(None)
+    }
+
+    /// The process id now; `None` when the probe knows none.
+    #[must_use]
+    pub fn read(&self) -> Option<u32> {
+        self.0.as_ref().and_then(|f| f())
+    }
+}
+
+impl std::fmt::Debug for PidProbe {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(if self.0.is_some() {
+            "PidProbe(set)"
+        } else {
+            "PidProbe(none)"
+        })
     }
 }
 

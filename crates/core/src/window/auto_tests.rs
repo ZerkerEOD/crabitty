@@ -1742,3 +1742,48 @@ fn a_remote_session_window_records_no_pane_and_no_folder() {
         SnapshotKind::Remote { .. }
     ));
 }
+
+/// The pane `p` of what the window says for a layout file to be written.
+fn open_pane(w: &TerminalWindow, commands: bool, p: PaneId) -> crate::instance::layouts::OpenPane {
+    match w.open_window(commands).kind {
+        crate::instance::layouts::OpenKind::Panes { panes, .. } => {
+            panes.into_iter().find(|x| x.pane == p.0).expect("the pane")
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn a_layout_saved_from_a_session_window_has_its_panes_programs() {
+    let (w, link, p) = fed("plain output\r\n");
+    // A pane the window had the service start with a program: written as
+    // that program, as an ordinary window writes what it started a pane
+    // with; nothing is read without the commands.
+    link.with(|s| {
+        s.started
+            .insert(p, vec!["htop".into(), "-d".into(), "10".into()]);
+        s.pids.insert(p, std::process::id());
+    });
+    let quiet = open_pane(&w, false, p);
+    assert_eq!((quiet.started_with, quiet.running), (None, None));
+    assert_eq!(link.with(|s| s.pid_reads), 0);
+    let full = open_pane(&w, true, p);
+    assert_eq!(
+        full.started_with,
+        Some(vec!["htop".into(), "-d".into(), "10".into()])
+    );
+    assert_eq!(full.running, None);
+    assert_eq!(
+        link.with(|s| s.pid_reads),
+        0,
+        "a known program needs no look"
+    );
+    // A pane of its profile's program: what runs in its foreground is read
+    // from the process the service names for it (this test's own process
+    // has no terminal in its foreground, so nothing runs).
+    link.with(|s| s.started.clear());
+    let shell = open_pane(&w, true, p);
+    assert_eq!(shell.started_with, None);
+    assert_eq!(shell.running, None);
+    assert_eq!(link.with(|s| s.pid_reads), 1);
+}
