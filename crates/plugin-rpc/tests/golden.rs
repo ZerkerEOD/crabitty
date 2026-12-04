@@ -23,7 +23,7 @@ use crabitty_plugin_rpc::remote::{
 };
 use crabitty_plugin_rpc::value::{Bytes, Value};
 use crabitty_plugin_rpc::{Control, Frame, flags};
-use crabitty_plugin_rpc::{capture, views};
+use crabitty_plugin_rpc::{capture, place, views};
 
 fn dir() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures")
@@ -101,6 +101,7 @@ fn fixtures() -> Vec<(&'static str, &'static str, Vec<u8>)> {
     let mut v = fixtures_1_0();
     v.extend(fixtures_1_1().into_iter().map(|(n, t, b, _)| (n, t, b)));
     v.extend(fixtures_1_3().into_iter().map(|(n, t, b, _)| (n, t, b)));
+    v.extend(fixtures_1_4().into_iter().map(|(n, t, b, _)| (n, t, b)));
     v
 }
 
@@ -1020,6 +1021,63 @@ fn fixtures_1_3_decode() {
             .unwrap()
             .is_some_and(|s| s.starts_with("prox1 did not accept"))
     );
+}
+
+fn fixtures_1_4() -> Vec<(&'static str, &'static str, Vec<u8>, Back)> {
+    use place::{Place, ServiceLink, ServicePane};
+    let list = vec![
+        (
+            "request-sessions3-pane-place",
+            "request payload: sessions3.pane-place(31)",
+            req(place::names::PANE_PLACE, (31u64,).to_bytes()),
+        ),
+        (
+            "response-sessions3-pane-place",
+            "response payload: returned ok(session((5, 31, this-service, false, false)))",
+            ret(Ok::<Place, WitError>(Place::Session(ServicePane {
+                session: 5,
+                pane: 31,
+                link: ServiceLink::ThisService,
+                read_only: false,
+                tmux: false,
+            }))
+            .to_bytes()),
+        ),
+    ];
+    list.into_iter()
+        .map(|(n, t, (bytes, back))| (n, t, bytes, back))
+        .collect()
+}
+
+/// Every 1.4 fixture decodes back into the arguments and result it was
+/// made from, and the 1.4 function has a request fixture.
+#[test]
+fn fixtures_1_4_decode() {
+    let mut requested = std::collections::BTreeSet::new();
+    for (name, _, bytes, back) in fixtures_1_4() {
+        let on_disk =
+            parse_hex(&std::fs::read_to_string(dir().join(format!("{name}.hex"))).unwrap());
+        assert_eq!(on_disk, bytes, "{name}");
+        match back {
+            Back::Request(fname, args) => {
+                let (n, a) = crabitty_plugin_rpc::call::parse_request(&on_disk).unwrap();
+                assert_eq!((n.as_str(), a), (fname, args.as_slice()), "{name}");
+                requested.insert(fname);
+            }
+            Back::Returned(result) => {
+                assert_eq!(
+                    Response::parse(&on_disk).unwrap(),
+                    Response::Returned(result.clone()),
+                    "{name}"
+                );
+                let p = <place::PanePlaceResult>::from_bytes(&result).unwrap();
+                assert!(matches!(p, Ok(place::Place::Session(s)) if s.pane == 31));
+            }
+        }
+    }
+    for f in place::names::HOST {
+        assert!(requested.contains(f), "no request fixture for {f}");
+    }
 }
 
 fn fixtures_1_0() -> Vec<(&'static str, &'static str, Vec<u8>)> {
