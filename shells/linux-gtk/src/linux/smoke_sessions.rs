@@ -824,6 +824,13 @@ impl Run {
             "audit_recording_secret",
             format!("lines={lines} pieces={pieces}"),
         );
+        // When a piece got through, the recording's events in full (the
+        // secret is a made-up string), so the bytes can be read in the log.
+        if lines + pieces > 0 {
+            for (i, l) in all.lines().enumerate() {
+                self.say(&format!("audit_recording_event_{i:03}"), l);
+            }
+        }
         self.say(
             "audit_recording",
             format!(

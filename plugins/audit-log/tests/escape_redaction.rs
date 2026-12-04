@@ -444,3 +444,76 @@ fn a_scan_finds_a_private_key_block_line_by_line() {
     assert!(s.found.iter().all(|f| f.rule == "private-key"), "{s:?}");
     assert!(!format!("{s:?}").contains("b3Bl"));
 }
+
+/// What the terminal itself echoed of a command typed ahead while the
+/// previous command still ran (`read -rs …; echo`), as captured by the
+/// session smoke test on a loaded machine: keys that came while echo was
+/// off were never echoed, so the value stands without its name, or the
+/// name is cut by the program's own line end. No rule can see a secret in
+/// this text; only the terminal, which knows what was typed, can keep it
+/// out. Ignored until it does.
+fn typed_ahead_cases() -> Vec<Case> {
+    vec![
+        Case {
+            name: "echo began after the name",
+            events: vec![
+                ev(73, b"\x1b]133;C\x07"),
+                ev(75, b"bash: typed-secret-4071: command not found\r\n"),
+                ev(75, b"WORD=Zq7mWx3kPv9Lt\r\n"),
+                ev(78, b"\x1b]133;D;127\x07"),
+            ],
+            secret: "Zq7mWx3kPv9Lt",
+        },
+        Case {
+            name: "the program's line end cut the name",
+            events: vec![
+                ev(36, b"\x1b]133;C\x07"),
+                ev(38, b"pass: "),
+                ev(60, b" PAS\r\n"),
+                ev(60, b"SW"),
+                ev(61, b"ORD=Zq7mW\x1b]133;D;0\x07x3kPv9Lt\r\n"),
+            ],
+            secret: "Zq7mWx3kPv9Lt",
+        },
+        Case {
+            name: "echo after the command's end mark",
+            events: vec![
+                ev(74, b"\x1b]133;C\x07pass: "),
+                ev(107, b"4118 PASS"),
+                ev(110, b"\r\n"),
+                ev(110, b"\x1b]133;D;0\x07WORD=Zq7mWx3kPv9Lt\r\n"),
+            ],
+            secret: "Zq7mWx3kPv9Lt",
+        },
+    ]
+}
+
+fn check_cases(path: &str, cases: Vec<Case>, run: fn(&Case) -> Vec<u8>) {
+    let mut failures = Vec::new();
+    for c in cases {
+        let text = screen_text(&run(&c));
+        let l = leaked(&text, c.secret);
+        if !l.is_empty() {
+            failures.push(format!("{path}: {}: {} piece(s) stored", c.name, l.len()));
+        }
+    }
+    assert!(failures.is_empty(), "\n{}", failures.join("\n"));
+}
+
+#[test]
+#[ignore = "the echo of keys typed ahead needs the terminal to keep it out"]
+fn a_recording_keeps_no_echo_of_a_secret_typed_ahead() {
+    check_cases("recording writer", typed_ahead_cases(), through_writer);
+}
+
+#[test]
+#[ignore = "the echo of keys typed ahead needs the terminal to keep it out"]
+fn stored_output_keeps_no_echo_of_a_secret_typed_ahead() {
+    // Stored output is what came between the command's start and end
+    // marks; the second case's echo falls before its end mark.
+    check_cases(
+        "stored output",
+        typed_ahead_cases().into_iter().skip(1).take(1).collect(),
+        through_stored_output,
+    );
+}
