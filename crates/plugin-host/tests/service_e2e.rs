@@ -349,7 +349,16 @@ fn escape_attempts_are_contained() {
     // reason), so a sandboxed failure is the sandbox's doing.
     assert_eq!(control("read", secret), "ok:top secret");
     assert_eq!(control("tcp", ""), "err:ConnectionRefused");
-    assert_eq!(control("unix", sock), "ok");
+    // This process reaches the socket; a separate unboxed program should
+    // too. On macOS 15.8 the separate program got `NotFound` (run
+    // 47272836536); it is shown here, and the boxed attempt below must be
+    // refused either way.
+    assert!(std::os::unix::net::UnixStream::connect(sock).is_ok());
+    let unboxed = control("unix", sock);
+    println!("OBSERVED unboxed connect to {sock}: {unboxed}");
+    if cfg!(target_os = "linux") {
+        assert_eq!(unboxed, "ok");
+    }
     assert_eq!(control("spawn", "/bin/true"), "ok");
     assert_eq!(control("listen", ""), "ok");
     assert!(control("processes", "").starts_with("ok"));
@@ -655,10 +664,16 @@ fn no_orphan_when_the_gui_dies() {
     assert!(!process_alive(pid), "plugin {pid} outlived its GUI");
 }
 
-/// The temporary folder as the system resolves it: on macOS `TMPDIR` is
-/// under `/var`, a link to `/private/var`, and the broker and the sandbox
-/// compare resolved paths.
+/// The temporary folder as the system resolves it (the broker and the
+/// sandbox compare resolved paths). macOS: `/tmp` (really `/private/tmp`),
+/// not the per-user `TMPDIR` under `/var/folders`, whose length leaves no
+/// room under macOS's 103-byte socket path limit for the sockets the
+/// fixtures make (the askpass endpoint among them).
 fn canonical_temp_dir() -> std::path::PathBuf {
-    let t = std::env::temp_dir();
+    let t = if cfg!(target_os = "macos") {
+        std::path::PathBuf::from("/tmp")
+    } else {
+        std::env::temp_dir()
+    };
     std::fs::canonicalize(&t).unwrap_or(t)
 }

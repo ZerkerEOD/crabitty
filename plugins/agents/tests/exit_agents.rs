@@ -628,10 +628,16 @@ fn long_permission_hold_is_not_cut() {
     assert_eq!(behavior(&answer(&rx, SLOW).unwrap()), "allow");
 }
 
-/// The temporary folder as the system resolves it: on macOS `TMPDIR` is
-/// under `/var`, a link to `/private/var`, and the broker and the sandbox
-/// compare resolved paths.
+/// The temporary folder as the system resolves it (the broker and the
+/// sandbox compare resolved paths). macOS: `/tmp` (really `/private/tmp`),
+/// not the per-user `TMPDIR` under `/var/folders`, whose length leaves no
+/// room under macOS's 103-byte socket path limit for the sockets the
+/// fixtures make (the askpass endpoint among them).
 fn canonical_temp_dir() -> std::path::PathBuf {
-    let t = std::env::temp_dir();
+    let t = if cfg!(target_os = "macos") {
+        std::path::PathBuf::from("/tmp")
+    } else {
+        std::env::temp_dir()
+    };
     std::fs::canonicalize(&t).unwrap_or(t)
 }
