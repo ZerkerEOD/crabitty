@@ -1,7 +1,7 @@
-//! Redaction of command output before it is stored (FORMAT.md 9.1). Best
-//! effort: the rules of [`crate::redact`], written for command lines, run on
-//! each line of output as a person would read it (escape sequences
-//! skipped); a secret they do not recognise is stored.
+//! Redaction of output before it is stored (FORMAT.md 9.1): command output
+//! and recordings. Best effort: the rules of [`crate::redact`], written for
+//! command lines, run on each line of output as a person would read it
+//! (escape sequences skipped); a secret they do not recognise is stored.
 //!
 //! The stream is taken one byte at a time by a small state machine, so the
 //! result is the same wherever the host split it into `data` events. A
@@ -10,21 +10,39 @@
 //! sequences; C0 controls other than tab left out; each invalid UTF-8 byte
 //! one U+FFFD) with, per text byte, where its character starts and ends in
 //! the raw bytes. A match in the text is mapped back to the raw bytes from
-//! the start of its first character to the end of its last, escape
-//! sequences inside it included, and replaced by `[REDACTED:<rule>]`. Every
-//! other byte passes unchanged, invalid UTF-8 included.
+//! the start of its first character to the end of its last, and replaced
+//! by `[REDACTED:<rule>]`. Every other byte passes unchanged, invalid
+//! UTF-8 included.
 //!
-//! Only text and CSI sequences are kept: control strings (OSC, DCS, SOS,
-//! PM, APC, and their 8-bit forms where the stream is not UTF-8 at that
-//! byte) are dropped whole with their terminator, also when unterminated
-//! (up to CAN, SUB, or the ESC that starts the next sequence), and counted
-//! as [`STRINGS`].
+//! Two modes:
+//! - **Stored output** ([`StreamRedactor::new`]): only text and CSI
+//!   sequences are kept. Control strings (OSC, DCS, SOS, PM, APC, and
+//!   their 8-bit forms where the stream is not UTF-8 at that byte) are
+//!   dropped whole with their terminator, also when unterminated (up to
+//!   CAN, SUB, or the ESC that starts the next sequence), and counted as
+//!   [`STRINGS`]. Escape sequences inside a match go with it.
+//! - **Recordings** ([`StreamRedactor::for_recording`]): the stream must
+//!   still replay, so every escape sequence is kept. Escape sequences and
+//!   control bytes that sat inside a match follow its marker, in their
+//!   order; only the characters of the match go. A control string is kept
+//!   with its payload redacted on its own (a title or a link can hold a
+//!   secret); a clipboard write (`OSC 52`) is left out whole and counted
+//!   as [`CLIPBOARD`], since a replay must not write anyone's clipboard.
+//!   Each held byte remembers the time of the event it came in
+//!   ([`StreamRedactor::push_at`], [`StreamRedactor::take_points`]), so a
+//!   recording replays at the times the program wrote.
 //!
 //! Bounds: a line is held up to [`LINE_TEXT`] bytes of text or
 //! [`LINE_RAW`] raw bytes, then matched in windows that keep the last
-//! [`OVERLAP`] bytes of text for the next one. The output is at most
-//! [`MAX_MARK`] times the input plus [`MAX_MARK`] (a marker replaces at
-//! least one byte).
+//! [`OVERLAP`] bytes of text for the next one; the last [`OVERLAP`] bytes
+//! of text already written are matched again with the next window as
+//! context (never written twice), so a name written in one window still
+//! marks its value in the next. A control string's payload is held the
+//! same way. A line is held until it ends, however long that takes. In
+//! stored-output mode the output is at most [`MAX_MARK`] times the input
+//! plus [`MAX_MARK`] (a marker replaces at least one byte).
+
+use std::ops::Range;
 
 use crate::redact::{MARK_PREFIX, Redactor};
 
@@ -45,6 +63,9 @@ pub const MAX_FIRED: usize = 64;
 /// SOS, PM and APC sequences: titles, folders, links, clipboard writes,
 /// images; the history view shows none of them).
 pub const STRINGS: &str = "strings";
+/// The name under which a recording counts the clipboard writes it left
+/// out.
+pub const CLIPBOARD: &str = "clipboard";
 /// The rule name of a multi-line private key block.
 pub const PRIVATE_KEY: &str = "private-key";
 
@@ -54,13 +75,13 @@ enum St {
     Esc,
     EscInter,
     Csi,
-    /// A control string (OSC, DCS, SOS, PM, APC): dropped as it arrives.
+    /// A control string (OSC, DCS, SOS, PM, APC).
     Str,
     /// ESC inside a control string.
     StrEsc,
 }
 
-/// One stream's redaction state (one command or slice).
+/// One stream's redaction state (one command, slice or recording).
 #[derive(Clone, Debug)]
 pub struct StreamRedactor {
     raw: Vec<u8>,
@@ -83,6 +104,66 @@ pub struct StreamRedactor {
     pem_marked: bool,
     pem_end: bool,
     fired: Vec<(String, u64)>,
+    /// Text of this line already written (at most [`OVERLAP`] bytes),
+    /// matched again with the next window.
+    ctx: String,
+    /// Recording mode: escape sequences and control strings are kept.
+    keep: bool,
+    /// The open control string's payload not yet written (recording mode).
+    strbuf: Vec<u8>,
+    /// The same as `ctx`, for the payload.
+    str_ctx: String,
+    /// The open control string is left out (a clipboard write).
+    str_drop: bool,
+    /// Whether the open control string is a clipboard write is known.
+    str_decided: bool,
+    /// Per raw byte, the time of the event it came in (recording mode).
+    times: Vec<u64>,
+    /// The time of the event being taken.
+    now: u64,
+    /// Where in the output a new time starts (recording mode).
+    points: Vec<(usize, u64)>,
+    last_point: Option<u64>,
+    /// Matches noted for a scan of a stored recording ([`Self::probe`]).
+    found: Option<Vec<Found>>,
+}
+
+/// A match a scan found ([`StreamRedactor::probe`]): the times (as given
+/// to [`StreamRedactor::push_at`]) of the events that hold its first and
+/// last character, and the rule. The text is never kept.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Found {
+    /// The event of the first character.
+    pub first: u64,
+    /// The event of the last character.
+    pub last: u64,
+    /// The rule (the marker's name).
+    pub rule: String,
+}
+
+/// Whether `matched` holds anything but markers and spaces (a stored
+/// marker matched again is no secret).
+fn more_than_markers(matched: &str) -> bool {
+    let mut rest = matched;
+    loop {
+        let Some(i) = rest.find(MARK_PREFIX) else {
+            return rest.chars().any(|c| !c.is_whitespace());
+        };
+        if rest[..i].chars().any(|c| !c.is_whitespace()) {
+            return true;
+        }
+        let after = &rest[i + MARK_PREFIX.len()..];
+        match after.find(']') {
+            Some(j)
+                if after[..j]
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'-') =>
+            {
+                rest = &after[j + 1..];
+            }
+            _ => return true,
+        }
+    }
 }
 
 impl Default for StreamRedactor {
@@ -91,9 +172,91 @@ impl Default for StreamRedactor {
     }
 }
 
+/// How many bytes at the end of `b` are the start of a character that is
+/// not complete yet.
+fn incomplete_tail(b: &[u8]) -> usize {
+    for back in 1..=b.len().min(3) {
+        let x = b[b.len() - back];
+        if x & 0xc0 == 0x80 {
+            continue;
+        }
+        let need = match x {
+            0xc2..=0xdf => 2,
+            0xe0..=0xef => 3,
+            0xf0..=0xf4 => 4,
+            _ => return 0,
+        };
+        return if need > back { back } else { 0 };
+    }
+    0
+}
+
+/// The last `n` bytes of `s` or fewer, from a character boundary.
+fn tail_of(mut s: String, n: usize) -> String {
+    if s.len() <= n {
+        return s;
+    }
+    let mut from = s.len() - n;
+    while !s.is_char_boundary(from) {
+        from += 1;
+    }
+    s.split_off(from)
+}
+
+/// Matches `text`, of which `ctx` (already written) came just before:
+/// the spans in `text` (one that starts inside `ctx` starts at 0; one
+/// wholly inside `ctx` is left out) and where to stop writing. `last`:
+/// everything goes now. Otherwise all but the last [`OVERLAP`] bytes go,
+/// and a match is never cut: one that crosses that point goes whole, or
+/// stays whole when it reaches the end of what is held.
+fn plan(r: &Redactor, ctx: &str, text: &str, last: bool) -> (Vec<(Range<usize>, usize)>, usize) {
+    let found = if ctx.is_empty() {
+        r.find(text)
+    } else {
+        r.find(&format!("{ctx}{text}"))
+    };
+    let c = ctx.len();
+    let spans: Vec<(Range<usize>, usize)> = found
+        .spans
+        .into_iter()
+        .filter(|(sp, _)| sp.end > c)
+        .map(|(sp, ri)| (sp.start.saturating_sub(c)..sp.end - c, ri))
+        .collect();
+    let tl = text.len();
+    if last {
+        return (spans, tl);
+    }
+    let mut cut = tl.saturating_sub(OVERLAP);
+    while cut > 0 && cut < tl && !text.is_char_boundary(cut) {
+        cut -= 1;
+    }
+    for (sp, _) in &spans {
+        if sp.start < cut && sp.end > cut {
+            cut = if sp.end < tl {
+                sp.end
+            } else if sp.start > 0 {
+                sp.start
+            } else {
+                tl
+            };
+            break;
+        }
+    }
+    (spans, cut)
+}
+
 impl StreamRedactor {
-    /// A fresh stream.
+    /// A fresh stream of command output (control strings dropped).
     pub fn new() -> Self {
+        Self::with_mode(false)
+    }
+
+    /// A fresh recording (every escape sequence kept; times kept).
+    pub fn for_recording() -> Self {
+        Self::with_mode(true)
+    }
+
+    fn with_mode(keep: bool) -> Self {
         Self {
             raw: Vec::new(),
             text: Vec::new(),
@@ -111,6 +274,41 @@ impl StreamRedactor {
             pem_marked: false,
             pem_end: false,
             fired: Vec::new(),
+            ctx: String::new(),
+            keep,
+            strbuf: Vec::new(),
+            str_ctx: String::new(),
+            str_drop: false,
+            str_decided: false,
+            times: Vec::new(),
+            now: 0,
+            points: Vec::new(),
+            last_point: None,
+            found: None,
+        }
+    }
+
+    /// Notes every match that is more than a marker written before, for a
+    /// scan of a stored recording (recording mode).
+    pub fn probe(&mut self) {
+        self.found = Some(Vec::new());
+    }
+
+    /// The matches noted since the last call.
+    pub fn take_found(&mut self) -> Vec<Found> {
+        self.found.as_mut().map(std::mem::take).unwrap_or_default()
+    }
+
+    fn note(&mut self, matched: &str, first: u64, last: u64, rule: &str) {
+        if let Some(f) = self.found.as_mut()
+            && more_than_markers(matched)
+            && f.len() < 1 << 16
+        {
+            f.push(Found {
+                first,
+                last,
+                rule: rule.to_owned(),
+            });
         }
     }
 
@@ -127,7 +325,7 @@ impl StreamRedactor {
 
     /// Bytes held (not yet written).
     pub fn held(&self) -> usize {
-        self.raw.len()
+        self.raw.len() + self.strbuf.len()
     }
 
     /// Takes `input`, appending what is ready to `out`.
@@ -137,11 +335,29 @@ impl StreamRedactor {
         }
     }
 
+    /// Takes `input` that came at `ms` (recording mode: each byte keeps
+    /// its time until it is written).
+    pub fn push_at(&mut self, r: &Redactor, ms: u64, input: &[u8], out: &mut Vec<u8>) {
+        self.now = ms;
+        self.push(r, input, out);
+    }
+
+    /// Recording mode: where in the output written since the last call a
+    /// new time starts, as `(offset in out, time)`; the first entry is at
+    /// the first byte written. Empty in stored-output mode.
+    pub fn take_points(&mut self) -> Vec<(usize, u64)> {
+        self.last_point = None;
+        std::mem::take(&mut self.points)
+    }
+
     /// Writes everything held (the rules run on it) and starts again from
     /// the ground state: at a `cut` and at the end. A private key block
     /// in progress stays (it fails safe).
     pub fn finish(&mut self, r: &Redactor, out: &mut Vec<u8>) {
         self.flush_utf8();
+        if self.keep && matches!(self.esc, St::Str | St::StrEsc) {
+            self.str_flush(r, true);
+        }
         self.line(r, out, false);
         self.esc = St::Ground;
         self.str_utf8_need = 0;
@@ -152,6 +368,67 @@ impl StreamRedactor {
             e.1 = e.1.saturating_add(n);
         } else if self.fired.len() < MAX_FIRED {
             self.fired.push((rule.to_owned(), n));
+        }
+    }
+
+    /// One raw byte held.
+    fn rp(&mut self, b: u8) {
+        self.raw.push(b);
+        if self.keep {
+            self.times.push(self.now);
+        }
+    }
+
+    fn raw_truncate(&mut self, n: usize) {
+        self.raw.truncate(n);
+        self.times.truncate(n);
+    }
+
+    fn point(&mut self, at: usize, t: u64) {
+        if self.keep && self.last_point != Some(t) {
+            self.points.push((at, t));
+            self.last_point = Some(t);
+        }
+    }
+
+    /// Writes `raw[from..to]`.
+    fn put_raw(&mut self, from: usize, to: usize, out: &mut Vec<u8>) {
+        if from >= to {
+            return;
+        }
+        if self.keep {
+            for j in from..to {
+                let t = self.times.get(j).copied().unwrap_or(self.now);
+                self.point(out.len(), t);
+                out.push(self.raw[j]);
+            }
+        } else {
+            out.extend_from_slice(&self.raw[from..to]);
+        }
+    }
+
+    /// Writes a marker at the time of `raw[at]`.
+    fn put_mark(&mut self, at: usize, rule: &str, out: &mut Vec<u8>) {
+        let t = self.times.get(at).copied().unwrap_or(self.now);
+        self.point(out.len(), t);
+        out.extend_from_slice(MARK_PREFIX.as_bytes());
+        out.extend_from_slice(rule.as_bytes());
+        out.push(b']');
+    }
+
+    /// Recording mode: the bytes of `raw[a..e]` that are not characters of
+    /// the text span `sp` (escape sequences, control bytes), in order.
+    fn put_between(&mut self, sp: Range<usize>, a: usize, e: usize, out: &mut Vec<u8>) {
+        let mut p = a;
+        for i in sp {
+            let (cs, ce) = (self.starts[i] as usize, self.ends[i] as usize);
+            if cs > p {
+                self.put_raw(p, cs, out);
+            }
+            p = p.max(ce);
+        }
+        if e > p {
+            self.put_raw(p, e, out);
         }
     }
 
@@ -180,7 +457,7 @@ impl StreamRedactor {
             St::Ground => {
                 if self.utf8_need > 0 {
                     if (0x80..=0xBF).contains(&b) {
-                        self.raw.push(b);
+                        self.rp(b);
                         self.utf8[usize::from(self.utf8_len)] = b;
                         self.utf8_len += 1;
                         self.utf8_need -= 1;
@@ -204,22 +481,22 @@ impl StreamRedactor {
                 let pos = self.raw.len();
                 match b {
                     0x1b => {
-                        self.raw.push(b);
+                        self.rp(b);
                         self.esc = St::Esc;
                         self.esc_start = pos;
                     }
                     b'\n' | b'\r' => {
-                        self.raw.push(b);
+                        self.rp(b);
                         self.line(r, out, true);
                         return;
                     }
                     b'\t' | 0x20..=0x7e => {
-                        self.raw.push(b);
+                        self.rp(b);
                         self.push_text(&[b], pos, pos + 1);
                     }
-                    0x00..=0x1f | 0x7f => self.raw.push(b),
+                    0x00..=0x1f | 0x7f => self.rp(b),
                     0xc2..=0xf4 => {
-                        self.raw.push(b);
+                        self.rp(b);
                         self.utf8[0] = b;
                         self.utf8_len = 1;
                         self.utf8_need = match b {
@@ -231,16 +508,22 @@ impl StreamRedactor {
                     }
                     // 8-bit OSC, DCS, SOS, PM, APC where the stream is not
                     // UTF-8 (a stray continuation byte): a control string.
-                    0x90 | 0x98 | 0x9d | 0x9e | 0x9f => self.start_string(b == 0x9d),
+                    0x90 | 0x98 | 0x9d | 0x9e | 0x9f => {
+                        if self.keep {
+                            self.esc_start = pos;
+                            self.rp(b);
+                        }
+                        self.start_string(b == 0x9d);
+                    }
                     _ => {
-                        self.raw.push(b);
+                        self.rp(b);
                         self.push_text("\u{fffd}".as_bytes(), pos, pos + 1);
                     }
                 }
             }
             St::Esc => self.esc_byte(b),
             St::EscInter => {
-                self.raw.push(b);
+                self.rp(b);
                 match b {
                     0x1b => {
                         self.esc = St::Esc;
@@ -251,7 +534,7 @@ impl StreamRedactor {
                 }
             }
             St::Csi => {
-                self.raw.push(b);
+                self.rp(b);
                 match b {
                     0x1b => {
                         self.esc = St::Esc;
@@ -261,6 +544,7 @@ impl StreamRedactor {
                     _ => self.esc = St::Ground,
                 }
             }
+            St::Str if self.keep => self.str_byte(r, b),
             St::Str => match b {
                 0x07 if self.str_osc => self.esc = St::Ground,
                 0x18 | 0x1a => self.esc = St::Ground,
@@ -273,12 +557,19 @@ impl StreamRedactor {
                 _ => self.str_utf8_need = 0,
             },
             St::StrEsc => {
+                if self.keep {
+                    self.str_flush(r, true);
+                }
                 if b == b'\\' {
+                    if self.keep && !self.str_drop {
+                        self.rp(0x1b);
+                        self.rp(b);
+                    }
                     self.esc = St::Ground;
                 } else {
                     // The ESC ends the string and starts a new sequence.
                     self.esc_start = self.raw.len();
-                    self.raw.push(0x1b);
+                    self.rp(0x1b);
                     self.esc = St::Esc;
                     self.esc_byte(b);
                 }
@@ -290,13 +581,15 @@ impl StreamRedactor {
     /// A byte after ESC.
     fn esc_byte(&mut self, b: u8) {
         let pos = self.raw.len();
-        self.raw.push(b);
+        self.rp(b);
         self.esc = match b {
             b'[' => St::Csi,
             b']' | b'P' | b'X' | b'^' | b'_' => {
-                // Its ESC and introducer go too (an open sequence that
-                // short is always still held).
-                self.raw.truncate(self.esc_start.min(self.raw.len()));
+                if !self.keep {
+                    // Its ESC and introducer go too (an open sequence that
+                    // short is always still held).
+                    self.raw_truncate(self.esc_start.min(self.raw.len()));
+                }
                 self.start_string(b == b']');
                 return;
             }
@@ -309,12 +602,111 @@ impl StreamRedactor {
         };
     }
 
-    /// A control string starts: nothing of it is kept, it is counted.
+    /// A control string starts: in stored-output mode nothing of it is
+    /// kept and it is counted; in recording mode its payload is gathered.
     fn start_string(&mut self, osc: bool) {
         self.esc = St::Str;
         self.str_osc = osc;
         self.str_utf8_need = 0;
-        self.count(STRINGS, 1);
+        self.strbuf.clear();
+        self.str_ctx.clear();
+        self.str_drop = false;
+        self.str_decided = false;
+        if !self.keep {
+            self.count(STRINGS, 1);
+        }
+    }
+
+    /// Recording mode: a byte of a control string.
+    fn str_byte(&mut self, r: &Redactor, b: u8) {
+        let end = match b {
+            0x07 => self.str_osc,
+            0x18 | 0x1a => true,
+            0x9c => self.str_utf8_need == 0,
+            _ => false,
+        };
+        if b == 0x1b {
+            self.esc = St::StrEsc;
+            return;
+        }
+        if end {
+            self.str_flush(r, true);
+            if !self.str_drop {
+                self.rp(b);
+            }
+            self.esc = St::Ground;
+            return;
+        }
+        match b {
+            0x80..=0xbf if self.str_utf8_need > 0 => self.str_utf8_need -= 1,
+            0xc2..=0xdf => self.str_utf8_need = 1,
+            0xe0..=0xef => self.str_utf8_need = 2,
+            0xf0..=0xf4 => self.str_utf8_need = 3,
+            _ => self.str_utf8_need = 0,
+        }
+        self.strbuf.push(b);
+        if self.strbuf.len() >= LINE_TEXT {
+            self.str_flush(r, false);
+        }
+    }
+
+    /// Recording mode: the payload held of the open control string is
+    /// redacted on its own and held as raw bytes of the line (`last`: the
+    /// string ends; otherwise the last [`OVERLAP`] bytes stay). Its
+    /// invalid UTF-8 becomes U+FFFD. A clipboard write is left out whole,
+    /// its introducer included.
+    fn str_flush(&mut self, r: &Redactor, last: bool) {
+        if !self.str_decided && (last || self.strbuf.len() >= 3) {
+            self.str_decided = true;
+            if self.str_osc && self.strbuf.starts_with(b"52;") {
+                self.str_drop = true;
+                let s = self.esc_start.min(self.raw.len());
+                self.raw_truncate(s);
+                self.count(CLIPBOARD, 1);
+            }
+        }
+        if self.str_drop {
+            self.strbuf.clear();
+            return;
+        }
+        let hold = if last {
+            0
+        } else {
+            incomplete_tail(&self.strbuf)
+        };
+        let body = self.strbuf.len() - hold;
+        let text = String::from_utf8_lossy(&self.strbuf[..body]).into_owned();
+        let tail = self.strbuf[body..].to_vec();
+        let ctx = std::mem::take(&mut self.str_ctx);
+        let (spans, cut) = plan(r, &ctx, &text, last);
+        let mut written: Vec<u8> = Vec::with_capacity(cut);
+        let mut at = 0;
+        for (sp, ri) in &spans {
+            if sp.end > cut {
+                break;
+            }
+            written.extend_from_slice(&text.as_bytes()[at..sp.start]);
+            written.extend_from_slice(MARK_PREFIX.as_bytes());
+            written.extend_from_slice(r.rule_name(*ri).as_bytes());
+            written.push(b']');
+            let name = r.rule_name(*ri).to_owned();
+            self.count(&name, 1);
+            let now = self.now;
+            self.note(&text[sp.clone()], now, now, &name);
+            at = sp.end;
+        }
+        written.extend_from_slice(&text.as_bytes()[at..cut]);
+        for b in written {
+            self.rp(b);
+        }
+        if !last {
+            let mut c = ctx;
+            c.push_str(&text[..cut]);
+            self.str_ctx = tail_of(c, OVERLAP);
+        }
+        let mut rest = text.as_bytes()[cut..].to_vec();
+        rest.extend_from_slice(&tail);
+        self.strbuf = rest;
     }
 
     fn check_full(&mut self, r: &Redactor, out: &mut Vec<u8>) {
@@ -342,7 +734,7 @@ impl StreamRedactor {
     fn emit(
         &mut self,
         r: &Redactor,
-        spans: &[(std::ops::Range<usize>, usize)],
+        spans: &[(Range<usize>, usize)],
         cut: usize,
         src: usize,
         out: &mut Vec<u8>,
@@ -357,18 +749,32 @@ impl StreamRedactor {
             if a < at || e > src {
                 continue;
             }
-            out.extend_from_slice(&self.raw[at..a]);
-            out.extend_from_slice(MARK_PREFIX.as_bytes());
-            out.extend_from_slice(r.rule_name(*ri).as_bytes());
-            out.push(b']');
+            if self.found.is_some() {
+                let m = String::from_utf8_lossy(&self.text[sp.clone()]).into_owned();
+                let first = self.times.get(a).copied().unwrap_or(self.now);
+                let last = self
+                    .times
+                    .get(e.saturating_sub(1))
+                    .copied()
+                    .unwrap_or(self.now);
+                self.note(&m, first, last, r.rule_name(*ri));
+            }
+            self.put_raw(at, a, out);
+            self.put_mark(a, r.rule_name(*ri), out);
+            if self.keep {
+                self.put_between(sp.clone(), a, e, out);
+            }
             at = e;
         }
-        out.extend_from_slice(&self.raw[at..src]);
+        self.put_raw(at, src, out);
         self.drop_front(cut, src);
     }
 
     fn drop_front(&mut self, cut: usize, src: usize) {
         self.raw.drain(..src);
+        if self.keep {
+            self.times.drain(..src.min(self.times.len()));
+        }
         self.text.drain(..cut);
         self.starts.drain(..cut);
         self.ends.drain(..cut);
@@ -382,7 +788,7 @@ impl StreamRedactor {
 
     /// Counts the markers of the spans that end at or before `cut`, by
     /// the rule each marker names.
-    fn count_spans(&mut self, r: &Redactor, spans: &[(std::ops::Range<usize>, usize)], cut: usize) {
+    fn count_spans(&mut self, r: &Redactor, spans: &[(Range<usize>, usize)], cut: usize) {
         for (sp, ri) in spans {
             if sp.end <= cut {
                 let name = r.rule_name(*ri).to_owned();
@@ -402,6 +808,7 @@ impl StreamRedactor {
             if self.text_has(b"-----END").is_some() {
                 self.pem_end = true;
             }
+            self.note_pem();
             if !self.pem_marked && !self.text.is_empty() {
                 self.pem_marked = true;
                 self.mark(PRIVATE_KEY, out);
@@ -409,27 +816,13 @@ impl StreamRedactor {
             let src = self.complete_end();
             let cut = self.text.len();
             self.drop_front(cut, src);
+            self.ctx.clear();
             return;
         }
         let text = String::from_utf8_lossy(&self.text).into_owned();
-        let found = r.find(&text);
-        let tl = self.text.len();
-        let mut cut = tl.saturating_sub(OVERLAP);
-        while cut > 0 && cut < tl && !text.is_char_boundary(cut) {
-            cut -= 1;
-        }
-        for (sp, _) in &found.spans {
-            if sp.start < cut && sp.end > cut {
-                cut = if sp.end < tl {
-                    sp.end
-                } else if sp.start > 0 {
-                    sp.start
-                } else {
-                    tl
-                };
-                break;
-            }
-        }
+        let ctx = std::mem::take(&mut self.ctx);
+        let (spans, mut cut) = plan(r, &ctx, &text, false);
+        let tl = text.len();
         let mut src = if cut >= tl {
             self.complete_end()
         } else {
@@ -446,12 +839,27 @@ impl StreamRedactor {
         }
         // Markers written now are counted; the rest are found again in
         // the next window.
-        self.count_spans(r, &found.spans, cut);
-        let spans = found.spans;
+        self.count_spans(r, &spans, cut);
         self.emit(r, &spans, cut, src, out);
+        let mut c = ctx;
+        c.push_str(&text[..cut]);
+        self.ctx = tail_of(c, OVERLAP);
+    }
+
+    /// A line (or window) of a private key block is replaced whole: a
+    /// scan notes it like a match.
+    fn note_pem(&mut self) {
+        if self.found.is_some() && !self.text.is_empty() {
+            let t = String::from_utf8_lossy(&self.text).into_owned();
+            let first = self.times.first().copied().unwrap_or(self.now);
+            let last = self.times.last().copied().unwrap_or(self.now);
+            self.note(&t, first, last, PRIVATE_KEY);
+        }
     }
 
     fn mark(&mut self, rule: &str, out: &mut Vec<u8>) {
+        let t = self.now;
+        self.point(out.len(), t);
         out.extend_from_slice(MARK_PREFIX.as_bytes());
         out.extend_from_slice(rule.as_bytes());
         out.push(b']');
@@ -462,15 +870,18 @@ impl StreamRedactor {
     /// stream is cut or ends: the rules run on what is held and all of it
     /// is written.
     fn line(&mut self, r: &Redactor, out: &mut Vec<u8>, ended: bool) {
+        let ctx = std::mem::take(&mut self.ctx);
         if self.in_pem {
             if self.pem_end || self.text_has(b"-----END").is_some() {
                 self.in_pem = false;
             }
+            self.note_pem();
             if !self.pem_marked && !self.text.is_empty() {
                 self.mark(PRIVATE_KEY, out);
             }
-            if ended && let Some(&t) = self.raw.last() {
-                out.push(t);
+            if ended && !self.raw.is_empty() {
+                let n = self.raw.len();
+                self.put_raw(n - 1, n, out);
             }
             self.pem_marked = false;
             self.pem_end = false;
@@ -479,7 +890,7 @@ impl StreamRedactor {
             return;
         }
         let text = String::from_utf8_lossy(&self.text).into_owned();
-        let found = r.find(&text);
+        let (spans, _) = plan(r, &ctx, &text, true);
         if let Some(b) = text.find("-----BEGIN ")
             && text[b..].contains("PRIVATE KEY")
             && !text[b..].contains("-----END")
@@ -487,8 +898,8 @@ impl StreamRedactor {
             self.in_pem = true;
         }
         let (cut, src) = (self.text.len(), self.raw.len());
-        self.count_spans(r, &found.spans, cut);
-        self.emit(r, &found.spans, cut, src, out);
+        self.count_spans(r, &spans, cut);
+        self.emit(r, &spans, cut, src, out);
     }
 }
 
@@ -502,12 +913,25 @@ pub fn redact_all(r: &Redactor, input: &[u8]) -> (Vec<u8>, Vec<(String, u64)>) {
     (out, s.fired)
 }
 
+/// Redacts a whole stream at once in recording mode.
+pub fn redact_all_recording(r: &Redactor, input: &[u8]) -> Vec<u8> {
+    let mut s = StreamRedactor::for_recording();
+    let mut out = Vec::new();
+    s.push(r, input, &mut out);
+    s.finish(r, &mut out);
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     fn red(input: &[u8]) -> String {
         String::from_utf8_lossy(&redact_all(&Redactor::builtin(), input).0).into_owned()
+    }
+
+    fn rec(input: &[u8]) -> String {
+        String::from_utf8_lossy(&redact_all_recording(&Redactor::builtin(), input)).into_owned()
     }
 
     #[test]
@@ -529,5 +953,59 @@ mod tests {
         assert_eq!(red(b"a\x1b]52;c;eA==\x1b\\b\n"), "ab\n");
         assert_eq!(red(b"a\x1b]0;title\x07b\n"), "ab\n");
         assert_eq!(red(b"a\x1bPq#0\x1b[1mb\n"), "a\x1b[1mb\n");
+    }
+
+    #[test]
+    fn a_recording_keeps_escape_sequences_and_hides_the_characters() {
+        // Sequences inside the match follow its marker, in order.
+        assert_eq!(
+            rec(b"TOKEN=\x1b[31mab\x1b[1mcd\x1b[0m ok\n"),
+            "TOKEN=\x1b[31m[REDACTED:env-assignment]\x1b[1m\x1b[0m ok\n"
+        );
+        // A folder report between the name and the value stays.
+        assert_eq!(
+            rec(b"PASSWORD\x1b]7;file://h/x\x07=abc\r\n"),
+            "PASSWORD\x1b]7;file://h/x\x07=[REDACTED:env-assignment]\r\n"
+        );
+        // A title's payload is redacted on its own; ST and BEL stay.
+        assert_eq!(
+            rec(b"\x1b]0;TOKEN=abc\x1b\\x\n"),
+            "\x1b]0;TOKEN=[REDACTED:env-assignment]\x1b\\x\n"
+        );
+        // A clipboard write is left out whole.
+        assert_eq!(rec(b"a\x1b]52;c;c2VjcmV0\x07b\n"), "ab\n");
+        // A multi-byte character next to a match stays whole.
+        assert_eq!(
+            rec("é TOKEN=ab\u{2603}c é\n".as_bytes()),
+            "é TOKEN=[REDACTED:env-assignment] é\n"
+        );
+    }
+
+    #[test]
+    fn a_recording_keeps_the_time_of_each_byte() {
+        let r = Redactor::builtin();
+        let mut s = StreamRedactor::for_recording();
+        let mut out = Vec::new();
+        s.push_at(&r, 10, b"$ ", &mut out);
+        s.push_at(&r, 20, b"ls", &mut out);
+        assert!(out.is_empty(), "held until the line ends");
+        s.push_at(&r, 30, b"\r\n", &mut out);
+        assert_eq!(out, b"$ ls\r\n");
+        assert_eq!(s.take_points(), [(0, 10), (2, 20), (4, 30)]);
+        s.push_at(&r, 40, b"TOKEN=ab", &mut out);
+        s.push_at(&r, 50, b"cd\n", &mut out);
+        assert_eq!(&out[6..], b"TOKEN=[REDACTED:env-assignment]\n");
+        // The marker takes the time of the secret's first character.
+        assert_eq!(s.take_points(), [(6, 40), (37, 50)]);
+    }
+
+    #[test]
+    fn helpers() {
+        assert_eq!(incomplete_tail(b"ab"), 0);
+        assert_eq!(incomplete_tail(b"a\xe2\x98"), 2);
+        assert_eq!(incomplete_tail("a\u{2603}".as_bytes()), 0);
+        assert_eq!(incomplete_tail(b"a\xf0"), 1);
+        assert_eq!(tail_of("aé".to_owned(), 2), "é");
+        assert_eq!(tail_of("aéb".to_owned(), 2), "b");
     }
 }
