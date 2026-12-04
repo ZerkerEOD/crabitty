@@ -728,15 +728,13 @@ fn shape_and_place(key: u64, record: &WindowRecord) {
 }
 
 /// Makes window `key` the window `record` describes: a new session made
-/// from it while new windows are kept running (and it has no kept text),
-/// else the plain window of the record. `false` when the record cannot be
+/// from it while new windows are kept running (its kept text travels with
+/// it), else the plain window of the record. `false` when the record cannot be
 /// used.
 fn fill(key: u64, record: &WindowRecord) -> bool {
-    let kept_text =
-        app::with_app(|a| a.instance().process_state().kept_text().holds(record)).unwrap_or(false);
     window::with_shell(key, |s| {
         s.with_terminal(|t: &mut TerminalWindow, host| {
-            let birth = window_birth(t.config(), &Birth::Restore { kept_text });
+            let birth = window_birth(t.config(), &Birth::Restore);
             match birth.and_then(|w| Some((t.layout_session_of(record)?, w.auto))) {
                 Some((session, auto)) => {
                     t.open_layout_session(host, session, auto, Some(record));
@@ -754,12 +752,10 @@ fn fill(key: u64, record: &WindowRecord) -> bool {
 fn open_plain(record: &WindowRecord) -> Option<u64> {
     let (shape, _) = placed(record);
     place::size_next(shape.grid(), tabs_of(record));
-    let kept_text =
-        app::with_app(|a| a.instance().process_state().kept_text().holds(record)).unwrap_or(false);
     let record2 = record.clone();
     let key = app::with_app(|a| {
         a.open_filled(WindowRequest::default(), move |t, host| {
-            let birth = window_birth(t.config(), &Birth::Restore { kept_text });
+            let birth = window_birth(t.config(), &Birth::Restore);
             match birth.and_then(|w| Some((t.layout_session_of(&record2)?, w.auto))) {
                 Some((session, auto)) => {
                     t.open_layout_session(host, session, auto, Some(&record2));
