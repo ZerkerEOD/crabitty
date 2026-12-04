@@ -111,3 +111,32 @@ jobs:
       - name: end-to-end command tests
         if: ${{ !cancelled() }}
         run: cargo test --no-fail-fast -p crabitty-session -p crabitty --test '*'
+      # Service plugins: the launcher's box (the system sandbox, a watcher
+      # that ends a plugin whose service ended), the supervisor, and the
+      # four bundled service plugins. The tests start the workspace's own
+      # executables, so they are built first.
+      - name: build the plugin tool, the test service and the bundled service plugins
+        if: ${{ !cancelled() }}
+        run: >-
+          cargo build --bins
+          -p crabitty-plugin-tool
+          -p crabitty-plugin-rpc --features crabitty-plugin-rpc/test-service
+          -p crabitty-plugin-audit-log -p crabitty-plugin-ssh-manager
+          -p crabitty-plugin-notify-email -p crabitty-plugin-agents
+      - name: tests of the plugin channel and its descriptor passing
+        if: ${{ !cancelled() }}
+        run: cargo test --no-fail-fast -p crabitty-plugin-rpc --all-features
+      - name: tests of the plugin box, the supervisor and the file broker
+        if: ${{ !cancelled() }}
+        run: >-
+          cargo test --no-fail-fast -p crabitty-plugin-host
+          --lib --test service_e2e --test service_broker
+      - name: a service plugin driven through the real plugin host
+        if: ${{ !cancelled() }}
+        run: cargo test --no-fail-fast -p crabitty-plugin-testkit --test service
+      - name: tests of the bundled service plugins
+        if: ${{ !cancelled() }}
+        run: >-
+          cargo test --no-fail-fast
+          -p crabitty-plugin-audit-log -p crabitty-plugin-ssh-manager
+          -p crabitty-plugin-notify-email -p crabitty-plugin-agents
