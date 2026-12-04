@@ -55,7 +55,7 @@ fn panes_tell_their_process_folder_program_and_how_they_ended() {
     }
     // A shell at its prompt: its own process, its folder, its name.
     wait_for(&root, "work", "the shell at its prompt", |p| {
-        p["program"] == "sh" && p["running"] == false
+        support::program_is(p, "sh") && p["running"] == false
     });
     let p = position(&root, "work").unwrap();
     let pid = p["pid"].as_u64().expect("a process id");

@@ -74,6 +74,9 @@ fn json(root: &Root, schema: &str, args: &[&str]) -> Value {
     let r = root.ctl(args);
     assert_eq!(r.code, 0, "{r}");
     assert_eq!(r.stdout.lines().count(), 1, "{r}");
+    // A success says nothing on standard error, which a program reads for
+    // failures.
+    assert_eq!(r.stderr, "", "{r}");
     validate_json(schema, &r.stdout)
 }
 
@@ -370,7 +373,7 @@ fn a_program_that_drives_sessions_runs_as_it_did_with_tmux() {
     let probe_pid = read_pid(&work.join("probe.pid")).expect("the program's pid");
     assert_eq!(pos["pid"].as_u64(), Some(u64::from(probe_pid)), "{pos}");
     assert_eq!(pos["cwd"].as_str(), Some(work_s.as_str()), "{pos}");
-    assert_eq!(pos["program"], "probe", "{pos}");
+    assert!(support::program_is(&pos, "probe"), "{pos}");
     assert_eq!(
         (pos["exited"].as_bool(), pos["held"].as_bool()),
         (Some(false), Some(false))

@@ -942,3 +942,27 @@ pub fn setsid_words() -> Option<String> {
         .exists()
         .then(|| "/usr/bin/perl -MPOSIX -e 'POSIX::setsid(); exec @ARGV or die'".to_owned())
 }
+
+/// Whether the pane listed in `pos` (`ls --json --panes`) names its
+/// program as expected: `on_linux` there (the kernel names a script after
+/// the script); on macOS the name the process table gives its process
+/// (a `#!/bin/sh` script runs as `bash` there, since `/bin/sh` starts
+/// bash), never empty.
+pub fn program_is(pos: &serde_json::Value, on_linux: &str) -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        pos["program"] == on_linux
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = on_linux;
+        let Some(pid) = pos["pid"].as_u64().and_then(|p| u32::try_from(p).ok()) else {
+            return false;
+        };
+        let name = crabitty_pty::process::facts(pid)
+            .ok()
+            .flatten()
+            .and_then(|f| f.name);
+        name.is_some_and(|n| !n.is_empty() && pos["program"] == n.as_str())
+    }
+}
