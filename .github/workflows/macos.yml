@@ -30,6 +30,23 @@ env:
   CARGO_PROFILE_TEST_DEBUG: 0
   CARGO_INCREMENTAL: 0
 jobs:
+  # A few minutes, no Rust: a small C program, built with the system
+  # compiler, prints the facts of this macOS that the box of service plugins
+  # relies on (resource limits, the system sandbox, descriptor passing, the
+  # end of a plugin whose service is killed). It decides nothing; the Rust
+  # tests below do.
+  plugin-box-facts:
+    runs-on: macos-15
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: facts the plugin box relies on
+        run: |
+          sw_vers
+          cc -O1 -Wall -Wno-deprecated-declarations -o "$RUNNER_TEMP/plugin-box-facts" scripts/macos/plugin-box-facts.c
+          "$RUNNER_TEMP/plugin-box-facts"
   macos:
     runs-on: macos-15
     timeout-minutes: 90
