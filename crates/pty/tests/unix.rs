@@ -101,8 +101,23 @@ fn large_output_is_exact() {
     for n in 1..=N {
         write!(expected, "{n}\r\n").unwrap();
     }
-    assert_eq!(bytes.len(), expected.len());
-    assert!(bytes == expected, "content differs");
+    if bytes != expected {
+        let at = bytes
+            .iter()
+            .zip(&expected)
+            .position(|(a, b)| a != b)
+            .unwrap_or(bytes.len().min(expected.len()));
+        let around = |v: &[u8]| {
+            String::from_utf8_lossy(&v[at.saturating_sub(40)..(at + 40).min(v.len())]).into_owned()
+        };
+        panic!(
+            "{} bytes read, {} expected; first difference at {at}:\nread     {:?}\nexpected {:?}",
+            bytes.len(),
+            expected.len(),
+            around(&bytes),
+            around(&expected)
+        );
+    }
 }
 
 #[test]

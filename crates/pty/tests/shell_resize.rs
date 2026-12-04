@@ -432,7 +432,15 @@ fn run(
     rig.settle(Duration::from_millis(400), Duration::from_secs(5));
     let trace = std::env::var_os("RESIZE_TRACE").is_some();
     for d in drags {
-        let mut pending: Option<((u16, u16), Instant)> = None;
+        // The debounce is timed on the drag's own clock, one frame per
+        // size, not on the wall clock: a busy machine that takes longer
+        // than the debounce between two frames would otherwise send the
+        // terminal sizes that the drag only passed through, and the shell
+        // would draw prompts for widths that are already gone (the race
+        // `Delivery::EveryFrame` captures), which is not the drag this
+        // test describes.
+        let mut clock = Duration::ZERO;
+        let mut pending: Option<((u16, u16), Duration)> = None;
         for &(c, r) in d {
             rig.resize_engine(c, r);
             match delivery {
@@ -445,10 +453,11 @@ fn run(
                     rig.settle(FRAME, FRAME);
                 }
                 Delivery::Gui => {
-                    pending = Some(((c, r), Instant::now()));
+                    pending = Some(((c, r), clock));
                     rig.settle(FRAME, FRAME);
+                    clock += FRAME;
                     if let Some((size, at)) = pending
-                        && Instant::now() - at >= DEBOUNCE
+                        && clock - at >= DEBOUNCE
                     {
                         rig.resize_pty(size);
                         pending = None;
@@ -460,10 +469,7 @@ fn run(
             }
         }
         if let Some((size, at)) = pending {
-            rig.settle(
-                DEBOUNCE,
-                (at + DEBOUNCE).saturating_duration_since(Instant::now()),
-            );
+            rig.settle(DEBOUNCE, (at + DEBOUNCE).saturating_sub(clock));
             rig.resize_pty(size);
         }
         rig.settle(Duration::from_millis(400), Duration::from_secs(5));
