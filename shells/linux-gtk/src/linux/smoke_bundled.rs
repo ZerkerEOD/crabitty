@@ -133,7 +133,15 @@ fn status_diagnosis(shell: &Rc<Shell>) -> String {
         .unwrap_or_default()
 }
 
+/// The records of the window's own instance of the audit log.
 pub(crate) fn audit_log_text() -> String {
+    audit_log_text_in("data")
+}
+
+/// The records of the audit log's instance whose data folder is `folder`
+/// (`data`: the window's; `data@sessiond`: the background session
+/// service's).
+pub(crate) fn audit_log_text_in(folder: &str) -> String {
     let Some(data) = std::env::var_os("XDG_DATA_HOME") else {
         return String::new();
     };
@@ -141,7 +149,7 @@ pub(crate) fn audit_log_text() -> String {
         .join(crabitty_brand::DIR_NAME)
         .join("plugins")
         .join(AUDIT)
-        .join("data");
+        .join(folder);
     // Every log folder of the plugin's data folder (the current log, an
     // older one, one of a second process).
     let mut out = String::new();
@@ -270,7 +278,12 @@ pub(crate) async fn history(shell: &Rc<Shell>, marker: &str) -> String {
     }
     let command = format!("echo {marker}");
     let found = wait(patient(20), || shown(shell).contains(&command)).await;
+    let at_enter = shown(shell);
     key_event(shell, Key::Named(NamedKey::Enter), Modifiers::NONE, "");
+    // Enter on a hit leaves the search at once (its timeline is asked).
+    let left_search = shell
+        .with_term(|t, _| t.view_query().is_none())
+        .unwrap_or(false);
     let timeline = wait(patient(20), || {
         let t = shown(shell);
         t.contains(&command) && (t.contains("Not stored") || t.matches(marker).count() > 1)
@@ -281,6 +294,26 @@ pub(crate) async fn history(shell: &Rc<Shell>, marker: &str) -> String {
     } else {
         "output"
     };
+    // What the tab showed instead, for a timeline that did not come.
+    let seen = if timeline {
+        String::new()
+    } else {
+        let query = shell
+            .with_term(|t, _| t.view_query().map(str::to_owned))
+            .flatten();
+        let rows = |text: &str| {
+            text.lines()
+                .filter(|l| !l.trim().is_empty())
+                .take(20)
+                .collect::<Vec<_>>()
+                .join("|")
+        };
+        format!(
+            " left_search={left_search} query={query:?} rows={} at_enter={}",
+            rows(&shown(shell)),
+            rows(&at_enter)
+        )
+    };
     for _ in 0..3 {
         key_event(shell, Key::Named(NamedKey::Escape), Modifiers::NONE, "");
         sleep(300).await;
@@ -288,7 +321,7 @@ pub(crate) async fn history(shell: &Rc<Shell>, marker: &str) -> String {
     let closed = wait(patient(10), || view_tab(shell) == (false, false)).await;
     format!(
         "entry={entry} ran={ran} opened={opened} found={found} timeline={timeline} \
-         body={body} closed={closed}"
+         body={body} closed={closed}{seen}"
     )
 }
 
