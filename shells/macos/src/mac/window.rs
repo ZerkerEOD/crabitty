@@ -344,6 +344,17 @@ impl Host for MacHost<'_> {
         app::send(AppEvent::Detached(Box::new(tab)));
         Ok(())
     }
+
+    /// A plugin's call about windows (`mac::plugin_windows`), from a fresh
+    /// turn of the main queue.
+    fn plugin_window_call(
+        &mut self,
+        plugin: &str,
+        token: u64,
+        call: crabitty_core::plugins::windows::WindowCall,
+    ) -> bool {
+        super::plugin_windows::call(plugin, token, call)
+    }
 }
 
 /// The window's state.
@@ -512,6 +523,12 @@ impl Shell {
                 queue: c.queue.clone(),
             }
         })
+    }
+
+    /// Wakes the window soon (once for many calls): what plugins see of it
+    /// is published again after its place or state changed.
+    pub(crate) fn nudge(&self) {
+        self._waker.wake();
     }
 
     /// Makes the surface see-through or opaque (glass, `window.opacity`);
@@ -820,8 +837,10 @@ pub(crate) fn became_key(key: u64) {
 
 /// Window `key` entered or left full screen.
 pub(crate) fn full_screen(key: u64, on: bool) {
+    super::plugin_windows::full_screen_said(key, on);
     with_shell(key, |s| {
         s.with_terminal(|t, h| t.set_fullscreen(h, on));
+        s.nudge();
     });
 }
 

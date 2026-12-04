@@ -1,6 +1,6 @@
 //! Layout files in the running process: the windows of a file another
-//! launch (`layout apply`), this process's own start (`--layout-file`) or a
-//! project's bar asked to open, and the open windows written as a file
+//! launch (`layout apply`), this process's own start (`--layout-file`), a
+//! project's bar or a plugin asked to open, and the open windows written as a file
 //! (`layout save`). It follows the GTK shell's apply path.
 //!
 //! Whether a file may be opened (its path, its bytes, trust, every limit),
@@ -51,6 +51,8 @@ enum Answer {
     /// A project's layout file opened from its bar: what did not open is
     /// said over the window that showed the bar.
     Bar { key: Option<u64> },
+    /// To a plugin that asked for one of the user's layouts.
+    Plugin { plugin: String, token: u64 },
 }
 
 /// How far an apply is.
@@ -140,6 +142,26 @@ pub(crate) fn serve(incoming: IncomingLayout) {
 /// bytes that were read; `key`: the window that showed the bar.
 pub(crate) fn request_from_bar(apply: ApplyLayout, key: Option<u64>) {
     request(apply, Answer::Bar { key });
+}
+
+/// A plugin asks for one of the user's layouts; the plugin host made the
+/// path from a checked name. The file is admitted and opened as for
+/// another launch, and the answer goes to the plugin.
+pub(crate) fn request_of_plugin(plugin: String, token: u64, apply: ApplyLayout) {
+    request(apply, Answer::Plugin { plugin, token });
+}
+
+/// The open windows as the text of a layout file that starts no program,
+/// for a plugin that saves them. `None`: they cannot be written.
+pub(crate) fn text_for_plugin() -> Option<String> {
+    let request = SaveLayout {
+        window: None,
+        with_commands: false,
+    };
+    match saved(&request) {
+        Response::LayoutSaved(crabitty_ipc::LayoutSaved::Text(saved)) => Some(saved.text),
+        _ => None,
+    }
 }
 
 /// The open windows as a layout file.
@@ -456,6 +478,9 @@ fn give(answer: Answer, report: LayoutReport) {
             if report.outcome != LayoutOutcome::Done {
                 super::project::apply_failed(key, &report);
             }
+        }
+        Answer::Plugin { plugin, token } => {
+            super::plugin_windows::layout_applied(&plugin, token, &report);
         }
         Answer::Print { json, spare } => {
             let (out, err) = plan::report_output(&report, json);

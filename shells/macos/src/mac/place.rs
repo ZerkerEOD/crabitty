@@ -31,6 +31,12 @@ pub(crate) fn size_next(grid: Option<(u16, u16)>, tabs: usize) {
     NEXT.with(|n| n.set(Some((grid, tabs))));
 }
 
+/// Drops a size [`size_next`] asked for that no window took (the window
+/// was not made).
+pub(crate) fn forget_next() {
+    NEXT.with(Cell::take);
+}
+
 /// The surface size of a window about to open, in pixels: the size
 /// [`size_next`] asked for, never larger than the largest screen, else
 /// the configured one.
@@ -95,6 +101,8 @@ pub(crate) fn report(key: u64) {
                 t.set_maximized(h, zoomed);
             }
         });
+        // Plugins see the new screen, cells and state at the next wake.
+        s.nudge();
     });
 }
 

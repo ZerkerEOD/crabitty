@@ -18,6 +18,7 @@
 //! | `place.rs` | a window's size and place: restored windows, the record |
 //! | `layouts.rs` | layout files: apply and save |
 //! | `project.rs` | a project's layout file, offered in a bar |
+//! | `plugin_windows.rs` | the plugins' calls about windows: opening, placing, restoring, layouts |
 //!
 //! `unsafe` is allowed in this module tree only: every Objective-C message
 //! is `unsafe` to send, and each block says which declaration it follows.
@@ -49,6 +50,7 @@ pub(crate) mod pages_testing;
 mod place;
 mod plugin_dialogs;
 mod plugin_panel;
+mod plugin_windows;
 pub(crate) mod plugins;
 pub(crate) mod plugins_page;
 mod project;
@@ -56,6 +58,7 @@ mod restore;
 mod settings;
 mod sys;
 pub(crate) mod testing;
+pub(crate) mod testing_plugin_windows;
 pub(crate) mod testing_windows;
 mod themes;
 mod view;
