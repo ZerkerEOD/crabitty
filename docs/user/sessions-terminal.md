@@ -408,7 +408,9 @@ still in the pane's terminal session then is ended with `SIGKILL`. A process tha
 session of its own (with `setsid`, or a program that turns itself into a background service) is
 never touched. The command answers when the processes are gone or when the grace is over, and
 waits for the answer the grace plus 30 seconds at most (exit 8 after that). `--grace` works on
-Linux; elsewhere it fails with a sentence and closes nothing.
+Linux, macOS and Windows. On Windows the close closes the pane's console, and what the grace ends
+is every process still in the pane's job object, which holds the pane's program and everything it
+starts unless a process left it on purpose.
 
 **`new -d`** with `--json` prints the session's id and name and its first tab's and pane's ids.
 `--size COLSxROWS` gives the session that size and keeps it, as `resize-policy -t NAME

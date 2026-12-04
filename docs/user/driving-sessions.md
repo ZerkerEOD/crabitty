@@ -8,9 +8,10 @@ long-running tools. Such programs often drive tmux today. Everything below is do
 
 What this page says was checked in the code, and the examples are the commands of the test
 `crates/session/tests/driving_sessions.rs`, which runs them in that order against a real
-background session service. That test runs on Linux and on macOS (Apple silicon). On Windows a
-shorter test runs the same steps against a real service; what Windows does not have is said where
-it occurs, and [macOS](macos.md) lists what differs there.
+background session service. That test runs on Linux and on macOS (Apple silicon). On Windows the
+test `crates/session/tests/windows_service.rs` runs the same steps against a real service with
+`cmd` and PowerShell in place of the script; what differs on Windows is said where it occurs, and
+[macOS](macos.md) lists what differs there.
 
 ## Is it there, and new enough
 
@@ -213,9 +214,13 @@ A held pane has no process id, so a process that outlives its pane is never mist
 its children. To find the pane of a process, walk its parents until one is a `pid` of this list,
 or read `CRABITTY_PANE` from its environment (`/proc/PID/environ` on Linux). The process facts
 come from `/proc` on Linux and from the system's process information on macOS; the test checks
-them on both. On Windows `pid` is given and `program` is `null`; `cwd` is the folder the pane
-started in until its shell reports another (shell integration), never one read from the system;
-and `running` is `true` for an idle `cmd`, which is a known fault.
+them on both. On Windows they come from the system too. Windows has no foreground process group,
+so there `program` names the newest process started under the pane's program, console hosts
+(`conhost.exe`) left out, and the pane's program itself when nothing else runs; `running` is
+`true` while there is such a process, which includes one started in the background
+(`start /b`). `cwd` is the folder the pane's program is in, except for PowerShell, whose `cd`
+does not move its process's folder: there `cwd` is the folder its shell integration last
+reported, and the folder it started in before that.
 
 ### `capture --json`
 
@@ -429,8 +434,11 @@ service waits up to that long for the pane's processes to end and then sends `SI
 process group still in the pane's terminal session. A process that started a session of its own
 (`setsid`, a program that turns itself into a background service) is never touched. The answer
 comes when the processes are gone or the grace is over; the command waits for it the grace plus
-30 seconds, and at least 60 seconds, then exits with status 8. `--grace` works on Linux and
-macOS; on Windows it fails with a sentence and closes nothing.
+30 seconds, and at least 60 seconds, then exits with status 8. On Windows closing a pane closes
+its console, which ends the programs attached to it; the pane's program and every process it
+starts run in a job object of the pane, and with `--grace` the service ends every process still
+in that job when the grace is over. A process started outside the pane, or one that left the job
+on purpose, is never touched.
 
 ## Logging out and restarting
 
