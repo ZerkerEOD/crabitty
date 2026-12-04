@@ -101,8 +101,11 @@ line says "The background session service's records are not shown." with the rea
 The filter applies to both logs; a pane number is a pane of either log, and each row says which
 log it is from. **Details** on a service row asks the service for the record and says whether it
 checks out against the service's audit key. **Verify** checks the window's log, then shows the
-service's own check of its log. **Export…** and **Export with output…** write the window's log
-only: a window cannot export the service's records yet. Other computers' logs are not in the
+service's own check of its log. **Export…** and **Export with output…** write the window's log,
+then the service's log after a line that marks it as the session service's; the service's
+stored output is not in the file. The notice says when the service's records could not be read
+(the file then holds the window's log only), and when its oldest records did not fit in 64 MiB.
+`audit-log verify` checks both parts of such a file. Other computers' logs are not in the
 record list: read them in the History tab.
 
 **Audit Log: Record This Pane (on/off)** works in a session window too. The background session
@@ -110,7 +113,8 @@ service records the pane's output, in its own log and its own recordings folder,
 rules as in an ordinary window: secrets the rules recognise are hidden before anything is
 written, input is never recorded, a recording keeps nothing past its size limit, and it ends
 when the pane closes or when the session service stops. A recording goes on while no window
-shows the pane. It
+shows the pane. The status item of a session window counts the panes the session service
+records for that window, also those switched on from another window. It
 cannot be switched from a window that shows a session of another computer or of another account,
 from a window attached read-only, or for a pane that mirrors a tmux session; the message says
 which.

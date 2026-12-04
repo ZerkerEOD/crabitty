@@ -360,10 +360,13 @@ session:
   the first free number (`session-1`, `work-2`); the service picks the number, so windows that
   open at the same moment never ask for the same name.
 - **Restored windows and layout files.** A restored window, and a window of a layout file, comes
-  back as one session with all its tabs and splits. A restored window whose text was kept
-  (`restore.persist_scrollback`) stays an ordinary window, so that its text is not lost. A
-  window restored as a session does not show the lines an ordinary restored window shows above
-  its prompt, such as that a command was not started again or that a folder is gone. A window
+  back as one session with all its tabs and splits. Above each prompt a restored window shows
+  what an ordinary restored window shows: its kept text (`restore.persist_scrollback`, see
+  [Restoring windows](restore.md#kept-text)) and lines such as that a command was not started
+  again or that a folder is gone. The kept text of all the panes of one window together is cut
+  to its newest 768 KiB, the oldest lines of the longest panes first. If the background session
+  service that runs is older and cannot show kept text, a window with kept text comes back as
+  an ordinary window instead, so that its text is not lost. A window
   that was a session the last time attaches to that session again while it still runs, and only
   to that very session: if another session has taken its name since (after the background
   session service was restarted, for example), the window comes back as a new session and the
@@ -398,6 +401,13 @@ session:
   or when a program controls it. When something runs, or when the service has not said yet
   whether something runs, `sessions.on_close` decides as for any session window. With
   `on_close = "ask"` and `tabs.confirm_close = "always"` the question still comes.
+- **Saving a layout.** A layout file saved from such a window holds what one saved from an
+  ordinary window holds: with `--with-commands`, the program a layout started in a pane, and a
+  comment with the program running in a pane's shell (see [layout files](layouts.md)).
+- **Its audit log.** "Record This Pane" works, and the status item counts the panes the
+  background session service records for the window, also those switched on from another
+  window. The record list and an export hold the service's records with the window's own (see
+  [the audit log](audit-log.md#your-sessions-and-other-computers)).
 - **Moving a tab out.** "Move Tab to New Window" in any session window makes the tab a session of
   its own, with its programs still running, and opens a window on it. The new session is named
   as a new window's is (`session-2`, the first free number). A tab cannot move from one
