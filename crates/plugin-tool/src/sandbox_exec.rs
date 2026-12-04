@@ -145,6 +145,7 @@ pub fn parse(args: &[String]) -> Result<Args, String> {
 
 /// The ELF interpreter (`PT_INTERP`) of a 64-bit little-endian
 /// executable, `None` for a static one. Bounded reads; never panics.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub fn elf_interpreter(bytes: &[u8]) -> Result<Option<std::path::PathBuf>, String> {
     let field = |o: usize, n: usize| bytes.get(o..o.checked_add(n)?);
     let u16_at =
@@ -226,6 +227,7 @@ pub fn main(args: &[String]) -> ExitCode {
 /// zone files, and the null and random devices. Paths as the system
 /// resolves them (`/etc` and `/var` are links into `/private`). The
 /// counterpart of Linux's `/usr/lib`, `/lib` and `ld.so.cache`.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub const MACOS_SYSTEM_READ: &[&str] = &[
     "/usr/lib",
     "/System/Library",
@@ -241,6 +243,7 @@ pub const MACOS_SYSTEM_READ: &[&str] = &[
 
 /// Where the loader may map code from: the system libraries (and their
 /// shared cache). The plugin's own folders are added per launch.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub const MACOS_SYSTEM_CODE: &[&str] = &[
     "/usr/lib",
     "/System/Library",
@@ -252,6 +255,7 @@ pub const MACOS_SYSTEM_CODE: &[&str] = &[
 /// UTF-8 paths without quotes, backslashes or control characters are
 /// accepted (nothing needs escaping, so nothing can break out of the
 /// string); anything else is refused, never escaped.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub fn profile_string(p: &std::path::Path) -> Result<String, String> {
     let s = p
         .to_str()
@@ -268,6 +272,18 @@ pub fn profile_string(p: &std::path::Path) -> Result<String, String> {
     Ok(format!("\"{s}\""))
 }
 
+/// ` (subpath "…")` for each path, as one string.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn subpaths(paths: &[std::path::PathBuf]) -> Result<String, String> {
+    let mut out = String::new();
+    for p in paths {
+        out.push_str(" (subpath ");
+        out.push_str(&profile_string(p)?);
+        out.push(')');
+    }
+    Ok(out)
+}
+
 /// The macOS sandbox profile of one plugin: everything denied, then read
 /// and code in its program's folders (`exec`, where it may also execute
 /// programs), read in `read`, read and write in `write` (never executable),
@@ -281,26 +297,20 @@ pub fn profile_string(p: &std::path::Path) -> Result<String, String> {
 ///
 /// The folders must be canonical: the system matches the paths it
 /// resolved, so a folder named through a link would match nothing.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub fn seatbelt_profile(
     exec: &[std::path::PathBuf],
     read: &[std::path::PathBuf],
     write: &[std::path::PathBuf],
 ) -> Result<String, String> {
-    let list = |paths: &mut dyn Iterator<Item = Result<String, String>>| -> Result<String, String> {
-        let mut out = String::new();
-        for p in paths {
-            out.push_str(" (subpath ");
-            out.push_str(&p?);
-            out.push(')');
-        }
-        Ok(out)
+    let fixed = |l: &[&str]| -> Vec<std::path::PathBuf> {
+        l.iter().map(std::path::PathBuf::from).collect()
     };
-    let fixed = |l: &[&str]| l.iter().map(|p| profile_string(std::path::Path::new(p)));
-    let system_read = list(&mut fixed(MACOS_SYSTEM_READ))?;
-    let system_code = list(&mut fixed(MACOS_SYSTEM_CODE))?;
-    let exec_dirs = list(&mut exec.iter().map(|p| profile_string(p)))?;
-    let read_dirs = list(&mut read.iter().map(|p| profile_string(p)))?;
-    let write_dirs = list(&mut write.iter().map(|p| profile_string(p)))?;
+    let system_read = subpaths(&fixed(MACOS_SYSTEM_READ))?;
+    let system_code = subpaths(&fixed(MACOS_SYSTEM_CODE))?;
+    let exec_dirs = subpaths(exec)?;
+    let read_dirs = subpaths(read)?;
+    let write_dirs = subpaths(write)?;
     // Reading the root folder itself (not below it): every program's start
     // reads it, and one that may not ends at once (`SIGABRT`; seen on
     // macOS 15.8 in the project's macOS workflow). It shows only the names
