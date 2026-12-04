@@ -19,6 +19,12 @@ crabitty-core = { version = "0.0.0", path = "../../crates/core", features = ["ke
 crabitty-config = { version = "0.0.0", path = "../../crates/config" }
 crabitty-ipc = { version = "0.0.0", path = "../../crates/ipc" }
 crabitty-text = { version = "0.0.0", path = "../../crates/text" }
+# Plugin panels, dialogs and the Plugins window: the shared model and the capability and grant types it shows,
+# as the GTK and Windows shells use them. Workspace crates without a
+# WebAssembly runtime.
+crabitty-plugin-api = { version = "0.0.0", path = "../../crates/plugin-api" }
+crabitty-plugin-package = { version = "0.0.0", path = "../../crates/plugin-package" }
+crabitty-plugin-ui = { version = "0.0.0", path = "../../crates/plugin-ui" }
 
 # AppKit through the Objective-C runtime. objc2 0.6.5 and objc2-foundation
 # 0.3.2 (both MIT) are already in the lock file through wgpu's Metal backend.
@@ -30,6 +36,10 @@ raw-window-handle.workspace = true
 # The main queue for wakes and timers (Grand Central Dispatch); already in
 # the lock file through objc2-core-foundation. Zlib OR Apache-2.0 OR MIT.
 dispatch2 = { version = "0.3.1", default-features = false, features = ["std"] }
+# Objective-C blocks for Notification Centre's completion handlers and
+# delegate (src/mac/notify.rs); already in the lock file through
+# objc2-foundation. MIT.
+block2 = "0.6.2"
 objc2 = "0.6.5"
 objc2-foundation = { version = "0.3.2", default-features = false, features = [
   "std",
@@ -57,6 +67,9 @@ objc2-foundation = { version = "0.3.2", default-features = false, features = [
 wgpu.workspace = true
 crabitty-gui = { version = "0.0.0", path = "../../crates/gui" }
 serde_json.workspace = true
+# The pages test runs the window app's plugin host as the executable
+# installs it (test-only; the executable links it already).
+crabitty-plugin-host = { version = "0.0.0", path = "../../crates/plugin-host" }
 
 # AppKit must run on the process's main thread, which the test harness does
 # not give a test: the end-to-end test has a `main` of its own.
@@ -67,6 +80,12 @@ harness = false
 # The settings, appearance and window parts end to end (also its own `main`).
 [[test]]
 name = "windows"
+harness = false
+
+# The pages, plugin windows, dialogs and notices end to end (macOS); a
+# `main` of its own for the same reason.
+[[test]]
+name = "pages"
 harness = false
 
 [lints]

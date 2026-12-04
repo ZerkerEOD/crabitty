@@ -616,6 +616,11 @@ define_class!(
             let tag: isize = unsafe { msg_send![sender, tag] };
             window::context_item(tag);
         }
+
+        #[unsafe(method(showPlugins:))]
+        fn show_plugins(&self, _sender: Option<&AnyObject>) {
+            super::plugins_page::open();
+        }
     }
 
     unsafe impl NSObjectProtocol for AppDelegate {}
