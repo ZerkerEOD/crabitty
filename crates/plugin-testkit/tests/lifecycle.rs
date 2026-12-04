@@ -497,7 +497,11 @@ fn uri_links_reach_on_uri_and_an_error_is_a_banner() {
     kit.wait_for("the link", |k| {
         k.log().iter().any(|l| l.contains("URI plugtest://h/x"))
     });
-    assert_eq!(kit.state(), Some(PluginState::Active));
+    // The plugin logs the link from inside its activation: the host calls
+    // it active a moment after that line.
+    kit.wait_for("the plugin is active", |k| {
+        k.state() == Some(PluginState::Active)
+    });
     kit.take_requests();
     kit.core_event(crabitty_core::plugins::CoreEvent::UriOpened(
         "plugtest://fail".into(),
