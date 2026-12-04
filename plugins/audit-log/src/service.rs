@@ -3043,12 +3043,11 @@ impl Service {
                 );
             }
         }
+        let mut status_changed = false;
         if let Some(rec) = &mut self.rec {
             let failed = rec.output_status().failed;
             let out = rec.on_capture(&keep);
-            if out.status_changed || rec.output_status().failed != failed {
-                self.status(host);
-            }
+            status_changed = out.status_changed || rec.output_status().failed != failed;
             if out.held {
                 // The held record is written when the pane's next command
                 // starts, or at this timer.
@@ -3060,6 +3059,9 @@ impl Service {
                 }
             }
             grew.extend(rec.take_released());
+        }
+        if status_changed {
+            self.status(host);
         }
         self.history_grew(host, &grew);
     }
