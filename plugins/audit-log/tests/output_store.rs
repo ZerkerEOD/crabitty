@@ -179,6 +179,39 @@ fn contains(hay: &[u8], needle: &[u8]) -> bool {
 }
 
 #[test]
+fn a_resize_does_not_cut_a_secret_in_two() {
+    // The line held goes on across the resize and is stored after it.
+    let rig = Rig::new();
+    let mut r = rig.recorder(Settings::default(), None);
+    r.on_capture(&[
+        begin(1, 1, "deploy"),
+        data(1, 3, b"export GITHUB_TOKEN=Pl0kMi9j"),
+        CaptureEvent::Resize(PaneResize {
+            capture: 1,
+            pane: 1,
+            cols: 100,
+            rows: 30,
+        }),
+        data(1, 5, b"Nu8hBy7g\n"),
+        end(1, 40),
+    ]);
+    let c = last_command(&rig);
+    assert_eq!(c.list("out_redacted"), ["env-assignment:1"]);
+    let f = FrameRef::of(&c).unwrap();
+    let ev = frames::read_frame(&rig.files, &f, None).unwrap();
+    assert_eq!(
+        String::from_utf8(data_of(&ev)).unwrap(),
+        "export GITHUB_TOKEN=[REDACTED:env-assignment]\n"
+    );
+    let everything: Vec<u8> = rig
+        .out_files()
+        .iter()
+        .flat_map(|n| rig.files.read(n).unwrap())
+        .collect();
+    assert!(!contains(&everything, b"Pl0k") && !contains(&everything, b"Nu8h"));
+}
+
+#[test]
 fn frames_roundtrip() {
     for k in [None, Some(key())] {
         let rig = Rig::new();
