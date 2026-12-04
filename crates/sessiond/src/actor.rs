@@ -789,9 +789,10 @@ impl Actor {
                 tabs,
                 panes,
                 parked,
+                free_name,
                 reply,
             } => {
-                let _ = reply.send(self.adopt_reserve(&name, tabs, panes, parked));
+                let _ = reply.send(self.adopt_reserve(&name, tabs, panes, parked, free_name));
             }
             ActorMsg::AdoptRelease(sid) => {
                 if self

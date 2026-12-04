@@ -126,6 +126,8 @@ pub(super) struct Plan {
     pub(super) after_exit: Option<Query>,
     /// The transfer waits at its first step while this is set.
     pub(super) wait: bool,
+    /// The daemon picks a free name itself and holds this one.
+    pub(super) held_name: Option<String>,
 }
 
 impl Default for Plan {
@@ -133,6 +135,7 @@ impl Default for Plan {
         Self {
             connect: None,
             names_taken: 0,
+            held_name: None,
             limits: false,
             session_fails: false,
             pane_fails: None,
@@ -239,6 +242,8 @@ impl HandoverChannel for Line {
             pane_ids: (0..u64::from(r.panes + r.parked))
                 .map(|i| 200 + i)
                 .collect(),
+            // A daemon that picks names gives the one it held.
+            name: plan.held_name.clone().filter(|_| r.free_name),
         };
         d.seen.lock().unwrap().reserved = Some(ids.clone());
         Ok(ids)
@@ -863,6 +868,31 @@ fn running_the_command_again_stops_a_transfer_that_is_not_final() {
     });
 }
 
+#[test]
+fn the_daemon_picks_a_free_name_and_the_window_takes_it() {
+    let mut r = Rig::new(
+        Plan {
+            held_name: Some("work-12".into()),
+            ..Plan::default()
+        },
+        &[ECHO],
+    );
+    assert!(r.w.set_window_name("work-7"));
+    r.run("session_promote").expect("starts");
+    r.until("the session", |r| r.w.is_session());
+    // One question, which lets the daemon pick: no loop on this side.
+    let asked: Vec<(String, bool)> = r.daemon.seen(|s| {
+        s.reserves
+            .iter()
+            .map(|r| (r.name.clone(), r.free_name))
+            .collect()
+    });
+    assert_eq!(asked, [("work-7".to_owned(), true)]);
+    assert_eq!(r.w.window_name(), "work-12");
+}
+
+/// A daemon that cannot pick a name refuses a taken one: the window asks
+/// for the next counter itself, as before.
 #[test]
 fn a_taken_name_moves_on_to_the_next_counter() {
     let mut r = Rig::new(

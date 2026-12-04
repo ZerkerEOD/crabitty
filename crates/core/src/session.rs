@@ -539,6 +539,14 @@ pub struct LayoutSession {
     /// A taken name becomes the next free one (`name-2`, …) instead of a
     /// refusal.
     pub free_name: bool,
+    /// What each pane shows above its first prompt, `preludes[i]` for
+    /// `layout.panes[i]` (empty, or shorter than the panes: nothing): a
+    /// restored window's kept text and its lines about a program that is
+    /// not started again or a folder that is gone, as text and colours.
+    pub preludes: Vec<Vec<u8>>,
+    /// A prelude holds kept text, which must not be lost: a service that
+    /// cannot show it is not asked, and the window stays an ordinary one.
+    pub kept_text: bool,
 }
 
 /// One tab of one pane at `cols` × `rows`, as a layout document for a new
@@ -1070,6 +1078,10 @@ pub mod handover {
         pub panes: u32,
         /// Parked panes.
         pub parked: u32,
+        /// A taken name is replaced by the daemon with the first free one
+        /// after it (`name-2`, …), as a new window's session is named;
+        /// without it the daemon refuses a taken name.
+        pub free_name: bool,
     }
 
     /// The ids the daemon reserved: `tabs` tab ids and `panes + parked`
@@ -1082,6 +1094,9 @@ pub mod handover {
         pub tab_ids: Vec<u64>,
         /// One per pane, parked panes included.
         pub pane_ids: Vec<u64>,
+        /// The name the daemon held when it chose one (`free_name`);
+        /// `None`: the name asked for.
+        pub name: Option<String>,
     }
 
     /// What a pane was started with, for the daemon's records.

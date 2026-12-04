@@ -1294,13 +1294,16 @@ impl Actor {
     /// against running and saved sessions and the limits against what
     /// runs, then holds the name and fresh ids from the daemon's counters.
     /// While held they count as taken everywhere a name or a limit is
-    /// checked.
+    /// checked. With `free_name` a taken name is replaced here by the
+    /// first free one after it, as a new window's session is named, so
+    /// that two windows handed over at once never ask for the same name.
     pub(super) fn adopt_reserve(
         &mut self,
         name: &str,
         tabs: u32,
         panes: u32,
         parked: u32,
+        free_name: bool,
     ) -> Result<crate::msg::AdoptHold, crate::msg::AdoptRefusal> {
         use crate::msg::AdoptRefusal as No;
         if self.stop.is_some() || self.h.stopping() {
@@ -1310,6 +1313,15 @@ impl Actor {
             return Err(No::Busy("another window is being handed over".into()));
         }
         crate::sessions::validate_name(name).map_err(No::Other)?;
+        let chosen;
+        let name = if free_name {
+            chosen = self
+                .choose_name(Some(name.to_owned()), true)
+                .map_err(|(_, m)| No::NameTaken(m))?;
+            chosen.as_str()
+        } else {
+            name
+        };
         if self.name_in_use(name) || self.dormant.values().any(|d| d.saved.doc.name == name) {
             return Err(No::NameTaken(format!("a session named {name:?} exists")));
         }
@@ -1336,6 +1348,7 @@ impl Actor {
         };
         let hold = crate::msg::AdoptHold {
             session,
+            name: name.to_owned(),
             tabs: (0..tabs).map(|_| CoreTab::next().0).collect(),
             panes: (0..total).map(|_| wire_pane(CorePane::next())).collect(),
         };
