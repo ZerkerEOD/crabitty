@@ -217,10 +217,9 @@ come from `/proc` on Linux and from the system's process information on macOS; t
 them on both. On Windows they come from the system too. Windows has no foreground process group,
 so there `program` names the newest process started under the pane's program, console hosts
 (`conhost.exe`) left out, and the pane's program itself when nothing else runs; `running` is
-`true` while there is such a process, which includes one started in the background
-(`start /b`). `cwd` is the folder the pane's program is in, except for PowerShell, whose `cd`
-does not move its process's folder: there `cwd` is the folder its shell integration last
-reported, and the folder it started in before that.
+`true` while there is such a process. `cwd` is the folder the pane's program is in, except for
+PowerShell, whose `cd` does not move its process's folder: there `cwd` is the folder its shell
+integration last reported, and the folder it started in before that.
 
 ### `capture --json`
 
@@ -437,8 +436,7 @@ comes when the processes are gone or the grace is over; the command waits for it
 30 seconds, and at least 60 seconds, then exits with status 8. On Windows closing a pane closes
 its console, which ends the programs attached to it; the pane's program and every process it
 starts run in a job object of the pane, and with `--grace` the service ends every process still
-in that job when the grace is over. A process started outside the pane, or one that left the job
-on purpose, is never touched.
+in that job when the grace is over. A process started outside the pane is never touched.
 
 ## Logging out and restarting
 

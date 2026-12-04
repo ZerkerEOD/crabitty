@@ -410,7 +410,7 @@ never touched. The command answers when the processes are gone or when the grace
 waits for the answer the grace plus 30 seconds at most (exit 8 after that). `--grace` works on
 Linux, macOS and Windows. On Windows the close closes the pane's console, and what the grace ends
 is every process still in the pane's job object, which holds the pane's program and everything it
-starts unless a process left it on purpose.
+starts; a process started outside the pane is never touched.
 
 **`new -d`** with `--json` prints the session's id and name and its first tab's and pane's ids.
 `--size COLSxROWS` gives the session that size and keeps it, as `resize-policy -t NAME
