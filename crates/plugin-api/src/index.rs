@@ -25,8 +25,9 @@ use crate::trust::TrustLevel;
 pub const INDEX_MAGIC: [u8; 8] = *b"HTPLGIDX";
 /// Layout version; bumped whenever [`ManifestIndex`] or [`Manifest`]
 /// changes shape (4: the manifest's `[[views]]` and `part_of`; 5: a
-/// choice setting's labels and a served channel's `peers`).
-pub const INDEX_VERSION: u32 = 5;
+/// choice setting's labels and a served channel's `peers`; 6: a service's
+/// macOS executable).
+pub const INDEX_VERSION: u32 = 6;
 /// Largest index file read (64 plugins at the manifest maximum plus
 /// dynamic entries fit comfortably).
 pub const MAX_INDEX_BYTES: u64 = 16 << 20;
@@ -254,11 +255,12 @@ mod tests {
         );
     }
 
-    /// An index written before a choice setting gained labels and a served
-    /// channel its `peers` (version 4) is stale: ignored and rebuilt, never decoded with the new shape.
+    /// An index written before a service could name its macOS executable
+    /// (version 5) is stale: ignored and rebuilt, never decoded with the new
+    /// shape.
     #[test]
-    fn index_version_5_rejects_4() {
-        assert_eq!(INDEX_VERSION, 5);
+    fn index_version_6_rejects_5() {
+        assert_eq!(INDEX_VERSION, 6);
         let manifest = Manifest::parse(crate::manifest::tests::HELLO.as_bytes()).unwrap();
         let idx = ManifestIndex {
             api_version: crate::API_VERSION.into(),
@@ -274,8 +276,8 @@ mod tests {
             }],
         };
         let mut bytes = idx.encode().unwrap();
-        assert_eq!(bytes[8..12], 5u32.to_le_bytes());
-        bytes[8..12].copy_from_slice(&4u32.to_le_bytes());
+        assert_eq!(bytes[8..12], 6u32.to_le_bytes());
+        bytes[8..12].copy_from_slice(&5u32.to_le_bytes());
         assert!(matches!(
             ManifestIndex::decode(&bytes),
             Err(IndexError::Stale("another version"))

@@ -207,7 +207,6 @@ pub struct Entry {
     /// Service tier, Windows: the executable, relative.
     pub windows: Option<String>,
     /// Service tier, macOS (Apple silicon): the executable, relative.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub macos: Option<String>,
 }
 
