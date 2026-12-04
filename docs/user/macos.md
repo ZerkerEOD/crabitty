@@ -154,8 +154,10 @@ program that drives sessions finds it with `ls --json --panes`, reads it with
 - Notifications go to Notification Centre. The first one makes macOS ask
   whether the app may show notifications; you can change the answer in
   System Settings, Notifications. This has only run on the build
-  machines, and macOS may treat an app that is not signed differently; when
-  the app is not started from its bundle, the Dock icon bounces instead.
+  machines, where macOS refused notifications from the app, which is not
+  signed, and nothing was shown; whether a signed app is allowed them has
+  not been tried. When the app is not started from its bundle, the Dock
+  icon bounces instead.
 - Errors that the app would otherwise only write to its standard error,
   which nobody sees when it is started from the Finder, show as the
   window's notice; when the app cannot open its first window it says why
@@ -168,5 +170,10 @@ Compared with the Linux app, the macOS window app does not have yet:
 - plugins that open, move or arrange windows (a plugin asking for that is
   told the app cannot do it yet);
 - turning an ordinary window into a session (`promote`);
+- replacing the running background session service with a newly installed
+  one while its sessions keep running (`sessiond --upgrade`): on macOS the
+  service is replaced when it next starts;
+- root reaching the sessions of other accounts (`ls --users`), and a
+  service of root's own;
 - a login item that starts the background session service when you log in;
 - a signed and notarised app.
