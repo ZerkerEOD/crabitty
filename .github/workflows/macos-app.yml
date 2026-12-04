@@ -68,6 +68,15 @@ jobs:
         if: ${{ !cancelled() }}
         timeout-minutes: 20
         run: cargo test --no-fail-fast -p crabitty-shell-macos --lib --examples
+      # The settings rows and the theme chooser's model the macOS shell shares
+      # with the other shells, the configuration (Option as Meta), and the
+      # window record and kept text it builds on.
+      - name: tests of the shared settings, theme and window record logic
+        if: ${{ !cancelled() }}
+        timeout-minutes: 30
+        run: |
+          cargo test --no-fail-fast -p crabitty-core --lib -- settings:: theme_choice:: window_restore:: window_registry::
+          cargo test --no-fail-fast -p crabitty-config
       # Each check prints `ok` or `FAILED`; the child runs' reports follow
       # them in the log.
       - name: end-to-end test of the window app
