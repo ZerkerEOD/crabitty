@@ -114,6 +114,95 @@ async fn ls() -> String {
 
 /// Every number after `"key":` in `json`, in order (enough for the
 /// waits; the parent reads the JSON itself).
+/// A made-up secret the audit scenario prints (never a real one).
+const SECRET: &str = "Zq7mWx3kPv9Lt";
+
+/// The output of a recording's events joined, with escape sequences and
+/// control strings taken out: the text a person reads.
+fn recording_screen_text(cast: &str) -> String {
+    let mut raw = Vec::new();
+    for l in cast.lines().filter(|l| l.starts_with('[')) {
+        // `[time, "o", "data"]`, as the audit log writes it.
+        if let Some(i) = l.find(", \"o\", \"") {
+            raw.extend_from_slice(json_string(&l[i + 8..]).as_bytes());
+        }
+    }
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < raw.len() {
+        if raw[i] != 0x1b {
+            if raw[i] >= 0x20 || raw[i] == b'\n' {
+                out.push(raw[i]);
+            }
+            i += 1;
+            continue;
+        }
+        i += 1;
+        match raw.get(i) {
+            Some(b'[') => {
+                i += 1;
+                while i < raw.len() && !(0x40..=0x7e).contains(&raw[i]) {
+                    i += 1;
+                }
+                i += 1;
+            }
+            Some(b']' | b'P' | b'X' | b'^' | b'_') => {
+                while i < raw.len()
+                    && raw[i] != 0x07
+                    && !(raw[i] == 0x1b && raw.get(i + 1) == Some(&b'\\'))
+                {
+                    i += 1;
+                }
+                i += if raw.get(i) == Some(&0x07) { 1 } else { 2 };
+            }
+            _ => i += 1,
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// The JSON string literal at the start of `s` (after its opening
+/// quote), decoded.
+fn json_string(s: &str) -> String {
+    let mut out = String::new();
+    let mut it = s.chars();
+    let mut pending: Option<u32> = None;
+    while let Some(c) = it.next() {
+        match c {
+            '"' => break,
+            '\\' => {
+                let e = it.next().unwrap_or('\\');
+                let ch = match e {
+                    'n' => '\n',
+                    'r' => '\r',
+                    't' => '\t',
+                    'b' => '\u{8}',
+                    'f' => '\u{c}',
+                    'u' => {
+                        let hex: String = it.by_ref().take(4).collect();
+                        let v = u32::from_str_radix(&hex, 16).unwrap_or(0xfffd);
+                        if (0xd800..0xdc00).contains(&v) {
+                            pending = Some(v);
+                            continue;
+                        }
+                        let v = match pending.take() {
+                            Some(h) if (0xdc00..0xe000).contains(&v) => {
+                                0x10000 + ((h - 0xd800) << 10) + (v - 0xdc00)
+                            }
+                            _ => v,
+                        };
+                        char::from_u32(v).unwrap_or('\u{fffd}')
+                    }
+                    other => other,
+                };
+                out.push(ch);
+            }
+            c => out.push(c),
+        }
+    }
+    out
+}
+
 fn numbers(json: &str, key: &str) -> Vec<u64> {
     let marker = format!("\"{key}\":");
     json.match_indices(&marker)
@@ -688,7 +777,7 @@ impl Run {
         type_text(a, "read -rs -p 'pass: ' typed; echo");
         let _ = wait(patient(10), || grid(a).iter().any(|r| r.contains("pass:"))).await;
         type_text(a, &typed);
-        type_text(a, &format!("echo {out} PASSWORD=hunter2"));
+        type_text(a, &format!("echo {out} PASSWORD={SECRET}"));
         let _ = wait(patient(10), || {
             grid(a).iter().filter(|r| r.contains(&out)).count() >= 2
         })
@@ -717,29 +806,27 @@ impl Run {
             .filter_map(|l| l.split(", \"").nth(1))
             .filter_map(|r| r.split('"').next().map(str::to_owned))
             .collect();
-        // The secret in the line the program printed (one write: redacted
-        // as a whole), and in the echo of the command line as it was typed
-        // (one write per key: pieces held at most half a second each, so a
-        // slow echo can cut the secret in two and neither piece matches).
-        let leaks: Vec<&str> = all
-            .lines()
-            .filter(|l| l.starts_with('[') && l.contains("hunter2"))
-            .collect();
-        let printed = leaks
-            .iter()
-            .any(|l| l.contains(&format!("{out} PASSWORD=")) && !l.contains("echo "));
+        // The secret, judged in every line of the recording and in its
+        // output as a person reads it (every output event joined, escape
+        // sequences taken out): neither the line the program printed nor
+        // the echo of the command line as it was typed (one write per key,
+        // between the shell's own escape sequences) may hold any part of
+        // it four characters or longer.
+        let lines = all.lines().filter(|l| l.contains(SECRET)).count();
+        let screen = recording_screen_text(&all);
+        let chars: Vec<char> = SECRET.chars().collect();
+        let pieces = chars
+            .windows(4)
+            .filter(|w| screen.contains(&w.iter().collect::<String>()))
+            .count();
         self.say(
-            "audit_recording_echo",
-            format!(
-                "{} {:?}",
-                leaks.len(),
-                leaks.iter().take(4).collect::<Vec<_>>()
-            ),
+            "audit_recording_secret",
+            format!("lines={lines} pieces={pieces}"),
         );
         self.say(
             "audit_recording",
             format!(
-                "files={} output={} typed={} shown={shown} redacted={} printed_secret={printed} output_only={} window_files={} codes={}",
+                "files={} output={} typed={} shown={shown} redacted={} output_only={} window_files={} codes={}",
                 casts.len(),
                 all.contains(&out),
                 all.contains(&typed),
