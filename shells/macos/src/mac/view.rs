@@ -434,6 +434,14 @@ impl TerminalView {
         let iv = self.ivars();
         let raw: RawKey = sys::raw_key(event);
         let composing = self.composing();
+        // An Option key that is Meta: the key without Option, with Alt,
+        // and never through the text system.
+        if !composing && super::meta::is_meta(iv.key, raw.flags) {
+            if let Some(k) = keys::meta_key_input(&raw, false) {
+                window::input(iv.key, InputEvent::Key(k));
+            }
+            return;
+        }
         if !keys::goes_to_text_system(&raw, composing) {
             if let Some(k) = keys::key_input(&raw, false, "") {
                 window::input(iv.key, InputEvent::Key(k));
@@ -534,6 +542,21 @@ define_class!(
         #[unsafe(method(windowDidChangeOcclusionState:))]
         fn window_did_change_occlusion(&self, _notification: &AnyObject) {
             window::redraw(self.ivars().key);
+        }
+
+        #[unsafe(method(windowDidMove:))]
+        fn window_did_move(&self, _notification: &AnyObject) {
+            super::place::report(self.ivars().key);
+        }
+
+        #[unsafe(method(windowDidResize:))]
+        fn window_did_resize(&self, _notification: &AnyObject) {
+            super::place::report(self.ivars().key);
+        }
+
+        #[unsafe(method(windowDidChangeScreen:))]
+        fn window_did_change_screen(&self, _notification: &AnyObject) {
+            super::place::report(self.ivars().key);
         }
 
         #[unsafe(method(windowDidEnterFullScreen:))]
