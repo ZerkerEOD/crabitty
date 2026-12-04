@@ -90,6 +90,26 @@ API 1.3 for service-tier plugins: `service-ext2` plus everything
 - Imports (the host provides): [`types`](types.md), [`net-connect`](net-connect.md), [`fs`](fs.md), [`process`](process.md), [`log`](log.md), [`terminal`](terminal.md), [`profiles`](profiles.md), [`events`](events.md), [`ui`](ui.md), [`palette`](palette.md), [`storage`](storage.md), [`files`](files.md), [`secrets`](secrets.md), [`net`](net.md), [`clipboard`](clipboard.md), [`timers`](timers.md), [`settings`](settings.md), [`events2`](events2.md), [`hooks`](hooks.md), [`channels`](channels.md), [`sessions`](sessions.md), [`terminal2`](terminal2.md), [`windows`](windows.md), [`sessions2`](sessions2.md), [`views`](views.md), [`capture`](capture.md), [`channels3`](channels3.md)
 - Exports (the plugin provides): [`guest`](guest.md), [`links`](links.md), [`events2-guest`](events2-guest.md), [`hooks-guest`](hooks-guest.md), [`channels-guest`](channels-guest.md), [`notify-channel`](notify-channel.md), [`terminal2-guest`](terminal2-guest.md), [`windows-guest`](windows-guest.md), [`views-guest`](views-guest.md), [`capture-guest`](capture-guest.md)
 
+## World `plugin-ext4`
+
+API 1.4: `plugin-ext3` plus where a pane runs (`sessions3`). The new
+import is gated by a capability; there is no new export, so a component
+built for this world still links on a host that serves an older world
+when it does not call `sessions3`, and one built for an older world
+links here. The SDKs build for this world; the older worlds stay
+exactly as they were.
+
+- Imports (the host provides): [`types`](types.md), [`sessions3`](sessions3.md), [`views`](views.md), [`capture`](capture.md), [`channels3`](channels3.md), [`windows`](windows.md), [`sessions2`](sessions2.md), [`events2`](events2.md), [`hooks`](hooks.md), [`channels`](channels.md), [`terminal`](terminal.md), [`sessions`](sessions.md), [`terminal2`](terminal2.md), [`log`](log.md), [`profiles`](profiles.md), [`events`](events.md), [`ui`](ui.md), [`palette`](palette.md), [`storage`](storage.md), [`files`](files.md), [`secrets`](secrets.md), [`net`](net.md), [`clipboard`](clipboard.md), [`timers`](timers.md), [`settings`](settings.md)
+- Exports (the plugin provides): [`views-guest`](views-guest.md), [`capture-guest`](capture-guest.md), [`windows-guest`](windows-guest.md), [`events2-guest`](events2-guest.md), [`hooks-guest`](hooks-guest.md), [`channels-guest`](channels-guest.md), [`notify-channel`](notify-channel.md), [`terminal2-guest`](terminal2-guest.md), [`guest`](guest.md), [`links`](links.md)
+
+## World `service-ext4`
+
+API 1.4 for service-tier plugins: `service-ext3` plus everything
+`plugin-ext4` adds.
+
+- Imports (the host provides): [`types`](types.md), [`net-connect`](net-connect.md), [`fs`](fs.md), [`process`](process.md), [`log`](log.md), [`terminal`](terminal.md), [`profiles`](profiles.md), [`events`](events.md), [`ui`](ui.md), [`palette`](palette.md), [`storage`](storage.md), [`files`](files.md), [`secrets`](secrets.md), [`net`](net.md), [`clipboard`](clipboard.md), [`timers`](timers.md), [`settings`](settings.md), [`events2`](events2.md), [`hooks`](hooks.md), [`channels`](channels.md), [`sessions`](sessions.md), [`terminal2`](terminal2.md), [`windows`](windows.md), [`sessions2`](sessions2.md), [`views`](views.md), [`capture`](capture.md), [`channels3`](channels3.md), [`sessions3`](sessions3.md)
+- Exports (the plugin provides): [`guest`](guest.md), [`links`](links.md), [`events2-guest`](events2-guest.md), [`hooks-guest`](hooks-guest.md), [`channels-guest`](channels-guest.md), [`notify-channel`](notify-channel.md), [`terminal2-guest`](terminal2-guest.md), [`windows-guest`](windows-guest.md), [`views-guest`](views-guest.md), [`capture-guest`](capture-guest.md)
+
 ## Interfaces
 
 | Interface | Summary |
@@ -106,6 +126,7 @@ API 1.3 for service-tier plugins: `service-ext2` plus everything
 | [`hooks`](hooks.md) | Replies to hook calls (remote-sessions spec 16.3). |
 | [`hooks-guest`](hooks-guest.md) | Hook calls. |
 | [`channels`](channels.md) | Plugin channels (remote-sessions spec 6.12, ADR 0121): message pipes between a plugin in a session daemon and clients of that daemon (the GUI part of the same feature, later mobile apps). |
+| [`sessions3`](sessions3.md) | API 1.4: where a pane really runs. |
 | [`fs`](fs.md) | Brokered filesystem access for service-tier plugins (ADR 0114, spec 8.3). The host checks the path against the manifest's `fs.read:` / `fs.write:` globs and opens the file itself; the plugin receives an open descriptor (passed out of band over the RPC channel). |
 | [`process`](process.md) | Brokered process spawning for service-tier plugins (ADR 0114: the host spawns, never the plugin). |
 | [`net-connect`](net-connect.md) | Brokered TCP connections for service-tier plugins (API 1.1; ADR 0114's Phase 5 amendment; remote-sessions spec 14.2): the host resolves the name, checks the grant, connects and passes the connected socket to the plugin, which runs its own protocol (and TLS) over it. |
