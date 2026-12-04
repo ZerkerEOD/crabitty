@@ -57,6 +57,8 @@ pub(crate) const FEATURES: &[&str] = &[
     "capture.history",
     // `send --key NAME`: keys encoded for the pane's keyboard modes.
     "send.keys",
+    // `send --paste` of up to 1 MiB as one paste.
+    "send.paste_large",
     // `stream --json`: the screens of panes as they change.
     "stream",
 ];
@@ -124,6 +126,7 @@ mod tests {
         "capture.styled",
         "capture.history",
         "send.keys",
+        "send.paste_large",
         "stream",
     ];
 
