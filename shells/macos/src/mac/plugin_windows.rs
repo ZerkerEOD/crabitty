@@ -59,6 +59,9 @@ struct Job {
     resize: bool,
     /// The frame is set once the window has left zoom or full screen.
     later: bool,
+    /// The size was set once more after the window showed (a tab strip or
+    /// a bar that came after the first size takes rows away).
+    corrected: bool,
     started: Instant,
 }
 
@@ -152,6 +155,7 @@ fn serve(plugin: String, token: u64, call: WindowCall) {
                 opened: false,
                 resize: true,
                 later: false,
+                corrected: false,
                 started: Instant::now(),
             }),
             None => reply(&plugin, token, Err(WindowError::Gone)),
@@ -307,6 +311,7 @@ fn open(plugin: String, token: u64, new: NewWindow) {
         opened: true,
         resize: false,
         later: false,
+        corrected: false,
         started: Instant::now(),
     });
 }
@@ -381,8 +386,22 @@ fn look(plugin: String, token: u64) {
             }
         }
     }
-    let now = seen(&c);
+    let mut now = seen(&c);
     let waited = job.started.elapsed();
+    if let Some(grid) = job.want.size
+        && !job.later
+        && !job.corrected
+        && now.state == WindowShown::Normal
+        && now
+            .cells
+            .is_some_and(|n| n != (u32::from(grid.0), u32::from(grid.1)))
+    {
+        job.corrected = true;
+        let screens = controls::screens();
+        let screen = current_screen(&c, &screens).map(|i| frame_of(screens[i].visible));
+        resize(&c, grid, screen);
+        now = seen(&c);
+    }
     let due = waited >= rule::DEADLINE || (!job.later && rule::settled(&job.want, &now, waited));
     if !due {
         JOBS.with(|j| j.borrow_mut().push(job));
