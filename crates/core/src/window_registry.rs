@@ -477,11 +477,14 @@ pub fn place_name_ok(name: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b':' | b'+' | b'-'))
 }
 
-/// Whether `folder` may be a pane's folder in a record: absolute, at most
-/// 4096 bytes, with no control or format character.
+/// Whether `folder` may be a pane's folder in a record: absolute (on
+/// Windows also with a drive, `C:\Users\u`), at most 4096 bytes, with no
+/// control or format character.
 #[must_use]
 pub fn folder_ok(folder: &str) -> bool {
-    folder.starts_with('/') && text::is_clean(folder, MAX_FOLDER_BYTES)
+    let absolute =
+        folder.starts_with('/') || (cfg!(windows) && std::path::Path::new(folder).is_absolute());
+    absolute && text::is_clean(folder, MAX_FOLDER_BYTES)
 }
 
 const fn bad(why: &'static str) -> Refusal {

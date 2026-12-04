@@ -390,14 +390,15 @@ impl TerminalWindow {
             .filter_map(|id| {
                 let st = self.panes.get(&id)?;
                 // What the program reported is taken only for this machine
-                // and as an absolute path; the recorder checks its length
+                // and as an absolute path (on Windows its drive form,
+                // `/C:/Users/u`, as the folder `C:/Users/u`); the recorder checks its length
                 // and its characters, and whoever restores checks that it
                 // exists.
                 let reported = st
                     .cwd
                     .as_ref()
                     .and_then(|wd| {
-                        crate::integration::validated_cwd_with(wd, &ours, false, &|_| true)
+                        crate::integration::validated_cwd_with(wd, &ours, cfg!(windows), &|_| true)
                     })
                     .and_then(|p| p.into_os_string().into_string().ok());
                 Some(PaneSnapshot {
