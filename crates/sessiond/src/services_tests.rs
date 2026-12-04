@@ -653,6 +653,33 @@ fn a_trigger_matches_a_completed_line_of_a_daemon_pane() {
     assert!(!view.subscribe_output(crabitty_core::layout::PaneId(9_999_999), None));
 }
 
+/// `sessions3.pane-place` in the service: every pane is a session pane in
+/// the service's own ids, on this service; a pane it does not have is none.
+#[test]
+fn a_daemon_pane_is_placed_in_its_session_with_the_services_own_ids() {
+    use crabitty_core::plugins::{PaneAccess as _, PanePlace, ServiceLink, ServicePane};
+    let td = daemon("");
+    let c = td.connect();
+    let (sid, p) = session(&c, "placed");
+    let view = td.ports().panes_view.clone().unwrap();
+    let cp = crabitty_core::layout::PaneId(p.0);
+    eventually("the pane is published", || view.pane_place(cp).is_some());
+    assert_eq!(
+        view.pane_place(cp),
+        Some(PanePlace::Session(ServicePane {
+            session: sid.0,
+            pane: p.0,
+            link: ServiceLink::ThisService,
+            read_only: false,
+            tmux: false,
+        }))
+    );
+    assert_eq!(
+        view.pane_place(crabitty_core::layout::PaneId(9_999_999)),
+        None
+    );
+}
+
 #[test]
 fn a_plugin_records_a_daemon_panes_output_and_resizes() {
     use crabitty_core::plugins::PaneAccess as _;

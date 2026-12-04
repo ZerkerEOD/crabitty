@@ -573,6 +573,17 @@ impl TerminalWindow {
         if session.is_none() {
             self.end_session_channels();
         }
+        // Where its panes run in the service (`sessions3.pane-place`): the
+        // link's resolver, asked at each question.
+        let place =
+            session
+                .as_ref()
+                .and(self.session.as_ref())
+                .map(|s| crate::pane_access::WindowPlace {
+                    ids: s.link.service_place(),
+                    tmux: s.info.tmux,
+                });
+        self.process.plugin_panes().publish_place(self.id, place);
         self.plugin.session = session;
         self.publish_session();
     }

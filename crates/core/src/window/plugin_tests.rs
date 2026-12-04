@@ -844,6 +844,58 @@ mod session {
         assert!(f.w.plugin_capture_hooks());
     }
 
+    /// The ids a link would give: session 40, the window's pane as 41,
+    /// this computer's own service.
+    struct Ids(PaneId);
+
+    impl crate::plugins::ServicePlace for Ids {
+        fn place(&self, pane: PaneId) -> Option<(crate::plugins::ServiceLink, u64, u64)> {
+            (pane == self.0).then_some((crate::plugins::ServiceLink::ThisService, 40, 41))
+        }
+    }
+
+    /// `sessions3.pane-place` as the registry answers it: a session window's
+    /// pane is in the service's ids its link gives, with the window's role
+    /// and the session's tmux mark; without ids it is not known (never
+    /// guessed); detached, the pane runs here.
+    #[test]
+    fn a_session_panes_place_is_the_services_ids_with_the_role() {
+        use crate::plugins::{PanePlace, ServiceLink, ServicePane};
+        let mut f = Fixture::new(Role::ReadOnly);
+        let access = f.access();
+        assert_eq!(access.pane_place(f.pane), Some(PanePlace::Unknown));
+        access.publish_place(
+            f.w.id,
+            Some(crate::pane_access::WindowPlace {
+                ids: Some(Arc::new(Ids(f.pane))),
+                tmux: true,
+            }),
+        );
+        assert_eq!(
+            access.pane_place(f.pane),
+            Some(PanePlace::Session(ServicePane {
+                session: 40,
+                pane: 41,
+                link: ServiceLink::ThisService,
+                read_only: true,
+                tmux: true,
+            }))
+        );
+        // A link that cannot tell.
+        access.publish_place(
+            f.w.id,
+            Some(crate::pane_access::WindowPlace {
+                ids: None,
+                tmux: false,
+            }),
+        );
+        assert_eq!(access.pane_place(f.pane), Some(PanePlace::Unknown));
+        assert_eq!(access.pane_place(PaneId(9_999)), None);
+        f.w.set_plugin_session(None);
+        f.wake();
+        assert_eq!(access.pane_place(f.pane), Some(PanePlace::Here));
+    }
+
     #[test]
     fn the_session_falls_back_to_the_alias_and_follows_the_role() {
         let link = Link {

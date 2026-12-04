@@ -84,6 +84,9 @@ struct Inner {
     handles: HashMap<PaneId, (WindowId, PaneHandle)>,
     /// Session windows: what plugins see of their sessions.
     sessions: HashMap<WindowId, SessionEntry>,
+    /// Session windows: where their panes run in the service
+    /// (`sessions3.pane-place`).
+    places: HashMap<WindowId, WindowPlace>,
     /// Recordings plugins asked for, by pane (the sink before its size
     /// wrapper), so a recording follows the pane when its engine is
     /// replaced.
@@ -100,6 +103,15 @@ struct Inner {
 struct SessionEntry {
     snapshot: SessionSnapshot,
     read_only: bool,
+}
+
+/// Where a session window's panes run, as the window published it.
+#[derive(Clone)]
+pub(crate) struct WindowPlace {
+    /// The link's resolver of the service's ids; `None`: it cannot tell.
+    pub(crate) ids: Option<Arc<dyn crate::plugins::ServicePlace>>,
+    /// The session mirrors tmux.
+    pub(crate) tmux: bool,
 }
 
 /// Remote requests waiting for their windows, and channel routes.
@@ -235,6 +247,7 @@ impl PaneRegistry {
         let mut i = self.lock();
         i.windows.remove(&window);
         i.sessions.remove(&window);
+        i.places.remove(&window);
         i.shown.remove(&window);
         i.wakers.remove(&window);
         i.remote.inbox.remove(&window);
@@ -287,6 +300,20 @@ impl PaneRegistry {
                 i.sessions.insert(window, e.clone()) != Some(e)
             }
             None => i.sessions.remove(&window).is_some(),
+        }
+    }
+
+    /// A session window publishes where its panes run (`None`: it is no
+    /// session window, or no longer).
+    pub(crate) fn publish_place(&self, window: WindowId, place: Option<WindowPlace>) {
+        let mut i = self.lock();
+        match place {
+            Some(p) => {
+                i.places.insert(window, p);
+            }
+            None => {
+                i.places.remove(&window);
+            }
         }
     }
 
@@ -598,6 +625,34 @@ impl PaneAccess for PaneRegistry {
         // A session pane's program runs on the daemon's host: its source
         // reports no process id, and none is made up here.
         self.handle(pane).and_then(|h| h.pid)
+    }
+
+    /// A pane of an ordinary window runs here; a session window's pane
+    /// runs in the service its link reaches, in the ids the link knows (the
+    /// resolver is called after the registry's lock is let go).
+    fn pane_place(&self, pane: PaneId) -> Option<crate::plugins::PanePlace> {
+        use crate::plugins::{PanePlace, ServicePane};
+        let (read_only, place) = {
+            let i = self.lock();
+            let (w, _) = i.handles.get(&pane)?;
+            let Some(e) = i.sessions.get(w) else {
+                return Some(PanePlace::Here);
+            };
+            (e.read_only, i.places.get(w).cloned())
+        };
+        let Some(place) = place else {
+            return Some(PanePlace::Unknown);
+        };
+        let Some((link, session, wire)) = place.ids.as_ref().and_then(|ids| ids.place(pane)) else {
+            return Some(PanePlace::Unknown);
+        };
+        Some(PanePlace::Session(ServicePane {
+            session,
+            pane: wire,
+            link,
+            read_only,
+            tmux: place.tmux,
+        }))
     }
 
     fn writable(&self, pane: PaneId) -> bool {
