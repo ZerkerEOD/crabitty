@@ -1,0 +1,648 @@
+//! Every AppKit, Foundation and CoreGraphics call the shell makes that is
+//! not part of a class it defines (`view.rs`) goes through this module.
+//!
+//! The calls are Objective-C messages sent with objc2's `msg_send!`, which
+//! is `unsafe` because the compiler cannot check a message against the
+//! receiver's declaration. Each block below states the declaration it
+//! follows (the AppKit or Foundation header the method is in), and the
+//! argument and return types are the Rust types of the same size and
+//! meaning (`NSInteger` is `isize`, `NSUInteger` is `usize`, `BOOL` is
+//! `bool` through objc2's conversion, `CGFloat` is `f64` on Apple silicon,
+//! `id` is `AnyObject`). Every function here runs on the main thread: the
+//! callers hold a `MainThreadMarker` or are called by AppKit there.
+
+use std::ffi::c_void;
+
+use objc2::rc::{Allocated, Retained};
+use objc2::runtime::{AnyClass, AnyObject, Sel};
+use objc2::{MainThreadMarker, class, msg_send, sel};
+use objc2_foundation::{NSAttributedString, NSPoint, NSRect, NSSize, NSString};
+
+use crate::dialog::AlertSpec;
+
+// Linking AppKit makes its classes known to the runtime; `NSBeep` is its
+// one C function used here.
+#[link(name = "AppKit", kind = "framework")]
+unsafe extern "C" {
+    fn NSBeep();
+}
+
+/// `NSWindowStyleMask`: titled, closable, miniaturizable, resizable.
+pub(crate) const WINDOW_STYLE: usize = 1 | 2 | 4 | 8;
+/// `NSBackingStoreBuffered`.
+const BACKING_BUFFERED: usize = 2;
+/// `NSApplicationActivationPolicyRegular`.
+const POLICY_REGULAR: isize = 0;
+/// `NSWindowTabbingModeDisallowed`: the terminal has its own tabs.
+const TABBING_DISALLOWED: isize = 2;
+/// `NSWindowCollectionBehaviorFullScreenPrimary`.
+const FULL_SCREEN_PRIMARY: usize = 1 << 7;
+/// `NSEventTypeApplicationDefined`.
+const EVENT_APPLICATION_DEFINED: usize = 15;
+/// `NSWindowOcclusionStateVisible`.
+const OCCLUSION_VISIBLE: usize = 1 << 1;
+/// `NSWindowStyleMaskFullScreen`.
+const STYLE_FULL_SCREEN: usize = 1 << 14;
+/// `NSCriticalRequest` for `requestUserAttention:`.
+const ATTENTION_INFORMATIONAL: usize = 10;
+
+/// An `NSString` for `s`.
+pub(crate) fn ns_string(s: &str) -> Retained<NSString> {
+    NSString::from_str(s)
+}
+
+/// The text of an `NSString` or an `NSAttributedString` (what the text
+/// system hands to `insertText:` and `setMarkedText:`); empty for anything
+/// else.
+pub(crate) fn text_of(object: &AnyObject) -> String {
+    if let Some(s) = object.downcast_ref::<NSString>() {
+        return s.to_string();
+    }
+    if let Some(a) = object.downcast_ref::<NSAttributedString>() {
+        return a.string().to_string();
+    }
+    String::new()
+}
+
+/// The application object, with a regular activation policy (a Dock icon
+/// and a menu bar, also when started from a terminal without a bundle).
+pub(crate) fn application(_mtm: MainThreadMarker) -> Retained<AnyObject> {
+    // SAFETY: NSApplication.h: `+sharedApplication` returns the application
+    // (created on first use, on the main thread, which `_mtm` proves);
+    // `-setActivationPolicy:` takes NSApplicationActivationPolicy
+    // (NSInteger) and returns BOOL.
+    unsafe {
+        let app: Retained<AnyObject> = msg_send![class!(NSApplication), sharedApplication];
+        let _: bool = msg_send![&*app, setActivationPolicy: POLICY_REGULAR];
+        app
+    }
+}
+
+/// The application object (after [`application`]).
+pub(crate) fn app() -> Retained<AnyObject> {
+    // SAFETY: as in `application`; the application exists already.
+    unsafe { msg_send![class!(NSApplication), sharedApplication] }
+}
+
+/// Sets the application's delegate and main menu, finishes launching and
+/// brings it to the front.
+pub(crate) fn launch(app: &AnyObject, delegate: &AnyObject, menu: &AnyObject) {
+    // SAFETY: NSApplication.h: `delegate` is a weak `id<NSApplicationDelegate>`
+    // (the caller keeps the object alive for the process), `mainMenu` an
+    // NSMenu, `finishLaunching` takes nothing; `activateIgnoringOtherApps:`
+    // takes BOOL (deprecated in macOS 14, still present; `activate` is 14+
+    // and the app supports 13).
+    unsafe {
+        let _: () = msg_send![app, setDelegate: delegate];
+        let _: () = msg_send![app, setMainMenu: menu];
+        let _: () = msg_send![app, finishLaunching];
+        let _: () = msg_send![app, activateIgnoringOtherApps: true];
+    }
+}
+
+/// Runs the application's event loop until [`stop`].
+pub(crate) fn run(app: &AnyObject) {
+    // SAFETY: NSApplication.h: `-run` takes nothing and returns when
+    // `stop:` was called and an event arrived after it.
+    unsafe {
+        let _: () = msg_send![app, run];
+    }
+}
+
+/// Ends [`run`]: `stop:` and an event so that the loop notices.
+pub(crate) fn stop(app: &AnyObject) {
+    // SAFETY: NSApplication.h `-stop:` takes the sender (nil is allowed);
+    // NSEvent.h `+otherEventWithType:location:modifierFlags:timestamp:
+    // windowNumber:context:subtype:data1:data2:` takes NSEventType
+    // (NSUInteger), NSPoint, NSEventModifierFlags (NSUInteger),
+    // NSTimeInterval (double), NSInteger, an NSGraphicsContext (nil),
+    // short, NSInteger, NSInteger and returns an autoreleased event;
+    // `-postEvent:atStart:` takes the event and BOOL.
+    unsafe {
+        let _: () = msg_send![app, stop: Option::<&AnyObject>::None];
+        let event: Option<Retained<AnyObject>> = msg_send![
+            class!(NSEvent),
+            otherEventWithType: EVENT_APPLICATION_DEFINED,
+            location: NSPoint::new(0.0, 0.0),
+            modifierFlags: 0usize,
+            timestamp: 0.0f64,
+            windowNumber: 0isize,
+            context: Option::<&AnyObject>::None,
+            subtype: 0i16,
+            data1: 0isize,
+            data2: 0isize
+        ];
+        if let Some(e) = event {
+            let _: () = msg_send![app, postEvent: &*e, atStart: true];
+        }
+    }
+}
+
+/// Whether the system's appearance is dark (daily-driver spec 9.5).
+pub(crate) fn prefers_dark() -> bool {
+    // SAFETY: NSApplication.h `effectiveAppearance` (macOS 10.14) is an
+    // NSAppearance; NSAppearance.h `name` is an NSString.
+    unsafe {
+        let ap: Option<Retained<AnyObject>> = msg_send![&*app(), effectiveAppearance];
+        ap.is_some_and(|a| {
+            let n: Retained<NSString> = msg_send![&*a, name];
+            n.to_string().contains("Dark")
+        })
+    }
+}
+
+/// The backing scale of the main screen (1 when there is none).
+pub(crate) fn main_screen_scale() -> f64 {
+    // SAFETY: NSScreen.h `+mainScreen` returns an NSScreen or nil;
+    // `-backingScaleFactor` returns CGFloat.
+    unsafe {
+        let screen: Option<Retained<AnyObject>> = msg_send![class!(NSScreen), mainScreen];
+        match screen {
+            Some(s) => msg_send![&*s, backingScaleFactor],
+            None => 1.0,
+        }
+    }
+}
+
+/// A new terminal window of `width` by `height` points with `view` as its
+/// content and `delegate` as its delegate, centred, not yet shown.
+pub(crate) fn new_window(
+    _mtm: MainThreadMarker,
+    width: f64,
+    height: f64,
+    view: &AnyObject,
+    delegate: &AnyObject,
+) -> Retained<AnyObject> {
+    let rect = NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(width, height));
+    // SAFETY: NSWindow.h: `-initWithContentRect:styleMask:backing:defer:`
+    // takes NSRect, NSWindowStyleMask (NSUInteger), NSBackingStoreType
+    // (NSUInteger) and BOOL and returns the window (owned, `init` family);
+    // the setters take BOOL, NSInteger, NSUInteger, a view and a weak
+    // delegate (the caller keeps `delegate` alive as long as the window);
+    // `-center` and `-makeFirstResponder:` as declared. The window is not
+    // released when closed, so `Retained` stays its only owner.
+    unsafe {
+        let alloc: Allocated<AnyObject> = msg_send![class!(NSWindow), alloc];
+        let w: Retained<AnyObject> = msg_send![
+            alloc,
+            initWithContentRect: rect,
+            styleMask: WINDOW_STYLE,
+            backing: BACKING_BUFFERED,
+            defer: false
+        ];
+        let _: () = msg_send![&*w, setReleasedWhenClosed: false];
+        let _: () = msg_send![&*w, setTabbingMode: TABBING_DISALLOWED];
+        let _: () = msg_send![&*w, setCollectionBehavior: FULL_SCREEN_PRIMARY];
+        let _: () = msg_send![&*w, setAcceptsMouseMovedEvents: true];
+        let _: () = msg_send![&*w, setContentView: view];
+        let _: () = msg_send![&*w, setDelegate: delegate];
+        let _: bool = msg_send![&*w, makeFirstResponder: view];
+        let _: () = msg_send![&*w, center];
+        w
+    }
+}
+
+/// Shows `window` in front and gives it the keyboard.
+pub(crate) fn show(window: &AnyObject) {
+    // SAFETY: NSWindow.h `-makeKeyAndOrderFront:` takes the sender (nil).
+    unsafe {
+        let _: () = msg_send![window, makeKeyAndOrderFront: Option::<&AnyObject>::None];
+    }
+}
+
+/// Brings the application and `window` to the front.
+pub(crate) fn present(window: &AnyObject) {
+    show(window);
+    // SAFETY: as in `launch`.
+    unsafe {
+        let _: () = msg_send![&*app(), activateIgnoringOtherApps: true];
+    }
+}
+
+/// Closes `window` without asking (`close`, not `performClose:`).
+pub(crate) fn close(window: &AnyObject) {
+    // SAFETY: NSWindow.h `-close` takes nothing; the window is not
+    // released when closed (`new_window`).
+    unsafe {
+        let _: () = msg_send![window, close];
+    }
+}
+
+/// The window's title.
+pub(crate) fn set_title(window: &AnyObject, title: &str) {
+    // SAFETY: NSWindow.h `title` is a copied NSString property.
+    unsafe {
+        let _: () = msg_send![window, setTitle: &*ns_string(title)];
+    }
+}
+
+/// The window's backing scale factor.
+pub(crate) fn backing_scale(window: &AnyObject) -> f64 {
+    // SAFETY: NSWindow.h `-backingScaleFactor` returns CGFloat.
+    unsafe { msg_send![window, backingScaleFactor] }
+}
+
+/// The window's number (for the system's window list).
+pub(crate) fn window_number(window: &AnyObject) -> isize {
+    // SAFETY: NSWindow.h `windowNumber` is NSInteger.
+    unsafe { msg_send![window, windowNumber] }
+}
+
+/// Whether the window has the keyboard.
+pub(crate) fn is_key(window: &AnyObject) -> bool {
+    // SAFETY: NSWindow.h `keyWindow` (getter `isKeyWindow`) is BOOL.
+    unsafe { msg_send![window, isKeyWindow] }
+}
+
+/// Whether any part of the window can be seen.
+pub(crate) fn is_visible(window: &AnyObject) -> bool {
+    // SAFETY: NSWindow.h `occlusionState` is NSWindowOcclusionState
+    // (NSUInteger).
+    let state: usize = unsafe { msg_send![window, occlusionState] };
+    state & OCCLUSION_VISIBLE != 0
+}
+
+/// Whether the window fills the screen.
+pub(crate) fn is_full_screen(window: &AnyObject) -> bool {
+    // SAFETY: NSWindow.h `styleMask` is NSWindowStyleMask (NSUInteger).
+    let mask: usize = unsafe { msg_send![window, styleMask] };
+    mask & STYLE_FULL_SCREEN != 0
+}
+
+/// Whether the window is zoomed (the green button's state).
+pub(crate) fn is_zoomed(window: &AnyObject) -> bool {
+    // SAFETY: NSWindow.h `zoomed` (getter `isZoomed`) is BOOL.
+    unsafe { msg_send![window, isZoomed] }
+}
+
+/// Sends `selector` with a nil sender to `window` (`toggleFullScreen:`,
+/// `performMiniaturize:`, `performZoom:`).
+pub(crate) fn window_action(window: &AnyObject, selector: Sel) {
+    // SAFETY: the three selectors the callers pass are NSWindow actions
+    // declared in NSWindow.h, each taking one `id` sender (nil allowed)
+    // and returning nothing; `performSelector:withObject:` (NSObject.h)
+    // sends it with that one argument.
+    unsafe {
+        let _: Option<Retained<AnyObject>> = msg_send![
+            window,
+            performSelector: selector,
+            withObject: Option::<&AnyObject>::None
+        ];
+    }
+}
+
+/// Sets the content area to `width` by `height` points.
+pub(crate) fn set_content_size(window: &AnyObject, width: f64, height: f64) {
+    // SAFETY: NSWindow.h `-setContentSize:` takes NSSize.
+    unsafe {
+        let _: () = msg_send![window, setContentSize: NSSize::new(width, height)];
+    }
+}
+
+/// Sets the smallest content area.
+pub(crate) fn set_content_min_size(window: &AnyObject, width: f64, height: f64) {
+    // SAFETY: NSWindow.h `contentMinSize` is an NSSize property.
+    unsafe {
+        let _: () = msg_send![window, setContentMinSize: NSSize::new(width, height)];
+    }
+}
+
+/// The view's size in points.
+pub(crate) fn view_size(view: &AnyObject) -> (f64, f64) {
+    // SAFETY: NSView.h `bounds` is an NSRect property.
+    let r: NSRect = unsafe { msg_send![view, bounds] };
+    (r.size.width, r.size.height)
+}
+
+/// A rectangle of the view (points, flipped) in screen coordinates.
+pub(crate) fn view_rect_to_screen(
+    view: &AnyObject,
+    window: &AnyObject,
+    rect: (f64, f64, f64, f64),
+) -> NSRect {
+    let r = NSRect::new(NSPoint::new(rect.0, rect.1), NSSize::new(rect.2, rect.3));
+    // SAFETY: NSView.h `-convertRect:toView:` takes NSRect and a view (nil:
+    // the window's base coordinates) and returns NSRect; NSWindow.h
+    // `-convertRectToScreen:` takes and returns NSRect.
+    unsafe {
+        let in_window: NSRect = msg_send![view, convertRect: r, toView: Option::<&AnyObject>::None];
+        msg_send![window, convertRectToScreen: in_window]
+    }
+}
+
+/// The location of a mouse event in the view (points, flipped).
+pub(crate) fn event_location(view: &AnyObject, event: &AnyObject) -> (f64, f64) {
+    // SAFETY: NSEvent.h `locationInWindow` is NSPoint; NSView.h
+    // `-convertPoint:fromView:` takes NSPoint and a view (nil: the window)
+    // and returns NSPoint.
+    unsafe {
+        let p: NSPoint = msg_send![event, locationInWindow];
+        let v: NSPoint = msg_send![view, convertPoint: p, fromView: Option::<&AnyObject>::None];
+        (v.x, v.y)
+    }
+}
+
+/// What a key event says (`keyCode`, `modifierFlags`, the characters with
+/// no modifiers and with Shift, `isARepeat`).
+pub(crate) fn raw_key(event: &AnyObject) -> crate::keys::RawKey {
+    // SAFETY: NSEvent.h: `keyCode` is unsigned short, `modifierFlags`
+    // NSEventModifierFlags (NSUInteger), `isARepeat` BOOL;
+    // `-charactersByApplyingModifiers:` (macOS 10.15) takes
+    // NSEventModifierFlags and returns an NSString or nil. All are valid for
+    // key-down and key-up events, the only ones passed here.
+    unsafe {
+        let code: u16 = msg_send![event, keyCode];
+        let flags: usize = msg_send![event, modifierFlags];
+        let repeat: bool = msg_send![event, isARepeat];
+        let plain: Option<Retained<NSString>> =
+            msg_send![event, charactersByApplyingModifiers: 0usize];
+        let shifted: Option<Retained<NSString>> = msg_send![
+            event,
+            charactersByApplyingModifiers: crate::keys::flag::SHIFT as usize
+        ];
+        crate::keys::RawKey {
+            code,
+            flags: flags as u64,
+            plain: plain.map(|s| s.to_string()).unwrap_or_default(),
+            shifted: shifted.map(|s| s.to_string()).unwrap_or_default(),
+            repeat,
+        }
+    }
+}
+
+/// `keyCode` and `modifierFlags` of a `flagsChanged:` event.
+pub(crate) fn flags_event(event: &AnyObject) -> (u16, u64) {
+    // SAFETY: NSEvent.h, as in `raw_key`; both are valid for flagsChanged.
+    unsafe {
+        let code: u16 = msg_send![event, keyCode];
+        let flags: usize = msg_send![event, modifierFlags];
+        (code, flags as u64)
+    }
+}
+
+/// `modifierFlags` of any event.
+pub(crate) fn event_flags(event: &AnyObject) -> u64 {
+    // SAFETY: NSEvent.h `modifierFlags` is NSEventModifierFlags.
+    let f: usize = unsafe { msg_send![event, modifierFlags] };
+    f as u64
+}
+
+/// `buttonNumber` and `clickCount` of a mouse event.
+pub(crate) fn mouse_facts(event: &AnyObject) -> (isize, isize) {
+    // SAFETY: NSEvent.h: both are NSInteger and valid for mouse-down,
+    // mouse-up and dragged events, the only ones passed here.
+    unsafe {
+        let button: isize = msg_send![event, buttonNumber];
+        let clicks: isize = msg_send![event, clickCount];
+        (button, clicks)
+    }
+}
+
+/// The deltas of a scroll event.
+pub(crate) fn scroll_facts(event: &AnyObject) -> crate::mouse::RawScroll {
+    // SAFETY: NSEvent.h: `scrollingDeltaX`/`Y` are CGFloat,
+    // `hasPreciseScrollingDeltas` BOOL, valid for scroll-wheel events.
+    unsafe {
+        crate::mouse::RawScroll {
+            dx: msg_send![event, scrollingDeltaX],
+            dy: msg_send![event, scrollingDeltaY],
+            precise: msg_send![event, hasPreciseScrollingDeltas],
+        }
+    }
+}
+
+/// Whether a scroll event ends its gesture or its momentum.
+pub(crate) fn scroll_ended(event: &AnyObject) -> bool {
+    // SAFETY: NSEvent.h: `phase` and `momentumPhase` are NSEventPhase
+    // (NSUInteger); 8 is Ended, 16 Cancelled.
+    let (phase, momentum): (usize, usize) =
+        unsafe { (msg_send![event, phase], msg_send![event, momentumPhase]) };
+    (phase | momentum) & (8 | 16) != 0
+}
+
+/// Writes `text` to the general pasteboard.
+pub(crate) fn pasteboard_set(text: &str) {
+    // SAFETY: NSPasteboard.h: `+generalPasteboard` returns the pasteboard,
+    // `-clearContents` returns NSInteger, `-setString:forType:` takes two
+    // NSStrings and returns BOOL. `NSPasteboardTypeString` is the UTI
+    // "public.utf8-plain-text" (NSPasteboard.h).
+    unsafe {
+        let pb: Retained<AnyObject> = msg_send![class!(NSPasteboard), generalPasteboard];
+        let _: isize = msg_send![&*pb, clearContents];
+        let ty = ns_string("public.utf8-plain-text");
+        let _: bool = msg_send![&*pb, setString: &*ns_string(text), forType: &*ty];
+    }
+}
+
+/// The text on the general pasteboard, if any.
+pub(crate) fn pasteboard_get() -> Option<String> {
+    // SAFETY: NSPasteboard.h `-stringForType:` takes an NSString and returns
+    // an NSString or nil.
+    unsafe {
+        let pb: Retained<AnyObject> = msg_send![class!(NSPasteboard), generalPasteboard];
+        let ty = ns_string("public.utf8-plain-text");
+        let s: Option<Retained<NSString>> = msg_send![&*pb, stringForType: &*ty];
+        s.map(|s| s.to_string())
+    }
+}
+
+/// Shows the pointer `name` (an `NSCursor` class method), or hides it until
+/// the mouse moves.
+pub(crate) fn set_cursor(name: Option<&str>) {
+    match name.and_then(|n| {
+        let sel = Sel::register(&std::ffi::CString::new(n).ok()?);
+        Some(sel)
+    }) {
+        Some(sel) => {
+            let cls: &AnyClass = class!(NSCursor);
+            // SAFETY: the names come from `mouse::cursor`, each an NSCursor
+            // class method of NSCursor.h taking nothing and returning an
+            // NSCursor; `respondsToSelector:` guards a name that a system
+            // lacks. `-set` takes nothing.
+            unsafe {
+                let ok: bool = msg_send![cls, respondsToSelector: sel];
+                if !ok {
+                    return;
+                }
+                let c: Option<Retained<AnyObject>> = msg_send![cls, performSelector: sel];
+                if let Some(c) = c {
+                    let _: () = msg_send![&*c, set];
+                }
+            }
+        }
+        // SAFETY: NSCursor.h `+setHiddenUntilMouseMoves:` takes BOOL.
+        None => unsafe {
+            let _: () = msg_send![class!(NSCursor), setHiddenUntilMouseMoves: true];
+        },
+    }
+}
+
+/// Opens `uri` with its handler (`NSWorkspace openURL:`). The caller checked
+/// the scheme.
+pub(crate) fn open_url(uri: &str) -> bool {
+    // SAFETY: NSURL.h `+URLWithString:` takes an NSString and returns an
+    // NSURL or nil; NSWorkspace.h `+sharedWorkspace` returns the workspace,
+    // `-openURL:` takes an NSURL and returns BOOL.
+    unsafe {
+        let url: Option<Retained<AnyObject>> =
+            msg_send![class!(NSURL), URLWithString: &*ns_string(uri)];
+        let Some(url) = url else { return false };
+        let ws: Retained<AnyObject> = msg_send![class!(NSWorkspace), sharedWorkspace];
+        msg_send![&*ws, openURL: &*url]
+    }
+}
+
+/// Opens the local file `path` with its handler.
+pub(crate) fn open_file(path: &std::path::Path) -> bool {
+    // SAFETY: NSURL.h `+fileURLWithPath:` takes an NSString and returns an
+    // NSURL; NSWorkspace.h `-openURL:` as above.
+    unsafe {
+        let p = ns_string(&path.to_string_lossy());
+        let url: Retained<AnyObject> = msg_send![class!(NSURL), fileURLWithPath: &*p];
+        let ws: Retained<AnyObject> = msg_send![class!(NSWorkspace), sharedWorkspace];
+        msg_send![&*ws, openURL: &*url]
+    }
+}
+
+/// Shows `path` selected in a Finder window.
+pub(crate) fn reveal(path: &std::path::Path) -> bool {
+    // SAFETY: NSWorkspace.h `-selectFile:inFileViewerRootedAtPath:` takes
+    // two NSStrings (an empty root: the Finder decides) and returns BOOL.
+    unsafe {
+        let ws: Retained<AnyObject> = msg_send![class!(NSWorkspace), sharedWorkspace];
+        let p = ns_string(&path.to_string_lossy());
+        let root = ns_string("");
+        msg_send![&*ws, selectFile: &*p, inFileViewerRootedAtPath: &*root]
+    }
+}
+
+/// The system's alert sound.
+pub(crate) fn beep() {
+    // SAFETY: NSGraphics.h `void NSBeep(void)`.
+    unsafe { NSBeep() }
+}
+
+/// Bounces the Dock icon once (an application in the background).
+pub(crate) fn request_attention() {
+    // SAFETY: NSApplication.h `-requestUserAttention:` takes
+    // NSRequestUserAttentionType (NSUInteger) and returns NSInteger.
+    unsafe {
+        let _: isize = msg_send![&*app(), requestUserAttention: ATTENTION_INFORMATIONAL];
+    }
+}
+
+/// The standard About panel with the product's name, version and credit.
+pub(crate) fn about_panel(version: &str) {
+    let keys = [
+        ns_string("ApplicationName"),
+        ns_string("ApplicationVersion"),
+        ns_string("Version"),
+    ];
+    let values = [
+        ns_string(crabitty_brand::PRODUCT_NAME),
+        ns_string(version),
+        ns_string(crabitty_brand::BUILD_ID),
+    ];
+    let k: Vec<*const AnyObject> = keys
+        .iter()
+        .map(|s| Retained::as_ptr(s).cast::<AnyObject>())
+        .collect();
+    let v: Vec<*const AnyObject> = values
+        .iter()
+        .map(|s| Retained::as_ptr(s).cast::<AnyObject>())
+        .collect();
+    // SAFETY: NSDictionary.h `+dictionaryWithObjects:forKeys:count:` takes
+    // two C arrays of `count` objects (alive in `keys` and `values` for the
+    // call; the dictionary retains them) and NSUInteger; NSApplication.h
+    // `-orderFrontStandardAboutPanelWithOptions:` takes an NSDictionary
+    // whose keys are the documented option names used here.
+    unsafe {
+        let dict: Retained<AnyObject> = msg_send![
+            class!(NSDictionary),
+            dictionaryWithObjects: v.as_ptr(),
+            forKeys: k.as_ptr(),
+            count: k.len()
+        ];
+        let _: () = msg_send![&*app(), orderFrontStandardAboutPanelWithOptions: &*dict];
+        let _: () = msg_send![&*app(), activateIgnoringOtherApps: true];
+    }
+}
+
+/// What a person answered to an alert.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct AlertAnswer {
+    /// The button's response (`NSAlertFirstButtonReturn` and on).
+    pub response: isize,
+    /// The tick box was set.
+    pub ticked: bool,
+    /// The text field's text.
+    pub field: Option<String>,
+}
+
+/// Shows `spec` as a modal alert and returns the answer. Runs a modal
+/// loop: never call it while a window's state is borrowed.
+pub(crate) fn run_alert(_mtm: MainThreadMarker, spec: &AlertSpec) -> AlertAnswer {
+    // SAFETY: NSAlert.h: `-init`; `messageText` and `informativeText` are
+    // NSString properties; `-addButtonWithTitle:` takes an NSString and
+    // returns the NSButton; NSButton.h `hasDestructiveAction` (macOS 11) is
+    // BOOL; `showsSuppressionButton` BOOL and `suppressionButton` the
+    // NSButton whose `title` is an NSString and `state` an NSInteger (1 =
+    // on); `accessoryView` an NSView. NSTextField.h
+    // `+textFieldWithString:` takes an NSString. NSView `setFrame:` takes
+    // NSRect. `-runModal` returns NSModalResponse (NSInteger). NSControl
+    // `stringValue` is an NSString.
+    unsafe {
+        let alloc: Allocated<AnyObject> = msg_send![class!(NSAlert), alloc];
+        let alert: Retained<AnyObject> = msg_send![alloc, init];
+        let _: () = msg_send![&*alert, setMessageText: &*ns_string(&spec.message)];
+        let _: () = msg_send![&*alert, setInformativeText: &*ns_string(&spec.informative)];
+        for (i, title) in spec.buttons.iter().enumerate() {
+            let b: Retained<AnyObject> = msg_send![&*alert, addButtonWithTitle: &*ns_string(title)];
+            if spec.destructive == Some(i) {
+                let ok: bool = msg_send![&*b, respondsToSelector: sel!(setHasDestructiveAction:)];
+                if ok {
+                    let _: () = msg_send![&*b, setHasDestructiveAction: true];
+                }
+            }
+        }
+        if let Some(tick) = &spec.tick {
+            let _: () = msg_send![&*alert, setShowsSuppressionButton: true];
+            let b: Retained<AnyObject> = msg_send![&*alert, suppressionButton];
+            let _: () = msg_send![&*b, setTitle: &*ns_string(tick)];
+        }
+        let mut field: Option<Retained<AnyObject>> = None;
+        if let Some((label, text)) = &spec.field {
+            let f: Retained<AnyObject> =
+                msg_send![class!(NSTextField), textFieldWithString: &*ns_string(text)];
+            let _: () = msg_send![
+                &*f,
+                setFrame: NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(260.0, 24.0))
+            ];
+            let _: () = msg_send![&*f, setPlaceholderString: &*ns_string(label)];
+            let _: () = msg_send![&*alert, setAccessoryView: &*f];
+            field = Some(f);
+        }
+        let response: isize = msg_send![&*alert, runModal];
+        let ticked = if spec.tick.is_some() {
+            let b: Retained<AnyObject> = msg_send![&*alert, suppressionButton];
+            let state: isize = msg_send![&*b, state];
+            state == 1
+        } else {
+            false
+        };
+        let field = field.map(|f| {
+            let s: Retained<NSString> = msg_send![&*f, stringValue];
+            s.to_string()
+        });
+        AlertAnswer {
+            response,
+            ticked,
+            field,
+        }
+    }
+}
+
+/// A raw pointer to `object`, for the wgpu surface (it needs the view).
+pub(crate) fn as_raw(object: &AnyObject) -> *mut c_void {
+    (object as *const AnyObject).cast_mut().cast::<c_void>()
+}

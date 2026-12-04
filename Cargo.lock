@@ -683,6 +683,7 @@ dependencies = [
  "crabitty-session-transport",
  "crabitty-sessiond",
  "crabitty-shell-gtk",
+ "crabitty-shell-macos",
  "crabitty-text",
  "crabitty-vt-core",
  "getrandom 0.2.17",
@@ -1320,12 +1321,15 @@ dependencies = [
  "crabitty-brand",
  "crabitty-config",
  "crabitty-core",
+ "crabitty-gui",
  "crabitty-ipc",
  "crabitty-render-wgpu",
  "crabitty-text",
+ "dispatch2",
  "objc2",
  "objc2-foundation",
  "raw-window-handle",
+ "serde_json",
  "wgpu",
 ]
 

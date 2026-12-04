@@ -10,9 +10,10 @@
 //!
 //! Logic that does not need AppKit (virtual key codes, modifier flags,
 //! click counting, scroll accumulation, points and pixels, menu items and
-//! their key equivalents, pasteboard text, the wording of the close
-//! question) lives in the modules below and is unit-tested on every
-//! system; `mac` holds the thin AppKit layer and exists only on macOS.
+//! their key equivalents, pasteboard text, the wording of the questions,
+//! the bundle's property list) lives in the modules below and is
+//! unit-tested on every system; `mac` holds the thin AppKit layer and
+//! exists only on macOS.
 //!
 //! On other systems [`run`] reports that this shell is for macOS only.
 
@@ -20,23 +21,61 @@ use std::process::ExitCode;
 
 use crabitty_core::LaunchOptions;
 
+pub mod bundle;
+// Used only by the AppKit layer; compiled everywhere for the tests.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+mod dialog;
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+mod geometry;
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+mod keys;
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+mod menu;
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+mod mouse;
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+mod open;
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+mod waker;
+
+#[cfg(target_os = "macos")]
+mod mac;
+
+/// What the end-to-end test of the app drives (macOS only; the app never
+/// calls it).
+#[cfg(target_os = "macos")]
+#[doc(hidden)]
+pub mod testing {
+    pub use crate::mac::testing::{
+        WindowFacts, alert_open, close_window, command_key, finish, on_main, press, run, type_line,
+        windows,
+    };
+}
+
 /// Runs the application until it quits, without serving single-instance
 /// requests.
 pub fn run(options: LaunchOptions) -> ExitCode {
     run_with_instance(options, None)
 }
 
-/// Runs the application until it quits. With a bound `listener`
-/// (daily-driver spec 10), the shell serves it after the first frame unless
-/// the loaded configuration says `instance.mode = "multiple"`.
+/// Runs the application until its last window has closed. With a bound
+/// `listener` (daily-driver spec 10), the shell serves it after the first
+/// frame unless the loaded configuration says `instance.mode = "multiple"`.
 pub fn run_with_instance(
     options: LaunchOptions,
     listener: Option<crabitty_ipc::Listener>,
 ) -> ExitCode {
-    let _ = (options, listener);
-    eprintln!(
-        "{}: the macOS shell runs on macOS only",
-        crabitty_brand::BINARY_NAME
-    );
-    ExitCode::FAILURE
+    #[cfg(target_os = "macos")]
+    {
+        mac::run_with_instance(options, listener)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = (options, listener);
+        eprintln!(
+            "{}: the macOS shell runs on macOS only",
+            crabitty_brand::BINARY_NAME
+        );
+        ExitCode::FAILURE
+    }
 }

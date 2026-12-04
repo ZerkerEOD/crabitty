@@ -1,4 +1,5 @@
-//! Linux: the GTK host (daily-driver spec 10.1). The launcher `exec`s it
+//! Linux: the GTK host (daily-driver spec 10.1); macOS: the AppKit app, in
+//! the same place and started the same way. The launcher `exec`s it
 //! with the launcher's own arguments (plus `--new-instance` first when
 //! the running instance could not be used), so the process id, and with
 //! it the startup trace's process-start `t0`, stay the same. Run by hand
@@ -12,7 +13,7 @@
 
 #![forbid(unsafe_code)]
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 use std::process::ExitCode;
 
 /// Whether the GTK shell takes the bound listener and serves it (work
@@ -20,10 +21,10 @@ use std::process::ExitCode;
 /// tabs on request after its first frame). With `false` this host would
 /// not bind at all: a bound endpoint that nobody serves makes every
 /// second launch wait for the hello timeout.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 const SHELL_SERVES_INSTANCE: bool = true;
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 fn main() -> ExitCode {
     use crabitty_core::{Invocation, launch, trace};
     use crabitty_launch::ServerRole;
@@ -69,7 +70,9 @@ fn main() -> ExitCode {
     }
     // The plugin host's factory: the core uses it only after the first
     // frame was presented, and only with `plugins.enabled` (plugins spec
-    // 4.1). Installing it runs no plugin code.
+    // 4.1). Installing it runs no plugin code. The macOS app has no plugin
+    // host yet.
+    #[cfg(target_os = "linux")]
     crabitty_core::plugins::set_bridge_factory(std::sync::Arc::new(
         crabitty_plugin_host::platform::PlatformFactory::new()
             .with_clipboard(std::sync::Arc::new(GtkClipboard)),
@@ -79,17 +82,24 @@ fn main() -> ExitCode {
     // configuration loads on first use, off the UI thread.
     crabitty_gui::install(&options);
     // A plain window becomes a session through the same connector
-    // (window-handover spec 5): installing it connects to nothing.
+    // (window-handover spec 5): installing it connects to nothing. Linux
+    // only (the hand-over passes descriptors).
+    #[cfg(target_os = "linux")]
     crabitty_gui::handover::install(&options);
     // The Phase 6 pages (supporter-services spec 15): installing the
-    // opener connects to nothing; a page connects when it opens.
+    // opener connects to nothing; a page connects when it opens. GTK
+    // pages: Linux only.
+    #[cfg(target_os = "linux")]
     crabitty_gui::pages::install(&options);
     // The local event bus (remote-sessions spec 12.3): local panes'
     // events with `[notify]`'s rules, channels and outbox. Installing it
     // starts nothing; it loads at its first event.
     let events = crabitty_gui::events::install(Some(std::sync::Arc::new(KeychainSecrets)));
     crabitty_gui::connector::set_transport_events(Some(events));
+    #[cfg(target_os = "linux")]
     let code = crabitty_shell_gtk::run_with_instance(options, listener);
+    #[cfg(target_os = "macos")]
+    let code = crabitty_shell_macos::run_with_instance(options, listener);
     trace::finish();
     code
 }
@@ -109,10 +119,10 @@ impl crabitty_plugin_host::seams::ClipboardSource for GtkClipboard {
 /// Channel secrets (remote-sessions spec 14.1, 18.3) from the platform
 /// keychain under `<APP_ID>.notify-channels`, where `notify secret set`
 /// stores them; read on a delivery worker, never on the UI thread.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 struct KeychainSecrets;
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 impl crabitty_gui::events::SecretLookup for KeychainSecrets {
     fn get(&self, service: &str, name: &str) -> Result<Option<String>, String> {
         crabitty_keychain::platform()
@@ -121,10 +131,10 @@ impl crabitty_gui::events::SecretLookup for KeychainSecrets {
     }
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
 fn main() -> std::process::ExitCode {
     eprintln!(
-        "{}: only used on Linux; run {}",
+        "{}: only used on Linux and macOS; run {}",
         crabitty_brand::GUI_BINARY_NAME,
         crabitty_brand::BINARY_NAME
     );

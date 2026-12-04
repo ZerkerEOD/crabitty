@@ -1,0 +1,648 @@
+//! The process: every terminal window, the core's [`Instance`], the
+//! single-instance server, the menu bar's commands, About, and quitting
+//! (daily-driver spec 3.1, 10, 17).
+//!
+//! Windows talk to the process through [`send`]: an [`AppEvent`] queued and
+//! handled from the main queue, never inside a window's borrow, so no
+//! window's state is borrowed while the process runs and the process
+//! borrows one window at a time through `window::with_shell`.
+//!
+//! Every window comes into being through [`App::new_window`] (or, for the
+//! first, `mac::run_with_instance` through the same [`open_window`]):
+//! whether it is a session of the background session service is decided
+//! by the core (`instance::launch_session`, which asks
+//! `instance::window_birth`), with the origin the request carries: the
+//! launch, New Window, a new tab of an ordinary window that becomes a
+//! window, a tab moved out of a session window. A tab moved out of an
+//! ordinary window keeps running in this process (`from_detached_tab`).
+
+use std::cell::{Cell, RefCell};
+use std::collections::VecDeque;
+use std::sync::Arc;
+
+use crabitty_config::ActionRef;
+use crabitty_config::model::InstanceMode;
+use crabitty_core::instance::reach;
+use crabitty_core::instance::{Instance, OpenTarget, WindowRequest};
+use crabitty_core::layout::WindowId;
+use crabitty_core::render::Renderer;
+use crabitty_core::{
+    CloseChoice, DetachedTab, ExitAfter, Pane, Startup, TerminalWindow, Waker, trace,
+};
+use crabitty_ipc::{InstanceRequest, Listener, Response, Server, WindowsRequest};
+use crabitty_render_wgpu::GpuContext;
+use dispatch2::DispatchQueue;
+use objc2::MainThreadMarker;
+use objc2::rc::Retained;
+use objc2::runtime::AnyObject;
+
+use super::view::{TerminalView, WindowDelegate};
+use super::window::{self, MacWaker, Shell, WinCell};
+use super::{menu, sys};
+use crate::geometry;
+
+/// What a window tells the process. A few at a time, in a queue that is
+/// emptied at once.
+#[derive(Debug)]
+#[allow(clippy::large_enum_variant)]
+pub(crate) enum AppEvent {
+    /// A window presented its first frame.
+    FirstFrame(WindowId),
+    /// A window gained the keyboard.
+    Focused(WindowId),
+    /// A window closed.
+    Closed(WindowId),
+    /// `Host::request_window`.
+    NewWindow(WindowRequest),
+    /// `Host::move_tab_to_new_window`.
+    Detached(Box<DetachedTab>),
+    /// `Host::show_about`.
+    ShowAbout,
+    /// `Host::quit`, from window `key`.
+    Quit(u64),
+    /// The quit question was answered: `Some(choice)` closes every window
+    /// with it, `None` keeps them.
+    QuitAnswered(Option<Option<CloseChoice>>),
+}
+
+thread_local! {
+    static APP: RefCell<Option<App>> = const { RefCell::new(None) };
+    static QUEUE: RefCell<VecDeque<AppEvent>> = const { RefCell::new(VecDeque::new()) };
+    static QUEUED: Cell<bool> = const { Cell::new(false) };
+    static DELEGATE: RefCell<Option<Retained<AnyObject>>> = const { RefCell::new(None) };
+    static NEXT_KEY: Cell<u64> = const { Cell::new(1) };
+}
+
+/// A key for a new window (0 is the process).
+pub(crate) fn next_key() -> u64 {
+    NEXT_KEY.with(|k| {
+        let v = k.get();
+        k.set(v + 1);
+        v
+    })
+}
+
+/// The application delegate (the menus' target).
+pub(crate) fn delegate() -> Option<Retained<AnyObject>> {
+    DELEGATE.with(|d| d.borrow().clone())
+}
+
+/// Keeps the application delegate for the process.
+pub(crate) fn set_delegate(d: Retained<AnyObject>) {
+    DELEGATE.with(|x| *x.borrow_mut() = Some(d));
+}
+
+/// Installs the process state.
+pub(crate) fn install(app: App) {
+    APP.with(|a| *a.borrow_mut() = Some(app));
+}
+
+/// Takes the process state (at the end).
+pub(crate) fn uninstall() -> Option<App> {
+    APP.with(|a| a.borrow_mut().take())
+}
+
+/// Runs `f` with the process state.
+pub(crate) fn with_app<R>(f: impl FnOnce(&mut App) -> R) -> Option<R> {
+    APP.with(|a| a.try_borrow_mut().ok().and_then(|mut a| a.as_mut().map(f)))
+}
+
+/// Queues `event` for the process.
+pub(crate) fn send(event: AppEvent) {
+    QUEUE.with(|q| q.borrow_mut().push_back(event));
+    if !QUEUED.with(|q| q.replace(true)) {
+        DispatchQueue::main().exec_async(events);
+    }
+}
+
+fn events() {
+    QUEUED.with(|q| q.set(false));
+    loop {
+        let Some(e) = QUEUE.with(|q| q.borrow_mut().pop_front()) else {
+            return;
+        };
+        if with_app(|a| a.event(e)).is_none() {
+            return;
+        }
+    }
+}
+
+/// The process's waker fired (configuration reloads).
+pub(crate) fn process_wake() {
+    with_app(App::reloads);
+}
+
+/// A menu bar item was chosen.
+pub(crate) fn menu_item(tag: isize) {
+    let Some(id) = menu::action_of(tag) else {
+        return;
+    };
+    let Ok(action) = ActionRef::parse(id) else {
+        return;
+    };
+    match window::key_cell() {
+        Some(c) => window::perform(c.key, &action),
+        // No window: only quitting and a new window make sense.
+        None if id == "quit" => sys::stop(&sys::app()),
+        None if id == "new_window" => send(AppEvent::NewWindow(WindowRequest::default())),
+        None => {}
+    }
+}
+
+/// `applicationShouldTerminate:` (the Dock's Quit, logging out): true to
+/// end now (no window is open); otherwise the windows are asked as for
+/// Quit and the process ends with the last of them.
+pub(crate) fn terminate_requested() -> bool {
+    match window::key_cell() {
+        None => true,
+        Some(c) => {
+            send(AppEvent::Quit(c.key));
+            false
+        }
+    }
+}
+
+/// The process state.
+pub(crate) struct App {
+    instance: Instance,
+    /// Each window's id and key.
+    ids: Vec<(WindowId, u64)>,
+    waker: Arc<MacWaker>,
+    listener: Option<Listener>,
+    server: Option<Server>,
+    started: bool,
+    /// Windows opened for another launch, until their first frame.
+    mapping: Vec<WindowId>,
+    exit_after: Option<ExitAfter>,
+}
+
+impl App {
+    pub(crate) fn new(listener: Option<Listener>, exit_after: Option<ExitAfter>) -> Self {
+        Self {
+            instance: Instance::new(),
+            ids: Vec::new(),
+            waker: MacWaker::new(0),
+            listener,
+            server: None,
+            started: false,
+            mapping: Vec::new(),
+            exit_after,
+        }
+    }
+
+    /// Registers a terminal before its first frame.
+    pub(crate) fn attach(&mut self, terminal: &mut TerminalWindow, key: u64) -> WindowId {
+        let id = self.instance.attach(terminal);
+        self.ids.push((id, key));
+        id
+    }
+
+    fn key_of(&self, id: WindowId) -> Option<u64> {
+        self.ids.iter().find(|(w, _)| *w == id).map(|(_, k)| *k)
+    }
+
+    /// The window that has the keyboard, else the most recent.
+    fn recent_key(&self) -> Option<u64> {
+        window::key_cell()
+            .map(|c| c.key)
+            .or_else(|| self.instance.most_recent().and_then(|id| self.key_of(id)))
+    }
+
+    fn event(&mut self, e: AppEvent) {
+        match e {
+            AppEvent::FirstFrame(id) => {
+                if let Some(i) = self.mapping.iter().position(|w| *w == id) {
+                    self.mapping.swap_remove(i);
+                    mark_mapped(id);
+                }
+                self.first_frame(id);
+            }
+            AppEvent::Focused(id) => self.instance.note_focus(id),
+            AppEvent::Closed(id) => self.closed(id),
+            AppEvent::NewWindow(req) => {
+                let _ = self.new_window(Some(req), None);
+            }
+            AppEvent::Detached(tab) => {
+                let _ = self.new_window(None, Some(*tab));
+            }
+            AppEvent::ShowAbout => sys::about_panel(env!("CARGO_PKG_VERSION")),
+            AppEvent::Quit(key) => self.quit(key),
+            AppEvent::QuitAnswered(Some(choice)) => self.quit_all(choice),
+            AppEvent::QuitAnswered(None) => {}
+        }
+    }
+
+    /// Quit: every window closes, with one question at most for all of
+    /// them (`quit_plan`), asked in the window the command came from.
+    fn quit(&mut self, from: u64) {
+        let states: Vec<_> = window::cells()
+            .iter()
+            .filter_map(|c| window::with_shell(c.key, |s| s.close_state()).flatten())
+            .collect();
+        match crabitty_core::quit_plan(&states) {
+            crabitty_core::QuitPlan::Close => self.quit_all(None),
+            plan => {
+                let asker = window::cell(from)
+                    .map(|c| c.key)
+                    .or_else(|| self.recent_key());
+                if let Some(k) = asker {
+                    window::with_shell(k, |s| s.ask_quit(plan));
+                }
+            }
+        }
+    }
+
+    fn quit_all(&mut self, choice: Option<CloseChoice>) {
+        for c in window::cells() {
+            window::with_shell(c.key, |s| s.quit_close(choice));
+        }
+    }
+
+    /// After the first frame of the first window (spec 19.1: nothing of
+    /// this before it): the configuration watcher, the appearance, and the
+    /// single-instance server.
+    fn first_frame(&mut self, id: WindowId) {
+        if self.started {
+            return;
+        }
+        let Some(key) = self.key_of(id) else { return };
+        let Some(Some((info, config, faces))) = window::with_shell(key, |s| {
+            let t = s.terminal_mut()?;
+            Some((t.take_startup_info()?, t.config().clone(), t.cached_faces()))
+        }) else {
+            return;
+        };
+        self.started = true;
+        super::testing::first_frame();
+        let mode = config.instance.mode;
+        if let Err(e) = self.instance.start_config_service(
+            info,
+            config,
+            faces,
+            Arc::clone(&self.waker) as Arc<dyn Waker>,
+        ) {
+            eprintln!("{}: {e}", crabitty_brand::BINARY_NAME);
+        }
+        self.instance.set_prefers_dark(Some(sys::prefers_dark()));
+        self.serve(mode);
+    }
+
+    /// Serves the bound endpoint, unless `instance.mode = "multiple"`.
+    fn serve(&mut self, mode: InstanceMode) {
+        let Some(listener) = self.listener.take() else {
+            return;
+        };
+        if mode == InstanceMode::Multiple {
+            drop(listener);
+            return;
+        }
+        let options = crabitty_ipc::ServeOptions {
+            sessions: true,
+            windows: true,
+            ..crabitty_ipc::ServeOptions::default()
+        };
+        match listener.serve_with(env!("CARGO_PKG_VERSION"), options, move || {
+            DispatchQueue::main().exec_async(|| {
+                with_app(App::ipc);
+            });
+        }) {
+            Ok(server) => {
+                trace::mark("ipc_listening");
+                self.server = Some(server);
+            }
+            Err(e) => eprintln!(
+                "{}: single-instance server: {e}",
+                crabitty_brand::BINARY_NAME
+            ),
+        }
+    }
+
+    fn closed(&mut self, id: WindowId) {
+        self.ids.retain(|(w, _)| *w != id);
+        self.mapping.retain(|w| *w != id);
+        let last = self.instance.remove_window(id);
+        if last || self.ids.is_empty() {
+            if let Some(s) = self.server.take() {
+                s.shutdown();
+            }
+            self.listener = None;
+            self.instance.shutdown();
+            // A test that drives the app ends it itself, after it has looked
+            // at what the last window left behind.
+            if !super::testing::active() {
+                sys::stop(&sys::app());
+            }
+        }
+    }
+
+    /// Reloads of the process's configuration reach every window.
+    fn reloads(&mut self) {
+        let events = self.instance.take_reloads();
+        if events.is_empty() {
+            return;
+        }
+        for c in window::cells() {
+            for ev in &events {
+                let ev = ev.clone();
+                window::with_shell(c.key, |s| s.reload(ev));
+            }
+        }
+    }
+
+    /// Opens a window for `request` or around a detached tab, on the device
+    /// of an open window.
+    pub(crate) fn new_window(
+        &mut self,
+        request: Option<WindowRequest>,
+        detached: Option<DetachedTab>,
+    ) -> Option<WindowId> {
+        let mtm = MainThreadMarker::new()?;
+        let request = request.unwrap_or_default();
+        let mut startup = match self.instance.startup_for(&request) {
+            Ok(s) => s,
+            Err(e) => {
+                eprintln!("{}: cannot open a window: {e}", crabitty_brand::BINARY_NAME);
+                return None;
+            }
+        };
+        if let Some(tab) = &detached {
+            startup.config = tab.config().clone();
+        }
+        let ctx = window::cells()
+            .iter()
+            .find_map(|c| window::with_shell(c.key, |s| s.shared_gpu()).flatten())?;
+        let key = next_key();
+        let waker = MacWaker::new(key);
+        let mut launch = request.launch_options();
+        launch.session.clone_from(&request.session);
+        let content = match detached {
+            Some(tab) => Content::Detached(Box::new(tab)),
+            None => {
+                let session = crabitty_core::instance::launch_session(&launch, &startup.config);
+                let pane = first_pane(&startup, &launch, session.is_some(), &waker);
+                Content::Pane(pane, session)
+            }
+        };
+        let exit_after = self.exit_after;
+        open_window(mtm, self, key, startup, content, ctx, waker, exit_after)
+    }
+
+    // --------------------------------------------------------------- IPC
+
+    fn config_in_force(&self) -> Option<crabitty_config::Config> {
+        self.instance
+            .process_state()
+            .config()
+            .current()
+            .or_else(|| {
+                let k = self.recent_key()?;
+                window::with_shell(k, |s| s.terminal().map(|t| t.config().clone())).flatten()
+            })
+    }
+
+    /// Every queued request of another launch, in order.
+    fn ipc(&mut self) {
+        while let Some(inc) = self.server.as_ref().and_then(Server::try_next_session) {
+            trace::mark_instant("ipc_request_received", inc.received, &[]);
+            let request = crabitty_core::instance::session_request(&inc.request);
+            inc.reply(Response::Done);
+            if let Some(id) = self.new_window(Some(request), None) {
+                self.mapping.push(id);
+            }
+        }
+        while let Some(inc) = self.server.as_ref().and_then(Server::try_next_windows) {
+            trace::mark_instant("ipc_request_received", inc.received, &[]);
+            let facts: Vec<reach::WindowFacts> = window::cells()
+                .iter()
+                .filter_map(|c| {
+                    window::with_shell(c.key, |s| s.terminal().map(|t| t.reach_facts())).flatten()
+                })
+                .collect();
+            let answer = match &inc.request {
+                WindowsRequest::List => reach::listing(&facts),
+                WindowsRequest::Inside => Response::Inside(false),
+                WindowsRequest::Promote(p) => Response::Failed(
+                    match reach::pick(
+                        &facts,
+                        p.window.as_deref(),
+                        p.nested,
+                        inc.peer_pid,
+                        &reach::parent_of,
+                    ) {
+                        Ok(_) => reach::ONLY_ON_LINUX.to_owned(),
+                        Err(why) => why,
+                    },
+                ),
+            };
+            inc.reply(answer);
+        }
+        loop {
+            let Some(inc) = self.server.as_ref().and_then(Server::try_next) else {
+                return;
+            };
+            trace::mark_instant("ipc_request_received", inc.received, &[]);
+            match inc.request.clone() {
+                InstanceRequest::Activate { .. } => {
+                    inc.reply(Response::Done);
+                    if let Some(c) = self.recent_key().and_then(window::cell) {
+                        sys::present(&c.window);
+                    }
+                }
+                InstanceRequest::Open(open) => {
+                    let Some(config) = self.config_in_force() else {
+                        inc.reply(Response::Failed("no window is open".into()));
+                        continue;
+                    };
+                    match self.instance.check_open(&open, &config) {
+                        Err(m) => inc.reply(Response::Failed(m)),
+                        Ok(target) => {
+                            inc.reply(Response::Done);
+                            self.open(target);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fn open(&mut self, target: OpenTarget) {
+        let req = match target {
+            OpenTarget::Tab(id, req) => {
+                let opened = self
+                    .key_of(id)
+                    .and_then(|k| window::with_shell(k, |s| s.open_request(&req)).flatten());
+                match opened {
+                    Some(Ok(_)) => {
+                        if let Some(c) = self.key_of(id).and_then(window::cell) {
+                            sys::present(&c.window);
+                            mark_mapped(id);
+                        }
+                        return;
+                    }
+                    Some(Err(e)) => {
+                        eprintln!("{}: {e}", crabitty_brand::BINARY_NAME);
+                        return;
+                    }
+                    None => WindowRequest {
+                        as_tab: false,
+                        ..req
+                    },
+                }
+            }
+            OpenTarget::NewWindow(req) => req,
+        };
+        if let Some(id) = self.new_window(Some(req), None) {
+            self.mapping.push(id);
+        }
+    }
+
+    /// Shuts the process's services down (the last window closed, or the
+    /// loop ended).
+    pub(crate) fn shutdown(&mut self) {
+        if let Some(s) = self.server.take() {
+            s.shutdown();
+        }
+        self.instance.shutdown();
+    }
+}
+
+/// What a new window shows. Made once per window and moved at once, so
+/// its size does not matter.
+#[allow(clippy::large_enum_variant)]
+pub(crate) enum Content {
+    /// A pane (a session's placeholder when `Some` request).
+    Pane(Pane, Option<WindowRequest>),
+    /// A tab moved out of an ordinary window.
+    Detached(Box<DetachedTab>),
+}
+
+/// The first pane of a window: a placeholder for a session window (which
+/// spawns nothing here), else the program, else a pane that says why it
+/// could not start.
+pub(crate) fn first_pane(
+    startup: &Startup,
+    launch: &crabitty_core::LaunchOptions,
+    session: bool,
+    waker: &Arc<MacWaker>,
+) -> Pane {
+    let w = Arc::clone(waker) as Arc<dyn Waker>;
+    if session {
+        return TerminalWindow::session_placeholder(&startup.config, "", w);
+    }
+    match startup.spawn_pane(launch, &[], Arc::clone(&w)) {
+        Ok(p) => p,
+        Err(e) => startup.failed_pane(launch, &e, w),
+    }
+}
+
+/// Makes, registers and shows window `key`. The first pane was spawned
+/// before (the core's start-up order: the program starts before any
+/// window exists).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn open_window(
+    mtm: MainThreadMarker,
+    app: &mut App,
+    key: u64,
+    startup: Startup,
+    content: Content,
+    ctx: GpuContext,
+    waker: Arc<MacWaker>,
+    exit_after: Option<ExitAfter>,
+) -> Option<WindowId> {
+    let scale = geometry::scale(sys::main_screen_scale());
+    let fonts = match startup.load_fonts(crabitty_core::Scale(scale as f32)) {
+        Ok(f) => f,
+        Err(e) => {
+            eprintln!("{}: cannot load the font: {e}", crabitty_brand::BINARY_NAME);
+            return None;
+        }
+    };
+    let (pw, ph) = startup.surface_size_for(
+        &fonts,
+        crabitty_core::Scale(scale as f32),
+        crabitty_core::chrome::CaptionMode::System,
+    );
+    let (w, h) = (
+        geometry::points(f64::from(pw), scale),
+        geometry::points(f64::from(ph), scale),
+    );
+    let view = TerminalView::new(mtm, key, w, h);
+    let delegate = WindowDelegate::new(mtm, key);
+    let ns_window = sys::new_window(mtm, w, h, &view, &delegate);
+    trace::mark("window_realized");
+    // The real size (the screen may have limited it) and sharpness.
+    let backing = geometry::scale(sys::backing_scale(&ns_window));
+    let (vw, vh) = sys::view_size(&view);
+    let surface = geometry::surface(vw, vh, backing);
+    let (mut terminal, session) = match content {
+        Content::Pane(pane, session) => (
+            TerminalWindow::create_with_fonts(startup, pane, fonts, surface),
+            session,
+        ),
+        Content::Detached(tab) => {
+            let renderer = Renderer::new(
+                fonts,
+                crabitty_core::apply::render_options(&startup.config),
+                surface,
+            );
+            (
+                TerminalWindow::from_detached_tab(
+                    startup.config,
+                    *tab,
+                    renderer,
+                    Arc::clone(&waker) as Arc<dyn Waker>,
+                ),
+                None,
+            )
+        }
+    };
+    let id = app.attach(&mut terminal, key);
+    // The process's services were started by the first window.
+    if app.started {
+        let _ = terminal.take_startup_info();
+    }
+    let backend = match window::backend_for(&view, ctx, surface.width, surface.height) {
+        Ok(b) => b,
+        Err(e) => {
+            eprintln!(
+                "{}: cannot make the window's surface: {e}",
+                crabitty_brand::BINARY_NAME
+            );
+            app.instance.remove_window(id);
+            app.ids.retain(|(w, _)| *w != id);
+            terminal.shutdown();
+            sys::close(&ns_window);
+            return None;
+        }
+    };
+    let mut shell = Shell::new(key, ns_window.clone(), view.clone(), waker, exit_after);
+    shell.attach(terminal, backend);
+    let min = (geometry::points(200.0, 1.0), geometry::points(100.0, 1.0));
+    sys::set_content_min_size(&ns_window, min.0, min.1);
+    window::register(std::rc::Rc::new(WinCell {
+        key,
+        window: ns_window.clone(),
+        view,
+        _delegate: delegate,
+        shell: RefCell::new(shell),
+    }));
+    if let Some(request) = &session {
+        window::with_shell(key, |s| s.open_session(request));
+    }
+    sys::show(&ns_window);
+    // Wakes that came before the window was registered.
+    window::wake(key);
+    window::schedule_draw(key);
+    Some(id)
+}
+
+/// `window_mapped` with the window's id.
+fn mark_mapped(id: WindowId) {
+    trace::mark_with(
+        "window_mapped",
+        &[trace::Field::Int(
+            "window",
+            i64::try_from(id.0).unwrap_or(i64::MAX),
+        )],
+    );
+}

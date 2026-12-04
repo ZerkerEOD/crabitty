@@ -3,8 +3,8 @@
 # aarch64-apple-darwin of the background session service and the command line:
 # the `crabitty-session` and `crabitty` executables, the plugin tool (the
 # service and the command line run its `secret` helper, which serves the
-# Keychain on macOS, though neither depends on it as a crate), the AppKit
-# shell of the window app, and every
+# Keychain on macOS, though neither depends on it as a crate), the window
+# app (the `crabitty-gui` executable and the AppKit shell it links), and every
 # workspace crate in their dependency trees (normal, build and the
 # executables' test dependencies), found with `cargo tree` on each run.
 #
@@ -44,7 +44,7 @@ fi
 root=$(pwd)
 mapfile -t crates < <(
     cargo tree -p crabitty -p crabitty-session -p crabitty-plugin-tool \
-        -p crabitty-shell-macos \
+        -p crabitty-gui -p crabitty-shell-macos \
         -e normal,build,dev --target "$target" \
         --prefix none --format '{p}' |
         awk -v root="($root/" 'index($0, root) { print $1 }' | sort -u
