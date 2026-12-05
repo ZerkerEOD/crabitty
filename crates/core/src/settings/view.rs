@@ -334,7 +334,9 @@ pub fn row_view(row: &SettingRow, themes: &[String]) -> RowView {
         // only the person's lines.
         Some(r) if row.widget == Widget::Keybinds => {
             let keys = super::keys::fallback_text(row).unwrap_or_default();
-            format!("{} {r}\n{KEYS_IN_FORCE}\n{keys}").trim().to_owned()
+            format!("{} {r}\n{KEYS_IN_FORCE}\n{keys}", row.help)
+                .trim()
+                .to_owned()
         }
         Some(r) => {
             let now = format_value(current);
