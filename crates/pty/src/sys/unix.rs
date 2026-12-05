@@ -205,6 +205,7 @@ pub(crate) struct Process {
     pub(crate) watch: Option<super::handover::ProcWatch>,
     /// macOS: the start time an adopted process was adopted with, which
     /// names it beside its id. `None` for a spawned child and on Linux.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     pub(crate) started_us: Option<u64>,
     /// Whether this process is the child's parent and reaps it with
     /// `waitpid`; `false` for a PTY adopted at a live upgrade.

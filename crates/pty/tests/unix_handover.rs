@@ -327,20 +327,22 @@ fn a_message_with_one_descriptor_too_many_is_refused_and_closed() {
     let (a, b) = UnixStream::pair().unwrap();
     let (r, w) = cloexec_pipe();
     let n = handover::MAX_FDS + 1;
-    let copies = vec![w.as_fd(); n];
-    let mut space = vec![MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(n))];
-    let mut cmsg = SendAncillaryBuffer::new(&mut space);
-    assert!(cmsg.push(SendAncillaryMessage::ScmRights(&copies)));
-    let sent = rustix::net::sendmsg(
-        &a,
-        &[std::io::IoSlice::new(b"x")],
-        &mut cmsg,
-        SendFlags::empty(),
-    )
-    .unwrap();
-    assert_eq!(sent, 1);
-    drop(cmsg);
-    drop(copies);
+    {
+        let copies = vec![w.as_fd(); n];
+        let mut space = vec![MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(n))];
+        let mut cmsg = SendAncillaryBuffer::new(&mut space);
+        assert!(cmsg.push(SendAncillaryMessage::ScmRights(&copies)));
+        let sent = rustix::net::sendmsg(
+            &a,
+            &[std::io::IoSlice::new(b"x")],
+            &mut cmsg,
+            SendFlags::empty(),
+        )
+        .unwrap();
+        assert_eq!(sent, 1);
+    }
+    // The message holds its own references now: this process's write
+    // end goes, so only copies the message brings could keep it open.
     drop(w);
     let mut buf = [0u8; 4];
     let mut fds = Vec::new();
