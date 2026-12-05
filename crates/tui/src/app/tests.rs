@@ -2003,3 +2003,43 @@ fn figures_are_asked_for_only_when_listed_and_dropped_on_detach() {
     app.run_action("detach", now);
     assert_eq!(script.lock().unwrap().unsubscribed, 1);
 }
+
+/// Broken, this shows the `folder` item empty although the focused pane's
+/// program reported its folder, showing another pane's folder after the
+/// focus moved, or a folder for a pane that never reported one.
+#[test]
+fn the_folder_item_follows_the_focused_pane() {
+    let bar = crabitty_config::status_bar::StatusBar {
+        right: vec![crabitty_config::status_bar::BarItem::Folder],
+        ..crabitty_config::status_bar::StatusBar::default()
+    };
+    let cfg = AppConfig {
+        bar: crabitty_core::status_bar::BarSpec::for_terminal_client(&bar),
+        ..AppConfig::default()
+    };
+    let mut h = H::with(cfg, caps(), 80, 24);
+    h.push(Update::Size { cols: 80, rows: 23 });
+    let t1 = fake::split_tab(1, 1, 2, 80, 23);
+    let l = t1.tree.layout([0, 0, 80, 23], &CELL_PARAMS);
+    for (p, r) in &l.panes {
+        h.add_pane(p.0, r[2] as u16, r[3] as u16);
+    }
+    h.add_pane(3, 80, 23);
+    h.push(fake::layout("work", vec![t1.clone(), fake::tab(2, 3)], 0));
+    h.poll();
+    // Pane 2 (focused) and pane 1 report; pane 3 does not yet.
+    h.panes[&2].feed(b"\x1b]7;file:///srv/right\x07");
+    h.panes[&1].feed(b"\x1b]7;file:///srv/left\x07");
+    h.frame();
+    assert!(h.row(23).ends_with("/srv/right"), "{:?}", h.row(23));
+    assert!(!h.row(23).contains("/srv/left"), "{:?}", h.row(23));
+    // The focus moves to tab 2, whose pane never reported a folder.
+    h.push(fake::layout("work", vec![t1.clone(), fake::tab(2, 3)], 1));
+    h.poll();
+    h.frame();
+    assert!(!h.row(23).contains("/srv/"), "{:?}", h.row(23));
+    // It reports one now.
+    h.panes[&3].feed(b"\x1b]7;file:///srv/third\x07");
+    h.frame();
+    assert!(h.row(23).ends_with("/srv/third"), "{:?}", h.row(23));
+}
