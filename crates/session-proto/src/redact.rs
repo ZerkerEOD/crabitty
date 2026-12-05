@@ -21,8 +21,8 @@
 //! redacted wherever it appears. `SecretSet.value`, `PaneSend.bytes`,
 //! `PaneCaptured.rows`, `PaneRows.rows` and `.tail`, `PaneRun.command`,
 //! `PaneRan.output`, `PanePeeked.container`, `PaneInput.items`,
-//! `PanePaste.text`, `NewSessionLayout2.preludes`, `PaneCaptured2.part`, `ScreenFrame.part` and `ClientEnv.vars` are
-//! redacted by their variant.
+//! `PanePaste.text`, `NewSessionLayout2.preludes`, `PaneCaptured2.part`, `ScreenFrame.part`, `ClientEnv.vars`,
+//! `RaiseView.token` and `RaiseAsked.token` are redacted by their variant.
 
 use std::fmt;
 
@@ -72,6 +72,10 @@ const SECRET_IN: &[(&str, &str)] = &[
     ("ScreenFrame", "part"),
     // A window's whole environment: tokens and keys live there.
     ("ClientEnv", "vars"),
+    // A desktop's activation token: whoever holds it may bring a window
+    // to the front.
+    ("RaiseView", "token"),
+    ("RaiseAsked", "token"),
 ];
 
 fn is_url_field(name: &str) -> bool {

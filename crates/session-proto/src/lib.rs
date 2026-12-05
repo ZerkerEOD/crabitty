@@ -26,14 +26,17 @@
 pub mod automation;
 pub mod command;
 pub mod control;
+pub mod host_stats;
 pub mod ids;
 pub mod intent;
 pub mod layout;
 mod limits;
+pub mod move_in;
 pub mod msg;
 pub mod overview;
 pub mod redact;
 pub mod sharing;
+pub mod shown;
 
 #[cfg(feature = "codec")]
 #[doc(hidden)]
@@ -313,11 +316,33 @@ pub mod features {
     /// ([`crate::sharing::SHARE_APPLIED_OFFERED`]); never offered to a
     /// peer from another account.
     pub const SHARE_APPLIED: u64 = 1 << 28;
+    /// Bring here (`move_in`): `MoveIn` (a session, a tab or a pane of the
+    /// same daemon joins another session) and its answer `MovedIn`,
+    /// `SessionMerged` (sent to the clients of a session that emptied into
+    /// another one, before `Bye`), and `BreakPane` (a pane leaves its
+    /// session and becomes a session of its own, answered `MovedIn`).
+    /// Pane ids stay the same and no program is ended. Never offered to a
+    /// peer from another account, as [`CLIENT_ENV`] is not.
+    pub const MOVE_IN: u64 = 1 << 29;
+    /// Who shows a session (`shown`): `ClientPlace` (a client says which
+    /// process and window it is), `SessionShown` (every view of every
+    /// session the connection may list, after each `SessionTree`), and the
+    /// request to bring another client's window to the front
+    /// (`RaiseView`, answered `RaiseDone`; the raised client gets
+    /// `RaiseAsked`). Offered on Linux, macOS and Windows: unlike the
+    /// roster it does not depend on the shared socket.
+    pub const SHOWN: u64 = 1 << 30;
+    /// Figures of the session's machine (`host_stats`): `StatsSubscribe`,
+    /// `StatsUnsubscribe` and the samples `HostStats` (processor, load,
+    /// memory, disks, battery, time since start, and the first line of
+    /// commands the daemon's own configuration names).
+    pub const HOST_STATS: u64 = 1 << 31;
     /// What this build offers in its hello: every version-1 bit, the
     /// Phase 6 bits, the Phase 7 bits, command records, the control calls,
     /// the overview, the commands of programs that drive sessions, the
     /// window's session requests, accounts by the system's own identifier,
-    /// the list the daemon applied in the sharing status, on Linux and
+    /// the list the daemon applied in the sharing status, bring here, who
+    /// shows a session, the figures of the session's machine, on Linux and
     /// macOS the which-pane question and the roster, and on
     /// Linux, macOS and Windows window hand-over and sharing.
     /// `ZSTD` is
@@ -340,7 +365,10 @@ pub mod features {
         | ROSTER_OFFERED
         | WHERE_AM_I_OFFERED
         | crate::sharing::ACCOUNT_IDS_OFFERED
-        | crate::sharing::SHARE_APPLIED_OFFERED;
+        | crate::sharing::SHARE_APPLIED_OFFERED
+        | MOVE_IN
+        | SHOWN
+        | HOST_STATS;
 }
 
 /// The 8-byte frame header, little-endian (spec 6.2). Complete: parsing
