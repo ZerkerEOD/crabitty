@@ -10,6 +10,14 @@
 //! override variable is not read. Each variable that is set and names
 //! another place is said once on standard error ([`Ignored`]).
 //!
+//! On macOS `/etc` and `/var` are symbolic links into `/private`, and the
+//! chain check a root process runs on every path never follows a link. So
+//! there the account file is read at its real place (`/private/etc/passwd`),
+//! the system config base is `/private/etc/xdg`, and root's home from the
+//! account database (`/var/root`) is put into its real form
+//! (`/private/var/root`) before anything uses it; the chain check of each
+//! path then decides, so a component swapped after that is still caught.
+//!
 //! [`Host`] is what [`AppDirs::resolve_on`](crate::dirs::AppDirs::resolve_on)
 //! and [`Sources`](crate::Sources) need to know about the process and the
 //! system, so both can be tested without being root; [`ThisHost`] is the
@@ -32,8 +40,13 @@ pub const ROOT_IGNORES: &[&str] = &[
 /// Root's runtime folder, used only when it passes [`ThisHost`]'s probe.
 pub const ROOT_RUNTIME: &str = "/run/user/0";
 
-/// The system config base of a root process.
-pub const ROOT_SYSTEM_CONFIG: &str = "/etc/xdg";
+/// The system config base of a root process (macOS: its real place, as
+/// `/etc` is a link there).
+pub const ROOT_SYSTEM_CONFIG: &str = if cfg!(target_os = "macos") {
+    "/private/etc/xdg"
+} else {
+    "/etc/xdg"
+};
 
 /// The longest shown part of an ignored value.
 const SHOWN_MAX: usize = 200;
@@ -90,9 +103,14 @@ impl Host for Ordinary {
 #[derive(Clone, Copy, Debug, Default)]
 pub struct ThisHost;
 
-/// The account database file.
+/// The account database file (macOS: its real place, as `/etc` is a link
+/// there; it holds root and the system's own accounts).
 #[cfg(unix)]
-const PASSWD: &str = "/etc/passwd";
+pub const PASSWD: &str = if cfg!(target_os = "macos") {
+    "/private/etc/passwd"
+} else {
+    "/etc/passwd"
+};
 /// The most of it read.
 #[cfg(unix)]
 const PASSWD_MAX: u64 = 4 << 20;
@@ -119,7 +137,11 @@ impl Host for ThisHost {
             };
             let mut buf = Vec::new();
             file.take(PASSWD_MAX).read_to_end(&mut buf).ok()?;
-            account_in(&String::from_utf8_lossy(&buf), uid)
+            let mut account = account_in(&String::from_utf8_lossy(&buf), uid)?;
+            if cfg!(target_os = "macos") && uid == 0 {
+                account.home = real_home(account.home, &canonical);
+            }
+            Some(account)
         }
         #[cfg(not(unix))]
         {
@@ -166,9 +188,29 @@ pub fn account_in(text: &str, uid: u32) -> Option<Account> {
     })
 }
 
+/// `std::fs::canonicalize` of `p`.
+#[cfg(unix)]
+fn canonical(p: &Path) -> std::io::Result<PathBuf> {
+    std::fs::canonicalize(p)
+}
+
+/// Root's home in its real form (macOS): `canonical` of `home` when that
+/// gives an absolute path, else `home` as it is (the chain check that
+/// follows then names the link). The real path is checked afterwards,
+/// component by component, like any other path of a root process.
+#[must_use]
+pub fn real_home(home: PathBuf, canonical: &dyn Fn(&Path) -> std::io::Result<PathBuf>) -> PathBuf {
+    match canonical(&home) {
+        Ok(p) if p.is_absolute() => p,
+        _ => home,
+    }
+}
+
 /// The environment a root process sees: `HOME` is `home` (absent when
-/// unknown), the variables of [`ROOT_IGNORES`] and the user config
-/// override are absent, everything else is `env`'s.
+/// unknown), `XDG_CONFIG_DIRS` is [`ROOT_SYSTEM_CONFIG`] (the base the
+/// system layer is read from, also where that is not `/etc/xdg`), the
+/// other variables of [`ROOT_IGNORES`] and the user config override are
+/// absent, everything else is `env`'s.
 pub fn root_env<'a>(
     env: &'a dyn Fn(&str) -> Option<OsString>,
     home: Option<&'a Path>,
@@ -177,6 +219,8 @@ pub fn root_env<'a>(
     move |k: &str| {
         if k == "HOME" {
             home.map(|h| h.as_os_str().to_owned())
+        } else if k == "XDG_CONFIG_DIRS" {
+            Some(OsString::from(ROOT_SYSTEM_CONFIG))
         } else if ROOT_IGNORES.contains(&k) || k == config_var {
             None
         } else {
@@ -389,7 +433,9 @@ mod tests {
         let e = root_env(&outer, Some(home));
         assert_eq!(e("HOME"), Some(OsString::from("/root")));
         for k in ROOT_IGNORES {
-            assert_eq!(e(k), None, "{k}");
+            // The system list names the system base used, nothing else.
+            let want = (*k == "XDG_CONFIG_DIRS").then(|| OsString::from(ROOT_SYSTEM_CONFIG));
+            assert_eq!(e(k), want, "{k}");
         }
         assert_eq!(e(&var), None);
         assert_eq!(e("PATH"), Some(OsString::from("/usr/bin")));
@@ -413,7 +459,10 @@ mod tests {
             ("XDG_STATE_HOME", "/root/.local/state"),
             ("XDG_CACHE_HOME", ""),
             ("XDG_RUNTIME_DIR", "/run/user/1000"),
-            ("XDG_CONFIG_DIRS", "/etc/xdg:/home/dana/xdg"),
+            (
+                "XDG_CONFIG_DIRS",
+                &format!("{ROOT_SYSTEM_CONFIG}:/home/dana/xdg"),
+            ),
             (&var, "/home/dana/evil.toml"),
         ]);
         let got = root_ignored(
@@ -462,7 +511,7 @@ mod tests {
             None,
         );
         assert_eq!(got.len(), 1);
-        assert_eq!(got[0].used, Used::Path(PathBuf::from("/etc/xdg")));
+        assert_eq!(got[0].used, Used::Path(PathBuf::from(ROOT_SYSTEM_CONFIG)));
         // Nothing set, or everything naming the places used: no line.
         assert!(root_ignored(&env(&[]), Some(Path::new("/root")), None).is_empty());
         assert!(
@@ -471,13 +520,55 @@ mod tests {
                     ("HOME", "/root"),
                     ("XDG_CONFIG_HOME", "/root/.config"),
                     ("XDG_RUNTIME_DIR", ROOT_RUNTIME),
-                    ("XDG_CONFIG_DIRS", "/etc/xdg"),
+                    ("XDG_CONFIG_DIRS", ROOT_SYSTEM_CONFIG),
                 ]),
                 Some(Path::new("/root")),
                 Some(Path::new(ROOT_RUNTIME))
             )
             .is_empty()
         );
+    }
+
+    /// Broken, this would show root's home kept as a link (which the chain
+    /// check then refuses, so root's own service never starts on macOS),
+    /// or a failed or relative answer taken as the home.
+    #[test]
+    fn roots_home_is_put_into_its_real_form() {
+        let home = PathBuf::from("/var/root");
+        let real = |_: &Path| Ok(PathBuf::from("/private/var/root"));
+        assert_eq!(
+            real_home(home.clone(), &real),
+            Path::new("/private/var/root")
+        );
+        let gone = |_: &Path| Err(std::io::Error::from(std::io::ErrorKind::NotFound));
+        assert_eq!(real_home(home.clone(), &gone), home);
+        let relative = |_: &Path| Ok(PathBuf::from("private/var/root"));
+        assert_eq!(real_home(home.clone(), &relative), home);
+    }
+
+    /// The places a root process reads first are real paths on each
+    /// system. Broken on macOS, this would show the account file or the
+    /// system config base behind the `/etc` link, which the chain check
+    /// refuses, so root's own service would find no home and no config.
+    #[cfg(unix)]
+    #[test]
+    fn the_account_file_and_the_system_base_are_real_paths() {
+        if cfg!(target_os = "macos") {
+            assert_eq!(PASSWD, "/private/etc/passwd");
+            assert_eq!(ROOT_SYSTEM_CONFIG, "/private/etc/xdg");
+        } else {
+            assert_eq!(PASSWD, "/etc/passwd");
+            assert_eq!(ROOT_SYSTEM_CONFIG, "/etc/xdg");
+        }
+        // Where the system's own files are, they are reached without a
+        // link on the way (the chain check's first rule).
+        let mut at = PathBuf::new();
+        for c in Path::new(PASSWD).components() {
+            at.push(c);
+            if let Ok(m) = std::fs::symlink_metadata(&at) {
+                assert!(!m.file_type().is_symlink(), "{} is a link", at.display());
+            }
+        }
     }
 
     #[test]

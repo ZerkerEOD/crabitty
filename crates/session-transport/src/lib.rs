@@ -21,8 +21,8 @@
 //!   the installed launchd agent or a launchd job of its own (macOS, an
 //!   endpoint the socket variable does not name), else `<session> daemon
 //!   --detach` spawned without `fork`; the daemon calls [`detach`] first.
-//!   A service that would run as root is refused on macOS
-//!   ([`root_service_refusal`]).
+//!   Root's own service on macOS is always that detached spawn. No system
+//!   refuses a service that runs as root ([`root_service_refusal`]).
 //! - **SSH** ([`connect_ssh`]): the argv of spec 7.2 ([`ssh_args`]), the
 //!   askpass environment ([`ssh_env`]), [`validate_alias`],
 //!   [`validate_remote_command`] and the stderr classifier
@@ -71,15 +71,14 @@ pub use ssh::{
 };
 
 /// Why the background session service may not run as root on `os` (a
-/// `std::env::consts::OS` value), or `None` where it may (Linux). On macOS
-/// a root service is not built in this stage: the starter refuses before
-/// it spawns one, and the service refuses before it binds.
+/// `std::env::consts::OS` value), or `None` where it may: on Linux and
+/// macOS root runs a service of its own, with its folders from the account
+/// database in their real form. Where this says why, the starter refuses
+/// before it spawns one and the service refuses before it binds.
 #[must_use]
 pub fn root_service_refusal(os: &str) -> Option<&'static str> {
-    (os == "macos").then_some(
-        "The background session service does not run as root on macOS yet. \
-         Start it from your own account.",
-    )
+    let _ = os;
+    None
 }
 
 /// Why a transport operation failed.
@@ -847,19 +846,14 @@ pub fn validate_alias(a: &str) -> Result<(), BadAlias> {
 
 #[cfg(test)]
 mod refusal_tests {
-    /// A root service is refused with a sentence on macOS and nowhere
-    /// else; checked on every system.
+    /// A root service is refused nowhere; checked on every system.
+    /// Broken, this would show root's own service refused again on macOS
+    /// (or on Linux) before it binds.
     #[test]
-    fn a_root_service_is_refused_on_macos_only() {
+    fn a_root_service_is_refused_on_no_system() {
         assert_eq!(super::root_service_refusal("linux"), None);
+        assert_eq!(super::root_service_refusal("macos"), None);
         assert_eq!(super::root_service_refusal("windows"), None);
-        assert_eq!(
-            super::root_service_refusal("macos"),
-            Some(
-                "The background session service does not run as root on macOS yet. \
-                 Start it from your own account."
-            )
-        );
     }
 }
 

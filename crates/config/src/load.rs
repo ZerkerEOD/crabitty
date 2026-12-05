@@ -1229,7 +1229,7 @@ mod tests {
         ]);
         let (s, ignored) = platform_sources_on(None, false, &e, &Host(Some(0)));
         assert_eq!(s.user, Some(file("/root/.config")));
-        assert_eq!(s.system, Some(file("/etc/xdg")));
+        assert_eq!(s.system, Some(file(crate::account::ROOT_SYSTEM_CONFIG)));
         let vars: Vec<&str> = ignored.iter().map(|i| i.var.as_str()).collect();
         assert_eq!(
             vars,

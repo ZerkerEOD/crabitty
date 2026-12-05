@@ -1,14 +1,18 @@
 //! A background session service that runs as root.
 //!
-//! Root may run sessions of its own on Linux (on macOS a root service is
-//! not built yet: [`preflight`] refuses it with a sentence). What changes
-//! then:
+//! Root may run sessions of its own on Linux and macOS. What changes then:
 //!
 //! - The folders come from root's home in the account database, never
 //!   from the environment (`crabitty_config::account`), and every folder
 //!   and config file the service uses passes the chain check from `/` down
 //!   (`crabitty_privilege::chain`). [`preflight`] checks them before the
-//!   service binds and makes nothing.
+//!   service binds and makes nothing. On macOS `/etc` and `/var` are links
+//!   into `/private`, which the chain check never follows: the account
+//!   file, root's home (`/var/root`) and the system config folder are put
+//!   into their real form (`/private/...`) first, and the real path is
+//!   what is checked.
+//! - On macOS the service is started detached, never as a launchd job
+//!   (`crabitty_session_transport` decides that when it starts one).
 //! - The features that run other code, reach the network or let another
 //!   account in are refused at configuration time, each with its own
 //!   sentence ([`refusals`]): at start (the service does not start) and at
@@ -139,18 +143,18 @@ pub fn refused(sentences: &[&str]) -> String {
     sentences.join(" ")
 }
 
-/// The checks of a root service before it binds (nothing is made): on
-/// macOS a root service is refused at once
-/// (`crabitty_session_transport::root_service_refusal`); elsewhere the
-/// config files it will read and the folders above them, the existing
-/// part of its state folder and of its socket's folder pass the chain
-/// check; then the configuration is loaded and [`refusals`] must be empty.
-/// Not root: nothing to check.
+/// The checks of a root service before it binds (nothing is made): a
+/// system that refuses a root service says why at once
+/// (`crabitty_session_transport::root_service_refusal`, none today);
+/// otherwise the config files it will read and the folders above them,
+/// the existing part of its state folder and of its socket's folder pass
+/// the chain check; then the configuration is loaded and [`refusals`]
+/// must be empty. Not root: nothing to check.
 pub fn preflight(o: &DaemonOptions) -> Result<(), DaemonError> {
     if !is_root() {
         return Ok(());
     }
-    // Not built on macOS in this stage: refused before anything is read.
+    // A system that refuses a root service: before anything is read.
     if let Some(m) = crabitty_session_transport::root_service_refusal(std::env::consts::OS) {
         return Err(DaemonError::Privilege(m.to_owned()));
     }
