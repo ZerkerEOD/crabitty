@@ -20,6 +20,41 @@ test:
 deny:
     cargo deny check
 
+# The tests that type a secret ahead of a prompt into real terminals (the
+# pty crate's terminal flags, the pane's typed-echo cases, the daemon's
+# pane) and the GTK audit smoke test, which judges every recording line and
+# every stored output of a session window, 20 times in one go: no run may
+# keep a typed secret. A failed or skipped run does not stop the others;
+# each is counted and named at the end. Not part of `ci`: it takes long.
+typed-echo-20:
+    #!/usr/bin/env bash
+    set -u
+    cargo build --workspace --all-features --bins || exit 1
+    names=(terminal-flags pane-cases daemon-pane audit-smoke)
+    cmds=(
+        "cargo test --all-features -p crabitty-pty --test unix_echo -- --nocapture"
+        "cargo test --all-features -p crabitty-core --lib -- pane::echo_tests:: --nocapture"
+        "cargo test --all-features -p crabitty-sessiond --test typed_echo -- --nocapture"
+        "cargo test --all-features -p crabitty-shell-gtk --test smoke -- sessions_audit_under_xvfb --exact --nocapture"
+    )
+    log=$(mktemp)
+    failed=()
+    for i in $(seq 1 20); do
+        for k in "${!cmds[@]}"; do
+            echo "== run $i of 20: ${names[$k]}"
+            if ! ${cmds[$k]} >"$log" 2>&1; then
+                failed+=("run $i ${names[$k]}")
+            elif grep -qE '^(SKIPPED|skipping):' "$log"; then
+                failed+=("run $i ${names[$k]} (skipped)")
+            fi
+            grep -E '^(test result:|echo: |audit_recording_secret|SKIPPED|skipping:)|FAILED|panicked' "$log" || true
+        done
+    done
+    rm -f "$log"
+    echo "typed-echo-20: ${#failed[@]} of $((20 * ${#cmds[@]})) runs failed or skipped"
+    for f in "${failed[@]+"${failed[@]}"}"; do echo "  $f"; done
+    [ "${#failed[@]}" -eq 0 ]
+
 # The product name may appear only in crates/brand, docs and manifests.
 # Paths into the plugin API's generated bindings (`crabitty::plugin::...`,
 # the WIT package `crabitty:plugin`) are the public contract's names and are
