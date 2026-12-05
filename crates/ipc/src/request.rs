@@ -9,7 +9,8 @@ use std::path::PathBuf;
 use crate::{MAX_PROFILE_BYTES, MAX_TOKEN_BYTES, OsBytes, Request};
 
 // Version 2 adds `OpenSession` (remote-sessions spec 8.3): validated into
-// an [`OpenSessionWindow`], queued apart from the version-1 kinds.
+// an [`OpenSessionWindow`], queued apart from the version-1 kinds. Version
+// 5's `OpenSessionNoted` becomes the same, with its note.
 
 /// A validated request, for the UI thread.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -73,6 +74,13 @@ pub struct OpenSessionWindow {
     pub command: Vec<OsString>,
     /// Activation token (as [`OpenWindow::activation_token`]).
     pub activation_token: Option<String>,
+    /// Version 5 ([`Request::OpenSessionNoted`]): the sentence the new
+    /// window shows once, at most [`MAX_NOTE_BYTES`](crate::MAX_NOTE_BYTES)
+    /// bytes of UTF-8. Only its length was checked: it may still hold
+    /// control characters, so the UI thread cleans it
+    /// (`crabitty_core::launch::clean_note`) before a window shows it.
+    /// `None` for an `OpenSession`.
+    pub note: Option<String>,
 }
 
 /// A validated version-3 request about the instance's plain windows, for
@@ -237,7 +245,26 @@ fn validate_session(o: crate::OpenSessionRequest) -> Result<OpenSessionWindow, S
         working_directory,
         command,
         activation_token: check_token(o.activation_token)?,
+        note: None,
     })
+}
+
+/// A version-5 session window with its note: the session request is
+/// validated as an `OpenSession`; the note only for its length (the
+/// decoder has made sure it is UTF-8).
+fn validate_noted(
+    open: crate::OpenSessionRequest,
+    note: Option<String>,
+) -> Result<OpenSessionWindow, String> {
+    if note
+        .as_ref()
+        .is_some_and(|n| n.len() > crate::MAX_NOTE_BYTES)
+    {
+        return Err("the note for the new window is too long".into());
+    }
+    let mut w = validate_session(open)?;
+    w.note = note;
+    Ok(w)
 }
 
 /// Non-empty, within the cap, no control characters (it reaches GTK and
@@ -278,6 +305,9 @@ fn check_token(t: Option<String>) -> Result<Option<String>, String> {
 pub(crate) fn validate(req: Request) -> Result<Validated, String> {
     match req {
         Request::OpenSession(o) => validate_session(o).map(Validated::Session),
+        Request::OpenSessionNoted { open, note } => {
+            validate_noted(open, note).map(Validated::Session)
+        }
         Request::Windows => Ok(Validated::Windows(WindowsRequest::List)),
         Request::Inside => Ok(Validated::Windows(WindowsRequest::Inside)),
         Request::Promote {
@@ -337,6 +367,7 @@ pub(crate) fn validate(req: Request) -> Result<Validated, String> {
 fn validate_v1(req: Request) -> Result<InstanceRequest, String> {
     match req {
         Request::OpenSession(_)
+        | Request::OpenSessionNoted { .. }
         | Request::Windows
         | Request::Promote { .. }
         | Request::Inside
@@ -580,6 +611,85 @@ mod tests {
 
     fn bytes(s: &str) -> OsBytes {
         OsBytes::from_os_str(s.as_ref())
+    }
+
+    fn noted(
+        open: crate::OpenSessionRequest,
+        note: Option<String>,
+    ) -> Result<OpenSessionWindow, String> {
+        match validate(Request::OpenSessionNoted { open, note })? {
+            Validated::Session(s) => Ok(s),
+            other => panic!("an OpenSessionNoted became {other:?}"),
+        }
+    }
+
+    // Broken, this would show the note lost between the wire and the UI
+    // thread, or a noted request validated less strictly than a plain one.
+    #[test]
+    fn a_noted_session_request_validates_as_a_plain_one_with_its_note() {
+        let open = crate::OpenSessionRequest {
+            session: Some("work".into()),
+            read_only: true,
+            ..crate::OpenSessionRequest::default()
+        };
+        let w = noted(open.clone(), Some("Also open in: a phone.".into())).unwrap();
+        assert_eq!(w.note.as_deref(), Some("Also open in: a phone."));
+        let plain = session(open.clone()).unwrap();
+        assert_eq!(plain.note, None);
+        assert_eq!(
+            OpenSessionWindow {
+                note: None,
+                ..w.clone()
+            },
+            plain
+        );
+        // Without a note: exactly the plain request.
+        assert_eq!(noted(open.clone(), None).unwrap(), plain);
+        // Control characters are left for the instance to clean: only
+        // the length is this crate's to judge.
+        let raw = "a\u{1b}[2J\nb\u{202e}";
+        assert_eq!(
+            noted(open.clone(), Some(raw.into()))
+                .unwrap()
+                .note
+                .as_deref(),
+            Some(raw)
+        );
+        // The longest note passes.
+        let most = "n".repeat(crate::MAX_NOTE_BYTES);
+        assert_eq!(noted(open, Some(most.clone())).unwrap().note, Some(most));
+    }
+
+    // Broken, this would show a note longer than a window keeps reaching
+    // the UI thread, or a hostile session request slipping through
+    // because it carries a note.
+    #[test]
+    fn a_noted_request_over_the_cap_or_hostile_is_refused() {
+        let over = "n".repeat(crate::MAX_NOTE_BYTES + 1);
+        assert_eq!(
+            noted(crate::OpenSessionRequest::default(), Some(over)).unwrap_err(),
+            "the note for the new window is too long"
+        );
+        for open in [
+            crate::OpenSessionRequest {
+                host: Some("-oProxyCommand=sh".into()),
+                ..crate::OpenSessionRequest::default()
+            },
+            crate::OpenSessionRequest {
+                tmux: true,
+                new: true,
+                ..crate::OpenSessionRequest::default()
+            },
+            crate::OpenSessionRequest {
+                activation_token: Some("t\u{7}".into()),
+                ..crate::OpenSessionRequest::default()
+            },
+        ] {
+            assert!(
+                noted(open.clone(), Some("fine".into())).is_err(),
+                "accepted {open:?}"
+            );
+        }
     }
 
     #[test]

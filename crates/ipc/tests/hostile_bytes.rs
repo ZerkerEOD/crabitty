@@ -6,8 +6,8 @@
 use std::path::Path;
 
 use crabitty_ipc::{
-    ClientHello, IpcError, OpenRequest, OsBytes, Request, ServerHello, fuzz_server_input,
-    read_frame, write_frame,
+    ClientHello, IpcError, OpenRequest, OpenSessionRequest, OsBytes, Request, ServerHello,
+    fuzz_server_input, read_frame, write_frame,
 };
 
 /// xorshift64*: deterministic, no dependency.
@@ -233,4 +233,53 @@ fn committed_seeds_and_regressions_replay() {
         seed("layout_bad_window.bin").1,
         Ok(Request::LayoutSave { .. })
     ));
+    // The version-5 ones (broken, this would show the seeds no longer
+    // reaching the noted kind, so the fuzzer would never try it): a
+    // session window with a note, and one without.
+    let open = OpenSessionRequest {
+        session: Some("work".into()),
+        ..OpenSessionRequest::default()
+    };
+    let (versions, request) = seed("hello_session_note.bin");
+    assert_eq!(versions, [5]);
+    assert_eq!(
+        request.unwrap(),
+        Request::OpenSessionNoted {
+            open: open.clone(),
+            note: Some("Also open in: the terminal client on box, a phone.".into()),
+        }
+    );
+    let (versions, request) = seed("hello_session_note_none.bin");
+    assert_eq!(versions, [1, 2, 3, 4, 5]);
+    assert_eq!(
+        request.unwrap(),
+        Request::OpenSessionNoted {
+            open: open.clone(),
+            note: None,
+        }
+    );
+    // A version-4 hello before a noted request, a note over the cap, a
+    // note with control and direction characters and a noted request with
+    // a hostile host: all decode as frames and are for the server to
+    // refuse or clean.
+    assert_eq!(seed("hello_v4_session_note.bin").0, [1, 2, 3, 4]);
+    for name in [
+        "session_note_long.bin",
+        "session_note_control.bin",
+        "session_note_bad_host.bin",
+    ] {
+        let (_, request) = seed(name);
+        assert!(
+            matches!(&request, Ok(Request::OpenSessionNoted { .. })),
+            "{name}: {request:?}"
+        );
+    }
+    assert!(seed("session_note_long.bin").1.unwrap().check().is_err());
+    assert_eq!(
+        seed("session_note_control.bin").1.unwrap(),
+        Request::OpenSessionNoted {
+            open,
+            note: Some("a\u{1b}[2J\nb\u{202e}\u{7}".into()),
+        }
+    );
 }
