@@ -131,13 +131,13 @@ use crate::IpcError;
 /// Pipe buffer sizes (advisory; frames are at most 256 KiB).
 const PIPE_BUFFER: u32 = 64 * 1024;
 
-fn wide(s: &OsStr) -> Vec<u16> {
+pub(crate) fn wide(s: &OsStr) -> Vec<u16> {
     s.encode_wide().chain(std::iter::once(0)).collect()
 }
 
 /// Takes ownership of a handle returned by a Win32 call; `None` for null
 /// or `INVALID_HANDLE_VALUE`.
-fn owned(h: HANDLE) -> Option<OwnedHandle> {
+pub(crate) fn owned(h: HANDLE) -> Option<OwnedHandle> {
     if h.is_null() || h == INVALID_HANDLE_VALUE {
         return None;
     }
@@ -148,7 +148,7 @@ fn owned(h: HANDLE) -> Option<OwnedHandle> {
     Some(unsafe { OwnedHandle::from_raw_handle(h as RawHandle) })
 }
 
-fn raw(h: &OwnedHandle) -> HANDLE {
+pub(crate) fn raw(h: &OwnedHandle) -> HANDLE {
     h.as_raw_handle() as HANDLE
 }
 
@@ -168,7 +168,7 @@ pub(crate) struct Identity {
 }
 
 /// `GetTokenInformation` into an 8-byte aligned buffer.
-fn token_info(token: HANDLE, class: i32) -> io::Result<Vec<u64>> {
+pub(crate) fn token_info(token: HANDLE, class: i32) -> io::Result<Vec<u64>> {
     let mut len = 0u32;
     // SAFETY: a size query: null buffer with length 0 is documented to
     // fail with ERROR_INSUFFICIENT_BUFFER and set `len`.
@@ -190,7 +190,7 @@ fn token_info(token: HANDLE, class: i32) -> io::Result<Vec<u64>> {
     Ok(buf)
 }
 
-fn sid_string(sid: *mut core::ffi::c_void) -> io::Result<String> {
+pub(crate) fn sid_string(sid: *mut core::ffi::c_void) -> io::Result<String> {
     let mut out: *mut u16 = std::ptr::null_mut();
     // SAFETY: `sid` points into a live TOKEN_USER buffer; on success the
     // system allocates `out` with LocalAlloc and we free it below.
@@ -211,7 +211,7 @@ fn sid_string(sid: *mut core::ffi::c_void) -> io::Result<String> {
     Ok(s)
 }
 
-fn token_identity(token: HANDLE) -> io::Result<Identity> {
+pub(crate) fn token_identity(token: HANDLE) -> io::Result<Identity> {
     let user = token_info(token, TokenUser)?;
     // SAFETY: `user` holds a TOKEN_USER written by GetTokenInformation;
     // its `Sid` points inside the same buffer, alive for this scope.
@@ -285,7 +285,7 @@ pub(crate) fn pipe_sddl(sid: &str) -> String {
 /// A security descriptor from `ConvertStringSecurityDescriptorToSecurityDescriptorW`,
 /// freed with `LocalFree`.
 #[derive(Debug)]
-struct Descriptor(PSECURITY_DESCRIPTOR);
+pub(crate) struct Descriptor(pub(crate) PSECURITY_DESCRIPTOR);
 
 // SAFETY: the descriptor is a self-contained LocalAlloc block, not tied to
 // the thread that allocated it; it is only read (by CreateNamedPipeW) and
@@ -293,7 +293,7 @@ struct Descriptor(PSECURITY_DESCRIPTOR);
 unsafe impl Send for Descriptor {}
 
 impl Descriptor {
-    fn new(sddl: &str) -> io::Result<Self> {
+    pub(crate) fn new(sddl: &str) -> io::Result<Self> {
         let s = wide(OsStr::new(sddl));
         let mut sd: PSECURITY_DESCRIPTOR = std::ptr::null_mut();
         // SAFETY: `s` is NUL-terminated and alive for the call; `sd`
@@ -368,7 +368,7 @@ fn overlapped(
     Ok(n)
 }
 
-fn millis(d: Duration) -> u32 {
+pub(crate) fn millis(d: Duration) -> u32 {
     u32::try_from(d.as_millis()).unwrap_or(u32::MAX - 1)
 }
 
@@ -390,8 +390,8 @@ pub(crate) struct SysListener {
 /// Stops a [`SysListener`]'s accept loop from another thread.
 #[derive(Debug)]
 pub(crate) struct SysStopper {
-    stop_event: Arc<OwnedHandle>,
-    stop: Arc<AtomicBool>,
+    pub(crate) stop_event: Arc<OwnedHandle>,
+    pub(crate) stop: Arc<AtomicBool>,
 }
 
 impl SysStopper {
@@ -404,12 +404,24 @@ impl SysStopper {
 
 /// One instance of the pipe. `first`: `FILE_FLAG_FIRST_PIPE_INSTANCE`.
 fn create_instance(name: &[u16], sd: &Descriptor, first: bool) -> io::Result<OwnedHandle> {
+    create_instance_with(name, sd, first, 0)
+}
+
+/// [`create_instance`] with `extra` access bits in the open mode
+/// ("CreateNamedPipeW": `WRITE_DAC` lets the server change the pipe's
+/// access list later).
+pub(crate) fn create_instance_with(
+    name: &[u16],
+    sd: &Descriptor,
+    first: bool,
+    extra: u32,
+) -> io::Result<OwnedHandle> {
     let sa = SECURITY_ATTRIBUTES {
         nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
         lpSecurityDescriptor: sd.0,
         bInheritHandle: 0,
     };
-    let mut open_mode = PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED;
+    let mut open_mode = PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED | extra;
     if first {
         open_mode |= FILE_FLAG_FIRST_PIPE_INSTANCE;
     }

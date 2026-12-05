@@ -34,6 +34,13 @@ pub use unix::*;
 #[cfg(windows)]
 pub use windows::*;
 
+/// The access lists of the session daemon's pipes on Windows, as text:
+/// compiled and tested on every system.
+pub use crate::sys::win_account::{
+    ADMINISTRATORS_SID, GUEST_ACCESS, INTEGRITY_HIGH, INTEGRITY_LOW, INTEGRITY_MEDIUM,
+    INTEGRITY_SYSTEM, SYSTEM_SID, private_pipe_sddl, share_pipe_sddl, sid_text_ok,
+};
+
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod unix {
     use std::io;
@@ -227,6 +234,72 @@ mod windows {
         Ok(sys::our_identity()?.sid)
     }
 
+    pub use crate::sys::win_account::{
+        IDENTIFY_WAIT, IDENTIFYING_MAX, PIPES_MAX, PeerToken, list_pipes, lookup_name, lookup_sid,
+        our_token,
+    };
+
+    /// One of the session daemon's pipes, its private one or its shared
+    /// one: the first instance with `FILE_FLAG_FIRST_PIPE_INSTANCE` (a pipe
+    /// of that name that exists already, whoever made it, is
+    /// [`IpcError::InstanceRunning`]), every instance with
+    /// `PIPE_REJECT_REMOTE_CLIENTS` and the access list given. Each client
+    /// is identified before it is returned: one byte is read (it is given
+    /// back in front of the stream), then the client is impersonated and
+    /// its token read ([`PeerToken`]); a client that sends nothing within
+    /// [`IDENTIFY_WAIT`], or whose token cannot be read, is closed. Who may
+    /// come in is the caller's decision.
+    #[derive(Debug)]
+    pub struct SessionPipe {
+        sys: sys::win_account::SessionListener,
+    }
+
+    /// Changes a [`SessionPipe`]'s access list from another thread.
+    #[derive(Clone, Debug)]
+    pub struct PipeAccess(sys::win_account::AccessSetter);
+
+    impl PipeAccess {
+        /// From now on the pipe admits what `sddl` admits.
+        pub fn set(&self, sddl: String) {
+            self.0.set(sddl);
+        }
+    }
+
+    impl SessionPipe {
+        /// Binds the pipe `name` with the access list `sddl`.
+        pub fn bind(name: &Path, sddl: &str) -> Result<Self, IpcError> {
+            Ok(Self {
+                sys: sys::win_account::SessionListener::bind(name, sddl)?,
+            })
+        }
+
+        /// The next identified client: the connection, who it is, and its
+        /// process id (shown, never a decision input). `Ok(None)` once
+        /// stopped.
+        pub fn accept(&mut self) -> io::Result<Option<(PipeConn, PeerToken, Option<u32>)>> {
+            let Some(id) = self.sys.accept()? else {
+                return Ok(None);
+            };
+            let mut conn = id.conn;
+            conn.server_side = false;
+            let mut c = PipeConn::from_sys(conn, true)?;
+            c.first = Some(id.first);
+            Ok(Some((c, id.token, id.pid)))
+        }
+
+        /// A handle that stops `accept`.
+        #[must_use]
+        pub fn stopper(&self) -> PipeStopper {
+            PipeStopper(self.sys.stopper())
+        }
+
+        /// A handle that changes the access list.
+        #[must_use]
+        pub fn access(&self) -> PipeAccess {
+            PipeAccess(self.sys.access_setter())
+        }
+    }
+
     /// A bound named pipe: the first instance is created with
     /// `FILE_FLAG_FIRST_PIPE_INSTANCE` (an existing pipe of that name is
     /// [`IpcError::InstanceRunning`]), every instance with
@@ -317,6 +390,9 @@ mod windows {
         writer: PipeWriter,
         shared: Arc<Shared>,
         server_pid: Option<u32>,
+        /// A byte read before the connection was handed over (the
+        /// identification of a session pipe's client), read first.
+        first: Option<u8>,
     }
 
     /// The writing half of a [`PipeConn`].
@@ -348,6 +424,7 @@ mod windows {
                     shared: Arc::clone(&shared),
                 },
                 shared,
+                first: None,
             })
         }
 
@@ -358,6 +435,22 @@ mod windows {
         /// [`IpcError::Untrusted`].
         pub fn connect(name: &Path, deadline: Instant) -> Result<Self, IpcError> {
             let conn = sys::connect(name, deadline)?;
+            Ok(Self::from_sys(conn, false)?)
+        }
+
+        /// Client side, for an account that is not the pipe's owner (a
+        /// listed guest, an elevated administrator, SYSTEM): connects to
+        /// `name` with exactly the rights such a client is given
+        /// ([`GUEST_ACCESS`](crate::endpoint::GUEST_ACCESS)) and requires
+        /// the pipe's owner to be `owner_sid` before anything is written.
+        /// No pipe: [`IpcError::NoInstance`]; no access or another owner:
+        /// [`IpcError::Untrusted`].
+        pub fn connect_guest(
+            name: &Path,
+            owner_sid: &str,
+            deadline: Instant,
+        ) -> Result<Self, IpcError> {
+            let conn = sys::win_account::connect_guest(name, owner_sid, deadline)?;
             Ok(Self::from_sys(conn, false)?)
         }
 
@@ -401,6 +494,12 @@ mod windows {
 
     impl Read for PipeConn {
         fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            if !buf.is_empty()
+                && let Some(b) = self.first.take()
+            {
+                buf[0] = b;
+                return Ok(1);
+            }
             loop {
                 if self.shared.shut.load(Ordering::SeqCst) {
                     return Ok(0);
