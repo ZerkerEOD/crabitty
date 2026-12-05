@@ -7,7 +7,11 @@
 //!
 //! The hook command is the launcher's path plus `hook <plugin-id> <agent>`:
 //! plain words, no shell syntax (the launcher path is checked to need no
-//! quoting, because Claude Code runs a command hook through a shell).
+//! quoting, because Claude Code runs a command hook through a shell). A
+//! Windows launcher path (`C:\Program Files\...`) is written with `/` and,
+//! when it holds a space or a bracket, in double quotes: the one form that
+//! Git Bash (which Claude Code uses on Windows) and `cmd.exe` both read as
+//! one word. **Unverified** on a Windows machine.
 //!
 //! **Claude Code** `~/.claude/settings.json`: under `hooks`, for each event
 //! of spec 17.4 one matcher group `{"hooks": [{"type": "command",
@@ -57,21 +61,38 @@ pub fn settings_path(agent: Agent) -> &'static str {
 }
 
 /// Whether `p` is a launcher path the installation may write: the bare
-/// launcher name (found through `PATH`), or an absolute path of letters,
-/// digits and `/ . _ + -` without `.`/`..` components. Nothing a shell
-/// would interpret.
+/// launcher name (found through `PATH`), an absolute path of letters,
+/// digits and `/ . _ + -`, or a Windows drive path (`C:\` or `C:/`) of
+/// letters, digits, spaces and `\ / . _ + - ( )`; never a `.` or `..`
+/// component. Nothing a shell would interpret once quoted.
 pub fn valid_launcher(p: &str) -> bool {
     if p == crabitty_brand::BINARY_NAME {
         return true;
     }
-    p.starts_with('/')
-        && p.len() <= 1024
-        && p.bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'/' | b'.' | b'_' | b'+' | b'-'))
-        && !p.split('/').any(|c| c == "." || c == "..")
+    if p.len() > 1024 || p.split(['/', '\\']).any(|c| c == "." || c == "..") {
+        return false;
+    }
+    if p.starts_with('/') {
+        return p
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'/' | b'.' | b'_' | b'+' | b'-'));
+    }
+    let b = p.as_bytes();
+    b.len() > 3
+        && b[0].is_ascii_alphabetic()
+        && b[1] == b':'
+        && matches!(b[2], b'/' | b'\\')
+        && b[3..].iter().all(|c| {
+            c.is_ascii_alphanumeric()
+                || matches!(
+                    c,
+                    b'/' | b'\\' | b'.' | b'_' | b'+' | b'-' | b' ' | b'(' | b')'
+                )
+        })
+        && !p.ends_with(' ')
 }
 
-/// The words of the hook command.
+/// The words of the hook command (Codex's `notify` list: no shell).
 pub fn command_words(launcher: &str, plugin: &str, agent: Agent) -> Vec<String> {
     vec![
         launcher.to_owned(),
@@ -81,10 +102,35 @@ pub fn command_words(launcher: &str, plugin: &str, agent: Agent) -> Vec<String> 
     ]
 }
 
-/// Whether `cmd` is this plugin's hook command for `agent` (any launcher).
+/// The hook command as one line for a shell (Claude Code): a Windows
+/// launcher path with `/` for `\`, in double quotes when it holds a space
+/// or a bracket.
+pub fn command_line(launcher: &str, plugin: &str, agent: Agent) -> String {
+    let mut l = launcher.to_owned();
+    if l.as_bytes().get(1) == Some(&b':') {
+        l = l.replace('\\', "/");
+        if l.contains([' ', '(', ')']) {
+            l = format!("\"{l}\"");
+        }
+    }
+    format!("{l} hook {plugin} {}", agent.name())
+}
+
+/// Whether `cmd` is this plugin's hook command for `agent` (any launcher,
+/// quoted or not).
 pub fn is_ours(cmd: &str, plugin: &str, agent: Agent) -> bool {
-    let w: Vec<&str> = cmd.split_whitespace().collect();
-    w.len() == 4 && w[1] == "hook" && w[2] == plugin && w[3] == agent.name()
+    let rest = match cmd.strip_prefix('"') {
+        Some(q) => match q.split_once('"') {
+            Some((l, rest)) if !l.is_empty() => rest,
+            _ => return false,
+        },
+        None => match cmd.trim_start().split_once(char::is_whitespace) {
+            Some((_, rest)) => rest,
+            None => return false,
+        },
+    };
+    let w: Vec<&str> = rest.split_whitespace().collect();
+    w.len() == 3 && w[0] == "hook" && w[1] == plugin && w[2] == agent.name()
 }
 
 /// The hash token of a file's bytes (`none` for a missing file).
@@ -189,7 +235,7 @@ pub fn plan_claude(
     let path = settings_path(Agent::Claude);
     if !valid_launcher(launcher) {
         return refused(
-            "The launcher path needs quoting for a shell; set an absolute path of letters, digits and / . _ + - in the plugin's settings.",
+            "The launcher path cannot be written safely for a shell. Set an absolute path of letters, digits and / . _ + - (on Windows a drive path, which may also hold spaces and brackets) in the plugin's settings.",
         );
     }
     let before = match current {
@@ -208,7 +254,7 @@ pub fn plan_claude(
             Err(e) => return refused(format!("{path} is not valid JSON ({}); not changed.", e.0)),
         }
     };
-    let cmd = command_words(launcher, plugin, Agent::Claude).join(" ");
+    let cmd = command_line(launcher, plugin, Agent::Claude);
     if root.get("hooks").is_none() {
         if remove {
             return finish(
@@ -334,7 +380,7 @@ pub fn plan_codex(current: Option<&[u8]>, launcher: &str, plugin: &str, remove: 
     let path = settings_path(Agent::Codex);
     if !valid_launcher(launcher) {
         return refused(
-            "The launcher path needs quoting; set an absolute path of letters, digits and / . _ + - in the plugin's settings.",
+            "The launcher path cannot be written safely. Set an absolute path of letters, digits and / . _ + - (on Windows a drive path, which may also hold spaces and brackets) in the plugin's settings.",
         );
     }
     let before = match current {
@@ -358,14 +404,15 @@ pub fn plan_codex(current: Option<&[u8]>, launcher: &str, plugin: &str, remove: 
         ),
         Some(_) => return refused(format!("`notify` in {path} is not a list; not changed.")),
     };
-    let ours = existing
-        .as_ref()
-        .is_some_and(|w| is_ours(&w.join(" "), plugin, Agent::Codex) && w.len() == 4);
+    let ours = existing.as_ref().is_some_and(|w| {
+        w.len() == 4 && w[1] == "hook" && w[2] == plugin && w[3] == Agent::Codex.name()
+    });
+    // Each word as a TOML string (a Windows path's `\` escaped).
     let line = format!(
         "notify = [{}]\n",
         words
             .iter()
-            .map(|w| format!("\"{w}\""))
+            .map(|w| toml::Value::String(w.clone()).to_string())
             .collect::<Vec<_>>()
             .join(", ")
     );
@@ -494,6 +541,58 @@ mod tests {
         for bad in ["launcher", "/a b", "/a;b", "/a/../b", "/$(x)", "/a\"b", ""] {
             assert!(!valid_launcher(bad), "{bad}");
         }
+    }
+
+    /// Broken, a launcher installed under `C:\Program Files` could not be
+    /// written into the hooks, would be written so that a shell splits it
+    /// at the space, or the plugin would not know its own hook again (and
+    /// add a second one, or fail to remove it).
+    #[test]
+    fn windows_launchers_are_quoted_for_the_shell() {
+        let l = r"C:\Program Files\App (x86)\app.exe";
+        assert!(valid_launcher(l));
+        assert!(valid_launcher(r"D:/tools/app.exe"));
+        for bad in [
+            r"C:\a\..\b",
+            r"C:\a;b",
+            r#"C:\a"b"#,
+            "C:",
+            r"C:\a&b",
+            r"C:\a\ ",
+        ] {
+            assert!(!valid_launcher(bad), "{bad}");
+        }
+        let cmd = command_line(l, ID, Agent::Claude);
+        assert_eq!(
+            cmd,
+            format!("\"C:/Program Files/App (x86)/app.exe\" hook {ID} claude")
+        );
+        assert!(is_ours(&cmd, ID, Agent::Claude));
+        assert!(!is_ours(&cmd, ID, Agent::Codex));
+        assert_eq!(
+            command_line(r"D:\bin\app.exe", ID, Agent::Claude),
+            format!("D:/bin/app.exe hook {ID} claude")
+        );
+        assert!(is_ours(&format!("{L} hook {ID} claude"), ID, Agent::Claude));
+        assert!(!is_ours(
+            &format!("\"\" hook {ID} claude"),
+            ID,
+            Agent::Claude
+        ));
+        assert!(!is_ours(
+            &format!("{L} hook {ID} claude extra"),
+            ID,
+            Agent::Claude
+        ));
+        // Codex runs the words without a shell: the path as it is, a TOML
+        // string with its backslashes escaped.
+        let p = plan_codex(None, l, ID, false);
+        let after = String::from_utf8(p.new.expect("written")).unwrap();
+        let doc: toml::Table = toml::from_str(&after).unwrap();
+        assert_eq!(doc["notify"][0].as_str(), Some(l));
+        // And it is known as this plugin's again.
+        let again = plan_codex(Some(after.as_bytes()), l, ID, true);
+        assert!(again.new.is_some(), "{}", again.note);
     }
 
     #[test]
