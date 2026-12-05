@@ -1499,14 +1499,23 @@ impl SessionLayout {
             self.end_all(fx);
             return;
         }
-        let was_active = i == self.active;
-        let removed = self.tabs.remove(i);
+        let removed = self.unlink_tab(i);
         for p in removed.tree.panes() {
             self.forget(p);
             fx.push(Effect::End { pane: p });
         }
-        if was_active {
-            // The tab to the right takes its place, else the new last.
+    }
+
+    /// Takes tab `i` out of the list and keeps the active tab right: the
+    /// tab to the right of a removed active tab takes its place, else the
+    /// new last, and its markers clear. Its panes' records stay; the
+    /// caller forgets or moves them.
+    fn unlink_tab(&mut self, i: usize) -> LayoutTab {
+        let was_active = i == self.active;
+        let removed = self.tabs.remove(i);
+        if self.tabs.is_empty() {
+            self.active = 0;
+        } else if was_active {
             self.active = i.min(self.tabs.len() - 1);
             let t = &mut self.tabs[self.active];
             t.hidden_since_ms = None;
@@ -1515,6 +1524,7 @@ impl SessionLayout {
         } else if i < self.active {
             self.active -= 1;
         }
+        removed
     }
 
     fn end_all(&mut self, fx: &mut Vec<Effect>) {
@@ -2130,6 +2140,608 @@ impl SessionLayout {
         };
         s.check().map_err(|_| bad("inconsistent layout"))?;
         Ok(s)
+    }
+}
+
+// ------------------------------------------------------------------- moves
+
+/// Refusal of [`SessionLayout::take_tab`] for the last tab of a layout that
+/// has parked panes: the tray cannot stay behind without a tab.
+const LAST_TAB_WITH_PARKED: &str =
+    "this is the session's last tab and it has parked panes: move the whole session instead";
+
+/// What a move between two layouts needs to know about one of them: its
+/// size in cells (the rectangles of the panes, the minimum size of a
+/// split) and the daemon's wall clock (the markers of a tab that is
+/// selected or hidden). Geometry is in session cells ([`CELL_PARAMS`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MoveCtx {
+    /// Session size in cells.
+    pub cols: u16,
+    /// Session size in cells.
+    pub rows: u16,
+    /// Wall clock in milliseconds since the Unix epoch.
+    pub now_ms: u64,
+}
+
+/// A tab taken out of a layout by [`SessionLayout::take_tab`]: its id,
+/// name, markers and split tree (ratios, focus, history and zoom), and the
+/// records and shell jobs tables of its panes. No program of it has ended:
+/// its panes keep their ids and run on.
+#[derive(Clone, Debug, PartialEq)]
+pub struct MovedTab {
+    tab: LayoutTab,
+    /// One record per pane of the tree, and no other.
+    records: BTreeMap<PaneId, PaneRecord>,
+    /// Jobs tables of panes of the tree.
+    jobs: BTreeMap<PaneId, PaneJobs>,
+}
+
+impl MovedTab {
+    /// The tab's id (kept in a move).
+    #[must_use]
+    pub fn id(&self) -> TabId {
+        self.tab.id
+    }
+
+    /// The user's name for it.
+    #[must_use]
+    pub fn name(&self) -> Option<&str> {
+        self.tab.name.as_deref()
+    }
+
+    /// Its split tree.
+    #[must_use]
+    pub fn tree(&self) -> &SplitTree {
+        &self.tab.tree
+    }
+
+    /// Its panes, in tree order.
+    #[must_use]
+    pub fn panes(&self) -> Vec<PaneId> {
+        self.tab.tree.panes()
+    }
+
+    /// The record of one of its panes.
+    #[must_use]
+    pub fn record(&self, pane: PaneId) -> Option<&PaneRecord> {
+        self.records.get(&pane)
+    }
+
+    /// The shell jobs table of one of its panes.
+    #[must_use]
+    pub fn jobs(&self, pane: PaneId) -> Option<&PaneJobs> {
+        self.jobs.get(&pane)
+    }
+}
+
+/// A pane taken out of a layout by [`SessionLayout::take_pane`], shown or
+/// parked: its record, its shell jobs table and, when it was parked, its
+/// tray card. Its program has not ended.
+#[derive(Clone, Debug, PartialEq)]
+pub struct MovedPane {
+    pane: PaneId,
+    record: PaneRecord,
+    jobs: Option<PaneJobs>,
+    card: Option<TrayCard>,
+}
+
+impl MovedPane {
+    /// The pane (its id is kept in a move).
+    #[must_use]
+    pub fn pane(&self) -> PaneId {
+        self.pane
+    }
+
+    /// Its record.
+    #[must_use]
+    pub fn record(&self) -> &PaneRecord {
+        &self.record
+    }
+
+    /// Its shell jobs table.
+    #[must_use]
+    pub fn jobs(&self) -> Option<&PaneJobs> {
+        self.jobs.as_ref()
+    }
+
+    /// Its tray card, when it was parked.
+    #[must_use]
+    pub fn card(&self) -> Option<&TrayCard> {
+        self.card.as_ref()
+    }
+
+    /// Whether it was parked.
+    #[must_use]
+    pub fn was_parked(&self) -> bool {
+        self.card.is_some()
+    }
+}
+
+/// Everything of a layout, taken by [`SessionLayout::take_all`]: its tabs
+/// in order and its parked panes, oldest first.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct MovedSession {
+    tabs: Vec<MovedTab>,
+    tray: Vec<MovedPane>,
+}
+
+impl MovedSession {
+    /// The tabs, in order.
+    #[must_use]
+    pub fn tabs(&self) -> &[MovedTab] {
+        &self.tabs
+    }
+
+    /// The parked panes, oldest first (each with its card).
+    #[must_use]
+    pub fn tray(&self) -> &[MovedPane] {
+        &self.tray
+    }
+
+    /// Every pane: the tabs' in tab and tree order, then the parked ones.
+    #[must_use]
+    pub fn panes(&self) -> Vec<PaneId> {
+        let mut out: Vec<PaneId> = self.tabs.iter().flat_map(MovedTab::panes).collect();
+        out.extend(self.tray.iter().map(|p| p.pane));
+        out
+    }
+
+    /// Nothing was taken (the layout had ended).
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.tabs.is_empty() && self.tray.is_empty()
+    }
+}
+
+/// The core axis of a wire axis (for callers that resolve a move's split
+/// axis from a request).
+#[must_use]
+pub fn axis_from_wire(a: pi::Axis) -> Axis {
+    core_axis(a)
+}
+
+impl SessionLayout {
+    /// A layout of the one tab `moved` (a tab that leaves its session as a
+    /// session of its own): the tab as it was, with its id, name, tree,
+    /// records and jobs tables. It is the active tab, so its markers are
+    /// clear. The rules are the defaults; the owner sets its own. A tree
+    /// beyond the owner's limits fails [`check`](Self::check) after
+    /// [`set_rules`](Self::set_rules), as with [`from_tab`](Self::from_tab).
+    #[must_use]
+    pub fn from_moved_tab(moved: MovedTab) -> Self {
+        let mut tab = moved.tab;
+        tab.hidden_since_ms = None;
+        tab.bell = false;
+        tab.activity = false;
+        Self {
+            tabs: vec![tab],
+            active: 0,
+            tray: Vec::new(),
+            panes: moved.records,
+            jobs: moved.jobs,
+            undo: None,
+            rules: LayoutRules::default(),
+        }
+    }
+
+    /// A layout of one tab `tab` holding the pane `moved` (a pane that
+    /// leaves its session as a session of its own), with its record and
+    /// jobs table. A parked pane is shown: its card is dropped.
+    #[must_use]
+    pub fn from_moved_pane(moved: MovedPane, tab: TabId) -> Self {
+        let mut s = Self::new(moved.pane, tab);
+        s.panes.insert(moved.pane, moved.record);
+        if let Some(j) = moved.jobs {
+            s.jobs.insert(moved.pane, j);
+        }
+        s
+    }
+
+    /// Takes tab `tab` out of this layout with its records and jobs
+    /// tables, as closing it would remove it but with no pane ended: the
+    /// effects are only the `FocusChanged` of a new active tab (never an
+    /// `End`, a `Spawn` or a `Resize`; the other tabs keep their sizes).
+    /// An undo slot that names one of its panes is forgotten.
+    ///
+    /// Taking the last tab leaves an ended (empty) layout, unless parked
+    /// panes would be left without a tab: that is refused (move the whole
+    /// session with [`take_all`](Self::take_all)). An unknown tab is
+    /// `Stale`. On an error nothing changed.
+    pub fn take_tab(
+        &mut self,
+        tab: TabId,
+        cx: MoveCtx,
+    ) -> Result<(MovedTab, Vec<Effect>), IntentError> {
+        let i = self.tab_index(tab)?;
+        if self.tabs.len() == 1 && !self.tray.is_empty() {
+            return Err(refused(LAST_TAB_WITH_PARKED));
+        }
+        let before = self.pane_sizes(cx.cols, cx.rows);
+        let focus = self.focused_pane();
+        let mut t = self.unlink_tab(i);
+        t.hidden_since_ms = None;
+        let mut records = BTreeMap::new();
+        let mut jobs = BTreeMap::new();
+        for p in t.tree.panes() {
+            let (r, j) = self.detach_pane(p);
+            records.insert(p, r);
+            if let Some(j) = j {
+                jobs.insert(p, j);
+            }
+        }
+        self.settle_if_ended();
+        debug_assert_eq!(self.check(), Ok(()));
+        let fx = self.move_effects(&before, focus, &BTreeSet::new(), cx);
+        Ok((
+            MovedTab {
+                tab: t,
+                records,
+                jobs,
+            },
+            fx,
+        ))
+    }
+
+    /// Takes pane `pane` out of this layout, shown or parked, with its
+    /// record and jobs table (and its tray card when parked). A shown
+    /// pane's slot closes as `ClosePane` would close it, but no program
+    /// ends: its neighbours take the space; the last pane of a tab removes
+    /// the tab; the session's last shown pane, with tasks parked, is
+    /// replaced by the most recently parked one; the session's only pane
+    /// leaves an ended (empty) layout. An undo slot that names the pane is
+    /// forgotten.
+    ///
+    /// The effects are the source's resizes (the neighbours, a parked pane
+    /// shown in its place) and its `FocusChanged`; never an `End` or a
+    /// `Spawn`. An unknown pane is `Stale`. On an error nothing changed.
+    pub fn take_pane(
+        &mut self,
+        pane: PaneId,
+        cx: MoveCtx,
+    ) -> Result<(MovedPane, Vec<Effect>), IntentError> {
+        let before = self.pane_sizes(cx.cols, cx.rows);
+        let focus = self.focused_pane();
+        let card = match self.locate(pane) {
+            Loc::Gone => return Err(IntentError::Stale),
+            Loc::Tray(k) => Some(self.tray.remove(k)),
+            Loc::Tab(i) => {
+                if !self.tabs[i].tree.is_single() {
+                    if self.tabs[i].tree.remove(pane).is_err() {
+                        return Err(refused("this pane cannot be moved"));
+                    }
+                } else if self.tabs.len() == 1
+                    && let Some(parked) = self.resolve_last()
+                {
+                    let Some(k) = self.tray.iter().position(|c| c.pane == parked) else {
+                        return Err(IntentError::Stale);
+                    };
+                    if self.tabs[i].tree.replace(pane, parked).is_err() {
+                        return Err(refused("this pane cannot be moved"));
+                    }
+                    self.tray.remove(k);
+                } else {
+                    self.unlink_tab(i);
+                }
+                None
+            }
+        };
+        let (record, jobs) = self.detach_pane(pane);
+        self.settle_if_ended();
+        debug_assert_eq!(self.check(), Ok(()));
+        let fx = self.move_effects(&before, focus, &BTreeSet::new(), cx);
+        Ok((
+            MovedPane {
+                pane,
+                record,
+                jobs,
+                card,
+            },
+            fx,
+        ))
+    }
+
+    /// Takes everything: every tab, the tray, records and jobs tables. The
+    /// layout is left ended (empty); no program ends. An ended layout
+    /// gives an empty [`MovedSession`].
+    pub fn take_all(&mut self) -> MovedSession {
+        let tabs = std::mem::take(&mut self.tabs);
+        let tray = std::mem::take(&mut self.tray);
+        let mut panes = std::mem::take(&mut self.panes);
+        let mut jobs = std::mem::take(&mut self.jobs);
+        self.undo = None;
+        self.active = 0;
+        let tabs = tabs
+            .into_iter()
+            .map(|mut t| {
+                t.hidden_since_ms = None;
+                let mut records = BTreeMap::new();
+                let mut tab_jobs = BTreeMap::new();
+                for p in t.tree.panes() {
+                    records.insert(p, panes.remove(&p).unwrap_or_default());
+                    if let Some(j) = jobs.remove(&p) {
+                        tab_jobs.insert(p, j);
+                    }
+                }
+                MovedTab {
+                    tab: t,
+                    records,
+                    jobs: tab_jobs,
+                }
+            })
+            .collect();
+        let tray = tray
+            .into_iter()
+            .map(|c| MovedPane {
+                pane: c.pane,
+                record: panes.remove(&c.pane).unwrap_or_default(),
+                jobs: jobs.remove(&c.pane),
+                card: Some(c),
+            })
+            .collect();
+        debug_assert_eq!(self.check(), Ok(()));
+        MovedSession { tabs, tray }
+    }
+
+    /// Puts `tabs` after the existing tabs, in order, each with its id,
+    /// name, markers, tree, records and jobs tables. With `select` the
+    /// first of them becomes the active tab (its markers clear); without,
+    /// the active tab stays and the new tabs start hidden now.
+    ///
+    /// Checked before anything changes: the layout has not ended, the
+    /// tab and pane limits, each tree within the depth limit, and no tab
+    /// or pane id already here (or twice among them). The effects are one
+    /// `Resize` per moved pane at its size in this layout, and with
+    /// `select` the `FocusChanged`; nothing else. On an error nothing
+    /// changed (the moved tabs are dropped: the caller works on copies).
+    pub fn put_tabs(
+        &mut self,
+        tabs: Vec<MovedTab>,
+        select: bool,
+        cx: MoveCtx,
+    ) -> Result<Vec<Effect>, IntentError> {
+        if self.tabs.is_empty() {
+            return Err(refused("the session has ended"));
+        }
+        if tabs.is_empty() {
+            return Ok(Vec::new());
+        }
+        let panes: Vec<PaneId> = tabs.iter().flat_map(MovedTab::panes).collect();
+        self.room_for(tabs.len(), panes.len())?;
+        if tabs
+            .iter()
+            .any(|t| t.tab.tree.depth() > self.rules.max_depth)
+        {
+            return Err(refused("too many nested splits"));
+        }
+        let ids: Vec<TabId> = tabs.iter().map(MovedTab::id).collect();
+        self.check_incoming(&ids, &panes)?;
+        let before = self.pane_sizes(cx.cols, cx.rows);
+        let focus = self.focused_pane();
+        let first = self.tabs.len();
+        for t in tabs {
+            let mut tab = t.tab;
+            tab.hidden_since_ms = Some(cx.now_ms);
+            self.panes.extend(t.records);
+            self.jobs.extend(t.jobs);
+            self.tabs.push(tab);
+        }
+        if select {
+            self.select(first, cx.now_ms);
+        }
+        debug_assert_eq!(self.check(), Ok(()));
+        let moved: BTreeSet<PaneId> = panes.into_iter().collect();
+        Ok(self.move_effects(&before, focus, &moved, cx))
+    }
+
+    /// Puts `moved` in a split beside `beside` (the focused pane of the
+    /// active tab when `None`), along `axis`, or when `None` along the
+    /// longer side as seen on screen and else the other (as restoring
+    /// beside does). The moved pane is the second half. A parked pane
+    /// becomes shown here (its card is dropped). With `select` its tab
+    /// becomes active and the focus goes to it; without, every tab keeps
+    /// its focus and the active tab stays.
+    ///
+    /// Checked before anything changes, as `Split` checks: the layout has
+    /// not ended, `beside` is shown here (a parked one is refused, an
+    /// unknown one is `Stale`), the pane limit, the minimum pane size in
+    /// this layout's cells and the depth limit, and the pane is not here
+    /// already. The effects are the resizes (the moved pane, and the pane
+    /// it went beside) and with `select` the `FocusChanged`; nothing
+    /// else. On an error nothing changed.
+    pub fn put_pane(
+        &mut self,
+        moved: MovedPane,
+        beside: Option<PaneId>,
+        axis: Option<Axis>,
+        select: bool,
+        cx: MoveCtx,
+    ) -> Result<Vec<Effect>, IntentError> {
+        if self.tabs.is_empty() {
+            return Err(refused("the session has ended"));
+        }
+        let p = moved.pane;
+        let at = beside.unwrap_or_else(|| self.tabs[self.active].tree.focused());
+        let i = self.in_tab(at, "this pane is parked: restore it first")?;
+        self.room_for(0, 1)?;
+        self.check_incoming(&[], &[p])?;
+        let bounds = cell_bounds(cx.cols, cx.rows);
+        let tree = &self.tabs[i].tree;
+        let axes = match axis {
+            Some(a) => vec![a],
+            None => {
+                let rect = tree
+                    .layout_all(bounds, &CELL_PARAMS)
+                    .rect_of(at)
+                    .unwrap_or(bounds);
+                let first = longer_side(rect, self.rules.cell_aspect);
+                let other = match first {
+                    Axis::Horizontal => Axis::Vertical,
+                    Axis::Vertical => Axis::Horizontal,
+                };
+                vec![first, other]
+            }
+        };
+        // The refusal of the first axis tried, when none fits.
+        let mut fit = None;
+        let mut why: Option<IntentError> = None;
+        for a in axes {
+            let mut probe = tree.clone();
+            let refusal = match probe.split(at, a, p, bounds, &CELL_PARAMS) {
+                Ok(()) if probe.depth() <= self.rules.max_depth => {
+                    fit = Some(probe);
+                    break;
+                }
+                Ok(()) => refused("too many nested splits"),
+                Err(TreeError::TooSmall) => refused(TreeError::TooSmall.to_string()),
+                Err(_) => return Err(refused("this pane cannot split")),
+            };
+            if why.is_none() {
+                why = Some(refusal);
+            }
+        }
+        let Some(tree) = fit else {
+            return Err(why.unwrap_or_else(|| refused("this pane cannot split")));
+        };
+        let before = self.pane_sizes(cx.cols, cx.rows);
+        let focus = self.focused_pane();
+        let tab_focus = self.tabs[i].tree.focused();
+        self.tabs[i].tree = tree;
+        self.panes.insert(p, moved.record);
+        if let Some(j) = moved.jobs {
+            self.jobs.insert(p, j);
+        }
+        if select {
+            self.select(i, cx.now_ms);
+        } else {
+            // The split focused the new pane; the tab keeps its own.
+            let _ = self.tabs[i].tree.focus(tab_focus);
+        }
+        debug_assert_eq!(self.check(), Ok(()));
+        Ok(self.move_effects(&before, focus, &BTreeSet::from([p]), cx))
+    }
+
+    /// Appends parked panes to the end of the tray, each with its card,
+    /// record and jobs table. They keep their sizes (no effects).
+    ///
+    /// Checked before anything changes: the layout has not ended, every
+    /// pane comes with a card (a pane that was shown is refused), the tray
+    /// limit, the pane limit, and no pane already here (or twice among
+    /// them). On an error nothing changed.
+    pub fn put_tray(&mut self, panes: Vec<MovedPane>) -> Result<(), IntentError> {
+        if self.tabs.is_empty() {
+            return Err(refused("the session has ended"));
+        }
+        if panes.iter().any(|p| p.card.is_none()) {
+            return Err(refused("only a parked pane can go to the tray"));
+        }
+        if self.tray.len() + panes.len() > MAX_PARKED {
+            return Err(refused(TrayError::Full.to_string()));
+        }
+        self.room_for(0, panes.len())?;
+        let ids: Vec<PaneId> = panes.iter().map(|p| p.pane).collect();
+        self.check_incoming(&[], &ids)?;
+        for m in panes {
+            if let Some(c) = m.card {
+                self.panes.insert(m.pane, m.record);
+                if let Some(j) = m.jobs {
+                    self.jobs.insert(m.pane, j);
+                }
+                self.tray.push(c);
+            }
+        }
+        debug_assert_eq!(self.check(), Ok(()));
+        Ok(())
+    }
+
+    /// Puts a whole taken session here: its tabs as
+    /// [`put_tabs`](Self::put_tabs) puts them, then its parked panes as
+    /// [`put_tray`](Self::put_tray) does, all or nothing. The effects are
+    /// those of `put_tabs`. On an error nothing changed.
+    pub fn put_session(
+        &mut self,
+        moved: MovedSession,
+        select: bool,
+        cx: MoveCtx,
+    ) -> Result<Vec<Effect>, IntentError> {
+        if self.tabs.is_empty() {
+            return Err(refused("the session has ended"));
+        }
+        let mut next = self.clone();
+        let fx = next.put_tabs(moved.tabs, select, cx)?;
+        if !moved.tray.is_empty() {
+            next.put_tray(moved.tray)?;
+        }
+        *self = next;
+        Ok(fx)
+    }
+
+    /// Removes a pane's record and jobs table (and an undo slot naming it)
+    /// and returns them.
+    fn detach_pane(&mut self, p: PaneId) -> (PaneRecord, Option<PaneJobs>) {
+        let rec = self.panes.get(&p).cloned().unwrap_or_default();
+        let jobs = self.jobs.get(&p).cloned();
+        self.forget(p);
+        (rec, jobs)
+    }
+
+    /// After a take that removed the last tab: nothing is left (the tray
+    /// was empty), so the layout is ended.
+    fn settle_if_ended(&mut self) {
+        if self.tabs.is_empty() {
+            self.active = 0;
+            self.undo = None;
+        }
+    }
+
+    /// Refuses tab or pane ids that are already here or come twice.
+    fn check_incoming(&self, tabs: &[TabId], panes: &[PaneId]) -> Result<(), IntentError> {
+        let mut seen = BTreeSet::new();
+        for t in tabs {
+            if self.tab(*t).is_some() || !seen.insert(*t) {
+                return Err(refused("a tab with this id is already in this session"));
+            }
+        }
+        let mut seen = BTreeSet::new();
+        for p in panes {
+            if self.panes.contains_key(p) || !seen.insert(*p) {
+                return Err(refused("this pane is already in this session"));
+            }
+        }
+        Ok(())
+    }
+
+    /// The effects of a move on this layout: a `Resize` for every moved
+    /// pane shown here and for every other tab pane whose size changed,
+    /// then `FocusChanged` when the session's focused pane changed.
+    fn move_effects(
+        &self,
+        before: &[(PaneId, (u16, u16))],
+        focus_before: Option<PaneId>,
+        moved: &BTreeSet<PaneId>,
+        cx: MoveCtx,
+    ) -> Vec<Effect> {
+        if self.tabs.is_empty() {
+            return Vec::new();
+        }
+        let before: BTreeMap<PaneId, (u16, u16)> = before.iter().copied().collect();
+        let mut fx = Vec::new();
+        for (p, s) in self.pane_sizes(cx.cols, cx.rows) {
+            if moved.contains(&p) || before.get(&p) != Some(&s) {
+                fx.push(Effect::Resize {
+                    pane: p,
+                    cols: s.0,
+                    rows: s.1,
+                });
+            }
+        }
+        if let Some(to) = self.focused_pane()
+            && Some(to) != focus_before
+        {
+            let from = focus_before.filter(|f| self.panes.contains_key(f));
+            fx.push(Effect::FocusChanged { from, to });
+        }
+        fx
     }
 }
 
@@ -5341,5 +5953,985 @@ mod tests {
             ..LayoutRules::default()
         });
         assert!(l.check().is_err());
+    }
+
+    // -------------------------------------------- moves between layouts
+
+    const CX: MoveCtx = MoveCtx {
+        cols: 80,
+        rows: 24,
+        now_ms: 1_000_000,
+    };
+
+    /// A move only resizes panes and moves the focus: it never ends,
+    /// starts, respawns or types into a pane.
+    fn only_moves(fx: &[Effect]) {
+        assert!(
+            fx.iter()
+                .all(|e| matches!(e, Effect::Resize { .. } | Effect::FocusChanged { .. })),
+            "a move ended, started or typed into a pane: {fx:?}"
+        );
+    }
+
+    /// Equal in everything, the working state too (jobs tables, the undo
+    /// slot, the rules), not only in what the document carries.
+    fn same(a: &SessionLayout, b: &SessionLayout) -> bool {
+        a == b && a.jobs == b.jobs && a.undo == b.undo && a.rules == b.rules
+    }
+
+    fn new_tab(l: &mut SessionLayout) -> PaneId {
+        spawned(
+            &l.apply(&Intent::NewTab(Launch::default()), &ctx(80, 24))
+                .unwrap(),
+        )
+    }
+
+    fn rename(l: &mut SessionLayout, t: TabId, name: &str) {
+        l.apply(
+            &Intent::RenameTab {
+                tab: wt(t),
+                name: Some(name.into()),
+            },
+            &ctx(80, 24),
+        )
+        .unwrap();
+    }
+
+    /// Parks `p` (a pane that shares its tab: the slot closes) at `now_ms`.
+    fn park_at(l: &mut SessionLayout, p: PaneId, now_ms: u64) {
+        let c = IntentCtx {
+            cols: 80,
+            rows: 24,
+            now_ms,
+            program_running: &not_running,
+            jobs: &no_facts,
+        };
+        l.apply(
+            &Intent::Park {
+                pane: wp(p),
+                reason: ParkReason::User,
+            },
+            &c,
+        )
+        .unwrap();
+    }
+
+    /// A taken session of one tab and `n` parked panes.
+    fn parked_session(n: usize) -> MovedSession {
+        let (mut l, p1) = session(80, 24);
+        for k in 0..n {
+            let p = split(&mut l, p1, pi::Axis::Horizontal);
+            park_at(&mut l, p, 1_000 + k as u64);
+        }
+        assert_eq!(l.tray().len(), n);
+        l.take_all()
+    }
+
+    /// A taken tab of two panes (side by side), from a session of its own.
+    fn two_pane_tab() -> MovedTab {
+        let (mut src, _) = session(80, 24);
+        let p = new_tab(&mut src);
+        split(&mut src, p, pi::Axis::Horizontal);
+        let t = src.tab_of(p).unwrap();
+        src.take_tab(t, CX).unwrap().0
+    }
+
+    fn tray_panes(l: &SessionLayout) -> Vec<PaneId> {
+        l.tray().iter().map(TrayCard::pane).collect()
+    }
+
+    #[test]
+    fn take_tab_takes_the_tab_whole_and_ends_nothing() {
+        // Broken, this shows a pane of the taken tab ended (an End effect,
+        // as closing the tab gives), its name, tree, record or jobs table
+        // lost on the way, or the source left with a wrong active tab.
+        let (mut l, p1) = session(80, 24);
+        let p2 = new_tab(&mut l);
+        let p3 = split(&mut l, p2, pi::Axis::Vertical);
+        let t2 = l.tab_of(p2).unwrap();
+        rename(&mut l, t2, "logs");
+        l.set_profile(p3, Some("work".into()));
+        assert!(l.set_monitor(p3, true, 30));
+        l.set_jobs(p2, idle_jobs());
+        let jobs = l.jobs(p2).cloned();
+        let tree = l.tab(t2).unwrap().tree().clone();
+        let (moved, fx) = l.take_tab(t2, CX).unwrap();
+        only_moves(&fx);
+        // The taken tab was active: the one left becomes active.
+        assert_eq!(fx, [Effect::FocusChanged { from: None, to: p1 }]);
+        assert_eq!(l.check(), Ok(()));
+        assert_eq!(l.pane_ids(), [p1]);
+        assert!(!l.contains_pane(p2) && !l.contains_pane(p3));
+        assert!(l.jobs(p2).is_none());
+        assert_eq!(moved.id(), t2);
+        assert_eq!(moved.name(), Some("logs"));
+        assert_eq!(moved.tree(), &tree);
+        assert_eq!(moved.panes(), [p2, p3]);
+        let r = moved.record(p3).unwrap();
+        assert_eq!(r.profile.as_deref(), Some("work"));
+        assert!(r.monitor_activity);
+        assert_eq!(r.monitor_silence_s, 30);
+        assert_eq!(moved.jobs(p2), jobs.as_ref());
+        assert!(moved.jobs(p3).is_none());
+        round_trip(&l);
+
+        // A hidden tab before the active one: the active tab stays the
+        // same tab (its index moves down) and the focus does not change.
+        let (mut l, a) = session(80, 24);
+        let b = new_tab(&mut l);
+        let c = new_tab(&mut l);
+        let ta = l.tab_of(a).unwrap();
+        let tc = l.tab_of(c).unwrap();
+        assert_eq!(l.active_tab(), Some(tc));
+        let (moved, fx) = l.take_tab(ta, CX).unwrap();
+        assert!(fx.is_empty(), "{fx:?}");
+        assert_eq!(moved.panes(), [a]);
+        assert_eq!(l.active_tab(), Some(tc));
+        assert_eq!(l.active_index(), 1);
+        assert_eq!(l.pane_ids(), [b, c]);
+        assert_eq!(l.check(), Ok(()));
+    }
+
+    #[test]
+    fn take_tab_of_the_last_tab_ends_no_program() {
+        // Broken, this shows taking a session's last tab ending every pane
+        // (CloseTab's End effects for the whole session, parked ones too),
+        // or parked panes left behind in a layout without tabs.
+        let (mut l, p1) = session(80, 24);
+        let p2 = split(&mut l, p1, pi::Axis::Horizontal);
+        let t = l.active_tab().unwrap();
+        let mut parked = l.clone();
+        let (moved, fx) = l.take_tab(t, CX).unwrap();
+        assert!(fx.is_empty(), "{fx:?}");
+        assert!(l.is_empty());
+        assert_eq!(l.check(), Ok(()));
+        assert_eq!(moved.panes(), [p1, p2]);
+
+        // With a parked pane the last tab cannot go alone: refused, and
+        // nothing changed.
+        park_at(&mut parked, p2, 5);
+        let before = parked.clone();
+        assert_eq!(
+            parked.take_tab(t, CX).err(),
+            Some(IntentError::Refused(LAST_TAB_WITH_PARKED.into()))
+        );
+        assert!(same(&parked, &before));
+        // An unknown tab is stale, and nothing changed.
+        assert_eq!(
+            parked.take_tab(TabId::next(), CX).err(),
+            Some(IntentError::Stale)
+        );
+        assert!(same(&parked, &before));
+    }
+
+    #[test]
+    fn take_pane_closes_its_slot_without_ending_anything() {
+        // Broken, this shows a taken pane ended, its neighbour not given
+        // its space (no resize), the last pane of a tab leaving an empty
+        // tab, the session's last shown pane not replaced by the newest
+        // parked one, or a parked pane leaving without its card.
+        let (mut l, p1) = session(80, 24);
+        let p2 = split(&mut l, p1, pi::Axis::Horizontal);
+        // A shown pane beside another: the neighbour takes the space.
+        let (m, fx) = l.take_pane(p2, CX).unwrap();
+        only_moves(&fx);
+        assert_eq!(m.pane(), p2);
+        assert!(!m.was_parked());
+        assert!(fx.contains(&Effect::Resize {
+            pane: p1,
+            cols: 80,
+            rows: 24
+        }));
+        assert!(fx.contains(&Effect::FocusChanged { from: None, to: p1 }));
+        assert_eq!(l.pane_ids(), [p1]);
+        assert_eq!(l.check(), Ok(()));
+        round_trip(&l);
+
+        // The last pane of a tab that is not the last: the tab goes.
+        let p3 = new_tab(&mut l);
+        let t3 = l.tab_of(p3).unwrap();
+        let (_, fx) = l.take_pane(p3, CX).unwrap();
+        only_moves(&fx);
+        assert!(l.tab(t3).is_none());
+        assert_eq!(l.tabs().len(), 1);
+        assert_eq!(fx, [Effect::FocusChanged { from: None, to: p1 }]);
+        assert_eq!(l.check(), Ok(()));
+
+        // The session's last shown pane, with tasks parked: the most
+        // recently parked one takes its place.
+        let (mut l, q1) = session(80, 24);
+        let q2 = split(&mut l, q1, pi::Axis::Horizontal);
+        let q3 = split(&mut l, q2, pi::Axis::Vertical);
+        park_at(&mut l, q3, 10);
+        park_at(&mut l, q2, 20);
+        assert_eq!(l.pane_ids(), [q1, q3, q2]);
+        let (m, fx) = l.take_pane(q1, CX).unwrap();
+        only_moves(&fx);
+        assert_eq!(m.pane(), q1);
+        assert_eq!(l.tabs()[0].tree().panes(), [q2]);
+        assert_eq!(tray_panes(&l), [q3]);
+        assert!(fx.contains(&Effect::Resize {
+            pane: q2,
+            cols: 80,
+            rows: 24
+        }));
+        assert!(fx.contains(&Effect::FocusChanged { from: None, to: q2 }));
+        assert_eq!(l.check(), Ok(()));
+        round_trip(&l);
+
+        // A parked pane: its card goes with it; nothing shown changes.
+        let card = l.tray_card(q3).cloned();
+        let (m, fx) = l.take_pane(q3, CX).unwrap();
+        assert!(fx.is_empty(), "{fx:?}");
+        assert!(m.was_parked());
+        assert_eq!(m.card(), card.as_ref());
+        assert!(l.tray().is_empty());
+        assert_eq!(l.check(), Ok(()));
+
+        // The session's only pane: the layout is left ended.
+        let (m, fx) = l.take_pane(q2, CX).unwrap();
+        assert!(fx.is_empty(), "{fx:?}");
+        assert_eq!(m.pane(), q2);
+        assert!(l.is_empty());
+        assert_eq!(l.check(), Ok(()));
+
+        // An unknown pane is stale, and nothing changed.
+        let (mut l, _) = session(80, 24);
+        let before = l.clone();
+        assert_eq!(
+            l.take_pane(PaneId::next(), CX).err(),
+            Some(IntentError::Stale)
+        );
+        assert!(same(&l, &before));
+    }
+
+    #[test]
+    fn a_move_forgets_an_undo_slot_that_names_a_moved_pane() {
+        // Broken, this shows the undo slot still naming a pane that left
+        // (check() reports a stale undo slot), so that undoing would bring
+        // back a tree holding a pane of another session.
+        let (mut l, p1) = session(80, 24);
+        let p2 = split(&mut l, p1, pi::Axis::Horizontal);
+        let p3 = split(&mut l, p2, pi::Axis::Vertical);
+        l.apply(
+            &Intent::Park {
+                pane: wp(p3),
+                reason: ParkReason::CtrlZ,
+            },
+            &ctx(80, 24),
+        )
+        .unwrap();
+        assert_eq!(l.undo_parked(), Some(p3));
+        let mut other = l.clone();
+        // A pane of the closed slot's tree leaves.
+        let (_, fx) = l.take_pane(p1, CX).unwrap();
+        only_moves(&fx);
+        assert!(l.undo.is_none());
+        assert_eq!(l.undo_parked(), None);
+        assert_eq!(l.check(), Ok(()));
+        // The parked pane itself leaves.
+        let (m, _) = other.take_pane(p3, CX).unwrap();
+        assert!(m.was_parked());
+        assert!(other.undo.is_none());
+        assert_eq!(other.check(), Ok(()));
+
+        // Ctrl+Z on a tab's only pane started a shell in its place; taking
+        // that shell (the parked pane comes back in its place) forgets it.
+        let (mut l, q1) = session(80, 24);
+        let r = park(&mut l, q1, ParkReason::CtrlZ);
+        assert_eq!(l.undo_replacement(), Some(r));
+        let (_, fx) = l.take_pane(r, CX).unwrap();
+        only_moves(&fx);
+        assert!(l.undo.is_none());
+        assert_eq!(l.pane_ids(), [q1]);
+        assert_eq!(l.check(), Ok(()));
+
+        // A taken tab forgets a slot naming its panes.
+        let (mut l, _) = session(80, 24);
+        let a = new_tab(&mut l);
+        let b = split(&mut l, a, pi::Axis::Horizontal);
+        l.apply(
+            &Intent::Park {
+                pane: wp(b),
+                reason: ParkReason::CtrlZ,
+            },
+            &ctx(80, 24),
+        )
+        .unwrap();
+        assert_eq!(l.undo_parked(), Some(b));
+        let t = l.tab_of(a).unwrap();
+        l.take_tab(t, CX).unwrap();
+        assert!(l.undo.is_none());
+        assert_eq!(tray_panes(&l), [b]);
+        assert_eq!(l.check(), Ok(()));
+    }
+
+    #[test]
+    fn put_tabs_appends_keeps_names_and_takes_the_focus_only_when_asked() {
+        // Broken, this shows moved tabs landing elsewhere than after the
+        // existing tabs, losing their names or trees, taking the focus
+        // without `select`, missing a resize to the target's size, or
+        // starting or ending a program.
+        let (mut src, _) = session(80, 24);
+        let a2 = new_tab(&mut src);
+        let a3 = split(&mut src, a2, pi::Axis::Horizontal);
+        let ta = src.tab_of(a2).unwrap();
+        rename(&mut src, ta, "build");
+        let tree = src.tab(ta).unwrap().tree().clone();
+        let (moved, _) = src.take_tab(ta, CX).unwrap();
+
+        let (mut dst, _) = session(100, 30);
+        let b2 = new_tab(&mut dst);
+        // A tab here with the same name: names are kept as they are (the
+        // layout has no rule that makes tab names unique).
+        let tb = dst.tab_of(b2).unwrap();
+        rename(&mut dst, tb, "build");
+        let start = dst.clone();
+        let cx = MoveCtx {
+            cols: 100,
+            rows: 30,
+            now_ms: 2_000_000,
+        };
+        let fx = dst.put_tabs(vec![moved.clone()], false, cx).unwrap();
+        only_moves(&fx);
+        assert_eq!(dst.check(), Ok(()));
+        assert_eq!(dst.tabs().len(), 3);
+        assert_eq!(dst.tabs()[2].id(), ta);
+        assert_eq!(dst.tabs()[2].name(), Some("build"));
+        assert_eq!(dst.tabs()[1].name(), Some("build"));
+        assert_eq!(dst.tabs()[2].tree(), &tree);
+        assert_eq!(dst.active_tab(), Some(tb));
+        assert_eq!(dst.focused_pane(), Some(b2));
+        // One resize per moved pane, at its size here; no focus change.
+        let sizes: BTreeMap<PaneId, (u16, u16)> = dst.pane_sizes(100, 30).into_iter().collect();
+        let want: Vec<Effect> = [a2, a3]
+            .iter()
+            .map(|p| Effect::Resize {
+                pane: *p,
+                cols: sizes[p].0,
+                rows: sizes[p].1,
+            })
+            .collect();
+        assert_eq!(fx, want);
+        assert_eq!(sizes[&a2].1, 30, "sized for the target, not the source");
+        round_trip(&dst);
+
+        // With `select` the first moved tab becomes active and the focus
+        // moves to its focused pane.
+        let mut dst = start;
+        let fx = dst.put_tabs(vec![moved], true, cx).unwrap();
+        only_moves(&fx);
+        assert_eq!(dst.active_tab(), Some(ta));
+        assert_eq!(dst.focused_pane(), Some(a3));
+        assert_eq!(
+            fx.last(),
+            Some(&Effect::FocusChanged {
+                from: Some(b2),
+                to: a3
+            })
+        );
+        assert_eq!(dst.check(), Ok(()));
+        // Nothing to put changes nothing.
+        let before = dst.clone();
+        assert_eq!(dst.put_tabs(Vec::new(), true, cx), Ok(Vec::new()));
+        assert!(same(&dst, &before));
+    }
+
+    #[test]
+    fn put_tabs_checks_every_limit_before_anything_changes() {
+        // Broken, this shows a put beyond the tab, pane or depth limit
+        // taken (the session holds more than its limits, or check()
+        // fails), a duplicate id making two tabs or panes one, or a
+        // refused put leaving the target half changed.
+        let (mut dst, _) = session(80, 24);
+        // Tabs: one here and one more fits a limit of 2; two more do not.
+        dst.set_rules(LayoutRules {
+            max_tabs: 2,
+            ..LayoutRules::default()
+        });
+        let mut ok = dst.clone();
+        ok.put_tabs(vec![two_pane_tab()], false, CX).unwrap();
+        assert_eq!(ok.tabs().len(), 2);
+        assert_eq!(ok.check(), Ok(()));
+        let before = dst.clone();
+        assert_eq!(
+            dst.put_tabs(vec![two_pane_tab(), two_pane_tab()], false, CX),
+            Err(IntentError::Refused(
+                "a session holds at most 2 tabs".into()
+            ))
+        );
+        assert!(same(&dst, &before));
+        // Panes: one here and two more fit a limit of 3; four more do not.
+        dst.set_rules(LayoutRules {
+            max_panes: 3,
+            ..LayoutRules::default()
+        });
+        let mut ok = dst.clone();
+        ok.put_tabs(vec![two_pane_tab()], false, CX).unwrap();
+        assert_eq!(ok.check(), Ok(()));
+        let before = dst.clone();
+        assert_eq!(
+            dst.put_tabs(vec![two_pane_tab(), two_pane_tab()], false, CX),
+            Err(IntentError::Refused(
+                "a session holds at most 3 panes".into()
+            ))
+        );
+        assert!(same(&dst, &before));
+        // Depth: a tree of two levels fits a limit of 2, not of 1.
+        dst.set_rules(LayoutRules {
+            max_depth: 2,
+            ..LayoutRules::default()
+        });
+        let mut ok = dst.clone();
+        ok.put_tabs(vec![two_pane_tab()], false, CX).unwrap();
+        assert_eq!(ok.check(), Ok(()));
+        dst.set_rules(LayoutRules {
+            max_depth: 1,
+            ..LayoutRules::default()
+        });
+        let before = dst.clone();
+        assert_eq!(
+            dst.put_tabs(vec![two_pane_tab()], false, CX),
+            Err(IntentError::Refused("too many nested splits".into()))
+        );
+        assert!(same(&dst, &before));
+        // Ids: the same tab twice, a tab whose id is here, a pane whose id
+        // is here.
+        dst.set_rules(LayoutRules::default());
+        let m = two_pane_tab();
+        let before = dst.clone();
+        assert_eq!(
+            dst.put_tabs(vec![m.clone(), m.clone()], false, CX),
+            Err(IntentError::Refused(
+                "a tab with this id is already in this session".into()
+            ))
+        );
+        assert!(same(&dst, &before));
+        dst.put_tabs(vec![m.clone()], false, CX).unwrap();
+        let before = dst.clone();
+        assert_eq!(
+            dst.put_tabs(vec![m.clone()], false, CX),
+            Err(IntentError::Refused(
+                "a tab with this id is already in this session".into()
+            ))
+        );
+        let mut same_panes = m;
+        same_panes.tab.id = TabId::next();
+        assert_eq!(
+            dst.put_tabs(vec![same_panes], false, CX),
+            Err(IntentError::Refused(
+                "this pane is already in this session".into()
+            ))
+        );
+        assert!(same(&dst, &before));
+        // An ended layout takes nothing.
+        let (mut ended, p) = session(80, 24);
+        ended.take_pane(p, CX).unwrap();
+        assert!(ended.is_empty());
+        assert_eq!(
+            ended.put_tabs(vec![two_pane_tab()], false, CX),
+            Err(IntentError::Refused("the session has ended".into()))
+        );
+        assert!(ended.is_empty());
+    }
+
+    #[test]
+    fn put_pane_splits_beside_the_asked_pane() {
+        // Broken, this shows a moved pane landing elsewhere than beside the
+        // asked pane, taking the focus without `select`, keeping a tray
+        // card while shown, missing the resizes of the split, or starting
+        // or ending a program.
+        let (mut src, s1) = session(80, 24);
+        let s2 = split(&mut src, s1, pi::Axis::Horizontal);
+        src.set_profile(s2, Some("work".into()));
+        let (m, _) = src.take_pane(s2, CX).unwrap();
+
+        let (mut dst, d1) = session(80, 24);
+        let d2 = new_tab(&mut dst);
+        let start = dst.clone();
+        // Beside d1 in the hidden tab, stacked, without select.
+        let fx = dst
+            .put_pane(m.clone(), Some(d1), Some(Axis::Vertical), false, CX)
+            .unwrap();
+        only_moves(&fx);
+        assert_eq!(dst.check(), Ok(()));
+        let t1 = dst.tab(dst.tab_of(d1).unwrap()).unwrap();
+        assert_eq!(t1.tree().panes(), [d1, s2]);
+        assert_eq!(t1.tree().axis_at(&SplitPath(vec![])), Some(Axis::Vertical));
+        assert_eq!(t1.tree().focused(), d1, "the tab keeps its focus");
+        assert_eq!(dst.active_tab(), start.active_tab());
+        assert_eq!(dst.focused_pane(), Some(d2));
+        assert_eq!(
+            dst.pane_record(s2).unwrap().profile.as_deref(),
+            Some("work")
+        );
+        // The pane it went beside shrinks and the moved pane gets its
+        // rectangle; no focus change.
+        let sizes: BTreeMap<PaneId, (u16, u16)> = dst.pane_sizes(80, 24).into_iter().collect();
+        assert_eq!(
+            fx,
+            [
+                Effect::Resize {
+                    pane: d1,
+                    cols: sizes[&d1].0,
+                    rows: sizes[&d1].1
+                },
+                Effect::Resize {
+                    pane: s2,
+                    cols: sizes[&s2].0,
+                    rows: sizes[&s2].1
+                },
+            ]
+        );
+        assert!(sizes[&d1].1 < 24);
+        round_trip(&dst);
+
+        // No pane named, no axis: beside the focused pane, along its longer
+        // side as seen on screen (80 × 24 cells twice as tall as wide: side
+        // by side), and with select the focus moves to it.
+        let mut dst = start.clone();
+        let fx = dst.put_pane(m, None, None, true, CX).unwrap();
+        only_moves(&fx);
+        assert_eq!(dst.tab_of(s2), dst.tab_of(d2));
+        let t = dst.tab(dst.tab_of(d2).unwrap()).unwrap();
+        assert_eq!(t.tree().axis_at(&SplitPath(vec![])), Some(Axis::Horizontal));
+        assert_eq!(dst.focused_pane(), Some(s2));
+        assert_eq!(
+            fx.last(),
+            Some(&Effect::FocusChanged {
+                from: Some(d2),
+                to: s2
+            })
+        );
+
+        // With select beside a pane of a hidden tab: that tab becomes
+        // active.
+        let (mut src, s1) = session(80, 24);
+        let s3 = split(&mut src, s1, pi::Axis::Horizontal);
+        let (m, _) = src.take_pane(s3, CX).unwrap();
+        let mut dst = start;
+        dst.put_pane(m, Some(d1), None, true, CX).unwrap();
+        assert_eq!(dst.active_tab(), dst.tab_of(d1));
+        assert_eq!(dst.focused_pane(), Some(s3));
+        assert_eq!(dst.check(), Ok(()));
+    }
+
+    #[test]
+    fn a_parked_pane_put_beside_a_pane_is_shown() {
+        // Broken, this shows a parked pane put into another session staying
+        // in a tray, or leaving its card behind while shown.
+        let (mut src, s1) = session(80, 24);
+        let s2 = split(&mut src, s1, pi::Axis::Horizontal);
+        park_at(&mut src, s2, 7);
+        let (m, _) = src.take_pane(s2, CX).unwrap();
+        assert!(m.was_parked());
+        let (mut dst, d1) = session(80, 24);
+        let fx = dst.put_pane(m, Some(d1), None, false, CX).unwrap();
+        only_moves(&fx);
+        assert!(dst.tray().is_empty());
+        assert_eq!(dst.tab_of(s2), dst.tab_of(d1));
+        assert_eq!(dst.check(), Ok(()));
+        round_trip(&dst);
+    }
+
+    #[test]
+    fn put_pane_makes_the_checks_split_makes_before_anything_changes() {
+        // Broken, this shows a split too small or too deep taken (check()
+        // fails or a pane gets less than the minimum size), a parked or
+        // unknown pane used as the place, the pane limit passed, or a
+        // refused put leaving the target changed.
+        let moved = || {
+            let (mut src, s1) = session(80, 24);
+            let s2 = split(&mut src, s1, pi::Axis::Horizontal);
+            src.take_pane(s2, CX).unwrap().0
+        };
+        let (mut dst, d1) = session(80, 24);
+        // Too small in both directions: 4 × 2 cells (a pane needs 2 × 1,
+        // and a divider sits between the halves).
+        let tiny = MoveCtx {
+            cols: 4,
+            rows: 2,
+            now_ms: 0,
+        };
+        let before = dst.clone();
+        assert_eq!(
+            dst.put_pane(moved(), Some(d1), None, false, tiny),
+            Err(IntentError::Refused(TreeError::TooSmall.to_string()))
+        );
+        assert!(same(&dst, &before));
+        // At the edge: 5 columns hold two panes of 2 side by side.
+        let edge = MoveCtx { cols: 5, ..tiny };
+        let mut ok = dst.clone();
+        ok.put_pane(moved(), Some(d1), Some(Axis::Horizontal), false, edge)
+            .unwrap();
+        assert_eq!(ok.check(), Ok(()));
+        assert_eq!(
+            dst.put_pane(moved(), Some(d1), Some(Axis::Vertical), false, edge),
+            Err(IntentError::Refused(TreeError::TooSmall.to_string())),
+            "two rows do not hold two panes stacked"
+        );
+        assert!(same(&dst, &before));
+        // Depth: one split here (two levels); a limit of 3 takes another
+        // level, a limit of 2 does not.
+        let d2 = split(&mut dst, d1, pi::Axis::Horizontal);
+        dst.set_rules(LayoutRules {
+            max_depth: 3,
+            ..LayoutRules::default()
+        });
+        let mut ok = dst.clone();
+        ok.put_pane(moved(), Some(d2), None, false, CX).unwrap();
+        assert_eq!(ok.check(), Ok(()));
+        dst.set_rules(LayoutRules {
+            max_depth: 2,
+            ..LayoutRules::default()
+        });
+        let before = dst.clone();
+        assert_eq!(
+            dst.put_pane(moved(), Some(d2), None, false, CX),
+            Err(IntentError::Refused("too many nested splits".into()))
+        );
+        assert!(same(&dst, &before));
+        // Panes: a limit of 3 takes one more beside the two here; of 2 not.
+        dst.set_rules(LayoutRules {
+            max_panes: 3,
+            ..LayoutRules::default()
+        });
+        let mut ok = dst.clone();
+        ok.put_pane(moved(), Some(d2), None, false, CX).unwrap();
+        assert_eq!(ok.check(), Ok(()));
+        dst.set_rules(LayoutRules {
+            max_panes: 2,
+            ..LayoutRules::default()
+        });
+        let before = dst.clone();
+        assert_eq!(
+            dst.put_pane(moved(), Some(d2), None, false, CX),
+            Err(IntentError::Refused(
+                "a session holds at most 2 panes".into()
+            ))
+        );
+        assert!(same(&dst, &before));
+        dst.set_rules(LayoutRules::default());
+        // Beside a parked pane, beside an unknown pane, a pane already
+        // here.
+        park_at(&mut dst, d2, 9);
+        let before = dst.clone();
+        assert_eq!(
+            dst.put_pane(moved(), Some(d2), None, false, CX),
+            Err(IntentError::Refused(
+                "this pane is parked: restore it first".into()
+            ))
+        );
+        assert_eq!(
+            dst.put_pane(moved(), Some(PaneId::next()), None, false, CX),
+            Err(IntentError::Stale)
+        );
+        let (here, _) = dst.clone().take_pane(d1, CX).unwrap();
+        assert_eq!(
+            dst.put_pane(here, Some(d1), None, false, CX),
+            Err(IntentError::Refused(
+                "this pane is already in this session".into()
+            ))
+        );
+        assert!(same(&dst, &before));
+    }
+
+    #[test]
+    fn put_tray_appends_cards_within_the_tray_limit() {
+        // Broken, this shows parked panes losing their cards or records,
+        // landing elsewhere than the end of the tray, the tray passing its
+        // limit, or a shown pane parked without a card.
+        let moved = parked_session(2);
+        let (mut dst, d1) = session(80, 24);
+        let d2 = split(&mut dst, d1, pi::Axis::Horizontal);
+        park_at(&mut dst, d2, 3);
+        let start = dst.clone();
+        dst.put_tray(moved.tray().to_vec()).unwrap();
+        let s = [moved.tray()[0].pane(), moved.tray()[1].pane()];
+        assert_eq!(tray_panes(&dst), [d2, s[0], s[1]]);
+        assert_eq!(dst.tray_card(s[0]), moved.tray()[0].card());
+        assert_eq!(dst.tray_card(s[1]), moved.tray()[1].card());
+        assert_eq!(dst.check(), Ok(()));
+        round_trip(&dst);
+
+        // The tray limit at its edge: one parked here and MAX_PARKED - 1
+        // more fill it; one more is refused.
+        let mut dst = start;
+        let full = parked_session(MAX_PARKED - 1);
+        dst.put_tray(full.tray().to_vec()).unwrap();
+        assert_eq!(dst.tray().len(), MAX_PARKED);
+        assert_eq!(dst.check(), Ok(()));
+        let before = dst.clone();
+        assert_eq!(
+            dst.put_tray(parked_session(1).tray().to_vec()),
+            Err(IntentError::Refused(TrayError::Full.to_string()))
+        );
+        assert!(same(&dst, &before));
+
+        // A pane that was shown has no card: refused.
+        let (mut src, s1) = session(80, 24);
+        let s2 = split(&mut src, s1, pi::Axis::Horizontal);
+        let (shown, _) = src.take_pane(s2, CX).unwrap();
+        let (mut dst, _) = session(80, 24);
+        let before = dst.clone();
+        assert_eq!(
+            dst.put_tray(vec![shown]),
+            Err(IntentError::Refused(
+                "only a parked pane can go to the tray".into()
+            ))
+        );
+        assert!(same(&dst, &before));
+    }
+
+    #[test]
+    fn a_whole_session_moves_with_its_tray_all_or_nothing() {
+        // Broken, this shows a whole session losing a tab, a parked pane, a
+        // record or a jobs table on the way, ending a program, or a refused
+        // move changing the target.
+        let (mut src, a1) = session(80, 24);
+        let a2 = new_tab(&mut src);
+        let a3 = split(&mut src, a2, pi::Axis::Horizontal);
+        park_at(&mut src, a3, 4);
+        let a4 = split(&mut src, a2, pi::Axis::Vertical);
+        src.set_jobs(a1, idle_jobs());
+        src.set_profile(a3, Some("p".into()));
+        let jobs = src.jobs(a1).cloned();
+        let panes = src.pane_ids();
+        let moved = src.take_all();
+        assert!(src.is_empty());
+        assert_eq!(src.check(), Ok(()));
+        assert_eq!(moved.panes(), panes);
+        assert_eq!(moved.tabs().len(), 2);
+        assert_eq!(moved.tabs()[0].jobs(a1), jobs.as_ref());
+        assert_eq!(moved.tray()[0].pane(), a3);
+        assert_eq!(moved.tray()[0].record().profile.as_deref(), Some("p"));
+        // An ended layout gives nothing.
+        assert!(src.take_all().is_empty());
+
+        let (mut dst, d1) = session(80, 24);
+        let start = dst.clone();
+        let fx = dst.put_session(moved.clone(), true, CX).unwrap();
+        only_moves(&fx);
+        assert_eq!(dst.check(), Ok(()));
+        assert_eq!(dst.pane_ids(), [d1, a1, a2, a4, a3]);
+        assert!(dst.tray_card(a3).is_some());
+        assert_eq!(dst.active_tab(), Some(moved.tabs()[0].id()));
+        assert_eq!(dst.jobs(a1), jobs.as_ref());
+        round_trip(&dst);
+
+        // The tabs fit (1 + 3 panes within a limit of 4) but the parked
+        // pane does not: nothing is put, not even the tabs.
+        let mut dst = start;
+        dst.set_rules(LayoutRules {
+            max_panes: 4,
+            ..LayoutRules::default()
+        });
+        let before = dst.clone();
+        assert_eq!(
+            dst.put_session(moved, true, CX),
+            Err(IntentError::Refused(
+                "a session holds at most 4 panes".into()
+            ))
+        );
+        assert!(same(&dst, &before));
+    }
+
+    #[test]
+    fn take_tab_and_from_moved_tab_build_what_break_tab_built_by_hand() {
+        // Broken, this shows a tab leaving as its own session losing its
+        // name, tree, a record or a jobs table compared with what the
+        // daemon built before (`from_tab`, then the records and jobs
+        // copied one by one).
+        let (mut src, _) = session(80, 24);
+        let p2 = new_tab(&mut src);
+        let p3 = split(&mut src, p2, pi::Axis::Vertical);
+        let t = src.tab_of(p2).unwrap();
+        rename(&mut src, t, "build");
+        src.set_profile(p3, Some("work".into()));
+        assert!(src.set_monitor(p3, true, 15));
+        src.set_jobs(p2, idle_jobs());
+        let tab = src.tab(t).unwrap();
+        let mut by_hand =
+            SessionLayout::from_tab(t, tab.name().map(str::to_owned), tab.tree().clone());
+        for p in tab.tree().panes() {
+            if let Some(r) = src.pane_record(p).cloned() {
+                by_hand.set_profile(p, r.profile);
+                assert!(by_hand.set_monitor(p, r.monitor_activity, r.monitor_silence_s));
+            }
+            if let Some(j) = src.jobs(p).cloned() {
+                by_hand.set_jobs(p, j);
+            }
+        }
+        let (moved, fx) = src.take_tab(t, CX).unwrap();
+        only_moves(&fx);
+        let built = SessionLayout::from_moved_tab(moved);
+        assert!(same(&built, &by_hand), "{built:?}\n{by_hand:?}");
+        assert_eq!(built.check(), Ok(()));
+        round_trip(&built);
+    }
+
+    #[test]
+    fn from_moved_pane_shows_the_pane_in_a_session_of_its_own() {
+        // Broken, this shows a pane leaving as its own session losing its
+        // record or jobs table, or a parked pane keeping its card.
+        let (mut src, s1) = session(80, 24);
+        let s2 = split(&mut src, s1, pi::Axis::Horizontal);
+        src.set_profile(s2, Some("work".into()));
+        src.set_jobs(s2, idle_jobs());
+        let jobs = src.jobs(s2).cloned();
+        park_at(&mut src, s2, 8);
+        let (m, _) = src.take_pane(s2, CX).unwrap();
+        assert!(m.was_parked());
+        let t = TabId::next();
+        let l = SessionLayout::from_moved_pane(m, t);
+        assert_eq!(l.check(), Ok(()));
+        assert_eq!(l.pane_ids(), [s2]);
+        assert!(l.tray().is_empty());
+        assert_eq!(l.active_tab(), Some(t));
+        assert_eq!(l.pane_record(s2).unwrap().profile.as_deref(), Some("work"));
+        assert_eq!(l.jobs(s2), jobs.as_ref());
+        round_trip(&l);
+    }
+
+    #[test]
+    fn take_then_put_back_gives_the_same_layout() {
+        // Broken, this shows a tab or a pane that leaves and comes back
+        // with another tree, ratio, focus, history, marker or record.
+        let (mut l, _) = session(80, 24);
+        let p2 = new_tab(&mut l);
+        let p3 = split(&mut l, p2, pi::Axis::Horizontal);
+        l.set_profile(p3, Some("work".into()));
+        let t2 = l.tab_of(p2).unwrap();
+        let orig = l.clone();
+        let (m, _) = l.take_tab(t2, CX).unwrap();
+        let fx = l.put_tabs(vec![m], true, CX).unwrap();
+        only_moves(&fx);
+        assert!(same(&l, &orig), "{l:?}\n{orig:?}");
+        let (m, _) = l.take_pane(p3, CX).unwrap();
+        let fx = l
+            .put_pane(m, Some(p2), Some(Axis::Horizontal), true, CX)
+            .unwrap();
+        only_moves(&fx);
+        assert!(same(&l, &orig), "{l:?}\n{orig:?}");
+    }
+
+    /// Any sequence of intents and moves between two sessions keeps both
+    /// layouts valid, never ends or starts a program by a move, keeps every
+    /// pane exactly once over the two, and changes nothing on a refusal.
+    #[test]
+    fn random_moves_between_two_layouts_keep_the_invariants_and_end_nothing() {
+        // Broken, this shows a move that ends a program, a layout failing
+        // check() after a move, a pane lost or doubled over the two
+        // sessions, or a refused take or put that changed a layout.
+        for seed in 1..=40u64 {
+            let mut rng = Rng(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1);
+            let cols = 20 + rng.below(100) as u16;
+            let rows = 5 + rng.below(40) as u16;
+            let mut ls = [session(cols, rows).0, session(cols, rows).0];
+            for step in 0..200u64 {
+                let cx = MoveCtx {
+                    cols,
+                    rows,
+                    now_ms: 1_000 * step,
+                };
+                for l in &mut ls {
+                    if l.is_empty() {
+                        *l = session(cols, rows).0;
+                    }
+                }
+                let k = rng.below(2) as usize;
+                if rng.below(3) != 0 {
+                    let i = random_intent(&ls[k], &mut rng);
+                    let c = IntentCtx {
+                        cols,
+                        rows,
+                        now_ms: cx.now_ms,
+                        program_running: &not_running,
+                        jobs: &no_facts,
+                    };
+                    let _ = ls[k].apply(&i, &c);
+                    continue;
+                }
+                let at = format!("seed {seed} step {step}");
+                let (src0, dst0) = (ls[k].clone(), ls[1 - k].clone());
+                let mut src = src0.clone();
+                let mut dst = dst0.clone();
+                let select = rng.below(2) == 0;
+                let r = match rng.below(7) {
+                    0..=2 => {
+                        let t = src.tabs()[rng.below(src.tabs().len() as u64) as usize].id();
+                        match src.take_tab(t, cx) {
+                            Ok((m, fx)) => {
+                                only_moves(&fx);
+                                dst.put_tabs(vec![m], select, cx)
+                            }
+                            Err(e) => {
+                                assert!(same(&src, &src0), "{at}");
+                                Err(e)
+                            }
+                        }
+                    }
+                    3..=5 => {
+                        let ps = src.pane_ids();
+                        let p = ps[rng.below(ps.len() as u64) as usize];
+                        match src.take_pane(p, cx) {
+                            Ok((m, fx)) => {
+                                only_moves(&fx);
+                                let qs = dst.pane_ids();
+                                let beside = (rng.below(3) != 0)
+                                    .then(|| qs[rng.below(qs.len() as u64) as usize]);
+                                let axis = match rng.below(3) {
+                                    0 => None,
+                                    1 => Some(Axis::Horizontal),
+                                    _ => Some(Axis::Vertical),
+                                };
+                                dst.put_pane(m, beside, axis, select, cx)
+                            }
+                            Err(e) => {
+                                assert!(same(&src, &src0), "{at}");
+                                Err(e)
+                            }
+                        }
+                    }
+                    _ => {
+                        let m = src.take_all();
+                        dst.put_session(m, select, cx)
+                    }
+                };
+                src.check().unwrap_or_else(|e| panic!("{at}: {e}"));
+                dst.check().unwrap_or_else(|e| panic!("{at}: {e}"));
+                match r {
+                    Err(_) => assert!(same(&dst, &dst0), "{at}"),
+                    Ok(fx) => {
+                        only_moves(&fx);
+                        for e in &fx {
+                            match e {
+                                Effect::Resize { pane, .. } => {
+                                    assert!(dst.tab_of(*pane).is_some(), "{at}");
+                                }
+                                Effect::FocusChanged { to, .. } => {
+                                    assert!(select, "{at}: focus moved without select");
+                                    assert_eq!(dst.focused_pane(), Some(*to), "{at}");
+                                }
+                                _ => {}
+                            }
+                        }
+                        let mut was: Vec<PaneId> = src0.pane_ids();
+                        was.extend(dst0.pane_ids());
+                        was.sort();
+                        let mut now: Vec<PaneId> = src.pane_ids();
+                        now.extend(dst.pane_ids());
+                        now.sort();
+                        assert_eq!(was, now, "{at}");
+                        if !src.is_empty() {
+                            round_trip(&src);
+                        }
+                        round_trip(&dst);
+                        ls[k] = src;
+                        ls[1 - k] = dst;
+                    }
+                }
+            }
+        }
     }
 }
