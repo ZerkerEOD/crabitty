@@ -5,6 +5,11 @@ reattach later, from the GUI or from a plain terminal, on this machine or on a s
 reach over SSH. Several clients can show one session at the same time.
 
 Installing from source on Linux: [Installing](install.md). The window app on macOS: [macOS](macos.md).
+Installing and using Crabitty on Windows: [Windows](windows.md).
+
+Crabitty has two commands you type: `crabitty` for windows, sessions and the daemon, and `crab`
+for everything else (plugins, the audit log's checks, themes, the terminal description). [The
+helper commands: `crab`](crab.md) describes the second.
 
 | Page | What it covers |
 |---|---|
@@ -13,7 +18,7 @@ Installing from source on Linux: [Installing](install.md). The window app on mac
 | [AI tools over MCP](mcp.md) | `crabitty mcp`: letting an AI tool read panes and ask to type into them |
 | [Sharing with another account](sharing.md) | Letting a co-worker's account on the same machine watch or type in your sessions, what they type, who is attached, taking access away |
 | [Sessions in the GUI](sessions-gui.md) | Session windows, opening them (new-tab menu, palette, links), closing a window (Detach, Close, `sessions.on_close`), parking panes in the tray, persistent profiles, banners |
-| [The session daemon](daemon.md) | How it starts, the systemd user unit, where its files live, limits, live upgrade |
+| [The session daemon](daemon.md) | How it starts, starting it at login, the systemd user unit, where its files live, limits, live upgrade |
 | [Notifications](notifications.md) | Rules, channels, secrets, private endpoints, confirmations in the window |
 | [Themes](themes.md) | The bundled themes, choosing one, following the system, background opacity, text that is hard to read, your own themes |
 | [The relay](relay.md) | Being alerted when a host goes silent: enrol, watch, what an alert means |
