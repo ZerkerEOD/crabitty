@@ -16,9 +16,9 @@ publish.workspace = true
 
 # `fs`: `statvfs` for free disk space; `process`: the command runner's
 # process group (`kill_process_group`, `waitid` without reaping); `param`:
-# the page size on macOS.
+# the page size on macOS; `event`: `poll` on the command's output.
 [target.'cfg(unix)'.dependencies]
-rustix = { workspace = true, features = ["fs", "param", "process", "std"] }
+rustix = { workspace = true, features = ["event", "fs", "param", "process", "std"] }
 
 # Mach host statistics, `sysctl` and `getloadavg` (macOS), and Core
 # Foundation for IOKit's power sources (the battery). libc 0.2.191 and

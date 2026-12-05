@@ -476,7 +476,7 @@ fn is_bidi_control(c: char) -> bool {
 
 /// Where [`clean`] is inside an escape sequence.
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Esc {
+enum Seq {
     /// Ordinary text.
     Ground,
     /// After ESC.
@@ -501,16 +501,16 @@ enum Esc {
 #[must_use]
 pub fn clean(s: &str) -> String {
     let mut out = String::with_capacity(s.len().min(MAX_OUTPUT));
-    let mut state = Esc::Ground;
+    let mut state = Seq::Ground;
     'chars: for c in s.chars() {
         let mut pending = Some(c);
         while let Some(c) = pending.take() {
             let b = u32::from(c);
             state = match state {
-                Esc::Ground => match c {
-                    '\u{1b}' => Esc::Esc,
-                    '\u{9b}' => Esc::Csi,
-                    '\u{90}' | '\u{98}' | '\u{9d}' | '\u{9e}' | '\u{9f}' => Esc::Str,
+                Seq::Ground => match c {
+                    '\u{1b}' => Seq::Esc,
+                    '\u{9b}' => Seq::Csi,
+                    '\u{90}' | '\u{98}' | '\u{9d}' | '\u{9e}' | '\u{9f}' => Seq::Str,
                     _ => {
                         let shown = if c == '\u{2028}' || c == '\u{2029}' {
                             ' '
@@ -525,42 +525,42 @@ pub fn clean(s: &str) -> String {
                             break 'chars;
                         }
                         out.push(shown);
-                        Esc::Ground
+                        Seq::Ground
                     }
                 },
-                Esc::Esc => match b {
-                    0x5B => Esc::Csi,
-                    0x5D | 0x50 | 0x58 | 0x5E | 0x5F => Esc::Str,
-                    0x1B => Esc::Esc,
-                    0x20..=0x2F => Esc::Inter,
-                    0x30..=0x7E => Esc::Ground,
+                Seq::Esc => match b {
+                    0x5B => Seq::Csi,
+                    0x5D | 0x50 | 0x58 | 0x5E | 0x5F => Seq::Str,
+                    0x1B => Seq::Esc,
+                    0x20..=0x2F => Seq::Inter,
+                    0x30..=0x7E => Seq::Ground,
                     _ => {
                         pending = Some(c);
-                        Esc::Ground
+                        Seq::Ground
                     }
                 },
-                Esc::Inter => match b {
-                    0x1B => Esc::Esc,
-                    0x20..=0x2F => Esc::Inter,
-                    0x30..=0x7E => Esc::Ground,
+                Seq::Inter => match b {
+                    0x1B => Seq::Esc,
+                    0x20..=0x2F => Seq::Inter,
+                    0x30..=0x7E => Seq::Ground,
                     _ => {
                         pending = Some(c);
-                        Esc::Ground
+                        Seq::Ground
                     }
                 },
-                Esc::Csi => match b {
-                    0x1B => Esc::Esc,
-                    0x20..=0x3F => Esc::Csi,
-                    0x40..=0x7E => Esc::Ground,
+                Seq::Csi => match b {
+                    0x1B => Seq::Esc,
+                    0x20..=0x3F => Seq::Csi,
+                    0x40..=0x7E => Seq::Ground,
                     _ => {
                         pending = Some(c);
-                        Esc::Ground
+                        Seq::Ground
                     }
                 },
-                Esc::Str => match b {
-                    0x07 | 0x9C => Esc::Ground,
-                    0x1B => Esc::Esc,
-                    _ => Esc::Str,
+                Seq::Str => match b {
+                    0x07 | 0x9C => Seq::Ground,
+                    0x1B => Seq::Esc,
+                    _ => Seq::Str,
                 },
             };
         }
