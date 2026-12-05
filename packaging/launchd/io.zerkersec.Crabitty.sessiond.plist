@@ -12,7 +12,12 @@ launchd reads the file at login but does not start the service then
 (RunAtLoad is false): the first window or command that needs the service
 starts it with `launchctl bootstrap` and `launchctl kickstart`. Started so,
 the service is launchd's process, not a child of whatever asked for it.
-To start it at every login, set RunAtLoad to true.
+Asked to start the service at every login (the at-login word of
+`crabitty sessiond`, or the setting [sessiond] start_at_login), Crabitty
+writes this agent into ~/Library/LaunchAgents with RunAtLoad true; turned
+off again, it sets RunAtLoad back to false and leaves the file.
+AbandonProcessGroup is true so that a live upgrade's new daemon and the
+programs in the panes stay when the job's first process ends.
 -->
 <plist version="1.0">
 <dict>
@@ -28,6 +33,8 @@ To start it at every login, set RunAtLoad to true.
 	<false/>
 	<key>KeepAlive</key>
 	<false/>
+	<key>AbandonProcessGroup</key>
+	<true/>
 	<key>ProcessType</key>
 	<string>Interactive</string>
 	<key>WorkingDirectory</key>

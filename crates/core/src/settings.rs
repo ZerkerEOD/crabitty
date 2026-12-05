@@ -1524,6 +1524,90 @@ pub fn choice_label(path: &str, value: &str) -> String {
     }
 }
 
+// ------------------------------------------------------------ after a save
+
+/// What saving `edits` asks of the system beyond the file: `Some(on)`
+/// when they set `[sessiond] start_at_login` ("Start at login" on the
+/// session page; a reset is its default, off). The last such edit counts.
+pub fn start_at_login_after(edits: &[Edit]) -> Option<bool> {
+    edits
+        .iter()
+        .rev()
+        .find(|e| e.path == ["sessiond", "start_at_login"])
+        .and_then(|e| match &e.value {
+            edit::EditValue::Set(Value::Boolean(b)) => Some(*b),
+            edit::EditValue::Set(_) => None,
+            edit::EditValue::Unset => Some(false),
+        })
+}
+
+/// The session executable's words that apply `[sessiond] start_at_login`:
+/// the command `sessiond --at-login on|off`, as a person would type it
+/// (it also leaves the setting as saved).
+pub fn at_login_words(on: bool) -> Vec<std::ffi::OsString> {
+    use crate::launch::{AtLogin, SessionCommand, SessiondOp, session_argv};
+    let word = if on { "on" } else { "off" };
+    let op = if on { AtLogin::On } else { AtLogin::Off };
+    let args: Vec<std::ffi::OsString> = ["sessiond", "--at-login", word]
+        .map(std::ffi::OsString::from)
+        .into();
+    session_argv(&SessionCommand::Sessiond(SessiondOp::AtLogin(op)), &args).unwrap_or_default()
+}
+
+/// Applies what a save asks beyond the file ([`start_at_login_after`]):
+/// runs the session executable (found beside this program the way the
+/// launcher finds it) with [`at_login_words`], in the background, with
+/// null standard streams and no console window; a thread waits for it.
+/// Nothing runs when no such edit is among `edits` or no session
+/// executable is found. What the command says is not shown here:
+/// `sessiond --at-login status` says when the system and the setting
+/// differ. Called after the settings window saved (see
+/// `Instance::apply_setting`).
+pub fn apply_after_save(edits: &[Edit]) {
+    let Some(on) = start_at_login_after(edits) else {
+        return;
+    };
+    let Some(exe) = session_executable() else {
+        return;
+    };
+    let mut cmd = std::process::Command::new(exe);
+    cmd.args(at_login_words(on))
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt as _;
+        // CREATE_NO_WINDOW: the session executable is a console program.
+        cmd.creation_flags(0x0800_0000);
+    }
+    if let Ok(mut child) = cmd.spawn() {
+        std::thread::spawn(move || {
+            let _ = child.wait();
+        });
+    }
+}
+
+/// The session executable beside this program, in `<prefix>/lib/<dir>/`,
+/// or on Windows in the installer's folder of this build.
+fn session_executable() -> Option<std::path::PathBuf> {
+    let exe = std::env::current_exe().ok()?;
+    let dir = exe.parent()?;
+    let name = format!(
+        "{}{}",
+        crabitty_brand::SESSION_BINARY_NAME,
+        std::env::consts::EXE_SUFFIX
+    );
+    crabitty_config::dirs::helper_candidates(
+        dir,
+        std::env::consts::OS,
+        crabitty_config::dirs::VERSION,
+    )
+    .into_iter()
+    .map(|d| d.join(&name))
+    .find(|p| p.is_file())
+}
+
 // ------------------------------------------------------------ schema
 
 #[derive(Clone, Debug)]
@@ -1797,6 +1881,54 @@ fn fuzzy_score(query: &str, candidate: &str) -> Option<u32> {
 mod tests {
     use super::*;
     use std::collections::BTreeSet;
+
+    /// Broken, these show a save of "Start at login" not applied to the
+    /// system, applied the wrong way round, a reset left on, or another
+    /// key's save running the command.
+    #[test]
+    fn saving_start_at_login_asks_the_system_for_the_same() {
+        let m = SettingsModel::build(&Config::default());
+        let row = m.row("sessiond.start_at_login").expect("the row");
+        assert_eq!(row.page, "session");
+        assert_eq!(
+            start_at_login_after(&[row.set(Value::Boolean(true))]),
+            Some(true)
+        );
+        assert_eq!(
+            start_at_login_after(&[row.set(Value::Boolean(false))]),
+            Some(false)
+        );
+        assert_eq!(start_at_login_after(&[row.reset()]), Some(false));
+        let other = m.row("sessiond.plugins").expect("another row");
+        assert_eq!(
+            start_at_login_after(&[other.set(Value::Boolean(true))]),
+            None
+        );
+        assert_eq!(
+            start_at_login_after(&[
+                row.set(Value::Boolean(false)),
+                row.set(Value::Boolean(true))
+            ]),
+            Some(true)
+        );
+        assert_eq!(start_at_login_after(&[]), None);
+    }
+
+    /// Broken, this shows the settings window running words the session
+    /// executable reads as another command (or as nothing).
+    #[test]
+    fn the_words_after_a_save_are_the_at_login_command() {
+        use crate::launch::{AtLogin, SessionCommand, SessiondOp, parse_session_command};
+        for (on, op) in [(true, AtLogin::On), (false, AtLogin::Off)] {
+            let words = at_login_words(on);
+            assert_eq!(words[0], "ctl");
+            assert_eq!(
+                parse_session_command(&words[1..]).map(Result::ok),
+                Some(Some(SessionCommand::Sessiond(SessiondOp::AtLogin(op))))
+            );
+        }
+        assert_eq!(at_login_words(true)[1..], ["sessiond", "--at-login", "on"]);
+    }
 
     #[test]
     fn every_key_has_a_row() {

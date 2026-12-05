@@ -212,3 +212,210 @@ fn systemd_analyze_knows_every_key() {
     assert!(ours.is_empty(), "{ours:?}");
     assert!(out.status.success(), "{report}");
 }
+
+/// Every `[section] key=value` line outside comments, in order.
+fn all_keys(text: &str) -> Vec<(String, String, String)> {
+    let mut section = String::new();
+    let mut out = Vec::new();
+    for line in text.lines().map(str::trim) {
+        if line.is_empty() || line.starts_with('#') || line.starts_with(';') {
+            continue;
+        }
+        if line.starts_with('[') {
+            section = line.to_owned();
+            continue;
+        }
+        if let Some((k, v)) = line.split_once('=') {
+            out.push((section.clone(), k.to_owned(), v.to_owned()));
+        }
+    }
+    out
+}
+
+/// The unit `sessiond --at-login on` writes when none is installed has
+/// every key of the shipped unit with the same value, and runs the given
+/// session executable with the shipped unit's words. Broken, this shows
+/// the two drifting apart (a unit at login without the live-upgrade
+/// setting, another `Restart=`, another target).
+#[test]
+fn the_unit_written_for_login_is_the_shipped_unit_with_the_program_put_in() {
+    let shipped = std::fs::read_to_string(unit_path()).expect("the unit file is shipped");
+    let written =
+        crabitty_session_transport::at_login::linux::unit_text(Path::new("/opt/x y/session"))
+            .expect("a unit for a plain path");
+    let shipped = all_keys(&shipped);
+    let written = all_keys(&written);
+    assert_eq!(shipped.len(), written.len(), "{shipped:?}\n{written:?}");
+    for ((s_sec, s_key, s_val), (w_sec, w_key, w_val)) in shipped.iter().zip(&written) {
+        assert_eq!((s_sec, s_key), (w_sec, w_key));
+        if s_key == "ExecStart" {
+            let words: Vec<&str> = s_val.split_whitespace().skip(1).collect();
+            assert_eq!(
+                w_val,
+                &format!("\"/opt/x y/session\" {}", words.join(" ")),
+                "{w_val}"
+            );
+        } else {
+            assert_eq!(s_val, w_val, "{s_key}");
+        }
+    }
+}
+
+/// The real `sessiond --at-login on|status|off` in a private home: the
+/// HOME and every XDG folder are the test's own, the user manager's socket
+/// is a file of the test's, and `systemctl` on `PATH` is a script that
+/// records its words and keeps the enabled state in a file (never the
+/// machine's user manager). Broken, this shows the unit not written
+/// where the user manager reads it, written without the session
+/// executable, the manager not told, the status not following what the
+/// manager says, the setting not recorded, or a word going ahead without
+/// a user manager.
+#[test]
+fn at_login_writes_and_enables_the_unit_through_the_user_manager() {
+    let unit = crabitty_brand::SESSIOND_UNIT_NAME;
+    // The fixed folders of the user load path are the machine's: a unit
+    // installed there would rightly not be written again.
+    for d in [
+        "/etc/systemd/user",
+        "/usr/local/lib/systemd/user",
+        "/usr/lib/systemd/user",
+    ] {
+        if Path::new(d).join(unit).exists() {
+            eprintln!("skipping: the machine has the unit installed in {d}");
+            return;
+        }
+    }
+    let root = std::env::temp_dir().join(format!("at-login-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    for sub in [
+        "home", "config", "data", "state", "cache", "run", "bin", "xdg", "share",
+    ] {
+        std::fs::create_dir_all(root.join(sub)).unwrap();
+    }
+    use std::os::unix::fs::PermissionsExt as _;
+    std::fs::set_permissions(root.join("run"), std::fs::Permissions::from_mode(0o700)).unwrap();
+    std::fs::create_dir_all(root.join("run/systemd")).unwrap();
+    std::fs::write(root.join("run/systemd/private"), "").unwrap();
+    let log = root.join("calls");
+    let state = root.join("state-of-unit");
+    let fake = root.join("bin/systemctl");
+    std::fs::write(
+        &fake,
+        "#!/bin/sh\n\
+         echo \"$*\" >> \"$FAKE_LOG\"\n\
+         case \"$2\" in\n\
+         is-enabled) s=$(cat \"$FAKE_STATE\" 2>/dev/null || echo disabled); echo \"$s\"; [ \"$s\" = enabled ] ;;\n\
+         enable) echo enabled > \"$FAKE_STATE\" ;;\n\
+         disable) echo disabled > \"$FAKE_STATE\" ;;\n\
+         daemon-reload) ;;\n\
+         *) echo \"unknown: $*\" >&2; exit 1 ;;\n\
+         esac\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let session = {
+        let exe = std::env::current_exe().unwrap();
+        exe.parent()
+            .and_then(Path::parent)
+            .unwrap()
+            .join(crabitty_brand::SESSION_BINARY_NAME)
+    };
+    let run = |word: &str| {
+        let out = Command::new(&session)
+            .args(["ctl", "sessiond", "--at-login", word])
+            .env_clear()
+            .env("HOME", root.join("home"))
+            .env("XDG_CONFIG_HOME", root.join("config"))
+            .env("XDG_DATA_HOME", root.join("data"))
+            .env("XDG_STATE_HOME", root.join("state"))
+            .env("XDG_CACHE_HOME", root.join("cache"))
+            .env("XDG_RUNTIME_DIR", root.join("run"))
+            .env("XDG_CONFIG_DIRS", root.join("xdg"))
+            .env("XDG_DATA_DIRS", root.join("share"))
+            .env(
+                "PATH",
+                format!("{}:/usr/bin:/bin", root.join("bin").display()),
+            )
+            .env("FAKE_LOG", &log)
+            .env("FAKE_STATE", &state)
+            .output()
+            .expect("the session executable runs");
+        (
+            out.status.code(),
+            String::from_utf8_lossy(&out.stdout).into_owned(),
+            String::from_utf8_lossy(&out.stderr).into_owned(),
+        )
+    };
+    let calls = || std::fs::read_to_string(&log).unwrap_or_default();
+
+    let (code, out, err) = run("on");
+    assert_eq!(code, Some(0), "{out}{err}");
+    assert!(
+        out.contains("The daemon will start when you log in."),
+        "{out}"
+    );
+    let file = root.join("config/systemd/user").join(unit);
+    let text = std::fs::read_to_string(&file).expect("the unit is written");
+    assert!(
+        text.contains(&format!(
+            "\nExecStart=\"{}\" daemon --foreground\n",
+            session.display()
+        )),
+        "{text}"
+    );
+    assert_eq!(
+        calls()
+            .lines()
+            .filter(|l| !l.contains("is-enabled"))
+            .collect::<Vec<_>>(),
+        [
+            "--user daemon-reload".to_owned(),
+            format!("--user enable -- {unit}")
+        ]
+    );
+    let config = root
+        .join("config")
+        .join(crabitty_brand::DIR_NAME)
+        .join("config.toml");
+    let saved = std::fs::read_to_string(&config).expect("the setting is saved");
+    assert!(saved.contains("start_at_login = true"), "{saved}");
+
+    let (code, out, err) = run("status");
+    assert_eq!(code, Some(0), "{out}{err}");
+    assert_eq!(out, "The daemon starts when you log in.\n");
+
+    let (code, out, err) = run("off");
+    assert_eq!(code, Some(0), "{out}{err}");
+    assert!(
+        out.contains("The daemon will no longer start when you log in."),
+        "{out}"
+    );
+    assert!(
+        calls().contains(&format!("--user disable -- {unit}")),
+        "{}",
+        calls()
+    );
+    assert!(file.exists(), "off leaves the unit file");
+    let saved = std::fs::read_to_string(&config).unwrap();
+    assert!(saved.contains("start_at_login = false"), "{saved}");
+    let (_, out, _) = run("status");
+    assert_eq!(out, "The daemon does not start when you log in.\n");
+
+    // The setting asks for the other: status says so.
+    std::fs::write(&config, "[sessiond]\nstart_at_login = true\n").unwrap();
+    let (_, out, _) = run("status");
+    assert!(out.contains("start_at_login = true"), "{out}");
+
+    // No user manager: refused (7), nothing run.
+    std::fs::remove_file(root.join("run/systemd/private")).unwrap();
+    let before = calls();
+    let (code, out, err) = run("on");
+    assert_eq!(code, Some(7), "{out}{err}");
+    assert!(
+        err.contains("No systemd user manager runs for this account"),
+        "{err}"
+    );
+    assert_eq!(calls(), before);
+
+    let _ = std::fs::remove_dir_all(&root);
+}

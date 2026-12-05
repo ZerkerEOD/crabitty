@@ -23,9 +23,10 @@ mod systemd;
 pub use systemd::transient_unit_args;
 
 // macOS's start through launchd; its plan, property list and calls are
-// plain data, so Linux compiles and tests them too.
+// plain data, so Linux compiles and tests them too. Start at login writes
+// the same agent (`crate::at_login`).
 #[cfg(any(target_os = "linux", target_os = "macos"))]
-mod launchd;
+pub(crate) mod launchd;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub use launchd::{
     agent_file_name, agent_label, domains as launchd_domains, transient_agent_label,

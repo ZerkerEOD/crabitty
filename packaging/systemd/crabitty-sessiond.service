@@ -10,8 +10,9 @@
 # that needs the service; without it they start the same command as a
 # transient user unit (systemd-run) with the same ExitType= and variable.
 # Either way the service runs in its own control group, never in that of
-# whatever started it. `systemctl --user enable crabitty-sessiond` starts it
-# at login. At logout the user manager stops it, and the sessions are kept
+# whatever started it. `crabitty sessiond --at-login on` (which runs
+# `systemctl --user enable crabitty-sessiond`, and writes this unit into
+# ~/.config/systemd/user/ first when none is installed) starts it at login. At logout the user manager stops it, and the sessions are kept
 # as dormant sessions, unless lingering is on (`loginctl enable-linger`).
 #
 # Needs systemd 250 or newer (ExitType=, systemd.service(5): "Added in

@@ -533,6 +533,7 @@ impl Instance {
             ))
         })?;
         apply_edits_to(&path, edits)?;
+        crate::settings::apply_after_save(edits);
         if edits.iter().any(|e| e.path == ["theme"]) {
             self.process.config().set_theme(None);
         }
