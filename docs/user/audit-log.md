@@ -209,9 +209,8 @@ switch it off for itself.
 This has run on the project's Linux and macOS build machines, on real terminals: a password
 typed ahead of its prompt, `cat`, a program that draws its keys itself, a shell line, and a
 paste of 10 KiB into a program that answers every line, which left nothing of the paste in the
-recording (twenty times in a row on Linux). On those runs macOS dropped none of the paste's
-echo, so what happens after a dropped part has run only as replayed tests, not on a real
-terminal.
+recording (twenty times in a row on Linux). In one run macOS dropped one part of the paste's
+echo: the recording then held every answer and at most 32 characters of the paste.
 
 ### Pieces of a secret on the screen
 

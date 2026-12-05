@@ -287,11 +287,26 @@ fn cloexec_pipe() -> (OwnedFd, OwnedFd) {
 }
 
 /// Whether every copy of a pipe's write end is closed: a read of the
-/// (non-blocking) read end then reports the end of the stream.
+/// (non-blocking) read end then reports the end of the stream. A program
+/// another test starts at that moment holds a copy of every descriptor of
+/// this process from its fork until it runs its own program (close-on-exec
+/// closes it only then), so the end is waited for, five seconds at most:
+/// a copy left open in this process stays open for good (a run on Linux
+/// showed the end not there at the first look, once, with every pipe
+/// already made close-on-exec).
 fn write_end_closed(r: &OwnedFd) -> bool {
     rustix::io::ioctl_fionbio(r, true).unwrap();
-    let mut byte = [0u8; 1];
-    rustix::io::read(r, &mut byte) == Ok(0)
+    let until = Instant::now() + Duration::from_secs(5);
+    loop {
+        let mut byte = [0u8; 1];
+        if rustix::io::read(r, &mut byte) == Ok(0) {
+            return true;
+        }
+        if Instant::now() >= until {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
 }
 
 /// Broken, a received descriptor would leak into programs (not

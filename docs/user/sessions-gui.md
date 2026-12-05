@@ -496,5 +496,5 @@ A window on another account's session:
 
 This is offered on Linux, macOS and Windows. On Windows the account is named as in the list of
 [Sharing sessions](sharing.md) (`name`, `DOMAIN\name`, `name@domain` or a security identifier);
-from the window it has not yet been run between two real accounts on macOS or Windows (on
-Windows the commands for it have).
+from the window it has not yet been run between two real accounts on macOS or Windows (the
+commands for it have, on both).

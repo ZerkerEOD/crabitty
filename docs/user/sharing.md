@@ -19,10 +19,9 @@ Nothing on this page is needed for that.
 
 You can let a co-worker's account on the same machine attach to your sessions with their own
 client. There is no invitation, code or key to pass on: you put their account on a list, and the
-daemon lets that account in. Sharing works on Linux, macOS and Windows. On Windows it has run
-between three real accounts on one of the project's build machines. On macOS it has run between
-real accounts only as far as the daemon refusing a shared folder that another account made
-first; a guest attaching has not yet been run there.
+daemon lets that account in. Sharing works on Linux, macOS and Windows. On Windows and on macOS
+it has run between three real accounts on the project's build machines, not yet between people
+at their own computers.
 
 ### Giving access
 
@@ -228,8 +227,8 @@ runs as root: use `crabitty attach --of ACCOUNT` in a terminal.
 On macOS root reaches other accounts' sessions as on Linux. `ls --users` finds an account by its
 running daemon (a process named like the session daemon), and looks for its socket only in the
 account's default folders: a daemon started with another state or runtime folder is not found,
-because root does not know that account's settings. This is written for macOS but has not yet
-been run there.
+because root does not know that account's settings. On a macOS build machine root has listed
+another account's sessions this way, typed into one, read its screen and attached to it.
 
 On Windows, root's place is held by an administrator, but only from an elevated (Run as
 administrator) prompt; an administrator's ordinary prompt is treated like any other account. An

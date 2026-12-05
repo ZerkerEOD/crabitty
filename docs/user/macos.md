@@ -6,13 +6,14 @@ and what it does not do yet. It is written for Apple silicon Macs with macOS
 Macs with one screen); it has not yet been tried on a person's own Mac, so
 read every "works" below as "works on those machines". Of what is newest on
 this page, these have run there: signing without a certificate, a window that
-becomes a session, the live upgrade, and the command for starting at login.
+becomes a session, the live upgrade, the command for starting at login,
+sharing between accounts, and root's reach into another account's sessions.
 The helper `crab` is in the signed app; only its help has been run from it.
 On one Mac mini (macOS 27, over SSH, without opening a window) the live
 upgrade of an app installed in Applications has run, and the command for
 starting at login against a private home folder. Signing with a Developer
-ID, root's reach into another account's sessions and the daemon really
-starting at a login have not been run; each part says so.
+ID and the daemon really starting at a login have not been run; each part
+says so.
 
 ## Getting it
 
@@ -209,8 +210,9 @@ program that drives sessions finds it with `ls --json --panes`, reads it with
   never as a login item. Panes of root's daemon get `HOME=/private/var/root`.
   Root reaches other accounts' sessions as on Linux, but finds another
   account's daemon only in its default folders under that account's home
-  ([Sharing](sharing.md#root)). A daemon of root's own has run on the build
-  machines; root reaching another account's sessions has not yet been run.
+  ([Sharing](sharing.md#root)). Both have run on the build machines: a daemon
+  of root's own, and root listing another account's sessions, typing into one
+  and reading its screen.
 
 ## What the macOS app does not have yet
 
