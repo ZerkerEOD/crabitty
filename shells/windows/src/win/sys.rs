@@ -27,6 +27,7 @@
 // spec 18).
 pub(crate) mod dialogs;
 pub(crate) mod nc;
+pub(crate) mod place;
 pub(crate) mod shell;
 pub(crate) mod toast;
 pub(crate) mod ui;

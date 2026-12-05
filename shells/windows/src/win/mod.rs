@@ -7,6 +7,9 @@
 //! | `window.rs` | a terminal window: `WndProc` dispatch, `Host` impl, drawn caption, rendering, input, IME, clipboard, close |
 //! | `settings.rs` | the settings window (daily-driver spec 12) |
 //! | `about.rs` | the About dialog (spec 17) |
+//! | `plugin_windows.rs` | plugins' calls about windows (plugin API 1.2) |
+//! | `layouts.rs` | layout files: `layout apply`, `layout save`, `--layout-file` |
+//! | `place.rs` | a window's monitor, size and state |
 //! | `startup.rs` | the core's start-up calls and the small adapters to core input and GPU reset |
 //! | `sys.rs`, `sys/` | the only `unsafe`: every Win32, COM and WinRT call goes through it |
 //!
@@ -43,6 +46,7 @@ mod connector;
 #[allow(dead_code, unused_imports)]
 #[path = "../../../../crates/gui/src/events/mod.rs"]
 mod events;
+mod layouts;
 /// The Phase 6 pages' executor (supporter-services spec 15), the same
 /// source as `crates/gui`'s (see `connector`); its known-daemons reader
 /// is used only by the GUI crate so far.
@@ -50,14 +54,18 @@ mod events;
 #[path = "../../../../crates/gui/src/manage.rs"]
 mod manage;
 mod pages;
+mod place;
 mod plugin_dialogs;
 mod plugin_panel;
+mod plugin_windows;
 mod plugins;
 mod settings;
 mod startup;
 pub(crate) mod sys;
 pub(crate) mod window;
 
+#[cfg(test)]
+mod place_tests;
 #[cfg(test)]
 mod tests;
 
@@ -132,13 +140,17 @@ pub(crate) fn client_for_grid(
     fonts: &FontSystem,
     scale: crabitty_core::Scale,
 ) -> (u32, u32) {
-    let drawn = startup.config.window.decorations == crabitty_config::model::Decorations::Auto;
-    let caption = if drawn {
+    startup.surface_size_for(fonts, scale, caption_mode(startup))
+}
+
+/// The caption a window of `startup` gets: drawn unless
+/// `window.decorations = "none"`.
+pub(crate) fn caption_mode(startup: &Startup) -> crabitty_core::chrome::CaptionMode {
+    if startup.config.window.decorations == crabitty_config::model::Decorations::Auto {
         crabitty_core::chrome::CaptionMode::Drawn
     } else {
         crabitty_core::chrome::CaptionMode::System
-    };
-    startup.surface_size_for(fonts, scale, caption)
+    }
 }
 
 pub(crate) fn run_with_instance(
@@ -270,6 +282,11 @@ pub(crate) fn run_with_instance(
         win.with(|s, d| s.open_session(hwnd, d, request));
     }
     app.with(|a, _| a.adopt(id, win.clone()));
+    // A start with `--layout-file` opens the file's windows after the
+    // first frame.
+    if let Some(layout) = options.layout.as_deref() {
+        app.with(|a, _| layouts::start(a, layout, id));
+    }
     sys::show(hwnd);
     let code = sys::message_loop(needs_translate);
     drop(win);

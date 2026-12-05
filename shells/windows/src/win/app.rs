@@ -22,11 +22,18 @@
 //! the front (the client called `AllowSetForegroundWindow` for us); mark
 //! `window_mapped` (a tab: when its window is raised; a new window: when
 //! its first frame is presented).
+//!
+//! Work that waits (a plugin's window call looked at again, the next
+//! window of a layout, the answer of a hand-over) is kept in a list of
+//! closures run from a timer of this window ([`App::after`]); worker
+//! threads (lists of sessions) hand their results back through a
+//! [`Mailbox`], which posts `WM_APP_MAIL`.
 
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use crabitty_config::Config;
 use crabitty_config::model::InstanceMode;
@@ -34,15 +41,16 @@ use crabitty_core::instance::reach;
 use crabitty_core::instance::{Instance, OpenTarget, WindowRequest};
 use crabitty_core::layout::WindowId;
 use crabitty_core::notify::{DesktopNotification, NotificationId};
+use crabitty_core::plugins::windows::WindowCall;
 use crabitty_core::render::Renderer;
-use crabitty_core::{DetachedTab, TerminalWindow, Waker, trace};
-use crabitty_ipc::{InstanceRequest, Listener, Response, Server, WindowsRequest};
+use crabitty_core::{DetachedTab, Host, TerminalWindow, Waker, trace};
+use crabitty_ipc::{InstanceRequest, Listener, Replier, Response, Server, WindowsRequest};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::UI::WindowsAndMessaging::{WM_APP, WM_TIMER};
 
 use super::sys::{self, Window, WindowClass, WindowProc};
 use super::window::{self, Gpu, Shell, WM_APP_WAKE, WinWaker};
-use super::{about, plugin_panel, settings};
+use super::{about, layouts, place, plugin_panel, plugin_windows, settings};
 use crate::{appearance, geometry, toast};
 
 /// A queued [`AppEvent`].
@@ -51,8 +59,37 @@ pub(crate) const WM_APP_EVENT: u32 = WM_APP + 2;
 pub(crate) const WM_APP_IPC: u32 = WM_APP + 3;
 /// A toast was clicked.
 pub(crate) const WM_APP_TOAST: u32 = WM_APP + 4;
+/// A worker thread handed a result back (`Mailbox`).
+pub(crate) const WM_APP_MAIL: u32 = WM_APP + 6;
 /// Retry of events that found a window busy.
 const RETRY_TIMER: usize = 1;
+/// Work that waits ([`App::after`]).
+const LATER_TIMER: usize = 2;
+/// How often the answers to hand-over requests are looked at while any
+/// waits.
+const PROMOTE_LOOK: Duration = Duration::from_millis(100);
+
+/// Work for the process, run later from its own turn of the loop.
+pub(crate) type Later = Box<dyn FnOnce(&mut App)>;
+type MailItem = Box<dyn FnOnce(&mut App) + Send>;
+
+/// Hands work from another thread to the process: queued, then
+/// `WM_APP_MAIL` is posted to the process window.
+#[derive(Clone)]
+pub(crate) struct Mailbox {
+    queue: Arc<Mutex<VecDeque<MailItem>>>,
+    target: isize,
+}
+
+impl Mailbox {
+    /// Queues `f` for the UI thread.
+    pub(crate) fn send(&self, f: impl FnOnce(&mut App) + Send + 'static) {
+        if let Ok(mut q) = self.queue.lock() {
+            q.push_back(Box::new(f));
+        }
+        sys::post_message(self.target, WM_APP_MAIL);
+    }
+}
 
 /// What a window tells the process.
 pub(crate) enum AppEvent {
@@ -83,6 +120,11 @@ pub(crate) enum AppEvent {
     /// The question of an application that quits was answered: every
     /// window closes with this choice.
     QuitAll(Option<crabitty_core::CloseChoice>),
+    /// `Host::plugin_window_call`: (plugin, token, call).
+    PluginCall(String, u64, WindowCall),
+    /// A window moved or changed size; `true` once the move is over (not
+    /// in the middle of a drag).
+    Moved(WindowId, bool),
 }
 
 /// The windows' handle on the process.
@@ -135,6 +177,16 @@ pub(crate) struct App {
     /// Windows opened for another launch, until their first frame
     /// (`window_mapped`).
     mapping: Vec<WindowId>,
+    /// Work that waits, by when it is due.
+    later: Vec<(Instant, Later)>,
+    /// Work from worker threads.
+    mail: Arc<Mutex<VecDeque<MailItem>>>,
+    /// The grid and tabs the next window opens with (`place::Size`).
+    next_size: Option<place::Size>,
+    /// Hand-over requests waiting for their outcome.
+    promotes: reach::Pending<Replier>,
+    /// The look at `promotes` is scheduled.
+    promote_look: bool,
 }
 
 impl App {
@@ -172,6 +224,11 @@ impl App {
             )),
             retry: Vec::new(),
             mapping: Vec::new(),
+            later: Vec::new(),
+            mail: Arc::new(Mutex::new(VecDeque::new())),
+            next_size: None,
+            promotes: reach::Pending::default(),
+            promote_look: false,
         }
     }
 
@@ -192,11 +249,116 @@ impl App {
         self.windows.push((id, win));
     }
 
-    fn window(&self, id: WindowId) -> Option<Window<Shell>> {
+    /// The window with id `id`.
+    pub(crate) fn window(&self, id: WindowId) -> Option<Window<Shell>> {
         self.windows
             .iter()
             .find(|(w, _)| *w == id)
             .map(|(_, w)| w.clone())
+    }
+
+    /// The open windows, oldest first.
+    pub(crate) fn window_ids(&self) -> Vec<WindowId> {
+        self.windows.iter().map(|(id, _)| *id).collect()
+    }
+
+    /// The handle of window `id`.
+    pub(crate) fn hwnd_of(&self, id: WindowId) -> Option<HWND> {
+        self.windows
+            .iter()
+            .find(|(w, _)| *w == id)
+            .map(|(_, w)| w.hwnd)
+    }
+
+    /// Runs `f` with window `id`'s terminal and host, then the window's
+    /// deferred work. `None` when the window is gone, busy or not attached.
+    pub(crate) fn with_terminal<R>(
+        &self,
+        id: WindowId,
+        f: impl FnOnce(&mut TerminalWindow, &mut dyn Host) -> R,
+    ) -> Option<R> {
+        let w = self.window(id)?;
+        let hwnd = w.hwnd;
+        w.with(|s, d| s.with_terminal(hwnd, d, f)).flatten()
+    }
+
+    /// The core's process state and windows.
+    pub(crate) fn instance(&self) -> &Instance {
+        &self.instance
+    }
+
+    /// The configuration in force.
+    pub(crate) fn config_now(&self) -> Option<Config> {
+        self.config_in_force()
+    }
+
+    /// The next window opened is sized for `grid` (else the configured
+    /// size) and `tabs` tabs.
+    pub(crate) fn size_next(&mut self, grid: Option<(u16, u16)>, tabs: usize) {
+        self.next_size = Some((grid, tabs));
+    }
+
+    /// Drops a size [`size_next`](Self::size_next) asked for that no
+    /// window took.
+    pub(crate) fn forget_next(&mut self) {
+        self.next_size = None;
+    }
+
+    // ------------------------------------------------------------ later
+
+    /// Runs `f` after `d`, from this window's timer.
+    pub(crate) fn after(&mut self, d: Duration, f: impl FnOnce(&mut App) + 'static) {
+        let at = Instant::now() + d;
+        let earliest = self.later.iter().map(|(t, _)| *t).min();
+        self.later.push((at, Box::new(f)));
+        if earliest.is_none_or(|e| at < e) {
+            self.arm_later(at);
+        }
+    }
+
+    /// Runs `f` on a later turn of the loop.
+    pub(crate) fn soon(&mut self, f: impl FnOnce(&mut App) + 'static) {
+        self.after(Duration::ZERO, f);
+    }
+
+    fn arm_later(&self, at: Instant) {
+        let ms = at.saturating_duration_since(Instant::now()).as_millis();
+        let ms = u32::try_from(ms).unwrap_or(u32::MAX).max(1);
+        sys::set_timer(self.hwnd, LATER_TIMER, ms);
+    }
+
+    /// Runs the work that is due, then waits for the next.
+    fn run_later(&mut self) {
+        let now = Instant::now();
+        let (due, wait): (Vec<_>, Vec<_>) = std::mem::take(&mut self.later)
+            .into_iter()
+            .partition(|(t, _)| *t <= now);
+        self.later = wait;
+        for (_, f) in due {
+            f(self);
+        }
+        match self.later.iter().map(|(t, _)| *t).min() {
+            Some(next) => self.arm_later(next),
+            None => sys::kill_timer(self.hwnd, LATER_TIMER),
+        }
+    }
+
+    /// How a worker thread hands work back.
+    pub(crate) fn mailbox(&self) -> Mailbox {
+        Mailbox {
+            queue: Arc::clone(&self.mail),
+            target: sys::hwnd_raw(self.hwnd),
+        }
+    }
+
+    fn take_mail(&mut self) {
+        let items: Vec<MailItem> = match self.mail.lock() {
+            Ok(mut q) => q.drain(..).collect(),
+            Err(_) => return,
+        };
+        for f in items {
+            f(self);
+        }
     }
 
     /// The most recently focused window (`Instance::most_recent`, kept by
@@ -238,12 +400,21 @@ impl App {
                     mark_mapped(id);
                 }
                 self.first_frame(id);
+                // What plugins see of the window names its monitor from
+                // the start.
+                place::report(self, id);
+                layouts::window_shown(self, id);
             }
             AppEvent::Focused(id) => self.instance.note_focus(id),
             AppEvent::Closed(id) => self.closed(id),
             AppEvent::NewWindow(req) => {
                 let _ = self.new_window(Some(req), None);
             }
+            AppEvent::PluginCall(plugin, token, call) => {
+                plugin_windows::serve(self, plugin, token, call);
+            }
+            AppEvent::Moved(id, true) => place::report(self, id),
+            AppEvent::Moved(_, false) => {}
             AppEvent::Detached(tab) => {
                 let _ = self.new_window(None, Some(tab));
             }
@@ -397,9 +568,12 @@ impl App {
         // `OpenSession` (IPC version 2, remote-sessions 8.3) and the
         // requests about the plain windows (version 3) are queued for
         // `ipc`.
+        // Layout files (version 4): `layout apply` and `layout save`
+        // reach this process (`layouts`).
         let options = crabitty_ipc::ServeOptions {
             sessions: true,
             windows: true,
+            layouts: true,
             ..crabitty_ipc::ServeOptions::default()
         };
         match listener.serve_with(env!("CARGO_PKG_VERSION"), options, move || {
@@ -431,6 +605,7 @@ impl App {
                 s.shutdown();
             }
             self.listener = None;
+            self.later.clear();
             self.instance.shutdown();
             if let Some(w) = self.settings.take() {
                 sys::destroy(w.hwnd);
@@ -461,18 +636,61 @@ impl App {
     // ------------------------------------------------------------ windows
 
     /// Opens a window for `request` (profile, command, directory) or around
-    /// a detached tab, sharing the GPU device of an existing window. The
-    /// window takes the process's configuration; its first pane comes from
-    /// `Startup::spawn_pane` with `WindowRequest::launch_options`, which
-    /// applies the profile (`profile::pane_config`) and shell integration
-    /// (`env::pane_command`) as for the first window. The window is
-    /// attached to the instance before its first frame.
-    fn new_window(
+    /// a detached tab, sharing the GPU device of an existing window.
+    pub(crate) fn new_window(
         &mut self,
         request: Option<WindowRequest>,
         detached: Option<DetachedTab>,
     ) -> Option<WindowId> {
-        let request = request.unwrap_or_default();
+        self.create(request.unwrap_or_default(), detached, false)
+    }
+
+    /// A window a plugin asked for (`plugin_windows`), as
+    /// [`new_window`](Self::new_window) opens one.
+    pub(crate) fn new_plugin_window(&mut self, request: WindowRequest) -> Option<WindowId> {
+        self.create(request, None, false)
+    }
+
+    /// A window that starts nothing by itself, filled by `fill` (a
+    /// layout's window); closed again when `fill` says it could not.
+    pub(crate) fn open_filled(
+        &mut self,
+        request: WindowRequest,
+        fill: impl FnOnce(&mut TerminalWindow, &mut dyn Host) -> bool,
+    ) -> Option<WindowId> {
+        let id = self.create(request, None, true)?;
+        let filled = self.with_terminal(id, fill).unwrap_or(false);
+        if !filled {
+            self.with_terminal(id, |_, h| h.close(None));
+            return None;
+        }
+        Some(id)
+    }
+
+    /// A window attached to the session `request` names.
+    pub(crate) fn open_for_session(&mut self, request: WindowRequest) -> Option<WindowId> {
+        let req = request.clone();
+        self.open_filled(request, move |t, h| {
+            t.open_session_window(h, &req);
+            true
+        })
+    }
+
+    /// Opens a window. The window takes the process's configuration; its
+    /// first pane comes from `Startup::spawn_pane` with
+    /// `WindowRequest::launch_options`, which applies the profile
+    /// (`profile::pane_config`) and shell integration (`env::pane_command`)
+    /// as for the first window; with `placeholder` it starts nothing and
+    /// is filled by the caller. It is sized for the grid
+    /// [`size_next`](Self::size_next) asked for, else the configured one,
+    /// and attached to the instance before its first frame.
+    fn create(
+        &mut self,
+        request: WindowRequest,
+        detached: Option<DetachedTab>,
+        placeholder: bool,
+    ) -> Option<WindowId> {
+        let next = self.next_size.take();
         // The configuration in force with the profile applied and the
         // cached primary face; a moved tab keeps its window's
         // configuration (its panes keep their profiles).
@@ -492,11 +710,12 @@ impl App {
         // A session window spawns nothing locally (remote-sessions 10).
         let session = match &detached {
             Some(_) => None,
+            None if placeholder => None,
             None => crabitty_core::instance::launch_session(&launch, &startup.config),
         };
         let pane = match &detached {
             Some(_) => None,
-            None if session.is_some() => Some(TerminalWindow::session_placeholder(
+            None if placeholder || session.is_some() => Some(TerminalWindow::session_placeholder(
                 &startup.config,
                 "",
                 Arc::clone(&waker) as Arc<dyn Waker>,
@@ -532,7 +751,7 @@ impl App {
             sys::destroy(hwnd);
             return None;
         };
-        let (cw, ch) = super::client_for_grid(&startup, &fonts, scale);
+        let (cw, ch) = place::client_size(&startup, &fonts, scale, next);
         let (ww, wh) = sys::window_size_for_client_drawn(cw, ch, dpi);
         sys::set_window_rect(hwnd, 0, 0, ww, wh, false);
         let (w, h) = sys::client_size(hwnd);
@@ -597,41 +816,66 @@ impl App {
             trace::mark_instant("ipc_request_received", inc.received, &[]);
             let request = crabitty_core::instance::session_request(&inc.request);
             inc.reply(Response::Done);
-            if let Some(id) = self.new_window(Some(request), None) {
+            // The name may be an open plain window's and no session's:
+            // that window finds out and becomes the session, in place.
+            let named = reach::window_named_by(&self.window_facts(), &request);
+            let taken = named.and_then(|id| {
+                let request = request.clone();
+                self.with_terminal(id, |t, h| t.open_session_or_hand_over(h, request))
+            });
+            if taken.is_none()
+                && let Some(id) = self.new_window(Some(request), None)
+            {
                 self.mapping.push(id);
             }
         }
-        // The plain windows: the list; none is handed over on this
-        // system, and the answer says so.
+        // Layout files (`layout apply`, `layout save`): the apply opens
+        // windows one at a time and answers when it is done.
+        while let Some(inc) = self.server.as_ref().and_then(Server::try_next_layout) {
+            trace::mark_instant("ipc_request_received", inc.received, &[]);
+            layouts::serve(self, inc);
+        }
+        // The plain windows: the list, whether the asking process runs in
+        // one, and handing one over to the session service.
         while let Some(inc) = self.server.as_ref().and_then(Server::try_next_windows) {
             trace::mark_instant("ipc_request_received", inc.received, &[]);
-            let facts: Vec<reach::WindowFacts> = self
-                .windows
-                .iter()
-                .filter_map(|(_, w)| {
-                    w.with(|s, _| s.terminal().map(|t| t.reach_facts()))
-                        .flatten()
-                })
-                .collect();
-            let answer = match &inc.request {
-                WindowsRequest::List => reach::listing(&facts),
-                // The in-terminal client that asks is not built for this
-                // system, and the parents of a process are not read here.
-                WindowsRequest::Inside => Response::Inside(false),
-                WindowsRequest::Promote(p) => Response::Failed(
-                    match reach::pick(
-                        &facts,
-                        p.window.as_deref(),
-                        p.nested,
-                        inc.peer_pid,
-                        &reach::parent_of,
-                    ) {
-                        Ok(_) => reach::ONLY_ON_LINUX.to_owned(),
-                        Err(why) => why,
-                    },
-                ),
+            let facts = self.window_facts();
+            let ask = match inc.request.clone() {
+                WindowsRequest::List => {
+                    inc.reply(reach::listing(&facts));
+                    continue;
+                }
+                // Read from the pipe's client process and its parents:
+                // the request carries nothing.
+                WindowsRequest::Inside => {
+                    let peer = inc.peer_pid;
+                    inc.reply(reach::inside(&facts, peer, &reach::parent_of));
+                    continue;
+                }
+                WindowsRequest::Promote(p) => p,
             };
-            inc.reply(answer);
+            // Which window the requester runs in is read from the pipe's
+            // client process and its parents, never from the message.
+            let started = reach::pick(
+                &facts,
+                ask.window.as_deref(),
+                ask.nested,
+                inc.peer_pid,
+                &reach::parent_of,
+            )
+            .and_then(|id| {
+                self.with_terminal(id, |t, h| {
+                    t.promote_for_request(h, ask.keep_open, ask.name.as_deref())
+                })
+                .unwrap_or_else(|| Err("the window is busy; try again".to_owned()))
+            });
+            match started {
+                Err(why) => inc.reply(Response::Failed(why)),
+                Ok(outcome) => {
+                    self.promotes.push(outcome, inc.replier(), Instant::now());
+                    self.look_at_promotes();
+                }
+            }
         }
         loop {
             let Some(inc) = self.server.as_ref().and_then(Server::try_next) else {
@@ -664,6 +908,39 @@ impl App {
                 }
             }
         }
+    }
+
+    /// What each window tells a request about the plain windows.
+    fn window_facts(&self) -> Vec<reach::WindowFacts> {
+        self.windows
+            .iter()
+            .filter_map(|(_, w)| {
+                w.with(|s, _| s.terminal().map(|t| t.reach_facts()))
+                    .flatten()
+            })
+            .collect()
+    }
+
+    /// Answers the hand-over requests whose outcome is known by now, or has
+    /// been unknown for too long, and looks again while any waits.
+    fn look_at_promotes(&mut self) {
+        if self.promote_look {
+            return;
+        }
+        self.promote_look = true;
+        self.after(PROMOTE_LOOK, |app| {
+            app.promote_look = false;
+            let ready = app.promotes.ready(Instant::now());
+            for (replier, outcome) in ready {
+                replier.reply(match outcome {
+                    Ok(name) => Response::Promoted(name),
+                    Err(why) => Response::Failed(why),
+                });
+            }
+            if !app.promotes.is_empty() {
+                app.look_at_promotes();
+            }
+        });
     }
 
     /// Realises a checked request: a tab through the target window's own
@@ -857,6 +1134,14 @@ impl WindowProc for App {
             WM_TIMER if wparam.0 == RETRY_TIMER => {
                 sys::kill_timer(hwnd, RETRY_TIMER);
                 self.events();
+                zero
+            }
+            WM_TIMER if wparam.0 == LATER_TIMER => {
+                self.run_later();
+                zero
+            }
+            WM_APP_MAIL => {
+                self.take_mail();
                 zero
             }
             WM_APP_WAKE => {

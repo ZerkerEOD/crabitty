@@ -32,7 +32,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WM_EXITSIZEMOVE, WM_GETMINMAXINFO, WM_IME_COMPOSITION, WM_IME_ENDCOMPOSITION,
     WM_IME_SETCONTEXT, WM_IME_STARTCOMPOSITION, WM_KEYDOWN, WM_KEYUP, WM_KILLFOCUS, WM_LBUTTONDOWN,
     WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEHWHEEL, WM_MOUSEMOVE, WM_MOUSEWHEEL,
-    WM_NCCALCSIZE, WM_NCHITTEST, WM_NCLBUTTONDBLCLK, WM_NCLBUTTONDOWN, WM_NCLBUTTONUP,
+    WM_MOVE, WM_NCCALCSIZE, WM_NCHITTEST, WM_NCLBUTTONDBLCLK, WM_NCLBUTTONDOWN, WM_NCLBUTTONUP,
     WM_NCMOUSEMOVE, WM_PAINT, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SETCURSOR, WM_SETFOCUS,
     WM_SETTINGCHANGE, WM_SIZE, WM_SYSCHAR, WM_SYSCOMMAND, WM_SYSDEADCHAR, WM_SYSKEYDOWN,
     WM_SYSKEYUP, WM_TIMER, WM_XBUTTONDOWN, WM_XBUTTONUP, WS_EX_APPWINDOW,
@@ -166,6 +166,11 @@ pub(crate) enum Deferred {
     PluginFile(String, u64, bool, String, Option<String>),
     /// Apply the taskbar progress.
     Progress,
+    /// Restore the window if minimised and bring it to the front
+    /// (`Host::present_window`).
+    Present,
+    /// Show the strip's tooltip, or hide it (`Host::set_tooltip`).
+    Tooltip(Option<String>),
 }
 
 /// What the [`Host`] calls change, kept apart from the terminal so both can
@@ -181,6 +186,8 @@ struct HostState {
     close_requested: bool,
     /// Taskbar progress to show (`TBPF_*`, completed of 100).
     progress: (i32, Option<u64>),
+    /// The tooltip text asked for last.
+    tooltip: Option<String>,
 }
 
 struct WinHost<'a> {
@@ -415,6 +422,43 @@ impl Host for WinHost<'_> {
         self.link.send(AppEvent::Detached(tab));
         Ok(())
     }
+
+    /// Plugins' views open as tabs of the window, drawn by the core; keys
+    /// (`WM_KEYDOWN` through the shell's translation) and committed
+    /// input-method text (`WM_IME_COMPOSITION`) reach the core's
+    /// `handle_input`, which gives them to a view tab that shows.
+    fn view_tabs(&self) -> bool {
+        true
+    }
+
+    /// A plugin's call about windows (`win::plugin_windows`), done by the
+    /// process from its own turn of the loop.
+    fn plugin_window_call(
+        &mut self,
+        plugin: &str,
+        token: u64,
+        call: crabitty_core::plugins::windows::WindowCall,
+    ) -> bool {
+        self.link
+            .send(AppEvent::PluginCall(plugin.to_owned(), token, call));
+        true
+    }
+
+    /// Restored if minimised, then brought to the front (the requesting
+    /// launch called `AllowSetForegroundWindow` for this process).
+    fn present_window(&mut self, activation_token: Option<&str>) {
+        let _ = activation_token;
+        self.deferred.push(Deferred::Present);
+    }
+
+    /// A tracking tooltip below the pointer (`sys::place::Tooltip`).
+    fn set_tooltip(&mut self, text: Option<&str>) {
+        let text = text.map(str::to_owned);
+        if self.st.tooltip != text {
+            self.st.tooltip.clone_from(&text);
+            self.deferred.push(Deferred::Tooltip(text));
+        }
+    }
 }
 
 /// The keyboard layout through `ToUnicodeEx`.
@@ -575,6 +619,8 @@ pub(crate) struct Shell {
     backdrop: Option<(crabitty_config::model::Backdrop, bool)>,
     taskbar_msg: u32,
     taskbar_ready: bool,
+    /// The strip's tooltip, made at its first use.
+    tooltip: Option<sys::place::Tooltip>,
 }
 
 impl Shell {
@@ -595,6 +641,7 @@ impl Shell {
             backdrop: None,
             taskbar_msg: sys::shell::taskbar_button_created_msg(),
             taskbar_ready: false,
+            tooltip: None,
             terminal: None,
             gpu: None,
             host: HostState {
@@ -732,6 +779,11 @@ impl Shell {
     pub(crate) fn ask_quit(&mut self, hwnd: HWND, plan: QuitPlan) {
         self.quit_plan = Some(plan);
         sys::post_message(sys::hwnd_raw(hwnd), WM_APP_QUIT);
+    }
+
+    /// Whether the window is in full screen.
+    pub(crate) fn is_fullscreen(&self) -> bool {
+        self.fullscreen.is_some()
     }
 
     /// This window's part of an application that quits.
@@ -978,6 +1030,14 @@ impl Shell {
             t.on_wake(&mut host, Instant::now());
         }
         self.apply_title_colors(hwnd);
+    }
+
+    /// The window moved or changed size: once the move is over, the
+    /// process records which monitor the window is on.
+    fn tell_moved(&self, done: bool) {
+        if let Some(id) = self.id {
+            self.link.send(AppEvent::Moved(id, done));
+        }
     }
 
     /// Re-reads the client size and DPI and tells the backend and the core.
@@ -1285,6 +1345,10 @@ impl Shell {
                 }
                 zero
             }
+            WM_MOVE => {
+                self.tell_moved(!self.in_size_move);
+                None
+            }
             WM_TIMER if wparam.0 == WAKE_TIMER => {
                 sys::kill_timer(hwnd, WAKE_TIMER);
                 self.host.wake_at = None;
@@ -1307,6 +1371,7 @@ impl Shell {
             }
             WM_EXITSIZEMOVE => {
                 self.in_size_move = false;
+                self.tell_moved(true);
                 None
             }
             WM_NCCALCSIZE if wparam.0 != 0 => {
@@ -1383,6 +1448,7 @@ impl Shell {
                         self.paint(hwnd, deferred);
                     }
                 }
+                self.tell_moved(!self.in_size_move);
                 zero
             }
             WM_DPICHANGED => {
@@ -1579,6 +1645,7 @@ impl Shell {
                 // The surface goes before the window (render-wgpu surface
                 // contract), the composition visual after it.
                 self.gpu = None;
+                self.tooltip = None;
                 sys::kill_timer(hwnd, WAKE_TIMER);
                 sys::kill_timer(hwnd, REDRAW_TIMER);
                 // The process ends with its last window (the app decides).
@@ -1806,6 +1873,22 @@ impl Shell {
                 Self::with_state(state, hwnd, &mut more, |t, _| {
                     t.plugin_ui_event(&plugin, event)
                 });
+            }
+            Deferred::Present => {
+                sys::shell::foreground(hwnd);
+            }
+            Deferred::Tooltip(text) => {
+                if let Ok(mut s) = state.try_borrow_mut() {
+                    if s.tooltip.is_none() && text.is_some() {
+                        s.tooltip = sys::place::Tooltip::new(hwnd);
+                    }
+                    let scale = geometry::scale_for_dpi(s.dpi).0;
+                    let (x, y) = sys::place::cursor();
+                    let below = (20.0 * scale).round() as i32;
+                    if let Some(tip) = s.tooltip.as_mut() {
+                        tip.set(text.as_deref(), x, y + below);
+                    }
+                }
             }
             Deferred::Progress => {
                 let ready = state
