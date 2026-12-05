@@ -11,13 +11,25 @@ name: macos-app
 # probe (one frame through wgpu into an AppKit window, and the system's
 # picture of that window); the executables; the shell's unit tests; the app's
 # end-to-end test (its windows as sessions of a private background session
-# service, driven with the command line); the application bundle, unsigned,
-# opened once with private folders; and it keeps the bundle and the
-# pictures as artifacts.
+# service, driven with the command line); the application bundle, always
+# signed ad hoc with the hardened runtime and checked strictly, then opened
+# once with private folders with a plugin of each kind running from it; and
+# it keeps the bundle and the pictures as artifacts.
+#
+# Signing for release runs only when the repository holds the signing
+# secrets (a Developer ID Application certificate and an App Store Connect
+# API key for the notary service), never for a pull request: the bundle is
+# signed with the certificate and a timestamp, opened once again, notarised
+# and stapled, and packed into a disk image that is signed, notarised and
+# stapled too. Without the secrets those steps say "skipped: no signing
+# secrets" and succeed, and the bundle is kept with "unsigned" in its name
+# (signed ad hoc, which Gatekeeper treats as unsigned). No secret is ever
+# printed; each reaches only the step that needs it, through its
+# environment.
 on:
   workflow_dispatch:
   push:
-    branches: ["macos/mac-app", "macos/round5", "macos/app-**"]
+    branches: ["macos/mac-app", "macos/round5", "macos/round6", "macos/app-**"]
 permissions:
   contents: read
 concurrency:
@@ -147,16 +159,202 @@ jobs:
         if: ${{ !cancelled() }}
         timeout-minutes: 10
         run: scripts/macos/bundle.sh debug out/bundle
-      - name: open the bundle once
+      # Ad hoc: no certificate and no timestamp, otherwise as a release (the
+      # hardened runtime, the same identifiers and entitlement files), then
+      # the strict checks of the signature.
+      - name: sign the bundle ad hoc and check it strictly
         if: ${{ !cancelled() }}
-        timeout-minutes: 5
-        run: scripts/macos/bundle-check.sh out/bundle/*.app out/shots
+        timeout-minutes: 10
+        run: scripts/macos/sign.sh out/bundle/*.app -
+      # The signed bundle opened once with private folders: the window is a
+      # session of the service it started from the bundle, and a component
+      # plugin and a service plugin run from the bundle under the hardened
+      # runtime.
+      - name: open the signed bundle once, with its plugins
+        if: ${{ !cancelled() }}
+        timeout-minutes: 10
+        run: scripts/macos/bundle-check.sh --plugins out/bundle/*.app out/shots
+      # Secrets cannot be used in an `if:` directly: this step reads them
+      # from its environment and says only whether all five are there.
+      - name: look for the signing secrets
+        id: secrets
+        if: ${{ !cancelled() && github.event_name != 'pull_request' }}
+        env:
+          P12: ${{ secrets.MACOS_CERT_P12_BASE64 }}
+          P12_PASSWORD: ${{ secrets.MACOS_CERT_PASSWORD }}
+          KEY_ID: ${{ secrets.MACOS_NOTARY_KEY_ID }}
+          ISSUER_ID: ${{ secrets.MACOS_NOTARY_ISSUER_ID }}
+          P8: ${{ secrets.MACOS_NOTARY_KEY_P8_BASE64 }}
+        run: |
+          missing=
+          [ -n "$P12" ] || missing="$missing MACOS_CERT_P12_BASE64"
+          [ -n "$P12_PASSWORD" ] || missing="$missing MACOS_CERT_PASSWORD"
+          [ -n "$KEY_ID" ] || missing="$missing MACOS_NOTARY_KEY_ID"
+          [ -n "$ISSUER_ID" ] || missing="$missing MACOS_NOTARY_ISSUER_ID"
+          [ -n "$P8" ] || missing="$missing MACOS_NOTARY_KEY_P8_BASE64"
+          if [ -z "$missing" ]; then
+            echo "signing secrets: all five are set"
+            echo "present=true" >>"$GITHUB_OUTPUT"
+          else
+            echo "signing secrets: not set:$missing"
+            echo "present=false" >>"$GITHUB_OUTPUT"
+          fi
+      # A keychain of this run only, with a random password, holding the
+      # certificate; codesign may use its key without asking.
+      - name: import the signing certificate into a temporary keychain
+        if: ${{ !cancelled() && github.event_name != 'pull_request' }}
+        env:
+          SIGNING: ${{ steps.secrets.outputs.present }}
+          P12: ${{ secrets.MACOS_CERT_P12_BASE64 }}
+          P12_PASSWORD: ${{ secrets.MACOS_CERT_PASSWORD }}
+        run: |
+          if [ "$SIGNING" != true ]; then
+            echo "skipped: no signing secrets"
+            exit 0
+          fi
+          set -euo pipefail
+          umask 077
+          kc="$RUNNER_TEMP/signing.keychain-db"
+          kc_password=$(openssl rand -hex 24)
+          echo "::add-mask::$kc_password"
+          security list-keychains -d user | tr -d '"' | sed 's/^ *//' >"$RUNNER_TEMP/keychains-before"
+          security create-keychain -p "$kc_password" "$kc"
+          security set-keychain-settings -lut 21600 "$kc"
+          security unlock-keychain -p "$kc_password" "$kc"
+          p12="$RUNNER_TEMP/signing.p12"
+          printf '%s' "$P12" | base64 --decode >"$p12"
+          security import "$p12" -k "$kc" -f pkcs12 -P "$P12_PASSWORD" -T /usr/bin/codesign >/dev/null
+          rm -f "$p12"
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$kc_password" "$kc" >/dev/null
+          # The temporary keychain first, then the ones the account had.
+          xargs security list-keychains -d user -s "$kc" <"$RUNNER_TEMP/keychains-before"
+          identity=$(security find-identity -v -p codesigning "$kc" | awk '/"Developer ID Application: / { print $2; exit }')
+          if [ -z "$identity" ]; then
+            echo "the certificate holds no Developer ID Application identity" >&2
+            exit 1
+          fi
+          security find-identity -v -p codesigning "$kc" | grep 'Developer ID Application'
+          echo "SIGN_KEYCHAIN=$kc" >>"$GITHUB_ENV"
+          echo "SIGN_IDENTITY=$identity" >>"$GITHUB_ENV"
+      - name: sign the bundle with the certificate
+        if: ${{ !cancelled() && github.event_name != 'pull_request' }}
+        timeout-minutes: 15
+        env:
+          SIGNING: ${{ steps.secrets.outputs.present }}
+        run: |
+          if [ "$SIGNING" != true ]; then
+            echo "skipped: no signing secrets"
+            exit 0
+          fi
+          scripts/macos/sign.sh out/bundle/*.app "$SIGN_IDENTITY"
+      - name: open the bundle signed with the certificate once, with its plugins
+        if: ${{ !cancelled() && github.event_name != 'pull_request' }}
+        timeout-minutes: 10
+        env:
+          SIGNING: ${{ steps.secrets.outputs.present }}
+        run: |
+          if [ "$SIGNING" != true ]; then
+            echo "skipped: no signing secrets"
+            exit 0
+          fi
+          scripts/macos/bundle-check.sh --plugins out/bundle/*.app
+      - name: notarise and staple the bundle
+        if: ${{ !cancelled() && github.event_name != 'pull_request' }}
+        timeout-minutes: 70
+        env:
+          SIGNING: ${{ steps.secrets.outputs.present }}
+          NOTARY_KEY_ID: ${{ secrets.MACOS_NOTARY_KEY_ID }}
+          NOTARY_ISSUER_ID: ${{ secrets.MACOS_NOTARY_ISSUER_ID }}
+          P8: ${{ secrets.MACOS_NOTARY_KEY_P8_BASE64 }}
+        run: |
+          if [ "$SIGNING" != true ]; then
+            echo "skipped: no signing secrets"
+            exit 0
+          fi
+          set -euo pipefail
+          umask 077
+          export NOTARY_KEY_FILE="$RUNNER_TEMP/notary-key.p8"
+          printf '%s' "$P8" | base64 --decode >"$NOTARY_KEY_FILE"
+          scripts/macos/sign.sh --notarise out/bundle/*.app
+          echo "RELEASE_SIGNED=true" >>"$GITHUB_ENV"
+      # The disk image people download: the stapled app and a link to the
+      # Applications folder, signed, notarised and stapled itself.
+      - name: build, sign, notarise and staple the disk image
+        if: ${{ !cancelled() && github.event_name != 'pull_request' }}
+        timeout-minutes: 70
+        env:
+          SIGNING: ${{ steps.secrets.outputs.present }}
+          NOTARY_KEY_ID: ${{ secrets.MACOS_NOTARY_KEY_ID }}
+          NOTARY_ISSUER_ID: ${{ secrets.MACOS_NOTARY_ISSUER_ID }}
+        run: |
+          if [ "$SIGNING" != true ]; then
+            echo "skipped: no signing secrets"
+            exit 0
+          fi
+          set -euo pipefail
+          if [ "${RELEASE_SIGNED:-}" != true ]; then
+            echo "the bundle was not notarised; no disk image" >&2
+            exit 1
+          fi
+          export NOTARY_KEY_FILE="$RUNNER_TEMP/notary-key.p8"
+          app=$(ls -d out/bundle/*.app)
+          name=$(basename "${app%.app}")
+          stage="$RUNNER_TEMP/dmg"
+          rm -rf "$stage" out/dmg
+          mkdir -p "$stage" out/dmg
+          ditto "$app" "$stage/$name.app"
+          ln -s /Applications "$stage/Applications"
+          dmg="out/dmg/$name-macos-arm64.dmg"
+          # hdiutil sometimes finds the image busy on these machines; it
+          # is tried three times.
+          made=no
+          for try in 1 2 3; do
+            if hdiutil create -volname "$name" -srcfolder "$stage" -ov -format UDZO "$dmg"; then
+              made=yes
+              break
+            fi
+            sleep 5
+          done
+          [ "$made" = yes ]
+          codesign --force --sign "$SIGN_IDENTITY" --timestamp --keychain "$SIGN_KEYCHAIN" "$dmg"
+          codesign --verify --strict --verbose=2 "$dmg"
+          scripts/macos/sign.sh --notarise "$dmg"
+          ls -l out/dmg
+      # Always: the zip of the app, named unsigned unless it was signed
+      # with the certificate, notarised and stapled; the signature checked
+      # again after packing and unpacking.
       - name: pack the bundle
         if: ${{ !cancelled() }}
         run: |
+          set -euo pipefail
+          suffix=-unsigned
+          if [ "${RELEASE_SIGNED:-}" = true ]; then
+            suffix=
+          fi
           cd out/bundle
-          for a in *.app; do ditto -c -k --keepParent "$a" "${a%.app}-macos-arm64-unsigned.zip"; done
+          for a in *.app; do
+            zip="${a%.app}-macos-arm64$suffix.zip"
+            ditto -c -k --keepParent "$a" "$zip"
+            check=$(mktemp -d)
+            ditto -x -k "$zip" "$check"
+            codesign --verify --deep --strict --verbose=2 "$check/$a"
+            rm -rf "$check"
+          done
           ls -l
+      # Runs whatever happened before, cancellation included.
+      - name: delete the temporary keychain and key files
+        if: ${{ always() && github.event_name != 'pull_request' }}
+        run: |
+          rm -f "$RUNNER_TEMP/notary-key.p8" "$RUNNER_TEMP/signing.p12"
+          if [ -f "$RUNNER_TEMP/keychains-before" ]; then
+            xargs security list-keychains -d user -s <"$RUNNER_TEMP/keychains-before" || true
+          fi
+          if [ -e "$RUNNER_TEMP/signing.keychain-db" ]; then
+            security delete-keychain "$RUNNER_TEMP/signing.keychain-db" || true
+            echo "deleted the temporary keychain"
+          else
+            echo "no temporary keychain"
+          fi
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: ${{ !cancelled() }}
         with:
@@ -171,3 +369,10 @@ jobs:
           path: out/bundle/*.zip
           retention-days: 7
           if-no-files-found: warn
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: ${{ !cancelled() && env.RELEASE_SIGNED == 'true' }}
+        with:
+          name: macos-app-dmg
+          path: out/dmg/*.dmg
+          retention-days: 7
+          if-no-files-found: error
