@@ -3,11 +3,12 @@
 //! checks, lock, stale-socket rule and peer credentials). No `unsafe`: std,
 //! rustix's safe wrappers and the pty crate's peer credentials.
 //!
-//! What differs between the two sits in small functions: who the listener
-//! admits ([`session_rule`]: root as a guest on Linux only), the service
-//! manager's start (`manager_start`: systemd on Linux, launchd on macOS),
-//! the longest socket path (`crabitty_ipc::endpoint::check_path_fits`)
-//! and a service that runs as root (refused on macOS).
+//! What differs between the two sits in small functions: the service
+//! manager's start (`manager_start`: systemd on Linux, launchd on macOS;
+//! a service of root on macOS is started detached, [`detached_only`]) and
+//! the longest socket path (`crabitty_ipc::endpoint::check_path_fits`).
+//! Both admit root into another account's service as a guest
+//! ([`session_rule`]).
 
 use std::fs::{self, DirBuilder, File, OpenOptions};
 use std::io::{self, Read, Write};
@@ -257,20 +258,13 @@ impl SysListener {
     }
 }
 
-/// The session listener's rule: on Linux a peer that runs as us or as root
-/// ([`ipc::peer_or_root`]); on macOS only a peer that runs as us
-/// ([`ipc::peer_allowed`]), because root's reach into another account's
-/// service is not built there.
+/// The session listener's rule, on Linux and macOS alike: a peer that runs
+/// as us or as root ([`ipc::peer_or_root`]). The system decides what root
+/// may reach; root comes in as a guest ([`session_peer`]), never as an
+/// admin of another account's service.
 fn session_rule(peer_uid: u32, our_uid: u32) -> bool {
-    if ROOT_GUESTS {
-        ipc::peer_or_root(peer_uid, our_uid)
-    } else {
-        ipc::peer_allowed(peer_uid, our_uid)
-    }
+    ipc::peer_or_root(peer_uid, our_uid)
 }
-
-/// Whether root is let into another account's service as a guest here.
-const ROOT_GUESTS: bool = cfg!(target_os = "linux");
 
 /// A socket path the system cannot take is refused before anything is
 /// made or tried (macOS: with a sentence that names the folder; Linux:
@@ -481,8 +475,9 @@ fn autostart(
     if !session_binary.is_absolute() {
         return Err(invalid("the session executable must be an absolute path"));
     }
+    let root = crabitty_privilege::uid::is_root();
     if let Some(m) = crate::root_service_refusal(std::env::consts::OS)
-        && crabitty_privilege::uid::is_root()
+        && root
     {
         return Err(TransportError::Io(io::Error::new(
             io::ErrorKind::PermissionDenied,
@@ -495,9 +490,11 @@ fn autostart(
         Err(TransportError::NotRunning) => {}
         r => return r.map(|(stream, pid)| (stream, pid, Started::AlreadyRunning)),
     }
-    if let Some((how, (stream, pid))) = manager_start(path, session_binary, &mut || {
-        wait_for_daemon(path, None).ok()
-    }) {
+    if !detached_only(std::env::consts::OS, root)
+        && let Some((how, (stream, pid))) = manager_start(path, session_binary, &mut || {
+            wait_for_daemon(path, None).ok()
+        })
+    {
         return Ok((stream, pid, how));
     }
     // Standard error is a pipe: a service that stops before it serves
@@ -522,6 +519,15 @@ fn autostart(
             let _ = child.wait();
         });
     r.map(|(stream, pid)| (stream, pid, Started::Detached))
+}
+
+/// Whether the start on `os` skips the service manager and spawns the
+/// service detached at once: root's own service on macOS. Root has no
+/// login session there, and a job in launchd's system domain is a daemon
+/// of the machine, which root's service is not; the detached service
+/// (`setsid` first) outlives the starter as on Linux.
+fn detached_only(os: &str, root: bool) -> bool {
+    root && os == "macos"
 }
 
 /// The service manager's start, tried before the detached spawn: systemd's
@@ -671,14 +677,28 @@ mod tests {
         assert_eq!(session_peer(1000, None, 0), None);
     }
 
-    /// Root is let into another account's service as a guest on Linux
-    /// only; on macOS the listener admits the owner alone.
+    /// Root is let into another account's service (as a guest, by
+    /// `session_peer`) on Linux and macOS alike. Broken, this would show
+    /// root shut out on one of them, or another ordinary account let in.
     #[test]
-    fn the_listener_admits_root_on_linux_only() {
+    fn the_listener_admits_the_owner_and_root_and_nobody_else() {
         assert!(session_rule(1000, 1000));
         assert!(!session_rule(1001, 1000));
-        assert_eq!(session_rule(0, 1000), cfg!(target_os = "linux"));
+        assert!(session_rule(0, 1000));
         assert!(session_rule(0, 0));
+        assert!(!session_rule(1000, 0));
+    }
+
+    /// A service of root on macOS is started detached, never as a launchd
+    /// job. Broken, this would show root's start going to launchd on
+    /// macOS, or another account's (or Linux's) start losing its service
+    /// manager.
+    #[test]
+    fn only_roots_start_on_macos_skips_the_service_manager() {
+        assert!(detached_only("macos", true));
+        assert!(!detached_only("macos", false));
+        assert!(!detached_only("linux", true));
+        assert!(!detached_only("linux", false));
     }
 
     #[test]
