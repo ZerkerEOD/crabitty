@@ -93,6 +93,16 @@ impl TerminalWindow {
         })
     }
 
+    /// Whether the strip shows the mark now: the strip is visible and its
+    /// status area holds the mark (what a shell's end-to-end test reads).
+    pub fn shows_controls_mark(&self) -> bool {
+        let model = self.chrome_model();
+        model.visible
+            && self
+                .controls_mark()
+                .is_some_and(|mark| model.status.contains(&mark))
+    }
+
     /// Whether the status item at `index` is the mark.
     pub(super) fn is_controls_mark(&self, index: usize) -> bool {
         self.controls_mark().is_some() && index == self.session_status().len() - 1
