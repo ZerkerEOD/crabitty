@@ -49,9 +49,6 @@ use crate::layout::PaneId;
 use crate::plugins::{OutputSink, RecordSink};
 use crate::{CoreError, Waker};
 
-// The crate root names this module only on Unix so far: on Windows the
-// parts only the session daemon calls look unused.
-#[cfg_attr(windows, allow(dead_code))]
 pub mod gated;
 
 /// Bytes read and parsed per lock (renderer spec section 4.2).
@@ -1064,8 +1061,22 @@ impl Pane {
         #[cfg(windows)]
         let (pty, hosted) = match crabitty_pty::hosted::spawn_hosted(&spawn) {
             Ok(pty) => (pty, true),
-            Err(crabitty_pty::PtyError::Unsupported(_)) => (crabitty_pty::spawn(&spawn)?, false),
-            Err(e) => return Err(e.into()),
+            // No host program, or the host could not be started or did
+            // not answer: the pane must still open. It is started here
+            // and can never be given to another process (the window says
+            // so when it is asked to become a session). A failed hosted
+            // start leaves nothing running: the host ends its program
+            // when it ends.
+            Err(e) => {
+                crate::trace::mark_with(
+                    "pane_host_unused",
+                    &[crate::trace::Field::Bool(
+                        "missing",
+                        matches!(e, crabitty_pty::PtyError::Unsupported(_)),
+                    )],
+                );
+                (crabitty_pty::spawn(&spawn)?, false)
+            }
         };
         #[cfg(not(windows))]
         let pty = crabitty_pty::spawn(&spawn)?;
