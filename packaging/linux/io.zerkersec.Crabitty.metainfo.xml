@@ -11,7 +11,7 @@
   <description>
     <p>
       A GPU-rendered terminal emulator with tabs, splits and a command palette, whose shells
-      can keep running in a per-user background session service: detach, reattach later from
+      can keep running in a per-user session daemon: detach, reattach later from
       the window or from any terminal, on this machine or on a host reached over SSH.
     </p>
     <p>Features:</p>

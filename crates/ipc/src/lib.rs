@@ -858,7 +858,7 @@ pub const RUN_PREFIX: &str = "run-";
 /// The folder under the state folder `state` (`<state home>/<DIR_NAME>`)
 /// that holds the sockets of a user without a runtime folder on the host
 /// named `host`: `run-<key>`, `<key>` being [`display_key`] of the name.
-/// The background session service and the single-instance endpoint share
+/// The session daemon and the single-instance endpoint share
 /// it.
 pub fn state_run_dir(state: &Path, host: &[u8]) -> PathBuf {
     state.join(format!("{RUN_PREFIX}{}", display_key(host)))

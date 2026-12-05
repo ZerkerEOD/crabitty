@@ -41,7 +41,7 @@ wider rights on these folders or files narrows them when it opens the folder.
 
 An **export** is the concatenation of one chain's retained segments in index order, written to
 a file the user chose; it verifies with the same rules (section 5, "export mode"). An export
-from a window that is a session of the background session service holds that service's records
+from a window that is a session of the session daemon holds that daemon's records
 too (section 1.2).
 
 ### 1.1 The lock
@@ -59,7 +59,7 @@ another process, so a secondary instance there names no holder.
 
 ### 1.2 The session service's part of an export
 
-In a window that is a session of the background session service, an export (plain or with
+In a window that is a session of the session daemon, an export (plain or with
 output) holds the window's own export as described here, then one line
 `{"audit_export_part":1,"source":"session service","chain":<folder>,"cut":<bool>}`, then the
 lines of the service's own chain exactly as it keeps them (its newest segments that fit the

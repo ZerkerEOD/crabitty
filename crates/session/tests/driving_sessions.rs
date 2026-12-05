@@ -1,5 +1,5 @@
 //! A program that drives sessions, replayed through the real session
-//! executable against a private background session service: every call
+//! executable against a private session daemon: every call
 //! such a program makes of a terminal multiplexer today (is it there,
 //! start a session detached with a program in a folder at a size, list
 //! every pane with its process, find the pane of a process, read the screen
@@ -325,7 +325,7 @@ fn a_program_that_drives_sessions_runs_as_it_did_with_tmux() {
 
     // ---- `new-session -d -P -F '#{pane_id}' -s NAME -c DIR -x 220 -y 60
     // -- PROGRAM` and `set-option remain-on-exit on`: one command, which
-    // starts the background session service on demand.
+    // starts the session daemon on demand.
     let made = json(
         &root,
         NEW,

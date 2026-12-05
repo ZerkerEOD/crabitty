@@ -747,7 +747,7 @@ impl<S: Store> App<S> {
             },
             Some(sessions::NOT_RUNNING) => (
                 Vec::new(),
-                Some("The background session service is not running there yet".into()),
+                Some("The session daemon is not running there yet".into()),
             ),
             Some(sessions::NOT_FOUND) => (
                 Vec::new(),

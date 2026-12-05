@@ -13,7 +13,7 @@
 //! they are, so the pane cannot drive the caller's terminal.
 //!
 //! `--json`: see `capture-schema.json`; the rows are listed in
-//! `untrusted`. Against a background session service that has the
+//! `untrusted`. Against a session daemon that has the
 //! commands of programs that drive sessions, a `--json` capture reads with
 //! `PaneCapture2` and always prints the pane's `modes`; `--styled` adds
 //! each row's colours (`ansi`), `--history N` up to N rows above the
@@ -308,5 +308,5 @@ pub(crate) fn captured_json(m: &ControlMsg) -> Option<serde_json::Value> {
 }
 
 pub(crate) fn unexpected() -> CtlError {
-    CtlError::Failed("unexpected answer from the background session service".into())
+    CtlError::Failed("unexpected answer from the session daemon".into())
 }

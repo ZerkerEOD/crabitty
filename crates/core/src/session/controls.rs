@@ -272,9 +272,9 @@ pub fn kick_refusal(outcome: &KickOutcome, me: KickStanding, shown: KickShown) -
                 "Not disconnected: too many requests at once. Try again soon.",
             ),
             KICK_NO_CONTROL => pick(
-                "The program could not be disconnected: the background session service is too \
+                "The program could not be disconnected: the session daemon is too \
                  old for this.",
-                "Not disconnected: the background session service is too old.",
+                "Not disconnected: the session daemon is too old.",
             ),
             other => {
                 let reason: String = other
@@ -592,7 +592,7 @@ mod tests {
         );
         assert_eq!(
             l(KickOutcome::Failed(KICK_NO_CONTROL.into()), ME),
-            "Not disconnected: the background session service is too old."
+            "Not disconnected: the session daemon is too old."
         );
         // The daemon's own reason, cleaned and cut.
         assert_eq!(

@@ -1,5 +1,4 @@
-//! The record list in a window that is a session of the background session
-//! service, in-process: a window's instance of the plugin and the service's
+//! The record list in a window that is a session of the session daemon, in-process: a window's instance of the plugin and the service's
 //! instance, the `audit` channel between them carried by the test. The list
 //! shows the service's rows with the window's own in time order, marked as
 //! the service's; it is usable while they load and says why when they
@@ -188,7 +187,7 @@ impl Host for Fake {
             "channels3.open-host" => {
                 if self.not_running {
                     return Ok(Err::<u64, WitError>(WitError::Other(
-                        "The background session service is not running.".into(),
+                        "The session daemon is not running.".into(),
                     ))
                     .to_bytes());
                 }
@@ -439,7 +438,7 @@ fn a_session_window_lists_the_service_records_with_its_own_in_time_order() {
         // Marked as the History tab marks the service's rows, first so the
         // window's four badges keep it.
         assert_eq!(
-            r.badges.first().map(String::as_str) == Some("session service"),
+            r.badges.first().map(String::as_str) == Some("session daemon"),
             service,
             "{r:?}"
         );
@@ -503,12 +502,12 @@ fn details_of_a_service_row_come_from_the_service_and_say_what_its_proof_says() 
     p.ui(UiEvent::Row("log".into(), row.id.clone(), "details".into()));
     assert_eq!(
         p.wh.texts.last().map(|(_, t)| t.as_str()),
-        Some("Loading this record from the background session service\u{2026}")
+        Some("Loading this record from the session daemon\u{2026}")
     );
     p.until(|h| {
         h.texts
             .last()
-            .is_some_and(|(_, t)| t.contains("Kept by: the background session service"))
+            .is_some_and(|(_, t)| t.contains("Kept by: the session daemon"))
     });
     let (panel, text) = p.wh.texts.last().unwrap().clone();
     assert_eq!(panel, "detail");
@@ -534,17 +533,17 @@ fn verify_shows_the_service_check_after_the_windows_own() {
     p.until(settled);
     p.ui(UiEvent::Button("log".into(), "verify".into()));
     let (_, first) = p.wh.texts.last().unwrap().clone();
-    assert!(first.contains("The background session service's log\nChecking\u{2026}"));
+    assert!(first.contains("The session daemon's log\nChecking\u{2026}"));
     p.until(|h| {
         h.texts.last().is_some_and(|(_, t)| {
-            t.contains("The background session service's log\n") && !t.contains("Checking\u{2026}")
+            t.contains("The session daemon's log\n") && !t.contains("Checking\u{2026}")
         })
     });
     let (panel, text) = p.wh.texts.last().unwrap().clone();
     assert_eq!(panel, "verify");
     let own = text.find("The log is intact").expect("the window's check");
     let svc = text
-        .find("The background session service's log\nThe log is intact")
+        .find("The session daemon's log\nThe log is intact")
         .expect("the service's check");
     assert!(own < svc, "{text}");
     // The public key and the technical report stay after both.
@@ -605,7 +604,7 @@ fn an_export_says_when_the_service_records_cannot_be_read() {
         (
             "rl-export-down",
             Svc::NotRunning,
-            "The background session service is not running.",
+            "The session daemon is not running.",
         ),
     ] {
         let mut p = pair(tag, mode, true);
@@ -636,7 +635,7 @@ fn a_service_that_does_not_run_leaves_the_own_rows_and_says_why() {
     assert_eq!(rows[0].title, SERVICE_NOT_SHOWN);
     assert_eq!(
         rows[0].detail.as_deref(),
-        Some("The background session service is not running.")
+        Some("The session daemon is not running.")
     );
     assert_eq!(rows[0].tone, Tone::Warning);
     assert!(titles(&rows).contains(&"make window-own"));

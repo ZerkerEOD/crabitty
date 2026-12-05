@@ -1,5 +1,5 @@
 //! Spawning of service plugins on Linux and macOS (spec 8.2): the window
-//! or the background session service never sets up a sandbox in its own
+//! or the session daemon never sets up a sandbox in its own
 //! multithreaded process; it starts the plugin tool's single-threaded
 //! `sandbox-exec` with the plugin's end of a socketpair as standard input,
 //! and `sandbox-exec` applies the sandbox and executes the plugin (see

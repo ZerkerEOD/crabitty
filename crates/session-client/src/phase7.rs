@@ -224,7 +224,7 @@ impl PumpLoop {
             let now = Instant::now();
             if now.duration_since(self.last_recv) >= self.timing.lost_after {
                 self.hub.end(End::Transport(
-                    "the background session service stopped answering".into(),
+                    "the session daemon stopped answering".into(),
                 ));
                 self.tx.close();
                 return;
@@ -283,7 +283,7 @@ impl PumpLoop {
             Message::Control(C::Pong { .. }) => {}
             Message::Control(C::Bye { reason }) => {
                 self.hub.end(End::Transport(format!(
-                    "the background session service closed the connection ({})",
+                    "the session daemon closed the connection ({})",
                     crate::bye_words(reason)
                 )));
                 self.tx.close();
@@ -307,7 +307,7 @@ impl PumpLoop {
                         }
                         NoticeReply::Close => {
                             self.hub.end(End::Transport(
-                                "closed after a notice from the background session service".into(),
+                                "closed after a notice from the session daemon".into(),
                             ));
                             self.tx.close();
                             return false;
@@ -384,7 +384,7 @@ impl PumpLoop {
             PluginMsg::ChannelOpen { .. } => {
                 drop(st);
                 self.violation(ProtoError::Malformed(
-                    "a channel opened by the background session service",
+                    "a channel opened by the session daemon",
                 ));
                 return false;
             }
@@ -539,10 +539,7 @@ impl Connection {
             NoticeReply::Close => {
                 self.wire.close();
                 self.wire.ended = true;
-                Err(End::Transport(
-                    "closed after a notice from the background session service".into(),
-                )
-                .error())
+                Err(End::Transport("closed after a notice from the session daemon".into()).error())
             }
         }
     }
@@ -576,7 +573,7 @@ impl Connection {
         let need = features::PLUGIN_CHANNELS | features::CHANNELS_UNATTACHED;
         if self.server.features & need != need {
             return Err(ClientError::Unsupported(
-                "the background session service does not offer plugin channels without an attachment",
+                "the session daemon does not offer plugin channels without an attachment",
             ));
         }
         if self.wire.ended {

@@ -2,7 +2,7 @@
 //! `kill` of a pane or a tab (and of a session with `--json` or
 //! `--grace`), `forget` (and `kill --dormant`), `new-tab`, `split`, and the
 //! answer of `new -d` with `--json`, `--size` or `--on-exit`. They go to
-//! the background session service as `ManageLayout`, `ForgetDormant` and
+//! the session daemon as `ManageLayout`, `ForgetDormant` and
 //! `NewSession2` (feature `AUTOMATION`) on a management connection; a
 //! service without the feature fails them with exit 5 before anything is
 //! sent (`control::need_automation`).
@@ -121,7 +121,7 @@ pub(crate) fn run(cmd: &SessionCommand, c: &dyn Connector, con: &mut Console<'_>
         Ok(code) => code,
         Err(Fail::Ctl(e)) => control::fail(con, json, &e),
         Err(Fail::TimedOut) => {
-            let message = "the background session service did not answer in time";
+            let message = "the session daemon did not answer in time";
             if json {
                 control::print_json(
                     con.out,
@@ -204,7 +204,7 @@ fn tree(port: &mut dyn Port) -> Result<Vec<TreeSession>, Fail> {
 
 fn unexpected() -> Fail {
     Fail::Ctl(CtlError::Failed(
-        "unexpected answer from the background session service".into(),
+        "unexpected answer from the session daemon".into(),
     ))
 }
 

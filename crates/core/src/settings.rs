@@ -242,9 +242,7 @@ impl SettingRow {
             ApplyScope::Live => None,
             ApplyScope::NewSurface if daemon => Some("Applies to new panes"),
             ApplyScope::NewSurface => Some("Applies to new tabs, windows and panes"),
-            ApplyScope::Restart if daemon => {
-                Some("Applies after the background session service restarts")
-            }
+            ApplyScope::Restart if daemon => Some("Applies after the session daemon restarts"),
             ApplyScope::Restart => Some("Applies after the application restarts"),
         }
     }
@@ -2068,16 +2066,21 @@ mod tests {
         }
     }
 
-    /// The copy rules the owner asked for: no internal names, no "Most"
-    /// for maxima, no spec or phase references, no em dashes or
-    /// exclamation marks, and help text that is whole sentences.
+    /// The copy rules: no internal names, no "Most" for maxima, no spec or
+    /// phase references, no em dashes or exclamation marks, and help text
+    /// that is whole sentences. The process that keeps sessions is named
+    /// "the session daemon" (or "the daemon"), never by the old name
+    /// "background session service"; "sessiond" is a word people type in
+    /// the file, not one they read in a label. If a label or a hint went
+    /// back to the old name or showed "sessiond", this test names the row.
     #[test]
     fn labels_and_help_read_plainly() {
         let m = SettingsModel::build(&Config::default());
         let banned = [
             "vt-core",
             "sessiond",
-            "daemon",
+            "background session service",
+            "session service",
             "Phase ",
             "spec ",
             "ADR ",
@@ -2106,8 +2109,21 @@ mod tests {
                 row.help
             );
             if let Some(h) = row.scope_hint() {
-                assert!(!h.contains("daemon"), "{h}");
+                assert!(!h.contains("service"), "{}: {h}", row.path);
+                assert!(!h.contains("sessiond"), "{}: {h}", row.path);
             }
+        }
+        // The hint of a daemon setting that waits for a restart names the
+        // daemon in the agreed word.
+        let daemon_restart = m
+            .rows
+            .iter()
+            .filter(|r| r.path.starts_with("sessiond.") && r.scope == ApplyScope::Restart)
+            .filter_map(|r| r.scope_hint())
+            .collect::<Vec<_>>();
+        assert!(!daemon_restart.is_empty());
+        for h in daemon_restart {
+            assert_eq!(h, "Applies after the session daemon restarts");
         }
     }
 
@@ -2372,7 +2388,7 @@ mod tests {
         // Scope hints name the daemon.
         assert_eq!(
             row("sessiond.limits.sessions").scope_hint(),
-            Some("Applies after the background session service restarts")
+            Some("Applies after the session daemon restarts")
         );
         assert_eq!(
             row("sessiond.output_ring").scope_hint(),

@@ -2,15 +2,15 @@
 
 One daemon runs per user per host. It owns the panes' programs and keeps them running while no
 client is attached. Root may run one of its own, with fewer features (see "Running as root" in
-[security.md](security.md)). Commands and windows call it "the background
-session service": that is this daemon, and "the background session service on HOST" is the
+[security.md](security.md)). Commands and windows call it "the session
+daemon": that is this daemon, and "the session daemon on HOST" is the
 daemon of that host.
 
 ## Starting it
 
 You rarely start it yourself. These commands start the local daemon when it is not running:
 `new` (with or without `-d`), `attach`, `resurrect`, `forget` (dormant sessions outlive the
-service), `tmux adopt`, `notify secret`, `relay enroll`, `relay watch`, `sessiond --verify-log` and
+daemon), `tmux adopt`, `notify secret`, `relay enroll`, `relay watch`, `sessiond --verify-log` and
 `sessiond --start`. The other commands (`ls`, `send`, `capture`, `wait`, `watch`, `stream`,
 `kill`, `new-tab`, `split`, `kill-server`, `rename`, `detach`, `resize-policy`, `events tail`,
 `notify test`, `relay status`, `relay unwatch`, `sessiond --status`, `sessiond --stop`) do not
@@ -25,13 +25,13 @@ crabitty sessiond --start --json   # {"v":1,"started":"unit"} for a program
 
 `started` is one of `already-running`, `unit`, `transient-unit`, `agent`, `transient-agent` and
 `detached` (see below; `agent` and `transient-agent` only on macOS). The
-exit code is 0, or 4 when the service did not come up, 5 when it is older than the command, and
+exit code is 0, or 4 when the daemon did not come up, 5 when it is older than the command, and
 1 for anything else, with a sentence on standard error (with `--json`, an error object on
 standard output instead).
 
 ### How it is started
 
-Whatever starts it (a window, `crabitty new`, a program that drives sessions), the service is
+Whatever starts it (a window, `crabitty new`, a program that drives sessions), the daemon is
 started in this order on Linux:
 
 1. **The installed unit.** When the systemd user unit `crabitty-sessiond.service` is installed
@@ -42,48 +42,48 @@ started in this order on Linux:
    transient unit of the same name, the same command and the same settings:
    `systemd-run --user --unit=crabitty-sessiond --collect --quiet -p ExitType=cgroup
    --setenv=CRABITTY_SESSIOND_EXIT_TYPE=cgroup -- <path>/crabitty-session daemon --foreground`.
-   It disappears when the service stops, even after a failure, so it never blocks the next
+   It disappears when the daemon stops, even after a failure, so it never blocks the next
    start. It needs systemd 250 or newer; an older systemd refuses it and the next way is used.
 3. **A separate process.** Otherwise (no systemd user manager, as in most containers or with
    another init system; a refused or failed start), `crabitty-session daemon --detach`.
 
 The first two apply only to the default socket under `$XDG_RUNTIME_DIR`, without
-`CRABITTY_SESSIOND_SOCKET`. Started either way, the service runs in a control group of its own:
+`CRABITTY_SESSIOND_SOCKET`. Started either way, the daemon runs in a control group of its own:
 stopping or restarting whatever started it (for example a program that is itself a systemd
-service) does not stop the service or the shells in it. A separate process (way 3) stays in
+daemon) does not stop the daemon or the shells in it. A separate process (way 3) stays in
 the control group of whatever started it.
 
-On macOS the service is started through launchd, in this order:
+On macOS the daemon is started through launchd, in this order:
 
 1. **The installed agent.** When the launchd agent `io.zerkersec.Crabitty.sessiond.plist` is in
    `~/Library/LaunchAgents` or `/Library/LaunchAgents` (`just install-user-macos` puts it in the
    first), with `launchctl bootstrap gui/<uid> <file>` and `launchctl kickstart
    gui/<uid>/io.zerkersec.Crabitty.sessiond` (`user/<uid>` in place of `gui/<uid>` when you are
    not logged in at the screen, for example over SSH). launchd reads the file at login but does
-   not start the service then (`RunAtLoad` is false), as the Linux unit is installed but not
+   not start the daemon then (`RunAtLoad` is false), as the Linux unit is installed but not
    enabled. It is used only when your folders are the defaults of your home: no `XDG_*` folder
    variable, no `CRABITTY_CONFIG`, no `CRABITTY_SESSIOND_SOCKET`.
 2. **A launchd job of its own.** Otherwise, the same command as a launchd job made for the
    socket in use: its property list is written beside the socket, its label is
    `io.zerkersec.Crabitty.sessiond.<key>`, and it gets your folder variables and the
-   `CRABITTY_*` variables, so the service uses the same folders as whatever started it. The job
-   stays loaded, not running, after the service stops, until you log out; the next start
+   `CRABITTY_*` variables, so the daemon uses the same folders as whatever started it. The job
+   stays loaded, not running, after the daemon stops, until you log out; the next start
    replaces it.
-3. **A separate process**, as on Linux, when launchd refused or the service did not answer, and
+3. **A separate process**, as on Linux, when launchd refused or the daemon did not answer, and
    always for a socket named by `CRABITTY_SESSIOND_SOCKET`.
 
-Started through launchd, the service is launchd's process: it does not stop with whatever
-started it and is in none of its process groups. To have it running from login on, change
-`RunAtLoad` in the installed agent's file to `true`; it then starts at your next login.
+Started through launchd, the daemon is launchd's process: it does not stop with whatever
+started it and is in none of its process groups. To have it running from login on, see
+[Starting at login](#starting-at-login).
 
-A window of this computer gives the service its whole environment when it connects, and the
+A window of this computer gives the daemon its whole environment when it connects, and the
 panes it asks for (a new session, a new tab or split from the window) get that environment, as
 an ordinary window's shells do: the `PATH` additions, `EDITOR` and your desktop's own variables
-of the window's login come along. The service keeps its own socket variable, the session and
+of the window's login come along. The daemon keeps its own socket variable, the session and
 pane variables and the toolkit variables named below, and never takes an ordinary window's
-`CRABITTY_WINDOW`. A service that runs as root takes no window's environment.
+`CRABITTY_WINDOW`. A daemon that runs as root takes no window's environment.
 
-A service started as a unit (ways 1 and 2) has the environment of your systemd user manager,
+A daemon started as a unit (ways 1 and 2) has the environment of your systemd user manager,
 not that of the window or command that started it. Panes that no window asked for (`crabitty
 new` from a terminal, a program that drives sessions, panes brought back after a restart)
 inherit that environment.
@@ -92,19 +92,54 @@ login. Where yours does not, programs in panes cannot open windows or reach the 
 have your desktop's start-up run `systemctl --user import-environment DISPLAY WAYLAND_DISPLAY
 XAUTHORITY` (or `dbus-update-activation-environment --systemd --all`).
 
-At start the service removes `GSK_*`, `GDK_DISABLE` and `GDK_DEBUG` from its environment: the
+At start the daemon removes `GSK_*`, `GDK_DISABLE` and `GDK_DEBUG` from its environment: the
 window sets them for its own drawing, and programs in panes should not inherit them. To give
 them to your panes anyway, set them in `[shell] env`.
 
 ### When you log out
 
-The user manager stops the service when your last login ends, unless lingering is on
+The user manager stops the daemon when your last login ends, unless lingering is on
 (`loginctl enable-linger`). Its sessions become dormant sessions (see below) and come back with
 fresh shells. A separate process (way 3) stops at logout only when your system ends user
 processes then (logind `KillUserProcesses=yes`); `crabitty sessiond --status` warns about it.
 
-To have the service running from login on, enable the installed unit:
-`systemctl --user enable --now crabitty-sessiond.service`. A temporary unit cannot be enabled.
+To have the daemon running from login on, see [Starting at login](#starting-at-login). A
+temporary unit cannot be enabled.
+
+### Starting at login
+
+One command, the same on Linux, macOS and Windows, makes the system start the daemon when you
+log in:
+
+```sh
+crabitty sessiond --at-login on       # start it at every login from now on
+crabitty sessiond --at-login off      # stop doing that
+crabitty sessiond --at-login status   # what the system does now
+```
+
+The setting `[sessiond] start_at_login` ("Start at login" in the settings window) holds the same
+choice: `on` and `off` record it there, and saving the setting in the settings window runs the
+command in the background. Editing the configuration file by hand does not run it; `status` says
+when the system and the setting differ, and which command sets the system up again.
+
+- **Linux:** the systemd user unit is enabled in your user manager. When no unit is installed,
+  the command first writes one into `~/.config/systemd/user/`. Without a systemd user manager it
+  is refused; start the daemon from your desktop's start-up programs with `crabitty sessiond
+  --start` instead.
+- **macOS:** an agent file in `~/Library/LaunchAgents` with `RunAtLoad` set, which launchd reads
+  at your next login; the daemon is not started now. An agent file installed for every account in
+  `/Library/LaunchAgents` is the administrator's: there the command refuses and says so. If the
+  agent is switched off in System Settings, General, Login Items, `status` says so and `on`
+  switches it on again.
+- **Windows:** a value under your account's `Run` key that runs `crabitty.exe sessiond --start`
+  when you sign in. It is refused when that command line would be longer than the 260 characters
+  Windows runs. If the entry is switched off in Task Manager or in Settings, Apps, Startup,
+  `status` says so and `on` switches it on again.
+
+Root, and on Windows the SYSTEM account, do not log in to a desktop: the command is refused for
+them with one sentence, and root's daemon is never started at login. The command exits with 0 when
+done, 7 when it was refused before anything changed, and 1 for other failures. It is written for
+all three systems but has not yet been run: only a real login can show the daemon starting.
 
 ### The systemd user unit
 
@@ -140,8 +175,8 @@ To install it yourself:
    `ExecStart` the same way.
 3. Run `systemctl --user daemon-reload`.
 
-From then on the client starts the unit when it needs the daemon. `systemctl --user enable
---now crabitty-sessiond.service` also starts it at login. Turn lingering on with
+From then on the client starts the unit when it needs the daemon. `crabitty sessiond --at-login
+on` also starts it at login. Turn lingering on with
 `loginctl enable-linger` to keep the daemon and its sessions running after your last login
 ends; without it they end then (the sessions become dormant). Lingering also keeps sharing with
 another account working while you are logged out ([Sharing](sharing.md)).
@@ -155,7 +190,7 @@ saves their layouts as dormant sessions first.
 Run it in the foreground with `crabitty-session daemon --foreground`. It stops cleanly on
 `SIGTERM`, `SIGHUP` or `SIGINT` (sessions become dormant, see below). Started by hand with
 `crabitty-session daemon --detach`, it writes to the terminal until it has its socket (so an
-error such as another service already running is shown) and nothing after that.
+error such as another daemon already running is shown) and nothing after that.
 
 ```sh
 crabitty sessiond --start      # start it if it is not running, and say how
@@ -247,15 +282,20 @@ not load changes nothing.
 After installing a new version, the running daemon keeps serving. A client whose protocol it
 does not speak is refused with exit code 5.
 
-### Live upgrade (Linux)
+### Live upgrade
 
 ```sh
 crabitty sessiond --upgrade
 ```
 
-The running daemon starts the executable now installed at its own path (the path it was started
-from; the command takes no path) and hands every session over to it. On success it prints
-`the session daemon was handed over to process <pid>`.
+On Linux, macOS and Windows, `crabitty sessiond --upgrade` hands the running daemon's sessions and
+running programs to the newly installed version; if anything fails on the way, the running daemon
+keeps serving. On Linux and macOS the running daemon starts the executable now installed at its
+own path (the path it was started from; the command takes no path). On Windows the command, run
+from the newly installed version, starts that version's daemon, and the running daemon hands over
+only to the process the command named. On success it prints
+`the session daemon was handed over to process <pid>`. On macOS and Windows this is written but
+has not yet been run.
 
 - **Carried over:** sessions, tabs and splits, and every pane with its running program, its
   screen and scrollback, and input not yet written to it.
@@ -264,20 +304,36 @@ from; the command takes no path) and hands every session over to it. On success 
 - **Restarted:** adopted tmux sessions are adopted again by name (tmux keeps them), plugins start
   afresh, and the relay agent restarts without sending a goodbye.
 
+What differs by system:
+
+- On Linux, a program that was already running before the upgrade and ends afterwards is shown
+  with its exit code only on Linux 6.15 or newer; on an older kernel it is shown as ended without
+  one, because the system tells a program's exit code only to its parent there. macOS reports it.
+- On macOS, after a live upgrade launchd no longer lists the daemon as its job; the daemon keeps
+  running. An application installed in Applications by another administrator account can be
+  upgraded live, because the daemon trusts the same accounts it trusted when it started.
+- On Windows, each pane's helper process stays at the version that started the pane until the
+  pane ends ([Windows](windows.md)). If the new daemon stops in the moment between taking its
+  first pane and taking the daemon's pipe, the panes it had already taken are lost, and so is a
+  pane whose helper refuses the new daemon after another pane was taken.
+
 If anything fails before the new daemon takes over, the command exits 1 with the reason and the
 old daemon keeps serving. It is refused when:
 
-- the platform is not Linux: `live upgrade is supported on Linux only`;
 - the daemon runs as a systemd service without `ExitType=cgroup` and
-  `Environment=CRABITTY_SESSIOND_EXIT_TYPE=cgroup` (the message names both; restart the service
+  `Environment=CRABITTY_SESSIOND_EXIT_TYPE=cgroup` (the message names both; restart the daemon
   instead, or use the shipped unit);
-- the new executable is not trusted. It must be a regular executable file owned by you or root
+- on Linux and macOS, the new executable is not trusted. It must be a regular executable file owned by you or root
   and not writable by other users, and every directory from `/` down to it must be a real
   directory owned by you or root and not writable by other users (a sticky directory such as
   `/tmp` is accepted when the entry in it is yours or root's). Install it where only you or root
   can write. The message names the path, for example
-  `/opt/x: writable by other users; the executable could be replaced`;
-- another upgrade is running, or the daemon is stopping.
+  `/opt/x: writable by other users; the executable could be replaced`. On macOS the owner of
+  the executable and the folders the administrators' group could write when the daemon started
+  are trusted as well, and nothing else;
+- on Windows, the command does not run as the same account at the same integrity level as the
+  daemon (an ordinary prompt cannot upgrade an elevated window's daemon, nor the other way round);
+- another upgrade is running, a window is becoming a session, or the daemon is stopping.
 
 With no daemon running it exits 1 with `no running daemon accepts upgrades (…)`.
 
@@ -288,5 +344,8 @@ Detach everything and run `crabitty kill-server` (sessions end), or stop the dae
 
 ## Windows
 
-The Windows daemon is a preview: it serves a named pipe, runs ConPTY panes, and has not run
-outside type-checking yet. It does not refuse to run elevated.
+On Windows the daemon serves a named pipe of your account instead of a socket, and each pane is
+kept by a small helper program, so that panes can move to the daemon and survive a live upgrade.
+A window run as administrator has a daemon of its own, separate from your ordinary one. Its
+settings and data are in your profile's application data folders. [Windows](windows.md) describes
+it, and what has and has not been run there.

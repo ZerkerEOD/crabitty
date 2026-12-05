@@ -9,10 +9,11 @@
 - A checkout of the repository. The SDK (`sdk/rust`, crate `crabitty-plugin-sdk`) is not published
   on crates.io yet, so plugins depend on it by path. It generates its bindings from the plugin API's
   WIT files in the same checkout at build time, so keep the checkout whole.
-- The plugin tool, for checking and packaging: inside the checkout,
-  `cargo build --release -p crabitty-plugin-tool` gives `target/release/crabitty-plugin`
-  (installed builds have it next to the terminal; there `crabitty +plugin <command>` runs it).
-  Below, `crabitty-plugin` means either. Building it outside the checkout is not supported yet; if
+- The plugin tool, for checking and packaging. An installed Crabitty runs it as `crab plugin
+  <command>` ([crab](../user/crab.md)); where `crab` is not installed, `crabitty +plugin <command>`
+  does the same. Inside the checkout, `cargo build --release -p crabitty-plugin-tool` gives
+  `target/release/crabitty-plugin`, which takes the same commands. Below, `crab plugin` means any
+  of these. Building it outside the checkout is not supported yet; if
   you cannot build it, the test kit (section on testing) parses your manifest with the same
   parser, but `check` also prints what each capability will ask the user, so run it before you
   package.
@@ -167,16 +168,16 @@ and packs everything in the directory):
 mkdir -p pkg
 cp plugin.toml pkg/
 cp target/wasm32-wasip2/release/my_plugin.wasm pkg/hello_plugin.wasm   # the [entry] name
-crabitty-plugin check pkg            # validates the manifest, shows what each capability will need
+crab plugin check pkg                # validates the manifest, shows what each capability will need
 ```
 
 To try it in a running terminal: set `plugins.developer_mode = true` in the config file (`[plugins]`
-table), then `crabitty +plugin dev pkg`. The plugin loads unpacked (badge "dev", unsigned) and is
+table), then `crab plugin dev pkg`. The plugin loads unpacked (badge "dev", unsigned) and is
 reloaded when the directory changes. Its actions appear in the palette under its name; its log is in
 the plugin's card in Settings → Plugins (open "Log").
 
-To install it like a user: `crabitty-plugin pack pkg hello.crabitty-plugin`, then
-`crabitty +plugin install hello.crabitty-plugin` (see [packaging and signing](packaging-and-signing.md)).
+To install it like a user: `crab plugin pack pkg hello.crabitty-plugin`, then
+`crab plugin install hello.crabitty-plugin` (see [packaging and signing](packaging-and-signing.md)).
 
 ## 5. Test
 

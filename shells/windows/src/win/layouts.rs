@@ -228,7 +228,7 @@ fn begin(app: &mut App, apply: &ApplyLayout, answer: Answer) {
         listed(
             app,
             token,
-            Err("the background session service did not answer".to_owned()),
+            Err("the session daemon did not answer".to_owned()),
         );
     });
 }

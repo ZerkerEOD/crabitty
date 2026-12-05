@@ -1028,9 +1028,9 @@ pub fn within(now_ms: u64, at_ms: u64) -> String {
 pub fn failure_text(f: &Failure) -> String {
     let what = match f.code {
         FailCode::Forbidden => "Not allowed for this connection",
-        FailCode::Unsupported => "The background session service does not offer this",
-        FailCode::Timeout => "The background session service did not answer in time",
-        FailCode::Connection => "The background session service could not be reached",
+        FailCode::Unsupported => "The session daemon does not offer this",
+        FailCode::Timeout => "The session daemon did not answer in time",
+        FailCode::Connection => "The session daemon could not be reached",
         FailCode::Limited => "Too many requests; try again shortly",
         _ => "",
     };
@@ -1691,7 +1691,7 @@ impl PairHostDialog {
                 }
             }
             FailCode::Failed => {
-                "The host could not be reached, or the background session service on this \
+                "The host could not be reached, or the session daemon on this \
                  computer has no device identity."
             }
             FailCode::Forbidden => {
@@ -1703,9 +1703,7 @@ impl PairHostDialog {
                  it first, then pair again."
             }
             FailCode::Limited => "Another pairing is running. Try again in a moment.",
-            FailCode::Unsupported => {
-                "The background session service on this computer cannot pair with hosts."
-            }
+            FailCode::Unsupported => "The session daemon on this computer cannot pair with hosts.",
             _ => return failure_text(f),
         };
         t.to_owned()
@@ -1922,8 +1920,7 @@ impl Page for PairHostDialog {
                 // mistake; nothing was sent to the host.
                 self.state = HostState::Entry;
                 self.error = Some(
-                    "The background session service on this computer sent an unexpected answer."
-                        .to_owned(),
+                    "The session daemon on this computer sent an unexpected answer.".to_owned(),
                 );
             }
             Answer::Failed(RequestKind::PairVia, f) => {

@@ -1,7 +1,7 @@
 //! The Plugins window on macOS, followed from the GTK settings window's Plugins page
 //! (`plugins_page.rs`), built from `crabitty_plugin_ui::page`: whether
 //! plugins run (`plugins.enabled`), then one card per plugin, the parts of
-//! a plugin (its half in the background session service) inside the card
+//! a plugin (its half in the session daemon) inside the card
 //! of the plugin they belong to. A card shows the name, what it is doing
 //! beside its switch, Restart while a member is stopped, where it comes
 //! from, the note while it uses a high-risk capability, problems, and

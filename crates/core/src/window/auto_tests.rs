@@ -489,7 +489,7 @@ fn an_auto_window_whose_session_cannot_be_made_becomes_ordinary() {
     let first = w.focused_pane();
     assert!(w.is_session() && w.session_auto());
     link.push(SessionUpdate::Connection(ConnectionState::Closed(
-        "the background session service did not start".into(),
+        "the session daemon did not start".into(),
     )));
     w.on_wake(&mut host, Instant::now());
     assert!(!w.is_session(), "an ordinary window");
@@ -506,10 +506,7 @@ fn an_auto_window_whose_session_cannot_be_made_becomes_ordinary() {
     assert_eq!(w.pane_ids(), vec![first]);
     // One notice: why, and that it is not kept.
     let banner = w.banner().expect("a notice").to_owned();
-    assert_eq!(
-        banner,
-        fell_back_text("the background session service did not start")
-    );
+    assert_eq!(banner, fell_back_text("the session daemon did not start"));
     assert!(banner.contains("ordinary window"), "{banner}");
 }
 
@@ -532,55 +529,55 @@ fn the_notice_of_a_window_that_fell_back_says_why_in_plain_words() {
     let ordinary = "This window is an ordinary window: closing it ends its programs.";
     let cases: [(&str, FellBack, &str); 9] = [
         (
-            "the background session service is not running",
+            "the session daemon is not running",
             FellBack::NotStarted,
-            "The background session service could not be started.",
+            "The session daemon could not be started.",
         ),
         (
-            "the background session service stopped while starting (exit status: 1): cannot bind",
+            "the session daemon stopped while starting (exit status: 1): cannot bind",
             FellBack::NotStarted,
-            "The background session service could not be started.",
+            "The session daemon could not be started.",
         ),
         (
             older_service_text(),
             FellBack::Older,
-            "The background session service that is running is older than this window and \
+            "The session daemon that is running is older than this window and \
              cannot keep it.",
         ),
         (
-            "the background session service refused: no common protocol version (the \
-             background session service speaks 1 to 1)",
+            "the session daemon refused: no common protocol version (the \
+             session daemon speaks 1 to 1)",
             FellBack::OtherVersion,
-            "The background session service that is running is a different version from this \
+            "The session daemon that is running is a different version from this \
              window and cannot keep it.",
         ),
         (
-            "the background session service refused: the saved-state version of the background \
-             session service is newer: update this program",
+            "the session daemon refused: the saved-state version of the session \
+             daemon is newer: update this program",
             FellBack::OtherVersion,
-            "The background session service that is running is a different version from this \
+            "The session daemon that is running is a different version from this \
              window and cannot keep it.",
         ),
         (
-            "the background session service refused: not allowed on this transport",
+            "the session daemon refused: not allowed on this transport",
             FellBack::Refused,
-            "The background session service refused to keep this window.",
+            "The session daemon refused to keep this window.",
         ),
         (
             "Forbidden: this connection may not send a window's environment",
             FellBack::Refused,
-            "The background session service refused to keep this window.",
+            "The session daemon refused to keep this window.",
         ),
         (
             "refusing unsafe path /run/user/1000/sessiond",
             FellBack::Unsafe("/run/user/1000/sessiond".into()),
-            "The background session service was not used because /run/user/1000/sessiond is \
+            "The session daemon was not used because /run/user/1000/sessiond is \
              not safe: it must be a folder of your own that other users cannot open.",
         ),
         (
             "connection reset by peer.",
             FellBack::Other("connection reset by peer".into()),
-            "The background session service could not keep this window (connection reset by \
+            "The session daemon could not keep this window (connection reset by \
              peer).",
         ),
     ];
@@ -597,7 +594,7 @@ fn the_notice_of_a_window_that_fell_back_says_why_in_plain_words() {
 /// The sentence of an older service (the client crate's, spelled here: the
 /// core does not depend on it).
 fn older_service_text() -> &'static str {
-    "the background session service is older and cannot take a window's environment or layout"
+    "the session daemon is older and cannot take a window's environment or layout"
 }
 
 #[test]
@@ -619,7 +616,7 @@ fn a_session_asked_for_by_name_keeps_its_banner() {
 fn an_auto_session_that_was_made_does_not_fall_back_when_its_link_ends() {
     let (mut w, mut host, link) = idle(config());
     link.push(SessionUpdate::Connection(ConnectionState::Closed(
-        "the background session service stopped".into(),
+        "the session daemon stopped".into(),
     )));
     w.on_wake(&mut host, Instant::now());
     assert!(w.is_session());
@@ -702,13 +699,11 @@ fn a_restored_window_s_lines_travel_with_its_session_and_come_back_once() {
 fn a_service_too_old_for_kept_text_leaves_the_window_ordinary_without_a_notice() {
     // The client's sentence, spelled here: the core does not depend on it
     // (a test of the GUI crate holds the two together).
-    let why = "the background session service is older and cannot show a restored window's \
+    let why = "the session daemon is older and cannot show a restored window's \
                kept text";
     assert!(fell_back_quietly(why));
     assert!(!fell_back_quietly(older_service_text()));
-    assert!(!fell_back_quietly(
-        "the background session service is not running"
-    ));
+    assert!(!fell_back_quietly("the session daemon is not running"));
 }
 
 /// A window built around a placeholder pane, with a recording spawner and
@@ -1443,7 +1438,7 @@ fn a_tab_moved_out_whose_session_cannot_be_reached_keeps_its_banner() {
     let (mut w, mut host, spawned) = window_for(config(), &link, &request);
     assert!(w.session_auto());
     link.push(SessionUpdate::Connection(ConnectionState::Closed(
-        "the background session service stopped".into(),
+        "the session daemon stopped".into(),
     )));
     w.on_wake(&mut host, Instant::now());
     assert!(w.is_session(), "it stays the session's window");
@@ -1452,10 +1447,7 @@ fn a_tab_moved_out_whose_session_cannot_be_reached_keeps_its_banner() {
         !link.detached() && !told_to_end(&link),
         "the session is untouched"
     );
-    assert_eq!(
-        w.banner(),
-        Some("Disconnected: the background session service stopped")
-    );
+    assert_eq!(w.banner(), Some("Disconnected: the session daemon stopped"));
 }
 
 // ------------------------------------- only the session that was its own

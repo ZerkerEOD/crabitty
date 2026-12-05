@@ -420,14 +420,14 @@ impl Drop for Wire {
 fn refusal_text(reason: RefuseReason, versions: [u16; 2], message: &str) -> String {
     let why = match reason {
         RefuseReason::Version => format!(
-            "no common protocol version (the background session service speaks {} to {})",
+            "no common protocol version (the session daemon speaks {} to {})",
             versions[0], versions[1]
         ),
         RefuseReason::SavedState => {
-            "the saved-state version of the background session service is newer: update this program".into()
+            "the saved-state version of the session daemon is newer: update this program".into()
         }
-        RefuseReason::Limit => "a limit of the background session service was reached".into(),
-        RefuseReason::ShuttingDown => "the background session service is shutting down".into(),
+        RefuseReason::Limit => "a limit of the session daemon was reached".into(),
+        RefuseReason::ShuttingDown => "the session daemon is shutting down".into(),
         RefuseReason::Forbidden => "not allowed on this transport".into(),
     };
     let m = text::sanitize(message, text::MESSAGE_MAX);
@@ -441,7 +441,7 @@ fn refusal_text(reason: RefuseReason, versions: [u16; 2], message: &str) -> Stri
 pub(crate) fn eof() -> std::io::Error {
     std::io::Error::new(
         std::io::ErrorKind::UnexpectedEof,
-        "the background session service closed the connection",
+        "the session daemon closed the connection",
     )
 }
 

@@ -114,10 +114,10 @@ impl std::fmt::Display for ClientError {
             Self::Transport(e) => e.fmt(f),
             Self::Protocol(e) => e.fmt(f),
             Self::Refused { message, .. } => {
-                write!(f, "the background session service refused: {message}")
+                write!(f, "the session daemon refused: {message}")
             }
             Self::Daemon { code, message } => write!(f, "{code:?}: {message}"),
-            Self::Timeout => f.write_str("the background session service did not answer in time"),
+            Self::Timeout => f.write_str("the session daemon did not answer in time"),
             Self::Unsupported(w) => write!(f, "not supported: {w}"),
         }
     }
@@ -227,7 +227,7 @@ impl std::fmt::Debug for Peeked {
 }
 
 /// Why [`Connection::peek`] cannot ask a daemon without the overview.
-pub const NO_PREVIEW: &str = "the background session service is older and shows no preview";
+pub const NO_PREVIEW: &str = "the session daemon is older and shows no preview";
 
 /// A control-only request of spec 6.4 (a [`ControlMsg`] request variant).
 pub type ControlRequest = ControlMsg;
@@ -676,7 +676,7 @@ impl Connection {
         if !negotiated {
             return Err(ClientError::Unsupported(match phase6::Feature::of(&c) {
                 Some(f) => f.not_granted(),
-                None => "the background session service does not offer this",
+                None => "the session daemon does not offer this",
             }));
         }
         // What the writer would drop is refused here, not sent and waited
@@ -725,7 +725,7 @@ impl Connection {
                     std::io::Error::new(
                         std::io::ErrorKind::ConnectionAborted,
                         format!(
-                            "the background session service closed the connection ({})",
+                            "the session daemon closed the connection ({})",
                             crate::bye_words(reason)
                         ),
                     ),
@@ -762,7 +762,7 @@ impl Connection {
         }
         if self.server.features & features::EVENTS == 0 {
             return Err(ClientError::Unsupported(
-                "the background session service does not offer events",
+                "the session daemon does not offer events",
             ));
         }
         let m = ControlMsg::EventsSubscribe { filter };
@@ -789,7 +789,7 @@ impl Connection {
         }
         if self.server.features & features::EVENTS == 0 {
             return Err(ClientError::Unsupported(
-                "the background session service does not offer events",
+                "the session daemon does not offer events",
             ));
         }
         let m = ControlMsg::EventsSubscribe { filter };
@@ -875,7 +875,7 @@ impl Connection {
             && self.server.features & features::INDEPENDENT_VIEW == 0
         {
             return Err(ClientError::Unsupported(
-                "the background session service does not offer an independent view",
+                "the session daemon does not offer an independent view",
             ));
         }
         if r.detach_others

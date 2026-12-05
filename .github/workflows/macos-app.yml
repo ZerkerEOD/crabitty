@@ -10,8 +10,7 @@ name: macos-app
 # What it does, with the toolchain pinned in rust-toolchain.toml: the drawing
 # probe (one frame through wgpu into an AppKit window, and the system's
 # picture of that window); the executables; the shell's unit tests; the app's
-# end-to-end test (its windows as sessions of a private background session
-# service, driven with the command line); the application bundle, always
+# end-to-end test (its windows as sessions of a private session daemon, driven with the command line); the application bundle, always
 # signed ad hoc with the hardened runtime and checked strictly, then opened
 # once with private folders with a plugin of each kind running from it; and
 # it keeps the bundle and the pictures as artifacts.
@@ -72,7 +71,7 @@ jobs:
         run: cargo run -p crabitty-shell-macos --example draw_probe
       # Every later step runs even when an earlier one failed (`!cancelled()`),
       # so one run reports every failure; the job still fails if any step did.
-      - name: build the launcher, the window app, the service and the plugin tool
+      - name: build the launcher, the window app, the daemon and the plugin tool
         if: ${{ !cancelled() }}
         timeout-minutes: 40
         run: cargo build -p crabitty -p crabitty-gui -p crabitty-session -p crabitty-plugin-tool --bins

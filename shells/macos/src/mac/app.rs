@@ -9,7 +9,7 @@
 //!
 //! Every window comes into being through [`App::new_window`] (or, for the
 //! first, `mac::run_with_instance` through the same [`open_window`]):
-//! whether it is a session of the background session service is decided
+//! whether it is a session of the session daemon is decided
 //! by the core (`instance::launch_session`, which asks
 //! `instance::window_birth`), with the origin the request carries: the
 //! launch, New Window, a new tab of an ordinary window that becomes a

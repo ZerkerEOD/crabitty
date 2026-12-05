@@ -1900,7 +1900,7 @@
         },
         "default_persistent": {
           "default": true,
-          "description": "Open new windows as sessions of the background session service, so\nthat their programs keep running after the window closes and you can\nattach to them again. Off: new windows are ordinary windows, and a\nprofile can still turn this on for its own windows.",
+          "description": "Open new windows as sessions of the session daemon, so\nthat their programs keep running after the window closes and you can\nattach to them again. Off: new windows are ordinary windows, and a\nprofile can still turn this on for its own windows.",
           "type": "boolean"
         },
         "dormant_days": {
@@ -1914,7 +1914,7 @@
         "exit_when_idle": {
           "$ref": "#/$defs/Duration",
           "default": "60s",
-          "description": "Stop the background session service when it has had no sessions and\nno connections for this long, such as \"60s\", up to \"24h\". \"0s\" keeps\nit running."
+          "description": "Stop the session daemon when it has had no sessions and\nno connections for this long, such as \"60s\", up to \"24h\". \"0s\" keeps\nit running."
         },
         "host_label": {
           "default": "",

@@ -1,10 +1,10 @@
-//! Windows that are sessions of the background session service from their
+//! Windows that are sessions of the session daemon from their
 //! first frame (`[sessiond] default_persistent = true`): the parent side of
 //! the `sessions` scenario (`src/linux/smoke_sessions.rs`), and the
 //! start-up cost of such windows measured with the real executables.
 //!
 //! Every run has a private root: its home, XDG folders and runtime folder
-//! in a scratch directory, and a private background session service (the
+//! in a scratch directory, and a private session daemon (the
 //! real session executable, its socket in `<P>_SESSIOND_SOCKET` inside the
 //! root). The child installs the GUI's own session connector and runs the
 //! real command-line executable against the same service. Nothing reaches
@@ -81,7 +81,7 @@ fn keep_running(text: &str) -> String {
     }
 }
 
-/// A private root and its background session service.
+/// A private root and its session daemon.
 struct Root {
     dir: PathBuf,
     socket: PathBuf,
@@ -645,7 +645,7 @@ fn live(wayland: bool) {
         &run,
         "fallback",
         &format!(
-            "banner=The background session service was not used because {} is not safe: it \
+            "banner=The session daemon was not used because {} is not safe: it \
              must be a folder of your own that other users cannot open. This window is an \
              ordinary window: closing it ends its programs.",
             blocker.display()

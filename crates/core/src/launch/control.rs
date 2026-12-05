@@ -754,13 +754,13 @@ fn token_for(cmd: &str, reach: &Reach, token: Option<&TokenSource>) -> Result<()
         // the protocol), so its sentence must not send the person there.
         (Reach::Host(_) | Reach::Paired { .. }, Some(TokenSource::Keychain(_))) if cmd == "mcp" => {
             Err(usage(format!(
-                "{cmd}: --token-name names a token of this computer's background session service; \
+                "{cmd}: --token-name names a token of this computer's session daemon; \
                  with -H or -D the server opens without a token"
             )))
         }
         (Reach::Host(_) | Reach::Paired { .. }, Some(TokenSource::Keychain(_))) => {
             Err(usage(format!(
-                "{cmd}: --token-name names a token of this computer's background session service; \
+                "{cmd}: --token-name names a token of this computer's session daemon; \
                  a token of another host is given with --token-stdin"
             )))
         }

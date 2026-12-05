@@ -88,7 +88,7 @@ memory_mb = 32
 | `[entry]` | table | yes | `component = "x.wasm"` (component tier) or any of `linux = "bin/x"`, `windows = "bin/x.exe"` and `macos = "bin/x-macos"` (service tier; a host runs the one for its own system, and a plugin without it is unavailable there). Relative paths inside the package, without `.`, `..`, hidden, drive or backslash components. |
 | `[limits]` | table | no | `memory_mb`, `call_timeout_ms`: can only lower the user's configured limits (64 MiB and 1000 ms by default). |
 | `hosts` | list of strings | no | API 1.1. Where the plugin runs: `"gui"` (the default: the application window), `"daemon"` (the session daemon, headless: no user interface; hooks and served channels exist only there), or both. A plugin is unavailable in a host its `hosts` does not name. On one machine the daemon's instance has its own data directory and keychain namespace. |
-| `part_of` | string | no | API 1.3. The id of the plugin this one is a part of (for example the session daemon half of a plugin whose window half has another id). It must be a well-formed plugin id and not the plugin's own. The Plugins page shows a part inside the card of the plugin it names when that plugin is installed with the same trust and is not itself a part; otherwise the part gets a card of its own. |
+| `part_of` | string | no | API 1.3. The id of the plugin this one is a part of (for example the daemon half of a plugin whose window half has another id). It must be a well-formed plugin id and not the plugin's own. The Plugins page shows a part inside the card of the plugin it names when that plugin is installed with the same trust and is not itself a part; otherwise the part gets a card of its own. |
 | `sync` | list of strings | no | Files in the plugin's data directory that settings sync carries to the user's other devices (encrypted on the device), for example `["hosts.toml"]`. At most 8 relative paths of at most 128 bytes in at most 4 components; each component 1 to 64 of letters, digits, `.`, `_`, `-`, not starting or ending with `.`; no `..`, absolute, drive, backslash, hidden or Windows device names (`con`, `nul.toml`); no path listed twice (compared without case). Each file is at most 1 MiB. Never list a file that holds a secret: secrets belong in the keychain. |
 
 ### Activation events
@@ -156,7 +156,7 @@ search, then one source's timeline of commands, then one command's details
 the capability `ui.view`. Each declared view is listed in the command palette under its title;
 choosing it starts the plugin (`onView:<id>`) and opens the view. In this version no window shows
 a view in a tab yet: opening one shows a banner saying the view is not available on this platform
-yet. In the session daemon the view calls answer `unsupported`.
+yet. In the daemon the view calls answer `unsupported`.
 
 | Field | Rules |
 |---|---|
@@ -257,7 +257,7 @@ Rules the host checks (a manifest that breaks one does not load):
   of the channel, and the list may not be empty or name a kind twice.
 - `[[channel_kind]]` may be declared by a component or a service plugin, in either host. An
   option with `choices` must have `type = "choice"`, and a `"choice"` option must list them.
-  During each `deliver` call in the session daemon, your plugin may also reach the channel's
+  During each `deliver` call in the daemon, your plugin may also reach the channel's
   own endpoint, even when your `net:` capabilities do not list it: the origin of the first of
   the options `server`, `homeserver`, `url` that is a non-empty `http(s)` URL (every path), or
   for the kind `email` the options `host` and `port` (`net.connect`). Nothing else is added; a

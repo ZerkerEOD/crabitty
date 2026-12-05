@@ -92,10 +92,9 @@ pub struct PluginEntry {
     pub state: String,
     /// What it is doing, in one line beside the switch.
     pub activity: String,
-    /// A quiet second line: it also runs in the background session
-    /// service.
+    /// A quiet second line: it also runs in the session daemon.
     pub background_line: Option<String>,
-    /// It runs only in the background session service (not in the
+    /// It runs only in the session daemon (not in the
     /// window's plugin host).
     pub background_only: bool,
     /// Not in `plugins.disabled` and not disabled by the host.
@@ -557,7 +556,7 @@ mod tests {
         assert_eq!(w[0].permissions[0].tooltip, "ui.status");
         assert_eq!(
             w[0].background_line.as_deref(),
-            Some("Also runs in the background session service, for your sessions.")
+            Some("Also runs in the session daemon, for your sessions.")
         );
         // The stored grants stay for the Windows rows.
         assert_eq!(w[0].grants.len(), 2);
@@ -592,10 +591,7 @@ mod tests {
         assert_eq!(c[1].primary.name, "Agents");
         assert_eq!(c[1].primary.activity, "Running");
         assert_eq!(c[1].parts.len(), 1);
-        assert_eq!(
-            c[1].parts[0].activity,
-            "Runs in the background session service"
-        );
+        assert_eq!(c[1].parts[0].activity, "Runs in the session daemon");
         assert!(c[1].parts[0].background_only);
         assert!(!c[1].primary.background_only);
         assert!(

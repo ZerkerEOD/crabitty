@@ -309,7 +309,7 @@ impl std::fmt::Display for LimitRefusal {
             ),
             Self::ScreenWatchers(n) => write!(
                 f,
-                "{n} programs already follow screens, the most the background session service \
+                "{n} programs already follow screens, the most the session daemon \
                  allows at once"
             ),
             Self::ScreenWatchPanes(n) => {

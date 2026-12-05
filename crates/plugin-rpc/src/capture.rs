@@ -694,7 +694,7 @@ mod tests {
     #[test]
     fn close_detail_round_trips() {
         rt::<CloseDetailArgs>((12,));
-        rt::<CloseDetailResult>(Some("prox1 has no session service.".into()));
+        rt::<CloseDetailResult>(Some("prox1 has no session daemon.".into()));
         rt::<CloseDetailResult>(None);
         let mut b = Some("x".to_owned()).to_bytes();
         b.pop();

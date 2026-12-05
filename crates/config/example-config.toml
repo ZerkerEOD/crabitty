@@ -444,7 +444,7 @@ persist_scrollback = false
 resurrect = "shells"
 # Days a saved session stays available after a restart, 0 to 365. (live)
 dormant_days = 7
-# New windows are sessions of the background session service; false keeps
+# New windows are sessions of the session daemon; false keeps
 # them ordinary windows. (live)
 default_persistent = true
 # The name shown for this host, at most 255 bytes; empty uses the host

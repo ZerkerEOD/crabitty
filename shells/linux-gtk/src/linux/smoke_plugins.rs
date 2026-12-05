@@ -51,7 +51,7 @@ use super::{Lines, Plan, grid, key_event, patient, say, sleep, tool, wait, x11_w
 
 const HOSTS: &str = "dev.example.hosts";
 const AUDIT: &str = "dev.example.audit";
-/// The audit plugin's half in the background session service: a part of
+/// The audit plugin's half in the session daemon: a part of
 /// its card.
 const AUDIT_PART: &str = "dev.example.audit-service";
 

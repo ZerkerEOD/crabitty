@@ -467,7 +467,7 @@ fn the_window_reads_the_service_log_over_the_channel() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
-/// A command of a pane of the background session service, with its
+/// A command of a pane of the session daemon, with its
 /// output, reaches the bundled audit log running in that service (in its
 /// box) and comes back through the history view over the channel. The
 /// pane is the test service's scripted pane: it prints what a shell with

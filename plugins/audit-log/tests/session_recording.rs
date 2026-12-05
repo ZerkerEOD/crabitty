@@ -1,5 +1,5 @@
 //! "Record This Pane" for a pane of a window that is a session of the
-//! background session service (the `record` channel, PROTOCOL.md section
+//! session daemon (the `record` channel, PROTOCOL.md section
 //! 6), in-process on both sides:
 //!
 //! - the service's instance records the pane with its own recorder: the

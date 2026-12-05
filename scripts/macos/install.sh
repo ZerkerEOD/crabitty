@@ -1,6 +1,5 @@
 #!/bin/bash
-# Installs (or removes) a per-user macOS copy of the background session
-# service and the command line:
+# Installs (or removes) a per-user macOS copy of the session daemon and the command line:
 #
 #   <prefix>/bin/<BINARY_NAME>                        the launcher
 #   <prefix>/bin/<HELPER_BINARY_NAME>                 the helper commands
@@ -93,7 +92,7 @@ install_all() {
         plutil -lint "$agent" >/dev/null
     fi
     echo "installed to $prefix (launcher $prefix/bin/$binary, helper commands $prefix/bin/$helper)"
-    echo "the launchd agent $agent is installed; the first window or command that needs the background session service starts it"
+    echo "the launchd agent $agent is installed; the first window or command that needs the session daemon starts it"
 }
 
 uninstall_all() {
@@ -104,9 +103,9 @@ uninstall_all() {
     fi
     if [ -f "$agent" ]; then
         # A loaded agent stays loaded until it is unloaded or the login
-        # ends; unloading stops a running service and ends its sessions.
+        # ends; unloading stops a running daemon and ends its sessions.
         if launchctl print "gui/$(id -u)/$label" >/dev/null 2>&1; then
-            echo "note: the agent is still loaded; to stop the service and unload it now, run: launchctl bootout gui/$(id -u)/$label" >&2
+            echo "note: the agent is still loaded; to stop the daemon and unload it now, run: launchctl bootout gui/$(id -u)/$label" >&2
         fi
         rm -f "$agent"
     fi

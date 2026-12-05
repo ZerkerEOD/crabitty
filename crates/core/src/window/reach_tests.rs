@@ -301,7 +301,7 @@ fn a_hand_over_under_another_name_that_closes_the_window() {
 fn a_hand_over_that_fails_reports_why_and_changes_nothing() {
     let mut r = Rig::new(
         Plan {
-            connect: Some("The background session service is not running."),
+            connect: Some("The session daemon is not running."),
             ..Plan::default()
         },
         &[ECHO],
@@ -320,7 +320,7 @@ fn a_hand_over_that_fails_reports_why_and_changes_nothing() {
     assert_eq!(
         got,
         Some(HandoverReport::Failed(
-            "The background session service is not running.".into()
+            "The session daemon is not running.".into()
         ))
     );
     assert_eq!(r.w.window_name(), name, "its first name is back");
@@ -426,7 +426,7 @@ fn an_outcome_that_stays_unknown_is_answered_after_the_wait() {
             .expect("starts");
     r.until("the unknown outcome", |r| {
         r.w.banner()
-            .is_some_and(|b| b.starts_with("The background session service has not answered"))
+            .is_some_and(|b| b.starts_with("The session daemon has not answered"))
     });
     let start = Instant::now();
     let mut waiting: Pending<&str> = Pending::default();
@@ -573,7 +573,7 @@ fn a_window_asked_by_another_says_why_it_cannot_become_a_session() {
     let mut a = Rig::new(Plan::default(), &[ECHO]);
     let mut b = Rig::new(
         Plan {
-            connect: Some("The background session service is not running."),
+            connect: Some("The session daemon is not running."),
             ..Plan::default()
         },
         &[ECHO],
@@ -586,7 +586,7 @@ fn a_window_asked_by_another_says_why_it_cannot_become_a_session() {
     choose(&mut a, &bn);
     b.until("the reason", |b| {
         b.w.banner()
-            .is_some_and(|t| t.contains("The background session service is not running."))
+            .is_some_and(|t| t.contains("The session daemon is not running."))
     });
     assert!(!b.w.is_session());
     assert_eq!(a.w.banner(), None, "the asking window says nothing");
@@ -780,7 +780,7 @@ fn a_request_from_inside_the_window_is_not_refused_as_recursion() {
     // The window is the session's window afterwards, not a view of the
     // session inside itself: where the request came from does not matter.
     let (mut r, tx, _) = claimed(Plan::default(), None);
-    tx.send(Err("The background session service is not running.".into()))
+    tx.send(Err("The session daemon is not running.".into()))
         .unwrap();
     r.until("the session", |r| r.w.is_session());
     assert_eq!(r.host.presented, [None]);
@@ -806,7 +806,7 @@ fn a_session_of_that_name_opens_in_its_own_window_as_before() {
 fn a_window_that_cannot_become_a_session_says_why_and_is_shown() {
     let (mut r, tx, _) = claimed(
         Plan {
-            connect: Some("The background session service is not running."),
+            connect: Some("The session daemon is not running."),
             ..Plan::default()
         },
         None,
@@ -814,7 +814,7 @@ fn a_window_that_cannot_become_a_session_says_why_and_is_shown() {
     tx.send(Ok(Vec::new())).unwrap();
     r.until("the reason", |r| {
         r.w.banner()
-            .is_some_and(|t| t.contains("The background session service is not running."))
+            .is_some_and(|t| t.contains("The session daemon is not running."))
     });
     assert!(!r.w.is_session());
     assert!(r.host.windows.is_empty());

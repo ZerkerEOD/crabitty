@@ -374,7 +374,7 @@ fn attach(
             let (name, via) = paired.unwrap_or_default();
             let dirs = crabitty_config::dirs::AppDirs::from_env().ok_or((
                 exit_code::FAILURE,
-                "no home directory to find the background session service in".to_owned(),
+                "no home directory to find the session daemon in".to_owned(),
             ))?;
             let target = paired_target(&dirs.state.join("device"), name, via)
                 .map_err(|m| (exit_code::FAILURE, m))?;
@@ -388,7 +388,7 @@ fn attach(
         None => {
             let dirs = crabitty_config::dirs::AppDirs::from_env().ok_or((
                 exit_code::FAILURE,
-                "no home directory to find the background session service in".to_owned(),
+                "no home directory to find the session daemon in".to_owned(),
             ))?;
             let e =
                 tr::Endpoint::from_env_or(&dirs).map_err(|e| fail(&ClientError::Transport(e)))?;
@@ -565,7 +565,7 @@ fn attach(
 /// 11.3): the session daemon adopts it, and its session is attached.
 pub(crate) fn local_tmux_refusal() -> String {
     format!(
-        "tmux on this host is attached through the background session service: run `{0} tmux adopt -t NAME`, \
+        "tmux on this host is attached through the session daemon: run `{0} tmux adopt -t NAME`, \
          then `{0} attach -t tmux:NAME`; `-H HOST` attaches a remote tmux server",
         crabitty_brand::BINARY_NAME
     )

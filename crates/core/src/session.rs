@@ -495,8 +495,8 @@ pub trait SessionLink: Send {
         false
     }
 
-    /// A reader of the folder `pane`'s program is in, as the background
-    /// session service tells it, for the window's record (only a write of
+    /// A reader of the folder `pane`'s program is in, as the session
+    /// daemon tells it, for the window's record (only a write of
     /// the record reads it, off the window's thread; a read may wait a
     /// short while for the service). Made at once and asks nothing until
     /// read. The default knows no folder: a link to another host, another
@@ -507,7 +507,7 @@ pub trait SessionLink: Send {
     }
 
     /// A reader of the process id of `pane`'s program, as this machine's
-    /// own background session service tells it (a read may wait a short
+    /// own session daemon tells it (a read may wait a short
     /// while for the service): what a layout saved from the window reads
     /// the program in the pane's foreground from, as an ordinary window
     /// reads it from its own pane. The default knows none: a link to
@@ -736,7 +736,7 @@ pub const OVERVIEW_UNAVAILABLE: &str = "Sessions are not available in this build
 
 /// What the overview says when the local daemon does not run: it is never
 /// started for the overview.
-pub const OVERVIEW_NOT_RUNNING: &str = "The background session service is not running.";
+pub const OVERVIEW_NOT_RUNNING: &str = "The session daemon is not running.";
 
 /// Which daemon an overview link reaches: the session picker's daemons.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]

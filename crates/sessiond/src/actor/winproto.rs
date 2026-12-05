@@ -39,11 +39,11 @@ use crate::panes::ClientEnv;
 use crate::sessions;
 
 /// The answer to a `ClientEnv` from a peer that may not send one.
-pub(crate) const ENV_REFUSED: &str = "The background session service takes a window's environment only from a window of its own account on this computer.";
+pub(crate) const ENV_REFUSED: &str = "The session daemon takes a window's environment only from a window of its own account on this computer.";
 
 /// The answer to a `ClientEnv` sent to a service that runs as root.
 pub(crate) const ENV_ROOT_REFUSED: &str =
-    "The background session service runs as root and does not take a window's environment.";
+    "The session daemon runs as root and does not take a window's environment.";
 
 /// What the actor keeps for windows that are sessions.
 #[derive(Debug, Default)]

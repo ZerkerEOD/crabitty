@@ -240,8 +240,8 @@ pub(crate) fn run(op: &Op, c: &dyn Connect, con: &mut Console<'_>) -> u8 {
 }
 
 /// `pair -H HOST --join` (7.5, 11.3): a join wrap of this desktop's sync
-/// key bound to the host's invitation, made by the local background
-/// session service, deposited with the host; the link gains `&j=`.
+/// key bound to the host's invitation, made by the local session
+/// daemon, deposited with the host; the link gains `&j=`.
 fn join_remote(
     c: &dyn Connect,
     remote: &mut dyn common::Daemon,
@@ -249,7 +249,7 @@ fn join_remote(
 ) -> Result<String, String> {
     let mut local = c
         .connect(None, false)
-        .map_err(|e| format!("this machine's background session service: {e}"))?;
+        .map_err(|e| format!("this machine's session daemon: {e}"))?;
     let m = local
         .join_mint(inv.inv_id)
         .map_err(|e| format!("the sync key could not be wrapped here: {e}"))?;
@@ -324,7 +324,7 @@ fn show(
     };
     // Another host's invitation cannot carry this desktop's sync key by
     // itself: the key is wrapped here (`JoinMint` to this machine's
-    // background session service) and the wrap deposited with the host
+    // session daemon) and the wrap deposited with the host
     // (`JoinDeposit`); `j` goes only into the link (7.5, 11.3).
     let remote_join = join && host.is_some();
     let mut inv = match d.invite(InviteParams {
@@ -515,7 +515,7 @@ fn accept(
     let mut d = match c.connect(None, true) {
         Ok(d) => d,
         Err(e) => {
-            return common::client_fail(con, "this computer's background session service", &e);
+            return common::client_fail(con, "this computer's session daemon", &e);
         }
     };
     let first = match d.pair_via(&target.0, &name, platform, None) {
@@ -619,7 +619,7 @@ pub(crate) fn remote_add(
     let mut local = match c.connect(None, true) {
         Ok(d) => d,
         Err(e) => {
-            return common::client_fail(con, "this computer's background session service", &e);
+            return common::client_fail(con, "this computer's session daemon", &e);
         }
     };
     let daemon = match remote.identity(IdentityWhich::Daemon) {
@@ -822,7 +822,7 @@ pub(crate) mod common {
         /// `Unsupported`).
         fn sharing_status(&mut self) -> Result<ShareState, ClientError> {
             Err(ClientError::Unsupported(
-                "the background session service does not report the state of sharing",
+                "the session daemon does not report the state of sharing",
             ))
         }
     }
@@ -1020,7 +1020,7 @@ pub(crate) mod common {
     fn local_endpoint() -> Result<Endpoint, TransportError> {
         let dirs = crabitty_config::dirs::AppDirs::from_env().ok_or_else(|| {
             TransportError::Io(std::io::Error::other(
-                "no home directory: cannot find the background session service's endpoint",
+                "no home directory: cannot find the session daemon's endpoint",
             ))
         })?;
         Endpoint::from_env_or(&dirs)
@@ -1118,12 +1118,12 @@ pub(crate) mod common {
         }
     }
 
-    /// "this computer's background session service" or "the background
-    /// session service on HOST".
+    /// "this computer's session daemon" or "the session
+    /// daemon on HOST".
     pub(crate) fn daemon_word(host: Option<&str>) -> String {
         match host {
-            Some(h) => format!("the background session service on {}", sanitize(h, 255)),
-            None => "this computer's background session service".into(),
+            Some(h) => format!("the session daemon on {}", sanitize(h, 255)),
+            None => "this computer's session daemon".into(),
         }
     }
 

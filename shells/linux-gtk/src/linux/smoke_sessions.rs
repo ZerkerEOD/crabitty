@@ -1,4 +1,4 @@
-//! Windows that are sessions of the background session service from their
+//! Windows that are sessions of the session daemon from their
 //! first frame (`[sessiond] default_persistent`): the `sessions` scenario.
 //!
 //! The parent test (`tests/smoke/sessions.rs`) starts a private service
@@ -901,7 +901,7 @@ impl Run {
 /// "Audit Log: Open the Record List" in a session window: whether the list
 /// shows the service's row of the command `echo <marker>…` and the rows of
 /// a recording's start and stop, each marked as the service's (its id and
-/// its first badge, "session service"); whether the line about the
+/// its first badge, "session daemon"); whether the line about the
 /// service's part is still there. Closes the list again.
 async fn record_list(a: &Rc<Shell>, marker: &str) -> String {
     use super::bundled::AUDIT;
@@ -920,7 +920,7 @@ async fn record_list(a: &Rc<Shell>, marker: &str) -> String {
     let command = format!("echo {marker}");
     let service = |r: &PanelRow| {
         r.id.starts_with("service|")
-            && r.badges.first().map(String::as_str) == Some("session service")
+            && r.badges.first().map(String::as_str) == Some("session daemon")
     };
     let seen = |rows: &[PanelRow]| {
         let has = |f: &dyn Fn(&PanelRow) -> bool| rows.iter().any(|r| service(r) && f(r));

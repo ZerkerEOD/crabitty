@@ -70,7 +70,7 @@ pub use ssh::{
     validate_remote_command,
 };
 
-/// Why the background session service may not run as root on `os` (a
+/// Why the session daemon may not run as root on `os` (a
 /// `std::env::consts::OS` value), or `None` where it may: on Linux and
 /// macOS root runs a service of its own, with its folders from the account
 /// database in their real form. Where this says why, the starter refuses
@@ -155,7 +155,7 @@ impl std::fmt::Display for TransportError {
             Self::Io(e) => e.fmt(f),
             Self::Unsafe(p) => write!(f, "refusing unsafe path {}", p.display()),
             Self::Peer(m) => write!(f, "refused peer: {m}"),
-            Self::NotRunning => f.write_str("the background session service is not running"),
+            Self::NotRunning => f.write_str("the session daemon is not running"),
             Self::Ssh(s) => write!(f, "ssh failed: {s}"),
             Self::BadAlias(b) => write!(f, "invalid SSH alias: {b:?}"),
             Self::Unsupported(w) => write!(f, "not implemented yet: {w}"),

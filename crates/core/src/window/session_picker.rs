@@ -308,7 +308,7 @@ mod tests {
             &daemon,
             "SHA256:old",
             Some("SHA256:new"),
-            "the background session service on this computer reached a host with another key",
+            "the session daemon on this computer reached a host with another key",
         );
         assert!(
             failure_view(&f)

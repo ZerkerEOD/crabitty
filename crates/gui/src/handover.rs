@@ -387,19 +387,18 @@ use wire::Msg;
 
 // ------------------------------------------------------------------ sentences
 
-const NO_ANSWER: &str = "The background session service did not answer in time.";
-const LOST: &str = "The connection to the background session service was lost.";
-const NOT_UNDERSTOOD: &str =
-    "The background session service gave an answer this window does not understand.";
-const TOO_OLD: &str =
-    "The background session service is an older version that cannot take a window.";
-const NOT_READY: &str = "The background session service is not ready to take a window.";
+const NO_ANSWER: &str = "The session daemon did not answer in time.";
+const LOST: &str = "The connection to the session daemon was lost.";
+const NOT_UNDERSTOOD: &str = "The session daemon gave an answer this window does not understand.";
+const TOO_OLD: &str = "The session daemon is an older version that cannot take a window.";
+const NOT_READY: &str = "The session daemon is not ready to take a window.";
 const OTHER_VERSION: &str =
-    "The background session service is a different version from this window and cannot take it.";
-const NOT_OURS: &str = "The background session service's connection point does not belong to you, so the \
+    "The session daemon is a different version from this window and cannot take it.";
+const NOT_OURS: &str = "The session daemon's connection point does not belong to you, so the \
                         window's programs were not moved.";
 #[cfg(unix)]
-const NO_WATCH: &str = "The window could not keep watch on the background session service, so its programs were not moved.";
+const NO_WATCH: &str =
+    "The window could not keep watch on the session daemon, so its programs were not moved.";
 const TOO_MUCH_HISTORY: &str = "A pane holds more history than can be moved to a session.";
 const TOO_MUCH_INPUT: &str = "A pane holds more unsent input than can be moved to a session.";
 
@@ -466,7 +465,7 @@ fn channel(e: &io::Error) -> HandoverError {
 fn said_no(m: Msg) -> HandoverError {
     match m {
         Msg::Failed(text) => HandoverError::Failed(with_detail(
-            "The background session service could not take the window",
+            "The session daemon could not take the window",
             &text,
         )),
         Msg::Refused { reason, text } => {
@@ -478,13 +477,13 @@ fn said_no(m: Msg) -> HandoverError {
                 wire::RefuseReason::Limits => (
                     Refusal::Limits,
                     with_detail(
-                        "The background session service cannot hold a window of this size",
+                        "The session daemon cannot hold a window of this size",
                         &text,
                     ),
                 ),
                 wire::RefuseReason::Busy => (
                     Refusal::Busy,
-                    "The background session service is busy with another window or with an update. \
+                    "The session daemon is busy with another window or with an update. \
                      Try again in a moment."
                         .to_owned(),
                 ),
@@ -493,7 +492,7 @@ fn said_no(m: Msg) -> HandoverError {
                 }
                 wire::RefuseReason::Other => (
                     Refusal::Other,
-                    with_detail("The background session service refused the window", &text),
+                    with_detail("The session daemon refused the window", &text),
                 ),
             };
             HandoverError::Refused { reason, text }
@@ -1073,10 +1072,7 @@ impl HandoverConnector for Connector {
         // The usual connection first: it starts the daemon when none
         // runs, and its hello says whether this daemon takes windows.
         let conn = self.admin_connection(None).map_err(|e| {
-            HandoverError::Channel(with_detail(
-                "The background session service could not be reached",
-                &e,
-            ))
+            HandoverError::Channel(with_detail("The session daemon could not be reached", &e))
         })?;
         let takes = conn.server().features & crabitty_session_proto::features::PROMOTE != 0;
         drop(conn);
@@ -1084,10 +1080,7 @@ impl HandoverConnector for Connector {
             return Err(HandoverError::Unsupported(TOO_OLD.into()));
         }
         let endpoint = self.local_endpoint().map_err(|e| {
-            HandoverError::Channel(with_detail(
-                "The background session service could not be reached",
-                &e,
-            ))
+            HandoverError::Channel(with_detail("The session daemon could not be reached", &e))
         })?;
         Ok(Box::new(Channel::connect(
             endpoint.path.with_extension("adopt"),
@@ -1256,7 +1249,7 @@ mod tests {
     #[test]
     fn the_daemons_known_refusals_become_plain_clauses() {
         use wire::RefuseReason::{Limits, Other};
-        let size = "The background session service cannot hold a window of this size";
+        let size = "The session daemon cannot hold a window of this size";
         assert_eq!(
             refused_text(Limits, "this daemon already has 64 sessions (its limit)"),
             format!("{size}: it may run at most 64 sessions.")
@@ -1273,7 +1266,7 @@ mod tests {
             refused_text(Limits, "this session already has 16 tabs (its limit)"),
             format!("{size}: a session may have at most 16 tabs.")
         );
-        let refused = "The background session service refused the window";
+        let refused = "The session daemon refused the window";
         assert_eq!(
             refused_text(Other, "the daemon is stopping"),
             format!("{refused}: it is stopping.")
@@ -1294,7 +1287,7 @@ mod tests {
         match said_no(Msg::Failed("the daemon is stopping".into())) {
             HandoverError::Failed(t) => assert_eq!(
                 t,
-                "The background session service could not take the window: it is stopping."
+                "The session daemon could not take the window: it is stopping."
             ),
             e => panic!("{e:?}"),
         }

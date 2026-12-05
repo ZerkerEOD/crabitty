@@ -1,4 +1,4 @@
-//! macOS: starting the background session service through launchd, the
+//! macOS: starting the session daemon through launchd, the
 //! counterpart of Linux's systemd user manager (`systemd.rs`), tried
 //! before the detached spawn. A service that launchd starts is launchd's
 //! child: it does not end with the window or command that asked for it,

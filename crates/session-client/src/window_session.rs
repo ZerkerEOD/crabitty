@@ -1,5 +1,4 @@
-//! The requests of a window that is a session of the background session
-//! service from its first frame (feature `CLIENT_ENV`): its environment for
+//! The requests of a window that is a session of the session daemon from its first frame (feature `CLIENT_ENV`): its environment for
 //! the panes it asks for ([`Connection::send_window_env`]) and a session
 //! made from a whole layout ([`Connection::new_session_layout`]). Both are
 //! sent on a connection that is not attached; the window attaches to the
@@ -26,14 +25,14 @@ use crate::{ClientError, Connection};
 /// [`ClientError::Unsupported`]'s text for a service without the bit:
 /// nothing was sent.
 pub const NO_WINDOW_SESSIONS: &str =
-    "the background session service is older and cannot take a window's environment or layout";
+    "the session daemon is older and cannot take a window's environment or layout";
 
 /// [`ClientError::Unsupported`]'s text for a service without the bit
 /// `PRELUDE` asked for a session whose panes have kept text: nothing was
 /// sent, and the window stays an ordinary window so that its text is
 /// shown.
 pub const NO_KEPT_TEXT: &str =
-    "the background session service is older and cannot show a restored window's kept text";
+    "the session daemon is older and cannot show a restored window's kept text";
 
 /// What the panes of a session made from a layout show above their first
 /// prompt ([`Connection::new_session_layout_with`]).

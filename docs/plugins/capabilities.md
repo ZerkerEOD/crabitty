@@ -22,7 +22,7 @@ may appear more than once; scopes are merged. At most 64 capabilities, 512 bytes
 | `ui.file-dialog` | ask the user for a file, and read or write that one file | `ui.choose-file`, `files.*` | low |
 | `clipboard.write` | put text on the clipboard | `clipboard.write-text` | low |
 | `clipboard.read` | read the clipboard | `clipboard.read-text` | high (asked at first use, every session) |
-| `terminal.info` | list panes and see their titles, directories, foreground program names, focus; focus a pane; pane, focus, title, directory and bell events; (API 1.4) where a pane runs: here, or the ids of its session and pane in the background session service that runs it and how the window reaches that service | `terminal.list-panes`, `pane`, `focus`, `sessions3.pane-place`; events `panes`, `pane-state`, `bell` | medium |
+| `terminal.info` | list panes and see their titles, directories, foreground program names, focus; focus a pane; pane, focus, title, directory and bell events; (API 1.4) where a pane runs: here, or the ids of its session and pane in the session daemon that runs it and how the window reaches that service | `terminal.list-panes`, `pane`, `focus`, `sessions3.pane-place`; events `panes`, `pane-state`, `bell` | medium |
 | `terminal.commands` | receive finished commands with their command lines and exit codes | events `commands` | high, indicator |
 | `scrollback.read` | read pane text and completed output lines | `terminal.read-rows`; events `output` | high, indicator |
 | `terminal.record` | receive raw output of panes the user switched recording on for | events `recording` | high, indicator |
@@ -59,16 +59,16 @@ pane), when it is seen running with other rights, and when it ends (with its end
 the next command started without one, or with its pane). `channels3.open-host` (API 1.3: a
 channel to the local session daemon or to a host by its ssh alias, without attaching a session)
 needs the same `[[channel]]` declaration as `channels.open` and no capability; it counts against
-the same limit of 16 channels a plugin opens, and in the session daemon answers `unsupported`. The
-local session service is only connected to, never started; a host named by its ssh alias is
-reached as listing its sessions reaches it, so its session service may be started for it and ends
+the same limit of 16 channels a plugin opens, and in the daemon answers `unsupported`. The
+local session daemon is only connected to, never started; a host named by its ssh alias is
+reached as listing its sessions reaches it, so its session daemon may be started for it and ends
 again by its own idle rule. A host by its ssh alias is only for plugins that come with the
 terminal (any other plugin is answered `denied`): it makes the terminal connect out, which no
 network capability of the plugin covers. Why such a channel could not be opened or was lost is one sentence:
 `channels3.close-detail` gives it once to the plugin that opened the channel, and the plugin's log
 keeps it. `terminal.capture` covers `capture.set-capture`: while any plugin that holds it asks,
 the host keeps the output of every command of every pane it runs (in the terminal window not the
-panes of a session, which the session service captures) and delivers it in order through
+panes of a session, which the daemon captures) and delivers it in order through
 `capture-guest.on-capture-events`: a command's `begin`, its output as `data` events of at most
 64 KiB (the first part, a `cut` saying how many bytes were not kept and the colours in force
 after it, then the last part), a `fullscreen` marker instead of a full-screen program's bytes
@@ -83,11 +83,11 @@ somewhat shorter than the limits and need not begin or end at a line end. In thi
 the other API 1.3 functions check their capability or declaration and then answer `unsupported`: the
 types and names are fixed, the behaviour comes later. Hooks, served
 channels and notification channel kinds need no capability but a manifest declaration
-([manifest](manifest.md)); in the session daemon, `ui.*` (except `ui.notify`, delivered as a
+([manifest](manifest.md)); in the daemon, `ui.*` (except `ui.notify`, delivered as a
 desktop notification), `palette` and `clipboard` answer `unsupported`, and first-use questions go
 to the most recently active read-write client, or are denied when none is attached. The session daemon never offers "always" in those questions.
 
-In the session daemon, a plugin that holds `terminal.commands` gets a `commands` event for each
+In the daemon, a plugin that holds `terminal.commands` gets a `commands` event for each
 command that ended with the shell's end mark, as in a window. With `terminal.commands` and an
 `events2` subscription whose pattern names them (`shell.*` or the exact type; `*` does not cover
 them), it also gets the bus events `shell.prompt`, `shell.command_started` and
@@ -95,7 +95,7 @@ them), it also gets the bus events `shell.prompt`, `shell.command_started` and
 plugin. All of it is what the pane printed: a program can print the same marks as a shell, so a
 plugin must not take a command line or an exit code from them as a fact.
 
-In the session daemon, `terminal.send-text` returns only once the daemon has decided. What a
+In the daemon, `terminal.send-text` returns only once the daemon has decided. What a
 plugin was actually given (rows it read, and the command lines, folders, pane titles and lines
 of output delivered to it) is kept for a minute; text no plugin received is not kept. A write
 that contains one of those lines unchanged (16 bytes or more, with a space) is held, and the person attached to the session is asked to allow exactly those bytes. Only "Allow

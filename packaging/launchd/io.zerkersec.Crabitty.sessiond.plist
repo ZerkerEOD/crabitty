@@ -1,18 +1,18 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <!--
-The background session service as a launchd agent (macOS). Install it as
+The session daemon as a launchd agent (macOS). Install it as
 ~/Library/LaunchAgents/io.zerkersec.Crabitty.sessiond.plist
 (scripts/macos/install.sh does; a package may put it in /Library/LaunchAgents).
 ProgramArguments names where a default install puts the session executable
 and where the launcher looks for it: <prefix>/lib/crabitty/. The install
 script points it at its own prefix.
 
-launchd reads the file at login but does not start the service then
-(RunAtLoad is false): the first window or command that needs the service
+launchd reads the file at login but does not start the daemon then
+(RunAtLoad is false): the first window or command that needs the daemon
 starts it with `launchctl bootstrap` and `launchctl kickstart`. Started so,
-the service is launchd's process, not a child of whatever asked for it.
-Asked to start the service at every login (the at-login word of
+the daemon is launchd's process, not a child of whatever asked for it.
+Asked to start the daemon at every login (the at-login word of
 `crabitty sessiond`, or the setting [sessiond] start_at_login), Crabitty
 writes this agent into ~/Library/LaunchAgents with RunAtLoad true; turned
 off again, it sets RunAtLoad back to false and leaves the file.

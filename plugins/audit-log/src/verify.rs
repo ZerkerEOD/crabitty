@@ -1370,7 +1370,7 @@ pub fn verify_path(path: &Path, opts: &Options) -> io::Result<FolderReport> {
 
 /// Verifies an export file: the window's own part (a plain export or one
 /// with output) with `opts`, then each part of another log it holds
-/// (`crate::export::split_parts`: the background session service's records
+/// (`crate::export::split_parts`: the session daemon's records
 /// of a session window's export) as an export of that log's chain, against
 /// the key its own records carry.
 pub fn verify_export_file(data: &[u8], opts: &Options) -> FolderReport {

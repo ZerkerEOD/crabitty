@@ -115,7 +115,7 @@ than the one that reads `macos` refuse a manifest that names it.
   writing (never executing) its data folder, reading the system libraries and time zone files, and
   sending signals to itself. No network, no new processes, no other program's services, no facts
   about other processes. Its own session, at most 256 open files, no core files, and a watcher
-  process ends it when the terminal or the background session service ends. The kernel enforces
+  process ends it when the terminal or the session daemon ends. The kernel enforces
   no memory limit there: the host reads the plugin's memory use four times a second and stops it
   above 256 MiB. The channel and the environment are as on Linux.
 - Windows: an AppContainer with no capabilities, a job object (one process, a memory limit, killed

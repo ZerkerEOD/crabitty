@@ -15,7 +15,7 @@
 //!   otherwise there is no single-instance mode (silently: it is the
 //!   environment, not an attack we can report usefully).
 //! - Without an absolute `$XDG_RUNTIME_DIR` (macOS has none) the endpoint
-//!   is in the background session service's folder
+//!   is in the session daemon's folder
 //!   `<state>/run-<host key>/`, the state folder taking the place of the
 //!   runtime folder in every check; the server makes a missing state folder
 //!   0700, as the service's first start does. Without a home folder there
@@ -89,7 +89,7 @@ pub(crate) fn endpoint_on(
     if let Some(runtime) = abs("XDG_RUNTIME_DIR") {
         return Ok(runtime.join(crabitty_brand::DIR_NAME).join(file));
     }
-    // No runtime folder (macOS has none): the background session service's
+    // No runtime folder (macOS has none): the session daemon's
     // folder under the state folder, as the configuration crate places the
     // state folder (`AppDirs::resolve`).
     let state = abs("XDG_STATE_HOME")
@@ -106,8 +106,7 @@ pub(crate) fn host_name() -> Vec<u8> {
 }
 
 /// The folder that holds `dir`, when the server may make it: the state
-/// folder above a `run-<key>` endpoint folder (the background session
-/// service makes it the same way). A runtime folder is never made.
+/// folder above a `run-<key>` endpoint folder (the session daemon makes it the same way). A runtime folder is never made.
 fn made_on_bind(dir: &Path) -> Option<&Path> {
     let run = dir
         .file_name()
@@ -613,7 +612,7 @@ mod tests {
     }
 
     /// Without an absolute runtime folder (macOS, or a Linux session
-    /// without one) the endpoint is in the background session service's
+    /// without one) the endpoint is in the session daemon's
     /// `run-<host key>` folder under the state folder; with one, nothing
     /// changes.
     #[test]

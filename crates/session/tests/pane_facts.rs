@@ -1,4 +1,4 @@
-//! `ls --json --panes` against the real background session service with
+//! `ls --json --panes` against the real session daemon with
 //! real shells: each pane's process id, folder and foreground program, a
 //! program that runs in the foreground, a pane whose program exited and is
 //! held, and one whose program was ended by a signal. The process facts

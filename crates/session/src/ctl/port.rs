@@ -92,7 +92,7 @@ pub(crate) trait Connector {
     /// (`sessiond --start`) and says how; a hello then checks that it
     /// answers. The default starts none.
     fn start(&self) -> Result<Started, ClientError> {
-        Err(ClientError::Unsupported("no local service here"))
+        Err(ClientError::Unsupported("no local daemon here"))
     }
 
     /// The running window instance of this desktop session (`ls`,
@@ -151,13 +151,13 @@ pub(crate) fn message_for(e: &ClientError) -> String {
     use crabitty_session_proto::text::{MESSAGE_MAX, sanitize};
     match e {
         ClientError::Transport(TransportError::NotRunning) => {
-            "the background session service is not running".into()
+            "the session daemon is not running".into()
         }
         ClientError::Transport(TransportError::Ssh(f)) => format!("ssh failed: {f}"),
         ClientError::Daemon { message, .. } => sanitize(message, MESSAGE_MAX),
         ClientError::Refused { message, .. } => {
             format!(
-                "the background session service refused: {}",
+                "the session daemon refused: {}",
                 sanitize(message, MESSAGE_MAX)
             )
         }
@@ -371,7 +371,7 @@ impl Connector for Live {
             // starting it.
             Reach::Paired { name, via } => {
                 let dirs = crabitty_config::dirs::AppDirs::from_env().ok_or_else(|| {
-                    failed("no home directory to find the background session service in".into())
+                    failed("no home directory to find the session daemon in".into())
                 })?;
                 let target = crate::client::paired_target(&dirs.state.join("device"), name, *via)
                     .map_err(failed)?;
@@ -400,7 +400,7 @@ fn failed(message: String) -> ClientError {
 fn local_endpoint() -> Result<Endpoint, TransportError> {
     let dirs = crabitty_config::dirs::AppDirs::from_env().ok_or_else(|| {
         TransportError::Io(std::io::Error::other(
-            "no home directory: cannot find the background session service's endpoint",
+            "no home directory: cannot find the session daemon's endpoint",
         ))
     })?;
     Endpoint::from_env_or(&dirs)

@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "sessiond --start --json, version 1",
-  "description": "How the background session service was found or started. already-running: it answered and nothing was started. unit: the installed systemd user unit. transient-unit: a transient systemd user unit (Linux, a user manager without the installed unit). agent: the installed launchd agent (macOS). transient-agent: a launchd job made for this socket (macOS, where the installed agent does not apply). detached: a separate process started by this command, outside any systemd unit or launchd job. Fields are only added within version 1; consumers ignore fields they do not know. A failure prints the object of error-schema.json instead.",
+  "description": "How the session daemon was found or started. already-running: it answered and nothing was started. unit: the installed systemd user unit. transient-unit: a transient systemd user unit (Linux, a user manager without the installed unit). agent: the installed launchd agent (macOS). transient-agent: a launchd job made for this socket (macOS, where the installed agent does not apply). detached: a separate process started by this command, outside any systemd unit or launchd job. Fields are only added within version 1; consumers ignore fields they do not know. A failure prints the object of error-schema.json instead.",
   "type": "object",
   "required": ["v", "started"],
   "properties": {

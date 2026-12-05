@@ -6,7 +6,7 @@
 //! scroll events into [`crabitty_core::InputEvent`]s, the general
 //! pasteboard, and the close question. It owns no terminal logic: the
 //! core decides everything else, including whether a window is a session
-//! of the background session service (`instance::window_birth`).
+//! of the session daemon (`instance::window_birth`).
 //!
 //! Logic that does not need AppKit (virtual key codes, modifier flags,
 //! click counting, scroll accumulation, points and pixels, menu items and

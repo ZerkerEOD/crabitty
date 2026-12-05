@@ -1,4 +1,4 @@
-//! The shipped launchd agent of the background session service
+//! The shipped launchd agent of the session daemon
 //! (`packaging/launchd/`, macOS): its file name and label are the ones a
 //! start looks for, it runs `daemon --foreground`, it is not started when
 //! launchd reads it at login and not restarted when it stops, its process

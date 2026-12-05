@@ -36,8 +36,8 @@
 //!   A window has no id, size, clients or times: it is not a session.
 //!
 //! - With `--panes` (and `--json`): each live session's `positions`, and
-//!   `service` at the top level: `{"automation":true}` when the background
-//!   session service has the commands of programs that drive sessions.
+//!   `service` at the top level: `{"automation":true}` when the session
+//!   daemon has the commands of programs that drive sessions.
 //!   Then the panes come from one tree request on the connection that
 //!   listed the sessions (no control attachment, nothing in the access
 //!   log), and each position also has `pid`, `cwd`, `program`, `title`,
@@ -162,7 +162,7 @@ pub(crate) fn tree_facts(port: &mut dyn super::port::Port) -> Result<Facts, CtlE
         })?;
     let ControlMsg::SessionTree2 { sessions, .. } = reply else {
         return Err(CtlError::Failed(
-            "unexpected answer from the background session service".into(),
+            "unexpected answer from the session daemon".into(),
         ));
     };
     Ok(sessions.into_iter().map(numbered).collect())
@@ -404,11 +404,9 @@ pub(crate) fn user_note(u: &UserSessions) -> Option<String> {
     match u.state {
         UserState::Answered(_) => None,
         UserState::Older => Some(format!(
-            "{user}: the background session service does not admit root: it runs an older version."
+            "{user}: the session daemon does not admit root: it runs an older version."
         )),
-        UserState::Failed => Some(format!(
-            "{user}: the background session service did not answer."
-        )),
+        UserState::Failed => Some(format!("{user}: the session daemon did not answer.")),
     }
 }
 
@@ -877,12 +875,9 @@ mod tests {
         );
         assert_eq!(
             lines[4],
-            "dana[2J: the background session service does not admit root: it runs an older version."
+            "dana[2J: the session daemon does not admit root: it runs an older version."
         );
-        assert_eq!(
-            lines[5],
-            "#1002: the background session service did not answer."
-        );
+        assert_eq!(lines[5], "#1002: the session daemon did not answer.");
         assert_eq!(lines.len(), 6, "{t}");
         assert!(!t.contains('\u{1b}'));
         // Nothing anywhere.

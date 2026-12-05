@@ -1,12 +1,12 @@
 name: macos
-# The tests of the background session service and the command line on a
+# The tests of the session daemon and the command line on a
 # Mac. It runs on GitHub's Apple silicon runners (`macos-15`). Some tests
 # are still limited to Linux and compile to nothing here; a test that
 # passes here has run on that runner's macOS, under its account, and says
 # nothing about other versions of macOS or about a person's own setup.
 #
 # What it does: with the toolchain pinned in rust-toolchain.toml, it builds
-# the background session service and the command line, then runs the tests
+# the session daemon and the command line, then runs the tests
 # that print what they observed first (hand-over of terminals, the echo of
 # typed keys, live upgrade, start at login, a window becoming a session),
 # then the tests of the crates the service is made of, each in a step of

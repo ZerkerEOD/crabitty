@@ -14,7 +14,7 @@
 //! - `rotate-route [-y]`: `RotateRoute` (8.3, 8.5; J3), after a
 //!   confirmation: every device then needs a ticket for the new route.
 //! - `rotate-key [--finish] [-y]`: `RotateOwnKey` to this machine's
-//!   background session service (7.7): it moves this device's key to a new
+//!   session daemon (7.7): it moves this device's key to a new
 //!   one on every paired host it reaches and lists, per host, which moved
 //!   and which were not reached. The old key stays valid for those until a
 //!   later run reaches them; `--finish` (asked first) makes the new key the
@@ -166,7 +166,7 @@ pub(crate) fn parse(args: &[OsString]) -> Result<(Op, Option<String>), String> {
             want(0)?;
             if host.is_some() {
                 return Err(
-                    "rotate-key works on this machine: its background session service holds \
+                    "rotate-key works on this machine: its session daemon holds \
                      this device's key"
                         .into(),
                 );

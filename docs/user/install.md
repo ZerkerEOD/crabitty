@@ -1,7 +1,10 @@
 # Installing on Linux from source
 
+This page is about Linux. For macOS see [macOS](macos.md), and for Windows, with its installer,
+see [Windows](windows.md).
+
 `just install-user` builds the release binaries and installs a working copy into `~/.local`:
-launcher, helpers, bundled plugins, desktop entry, icon, the session daemon's systemd user
+launcher, the `crab` helper, the programs the launcher starts, bundled plugins, desktop entry, icon, the session daemon's systemd user
 unit and the terminfo entry. Nothing needs root and nothing outside the prefix is touched,
 except the terminfo entry (below).
 
@@ -21,6 +24,7 @@ binaries are (default: the cargo target directory's `release`).
 | Path (under `<prefix>`, default `~/.local`) | What |
 |---|---|
 | `bin/crabitty` | The launcher. Put `<prefix>/bin` on `PATH` to run it from a shell. |
+| `bin/crab` | The helper commands: plugins, the audit log's checks, themes, the terminal description ([crab](crab.md)). |
 | `lib/crabitty/crabitty-gui`, `crabitty-session`, `crabitty-plugin` | Helpers the launcher starts; not run by hand. |
 | `lib/crabitty/plugins/<id>/` | The bundled plugins (SSH manager, agents, audit log, notification channels, e-mail). |
 | `share/applications/io.zerkersec.Crabitty.desktop` | Desktop entry. `Exec=` names the installed launcher by its full path. |
@@ -42,8 +46,8 @@ Your settings, sessions and data live elsewhere (`~/.config/crabitty`,
   (another install, or one you removed) it starts as a temporary systemd unit, and without a
   systemd user manager as a separate process. `crabitty sessiond --start` starts it by hand
   and says which way was used.
-- To start it at login instead: `systemctl --user enable --now crabitty-sessiond.service`.
-  When your last login ends, the user manager stops it and its sessions become dormant, unless
+- To start it at login as well: `crabitty sessiond --at-login on` (or "Start at login" in the
+  settings). It enables the installed unit in your user manager. When your last login ends, the user manager stops it and its sessions become dormant, unless
   lingering is on (`loginctl enable-linger`). See [The session daemon](daemon.md).
 - Without `tic` (ncurses) the terminfo entry is skipped and shells get `TERM=xterm-256color`.
 

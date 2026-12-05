@@ -3,7 +3,7 @@
 //!
 //! - `--name`: the product's name (the bundle is `<name>.app`);
 //! - `--app-id`: the bundle identifier (the icon files are named by it);
-//! - `--binaries`: the launcher, the window app, the session service, the
+//! - `--binaries`: the launcher, the window app, the session daemon, the
 //!   plugin tool and the helper program, one per line, the launcher first;
 //! - `--plist [icon]`: the bundle's `Info.plist`, with an icon entry when
 //!   the word `icon` follows.

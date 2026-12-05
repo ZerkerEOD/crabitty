@@ -1,5 +1,4 @@
-//! `sessiond --start [--json]`: starts this account's background session
-//! service when it does not answer, and says how.
+//! `sessiond --start [--json]`: starts this account's session daemon when it does not answer, and says how.
 //!
 //! The start is the one every command that may start the service uses
 //! (`crabitty_session_transport::start_local`): on Linux the installed
@@ -42,20 +41,20 @@ pub(crate) fn run(c: &dyn Connector, con: &mut Console<'_>, json: bool) -> u8 {
 /// What a person reads.
 pub(crate) fn sentence(how: Started) -> &'static str {
     match how {
-        Started::AlreadyRunning => "The background session service is already running.",
-        Started::Unit => "Started the background session service through its systemd user unit.",
+        Started::AlreadyRunning => "The session daemon is already running.",
+        Started::Unit => "Started the session daemon through its systemd user unit.",
         Started::TransientUnit => {
-            "Started the background session service as a temporary systemd user unit, as none is installed."
+            "Started the session daemon as a temporary systemd user unit, as none is installed."
         }
-        Started::Agent => "Started the background session service through its launchd agent.",
+        Started::Agent => "Started the session daemon through its launchd agent.",
         Started::TransientAgent => {
-            "Started the background session service through launchd, as a job of its own for this socket."
+            "Started the session daemon through launchd, as a job of its own for this socket."
         }
         Started::Detached if cfg!(target_os = "macos") => {
-            "Started the background session service as a separate process, without launchd."
+            "Started the session daemon as a separate process, without launchd."
         }
         Started::Detached => {
-            "Started the background session service as a separate process, without a systemd user manager."
+            "Started the session daemon as a separate process, without a systemd user manager."
         }
     }
 }

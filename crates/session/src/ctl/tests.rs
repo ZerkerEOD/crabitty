@@ -399,12 +399,9 @@ fn ls_users_is_roots_and_names_every_account_from_its_uid() {
     assert!(lines[5].starts_with("dana  zed "), "{t}");
     assert_eq!(
         lines[6],
-        "[2J: the background session service does not admit root: it runs an older version."
+        "[2J: the session daemon does not admit root: it runs an older version."
     );
-    assert_eq!(
-        lines[7],
-        "#1003: the background session service did not answer."
-    );
+    assert_eq!(lines[7], "#1003: the session daemon did not answer.");
     assert_eq!(lines.len(), 8, "{t}");
     // Root's own service is asked without being started; its dormant
     // sessions are not listed.
@@ -1047,7 +1044,7 @@ fn kill_server_succeeds_when_the_local_service_closed_before_its_answer() {
     let closed = || {
         ClientError::Transport(TransportError::Io(std::io::Error::new(
             std::io::ErrorKind::UnexpectedEof,
-            "the background session service closed the connection",
+            "the session daemon closed the connection",
         )))
     };
     let f = Fake::with(sessions());

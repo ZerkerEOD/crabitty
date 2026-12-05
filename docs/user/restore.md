@@ -5,7 +5,8 @@ start by themselves. After you quit Crabitty, the next start asks you first. Eac
 back with its tabs, its splits and the folder every pane was in. Both cases can be changed in
 the settings. This page describes what comes back, what does not, and the settings.
 
-This works on Linux. On Windows nothing is recorded and nothing is restored.
+This works on Linux and on macOS ([macOS](macos.md) says what differs there). On Windows it is
+written but has not yet been run; the [Windows](#windows) section below says what it does there.
 
 The parts that open and place windows have automated tests for their logic only. They have not
 been checked by hand on every desktop, and the page says where that matters.
@@ -265,6 +266,14 @@ desktop.
 For KDE, putting a window back on its workspace is not built yet. The windows come back with
 their size, and maximised or full screen, on the workspace you are on.
 
+### Windows
+
+On Windows a window comes back on the monitor it was on, with the top left corner of its frame
+where it was, kept inside the monitor's work area (the screen without the taskbar), and at its
+size in rows and columns. A window that was maximised or full screen is maximised or full screen
+again. No virtual desktop can be chosen: Windows does not let an application put a window on a
+virtual desktop, so every window comes back on the desktop you are on.
+
 ### Monitors
 
 The monitor a window is on is recorded on every desktop, by the name of its connector, for
@@ -368,6 +377,11 @@ and, where the desktop tells, its workspace and whether it floats, with the posi
 of a floating window, and whether you quit. It holds no screen text, no command and no
 environment. Only your user can read it.
 
+On Windows the file is in the `windows` folder inside `%LOCALAPPDATA%\crabitty\state`, the
+profile's local application data. It is not used when that folder, or one above it, is a link
+or a junction. Crabitty does not check on Windows who owns these files: they are as private as your profile's
+local application data.
+
 A process started with `--config`, with a setting on the command line (`-o`), with a start-up
 trace or with a time to exit keeps no such file and restores nothing.
 
@@ -431,6 +445,7 @@ When the files are removed:
 A file that cannot be read, is damaged or is not private is skipped without a message and
 removed.
 
-Session windows do not use this setting: their text is kept by the session daemon when
-`sessiond.persist_scrollback` is on ("Save scrollback to disk" in the settings window). On Windows
-nothing is kept.
+Session windows do not use this setting: their text is kept by the daemon when
+`sessiond.persist_scrollback` is on ("Save scrollback to disk" in the settings window).
+
+Kept text works on Windows too (written; not yet run).

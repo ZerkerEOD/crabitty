@@ -28,8 +28,8 @@
 //! - Ctrl+C: a process started with `CREATE_NEW_PROCESS_GROUP` ignores
 //!   Ctrl+C, and "this attribute of ignoring or processing CTRL+C is
 //!   inherited by child processes" (Microsoft Learn,
-//!   "SetConsoleCtrlHandler" and "Process Creation Flags"). The background
-//!   session service is started that way, so without more every program of
+//!   "SetConsoleCtrlHandler" and "Process Creation Flags"). The session
+//!   daemon is started that way, so without more every program of
 //!   its panes that leaves Ctrl+C to the system (`ping`, most command-line
 //!   tools) would never be stopped by it. Before the first program is
 //!   created, this process therefore sets itself back to processing Ctrl+C

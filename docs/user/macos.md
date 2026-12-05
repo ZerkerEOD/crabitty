@@ -4,20 +4,26 @@ This page is about the macOS window app: what it is, what it does so far,
 and what it does not do yet. It is written for Apple silicon Macs with macOS
 13 or newer. The app has been run on GitHub's macOS 15 build machines (virtual
 Macs with one screen); it has not yet been tried on a person's own Mac, so
-read every "works" below as "works on those machines".
+read every "works" below as "works on those machines". What is new on this
+page (signing, the helper `crab`, a window that becomes a session, the live
+upgrade, root's reach and starting at login) is written but has not yet been
+run, not even on those machines; each part says so.
 
 ## Getting it
 
 The app is built by the project's macOS workflow and kept as a download of
 that run (`Crabitty-macos-arm64-unsigned.zip`). Unzip it and move the app to
-your Applications folder if you like. The app holds four programs in
+your Applications folder if you like. The app holds five programs in
 `Contents/MacOS`: the launcher (what opens when you open the app), the window
-app, the background session service, and the plugin tool.
+app, the session daemon, the plugin tool, and `crab`, the helper you run
+inside a pane ([crab](crab.md)). The bundled plugins are in
+`Contents/Resources/plugins`.
 
-### The first open: the app is not signed
+### The first open: the app is not signed with a certificate
 
-The app is not signed with an Apple developer certificate and not notarised
-yet. On the first open from the Finder, macOS's Gatekeeper refuses it and
+The app is signed ad hoc with the hardened runtime, but not with an Apple
+developer certificate, and it is not notarised yet. On the first open from
+the Finder, macOS's Gatekeeper refuses it and
 says that Apple cannot check it for malicious software (on macOS 15 the dialog
 offers only Done and Move to Bin). To open it anyway:
 
@@ -33,29 +39,32 @@ you downloaded from the project's own workflow run.
 
 ## Every window is a session
 
-As on Linux, every window you open keeps its programs in the background
-session service, from its first frame: another terminal, a script, or a
+As on Linux, every window you open keeps its programs in the session
+daemon, from its first frame: another terminal, a script, or a
 program that drives sessions finds it with `ls --json --panes`, reads it with
 `capture`, types into it with `send`, adds tabs and splits with `new-tab` and
 `split`, and closes it. See [Sessions in the GUI](sessions-gui.md) and
 [Driving sessions from a program](driving-sessions.md).
 
-- The first window starts the background session service when it is not
+- The first window starts the daemon when it is not
   running (it runs on after the last window closes).
-- When the service cannot be started or reached, the window opens as an
+- When the daemon cannot be started or reached, the window opens as an
   ordinary window with a notice that says why, and its shell works as usual.
 - The shell of a session window carries the session and pane variables; the
   first shell of an ordinary window carries the window variable.
 - Closing a window where nothing runs ends its session without a question
   (`sessions.on_idle_close`); closing one where a program runs asks as
   `sessions.on_close` says.
+- An ordinary window can become a session without restarting anything in it
+  ("Make This Window a Session", "Detach This Window", `crabitty promote`),
+  as on Linux. This is written but has not yet been run.
 - Settings and data live in the same folders as on Linux
   (`~/.config`, `~/.local/share`, `~/.local/state`, `~/.cache`).
 - Starting the app again while it runs (from a terminal or the Finder)
   opens a window of the running app, and `layout save`, `layout apply` and
   the other commands that need the running app reach it. macOS has no
   runtime folder (`XDG_RUNTIME_DIR`), so the app's socket for this, like
-  the background session service's, is in a folder of its own under the
+  the daemon's, is in a folder of its own under the
   state folder (`~/.local/state`), as on a Linux system without one.
 
 ## Keys
@@ -172,15 +181,38 @@ program that drives sessions finds it with `ls --json --panes`, reads it with
   window's notice; when the app cannot open its first window it says why
   in an alert.
 
+## The daemon on macOS
+
+- **Live upgrade.** `crabitty sessiond --upgrade` hands the running daemon's
+  sessions and running programs to the newly installed version, as on Linux
+  ([The session daemon](daemon.md#live-upgrade)). After a live upgrade launchd
+  no longer lists the daemon as its job; the daemon keeps running. An
+  application installed in Applications by another administrator account can
+  be upgraded live, because the daemon trusts the same accounts it trusted
+  when it started. A program that was already running before the upgrade is
+  shown with its exit code when it ends, because macOS reports the exit of a
+  process that is not the daemon's child. This is written but has not yet
+  been run.
+- **Starting at login.** `crabitty sessiond --at-login on` writes the daemon's
+  agent into `~/Library/LaunchAgents` with `RunAtLoad` set, so launchd starts
+  the daemon at your next login ([Starting at login](daemon.md#starting-at-login)).
+  This is written but has not yet been run.
+- **Root.** Root can run a daemon of its own on macOS. Its folders are under
+  `/private/var/root`, its system config file is
+  `/private/etc/xdg/crabitty/config.toml`, and it is always started directly,
+  never as a login item. Panes of root's daemon get `HOME=/private/var/root`.
+  Root reaches other accounts' sessions as on Linux, but finds another
+  account's daemon only in its default folders under that account's home
+  ([Sharing](sharing.md#root)). This is written but has not yet been run.
+
 ## What the macOS app does not have yet
 
-Compared with the Linux app, the macOS window app does not have yet:
+- An app signed with an Apple developer certificate and notarised. Until then
+  Gatekeeper asks on the first open, as described above.
 
-- turning an ordinary window into a session (`promote`);
-- replacing the running background session service with a newly installed
-  one while its sessions keep running (`sessiond --upgrade`): on macOS the
-  service is replaced when it next starts;
-- root reaching the sessions of other accounts (`ls --users`), and a
-  service of root's own;
-- a login item that starts the background session service when you log in;
-- a signed and notarised app.
+What stays different from Linux, and why:
+
+- A workspace (a Space) cannot be chosen: macOS does not let an application
+  put a window on a Space, so layouts and plugins never choose one.
+- An install from source carries no bundled plugins (the app bundle has
+  them), so `crab audit` there finds no audit log program.

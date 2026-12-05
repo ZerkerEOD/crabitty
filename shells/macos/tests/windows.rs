@@ -7,7 +7,7 @@
 //! Built as `tests/app.rs` is: a test of its own `main` (AppKit needs the
 //! main thread), each step a child process of this executable with a
 //! private root (home, every XDG folder and the runtime folder in a scratch
-//! folder) and a private background session service. The child reports
+//! folder) and a private session daemon. The child reports
 //! `smoke <key> <value>` lines; the parent judges them.
 
 #[cfg(not(target_os = "macos"))]

@@ -7,8 +7,8 @@ plugin package.
 
 ## One card per plugin
 
-Some plugins come in two parts: one that runs in the window and one that runs in the background
-session service, for your sessions. The two parts share one card, named after the part you meet in
+Some plugins come in two parts: one that runs in the window and one that runs in the session
+daemon, for your sessions. The two parts share one card, named after the part you meet in
 the window; Agents is one such plugin. A part that names a plugin which is not installed, or which
 is installed with another trust level, gets a card of its own with a line saying so.
 
@@ -29,14 +29,13 @@ A card shows, from the top:
   | Starts in a moment | It starts by itself shortly after the window opens. |
   | Starts when needed: … | It is not running; the line says what starts it (one of its commands, opening one of its windows, a link, a command you run, a session starting, …). |
   | Not running now; starts again when needed | It ran, and was stopped after a while with nothing to do. |
-  | Runs in the background session service | This part runs only there, not in the window. |
+  | Runs in the session daemon | This part runs only there, not in the window. |
   | Stopped: … | It stopped, with the reason. **Restart** starts it again. |
   | Cannot start: … | It cannot run here, with the reason (for example, it needs a newer version). |
   | Off | You switched it off. |
 
   For a plugin in two parts, the line of the other part follows under the name; a part that runs
-  only in the background session service reads "A part of it runs in the background session
-  service." A plugin that runs both in the window and in the background session service says so in
+  only in the daemon reads "A part of it runs in the session daemon." A plugin that runs both in the window and in the daemon says so in
   a quiet line.
 - A red line while the plugin uses a high-risk permission (the red indicator in the tab bar is lit
   at the same time), and any problem the terminal found with the plugin.
@@ -44,8 +43,8 @@ A card shows, from the top:
 Sections that open with a click (they stay open while you work on the page):
 
 - **Settings (n)**: the plugin's settings, the same controls as every other setting. For a plugin in
-  two parts, the settings of the part in the background session service come under "These apply to
-  the background session service." A change reaches the service at once; it needs no restart.
+  two parts, the settings of the part in the daemon come under "These apply to
+  the session daemon." A change reaches the daemon at once; it needs no restart.
   A search in the settings window finds them by their title or by
   the plugin's name; **Show in Plugins** on a result opens the card at that setting.
 - **Permissions**: what the plugin may do, in words, each with how it was given: "Comes with
@@ -55,8 +54,8 @@ Sections that open with a click (they stay open while you work on the page):
   permission to see its code (for example `scrollback.read`). **Revoke** is shown where you can take
   a permission back; the plugin restarts without it. A plugin that asks for nothing says "Needs no
   permissions."
-- **Log**: the last lines the plugin wrote in this window. The log of a part in the background
-  session service is not shown here.
+- **Log**: the last lines the plugin wrote in this window. The log of a part in the session
+  daemon is not shown here.
 - **About**: the plugin's identifier (each part's, for a plugin in two parts) and **Open plugin
   folder**.
 
@@ -88,4 +87,21 @@ how many results or commands there are, whether more are loading, and any proble
 Copy, Select All, the search bar (Ctrl+Shift+F) and jumping between commands work in a view as in
 a terminal pane. A view is the window's own: it is not saved with the window, not restored at the
 next start, not part of a session, and nothing typed into it reaches a program. Closing the window
-closes its views. Views are not available on Windows yet.
+closes its views. Views work on Windows too; there they are written but have not yet been run.
+
+## Plugins that manage windows
+
+Plugins allowed to manage windows can open a window and give it its size, its monitor, its
+position and whether it is maximised or full screen. On Windows an application cannot put a
+window on a virtual desktop or snap it into a layout, so a window is never put on a workspace
+and never tiled there; a plugin that asks for a workspace is told it was not done. macOS does
+not let an application choose a Space either.
+
+## What plugins see of what you type
+
+On Linux and macOS, the terminal's echo of keys you type or paste into a program that reads them
+with echo on is left out of what plugins record (recordings and stored command output); the
+screen still shows it. `[plugins] hide_typed_echo = false` turns this off for every plugin, and
+a plugin cannot switch it off for itself. On Windows the system does not mark which output is
+echo, so it stays in what plugins record. [The audit log's history](audit-log.md#keys-a-program-echoes)
+says what is left out and what is not.

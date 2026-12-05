@@ -99,7 +99,7 @@ a headless host are visible only when someone attaches.
 ## Running as root
 
 Root can have sessions of its own. Start a root shell with `sudo -i` (or log in as root), then
-use the product as usual: the first command that needs the background session service starts
+use the product as usual: the first command that needs the session daemon starts
 root's own, and root's windows and terminal clients attach to it.
 
 A program running as root takes no folder from its environment. `HOME`, `XDG_CONFIG_HOME`,
@@ -111,10 +111,10 @@ on standard error. `--config` on the command line is still used.
 
 Every config file a root program reads, and root's state, secrets and socket folders, must belong
 to root from `/` down, with no symbolic link and nothing another account can write. Otherwise
-the program does not read the file, or the service does not start, and the message names the
+the program does not read the file, or the daemon does not start, and the message names the
 folder or file that failed.
 
-The background session service of root does not:
+The session daemon of root does not:
 
 - run plugins (`[sessiond] plugins` is off for root; writing `plugins = true` stops it);
 - listen for other devices (`[sessiond.listen]`), connect to a broker (`[broker]`) or report to
@@ -124,7 +124,14 @@ The background session service of root does not:
 - show desktop notifications while no window is attached;
 - keep secrets in a desktop keyring: they stay in root's own state folder.
 
-Each setting above that is turned on stops root's service from starting, or, when it is changed
-while the service runs, is not applied; the message says which. New panes get `HOME`, `USER`,
-`LOGNAME` and `SHELL` from the account database, not from the environment the service was
+Each setting above that is turned on stops root's daemon from starting, or, when it is changed
+while the daemon runs, is not applied; the message says which. New panes get `HOME`, `USER`,
+`LOGNAME` and `SHELL` from the account database, not from the environment the daemon was
 started in. No program of the product runs when its real and effective user ids differ.
+
+On macOS root's folders are under `/private/var/root` and its system config file is
+`/private/etc/xdg/crabitty/config.toml`; root's daemon is always started directly, never by
+launchd as a login item, and is never started at login on any system. This is written for macOS
+but has not yet been run there. On Windows root's place is held by an elevated administrator:
+a window run as administrator has a daemon of its own, which shares nothing with other accounts
+([Windows](windows.md)).

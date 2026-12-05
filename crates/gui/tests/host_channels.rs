@@ -437,7 +437,7 @@ fn open_host_reaches_the_local_daemon_without_a_session() {
     assert_eq!(
         why.as_deref(),
         Some(
-            "The background session service did not accept the connection: the plugin serves no such channel."
+            "The session daemon did not accept the connection: the plugin serves no such channel."
         )
     );
 }
@@ -453,10 +453,7 @@ fn open_host_without_a_running_daemon_says_so_and_starts_none() {
     gui.until("the plugin is told", |g| g.plugins.ended(7).is_some());
     let (end, why) = gui.plugins.ended(7).unwrap();
     assert_eq!(end, ChannelEnd::Refused);
-    assert_eq!(
-        why.as_deref(),
-        Some("The background session service is not running.")
-    );
+    assert_eq!(why.as_deref(), Some("The session daemon is not running."));
     assert!(gui.plugins.with(|s| s.opened.is_empty()));
     assert!(!socket.exists(), "a daemon was started");
     eventually("the connection's thread left", || {
@@ -580,7 +577,7 @@ fn open_host_over_ssh_runs_the_listings_bridge_and_says_why_it_failed() {
         gui.plugins.ended(22).unwrap().1.as_deref(),
         Some(
             format!(
-                "bare1 has no {} session service.",
+                "bare1 has no {} session daemon.",
                 crabitty_brand::PRODUCT_NAME
             )
             .as_str()

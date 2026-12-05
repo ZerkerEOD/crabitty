@@ -8,8 +8,8 @@
 //! than one character is matched without regard to case.
 //!
 //! The result is the protocol's own key type
-//! ([`crabitty_session_proto::automation::KeyPress`]); the background
-//! session service turns it into bytes for the pane's keyboard modes.
+//! ([`crabitty_session_proto::automation::KeyPress`]); the session
+//! daemon turns it into bytes for the pane's keyboard modes.
 
 use crabitty_session_proto::automation::{FUNCTION_KEYS, Key, KeyMods, KeyPress};
 

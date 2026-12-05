@@ -89,9 +89,9 @@ impl Feature {
     #[must_use]
     pub const fn not_granted(self) -> &'static str {
         match self {
-            Self::Devices => "the background session service does not offer paired devices",
-            Self::Services => "the background session service does not offer the hosted services",
-            Self::Sync => "the background session service does not offer settings sync",
+            Self::Devices => "the session daemon does not offer paired devices",
+            Self::Services => "the session daemon does not offer the hosted services",
+            Self::Sync => "the session daemon does not offer settings sync",
         }
     }
 }
@@ -130,7 +130,7 @@ impl std::fmt::Display for RequestError {
             Self::Invalid(e) => write!(f, "invalid request: {e}"),
             Self::Answer(e) => write!(
                 f,
-                "the answer of the background session service broke the protocol: {e}"
+                "the answer of the session daemon broke the protocol: {e}"
             ),
             Self::Client(e) => e.fmt(f),
         }
@@ -1771,7 +1771,7 @@ mod tests {
         assert_eq!(Feature::of(&ControlMsg::ListProfiles), None);
         assert_eq!(
             Feature::Sync.not_granted(),
-            "the background session service does not offer settings sync"
+            "the session daemon does not offer settings sync"
         );
     }
 }

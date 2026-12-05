@@ -26,7 +26,7 @@ use crate::session::{OverviewTarget, OverviewTree};
 
 /// The notice under a daemon that answered with its session list only (no
 /// feature `OVERVIEW`).
-pub const NO_PREVIEW_OLDER: &str = "No preview: this host's service is older.";
+pub const NO_PREVIEW_OLDER: &str = "No preview: this host's daemon is older.";
 
 /// The notice under a daemon whose answer left sessions out.
 pub const TRUNCATED: &str = "Some sessions are not shown: there are too many to list.";
@@ -1259,7 +1259,7 @@ impl Overview {
         match which {
             OverviewTarget::Local => (
                 "Sessions on this computer".to_owned(),
-                "the background session service".to_owned(),
+                "the session daemon".to_owned(),
             ),
             OverviewTarget::Ssh(a) => (clean(a, TITLE_CHARS), "host over SSH".to_owned()),
             OverviewTarget::Paired { name, .. } => {

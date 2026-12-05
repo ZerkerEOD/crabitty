@@ -11,7 +11,7 @@
       "required": ["id", "name"],
       "properties": {
         "id": { "type": "integer", "minimum": 0, "description": "The session's id (the $ID of a target)." },
-        "name": { "type": "string", "pattern": "^[A-Za-z0-9._-]{1,64}$", "description": "The session's name, given or picked by the background session service." }
+        "name": { "type": "string", "pattern": "^[A-Za-z0-9._-]{1,64}$", "description": "The session's name, given or picked by the session daemon." }
       }
     },
     "tab": { "type": "integer", "minimum": 0, "description": "The first tab's id (the @ID of a target)." },

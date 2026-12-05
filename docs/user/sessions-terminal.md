@@ -72,8 +72,7 @@ and whether it is its tab's focused pane (`focused`). A fact this system does no
 `null`. The list comes in one request and opens nothing in the sessions: no program shows up
 in their windows and nothing is added to the access log. `cwd`, `program` and `title` are
 chosen by the program in the pane, and a tab's name can come from another account's client or
-from tmux: all four are listed under `untrusted`. Against a background session
-service of an older version, `--panes` lists the positions and ids only, with
+from tmux: all four are listed under `untrusted`. Against a session daemon of an older version, `--panes` lists the positions and ids only, with
 `"service":{"automation":false}`.
 
 `detach -a` is not built: it is refused. Use the detach key in the client, or `detach -s NAME`.
@@ -108,7 +107,8 @@ An ordinary window of the running Crabitty has a name from the moment it opens
 (`<profile>-<number>`, for example `default-1`); the window shows it where a session window
 shows its session's name. `crabitty ls` lists these windows after the sessions and marks each
 "open window, not a session yet". Their programs are not in a session, so they end when the
-window closes. On Linux such a window can become a session without restarting anything in it:
+window closes. Such a window can become a session without restarting anything in it, on Linux,
+macOS and Windows (on macOS and Windows this is written but has not yet been run):
 
 - `crabitty attach -t NAME`, when no session matches `NAME` and an open window does (its name
   or a unique prefix), makes that window a session, keeps the window open, and attaches as
@@ -136,9 +136,10 @@ window closes. On Linux such a window can become a session without restarting an
   programs that were already running keep the environment they started with.
 
 If the window cannot become a session, the command exits 1 and says why, and the window stays
-as it was. On other systems the windows are listed, and these commands answer that a window
-can be turned into a session only on Linux. The windows of another desktop session, and of a
-host named with `-H`, are not listed.
+as it was. On Windows a window can become a session only if its panes were started by the helper
+program installed beside Crabitty; otherwise the command says "a pane of this window was started
+without the program that keeps panes for sessions, so it cannot move to a session". The windows
+of another desktop session, and of a host named with `-H`, are not listed.
 
 ### Exit codes
 
@@ -191,15 +192,15 @@ of the screen.
 
 `send --key NAME…` presses named keys, in tmux's spellings: `Enter`, `Escape`, `Tab`, `BTab`,
 `Space`, `BSpace`, `Up`, `Down`, `Left`, `Right`, `Home`, `End`, `PPage`, `NPage`, `IC`, `DC`,
-`F1` to `F12` or one character, after `C-` (Ctrl), `M-` (Alt) and `S-` (Shift). The background
-session service turns each key into what the pane's program asked for at that moment
+`F1` to `F12` or one character, after `C-` (Ctrl), `M-` (Alt) and `S-` (Shift). The session
+daemon turns each key into what the pane's program asked for at that moment
 (application cursor keys, xterm's modifyOtherKeys, the kitty keyboard protocol), as the window
 would. With `--json` each key comes back with `lossy`: `true` when the program's keyboard mode
 cannot tell it from the same key with fewer modifiers. Shift+Enter is the plain Enter of a
 program that turned on no keyboard protocol, and says so. A key is typed as `send` types: it
 needs the right to write and counts as one write.
 
-`--styled`, `--history` and `--key` need a background session service of this version; an
+`--styled`, `--history` and `--key` need a session daemon of this version; an
 older one refuses them with exit code 5 (a plain `capture` works as before, and
 `ls --json --panes` lists the positions only).
 
@@ -221,10 +222,11 @@ crabitty send -D laptop -t work --enter ls       # your sessions on a paired dev
 
 - `-H HOST` works as `attach -H` does (the same check of `HOST`, the same `ssh` options and
   `remote_command`). `ssh` runs in batch mode, so it needs a key or an agent and a known host
-  key. As with `attach -H`, the other side starts the session daemon there if it is not running.
+  key. As with `attach -H`, the other side starts the daemon there if it is not running.
 - `--of ACCOUNT` works as `attach --of` does: only the sessions that account's allow list gives
   you, with the role it gives you (see [Sharing sessions with other accounts](sharing.md)). A
-  session it does not give you is reported as one that does not exist. Linux and macOS.
+  session it does not give you is reported as one that does not exist. Linux, macOS and Windows
+  (on Windows written but not yet run).
 - `-D NAME [--via direct|hosted]` reaches your sessions on a paired device as `attach -D` does.
   The other side decides by this machine's role there: it types with the read-write or admin
   role, and only reads with the read-only role.
@@ -336,7 +338,7 @@ When you take an account off the list, lower it to read-only or take a session o
 its programs are disconnected at once: what they had not typed yet is not typed (a command that
 was already typed keeps running).
 
-When a command says "the background session service disconnected this program from the
+When a command says "the session daemon disconnected this program from the
 session", the daemon closed its connection for one of these reasons, which the command cannot
 tell apart: someone at the session disconnected it from the list of programs, its token ended or
 was revoked, programs that control sessions were turned off in the settings, or (for another
@@ -383,7 +385,7 @@ crabitty features --json                                     # what this command
 
 **Targets** are those of the commands above: `SESSION[:TAB[.PANE]]` by position, `%ID` for a
 pane and `@ID` for a tab. A `%ID` or `@ID` without a session is found in whichever session has
-it, by every command (against a background session service of an older version, `capture`,
+it, by every command (against a session daemon of an older version, `capture`,
 `send`, `wait`, `watch`, `run` and `commands` look for it in the default session only). A session is `NAME` (the exact name, else a unique prefix), `=NAME` (that name only) or
 `$ID`. Without `-t`, `new-tab` adds to the session it runs in, else to the one used most
 recently, and `split` splits the pane it runs in, else the active pane of the session used most
@@ -399,11 +401,11 @@ change as if someone there had closed it, and `events tail` reports the same eve
 first unless you pass `-y`, and without a terminal it refuses unless you pass `-y`.
 
 **What happens to the programs.** Without `--grace` a close hangs the pane up and nothing more:
-the background session service sends `SIGHUP` and then `SIGCONT` to the process group of the
+the daemon sends `SIGHUP` and then `SIGCONT` to the process group of the
 pane's program and to the terminal's foreground process group, then closes the terminal, which
 hangs up the rest of the terminal session as well. A program that ignores the hang-up keeps
 running. With `--grace DUR` (`500ms`, `5s`, `2m`, or a number of seconds; at most 5 minutes) the
-service waits up to that long after the hang-up for the pane's processes to end; whatever is
+daemon waits up to that long after the hang-up for the pane's processes to end; whatever is
 still in the pane's terminal session then is ended with `SIGKILL`. A process that started a
 session of its own (with `setsid`, or a program that turns itself into a background service) is
 never touched. The command answers when the processes are gone or when the grace is over, and
@@ -439,7 +441,7 @@ token and `crabitty mcp` are refused (exit 7). Nobody is asked.
 **`--json`** answers are one line each, an object with `"v":1`, described by the schema files
 beside the commands (`kill-schema.json`, `new-schema.json`, `new-tab-schema.json`,
 `split-schema.json`, `forget-schema.json` in `crates/session/src/ctl/`). A failure prints
-`{"v":1,"error":{"name":…,"message":…}}` with the same exit code. A background session service
+`{"v":1,"error":{"name":…,"message":…}}` with the same exit code. A session daemon
 older than the command answers none of these: they fail with exit 5 before anything changes.
 
 ## Sessions on another host
@@ -559,4 +561,9 @@ process that asks. So `detach`, and the check below, work in both kinds of pane.
 Attaching to the same session from inside one of its own panes is refused (use `--nested` to
 force it); attaching another session from inside a pane works, shown nested.
 
-The in-terminal client is not available on Windows yet; use `--window` there.
+On Windows the in-terminal client runs in a console window: Windows Terminal, Command Prompt or
+PowerShell. There `crabitty attach` starts `crabitty.com`, the console build, which draws the
+session in that same console and ends with the session's exit status. It needs Windows 10
+version 1809 or later; on an older console it stops with "this console does not understand
+terminal sequences; the in-terminal client needs Windows 10 version 1809 or later". This is
+written but has not yet been run.

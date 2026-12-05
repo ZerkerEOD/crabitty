@@ -49,8 +49,8 @@
 //! [`Plugin::on_view_closed`]), capture of command output (`host::capture`,
 //! events in [`Plugin::on_capture_events`]) and channels to a host
 //! (`host::channels3`: `open_host` opens a channel to the local session
-//! service or to a host by its ssh alias from the terminal window (a host
-//! only for plugins that come with the terminal), whose session service
+//! daemon or to a host by its ssh alias from the terminal window (a host
+//! only for plugins that come with the terminal), whose session daemon
 //! may be started for it and ends again by its own idle rule;
 //! `close_detail` says why one closed; the session daemon answers
 //! them `unsupported`). The other 1.3 calls answer `unsupported` on hosts
@@ -58,7 +58,7 @@
 //!
 //! API 1.4 (WIT world `plugin-ext4`): where a pane runs
 //! ([`sessions::place`]): here, or the ids of its session and pane in the
-//! background session service that runs it.
+//! session daemon that runs it.
 //!
 //! Tests: build the component, then drive it from `cargo test` with the
 //! test kit in `crates/plugin-testkit` (the real host with fake panes and
