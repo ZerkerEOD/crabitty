@@ -15,10 +15,23 @@
 //!   `SOL_LOCAL` (`<sys/un.h>`) for the process id. Both are read through
 //!   `libc` 0.2.191 (`src/unix/bsd/mod.rs` declares `getpeereid`,
 //!   `src/unix/bsd/apple/mod.rs` defines `SOL_LOCAL = 0` and
-//!   `LOCAL_PEERPID = 0x002`). Not run on a Mac yet; the wording of the
-//!   manual pages is from memory, not checked against Apple's copy.
+//!   `LOCAL_PEERPID = 0x002`). The wording of the manual pages is from
+//!   memory, not checked against Apple's copy.
 //! - Elsewhere: [`io::ErrorKind::Unsupported`], so every caller fails
 //!   closed.
+//!
+//! What has run on a Mac (macOS 15, Apple silicon, the project's macOS
+//! workflow): the tests in `tests/peer.rs` passed (a socket pair, a
+//! connection from another process, a peer that closed), and a probe of
+//! a socket pair across a fork showed what the pid means there.
+//! `getpeereid` gives the right uid on both ends, before and after a fork.
+//! `LOCAL_PEERPID` is NOT "the other process": it names the last process
+//! that used the peer's end. Right after a fork both ends still name the
+//! process that made the pair; the parent sees the child's pid only after
+//! the child has written; once the child has exited the option fails
+//! (`ENOTCONN`). A peer of another account was seen only by that probe
+//! (root connected to a second account's socket and got its uid), not
+//! through these functions.
 //!
 //! The pid is shown and logged; no caller decides who may connect by it.
 //! Decisions use the uid alone.
@@ -29,7 +42,8 @@ use std::io;
 use std::os::unix::net::UnixStream;
 
 /// The peer credentials of a Unix socket. For a `socketpair` both ends
-/// report the process that created the pair.
+/// report the process that created the pair (on macOS: until another
+/// process uses the other end; see the module comment).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PeerCred {
     /// Process id.
