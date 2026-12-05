@@ -45,6 +45,16 @@
 //! a number or size, or "unlimited" ([`ValueKind::value_from_text`]).
 //! `tabs.title` is a text field too: "auto", "program" or a pattern, all
 //! named in its help text, like the "unlimited" of the scrollback limits.
+//!
+//! The status bar's three item lists are ordered lists
+//! ([`Widget::OrderedList`]): the options are the item names, and the
+//! operations add, remove, up and down ([`OrderedOp`]) are done here on the
+//! model, so every shell writes the same file. A shell that does not draw
+//! the widget yet gets the comma-separated text field of the other string
+//! lists from [`view::row_view`] (see [`view::row_view_ordered`] for the
+//! widget's own control). The status bar's commands and the daemon's table
+//! of status commands are read-only with "Open config file", like the
+//! notification arrays.
 
 use crabitty_config::edit::{self, Edit, Table, Value};
 use crabitty_config::{ApplyScope, Config, SETTINGS, Sources};
@@ -71,6 +81,15 @@ pub enum Widget {
     Text,
     /// A list of strings.
     TextList,
+    /// A list of values from `options`, in an order the person sets: add,
+    /// remove, move up, move down ([`SettingRow::ordered_edit`]). An option
+    /// ending in a capital placeholder after a colon, such as `disk:PATH`,
+    /// stands for that word with any argument. A shell that does not draw
+    /// it yet shows the comma-separated text field of [`Widget::TextList`].
+    OrderedList {
+        /// The values that may be added, in the order a picker lists them.
+        options: Vec<String>,
+    },
     /// `#rrggbb`, optionally unset.
     Color {
         /// The key may be unset (the theme decides).
@@ -161,6 +180,12 @@ pub enum ValueKind {
     },
     /// A list of strings.
     StringList,
+    /// A list of values from `options`, in order (the status bar's items):
+    /// [`Widget::OrderedList`].
+    OrderedList {
+        /// The values that may be added ([`Widget::OrderedList`]).
+        options: Vec<String>,
+    },
     /// Font families in preference order (a font picker may help).
     FontFamilies,
     /// `keybinds`: key chords to actions.
@@ -320,6 +345,114 @@ impl SettingRow {
     }
 }
 
+/// One change to an ordered list ([`Widget::OrderedList`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum OrderedOp {
+    /// Adds the value at the end.
+    Add(String),
+    /// Removes the item at this index.
+    Remove(usize),
+    /// Moves the item at this index one place towards the start.
+    Up(usize),
+    /// Moves the item at this index one place towards the end.
+    Down(usize),
+}
+
+/// Refused: a value that is not one of the options.
+pub const ORDERED_NOT_AN_OPTION: &str = "That is not an item this list can show.";
+/// Refused: a value already on the list.
+pub const ORDERED_ALREADY_THERE: &str = "That item is already on the list.";
+/// Refused: an index past the end of the list.
+pub const ORDERED_NO_SUCH_ITEM: &str = "That item is no longer on the list.";
+
+/// Whether an option stands for a word with any argument: `disk:PATH`
+/// (a colon, then capital letters only). Returns the part before the
+/// colon and the colon.
+fn placeholder_prefix(option: &str) -> Option<&str> {
+    let (kind, arg) = option.split_once(':')?;
+    (!arg.is_empty() && arg.bytes().all(|b| b.is_ascii_uppercase()))
+        .then_some(&option[..=kind.len()])
+}
+
+/// Whether `value` may be added to an ordered list of `options`: one of
+/// them, or a placeholder option filled in (`disk:/home` for `disk:PATH`).
+/// The config file checks the argument when the list is written.
+pub fn ordered_accepts(options: &[String], value: &str) -> bool {
+    options.iter().any(|o| match placeholder_prefix(o) {
+        Some(prefix) => value.len() > prefix.len() && value.starts_with(prefix),
+        None => o == value,
+    })
+}
+
+/// `items` after `op`, or the sentence that says why it cannot be done.
+/// Moving the first item up or the last one down changes nothing.
+pub fn ordered_apply(
+    items: &[String],
+    options: &[String],
+    op: &OrderedOp,
+) -> Result<Vec<String>, &'static str> {
+    let mut out = items.to_vec();
+    match op {
+        OrderedOp::Add(v) => {
+            if !ordered_accepts(options, v) {
+                return Err(ORDERED_NOT_AN_OPTION);
+            }
+            if out.iter().any(|i| i == v) {
+                return Err(ORDERED_ALREADY_THERE);
+            }
+            out.push(v.clone());
+        }
+        OrderedOp::Remove(i) => {
+            if *i >= out.len() {
+                return Err(ORDERED_NO_SUCH_ITEM);
+            }
+            out.remove(*i);
+        }
+        OrderedOp::Up(i) => {
+            if *i >= out.len() {
+                return Err(ORDERED_NO_SUCH_ITEM);
+            }
+            if *i > 0 {
+                out.swap(*i - 1, *i);
+            }
+        }
+        OrderedOp::Down(i) => {
+            if *i >= out.len() {
+                return Err(ORDERED_NO_SUCH_ITEM);
+            }
+            if *i + 1 < out.len() {
+                out.swap(*i, *i + 1);
+            }
+        }
+    }
+    Ok(out)
+}
+
+impl SettingRow {
+    /// The items of an ordered-list row in force, in order (empty for any
+    /// other row).
+    pub fn ordered_items(&self) -> Vec<String> {
+        match (&self.widget, &self.current) {
+            (Widget::OrderedList { .. }, Some(Value::Array(a))) => a
+                .iter()
+                .filter_map(|v| v.as_str().map(str::to_owned))
+                .collect(),
+            _ => Vec::new(),
+        }
+    }
+
+    /// The edit that applies `op` to this ordered-list row, or the sentence
+    /// that says why it cannot be done (also for a row of another kind).
+    /// The config editor checks the written list as it checks every value.
+    pub fn ordered_edit(&self, op: &OrderedOp) -> Result<Edit, &'static str> {
+        let Widget::OrderedList { options } = &self.widget else {
+            return Err(ORDERED_NOT_AN_OPTION);
+        };
+        let items = ordered_apply(&self.ordered_items(), options, op)?;
+        Ok(self.set(Value::Array(items.into_iter().map(Value::String).collect())))
+    }
+}
+
 /// Keys of Phase 5 that the screen shows read-only, with why: tables and
 /// arrays of tables that need an editor of their own.
 fn file_only_reason(path: &str) -> Option<&'static str> {
@@ -341,6 +474,14 @@ fn file_only_reason(path: &str) -> Option<&'static str> {
         "notify.trigger" => {
             "Output triggers are edited in the config file in this version; problems found \
              when loading them are reported."
+        }
+        "status_bar.command" => {
+            "Status bar commands are edited in the config file in this version; problems \
+             found when loading them are reported."
+        }
+        "sessiond.status_command" => {
+            "The commands this computer runs for status bars are edited in the config file \
+             in this version; problems found when loading them are reported."
         }
         _ => return None,
     })
@@ -804,6 +945,9 @@ fn widget_for(kind: &ValueKind) -> Widget {
         ValueKind::ColorList { .. } | ValueKind::StringList | ValueKind::FontFamilies => {
             Widget::TextList
         }
+        ValueKind::OrderedList { options } => Widget::OrderedList {
+            options: options.clone(),
+        },
         ValueKind::LineLimit | ValueKind::MemoryLimit => Widget::Text,
         ValueKind::KeyChordMap => Widget::Keybinds,
         ValueKind::StringMap => Widget::EnvMap,
@@ -866,6 +1010,8 @@ pub const PAGES: &[(&str, &str)] = &[
     ("scrollback", "Scrollback"),
     ("clipboard", "Clipboard and mouse"),
     ("tabs", "Tabs and splits"),
+    ("overview", "Overview"),
+    ("status_bar", "Status bar"),
     ("search", "Search"),
     ("notifications", "Notifications"),
     ("alerts", "Offline alerts"),
@@ -878,6 +1024,10 @@ pub const PAGES: &[(&str, &str)] = &[
     ("keybinds", "Key bindings"),
     ("advanced", "Advanced"),
 ];
+
+/// The keys shown as ordered lists ([`Widget::OrderedList`]), with the
+/// status bar's item names as options.
+pub const ORDERED_LISTS: &[&str] = &["status_bar.left", "status_bar.center", "status_bar.right"];
 
 /// Keys a file may still set (an old file loads without a diagnostic)
 /// that nothing reads any more: the settings screen has no row for them.
@@ -1055,6 +1205,11 @@ pub const LAYOUT: &[(&str, &str, &str)] = &[
         "Hide pointer while typing",
     ),
     ("mouse.scroll_lines", "clipboard", "Lines per scroll step"),
+    (
+        "mouse.right_click",
+        "clipboard",
+        "Right-click in mouse programs",
+    ),
     // Tabs and splits.
     ("tabs.show", "tabs", "Show the tab bar"),
     ("tabs.new_tab_position", "tabs", "New tab position"),
@@ -1068,6 +1223,34 @@ pub const LAYOUT: &[(&str, &str, &str)] = &[
     ("parking.preview", "tabs", "Preview parked panes"),
     ("parking.preview_rows", "tabs", "Preview lines"),
     ("parking.ctrl_z", "tabs", "Ctrl+Z parks a running command"),
+    // Overview.
+    ("overview.expand", "overview", "Rows open at first"),
+    ("overview.enter", "overview", "Enter on a row"),
+    // Status bar.
+    ("status_bar.show", "status_bar", "Show the status bar"),
+    ("status_bar.left", "status_bar", "Left side"),
+    ("status_bar.center", "status_bar", "Middle"),
+    ("status_bar.right", "status_bar", "Right side"),
+    ("status_bar.interval", "status_bar", "Update every"),
+    ("status_bar.separator", "status_bar", "Between items"),
+    ("status_bar.format.time", "status_bar", "Time format"),
+    ("status_bar.format.date", "status_bar", "Date format"),
+    ("status_bar.format.cpu", "status_bar", "Processor format"),
+    (
+        "status_bar.format.load",
+        "status_bar",
+        "Load average format",
+    ),
+    ("status_bar.format.memory", "status_bar", "Memory format"),
+    ("status_bar.format.disk", "status_bar", "Disk format"),
+    ("status_bar.format.battery", "status_bar", "Battery format"),
+    ("status_bar.format.uptime", "status_bar", "Uptime format"),
+    ("status_bar.command", "status_bar", "Commands"),
+    (
+        "sessiond.status_command",
+        "status_bar",
+        "Commands run here for bars",
+    ),
     // Search.
     ("search.case", "search", "Match case"),
     ("search.regex", "search", "Regular expressions"),
@@ -1457,12 +1640,23 @@ pub const CHOICE_LABELS: &[(&str, &str, &str)] = &[
     ),
     ("sessiond.size_policy", "active", "Fit the screen used last"),
     ("sessiond.size_policy", "largest", "Fit the largest screen"),
-    ("sessions.on_close", "ask", "Ask when something runs"),
-    ("sessions.on_close", "detach", "Keep running programs"),
-    ("sessions.on_close", "close", "End running programs"),
+    ("sessions.on_close", "ask", "Ask"),
+    ("sessions.on_close", "detach", "Detach without asking"),
+    ("sessions.on_close", "close", "Close without asking"),
     ("sessions.on_idle_close", "end", "End its session"),
     ("sessions.on_idle_close", "keep", "Keep its session running"),
     ("sessions.on_idle_close", "ask", "Ask"),
+    ("mouse.right_click", "ask", "Ask the first time"),
+    ("mouse.right_click", "menu", "Open the menu"),
+    ("mouse.right_click", "program", "Pass it to the program"),
+    ("overview.expand", "all", "Sessions, tabs and panes"),
+    ("overview.expand", "sessions", "Sessions and their tabs"),
+    ("overview.expand", "none", "Sessions only"),
+    ("overview.enter", "window", "Go to its window"),
+    ("overview.enter", "here", "Bring it here"),
+    ("status_bar.show", "off", "Hidden"),
+    ("status_bar.show", "top", "Top"),
+    ("status_bar.show", "bottom", "Bottom"),
     ("session.subscribe", "all", "All panes"),
     ("session.subscribe", "visible", "Visible panes only"),
     ("client.status", "top", "Top"),
@@ -1722,6 +1916,13 @@ fn schema_rows() -> Vec<(String, SchemaInfo)> {
                 ValueKind::Profiles
             } else if path == "font.family" {
                 ValueKind::FontFamilies
+            } else if ORDERED_LISTS.contains(&path.as_str()) {
+                ValueKind::OrderedList {
+                    options: crabitty_config::status_bar::ITEM_NAMES
+                        .iter()
+                        .map(|n| (*n).to_owned())
+                        .collect(),
+                }
             } else if is_color_ref!(inner) {
                 ValueKind::Color { optional }
             } else if let Some(alts) =
@@ -2156,8 +2357,9 @@ mod tests {
             .collect();
         // 51 keys of Phase 5, the five later ones for programs that
         // control a session, the two limits of programs that follow
-        // screens and the switch that starts the daemon at login.
-        assert_eq!(phase5.len(), 59, "{phase5:?}");
+        // screens, the switch that starts the daemon at login and the
+        // daemon's table of status bar commands.
+        assert_eq!(phase5.len(), 60, "{phase5:?}");
         for path in phase5 {
             let row = m.row(path).unwrap_or_else(|| panic!("{path}: no row"));
             let page = pages
@@ -2312,6 +2514,137 @@ mod tests {
                 &[row.set(Value::String("https://TESTKEY-x@t".into()))]
             )
             .is_err()
+        );
+    }
+
+    /// The status bar, the overview and the right-click rule have their
+    /// rows: on their own pages, with the right control, the choices
+    /// labelled, the commands read-only with "Open config file", and
+    /// values the file accepts. Broken, this shows a new key without a
+    /// row, on the wrong page, with a control that writes something the
+    /// file refuses, or a command editable where only the file should
+    /// hold it.
+    #[test]
+    fn the_status_bar_overview_and_mouse_rows() {
+        let m = SettingsModel::build(&Config::default());
+        let row = |p: &str| m.row(p).unwrap_or_else(|| panic!("{p}"));
+        let titles: Vec<(&str, String)> = m.pages().into_iter().map(|p| (p.id, p.title)).collect();
+        assert!(titles.contains(&("overview", "Overview".to_owned())));
+        assert!(titles.contains(&("status_bar", "Status bar".to_owned())));
+        assert_eq!(row("mouse.right_click").page, "clipboard");
+        assert_eq!(row("mouse.scroll_lines").page, "clipboard");
+        assert_eq!(
+            row("mouse.right_click").choice_labels(),
+            [
+                "Ask the first time",
+                "Open the menu",
+                "Pass it to the program"
+            ]
+        );
+        assert_eq!(
+            row("mouse.right_click").current,
+            Some(Value::String("ask".into()))
+        );
+        for p in ["overview.expand", "overview.enter"] {
+            assert_eq!(row(p).page, "overview", "{p}");
+            assert!(matches!(row(p).widget, Widget::Choice(_)), "{p}");
+        }
+        assert_eq!(
+            row("overview.expand").choice_labels(),
+            [
+                "Sessions, tabs and panes",
+                "Sessions and their tabs",
+                "Sessions only"
+            ]
+        );
+        assert_eq!(
+            row("overview.enter").choice_labels(),
+            ["Go to its window", "Bring it here"]
+        );
+        for p in SETTINGS
+            .iter()
+            .map(|s| s.path)
+            .filter(|p| p.starts_with("status_bar."))
+        {
+            assert_eq!(row(p).page, "status_bar", "{p}");
+        }
+        assert_eq!(row("sessiond.status_command").page, "status_bar");
+        assert_eq!(
+            row("status_bar.show").choice_labels(),
+            ["Hidden", "Top", "Bottom"]
+        );
+        for p in ORDERED_LISTS.iter().copied() {
+            let r = row(p);
+            let Widget::OrderedList { options } = &r.widget else {
+                panic!("{p}: {:?}", r.widget);
+            };
+            assert_eq!(options, crabitty_config::status_bar::ITEM_NAMES, "{p}");
+            assert!(r.editable, "{p}");
+            assert_eq!(r.read_only_reason(), None, "{p}");
+        }
+        for p in [
+            "status_bar.interval",
+            "status_bar.separator",
+            "status_bar.format.time",
+        ] {
+            assert_eq!(row(p).widget, Widget::Text, "{p}");
+        }
+        for p in ["status_bar.command", "sessiond.status_command"] {
+            assert_eq!(row(p).widget, Widget::Unsupported, "{p}");
+            assert!(!row(p).editable, "{p}");
+            assert!(
+                row(p)
+                    .read_only_reason()
+                    .is_some_and(|r| r.contains("config file")),
+                "{p}"
+            );
+        }
+        let file = "font.size = 12\n";
+        for (path, value) in [
+            ("mouse.right_click", Value::String("menu".into())),
+            ("overview.expand", Value::String("sessions".into())),
+            ("overview.enter", Value::String("here".into())),
+            ("status_bar.show", Value::String("bottom".into())),
+            ("status_bar.interval", Value::String("10s".into())),
+            ("status_bar.separator", Value::String(" | ".into())),
+            ("status_bar.format.cpu", Value::String("{percent}%".into())),
+            (
+                "status_bar.left",
+                Value::Array(vec!["time".into(), "disk:/".into()]),
+            ),
+        ] {
+            let r = row(path);
+            let out =
+                edit::apply_edits(file, &[r.set(value)]).unwrap_or_else(|e| panic!("{path}: {e}"));
+            let c = crabitty_config::parse_str(&out, crabitty_config::Layer::User)
+                .unwrap_or_else(|e| panic!("{path}: {:?}", e.diagnostics))
+                .config;
+            assert_ne!(c, Config::default(), "{path}");
+            assert_eq!(
+                edit::apply_edits(&out, &[r.reset()]).unwrap(),
+                file,
+                "{path}"
+            );
+        }
+        // A value the file refuses is refused by the editor.
+        for (path, value) in [
+            ("status_bar.interval", Value::String("90s".into())),
+            ("status_bar.format.time", Value::String("%Q".into())),
+            ("status_bar.right", Value::Array(vec!["clock".into()])),
+        ] {
+            assert!(
+                edit::apply_edits(file, &[row(path).set(value)]).is_err(),
+                "{path}"
+            );
+        }
+        // The question about closing reads as the rule it is now.
+        assert_eq!(
+            row("sessions.on_close").choice_labels(),
+            ["Ask", "Detach without asking", "Close without asking"]
+        );
+        assert_eq!(
+            row("sessions.on_idle_close").current,
+            Some(Value::String("ask".into()))
         );
     }
 

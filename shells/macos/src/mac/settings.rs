@@ -457,6 +457,9 @@ fn make_control(
             f
         }
         Control::ReadOnly(text) => controls::label(text, Tone::Plain),
+        // `row_view` never gives it; shown as text until this shell has
+        // the list control.
+        Control::Ordered { items, .. } => controls::label(&items.join(", "), Tone::Plain),
         Control::OpenConfig => {
             let b = controls::button(mtm, OPEN_FILE_ROW);
             tags.push(controls::on_action(mtm, &b, |_| {

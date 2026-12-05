@@ -283,6 +283,8 @@ fn every_scalar_list_and_colour_key_is_editable() {
                 | "notify.rule"
                 | "notify.channel"
                 | "notify.trigger"
+                | "status_bar.command"
+                | "sessiond.status_command"
         )
     };
     for row in &model().rows {
@@ -501,6 +503,12 @@ fn sample(path: &str, kind: &ValueKind) -> Vec<Value> {
         "sessiond.listen.address" => &["127.0.0.1:7443", "[fd00::5]:7443"],
         "services.sync" | "services.tunnel" => &["https://s.example", "http://127.0.0.1:9000/x"],
         "sync.interval" => &["60s", "86400s"],
+        // The status bar: its interval, and a separator and formats that
+        // the file accepts.
+        "status_bar.interval" => &["1s", "60s"],
+        "status_bar.separator" => &[" | ", ""],
+        "status_bar.format.time" | "status_bar.format.date" => &["%H %M", "x y"],
+        "status_bar.format.cpu" => &["{percent}", "x y"],
         _ => &[],
     };
     if !own.is_empty() {
@@ -540,6 +548,8 @@ fn sample(path: &str, kind: &ValueKind) -> Vec<Value> {
         ValueKind::StringList | ValueKind::FontFamilies => {
             vec![strs(&["a", "b c"]), strs(&[])]
         }
+        // The status bar's items, in an order of their own.
+        ValueKind::OrderedList { .. } => vec![strs(&["time", "disk:/", "session"]), strs(&[])],
         ValueKind::Theme => {
             let mut t = Table::new();
             t.insert("dark".into(), "night".into());

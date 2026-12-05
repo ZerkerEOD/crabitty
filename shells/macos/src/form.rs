@@ -770,7 +770,10 @@ pub(crate) fn setting_nodes(row: &SettingRow) -> Vec<Node> {
             options: row.choice_labels(),
             selected: values.iter().position(|v| *v == current).unwrap_or(0),
         },
-        (Widget::Number { .. } | Widget::Text | Widget::TextList, true) => Node::Field {
+        (
+            Widget::Number { .. } | Widget::Text | Widget::TextList | Widget::OrderedList { .. },
+            true,
+        ) => Node::Field {
             id,
             label: Some(row.title.clone()),
             text: current,
@@ -818,15 +821,17 @@ pub(crate) fn setting_edit(row: &SettingRow, event: &Event) -> Option<crabitty_c
             };
             Some(row.set(v))
         }
-        (Event::Committed(x, text), Widget::TextList) if *x == id => Some(
-            row.set(Value::Array(
-                text.split(',')
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .map(|s| Value::String(s.to_owned()))
-                    .collect(),
-            )),
-        ),
+        (Event::Committed(x, text), Widget::TextList | Widget::OrderedList { .. }) if *x == id => {
+            Some(
+                row.set(Value::Array(
+                    text.split(',')
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(|s| Value::String(s.to_owned()))
+                        .collect(),
+                )),
+            )
+        }
         (Event::Committed(x, text), Widget::Text) if *x == id => {
             Some(row.set(row.kind.value_from_text(text)))
         }
