@@ -460,6 +460,9 @@ fn make_control(
         // `row_view` never gives it; shown as text until this shell has
         // the list control.
         Control::Ordered { items, .. } => controls::label(&items.join(", "), Tone::Plain),
+        // `row_view` never gives it; shown as text until this shell has
+        // the key list.
+        Control::Keys(keys) => controls::label(&keys.text(), Tone::Plain),
         Control::OpenConfig => {
             let b = controls::button(mtm, OPEN_FILE_ROW);
             tags.push(controls::on_action(mtm, &b, |_| {

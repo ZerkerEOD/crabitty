@@ -288,6 +288,16 @@ impl Settings {
                     Vec::new(),
                     t.clone(),
                 ),
+                // `row_view` never gives it; shown as text until this
+                // shell has the key list.
+                Control::Keys(keys) => {
+                    let t = keys.text();
+                    (
+                        ui::child(hwnd, Kind::ReadOnly, 0, &t, [0; 4]),
+                        Vec::new(),
+                        t,
+                    )
+                }
                 // No editor here: the button opens the file (the help
                 // text says why).
                 Control::OpenConfig => (

@@ -8,12 +8,15 @@
 //! Choices (spec 23): string lists are typed as one line with entries
 //! separated by commas, and so are ordered lists in a shell that does not
 //! draw [`Control::Ordered`] yet ([`row_view`] gives every shell that
-//! text field; [`row_view_ordered`] gives the list); the key-binding and
-//! profile editors and the
+//! text field; [`row_view_ordered`] gives the list); the key-binding
+//! editors ([`Control::Keys`]) come only from [`row_view_keys`], and
+//! [`row_view`] shows the keys in force as text with "Open config file";
+//! the profile editor and the
 //! environment map are shown read-only with "Open config file" (the
 //! palette and the file edit them); a `theme = { dark, light }` table is
 //! shown read-only the same way.
 
+use super::keys::{KEYS_IN_FORCE, KeyList, KeysModel, KeysView};
 use super::{SettingRow, SettingsModel, ValueKind, ValueSource, Widget};
 use crabitty_config::ApplyScope;
 use crabitty_config::edit::Value;
@@ -48,10 +51,16 @@ pub enum Control {
         /// argument in place of its capitals.
         options: Vec<String>,
     },
-    /// A row without an editor in this version (key bindings, profiles,
-    /// `shell.env`, `theme = { dark, light }`, `version`): an "Open config
-    /// file" button; the help text says why.
+    /// A row without an editor in this version (key bindings where the
+    /// shell draws no [`Control::Keys`], profiles, `shell.env`,
+    /// `theme = { dark, light }`, `version`): an "Open config file"
+    /// button; the help text says why (and, for key bindings, lists the
+    /// keys in force).
     OpenConfig,
+    /// The key-binding editor of a `keybinds` or `client.prefix_keys` row:
+    /// the list of actions and their keys, with record, remove and reset
+    /// ([`KeysModel`]). Only [`row_view_keys`] gives it.
+    Keys(KeysView),
 }
 
 /// One row as the window shows it.
@@ -249,6 +258,27 @@ pub fn row_view_ordered(row: &SettingRow, themes: &[String]) -> RowView {
     view
 }
 
+/// The view of `row` for a shell that draws [`Control::Keys`]: a
+/// `keybinds` row gets the window's list and a `client.prefix_keys` row the
+/// terminal client's, from `keys` (built once for the window, with
+/// [`KeysModel::for_process`]); every other row is as
+/// [`row_view_ordered`] gives it. The row's own "Reset" is not offered:
+/// the list has "Reset" per action and "Reset all".
+pub fn row_view_keys(row: &SettingRow, keys: &KeysModel, themes: &[String]) -> RowView {
+    let mut view = row_view_ordered(row, themes);
+    if row.widget == Widget::Keybinds
+        && let Some(list) = KeyList::of_path(row.path)
+    {
+        view.control = Control::Keys(KeysView {
+            list,
+            model: keys.clone(),
+        });
+        view.help = row.help.clone();
+        view.can_reset = false;
+    }
+    view
+}
+
 /// The view of `row`; `themes` lists the theme names for the picker. An
 /// ordered list is the comma-separated text field of the other string
 /// lists here, so that a shell without the list control keeps working.
@@ -300,6 +330,14 @@ pub fn row_view(row: &SettingRow, themes: &[String]) -> RowView {
     };
     // The reason, and what the file says now (a `{ dark, light }` theme).
     let help = match reason {
+        // Key bindings: the keys in force (defaults and the person's), not
+        // only the person's lines.
+        Some(r) if row.widget == Widget::Keybinds => {
+            let keys = super::keys::fallback_text(row).unwrap_or_default();
+            format!("{} {r}\n{KEYS_IN_FORCE}\n{keys}", row.help)
+                .trim()
+                .to_owned()
+        }
         Some(r) => {
             let now = format_value(current);
             let now = if now.is_empty() || matches!(row.widget, Widget::Unsupported) {

@@ -1400,7 +1400,11 @@ mod tests {
                 )
             })
             .collect();
-        assert_eq!(map.bindings().len(), want.len());
+        // On macOS the menu bar's chords are defaults too.
+        assert_eq!(
+            map.bindings().len(),
+            want.len() + crate::keybind::MENU_CHORDS.len()
+        );
         for w in &want {
             assert!(map.bindings().contains(w), "{w:?}");
         }
