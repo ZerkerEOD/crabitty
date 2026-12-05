@@ -76,6 +76,9 @@ pub fn accounts_from(names: &[String]) -> Vec<String> {
     out
 }
 
+/// How one account's daemon is reached (`reach`, or a test's stand-in).
+pub type ReachSid<'a> = dyn Fn(&str) -> Result<Box<dyn Transport>, TransportError> + 'a;
+
 /// What one account's daemon said to `ls --users`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Listed {
@@ -94,11 +97,7 @@ pub enum Listed {
 /// hello `hello` (offered as to another account's daemon) and at most
 /// [`LIST_HELLO`] for its answer.
 #[must_use]
-pub fn list_with(
-    sid: &str,
-    reach: &dyn Fn(&str) -> Result<Box<dyn Transport>, TransportError>,
-    mut hello: HelloOptions,
-) -> Listed {
+pub fn list_with(sid: &str, reach: &ReachSid<'_>, mut hello: HelloOptions) -> Listed {
     let t = match reach(sid) {
         Ok(t) => t,
         Err(TransportError::NotRunning) => return Listed::Absent,

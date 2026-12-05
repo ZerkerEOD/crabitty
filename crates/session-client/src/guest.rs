@@ -336,8 +336,8 @@ mod sid_tests {
         );
         for system in ["SYSTEM", "NT AUTHORITY\\SYSTEM", "S-1-5-18", "LocalSystem"] {
             assert_eq!(
-                super::owner_sid(system, &Ids).as_deref(),
-                Err(SYSTEM_GUEST_REFUSED),
+                super::owner_sid(system, &Ids),
+                Err(SYSTEM_GUEST_REFUSED.to_owned()),
                 "{system}"
             );
         }
