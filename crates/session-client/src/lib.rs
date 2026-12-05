@@ -56,6 +56,7 @@ pub mod phase6;
 pub mod phase7;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub mod root;
+pub mod root_windows;
 mod secrets;
 pub mod tmux;
 pub mod window_session;

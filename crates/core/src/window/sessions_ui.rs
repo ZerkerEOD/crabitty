@@ -84,19 +84,31 @@ impl Daemon {
     }
 }
 
-/// Whether this system has the shared socket (Linux only, session
-/// sharing 10): elsewhere the picker does not offer another account.
-const OTHER_ACCOUNTS: bool = cfg!(target_os = "linux");
+/// Whether the picker offers another account's sessions: on every system,
+/// since Linux and macOS have the shared socket and Windows the shared
+/// pipe.
+const OTHER_ACCOUNTS: bool = true;
 
 /// The banner for a text in the account field that is not an account's
 /// name or number: what one may look like.
+#[cfg(not(windows))]
 pub(crate) const NOT_AN_ACCOUNT: &str = "That is not an account. Type the account's name (letters, \
      digits, '.', '_' and '-', not starting with '-' and not only digits) or # and its number, \
      such as #1001.";
 
+/// The banner for a text in the account field that is not an account's
+/// name on Windows: what one may look like.
+#[cfg(windows)]
+pub(crate) const NOT_AN_ACCOUNT: &str = "That is not an account. Type the account's name, \
+     DOMAIN\\name, name@domain, or its security identifier, such as S-1-5-21-…-1001.";
+
 /// The banner for root in the account field.
 pub(crate) const ROOT_ACCOUNT: &str =
     "The sessions of root cannot be reached from another account.";
+
+/// The banner for SYSTEM in the account field on Windows.
+pub(crate) const SYSTEM_ACCOUNT: &str =
+    "The sessions of SYSTEM cannot be reached from another account.";
 
 /// Why a listing runs.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -856,9 +868,18 @@ impl TerminalWindow {
                 // text that cannot be an account (and none is shown back).
                 use crabitty_config::sharing::{AccountRef, account_ref};
                 let said = match account_ref(text) {
-                    Ok(AccountRef::Uid(0) | AccountRef::Name("root")) => Some(ROOT_ACCOUNT),
-                    Ok(_) => None,
                     Err(_) => Some(NOT_AN_ACCOUNT),
+                    Ok(AccountRef::Uid(0) | AccountRef::Name("root")) if !cfg!(windows) => {
+                        Some(ROOT_ACCOUNT)
+                    }
+                    // Windows: SYSTEM by any of its forms.
+                    Ok(_)
+                        if cfg!(windows)
+                            && crabitty_config::sharing::guest_account_error(text).is_some() =>
+                    {
+                        Some(SYSTEM_ACCOUNT)
+                    }
+                    Ok(_) => None,
                 };
                 if let Some(said) = said {
                     self.show_banner(said.into(), BannerKind::Warning);

@@ -154,17 +154,25 @@ fn shown(name: &str) -> String {
 pub(crate) const USERS_NOT_ROOT: &str = "ls: --users lists every account's sessions and works \
      only as root; for the sessions another account shares with you, use ls --of ACCOUNT";
 
+/// What `ls --users` says on Windows to anyone who is not an elevated
+/// administrator or SYSTEM.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) const USERS_NOT_ELEVATED: &str = "ls: --users lists every account's sessions and works \
+     only from an elevated prompt (Run as administrator); for the sessions another account shares \
+     with you, use ls --of ACCOUNT";
+
 /// Why `ls --users` is refused on `os` (a `std::env::consts::OS` value)
 /// for anyone, root included, or `None` on Linux and macOS, the systems
-/// where root reaches the other accounts' services.
+/// where root reaches the other accounts' services, and on Windows, where
+/// an elevated administrator and SYSTEM do.
 pub(crate) fn users_refusal(os: &str) -> Option<String> {
     let name = match os {
-        "linux" | "macos" => return None,
+        "linux" | "macos" | "windows" => return None,
         "windows" => "Windows",
         other => other,
     };
     Some(format!(
-        "ls: --users is not available on {name} yet: listing every account's sessions works only on Linux and macOS"
+        "ls: --users is not available on {name} yet: listing every account's sessions works only on Linux, macOS and Windows"
     ))
 }
 
@@ -172,6 +180,7 @@ pub(crate) fn users_refusal(os: &str) -> Option<String> {
 /// started) under `root`, then each account `others` found (uid and what
 /// its service said), named by `name_of` from the uid alone, else `#UID`.
 /// Refused unless `as_root`.
+#[cfg_attr(windows, allow(dead_code))]
 pub(crate) fn ls_users(
     c: &dyn Connector,
     json: bool,
@@ -189,6 +198,7 @@ pub(crate) fn ls_users(
         users.push(ls::UserSessions {
             user: crabitty_session_transport::ROOT_ACCOUNT.to_owned(),
             uid: 0,
+            sid: None,
             state: ls::UserState::Answered(list),
         });
     }
@@ -203,7 +213,12 @@ pub(crate) fn ls_users(
             .map(|n| sanitize(&n, crabitty_config::sharing::MAX_ACCOUNT_NAME_BYTES))
             .filter(|n| !n.trim().is_empty())
             .unwrap_or_else(|| format!("#{uid}"));
-        users.push(ls::UserSessions { user, uid, state });
+        users.push(ls::UserSessions {
+            user,
+            uid,
+            sid: None,
+            state,
+        });
     }
     Ok(if json {
         ls::users_json(&users)
@@ -241,9 +256,74 @@ fn other_accounts() -> Vec<(u32, ls::UserState)> {
     out
 }
 
-#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+#[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
 fn other_accounts() -> Vec<(u32, ls::UserState)> {
     Vec::new()
+}
+
+/// `ls --users` on Windows, for an elevated administrator or SYSTEM: the
+/// sessions of its own daemon (the elevated window's, named
+/// `name (administrator)`; SYSTEM runs none), then every account whose
+/// daemon's pipe passed the checks of `crabitty_session_client::root_windows`
+/// (the pipe's owner is the SID in its name), named from that SID alone,
+/// else by the SID.
+#[cfg(windows)]
+fn users_windows(c: &dyn Connector, json: bool, now_ms: u64) -> Result<String, String> {
+    use crabitty_config::sharing::{AccountId, AccountIds as _, SYSTEM_SID};
+    use crabitty_session_client::root_windows::{self, Listed};
+    if !root_windows::as_root() {
+        return Err(USERS_NOT_ELEVATED.into());
+    }
+    let ids = crabitty_session_transport::share::WindowsAccounts;
+    let name_of = |sid: &str| {
+        ids.name_of_id(&AccountId::Sid(sid.to_owned()))
+            .map(|n| sanitize(&n, crabitty_config::sharing::MAX_QUALIFIED_NAME_BYTES))
+            .filter(|n| !n.trim().is_empty())
+            .unwrap_or_else(|| sid.to_owned())
+    };
+    let mut users = Vec::new();
+    if let Ok(me) = crabitty_session_transport::share::own_token()
+        && let Ok(mut list) = c.connect(None, None, false).and_then(|mut p| p.list(false))
+    {
+        list.sort_by(|a, b| a.name.cmp(&b.name));
+        let user = if me.sid == SYSTEM_SID {
+            "SYSTEM".to_owned()
+        } else {
+            format!("{} (administrator)", name_of(&me.sid))
+        };
+        users.push(ls::UserSessions {
+            user,
+            uid: 0,
+            sid: Some(me.sid),
+            state: ls::UserState::Answered(list),
+        });
+    }
+    for sid in root_windows::survey() {
+        let hello = crabitty_session_client::HelloOptions::new(
+            crabitty_session_proto::msg::ClientKind::Ctl,
+            env!("CARGO_PKG_VERSION"),
+        );
+        let mut state = match root_windows::list_with(&sid, &root_windows::reach, hello) {
+            Listed::Sessions(l) => ls::UserState::Answered(l),
+            Listed::Older => ls::UserState::Older,
+            Listed::Failed => ls::UserState::Failed,
+            Listed::Absent => continue,
+        };
+        if let ls::UserState::Answered(list) = &mut state {
+            list.sort_by(|a, b| a.name.cmp(&b.name));
+        }
+        users.push(ls::UserSessions {
+            user: name_of(&sid),
+            uid: 0,
+            sid: Some(sid),
+            state,
+        });
+    }
+    Ok(if json {
+        ls::users_json(&users)
+    } else {
+        ls::users_table(&users, now_ms)
+    })
 }
 
 fn run_inner(cmd: &SessionCommand, c: &dyn Connector, con: &mut Console<'_>) -> Result<u8, Fail> {
@@ -254,16 +334,21 @@ fn run_inner(cmd: &SessionCommand, c: &dyn Connector, con: &mut Console<'_>) -> 
             if let Some(m) = users_refusal(std::env::consts::OS) {
                 return Err(Fail::Code(con.fail(exit_code::FAILURE, &m)));
             }
-            let lookup = crabitty_config::sharing::Lookup::system();
-            let text = ls_users(
-                c,
-                *json,
-                con.now_ms,
-                crabitty_config::sharing::own_euid() == Some(0),
-                &other_accounts,
-                &|uid| lookup.name_of(uid),
-            )
-            .map_err(|m| Fail::Code(con.fail(exit_code::FAILURE, &m)))?;
+            #[cfg(windows)]
+            let text = users_windows(c, *json, con.now_ms);
+            #[cfg(not(windows))]
+            let text = {
+                let lookup = crabitty_config::sharing::Lookup::system();
+                ls_users(
+                    c,
+                    *json,
+                    con.now_ms,
+                    crabitty_config::sharing::own_euid() == Some(0),
+                    &other_accounts,
+                    &|uid| lookup.name_of(uid),
+                )
+            };
+            let text = text.map_err(|m| Fail::Code(con.fail(exit_code::FAILURE, &m)))?;
             let _ = con.out.write_all(text.as_bytes());
             Ok(exit_code::SUCCESS)
         }

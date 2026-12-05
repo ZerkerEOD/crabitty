@@ -351,6 +351,19 @@ fn ls_users_is_roots_and_names_every_account_from_its_uid() {
         assert_eq!(r.err, format!("{}: {m}\n", crabitty_brand::BINARY_NAME));
         assert!(r.out.is_empty());
         assert!(f.connects().is_empty(), "nothing reached");
+    } else if cfg!(windows) {
+        // An elevated administrator lists (the runner is one); anyone else
+        // is told where it works.
+        if r.code != 0 {
+            assert_eq!(
+                r.err,
+                format!(
+                    "{}: {}\n",
+                    crabitty_brand::BINARY_NAME,
+                    run::USERS_NOT_ELEVATED
+                )
+            );
+        }
     } else if crabitty_config::sharing::own_euid() != Some(0) {
         assert_eq!(r.code, 1);
         assert_eq!(
@@ -411,19 +424,20 @@ fn ls_users_is_roots_and_names_every_account_from_its_uid() {
     );
 }
 
-/// `ls --users` outside Linux and macOS is refused with a sentence that
-/// names the system, never an empty list; checked on every system.
-/// Broken, this would show macOS refused again, or Windows given an empty
-/// list instead of a sentence.
+/// `ls --users` is refused on no system with root's reach: Linux and
+/// macOS (root), Windows (an elevated administrator or SYSTEM); elsewhere
+/// with a sentence that names the system, never an empty list. Checked on
+/// every system. Broken, this would show macOS or Windows refused again.
 #[test]
-fn ls_users_is_refused_with_a_sentence_outside_linux_and_macos() {
+fn ls_users_is_refused_with_a_sentence_outside_linux_macos_and_windows() {
     assert_eq!(run::users_refusal("linux"), None);
     assert_eq!(run::users_refusal("macos"), None);
+    assert_eq!(run::users_refusal("windows"), None);
     assert_eq!(
-        run::users_refusal("windows").as_deref(),
+        run::users_refusal("freebsd").as_deref(),
         Some(
-            "ls: --users is not available on Windows yet: listing every account's sessions \
-             works only on Linux and macOS"
+            "ls: --users is not available on freebsd yet: listing every account's sessions \
+             works only on Linux, macOS and Windows"
         )
     );
 }
