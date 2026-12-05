@@ -158,6 +158,11 @@ impl AdmitTable {
         self.entries.is_empty()
     }
 
+    /// Every entry, in no order.
+    pub fn entries(&self) -> impl Iterator<Item = &AdmitEntry> {
+        self.entries.values()
+    }
+
     /// The admitted uids, in order (the accounts named by a uid).
     #[must_use]
     pub fn uids(&self) -> Vec<u32> {

@@ -2,8 +2,9 @@
 //! daemon takes the caller's pid from the peer credentials and walks its
 //! parent chain, at most [`MAX_STEPS`] steps, to the named pane's shell.
 //! `verified` only when found. Linux reads `/proc/<pid>/stat`; macOS the
-//! process table (`crabitty_pty::process::facts`, not run on a Mac yet);
-//! elsewhere (Windows in Phase 5) a call is never verified.
+//! process table and Windows a process snapshot, both through
+//! `crabitty_pty::proclist::parent_of` (the walk `parent_chain` makes);
+//! on any other system a call is never verified.
 //!
 //! The same walk answers a process that asks which pane it runs in
 //! ([`nearest`]).
@@ -42,7 +43,8 @@ pub trait ProcTree {
     fn parent(&self, pid: u32) -> Option<u32>;
 }
 
-/// The live process tree (`/proc` on Linux, the process table on macOS;
+/// The live process tree (`/proc` on Linux; on macOS the process table and
+/// on Windows a process snapshot, through `crabitty_pty::proclist::parent_of`;
 /// nothing elsewhere).
 #[derive(Debug, Default, Clone, Copy)]
 pub struct ProcFs;
@@ -57,15 +59,15 @@ impl ProcTree for ProcFs {
         parse_stat_ppid(&buf)
     }
 
-    #[cfg(target_os = "macos")]
+    // `Some(0)` from `parent_of` is a process without a parent (or one
+    // whose parent ended and whose number was given again, on Windows):
+    // the walk ends there.
+    #[cfg(any(target_os = "macos", windows))]
     fn parent(&self, pid: u32) -> Option<u32> {
-        crabitty_pty::process::facts(pid)
-            .ok()
-            .flatten()
-            .map(|f| f.ppid)
+        crabitty_pty::proclist::parent_of(pid).filter(|p| *p != 0)
     }
 
-    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
     fn parent(&self, pid: u32) -> Option<u32> {
         let _ = pid;
         None
@@ -234,24 +236,39 @@ mod tests {
         assert_eq!(deep.1.get(), 2 * MAX_STEPS);
     }
 
-    /// Written to run unchanged on Linux and macOS.
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    /// Broken, this shows a hook call that runs in a pane never verified
+    /// on this system (its parent chain not read), or a process verified
+    /// against one it does not descend from. Written to run unchanged on
+    /// Linux, macOS and Windows, through a real child process.
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
     #[test]
     fn this_process_descends_from_its_parent() {
         let me = std::process::id();
-        let parent = ProcFs.parent(me).expect("our own stat");
+        let parent = ProcFs.parent(me).expect("our own parent");
         if parent > 1 {
             assert!(descends_from(&ProcFs, me, parent));
         }
         assert!(!descends_from(&ProcFs, me, u32::MAX));
         // A child of ours names us, and descends from us.
+        #[cfg(unix)]
         let mut child = std::process::Command::new("/bin/sh")
             .args(["-c", "exec sleep 30"])
             .stdin(std::process::Stdio::null())
             .spawn()
             .expect("a child");
+        #[cfg(windows)]
+        let mut child = {
+            let system = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into());
+            std::process::Command::new(format!(r"{system}\System32\cmd.exe"))
+                .args(["/d", "/c", "ping -n 30 127.0.0.1 >NUL"])
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .spawn()
+                .expect("a child")
+        };
         assert_eq!(ProcFs.parent(child.id()), Some(me));
         assert!(descends_from(&ProcFs, child.id(), me));
+        assert!(!descends_from(&ProcFs, me, child.id()));
         let _ = child.kill();
         let _ = child.wait();
         assert_eq!(ProcFs.parent(u32::MAX), None, "no such process");

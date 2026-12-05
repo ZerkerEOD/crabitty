@@ -272,6 +272,11 @@ pub enum ActorMsg {
     ControlSettings(crate::control::ControlSettings),
     /// The worker of the token table finished a job (session-control 6.2).
     TokenStore(crate::control::tokens::Done),
+    /// The `[sessiond.status_command]` table as the reloaded configuration
+    /// has it: the commands a status bar of a session may name.
+    StatusCommands(
+        std::collections::BTreeMap<String, crabitty_config::status_bar::StatusCommandDef>,
+    ),
     /// Tests only: the role of the client attached on a connection
     /// changes in place.
     #[cfg(test)]
@@ -280,6 +285,10 @@ pub enum ActorMsg {
     /// one that found output.
     #[cfg(test)]
     TestPasses(std::sync::mpsc::Sender<(u64, u64)>),
+    /// Tests only: how many sampler threads of the machine's figures are
+    /// alive, and how many samples were taken since the daemon started.
+    #[cfg(test)]
+    TestStats(std::sync::mpsc::Sender<(usize, u64)>),
     /// The sharing list as configured and resolved (at start, after an
     /// applied reload, and again every few minutes): the actor applies it
     /// in one turn, closing every connection of another account that the
@@ -638,6 +647,10 @@ pub enum AccessAction {
     /// and in the detail the account's name and the pane. At most one record
     /// a minute for each connection and pane.
     Peek,
+    /// A session, a tab or a pane was brought into another session of this
+    /// daemon (bring here): the session that took it, and in the detail
+    /// what moved and where from ("tab @12 from work"). No program ended.
+    Moved,
 }
 
 /// What an access-log record about a control attachment says beyond the

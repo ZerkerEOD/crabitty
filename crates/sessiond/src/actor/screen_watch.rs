@@ -638,6 +638,24 @@ impl Actor {
         }
     }
 
+    /// `pane` moved to the session `to` (bring here, a tab or a pane that
+    /// leaves as a session of its own): its watches follow it, so the old
+    /// session's end does not end them, and its next frame names `to`. A
+    /// connection that may not read `to` (a guest outside its scope) stops
+    /// following it with `Forbidden`, as a frame would find. The access-log
+    /// entry of the watch stays the one it was opened under.
+    pub(super) fn screen_watch_pane_moved(&mut self, pane: PaneId, to: SessionId) {
+        for (conn, watch) in self.watches_of(pane) {
+            if !self.watch_sees(conn, to) {
+                self.watch_end(conn, watch, pane, ScreenEnd::Forbidden);
+                continue;
+            }
+            if let Some(w) = self.watched(conn, watch, pane) {
+                w.session = to;
+            }
+        }
+    }
+
     /// The session `sid` ended: each of its watched panes ends with
     /// `SessionEnded`, before the panes are dropped.
     pub(super) fn screen_watch_session_ended(&mut self, sid: SessionId) {

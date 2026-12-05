@@ -64,19 +64,22 @@ const MAY_SEND: &[&str] = &[
     "ScreenUnwatch",
     // Added on 2026-12-03: one large paste, as `PaneInput`.
     "PanePaste",
+    // Added on 2026-12-05: which window shows its attachment (taken and
+    // never passed on), and the figures of the machine (sent without disks
+    // and commands).
+    "ClientPlace",
+    "StatsSubscribe",
+    "StatsUnsubscribe",
 ];
 
 /// What a guest may not send.
 const MAY_NOT_SEND: &[&str] = &[
-    // Added on 2026-12-05 until the daemon decides them (a guest is not
-    // granted their bits): bring here, who shows a session, the machine's
-    // figures, and their answers (a daemon sends those).
+    // Added on 2026-12-05: bring here (a guest is never offered the bit),
+    // raising another client's window, and the answers and pushes a daemon
+    // sends.
     "MoveIn",
     "BreakPane",
-    "ClientPlace",
     "RaiseView",
-    "StatsSubscribe",
-    "StatsUnsubscribe",
     "MovedIn",
     "SessionMerged",
     "SessionShown",
@@ -298,6 +301,11 @@ const IS_SENT: &[&str] = &[
     // Added on 2026-11-28: the answers to its overview requests.
     "SessionTree",
     "PanePeeked",
+    // Added on 2026-12-05: who shows the sessions of its scope (every view
+    // without its process, window or raise) and the machine's figures
+    // (without disks and commands).
+    "SessionShown",
+    "HostStats",
     "Snapshot",
     "Output",
     "PaneGone",
@@ -308,15 +316,12 @@ const IS_SENT: &[&str] = &[
 /// What a guest is never sent: the owner's clipboard, notifications,
 /// prompts and events, and every answer to a request it may not make.
 const IS_NEVER_SENT: &[&str] = &[
-    // Added on 2026-12-05 until the daemon decides them (a guest is not
-    // granted their bits): bring here, who shows a session, the machine's
-    // figures, and the requests of a client.
+    // Added on 2026-12-05: bring here and a raise, which a guest neither
+    // asks for nor is asked, and the requests of a client.
     "MovedIn",
     "SessionMerged",
-    "SessionShown",
     "RaiseDone",
     "RaiseAsked",
-    "HostStats",
     "MoveIn",
     "BreakPane",
     "ClientPlace",
@@ -646,6 +651,7 @@ fn the_two_directions_fit_together() {
         ("PanePaste", "PaneSent"),
         ("ScreenWatch", "ScreenFrame"),
         ("ScreenWatch", "ScreenGone"),
+        ("StatsSubscribe", "HostStats"),
     ] {
         assert!(MAY_SEND.contains(&request), "{request}");
         assert!(IS_SENT.contains(&answer), "{answer}");
@@ -662,6 +668,10 @@ fn the_two_directions_fit_together() {
         ("SessionBuilt", "NewSessionLayout"),
         ("SessionBuilt", "NewSessionLayout2"),
         ("SessionBuilt", "BreakTab"),
+        ("MovedIn", "MoveIn"),
+        ("MovedIn", "BreakPane"),
+        ("RaiseDone", "RaiseView"),
+        ("RaiseAsked", "RaiseView"),
     ] {
         assert!(IS_NEVER_SENT.contains(&request), "{request}");
         assert!(MAY_NOT_SEND.contains(&answer), "{answer}");

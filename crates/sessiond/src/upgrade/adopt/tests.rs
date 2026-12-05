@@ -118,6 +118,7 @@ impl Daemon {
             control: crate::control::ControlSettings::default(),
             owner: "alex".into(),
             root: false,
+            status_commands: std::collections::BTreeMap::new(),
             socket: socket.clone(),
             info: DaemonInfo {
                 epoch: crate::actor::random_epoch(),

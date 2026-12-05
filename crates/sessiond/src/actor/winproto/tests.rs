@@ -1081,3 +1081,313 @@ fn the_exit_status_of_the_last_pane_reaches_an_attached_client() {
     }
     let _ = td.stop();
 }
+
+// ------------------------------------------------- a tab leaves: faults
+
+/// Broken, this shows the last tab of a session with a parked pane broken
+/// out by closing it: every parked pane's program ended (the old way went
+/// through `CloseTab`), or the tab left with the parked panes stranded.
+#[test]
+fn the_last_tab_with_parked_panes_is_refused_and_ends_nothing() {
+    let td = scripted();
+    let c = td.connect();
+    let (sid, p1) = detached(&td, &c, "solo");
+    let (_, doc) = attach(&c, SessionTarget::Id(sid));
+    assert!(matches!(
+        intent(
+            &c,
+            1,
+            Intent::Split {
+                pane: p1,
+                axis: Axis::Vertical,
+                launch: Launch::default()
+            }
+        ),
+        IntentOutcome::Applied { .. }
+    ));
+    let p2 = *td.scripts().started().last().unwrap();
+    assert!(matches!(
+        intent(
+            &c,
+            2,
+            Intent::Park {
+                pane: p2,
+                reason: crabitty_session_proto::intent::ParkReason::User
+            }
+        ),
+        IntentOutcome::Applied { .. }
+    ));
+    assert_eq!(
+        break_tab(&c, doc.tabs[0].id, Some("out")),
+        Err(ErrorCode::Invalid)
+    );
+    assert!(!td.scripts().terminated(p1));
+    assert!(!td.scripts().terminated(p2));
+    // The session is as it was.
+    c.send(ControlMsg::ListSessions { dormant: false });
+    let ControlMsg::SessionList { sessions } = c.expect("SessionList", |m| {
+        matches!(m, ControlMsg::SessionList { .. })
+    }) else {
+        unreachable!()
+    };
+    assert_eq!(sessions.len(), 1);
+    assert_eq!(sessions[0].panes, 2);
+    let _ = td.stop();
+}
+
+/// Broken, this shows a screen watch of a pane whose tab left ended when
+/// the old session ended (the watch kept the old session), or a frame
+/// after the move naming the old session.
+#[test]
+fn a_screen_watch_of_a_tab_that_left_survives_the_old_session_s_end() {
+    use crabitty_session_proto::automation::{ScreenEnd, WatchTarget};
+    let td = scripted();
+    let c = td.connect();
+    let (old, p) = detached(&td, &c, "solo");
+    let watcher = td.connect();
+    watcher.send(ControlMsg::ScreenWatch {
+        watch: 1,
+        panes: vec![WatchTarget {
+            session: old,
+            pane: p,
+        }],
+        styled: false,
+        history: 0,
+        interval_ms: 50,
+    });
+    watcher.expect(
+        "the first frame",
+        |m| matches!(m, ControlMsg::ScreenFrame { pane, .. } if *pane == p),
+    );
+    let (_, doc) = attach(&c, SessionTarget::Id(old));
+    let (new, _, _, moved) = break_tab(&c, doc.tabs[0].id, Some("out")).unwrap();
+    assert_eq!(moved, vec![p]);
+    td.scripts().output(p, b"after the break\r\n");
+    let mut framed = false;
+    for e in watcher.drain(Duration::from_millis(500)) {
+        if let TestEvent::Msg(Message::Control(m)) = e {
+            match m {
+                ControlMsg::ScreenGone { reason, .. } => {
+                    assert!(
+                        !matches!(reason, ScreenEnd::SessionEnded | ScreenEnd::Closed),
+                        "{reason:?}"
+                    );
+                }
+                ControlMsg::ScreenFrame { session, .. } => {
+                    assert_eq!(session, new);
+                    framed = true;
+                }
+                _ => {}
+            }
+        }
+    }
+    assert!(framed);
+    let _ = td.stop();
+}
+
+// ------------------------------------------------------ a pane leaves
+
+/// Sends `BreakPane`: the answer.
+fn break_pane(
+    c: &TestConn,
+    call: u32,
+    pane: PaneId,
+    name: Option<&str>,
+) -> crabitty_session_proto::move_in::MoveOutcome {
+    c.send(ControlMsg::BreakPane {
+        call,
+        pane,
+        name: name.map(str::to_owned),
+        free_name: false,
+    });
+    match c.expect(
+        "MovedIn",
+        |m| matches!(m, ControlMsg::MovedIn { call: x, .. } if *x == call),
+    ) {
+        ControlMsg::MovedIn { outcome, .. } => outcome,
+        _ => unreachable!(),
+    }
+}
+
+/// Broken, this shows a pane that leaves its session from a window ended
+/// or restarted, with another id, not in a session of its own with one
+/// tab, still in the old session, or answered other than with `MovedIn`.
+#[test]
+fn a_pane_leaves_its_window_s_session_as_a_session_of_its_own() {
+    use crabitty_session_proto::move_in::MoveOutcome;
+    let td = scripted();
+    let c = td.connect();
+    let (old, p1) = detached(&td, &c, "work");
+    attach(&c, SessionTarget::Id(old));
+    assert!(matches!(
+        intent(
+            &c,
+            1,
+            Intent::Split {
+                pane: p1,
+                axis: Axis::Vertical,
+                launch: Launch::default()
+            }
+        ),
+        IntentOutcome::Applied { .. }
+    ));
+    let p2 = *td.scripts().started().last().unwrap();
+    let instance = td.handle().panes().get(p2).unwrap().instance();
+    let o = break_pane(&c, 5, p2, Some("alone"));
+    let MoveOutcome::Done {
+        session,
+        name,
+        tabs,
+        panes,
+        source_ended,
+    } = o
+    else {
+        panic!("{o:?}")
+    };
+    assert_ne!(session, old);
+    assert_eq!(name, "alone");
+    assert_eq!(tabs.len(), 1);
+    assert_eq!(panes, vec![p2]);
+    assert!(!source_ended);
+    assert!(!td.scripts().terminated(p2));
+    assert_eq!(td.handle().panes().get(p2).unwrap().instance(), instance);
+    let viewer = td.connect();
+    let (_, doc) = attach(&viewer, SessionTarget::Id(session));
+    assert_eq!(doc.tabs.len(), 1);
+    assert_eq!(doc.tabs[0].id, tabs[0]);
+    assert_eq!(doc.tabs[0].root.panes(), vec![p2]);
+    // The old session keeps the other pane; the window's keys no longer
+    // reach the one that left.
+    assert!(!c.type_in(p2, b"x"));
+    assert!(c.type_in(p1, b"x"));
+    // A name that is taken is refused without the free-name flag, in the
+    // answer; nothing moved.
+    let o = break_pane(&c, 6, p1, Some("alone"));
+    assert!(
+        matches!(
+            o,
+            MoveOutcome::Refused {
+                code: ErrorCode::Exists,
+                ..
+            }
+        ),
+        "{o:?}"
+    );
+    // A pane of another session, from this window: not found.
+    let o = break_pane(&c, 7, p2, None);
+    assert!(
+        matches!(
+            o,
+            MoveOutcome::Refused {
+                code: ErrorCode::NotFound,
+                ..
+            }
+        ),
+        "{o:?}"
+    );
+    let _ = td.stop();
+}
+
+/// Broken, this shows the command line's form (a management connection
+/// attached to nothing) refused, a non-admin or read-only one allowed, a
+/// guest or a read-only attachment allowed, or a question asked (the
+/// command line cannot answer one).
+#[test]
+fn a_pane_leaves_from_the_command_line_and_only_for_who_may() {
+    use crabitty_session_proto::move_in::MoveOutcome;
+    let td = scripted();
+    let owner = td.connect();
+    let (old, p1) = detached(&td, &owner, "work");
+    let w = td.connect();
+    attach(&w, SessionTarget::Id(old));
+    assert!(matches!(
+        intent(&w, 1, Intent::NewTab(Launch::default())),
+        IntentOutcome::Applied { .. }
+    ));
+    let p2 = *td.scripts().started().last().unwrap();
+    // A peer that may write but is no admin, a read-only peer.
+    let n = td.connect_peer(ClientKind::Test, features::OFFERED, Role::ReadWrite, false);
+    assert!(matches!(
+        break_pane(&n, 1, p2, None),
+        MoveOutcome::Refused {
+            code: ErrorCode::Forbidden,
+            ..
+        }
+    ));
+    let r = td.connect_as(ClientKind::Test, features::OFFERED, Role::ReadOnly);
+    assert!(matches!(
+        break_pane(&r, 2, p2, None),
+        MoveOutcome::Refused {
+            code: ErrorCode::Forbidden,
+            ..
+        }
+    ));
+    // A read-only attachment of the session.
+    let ro = td.connect();
+    ro.send(ControlMsg::Attach {
+        target: SessionTarget::Id(old),
+        params: crabitty_session_proto::msg::AttachParams {
+            role: Role::ReadOnly,
+            ..attach_params(80, 24)
+        },
+    });
+    ro.expect("Attached", |m| matches!(m, ControlMsg::Attached { .. }));
+    assert!(matches!(
+        break_pane(&ro, 3, p2, None),
+        MoveOutcome::Refused {
+            code: ErrorCode::Forbidden,
+            ..
+        }
+    ));
+    // A guest: its kind list refuses the kind.
+    let g = td.connect_guest(ClientKind::Gui, Role::ReadWrite, &["work"]);
+    attach(&g, SessionTarget::Name("work".into()));
+    g.send(ControlMsg::BreakPane {
+        call: 4,
+        pane: p2,
+        name: None,
+        free_name: false,
+    });
+    assert!(matches!(
+        g.expect("the refusal", |m| matches!(
+            m,
+            ControlMsg::Error { .. } | ControlMsg::MovedIn { .. }
+        )),
+        ControlMsg::Error {
+            code: ErrorCode::Forbidden,
+            ..
+        }
+    ));
+    // A pane that does not exist.
+    assert!(matches!(
+        break_pane(&owner, 5, PaneId(u64::MAX - 9), None),
+        MoveOutcome::Refused {
+            code: ErrorCode::NotFound,
+            ..
+        }
+    ));
+    assert!(!td.scripts().terminated(p2));
+    // The owner's management connection, attached to nothing: the pane's
+    // own session, done at once.
+    let o = break_pane(&owner, 6, p2, Some("cli"));
+    assert!(
+        matches!(&o, MoveOutcome::Done { name, panes, source_ended: false, .. }
+            if name == "cli" && *panes == vec![p2]),
+        "{o:?}"
+    );
+    // The last pane of a session leaves: the old session goes, the pane
+    // runs on.
+    let o = break_pane(&owner, 7, p1, Some("last"));
+    assert!(
+        matches!(
+            o,
+            MoveOutcome::Done {
+                source_ended: true,
+                ..
+            }
+        ),
+        "{o:?}"
+    );
+    assert!(!td.scripts().terminated(p1));
+    let _ = td.stop();
+}

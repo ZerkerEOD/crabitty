@@ -546,6 +546,17 @@ impl Actor {
             .is_some_and(|id| self.guest_entry_writes(&id, sid))
     }
 
+    /// Whether an entry of the list in force gives another account the
+    /// session `sid` (a move into it makes what moves visible to them).
+    /// Root's own entry, which reaches every session, does not count: the
+    /// owner did not share with it.
+    pub(super) fn share_covers_any(&self, sid: SessionId) -> bool {
+        self.share
+            .table
+            .entries()
+            .any(|e| self.entry_covers(e, sid))
+    }
+
     fn entry_covers(&self, e: &AdmitEntry, sid: SessionId) -> bool {
         self.sessions
             .get(&sid)

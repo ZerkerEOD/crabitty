@@ -1,7 +1,8 @@
 //! A window that is a session from its first frame (feature `CLIENT_ENV`):
 //! the window's environment for the panes it asks for (`ClientEnv`), a
 //! session made from a whole layout (`NewSessionLayout`), a tab that leaves
-//! its session and becomes a session of its own (`BreakTab`), a free name
+//! its session and becomes a session of its own (`BreakTab`), and a pane
+//! that does the same (`BreakPane`, feature `MOVE_IN`), a free name
 //! picked here rather than by a client that retries, and the exit status
 //! of a session's last pane for its attached clients.
 //!
@@ -20,11 +21,12 @@ use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
 
 use crabitty_core::layout::{PaneId as CorePane, TabId as CoreTab, WindowId};
-use crabitty_core::session_layout::{Effect, SessionLayout, WireIds};
+use crabitty_core::session_layout::{Effect, IntentError, MoveCtx, SessionLayout, WireIds};
 use crabitty_session_proto::Limits;
-use crabitty_session_proto::ids::{SessionId, TabId};
-use crabitty_session_proto::intent::{Intent, Launch};
+use crabitty_session_proto::ids::{PaneId, SessionId, TabId};
+use crabitty_session_proto::intent::Launch;
 use crabitty_session_proto::layout::LayoutDoc;
+use crabitty_session_proto::move_in::MoveOutcome;
 use crabitty_session_proto::msg::{ControlMsg, ErrorAbout, ErrorCode};
 use crabitty_session_proto::text::NAME_MAX;
 use crabitty_session_proto::window_session::{
@@ -376,7 +378,11 @@ impl Actor {
 
     /// `BreakTab`: the tab leaves the session `conn` is attached to and
     /// becomes a session of its own; its panes keep running with their ids,
-    /// instances and scrollback.
+    /// instances and scrollback. The tab is taken out of the old layout as
+    /// a move takes it (`SessionLayout::take_tab`), which ends no pane: the
+    /// last tab of a session with parked panes is refused (they would be
+    /// left without a tab), and the last tab of a session without leaves it
+    /// empty, so that it ends with nothing to end.
     pub(super) fn break_tab(
         &mut self,
         conn: ConnId,
@@ -416,24 +422,28 @@ impl Actor {
         let Some(s) = self.sessions.get(&old) else {
             return;
         };
-        let ct = CoreTab(tab.0);
-        let Some(t) = s.layout.tab(ct) else {
-            refuse(self, ErrorCode::NotFound, "no such tab in this session");
-            return;
+        // What stays in the old session, worked on a copy: the tab comes
+        // out as a move takes it, never by closing it.
+        let mut remaining = s.layout.clone();
+        let geometry = MoveCtx {
+            now_ms: now_ms(),
+            cols: s.size.cols,
+            rows: s.size.rows,
         };
-        let tree = t.tree().clone();
-        let tab_name = t.name().map(str::to_owned);
-        let moved: Vec<CorePane> = tree.panes();
-        let records: Vec<_> = moved
-            .iter()
-            .map(|p| {
-                (
-                    *p,
-                    s.layout.pane_record(*p).cloned(),
-                    s.layout.jobs(*p).cloned(),
-                )
-            })
-            .collect();
+        let out = remaining.take_tab(CoreTab(tab.0), geometry);
+        let (tab_out, old_fx) = match out {
+            Err(IntentError::Refused(why) | IntentError::NeedsConfirm(why)) => {
+                // The last tab while panes are parked: it may not leave.
+                refuse(self, ErrorCode::Invalid, &why);
+                return;
+            }
+            Err(IntentError::Stale) => {
+                refuse(self, ErrorCode::NotFound, "no such tab in this session");
+                return;
+            }
+            Ok(found) => found,
+        };
+        let moved = tab_out.panes();
         let (policy, size) = (s.policy, s.size);
         // The tab's panes keep what their session said they do at their
         // end.
@@ -453,46 +463,231 @@ impl Actor {
             refuse(self, ErrorCode::Limit, &e.to_string());
             return;
         }
-        // The old session loses the tab as closing it would take it, with
-        // no pane of it ended.
-        let fx = match self.apply_layout(
+        // The new session: the tab as it was, its panes' records and jobs,
+        // under this daemon's rules.
+        let rules = self.cfg.limits.layout_rules(self.cfg.rules);
+        let mut own = SessionLayout::from_moved_tab(tab_out);
+        own.set_rules(rules);
+        let sid = self.split_off(
             old,
-            &Intent::CloseTab {
-                tab,
-                confirmed: true,
+            remaining,
+            name.clone(),
+            own,
+            policy,
+            size,
+            on_exit,
+            &moved,
+        );
+        // The answer first: the old session may end below, and with it this
+        // connection's attachment.
+        let panes = moved.iter().map(|p| wire_pane(*p)).collect();
+        self.send(
+            conn,
+            ControlMsg::SessionBuilt {
+                session: sid,
+                name,
+                tabs: vec![tab],
+                panes,
             },
-        ) {
-            Ok(fx) => fx,
-            Err(_) => {
-                refuse(self, ErrorCode::NotFound, "no such tab in this session");
-                return;
+        );
+        self.access(Some(conn), AccessAction::New, Some(sid), Some("tab".into()));
+        self.split_off_done(old, sid, old_fx, &moved);
+    }
+
+    // ------------------------------------------------------ a pane leaves
+
+    /// `BreakPane`: the pane leaves its session and becomes a session of
+    /// its own, with one tab; it keeps running with its id, instance and
+    /// scrollback. On an attached connection the pane must be of the
+    /// session it is attached to, which it may write to (as `BreakTab`);
+    /// on a connection attached to nothing (the command line's management
+    /// connection) the session is the pane's own and the connection must
+    /// be one that may manage. Every answer is `MovedIn`; a break never
+    /// asks a question.
+    pub(super) fn break_pane(
+        &mut self,
+        conn: ConnId,
+        call: u32,
+        pane: PaneId,
+        name: Option<String>,
+        free_name: bool,
+    ) {
+        match self.break_pane_inner(conn, pane, name, free_name) {
+            Ok((sid, name, tab, source_ended, old, src_fx, moved)) => {
+                self.send(
+                    conn,
+                    ControlMsg::MovedIn {
+                        call,
+                        outcome: MoveOutcome::Done {
+                            session: sid,
+                            name,
+                            tabs: vec![tab],
+                            panes: vec![pane],
+                            source_ended,
+                        },
+                    },
+                );
+                self.access(
+                    Some(conn),
+                    AccessAction::New,
+                    Some(sid),
+                    Some("pane".into()),
+                );
+                self.split_off_done(old, sid, src_fx, &moved);
             }
-        };
-        let fx: Vec<Effect> = fx
-            .into_iter()
-            .filter(|e| !matches!(e, Effect::End { pane } if moved.contains(pane)))
-            .collect();
-        // The new session: the tab as it was, its panes' records and jobs.
-        let mut layout = SessionLayout::from_tab(ct, tab_name, tree);
-        layout.set_rules(self.cfg.limits.layout_rules(self.cfg.rules));
-        for (p, rec, jobs) in records {
-            if let Some(r) = rec {
-                layout.set_profile(p, r.profile);
-                let _ = layout.set_monitor(p, r.monitor_activity, r.monitor_silence_s);
-            }
-            if let Some(j) = jobs {
-                layout.set_jobs(p, j);
+            Err(outcome) => {
+                self.send(conn, ControlMsg::MovedIn { call, outcome });
             }
         }
+    }
+
+    #[allow(clippy::type_complexity)]
+    fn break_pane_inner(
+        &mut self,
+        conn: ConnId,
+        pane: PaneId,
+        name: Option<String>,
+        free_name: bool,
+    ) -> Result<
+        (
+            SessionId,
+            String,
+            TabId,
+            bool,
+            SessionId,
+            Vec<Effect>,
+            Vec<CorePane>,
+        ),
+        MoveOutcome,
+    > {
+        use super::movein::{
+            GUEST, NO_PANE, NOT_ADMIN, READ_ONLY, layout_refusal, refused, sentence,
+        };
+        if self.is_guest(conn) {
+            return Err(refused(ErrorCode::Forbidden, GUEST));
+        }
+        if self.on_control_side(conn) {
+            return Err(refused(ErrorCode::Forbidden, crate::conn::CONTROL_REFUSED));
+        }
+        let cp = CorePane(pane.0);
+        let old = match self
+            .attached_client(conn)
+            .and_then(|c| self.clients.get(&c))
+        {
+            // A window or the terminal client: its own session, written to.
+            Some(slot) => {
+                if slot.guest {
+                    return Err(refused(ErrorCode::Forbidden, GUEST));
+                }
+                if !slot.read_write() || !self.may_write(conn) {
+                    return Err(refused(ErrorCode::Forbidden, READ_ONLY));
+                }
+                let sid = slot.session;
+                if !self
+                    .sessions
+                    .get(&sid)
+                    .is_some_and(|s| s.layout.contains_pane(cp))
+                {
+                    return Err(refused(
+                        ErrorCode::NotFound,
+                        "There is no such pane in this session.",
+                    ));
+                }
+                sid
+            }
+            // A management connection: the pane's own session, managed.
+            None => {
+                if !self.may_write(conn) {
+                    return Err(refused(ErrorCode::Forbidden, READ_ONLY));
+                }
+                if !self.may_manage(conn) {
+                    return Err(refused(ErrorCode::Forbidden, NOT_ADMIN));
+                }
+                self.panes
+                    .get(&pane)
+                    .and_then(|st| st.session)
+                    .filter(|sid| {
+                        self.sessions
+                            .get(sid)
+                            .is_some_and(|s| s.layout.contains_pane(cp))
+                    })
+                    .ok_or_else(|| refused(ErrorCode::NotFound, NO_PANE))?
+            }
+        };
+        if self.tmux.contains_key(&old) {
+            return Err(refused(
+                ErrorCode::Unsupported,
+                "A pane of a tmux session cannot become a session of its own.",
+            ));
+        }
+        let Some(s) = self.sessions.get(&old) else {
+            return Err(refused(ErrorCode::NotFound, NO_PANE));
+        };
+        let mut src = s.layout.clone();
+        let cx = MoveCtx {
+            cols: s.size.cols,
+            rows: s.size.rows,
+            now_ms: now_ms(),
+        };
+        let (policy, size, on_exit) = (s.policy, s.size, s.on_exit);
+        let (taken, src_fx) = src.take_pane(cp, cx).map_err(layout_refusal)?;
+        let name = self
+            .choose_name(name, free_name)
+            .map_err(|(code, m)| refused(code, &sentence(&m)))?;
+        if let Err(e) = self
+            .cfg
+            .limits
+            .check_new_session(self.session_count(), self.pane_count())
+        {
+            return Err(refused(ErrorCode::Limit, &sentence(&e.to_string())));
+        }
+        let tab = CoreTab::next();
+        let mut layout = SessionLayout::from_moved_pane(taken, tab);
+        layout.set_rules(self.cfg.limits.layout_rules(self.cfg.rules));
+        let source_ended = src.is_empty();
+        let moved = vec![cp];
+        let sid = self.split_off(
+            old,
+            src,
+            name.clone(),
+            layout,
+            policy,
+            size,
+            on_exit,
+            &moved,
+        );
+        Ok((sid, name, TabId(tab.0), source_ended, old, src_fx, moved))
+    }
+
+    /// The common part of a tab or a pane that leaves `old` as a session
+    /// of its own: `old` takes its layout `src` without them, the new
+    /// session is made from `layout` with `old`'s size, size policy, end
+    /// rule and environment, and every moved pane is moved
+    /// ([`Actor::pane_moved`]). Returns the new session's id. Nobody is
+    /// attached to it until somebody attaches.
+    #[allow(clippy::too_many_arguments)]
+    fn split_off(
+        &mut self,
+        old: SessionId,
+        src: SessionLayout,
+        name: String,
+        layout: SessionLayout,
+        policy: crabitty_session_proto::intent::SizePolicy,
+        size: crabitty_core::session_layout::SessionSize,
+        on_exit: Option<crabitty_session_proto::automation::PaneOnExit>,
+        moved: &[CorePane],
+    ) -> SessionId {
+        if let Some(s) = self.sessions.get_mut(&old) {
+            s.layout = src;
+        }
         let sid = self.fresh_session_id();
-        let resize = layout.resize_all(size.cols, size.rows);
         let now = now_ms();
         self.recent += 1;
         self.sessions.insert(
             sid,
             sessions::Session {
                 id: sid,
-                name: name.clone(),
+                name,
                 created_ms: now,
                 last_attached_ms: None,
                 active_ms: Some(now),
@@ -509,45 +704,34 @@ impl Actor {
         if let Some(f) = &self.ports.files {
             f.set_on_exit(sid, on_exit);
         }
-        for p in &moved {
-            let w = wire_pane(*p);
-            if let Some(st) = self.panes.get_mut(&w) {
-                st.session = Some(sid);
-            }
-            // What the old session saved for the pane is not its any more;
-            // a control call waiting on it in the old session ends.
-            if self.stop.is_none()
-                && let Some(per) = &self.ports.persist
-            {
-                per.pane_closed(old, w);
-            }
-            self.calls_pane_ended(w, true);
-            if let Some(f) = self.focus.get_mut(&old) {
-                f.forget(w);
-            }
+        for p in moved {
+            self.pane_moved(old, sid, wire_pane(*p));
         }
         if let Some(e) = self.win.sessions.get(&old).cloned() {
             self.win.sessions.insert(sid, e);
         }
-        // The answer first: the old session may end below, and with it this
-        // connection's attachment.
-        let panes = moved.iter().map(|p| wire_pane(*p)).collect();
-        self.send(
-            conn,
-            ControlMsg::SessionBuilt {
-                session: sid,
-                name,
-                tabs: vec![tab],
-                panes,
-            },
-        );
-        self.access(Some(conn), AccessAction::New, Some(sid), Some("tab".into()));
-        // The old session's clients see the tab go (and the session end
-        // when it was its last).
-        let new = self.carry_out(old, fx);
+        sid
+    }
+
+    /// After [`Actor::split_off`] and the answer: the old session's clients
+    /// see what left (and the session end when it was its last, with no
+    /// pane to end), the new session's panes get their sizes, and the bus,
+    /// persistence and the plugins' view learn the new session.
+    fn split_off_done(
+        &mut self,
+        old: SessionId,
+        sid: SessionId,
+        src_fx: Vec<Effect>,
+        moved: &[CorePane],
+    ) {
+        let new = self.carry_out(old, src_fx);
         self.after_change(old, &new);
+        let resize = self
+            .sessions
+            .get(&sid)
+            .map_or_else(Vec::new, |s| s.layout.resize_all(s.size.cols, s.size.rows));
         self.carry_out(sid, resize);
-        for p in &moved {
+        for p in moved {
             self.bus_pane(wire_pane(*p));
         }
         self.persist_layout(sid);
