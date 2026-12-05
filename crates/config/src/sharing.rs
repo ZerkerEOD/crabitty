@@ -411,7 +411,6 @@ fn sid_canonical(text: &str) -> Option<String> {
 pub fn platform_refusal(os: &str) -> Option<String> {
     let name = match os {
         "linux" | "macos" | "windows" => return None,
-        "windows" => "Windows",
         "ios" => "iOS",
         "android" => "Android",
         "freebsd" => "FreeBSD",
