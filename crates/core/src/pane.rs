@@ -1262,8 +1262,9 @@ impl std::ops::DerefMut for TerminalGuard<'_> {
 
 impl Pane {
     /// Tests: how many expected echoes the pane's ledger matched and how
-    /// many it gave up on (`crate::echo::EchoLedger::counters`).
-    #[cfg(test)]
+    /// many it gave up on (`crate::echo::EchoLedger::counters`). Only the
+    /// real-terminal tests ask, and those run on Unix.
+    #[cfg(all(test, unix))]
     pub(crate) fn echo_counters(&self) -> (u64, u64) {
         lock(&self.shared.echo).ledger.counters()
     }
