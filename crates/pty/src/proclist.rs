@@ -808,15 +808,21 @@ mod imp {
             // The command line is read only where a rule needs it.
             let needs_args =
                 super::runner(&name, true).is_some() || name.eq_ignore_ascii_case("cmd.exe");
-            let args = if needs_args {
-                winproc::command_line(pid)
+            // The account is asked before another process's command line
+            // is read: a process of another account is left out unread.
+            let (args, account) = if needs_args {
+                if !winlist::same_account(pid) {
+                    continue;
+                }
+                let args = winproc::command_line(pid)
                     .map(|mut a| {
                         a.truncate(super::ARGS_KEPT);
                         a
                     })
-                    .unwrap_or_default()
+                    .unwrap_or_default();
+                (args, Some(true))
             } else {
-                Vec::new()
+                (Vec::new(), None)
             };
             out.push(Seen {
                 pid,
@@ -827,7 +833,7 @@ mod imp {
                     comm: None,
                     args,
                 },
-                account: None,
+                account,
             });
         }
         Ok(out)
