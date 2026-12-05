@@ -19,6 +19,10 @@
 //!   [`PluginBridge::set_enabled`](crate::plugins::PluginBridge::set_enabled)
 //!   calls, and anything else a
 //!   [`configure`](crate::plugins::PluginBridge::configure).
+//! - **Typed echo.** `plugins.hide_typed_echo` sets the process-wide
+//!   switch of [`crate::echo`] when the host first starts and at every
+//!   reload, before anything else (the switch protects every plugin, so
+//!   it applies whether plugins run or not).
 //! - **Requests.** The host queues requests for the UI thread and wakes
 //!   every window. The first window to wake drains them and files each
 //!   under the window it is for: the window it names, else the window of
@@ -197,6 +201,9 @@ impl ProcessState {
             if st.tried {
                 return None;
             }
+            // Once, with the configuration the host starts with; every
+            // later change comes through `plugins_reconfigure`.
+            crate::echo::set_hidden(cfg.plugins.hide_typed_echo);
             st.tried = true;
             st.commands = Some(commands);
             st.seen = Some(cfg.clone());
@@ -241,6 +248,8 @@ impl ProcessState {
     /// the host failed.
     pub(crate) fn plugins_reconfigure(&self, config: &crabitty_config::Config) -> Option<String> {
         let cfg = PluginsConfig::of(config);
+        // At once, whether or not plugins run or anything else changed.
+        crate::echo::set_hidden(cfg.plugins.hide_typed_echo);
         let prev = {
             let mut st = lock(&self.plugin_rt().state);
             if !st.tried || st.seen.as_ref() == Some(&cfg) {

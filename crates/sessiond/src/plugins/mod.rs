@@ -279,6 +279,9 @@ impl DaemonPlugins {
         options: DaemonPluginsOptions,
         tree: Box<dyn verify::ProcTree + Send + Sync>,
     ) -> Self {
+        // The process-wide switch of the core: the daemon's panes leave
+        // the echo out before any plugin sees their output.
+        crabitty_core::echo::set_hidden(options.config.plugins.hide_typed_echo);
         Self {
             config: Mutex::new(options.config.clone()),
             options,
@@ -726,7 +729,10 @@ impl DaemonPlugins {
     /// = false` stops it (its channels close for their clients); a host
     /// that does not run starts with `after` at the next need. Never blocks
     /// on the host except to stop it, which happens outside its lock.
+    /// `plugins.hide_typed_echo` applies at once, whether or not the host
+    /// runs.
     pub fn reconfigure(&self, after: PluginsConfig) {
+        crabitty_core::echo::set_hidden(after.plugins.hide_typed_echo);
         let stopped = {
             let mut b = lock(&self.bridge);
             let before = std::mem::replace(&mut *lock(&self.config), after.clone());
