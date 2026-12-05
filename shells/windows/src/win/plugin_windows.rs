@@ -6,8 +6,8 @@
 //! window's borrow): the window queues it for the process, which does the
 //! work from its own turn of the message loop. A window is opened as the
 //! other shells open one for a plugin; the user's layouts go to what this
-//! shell already has (`layouts`). Windows of an earlier run cannot be
-//! brought back here yet, and the answer says so.
+//! shell already has (`layouts`), and the windows of an earlier run come
+//! back as the person's "Restore Windows" brings them (`restore`).
 //!
 //! What Windows allows and what an answer names are decided in
 //! [`crate::plugin_place`]: size, monitor, position and state, before and
@@ -36,7 +36,7 @@ use crabitty_ipc::{ApplyLayout, LayoutReport};
 
 use super::app::App;
 use super::sys::{self, place as sp};
-use super::{layouts, place};
+use super::{layouts, place, restore};
 use crate::plugin_place::{self as rule, Frame, Seen};
 
 type Answer = Result<WindowAnswer, WindowError>;
@@ -123,14 +123,13 @@ pub(crate) fn serve(app: &mut App, plugin: String, token: u64, call: WindowCall)
                 Ok(WindowAnswer::Support(rule::support())),
             );
         }
-        // No window of this process is recorded here (the core keeps no
-        // record of windows on Windows yet), so none can come back.
         WindowCall::RestorePending => {
-            reply(app, &plugin, token, Ok(WindowAnswer::Count(0)));
+            let count = restore::pending(app);
+            reply(app, &plugin, token, Ok(WindowAnswer::Count(count)));
         }
         WindowCall::Restore => {
-            let why = WindowError::Unsupported(rule::NO_RESTORE.to_owned());
-            reply(app, &plugin, token, Err(why));
+            let count = restore::requested_by_plugin(app);
+            reply(app, &plugin, token, Ok(WindowAnswer::Count(count)));
         }
         WindowCall::ApplyLayout { path, file_hash } => {
             let apply = ApplyLayout {

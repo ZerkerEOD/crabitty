@@ -24,13 +24,19 @@
 //! its first frame is presented).
 //!
 //! Work that waits (a plugin's window call looked at again, the next
-//! window of a layout, the answer of a hand-over) is kept in a list of
-//! closures run from a timer of this window ([`App::after`]); worker
-//! threads (lists of sessions) hand their results back through a
-//! [`Mailbox`], which posts `WM_APP_MAIL`.
+//! window of a layout or of a restore, the answer of a hand-over) is kept
+//! in a list of closures run from a timer of this window ([`App::after`]);
+//! worker threads (lists of sessions, the look for a project's layout
+//! file) hand their results back through a [`Mailbox`], which posts
+//! `WM_APP_MAIL`.
+//!
+//! The windows of an earlier run (`restore`) and a project's layout file
+//! (`project`) are offered in bars over a terminal window (`offer`), which
+//! the process keeps.
 
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
+use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -50,7 +56,9 @@ use windows::Win32::UI::WindowsAndMessaging::{WM_APP, WM_TIMER};
 
 use super::sys::{self, Window, WindowClass, WindowProc};
 use super::window::{self, Gpu, Shell, WM_APP_WAKE, WinWaker};
-use super::{about, layouts, place, plugin_panel, plugin_windows, settings};
+use super::{
+    about, layouts, offer, place, plugin_panel, plugin_windows, project, restore, settings,
+};
 use crate::{appearance, geometry, toast};
 
 /// A queued [`AppEvent`].
@@ -125,6 +133,16 @@ pub(crate) enum AppEvent {
     /// A window moved or changed size; `true` once the move is over (not
     /// in the middle of a drag).
     Moved(WindowId, bool),
+    /// A button of an offer bar was clicked: (bar, button).
+    OfferButton(u64, usize),
+    /// A window woke with the folders its shells reported since the last
+    /// time, and `true` when a session window got its first layout.
+    Woke(WindowId, Vec<PathBuf>, bool),
+    /// The question before an untrusted project layout file opens was
+    /// answered: (its token, "Trust and Open").
+    TrustAnswered(u64, bool),
+    /// `Host::restore_windows`.
+    RestoreWindows,
 }
 
 /// The windows' handle on the process.
@@ -187,6 +205,12 @@ pub(crate) struct App {
     promotes: reach::Pending<Replier>,
     /// The look at `promotes` is scheduled.
     promote_look: bool,
+    /// Offer bars on screen (`offer`).
+    offers: Vec<offer::Bar>,
+    /// Their window class, registered at the first bar.
+    bar_class: Option<WindowClass<offer::BarWin>>,
+    /// The id of the last bar.
+    bar_id: u64,
 }
 
 impl App {
@@ -229,6 +253,9 @@ impl App {
             next_size: None,
             promotes: reach::Pending::default(),
             promote_look: false,
+            offers: Vec::new(),
+            bar_class: None,
+            bar_id: 0,
         }
     }
 
@@ -285,6 +312,48 @@ impl App {
     /// The core's process state and windows.
     pub(crate) fn instance(&self) -> &Instance {
         &self.instance
+    }
+
+    /// The same, to change a setting (`Instance::apply_setting`).
+    pub(crate) fn instance_mut(&mut self) -> &mut Instance {
+        &mut self.instance
+    }
+
+    /// The windows' handle on this process (an offer bar's clicks).
+    pub(crate) fn link(&self) -> Rc<AppLink> {
+        Rc::clone(&self.link)
+    }
+
+    /// The most recently focused window that is open, else the newest.
+    pub(crate) fn recent_id(&self) -> Option<WindowId> {
+        self.instance
+            .most_recent()
+            .filter(|id| self.windows.iter().any(|(w, _)| w == id))
+            .or_else(|| self.windows.last().map(|(id, _)| *id))
+    }
+
+    /// A new offer bar's id.
+    pub(crate) fn next_bar_id(&mut self) -> u64 {
+        self.bar_id += 1;
+        self.bar_id
+    }
+
+    /// The offer bar's window class, registered at its first use.
+    pub(crate) fn bar_class(&mut self) -> Option<&WindowClass<offer::BarWin>> {
+        if self.bar_class.is_none() {
+            self.bar_class = offer::register().ok();
+        }
+        self.bar_class.as_ref()
+    }
+
+    /// The offer bars on screen.
+    pub(crate) fn offers(&self) -> &[offer::Bar] {
+        &self.offers
+    }
+
+    /// The same, to add or take away a bar.
+    pub(crate) fn offers_mut(&mut self) -> &mut Vec<offer::Bar> {
+        &mut self.offers
     }
 
     /// The configuration in force.
@@ -401,9 +470,11 @@ impl App {
                 }
                 self.first_frame(id);
                 // What plugins see of the window names its monitor from
-                // the start.
+                // the start, and the record of the window its place.
                 place::report(self, id);
+                restore::window_shown(self, id);
                 layouts::window_shown(self, id);
+                project::first_frame(self, id);
             }
             AppEvent::Focused(id) => self.instance.note_focus(id),
             AppEvent::Closed(id) => self.closed(id),
@@ -413,8 +484,19 @@ impl App {
             AppEvent::PluginCall(plugin, token, call) => {
                 plugin_windows::serve(self, plugin, token, call);
             }
-            AppEvent::Moved(id, true) => place::report(self, id),
-            AppEvent::Moved(_, false) => {}
+            AppEvent::Moved(id, done) => {
+                // A bar over the window follows it, also during a drag.
+                offer::moved(self, id);
+                if done {
+                    place::report(self, id);
+                }
+            }
+            AppEvent::OfferButton(bar, button) => offer::clicked(self, bar, button),
+            AppEvent::Woke(id, folders, laid_out) => {
+                project::window_woke(self, id, folders, laid_out);
+            }
+            AppEvent::TrustAnswered(token, yes) => project::trust_answered(self, token, yes),
+            AppEvent::RestoreWindows => restore::requested(self),
             AppEvent::Detached(tab) => {
                 let _ = self.new_window(None, Some(tab));
             }
@@ -538,6 +620,9 @@ impl App {
             return;
         };
         self.started = true;
+        // The windows of an earlier run: this start's part, from a later
+        // turn of the loop.
+        restore::after_first_frame(self);
         let mode = config.instance.mode;
         if let Err(e) = self.instance.start_config_service(
             info,
@@ -597,6 +682,9 @@ impl App {
     }
 
     fn closed(&mut self, id: WindowId) {
+        restore::window_closed(self, id);
+        project::window_closed(self, id);
+        offer::window_closed(self, id);
         self.windows.retain(|(w, _)| *w != id);
         self.mapping.retain(|w| *w != id);
         let last = self.instance.remove_window(id);
@@ -630,6 +718,16 @@ impl App {
                 w.with(|s, d| s.reload(hwnd, d, ev));
             }
         }
+        // The record of the windows, the restore question and the project
+        // offer follow the settings that were applied last.
+        if let Some(crabitty_config::ReloadEvent::Applied { config, .. }) = events
+            .iter()
+            .rfind(|e| matches!(e, crabitty_config::ReloadEvent::Applied { .. }))
+        {
+            let config = config.clone();
+            restore::config_reloaded(self, &config);
+            project::config_reloaded(self, &config);
+        }
         self.refresh_settings();
     }
 
@@ -642,7 +740,15 @@ impl App {
         request: Option<WindowRequest>,
         detached: Option<DetachedTab>,
     ) -> Option<WindowId> {
-        self.create(request.unwrap_or_default(), detached, false)
+        let request = request.unwrap_or_default();
+        // A project's layout file may be offered in a window the person
+        // opened (not in a moved tab's window).
+        let offered = detached.is_none() && project::offered_for(&request);
+        let id = self.create(request, detached, false)?;
+        if offered {
+            project::mark(id);
+        }
+        Some(id)
     }
 
     /// A window a plugin asked for (`plugin_windows`), as
@@ -667,11 +773,20 @@ impl App {
         Some(id)
     }
 
-    /// A window attached to the session `request` names.
-    pub(crate) fn open_for_session(&mut self, request: WindowRequest) -> Option<WindowId> {
+    /// A window attached to the session `request` names; with `record`,
+    /// a restored window that falls back to that record's plain window
+    /// when the attach fails (`TerminalWindow::open_restored_session`).
+    pub(crate) fn open_for_session(
+        &mut self,
+        request: WindowRequest,
+        record: Option<crabitty_core::window_registry::WindowRecord>,
+    ) -> Option<WindowId> {
         let req = request.clone();
         self.open_filled(request, move |t, h| {
-            t.open_session_window(h, &req);
+            match &record {
+                Some(r) => t.open_restored_session(h, &req, r),
+                None => t.open_session_window(h, &req),
+            }
             true
         })
     }

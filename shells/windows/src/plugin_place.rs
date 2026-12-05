@@ -54,9 +54,6 @@ pub(crate) const NO_WORKSPACE: &str =
 /// Why a window is not tiled.
 pub(crate) const NO_TILING: &str =
     "Windows does not let an application snap a window into a layout";
-/// Why the windows of an earlier run are not brought back.
-pub(crate) const NO_RESTORE: &str =
-    "windows are not recorded on Windows yet, so none can be brought back";
 /// A window a plugin asked for did not open (the shell's own sentence can
 /// name a profile, a folder or a session: a plugin hears only this).
 pub(crate) const NOT_OPENED: &str = "the window could not be opened";
