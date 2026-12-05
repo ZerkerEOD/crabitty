@@ -1,0 +1,45 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  The artifact configuration of the SignPath project (pasted into SignPath;
+  kept here so that what SignPath signs is reviewed like any other source).
+
+  The workflow .github/workflows/windows-package.yml uploads one artifact
+  holding the installer (.msi) and the zip; GitHub zips it, hence the outer
+  zip-file. SignPath signs every program and script inside both packages,
+  then the installer itself. Every program must carry the product name and
+  the product version 0.0.0 in its version information (crates/winres
+  writes both), which SignPath enforces.
+
+  Microsoft's conpty.dll and OpenConsole.exe are not in the packages
+  today; if they are bundled later, they are left out here, since they are
+  signed by Microsoft.
+-->
+<artifact-configuration xmlns="http://signpath.io/artifact-configuration/v1">
+  <zip-file>
+    <msi-file path="*.msi">
+      <pe-file-set>
+        <include path="**/*.exe" min-matches="1" max-matches="unbounded" product-name="Crabitty" product-version="0.0.0" />
+        <include path="**/*.com" min-matches="1" max-matches="unbounded" product-name="Crabitty" product-version="0.0.0" />
+        <for-each>
+          <authenticode-sign />
+        </for-each>
+      </pe-file-set>
+      <authenticode-sign />
+    </msi-file>
+    <zip-file path="*.zip">
+      <pe-file-set>
+        <include path="**/*.exe" min-matches="1" max-matches="unbounded" product-name="Crabitty" product-version="0.0.0" />
+        <include path="**/*.com" min-matches="1" max-matches="unbounded" product-name="Crabitty" product-version="0.0.0" />
+        <for-each>
+          <authenticode-sign />
+        </for-each>
+      </pe-file-set>
+      <powershell-file path="**/install.ps1">
+        <authenticode-sign />
+      </powershell-file>
+      <powershell-file path="**/uninstall.ps1">
+        <authenticode-sign />
+      </powershell-file>
+    </zip-file>
+  </zip-file>
+</artifact-configuration>
