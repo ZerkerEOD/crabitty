@@ -656,6 +656,8 @@ fn detaching_gives_every_pane_to_the_daemon_and_closes_the_window() {
 /// What the window registry holds of a window that is handed over: a
 /// window on its session from the moment the daemon has it, and nothing
 /// once the window has closed.
+// The registry's manual recorder exists for Linux tests only.
+#[cfg(target_os = "linux")]
 #[test]
 fn a_detached_window_is_recorded_as_its_session_until_it_closes() {
     use crate::window_registry::{WindowKind, decode, now_ms};
@@ -700,6 +702,8 @@ fn a_detached_window_is_recorded_as_its_session_until_it_closes() {
 /// A quit keeps its windows in the record. A window that cannot hand its
 /// programs over stays open: the quit is over, and the window is recorded
 /// again as any open window is, so that closing it later removes it.
+// The registry's manual recorder exists for Linux tests only.
+#[cfg(target_os = "linux")]
 #[test]
 fn a_quit_the_window_cannot_follow_is_over_and_recording_goes_on() {
     use crate::window_registry::{WindowKind, decode, now_ms};
