@@ -87,6 +87,7 @@ fn check_install(prefix: Option<&str>, tag: &str) {
 
     for name in [
         crabitty_brand::BINARY_NAME,
+        crabitty_brand::HELPER_BINARY_NAME,
         crabitty_brand::GUI_BINARY_NAME,
         crabitty_brand::SESSION_BINARY_NAME,
         crabitty_brand::PLUGIN_TOOL_BINARY_NAME,
@@ -117,6 +118,11 @@ fn check_install(prefix: Option<&str>, tag: &str) {
 
     // The launcher and its helpers where the launcher looks for them.
     assert!(root.join("bin").join(crabitty_brand::BINARY_NAME).is_file());
+    assert!(
+        root.join("bin")
+            .join(crabitty_brand::HELPER_BINARY_NAME)
+            .is_file()
+    );
     for h in [
         crabitty_brand::GUI_BINARY_NAME,
         crabitty_brand::SESSION_BINARY_NAME,
@@ -216,6 +222,12 @@ fn check_install(prefix: Option<&str>, tag: &str) {
     run("uninstall", &home, &destdir, prefix.map(Path::new), &bin);
     assert!(!lib.exists());
     assert!(!root.join("bin").join(crabitty_brand::BINARY_NAME).exists());
+    assert!(
+        !root
+            .join("bin")
+            .join(crabitty_brand::HELPER_BINARY_NAME)
+            .exists()
+    );
     assert!(!unit_dir.join(&unit_name).exists());
     assert!(
         !root

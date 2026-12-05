@@ -3,6 +3,10 @@
 # service and the command line:
 #
 #   <prefix>/bin/<BINARY_NAME>                        the launcher
+#   <prefix>/bin/<HELPER_BINARY_NAME>                 the helper commands
+#                                                     (plugins, audit log
+#                                                     checks, themes,
+#                                                     terminfo)
 #   <prefix>/lib/<DIR_NAME>/<SESSION_BINARY_NAME>     the session executable
 #   <prefix>/lib/<DIR_NAME>/<PLUGIN_TOOL_BINARY_NAME> the plugin tool (its
 #                                                     secret helper reaches
@@ -31,10 +35,11 @@ brand() {
 binary="$(brand BINARY_NAME)"
 session="$(brand SESSION_BINARY_NAME)"
 tool="$(brand PLUGIN_TOOL_BINARY_NAME)"
+helper="$(brand HELPER_BINARY_NAME)"
 app_id="$(brand APP_ID)"
 dir="$(brand DIR_NAME)"
 socket_name="$(brand SESSION_SOCKET_NAME)"
-for v in binary session tool app_id dir socket_name; do
+for v in binary session tool helper app_id dir socket_name; do
     if [ -z "${!v}" ]; then
         echo "cannot read $v from crates/brand/src/lib.rs" >&2
         exit 1
@@ -60,12 +65,13 @@ install_all() {
     local target="${CARGO_TARGET_DIR:-$root/target}"
     local bin_dir="${BIN_DIR:-$target/release}"
     local f
+    # The launcher's package also builds the helper program.
     if [ "${NO_BUILD:-}" != 1 ]; then
         for f in "$binary" "$session" "$binary-plugin-tool"; do
             (cd "$root" && cargo build --release -p "$f")
         done
     fi
-    for f in "$binary" "$session" "$tool"; do
+    for f in "$binary" "$helper" "$session" "$tool"; do
         if [ ! -x "$bin_dir/$f" ]; then
             echo "$bin_dir/$f is missing: build first (or unset NO_BUILD)" >&2
             exit 1
@@ -73,6 +79,7 @@ install_all() {
     done
     mkdir -p "$prefix/bin" "$lib"
     install -m 755 "$bin_dir/$binary" "$prefix/bin/$binary"
+    install -m 755 "$bin_dir/$helper" "$prefix/bin/$helper"
     for f in "$session" "$tool"; do
         install -m 755 "$bin_dir/$f" "$lib/$f"
     done
@@ -85,12 +92,12 @@ install_all() {
     if command -v plutil >/dev/null; then
         plutil -lint "$agent" >/dev/null
     fi
-    echo "installed to $prefix (launcher $prefix/bin/$binary)"
+    echo "installed to $prefix (launcher $prefix/bin/$binary, helper commands $prefix/bin/$helper)"
     echo "the launchd agent $agent is installed; the first window or command that needs the background session service starts it"
 }
 
 uninstall_all() {
-    rm -f "$prefix/bin/$binary"
+    rm -f "$prefix/bin/$binary" "$prefix/bin/$helper"
     # Only our own folder under lib: never a parent.
     if [ -n "$dir" ] && [ -d "$lib" ]; then
         rm -rf "$lib"
