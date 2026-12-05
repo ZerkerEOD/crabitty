@@ -17,6 +17,8 @@ use std::process::ExitCode;
 use crabitty_core::launch::{SessionCommand, exit_code, parse_session_command};
 
 mod access;
+// `sessiond --at-login on|off|status`.
+mod at_login;
 mod capture;
 mod commands;
 // The control API's client: a library part for the commands here and for

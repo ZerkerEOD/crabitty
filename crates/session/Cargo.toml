@@ -84,5 +84,10 @@ rustix = { workspace = true, features = ["std", "process", "pty"] }
 # executable's graph through the daemon.
 crabitty-pty = { version = "0.0.0", path = "../pty" }
 
+# The Windows resource script (icon, version information) for a build
+# script to come; nothing uses it yet.
+[build-dependencies]
+crabitty-winres = { version = "0.0.0", path = "../winres" }
+
 [lints]
 workspace = true

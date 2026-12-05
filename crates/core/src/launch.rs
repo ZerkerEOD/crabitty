@@ -385,7 +385,7 @@ pub fn session_usage() -> String {
          \x20      {0} detach [-s NAME]  [detach-client]\n\
          \x20      {0} resurrect -t NAME\n\
          \x20      {0} resize-policy -t NAME smallest|active|largest|fixed:COLSxROWS [-H HOST]\n\
-         \x20      {0} sessiond --stdio | --status | --start [--json] | --stop [-y] | --upgrade | --verify-log\n\
+         \x20      {0} sessiond --stdio | --status | --start [--json] | --stop [-y] | --upgrade | --verify-log | --at-login on|off|status\n\
          \x20      {0} tmux attach [-H HOST] [-t SESSION] [--window] | tmux adopt -t SESSION\n\
          \x20      {0} events tail [--json] [-H HOST] [--type PATTERN]...\n\
          \x20      {0} notify test CHANNEL [-H HOST] | notify secret set|delete NAME [-H HOST]\n\
@@ -960,6 +960,20 @@ pub enum SessiondOp {
         /// `--json`: `{"v":1,"started":…}`.
         json: bool,
     },
+    /// `--at-login on|off|status`: whether the system starts the daemon
+    /// when the person logs in.
+    AtLogin(AtLogin),
+}
+
+/// `sessiond --at-login …`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AtLogin {
+    /// `on`: start the daemon at login from now on.
+    On,
+    /// `off`: no longer start it at login.
+    Off,
+    /// `status`: say whether it is started at login.
+    Status,
 }
 
 /// `relay …` (spec 15.2).
@@ -1553,6 +1567,16 @@ fn parse_words(cmd: &'static str, w: &mut Words<'_>) -> Result<SessionCommand, A
                     "--stop" => SessiondOp::Stop { yes: false },
                     "--upgrade" => SessiondOp::Upgrade,
                     "--verify-log" => SessiondOp::VerifyLog,
+                    "--at-login" => match w.value("--at-login")?.as_str() {
+                        "on" => SessiondOp::AtLogin(AtLogin::On),
+                        "off" => SessiondOp::AtLogin(AtLogin::Off),
+                        "status" => SessiondOp::AtLogin(AtLogin::Status),
+                        o => {
+                            return Err(ArgsError(format!(
+                                "sessiond --at-login takes on, off or status, not {o:?}"
+                            )));
+                        }
+                    },
                     "-y" => {
                         yes = true;
                         continue;
@@ -1566,7 +1590,7 @@ fn parse_words(cmd: &'static str, w: &mut Words<'_>) -> Result<SessionCommand, A
                 if op.replace(next).is_some() {
                     return Err(ArgsError(
                         "sessiond takes one of --stdio, --status, --start, --stop, --upgrade, \
-                         --verify-log"
+                         --verify-log, --at-login"
                             .into(),
                     ));
                 }
@@ -1585,7 +1609,8 @@ fn parse_words(cmd: &'static str, w: &mut Words<'_>) -> Result<SessionCommand, A
                 Some(_) if json => Err(ArgsError("sessiond: --json goes with --start only".into())),
                 Some(op) => Ok(SessionCommand::Sessiond(op)),
                 None => Err(ArgsError(
-                    "sessiond needs --stdio, --status, --start, --stop, --upgrade or --verify-log"
+                    "sessiond needs --stdio, --status, --start, --stop, --upgrade, --verify-log \
+                     or --at-login"
                         .into(),
                 )),
             }
@@ -3392,6 +3417,28 @@ mod session_tests {
             ok(&["sessiond", "-y", "--stop"]),
             SessionCommand::Sessiond(SessiondOp::Stop { yes: true })
         );
+        // Broken, these show a start-at-login word read as another, a
+        // missing or unknown word accepted, or the option combined with
+        // another operation or flag.
+        for (word, op) in [
+            ("on", AtLogin::On),
+            ("off", AtLogin::Off),
+            ("status", AtLogin::Status),
+        ] {
+            assert_eq!(
+                ok(&["sessiond", "--at-login", word]),
+                SessionCommand::Sessiond(SessiondOp::AtLogin(op))
+            );
+        }
+        for bad in [
+            &["sessiond", "--at-login"][..],
+            &["sessiond", "--at-login", "yes"],
+            &["sessiond", "--at-login", "on", "--status"],
+            &["sessiond", "--at-login", "on", "-y"],
+            &["sessiond", "--at-login", "status", "--json"],
+        ] {
+            assert!(parse(bad).is_err(), "{bad:?}");
+        }
         assert_eq!(
             ok(&["tmux", "attach", "-H", "h", "-t", "my session", "--window"]),
             SessionCommand::TmuxAttach {

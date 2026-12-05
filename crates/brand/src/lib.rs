@@ -65,6 +65,21 @@ pub const PLUGIN_SIGNATURE_CONTEXT: &str = "crabitty-plugin-signature-v1";
 /// tmux-style commands and links none of it.
 pub const SESSION_BINARY_NAME: &str = "crabitty-session";
 
+/// The helper program a person runs inside a pane for the small commands
+/// that act on the pane they are in. Installed next to the launcher.
+pub const HELPER_BINARY_NAME: &str = "crab";
+
+/// Windows: the process that keeps one pane's pseudoconsole alive while
+/// the process that shows the pane changes (one per pane). Found next to
+/// the executable that starts it, never on `PATH`.
+pub const PANE_HOST_BINARY_NAME: &str = "crabitty-pane-host";
+
+/// Windows: the console build of the launcher, for typing the command in
+/// a console window (the main executable is a window program, which a
+/// console does not wait for). Built under this name; how it is installed
+/// is the installer's to say.
+pub const CONSOLE_BINARY_NAME: &str = "crabitty-console";
+
 /// File stem of the session daemon's socket, lock files and the name part
 /// of its Windows pipe (remote-sessions spec 4.1).
 pub const SESSION_SOCKET_NAME: &str = "sessiond";
@@ -221,6 +236,9 @@ mod tests {
     #[test]
     fn session_names_derive_from_the_binary_name() {
         assert_eq!(SESSION_BINARY_NAME, format!("{BINARY_NAME}-session"));
+        assert_eq!(PANE_HOST_BINARY_NAME, format!("{BINARY_NAME}-pane-host"));
+        assert_eq!(CONSOLE_BINARY_NAME, format!("{BINARY_NAME}-console"));
+        assert_ne!(HELPER_BINARY_NAME, BINARY_NAME);
         assert_eq!(RELAY_BINARY_NAME, format!("{BINARY_NAME}-relay"));
         assert_eq!(
             SESSIOND_UNIT_NAME,

@@ -91,5 +91,10 @@ sha2 = "0.11.1"
 [target.'cfg(target_os = "linux")'.dev-dependencies]
 crabitty-keychain = { version = "0.0.0", path = "../keychain", features = ["fake-service"] }
 
+# The Windows resource script (icon, version information) for a build
+# script to come; nothing uses it yet.
+[build-dependencies]
+crabitty-winres = { version = "0.0.0", path = "../winres" }
+
 [lints]
 workspace = true

@@ -35,6 +35,9 @@ pub use launchd::{
 mod windows;
 #[cfg(windows)]
 pub use windows::detach;
+// Windows: the channel of a live upgrade.
+#[cfg(windows)]
+pub mod windows_handoff;
 #[cfg(windows)]
 pub(crate) use windows::*;
 

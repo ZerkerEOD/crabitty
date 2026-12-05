@@ -1,0 +1,27 @@
+[package]
+name = "crabitty-pane-host"
+description = "Windows: the process that keeps one pane's pseudoconsole alive while the process that shows the pane changes."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "crabitty-pane-host"
+path = "src/main.rs"
+
+# The pane is started with the pty crate's own spawn; the control pipe's
+# frames are the pty crate's (`crabitty_pty::hostwire`).
+[dependencies]
+crabitty-brand = { version = "0.0.0", path = "../brand" }
+crabitty-pty = { version = "0.0.0", path = "../pty" }
+
+# The Windows resource script (icon, version information) for a build
+# script to come; nothing uses it yet.
+[build-dependencies]
+crabitty-winres = { version = "0.0.0", path = "../winres" }
+
+[lints]
+workspace = true

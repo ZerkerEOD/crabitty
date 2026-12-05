@@ -21,6 +21,18 @@ path = "src/lib.rs"
 name = "crabitty"
 path = "src/main.rs"
 
+# The helper program a person runs inside a pane (`HELPER_BINARY_NAME`).
+[[bin]]
+name = "crab"
+path = "src/bin/crab.rs"
+
+# Windows: the console build of the launcher (`CONSOLE_BINARY_NAME`), for
+# typing the command in a console window. Built everywhere, so that it is
+# checked everywhere; only Windows installs it.
+[[bin]]
+name = "crabitty-console"
+path = "src/bin/console.rs"
+
 # Linux: no toolkit, GPU or font code is linked (spec 10.1). crabitty-core
 # is used for argument parsing, the startup cache and the startup trace
 # only; the linker drops the rest (fontique loads fontconfig with dlopen,
@@ -42,6 +54,9 @@ crabitty-theme = { version = "0.0.0", path = "../theme" }
 [build-dependencies]
 embed-resource = "3.0.12"
 crabitty-brand = { version = "0.0.0", path = "../brand" }
+# The Windows resource script (icon, version information); nothing uses
+# it yet.
+crabitty-winres = { version = "0.0.0", path = "../winres" }
 
 # Tests only: the `--json` output of the layout commands is read back.
 [dev-dependencies]

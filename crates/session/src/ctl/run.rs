@@ -458,6 +458,7 @@ fn run_inner(cmd: &SessionCommand, c: &dyn Connector, con: &mut Console<'_>) -> 
         SessionCommand::Sessiond(SessiondOp::Start { json }) => {
             Ok(super::start::run(c, con, *json))
         }
+        SessionCommand::Sessiond(SessiondOp::AtLogin(op)) => Ok(super::at_login::run(*op, con)),
         SessionCommand::Sessiond(SessiondOp::VerifyLog) => {
             let mut p = c.connect(None, None, true)?;
             match p.control(ControlMsg::VerifyLog)? {

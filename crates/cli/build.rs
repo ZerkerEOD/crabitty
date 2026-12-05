@@ -15,7 +15,7 @@
 //!    - Common Controls 6 (`Microsoft.Windows.Common-Controls` 6.0.0.0;
 //!      themed dialogs and the task dialog API);
 //!    - `requestedExecutionLevel` `asInvoker`.
-//! 2. Release builds use the GUI subsystem (no console window flashes when
+//! 2. Release builds (of the main executable only) use the GUI subsystem (no console window flashes when
 //!    started from Explorer; spec 10.2, on the owner's Windows checklist), set through
 //!    the linker so `main.rs` stays platform-neutral:
 //!    `/SUBSYSTEM:WINDOWS` with the console entry point `mainCRTStartup`
@@ -56,8 +56,11 @@ fn main() {
 
     let msvc = env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc");
     if msvc && env::var("PROFILE").as_deref() == Ok("release") {
-        println!("cargo:rustc-link-arg-bins=/SUBSYSTEM:WINDOWS");
-        println!("cargo:rustc-link-arg-bins=/ENTRY:mainCRTStartup");
+        // The main executable only: the helper and the console build are
+        // console programs.
+        let main = crabitty_brand::BINARY_NAME;
+        println!("cargo:rustc-link-arg-bin={main}=/SUBSYSTEM:WINDOWS");
+        println!("cargo:rustc-link-arg-bin={main}=/ENTRY:mainCRTStartup");
     }
     println!("cargo:rerun-if-env-changed=PROFILE");
 }
