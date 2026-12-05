@@ -3,6 +3,9 @@
 //! and the visible screens of one pane without attaching (`PanePeek`,
 //! answered `PanePeeked`).
 //!
+//! A connection that negotiated `SHOWN` is sent `SessionShown` right after
+//! each `SessionTree` (`shown.rs`).
+//!
 //! Both are answered within the connection's scope, by the filter
 //! `ListSessions` applies: every session for the owner's connections, the
 //! sessions a peer from another account was given for that peer. Nobody is
@@ -251,6 +254,13 @@ impl Actor {
             }
         }
         let (sessions, truncated) = fit(sessions, TREE_BYTES_MAX);
+        // Who shows them follows at once (feature `SHOWN`): the live
+        // sessions the tree holds, in its order.
+        let live: Vec<SessionId> = sessions
+            .iter()
+            .filter(|s| !s.info.dormant)
+            .map(|s| s.info.id)
+            .collect();
         self.send(
             conn,
             ControlMsg::SessionTree {
@@ -258,6 +268,7 @@ impl Actor {
                 truncated,
             },
         );
+        self.send_shown(conn, &live);
     }
 
     /// `PanePeek`: the visible screens of `pane` of `session`, when `conn`
