@@ -327,7 +327,6 @@ fn waiting(s: &SessionView) -> bool {
         )
 }
 
-
 impl Model {
     /// A channel to a daemon session opened.
     pub fn connect(&mut self, chan: u64, session: u64) {
@@ -1155,7 +1154,10 @@ mod tests {
         assert_eq!(title, "Claude Code: proj");
         assert_eq!(text.matches("line ").count(), 2);
         // Broken, a time in UTC would be shown to a person.
-        assert!(text.starts_with("you\n    line 0\n    second\n"), "{text:?}");
+        assert!(
+            text.starts_with("you\n    line 0\n    second\n"),
+            "{text:?}"
+        );
         m.shown = Some((1, "claude:a".into()));
         let (chan, b) = m.prompt("run\u{1b} it").unwrap();
         assert_eq!(chan, 1);
