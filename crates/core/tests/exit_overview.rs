@@ -408,6 +408,8 @@ impl Caller {
                             self.shown = result.ok().map(|p| p.terminal);
                         }
                     }
+                    // This double's links send neither.
+                    OverviewAnswer::Shown(_) | OverviewAnswer::RaiseDone { .. } => {}
                 }
             }
         }

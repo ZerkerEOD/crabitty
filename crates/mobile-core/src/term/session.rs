@@ -817,6 +817,12 @@ impl Inner {
             | SessionUpdate::ControlKicked { .. }
             // A phone never asks for a tab to leave its session.
             | SessionUpdate::TabBroken { .. }
+            // Nor for a move, a raise or the machine's figures; a session
+            // brought into another ends with its own `Ended`.
+            | SessionUpdate::MovedIn { .. }
+            | SessionUpdate::Merged { .. }
+            | SessionUpdate::RaiseAsked { .. }
+            | SessionUpdate::HostStats(_)
             | SessionUpdate::ChannelOpened(_) => false,
         }
     }

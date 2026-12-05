@@ -17,6 +17,7 @@ use std::sync::Arc;
 
 use crabitty_session_proto::intent::{Intent, IntentOutcome, Launch, SizePolicy};
 use crabitty_session_proto::layout::{PaneFacts, PaneMetaDoc};
+use crabitty_session_proto::move_in::{MoveOutcome, MoveWhat};
 use crabitty_session_proto::msg::{
     ClipboardKind, ConfirmChoice, ConfirmPrompt, GoneReason, Notification,
 };
@@ -25,6 +26,9 @@ use crate::layout::{PaneId, TabId, WindowId};
 use crate::session_layout::SessionLayout;
 use crate::{Pane, Waker};
 
+/// The figures crate, whose types a subscription ([`StatsSpec::what`]) and
+/// a sample ([`HostFigures::sample`]) are in.
+pub use crabitty_hoststat as hoststat;
 /// How a program reached the daemon and what it may do, as the list of
 /// programs that control a session names them.
 pub use crabitty_session_proto::control::{CONTROLS_MAX, ControlTransport, Rights};
@@ -331,6 +335,388 @@ pub enum SessionUpdate {
         /// Why, as text for display and logs (sanitised).
         reason: String,
     },
+    /// The answer to [`SessionLink::move_in`] or [`SessionLink::break_pane`]
+    /// (feature `MOVE_IN`): what the call numbered `call` came to. The ids
+    /// in a `Done` are the daemon's (as the overview names sessions, tabs
+    /// and panes); texts are cleaned. Every call that returned `Ok` gets
+    /// exactly one: a call the link could not send, or whose connection
+    /// was lost before the answer, gets a `Refused` that says so.
+    MovedIn {
+        /// The number the call returned.
+        call: u32,
+        /// What it came to.
+        outcome: MoveOutcome,
+    },
+    /// The attached session was brought into another session of the same
+    /// daemon and went away (feature `MOVE_IN`); `Ended` and a closed
+    /// connection follow.
+    Merged {
+        /// The session that holds its tabs and panes now (the daemon's
+        /// id).
+        into: crabitty_session_proto::ids::SessionId,
+        /// Its name (cleaned).
+        into_name: String,
+    },
+    /// Another client asked the daemon to bring this window to the front
+    /// (feature `SHOWN`, after [`SessionLink::client_place`] said it can
+    /// be raised).
+    RaiseAsked {
+        /// The asking window's activation token (1 to 256 bytes of
+        /// printable ASCII), for the desktop; `None` without one or when the
+        /// daemon sent one that is not.
+        token: Option<ActivationToken>,
+        /// The tab and pane to show, in this process's ids; `None` when not
+        /// asked or not in this session.
+        focus: Option<(TabId, PaneId)>,
+    },
+    /// A sample of the figures of the session's machine (feature
+    /// `HOST_STATS`, after [`SessionLink::stats_subscribe`]).
+    HostStats(Box<HostFigures>),
+}
+
+/// A desktop's activation token as another client passed it on
+/// ([`SessionUpdate::RaiseAsked`]): 1 to 256 bytes of printable ASCII, the
+/// desktop's to interpret. Left out of `Debug` output.
+#[derive(Clone, PartialEq, Eq, Hash)]
+pub struct ActivationToken(pub String);
+
+impl std::fmt::Debug for ActivationToken {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("ActivationToken(..)")
+    }
+}
+
+/// Why a call that needs a feature the daemon negotiates was not sent
+/// ([`SessionLink::move_in`], [`SessionLink::break_pane`],
+/// [`SessionLink::client_place`], [`SessionLink::stats_subscribe`],
+/// [`OverviewLink::raise_view`]). Nothing was sent and no answer follows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum CallRefused {
+    /// The link cannot ask: the daemon is older and did not offer the
+    /// feature, the session is another account's (where the feature is
+    /// never offered), or the link is of a kind that has no such call (a
+    /// tmux session).
+    Unsupported,
+    /// The link is not connected: not yet, or no more.
+    NotConnected,
+}
+
+/// Which figures of the session's machine a window or the terminal client
+/// asks its daemon for ([`SessionLink::stats_subscribe`]).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
+pub struct StatsSpec {
+    /// The period in milliseconds (the daemon keeps it within 1 s to 60 s).
+    pub every_ms: u32,
+    /// The figures besides disks.
+    pub what: crabitty_hoststat::What,
+    /// Folders on the daemon's machine whose disks to report, at most 4;
+    /// none goes to another account's daemon.
+    pub disks: Vec<String>,
+    /// Names of commands the daemon's machine defines in its own
+    /// configuration, at most 8; none goes to another account's daemon.
+    pub commands: Vec<String>,
+}
+
+impl StatsSpec {
+    /// The spec as it is sent: the period clamped, disks that may not
+    /// travel and those after the fourth left out, command names that are
+    /// not names and those after the eighth left out (duplicates too), and
+    /// no disk and no command at all for another account's daemon
+    /// (`guest`).
+    #[must_use]
+    pub fn cleaned(&self, guest: bool) -> Self {
+        use crabitty_session_proto::host_stats as hs;
+        let mut disks: Vec<String> = Vec::new();
+        let mut commands: Vec<String> = Vec::new();
+        if !guest {
+            for d in self.disks.iter().filter(|d| hs::disk_path_ok(d)) {
+                if disks.len() < hs::STATS_DISKS_MAX && !disks.contains(d) {
+                    disks.push(d.clone());
+                }
+            }
+            for c in self.commands.iter().filter(|c| hs::command_name_ok(c)) {
+                if commands.len() < hs::STATS_COMMANDS_MAX && !commands.contains(c) {
+                    commands.push(c.clone());
+                }
+            }
+        }
+        Self {
+            every_ms: hs::clamp_every(self.every_ms),
+            what: self.what,
+            disks,
+            commands,
+        }
+    }
+
+    /// `StatsSubscribe.what` for this spec: one bit per figure, and the disk
+    /// bit when it names a disk.
+    #[must_use]
+    pub fn what_bits(&self) -> u32 {
+        use crabitty_session_proto::host_stats as hs;
+        let w = self.what;
+        [
+            (w.cpu, hs::STATS_CPU),
+            (w.load, hs::STATS_LOAD),
+            (w.memory, hs::STATS_MEM),
+            (!self.disks.is_empty(), hs::STATS_DISK),
+            (w.battery, hs::STATS_BATTERY),
+            (w.uptime, hs::STATS_UPTIME),
+        ]
+        .into_iter()
+        .filter(|(on, _)| *on)
+        .fold(0, |bits, (_, b)| bits | b)
+    }
+
+    /// The `StatsSubscribe` request of this spec, cleaned as
+    /// [`StatsSpec::cleaned`] cleans it.
+    #[must_use]
+    pub fn request(&self, guest: bool) -> crabitty_session_proto::msg::ControlMsg {
+        let s = self.cleaned(guest);
+        crabitty_session_proto::msg::ControlMsg::StatsSubscribe {
+            every_ms: s.every_ms,
+            what: s.what_bits(),
+            disks: s.disks,
+            commands: s.commands,
+        }
+    }
+}
+
+/// One sample of the figures of a session's machine as a window or the
+/// terminal client uses it ([`SessionUpdate::HostStats`]): the figures in
+/// the figures crate's own types, as the local sampler gives them, so that
+/// a status bar reads one type whichever machine it shows.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
+pub struct HostFigures {
+    /// When the daemon took it, its wall clock in milliseconds since the
+    /// Unix epoch.
+    pub at_ms: u64,
+    /// The figures. Each disk of the subscription has an entry, in the
+    /// order of the subscription, with its space `None` when the daemon
+    /// sent none for it.
+    pub sample: crabitty_hoststat::Sample,
+    /// Each command of the subscription the daemon's machine defines, by
+    /// name, with the first line of its last output (cleaned again here).
+    pub commands: Vec<(String, String)>,
+}
+
+/// The conversion between the figures as the protocol carries them
+/// (`HostSample`) and as the figures crate reads them
+/// ([`crabitty_hoststat::Sample`]), both ways. It lives here because this
+/// module is the one place that knows both: the session client calls
+/// [`host_figures`] for every sample it receives, and the daemon (which
+/// links this crate) can call [`host_sample`] for every sample it sends.
+///
+/// The one difference: the figures crate knows a battery that is on mains
+/// power and neither full nor filling (`NotCharging`, a charge limit); the
+/// protocol does not. It travels as `Full` (on mains, not filling, which is
+/// what a person reads from it), and comes back as `Full`.
+pub mod figures {
+    use crabitty_hoststat::{Battery, BatteryState, Disk, Load, Sample, Space};
+    use crabitty_session_proto::host_stats::{
+        self as hs, Battery as WireBattery, BatteryState as WireState, DiskStat, HostSample,
+    };
+
+    use super::HostFigures;
+
+    /// The protocol's battery state of the figures crate's.
+    #[must_use]
+    pub fn state_to_wire(s: BatteryState) -> WireState {
+        match s {
+            BatteryState::Charging => WireState::Charging,
+            BatteryState::Discharging => WireState::Discharging,
+            BatteryState::Full | BatteryState::NotCharging => WireState::Full,
+            BatteryState::Unknown => WireState::Unknown,
+        }
+    }
+
+    /// The figures crate's battery state of the protocol's.
+    #[must_use]
+    pub fn state_from_wire(s: WireState) -> BatteryState {
+        match s {
+            WireState::Charging => BatteryState::Charging,
+            WireState::Discharging => BatteryState::Discharging,
+            WireState::Full => BatteryState::Full,
+            WireState::Unknown => BatteryState::Unknown,
+        }
+    }
+
+    /// A received sample in the figures crate's types. `disks` are the
+    /// folders of the subscription as it was sent: a disk the sample names
+    /// by its place in that list gets that folder; a place outside it is
+    /// dropped. Memory and swap need both their numbers, and swap of no
+    /// size is none (the machine has none). Every number is kept within
+    /// its range again and every command name and output cleaned again:
+    /// the daemon is another machine's.
+    #[must_use]
+    pub fn host_figures(s: &HostSample, disks: &[String]) -> HostFigures {
+        let space = |total: Option<u64>, free: Option<u64>| Some(Space::new(total?, free?));
+        let disks = disks
+            .iter()
+            .enumerate()
+            .map(|(i, path)| Disk {
+                path: std::path::PathBuf::from(path),
+                space: s
+                    .disks
+                    .iter()
+                    .find(|d| usize::from(d.index) == i)
+                    .and_then(|d| space(d.total, d.free)),
+            })
+            .collect();
+        let sample = Sample {
+            cpu_permille: s.cpu_permille.map(|p| p.min(1000)),
+            load: s
+                .load_x100
+                .map(|[one, five, fifteen]| Load { one, five, fifteen }),
+            memory: space(s.mem_total, s.mem_avail),
+            swap: space(s.swap_total, s.swap_free).filter(|sw| sw.total > 0),
+            disks,
+            battery: s.battery.map(|b| Battery {
+                percent: b.percent.min(100),
+                state: state_from_wire(b.state),
+            }),
+            uptime_secs: s.uptime_s,
+        };
+        let commands = s
+            .commands
+            .iter()
+            .filter(|(name, _)| hs::command_name_ok(name))
+            .take(hs::STATS_COMMANDS_MAX)
+            .map(|(name, out)| (name.clone(), hs::command_output(out)))
+            .collect();
+        HostFigures {
+            at_ms: s.at_ms,
+            sample,
+            commands,
+        }
+    }
+
+    /// A sample to send, taken at `at_ms` (the daemon's wall clock) with
+    /// the outputs of `commands`: each disk of `s` is named by its place in
+    /// `s.disks` (the subscription's order), at most four; a disk that
+    /// could not be read has no numbers. Commands are kept to the eighth,
+    /// with names that are names and outputs cleaned.
+    #[must_use]
+    pub fn host_sample(s: &Sample, at_ms: u64, commands: &[(String, String)]) -> HostSample {
+        HostSample {
+            at_ms,
+            cpu_permille: s.cpu_permille.map(|p| p.min(1000)),
+            load_x100: s.load.map(|l| [l.one, l.five, l.fifteen]),
+            mem_total: s.memory.map(|m| m.total),
+            mem_avail: s.memory.map(|m| m.free),
+            swap_total: s.swap.map(|m| m.total),
+            swap_free: s.swap.map(|m| m.free),
+            disks: s
+                .disks
+                .iter()
+                .take(hs::STATS_DISKS_MAX)
+                .enumerate()
+                .map(|(i, d)| DiskStat {
+                    index: u8::try_from(i).unwrap_or(u8::MAX),
+                    free: d.space.map(|sp| sp.free),
+                    total: d.space.map(|sp| sp.total),
+                })
+                .collect(),
+            battery: s.battery.map(|b| WireBattery {
+                percent: b.percent.min(100),
+                state: state_to_wire(b.state),
+            }),
+            uptime_s: s.uptime_secs,
+            commands: commands
+                .iter()
+                .filter(|(name, _)| hs::command_name_ok(name))
+                .take(hs::STATS_COMMANDS_MAX)
+                .map(|(name, out)| (name.clone(), hs::command_output(out)))
+                .collect(),
+        }
+    }
+}
+
+/// This process's tag in `ClientPlace` (feature `SHOWN`): 16 random bytes
+/// chosen once for the life of the process, the same for every window and
+/// link of it, so that the overview can tell its own views from those of
+/// another process. Without a random source (never on a supported system)
+/// the tag is a hash of the process id and the time it was first asked
+/// for, which still differs between processes.
+#[must_use]
+pub fn process_tag() -> [u8; crabitty_session_proto::shown::PROCESS_TAG_LEN] {
+    use crabitty_session_proto::shown::PROCESS_TAG_LEN;
+    static TAG: std::sync::OnceLock<[u8; PROCESS_TAG_LEN]> = std::sync::OnceLock::new();
+    *TAG.get_or_init(|| {
+        let mut t = [0u8; PROCESS_TAG_LEN];
+        if getrandom::getrandom(&mut t).is_ok() && t != [0u8; PROCESS_TAG_LEN] {
+            return t;
+        }
+        use sha2::Digest as _;
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos());
+        let mut h = sha2::Sha256::new();
+        h.update(std::process::id().to_le_bytes());
+        h.update(nanos.to_le_bytes());
+        let d = h.finalize();
+        t.copy_from_slice(&d[..PROCESS_TAG_LEN]);
+        t
+    })
+}
+
+/// One session of a host as the question asked when a window closes shows
+/// it ([`SessionConnector::session_summaries`]). Every string in it is
+/// cleaned by the connector.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SessionSummary {
+    /// Its entry as the daemon lists it: id, name, attached clients
+    /// (`clients`), whether a program other than a shell runs
+    /// (`running`), whether it is a tmux session.
+    pub info: SessionInfo,
+    /// The names of the programs other than a shell that run in its panes,
+    /// as the daemon knows them, each once, in the order of its panes;
+    /// empty when none runs, and from a daemon without the overview (which
+    /// says only `info.running`).
+    pub programs: Vec<String>,
+    /// Who shows it (feature `SHOWN`): every view of it, this window's own
+    /// included (its `process` is [`process_tag`]); `None` from a daemon
+    /// without the feature.
+    pub views: Option<Vec<crabitty_session_proto::shown::ShownView>>,
+}
+
+impl SessionSummary {
+    /// The summary of a listed session, without programs or views.
+    #[must_use]
+    pub fn from_info(info: SessionInfo) -> Self {
+        Self {
+            info,
+            programs: Vec::new(),
+            views: None,
+        }
+    }
+
+    /// The kinds of client that show it, each once, in the order of their
+    /// views (connected views only); `None` from a daemon without `SHOWN`.
+    #[must_use]
+    pub fn kinds(&self) -> Option<Vec<crabitty_session_proto::msg::ClientKind>> {
+        let views = self.views.as_ref()?;
+        let mut out = Vec::new();
+        for v in views.iter().filter(|v| v.connected) {
+            if !out.contains(&v.kind) {
+                out.push(v.kind);
+            }
+        }
+        Some(out)
+    }
+}
+
+/// What [`SessionConnector::kill_all`] did on one host.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct EndAll {
+    /// The sessions that ended (those that had ended already by the time
+    /// they were asked about too).
+    pub ended: Vec<SessionInfo>,
+    /// The sessions that were kept, each with the daemon's reason (cleaned)
+    /// or why it could not be asked.
+    pub refused: Vec<(SessionInfo, String)>,
+    /// Sessions that were made while the others were being ended: left
+    /// running, so that nothing a person did not see is ended.
+    pub appeared: Vec<SessionInfo>,
 }
 
 /// The session a tab became ([`SessionUpdate::TabBroken`]).
@@ -494,6 +880,78 @@ pub trait SessionLink: Send {
         let _ = (tab, stem);
         false
     }
+
+    /// The feature bits this link's connection negotiated with its daemon
+    /// (`crabitty_session_proto::features`), from which the window and the
+    /// terminal client tell an older daemon (`MOVE_IN`, `SHOWN`,
+    /// `HOST_STATS` and the rest). Replaced by each reconnect's hello. 0
+    /// when not known: not connected yet, or a link of another kind (a
+    /// tmux session).
+    fn features(&self) -> u64 {
+        0
+    }
+
+    /// Asks the daemon to bring a session, a tab or a pane of the same
+    /// daemon into this attached session (`MoveIn` into the attachment):
+    /// the panes keep running with their ids. In `what`, the session, tab
+    /// and pane are the daemon's ids (as the overview names them); a
+    /// pane's `beside` is this process's id of a pane of this session (the
+    /// link maps it; `None`: the focused pane). `select`: what moved
+    /// becomes the active tab and focused pane. `confirmed`: the person
+    /// agreed to what an earlier `NeedsConfirm` asked. Returns the call's
+    /// number; the answer arrives as [`SessionUpdate::MovedIn`] with it.
+    /// `Err`: nothing was sent and no answer follows (a daemon without
+    /// `MOVE_IN`, another account's session, a closed link).
+    fn move_in(&self, what: MoveWhat, select: bool, confirmed: bool) -> Result<u32, CallRefused> {
+        let _ = (what, select, confirmed);
+        Err(CallRefused::Unsupported)
+    }
+
+    /// Asks the daemon to make `pane` (this process's id) a session of its
+    /// own with one tab (`BreakPane`): it keeps running with its id. The
+    /// new session is named `name` when it is a valid session name (`None`
+    /// or invalid: the daemon picks one), or with `free_name` the next free
+    /// name after a taken one. Returns the call's number; the answer
+    /// arrives as [`SessionUpdate::MovedIn`] (its `Done` names the new
+    /// session, its tab and the pane). `Err` as [`SessionLink::move_in`].
+    fn break_pane(
+        &self,
+        pane: PaneId,
+        name: Option<&str>,
+        free_name: bool,
+    ) -> Result<u32, CallRefused> {
+        let _ = (pane, name, free_name);
+        Err(CallRefused::Unsupported)
+    }
+
+    /// Tells the daemon which process and window shows this attachment
+    /// (`ClientPlace` with [`process_tag`]): `window` is the caller's own
+    /// number for its window, `raise` says it brings that window to the
+    /// front when another client asks ([`SessionUpdate::RaiseAsked`]). The
+    /// link keeps it and says it again after every reconnect; a later call
+    /// replaces it. Never sent on another account's session (that daemon
+    /// passes none of it on). `Err(Unsupported)`: the daemon does not have
+    /// `SHOWN` (the place is kept for a reconnect to one that has).
+    fn client_place(&self, window: u64, raise: bool) -> Result<(), CallRefused> {
+        let _ = (window, raise);
+        Err(CallRefused::Unsupported)
+    }
+
+    /// Asks the daemon for the figures of its machine at the period
+    /// `spec` names (`StatsSubscribe`, cleaned as
+    /// [`StatsSpec::cleaned`]), replacing an earlier subscription; samples
+    /// arrive as [`SessionUpdate::HostStats`]. The link subscribes again
+    /// after every reconnect. `Err(Unsupported)`: the daemon does not have
+    /// `HOST_STATS` (a status bar then says it is older, and never shows
+    /// this machine's figures in its place).
+    fn stats_subscribe(&self, spec: StatsSpec) -> Result<(), CallRefused> {
+        let _ = spec;
+        Err(CallRefused::Unsupported)
+    }
+
+    /// Ends the subscription of [`SessionLink::stats_subscribe`]
+    /// (`StatsUnsubscribe`); no sample follows. Does nothing without one.
+    fn stats_unsubscribe(&self) {}
 
     /// A reader of the folder `pane`'s program is in, as the session
     /// daemon tells it, for the window's record (only a write of
@@ -738,6 +1196,11 @@ pub const OVERVIEW_UNAVAILABLE: &str = "Sessions are not available in this build
 /// started for the overview.
 pub const OVERVIEW_NOT_RUNNING: &str = "The session daemon is not running.";
 
+/// What a window or the command line says when the daemon is too old to
+/// move tabs or panes between sessions (no `MOVE_IN`).
+pub const MOVE_IN_OLDER: &str = "The session daemon is older and cannot move tabs or panes \
+                                 between sessions. Restart it to update it.";
+
 /// Which daemon an overview link reaches: the session picker's daemons.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum OverviewTarget {
@@ -812,6 +1275,25 @@ pub enum OverviewAnswer {
         /// The screen, or why there is none.
         result: Result<OverviewPeek, String>,
     },
+    /// Who shows each session (feature `SHOWN`): every view the daemon has
+    /// of the sessions of the tree. A daemon with the feature sends it
+    /// after every tree, and the link hands it over in the same batch of
+    /// answers as that tree, right after it; a daemon without it sends
+    /// none.
+    Shown(Vec<crabitty_session_proto::shown::ShownSession>),
+    /// The answer to [`OverviewLink::raise_view`] number `call`: `Ok(true)`
+    /// the daemon passed the request on to the client (whether its window
+    /// came forward is that desktop's to decide); `Ok(false)` it did not
+    /// (no such client, or one that cannot be raised), or a newer raise
+    /// replaced this one before it was sent; `Err` it could not be asked
+    /// (a daemon without `SHOWN`: `Unsupported`; no connection:
+    /// `NotConnected`).
+    RaiseDone {
+        /// The number `raise_view` returned.
+        call: u32,
+        /// What became of it.
+        result: Result<bool, CallRefused>,
+    },
 }
 
 /// The overview's link to one daemon ([`SessionConnector::overview`]).
@@ -832,6 +1314,26 @@ pub trait OverviewLink: Send {
     );
     /// The answers since the last call, oldest first.
     fn take_answers(&mut self) -> Vec<OverviewAnswer>;
+    /// Asks the daemon to bring the window of `client` that shows
+    /// `session` to the front (`RaiseView`), with the asking window's
+    /// activation token (left out when it is not 1 to 256 bytes of
+    /// printable ASCII) and the tab and pane to show (the daemon's ids).
+    /// Returns the call's number; the answer arrives as
+    /// [`OverviewAnswer::RaiseDone`] with it. A newer raise replaces one not
+    /// sent yet, which is answered `Ok(false)`. The default cannot ask.
+    fn raise_view(
+        &mut self,
+        session: crabitty_session_proto::ids::SessionId,
+        client: crabitty_session_proto::ids::ClientId,
+        token: Option<String>,
+        focus: Option<(
+            crabitty_session_proto::ids::TabId,
+            crabitty_session_proto::ids::PaneId,
+        )>,
+    ) -> Result<u32, CallRefused> {
+        let _ = (session, client, token, focus);
+        Err(CallRefused::Unsupported)
+    }
 }
 
 /// Creates links (spec 3.1); made by the GUI executable and handed to the
@@ -897,6 +1399,49 @@ pub trait SessionConnector: Send + Sync {
     ) -> Result<Vec<Result<(), String>>, String> {
         let _ = (host, sessions);
         Err("ending sessions is not available in this build".into())
+    }
+    /// Ends every running session of a host's daemon that this account may
+    /// end (`None`: the local daemon, never started for it), with the
+    /// daemon's list and `KillSession` for each, then lists again: a
+    /// session that appeared meanwhile is left running and reported. A
+    /// daemon that is not running has nothing to end (an empty outcome).
+    /// Blocks: call it on a thread. `Err` is one sentence: the daemon could
+    /// not be reached or listed.
+    fn kill_all(&self, host: Option<&str>) -> Result<EndAll, String> {
+        let _ = host;
+        Err("ending sessions is not available in this build".into())
+    }
+    /// Every running session of a host's daemon (`None`: the local daemon,
+    /// never started for it) with what the question asked when a window
+    /// closes shows: name, whether a program runs and which, how many
+    /// clients and, from a daemon with `SHOWN`, who shows it. Blocks: call
+    /// it on a thread. A daemon that is not running has no sessions (an
+    /// empty list, not an error). The default lists as
+    /// [`list`](Self::list) does, without programs or views.
+    fn session_summaries(&self, host: Option<&str>) -> Result<Vec<SessionSummary>, String> {
+        Ok(self
+            .list(host)?
+            .into_iter()
+            .filter(|s| !s.dormant)
+            .map(SessionSummary::from_info)
+            .collect())
+    }
+    /// Brings a session, a tab or a pane of a host's daemon into its
+    /// session `into` on a connection that attaches nothing (`MoveIn` into
+    /// a named session; the command line's form; the local daemon is never
+    /// started for it). The ids are the daemon's. Blocks: call it on a
+    /// thread. `Err` is one sentence: the daemon could not be reached, or
+    /// is older and cannot move (the outcome's `Refused` is the daemon's
+    /// own refusal).
+    fn move_in(
+        &self,
+        host: Option<&str>,
+        into: crabitty_session_proto::ids::SessionId,
+        what: MoveWhat,
+        confirmed: bool,
+    ) -> Result<MoveOutcome, String> {
+        let _ = (host, into, what, confirmed);
+        Err("moving tabs and panes between sessions is not available in this build".into())
     }
     /// Attaches. Returns at once with a link in the `Connecting` state, or
     /// an error that needs no network to find (a bad alias).
@@ -1248,5 +1793,223 @@ pub mod handover {
         /// (the window binds to the session it has just made).
         fn attach(&self, name: &str, waker: Arc<dyn Waker>)
         -> Result<Box<dyn SessionLink>, String>;
+    }
+}
+
+#[cfg(test)]
+mod figures_tests {
+    use super::figures::{host_figures, host_sample, state_from_wire, state_to_wire};
+    use super::{HostFigures, StatsSpec, process_tag};
+    use crabitty_hoststat::{Battery, BatteryState, Disk, Load, Sample, Space, What};
+    use crabitty_session_proto::host_stats::{
+        self as hs, Battery as WireBattery, BatteryState as WireState, DiskStat, HostSample,
+    };
+    use std::path::PathBuf;
+
+    fn wire() -> HostSample {
+        HostSample {
+            at_ms: 77,
+            cpu_permille: Some(250),
+            load_x100: Some([52, 40, 31]),
+            mem_total: Some(1000),
+            mem_avail: Some(400),
+            swap_total: Some(0),
+            swap_free: Some(0),
+            disks: vec![
+                DiskStat {
+                    index: 1,
+                    free: Some(5),
+                    total: Some(9),
+                },
+                // A place the subscription does not have.
+                DiskStat {
+                    index: 3,
+                    free: Some(1),
+                    total: Some(2),
+                },
+            ],
+            battery: Some(WireBattery {
+                percent: 80,
+                state: WireState::Discharging,
+            }),
+            uptime_s: Some(3600),
+            commands: vec![
+                ("weather".into(), "sunny\x1b[31m\nsecond".into()),
+                ("rm -rf".into(), "never".into()),
+            ],
+        }
+    }
+
+    /// Broken, this shows a sample read with the wrong units (load not in
+    /// hundredths, memory free taken as used), a disk given the folder of
+    /// another place in the subscription, a place outside it kept, swap of
+    /// no size shown as a swap, or a daemon's command name that is not a
+    /// name or its escape sequences passed to a status bar.
+    #[test]
+    fn a_received_sample_becomes_the_figures_crate_s_sample() {
+        let disks = vec!["/".to_owned(), "/home".to_owned()];
+        let f = host_figures(&wire(), &disks);
+        assert_eq!(
+            f,
+            HostFigures {
+                at_ms: 77,
+                sample: Sample {
+                    cpu_permille: Some(250),
+                    load: Some(Load {
+                        one: 52,
+                        five: 40,
+                        fifteen: 31,
+                    }),
+                    memory: Some(Space {
+                        total: 1000,
+                        free: 400,
+                    }),
+                    swap: None,
+                    disks: vec![
+                        Disk {
+                            path: PathBuf::from("/"),
+                            space: None,
+                        },
+                        Disk {
+                            path: PathBuf::from("/home"),
+                            space: Some(Space { total: 9, free: 5 }),
+                        },
+                    ],
+                    battery: Some(Battery {
+                        percent: 80,
+                        state: BatteryState::Discharging,
+                    }),
+                    uptime_secs: Some(3600),
+                },
+                commands: vec![("weather".into(), "sunny[31m".into())],
+            }
+        );
+    }
+
+    /// Broken, this shows a sample sent with disks out of the
+    /// subscription's order, memory available taken from the wrong field,
+    /// more than four disks, or a battery the figures crate calls
+    /// not-charging sent as something a person reads as draining.
+    #[test]
+    fn a_sample_to_send_keeps_the_subscription_s_order_and_limits() {
+        let s = Sample {
+            cpu_permille: Some(1000),
+            load: None,
+            memory: Some(Space::new(8, 3)),
+            swap: Some(Space::new(4, 4)),
+            disks: (0..6)
+                .map(|i| Disk {
+                    path: PathBuf::from(format!("/d{i}")),
+                    space: (i != 1).then(|| Space::new(10, i)),
+                })
+                .collect(),
+            battery: Some(Battery {
+                percent: 79,
+                state: BatteryState::NotCharging,
+            }),
+            uptime_secs: None,
+        };
+        let w = host_sample(
+            &s,
+            5,
+            &[("x".into(), "a\nb".into()), ("a;b".into(), String::new())],
+        );
+        assert_eq!(w.at_ms, 5);
+        assert_eq!((w.mem_total, w.mem_avail), (Some(8), Some(3)));
+        assert_eq!((w.swap_total, w.swap_free), (Some(4), Some(4)));
+        assert_eq!(w.disks.len(), hs::STATS_DISKS_MAX);
+        assert_eq!(
+            w.disks[1],
+            DiskStat {
+                index: 1,
+                free: None,
+                total: None,
+            }
+        );
+        assert_eq!(w.disks[3].index, 3);
+        assert_eq!(w.disks[3].free, Some(3));
+        assert_eq!(w.battery.unwrap().state, WireState::Full);
+        assert_eq!(w.commands, vec![("x".to_owned(), "a".to_owned())]);
+        // And back: what travels comes back the same.
+        let paths: Vec<String> = (0..4).map(|i| format!("/d{i}")).collect();
+        let back = host_figures(&w, &paths);
+        assert_eq!(back.sample.memory, s.memory);
+        assert_eq!(back.sample.disks[..], s.disks[..4]);
+        assert_eq!(back.sample.battery.unwrap().state, BatteryState::Full);
+    }
+
+    /// Broken, this shows a battery state mapped to another one, either
+    /// way.
+    #[test]
+    fn battery_states_map_one_to_one_but_not_charging() {
+        for (f, w) in [
+            (BatteryState::Charging, WireState::Charging),
+            (BatteryState::Discharging, WireState::Discharging),
+            (BatteryState::Full, WireState::Full),
+            (BatteryState::Unknown, WireState::Unknown),
+        ] {
+            assert_eq!(state_to_wire(f), w);
+            assert_eq!(state_from_wire(w), f);
+        }
+        assert_eq!(state_to_wire(BatteryState::NotCharging), WireState::Full);
+    }
+
+    /// Broken, this shows a subscription that sends a folder or command to
+    /// another account's daemon, more than four disks or eight commands,
+    /// a command line in place of a name, a period outside one second to
+    /// one minute, or the disk bit without a disk.
+    #[test]
+    fn a_subscription_is_cleaned_before_it_is_sent() {
+        let spec = StatsSpec {
+            every_ms: 10,
+            what: What {
+                cpu: true,
+                load: false,
+                memory: true,
+                battery: false,
+                uptime: true,
+            },
+            disks: ["/", "", "/a", "/", "/b", "/c", "/d"]
+                .map(String::from)
+                .to_vec(),
+            commands: (0..12)
+                .map(|i| format!("c{i}"))
+                .chain(["rm -rf /".to_owned()])
+                .collect(),
+        };
+        let own = spec.cleaned(false);
+        assert_eq!(own.every_ms, hs::STATS_EVERY_MIN_MS);
+        assert_eq!(own.disks, ["/", "/a", "/b", "/c"]);
+        assert_eq!(own.commands.len(), hs::STATS_COMMANDS_MAX);
+        assert!(own.commands.iter().all(|c| hs::command_name_ok(c)));
+        assert_eq!(
+            own.what_bits(),
+            hs::STATS_CPU | hs::STATS_MEM | hs::STATS_DISK | hs::STATS_UPTIME
+        );
+        let guest = spec.cleaned(true);
+        assert!(guest.disks.is_empty() && guest.commands.is_empty());
+        assert_eq!(guest.what_bits() & hs::STATS_DISK, 0);
+        let crabitty_session_proto::msg::ControlMsg::StatsSubscribe {
+            every_ms,
+            disks,
+            commands,
+            ..
+        } = spec.request(true)
+        else {
+            panic!("not a subscription");
+        };
+        assert_eq!(every_ms, 1000);
+        assert!(disks.is_empty() && commands.is_empty());
+    }
+
+    /// Broken, this shows two windows of one process with different tags
+    /// (the overview would call this window's own view another
+    /// program's), or a tag of zeros.
+    #[test]
+    fn the_process_tag_is_one_for_the_process() {
+        let a = process_tag();
+        let b = std::thread::spawn(process_tag).join().unwrap();
+        assert_eq!(a, b);
+        assert_ne!(a, [0; 16]);
     }
 }

@@ -1381,6 +1381,14 @@ impl TerminalWindow {
             | SessionUpdate::ChannelOpened(_)
             | SessionUpdate::ChannelData { .. }
             | SessionUpdate::ChannelClosed { .. } => false,
+            // r7: O fills this (bring here and raise). Until then the
+            // window asks for neither and says it cannot be raised.
+            SessionUpdate::MovedIn { .. }
+            | SessionUpdate::Merged { .. }
+            | SessionUpdate::RaiseAsked { .. } => false,
+            // r7: BW fills this (the status bar's figures). Until then the
+            // window subscribes to none.
+            SessionUpdate::HostStats(_) => false,
         }
     }
 
