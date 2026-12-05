@@ -387,6 +387,14 @@ pub trait Host {
         let _ = (items, x, y);
     }
 
+    /// [`show_menu`](Self::show_menu) with a tooltip per item (`tips[i]`
+    /// goes with `items[i]`): why a greyed item cannot be chosen. The
+    /// default shows the menu without them.
+    fn show_menu_tipped(&mut self, items: &[MenuItem], tips: &[Option<String>], x: f64, y: f64) {
+        let _ = tips;
+        self.show_menu(items, x, y);
+    }
+
     /// Taskbar or dock progress (Windows `ITaskbarList3`; GTK has no API
     /// and ignores it).
     fn set_progress(&mut self, progress: Option<crate::chrome::TabProgress>) {
@@ -445,6 +453,15 @@ pub trait Host {
     /// does nothing.
     fn present_window(&mut self, activation_token: Option<&str>) {
         let _ = activation_token;
+    }
+
+    /// A token with which another window (of this process or another one)
+    /// may take the focus from this one, asked for right after the user's
+    /// key press or click in this window: on Wayland an xdg-activation
+    /// token, on X11 a startup id. Passed to the other window's
+    /// [`present_window`](Self::present_window). The default has none.
+    fn grant_activation(&mut self) -> Option<String> {
+        None
     }
 
     /// A plugin's call about windows that only the shell can carry out
