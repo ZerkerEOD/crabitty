@@ -551,6 +551,12 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn the_real_run_key_takes_a_test_value_and_gives_it_back() {
+        // Only on a build machine: a person's own start-up entries are
+        // never written by a test run.
+        if std::env::var_os("CI").is_none() {
+            eprintln!("SKIPPED: the real Run key is only written on a build machine (CI is not set)");
+            return;
+        }
         struct Gone(String);
         impl Drop for Gone {
             fn drop(&mut self) {
