@@ -194,10 +194,13 @@ impl<H: WindowProc> WindowClass<H> {
         let name = wide(name);
         // The program's icon: resource 1 of every program that ships. A
         // program built without it (a test) gets the system's default.
+        // The id travels in the pointer's value and is never read through
+        // (MAKEINTRESOURCE): an address without provenance says exactly that.
+        let id = PCWSTR(std::ptr::without_provenance(1));
         // SAFETY: `instance()` is this executable's handle; an integer
         // resource id is passed in the pointer as documented ("LoadIconW",
         // MAKEINTRESOURCE); the icon is shared and needs no release.
-        let icon = unsafe { LoadIconW(Some(instance()), PCWSTR(1 as *const u16)) };
+        let icon = unsafe { LoadIconW(Some(instance()), id) };
         let class = WNDCLASSEXW {
             cbSize: size_of::<WNDCLASSEXW>() as u32,
             lpfnWndProc: Some(wndproc::<H>),
