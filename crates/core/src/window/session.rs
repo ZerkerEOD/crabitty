@@ -1430,6 +1430,7 @@ impl TerminalWindow {
                 false
             }
             SessionUpdate::Connection(state) => {
+                let attached = matches!(state, ConnectionState::Connected { .. });
                 if let Some(s) = self.session.as_mut() {
                     // The list after a reattach says what is there, not
                     // what began.
@@ -1442,6 +1443,9 @@ impl TerminalWindow {
                     {
                         s.end = Some(SessionEnd::Closed(why));
                     }
+                }
+                if attached {
+                    self.overview_attached(host, now);
                 }
                 true
             }
@@ -1483,11 +1487,12 @@ impl TerminalWindow {
             | SessionUpdate::ChannelOpened(_)
             | SessionUpdate::ChannelData { .. }
             | SessionUpdate::ChannelClosed { .. } => false,
-            // r7: O fills this (bring here and raise). Until then the
-            // window asks for neither and says it cannot be raised.
-            SessionUpdate::MovedIn { .. }
-            | SessionUpdate::Merged { .. }
-            | SessionUpdate::RaiseAsked { .. } => false,
+            // Bring here and raise (the overview's).
+            SessionUpdate::MovedIn { call, outcome } => self.overview_moved_in(host, call, outcome),
+            SessionUpdate::Merged { into_name, .. } => self.overview_merged(host, &into_name),
+            SessionUpdate::RaiseAsked { token, focus } => {
+                self.overview_raise_asked(host, token, focus)
+            }
             // r7: BW fills this (the status bar's figures). Until then the
             // window subscribes to none.
             SessionUpdate::HostStats(_) => false,

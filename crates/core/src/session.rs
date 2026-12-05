@@ -1427,6 +1427,33 @@ pub trait SessionConnector: Send + Sync {
             .map(SessionSummary::from_info)
             .collect())
     }
+    /// Ends session `session` of a host's daemon (`None`: the local one,
+    /// never started for it) on a connection that attaches nothing
+    /// (`KillSession` by its id; the overview's Delete). Blocks: call it
+    /// on a thread. `Err` is one sentence: the daemon could not be reached,
+    /// or refused.
+    fn end_session(
+        &self,
+        host: Option<&str>,
+        session: crabitty_session_proto::ids::SessionId,
+    ) -> Result<(), String> {
+        let _ = (host, session);
+        Err("ending sessions is not available in this build".into())
+    }
+    /// Renames session `session` of a host's daemon to `name` (`None`: the
+    /// local daemon, never started for it) on a connection that attaches
+    /// nothing (`RenameSession` by its id; the overview's F2). Blocks: call
+    /// it on a thread. `Err` is one sentence, as
+    /// [`end_session`](Self::end_session).
+    fn rename_session(
+        &self,
+        host: Option<&str>,
+        session: crabitty_session_proto::ids::SessionId,
+        name: &str,
+    ) -> Result<(), String> {
+        let _ = (host, session, name);
+        Err("renaming sessions is not available in this build".into())
+    }
     /// Brings a session, a tab or a pane of a host's daemon into its
     /// session `into` on a connection that attaches nothing (`MoveIn` into
     /// a named session; the command line's form; the local daemon is never

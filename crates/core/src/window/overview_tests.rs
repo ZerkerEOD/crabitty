@@ -12,7 +12,9 @@ use std::time::{Duration, Instant};
 
 use crabitty_config::{ActionRef, Config};
 use crabitty_render::{Image, Renderer, SoftBackend, SurfaceSize};
-use crabitty_session_proto::ids::{Instance, PaneId as WirePane, SessionId, TabId as WireTab};
+use crabitty_session_proto::ids::{
+    ClientId, Instance, PaneId as WirePane, SessionId, TabId as WireTab,
+};
 use crabitty_session_proto::intent::{Intent, SizePolicy};
 use crabitty_session_proto::layout::PaneFacts;
 use crabitty_session_proto::msg::SessionInfo;
@@ -33,10 +35,11 @@ use crate::launch::{FocusHint, PairedVia, SessionWindow};
 use crate::layout::PaneId;
 use crate::plugins::PaneAccess as _;
 use crate::session::{
-    AttachTarget, LayoutView, OverviewAnswer, OverviewLink, OverviewTarget, OverviewTree, Role,
-    SessionConnector, SessionLink, SessionUpdate, ViewMode,
+    AttachTarget, CallRefused, LayoutView, OverviewAnswer, OverviewLink, OverviewTarget,
+    OverviewTree, Role, SessionConnector, SessionLink, SessionUpdate, ViewMode,
 };
 use crate::{InputEvent, MenuItem, Pane, PaneInput, PaneSource as Source, Waker, WinSize};
+use crabitty_session_proto::shown::ShownSession;
 
 // ---------------------------------------------------------------- daemons
 
@@ -50,7 +53,25 @@ struct Daemons {
     /// Links alive per daemon.
     live: HashMap<OverviewTarget, usize>,
     known: Vec<KnownDaemon>,
+    /// Who shows the sessions, sent after each tree (`None`: an older
+    /// daemon, which sends nothing).
+    shown: HashMap<OverviewTarget, Vec<ShownSession>>,
+    /// The raises asked for, and how the daemon answers them (`None`: it
+    /// says nothing).
+    raises: Vec<Raise>,
+    raise_answer: Option<Result<bool, CallRefused>>,
+    /// Sessions ended and renamed through the connector.
+    ended: Vec<(Option<String>, SessionId)>,
+    renamed: Vec<(Option<String>, SessionId, String)>,
 }
+
+/// A raise the overview asked for: session, view, token, tab and pane.
+type Raise = (
+    SessionId,
+    ClientId,
+    Option<String>,
+    Option<(WireTab, WirePane)>,
+);
 
 #[derive(Clone, Default)]
 struct Fake(Arc<Mutex<Daemons>>);
@@ -78,6 +99,22 @@ impl Fake {
 impl SessionConnector for Fake {
     fn list(&self, _: Option<&str>) -> Result<Vec<SessionInfo>, String> {
         Err("not in these tests".into())
+    }
+    fn end_session(&self, host: Option<&str>, session: SessionId) -> Result<(), String> {
+        self.with(|d| d.ended.push((host.map(str::to_owned), session)));
+        Ok(())
+    }
+    fn rename_session(
+        &self,
+        host: Option<&str>,
+        session: SessionId,
+        name: &str,
+    ) -> Result<(), String> {
+        self.with(|d| {
+            d.renamed
+                .push((host.map(str::to_owned), session, name.to_owned()));
+        });
+        Ok(())
     }
     fn known_daemons(&self) -> Result<Vec<KnownDaemon>, String> {
         Ok(self.with(|d| d.known.clone()))
@@ -124,6 +161,27 @@ impl OverviewLink for TestLink {
                 }))
         });
         self.answers.push(OverviewAnswer::Tree(answer));
+        if let Some(list) = self.d.with(|d| d.shown.get(&self.target).cloned()) {
+            self.answers.push(OverviewAnswer::Shown(list));
+        }
+    }
+    fn raise_view(
+        &mut self,
+        session: SessionId,
+        client: ClientId,
+        token: Option<String>,
+        focus: Option<(WireTab, WirePane)>,
+    ) -> Result<u32, CallRefused> {
+        let (n, answer) = self.d.with(|d| {
+            d.raises.push((session, client, token, focus));
+            (d.raises.len(), d.raise_answer)
+        });
+        let call = u32::try_from(n).unwrap();
+        if let Some(result) = answer {
+            self.answers
+                .push(OverviewAnswer::RaiseDone { call, result });
+        }
+        Ok(call)
     }
     fn ask_peek(&mut self, session: SessionId, pane: WirePane) {
         self.d
@@ -618,9 +676,14 @@ fn enter_on_a_daemon_pane_requests_a_session_window_with_the_pane_to_focus() {
     a.act("open_overview");
     a.wake();
     assert_eq!(fake.asked(&OverviewTarget::Local), 1);
-    // Sessions are collapsed: expand "work", then its pane.
+    // Sessions show their panes as the overview opens.
     a.select(|r| matches!(&r.kind, NodeKind::Session { name, .. } if name == "work"));
-    a.named(NamedKey::Right);
+    assert!(
+        a.rows()
+            .iter()
+            .any(|r| r.expanded
+                && matches!(&r.kind, NodeKind::Session { name, .. } if name == "work"))
+    );
     a.select(|r| {
         matches!(&r.kind, NodeKind::Pane { source: PaneSource::Remote { pane, .. }, .. }
             if *pane == WirePane(9))
@@ -900,4 +963,777 @@ fn the_overview_is_not_in_the_pane_registry_or_the_session_document() {
     w.perform(&mut host, &open).unwrap();
     assert!(link.intents().is_empty(), "{:?}", link.intents());
     assert_eq!(document(&w), doc);
+}
+
+// ------------------------------------------------- bring here and raising
+
+use super::overview::{
+    BRING_ALREADY, BRING_GUEST, BRING_NOT_CONNECTED, BRING_OLDER, BRING_OTHER_DAEMON,
+    BRING_PLAIN_REMOTE, BRING_SAVED, BRING_TMUX, RAISE_ASKED, brought, end_question, merged_text,
+    move_question,
+};
+use super::overview_model::{BringTarget, OverviewKey};
+use crabitty_session_proto::move_in::{MoveOutcome, MoveWhat};
+use crabitty_session_proto::msg::{ClientKind, ErrorCode};
+use crabitty_session_proto::sharing::RosterWho;
+use crabitty_session_proto::shown::ShownView;
+
+use crate::session::{ActivationToken, ConnectionState, SessionInfoView};
+use crate::{ClipboardKind, ClipboardToken, ConfirmRequest, Host, PointerShape, PromptId};
+
+/// What the bring link was asked.
+#[derive(Default)]
+struct Brings {
+    /// `move_in` calls: what, select, confirmed.
+    moves: Vec<(MoveWhat, bool, bool)>,
+    /// `client_place` calls.
+    places: Vec<(u64, bool)>,
+    /// The feature bits the link says it negotiated.
+    features: u64,
+    /// `move_in` refuses so.
+    refuse: Option<CallRefused>,
+}
+
+/// A session link that can bring in (the window tests' link with
+/// `move_in`, `client_place` and `features`).
+#[derive(Clone, Default)]
+struct BringLink {
+    inner: FakeLink,
+    rec: Arc<Mutex<Brings>>,
+}
+
+impl BringLink {
+    fn with<R>(&self, f: impl FnOnce(&mut Brings) -> R) -> R {
+        f(&mut self.rec.lock().unwrap())
+    }
+    fn named(name: &str) -> Self {
+        let l = Self::default();
+        l.inner.with(|s| {
+            s.info = Some(SessionInfoView {
+                name: name.into(),
+                host: "box".into(),
+                alias: None,
+                role: Role::ReadWrite,
+                view: ViewMode::Follow,
+                state: ConnectionState::Connected { screen_mode: false },
+                tmux: false,
+            });
+        });
+        l.with(|b| b.features = crabitty_session_proto::features::MOVE_IN);
+        l
+    }
+}
+
+impl SessionLink for BringLink {
+    fn info(&self) -> SessionInfoView {
+        self.inner.info()
+    }
+    fn send_intent(&self, i: Intent) -> crate::session::IntentId {
+        self.inner.send_intent(i)
+    }
+    fn take_updates(&self) -> Vec<SessionUpdate> {
+        self.inner.take_updates()
+    }
+    fn report_area(&self, cols: u16, rows: u16, cell_px: (u16, u16)) {
+        self.inner.report_area(cols, rows, cell_px);
+    }
+    fn presence(&self, p: crate::session::Presence) {
+        self.inner.presence(p);
+    }
+    fn answer(&self, a: crate::session::ClientAnswer) {
+        self.inner.answer(a);
+    }
+    fn set_view(&self, v: ViewMode) {
+        self.inner.set_view(v);
+    }
+    fn open_channel(&self, p: &str, n: &str) -> Result<crate::session::ChannelId, String> {
+        self.inner.open_channel(p, n)
+    }
+    fn channel_send(&self, c: crate::session::ChannelId, b: Vec<u8>) {
+        self.inner.channel_send(c, b);
+    }
+    fn detach(&self) {
+        self.inner.detach();
+    }
+    fn guest_of(&self) -> Option<String> {
+        self.inner.guest_of()
+    }
+    fn features(&self) -> u64 {
+        self.with(|b| b.features)
+    }
+    fn move_in(&self, what: MoveWhat, select: bool, confirmed: bool) -> Result<u32, CallRefused> {
+        self.with(|b| {
+            if let Some(r) = b.refuse {
+                return Err(r);
+            }
+            b.moves.push((what, select, confirmed));
+            Ok(u32::try_from(b.moves.len()).unwrap())
+        })
+    }
+    fn client_place(&self, window: u64, raise: bool) -> Result<(), CallRefused> {
+        self.with(|b| b.places.push((window, raise)));
+        Ok(())
+    }
+}
+
+/// A shell that hands out an activation token and keeps the menus'
+/// tooltips; everything else as the window tests' host.
+#[derive(Default)]
+struct TokenHost {
+    inner: TestHost,
+    token: Option<String>,
+    tips: Vec<Vec<Option<String>>>,
+}
+
+impl Host for TokenHost {
+    fn request_redraw(&mut self) {}
+    fn schedule_wake(&mut self, _: Instant) {}
+    fn set_title(&mut self, _: &str) {}
+    fn bell(&mut self) {}
+    fn set_clipboard(&mut self, k: ClipboardKind, t: String) {
+        self.inner.set_clipboard(k, t);
+    }
+    fn read_clipboard(&mut self, k: ClipboardKind, t: ClipboardToken) {
+        self.inner.read_clipboard(k, t);
+    }
+    fn ask_clipboard_read(&mut self, _: PromptId) {}
+    fn set_pointer(&mut self, _: PointerShape) {}
+    fn set_ime_cursor_area(&mut self, _: [u32; 4]) {}
+    fn request_surface_size(&mut self, _: u32, _: u32) {}
+    fn set_decorations(&mut self, _: bool) {}
+    fn close(&mut self, s: Option<crabitty_pty::ExitStatus>) {
+        self.inner.close(s);
+    }
+    fn confirm(&mut self, id: PromptId, r: &ConfirmRequest) -> bool {
+        self.inner.confirm(id, r)
+    }
+    fn request_window(&mut self, r: crate::instance::WindowRequest) {
+        self.inner.request_window(r);
+    }
+    fn present_window(&mut self, token: Option<&str>) {
+        self.inner.present_window(token);
+    }
+    fn show_menu(&mut self, items: &[MenuItem], x: f64, y: f64) {
+        self.inner.show_menu(items, x, y);
+    }
+    fn show_menu_tipped(&mut self, items: &[MenuItem], tips: &[Option<String>], x: f64, y: f64) {
+        self.tips.push(tips.to_vec());
+        self.inner.show_menu(items, x, y);
+    }
+    fn grant_activation(&mut self) -> Option<String> {
+        self.token.clone()
+    }
+}
+
+/// A session window of session `work` on the local daemon, attached
+/// through `link`, in a new process of its own.
+fn bring_window(link: &BringLink) -> (TerminalWindow, TestHost) {
+    let mut config = Config::default();
+    config.window.padding = 0;
+    let pane = TerminalWindow::session_placeholder(&config, "Connecting", Arc::new(NoWake));
+    let surface = SurfaceSize {
+        width: 1000,
+        height: 700,
+        scale: Scale(1.0),
+    };
+    let renderer = Renderer::new(fonts(), crate::apply::render_options(&config), surface);
+    let mut w = TerminalWindow::new(config, pane, renderer);
+    w.disable_discovery();
+    let mut host = TestHost::default();
+    w.attach_session(&mut host, Box::new(link.clone()));
+    w.on_wake(&mut host, Instant::now());
+    (w, host)
+}
+
+/// What to bring: tab 7 of session 3 ("build") of the local daemon.
+fn tab_target() -> BringTarget {
+    BringTarget {
+        daemon: OverviewTarget::Local,
+        session: SessionId(3),
+        session_name: "build".into(),
+        what: MoveWhat::Tab {
+            session: SessionId(3),
+            tab: WireTab(7),
+        },
+        label: "logs".into(),
+        single_tab: true,
+        dormant: false,
+        tmux: false,
+        open_here: None,
+    }
+}
+
+fn open_overview(w: &mut TerminalWindow, host: &mut dyn Host) {
+    let a = ActionRef::parse("open_overview").unwrap();
+    w.perform(host, &a).unwrap();
+    w.on_wake(host, Instant::now());
+}
+
+#[test]
+fn each_refusal_of_a_bring_is_its_sentence() {
+    // Broken: a bring the daemon cannot do would be sent anyway, or the
+    // person would be told nothing (or the wrong reason).
+    Fake::default().install();
+    let link = BringLink::named("work");
+    let (w, _host) = bring_window(&link);
+    let base = tab_target();
+    let cases = [
+        (
+            BringTarget {
+                daemon: OverviewTarget::Ssh("box".into()),
+                ..base.clone()
+            },
+            BRING_OTHER_DAEMON,
+        ),
+        (
+            BringTarget {
+                dormant: true,
+                ..base.clone()
+            },
+            BRING_SAVED,
+        ),
+        (
+            BringTarget {
+                tmux: true,
+                ..base.clone()
+            },
+            BRING_TMUX,
+        ),
+        (
+            BringTarget {
+                session_name: "work".into(),
+                ..base.clone()
+            },
+            BRING_ALREADY,
+        ),
+        (
+            BringTarget {
+                open_here: Some(w.id()),
+                session_name: "other".into(),
+                ..base.clone()
+            },
+            BRING_ALREADY,
+        ),
+    ];
+    for (b, want) in cases {
+        assert_eq!(w.bring_refusal(&b), Some(want), "{b:?}");
+    }
+    assert_eq!(w.bring_refusal(&base), None);
+    // An older daemon: no MOVE_IN among the features it gave.
+    link.with(|b| b.features = crabitty_session_proto::features::SHOWN);
+    assert_eq!(w.bring_refusal(&base), Some(BRING_OLDER));
+    link.with(|b| b.features = 0);
+    assert_eq!(
+        w.bring_refusal(&base),
+        None,
+        "not known: the daemon decides"
+    );
+    // Not connected now.
+    let mut i = link.info();
+    i.state = ConnectionState::Reconnecting {
+        next_attempt_ms: 1000,
+        unacked_input: 0,
+    };
+    link.inner.with(|s| s.info = Some(i));
+    let (w2, _h2) = bring_window(&link);
+    assert_eq!(w2.bring_refusal(&base), Some(BRING_NOT_CONNECTED));
+    // Another account's session takes nothing.
+    let guest = BringLink::named("work");
+    guest.inner.with(|s| s.guest_of = Some("dana".into()));
+    let (w3, _h3) = bring_window(&guest);
+    assert_eq!(w3.bring_refusal(&base), Some(BRING_GUEST));
+    // A plain window takes only this computer's sessions.
+    let a = Win::new();
+    let remote = BringTarget {
+        daemon: OverviewTarget::Ssh("box".into()),
+        ..base.clone()
+    };
+    assert_eq!(a.w.bring_refusal(&remote), Some(BRING_PLAIN_REMOTE));
+    // The link refuses: an older daemon said so after all.
+    let (mut w4, mut h4) = bring_window(&link_refusing(CallRefused::Unsupported));
+    w4.overview_bring(&mut h4, base);
+    assert_eq!(w4.banner(), Some(BRING_OLDER));
+}
+
+fn link_refusing(r: CallRefused) -> BringLink {
+    let l = BringLink::named("work");
+    l.with(|b| b.refuse = Some(r));
+    l
+}
+
+#[test]
+fn a_bring_asked_first_is_sent_again_confirmed_and_ends_with_a_toast() {
+    // Broken: the daemon's question would not be asked, the answer would
+    // not be sent confirmed, or a done move would leave the overview open
+    // and say nothing.
+    Fake::default().install();
+    let link = BringLink::named("work");
+    let (mut w, mut host) = bring_window(&link);
+    open_overview(&mut w, &mut host);
+    assert!(w.overview_open());
+    w.overview_bring(&mut host, tab_target());
+    let what = tab_target().what;
+    assert_eq!(link.with(|b| b.moves.clone()), vec![(what, true, false)]);
+    // The daemon asks first: its own sentence, as it is.
+    let asked = "The session 'build' is open in another window.";
+    link.inner.push(SessionUpdate::MovedIn {
+        call: 1,
+        outcome: MoveOutcome::NeedsConfirm(asked.into()),
+    });
+    w.on_wake(&mut host, Instant::now());
+    let (pid, q) = host.confirms.last().cloned().expect("asked");
+    assert_eq!(q, move_question(asked));
+    assert_eq!(q.detail, asked);
+    w.answer_prompt(&mut host, pid, true);
+    assert_eq!(
+        link.with(|b| b.moves.clone()),
+        vec![(what, true, false), (what, true, true)]
+    );
+    // Done: the overview closes and says what came.
+    link.inner.push(SessionUpdate::MovedIn {
+        call: 2,
+        outcome: MoveOutcome::Done {
+            session: SessionId(1),
+            name: "work".into(),
+            tabs: vec![WireTab(7)],
+            panes: vec![WirePane(70)],
+            source_ended: false,
+        },
+    });
+    w.on_wake(&mut host, Instant::now());
+    assert!(!w.overview_open());
+    assert_eq!(w.toast(), Some(brought("logs", true).as_str()));
+    // A refusal is the daemon's sentence as it is.
+    w.overview_bring(&mut host, tab_target());
+    let refused = "The tab has gone.";
+    link.inner.push(SessionUpdate::MovedIn {
+        call: 3,
+        outcome: MoveOutcome::Refused {
+            code: ErrorCode::NotFound,
+            text: refused.into(),
+        },
+    });
+    w.on_wake(&mut host, Instant::now());
+    assert_eq!(w.banner(), Some(refused));
+    // A call the overview did not send is left alone.
+    link.inner.push(SessionUpdate::MovedIn {
+        call: 99,
+        outcome: MoveOutcome::Refused {
+            code: ErrorCode::NotFound,
+            text: "not ours".into(),
+        },
+    });
+    w.on_wake(&mut host, Instant::now());
+    assert_eq!(w.banner(), Some(refused));
+}
+
+#[test]
+fn shift_enter_and_space_bring_the_selected_row() {
+    // Broken: the keys would not reach the bring, or would type into the
+    // filter.
+    let fake = Fake::default();
+    fake.with(|d| {
+        d.trees
+            .insert(OverviewTarget::Local, Ok(tree(3, "build", 7, 9)));
+    });
+    fake.install();
+    let link = BringLink::named("work");
+    let (mut w, mut host) = bring_window(&link);
+    open_overview(&mut w, &mut host);
+    let rows = w.overview().unwrap().rows().to_vec();
+    let i = rows
+        .iter()
+        .position(|r| matches!(&r.kind, NodeKind::Tab) && r.id.0.ends_with("/t7"))
+        .unwrap_or_else(|| panic!("{rows:#?}"));
+    w.overview_test_select(&mut host, i);
+    let key =
+        |w: &mut TerminalWindow, host: &mut TestHost, key: Key, mods: Modifiers, text: &str| {
+            w.handle_input(
+                host,
+                InputEvent::Key(KeyInput {
+                    event: KeyEvent {
+                        key,
+                        mods,
+                        kind: KeyEventKind::Press,
+                        shifted: None,
+                        base_layout: None,
+                        text: text.into(),
+                    },
+                    physical: None,
+                }),
+            );
+        };
+    key(
+        &mut w,
+        &mut host,
+        Key::Named(NamedKey::Enter),
+        Modifiers::SHIFT,
+        "",
+    );
+    key(&mut w, &mut host, Key::Char(' '), Modifiers::NONE, " ");
+    let what = MoveWhat::Tab {
+        session: SessionId(3),
+        tab: WireTab(7),
+    };
+    assert_eq!(
+        link.with(|b| b.moves.clone()),
+        vec![(what, true, false), (what, true, false)]
+    );
+    assert_eq!(w.overview().unwrap().filter(), "");
+}
+
+#[test]
+fn a_raise_carries_the_token_and_falls_back_to_a_window() {
+    // Broken: another process's window would not be asked to come
+    // forward, the token would be lost, or a raise that was not sent would
+    // leave the person with nothing.
+    let me = crate::session::process_tag();
+    let mut other = me;
+    other[0] ^= 0xff;
+    let raisable = ShownView {
+        client: ClientId(40),
+        kind: ClientKind::Gui,
+        who: RosterWho::Owner,
+        role: Role::ReadWrite,
+        connected: true,
+        process: Some(other),
+        window: Some(3),
+        raise: true,
+    };
+    for answer in [Ok(true), Ok(false)] {
+        let fake = Fake::default();
+        fake.with(|d| {
+            d.trees
+                .insert(OverviewTarget::Local, Ok(tree(3, "build", 7, 9)));
+            d.shown.insert(
+                OverviewTarget::Local,
+                vec![ShownSession {
+                    session: SessionId(3),
+                    views: vec![raisable.clone()],
+                }],
+            );
+            d.raise_answer = Some(answer);
+        });
+        fake.install();
+        let mut a = Win::new();
+        let mut host = TokenHost {
+            token: Some("tok-1".into()),
+            ..TokenHost::default()
+        };
+        a.w.on_wake(&mut host, Instant::now());
+        open_overview(&mut a.w, &mut host);
+        let rows = a.w.overview().unwrap().rows().to_vec();
+        let i = rows
+            .iter()
+            .position(|r| matches!(&r.kind, NodeKind::Pane { source: PaneSource::Remote { pane, .. }, .. } if *pane == WirePane(9)))
+            .unwrap();
+        a.w.overview_test_select(&mut host, i);
+        a.w.handle_input(
+            &mut host,
+            InputEvent::Key(KeyInput {
+                event: KeyEvent {
+                    key: Key::Named(NamedKey::Enter),
+                    mods: Modifiers::NONE,
+                    kind: KeyEventKind::Press,
+                    shifted: None,
+                    base_layout: None,
+                    text: String::new(),
+                },
+                physical: None,
+            }),
+        );
+        assert_eq!(
+            fake.with(|d| d.raises.clone()),
+            vec![(
+                SessionId(3),
+                ClientId(40),
+                Some("tok-1".into()),
+                Some((WireTab(7), WirePane(9)))
+            )]
+        );
+        a.w.overview_wake(&mut host, Instant::now());
+        assert!(!a.w.overview_open(), "{answer:?}");
+        if answer == Ok(true) {
+            assert_eq!(a.w.toast(), Some(RAISE_ASKED));
+            assert!(host.inner.windows.is_empty());
+        } else {
+            let w = host.inner.windows.last().and_then(|r| r.session.clone());
+            let w = w.expect("a window of this process instead");
+            assert_eq!(w.session.as_deref(), Some("build"));
+            assert_eq!(w.note.as_deref(), Some("Also open in: another window."));
+        }
+    }
+}
+
+#[test]
+fn enter_to_another_window_passes_the_token_to_its_present() {
+    // Broken: the other window would come forward without the asking
+    // window's token, and a compositor that guards focus would refuse it.
+    Fake::default().install();
+    let mut a = Win::new();
+    let mut b = Win::beside(&a);
+    b.wake();
+    let mut host = TokenHost {
+        token: Some("tok-2".into()),
+        ..TokenHost::default()
+    };
+    a.w.on_wake(&mut host, Instant::now());
+    open_overview(&mut a.w, &mut host);
+    let (bw, bp) = (b.w.id(), b.w.focused_pane());
+    let i =
+        a.w.overview()
+            .unwrap()
+            .rows()
+            .iter()
+            .position(|r| local_pane(r, bw, bp))
+            .unwrap();
+    a.w.overview_test_select(&mut host, i);
+    a.w.overview_keys_for_test(&mut host, vec![OverviewKey::Enter]);
+    b.wake();
+    assert_eq!(b.host.presented, vec![Some("tok-2".to_owned())]);
+}
+
+#[test]
+fn a_raise_asked_by_another_client_presents_with_its_token() {
+    // Broken: the window asked to come forward would stay where it is, or
+    // come without the token.
+    Fake::default().install();
+    let link = BringLink::named("work");
+    let (mut w, mut host) = bring_window(&link);
+    link.inner.push(SessionUpdate::RaiseAsked {
+        token: Some(ActivationToken("tok-3".into())),
+        focus: None,
+    });
+    w.on_wake(&mut host, Instant::now());
+    assert_eq!(host.presented, vec![Some("tok-3".to_owned())]);
+}
+
+#[test]
+fn the_note_shows_once_the_window_has_attached() {
+    // Broken: the note would never show, show before the window shows the
+    // session (lost behind "Connecting"), or show again at each reconnect;
+    // or the daemon would not learn which window shows the session.
+    Fake::default().install();
+    let link = BringLink::named("work");
+    let (mut w, mut host) = bring_window(&link);
+    w.session.as_mut().unwrap().target = Some(SessionWindow {
+        session: Some("work".into()),
+        note: Some("Also open in: a phone.".into()),
+        ..SessionWindow::default()
+    });
+    w.on_wake(&mut host, Instant::now());
+    assert_eq!(w.toast(), None, "not before it has attached");
+    let connected = || SessionUpdate::Connection(ConnectionState::Connected { screen_mode: false });
+    link.inner.push(connected());
+    w.on_wake(&mut host, Instant::now());
+    assert_eq!(w.toast(), Some("Also open in: a phone."));
+    assert_eq!(link.with(|b| b.places.clone()), vec![(w.id().0, true)]);
+    w.clear_toast();
+    link.inner.push(connected());
+    w.on_wake(&mut host, Instant::now());
+    assert_eq!(w.toast(), None, "once");
+    assert_eq!(
+        link.with(|b| b.places.len()),
+        2,
+        "said again after a reconnect"
+    );
+}
+
+#[test]
+fn a_window_whose_session_was_brought_elsewhere() {
+    // Broken: the emptied window would stay open beside the window that
+    // shows the session now, or say nothing when no window shows it.
+    Fake::default().install();
+    // No window here shows the session it joined: it says so and offers to
+    // go there.
+    let link = BringLink::named("work");
+    let (mut w, mut host) = bring_window(&link);
+    link.inner.push(SessionUpdate::Merged {
+        into: SessionId(9),
+        into_name: "main".into(),
+    });
+    w.on_wake(&mut host, Instant::now());
+    assert!(!host.closed);
+    assert_eq!(w.banner(), Some(merged_text("main").as_str()));
+    let (pid, q) = host.confirms.last().cloned().unwrap();
+    assert_eq!(q.detail, "This session was brought into 'main'.");
+    w.answer_prompt(&mut host, pid, true);
+    let got = host.windows.last().and_then(|r| r.session.clone()).unwrap();
+    assert_eq!(got.session.as_deref(), Some("main"));
+    assert!(host.closed);
+    // A window of this process shows it: this one closes quietly.
+    let link = BringLink::named("work");
+    let (mut w, mut host) = bring_window(&link);
+    let main = BringLink::named("main");
+    let (mut m, mut mhost) = bring_window(&main);
+    m.share_process_state(w.process.clone());
+    m.on_wake(&mut mhost, Instant::now());
+    link.inner.push(SessionUpdate::Merged {
+        into: SessionId(9),
+        into_name: "main".into(),
+    });
+    w.on_wake(&mut host, Instant::now());
+    assert!(host.closed);
+    assert!(host.confirms.is_empty());
+}
+
+#[test]
+fn delete_on_a_session_asks_and_ends_it_through_the_daemon() {
+    // Broken: Delete would end a session without asking, or not at all.
+    let fake = Fake::default();
+    fake.with(|d| {
+        d.trees
+            .insert(OverviewTarget::Local, Ok(tree(3, "build", 7, 9)));
+    });
+    fake.install();
+    let mut a = Win::new();
+    a.wake();
+    a.act("open_overview");
+    a.wake();
+    a.select(|r| matches!(&r.kind, NodeKind::Session { name, .. } if name == "build"));
+    a.named(NamedKey::Delete);
+    let (pid, q) = a.host.confirms.last().cloned().expect("asked first");
+    // The one pane runs vim.
+    assert_eq!(q, end_question("build", Some(1), false));
+    assert_eq!(q.title, "End session 'build'?");
+    assert_eq!(
+        q.detail,
+        "1 program is running in it. It ends with the session."
+    );
+    assert!(
+        fake.with(|d| d.ended.is_empty()),
+        "nothing before the answer"
+    );
+    a.w.answer_prompt(&mut a.host, pid, true);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while fake.with(|d| d.ended.is_empty()) {
+        assert!(Instant::now() < deadline, "the session is ended");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(fake.with(|d| d.ended.clone()), vec![(None, SessionId(3))]);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while a.w.toast().is_none() {
+        assert!(Instant::now() < deadline, "it says so");
+        std::thread::sleep(Duration::from_millis(10));
+        a.wake();
+    }
+    assert_eq!(a.w.toast(), Some("Ended session 'build'."));
+}
+
+#[test]
+fn f2_renames_a_session_no_window_shows_through_the_daemon() {
+    // Broken: F2 would rename this window instead, or a prompt cancelled
+    // here would rename the next session the window names.
+    let fake = Fake::default();
+    fake.with(|d| {
+        d.trees
+            .insert(OverviewTarget::Local, Ok(tree(3, "build", 7, 9)));
+    });
+    fake.install();
+    let mut a = Win::new();
+    a.wake();
+    a.act("open_overview");
+    a.wake();
+    a.select(|r| matches!(&r.kind, NodeKind::Session { name, .. } if name == "build"));
+    a.named(NamedKey::F(2));
+    a.w.window_name_answered(&mut a.host, "deploy");
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while fake.with(|d| d.renamed.is_empty()) {
+        assert!(Instant::now() < deadline, "renamed");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(
+        fake.with(|d| d.renamed.clone()),
+        vec![(None, SessionId(3), "deploy".to_owned())]
+    );
+    // The window's own prompt afterwards renames the window.
+    let before = a.w.window_name().to_owned();
+    a.w.open_window_name_prompt(&mut a.host);
+    a.w.window_name_answered(&mut a.host, "f2-renamed-here");
+    assert_ne!(a.w.window_name(), before);
+    assert_eq!(fake.with(|d| d.renamed.len()), 1);
+}
+
+#[test]
+fn the_right_click_menu_greys_what_cannot_be_done_with_the_reason() {
+    // Broken: the menu would offer what would be refused, or grey it
+    // without saying why.
+    let fake = Fake::default();
+    fake.with(|d| {
+        d.trees
+            .insert(OverviewTarget::Local, Ok(tree(3, "build", 7, 9)));
+    });
+    fake.install();
+    let mut a = Win::new();
+    let mut host = TokenHost::default();
+    a.w.on_wake(&mut host, Instant::now());
+    open_overview(&mut a.w, &mut host);
+    let rows = a.w.overview().unwrap().rows().to_vec();
+    let i = rows
+        .iter()
+        .position(|r| matches!(&r.kind, NodeKind::Session { name, .. } if name == "build"))
+        .unwrap();
+    a.w.overview_test_menu(&mut host, i);
+    let menu = host.inner.menus.last().cloned().expect("a menu");
+    let tips = host.tips.last().cloned().unwrap();
+    let items: Vec<(String, bool, Option<String>)> = menu
+        .iter()
+        .zip(tips)
+        .filter_map(|(m, t)| match m {
+            MenuItem::Action { label, enabled, .. } => Some((label.clone(), *enabled, t)),
+            MenuItem::Separator => None,
+        })
+        .collect();
+    let labels: Vec<&str> = items.iter().map(|i| i.0.as_str()).collect();
+    assert_eq!(
+        labels,
+        [
+            "Go There",
+            "Bring Here",
+            "Rename\u{2026}",
+            "Detach",
+            "End\u{2026}"
+        ]
+    );
+    for (label, enabled, tip) in &items {
+        assert_eq!(*enabled, tip.is_none(), "{label}: {tip:?}");
+    }
+    // This window is not a session: bring is offered when it can become
+    // one, else greyed with that reason; detach is only for the session
+    // this window shows.
+    assert!(
+        items[1].2.is_none() || items[1].2.as_deref() == Some(super::overview::BRING_PLAIN_CANNOT),
+        "{items:?}"
+    );
+    assert_eq!(
+        items[3].2.as_deref(),
+        Some(super::overview::DETACH_ONLY_HERE)
+    );
+    // Choosing Go There goes, as Enter does.
+    let MenuItem::Action { action, .. } = &menu[0] else {
+        panic!("{menu:?}");
+    };
+    a.w.menu_selected(&mut host, action);
+    assert!(!a.w.overview_open());
+    assert!(host.inner.windows.last().is_some());
+    // A menu chosen after the overview closed does nothing.
+    a.w.menu_selected(&mut host, action);
+    assert_eq!(host.inner.windows.len(), 1);
+}
+
+#[test]
+fn the_hint_stays_when_a_banner_shows() {
+    // Broken: a banner would take the hint's place again.
+    Fake::default().install();
+    let mut a = Win::new();
+    a.wake();
+    a.act("open_overview");
+    a.wake();
+    let lines = a.w.overview_hint_for_test();
+    assert_eq!(lines.len(), 2);
+    a.w.show_warning(&mut a.host, "Something.".into());
+    let lines = a.w.overview_hint_for_test();
+    assert_eq!(lines.len(), 2, "{lines:?}");
+    assert!(lines[0].starts_with("Enter: go there"));
+    a.render();
 }

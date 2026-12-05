@@ -859,3 +859,111 @@ fn a_request_without_a_way_to_list_sessions_opens_a_window_as_before() {
     r.wake();
     assert!(!r.w.handover_active() && r.host.presented.is_empty());
 }
+
+// ------------------------------------------------- the overview's reach
+
+use super::super::overview::{BRING_OLDER, promote_failed, promote_question};
+use super::super::overview_model::BringTarget;
+use super::super::reach::FocusAsk;
+
+/// Tab 7 of session 3 ("build") of this computer's daemon, called "logs".
+fn build_tab() -> BringTarget {
+    use crabitty_session_proto::ids::{SessionId, TabId};
+    use crabitty_session_proto::move_in::MoveWhat;
+    BringTarget {
+        daemon: crate::session::OverviewTarget::Local,
+        session: SessionId(3),
+        session_name: "build".into(),
+        what: MoveWhat::Tab {
+            session: SessionId(3),
+            tab: TabId(7),
+        },
+        label: "logs".into(),
+        single_tab: true,
+        dormant: false,
+        tmux: false,
+        open_here: None,
+    }
+}
+
+#[test]
+fn another_window_comes_forward_with_the_asking_windows_token() {
+    // Broken: the window asked through the board would come forward
+    // without the asking window's token (a compositor that guards the
+    // focus then refuses it), or with another one.
+    let mut a = Rig::new(Plan::default(), &[ECHO]);
+    let mut b = Rig::new(Plan::default(), &[ECHO]);
+    b.w.share_process_state(a.w.process.clone());
+    a.wake();
+    b.wake();
+    let (id, tab, pane) = (b.w.id(), b.w.active_tab(), b.w.focused_pane());
+    let ask = FocusAsk::Local { tab, pane };
+    assert!(
+        a.w.process
+            .with_windows(|board| board.ask_focus(id, ask, Some("tok-a".into())))
+    );
+    assert!(b.host.presented.is_empty(), "on its next wake");
+    b.wake();
+    assert_eq!(b.host.presented, [Some("tok-a".to_owned())]);
+    // Without a token: presented without one.
+    assert!(
+        a.w.process
+            .with_windows(|board| board.ask_focus(id, ask, None))
+    );
+    b.wake();
+    assert_eq!(b.host.presented, [Some("tok-a".to_owned()), None]);
+}
+
+#[test]
+fn a_plain_window_becomes_a_session_then_takes_what_it_was_to_bring() {
+    // Broken: the window would not ask first, would bring before it shows
+    // the session (the daemon has nothing to bring it into), or would
+    // forget the bring once it became a session.
+    let mut r = Rig::new(Plan::default(), &[ECHO]);
+    let pane = r.w.focused_pane();
+    r.ready(pane, "ready");
+    r.w.overview_bring(&mut r.host, build_tab());
+    let (pid, q) = r.host.confirms.last().cloned().expect("asked first");
+    assert_eq!(q, promote_question("logs"));
+    assert_eq!(
+        q.detail,
+        "This window becomes a session so that 'logs' can join it."
+    );
+    assert!(!r.w.handover_active(), "nothing before the answer");
+    r.w.answer_prompt(&mut r.host, pid, true);
+    r.until("the session", |r| r.w.is_session());
+    // The scripted daemon's link cannot move tabs (as an older daemon):
+    // the bring went to it once the window showed the session, and its
+    // refusal is said.
+    r.until("the bring", |r| r.w.banner() == Some(BRING_OLDER));
+    assert!(!r.host.closed, "the window stays");
+}
+
+#[test]
+fn a_bring_whose_hand_over_fails_is_dropped_with_a_sentence() {
+    // Broken: a bring would wait for ever for a session that never came,
+    // or a later bring would be refused as already on its way.
+    let mut r = Rig::new(
+        Plan {
+            connect: Some("The session daemon is not running."),
+            ..Plan::default()
+        },
+        &[ECHO],
+    );
+    let pane = r.w.focused_pane();
+    r.ready(pane, "ready");
+    r.w.overview_bring(&mut r.host, build_tab());
+    let (pid, _) = r.host.confirms.last().cloned().expect("asked first");
+    r.w.answer_prompt(&mut r.host, pid, true);
+    let said = promote_failed("logs", "The session daemon is not running.");
+    assert_eq!(
+        said,
+        "This window did not become a session, so 'logs' was not brought here: The session \
+         daemon is not running."
+    );
+    r.until("the reason", |r| r.w.banner() == Some(said.as_str()));
+    assert!(!r.w.is_session());
+    // Nothing waits any more: a new bring asks again.
+    r.w.overview_bring(&mut r.host, build_tab());
+    assert_eq!(r.host.confirms.len(), 2);
+}

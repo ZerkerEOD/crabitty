@@ -550,6 +550,9 @@ impl TerminalWindow {
 
     /// The user picked a native menu entry ([`Host::show_menu`]).
     pub fn menu_selected(&mut self, host: &mut dyn Host, action: &ActionRef) {
+        if self.overview_menu_chosen(host, action) {
+            return;
+        }
         if let Err(e) = self.perform(host, action)
             && !matches!(e, ActionError::NotImplemented)
         {
@@ -560,6 +563,9 @@ impl TerminalWindow {
 
     /// The user answered a [`Host::confirm`] question.
     pub fn answer_prompt(&mut self, host: &mut dyn Host, id: PromptId, yes: bool) {
+        if self.overview_prompt_answered(host, id, yes) {
+            return;
+        }
         match self.closes.remove(&id) {
             Some(Pending::Close(target)) if yes => self.close_now(host, target),
             Some(Pending::Link(target)) => self.answer_link(host, &target, yes),

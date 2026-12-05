@@ -1723,6 +1723,33 @@ impl SessionConnector for Connector {
         conn.summaries().map_err(|e| text(&e))
     }
 
+    /// A local daemon that does not run is never started: it has no
+    /// session to end.
+    fn end_session(&self, host: Option<&str>, session: SessionId) -> Result<(), String> {
+        let mut conn = self.connection(host, false)?;
+        conn.control(crabitty_session_proto::msg::ControlMsg::KillSession {
+            target: SessionTarget::Id(session),
+        })
+        .map(|_| ())
+        .map_err(|e| text(&e))
+    }
+
+    /// A local daemon that does not run is never started for it.
+    fn rename_session(
+        &self,
+        host: Option<&str>,
+        session: SessionId,
+        name: &str,
+    ) -> Result<(), String> {
+        let mut conn = self.connection(host, false)?;
+        conn.control(crabitty_session_proto::msg::ControlMsg::RenameSession {
+            target: SessionTarget::Id(session),
+            name: name.to_owned(),
+        })
+        .map(|_| ())
+        .map_err(|e| text(&e))
+    }
+
     /// What moved becomes the target's active tab and focused pane.
     fn move_in(
         &self,
