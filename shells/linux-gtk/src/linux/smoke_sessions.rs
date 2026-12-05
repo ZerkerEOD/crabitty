@@ -41,7 +41,6 @@ use std::path::PathBuf;
 use std::process::Command;
 use std::rc::Rc;
 use std::sync::Arc;
-use std::time::Duration;
 
 use crabitty_config::ActionRef;
 use crabitty_core::LaunchOptions;
@@ -314,6 +313,60 @@ fn question_open() -> bool {
         .any(|w| w.widget_name() == "close-question" && w.is_visible())
 }
 
+/// The open, shown toplevel with this widget name.
+fn toplevel(name: &str) -> Option<gtk4::Window> {
+    gtk4::Window::list_toplevels()
+        .into_iter()
+        .filter(|w| w.widget_name() == name && w.is_visible())
+        .find_map(|w| w.downcast::<gtk4::Window>().ok())
+}
+
+/// The widget named `name` under `w`.
+fn widget_named(w: &gtk4::Widget, name: &str) -> Option<gtk4::Widget> {
+    if w.widget_name() == name {
+        return Some(w.clone());
+    }
+    let mut c = w.first_child();
+    while let Some(ch) = c {
+        if let Some(found) = widget_named(&ch, name) {
+            return Some(found);
+        }
+        c = ch.next_sibling();
+    }
+    None
+}
+
+/// The widget named `name` of the open dialog `dialog`.
+fn in_dialog(dialog: &str, name: &str) -> Option<gtk4::Widget> {
+    toplevel(dialog).and_then(|d| widget_named(d.upcast_ref(), name))
+}
+
+/// The close question's buttons that show, by name, in their order.
+fn question_buttons() -> String {
+    ["close-detach", "close-end", "close-all", "close-cancel"]
+        .into_iter()
+        .filter(|n| in_dialog("close-question", n).is_some_and(|b| b.is_visible()))
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// The close question's list of other sessions as it reads now.
+fn question_others() -> String {
+    in_dialog("close-question", "close-others")
+        .and_then(|l| l.downcast::<gtk4::Label>().ok())
+        .map(|l| l.text().to_string())
+        .unwrap_or_default()
+}
+
+/// Clicks the button `name` of the open dialog `dialog`.
+fn press(dialog: &str, name: &str) -> bool {
+    let Some(b) = in_dialog(dialog, name).and_then(|b| b.downcast::<gtk4::Button>().ok()) else {
+        return false;
+    };
+    b.emit_clicked();
+    true
+}
+
 /// Closes the question as its own close button does (Cancel).
 fn cancel_question() {
     for w in gtk4::Window::list_toplevels() {
@@ -526,12 +579,23 @@ impl Run {
             .await;
         self.say("ls_with_c", &listed);
         sleep(500).await;
+        // Closing asks also with nothing running: Detach, Close and Close
+        // all, with the list of the other sessions arriving in the open
+        // dialog. Close ends the session.
         c.window.close();
-        let asked = wait(Duration::from_secs(2), question_open).await;
+        let asked = wait(patient(10), question_open).await;
         self.say("idle_close_asks", asked);
-        if asked {
-            cancel_question();
-        }
+        self.say("close_buttons", question_buttons());
+        let listed = wait(patient(15), || {
+            let t = question_others();
+            !t.is_empty() && !t.starts_with("Looking")
+        })
+        .await;
+        self.say(
+            "close_others",
+            format!("{listed} {}", question_others().replace('\n', "|")),
+        );
+        self.say("close_pressed", press("close-question", "close-end"));
         let gone = wait(patient(10), || {
             !self.app.shells().iter().any(|s| Rc::ptr_eq(s, &c))
         })
@@ -541,7 +605,38 @@ impl Run {
             .ls_until(|j| !j.contains(&format!("\"name\":\"{c_name}\"")))
             .await;
         self.say("ls_after_idle_close", &after);
-        self.leave();
+
+        // Close all: a confirmation of its own, its button locked until
+        // the list is known and the tick is set; then every session ends
+        // and every window closes, which ends the run.
+        self.say("end_all", perform(a, "session_end_all"));
+        let open = wait(patient(10), || toplevel("close-all-question").is_some()).await;
+        self.say("close_all_asks", open);
+        let end = || {
+            in_dialog("close-all-question", "close-all-end")
+                .and_then(|b| b.downcast::<gtk4::Button>().ok())
+        };
+        let counted = wait(patient(15), || {
+            end()
+                .and_then(|b| b.label())
+                .is_some_and(|l| l.starts_with("End all ") || l.starts_with("End 1"))
+        })
+        .await;
+        let locked = end().is_some_and(|b| !b.is_sensitive());
+        self.say("close_all_locked", format!("{counted} {locked}"));
+        if let Some(t) = in_dialog("close-all-question", "close-all-tick")
+            .and_then(|t| t.downcast::<gtk4::CheckButton>().ok())
+        {
+            t.set_active(true);
+        }
+        self.say(
+            "close_all_unlocked",
+            end().is_some_and(|b| b.is_sensitive()),
+        );
+        let _ = std::io::stdout().flush();
+        if !press("close-all-question", "close-all-end") {
+            self.leave();
+        }
     }
 
     async fn held(&self, a: &Rc<Shell>) {

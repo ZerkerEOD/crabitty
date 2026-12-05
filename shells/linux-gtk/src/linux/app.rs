@@ -821,6 +821,18 @@ impl App {
         if answer.choice == CloseChoice::Cancel {
             return;
         }
+        if answer.choice == CloseChoice::CloseAll {
+            // Its own confirmation first, from the window that asked (or,
+            // when that one closed meanwhile, another).
+            let shells = self.shells();
+            let from = asked
+                .filter(|s| shells.iter().any(|o| Rc::ptr_eq(o, s)))
+                .or(shells.first());
+            if let Some(s) = from {
+                s.with_term(|t, host| t.end_all_sessions(host));
+            }
+            return;
+        }
         if answer.remember {
             let shells = self.shells();
             // The window that asked, or (it closed meanwhile) another.
@@ -834,6 +846,15 @@ impl App {
             }
         }
         self.quit_all(Some(answer.choice));
+    }
+
+    /// After Close all ended the sessions: every window closes, ending
+    /// the session it shows wherever that runs.
+    pub(crate) fn close_all_for_end_all(self: &Rc<Self>) {
+        for s in self.shells() {
+            s.record(|| "close_for_end_all".into());
+            s.with_term(|t, host| t.close_for_end_all(host));
+        }
     }
 
     /// Gives every window its part of the quit.

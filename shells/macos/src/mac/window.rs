@@ -21,9 +21,9 @@ use crabitty_core::instance::WindowRequest;
 use crabitty_core::layout::{TabId, WindowId};
 use crabitty_core::render::BackendError;
 use crabitty_core::{
-    ClipboardKind, ClipboardToken, CloseChoice, ClosePrompt, CloseState, ConfirmRequest,
-    DetachedTab, ExitAfter, ExitStatus, FilePurpose, Host, InputEvent, MenuItem, MouseInput,
-    MouseInputKind, PointerShape, PromptId, QuitPlan, TerminalWindow, Waker, trace,
+    ClipboardKind, ClipboardToken, CloseAllPrompt, CloseChoice, ClosePrompt, CloseState,
+    ConfirmRequest, DetachedTab, ExitAfter, ExitStatus, FilePurpose, Host, InputEvent, MenuItem,
+    MouseInput, MouseInputKind, PointerShape, PromptId, QuitPlan, TerminalWindow, Waker, trace,
 };
 use crabitty_render_wgpu::{GpuContext, SurfaceTarget, WgpuBackend, WgpuTarget};
 use dispatch2::{DispatchQueue, DispatchTime};
@@ -89,6 +89,8 @@ pub(crate) enum Deferred {
     Confirm(PromptId, ConfirmRequest),
     /// The close question.
     AskClose(PromptId, ClosePrompt),
+    /// The confirmation of Close all.
+    AskCloseAll(PromptId, CloseAllPrompt),
     /// The one question of an application that quits.
     AskQuit(QuitPlan),
     /// A menu at a point of the view (physical pixels).
@@ -218,6 +220,23 @@ impl Host for MacHost<'_> {
 
     fn ask_close(&mut self, id: PromptId, prompt: &ClosePrompt) -> bool {
         self.deferred.push(Deferred::AskClose(id, prompt.clone()));
+        true
+    }
+
+    /// An alert runs a modal loop that nothing reaches: the core waits a
+    /// moment for a question's list before it asks.
+    fn updates_open_dialogs(&self) -> bool {
+        false
+    }
+
+    fn ask_close_all(&mut self, id: PromptId, prompt: &CloseAllPrompt) -> bool {
+        self.deferred
+            .push(Deferred::AskCloseAll(id, prompt.clone()));
+        true
+    }
+
+    fn close_all_windows(&mut self) -> bool {
+        app::send(AppEvent::CloseAllForEndAll);
         true
     }
 
@@ -583,6 +602,12 @@ impl Shell {
     /// This window's part of an application that quits.
     pub(crate) fn quit_close(&mut self, choice: Option<CloseChoice>) {
         self.with_terminal(|t, h| t.quit_close(h, choice));
+        self.host.redraw = true;
+    }
+
+    /// This window's part of Close all, after the sessions were ended.
+    pub(crate) fn close_for_end_all(&mut self) {
+        self.with_terminal(|t, h| t.close_for_end_all(h));
         self.host.redraw = true;
     }
 
@@ -1017,11 +1042,33 @@ fn run_deferred(c: &Rc<WinCell>, op: Deferred) {
                 s.with_terminal(|t, h| t.answer_close(h, id, answer));
             });
         }
+        Deferred::AskCloseAll(id, prompt) => {
+            let mut untick = false;
+            let yes = loop {
+                let a = sys::run_alert(mtm, &dialog::close_all_alert(&prompt, untick));
+                match dialog::close_all_answer(&prompt, a.response, a.ticked) {
+                    Ok(yes) => break yes,
+                    Err(()) => untick = true,
+                }
+            };
+            with_shell(key, |s| {
+                s.with_terminal(|t, h| t.answer_close_all(h, id, yes));
+            });
+        }
         Deferred::AskQuit(plan) => {
             let choice = match plan {
                 QuitPlan::Close => Some(None),
                 QuitPlan::Ask(prompt) => {
                     let answer = ask_close(mtm, &prompt);
+                    if answer.choice == CloseChoice::CloseAll {
+                        // Its own confirmation, from this window; nothing
+                        // closes before that.
+                        with_shell(key, |s| {
+                            s.with_terminal(|t, h| t.end_all_sessions(h));
+                        });
+                        app::send(AppEvent::QuitAnswered(None));
+                        return;
+                    }
                     let stored = answer.choice == CloseChoice::Cancel
                         || !answer.remember
                         || with_shell(key, |s| {

@@ -1258,6 +1258,18 @@ impl Shell {
         }
     }
 
+    /// The confirmation of Close all was answered.
+    fn close_all_answered(self: &Rc<Self>, id: PromptId, yes: bool) {
+        self.record(|| format!("answer_close_all {yes}"));
+        if self
+            .with_state(|st, host| st.term.answer_close_all(host, id, yes))
+            .is_none()
+        {
+            let s = self.clone();
+            glib::idle_add_local_once(move || s.close_all_answered(id, yes));
+        }
+    }
+
     /// The question before closing was answered.
     fn close_answered(self: &Rc<Self>, id: PromptId, answer: crabitty_core::CloseAnswer) {
         self.record(|| {
@@ -1669,8 +1681,9 @@ impl Host for HostRef<'_> {
         glib::idle_add_local_once(move || {
             let Some(s) = weak.upgrade() else { return };
             let weak = Rc::downgrade(&s);
-            close_dialog::show(
+            close_dialog::show_for(
                 &s.window,
+                id,
                 &prompt,
                 Box::new(move |answer| {
                     if let Some(s) = weak.upgrade() {
@@ -1678,6 +1691,60 @@ impl Host for HostRef<'_> {
                     }
                 }),
             );
+        });
+        true
+    }
+
+    /// The list of other sessions arrived: into the open question. From
+    /// a fresh turn, after the one that shows the question.
+    fn update_close(&mut self, id: PromptId, prompt: &crabitty_core::ClosePrompt) {
+        let (weak, prompt) = (Rc::downgrade(self.shell), prompt.clone());
+        glib::idle_add_local_once(move || {
+            if let Some(s) = weak.upgrade() {
+                close_dialog::update(&s.window, id, &prompt);
+            }
+        });
+    }
+
+    /// The confirmation of Close all (`close_dialog::show_all`).
+    fn ask_close_all(&mut self, id: PromptId, prompt: &crabitty_core::CloseAllPrompt) -> bool {
+        self.shell
+            .record(|| format!("ask_close_all {:?}", prompt.title));
+        let (weak, prompt) = (Rc::downgrade(self.shell), prompt.clone());
+        glib::idle_add_local_once(move || {
+            let Some(s) = weak.upgrade() else { return };
+            let weak = Rc::downgrade(&s);
+            close_dialog::show_all(
+                &s.window,
+                id,
+                &prompt,
+                Box::new(move |yes| {
+                    if let Some(s) = weak.upgrade() {
+                        s.close_all_answered(id, yes);
+                    }
+                }),
+            );
+        });
+        true
+    }
+
+    fn update_close_all(&mut self, id: PromptId, prompt: &crabitty_core::CloseAllPrompt) {
+        let (weak, prompt) = (Rc::downgrade(self.shell), prompt.clone());
+        glib::idle_add_local_once(move || {
+            if let Some(s) = weak.upgrade() {
+                close_dialog::update_all(&s.window, id, &prompt);
+            }
+        });
+    }
+
+    /// After Close all: every window of the process closes as it says.
+    fn close_all_windows(&mut self) -> bool {
+        self.shell.record(|| "close_all_windows".into());
+        let s = self.shell.clone();
+        glib::idle_add_local_once(move || {
+            if let Some(app) = s.app() {
+                app.close_all_for_end_all();
+            }
         });
         true
     }

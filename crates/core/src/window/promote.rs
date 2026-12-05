@@ -322,6 +322,45 @@ pub(super) enum Then {
     Close,
     /// The window shows the session (`session_promote`).
     Keep,
+    /// Only this pane or tab went to the session: it leaves the window,
+    /// which stays plain with the rest (`detach_pane`, `detach_tab`).
+    Part(Part),
+}
+
+/// The pane or the tab of a plain window that a hand-over takes alone.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Part {
+    /// One pane (its tab keeps the others).
+    Pane(crate::layout::PaneId),
+    /// One tab with its panes.
+    Tab(crate::layout::TabId),
+}
+
+/// The banner while one pane or one tab is handed over.
+pub(super) const PART_DETACHING: &str = "Detaching\u{2026}";
+
+impl TerminalWindow {
+    /// The folder of `pane`'s program as the window knows it: what the
+    /// shell reported (on this machine only) or, for a local program, the
+    /// program's own folder.
+    pub(super) fn folder_of(&self, pane: crate::layout::PaneId) -> Option<std::path::PathBuf> {
+        let st = self.panes.get(&pane)?;
+        let ours = super::actions::local_host_name().unwrap_or_default();
+        st.cwd
+            .as_ref()
+            .and_then(|wd| crate::integration::validated_cwd(wd, &ours))
+            .or_else(|| st.pane.process_cwd().filter(|p| p.is_dir()))
+    }
+
+    /// The name a pane or a tab that leaves as a session of its own is
+    /// given: its folder's last part cut to the name rule
+    /// ([`folder_name`]); `None` when the folder gives none (the daemon
+    /// then picks a name).
+    pub(super) fn part_session_name(&self, pane: crate::layout::PaneId) -> Option<String> {
+        let folder = self.folder_of(pane)?;
+        let home = super::actions::home_dir();
+        folder_name(&folder, home.as_deref())
+    }
 }
 
 impl TerminalWindow {
@@ -456,6 +495,23 @@ impl TerminalWindow {
     /// Nothing runs that a close request could wait for.
     pub(super) fn handover_then_close(&mut self, _host: &mut dyn crate::Host) -> bool {
         false
+    }
+
+    /// Why one pane or tab cannot be handed over (always, here).
+    pub(super) fn handover_part_refusal(&self, _part: Part) -> Option<&'static str> {
+        Some(super::reach::NOT_ON_THIS_SYSTEM)
+    }
+
+    /// A hand-over of one pane or tab (never here).
+    pub(super) fn handover_start_part(
+        &mut self,
+        _host: &mut dyn crate::Host,
+        _part: Part,
+        _name: Option<String>,
+    ) -> Result<(), crate::action::ActionError> {
+        Err(crate::action::ActionError::Unavailable(
+            super::reach::NOT_ON_THIS_SYSTEM,
+        ))
     }
 }
 
@@ -595,6 +651,9 @@ pub(super) mod transfer {
         /// Who asked from outside the window (`reach`) and waits for the
         /// outcome.
         report: Option<Report>,
+        /// A close request came while one pane or tab was being handed
+        /// over: once that is settled the window is asked to close again.
+        reclose: bool,
     }
 
     /// Where a hand-over asked for from outside the window reports.
@@ -1064,6 +1123,12 @@ pub(super) mod transfer {
             if !matches!(p.phase, Phase::Transfer) {
                 return false;
             }
+            // One pane or tab is on its way: the window closes the usual
+            // way (asking first) once that is settled.
+            if matches!(p.then, Then::Part(_)) {
+                p.reclose = true;
+                return true;
+            }
             // A transfer that was told to stop ends with the window as
             // it was: its banner stays.
             let stopping = *lock(&p.shared.stage) == Stage::Cancelled;
@@ -1222,17 +1287,265 @@ pub(super) mod transfer {
                 connector,
                 phase: Phase::Transfer,
                 report: None,
+                reclose: false,
             }));
             self.banner = Some(Banner {
                 text: match then {
                     Then::Close => DETACHING,
                     Then::Keep => PROMOTING,
+                    Then::Part(_) => super::PART_DETACHING,
                 }
                 .into(),
                 until: None,
             });
             host.request_redraw();
             Ok(())
+        }
+
+        /// Why the pane or tab `part` cannot be handed over now; `None`
+        /// when it can: a plain window with a way to the daemon, no
+        /// hand-over under way, and in each of its panes a local program.
+        pub(in crate::window) fn handover_part_refusal(
+            &self,
+            part: super::Part,
+        ) -> Option<&'static str> {
+            if self.session.is_some() {
+                return Some("this window already shows a session");
+            }
+            if self.promote.is_some() {
+                return Some("a part of this window is being moved to a session");
+            }
+            if !self.handover_possible() {
+                return Some("sessions are not set up in this program");
+            }
+            let panes = match part {
+                super::Part::Pane(p) => vec![p],
+                super::Part::Tab(t) => self.tab_panes(t),
+            };
+            if panes.is_empty() {
+                return Some("it is not in this window");
+            }
+            for id in panes {
+                let Some(handle) = self
+                    .panes
+                    .get(&id)
+                    .and_then(|st| st.pane.handover_handle().ok())
+                else {
+                    return Some(
+                        "a pane of it does not run a local program and cannot move to a session",
+                    );
+                };
+                if !handle.movable() && handle.exit().is_none() {
+                    return Some(NO_HOST);
+                }
+            }
+            None
+        }
+
+        /// Hands one pane or one tab of this plain window to the session
+        /// daemon as a session of its own, named `name` (a valid name; the
+        /// next free one when it is taken; `None`: the window's own name
+        /// with a number). The rest of the window stays as it is; the part
+        /// leaves the window once the daemon runs it
+        /// ([`part_done`](Self::part_done)). The part must not be the
+        /// window's last: that is the whole window's hand-over.
+        pub(in crate::window) fn handover_start_part(
+            &mut self,
+            host: &mut dyn Host,
+            part: super::Part,
+            name: Option<String>,
+        ) -> Result<(), ActionError> {
+            if let Some(why) = self.handover_part_refusal(part) {
+                return Err(ActionError::Unavailable(why));
+            }
+            let connector = self
+                .handover
+                .clone()
+                .or_else(crate::instance::handover_connector)
+                .ok_or(ActionError::Unavailable(
+                    "sessions are not set up in this program",
+                ))?;
+            self.handover_sizes();
+            let (cols, rows) = self.handover_cells();
+            let cx = crate::session_layout::MoveCtx {
+                cols,
+                rows,
+                now_ms: std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX)),
+            };
+            // The part on its own, taken from a copy: the window's own
+            // layout changes only once the daemon runs the part.
+            let mut copy = self.model.layout().clone();
+            let layout = match part {
+                super::Part::Tab(t) => copy
+                    .take_tab(t, cx)
+                    .map(|(moved, _)| SessionLayout::from_moved_tab(moved)),
+                super::Part::Pane(p) => copy
+                    .take_pane(p, cx)
+                    .map(|(moved, _)| SessionLayout::from_moved_pane(moved, TabId::next())),
+            }
+            .map_err(|_| ActionError::Unavailable("it cannot be moved to a session"))?;
+            let mut panes = Vec::new();
+            for id in layout.pane_ids() {
+                let unsupported = ActionError::Unavailable(
+                    "a pane of it does not run a local program and cannot move to a session",
+                );
+                let Some(st) = self.panes.get(&id) else {
+                    return Err(unsupported);
+                };
+                let Ok(handle) = st.pane.handover_handle() else {
+                    return Err(unsupported);
+                };
+                let cwd = st
+                    .pane
+                    .process_cwd()
+                    .and_then(|p| p.to_str().map(str::to_owned))
+                    .filter(|p| p.len() <= 4096 && !p.chars().any(char::is_control));
+                let title: String = st.title.chars().take(256).collect();
+                panes.push(JobPane {
+                    id,
+                    handle,
+                    facts: blank_facts(st.profile.clone(), &st.program, st.integrated),
+                    start: PaneStart {
+                        pane: 0,
+                        profile: st.profile.clone(),
+                        argv: Vec::new(),
+                        cwd,
+                        title,
+                    },
+                });
+            }
+            let tabs: Vec<TabId> = layout.tabs().iter().map(|t| t.id()).collect();
+            let in_tabs: usize = layout.tabs().iter().map(|t| t.tree().panes().len()).sum();
+            let shared = Arc::new(Shared {
+                stage: Mutex::new(Stage::Before),
+                handles: panes.iter().map(|p| p.handle.clone()).collect(),
+            });
+            let held: Vec<PaneId> = panes.iter().map(|p| p.id).collect();
+            let (tx, rx) = mpsc::channel();
+            let job = Job {
+                connector: connector.clone(),
+                shared: shared.clone(),
+                name: name
+                    .filter(|n| super::valid_name(n))
+                    .unwrap_or_else(|| self.name.0.clone()),
+                cols,
+                rows,
+                layout,
+                tabs,
+                in_tabs: u32::try_from(in_tabs).unwrap_or(u32::MAX),
+                parked: 0,
+                panes,
+                tx,
+                waker: self.pane().waker().clone(),
+            };
+            // Typed keys for the part wait from here on; the rest of the
+            // window types as before.
+            for id in &held {
+                if let Some(st) = self.panes.get(id) {
+                    st.hold_input();
+                }
+            }
+            let spawned = std::thread::Builder::new()
+                .name("part-handover".into())
+                .spawn(move || run(&job));
+            if spawned.is_err() {
+                for id in &held {
+                    if let Some(st) = self.panes.get(id) {
+                        st.release_input();
+                    }
+                }
+                return Err(ActionError::Unavailable("the system refused a new thread"));
+            }
+            self.promote = Some(Box::new(Promote {
+                then: Then::Part(part),
+                shared,
+                rx,
+                connector,
+                phase: Phase::Transfer,
+                report: None,
+                reclose: false,
+            }));
+            self.banner = Some(Banner {
+                text: super::PART_DETACHING.into(),
+                until: None,
+            });
+            host.request_redraw();
+            Ok(())
+        }
+
+        /// The daemon answered for one pane or tab: it leaves the window
+        /// (its programs run on in the new session, never signalled from
+        /// here), and a toast says where it went; or the window is as it
+        /// was and a banner says why.
+        fn part_done(
+            &mut self,
+            host: &mut dyn Host,
+            part: super::Part,
+            outcome: Outcome,
+            now: Instant,
+        ) {
+            let panes = match part {
+                super::Part::Pane(p) => vec![p],
+                super::Part::Tab(t) => self.tab_panes(t),
+            };
+            match outcome {
+                Outcome::Local { why } => {
+                    for id in &panes {
+                        if let Some(st) = self.panes.get(id) {
+                            st.release_input();
+                        }
+                    }
+                    self.show_banner(why, BannerKind::Warning);
+                    self.record_stayed();
+                    host.request_redraw();
+                }
+                Outcome::Bound {
+                    name, not_started, ..
+                } => {
+                    if !not_started.is_empty() {
+                        // What the daemon could not start stays here; the
+                        // rest says where it went, as an ended pane does.
+                        for id in &panes {
+                            let Some(st) = self.panes.get_mut(id) else {
+                                continue;
+                            };
+                            if not_started.contains(id) {
+                                st.release_input();
+                            } else {
+                                st.drop_input();
+                                st.exited.get_or_insert(None);
+                                st.exit_banner =
+                                    Some(format!("This pane now runs in the session {name}."));
+                            }
+                        }
+                        self.show_banner(
+                            format!(
+                                "A pane could not move and stays in this window. The others now run in the session {name}."
+                            ),
+                            BannerKind::Warning,
+                        );
+                        host.request_redraw();
+                        return;
+                    }
+                    // Keys typed while it moved have nowhere to go: the
+                    // window does not show the new session.
+                    for id in &panes {
+                        if let Some(st) = self.panes.get(id) {
+                            st.drop_input();
+                        }
+                    }
+                    // The panes were handed over: closing them here ends
+                    // nothing.
+                    match part {
+                        super::Part::Pane(p) => self.remove_pane(host, p, None),
+                        super::Part::Tab(t) => self.remove_tab(host, t, None),
+                    }
+                    self.record_window();
+                    self.part_detached(host, &name, now);
+                }
+            }
         }
 
         /// The hand-over that has just started reports its outcome once:
@@ -1334,6 +1647,15 @@ pub(super) mod transfer {
             let connector = p.connector.clone();
             let report = p.report.take();
             self.banner = None;
+            if let Then::Part(part) = then {
+                let reclose = p.reclose;
+                self.promote = None;
+                self.part_done(host, part, outcome, now);
+                if reclose {
+                    self.close_window_action(host);
+                }
+                return;
+            }
             match outcome {
                 Outcome::Local { why } => {
                     self.promote = None;

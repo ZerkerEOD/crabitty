@@ -64,6 +64,8 @@ pub(crate) enum AppEvent {
     /// The quit question was answered: `Some(choice)` closes every window
     /// with it, `None` keeps them.
     QuitAnswered(Option<Option<CloseChoice>>),
+    /// Close all ended the sessions: every window closes as it says.
+    CloseAllForEndAll,
 }
 
 thread_local! {
@@ -279,6 +281,11 @@ impl App {
             AppEvent::Quit(key) => self.quit(key),
             AppEvent::QuitAnswered(Some(choice)) => self.quit_all(choice),
             AppEvent::QuitAnswered(None) => {}
+            AppEvent::CloseAllForEndAll => {
+                for c in window::cells() {
+                    window::with_shell(c.key, Shell::close_for_end_all);
+                }
+            }
         }
     }
 

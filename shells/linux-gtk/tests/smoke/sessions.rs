@@ -530,14 +530,43 @@ fn live(wayland: bool) {
         session_named(&sessions(&json(&run, "ls_with_c")), &c_name).is_some(),
         format!("the new window's session {c_name:?} is listed"),
     );
-    c.starts(&run, "idle_close_asks", "false");
+    // Closing asks also when nothing runs, with three answers, and the
+    // list of the other sessions arrives in the open dialog.
+    c.starts(&run, "idle_close_asks", "true");
+    c.starts(
+        &run,
+        "close_buttons",
+        "close-detach close-end close-all close-cancel",
+    );
+    c.starts(&run, "close_others", "true");
+    c.starts(&run, "close_pressed", "true");
     c.starts(&run, "idle_window_closed", "true");
     let after = json(&run, "ls_after_idle_close");
     c.check(
         !c_name.is_empty()
             && after.is_object()
             && session_named(&sessions(&after), &c_name).is_none(),
-        format!("closing the idle window ended its session {c_name:?}: {after}"),
+        format!("Close in the question ended the idle window's session {c_name:?}: {after}"),
+    );
+    // Close all: its own confirmation, locked until the tick; then no
+    // session is left.
+    c.starts(&run, "end_all", "ok");
+    c.starts(&run, "close_all_asks", "true");
+    c.starts(&run, "close_all_locked", "true true");
+    c.starts(&run, "close_all_unlocked", "true");
+    let limit = Instant::now() + Duration::from_secs(20);
+    let mut left = root.cli(&["ls", "--json"]).1;
+    let none_left = |text: &str| {
+        serde_json::from_str::<Value>(text)
+            .is_ok_and(|v| v["sessions"].is_array() && sessions(&v).is_empty())
+    };
+    while Instant::now() < limit && !none_left(&left) {
+        std::thread::sleep(Duration::from_millis(100));
+        left = root.cli(&["ls", "--json"]).1;
+    }
+    c.check(
+        none_left(&left),
+        format!("Close all ended every session: {left}"),
     );
 
     // ---- held
@@ -844,6 +873,9 @@ fn sessions_restore_under_xvfb() {
         format!("the stranger's session is listed: {listed}"),
     );
     root.put_back("own");
+    // Closing a session window asks by default; this run closes its idle
+    // window as one that set `on_idle_close = "end"`, which a person may.
+    root.config(&format!("{on}\n[sessions]\non_idle_close = \"end\"\n"));
     let run = root.run(
         "sessions-restore-taken",
         false,

@@ -65,6 +65,9 @@ pub(super) struct Script {
     pub(super) pid_reads: std::collections::BTreeMap<PaneId, usize>,
     /// The command line the window had a pane started with.
     pub(super) started: std::collections::BTreeMap<PaneId, Vec<String>>,
+    /// The panes the window asked to leave the session (`BreakPane`):
+    /// the pane, the name and whether a taken name moves on.
+    pub(super) pane_breaks: Vec<(PaneId, Option<String>, bool)>,
 }
 
 #[derive(Clone, Default)]
@@ -164,6 +167,21 @@ impl SessionLink for FakeLink {
             !s.no_break
         })
     }
+    fn break_pane(
+        &self,
+        pane: PaneId,
+        name: Option<&str>,
+        free_name: bool,
+    ) -> Result<u32, crate::session::CallRefused> {
+        self.with(|s| {
+            if s.no_break {
+                return Err(crate::session::CallRefused::Unsupported);
+            }
+            s.pane_breaks
+                .push((pane, name.map(str::to_owned), free_name));
+            Ok(u32::try_from(s.pane_breaks.len()).unwrap_or(u32::MAX))
+        })
+    }
     fn made(&self) -> Option<crate::window_registry::SessionStamp> {
         self.with(|s| s.made)
     }
@@ -218,6 +236,18 @@ pub(super) struct TestHost {
     /// Links opened, and files revealed.
     pub(super) opened: Vec<String>,
     pub(super) revealed: Vec<std::path::PathBuf>,
+    /// The open close questions the window changed, in order.
+    pub(super) close_updates: Vec<(PromptId, crate::ClosePrompt)>,
+    /// The shell's dialogs cannot change while open: the window waits a
+    /// moment for a list before it asks.
+    pub(super) fixed_dialogs: bool,
+    /// The shell has the confirmation of Close all.
+    pub(super) all_dialog: bool,
+    pub(super) all_asked: Vec<(PromptId, crate::CloseAllPrompt)>,
+    pub(super) all_updates: Vec<(PromptId, crate::CloseAllPrompt)>,
+    /// The shell can close every window (`Host::close_all_windows`).
+    pub(super) can_close_all: bool,
+    pub(super) closed_all: u32,
 }
 
 impl TestHost {
@@ -267,6 +297,27 @@ impl Host for TestHost {
             self.asked.push((id, p.clone()));
         }
         self.close_dialog
+    }
+    fn update_close(&mut self, id: PromptId, p: &crate::ClosePrompt) {
+        self.close_updates.push((id, p.clone()));
+    }
+    fn updates_open_dialogs(&self) -> bool {
+        !self.fixed_dialogs
+    }
+    fn ask_close_all(&mut self, id: PromptId, p: &crate::CloseAllPrompt) -> bool {
+        if self.all_dialog {
+            self.all_asked.push((id, p.clone()));
+        }
+        self.all_dialog
+    }
+    fn update_close_all(&mut self, id: PromptId, p: &crate::CloseAllPrompt) {
+        self.all_updates.push((id, p.clone()));
+    }
+    fn close_all_windows(&mut self) -> bool {
+        if self.can_close_all {
+            self.closed_all += 1;
+        }
+        self.can_close_all
     }
     fn quit(&mut self) -> bool {
         if self.can_quit {

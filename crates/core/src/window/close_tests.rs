@@ -7,6 +7,7 @@
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{Arc, Mutex, mpsc};
 use std::time::Instant;
 
 use crabitty_config::model::ConfirmClose;
@@ -19,7 +20,10 @@ use super::super::session_tests::{
 };
 use super::*;
 use crate::layout::PaneId;
-use crate::session::{ConnectionState, LayoutView, Role, SessionUpdate, ViewMode};
+use crate::session::{
+    ConnectionState, EndAll, LayoutView, Role, SessionConnector, SessionInfo, SessionSummary,
+    SessionUpdate, ViewMode,
+};
 
 const BIN: &str = crabitty_brand::BINARY_NAME;
 
@@ -286,19 +290,26 @@ fn the_close_setting_ends_a_session_without_a_question() {
 }
 
 #[test]
-fn an_idle_session_window_detaches_without_a_question() {
+fn an_idle_session_window_asks_too() {
+    // Broken, closing a session window where nothing runs would let go of
+    // the session without a word, and the person would not learn that it
+    // keeps running.
     let link = FakeLink::default();
     let (mut w, mut host) = session_window_running(&link, config(OnClose::Ask), Some(false), None);
-    assert!(w.close_requested(&mut host));
-    assert!(host.asked.is_empty() && host.confirms.is_empty());
-    assert!(link.detached() && !told_to_end(&link), "the session stays");
-    // The action closes the window the same way.
+    assert!(!w.close_requested(&mut host));
+    assert_eq!(host.asked.len(), 1);
+    assert!(host.confirms.is_empty());
+    assert!(!link.detached() && !told_to_end(&link) && !host.closed);
+    let p = &host.asked[0].1;
+    assert_eq!(p.close_all.as_deref(), Some("Close all"));
+    assert_eq!(p.no_detach, None);
+    // The action asks the same.
     let link = FakeLink::default();
     let (mut w, mut host) = session_window_running(&link, config(OnClose::Ask), Some(false), None);
     w.perform(&mut host, &ActionRef::parse("close_window").unwrap())
         .unwrap();
-    assert!(host.closed && link.detached() && !told_to_end(&link));
-    assert!(host.asked.is_empty());
+    assert_eq!(host.asked.len(), 1);
+    assert!(!host.closed && !link.detached());
 }
 
 #[test]
@@ -331,7 +342,10 @@ fn a_session_window_whose_facts_are_not_known_asks() {
 }
 
 #[test]
-fn a_session_window_learns_that_its_program_ended_and_then_leaves_quietly() {
+fn a_session_window_asks_whether_or_not_its_program_ended() {
+    // Broken, the window would let go of its session quietly once the
+    // program in it ended, though the person was not told the session
+    // stays.
     let link = FakeLink::default();
     let (mut w, mut host) = window_with(config(OnClose::Ask), &link);
     host.close_dialog = true;
@@ -351,9 +365,9 @@ fn a_session_window_learns_that_its_program_ended_and_then_leaves_quietly() {
         vec![fact(a, Some(false), None), fact(b, Some(false), None)],
     ));
     w.on_wake(&mut host, Instant::now());
-    assert!(w.close_requested(&mut host));
-    assert_eq!(host.asked.len(), 1, "no second question");
-    assert!(link.detached() && !told_to_end(&link));
+    assert!(!w.close_requested(&mut host));
+    assert_eq!(host.asked.len(), 2, "the question again");
+    assert!(!link.detached() && !told_to_end(&link));
 }
 
 #[test]
@@ -368,22 +382,25 @@ fn confirm_close_always_still_asks_in_an_idle_session_window() {
 }
 
 #[test]
-fn the_stored_answers_both_let_go_of_an_idle_session() {
+fn the_stored_answers_act_on_an_idle_session_too() {
+    // Broken, a stored Close would leave an idle session running, and the
+    // person who chose "Close without asking" would find it later.
     let link = FakeLink::default();
     let (mut w, mut host) =
         session_window_running(&link, config(OnClose::Detach), Some(false), None);
     assert!(w.close_requested(&mut host));
     assert!(link.detached() && !told_to_end(&link) && host.asked.is_empty());
-    // `close` ends a session only when something runs in it: an idle one
-    // keeps running, also under `tabs.confirm_close = "always"`.
+    // A stored Close ends it, also under `tabs.confirm_close = "always"`.
     for confirm in [ConfirmClose::Running, ConfirmClose::Always] {
         let link = FakeLink::default();
         let mut c = config(OnClose::Close);
         c.tabs.confirm_close = confirm;
         let (mut w, mut host) = session_window_running(&link, c, Some(false), None);
-        assert!(w.close_requested(&mut host), "{confirm:?}");
-        assert!(link.detached() && !told_to_end(&link), "{confirm:?}");
+        assert!(!w.close_requested(&mut host), "{confirm:?}");
+        assert!(told_to_end(&link), "{confirm:?}");
         assert!(host.asked.is_empty() && host.confirms.is_empty());
+        ended(&mut w, &mut host, &link);
+        assert!(host.closed);
     }
 }
 
@@ -572,32 +589,670 @@ fn a_shell_without_the_question_closes_as_before() {
     assert!(host.closed);
 }
 
+// ----------------------------------------------- the list, Close all, parts
+
+/// A daemon for the questions' lists and for Close all: its sessions, and
+/// a gate the list waits behind until the test opens it.
+struct Lister {
+    list: Mutex<Result<Vec<SessionSummary>, String>>,
+    gate: Mutex<Option<mpsc::Receiver<()>>>,
+    end: Mutex<Result<EndAll, String>>,
+    kills: AtomicU32,
+}
+
+impl Lister {
+    fn new(list: Vec<SessionSummary>) -> Arc<Self> {
+        Arc::new(Self {
+            list: Mutex::new(Ok(list)),
+            gate: Mutex::new(None),
+            end: Mutex::new(Ok(EndAll::default())),
+            kills: AtomicU32::new(0),
+        })
+    }
+
+    /// The list waits until the returned sender sends or is dropped.
+    fn gated(&self) -> mpsc::Sender<()> {
+        let (tx, rx) = mpsc::channel();
+        *self.gate.lock().unwrap() = Some(rx);
+        tx
+    }
+
+    /// Installs it for this test's thread.
+    fn install(self: &Arc<Self>) {
+        let c: Arc<dyn SessionConnector> = self.clone();
+        TEST_CONNECTOR.with(|t| *t.borrow_mut() = Some(c));
+    }
+}
+
+impl SessionConnector for Lister {
+    fn list(&self, _: Option<&str>) -> Result<Vec<SessionInfo>, String> {
+        Ok(Vec::new())
+    }
+    fn session_summaries(&self, _: Option<&str>) -> Result<Vec<SessionSummary>, String> {
+        let gate = self.gate.lock().unwrap().take();
+        if let Some(rx) = gate {
+            let _ = rx.recv_timeout(std::time::Duration::from_secs(10));
+        }
+        self.list.lock().unwrap().clone()
+    }
+    fn kill_all(&self, _: Option<&str>) -> Result<EndAll, String> {
+        self.kills.fetch_add(1, Ordering::SeqCst);
+        self.end.lock().unwrap().clone()
+    }
+    fn attach(
+        &self,
+        _: crate::session::AttachTarget,
+        _: Role,
+        _: ViewMode,
+        _: Arc<dyn crate::Waker>,
+    ) -> Result<Box<dyn crate::session::SessionLink>, String> {
+        Err("no attach here".into())
+    }
+}
+
+fn sinfo(id: u64, name: &str, clients: u32, running: bool) -> SessionInfo {
+    SessionInfo {
+        id: crabitty_session_proto::ids::SessionId(id),
+        name: name.into(),
+        tabs: 1,
+        panes: 1,
+        cols: 80,
+        rows: 24,
+        policy: SizePolicy::default(),
+        clients,
+        created_ms: 1_000,
+        last_attached_ms: None,
+        dormant: false,
+        tmux: false,
+        last_active_ms: None,
+        running,
+    }
+}
+
+fn summary(id: u64, name: &str, clients: u32, programs: &[&str]) -> SessionSummary {
+    SessionSummary {
+        info: sinfo(id, name, clients, !programs.is_empty()),
+        programs: programs.iter().map(|p| (*p).to_owned()).collect(),
+        views: None,
+    }
+}
+
+#[test]
+fn the_button_the_window_draws_asks_too() {
+    // The X the window draws itself went to a path that let go of the
+    // session without a word; broken again, the shell would not be asked.
+    let (mut w, mut host, link) = session_window(OnClose::Ask);
+    w.request_close(&mut host, CloseTarget::Window);
+    assert_eq!(host.asked.len(), 1);
+    assert_eq!(host.asked[0].1.title, "Close this window?");
+    assert!(!link.detached() && !host.closed && !told_to_end(&link));
+}
+
+#[test]
+fn the_question_has_three_answers_and_says_the_difference() {
+    // Broken, a person could not end every session from the question, or
+    // could not read what the answers do.
+    let (mut w, mut host, _link) = session_window(OnClose::Ask);
+    assert!(!w.close_requested(&mut host));
+    let p = &host.asked[0].1;
+    assert_eq!(
+        (p.detach.as_str(), p.close.as_str(), p.close_all.as_deref()),
+        ("Detach", "Close", Some("Close all"))
+    );
+    assert_eq!(p.difference_label, "What is the difference?");
+    for part in [
+        "Detach keeps the session and its programs running in the background",
+        "through the overview",
+        "Close ends this session and its programs.",
+        "Close all ends every session and closes every window.",
+    ] {
+        assert!(p.difference.contains(part), "{}", p.difference);
+    }
+    // Without a way to the daemon the list is empty, not "looking".
+    assert_eq!(p.others, Some(SessionList::Listed(Vec::new())));
+}
+
+#[test]
+fn the_list_of_other_sessions_arrives_after_the_dialog_opened() {
+    // Broken, the dialog would wait for the daemon (up to seconds) before
+    // it shows, or would never show the list.
+    let lister = Lister::new(vec![
+        summary(1, "work", 1, &[]),
+        summary(2, "build", 0, &["cargo", "rustc"]),
+        summary(3, "notes", 2, &[]),
+    ]);
+    let open = lister.gated();
+    lister.install();
+    let (mut w, mut host, _link) = session_window(OnClose::Ask);
+    assert!(!w.close_requested(&mut host));
+    assert_eq!(host.asked.len(), 1, "the dialog is there at once");
+    assert_eq!(host.asked[0].1.others, Some(SessionList::Looking));
+    assert_eq!(
+        SessionList::Looking.text(),
+        "Looking for other sessions\u{2026}"
+    );
+    assert!(host.close_updates.is_empty());
+    drop(open);
+    w.settle_close_lists(&mut host);
+    let (id, p) = host.close_updates.last().expect("the list came").clone();
+    assert_eq!(id, host.asked[0].0, "into the open dialog");
+    let Some(SessionList::Listed(lines)) = &p.others else {
+        panic!("{:?}", p.others)
+    };
+    // This window's own session is not another.
+    assert_eq!(lines.len(), 2, "{lines:?}");
+    assert_eq!(lines[0].text(), "build: runs cargo, rustc, detached");
+    assert_eq!(
+        lines[1].text(),
+        "notes: nothing is running, attached in 2 places"
+    );
+    // The answer still works on the updated question.
+    answer(&mut w, &mut host, CloseChoice::Cancel, false);
+    assert!(!host.closed);
+}
+
+#[test]
+fn no_other_session_is_said_in_words() {
+    // Broken, an empty list would show as an empty box.
+    let lister = Lister::new(vec![summary(1, "work", 1, &[])]);
+    lister.install();
+    let (mut w, mut host, _link) = session_window(OnClose::Ask);
+    assert!(!w.close_requested(&mut host));
+    w.settle_close_lists(&mut host);
+    let p = &host.close_updates.last().expect("the list").1;
+    assert_eq!(
+        p.others.as_ref().map(SessionList::text).as_deref(),
+        Some("No other session is running.")
+    );
+    // A list that fails says why.
+    let lister = Lister::new(Vec::new());
+    *lister.list.lock().unwrap() = Err("the daemon did not answer".into());
+    lister.install();
+    let (mut w, mut host, _link) = session_window(OnClose::Ask);
+    assert!(!w.close_requested(&mut host));
+    w.settle_close_lists(&mut host);
+    let p = &host.close_updates.last().expect("the list").1;
+    assert_eq!(
+        p.others.as_ref().map(SessionList::text).as_deref(),
+        Some("The other sessions could not be listed: the daemon did not answer.")
+    );
+}
+
+#[test]
+fn a_shell_whose_dialogs_cannot_change_waits_a_moment_for_the_list() {
+    // Broken, such a shell would show "Looking…" for good.
+    let lister = Lister::new(vec![summary(2, "build", 0, &[])]);
+    let open = lister.gated();
+    lister.install();
+    let (mut w, mut host, _link) = session_window(OnClose::Ask);
+    host.fixed_dialogs = true;
+    assert!(!w.close_requested(&mut host));
+    assert!(host.asked.is_empty(), "it waits for the list");
+    // A second request while it waits asks nothing new.
+    assert!(!w.close_requested(&mut host));
+    drop(open);
+    w.settle_close_lists(&mut host);
+    assert_eq!(host.asked.len(), 1);
+    let Some(SessionList::Listed(lines)) = &host.asked[0].1.others else {
+        panic!("{:?}", host.asked[0].1.others)
+    };
+    assert_eq!(lines.len(), 1);
+}
+
+#[test]
+fn do_not_ask_again_never_stores_close_all() {
+    // Broken, ticking the box with Close all would store an answer that
+    // ends every session at the next close.
+    let dir = Scratch::new();
+    let (mut w, mut host, link) = session_window(OnClose::Ask);
+    let sources = user_file(&w, &dir.0);
+    host.all_dialog = true;
+    assert!(!w.close_requested(&mut host));
+    answer(&mut w, &mut host, CloseChoice::CloseAll, true);
+    assert_eq!(saved(&sources), "", "nothing stored");
+    assert_eq!(w.config().sessions.on_close, OnClose::Ask);
+    assert_eq!(host.all_asked.len(), 1, "the confirmation of its own");
+    assert!(!host.closed && !link.detached() && !told_to_end(&link));
+    assert!(w.remember_close(&mut host, CloseChoice::CloseAll));
+    assert_eq!(saved(&sources), "");
+}
+
+#[test]
+fn close_all_asks_with_a_tick_and_cancel_as_the_safe_answer() {
+    // Broken, everything could be ended by one click, or the button would
+    // name no number.
+    let lister = Lister::new(vec![
+        summary(1, "work", 1, &["vim"]),
+        summary(2, "build", 0, &["cargo"]),
+    ]);
+    let open = lister.gated();
+    lister.install();
+    let (mut w, mut host, link) = session_window(OnClose::Ask);
+    host.all_dialog = true;
+    w.perform(&mut host, &ActionRef::parse("session_end_all").unwrap())
+        .unwrap();
+    let (id, p) = host.all_asked.last().expect("asked").clone();
+    assert_eq!(p.title, "End all sessions?");
+    assert_eq!(p.ending, SessionList::Looking);
+    assert_eq!(p.count, None);
+    assert!(!p.may_accept(true), "nothing to end is known yet");
+    assert_eq!(p.cancel, "Cancel");
+    assert!(
+        p.kept
+            .iter()
+            .any(|k| k == "Sessions on other computers that no window here shows are not touched."),
+        "{:?}",
+        p.kept
+    );
+    drop(open);
+    w.settle_close_lists(&mut host);
+    let (uid, p) = host.all_updates.last().expect("the list").clone();
+    assert_eq!(uid, id);
+    assert_eq!(p.count, Some(2));
+    assert_eq!(
+        p.tick,
+        "I understand that 2 sessions and what runs in them will end"
+    );
+    assert_eq!(p.accept, "End all 2 sessions");
+    assert!(!p.may_accept(false) && p.may_accept(true));
+    assert!(
+        p.body().contains("build: runs cargo, detached"),
+        "{}",
+        p.body()
+    );
+    // Cancel ends nothing.
+    w.answer_close_all(&mut host, id, false);
+    assert_eq!(lister.kills.load(Ordering::SeqCst), 0);
+    assert!(!host.closed && !told_to_end(&link) && host.closed_all == 0);
+}
+
+#[test]
+fn close_all_ends_the_daemons_sessions_then_closes_every_window() {
+    // Broken, the sessions would stay behind, or only this window would
+    // close.
+    let lister = Lister::new(vec![summary(2, "build", 0, &[])]);
+    *lister.end.lock().unwrap() = Ok(EndAll {
+        ended: vec![sinfo(2, "build", 0, false)],
+        ..EndAll::default()
+    });
+    lister.install();
+    let (mut w, mut host, _link) = session_window(OnClose::Ask);
+    host.all_dialog = true;
+    host.can_close_all = true;
+    assert!(!w.close_requested(&mut host));
+    answer(&mut w, &mut host, CloseChoice::CloseAll, false);
+    w.settle_close_lists(&mut host);
+    let id = host.all_asked.last().expect("asked").0;
+    w.answer_close_all(&mut host, id, true);
+    assert_eq!(w.banner(), Some("Ending every session\u{2026}"));
+    w.settle_close_lists(&mut host);
+    assert_eq!(lister.kills.load(Ordering::SeqCst), 1);
+    assert_eq!(host.closed_all, 1, "every window closes");
+    assert!(host.confirms.is_empty(), "nothing to report");
+    // A shell that cannot close every window: this one ends its session.
+    let lister = Lister::new(Vec::new());
+    lister.install();
+    let (mut w, mut host, link) = session_window(OnClose::Ask);
+    host.all_dialog = true;
+    w.perform(&mut host, &ActionRef::parse("session_end_all").unwrap())
+        .unwrap();
+    w.settle_close_lists(&mut host);
+    let id = host.all_asked.last().expect("asked").0;
+    w.answer_close_all(&mut host, id, true);
+    w.settle_close_lists(&mut host);
+    assert!(told_to_end(&link));
+    ended(&mut w, &mut host, &link);
+    assert!(host.closed);
+}
+
+#[test]
+fn what_close_all_could_not_end_is_said_in_one_dialog() {
+    // Broken, a refused session would be left running with no word, or
+    // every window would close over the reason.
+    let lister = Lister::new(vec![
+        summary(2, "build", 0, &[]),
+        summary(3, "theirs", 1, &[]),
+    ]);
+    *lister.end.lock().unwrap() = Ok(EndAll {
+        ended: vec![sinfo(2, "build", 0, false)],
+        refused: vec![(
+            sinfo(3, "theirs", 1, false),
+            "only the owner can end it.".into(),
+        )],
+        appeared: vec![sinfo(4, "late", 0, false)],
+    });
+    lister.install();
+    let (mut w, mut host, _link) = session_window(OnClose::Ask);
+    host.all_dialog = true;
+    host.can_close_all = true;
+    w.end_all_sessions(&mut host);
+    w.settle_close_lists(&mut host);
+    let id = host.all_asked.last().expect("asked").0;
+    w.answer_close_all(&mut host, id, true);
+    w.settle_close_lists(&mut host);
+    assert_eq!(host.closed_all, 0, "not before the person has read it");
+    let (cid, r) = host.confirms.last().expect("one dialog").clone();
+    assert_eq!(r.title, "Some sessions are still running");
+    assert!(
+        r.detail.contains("theirs: only the owner can end it."),
+        "{}",
+        r.detail
+    );
+    assert!(
+        r.detail.contains(
+            "late: it was started while the others were being ended, so it was left running."
+        ),
+        "{}",
+        r.detail
+    );
+    assert_eq!(r.accept, "Close all windows");
+    w.answer_prompt(&mut host, cid, true);
+    assert_eq!(host.closed_all, 1);
+}
+
+#[test]
+fn close_all_counts_a_session_on_another_host_that_a_window_shows() {
+    // Broken, the session of a window on another computer would not be
+    // named, or would be left running when every window closes.
+    let lister = Lister::new(vec![summary(2, "build", 0, &[])]);
+    lister.install();
+    let link = FakeLink::default();
+    link.with(|s| {
+        let mut i = info(
+            Role::ReadWrite,
+            ViewMode::Follow,
+            ConnectionState::Connected { screen_mode: false },
+        );
+        i.alias = Some("farbox".into());
+        s.info = Some(i);
+    });
+    let (mut w, mut host) = session_window_on(&link, config(OnClose::Ask));
+    host.all_dialog = true;
+    w.end_all_sessions(&mut host);
+    w.settle_close_lists(&mut host);
+    let p = &host.all_updates.last().expect("the list").1;
+    assert_eq!(p.count, Some(2), "build here and work on farbox");
+    let Some(lines) = (match &p.ending {
+        SessionList::Listed(l) => Some(l),
+        _ => None,
+    }) else {
+        panic!("{:?}", p.ending)
+    };
+    assert!(
+        lines
+            .iter()
+            .any(|l| l.name == "work on farbox" && l.place == "open in a window here"),
+        "{lines:?}"
+    );
+    // Its window ends it when every window closes.
+    w.close_for_end_all(&mut host);
+    assert!(told_to_end(&link));
+}
+
+#[test]
+fn close_all_without_its_confirmation_ends_nothing() {
+    // Broken, a shell without the second dialog would end every session
+    // without the special confirmation.
+    let lister = Lister::new(vec![summary(2, "build", 0, &[])]);
+    lister.install();
+    let (mut w, mut host, link) = session_window(OnClose::Ask);
+    w.perform(&mut host, &ActionRef::parse("session_end_all").unwrap())
+        .unwrap();
+    w.settle_close_lists(&mut host);
+    assert_eq!(
+        w.banner(),
+        Some("This window cannot ask before it ends every session, so nothing was ended.")
+    );
+    assert_eq!(lister.kills.load(Ordering::SeqCst), 0);
+    assert!(!told_to_end(&link) && !host.closed);
+}
+
+/// A session window of two tabs: the first with panes `a` and `b`, the
+/// second with one pane. No facts: whether something runs is not known.
+fn two_tab_window(c: Config) -> (TerminalWindow, TestHost, FakeLink) {
+    let link = FakeLink::default();
+    let (mut w, mut host) = window_with(c, &link);
+    let (mut l, _, _) = split_layout();
+    let running = |_: PaneId| None;
+    let jobs = |_: PaneId| None;
+    let ctx = crate::session_layout::IntentCtx {
+        cols: 80,
+        rows: 24,
+        now_ms: 0,
+        program_running: &running,
+        jobs: &jobs,
+    };
+    l.apply(
+        &Intent::NewTab(crabitty_session_proto::intent::Launch {
+            profile: None,
+            cwd: None,
+            argv: None,
+        }),
+        &ctx,
+    )
+    .expect("a tab");
+    link.push(layout_update(l, 1));
+    w.on_wake(&mut host, Instant::now());
+    host.close_dialog = true;
+    (w, host, link)
+}
+
+#[test]
+fn a_pane_of_a_session_window_detaches_as_a_session_of_its_own() {
+    // Broken, the pane would close (its program ending) or the whole
+    // window would detach.
+    let (mut w, mut host, link) = session_window(OnClose::Ask);
+    let pane = w.focused_pane();
+    w.perform(&mut host, &ActionRef::parse("detach_pane").unwrap())
+        .unwrap();
+    let breaks = link.with(|s| s.pane_breaks.clone());
+    assert_eq!(breaks, vec![(pane, None, true)], "a taken name moves on");
+    assert!(host.asked.is_empty() && !host.closed && !link.detached());
+    assert!(host.windows.is_empty(), "no window opens for it");
+    link.push(SessionUpdate::MovedIn {
+        call: 1,
+        outcome: crabitty_session_proto::move_in::MoveOutcome::Done {
+            session: crabitty_session_proto::ids::SessionId(7),
+            name: "api".into(),
+            tabs: Vec::new(),
+            panes: Vec::new(),
+            source_ended: false,
+        },
+    });
+    w.on_wake(&mut host, Instant::now());
+    assert_eq!(
+        w.toast(),
+        Some("Detached as 'api'. Find it in the overview.")
+    );
+    assert_eq!(w.last_detached(), Some(("api", None)));
+    // "Go there": a window attached to it.
+    assert!(w.go_to_detached(&mut host));
+    let req = host.windows.last().expect("a window").clone();
+    assert_eq!(req.session.and_then(|s| s.session).as_deref(), Some("api"));
+    // A refusal is said.
+    w.perform(&mut host, &ActionRef::parse("detach_pane").unwrap())
+        .unwrap();
+    link.push(SessionUpdate::MovedIn {
+        call: 2,
+        outcome: crabitty_session_proto::move_in::MoveOutcome::Refused {
+            code: crabitty_session_proto::msg::ErrorCode::Invalid,
+            text: "this pane cannot be moved".into(),
+        },
+    });
+    w.on_wake(&mut host, Instant::now());
+    assert_eq!(
+        w.banner(),
+        Some("The pane could not be detached: this pane cannot be moved.")
+    );
+    // An older daemon.
+    link.with(|s| s.no_break = true);
+    w.perform(&mut host, &ActionRef::parse("detach_pane").unwrap())
+        .unwrap();
+    assert_eq!(
+        w.banner(),
+        Some("The session daemon is older and cannot detach a pane. Restart it to update it.")
+    );
+}
+
+#[test]
+fn a_tab_of_a_session_window_detaches_without_a_window() {
+    // Broken, a new window would open for the tab, as moving it to a new
+    // window does.
+    let (mut w, mut host, link) = two_tab_window(config(OnClose::Ask));
+    let tab = w.active_tab();
+    w.perform(&mut host, &ActionRef::parse("detach_tab").unwrap())
+        .unwrap();
+    assert_eq!(link.with(|s| s.breaks.clone()), vec![tab]);
+    link.push(SessionUpdate::TabBroken {
+        tab,
+        result: Ok(crate::session::BrokenTab {
+            session: crabitty_session_proto::ids::SessionId(8),
+            name: "docs-1".into(),
+        }),
+    });
+    w.on_wake(&mut host, Instant::now());
+    assert!(host.windows.is_empty(), "no window for it");
+    assert_eq!(
+        w.toast(),
+        Some("Detached as 'docs-1'. Find it in the overview.")
+    );
+    // Moving a tab to a new window still opens one.
+    w.perform(
+        &mut host,
+        &ActionRef::parse("move_tab_to_new_window").unwrap(),
+    )
+    .unwrap();
+    let moved = w.active_tab();
+    link.push(SessionUpdate::TabBroken {
+        tab: moved,
+        result: Ok(crate::session::BrokenTab {
+            session: crabitty_session_proto::ids::SessionId(9),
+            name: "more".into(),
+        }),
+    });
+    w.on_wake(&mut host, Instant::now());
+    assert_eq!(host.windows.len(), 1);
+}
+
+#[test]
+fn closing_a_busy_tab_of_a_session_window_asks_detach_or_close() {
+    // Broken, the tab would only offer the daemon's yes or no, with no way
+    // to keep what runs.
+    let (mut w, mut host, link) = two_tab_window(config(OnClose::Ask));
+    let tab = w.active_tab();
+    w.perform(&mut host, &ActionRef::parse("close_tab").unwrap())
+        .unwrap();
+    assert_eq!(host.asked.len(), 1);
+    assert_eq!(host.asked[0].1.title, "Close this tab?");
+    assert!(link.intents().is_empty(), "nothing sent before the answer");
+    // Detach breaks it out.
+    answer(&mut w, &mut host, CloseChoice::Detach, false);
+    assert_eq!(link.with(|s| s.breaks.clone()), vec![tab]);
+    // Close ends it, as agreed: the daemon asks nothing more.
+    w.perform(&mut host, &ActionRef::parse("close_tab").unwrap())
+        .unwrap();
+    answer(&mut w, &mut host, CloseChoice::Close, false);
+    assert_eq!(
+        link.intents().last(),
+        Some(&Intent::CloseTab {
+            tab: crabitty_session_proto::ids::TabId(tab.0),
+            confirmed: true
+        })
+    );
+}
+
+#[test]
+fn the_last_tab_of_a_session_window_goes_to_the_windows_question() {
+    // Broken, closing the last tab would end the session, silently when
+    // idle, while closing the window would not.
+    let link = FakeLink::default();
+    let (mut w, mut host) = session_window_running(&link, config(OnClose::Ask), Some(false), None);
+    w.perform(&mut host, &ActionRef::parse("close_tab").unwrap())
+        .unwrap();
+    assert_eq!(host.asked.len(), 1);
+    assert_eq!(host.asked[0].1.title, "Close this window?");
+    assert_eq!(host.asked[0].1.close_all.as_deref(), Some("Close all"));
+    assert!(!told_to_end(&link) && link.intents().is_empty());
+    // The tab's X too.
+    let tab = w.active_tab();
+    w.request_close(&mut host, CloseTarget::Tab(tab));
+    assert_eq!(host.asked.len(), 1, "the question is already open");
+    // Detaching the last tab is the window's Detach.
+    answer(&mut w, &mut host, CloseChoice::Cancel, false);
+    w.perform(&mut host, &ActionRef::parse("detach_tab").unwrap())
+        .unwrap();
+    assert!(link.detached() && host.closed);
+    assert_eq!(w.session_kept(), Some(super::super::auto::Kept::Detached));
+}
+
+#[test]
+fn a_read_only_window_cannot_detach_a_pane_and_says_why() {
+    // Broken, the request would go to the daemon, which refuses it with
+    // less to say.
+    let link = FakeLink::default();
+    link.with(|s| {
+        s.info = Some(info(
+            Role::ReadOnly,
+            ViewMode::Follow,
+            ConnectionState::Connected { screen_mode: false },
+        ));
+    });
+    let (mut w, mut host) = session_window_on(&link, config(OnClose::Ask));
+    w.perform(&mut host, &ActionRef::parse("detach_pane").unwrap())
+        .unwrap();
+    assert!(link.with(|s| s.pane_breaks.is_empty()));
+    assert_eq!(
+        w.banner(),
+        Some("This window is attached read-only, so this pane cannot be detached.")
+    );
+}
+
+#[test]
+fn closing_an_idle_pane_asks_nothing() {
+    // Broken, every closed pane would ask, also with nothing running.
+    let link = FakeLink::default();
+    let (mut w, mut host) = session_window_running(&link, config(OnClose::Ask), Some(false), None);
+    w.perform(&mut host, &ActionRef::parse("close_pane").unwrap())
+        .unwrap();
+    assert!(host.asked.is_empty());
+    assert!(matches!(
+        link.intents().last(),
+        Some(Intent::ClosePane {
+            confirmed: false,
+            ..
+        })
+    ));
+}
+
 // ----------------------------------- plain windows that cannot be detached
 
 #[test]
-fn a_window_that_cannot_be_handed_over_keeps_its_confirmation() {
-    // Its pane is not a local program: nothing could be handed over.
-    // `close` too: that key answers a question this window never has,
-    // and `tabs.confirm_close` stays the user's guard.
-    for policy in [OnClose::Ask, OnClose::Detach, OnClose::Close] {
+fn a_window_that_cannot_be_handed_over_asks_without_detach() {
+    // Its pane is not a local program: nothing could be handed over. The
+    // question still comes, with Close and Close all, and says why there
+    // is no Detach; a stored Close ends without a question. Broken, the
+    // person would get a yes or no that cannot end every session, or a
+    // Detach that cannot work.
+    for policy in [OnClose::Ask, OnClose::Detach] {
         let mut c = config(policy);
         c.tabs.confirm_close = ConfirmClose::Always;
         let mut w = local_window(c);
         let mut host = TestHost::asking();
         assert!(!w.close_requested(&mut host), "{policy:?}");
-        assert!(host.asked.is_empty(), "{policy:?}: no Detach to offer");
-        assert_eq!(host.confirms.len(), 1, "{policy:?}");
-        let r = &host.confirms[0].1;
-        assert_eq!(r.title, "Close this window?");
-        assert_eq!(r.accept, "Close");
-        // No.
-        let id = host.confirms[0].0;
-        w.answer_prompt(&mut host, id, false);
+        assert!(host.confirms.is_empty(), "{policy:?}");
+        assert_eq!(host.asked.len(), 1, "{policy:?}");
+        let p = host.asked[0].1.clone();
+        assert_eq!(p.title, "Close this window?");
+        let why = p.no_detach.clone().expect("says why there is no Detach");
+        assert!(why.starts_with("This window cannot be detached: "), "{why}");
+        assert_eq!(p.name, None, "no name field without Detach");
+        assert_eq!(p.close_all.as_deref(), Some("Close all"));
+        // Detach is not an answer here.
+        answer(&mut w, &mut host, CloseChoice::Detach, false);
         assert!(!host.closed);
-        // Yes.
+        // Close.
         assert!(!w.close_requested(&mut host));
-        let id = host.confirms[1].0;
-        w.answer_prompt(&mut host, id, true);
+        answer(&mut w, &mut host, CloseChoice::Close, false);
         assert!(host.closed);
         // Without the confirmation the window just closes.
         let mut c = config(policy);
@@ -607,6 +1262,12 @@ fn a_window_that_cannot_be_handed_over_keeps_its_confirmation() {
         assert!(w.close_requested(&mut host));
         assert!(host.asked.is_empty() && host.confirms.is_empty());
     }
+    let mut c = config(OnClose::Close);
+    c.tabs.confirm_close = ConfirmClose::Always;
+    let mut w = local_window(c);
+    let mut host = TestHost::asking();
+    assert!(w.close_requested(&mut host), "a stored Close asks nothing");
+    assert!(host.asked.is_empty() && host.confirms.is_empty());
 }
 
 // ------------------------------------------------------------- the texts
@@ -623,6 +1284,7 @@ fn state(step: Step, session: bool, detaches: bool, live: bool, name: &str) -> C
         parked: Vec::new(),
         confirm: None,
         idle_end: false,
+        refusal: None,
     }
 }
 
@@ -1124,9 +1786,12 @@ mod handover {
 
     /// The two stored answers, cell by cell: what a close request does
     /// in a plain and in a session window, with and without something
-    /// running, under either `tabs.confirm_close` that can ask.
+    /// running, under either `tabs.confirm_close` that can ask. In a
+    /// plain window idle shells are not worth a session; a session window
+    /// acts on its session whether something runs or not. Broken, a stored
+    /// Close would leave an idle session running behind the window.
     #[test]
-    fn the_stored_answers_act_only_where_something_runs() {
+    fn the_stored_answers_act_on_a_session_whether_or_not_something_runs() {
         #[derive(Clone, Copy, Debug)]
         enum Kind {
             Plain { runs: bool },
@@ -1149,7 +1814,7 @@ mod handover {
                     running: Some(false),
                 },
                 OnClose::Close,
-                Step::Leave,
+                Step::EndSession,
             ),
             (
                 Kind::Session {
@@ -1312,20 +1977,30 @@ mod handover {
     }
 
     #[test]
-    fn quitting_with_nothing_running_anywhere_asks_nothing() {
+    fn quitting_asks_about_an_idle_session_but_not_about_idle_shells() {
+        // Broken, quitting would let go of an idle session without a word
+        // (it keeps running), or would ask about idle plain windows.
         let mut a = rig(OnClose::Ask, Plan::default(), &[ECHO]);
         let mut b = rig(OnClose::Ask, Plan::default(), &[TICK]);
         let link = FakeLink::default();
         let (mut s, mut s_host) =
             session_window_running(&link, config(OnClose::Ask), Some(false), None);
         let (pids_a, pids_b) = (a.pids(), b.pids());
-        assert_eq!(
-            quit_plan(&[a.w.close_state(), b.w.close_state(), s.close_state()]),
-            QuitPlan::Close
+        let QuitPlan::Ask(p) = quit_plan(&[a.w.close_state(), b.w.close_state(), s.close_state()])
+        else {
+            panic!("one question, about the session")
+        };
+        assert!(p.detail.contains("\"work\""), "{}", p.detail);
+        assert_eq!(p.close_all.as_deref(), Some("Close all"));
+        assert!(
+            p.detail
+                .ends_with(" Nothing runs in the other 2 windows: they close."),
+            "{}",
+            p.detail
         );
-        a.w.quit_close(&mut a.host, None);
-        b.w.quit_close(&mut b.host, None);
-        s.quit_close(&mut s_host, None);
+        a.w.quit_close(&mut a.host, Some(CloseChoice::Detach));
+        b.w.quit_close(&mut b.host, Some(CloseChoice::Detach));
+        s.quit_close(&mut s_host, Some(CloseChoice::Detach));
         for h in [&a.host, &b.host, &s_host] {
             assert!(h.closed && h.asked.is_empty() && h.confirms.is_empty());
         }
@@ -1333,6 +2008,19 @@ mod handover {
         gone(&mut a, &pids_a);
         gone(&mut b, &pids_b);
         assert_eq!(a.daemon.seen(|s| s.connects), 0, "nothing was handed over");
+    }
+
+    #[test]
+    fn close_all_in_a_quit_changes_no_window_by_itself() {
+        // The shell opens the confirmation of Close all from one window
+        // instead; broken, every window would act on an answer the person
+        // has not confirmed.
+        let mut a = rig(OnClose::Ask, Plan::default(), &[BUSY]);
+        let (mut s, mut s_host, link) = session_window(OnClose::Ask);
+        a.w.quit_close(&mut a.host, Some(CloseChoice::CloseAll));
+        s.quit_close(&mut s_host, Some(CloseChoice::CloseAll));
+        assert!(!a.host.closed && !a.w.handover_active());
+        assert!(!s_host.closed && !link.detached() && !told_to_end(&link));
     }
 
     #[test]
@@ -1399,19 +2087,23 @@ mod handover {
         assert!(stuck_host.confirms.is_empty(), "and asks nothing more");
         a.until("the window to close", |r| r.host.closed);
         lives_on(a, &pids);
-        // Alone, such windows get one confirmation; after a yes each
-        // closes.
+        // Alone, such windows get one question with no Detach; Close
+        // closes each.
         let mut c = config(OnClose::Ask);
         c.tabs.confirm_close = ConfirmClose::Always;
         let mut one = local_window(c.clone());
         let mut two = local_window(c);
-        let QuitPlan::Confirm(r) = quit_plan(&[one.close_state(), two.close_state()]) else {
-            panic!("one confirmation")
+        let QuitPlan::Ask(r) = quit_plan(&[one.close_state(), two.close_state()]) else {
+            panic!("one question")
         };
         assert_eq!(r.title, "Close all 2 windows?");
+        assert_eq!(
+            r.no_detach.as_deref(),
+            Some("None of these windows can be detached.")
+        );
         let (mut h1, mut h2) = (TestHost::default(), TestHost::default());
-        one.quit_close(&mut h1, None);
-        two.quit_close(&mut h2, None);
+        one.quit_close(&mut h1, Some(CloseChoice::Close));
+        two.quit_close(&mut h2, Some(CloseChoice::Close));
         assert!(h1.closed && h2.closed);
         assert!(h1.confirms.is_empty() && h2.confirms.is_empty());
     }
@@ -1430,39 +2122,46 @@ mod handover {
     }
 
     #[test]
-    fn closing_a_tab_or_a_pane_is_as_it_was() {
+    fn closing_a_tab_or_a_pane_asks_detach_or_close_and_the_last_asks_for_the_window() {
+        // Broken, a tab or a pane would only offer a yes or no, and the
+        // window's last tab would end everything without the window's
+        // question.
         let mut c = config(OnClose::Ask);
         c.tabs.confirm_close = ConfirmClose::Always;
         let mut r = rig_with(c, Plan::default(), &[ECHO, ECHO, ECHO]);
         r.run("new_tab").expect("a tab");
         r.run("split_right").expect("a split");
         assert_eq!((r.w.tabs().len(), r.w.pane_ids().len()), (2, 3));
-        // A pane.
+        // A pane: Detach or Close, no tick box, no third button.
         r.run("close_pane").expect("asks");
-        assert!(r.host.asked.is_empty());
-        assert_eq!(r.host.confirms.len(), 1);
-        assert_eq!(r.host.confirms[0].1.title, "Close this pane?");
-        let id = r.host.confirms[0].0;
-        r.w.answer_prompt(&mut r.host, id, true);
+        assert!(r.host.confirms.is_empty());
+        assert_eq!(r.host.asked.len(), 1);
+        let p = r.host.asked[0].1.clone();
+        assert_eq!(p.title, "Close this pane?");
+        assert_eq!((p.detach.as_str(), p.close.as_str()), ("Detach", "Close"));
+        assert_eq!(p.close_all, None);
+        assert_eq!(p.remember, "");
+        assert_eq!(p.others, None);
+        assert_eq!(p.no_detach, None);
+        reply(&mut r, CloseChoice::Close, false);
         assert_eq!(r.w.pane_ids().len(), 2);
         // A tab.
         r.run("close_tab").expect("asks");
-        assert!(r.host.asked.is_empty());
-        assert_eq!(r.host.confirms.len(), 2);
-        assert_eq!(r.host.confirms[1].1.title, "Close this tab?");
-        let id = r.host.confirms[1].0;
-        r.w.answer_prompt(&mut r.host, id, true);
+        assert_eq!(r.host.asked.len(), 2);
+        assert_eq!(r.host.asked[1].1.title, "Close this tab?");
+        reply(&mut r, CloseChoice::Close, false);
         assert_eq!(r.w.tabs().len(), 1);
         assert!(!r.host.closed);
-        // The last tab: the same confirmation, and the window goes with
-        // it without the window's question.
+        // The last tab: the window's own question, with its three answers.
         r.run("close_tab").expect("asks");
-        assert!(r.host.asked.is_empty());
-        assert_eq!(r.host.confirms.len(), 3);
-        let id = r.host.confirms[2].0;
-        r.w.answer_prompt(&mut r.host, id, true);
+        assert_eq!(r.host.asked.len(), 3);
+        let p = r.host.asked[2].1.clone();
+        assert_eq!(p.title, "Close this window?");
+        assert_eq!(p.close_all.as_deref(), Some("Close all"));
+        assert!(!r.host.closed);
+        reply(&mut r, CloseChoice::Close, false);
         assert!(r.host.closed);
-        assert!(r.host.asked.is_empty());
+        assert!(r.host.confirms.is_empty());
         assert_eq!(r.daemon.seen(|s| s.connects), 0);
         // With `tabs.confirm_close = "never"` a tab closes at once.
         let mut c = config(OnClose::Ask);
@@ -1492,9 +2191,13 @@ mod handover {
         let mut r = rig_with(c, Plan::default(), &[ECHO]);
         r.w.set_handover_connector(None);
         assert!(!close(&mut r));
-        assert!(r.host.asked.is_empty());
-        assert_eq!(r.host.confirms.len(), 1);
-        assert_eq!(r.host.confirms[0].1.title, "Close this window?");
+        assert!(r.host.confirms.is_empty());
+        assert_eq!(r.host.asked.len(), 1);
+        assert_eq!(r.host.asked[0].1.title, "Close this window?");
+        assert_eq!(
+            r.host.asked[0].1.no_detach.as_deref(),
+            Some("This window cannot be detached: sessions are not set up in this program.")
+        );
         // With the default confirmation an idle window just closes.
         let mut r = rig(OnClose::Ask, Plan::default(), &[ECHO]);
         let pane = r.w.focused_pane();
@@ -1513,8 +2216,10 @@ mod handover {
         w.set_handover_connector(Some(Arc::new(Door(Daemon::with(Plan::default())))));
         let mut host = TestHost::asking();
         assert!(!w.close_requested(&mut host));
-        assert!(host.asked.is_empty());
-        assert_eq!(host.confirms.len(), 1);
+        assert!(host.confirms.is_empty());
+        assert_eq!(host.asked.len(), 1);
+        let why = host.asked[0].1.no_detach.clone().expect("no Detach");
+        assert!(why.contains("does not run a local program"), "{why}");
     }
 
     #[test]
@@ -1771,5 +2476,107 @@ mod handover {
         r.until("the window to close", |r| r.host.closed);
         r.daemon.seen(|s| assert_eq!(s.reserves[0].name, name));
         lives_on(r, &pids);
+    }
+
+    // ------------------------------------- one pane or tab of a plain window
+
+    #[test]
+    fn detach_pane_hands_that_pane_alone_to_the_daemon() {
+        // Broken, the whole window would be handed over or closed, or the
+        // pane's program would be signalled as it left the window.
+        let mut r = rig(OnClose::Ask, Plan::default(), &[ECHO, TICK]);
+        let first = r.w.focused_pane();
+        r.ready(first, "ready");
+        r.run("split_right").expect("a split");
+        let moving = r.w.focused_pane();
+        assert_ne!(moving, first);
+        let pid = r.w.pane_by_id(moving).unwrap().process_id().expect("a pid");
+        let name = folder(&r);
+        r.run("detach_pane").expect("starts");
+        assert!(r.host.asked.is_empty(), "the action asks nothing");
+        r.until("the pane to leave", |r| !r.w.pane_ids().contains(&moving));
+        assert_eq!(r.w.pane_ids(), vec![first]);
+        assert!(!r.host.closed && !r.w.is_session() && !r.w.handover_active());
+        r.daemon.seen(|s| {
+            assert_eq!(s.reserves.len(), 1);
+            let res = &s.reserves[0];
+            assert_eq!((res.tabs, res.panes, res.parked), (1, 1, 0));
+            assert_eq!(res.name, name, "named after its folder");
+        });
+        assert_eq!(
+            r.w.toast(),
+            Some(format!("Detached as '{name}'. Find it in the overview.").as_str())
+        );
+        std::thread::sleep(Duration::from_millis(200));
+        assert!(runs(pid), "its program runs on");
+        assert!(!r.hung_up(), "nothing was hung up");
+        // The pane that stays still takes keys.
+        r.type_text("still here");
+        r.until("the typed keys", |r| r.text(first).contains("still here"));
+    }
+
+    #[test]
+    fn a_busy_tab_asks_and_its_detach_hands_that_tab_alone_to_the_daemon() {
+        // Broken, a tab where a program runs would close with only a yes or
+        // no, or its Detach would take the whole window.
+        let mut r = rig(OnClose::Ask, Plan::default(), &[ECHO, BUSY]);
+        let first = r.w.focused_pane();
+        r.ready(first, "ready");
+        r.run("new_tab").expect("a tab");
+        let busy = r.w.focused_pane();
+        r.until("the program in the foreground", move |r| {
+            r.w.pane_by_id(busy)
+                .is_some_and(|p| p.program_running() == Some(true))
+        });
+        let pid = r.w.pane_by_id(busy).unwrap().process_id().expect("a pid");
+        r.run("close_tab").expect("asks");
+        assert_eq!(r.host.asked.len(), 1);
+        let p = r.host.asked[0].1.clone();
+        assert_eq!(p.title, "Close this tab?");
+        assert_eq!(p.no_detach, None);
+        reply(&mut r, CloseChoice::Detach, false);
+        r.until("the tab to leave", |r| r.w.tabs().len() == 1);
+        assert!(!r.host.closed && !r.w.is_session());
+        r.daemon
+            .seen(|s| assert_eq!((s.reserves[0].tabs, s.reserves[0].panes), (1, 1)));
+        assert!(
+            r.w.toast()
+                .is_some_and(|t| t.starts_with("Detached as '") && t.ends_with("overview.")),
+            "{:?}",
+            r.w.toast()
+        );
+        std::thread::sleep(Duration::from_millis(200));
+        assert!(runs(pid), "its program runs on");
+    }
+
+    #[test]
+    fn a_pane_that_cannot_be_handed_over_has_no_detach_in_its_question() {
+        // Broken, the question would offer a Detach that cannot work.
+        let mut r = rig(OnClose::Ask, Plan::default(), &[ECHO, BUSY]);
+        let first = r.w.focused_pane();
+        r.ready(first, "ready");
+        r.run("split_right").expect("a split");
+        let busy = r.w.focused_pane();
+        r.until("the program in the foreground", move |r| {
+            r.w.pane_by_id(busy)
+                .is_some_and(|p| p.program_running() == Some(true))
+        });
+        r.w.set_handover_connector(None);
+        if crate::instance::handover_connector().is_some() {
+            return;
+        }
+        r.run("close_pane").expect("asks");
+        let p = r.host.asked.last().expect("a question").1.clone();
+        assert_eq!(
+            p.no_detach.as_deref(),
+            Some("This pane cannot be detached: sessions are not set up in this program.")
+        );
+        // The action says the same as a banner.
+        reply(&mut r, CloseChoice::Cancel, false);
+        r.run("detach_pane").expect("refused with a banner");
+        assert_eq!(
+            r.w.banner(),
+            Some("This pane cannot be detached: sessions are not set up in this program.")
+        );
     }
 }
