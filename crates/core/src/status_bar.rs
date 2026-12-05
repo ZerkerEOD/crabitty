@@ -50,10 +50,9 @@ use std::time::Duration;
 
 use crabitty_civil_time::{Zone, civil_from_days, days_from_civil, weekday};
 use crabitty_config::status_bar::{BarCommand, BarFormats, BarItem, CommandPlace, StatusBar};
-use crabitty_hoststat::{Battery, BatteryState, Disk, Load, MAX_DISKS, Sample, Space, What};
+use crabitty_hoststat::{Battery, BatteryState, Load, MAX_DISKS, Sample, Space, What};
 use crabitty_session_proto::host_stats::{
-    BatteryState as WireBatteryState, HostSample, STATS_BATTERY, STATS_CPU, STATS_DISK, STATS_LOAD,
-    STATS_MEM, STATS_UPTIME,
+    STATS_BATTERY, STATS_CPU, STATS_DISK, STATS_LOAD, STATS_MEM, STATS_UPTIME,
 };
 
 use crate::chrome::elide_middle;
@@ -801,45 +800,6 @@ pub fn figure_text(item: &BarItem, formats: &BarFormats, sample: &Sample) -> Opt
 
 // ======================================================= wire and sampling
 
-/// A sample from the daemon (`HostStats`) as the bar reads it, and the
-/// commands' lines it carries. `disks` is the subscription's list of
-/// folders: a disk's index names its folder; an index past the list is
-/// dropped. The wire has no "not charging": none is made up.
-#[must_use]
-pub fn figures_from_wire(s: &HostSample, disks: &[String]) -> (Sample, Vec<(String, String)>) {
-    let space = |total: Option<u64>, free: Option<u64>| Some(Space::new(total?, free?));
-    let sample = Sample {
-        cpu_permille: s.cpu_permille.map(|p| p.min(1000)),
-        load: s
-            .load_x100
-            .map(|[one, five, fifteen]| Load { one, five, fifteen }),
-        memory: space(s.mem_total, s.mem_avail),
-        swap: space(s.swap_total, s.swap_free),
-        disks: s
-            .disks
-            .iter()
-            .filter_map(|d| {
-                let path = disks.get(usize::from(d.index))?;
-                Some(Disk {
-                    path: PathBuf::from(path),
-                    space: space(d.total, d.free),
-                })
-            })
-            .collect(),
-        battery: s.battery.map(|b| Battery {
-            percent: b.percent.min(100),
-            state: match b.state {
-                WireBatteryState::Charging => BatteryState::Charging,
-                WireBatteryState::Discharging => BatteryState::Discharging,
-                WireBatteryState::Full => BatteryState::Full,
-                WireBatteryState::Unknown => BatteryState::Unknown,
-            },
-        }),
-        uptime_secs: s.uptime_s,
-    };
-    (sample, s.commands.clone())
-}
-
 /// What a drawer must sample, or subscribe to, for a spec.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct BarNeeds {
@@ -1373,6 +1333,7 @@ pub fn render(spec: &BarSpec, input: &BarInput, width: u32, measure: Measure<'_>
 mod tests {
     use super::*;
     use crabitty_config::units;
+    use crabitty_hoststat::Disk;
 
     /// One unit per character: a stand-in for a font where every
     /// character is as wide.
@@ -2187,80 +2148,6 @@ mod tests {
             ..BarSpec::default()
         };
         assert!(what_to_sample(&spec).is_empty());
-    }
-
-    /// Broken, this shows a daemon's sample read into the wrong figures: a
-    /// disk under another folder's name, memory from the wrong pair, or a
-    /// disk index past the list kept.
-    #[test]
-    fn figures_from_the_wire() {
-        let wire = HostSample {
-            at_ms: 1,
-            cpu_permille: Some(250),
-            load_x100: Some([1, 2, 3]),
-            mem_total: Some(100),
-            mem_avail: Some(40),
-            swap_total: None,
-            swap_free: Some(1),
-            disks: vec![
-                crabitty_session_proto::host_stats::DiskStat {
-                    index: 1,
-                    free: Some(5),
-                    total: Some(10),
-                },
-                crabitty_session_proto::host_stats::DiskStat {
-                    index: 0,
-                    free: None,
-                    total: Some(10),
-                },
-                crabitty_session_proto::host_stats::DiskStat {
-                    index: 3,
-                    free: Some(1),
-                    total: Some(2),
-                },
-            ],
-            battery: Some(crabitty_session_proto::host_stats::Battery {
-                percent: 90,
-                state: WireBatteryState::Discharging,
-            }),
-            uptime_s: Some(60),
-            commands: vec![("w".into(), "sun".into())],
-        };
-        let disks = vec!["/".to_owned(), "/home".to_owned()];
-        let (s, commands) = figures_from_wire(&wire, &disks);
-        assert_eq!(s.cpu_permille, Some(250));
-        assert_eq!(
-            s.load,
-            Some(Load {
-                one: 1,
-                five: 2,
-                fifteen: 3
-            })
-        );
-        assert_eq!(s.memory, Some(Space::new(100, 40)));
-        assert_eq!(s.swap, None);
-        assert_eq!(
-            s.disks,
-            [
-                Disk {
-                    path: PathBuf::from("/home"),
-                    space: Some(Space::new(10, 5)),
-                },
-                Disk {
-                    path: PathBuf::from("/"),
-                    space: None,
-                },
-            ]
-        );
-        assert_eq!(
-            s.battery,
-            Some(Battery {
-                percent: 90,
-                state: BatteryState::Discharging
-            })
-        );
-        assert_eq!(s.uptime_secs, Some(60));
-        assert_eq!(commands, [("w".to_owned(), "sun".to_owned())]);
     }
 
     fn member(who: RosterWho, label: &str, role: Role, me: bool) -> RosterMember {

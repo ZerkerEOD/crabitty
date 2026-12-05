@@ -508,8 +508,9 @@ pub struct HostFigures {
 ///
 /// The one difference: the figures crate knows a battery that is on mains
 /// power and neither full nor filling (`NotCharging`, a charge limit); the
-/// protocol does not. It travels as `Full` (on mains, not filling, which is
-/// what a person reads from it), and comes back as `Full`.
+/// protocol does not. It travels as `Unknown`, which a bar shows as no
+/// state, rather than as `Full`, which would be untrue at 80 percent; the
+/// daemon sends it the same way.
 pub mod figures {
     use crabitty_hoststat::{Battery, BatteryState, Disk, Load, Sample, Space};
     use crabitty_session_proto::host_stats::{
@@ -524,8 +525,8 @@ pub mod figures {
         match s {
             BatteryState::Charging => WireState::Charging,
             BatteryState::Discharging => WireState::Discharging,
-            BatteryState::Full | BatteryState::NotCharging => WireState::Full,
-            BatteryState::Unknown => WireState::Unknown,
+            BatteryState::Full => WireState::Full,
+            BatteryState::NotCharging | BatteryState::Unknown => WireState::Unknown,
         }
     }
 
@@ -1928,14 +1929,14 @@ mod figures_tests {
         );
         assert_eq!(w.disks[3].index, 3);
         assert_eq!(w.disks[3].free, Some(3));
-        assert_eq!(w.battery.unwrap().state, WireState::Full);
+        assert_eq!(w.battery.unwrap().state, WireState::Unknown);
         assert_eq!(w.commands, vec![("x".to_owned(), "a".to_owned())]);
         // And back: what travels comes back the same.
         let paths: Vec<String> = (0..4).map(|i| format!("/d{i}")).collect();
         let back = host_figures(&w, &paths);
         assert_eq!(back.sample.memory, s.memory);
         assert_eq!(back.sample.disks[..], s.disks[..4]);
-        assert_eq!(back.sample.battery.unwrap().state, BatteryState::Full);
+        assert_eq!(back.sample.battery.unwrap().state, BatteryState::Unknown);
     }
 
     /// Broken, this shows a battery state mapped to another one, either
@@ -1951,7 +1952,7 @@ mod figures_tests {
             assert_eq!(state_to_wire(f), w);
             assert_eq!(state_from_wire(w), f);
         }
-        assert_eq!(state_to_wire(BatteryState::NotCharging), WireState::Full);
+        assert_eq!(state_to_wire(BatteryState::NotCharging), WireState::Unknown);
     }
 
     /// Broken, this shows a subscription that sends a folder or command to
