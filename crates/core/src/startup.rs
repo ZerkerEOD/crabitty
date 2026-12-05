@@ -265,6 +265,8 @@ impl Startup {
         waker: Arc<dyn Waker>,
     ) -> Result<Pane, CoreError> {
         let (profile, config, warning) = self.launch_config(launch);
+        // Changed only in a desktop build (the block below).
+        #[cfg_attr(not(feature = "desktop"), allow(unused_mut))]
         let mut pc = crate::env::pane_command(&config, launch, injected);
         // The first pane of an ordinary window carries the name the window
         // is about to take.

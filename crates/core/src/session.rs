@@ -1997,7 +1997,7 @@ mod figures_tests {
             ..
         } = spec.request(true)
         else {
-            panic!("not a subscription");
+            panic!("not a request for figures");
         };
         assert_eq!(every_ms, 1000);
         assert!(disks.is_empty() && commands.is_empty());
