@@ -7,11 +7,13 @@
 # Kept out of the repository workspace like crates/plugin-api/fuzz: it
 # declares its own workspace below, so the root `cargo` commands, `cargo
 # deny` and `just ci` never see libFuzzer. The target bodies are
-# `tests/fuzz_body/mod.rs`, `tests/layout_fuzz_body/mod.rs` and
-# `tests/trust_fuzz_body/mod.rs`, which the stable tests
-# `crates/config/tests/config_fuzz_replay.rs`, `layout_fuzz_replay.rs` and
-# `trust_fuzz_replay.rs` also run over seeds/ and regressions/ in every
-# CI run; see README.md.
+# `tests/fuzz_body/mod.rs`, `tests/layout_fuzz_body/mod.rs`,
+# `tests/trust_fuzz_body/mod.rs` and `tests/account_fuzz_body/mod.rs`,
+# which the stable tests `crates/config/tests/config_fuzz_replay.rs`,
+# `layout_fuzz_replay.rs`, `trust_fuzz_replay.rs` and
+# `account_fuzz_replay.rs` also run over seeds/ and regressions/ in every
+# CI run; see README.md. The account entries of `[sharing]` (and of
+# `--of ACCOUNT`) are untrusted text as well.
 
 [package]
 name = "crabitty-config-fuzz"
@@ -52,6 +54,13 @@ bench = false
 [[bin]]
 name = "layout_trust"
 path = "fuzz_targets/layout_trust.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "account_forms"
+path = "fuzz_targets/account_forms.rs"
 test = false
 doc = false
 bench = false

@@ -99,10 +99,15 @@ name = "crabitty-brand"
 version = "0.0.0"
 
 [[package]]
+name = "crabitty-civil-time"
+version = "0.0.0"
+
+[[package]]
 name = "crabitty-config"
 version = "0.0.0"
 dependencies = [
  "crabitty-brand",
+ "crabitty-privilege",
  "crabitty-theme",
  "notify",
  "postcard",
@@ -119,6 +124,7 @@ name = "crabitty-core"
 version = "0.0.0"
 dependencies = [
  "crabitty-brand",
+ "crabitty-civil-time",
  "crabitty-config",
  "crabitty-image",
  "crabitty-ipc",
@@ -142,6 +148,7 @@ name = "crabitty-core-fuzz"
 version = "0.0.0"
 dependencies = [
  "crabitty-core",
+ "crabitty-pty",
  "libfuzzer-sys",
 ]
 
@@ -159,6 +166,7 @@ name = "crabitty-ipc"
 version = "0.0.0"
 dependencies = [
  "crabitty-brand",
+ "crabitty-pty",
  "postcard",
  "rustix",
  "serde",
@@ -166,12 +174,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "crabitty-privilege"
+version = "0.0.0"
+dependencies = [
+ "rustix",
+]
+
+[[package]]
 name = "crabitty-pty"
 version = "0.0.0"
 dependencies = [
+ "crabitty-brand",
  "libc",
+ "postcard",
  "rustix",
+ "serde",
  "windows-sys",
+ "zeroize",
 ]
 
 [[package]]

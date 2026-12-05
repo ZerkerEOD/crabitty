@@ -68,6 +68,7 @@ name = "crabitty-config"
 version = "0.0.0"
 dependencies = [
  "crabitty-brand",
+ "crabitty-privilege",
  "crabitty-theme",
  "notify",
  "postcard",
@@ -85,6 +86,13 @@ version = "0.0.0"
 dependencies = [
  "crabitty-config",
  "libfuzzer-sys",
+]
+
+[[package]]
+name = "crabitty-privilege"
+version = "0.0.0"
+dependencies = [
+ "rustix",
 ]
 
 [[package]]

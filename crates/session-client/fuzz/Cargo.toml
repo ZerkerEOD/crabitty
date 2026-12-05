@@ -5,7 +5,11 @@
 # declares its own workspace, so the root `cargo` commands, `cargo deny`
 # and `just ci` never see libFuzzer. Each target's body is
 # `<crate>::fuzz::<target>`, which the crate's stable replay test
-# (`tests/fuzz_replay.rs`) also runs over `seeds/` and `regressions/`.
+# (`tests/fuzz_replay.rs`) also runs over `seeds/` and `regressions/`;
+# the body of `windows_pipe_names` (the names of the daemons' pipes on
+# Windows, `src/root_windows.rs`) is the crate's
+# `tests/pipe_names_fuzz_body/mod.rs` instead, which the target includes
+# and the same replay test runs.
 #
 #   cd crates/session-client/fuzz && cargo +nightly fuzz run answers -- \
 #       -max_total_time=600 corpus/answers seeds/answers
@@ -27,6 +31,13 @@ cargo-fuzz = true
 # libfuzzer-sys: (MIT OR Apache-2.0) AND NCSA (the bundled LLVM libFuzzer).
 libfuzzer-sys = "0.4.13"
 crabitty-session-client = { path = ".." }
+# What the `windows_pipe_names` target rebuilds a pipe's name from (the
+# brand's names, the transport's pipe name and elevated suffix) and the
+# account identifier it reads back; all three are already dependencies of
+# the session client.
+crabitty-brand = { path = "../../brand" }
+crabitty-config = { path = "../../config" }
+crabitty-session-transport = { path = "../../session-transport" }
 
 [workspace]
 members = ["."]
@@ -51,6 +62,13 @@ bench = false
 [[bin]]
 name = "proc_net_unix"
 path = "fuzz_targets/proc_net_unix.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "windows_pipe_names"
+path = "fuzz_targets/windows_pipe_names.rs"
 test = false
 doc = false
 bench = false

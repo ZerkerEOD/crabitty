@@ -10,6 +10,7 @@ cargo test -p crabitty-plugin-api --test manifest_fuzz_replay -- fuzz_seeds_and_
 cargo test -p crabitty-config --test config_fuzz_replay -- fuzz_seeds_and_regressions_replay
 cargo test -p crabitty-config --test layout_fuzz_replay -- layout_fuzz_seeds_and_regressions_replay
 cargo test -p crabitty-config --test trust_fuzz_replay -- trust_fuzz_seeds_and_regressions_replay
+cargo test -p crabitty-config --test account_fuzz_replay -- account_fuzz_seeds_and_regressions_replay
 cargo test -p crabitty-plugin-tool --test plain_http_fuzz_replay
 cargo test -p crabitty-ipc --test hostile_bytes -- committed_seeds_and_regressions_replay
 cargo test -p crabitty-placement --test fuzz_replay
@@ -25,5 +26,5 @@ cargo test -p crabitty-session-proto -p crabitty-tui -p crabitty-tmux-cc -p crab
     -p crabitty-mobile-push \
     -p crabitty-crypto -p crabitty-ws -p crabitty-qr -p crabitty-pairing -p crabitty-grant \
     -p crabitty-session-client -p crabitty-broker-client -p crabitty-sync \
-    -p crabitty-core \
+    -p crabitty-core -p crabitty-pty \
     --test fuzz_replay

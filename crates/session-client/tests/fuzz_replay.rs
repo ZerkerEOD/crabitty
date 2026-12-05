@@ -2,7 +2,15 @@
 //! (`fuzz/seeds/<target>/`, `fuzz/regressions/<target>/`) through the same
 //! bodies the fuzz binaries run, on the stable toolchain
 //! (docs/specs/supporter-services.md 23.4; `just fuzz-regressions`).
-//! `write_seeds` (ignored) regenerates the seeds.
+//! `write_seeds` (ignored) regenerates the seeds of `answers` and
+//! `dial_preamble`. The body of `windows_pipe_names` is
+//! `pipe_names_fuzz_body/mod.rs` beside this file, which the fuzz binary
+//! includes; its seeds are text files written by hand.
+//!
+//! Broken, this shows a committed input on which a target's body panics
+//! or breaks one of the rules it checks, or a target without seeds.
+
+mod pipe_names_fuzz_body;
 
 use std::path::Path;
 
@@ -25,6 +33,7 @@ const TARGETS: &[(&str, Body)] = &[
         "proc_net_unix",
         crabitty_session_client::fuzz::proc_net_unix,
     ),
+    ("windows_pipe_names", pipe_names_fuzz_body::check),
 ];
 
 #[test]

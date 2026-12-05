@@ -99,15 +99,22 @@ name = "crabitty-brand"
 version = "0.0.0"
 
 [[package]]
+name = "crabitty-civil-time"
+version = "0.0.0"
+
+[[package]]
 name = "crabitty-config"
 version = "0.0.0"
 dependencies = [
  "crabitty-brand",
+ "crabitty-privilege",
  "crabitty-theme",
  "notify",
  "postcard",
+ "rustix",
  "schemars",
  "serde",
+ "sha2",
  "toml",
  "toml_edit",
 ]
@@ -117,6 +124,7 @@ name = "crabitty-core"
 version = "0.0.0"
 dependencies = [
  "crabitty-brand",
+ "crabitty-civil-time",
  "crabitty-config",
  "crabitty-image",
  "crabitty-ipc",
@@ -131,6 +139,8 @@ dependencies = [
  "regex",
  "rustix",
  "serde",
+ "sha2",
+ "zeroize",
 ]
 
 [[package]]
@@ -147,6 +157,7 @@ name = "crabitty-ipc"
 version = "0.0.0"
 dependencies = [
  "crabitty-brand",
+ "crabitty-pty",
  "postcard",
  "rustix",
  "serde",
@@ -154,12 +165,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "crabitty-privilege"
+version = "0.0.0"
+dependencies = [
+ "rustix",
+]
+
+[[package]]
 name = "crabitty-pty"
 version = "0.0.0"
 dependencies = [
+ "crabitty-brand",
  "libc",
+ "postcard",
  "rustix",
+ "serde",
  "windows-sys",
+ "zeroize",
 ]
 
 [[package]]
@@ -176,6 +198,7 @@ name = "crabitty-session-client"
 version = "0.0.0"
 dependencies = [
  "crabitty-brand",
+ "crabitty-config",
  "crabitty-core",
  "crabitty-pty",
  "crabitty-session-proto",
@@ -191,7 +214,10 @@ dependencies = [
 name = "crabitty-session-client-fuzz"
 version = "0.0.0"
 dependencies = [
+ "crabitty-brand",
+ "crabitty-config",
  "crabitty-session-client",
+ "crabitty-session-transport",
  "libfuzzer-sys",
 ]
 
@@ -205,6 +231,7 @@ dependencies = [
  "ruzstd",
  "serde",
  "sha2",
+ "zeroize",
 ]
 
 [[package]]
@@ -214,6 +241,8 @@ dependencies = [
  "crabitty-brand",
  "crabitty-config",
  "crabitty-ipc",
+ "crabitty-privilege",
+ "crabitty-pty",
  "crabitty-session-proto",
  "getrandom 0.2.17",
  "rustix",

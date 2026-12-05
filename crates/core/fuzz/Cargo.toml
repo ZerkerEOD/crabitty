@@ -4,8 +4,11 @@
 # its own workspace, so the root `cargo` commands, `cargo deny` and `just ci`
 # never see libFuzzer. Each target's body is in the crate itself
 # (`crabitty_core::window_registry::fuzz::<target>`), and the crate's stable
-# replay test also runs it over `seeds/` and `regressions/`. The crate is
-# built without its desktop feature: the bodies need none of the window code.
+# replay test also runs it over `seeds/` and `regressions/`. The body of
+# `echo_ledger` (the ledger of typed echo, `src/echo.rs`) is the crate's
+# `tests/echo_fuzz_body/mod.rs` instead, which the target includes and the
+# same replay test runs. The crate is built without its desktop feature: the
+# bodies need none of the window code.
 #
 #   cargo +nightly fuzz run registry_decode --fuzz-dir crates/core/fuzz -- \
 #       -max_total_time=600 crates/core/fuzz/corpus/registry_decode \
@@ -28,6 +31,9 @@ cargo-fuzz = true
 # libfuzzer-sys: (MIT OR Apache-2.0) AND NCSA (the bundled LLVM libFuzzer).
 libfuzzer-sys = "0.4.13"
 crabitty-core = { path = "..", default-features = false }
+# The echo settings the `echo_ledger` target builds (`EchoModes`); already
+# a dependency of the core.
+crabitty-pty = { path = "../../pty" }
 
 [workspace]
 members = ["."]
@@ -80,6 +86,13 @@ bench = false
 [[bin]]
 name = "styled_row"
 path = "fuzz_targets/styled_row.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "echo_ledger"
+path = "fuzz_targets/echo_ledger.rs"
 test = false
 doc = false
 bench = false

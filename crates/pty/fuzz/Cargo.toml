@@ -1,0 +1,45 @@
+# cargo-fuzz project for crabitty-pty: the frames of a pane host's control
+# pipe (`src/hostwire.rs`), which a pane host and its holder read from each
+# other, and the check of a claim's pipe name.
+#
+# Kept out of the repository workspace like the other fuzz projects: it
+# declares its own workspace below, so the root `cargo` commands, `cargo
+# deny` and `just ci` never see libFuzzer. The target's body is
+# `tests/hostwire_fuzz_body/mod.rs`, which the crate's stable test
+# `tests/fuzz_replay.rs` also runs over `seeds/` and `regressions/`
+# (`just fuzz-regressions`). The frames are compiled on every system, so
+# the target builds and runs on Linux.
+#
+#   cd crates/pty/fuzz && RUSTC_BOOTSTRAP=1 cargo fuzz run --sanitizer none \
+#       host_frames corpus/host_frames seeds/host_frames -- -max_total_time=600
+#
+# A crashing input is minimised (`cargo fuzz tmin`) and committed under
+# `regressions/<target>/`.
+
+[package]
+name = "crabitty-pty-fuzz"
+version = "0.0.0"
+edition = "2024"
+license = "Apache-2.0"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+# libfuzzer-sys: (MIT OR Apache-2.0) AND NCSA (the bundled LLVM libFuzzer).
+libfuzzer-sys = "0.4.13"
+crabitty-pty = { path = ".." }
+
+[workspace]
+members = ["."]
+
+[profile.release]
+debug = 1
+
+[[bin]]
+name = "host_frames"
+path = "fuzz_targets/host_frames.rs"
+test = false
+doc = false
+bench = false

@@ -1,7 +1,14 @@
 //! Replays the cargo-fuzz project's committed seeds and regressions
 //! (`fuzz/seeds/<target>/`, `fuzz/regressions/<target>/`) through the same
 //! bodies the fuzz binaries run, on the stable toolchain
-//! (`just fuzz-regressions`).
+//! (`just fuzz-regressions`). The body of `echo_ledger` is
+//! `echo_fuzz_body/mod.rs` beside this file, which the fuzz binary
+//! includes; the others are in the crate.
+//!
+//! Broken, this shows a committed input on which a target's body panics
+//! or breaks one of the rules it checks, or a target without seeds.
+
+mod echo_fuzz_body;
 
 use std::path::Path;
 
@@ -24,6 +31,7 @@ const TARGETS: &[(&str, Body)] = &[
     ("styled_row", crabitty_core::restore::fuzz::styled_row),
     ("view_replay", crabitty_core::views::fuzz::view_replay),
     ("capture_scan", crabitty_core::capture::fuzz::capture_scan),
+    ("echo_ledger", echo_fuzz_body::check),
 ];
 
 #[test]
