@@ -143,14 +143,20 @@ pub fn refused(sentences: &[&str]) -> String {
     sentences.join(" ")
 }
 
-/// The checks of a root service before it binds (nothing is made): a
-/// system that refuses a root service says why at once
+/// The checks of a root service before it binds (nothing is made): on
+/// Windows a daemon of SYSTEM is refused first
+/// (`crabitty_session_transport::system_service_refusal`); a system that
+/// refuses a root service says why at once
 /// (`crabitty_session_transport::root_service_refusal`, none today);
 /// otherwise the config files it will read and the folders above them,
 /// the existing part of its state folder and of its socket's folder pass
 /// the chain check; then the configuration is loaded and [`refusals`]
 /// must be empty. Not root: nothing to check.
 pub fn preflight(o: &DaemonOptions) -> Result<(), DaemonError> {
+    // Windows: no daemon runs as SYSTEM.
+    if let Some(m) = crabitty_session_transport::system_service_refusal() {
+        return Err(DaemonError::Privilege(m.to_owned()));
+    }
     if !is_root() {
         return Ok(());
     }

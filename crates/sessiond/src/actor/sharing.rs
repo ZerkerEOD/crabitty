@@ -8,12 +8,18 @@
 //! A connection keeps what the new entry gives it only if that is no more
 //! than it already had in the copies the connection's threads hold; when
 //! in doubt it is closed.
+//!
+//! Guests are known by their account as the system names it (a uid, or on
+//! Windows a security identifier; root, an elevated administrator and
+//! SYSTEM under root's `#0`). The owner's status request names the
+//! accounts that have a uid and root; on Windows the accounts named by a
+//! security identifier are not in it yet (its message carries a uid).
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Instant;
 
-use crabitty_config::sharing::{ResolvedAccount, SharedAccount};
+use crabitty_config::sharing::{AccountId, ResolvedAccount, SharedAccount, is_root_id};
 use crabitty_session_proto::ids::{ClientId, SessionId};
 use crabitty_session_proto::msg::{ByeReason, ClientKind, ControlMsg, ErrorAbout, ErrorCode, Role};
 use crabitty_session_proto::sharing::{ShareAccount, ShareAttachment, ShareSocket};
@@ -51,8 +57,8 @@ pub(crate) struct Share {
     table: Arc<AdmitTable>,
     /// The shared socket.
     socket: SocketState,
-    /// Connections of other accounts past their hello, with their uid.
-    guests: BTreeMap<ConnId, u32>,
+    /// Connections of other accounts past their hello, with their account.
+    guests: BTreeMap<ConnId, AccountId>,
     /// When each guest attached (wall clock, ms).
     since: BTreeMap<ConnId, u64>,
     /// When the names are looked up again.
@@ -75,7 +81,7 @@ pub(crate) struct Share {
 /// Who a guest's attachment is, for the access log.
 #[derive(Clone, Debug)]
 struct GuestTag {
-    uid: u32,
+    id: AccountId,
     label: String,
     pid: Option<u32>,
     kind: ClientKind,
@@ -177,12 +183,12 @@ impl Actor {
         } else {
             // At start: the list in force, entry by entry.
             table
-                .uids()
+                .ids()
                 .into_iter()
-                .filter_map(|uid| {
-                    table.get(uid).map(|e| ListChange::Allow {
-                        uid,
+                .filter_map(|id| {
+                    table.get_id(&id).map(|e| ListChange::Allow {
                         detail: format!("at start: {}", describe_entry(e)),
+                        id,
                     })
                 })
                 .collect()
@@ -199,17 +205,17 @@ impl Actor {
         }
         for c in changes {
             match c {
-                ListChange::Allow { uid, detail } => {
-                    self.share_log(AccessAction::ShareAllow, Some(uid), detail);
+                ListChange::Allow { id, detail } => {
+                    self.share_log(AccessAction::ShareAllow, id.uid(), detail);
                 }
-                ListChange::Deny { uid, what } => {
+                ListChange::Deny { id, what } => {
                     let closed = before
                         .iter()
-                        .filter(|(c, u)| **u == uid && !self.share.guests.contains_key(c))
+                        .filter(|(c, u)| **u == id && !self.share.guests.contains_key(c))
                         .count();
                     self.share_log(
                         AccessAction::ShareDeny,
-                        Some(uid),
+                        id.uid(),
                         format!("{what}; closed {closed}"),
                     );
                 }
@@ -392,7 +398,7 @@ impl Actor {
         self.share.tags.insert(
             id,
             GuestTag {
-                uid: info.peer.uid.unwrap_or(u32::MAX),
+                id: crate::sharing::guest_key(&info.peer),
                 label: info.peer.account.clone().unwrap_or_default(),
                 pid: info.peer.pid,
                 kind: info.kind,
@@ -442,7 +448,7 @@ impl Actor {
                 role: Some(t.role),
                 transport: PeerKind::Shared,
                 pid: t.pid,
-                uid: Some(t.uid),
+                uid: t.id.uid(),
                 bridge_addr: None,
                 detail: Some(format!("{}: {why}", t.label)),
                 control: None,
@@ -461,7 +467,7 @@ impl Actor {
         let Some(info) = self.conn_info(conn) else {
             return false;
         };
-        let entry = info.peer.uid.and_then(|uid| self.guest_entry(uid));
+        let entry = peer_id(&info.peer).and_then(|id| self.guest_entry(&id));
         let Some(entry) = entry else {
             self.share_kick(conn, REMOVED);
             return false;
@@ -495,23 +501,32 @@ impl Actor {
             .map(|s| s.session)
     }
 
-    /// The entry a guest of the account `uid` comes in under: root's own
-    /// for uid 0 (root reaches this account on the private socket and is
+    /// The entry a guest of the account `id` comes in under: root's own
+    /// for root's key `#0` (root, and on Windows an elevated administrator
+    /// or SYSTEM, reaches this account on the private socket or pipe and is
     /// never in the table: the list cannot hold it and the shared socket
     /// closes it), else the list's in force.
-    fn guest_entry(&self, uid: u32) -> Option<AdmitEntry> {
-        if uid == 0 {
+    fn guest_entry(&self, id: &AccountId) -> Option<AdmitEntry> {
+        if is_root_id(id) {
             return Some(crate::sharing::root_entry());
         }
-        self.share.table.get(uid).cloned()
+        self.share.table.get_id(id).cloned()
     }
 
-    /// Whether the list in force gives the account `uid` the read-write
+    /// Whether the list in force gives the account `id` the read-write
     /// role and the session `sid` (a write of its control attachment);
     /// root has its own entry.
-    pub(super) fn guest_entry_writes(&self, uid: u32, sid: SessionId) -> bool {
-        self.guest_entry(uid)
+    pub(super) fn guest_entry_writes(&self, id: &AccountId, sid: SessionId) -> bool {
+        self.guest_entry(id)
             .is_some_and(|e| e.role == Role::ReadWrite && self.entry_covers(&e, sid))
+    }
+
+    /// [`Actor::guest_entry_writes`] for the account of the connection
+    /// `conn`; `false` when the connection is gone or names no account.
+    pub(super) fn guest_conn_writes(&self, conn: ConnId, sid: SessionId) -> bool {
+        self.conn_info(conn)
+            .and_then(|i| peer_id(&i.peer))
+            .is_some_and(|id| self.guest_entry_writes(&id, sid))
     }
 
     fn entry_covers(&self, e: &AdmitEntry, sid: SessionId) -> bool {
@@ -557,14 +572,14 @@ impl Actor {
     /// does not apply to it and it takes none of the owner's places.
     /// Returns whether it was let in.
     pub(super) fn share_accepted(&mut self, conn: ConnId) -> bool {
-        let Some(uid) = self.conn_info(conn).and_then(|i| i.peer.uid) else {
+        let Some(id) = self.conn_info(conn).and_then(|i| peer_id(&i.peer)) else {
             self.close_conn(conn);
             lock(&self.h.0.conns).remove(&conn);
             return false;
         };
         let refusal = if self.share.guests.len() >= GUESTS {
             Some(crate::limits::LimitRefusal::Guests(GUESTS as u32))
-        } else if self.share.guests.values().filter(|u| **u == uid).count() >= GUEST_PER_ACCOUNT {
+        } else if self.share.guests.values().filter(|u| **u == id).count() >= GUEST_PER_ACCOUNT {
             Some(crate::limits::LimitRefusal::GuestsPerAccount(
                 GUEST_PER_ACCOUNT as u32,
             ))
@@ -584,7 +599,7 @@ impl Actor {
             return false;
         }
         self.accepted.insert(conn);
-        self.share.guests.insert(conn, uid);
+        self.share.guests.insert(conn, id);
         // Under the list in force now, which may have changed during the
         // hello.
         self.share_recheck(conn)
@@ -668,7 +683,7 @@ impl Actor {
         // Root first while it is connected: it is in no table, and the cut
         // below never drops it.
         let mut uids = self.share.table.uids();
-        if self.share.guests.values().any(|u| *u == 0) && !uids.contains(&0) {
+        if self.share.guests.values().any(is_root_id) && !uids.contains(&0) {
             uids.insert(0, 0);
         }
         let accounts = uids
@@ -679,7 +694,13 @@ impl Actor {
                     .share
                     .guests
                     .iter()
-                    .filter(|(_, u)| **u == uid)
+                    .filter(|(_, u)| {
+                        if uid == 0 {
+                            is_root_id(u)
+                        } else {
+                            **u == AccountId::Uid(uid)
+                        }
+                    })
                     .map(|(c, _)| *c)
                     .collect();
                 let attached = conns
@@ -724,6 +745,12 @@ impl Actor {
         self.share.next_lookup = None;
         self.share.retry_at = None;
     }
+}
+
+/// The account of a peer as the daemon keys its guests: what the
+/// transport named, else its uid; `None` for a peer that names neither.
+fn peer_id(p: &crabitty_session_transport::PeerInfo) -> Option<AccountId> {
+    p.account_id.clone().or_else(|| p.uid.map(AccountId::Uid))
 }
 
 /// Read-only below read-write.

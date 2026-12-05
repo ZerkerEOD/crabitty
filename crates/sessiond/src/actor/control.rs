@@ -671,8 +671,7 @@ impl Actor {
         if att.peer != PeerKind::Shared {
             return true;
         }
-        att.uid
-            .is_some_and(|uid| self.guest_entry_writes(uid, att.session))
+        self.guest_conn_writes(att.conn, att.session)
     }
 
     fn control_log(&self, r: AccessRecord) {
