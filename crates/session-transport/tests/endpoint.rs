@@ -337,14 +337,11 @@ fn hostile_peers_do_not_block_accept() {
     bad_preamble.write_all(&p).unwrap();
     drop(raw()); // connects and closes at once
     let mut good = never(&rt.endpoint).expect("good client");
-    // The client that closed at once: on Linux it is handed out and reads
-    // the end at once. On macOS the system does not always still tell who
-    // it was: runs showed the lookup failing (the listener then closes the
-    // connection unread and goes on with the next one) and the lookup
-    // answering with the user id and no process id (the connection is then
-    // handed out, as on Linux). Both are right, so on macOS the fourth
-    // connection is the gone one when it reads the end, and the good
-    // client's when it reads what that client wrote.
+    // The client that closed at once is handed out and reads the end at
+    // once, on Linux and on macOS: its user id is still known (on macOS
+    // without a process id, which the system no longer tells of a peer
+    // that is gone; a lookup that needed the pid once made the listener
+    // close such a connection unread).
 
     // Accepted on a thread, so that a listener that stops handing out
     // connections fails the test instead of hanging it.
@@ -375,24 +372,16 @@ fn hostile_peers_do_not_block_accept() {
     );
     good.write_all(b"ok").unwrap();
     let mut ok = [0u8; 2];
-    let n = accepted[3].read(&mut ok).unwrap();
-    if n == 0 {
-        // The gone client was handed out: the good one is the next.
-        println!("OBSERVED: the client that closed at once was handed out and read the end");
-        let mut last = match rx.recv_timeout(Duration::from_secs(10)) {
-            Ok(t) => t.unwrap(),
-            Err(_) => panic!("the good client was not accepted after the gone one"),
-        };
-        last.read_exact(&mut ok).unwrap();
-    } else {
-        if cfg!(target_os = "linux") {
-            panic!("on Linux a client that closed at once is handed out");
-        }
-        println!("OBSERVED: the client that closed at once was closed unread by the listener");
-        if n < ok.len() {
-            accepted[3].read_exact(&mut ok[n..]).unwrap();
-        }
-    }
+    assert_eq!(
+        accepted[3].read(&mut ok).unwrap(),
+        0,
+        "the client that closed at once reads the end"
+    );
+    let mut last = match rx.recv_timeout(Duration::from_secs(10)) {
+        Ok(t) => t.unwrap(),
+        Err(_) => panic!("the good client was not accepted after the gone one"),
+    };
+    last.read_exact(&mut ok).unwrap();
     assert_eq!(&ok, b"ok");
     drop((garbage, staller, bad_preamble));
 }

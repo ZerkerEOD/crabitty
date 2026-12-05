@@ -124,17 +124,18 @@ fn asking_after_the_peer_closed_does_not_hang() {
 
 /// A short command: the client connects, writes one request and exits
 /// before the server asks who it was, as every endpoint asks: right after
-/// the accept, before it reads. Linux recorded the credentials at the
-/// connect and always answers. macOS does not always still tell who a
-/// peer was once it is gone: runs showed the user id answered with no
-/// process id (a client that closed at once), and the whole lookup
-/// failing with "Invalid argument" (asked after the request had been read
-/// to its end); an endpoint then closes the connection unread, which is
-/// the safe answer. So here the lookup answers with our uid and the
-/// client's pid or none, or, on macOS only, fails. Broken: another uid or
-/// another process's pid, a failure on Linux, or a request that is gone.
+/// the accept, before it reads. The uid is still known and decides, so the
+/// lookup answers; the pid is the client's or absent, never another
+/// process's (a run on macOS showed the uid known and no pid: the system
+/// no longer tells the process id of a peer that is gone). Broken: the
+/// lookup fails because the pid cannot be read, and every endpoint would
+/// refuse the command or lose its request although its uid is known.
+///
+/// No time limit is set on the read: macOS refuses socket options on a
+/// socket whose peer has closed ("Invalid argument"; a run showed it), and
+/// the peer has exited, so the read ends at the end of what it wrote.
 #[test]
-fn a_peer_that_wrote_and_exited_is_known_by_its_uid_or_not_at_all() {
+fn a_peer_that_wrote_and_exited_is_still_known_by_its_uid() {
     let dir = Dir::new("gone");
     let path = dir.0.join("s");
     let listener = UnixListener::bind(&path).unwrap();
@@ -156,30 +157,18 @@ fn a_peer_that_wrote_and_exited_is_known_by_its_uid_or_not_at_all() {
     let client = child.id();
     // The client has exited (and been reaped) before anything is asked.
     assert!(child.wait().unwrap().success(), "the helper ran");
-    match peer_cred(&server_side) {
-        Ok(c) => {
-            assert_eq!(c.uid, our_uid());
-            assert!(
-                c.pid.is_none_or(|p| p == client),
-                "the pid is the client's or absent, not {:?}",
-                c.pid
-            );
-            println!(
-                "OBSERVED: a peer that wrote and exited: uid known, pid {:?}",
-                c.pid
-            );
-        }
-        Err(e) => {
-            if !cfg!(target_os = "macos") {
-                panic!("the lookup of a peer that exited failed: {e}");
-            }
-            println!("OBSERVED: a peer that wrote and exited: the lookup failed: {e}");
-        }
-    }
+    let c = peer_cred(&server_side).expect("the uid of a peer that exited is known");
+    assert_eq!(c.uid, our_uid());
+    assert!(
+        c.pid.is_none_or(|p| p == client),
+        "the pid is the client's or absent, not {:?}",
+        c.pid
+    );
+    println!(
+        "OBSERVED: a peer that wrote and exited: uid known, pid {:?}",
+        c.pid
+    );
     let mut request = Vec::new();
-    server_side
-        .set_read_timeout(Some(Duration::from_secs(10)))
-        .unwrap();
     server_side.read_to_end(&mut request).unwrap();
     assert_eq!(request, b"request", "the request is still there to read");
 }
