@@ -596,10 +596,10 @@ impl KeysModel {
             }
         };
         for (_, a) in DEFAULT_PREFIX_KEYS {
-            add(*a);
+            add(a);
         }
         for a in CLIENT_ACTION_IDS.iter().chain(CLIENT_WINDOW_IDS) {
-            add(*a);
+            add(a);
         }
         for (_, a) in in_force {
             add(a.as_str());
