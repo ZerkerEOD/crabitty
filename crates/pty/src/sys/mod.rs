@@ -2,9 +2,14 @@
 //! upgrade's process watches, gated I/O and descriptor passing), `facts.rs` (Unix:
 //! the system calls behind `crate::process`), `peer.rs` (Unix: who is at
 //! the other end of a socket), `windows.rs` and `winproc.rs` (Windows: the
-//! facts of a pane's processes and its job) are the only files in this
-//! crate allowed to use `unsafe`; each block carries a `// SAFETY:`
-//! argument (AGENTS.md).
+//! facts of a pane's processes and its job), `hosted.rs` (Windows: a pane
+//! kept by a pane host process and handed between processes), `winpipe.rs`
+//! (Windows: the pane host's named pipes and moving a pane's handles into
+//! another process), `wingate.rs` (Windows: the pausable overlapped reads
+//! and writes of a pane's pipes) and `console.rs` (Windows: the console
+//! the in-terminal client runs in) are the only files in this crate
+//! allowed to use `unsafe`; each block carries a `// SAFETY:` argument
+//! (AGENTS.md).
 //!
 //! Each platform module provides `Reader`, `Writer`, `Control`, `Child` and
 //! `spawn` with the signatures in `stub.rs`; other platforms get the stub,

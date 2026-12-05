@@ -1,7 +1,8 @@
 //! The plugin helper executable (`docs/specs/plugins.md` section 9.6).
 //!
-//! Users reach it as `<launcher> +plugin <command>`; the launcher execs
-//! this binary with the same arguments. The GUI runs `compile` (AOT cache)
+//! Users reach it as `<helper> plugin <command>`, or as `<launcher>
+//! +plugin <command>` where the helper is not installed; either execs this
+//! binary with the same arguments. The GUI runs `compile` (AOT cache)
 //! and `sandbox-exec` (service plugins on Linux and macOS).
 //!
 //! Skeleton: `check` and `verify` work; the other commands are specified
@@ -85,9 +86,12 @@ const COMMANDS: &[(&str, &str)] = &[
     ),
 ];
 
+/// The usage text: the helper's spelling first, then the launcher's,
+/// which does the same where the helper is not installed.
 fn usage() -> String {
     let mut s = format!(
-        "usage: {} +plugin <command>\n\ncommands:\n",
+        "usage: {} plugin <command>\n       {} +plugin <command>\n\ncommands:\n",
+        crabitty_brand::HELPER_BINARY_NAME,
         crabitty_brand::BINARY_NAME
     );
     for (c, d) in COMMANDS {
@@ -223,5 +227,31 @@ fn main() -> ExitCode {
             eprintln!("unknown command {other:?}\n\n{}", usage());
             ExitCode::from(2)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    /// Broken, the usage text would send people to the launcher's spelling
+    /// only, or name the helper second, or hard-code a name the brand does
+    /// not give.
+    #[test]
+    fn the_usage_names_the_helper_first_and_the_launcher_second() {
+        let u = super::usage();
+        let mut lines = u.lines();
+        assert_eq!(
+            lines.next(),
+            Some(
+                format!(
+                    "usage: {} plugin <command>",
+                    crabitty_brand::HELPER_BINARY_NAME
+                )
+                .as_str()
+            )
+        );
+        assert_eq!(
+            lines.next().map(str::trim),
+            Some(format!("{} +plugin <command>", crabitty_brand::BINARY_NAME).as_str())
+        );
     }
 }
