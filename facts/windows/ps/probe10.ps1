@@ -27,7 +27,7 @@ $wxs = @'
     <MediaTemplate EmbedCab="yes" />
     <StandardDirectory Id="LocalAppDataFolder">
       <Directory Id="INSTALLFOLDER" Name="FactsProbe">
-        <Component Id="Hello">
+        <Component Id="Hello" Guid="3f0c8a5e-2b1d-4e7a-9c64-5d2e8f1a7b93">
           <File Id="HelloTxt" Source="hello.txt" KeyPath="no" />
           <RegistryValue Root="HKCU" Key="Software\FactsProbe" Name="installed" Type="integer" Value="1" KeyPath="yes" />
           <RemoveFolder Id="RemoveInstallFolder" On="uninstall" />

@@ -85,7 +85,9 @@ struct Run {
 fn launch(command_line: &str) -> Result<Run, String> {
     let pipes = pc::anonymous_pipes()?;
     let hpc = pc::create_pc(&pipes, 120, 30)?;
-    let started = pc::start(command_line, Some(hpc), 0)?;
+    // The reader runs before the program starts: the pseudoconsole writes
+    // its first output (the title holds the whole command line) while the
+    // program is being created, and a full pipe would stall both.
     let out = Arc::new(Mutex::new(Vec::new()));
     let reader_out = Arc::clone(&out);
     let h = pipes.our_out.as_num();
@@ -113,6 +115,7 @@ fn launch(command_line: &str) -> Result<Run, String> {
                 .extend_from_slice(&buf[..n as usize]);
         }
     });
+    let started = pc::start(command_line, Some(hpc), 0)?;
     Ok(Run {
         out,
         input: pipes,

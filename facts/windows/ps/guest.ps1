@@ -59,11 +59,13 @@ try {
     Register-ScheduledTask -TaskName 'FactsGuest' -Action $action -User "$env:COMPUTERNAME\$user" -Password $pw -RunLevel Limited -Force -ErrorAction Stop | Out-Null
     Start-ScheduledTask -TaskName 'FactsGuest' -ErrorAction Stop
     $t0 = Get-Date
+    # 0x00041303: the task has not run yet. Wait until it has run and is no
+    # longer running, or 45 s.
     do {
         Start-Sleep -Seconds 1
         $state = (Get-ScheduledTask -TaskName 'FactsGuest').State
-    } while ($state -eq 'Running' -and ((Get-Date) - $t0).TotalSeconds -lt 60)
-    $info = Get-ScheduledTaskInfo -TaskName 'FactsGuest'
+        $info = Get-ScheduledTaskInfo -TaskName 'FactsGuest'
+    } while (($state -eq 'Running' -or $info.LastTaskResult -eq 0x41303) -and ((Get-Date) - $t0).TotalSeconds -lt 45)
     Fact 'p5.scheduled_task' ("registered and started; state=$state; last_result=0x{0:x8}" -f $info.LastTaskResult)
 } catch {
     Fact 'p5.scheduled_task' "no ($($_.Exception.Message))"
