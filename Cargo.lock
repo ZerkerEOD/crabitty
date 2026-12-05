@@ -1440,6 +1440,7 @@ dependencies = [
  "crabitty-brand",
  "crabitty-config",
  "crabitty-core",
+ "crabitty-pty",
  "crabitty-vt-core",
  "rustix",
  "signal-hook",

@@ -33,6 +33,23 @@
 //! the client running without its guardian (it still restores when it
 //! ends); a client blocked in a write to a terminal that stopped reading
 //! holds the lock, and the signal thread waits for that write.
+//!
+//! **Windows.** The terminal is the console, driven through the safe
+//! console API of the pseudoterminal crate (`crabitty_pty::console`): its
+//! settings are the input and output modes, raw mode is
+//! `ConsoleModes::raw` (virtual-terminal input and output, no line
+//! editing, no echo, Ctrl+C as a key), the size is the console window's,
+//! and the input is read as console records ([`input`]) whose size changes
+//! call the [`on_resize`] hook. A console control handler stands in for the
+//! signal thread: Ctrl+Break, the console window closing, a sign-out or a
+//! shut down (and a Ctrl+C another program generates) restore and end the
+//! client. The guardian is the same process as on Unix; since the system
+//! tells no killed process from one that exited, it compares the console's
+//! modes after the client ended with the ones it saved, and a client that
+//! left them changed did not restore. Console control events reach every
+//! process of the console, so the guardian ignores Ctrl+C and Ctrl+Break
+//! and waits for the client. The client watches the guardian's process
+//! ([`watch_guardian`]) and restores and ends when it is gone.
 
 use std::io::{self, Write};
 use std::process::{Command, ExitStatus};
@@ -57,11 +74,14 @@ pub fn guarded_variable() -> String {
     format!("{}_CLIENT_GUARDED", crabitty_brand::ENV_PREFIX)
 }
 
-/// The terminal's settings (termios on Unix), saved to be restored.
+/// The terminal's settings (termios on Unix, the console's modes on
+/// Windows), saved to be restored.
 #[derive(Clone)]
 pub struct Settings {
     #[cfg(unix)]
     termios: rustix::termios::Termios,
+    #[cfg(windows)]
+    modes: crabitty_pty::console::ConsoleModes,
 }
 
 impl std::fmt::Debug for Settings {
@@ -74,7 +94,8 @@ impl Settings {
     /// The settings of the process's terminal (standard input).
     ///
     /// # Errors
-    /// Standard input is not a terminal, or this platform has no termios.
+    /// Standard input is not a terminal (on Windows: standard input or
+    /// output is not a console), or this platform has neither.
     pub fn get() -> io::Result<Self> {
         #[cfg(unix)]
         {
@@ -82,7 +103,13 @@ impl Settings {
                 termios: rustix::termios::tcgetattr(io::stdin())?,
             })
         }
-        #[cfg(not(unix))]
+        #[cfg(windows)]
+        {
+            Ok(Self {
+                modes: crabitty_pty::console::save()?,
+            })
+        }
+        #[cfg(not(any(unix, windows)))]
         {
             Err(io::Error::new(
                 io::ErrorKind::Unsupported,
@@ -104,6 +131,8 @@ impl Settings {
                 &self.termios,
             )?;
         }
+        #[cfg(windows)]
+        crabitty_pty::console::restore(&self.modes)?;
         Ok(())
     }
 
@@ -117,7 +146,13 @@ impl Settings {
             s.termios.make_raw();
             s
         }
-        #[cfg(not(unix))]
+        #[cfg(windows)]
+        {
+            Self {
+                modes: self.modes.raw(),
+            }
+        }
+        #[cfg(not(any(unix, windows)))]
         {
             self.clone()
         }
@@ -125,7 +160,8 @@ impl Settings {
 }
 
 /// The terminal's size (columns, rows), from `tcgetwinsize` on standard
-/// input; `None` when it is not a terminal or reports a zero size.
+/// input (on Windows: the console window's); `None` when it is not a
+/// terminal or reports a zero size.
 #[must_use]
 pub fn size() -> Option<(u16, u16)> {
     #[cfg(unix)]
@@ -133,14 +169,49 @@ pub fn size() -> Option<(u16, u16)> {
         let ws = rustix::termios::tcgetwinsize(io::stdin()).ok()?;
         nonzero_size(ws.ws_col, ws.ws_row)
     }
-    #[cfg(not(unix))]
+    #[cfg(windows)]
+    {
+        let (cols, rows) = crabitty_pty::console::size().ok()?;
+        nonzero_size(cols, rows)
+    }
+    #[cfg(not(any(unix, windows)))]
     {
         None
     }
 }
 
+/// The bytes the outer terminal sends: standard input on Unix; on Windows
+/// the console's input records turned into those bytes (size changes call
+/// the [`on_resize`] hook).
+#[must_use]
+pub fn input() -> Box<dyn io::Read + Send> {
+    #[cfg(windows)]
+    {
+        Box::new(super::console::ConsoleInput::default())
+    }
+    #[cfg(not(windows))]
+    {
+        Box::new(io::stdin())
+    }
+}
+
+/// What the client says when the console refuses the virtual-terminal
+/// modes (a Windows older than they are).
+pub const VT_NEEDED: &str = "this console does not understand terminal sequences; \
+     the in-terminal client needs Windows 10 version 1809 or later";
+
+/// A failure to enter raw mode as the client reports it: on Windows a
+/// console that refuses the virtual-terminal modes says what it needs.
+fn raw_error(e: io::Error) -> io::Error {
+    #[cfg(windows)]
+    if crabitty_pty::console::vt_unsupported(&e) {
+        return io::Error::new(io::ErrorKind::Unsupported, VT_NEEDED);
+    }
+    e
+}
+
 /// `(cols, rows)` when both are non-zero.
-#[cfg(any(unix, test))]
+#[cfg(any(unix, windows, test))]
 fn nonzero_size(cols: u16, rows: u16) -> Option<(u16, u16)> {
     (cols > 0 && rows > 0).then_some((cols, rows))
 }
@@ -214,7 +285,7 @@ impl Restorer {
         if st.done {
             return Err(io::Error::other("interrupted"));
         }
-        raw.apply()?;
+        raw.apply().map_err(raw_error)?;
         drop(st);
         Ok(r)
     }
@@ -273,9 +344,23 @@ impl Restorer {
 /// Calls `f` on the signal thread whenever the terminal's size changes
 /// (`SIGWINCH`); replaces the previous hook. Nothing happens before
 /// [`Restorer::raw`] started the thread, or on platforms without signals.
+/// On Windows the reader of [`input`] calls it, for every size record.
 pub fn on_resize(f: ResizeHook) {
     *lock(&RESIZED) = Some(f);
 }
+
+/// The size changed: calls the [`on_resize`] hook.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) fn resized() {
+    if let Some(f) = lock(&RESIZED).as_ref() {
+        f();
+    }
+}
+
+/// The exit status of a client ended by a console control event, the one
+/// the system's own handler gives (`STATUS_CONTROL_C_EXIT`).
+#[cfg(windows)]
+const CTRL_EXIT: i32 = 0xC000_013A_u32 as i32;
 
 /// Starts the signal thread once: `SIGTERM`, `SIGHUP` and `SIGINT` restore
 /// the process's terminal and take their default action; `SIGWINCH` calls
@@ -308,6 +393,17 @@ fn start_signal_thread() -> io::Result<()> {
             })?;
         *started = true;
     }
+    #[cfg(windows)]
+    {
+        // Ctrl+C is a key in raw mode; what still comes as an event ends
+        // the client as the system's handler would, after the restore.
+        crabitty_pty::console::on_ctrl(Box::new(|_| {
+            if let Some(r) = PROCESS.get() {
+                r.restore(&[]);
+            }
+            std::process::exit(CTRL_EXIT)
+        }))?;
+    }
     Ok(())
 }
 
@@ -323,8 +419,29 @@ fn die_by(sig: i32) -> ! {
 /// named in [`guarded_variable`]) dies, so a `SIGKILL` of the guardian
 /// alone still restores through the signal thread; when the guardian is
 /// gone already, sends the `SIGHUP` now. No timer: the kernel delivers it.
-/// A no-op on other platforms.
+/// On Windows a thread waits on the guardian's process and, when it ends,
+/// restores and ends the client (exit status 1). A no-op on other
+/// platforms.
 pub fn watch_guardian() {
+    #[cfg(windows)]
+    {
+        let Some(pid) = std::env::var(guarded_variable())
+            .ok()
+            .and_then(|v| v.parse::<u32>().ok())
+        else {
+            return;
+        };
+        let _ = std::thread::Builder::new()
+            .name("guardian-watch".into())
+            .spawn(move || {
+                if crabitty_pty::console::wait_for_exit(pid).is_ok() {
+                    if let Some(r) = PROCESS.get() {
+                        r.restore(&[]);
+                    }
+                    std::process::exit(1);
+                }
+            });
+    }
     #[cfg(any(target_os = "linux", target_os = "android"))]
     {
         use rustix::process::{Pid, Signal, getpid, getppid, kill_process};
@@ -396,15 +513,27 @@ fn install_panic_hook() {
 /// passed on to the child, and once it ended and the terminal is restored
 /// the guardian dies by the first of them. Returns the child's status.
 ///
+/// On Windows the child's console modes stand in for the signal: when
+/// they are still changed after the child ended (it did not restore), or
+/// the child ended with a status no exit of the client gives, the guardian
+/// writes [`reset_bytes`] (with terminal sequences turned on for that
+/// write); it always restores the modes. Console control events reach the
+/// child by themselves; the guardian ignores Ctrl+C and Ctrl+Break.
+///
 /// # Errors
 /// The settings cannot be read, the signals cannot be watched, or the
-/// child cannot be started. Always on platforms without termios.
+/// child cannot be started. Always on platforms with neither termios nor
+/// a console.
 pub fn guard(child: Command) -> io::Result<ExitStatus> {
     #[cfg(unix)]
     {
         guard_unix(child)
     }
-    #[cfg(not(unix))]
+    #[cfg(windows)]
+    {
+        guard_windows(child)
+    }
+    #[cfg(not(any(unix, windows)))]
     {
         let _ = child;
         Err(io::Error::new(
@@ -471,7 +600,31 @@ fn guard_unix(mut child: Command) -> io::Result<ExitStatus> {
     Ok(status)
 }
 
-/// Whether a child ended by a signal.
+#[cfg(windows)]
+fn guard_windows(mut child: Command) -> io::Result<ExitStatus> {
+    use crabitty_pty::console::{self, CtrlEvent};
+    let settings = Settings::get()?;
+    // Every process of the console gets these; the client handles its own
+    // and the guardian waits for it. The others end the guardian as usual.
+    console::on_ctrl(Box::new(|ev| matches!(ev, CtrlEvent::C | CtrlEvent::Break)))?;
+    child.env(guarded_variable(), std::process::id().to_string());
+    let status = child.spawn()?.wait()?;
+    let left_changed = !matches!(console::save(), Ok(now) if now == settings.modes);
+    if left_changed || killed(&status) {
+        // The sequences need terminal processing on, which the saved
+        // output mode may not have.
+        let _ = settings.raw().apply();
+        let mut out = io::stdout();
+        let _ = out.write_all(&reset_bytes());
+        let _ = out.flush();
+    }
+    let _ = settings.apply();
+    Ok(status)
+}
+
+/// Whether a child ended by a signal (on Windows: with a status outside
+/// 0 to 255, which no exit of the client gives: a crash, an abort, a
+/// console control event).
 #[must_use]
 pub fn killed(status: &ExitStatus) -> bool {
     #[cfg(unix)]
@@ -479,7 +632,11 @@ pub fn killed(status: &ExitStatus) -> bool {
         use std::os::unix::process::ExitStatusExt;
         status.signal().is_some()
     }
-    #[cfg(not(unix))]
+    #[cfg(windows)]
+    {
+        status.code().is_none_or(|c| !(0..=255).contains(&c))
+    }
+    #[cfg(not(any(unix, windows)))]
     {
         let _ = status;
         false
@@ -487,7 +644,8 @@ pub fn killed(status: &ExitStatus) -> bool {
 }
 
 /// The exit status the guardian passes on: the child's code, or
-/// 128 + signal (the shell's convention) when it was killed.
+/// 128 + signal (the shell's convention) when it was killed. On Windows a
+/// status outside 0 to 255 is passed on as 1.
 #[must_use]
 pub fn passed_on(status: &ExitStatus) -> u8 {
     #[cfg(unix)]
@@ -497,7 +655,17 @@ pub fn passed_on(status: &ExitStatus) -> u8 {
             return (128 + (s & 0x7f)) as u8;
         }
     }
-    status.code().map_or(1, |c| (c & 0xff) as u8)
+    #[cfg(windows)]
+    {
+        status
+            .code()
+            .and_then(|c| u8::try_from(c).ok())
+            .unwrap_or(1)
+    }
+    #[cfg(not(windows))]
+    {
+        status.code().map_or(1, |c| (c & 0xff) as u8)
+    }
 }
 
 #[cfg(test)]

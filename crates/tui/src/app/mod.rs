@@ -10,10 +10,13 @@
 //! - [`state`]: the state machine ([`App`]): updates in, frames out.
 //! - [`run`]: the event loop on the process's terminal.
 //! - [`term`]: raw mode, size and the restore guarantees.
+//! - [`console`]: a Windows console's key records as the bytes a terminal
+//!   sends.
 //! - [`actions`], [`status`], [`tray`], [`copy`], [`prompt`]: the parts.
 //! - [`programs`]: the list of programs that control the session.
 
 pub mod actions;
+pub mod console;
 pub mod copy;
 pub mod link;
 

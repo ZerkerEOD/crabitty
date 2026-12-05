@@ -26,5 +26,12 @@ crabitty-config = { version = "0.0.0", path = "../config" }
 rustix = { workspace = true, features = ["std", "termios", "process"] }
 signal-hook = { version = "0.4.4", default-features = false, features = ["iterator"] }
 
+# Windows: the console's modes, size, input records and control events
+# through the pseudoterminal crate's safe console API, which holds the
+# system calls; this crate stays `#![forbid(unsafe_code)]`. Its tests also
+# run the client inside a pseudoconsole of their own.
+[target.'cfg(windows)'.dependencies]
+crabitty-pty = { version = "0.0.0", path = "../pty" }
+
 [lints]
 workspace = true
