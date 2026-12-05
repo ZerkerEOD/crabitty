@@ -86,6 +86,10 @@ pub fn describe(cap: &Capability) -> String {
         }
         Capability::UiView => "Show a view in a tab of the terminal window".into(),
         Capability::TerminalCapture => "Read the output of every command in every pane".into(),
+        Capability::ProcessesList { names } => format!(
+            "See which of these programs are running, in which folders: {}",
+            scope(names)
+        ),
     }
 }
 
@@ -124,6 +128,9 @@ pub fn warning(cap: &Capability) -> Option<String> {
         }
         Capability::NetConnect { .. } => {
             "It can send anything it can read to these servers.".to_owned()
+        }
+        Capability::ProcessesList { .. } => {
+            "Only programs with these names, and never what they were started with.".to_owned()
         }
         _ => String::new(),
     };
@@ -220,6 +227,7 @@ mod tests {
             "sessions.create",
             "ui.view",
             "terminal.capture",
+            "processes.list:claude,codex",
         ];
         let mut seen = std::collections::BTreeSet::new();
         for s in all {
@@ -231,7 +239,7 @@ mod tests {
                 assert!(!phrase.unwrap().contains('.'), "{s}");
             }
         }
-        assert_eq!(seen.len(), 30, "every capability kind is in the list");
+        assert_eq!(seen.len(), 31, "every capability kind is in the list");
         for s in [
             "windows.read",
             "windows.manage",
@@ -283,6 +291,7 @@ mod tests {
             Capability::SessionsCreate => 27,
             Capability::UiView => 28,
             Capability::TerminalCapture => 29,
+            Capability::ProcessesList { .. } => 30,
         }
     }
 }

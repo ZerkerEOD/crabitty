@@ -713,6 +713,7 @@ pub const ACTIVITY: &[(&str, &str)] = &[
     ("agent.sock", "using your SSH agent"),
     ("net.connect", "connecting out"),
     ("plugins.capability-log", "reading plugin activity"),
+    ("processes.list", "looking at running programs"),
 ];
 
 /// Said of a permission without a row in [`ACTIVITY`] (or when the host
