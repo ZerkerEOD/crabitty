@@ -75,11 +75,11 @@ use windows::Win32::UI::WindowsAndMessaging::{
     CREATESTRUCTW, CW_USEDEFAULT, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW,
     FLASHW_TIMERNOFG, FLASHW_TRAY, FLASHWINFO, FlashWindowEx, GWLP_USERDATA, GetClientRect,
     GetMessageTime, GetMessageW, HCURSOR, IDC_ARROW, IDC_HAND, IDC_IBEAM, IsZoomed, KillTimer,
-    LoadCursorW, MB_ICONERROR, MB_OK, MSG, MessageBoxW, PM_NOREMOVE, PeekMessageW, PostMessageW,
-    PostQuitMessage, RegisterClassExW, SET_WINDOW_POS_FLAGS, SM_CXDOUBLECLK, SM_CYDOUBLECLK,
-    SW_SHOW, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOZORDER, SetCursor, SetTimer, SetWindowPos,
-    SetWindowTextW, ShowWindow, TranslateMessage, UnregisterClassW, WINDOW_EX_STYLE, WINDOW_STYLE,
-    WM_KEYFIRST, WM_KEYLAST, WM_NCCREATE, WM_NCDESTROY, WNDCLASSEXW,
+    LoadCursorW, LoadIconW, MB_ICONERROR, MB_OK, MSG, MessageBoxW, PM_NOREMOVE, PeekMessageW,
+    PostMessageW, PostQuitMessage, RegisterClassExW, SET_WINDOW_POS_FLAGS, SM_CXDOUBLECLK,
+    SM_CYDOUBLECLK, SW_SHOW, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOZORDER, SetCursor, SetTimer,
+    SetWindowPos, SetWindowTextW, ShowWindow, TranslateMessage, UnregisterClassW, WINDOW_EX_STYLE,
+    WINDOW_STYLE, WM_KEYFIRST, WM_KEYLAST, WM_NCCREATE, WM_NCDESTROY, WNDCLASSEXW,
 };
 use windows::core::{BOOL, Interface, PCWSTR};
 
@@ -192,10 +192,17 @@ impl<H: WindowProc> WindowClass<H> {
     /// per `WM_SETCURSOR`).
     pub(crate) fn register(name: &str) -> windows::core::Result<Self> {
         let name = wide(name);
+        // The program's icon: resource 1 of every program that ships. A
+        // program built without it (a test) gets the system's default.
+        // SAFETY: `instance()` is this executable's handle; an integer
+        // resource id is passed in the pointer as documented ("LoadIconW",
+        // MAKEINTRESOURCE); the icon is shared and needs no release.
+        let icon = unsafe { LoadIconW(Some(instance()), PCWSTR(1 as *const u16)) };
         let class = WNDCLASSEXW {
             cbSize: size_of::<WNDCLASSEXW>() as u32,
             lpfnWndProc: Some(wndproc::<H>),
             hInstance: instance(),
+            hIcon: icon.unwrap_or_default(),
             lpszClassName: PCWSTR(name.as_ptr()),
             ..Default::default()
         };
