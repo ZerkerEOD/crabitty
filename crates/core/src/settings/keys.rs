@@ -946,7 +946,8 @@ pub fn fallback_text(row: &super::SettingRow) -> Option<String> {
 /// The first line of the configuration file the program creates when a
 /// person opens one that does not exist yet ([`new_config_text`]).
 pub const NEW_CONFIG_FIRST_LINE: &str = "# Every line of this file is a comment, so it changes \
-     nothing yet. To use a setting, remove the # at the start of its line.";
+     nothing yet. To use a setting, remove the # at the start of its line and of the [section] \
+     line above it.";
 
 /// The text of a new configuration file: [`NEW_CONFIG_FIRST_LINE`], a
 /// blank line, then the shipped example (`crabitty_config::EXAMPLE_CONFIG`:
