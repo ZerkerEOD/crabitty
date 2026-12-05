@@ -65,6 +65,9 @@ serde_json.workspace = true
 # Windows keeps one executable (spec 10.1): the shell is linked here.
 [target.'cfg(windows)'.dependencies]
 crabitty-shell-windows = { version = "0.0.0", path = "../../shells/windows" }
+# The console build: its console control handler while it waits for the
+# program it runs (`src/bin/console.rs`).
+crabitty-pty = { version = "0.0.0", path = "../pty" }
 
 [lints]
 workspace = true

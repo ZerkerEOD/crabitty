@@ -69,7 +69,8 @@ enum Ev {
     Input(Vec<u8>),
     InputClosed,
     Wake,
-    /// The outer terminal changed size (`SIGWINCH`).
+    /// The outer terminal changed size (`SIGWINCH`; on Windows a size
+    /// record of the console).
     Resized,
     Connected(Result<Box<dyn ClientLink>, String>),
 }
@@ -109,14 +110,6 @@ pub struct Io {
 #[must_use]
 pub fn run(opts: RunOptions, connect: Connect) -> Exit {
     use std::io::IsTerminal;
-    if cfg!(windows) {
-        // Spec 20: Windows Terminal with VT input is to be supported; the
-        // console-mode switch needs Win32 calls this crate does not make yet.
-        let _ = (opts, connect);
-        return Exit::Failed(
-            "the in-terminal client is not available on Windows in this build; use --window".into(),
-        );
-    }
     if !std::io::stdin().is_terminal() || !std::io::stdout().is_terminal() {
         return Exit::Failed(
             "the terminal client needs a terminal on standard input and output".into(),
@@ -134,7 +127,7 @@ pub fn run(opts: RunOptions, connect: Connect) -> Exit {
             restorer,
             size: Box::new(super::term::size),
             on_resize: Box::new(super::term::on_resize),
-            input: Box::new(std::io::stdin()),
+            input: super::term::input(),
         },
         opts,
         connect,
