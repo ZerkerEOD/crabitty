@@ -31,9 +31,9 @@ use crabitty_core::Waker;
 use crabitty_core::instance::AskpassKind;
 use crabitty_core::layout::{PaneId, TabId};
 use crabitty_core::session::{
-    AttachTarget, ChannelCloseCause, ChannelId, ChannelLink, ChannelUpdate, ClientAnswer,
-    ConnectionState, IntentId, Presence, Role, SessionConnector, SessionInfo, SessionInfoView,
-    SessionLink, SessionUpdate, ViewMode,
+    AttachTarget, CallRefused, ChannelCloseCause, ChannelId, ChannelLink, ChannelUpdate,
+    ClientAnswer, ConnectionState, EndAll, IntentId, Presence, Role, SessionConnector, SessionInfo,
+    SessionInfoView, SessionLink, SessionSummary, SessionUpdate, StatsSpec, ViewMode,
 };
 use crabitty_core::session::{OverviewLink, OverviewTarget};
 use crabitty_session_client::{
@@ -41,6 +41,7 @@ use crabitty_session_client::{
 };
 use crabitty_session_proto::ids::SessionId;
 use crabitty_session_proto::intent::{Intent, IntentOutcome};
+use crabitty_session_proto::move_in::{MoveInto, MoveOutcome, MoveWhat};
 use crabitty_session_proto::msg::{Area, AttachParams, ClientKind, SessionTarget, Subscription};
 use crabitty_session_transport::askpass::{AskKind, AskRequest, AskpassServer, AskpassUi};
 use crabitty_session_transport::{
@@ -57,6 +58,11 @@ pub const AFTER_ANSWER: Duration = Duration::from_secs(5);
 /// The area a new attachment announces before the window reported its
 /// own.
 const FIRST_AREA: Area = Area { cols: 80, rows: 24 };
+
+/// How long [`SessionConnector::session_summaries`] waits for each answer
+/// of the daemon (the hello keeps its own 5 s): a window that is closing
+/// asks, and must not wait the minute an ordinary request may take.
+pub const SUMMARY_WAIT: Duration = Duration::from_secs(5);
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -554,6 +560,22 @@ impl Connector {
 
     fn connection(&self, alias: Option<&str>, start: bool) -> Result<Connection, String> {
         self.connection_with(self.dialer(alias, start)?)
+    }
+
+    /// A connection to a host's daemon with `timing` that never starts the
+    /// local daemon: `None` when the local daemon does not run (it has no
+    /// sessions; over SSH the host's own bridge decides, as for a list).
+    fn running_connection(
+        &self,
+        alias: Option<&str>,
+        timing: Timing,
+    ) -> Result<Option<Connection>, String> {
+        let dialer = self.dialer(alias, false)?;
+        match Connection::dial(dialer, self.hello(Purpose::Other), timing) {
+            Ok(c) => Ok(Some(self.prepared(c))),
+            Err(ClientError::Transport(TransportError::NotRunning)) if alias.is_none() => Ok(None),
+            Err(e) => Err(text(&e)),
+        }
     }
 
     fn connection_with(&self, dialer: Arc<dyn Dialer>) -> Result<Connection, String> {
@@ -1142,6 +1164,8 @@ struct OvState {
     /// Each link's waiting requests and answers.
     links: std::collections::BTreeMap<u64, OvLink>,
     next: u64,
+    /// The number of the last raise asked on this connection.
+    call: u32,
     /// The last link was dropped: the thread ends and the connection
     /// closes.
     gone: bool,
@@ -1153,8 +1177,23 @@ struct OvLink {
         crabitty_session_proto::ids::SessionId,
         crabitty_session_proto::ids::PaneId,
     )>,
+    raise: Option<Raise>,
     answers: Vec<crabitty_core::session::OverviewAnswer>,
     waker: Arc<dyn Waker>,
+}
+
+/// A raise a link asked for ([`OverviewLink::raise_view`]). No `Debug`:
+/// the activation token is the desktop's.
+#[derive(Clone)]
+struct Raise {
+    call: u32,
+    session: crabitty_session_proto::ids::SessionId,
+    client: crabitty_session_proto::ids::ClientId,
+    token: Option<String>,
+    focus: Option<(
+        crabitty_session_proto::ids::TabId,
+        crabitty_session_proto::ids::PaneId,
+    )>,
 }
 
 /// A request the thread carries out for link `.0`.
@@ -1165,11 +1204,19 @@ enum OvJob {
         crabitty_session_proto::ids::SessionId,
         crabitty_session_proto::ids::PaneId,
     ),
+    Raise(u64, Raise),
 }
 
 impl OvState {
-    /// The next request: trees first, then peeks, oldest link first.
+    /// The next request: raises first (a person waits for the window, and
+    /// an activation token does not keep), then trees, then peeks, oldest
+    /// link first.
     fn take(&mut self) -> Option<OvJob> {
+        for (id, l) in &mut self.links {
+            if let Some(r) = l.raise.take() {
+                return Some(OvJob::Raise(*id, r));
+            }
+        }
         for (id, l) in &mut self.links {
             if let Some(d) = l.tree.take() {
                 return Some(OvJob::Tree(*id, d));
@@ -1190,10 +1237,14 @@ impl OvState {
             // The newest answer of a kind stands for the older ones a window
             // has not taken (a peek holds a whole screen): at most one tree
             // and one peek wait, however long the window stays away.
+            // Who shows the sessions goes with its tree, the newest too.
+            // Every raise is answered: those are never replaced.
             l.answers.retain(|old| {
                 !matches!(
                     (old, &a),
-                    (A::Tree(_), A::Tree(_)) | (A::Peek { .. }, A::Peek { .. })
+                    (A::Tree(_), A::Tree(_))
+                        | (A::Peek { .. }, A::Peek { .. })
+                        | (A::Shown(_), A::Shown(_))
                 )
             });
             l.answers.push(a);
@@ -1255,6 +1306,48 @@ impl OverviewLink for OverviewHandle {
             .map(|l| std::mem::take(&mut l.answers))
             .unwrap_or_default()
     }
+
+    /// Whether the daemon has the feature is known only on the thread's
+    /// connection: a daemon without it answers `Err(Unsupported)` there.
+    fn raise_view(
+        &mut self,
+        session: crabitty_session_proto::ids::SessionId,
+        client: crabitty_session_proto::ids::ClientId,
+        token: Option<String>,
+        focus: Option<(
+            crabitty_session_proto::ids::TabId,
+            crabitty_session_proto::ids::PaneId,
+        )>,
+    ) -> Result<u32, CallRefused> {
+        use crabitty_core::session::OverviewAnswer;
+        let id = self.id;
+        self.with(|st| {
+            if st.gone || !st.links.contains_key(&id) {
+                return Err(CallRefused::NotConnected);
+            }
+            st.call = st.call.wrapping_add(1).max(1);
+            let call = st.call;
+            let token = token.filter(|t| crabitty_session_proto::shown::activation_token_ok(t));
+            let raise = Raise {
+                call,
+                session,
+                client,
+                token,
+                focus,
+            };
+            let replaced = st.links.get_mut(&id).and_then(|l| l.raise.replace(raise));
+            if let Some(old) = replaced {
+                st.answer(
+                    id,
+                    OverviewAnswer::RaiseDone {
+                        call: old.call,
+                        result: Ok(false),
+                    },
+                );
+            }
+            Ok(call)
+        })
+    }
 }
 
 impl Drop for OverviewHandle {
@@ -1313,6 +1406,7 @@ impl Connector {
                 OvLink {
                     tree: None,
                     peek: None,
+                    raise: None,
                     answers: Vec::new(),
                     waker,
                 },
@@ -1409,6 +1503,13 @@ impl Connector {
                                         result: Err(why.clone()),
                                     },
                                 ),
+                                OvJob::Raise(l, r) => (
+                                    l,
+                                    OverviewAnswer::RaiseDone {
+                                        call: r.call,
+                                        result: Err(CallRefused::NotConnected),
+                                    },
+                                ),
                             };
                             st.answer(link, a);
                         }
@@ -1419,21 +1520,48 @@ impl Connector {
             let Some(c) = conn.as_mut() else {
                 continue;
             };
-            let (link, answer, keep) = match job {
+            let (link, answers, keep) = match job {
                 OvJob::Tree(link, dormant) => {
                     pace(&mut last_tree, TREE_SPACING);
-                    let r = c.tree(dormant && !guest);
+                    // Who shows the sessions comes right after the tree from
+                    // a daemon with the feature, and goes with it.
+                    let r = c.tree_and_shown(dormant && !guest);
                     let keep = r.as_ref().err().is_none_or(overview_keeps);
-                    let a = r
-                        .map(|t| match t {
-                            TreeAnswer::Tree(sessions, truncated) => OverviewTree::Tree {
-                                sessions,
-                                truncated,
-                            },
-                            TreeAnswer::Flat(list) => OverviewTree::Flat(list),
-                        })
-                        .map_err(|e| overview_text(target, &e));
-                    (link, OverviewAnswer::Tree(a), keep)
+                    let (tree, shown) = match r {
+                        Ok((t, shown)) => (
+                            Ok(match t {
+                                TreeAnswer::Tree(sessions, truncated) => OverviewTree::Tree {
+                                    sessions,
+                                    truncated,
+                                },
+                                TreeAnswer::Flat(list) => OverviewTree::Flat(list),
+                            }),
+                            shown,
+                        ),
+                        Err(e) => (Err(overview_text(target, &e)), None),
+                    };
+                    let mut answers = vec![OverviewAnswer::Tree(tree)];
+                    answers.extend(shown.map(OverviewAnswer::Shown));
+                    (link, answers, keep)
+                }
+                OvJob::Raise(link, r) => {
+                    let got = c.raise_view(r.session, r.client, r.token, r.focus);
+                    let keep = got.as_ref().err().is_none_or(overview_keeps);
+                    let result = match got {
+                        Ok(sent) => Ok(sent),
+                        Err(ClientError::Unsupported(_)) => Err(CallRefused::Unsupported),
+                        // The daemon refused it: not passed on.
+                        Err(ClientError::Daemon { .. }) => Ok(false),
+                        Err(_) => Err(CallRefused::NotConnected),
+                    };
+                    (
+                        link,
+                        vec![OverviewAnswer::RaiseDone {
+                            call: r.call,
+                            result,
+                        }],
+                        keep,
+                    )
                 }
                 OvJob::Peek(link, session, pane) => {
                     pace(&mut last_peek, PEEK_SPACING);
@@ -1461,11 +1589,11 @@ impl Connector {
                     };
                     (
                         link,
-                        OverviewAnswer::Peek {
+                        vec![OverviewAnswer::Peek {
                             session,
                             pane,
                             result: result.map_err(|e| crabitty_core::notify::sanitize(&e, 256)),
-                        },
+                        }],
                         keep,
                     )
                 }
@@ -1473,7 +1601,12 @@ impl Connector {
             if !keep {
                 conn = None;
             }
-            lock(&shared.st).answer(link, answer);
+            // One lock for a tree and its views: a window takes them in the
+            // same batch.
+            let mut st = lock(&shared.st);
+            for a in answers {
+                st.answer(link, a);
+            }
         }
     }
 }
@@ -1561,6 +1694,51 @@ impl SessionConnector for Connector {
             });
         }
         Ok(out)
+    }
+
+    /// On the daemon's own list and `KillSession`
+    /// ([`Connection::end_all`]); a local daemon that does not run is never
+    /// started and has nothing to end.
+    fn kill_all(&self, host: Option<&str>) -> Result<EndAll, String> {
+        let Some(mut conn) = self.running_connection(host, Timing::default())? else {
+            return Ok(EndAll::default());
+        };
+        conn.end_all().map_err(|e| text(&e))
+    }
+
+    /// Blocks at most for the connection (over SSH, as long as `ssh` takes
+    /// to connect and any question it asks is answered), the hello (5 s),
+    /// the tree ([`SUMMARY_WAIT`]) and who shows the sessions
+    /// (`session_client::SHOWN_WAIT`, 1 s): about 11 s for the local
+    /// daemon when it answers nothing. A local daemon that does not run is
+    /// never started: an empty list.
+    fn session_summaries(&self, host: Option<&str>) -> Result<Vec<SessionSummary>, String> {
+        let timing = Timing {
+            request: SUMMARY_WAIT,
+            ..Timing::default()
+        };
+        let Some(mut conn) = self.running_connection(host, timing)? else {
+            return Ok(Vec::new());
+        };
+        conn.summaries().map_err(|e| text(&e))
+    }
+
+    /// What moved becomes the target's active tab and focused pane.
+    fn move_in(
+        &self,
+        host: Option<&str>,
+        into: SessionId,
+        what: MoveWhat,
+        confirmed: bool,
+    ) -> Result<MoveOutcome, String> {
+        let mut conn = self.connection(host, false)?;
+        match conn.move_in(MoveInto::Session(into), what, true, confirmed) {
+            Ok(o) => Ok(o),
+            Err(ClientError::Unsupported(m)) if m == crabitty_session_client::NO_MOVE_IN => {
+                Err(crabitty_core::session::MOVE_IN_OLDER.to_owned())
+            }
+            Err(e) => Err(text(&e)),
+        }
     }
 
     fn attach(
@@ -2114,6 +2292,10 @@ struct PendingState {
     /// connection is (the window shows whose session it is from the
     /// start).
     guest_of: Option<String>,
+    /// Where the window said it shows the session, for the real link.
+    place: Option<(u64, bool)>,
+    /// The subscription to the machine's figures, for the real link.
+    stats: Option<StatsSpec>,
 }
 
 /// A link that connects on a thread (see the module documentation).
@@ -2156,6 +2338,14 @@ impl PendingLink {
                 }
                 if let Some(v) = st.view {
                     link.set_view(v);
+                }
+                // The real link says which window it is and subscribes;
+                // the window reads its features to tell an older daemon.
+                if let Some((window, raise)) = st.place {
+                    let _ = link.client_place(window, raise);
+                }
+                if let Some(spec) = st.stats.clone() {
+                    let _ = link.stats_subscribe(spec);
                 }
                 st.link = Some(link);
             }
@@ -2324,6 +2514,62 @@ impl SessionLink for PendingLink {
         self.with(|s| s.link.as_ref().is_some_and(|l| l.break_tab(tab, stem)))
     }
 
+    fn features(&self) -> u64 {
+        self.with(|s| s.link.as_ref().map_or(0, |l| l.features()))
+    }
+
+    fn move_in(&self, what: MoveWhat, select: bool, confirmed: bool) -> Result<u32, CallRefused> {
+        // Nothing to ask before the connection is made.
+        self.with(|s| match &s.link {
+            Some(l) => l.move_in(what, select, confirmed),
+            None => Err(CallRefused::NotConnected),
+        })
+    }
+
+    fn break_pane(
+        &self,
+        pane: PaneId,
+        name: Option<&str>,
+        free_name: bool,
+    ) -> Result<u32, CallRefused> {
+        self.with(|s| match &s.link {
+            Some(l) => l.break_pane(pane, name, free_name),
+            None => Err(CallRefused::NotConnected),
+        })
+    }
+
+    /// Kept for the real link before the connection is made; another
+    /// account's session is never told.
+    fn client_place(&self, window: u64, raise: bool) -> Result<(), CallRefused> {
+        self.with(|s| {
+            if s.guest_of.is_some() {
+                return Err(CallRefused::Unsupported);
+            }
+            s.place = Some((window, raise));
+            s.link
+                .as_ref()
+                .map_or(Ok(()), |l| l.client_place(window, raise))
+        })
+    }
+
+    /// Kept for the real link before the connection is made (whether the
+    /// daemon has the feature is known then: [`SessionLink::features`]).
+    fn stats_subscribe(&self, spec: StatsSpec) -> Result<(), CallRefused> {
+        self.with(|s| {
+            s.stats = Some(spec.clone());
+            s.link.as_ref().map_or(Ok(()), |l| l.stats_subscribe(spec))
+        })
+    }
+
+    fn stats_unsubscribe(&self) {
+        self.with(|s| {
+            s.stats = None;
+            if let Some(l) = &s.link {
+                l.stats_unsubscribe();
+            }
+        });
+    }
+
     fn made(&self) -> Option<crabitty_core::window_registry::SessionStamp> {
         self.with(|s| s.link.as_ref().and_then(|l| l.made()))
     }
@@ -2379,6 +2625,7 @@ mod overview_answer_tests {
             OvLink {
                 tree: None,
                 peek: None,
+                raise: None,
                 answers: Vec::new(),
                 waker: Arc::new(Quiet),
             },
@@ -2403,6 +2650,138 @@ mod overview_answer_tests {
         );
         // A link that is gone gets nothing.
         st.answer(2, OverviewAnswer::Tree(Err("x".into())));
+    }
+
+    /// Broken, this shows a raise lost when a newer one replaced it (the
+    /// window would wait for its answer for ever), a raise behind a tree
+    /// or a peek (the activation token would go stale while the person
+    /// waits), two lists of who shows the sessions kept, or one raise's
+    /// answer replacing another's.
+    #[test]
+    fn a_replaced_raise_is_answered_and_raises_go_first() {
+        use crabitty_core::session::CallRefused;
+        use crabitty_session_proto::ids::{ClientId, TabId};
+        let shared = Arc::new(OvShared::default());
+        lock(&shared.st).links.insert(
+            1,
+            OvLink {
+                tree: Some(false),
+                peek: Some((SessionId(1), PaneId(2))),
+                raise: None,
+                answers: Vec::new(),
+                waker: Arc::new(Quiet),
+            },
+        );
+        let mut h = OverviewHandle {
+            shared: shared.clone(),
+            id: 1,
+        };
+        let first = h
+            .raise_view(SessionId(1), ClientId(4), Some("tok".into()), None)
+            .unwrap();
+        let second = h
+            .raise_view(
+                SessionId(1),
+                ClientId(5),
+                Some("bad\u{7}".into()),
+                Some((TabId(1), PaneId(2))),
+            )
+            .unwrap();
+        assert_ne!(first, second);
+        let got = h.take_answers();
+        assert!(
+            matches!(
+                got.as_slice(),
+                [OverviewAnswer::RaiseDone { call, result: Ok(false) }] if *call == first
+            ),
+            "{got:?}"
+        );
+        {
+            let mut st = lock(&shared.st);
+            match st.take() {
+                Some(OvJob::Raise(1, r)) => {
+                    assert_eq!(r.call, second);
+                    assert_eq!(r.client, ClientId(5));
+                    // A token that is not printable ASCII is left out.
+                    assert_eq!(r.token, None);
+                }
+                _ => panic!("the raise was not first"),
+            }
+            assert!(matches!(st.take(), Some(OvJob::Tree(1, false))));
+            assert!(matches!(st.take(), Some(OvJob::Peek(1, ..))));
+            // Two lists of who shows: the newest stays; raises' answers all
+            // stay.
+            st.answer(1, OverviewAnswer::Shown(Vec::new()));
+            st.answer(
+                1,
+                OverviewAnswer::RaiseDone {
+                    call: 7,
+                    result: Err(CallRefused::Unsupported),
+                },
+            );
+            st.answer(
+                1,
+                OverviewAnswer::RaiseDone {
+                    call: 8,
+                    result: Ok(true),
+                },
+            );
+            st.answer(1, OverviewAnswer::Shown(Vec::new()));
+        }
+        let got = h.take_answers();
+        assert_eq!(got.len(), 3, "{got:?}");
+        assert!(matches!(got[2], OverviewAnswer::Shown(_)));
+        // A dropped link asks nothing more.
+        drop(h);
+        let mut h = OverviewHandle { shared, id: 1 };
+        assert_eq!(
+            h.raise_view(SessionId(1), ClientId(4), None, None),
+            Err(CallRefused::NotConnected)
+        );
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod close_list_tests {
+    use super::*;
+
+    /// Broken, this shows the close question's list or "end all" starting
+    /// a daemon that was not running (a closing window would start one to
+    /// say it has no sessions), or a daemon that is not running reported
+    /// as an error instead of as having no sessions.
+    #[test]
+    fn a_stopped_daemon_has_no_sessions_and_is_not_started() {
+        use std::os::unix::fs::{DirBuilderExt as _, PermissionsExt as _};
+        let dir = std::env::temp_dir().join(format!("closelist-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::DirBuilder::new().mode(0o700).create(&dir).unwrap();
+        let marker = dir.join("started");
+        let starter = dir.join("starter");
+        std::fs::write(
+            &starter,
+            format!("#!/bin/sh\ntouch '{}'\n", marker.display()),
+        )
+        .unwrap();
+        std::fs::set_permissions(&starter, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let app = dir.join("app");
+        std::fs::DirBuilder::new().mode(0o700).create(&app).unwrap();
+        let mut c = Connector::new(&Config::default()).with_endpoint(Endpoint {
+            path: app.join("sessiond.sock"),
+        });
+        // A connector that could start a daemon for an attach.
+        c.session_binary = Some(starter);
+        let started = Instant::now();
+        assert_eq!(c.session_summaries(None), Ok(Vec::new()));
+        assert_eq!(c.kill_all(None), Ok(EndAll::default()));
+        // A move has no daemon to ask: one sentence.
+        assert!(
+            c.move_in(None, SessionId(1), MoveWhat::Session(SessionId(2)), false)
+                .is_err()
+        );
+        assert!(started.elapsed() < Duration::from_secs(5));
+        std::thread::sleep(Duration::from_millis(200));
+        assert!(!marker.exists(), "a daemon was started");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
 
