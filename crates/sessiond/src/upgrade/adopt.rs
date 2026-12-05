@@ -2,8 +2,10 @@
 //! running panes to the daemon and becomes a session.
 //!
 //! The daemon listens on [`super::adopt_path`], beside its endpoint and in
-//! the same checked private directory ([`Server`]). A peer of another user
-//! is closed before a byte of it is read (`SO_PEERCRED`). One connection is
+//! the same checked private directory ([`Server`]); on Windows it is the
+//! pipe `<endpoint>.adopt`. A peer of another user is closed before a byte
+//! of it is read (`SO_PEERCRED`; on Windows the pipe's own check of the
+//! client's account and integrity level). One connection is
 //! served at a time, in arrival order; a few more wait, further ones are
 //! refused. The messages and their order are [`wire`]'s; this module is the
 //! state machine around them and the window's half ([`Client`]).
@@ -13,13 +15,16 @@
 //! - after `Reserved`: the name and ids, in the actor
 //!   (`ActorMsg::AdoptReserve`), counted wherever a name or a limit is
 //!   checked;
-//! - after each `Pane`: that pane's restored engine and, when its program
-//!   runs, its adopted PTY (checked: a terminal, the pidfd names the pid,
-//!   alive, ours), in this connection's own table. Nothing is read from
-//!   any PTY;
-//! - at `End`: the panes move into the factory's table and the actor makes
-//!   the session (`ActorMsg::Adopt`); only then do the panes' threads
-//!   start reading.
+//! - after each pane frame: that pane's restored engine and, when its
+//!   program runs, its adopted PTY (checked: a terminal, the pidfd or the
+//!   start time names the pid, alive, ours), in this connection's own
+//!   table. Nothing is read from any PTY. A window sends `Pane` on Linux,
+//!   `PaneAt` on macOS and `PaneHosted` on Windows, where the pane's claim
+//!   on its host is only kept here;
+//! - at `End`: on Windows every kept claim is taken (a pane whose host
+//!   refuses is not started and stays the window's), then the panes move
+//!   into the factory's table and the actor makes the session
+//!   (`ActorMsg::Adopt`); only then do the panes' threads start reading.
 //!
 //! Until the actor has made the session, anything that goes wrong (a frame
 //! out of order or refused, a deadline, the window gone, the actor's
@@ -33,23 +38,32 @@
 
 use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::io;
+#[cfg(unix)]
 use std::os::fd::BorrowedFd;
+#[cfg(unix)]
 use std::os::unix::net::{UnixListener, UnixStream};
-use std::path::{Path, PathBuf};
+#[cfg(unix)]
+use std::path::Path;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, TrySendError, channel, sync_channel};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
-use crabitty_pty::handover::PeerCred;
 use crabitty_session_proto::ids::{PaneId, SessionId};
+#[cfg(unix)]
 use crabitty_session_proto::layout::LayoutDoc;
 
 use super::pane::{Adopted, Adoptions};
-use super::wire::adopt::{
-    self as wire, Msg, PaneStart, RefuseReason, Reserve, Reserved, SessionDoc, Welcome,
-};
-use super::wire::{Channel, Hello, MAX_TEXT, PaneMsg, WireError};
+use super::run::Handed;
+#[cfg(unix)]
+use super::wire::Hello;
+#[cfg(unix)]
+use super::wire::PaneMsg;
+#[cfg(unix)]
+use super::wire::adopt::PaneStart;
+use super::wire::adopt::{self as wire, Msg, RefuseReason, Reserve, Reserved, SessionDoc, Welcome};
+use super::wire::{Channel, MAX_TEXT, WireError};
 use crate::actor::ActorHandle;
 use crate::msg::{ActorMsg, AdoptHold, AdoptRefusal, LaunchFacts};
 
@@ -99,14 +113,52 @@ pub struct Deps {
 /// The `not_started` lists of the last bound sessions.
 type Memory = Mutex<VecDeque<(u64, Vec<u64>)>>;
 
+/// Who is at the other end of a connection.
+#[derive(Clone, Copy, Debug)]
+struct Peer {
+    /// Its process.
+    pid: u32,
+    /// Its user (ours; 0 on Windows, which names accounts otherwise).
+    uid: u32,
+}
+
+/// What ends the connection being served, from another thread.
+#[cfg(unix)]
+type Closer = UnixStream;
+#[cfg(windows)]
+type Closer = crabitty_session_transport::windows_handoff::HandoffShutdown;
+
+#[cfg(unix)]
+fn closer(ch: &Channel) -> Option<Closer> {
+    ch.socket().try_clone().ok()
+}
+
+#[cfg(windows)]
+fn closer(ch: &Channel) -> Option<Closer> {
+    Some(ch.shutdown_handle())
+}
+
+#[cfg(unix)]
+fn close(c: &Closer) {
+    let _ = c.shutdown(std::net::Shutdown::Both);
+}
+
+#[cfg(windows)]
+fn close(c: &Closer) {
+    c.shutdown();
+}
+
 /// The daemon's adopt endpoint. Dropping it stops serving and removes the
-/// socket.
+/// socket (the pipe on Windows).
 pub struct Server {
     path: PathBuf,
     stop: Arc<AtomicBool>,
-    current: Arc<Mutex<Option<UnixStream>>>,
+    current: Arc<Mutex<Option<Closer>>>,
     accept: Option<std::thread::JoinHandle<()>>,
     worker: Option<std::thread::JoinHandle<()>>,
+    /// Windows: stops the pipe's accept.
+    #[cfg(windows)]
+    stopper: crabitty_session_transport::windows_handoff::HandoffStopper,
 }
 
 impl std::fmt::Debug for Server {
@@ -119,12 +171,77 @@ impl Server {
     /// Binds `path` (mode 0600; a leftover socket of a crashed daemon is
     /// replaced, anything else there is an error) and serves peers of this
     /// process's user.
+    #[cfg(unix)]
     pub fn start(path: PathBuf, deps: Deps) -> io::Result<Self> {
         Self::start_for(path, deps, rustix::process::geteuid().as_raw())
     }
 
+    /// Serves the pipe `path` (its first instance) for clients of this
+    /// account at this integrity level (Windows).
+    #[cfg(windows)]
+    pub fn start(path: PathBuf, deps: Deps) -> io::Result<Self> {
+        use crabitty_session_transport::windows_handoff;
+        // A daemon that just took over may find its predecessor still
+        // closing the pipe.
+        let mut l = windows_handoff::listen_at_within(&path, Duration::from_secs(5))?;
+        let stopper = l.stopper();
+        let stop = Arc::new(AtomicBool::new(false));
+        let current: Arc<Mutex<Option<Closer>>> = Arc::default();
+        let (tx, rx) = sync_channel::<(Channel, Peer)>(WAITING);
+        let uid = crate::hardening::current_euid().unwrap_or(0);
+        let s = Arc::clone(&stop);
+        let accept = std::thread::Builder::new()
+            .name("sessiond-adopt-accept".into())
+            .spawn(move || {
+                loop {
+                    let h = match l.accept() {
+                        Ok(Some(h)) => h,
+                        Ok(None) => return,
+                        Err(_) => {
+                            std::thread::sleep(Duration::from_millis(10));
+                            continue;
+                        }
+                    };
+                    if s.load(Ordering::Acquire) {
+                        return;
+                    }
+                    let peer = Peer {
+                        pid: h.peer_pid().unwrap_or(0),
+                        uid,
+                    };
+                    match tx.try_send((Channel::new(h), peer)) {
+                        Ok(()) => {}
+                        Err(TrySendError::Full((c, _))) => refuse_busy(&c),
+                        Err(TrySendError::Disconnected(_)) => return,
+                    }
+                }
+            })?;
+        let (s, cur) = (Arc::clone(&stop), Arc::clone(&current));
+        let worker = std::thread::Builder::new()
+            .name("sessiond-adopt".into())
+            .spawn(move || work(&deps, &rx, &s, &cur));
+        let worker = match worker {
+            Ok(w) => w,
+            Err(e) => {
+                stop.store(true, Ordering::Release);
+                stopper.stop();
+                let _ = accept.join();
+                return Err(e);
+            }
+        };
+        Ok(Self {
+            path,
+            stop,
+            current,
+            accept: Some(accept),
+            worker: Some(worker),
+            stopper,
+        })
+    }
+
     /// [`Server::start`], serving peers whose uid is `uid` (tests: a
     /// peer of "another user").
+    #[cfg(unix)]
     pub(crate) fn start_for(path: PathBuf, deps: Deps, uid: u32) -> io::Result<Self> {
         use std::os::unix::fs::{FileTypeExt, PermissionsExt};
         // Only the endpoint's lock holder gets here, so a leftover socket
@@ -141,8 +258,8 @@ impl Server {
         let l = UnixListener::bind(&path)?;
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))?;
         let stop = Arc::new(AtomicBool::new(false));
-        let current: Arc<Mutex<Option<UnixStream>>> = Arc::default();
-        let (tx, rx) = sync_channel::<(UnixStream, PeerCred)>(WAITING);
+        let current: Arc<Mutex<Option<Closer>>> = Arc::default();
+        let (tx, rx) = sync_channel::<(Channel, Peer)>(WAITING);
         let s = Arc::clone(&stop);
         let accept = std::thread::Builder::new()
             .name("sessiond-adopt-accept".into())
@@ -160,9 +277,13 @@ impl Server {
                     if peer.uid != uid {
                         continue;
                     }
-                    match tx.try_send((c, peer)) {
+                    let peer = Peer {
+                        pid: peer.pid,
+                        uid: peer.uid,
+                    };
+                    match tx.try_send((Channel::new(c), peer)) {
                         Ok(()) => {}
-                        Err(TrySendError::Full((c, _))) => refuse_busy(c),
+                        Err(TrySendError::Full((c, _))) => refuse_busy(&c),
                         Err(TrySendError::Disconnected(_)) => return,
                     }
                 }
@@ -196,28 +317,31 @@ impl Drop for Server {
         self.stop.store(true, Ordering::Release);
         // Ends a connection being served: what it holds is released.
         if let Some(c) = lock(&self.current).as_ref() {
-            let _ = c.shutdown(std::net::Shutdown::Both);
+            close(c);
         }
         // Wakes the accept.
+        #[cfg(unix)]
         let _ = UnixStream::connect(&self.path);
+        #[cfg(windows)]
+        self.stopper.stop();
         for t in [self.accept.take(), self.worker.take()]
             .into_iter()
             .flatten()
         {
             let _ = t.join();
         }
+        #[cfg(unix)]
         let _ = std::fs::remove_file(&self.path);
     }
 }
 
 /// Too many wait: reads the peer's hello (so the answer is not lost to a
 /// reset) and refuses.
-fn refuse_busy(c: UnixStream) {
-    let ch = Channel::new(c);
+fn refuse_busy(ch: &Channel) {
     let wait = Duration::from_secs(1);
     let _ = ch.set_deadline(Some(wait));
-    let _ = wire::recv(&ch, Some(Instant::now() + wait));
-    refuse(&ch, RefuseReason::Busy, "too many hand-overs are waiting");
+    let _ = wire::recv(ch, Some(Instant::now() + wait));
+    refuse(ch, RefuseReason::Busy, "too many hand-overs are waiting");
 }
 
 fn refuse(ch: &Channel, reason: RefuseReason, text: &str) {
@@ -230,21 +354,20 @@ fn refuse(ch: &Channel, reason: RefuseReason, text: &str) {
 
 fn work(
     deps: &Deps,
-    rx: &Receiver<(UnixStream, PeerCred)>,
+    rx: &Receiver<(Channel, Peer)>,
     stop: &AtomicBool,
-    current: &Mutex<Option<UnixStream>>,
+    current: &Mutex<Option<Closer>>,
 ) {
     let memory = Memory::default();
-    while let Ok((c, peer)) = rx.recv() {
+    while let Ok((ch, peer)) = rx.recv() {
         if stop.load(Ordering::Acquire) {
             return;
         }
-        *lock(current) = c.try_clone().ok();
+        *lock(current) = closer(&ch);
         // A stop between the check and the store would miss this one.
         if stop.load(Ordering::Acquire) {
             return;
         }
-        let ch = Channel::new(c);
         if let Err(e) = serve(deps, &memory, &ch, peer) {
             log(&format!("the window of process {}: {e}", peer.pid));
             // Tells a peer that is still there; one that is gone or broke
@@ -270,7 +393,7 @@ impl Drop for Held {
 
 /// One connection. An error is sent to the peer as `Failed` by the caller;
 /// by then everything this function held is dropped.
-fn serve(deps: &Deps, memory: &Memory, ch: &Channel, peer: PeerCred) -> Result<(), String> {
+fn serve(deps: &Deps, memory: &Memory, ch: &Channel, peer: Peer) -> Result<(), String> {
     let start = Instant::now();
     let total = start + TOTAL_WAIT;
     let step = || Some((Instant::now() + STEP_WAIT).min(total));
@@ -378,8 +501,10 @@ fn serve(deps: &Deps, memory: &Memory, ch: &Channel, peer: PeerCred) -> Result<(
     let mut panes: HashMap<PaneId, Adopted> = HashMap::new();
     loop {
         let (m, mut fds) = wire::recv(ch, step()).map_err(|e| e.to_string())?;
-        let mut p = match m {
-            Msg::Pane(p) => p,
+        let (mut p, how) = match m {
+            Msg::Pane(p) => (p, Handed::Fds),
+            Msg::PaneAt(p, t) => (p, Handed::Started(t)),
+            Msg::PaneHosted(p, c) => (p, Handed::Hosted(c)),
             Msg::End => break,
             Msg::Failed(_) => return Ok(()),
             _ => return Err("out of order: a pane or the end was expected".into()),
@@ -391,11 +516,28 @@ fn serve(deps: &Deps, memory: &Memory, ch: &Channel, peer: PeerCred) -> Result<(
         if panes.contains_key(&id) {
             return Err(format!("pane {}: sent twice", p.pane));
         }
-        let (a, _) = super::run::adopt_pane(&deps.startup, &mut p, &mut fds)?;
+        let (a, _) = super::run::adopt_pane(&deps.startup, &mut p, how, &mut fds)?;
         panes.insert(id, a);
     }
     if panes.len() != want.len() {
         return Err("a pane of the layout was not sent".into());
+    }
+    // Windows: the panes become the daemon's only now. A pane whose host
+    // refuses the claim is not started (the factory refuses it), so the
+    // actor names it in `not_started` and the window keeps it: its host
+    // is still the window's.
+    #[cfg(windows)]
+    {
+        let mut ids: Vec<PaneId> = panes.keys().copied().collect();
+        ids.sort();
+        for id in ids {
+            if let Some(a) = panes.get_mut(&id)
+                && let Err(e) = a.take_claim()
+            {
+                log(&format!("pane {}: its host refused the claim: {e}", id.0));
+                a.refused = Some(e);
+            }
+        }
     }
 
     // End: the factory's table gets the panes, the actor makes the session.
@@ -580,18 +722,20 @@ pub enum QueryAnswer {
     Unknown,
 }
 
-/// The window's half of a hand-over, one blocking call per step (to be
-/// driven off the user-interface thread):
+/// The window's half of a hand-over (Unix), one blocking call per step (to
+/// be driven off the user-interface thread):
 /// [`Client::connect`], [`Client::reserve`], [`Client::send_session`],
 /// [`Client::send_pane`] for every pane of the layout, [`Client::end`].
 /// Dropping it before `end` gives everything up: the daemon lets go of
 /// what it was sent, without a signal to any program.
+#[cfg(unix)]
 #[derive(Debug)]
 pub struct Client {
     ch: Channel,
     welcome: Welcome,
 }
 
+#[cfg(unix)]
 impl Client {
     /// Connects to the adopt socket at `path` ([`super::adopt_path`]),
     /// checks that the socket and its listener are this user's, and says
@@ -698,6 +842,22 @@ impl Client {
         }
     }
 
+    /// Sends one pane whose program is named by its start time in
+    /// microseconds (`started_us`; macOS), with its PTY master when its
+    /// program runs (`p.live`).
+    pub fn send_pane_at(
+        &mut self,
+        p: &PaneMsg,
+        started_us: u64,
+        master: Option<BorrowedFd<'_>>,
+    ) -> Result<(), ClientError> {
+        let m = Msg::PaneAt(p.clone(), started_us);
+        match master {
+            Some(fd) => self.send(&m, &[fd]),
+            None => self.send(&m, &[]),
+        }
+    }
+
     /// Says that every pane was sent and waits for the outcome. `Ok`: the
     /// session runs and the daemon reads the panes (except those in
     /// `not_started`). [`ClientError::Failed`]: the daemon holds nothing.
@@ -746,6 +906,7 @@ impl Client {
     }
 }
 
+#[cfg(unix)]
 fn said_no(m: Msg) -> ClientError {
     match m {
         Msg::Failed(text) => ClientError::Failed(text),
@@ -759,6 +920,7 @@ fn said_no(m: Msg) -> ClientError {
 /// progress has ended, so the answer is final: `Bound` means the daemon
 /// runs the panes, `Unknown` that it holds nothing of them. An error means
 /// the daemon could not be asked (gone, or `wait` passed): ask again.
+#[cfg(unix)]
 pub fn query(
     path: &Path,
     app_version: &str,
@@ -780,5 +942,6 @@ pub fn query(
     }
 }
 
-#[cfg(test)]
+// Linux: the tests hand over real PTYs with their pidfds.
+#[cfg(all(test, target_os = "linux"))]
 mod tests;

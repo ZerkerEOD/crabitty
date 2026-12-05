@@ -5,10 +5,12 @@
 //! `<P>_SESSIOND_SOCKET`, `/bin/sh` panes), `daemon --upgrade` asks it to
 //! hand over, and the real client library is attached across the
 //! take-over. The daemons are not dumpable, so what the tests need from
-//! inside them comes from their logs, `/proc/locks` (who holds the
-//! endpoint) and the debug-build descriptor report.
+//! inside them comes from their logs, who holds the endpoint
+//! (`testing::endpoint_holder`: `/proc/locks` on Linux, the socket's peer
+//! on macOS) and the debug-build descriptor report. Linux and macOS; the
+//! last test runs the daemon as a launchd job of its own (macOS).
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::Arc;
@@ -230,6 +232,7 @@ fn eventually(what: &str, f: impl Fn() -> bool) {
     }
 }
 
+#[cfg(target_os = "linux")]
 fn alive(pid: u32) -> bool {
     std::fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|s| {
         !s.rsplit(')')
@@ -240,6 +243,7 @@ fn alive(pid: u32) -> bool {
     })
 }
 
+#[cfg(target_os = "linux")]
 fn ppid(pid: u32) -> Option<u32> {
     let s = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
     s.rsplit(')')
@@ -251,11 +255,36 @@ fn ppid(pid: u32) -> Option<u32> {
 }
 
 /// The live child processes of `parent` (from every `/proc/<pid>/stat`).
+#[cfg(target_os = "linux")]
 fn children(parent: u32) -> Vec<u32> {
     let Ok(dir) = std::fs::read_dir("/proc") else {
         return Vec::new();
     };
     dir.filter_map(|e| e.ok()?.file_name().to_str()?.parse::<u32>().ok())
+        .filter(|&p| ppid(p) == Some(parent) && alive(p))
+        .collect()
+}
+
+/// macOS: runs and has not ended (a zombie cannot be read at all there).
+#[cfg(target_os = "macos")]
+fn alive(pid: u32) -> bool {
+    crabitty_pty::process::facts(pid).is_ok_and(|f| f.is_some_and(|f| !f.ended))
+}
+
+#[cfg(target_os = "macos")]
+fn ppid(pid: u32) -> Option<u32> {
+    crabitty_pty::process::facts(pid)
+        .ok()
+        .flatten()
+        .map(|f| f.ppid)
+}
+
+/// macOS: the live child processes of `parent` (from the process list).
+#[cfg(target_os = "macos")]
+fn children(parent: u32) -> Vec<u32> {
+    crabitty_pty::process::all_pids()
+        .unwrap_or_default()
+        .into_iter()
         .filter(|&p| ppid(p) == Some(parent) && alive(p))
         .collect()
 }
@@ -300,6 +329,10 @@ struct Client {
 
 impl Client {
     fn attach(r: &Root, new: bool) -> Self {
+        Self::attach_named(r, "up", new)
+    }
+
+    fn attach_named(r: &Root, name: &str, new: bool) -> Self {
         let timing = Timing {
             hello: Duration::from_secs(5),
             request: Duration::from_secs(20),
@@ -319,12 +352,12 @@ impl Client {
         c.set_transport_events(seen.clone());
         let kind = if new {
             AttachKind::New {
-                name: Some("up".into()),
+                name: Some(name.into()),
                 launch: Launch::default(),
                 size: None,
             }
         } else {
-            AttachKind::Existing(SessionTarget::Name("up".into()))
+            AttachKind::Existing(SessionTarget::Name(name.into()))
         };
         let link = c
             .attach(
@@ -688,6 +721,7 @@ fn a_hostile_peer_on_the_hand_over_channel_is_refused() {
     r.finish();
 }
 
+#[cfg(target_os = "linux")]
 fn fd_kinds(list: &str) -> BTreeMap<String, usize> {
     let mut m = BTreeMap::new();
     for l in list.lines() {
@@ -723,7 +757,9 @@ fn fd_kinds(list: &str) -> BTreeMap<String, usize> {
 /// No descriptor leaks: the new daemon holds what a freshly started daemon
 /// holds plus, per taken-over pane, its master (reader, writer, control),
 /// its pidfd and two gate eventfds, and nothing of the hand-over (channel,
-/// start lock); the shell holds only its terminal.
+/// start lock); the shell holds only its terminal. Linux (pidfds,
+/// eventfds and `/proc`).
+#[cfg(target_os = "linux")]
 #[test]
 fn no_descriptor_leaks_into_the_new_daemon_or_a_pane() {
     let Some(bin) = binary() else { return };
@@ -761,7 +797,7 @@ fn no_descriptor_leaks_into_the_new_daemon_or_a_pane() {
     // Debian and Ubuntu), `/dev/tty`, which names the controlling terminal
     // of the process that opened it; so the shell's controlling terminal
     // must be that same pane terminal.
-    let mut pts = BTreeSet::new();
+    let mut pts = std::collections::BTreeSet::new();
     let mut dev_tty = false;
     for e in std::fs::read_dir(format!("/proc/{pid}/fd")).unwrap() {
         let t = std::fs::read_link(e.unwrap().path()).unwrap();
@@ -926,5 +962,188 @@ fn a_take_over_raises_no_resurrection_signs() {
         "no access-log resurrection"
     );
     drop((c, fresh));
+    r.finish();
+}
+
+// ------------------------------------------------------------ under launchd
+
+/// The lines launchd logged in the last few minutes (printed when the
+/// launchd test fails).
+#[cfg(target_os = "macos")]
+fn launchd_log() -> String {
+    Command::new("/usr/bin/log")
+        .args([
+            "show",
+            "--last",
+            "5m",
+            "--style",
+            "compact",
+            "--predicate",
+            "subsystem == \"com.apple.xpc.launchd\"",
+        ])
+        .stdin(Stdio::null())
+        .output()
+        .map(|o| {
+            let text = String::from_utf8_lossy(&o.stdout).into_owned();
+            let lines: Vec<&str> = text.lines().collect();
+            lines[lines.len().saturating_sub(200)..].join("\n")
+        })
+        .unwrap_or_else(|e| format!("<log show: {e}>"))
+}
+
+#[cfg(target_os = "macos")]
+fn xml(s: &str) -> String {
+    s.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+}
+
+/// A launchd job of the test's own in the GUI domain, removed when dropped
+/// (removing it does not stop a daemon that left its process group: the
+/// root's guard does that).
+#[cfg(target_os = "macos")]
+struct Job {
+    target: String,
+}
+
+#[cfg(target_os = "macos")]
+impl Job {
+    /// Loads `plist` into `gui/<uid>`; `None` (the test skips) where that
+    /// domain is not there.
+    fn load(label: &str, plist: &Path) -> Option<Self> {
+        let uid = rustix::process::getuid().as_raw();
+        let domain = format!("gui/{uid}");
+        let has_domain = Command::new("/bin/launchctl")
+            .args(["print", &domain])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .is_ok_and(|s| s.success());
+        if !has_domain {
+            eprintln!("skipped: no launchd domain {domain} here");
+            return None;
+        }
+        let out = Command::new("/bin/launchctl")
+            .arg("bootstrap")
+            .arg(&domain)
+            .arg(plist)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "launchctl bootstrap: {}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        Some(Self {
+            target: format!("{domain}/{label}"),
+        })
+    }
+}
+
+#[cfg(target_os = "macos")]
+impl Drop for Job {
+    fn drop(&mut self) {
+        let _ = Command::new("/bin/launchctl")
+            .args(["bootout", &self.target])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+    }
+}
+
+/// macOS: the daemon runs as a launchd job of its own (in `gui/<uid>`,
+/// started by launchd in the foreground, so it is the job's main process)
+/// with two panes; after an upgrade and ten seconds the new daemon holds
+/// the endpoint, both shells kept their process ids and still echo, and
+/// the old daemon is gone. Broken, this shows launchd ending the new
+/// daemon or the shells when the job's main process (the old daemon)
+/// exits, the old daemon staying, or the panes being lost in the
+/// hand-over; the failure prints what launchd logged.
+#[cfg(target_os = "macos")]
+#[test]
+fn an_upgrade_under_launchd_keeps_both_panes_and_the_old_daemon_goes() {
+    let Some(bin) = binary() else { return };
+    let r = Root::new(bin);
+    let label = format!(
+        "{}.test-upgrade.{}",
+        crabitty_brand::APP_ID,
+        std::process::id()
+    );
+    let mut env = String::new();
+    for (k, v) in r.env() {
+        env.push_str(&format!(
+            "<key>{}</key><string>{}</string>",
+            xml(&k),
+            xml(&v)
+        ));
+    }
+    let plist = r.dir.join("job.plist");
+    std::fs::write(
+        &plist,
+        format!(
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n\
+             <!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \
+             \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n\
+             <plist version=\"1.0\"><dict>\
+             <key>Label</key><string>{label}</string>\
+             <key>ProgramArguments</key><array>\
+             <string>{bin}</string><string>daemon</string><string>--foreground</string>\
+             </array>\
+             <key>EnvironmentVariables</key><dict>{env}</dict>\
+             <key>WorkingDirectory</key><string>{home}</string>\
+             <key>StandardOutPath</key><string>/dev/null</string>\
+             <key>StandardErrorPath</key><string>{log}</string>\
+             <key>RunAtLoad</key><true/>\
+             </dict></plist>\n",
+            label = xml(&label),
+            bin = xml(&r.bin.display().to_string()),
+            home = xml(&r.dir.join("home").display().to_string()),
+            log = xml(&r.dir.join("daemon.log").display().to_string()),
+        ),
+    )
+    .unwrap();
+    let Some(job) = Job::load(&label, &plist) else {
+        return;
+    };
+    let e = r.endpoint();
+    eventually("the daemon under launchd answers", || {
+        connect_local(&e, Autostart::Never).is_ok() && super::request_path(&e).exists()
+    });
+    let old_pid = r.holder().expect("the job's daemon holds the endpoint");
+    let mut one = Client::attach_named(&r, "one", true);
+    let mut two = Client::attach_named(&r, "two", true);
+    let pid_one = shell_pid(&mut one, "one");
+    let pid_two = shell_pid(&mut two, "two");
+
+    let answer = r
+        .upgrade()
+        .unwrap_or_else(|e| panic!("upgrade: {e}\nlog: {}\nlaunchd: {}", r.log(), launchd_log()));
+    let new_pid = new_daemon_pid(&answer);
+    assert_ne!(new_pid, old_pid);
+    std::thread::sleep(Duration::from_secs(10));
+    let report = || format!("daemon log: {}\nlaunchd: {}", r.log(), launchd_log());
+    assert_eq!(
+        r.holder(),
+        Some(new_pid),
+        "the new daemon answers on the endpoint\n{}",
+        report()
+    );
+    assert!(alive(new_pid), "the new daemon runs\n{}", report());
+    assert!(!alive(old_pid), "the old daemon is gone\n{}", report());
+    assert!(
+        alive(pid_one) && alive(pid_two),
+        "both shells run\n{}",
+        report()
+    );
+    for (c, pid, tag) in [(&mut one, pid_one, "after1"), (&mut two, pid_two, "after2")] {
+        c.wait("the client resumed", Client::connected);
+        assert_eq!(shell_pid(c, tag), pid, "same shell\n{}", report());
+        c.type_(&format!("echo {tag}-$((5*5))\n"));
+        c.wait_text(&format!("{tag}-25"));
+    }
+    drop((one, two));
+    drop(job);
     r.finish();
 }

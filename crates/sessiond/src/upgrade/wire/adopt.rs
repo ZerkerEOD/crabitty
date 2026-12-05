@@ -26,14 +26,14 @@
 //!   daemon → window  Bound | Unknown
 //! ```
 
-#[cfg(unix)]
-use std::os::fd::{BorrowedFd, OwnedFd};
-
 use crabitty_session_proto::Limits;
 use crabitty_session_proto::layout::LayoutDoc;
 use serde::{Deserialize, Serialize};
 
-use super::{Frame, Hello, HostClaim, MAX_FRAME, MAX_SMALL_FRAME, PaneMsg, WireError, text_ok};
+use super::{
+    Frame, Hello, HostClaim, MAX_FRAME, MAX_SMALL_FRAME, PaneMsg, RecvFd, SendFd, WireError,
+    text_ok,
+};
 use crabitty_crypto::zeroize::Zeroizing;
 
 /// First bytes of a hello on this endpoint.
@@ -340,8 +340,7 @@ fn validate(m: &Msg) -> Result<(), WireError> {
 }
 
 /// Sends `m` with `fds` (which must be [`Msg::fds`] many).
-#[cfg(unix)]
-pub fn send(ch: &super::Channel, m: &Msg, fds: &[BorrowedFd<'_>]) -> Result<(), WireError> {
+pub fn send(ch: &super::Channel, m: &Msg, fds: &[SendFd<'_>]) -> Result<(), WireError> {
     if fds.len() != m.fds() {
         return Err(WireError::Invalid("descriptor count"));
     }
@@ -350,11 +349,10 @@ pub fn send(ch: &super::Channel, m: &Msg, fds: &[BorrowedFd<'_>]) -> Result<(), 
 
 /// Receives one message and the descriptors that came with it; with
 /// `until`, the whole frame must be in by then.
-#[cfg(unix)]
 pub fn recv(
     ch: &super::Channel,
     until: Option<std::time::Instant>,
-) -> Result<(Msg, Vec<OwnedFd>), WireError> {
+) -> Result<(Msg, Vec<RecvFd>), WireError> {
     let (body, fds) = ch.recv_frame(MAX_FRAME, until)?;
     let m = decode(&body, fds.len())?;
     Ok((m, fds))
@@ -713,8 +711,7 @@ mod tests {
         assert!(decode(body(&f), 2).is_err());
     }
 
-    // Descriptors travel with frames only on Linux: live upgrade is Linux's alone.
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[test]
     fn a_forged_length_is_refused_before_it_is_read() {
         use std::io::Write;
@@ -737,8 +734,8 @@ mod tests {
         assert!(t.elapsed() < std::time::Duration::from_secs(5));
     }
 
-    // Descriptors travel with frames only on Linux: live upgrade is Linux's alone.
-    #[cfg(target_os = "linux")]
+    // Descriptors travel with frames on Linux and macOS.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[test]
     fn frames_travel_with_their_descriptors() {
         let (a, b) = std::os::unix::net::UnixStream::pair().unwrap();
@@ -777,7 +774,8 @@ mod tests {
             kinds.insert(format!("{:?}", std::mem::discriminant(&m)));
             fuzz(&seed);
         }
-        assert_eq!(kinds.len(), 14, "every kind");
+        // Every kind, the two appended pane kinds included (`15`, `16`).
+        assert_eq!(kinds.len(), 16, "every kind");
     }
 
     #[test]

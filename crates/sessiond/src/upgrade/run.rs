@@ -1,6 +1,6 @@
-//! The daemon of a Linux host, able to hand over to a new one (spec 4.2,
-//! 4.4): the start-up of `actor::run_daemon`, step for step, plus what a
-//! live upgrade needs around the actor:
+//! The daemon of a Linux, macOS or Windows host, able to hand over to a
+//! new one (spec 4.2, 4.4): the start-up of `actor::run_daemon`, step for
+//! step, plus what a live upgrade needs around the actor:
 //!
 //! - panes from [`UpgradeFactory`] (gated, releasable; `pane.rs`);
 //! - the persistence port wrapped by [`CapturePersist`], which keeps every
@@ -11,18 +11,46 @@
 //!   it keeps every accepted transport's shutdown handle, so the clients
 //!   can be disconnected before the panes are quiesced (they resume against
 //!   whichever daemon serves next, 6.10);
-//! - the upgrade request endpoint ([`super::request_path`]): a Unix socket
-//!   beside the daemon's, in the same checked private directory, mode
-//!   0600, peers of our uid only. `sessiond --upgrade` connects to it.
+//! - the upgrade request endpoint ([`super::request_path`]): on Unix a
+//!   socket beside the daemon's, in the same checked private directory,
+//!   mode 0600, peers of our uid only; on Windows the upgrade pipe
+//!   (`super::win`). `sessiond --upgrade` connects to it.
 //!
-//! The old side's steps are [`upgrade`]; the new side's [`take_over`].
-//! The module comment of `super::wire` gives the message order and the
-//! commit point.
+//! The old side's steps are `upgrade` (Unix; `super::win::upgrade` on
+//! Windows) and [`hand_over`]; the new side's `take_over` (Unix;
+//! `super::win::take_over`). The module comment of `super::wire` gives the
+//! message order and the commit point.
+//!
+//! Where the systems differ (each place is marked in the code):
+//!
+//! - Linux starts the new daemon from the checked executable's open
+//!   descriptor (`/proc/self/fd/N`); macOS from its checked path, and the
+//!   hello counts only if the path still names the checked file
+//!   (`binary::same_file`). Windows starts nothing: the new launcher's
+//!   `sessiond --upgrade` starts its own version's daemon.
+//! - The new daemon's proof that its parent holds the endpoint: Linux reads
+//!   the lock's holder from `/proc/locks`; macOS is passed the lock's open
+//!   description as descriptor 4 and checks it
+//!   (`crabitty_pty::handover::lock_proof`); on Windows both ends of the
+//!   upgrade pipe check the other's account and integrity level, and the
+//!   old daemon takes only the process the request named.
+//! - A live pane travels as `Pane` with its master and pidfd (Linux), as
+//!   `PaneAt` with its master and the program's start time (macOS), or as
+//!   `PaneHosted` with a claim on its pane host (Windows), which the new
+//!   daemon takes only once the hand-over commits.
+//! - Commit: on Unix the old daemon stops listening and passes the start
+//!   lock; on Windows it keeps its pipe instance (refusing every client)
+//!   until the new daemon bound a further instance of the same name, so the
+//!   endpoint is never without one.
 
 use std::collections::{BTreeMap, BTreeSet};
+#[cfg(unix)]
 use std::io::{Read, Write};
+#[cfg(unix)]
 use std::os::fd::AsFd;
+#[cfg(unix)]
 use std::os::unix::net::{UnixListener, UnixStream};
+#[cfg(unix)]
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
@@ -37,7 +65,7 @@ use crabitty_session_transport::{
 };
 
 use super::pane::{Adopted, Adoptions, Live, Registry, UpgradeFactory};
-use super::wire::{self, Channel, Msg};
+use super::wire::{self, Channel, Msg, RecvFd};
 use crate::actor::{ActorHandle, ConnServer, Ports, Services};
 use crate::msg::{
     AccessRecord, ActorMsg, CloseReason, ConnId, ConnInfo, ConnPort, LaunchFacts, Persist,
@@ -45,26 +73,27 @@ use crate::msg::{
 };
 use crate::{DaemonError, DaemonOptions};
 
-fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+pub(super) fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
-fn log(m: &str) {
+pub(super) fn log(m: &str) {
     eprintln!("{}: upgrade: {m}", crabitty_brand::SESSION_BINARY_NAME);
 }
 
 /// How long the old daemon waits for the new one's hello.
-const HELLO_WAIT: Duration = Duration::from_secs(20);
+pub(super) const HELLO_WAIT: Duration = Duration::from_secs(20);
 /// How long the old daemon waits for `Ready` after the last pane.
-const READY_WAIT: Duration = Duration::from_secs(60);
+pub(super) const READY_WAIT: Duration = Duration::from_secs(60);
 /// How long the new daemon waits for each frame before `Ready`, and the
 /// old one for `Bound`.
-const STEP_WAIT: Duration = Duration::from_secs(30);
+pub(super) const STEP_WAIT: Duration = Duration::from_secs(30);
 /// How long the new daemon waits for the old one's services to stop.
-const RELEASE_WAIT: Duration = Duration::from_secs(30);
+pub(super) const RELEASE_WAIT: Duration = Duration::from_secs(30);
 /// How long the old daemon waits for its connections to close.
 const DISCONNECT_WAIT: Duration = Duration::from_secs(3);
 /// How long a take-over waits for the endpoint's lock.
+#[cfg(unix)]
 const BIND_WAIT: Duration = Duration::from_secs(3);
 
 // ------------------------------------------------------------ test hooks
@@ -72,8 +101,10 @@ const BIND_WAIT: Duration = Duration::from_secs(3);
 /// Failure injection for tests (debug builds only): when the file named by
 /// `<ENV_PREFIX>_TEST_UPGRADE_FAIL_FILE` holds `step`, that step fails
 /// (both daemons read it; a test empties the file to let the next attempt
-/// through).
-fn fail_point(step: &str) -> Result<(), String> {
+/// through). When it holds `stall-<step>`, the process writes its id to
+/// the same file name with `.pid` added and waits there for two minutes
+/// (a test kills it in the middle of the hand-over).
+pub(super) fn fail_point(step: &str) -> Result<(), String> {
     if !cfg!(debug_assertions) {
         return Ok(());
     }
@@ -81,8 +112,15 @@ fn fail_point(step: &str) -> Result<(), String> {
     let Some(p) = std::env::var_os(var) else {
         return Ok(());
     };
-    match std::fs::read_to_string(p) {
+    match std::fs::read_to_string(&p) {
         Ok(s) if s.trim() == step => Err(format!("injected failure at {step}")),
+        Ok(s) if s.trim().strip_prefix("stall-") == Some(step) => {
+            let mut pid_file = p;
+            pid_file.push(".pid");
+            let _ = std::fs::write(pid_file, std::process::id().to_string());
+            std::thread::sleep(Duration::from_secs(120));
+            Ok(())
+        }
         _ => Ok(()),
     }
 }
@@ -101,34 +139,53 @@ fn reported_rev() -> u32 {
         .unwrap_or(own)
 }
 
-/// Debug builds: writes this process's open descriptors (`readlink` of
-/// `/proc/self/fd/*`) to the file `<ENV_PREFIX>_TEST_UPGRADE_FDS` names
-/// (the descriptor leak test; the daemon is not dumpable, so the test
-/// cannot read them itself).
+/// Debug builds: writes this process's open descriptors (Linux: `readlink`
+/// of `/proc/self/fd/*`; macOS: the kind of each `/dev/fd/N`, as `stat`
+/// says it) to the file `<ENV_PREFIX>_TEST_UPGRADE_FDS` names (the
+/// descriptor leak test; the daemon is not dumpable, so the test cannot
+/// read them itself). Windows: nothing.
 fn report_fds() {
     if !cfg!(debug_assertions) {
         return;
     }
-    let var = format!("{}_TEST_UPGRADE_FDS", crabitty_brand::ENV_PREFIX);
-    let Some(p) = std::env::var_os(var) else {
-        return;
-    };
-    let mut out = String::new();
-    if let Ok(rd) = std::fs::read_dir("/proc/self/fd") {
-        let mut v: Vec<(i32, String)> = rd
-            .filter_map(|e| {
-                let e = e.ok()?;
-                let n: i32 = e.file_name().to_str()?.parse().ok()?;
-                let t = std::fs::read_link(e.path()).ok()?;
-                Some((n, t.to_string_lossy().into_owned()))
-            })
-            .collect();
-        v.sort();
-        for (n, t) in v {
-            out.push_str(&format!("{n} {t}\n"));
+    #[cfg(unix)]
+    {
+        let var = format!("{}_TEST_UPGRADE_FDS", crabitty_brand::ENV_PREFIX);
+        let Some(p) = std::env::var_os(var) else {
+            return;
+        };
+        let mut out = String::new();
+        #[cfg(target_os = "macos")]
+        for n in crate::hardening::inherited_fds() {
+            use std::os::unix::fs::{FileTypeExt, MetadataExt};
+            let kind = match std::fs::metadata(format!("/dev/fd/{n}")) {
+                Ok(m) if m.file_type().is_socket() => "socket:".to_owned(),
+                Ok(m) if m.file_type().is_fifo() => "pipe:".to_owned(),
+                Ok(m) if m.file_type().is_char_device() => format!("chr:{:x}", m.rdev()),
+                Ok(m) if m.is_file() => format!("file:{}", m.ino()),
+                Ok(m) if m.is_dir() => "dir:".to_owned(),
+                Ok(_) => "other:".to_owned(),
+                Err(e) => format!("<{e}>"),
+            };
+            out.push_str(&format!("{n} {kind}\n"));
         }
+        #[cfg(target_os = "linux")]
+        if let Ok(rd) = std::fs::read_dir("/proc/self/fd") {
+            let mut v: Vec<(i32, String)> = rd
+                .filter_map(|e| {
+                    let e = e.ok()?;
+                    let n: i32 = e.file_name().to_str()?.parse().ok()?;
+                    let t = std::fs::read_link(e.path()).ok()?;
+                    Some((n, t.to_string_lossy().into_owned()))
+                })
+                .collect();
+            v.sort();
+            for (n, t) in v {
+                out.push_str(&format!("{n} {t}\n"));
+            }
+        }
+        let _ = std::fs::write(p, out);
     }
-    let _ = std::fs::write(p, out);
 }
 
 // ------------------------------------------------------- layout capture
@@ -278,6 +335,13 @@ struct AcceptShared {
 struct Accept {
     stopper: ListenerStopper,
     thread: Option<std::thread::JoinHandle<()>>,
+    /// macOS: a copy of the endpoint lock's open description (the
+    /// listener's), passed to a new daemon as descriptor 4 to prove that its
+    /// parent holds the endpoint. It goes with the listener in
+    /// [`Accept::stop`], so the lock is released at the commit point as
+    /// before.
+    #[cfg(target_os = "macos")]
+    lock: Option<std::os::fd::OwnedFd>,
 }
 
 impl Accept {
@@ -288,6 +352,8 @@ impl Accept {
         shared: Arc<AcceptShared>,
     ) -> std::io::Result<Self> {
         let stopper = l.stopper();
+        #[cfg(target_os = "macos")]
+        let lock_copy = l.lock_fd().try_clone_to_owned().ok();
         let thread = std::thread::Builder::new()
             .name("sessiond-accept".into())
             .spawn(move || {
@@ -323,15 +389,21 @@ impl Accept {
         Ok(Self {
             stopper,
             thread: Some(thread),
+            #[cfg(target_os = "macos")]
+            lock: lock_copy,
         })
     }
 
     /// Stops accepting and drops the listener (the socket file goes, the
-    /// endpoint's lock is released).
+    /// endpoint's lock is released; on Windows the pipe instance closes).
     fn stop(&mut self) {
         self.stopper.stop();
         if let Some(t) = self.thread.take() {
             let _ = t.join();
+        }
+        #[cfg(target_os = "macos")]
+        {
+            self.lock = None;
         }
     }
 }
@@ -350,7 +422,7 @@ fn disconnect_all(shared: &AcceptShared) {
 
 /// Binds the endpoint, retrying while another daemon still holds its lock
 /// (the old daemon releasing it at the commit point).
-fn bind(e: &Endpoint, wait: Duration) -> Result<Listener, DaemonError> {
+pub(super) fn bind(e: &Endpoint, wait: Duration) -> Result<Listener, DaemonError> {
     let until = Instant::now() + wait;
     loop {
         match Listener::bind(e) {
@@ -374,12 +446,14 @@ fn bind(e: &Endpoint, wait: Duration) -> Result<Listener, DaemonError> {
 /// First bytes of an upgrade request.
 pub const REQUEST_MAGIC: [u8; 8] = *b"CRBTUPR\0";
 
+#[cfg(unix)]
 struct RequestServer {
     path: PathBuf,
     stop: Arc<AtomicBool>,
     thread: Option<std::thread::JoinHandle<()>>,
 }
 
+#[cfg(unix)]
 impl RequestServer {
     fn start(
         path: PathBuf,
@@ -435,6 +509,7 @@ impl RequestServer {
     }
 }
 
+#[cfg(unix)]
 impl Drop for RequestServer {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Release);
@@ -447,6 +522,7 @@ impl Drop for RequestServer {
     }
 }
 
+#[cfg(unix)]
 fn reply(c: &mut UnixStream, r: Result<String, String>) -> std::io::Result<()> {
     let (status, text) = match r {
         Ok(t) => (0u8, t),
@@ -460,6 +536,7 @@ fn reply(c: &mut UnixStream, r: Result<String, String>) -> std::io::Result<()> {
 /// The client side of an upgrade request: `Ok` with the daemon's answer
 /// once the new daemon holds the endpoint, `Err` with why not (the old
 /// daemon still serves).
+#[cfg(unix)]
 pub fn request(path: &Path, wait: Duration) -> Result<String, String> {
     use std::os::unix::fs::{FileTypeExt, MetadataExt};
     let me = rustix::process::geteuid().as_raw();
@@ -494,20 +571,71 @@ pub fn request(path: &Path, wait: Duration) -> Result<String, String> {
 
 // ------------------------------------------------------------- the daemon
 
-/// What a running upgradable daemon holds besides the actor.
-struct Ctx {
-    o: DaemonOptions,
+/// The executable a Unix daemon starts again for an upgrade, and what its
+/// start trusted on the way to it (`binary::record_start`).
+#[cfg(unix)]
+pub(super) struct Exe {
     binary: Option<PathBuf>,
-    handle: ActorHandle,
+    started: crabitty_privilege::chain::Started,
+}
+
+#[cfg(unix)]
+impl Exe {
+    fn record() -> Self {
+        let binary = super::binary::own_executable();
+        let started = binary
+            .as_deref()
+            .map(super::binary::record_start)
+            .unwrap_or_default();
+        Self { binary, started }
+    }
+}
+
+/// Windows starts no executable for an upgrade (the new launcher starts
+/// its own version's daemon).
+#[cfg(windows)]
+pub(super) struct Exe;
+
+#[cfg(windows)]
+impl Exe {
+    fn record() -> Self {
+        Self
+    }
+}
+
+/// What a daemon taking over starts with: the hand-over channel
+/// (descriptor 3) and, on macOS, the old daemon's endpoint lock as the
+/// proof that the channel's other end holds the endpoint (descriptor 4).
+#[cfg(unix)]
+pub struct TakeOver {
+    /// The hand-over channel.
+    pub channel: UnixStream,
+    /// The passed endpoint lock (macOS; `None` on Linux).
+    pub lock: Option<std::fs::File>,
+}
+
+/// What a daemon taking over starts with on Windows: nothing yet (it
+/// connects to the old daemon's upgrade pipe, `super::win::take_over`).
+#[cfg(windows)]
+pub struct TakeOver;
+
+/// What a running upgradable daemon holds besides the actor.
+pub(super) struct Ctx {
+    pub(super) o: DaemonOptions,
+    #[cfg_attr(windows, allow(dead_code))]
+    exe: Exe,
+    pub(super) handle: ActorHandle,
     registry: Arc<Registry>,
     capture: Arc<CapturePersist>,
+    /// What a listener bound again serves (Unix: a failed commit).
+    #[cfg_attr(windows, allow(dead_code))]
     server: Arc<dyn ConnServer>,
     accept_shared: Arc<AcceptShared>,
     accept: Mutex<Option<Accept>>,
     services: Arc<Services>,
     /// One upgrade at a time, and none while a window is handed over
     /// (`super::adopt`), which holds it as well.
-    busy: Arc<Mutex<()>>,
+    pub(super) busy: Arc<Mutex<()>>,
     /// After a successful hand-over: the channel on which the main thread
     /// says `Released` once the services stopped.
     released: Mutex<Option<Channel>>,
@@ -515,18 +643,18 @@ struct Ctx {
 
 /// Run once the actor runs, before the endpoint is served (the take-over's
 /// import).
-type AfterStart = Box<dyn FnOnce(&ActorHandle) + Send>;
+pub(super) type AfterStart = Box<dyn FnOnce(&ActorHandle) + Send>;
 
 /// How a daemon starts: fresh, or taking over.
-struct Start {
-    listener: Listener,
-    epoch: u64,
-    adopted: Adoptions,
-    dormant: Vec<crate::persist::DormantSession>,
+pub(super) struct Start {
+    pub(super) listener: Listener,
+    pub(super) epoch: u64,
+    pub(super) adopted: Adoptions,
+    pub(super) dormant: Vec<crate::persist::DormantSession>,
 }
 
 /// The upgradable daemon's start-up (as `actor::run_daemon`, 4.2) and life.
-pub fn run(o: DaemonOptions, channel: Option<UnixStream>) -> Result<(), DaemonError> {
+pub fn run(o: DaemonOptions, take: Option<TakeOver>) -> Result<(), DaemonError> {
     crate::hardening::check_uids()?;
     crate::root::preflight(&o)?;
     for s in crate::hardening::harden_process() {
@@ -538,10 +666,10 @@ pub fn run(o: DaemonOptions, channel: Option<UnixStream>) -> Result<(), DaemonEr
             );
         }
     }
-    let binary = super::binary::own_executable();
+    let exe = Exe::record();
     let mut sources = crabitty_config::Sources::platform_default(o.config.clone());
     sources.overrides = Vec::new();
-    match channel {
+    match take {
         None => {
             let listener = bind(&o.endpoint, Duration::ZERO)?;
             // ---- everything below is after the bind ----
@@ -560,15 +688,18 @@ pub fn run(o: DaemonOptions, channel: Option<UnixStream>) -> Result<(), DaemonEr
                 adopted: Adoptions::default(),
                 dormant: Vec::new(),
             };
-            serve(o, binary, sources, startup, start, None)
+            serve(o, exe, sources, startup, start, None)
         }
-        Some(c) => take_over(o, binary, sources, Channel::new(c)),
+        #[cfg(unix)]
+        Some(t) => take_over(o, exe, sources, Channel::new(t.channel), t.lock),
+        #[cfg(windows)]
+        Some(TakeOver) => super::win::take_over(o, exe, sources),
     }
 }
 
-fn serve(
+pub(super) fn serve(
     o: DaemonOptions,
-    binary: Option<PathBuf>,
+    exe: Exe,
     sources: crabitty_config::Sources,
     startup: crabitty_core::Startup,
     start: Start,
@@ -699,10 +830,11 @@ fn serve(
         Arc::clone(&accept_shared),
     )
     .map_err(|e| DaemonError::Failed(e.to_string()))?;
+    #[cfg(unix)]
     let signals = stop_on_signals(handle.clone());
     let services = Arc::new(services);
     let ctx = Arc::new(Ctx {
-        binary,
+        exe,
         handle: handle.clone(),
         registry,
         capture,
@@ -714,6 +846,7 @@ fn serve(
         released: Mutex::new(None),
         o,
     });
+    #[cfg(unix)]
     let request = {
         let c = Arc::clone(&ctx);
         let serve: Arc<dyn Fn() -> Result<String, String> + Send + Sync> =
@@ -724,6 +857,14 @@ fn serve(
                 log(&format!("live upgrades are off: {e}"));
                 None
             }
+        }
+    };
+    #[cfg(windows)]
+    let request = match super::win::RequestServer::start(Arc::clone(&ctx)) {
+        Ok(r) => Some(r),
+        Err(e) => {
+            log(&format!("live upgrades are off: {e}"));
+            None
         }
     };
     // Windows of this user may hand themselves over (window-handover 4).
@@ -754,6 +895,7 @@ fn serve(
         services.stop_relay(true);
     }
     drop(watcher);
+    #[cfg(unix)]
     if let Some(s) = signals {
         s.close();
     }
@@ -770,6 +912,7 @@ fn serve(
 
 /// `SIGTERM`, `SIGHUP` and `SIGINT` stop the daemon (as
 /// `actor::run_daemon`'s, which is private there).
+#[cfg(unix)]
 fn stop_on_signals(h: ActorHandle) -> Option<signal_hook::iterator::Handle> {
     use signal_hook::consts::signal::{SIGHUP, SIGINT, SIGTERM};
     let mut signals = signal_hook::iterator::Signals::new([SIGTERM, SIGHUP, SIGINT]).ok()?;
@@ -803,9 +946,10 @@ impl Quiesced {
     }
 }
 
-/// The old daemon's side of a live upgrade (spec 4.4), on the request
-/// thread. `Ok` once the new daemon holds the endpoint; on any failure the
-/// old daemon serves on, every pane reading again.
+/// The old daemon's side of a live upgrade (spec 4.4) on Unix, on the
+/// request thread. `Ok` once the new daemon holds the endpoint; on any
+/// failure the old daemon serves on, every pane reading again.
+#[cfg(unix)]
 fn upgrade(ctx: &Arc<Ctx>) -> Result<String, String> {
     let Ok(one) = ctx.busy.try_lock() else {
         return Err("an upgrade is in progress, or a window is becoming a session".into());
@@ -813,19 +957,31 @@ fn upgrade(ctx: &Arc<Ctx>) -> Result<String, String> {
     if ctx.handle.stopping() {
         return Err("the daemon is stopping".into());
     }
+    // Linux only: systemd would stop the unit with the old process. On
+    // macOS nothing like it is checked: the new daemon's `setsid` (its
+    // first act under `--detach`) takes it out of the job's process group,
+    // which is what launchd ends when the job's main process exits.
+    #[cfg(target_os = "linux")]
     super::systemd_unit_allows_upgrade(ctx.o.foreground, &|k| std::env::var_os(k))?;
     let binary = ctx
+        .exe
         .binary
         .clone()
         .ok_or("the daemon's own executable is unknown")?;
     fail_point("spawn")?;
     let me = rustix::process::geteuid().as_raw();
-    let file = super::binary::verify(&binary, me)?;
+    let file = super::binary::verify(&binary, me, &ctx.exe.started)?;
     let (ours, theirs) = UnixStream::pair().map_err(|e| e.to_string())?;
+    // Linux runs the checked file itself; macOS cannot run a descriptor, so
+    // it runs the checked path and asks after the hello whether the path
+    // still names that file (`binary::same_file`).
+    #[cfg(target_os = "linux")]
     let mut cmd = std::process::Command::new(format!(
         "/proc/self/fd/{}",
         std::os::fd::AsRawFd::as_raw_fd(&file)
     ));
+    #[cfg(not(target_os = "linux"))]
+    let mut cmd = std::process::Command::new(&binary);
     {
         use std::os::unix::process::CommandExt;
         cmd.arg0(&binary);
@@ -835,13 +991,30 @@ fn upgrade(ctx: &Arc<Ctx>) -> Result<String, String> {
         .stdout(std::process::Stdio::null())
         .current_dir("/");
     let theirs: std::os::fd::OwnedFd = theirs.into();
-    let mut child = crabitty_pty::handover::spawn_with_channel(&mut cmd, &theirs, None)
-        .map_err(|e| format!("cannot start {}: {e}", binary.display()))?;
+    // macOS: the endpoint lock's description goes along as descriptor 4,
+    // the new daemon's proof that its parent holds the endpoint (Linux
+    // reads the holder from `/proc/locks` instead and passes nothing).
+    #[cfg(target_os = "macos")]
+    let spawned = {
+        let accept = lock(&ctx.accept);
+        let proof = accept.as_ref().and_then(|a| a.lock.as_ref());
+        crabitty_pty::handover::spawn_with_channel(&mut cmd, &theirs, proof)
+    };
+    #[cfg(not(target_os = "macos"))]
+    let spawned = crabitty_pty::handover::spawn_with_channel(&mut cmd, &theirs, None);
+    let mut child = spawned.map_err(|e| format!("cannot start {}: {e}", binary.display()))?;
     drop(theirs);
+    #[cfg(target_os = "linux")]
     drop(file);
     let pid = child.id();
     let ch = Channel::new(ours);
-    let r = hand_over(ctx, &ch, pid);
+    #[cfg(target_os = "linux")]
+    let r = hand_over(ctx, &ch, pid, None);
+    #[cfg(not(target_os = "linux"))]
+    let r = {
+        let same: &dyn Fn() -> Result<(), String> = &|| super::binary::same_file(&binary, &file);
+        hand_over(ctx, &ch, pid, Some(same))
+    };
     // The new daemon is our child until we exit: reap it whatever happens.
     let reap = move || {
         let _ = child.wait();
@@ -871,7 +1044,7 @@ fn upgrade(ctx: &Arc<Ctx>) -> Result<String, String> {
     }
 }
 
-fn clip(s: &str) -> String {
+pub(super) fn clip(s: &str) -> String {
     let mut s = s.to_owned();
     s.truncate(wire::MAX_TEXT);
     while !s.is_char_boundary(s.len()) {
@@ -898,12 +1071,25 @@ pub fn check_hello(m: &Msg, child: u32) -> Result<(), String> {
     }
 }
 
-fn hand_over(ctx: &Arc<Ctx>, ch: &Channel, child: u32) -> Result<(), String> {
+/// The old daemon's steps once the new one is connected (every system):
+/// its hello (from `child`, and whatever `after_hello` asks besides), the
+/// clients disconnected, the panes quiesced and sent, the commit. `Ok` once
+/// the new daemon holds the endpoint; on any failure every pane reads
+/// again and this daemon serves on.
+pub(super) fn hand_over(
+    ctx: &Arc<Ctx>,
+    ch: &Channel,
+    child: u32,
+    after_hello: Option<&dyn Fn() -> Result<(), String>>,
+) -> Result<(), String> {
     let h = &ctx.handle;
     ch.set_deadline(Some(HELLO_WAIT))
         .map_err(|e| e.to_string())?;
     let (hello, _) = ch.recv().map_err(|e| e.to_string())?;
     check_hello(&hello, child)?;
+    if let Some(check) = after_hello {
+        check()?;
+    }
     if let Msg::Hello(x) = &hello {
         log(&format!(
             "process {child} ({} {}) takes over",
@@ -954,9 +1140,7 @@ fn hand_over(ctx: &Arc<Ctx>, ch: &Channel, child: u32) -> Result<(), String> {
             // No `bye` and no gap: the new daemon heartbeats next (15.4).
             ctx.services.stop_relay(false);
             ch.set_deadline(None).ok();
-            *lock(&ctx.released) = Some(Channel::new(
-                ch.socket().try_clone().map_err(|e| e.to_string())?,
-            ));
+            *lock(&ctx.released) = Some(ch.try_clone().map_err(|e| e.to_string())?);
             h.post(ActorMsg::Shutdown(ShutdownReason::Upgrade));
             Ok(())
         }
@@ -1112,7 +1296,7 @@ fn send_all(
             // A pane without a program (a failed start): its screen.
             None => (false, 0, Some((None, None)), Vec::new()),
         };
-        let msg = Msg::Pane(wire::PaneMsg {
+        let pane = wire::PaneMsg {
             session: sid.0,
             pane: p.0,
             size: [
@@ -1134,12 +1318,8 @@ fn send_all(
             exited,
             pending_input: pending,
             snapshot: snap.bytes,
-        });
-        let fds: Vec<std::os::fd::BorrowedFd<'_>> =
-            match q.and_then(|(_, _, quiet)| quiet.fds.as_ref()) {
-                Some(f) => f.fds(),
-                None => Vec::new(),
-            };
+        };
+        let (msg, fds) = pane_frame(pane, q.and_then(|(_, _, quiet)| quiet.fds.as_ref()));
         ch.send(&msg, &fds).map_err(|e| e.to_string())?;
     }
     ch.send(&Msg::End, &[]).map_err(|e| e.to_string())?;
@@ -1152,8 +1332,66 @@ fn send_all(
     }
 }
 
+/// One pane's frame and what travels beside it: a live program on Linux as
+/// `Pane` with its master and pidfd, on macOS as `PaneAt` with its master
+/// and the program's start time (whichever the pty crate's hand-over
+/// names); a pane without a program as `Pane` alone.
+#[cfg(unix)]
+fn pane_frame(
+    p: wire::PaneMsg,
+    h: Option<&crabitty_pty::handover::PtyHandover>,
+) -> (Msg, Vec<wire::SendFd<'_>>) {
+    match h {
+        Some(h) => match h.started_us() {
+            Some(t) => (Msg::PaneAt(p, t), h.fds()),
+            None => (Msg::Pane(p), h.fds()),
+        },
+        None => (Msg::Pane(p), Vec::new()),
+    }
+}
+
+/// One pane's frame on Windows: a live program as `PaneHosted` with the
+/// claim its armed host gave; nothing travels beside it.
+#[cfg(windows)]
+fn pane_frame(
+    p: wire::PaneMsg,
+    h: Option<&crabitty_pty::handover::PtyHandover>,
+) -> (Msg, Vec<wire::SendFd<'_>>) {
+    match h {
+        Some(h) => (Msg::PaneHosted(p, h.claim.clone()), Vec::new()),
+        None => (Msg::Pane(p), Vec::new()),
+    }
+}
+
+/// The commit point on Windows: this daemon keeps its pipe instance of the
+/// endpoint, refusing every client (it has since the clients were
+/// disconnected), while the new daemon binds a further instance of the
+/// same name and says `Bound`; only then is this instance closed. The
+/// endpoint is never without an instance, so no client starts a third
+/// daemon. If the new daemon fails, nothing has to be bound again: this
+/// daemon accepts again once `hand_over` stops refusing.
+#[cfg(windows)]
+fn commit(ctx: &Ctx, ch: &Channel) -> Result<(), String> {
+    ch.send(&Msg::Commit, &[]).map_err(|e| e.to_string())?;
+    ch.set_deadline(Some(STEP_WAIT))
+        .map_err(|e| e.to_string())?;
+    match ch.recv() {
+        Ok((Msg::Bound, _)) => {}
+        Ok((Msg::Failed(e), _)) => {
+            return Err(format!("the new daemon could not take the endpoint: {e}"));
+        }
+        Ok(_) => return Err("the new daemon broke the hand-over order".into()),
+        Err(e) => return Err(e.to_string()),
+    }
+    if let Some(mut a) = lock(&ctx.accept).take() {
+        a.stop();
+    }
+    Ok(())
+}
+
 /// The commit point: the old daemon stops listening (the new one binds);
 /// if the new one cannot, this one binds again and serves on.
+#[cfg(unix)]
 fn commit(ctx: &Ctx, ch: &Channel) -> Result<(), String> {
     let start_lock = start_lock(&ctx.o.endpoint)?;
     if let Some(mut a) = lock(&ctx.accept).take() {
@@ -1196,6 +1434,7 @@ fn commit(ctx: &Ctx, ch: &Channel) -> Result<(), String> {
 
 /// The endpoint's start lock (spec 4.2 item 1), held across the commit so
 /// a client that finds no socket waits instead of starting a third daemon.
+#[cfg(unix)]
 fn start_lock(e: &Endpoint) -> Result<std::fs::File, String> {
     use std::os::unix::fs::OpenOptionsExt;
     let path = e.path.with_extension("start.lock");
@@ -1221,7 +1460,8 @@ fn start_lock(e: &Endpoint) -> Result<std::fs::File, String> {
 // ------------------------------------------------------------- new side
 
 /// The pid of the process holding the endpoint's lock (`flock`, from
-/// `/proc/locks`); `None` when it cannot be told.
+/// `/proc/locks`; Linux); `None` when it cannot be told.
+#[cfg(target_os = "linux")]
 pub(crate) fn lock_holder(e: &Endpoint) -> Option<u32> {
     use std::os::unix::fs::MetadataExt;
     let m = std::fs::metadata(e.path.with_extension("lock")).ok()?;
@@ -1244,8 +1484,13 @@ pub(crate) fn lock_holder(e: &Endpoint) -> Option<u32> {
 /// our parent (`SO_PEERCRED` of a socketpair names its creator), of our
 /// uid, and our parent holds the endpoint's lock (it is the running
 /// daemon of this endpoint). Anything else is refused before a byte is
-/// read.
-fn check_peer(o: &DaemonOptions, ch: &Channel) -> Result<(), String> {
+/// read. Linux reads the lock's holder from `/proc/locks`.
+#[cfg(target_os = "linux")]
+fn check_peer(
+    o: &DaemonOptions,
+    ch: &Channel,
+    _proof: Option<&std::fs::File>,
+) -> Result<(), String> {
     let parent = rustix::process::getppid()
         .map(|p| p.as_raw_nonzero().get().unsigned_abs())
         .ok_or("no parent process")?;
@@ -1261,14 +1506,44 @@ fn check_peer(o: &DaemonOptions, ch: &Channel) -> Result<(), String> {
     }
 }
 
+/// [`check_peer`] on macOS, which tells no lock's holder and whose socket
+/// peer pid names the last process that used the other end (so it decides
+/// nothing): the channel's other end is of our uid, and `proof` (descriptor
+/// 4, passed by whoever started us) is the open description that holds the
+/// endpoint's lock: the same file as `<endpoint>.lock`, a fresh open of
+/// that file cannot lock it, and `proof` itself can
+/// (`crabitty_pty::handover::lock_proof`). Only the daemon holding the
+/// endpoint has that description to pass. The caller closes `proof` right
+/// after, without unlocking it.
+#[cfg(target_os = "macos")]
+fn check_peer(
+    o: &DaemonOptions,
+    ch: &Channel,
+    proof: Option<&std::fs::File>,
+) -> Result<(), String> {
+    let me = rustix::process::geteuid().as_raw();
+    let peer = crabitty_pty::handover::peer_cred(ch.socket()).map_err(|e| e.to_string())?;
+    if peer.uid != me {
+        return Err("the hand-over channel is not our user's".into());
+    }
+    let proof = proof.ok_or("no proof that our parent holds this endpoint")?;
+    crabitty_pty::handover::lock_proof(proof, &o.endpoint.path.with_extension("lock"))
+        .map_err(|e| format!("our parent is not the daemon of this endpoint: {e}"))
+}
+
+#[cfg(unix)]
 fn take_over(
     o: DaemonOptions,
-    binary: Option<PathBuf>,
+    exe: Exe,
     sources: crabitty_config::Sources,
     ch: Channel,
+    proof: Option<std::fs::File>,
 ) -> Result<(), DaemonError> {
     let refuse = |m: String| DaemonError::Failed(format!("take-over refused: {m}"));
-    check_peer(&o, &ch).map_err(refuse)?;
+    let checked = check_peer(&o, &ch, proof.as_ref());
+    // Closed at once (never unlocked: the lock is the old daemon's).
+    drop(proof);
+    checked.map_err(refuse)?;
     crate::hardening::check_daemon_dirs(&o.dirs.state)?;
     let mut startup = crabitty_core::Startup::load_from(sources.clone(), None);
     crate::actor::root_config(&mut startup, &sources)?;
@@ -1360,13 +1635,13 @@ fn take_over(
         import(h, &ids, &tmux);
         drop(start_lock);
     });
-    serve(o, binary, sources, startup, start, Some(after))
+    serve(o, exe, sources, startup, start, Some(after))
 }
 
 /// Brings the handed sessions back through the actor (their saved layout,
 /// with the taken-over panes the factory hands out by id) and re-adopts
 /// the tmux sessions.
-fn import(h: &ActorHandle, ids: &[SessionId], tmux: &[String]) {
+pub(super) fn import(h: &ActorHandle, ids: &[SessionId], tmux: &[String]) {
     // The actor's import (no `session.created`, no access-log record,
     // whatever `sessiond.resurrect` says: the sessions never ended).
     let (tx, rx) = std::sync::mpsc::channel();
@@ -1395,15 +1670,15 @@ fn import(h: &ActorHandle, ids: &[SessionId], tmux: &[String]) {
     }
 }
 
-struct Received {
-    epoch: u64,
-    dormant: Vec<crate::persist::DormantSession>,
-    tmux: Vec<String>,
-    adopted: Adoptions,
-    display: usize,
+pub(super) struct Received {
+    pub(super) epoch: u64,
+    pub(super) dormant: Vec<crate::persist::DormantSession>,
+    pub(super) tmux: Vec<String>,
+    pub(super) adopted: Adoptions,
+    pub(super) display: usize,
 }
 
-fn receive(ch: &Channel, startup: &crabitty_core::Startup) -> Result<Received, String> {
+pub(super) fn receive(ch: &Channel, startup: &crabitty_core::Startup) -> Result<Received, String> {
     let manifest = match ch.recv().map_err(|e| e.to_string())? {
         (Msg::Manifest(m), _) => m,
         (Msg::Failed(e), _) => return Err(format!("the running daemon stopped: {e}")),
@@ -1427,7 +1702,7 @@ fn receive(ch: &Channel, startup: &crabitty_core::Startup) -> Result<Received, S
     let mut display = 0;
     for _ in 0..manifest.panes {
         let (m, mut fds) = ch.recv().map_err(|e| e.to_string())?;
-        let Msg::Pane(mut p) = m else {
+        let Some((mut p, how)) = Handed::split(m) else {
             return Err("out of order: a pane was expected".into());
         };
         let sid = SessionId(p.session);
@@ -1435,7 +1710,7 @@ fn receive(ch: &Channel, startup: &crabitty_core::Startup) -> Result<Received, S
             return Err("a pane of a session that was not handed over".into());
         }
         fail_point("pane")?;
-        let (a, via_display) = adopt_pane(startup, &mut p, &mut fds)?;
+        let (a, via_display) = adopt_pane(startup, &mut p, how, &mut fds)?;
         display += usize::from(via_display);
         lock(&adopted).insert((sid, PaneId(p.pane)), a);
     }
@@ -1452,15 +1727,46 @@ fn receive(ch: &Channel, startup: &crabitty_core::Startup) -> Result<Received, S
     })
 }
 
+/// How a pane's running program was handed over (the kind of its frame).
+pub(super) enum Handed {
+    /// `Pane`: its master and pidfd came beside the frame (Linux).
+    Fds,
+    /// `PaneAt`: its master came beside the frame and the program is named
+    /// by its start time (macOS).
+    #[cfg_attr(windows, allow(dead_code))]
+    Started(u64),
+    /// `PaneHosted`: a claim on its pane host (Windows).
+    #[cfg_attr(unix, allow(dead_code))]
+    Hosted(wire::HostClaim),
+}
+
+impl Handed {
+    /// The pane of a pane frame of the upgrade channel, and how it came.
+    pub(super) fn split(m: Msg) -> Option<(wire::PaneMsg, Self)> {
+        match m {
+            Msg::Pane(p) => Some((p, Self::Fds)),
+            Msg::PaneAt(p, t) => Some((p, Self::Started(t))),
+            Msg::PaneHosted(p, c) => Some((p, Self::Hosted(c))),
+            _ => None,
+        }
+    }
+}
+
 /// One handed pane (a live upgrade's or a window's, window-handover 4):
 /// its engine restored from the saved state and, when its program runs,
-/// its PTY adopted from the two descriptors that came with the frame (the
-/// master, then the pidfd). Nothing is read from the PTY here. The flag
-/// says the engine was restored in display mode.
+/// its PTY adopted: on Linux from the two descriptors that came with a
+/// `Pane` frame (the master, then the pidfd), on macOS from the master
+/// that came with a `PaneAt` frame and the program's start time in it.
+/// A live `Pane` frame is refused on macOS: it would need two descriptors
+/// where one is the most a pane may carry there. On Windows the claim of a
+/// `PaneHosted` frame is kept, not taken ([`Adopted::take_claim`] when the
+/// hand-over commits). Nothing is read from the PTY here. The flag says
+/// the engine was restored in display mode.
 pub(super) fn adopt_pane(
     startup: &crabitty_core::Startup,
     p: &mut wire::PaneMsg,
-    fds: &mut Vec<std::os::fd::OwnedFd>,
+    how: Handed,
+    fds: &mut Vec<RecvFd>,
 ) -> Result<(Adopted, bool), String> {
     let limits = crabitty_session_proto::Limits {
         snapshot_bytes: wire::MAX_FRAME,
@@ -1479,20 +1785,57 @@ pub(super) fn adopt_pane(
     );
     let (terminal, via_display) = super::pane::restore_engine(&snap.state, config)
         .map_err(|e| format!("pane {}: {e}", p.pane))?;
+    #[cfg(windows)]
+    let mut claim = None;
     let pty = if p.live {
-        let pidfd = fds.pop().ok_or("no pidfd")?;
-        let master = fds.pop().ok_or("no master")?;
-        Some(
-            super::pane::adopt_pty(crabitty_pty::handover::PtyHandover {
-                master,
-                proc: crabitty_pty::handover::ProcRef::Pidfd(pidfd),
-                pid: p.pid,
-            })
-            .map_err(|e| format!("pane {}: {e}", p.pane))?,
-        )
+        let pane = p.pane;
+        let refused = |what: &str| format!("pane {pane}: {what} is not accepted on this system");
+        match how {
+            #[cfg(target_os = "linux")]
+            Handed::Fds => {
+                let pidfd = fds.pop().ok_or("no pidfd")?;
+                let master = fds.pop().ok_or("no master")?;
+                Some(
+                    super::pane::adopt_pty(crabitty_pty::handover::PtyHandover {
+                        master,
+                        proc: crabitty_pty::handover::ProcRef::Pidfd(pidfd),
+                        pid: p.pid,
+                    })
+                    .map_err(|e| format!("pane {pane}: {e}"))?,
+                )
+            }
+            #[cfg(not(target_os = "linux"))]
+            Handed::Fds => return Err(refused("a pane with two descriptors")),
+            #[cfg(unix)]
+            Handed::Started(started) => {
+                let master = fds.pop().ok_or("no master")?;
+                Some(
+                    super::pane::adopt_pty(crabitty_pty::handover::PtyHandover {
+                        master,
+                        proc: crabitty_pty::handover::ProcRef::Started(started),
+                        pid: p.pid,
+                    })
+                    .map_err(|e| format!("pane {pane}: {e}"))?,
+                )
+            }
+            #[cfg(windows)]
+            Handed::Started(_) => return Err(refused("a pane named by its start time")),
+            #[cfg(unix)]
+            Handed::Hosted(_) => return Err(refused("a pane kept by a pane host")),
+            #[cfg(windows)]
+            Handed::Hosted(c) => {
+                claim = Some(crabitty_pty::handover::PtyHandover {
+                    claim: c,
+                    pid: p.pid,
+                });
+                None
+            }
+        }
     } else {
         None
     };
+    #[cfg(windows)]
+    let _ = fds;
     let launch = crabitty_core::PaneLaunch {
         profile: p.launch.profile.take(),
         integrated: p.launch.integrated,
@@ -1507,6 +1850,9 @@ pub(super) fn adopt_pane(
     };
     let a = Adopted {
         pty,
+        #[cfg(windows)]
+        claim,
+        refused: None,
         terminal,
         launch,
         pending: std::mem::take(&mut p.pending_input),

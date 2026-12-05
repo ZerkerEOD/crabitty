@@ -1,4 +1,5 @@
-//! Daemon panes that can be handed to another daemon (spec 4.4, Linux).
+//! Daemon panes that can be handed to another daemon (spec 4.4; Linux,
+//! macOS and Windows).
 //!
 //! A daemon that may be upgraded starts its panes here: the same program,
 //! environment, engine and record ring as `panes::ConfigFactory`, built on
@@ -19,6 +20,14 @@
 //! Input back-pressure is the connection reader's, as for every pane: the
 //! bytes waiting for the program are counted in the pane itself
 //! (`PaneInputHandle::queued`).
+//!
+//! On Windows every pane this factory starts is kept by a pane host
+//! (`crabitty_pty::hosted::spawn_hosted`), so it can outlive this daemon;
+//! where the pane host program is missing the pane is started in this
+//! process as before and cannot be handed over. A pane handed to this
+//! daemon arrives as a claim on its host (`Adopted::claim`), taken only
+//! when the hand-over commits (`Adopted::take_claim`): until then the
+//! host is still the sender's.
 //!
 //! This module keeps what is the daemon's own: which pane is which
 //! ([`Registry`]), the panes taken over ([`Adopted`]) and the factory.
@@ -65,8 +74,16 @@ impl Registry {
 
 /// A pane the new daemon took over, waiting for the actor to ask for it.
 pub struct Adopted {
-    /// The program's PTY (`None`: it had exited).
+    /// The program's PTY (`None`: it had exited, or on Windows its claim
+    /// is not taken yet).
     pub pty: Option<crabitty_pty::Pty>,
+    /// Windows: the claim on the pane's host, taken by
+    /// [`Adopted::take_claim`] when the hand-over commits.
+    #[cfg(windows)]
+    pub claim: Option<crabitty_pty::handover::PtyHandover>,
+    /// The pane could not be taken over after all (why): the factory
+    /// refuses to start it, so it is not started and the sender keeps it.
+    pub refused: Option<String>,
     /// The restored engine.
     pub terminal: Terminal,
     /// How it was started.
@@ -80,6 +97,21 @@ pub struct Adopted {
 }
 
 impl Adopted {
+    /// Windows: takes the pane from its host with the claim that came with
+    /// it (nothing to do without one). Afterwards the pane is this
+    /// process's: its host ends it when this process lets it go unarmed.
+    ///
+    /// # Errors
+    /// The host refused or could not be reached; the pane stays the
+    /// sender's.
+    #[cfg(windows)]
+    pub fn take_claim(&mut self) -> Result<(), String> {
+        if let Some(h) = self.claim.take() {
+            self.pty = Some(adopt_pty(h).map_err(|e| e.to_string())?);
+        }
+        Ok(())
+    }
+
     /// Ends the program (a pane nobody claimed after the take-over: its
     /// session did not come back, so no program is left without a reader).
     pub fn terminate(mut self) {
@@ -165,12 +197,12 @@ impl UpgradeFactory {
             size,
             engine,
         };
-        let pty = crabitty_pty::spawn(&crabitty_pty::SpawnOptions {
+        let spawn = crabitty_pty::SpawnOptions {
             command: options.command,
             size,
             conpty: crabitty_pty::ConptySource::Auto,
-        })
-        .map_err(|e| e.to_string())?;
+        };
+        let pty = spawn_pty(&spawn).map_err(|e| e.to_string())?;
         let terminal = Terminal::new(options.engine);
         let (mut pane, live) = start(
             pty,
@@ -200,6 +232,9 @@ impl UpgradeFactory {
         mut a: Adopted,
         waker: Arc<dyn Waker>,
     ) -> Result<Pane, String> {
+        if let Some(why) = a.refused.take() {
+            return Err(why);
+        }
         let launch = std::mem::take(&mut a.launch);
         let terminal = std::mem::replace(
             &mut a.terminal,
@@ -312,6 +347,23 @@ pub fn restore_engine(
             Ok((t, true))
         }
         Err(e) => Err(format!("restore: {e:?}")),
+    }
+}
+
+/// Starts a pane's program: on Windows kept by a pane host when the host
+/// program is there (so the pane can be handed over), else in this process;
+/// elsewhere as `crabitty_pty::spawn`.
+fn spawn_pty(o: &crabitty_pty::SpawnOptions) -> Result<crabitty_pty::Pty, crabitty_pty::PtyError> {
+    #[cfg(windows)]
+    {
+        match crabitty_pty::hosted::spawn_hosted(o) {
+            Err(crabitty_pty::PtyError::Unsupported(_)) => crabitty_pty::spawn(o),
+            other => other,
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        crabitty_pty::spawn(o)
     }
 }
 

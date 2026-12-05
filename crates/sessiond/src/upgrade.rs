@@ -1,28 +1,39 @@
-//! Linux live upgrade (spec 4.4): descriptor and pidfd hand-over to a new daemon.
+//! Live upgrade (spec 4.4): the running daemon hands its sessions and
+//! running panes to a new daemon, on Linux, macOS and Windows.
 //!
 //! Owner: WP-UPGRADE (spec 26.3).
 //!
 //! `sessiond --upgrade` asks the running daemon, over its upgrade request
-//! endpoint ([`request_path`]), to hand over. The running ("old") daemon
-//! starts its own executable again ([`binary`]: never a path from the
-//! request; checked, then run from the opened descriptor) as `daemon
+//! endpoint ([`request_path`]), to hand over. On Linux and macOS the
+//! running ("old") daemon starts its own executable again ([`binary`]:
+//! never a path from the request; checked, then on Linux run from the
+//! opened descriptor, on macOS run by the checked path) as `daemon
 //! --detach --take-over`, with one end of a fresh socketpair as the new
-//! process's descriptor 3 and nothing else inherited. Over that private
-//! channel ([`wire`]):
+//! process's descriptor 3 (and on macOS its endpoint lock as descriptor 4)
+//! and nothing else inherited. On Windows the requester (the newly
+//! installed version) starts its own version's daemon, which connects to
+//! the old daemon's upgrade pipe; the old daemon runs nothing (`win`).
+//! Over that private channel ([`wire`]):
 //!
 //! 1. the new daemon checks that the channel is its parent's and that its
-//!    parent holds the endpoint's lock, then says hello (pid, versions);
+//!    parent holds the endpoint's lock (on Windows: that the pipe's server
+//!    is of its account and integrity level), then says hello (pid,
+//!    versions);
 //! 2. the old daemon disconnects its clients (they resume, 6.10), quiesces
 //!    every pane (`pane::Live::quiesce`: nothing more is read from any
 //!    PTY), and sends the manifest (daemon epoch, every session's layout
 //!    file, adopted tmux sessions by name) and per pane its full saved
-//!    state, its unwritten input, how it was started, and its PTY master
-//!    and pidfd (`SCM_RIGHTS`);
+//!    state, its unwritten input, how it was started, and its program:
+//!    the PTY master and pidfd (Linux), the PTY master and the program's
+//!    start time (macOS), both as `SCM_RIGHTS`, or a claim on the pane's
+//!    host (Windows);
 //! 3. the new daemon restores every engine (same conformance revision:
 //!    exact; another: display mode, then `Terminal::resume_parsing`) and
 //!    adopts every PTY (`crabitty_pty::handover::adopt`), then says ready;
 //! 4. commit: the old daemon stops listening and passes the endpoint's
-//!    start lock; the new one binds the endpoint and says bound;
+//!    start lock (Windows: keeps its pipe instance, refusing), the new one
+//!    binds the endpoint (Windows: a further pipe instance, then takes
+//!    every pane host's claim) and says bound;
 //! 5. the old daemon releases its panes (never signalled again), stops the
 //!    relay without `bye` (`Services::stop_relay(false)`), stops its actor
 //!    (`ShutdownReason::Upgrade`) and services, says released and exits;
@@ -38,9 +49,9 @@
 //! the state is taken and never reads again after the commit; the new one
 //! reads only after the commit.
 //!
-//! What is carried and what restarts: sessions, layouts, panes (process,
-//! PTY, screen, full history, unwritten input, job token), the daemon
-//! epoch. Restarted: adopted tmux sessions (re-adopted by name; tmux keeps
+//! What is carried and what restarts, the same on every system: sessions,
+//! layouts, panes (process, PTY or pane host, screen, full history,
+//! unwritten input, job token), the daemon epoch. Restarted: adopted tmux sessions (re-adopted by name; tmux keeps
 //! them; their session and pane ids are new), plugins (the new daemon's
 //! host starts them afresh), the relay agent (no `bye`, so no gap if the
 //! new daemon heartbeats within the deadline, 15.4). Not carried: client
@@ -48,51 +59,78 @@
 //! get snapshots), per-client focus, the background-jobs table (the
 //! shells' next reports refill it), output-ring history (new instances).
 //!
-//! Not supported (a clean error): platforms other than Linux, and a daemon
-//! that is the main process of a systemd unit without `ExitType=cgroup`
-//! (systemd would stop the unit, and every session in it, when the old
-//! process exits). The shipped user unit (`packaging/systemd/`) sets it and
-//! says so in its environment ([`unit_exit_type_var`]), so a daemon of
-//! that unit upgrades ([`systemd_unit_allows_upgrade`]).
+//! On Windows a pane's console lives in its pane host, which the new daemon
+//! takes over; the host itself stays the program of the version that
+//! started the pane until the pane ends.
+//!
+//! Not supported (a clean error): systems other than Linux, macOS and
+//! Windows, and a daemon that is the main process of a systemd unit
+//! without `ExitType=cgroup` (systemd would stop the unit, and every
+//! session in it, when the old process exits). The shipped user unit
+//! (`packaging/systemd/`) sets it and says so in its environment
+//! ([`unit_exit_type_var`]), so a daemon of that unit upgrades
+//! ([`systemd_unit_allows_upgrade`]). macOS needs no such check: launchd
+//! ends what is left in a job's process group when its main process exits,
+//! and the new daemon left that group with `setsid`, its first act.
 
 pub mod wire;
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 pub mod adopt;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 pub mod binary;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 pub mod pane;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 pub(crate) mod run;
+#[cfg(windows)]
+mod win;
 
-#[cfg(all(test, target_os = "linux"))]
+#[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
 mod tests;
 
 use std::path::PathBuf;
 
 use crate::{DaemonError, DaemonOptions};
 
-/// The upgrade request endpoint beside a daemon endpoint: `<socket>` with
-/// the extension `upgrade` (`sessiond.upgrade` beside `sessiond.sock`), in
-/// the same checked private directory.
+/// The upgrade request endpoint beside a daemon endpoint: on Unix
+/// `<socket>` with the extension `upgrade` (`sessiond.upgrade` beside
+/// `sessiond.sock`), in the same checked private directory; on Windows
+/// the pipe `<endpoint>.upgrade`.
 #[must_use]
 pub fn request_path(e: &crabitty_session_transport::Endpoint) -> PathBuf {
-    e.path.with_extension("upgrade")
+    #[cfg(windows)]
+    {
+        crabitty_session_transport::windows_handoff::upgrade_pipe(e)
+    }
+    #[cfg(not(windows))]
+    {
+        e.path.with_extension("upgrade")
+    }
 }
 
 /// The endpoint at which a window of this user hands itself over to the
-/// daemon ([`adopt`], window-handover 4): `<socket>` with the extension
-/// `adopt`, in the same checked private directory.
+/// daemon ([`adopt`], window-handover 4): on Unix `<socket>` with the
+/// extension `adopt`, in the same checked private directory; on Windows
+/// the pipe `<endpoint>.adopt`.
 #[must_use]
 pub fn adopt_path(e: &crabitty_session_transport::Endpoint) -> PathBuf {
-    e.path.with_extension("adopt")
+    #[cfg(windows)]
+    {
+        crabitty_session_transport::windows_handoff::adopt_pipe(e)
+    }
+    #[cfg(not(windows))]
+    {
+        e.path.with_extension("adopt")
+    }
 }
 
-/// Runs the session daemon (Linux: able to hand over, module comment;
-/// elsewhere `actor::run_daemon`).
+/// Runs the session daemon (Linux, macOS and Windows: able to hand over,
+/// module comment; elsewhere `actor::run_daemon`). On Windows a daemon
+/// started with `--take-over` connects to the running daemon's upgrade
+/// pipe from here; on Unix it needs its channel ([`run_take_over`]).
 pub fn run_daemon(o: DaemonOptions) -> Result<(), DaemonError> {
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     {
         if o.take_over {
             return Err(DaemonError::Failed(
@@ -101,31 +139,43 @@ pub fn run_daemon(o: DaemonOptions) -> Result<(), DaemonError> {
         }
         run::run(o, None)
     }
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(windows)]
+    {
+        let take = o.take_over.then_some(run::TakeOver);
+        run::run(o, take)
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
     {
         if o.take_over {
-            return Err(DaemonError::Unsupported("live upgrade (Linux only)"));
+            return Err(DaemonError::Unsupported(
+                "live upgrade (Linux, macOS and Windows only)",
+            ));
         }
         crate::actor::run_daemon(o)
     }
 }
 
-/// Takes over from the running daemon (`daemon --take-over`): `channel`
-/// is descriptor 3, claimed before anything else
-/// (`crabitty_pty::handover::claim_channel`). Linux only.
+/// Takes over from the running daemon (`daemon --take-over`, Unix):
+/// `channel` is descriptor 3, claimed before anything else
+/// ([`claim_channel`]); `lock` is descriptor 4 where the old daemon passed
+/// its endpoint lock as a proof that it holds the endpoint (macOS;
+/// [`claim_lock_proof`]).
 #[cfg(unix)]
 pub fn run_take_over(
     o: DaemonOptions,
     channel: std::os::unix::net::UnixStream,
+    lock: Option<std::fs::File>,
 ) -> Result<(), DaemonError> {
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     {
-        run::run(o, Some(channel))
+        run::run(o, Some(run::TakeOver { channel, lock }))
     }
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     {
-        drop((o, channel));
-        Err(DaemonError::Unsupported("live upgrade (Linux only)"))
+        drop((o, channel, lock));
+        Err(DaemonError::Unsupported(
+            "live upgrade (Linux, macOS and Windows only)",
+        ))
     }
 }
 
@@ -137,18 +187,32 @@ pub fn claim_channel() -> std::io::Result<std::os::unix::net::UnixStream> {
     crabitty_pty::handover::claim_channel()
 }
 
+/// Claims descriptor 4 as the old daemon's endpoint lock, passed on macOS
+/// as a proof that the channel's other end holds the endpoint
+/// (`crabitty_pty::handover::claim_lock_proof`): call it right after
+/// [`claim_channel`]. `Ok(None)` when it was not passed (Linux).
+#[cfg(unix)]
+pub fn claim_lock_proof() -> std::io::Result<Option<std::fs::File>> {
+    crabitty_pty::handover::claim_lock_proof()
+}
+
 /// `sessiond --upgrade`: asks the daemon of `endpoint` to hand over and
 /// waits for the outcome (`Ok`: the new daemon serves; `Err`: why not, the
 /// old daemon still serves).
 pub fn request_upgrade(e: &crabitty_session_transport::Endpoint) -> Result<String, String> {
-    #[cfg(target_os = "linux")]
+    let wait = std::time::Duration::from_secs(300);
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     {
-        run::request(&request_path(e), std::time::Duration::from_secs(300))
+        run::request(&request_path(e), wait)
     }
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(windows)]
     {
-        let _ = e;
-        Err("live upgrade is supported on Linux only".into())
+        win::request(e, wait)
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
+    {
+        let _ = (e, wait);
+        Err("live upgrade is supported on Linux, macOS and Windows only".into())
     }
 }
 
