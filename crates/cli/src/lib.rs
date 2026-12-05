@@ -184,7 +184,11 @@ pub fn session_binary_near(launcher: &Path) -> Option<PathBuf> {
         std::env::consts::EXE_SUFFIX
     );
     let dir = launcher.parent()?;
-    crabitty_config::dirs::helper_candidates(dir, std::env::consts::OS, env!("CARGO_PKG_VERSION"))
+    crabitty_config::dirs::helper_candidates(
+        dir,
+        std::env::consts::OS,
+        crabitty_config::dirs::VERSION,
+    )
         .into_iter()
         .map(|d| d.join(&name))
         .find(|p| p.is_file())

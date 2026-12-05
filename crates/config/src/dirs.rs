@@ -204,9 +204,12 @@ pub fn bundled_candidates(bin: &Path, windows: bool) -> Vec<PathBuf> {
     candidates
 }
 
-/// This build's version: the name of the installer's folder of helper
-/// programs and bundled plugins on Windows.
-const VERSION: &str = env!("CARGO_PKG_VERSION");
+/// This build's id: the name of the installer's folder of helper programs
+/// and bundled plugins on Windows. The id and not the version number,
+/// because two builds of one version must not share the folder: a running
+/// daemon keeps its files in use, and an update must never write over
+/// them.
+pub const VERSION: &str = crabitty_brand::BUILD_ID;
 
 /// [`bundled_candidates`] for the system `os` (a `std::env::consts::OS`
 /// value) and the build `version`: the same places in the same order,
