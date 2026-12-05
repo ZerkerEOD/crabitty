@@ -791,4 +791,4 @@ accounts = []
 #   restore_parked_split, restore_parked_here, restore_parked_tab,
 #   dismiss_parked, job_foreground, job_background, session_promote,
 #   rename_window, session_kill, session_end_idle, session_follow,
-#   session_end_all, detach_pane, detach_tab.
+#   session_end_all, detach_pane, detach_tab, send_right_click.
