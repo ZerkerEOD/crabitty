@@ -582,16 +582,35 @@ pub(crate) fn register(pid: u32, process: &OwnedHandle) {
 /// Remembers a pane whose program a pane host started (or that was
 /// claimed from its host): `process` and `job` are handles the host
 /// duplicated into this process, so a close with a grace and the process
-/// facts work as for a program started here.
-#[allow(dead_code)] // r6: P-win calls this from the hosted pane
-pub(crate) fn register_hosted(pid: u32, process: OwnedHandle, job: OwnedHandle) {
+/// facts work as for a program started here. The program's parent is the
+/// host, not this process; nothing here depends on that, everything is
+/// keyed on the program's own process id. `job` is `None` when the host
+/// could not put the program in a job.
+pub(crate) fn register_hosted(pid: u32, process: OwnedHandle, job: Option<OwnedHandle>) {
     let mut jobs = lock(&JOBS);
-    jobs.retain(|e| e.pid != pid);
-    jobs.push(Entry {
-        pid,
-        process,
-        job: Some(job),
+    jobs.retain(|e| match &e.job {
+        Some(j) => active(j).is_none_or(|n| n > 0),
+        None => alive(&e.process),
     });
+    jobs.retain(|e| e.pid != pid);
+    jobs.push(Entry { pid, process, job });
+}
+
+/// Forgets the pane whose first program is `pid`: it was handed to
+/// another process, so a close with a grace here must never end what is
+/// now that process's.
+pub(crate) fn forget(pid: u32) {
+    lock(&JOBS).retain(|e| e.pid != pid);
+}
+
+/// A new handle of the job of the pane whose first program is `pid`, if
+/// this process started it in one (the pane host hands it on).
+pub(crate) fn job_of(pid: u32) -> Option<OwnedHandle> {
+    let jobs = lock(&JOBS);
+    jobs.iter()
+        .find(|e| e.pid == pid)
+        .and_then(|e| e.job.as_ref())
+        .and_then(|j| j.try_clone().ok())
 }
 
 fn unsupported() -> io::Error {

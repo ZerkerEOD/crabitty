@@ -34,13 +34,22 @@ libc = "0.2.191"
 # (`PROCESS_BASIC_INFORMATION`), `Win32_System_Diagnostics_Debug`
 # (`ReadProcessMemory`), `Win32_System_JobObjects` and
 # `Win32_System_WindowsProgramming` (`GetComputerNameW`): the facts of a
-# pane's processes and its job (`src/sys/winproc.rs`). Features of the same
-# windows-sys release; no other crate.
+# pane's processes and its job (`src/sys/winproc.rs`).
+# `Win32_Security_Authorization` (the account's security identifier and the
+# pipes' security descriptors), `Win32_Security_Cryptography`
+# (`BCryptGenRandom`: pipe names and claim secrets) and
+# `Win32_System_SystemServices` (the job access rights): the pane host's
+# pipes (`src/sys/winpipe.rs`). Features of the same windows-sys release;
+# no other crate. The brand crate names the pane host program and its
+# pipes.
 [target.'cfg(windows)'.dependencies]
+crabitty-brand = { version = "0.0.0", path = "../brand" }
 windows-sys = { workspace = true, features = [
   "Wdk_System_Threading",
   "Win32_Foundation",
   "Win32_Security",
+  "Win32_Security_Authorization",
+  "Win32_Security_Cryptography",
   "Win32_Storage_FileSystem",
   "Win32_System_Console",
   "Win32_System_Diagnostics_Debug",
@@ -50,6 +59,7 @@ windows-sys = { workspace = true, features = [
   "Win32_System_Kernel",
   "Win32_System_LibraryLoader",
   "Win32_System_Pipes",
+  "Win32_System_SystemServices",
   "Win32_System_Threading",
   "Win32_System_WindowsProgramming",
 ] }
