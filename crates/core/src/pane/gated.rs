@@ -1369,13 +1369,16 @@ mod tests {
     fn quiesce_and_resume_under_a_flood_lose_and_repeat_no_byte() {
         const LINES: usize = 4000;
         let home = Home::new();
+        // Echo off before the go, so the recording holds the program's
+        // output only (the echo of typed keys is left out of recordings).
         let pane = home.spawn(&format!(
-            "read go; i=0; while [ $i -lt {LINES} ]; do \
+            "stty -echo; printf set; read go; i=0; while [ $i -lt {LINES} ]; do \
              printf '%06d:%0400d\\n' $i 0; i=$((i+1)); done"
         ));
         let tape = Tape::on(&pane);
+        until("echo to be off", || lock(&tape.bytes).ends_with(b"set"));
         pane.write(b"go\n".to_vec());
-        let mut expect = b"go\r\n".to_vec();
+        let mut expect = b"set".to_vec();
         for i in 0..LINES {
             expect.extend_from_slice(format!("{i:06}:{:0400}\r\n", 0).as_bytes());
         }
@@ -1521,14 +1524,18 @@ mod tests {
         let home = Home::new();
         // Raw, so the terminal passes every byte through; the program
         // reads nothing for a while, so the writer stops in mid-buffer.
-        let pane = home.spawn("read go; stty raw -echo; printf ready; sleep 1; cat");
+        // Echo is off before the go: the recording holds the program's
+        // output only (the echo of typed keys is left out of recordings).
+        let pane = home
+            .spawn("stty -echo; printf set; read go; stty raw -echo; printf ready; sleep 1; cat");
         let tape = Tape::on(&pane);
+        until("echo to be off", || lock(&tape.bytes).ends_with(b"set"));
         pane.write(b"go\n".to_vec());
         until("the program to be ready", || {
             lock(&tape.bytes).ends_with(b"ready")
         });
         let mut expect = lock(&tape.bytes).clone();
-        assert_eq!(expect, b"go\r\nready");
+        assert_eq!(expect, b"setready");
 
         let pattern: Vec<u8> = (0..512 * 1024usize)
             .map(|i| b'!' + ((i * 31 + i / 97) % 90) as u8)
