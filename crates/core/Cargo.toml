@@ -49,6 +49,10 @@ crabitty-image = { version = "0.0.0", path = "../image" }
 # trust, plugin grants): civil time without dependencies, the same code the
 # notify crate uses, which the core never links.
 crabitty-civil-time = { version = "0.0.0", path = "../civil-time" }
+# The status bar's model (`status_bar`) shows a machine's figures as this
+# crate reads them (`Sample`) and says which to read (`What`). A workspace
+# crate with no dependency outside the lock file.
+crabitty-hoststat = { version = "0.0.0", path = "../hoststat" }
 postcard.workspace = true
 # Regular-expression search over untrusted terminal text (daily-driver spec
 # section 5.1): linear-time matching, compile size bounded by
