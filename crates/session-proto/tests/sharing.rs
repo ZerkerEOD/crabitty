@@ -88,7 +88,7 @@ fn status2(socket: ShareSocket, accounts: usize, attached: usize, sid: usize) ->
 fn sid_of(len: usize) -> String {
     let mut s = "S-1-5".to_owned();
     while s.len() < len {
-        s.push(if s.len() % 11 == 0 { '-' } else { '1' });
+        s.push(if s.len().is_multiple_of(11) { '-' } else { '1' });
     }
     // Never a dash at the end (a dash is allowed there by the wire, but a
     // sample should look like an identifier).
