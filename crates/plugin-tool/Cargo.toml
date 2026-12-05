@@ -91,8 +91,8 @@ sha2 = "0.11.1"
 [target.'cfg(target_os = "linux")'.dev-dependencies]
 crabitty-keychain = { version = "0.0.0", path = "../keychain", features = ["fake-service"] }
 
-# The Windows resource script (icon, version information) for a build
-# script to come; nothing uses it yet.
+# build.rs embeds the Windows resources (manifest, icon, version
+# information) through crabitty-winres; nothing happens for other targets.
 [build-dependencies]
 crabitty-winres = { version = "0.0.0", path = "../winres" }
 

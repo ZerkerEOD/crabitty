@@ -1,0 +1,335 @@
+name: windows-package
+# The Windows package: the release programs built, laid out in one folder
+# (scripts/windows/stage.ps1), signed or not (scripts/windows/sign.ps1),
+# made into a per-user installer (.msi, WiX 5) and a zip with a per-user
+# install script, then installed, updated and removed on real Windows.
+# Every check prints OBSERVED lines; a test that passes here has run on
+# that runner's Windows, under the accounts it names, and says nothing
+# about other versions of Windows or about a person's own setup.
+#
+# Signing happens only in a run started by hand with "sign" chosen, never
+# for a pull request (this workflow has no pull request trigger), and only
+# when a signing secret exists: SignPath (the secret SIGNPATH_API_TOKEN and
+# the variables SIGNPATH_ORGANIZATION_ID, SIGNPATH_PROJECT_SLUG,
+# SIGNPATH_POLICY_SLUG, SIGNPATH_ARTIFACT_CONFIGURATION_SLUG), else a
+# certificate file (the secrets WINDOWS_SIGNING_PFX, base64, and
+# WINDOWS_SIGNING_PFX_PASSWORD). A secret reaches only the steps that sign
+# and is never printed. Without one, the signing step says
+# "unsigned: no signing secret" and the run goes on. CODE_SIGNING.md says
+# who approves a signing.
+#
+# Downloads of a run: windows-package (the .msi and the .zip) and
+# windows-package-report (what the signing step did).
+on:
+  workflow_dispatch:
+    inputs:
+      sign:
+        description: "Sign the packages (needs a signing secret; SignPath asks an approver first)"
+        type: boolean
+        default: false
+  push:
+    branches: ["windows/**"]
+permissions:
+  contents: read
+concurrency:
+  group: windows-package-${{ github.ref }}
+  cancel-in-progress: true
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+  WIX_VERSION: "5.0.2"
+jobs:
+  build:
+    runs-on: windows-2022
+    timeout-minutes: 240
+    defaults:
+      run:
+        shell: pwsh
+    env:
+      SIGN_REQUESTED: ${{ (github.event_name == 'workflow_dispatch' && inputs.sign) && 'true' || 'false' }}
+      # Only whether they exist; the values stay in the secrets context.
+      HAS_SIGNPATH: ${{ (secrets.SIGNPATH_API_TOKEN != '' && vars.SIGNPATH_ORGANIZATION_ID != '') && 'true' || 'false' }}
+      HAS_CERTIFICATE: ${{ (secrets.WINDOWS_SIGNING_PFX != '' && secrets.WINDOWS_SIGNING_PFX_PASSWORD != '') && 'true' || 'false' }}
+    outputs:
+      build_id: ${{ steps.ids.outputs.build_id }}
+      previous_id: ${{ steps.ids.outputs.previous_id }}
+    steps:
+      # Pinned by commit; the comment names the release. The whole history,
+      # for the commit count that numbers the installer.
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: pinned toolchain
+        run: |
+          rustup toolchain install
+          rustc -vV
+          cargo -V
+      - id: cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            target
+          key: windows-package-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}-${{ github.sha }}
+          restore-keys: |
+            windows-package-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}-
+      # The build id is the commit (as a build from the repository has it);
+      # the installer's number is 0.0.N with N the commit count, so that a
+      # later build replaces an earlier one. A second build of the same
+      # source with another id and the number before it is the "previous"
+      # package the update test starts from; it is never signed or
+      # published.
+      - id: ids
+        name: build ids
+        run: |
+          $sha = (git rev-parse --short=12 HEAD).Trim()
+          $count = [int](git rev-list --count HEAD)
+          if ($count -lt 2) { throw "the history is too short for two installer numbers" }
+          "build_id=$sha" >> $env:GITHUB_OUTPUT
+          "previous_id=$sha-previous" >> $env:GITHUB_OUTPUT
+          "msi_version=0.0.$count" >> $env:GITHUB_OUTPUT
+          "previous_msi_version=0.0.$($count - 1)" >> $env:GITHUB_OUTPUT
+          Write-Host "OBSERVED: build $sha, installer 0.0.$count; signing requested $env:SIGN_REQUESTED, SignPath configured $env:HAS_SIGNPATH, certificate configured $env:HAS_CERTIFICATE"
+      - name: WiX
+        timeout-minutes: 10
+        run: |
+          dotnet tool install --global wix --version $env:WIX_VERSION
+          if ($LASTEXITCODE -ne 0) { throw "installing WiX $env:WIX_VERSION failed" }
+          "$env:USERPROFILE\.dotnet\tools" >> $env:GITHUB_PATH
+          & "$env:USERPROFILE\.dotnet\tools\wix.exe" --version
+      - name: build, stage and package the previous build (update test only)
+        timeout-minutes: 90
+        run: |
+          ./scripts/windows/build.ps1 -BuildId ${{ steps.ids.outputs.previous_id }}
+          ./scripts/windows/stage.ps1 -BinDir target/release -BuildId ${{ steps.ids.outputs.previous_id }} -Out out/previous/stage
+          ./scripts/windows/build-msi.ps1 -Stage out/previous/stage -BuildId ${{ steps.ids.outputs.previous_id }} -MsiVersion ${{ steps.ids.outputs.previous_msi_version }} -Out out/previous/pkg/previous.msi
+      - name: build and stage
+        timeout-minutes: 90
+        run: |
+          ./scripts/windows/build.ps1 -BuildId ${{ steps.ids.outputs.build_id }}
+          ./scripts/windows/stage.ps1 -BinDir target/release -BuildId ${{ steps.ids.outputs.build_id }} -Out out/stage
+          New-Item -ItemType Directory -Force out/report | Out-Null
+      # The programs, before they go into the installer and the zip.
+      - name: sign the programs
+        env:
+          SIGNING_NOT_REQUESTED: ${{ env.SIGN_REQUESTED != 'true' && 'signing runs only in a run started by hand that asks for it' || '' }}
+          SIGNPATH_SIGNING: ${{ (env.SIGN_REQUESTED == 'true' && env.HAS_SIGNPATH == 'true') && 'true' || 'false' }}
+          WINDOWS_SIGNING_PFX: ${{ (env.SIGN_REQUESTED == 'true' && env.HAS_SIGNPATH != 'true') && secrets.WINDOWS_SIGNING_PFX || '' }}
+          WINDOWS_SIGNING_PFX_PASSWORD: ${{ (env.SIGN_REQUESTED == 'true' && env.HAS_SIGNPATH != 'true') && secrets.WINDOWS_SIGNING_PFX_PASSWORD || '' }}
+        run: ./scripts/windows/sign.ps1 -Folder out/stage -Report out/report/signing.txt
+      - name: build the installer
+        run: ./scripts/windows/build-msi.ps1 -Stage out/stage -BuildId ${{ steps.ids.outputs.build_id }} -MsiVersion ${{ steps.ids.outputs.msi_version }} -Out out/pkg/crabitty-${{ steps.ids.outputs.build_id }}-windows-x64.msi
+      # Windows Installer's own checks (ICE). Observations only: a finding is
+      # printed, not a failure of the run.
+      - name: installer checks (observations in the log)
+        continue-on-error: true
+        run: |
+          $msi = Get-ChildItem out/pkg/*.msi | Select-Object -First 1
+          wix msi validate $msi.FullName 2>&1 | ForEach-Object { Write-Host "OBSERVED: validate: $_" }
+          Write-Host "OBSERVED: validate exit $LASTEXITCODE"
+      # The zip signs its install scripts itself (and skips the programs
+      # signed above).
+      - name: build the zip
+        env:
+          SIGNING_NOT_REQUESTED: ${{ env.SIGN_REQUESTED != 'true' && 'signing runs only in a run started by hand that asks for it' || '' }}
+          SIGNPATH_SIGNING: ${{ (env.SIGN_REQUESTED == 'true' && env.HAS_SIGNPATH == 'true') && 'true' || 'false' }}
+          WINDOWS_SIGNING_PFX: ${{ (env.SIGN_REQUESTED == 'true' && env.HAS_SIGNPATH != 'true') && secrets.WINDOWS_SIGNING_PFX || '' }}
+          WINDOWS_SIGNING_PFX_PASSWORD: ${{ (env.SIGN_REQUESTED == 'true' && env.HAS_SIGNPATH != 'true') && secrets.WINDOWS_SIGNING_PFX_PASSWORD || '' }}
+        run: ./scripts/windows/build-zip.ps1 -Stage out/stage -Out out/pkg/crabitty-${{ steps.ids.outputs.build_id }}-windows-x64.zip -Report out/report/signing.txt
+      - name: sign the installer
+        env:
+          SIGNING_NOT_REQUESTED: ${{ env.SIGN_REQUESTED != 'true' && 'signing runs only in a run started by hand that asks for it' || '' }}
+          SIGNPATH_SIGNING: ${{ (env.SIGN_REQUESTED == 'true' && env.HAS_SIGNPATH == 'true') && 'true' || 'false' }}
+          WINDOWS_SIGNING_PFX: ${{ (env.SIGN_REQUESTED == 'true' && env.HAS_SIGNPATH != 'true') && secrets.WINDOWS_SIGNING_PFX || '' }}
+          WINDOWS_SIGNING_PFX_PASSWORD: ${{ (env.SIGN_REQUESTED == 'true' && env.HAS_SIGNPATH != 'true') && secrets.WINDOWS_SIGNING_PFX_PASSWORD || '' }}
+        run: ./scripts/windows/sign.ps1 -Folder out/pkg -Report out/report/signing.txt
+      # SignPath: one signing request for the installer and the zip; an
+      # approver accepts it in SignPath before it is signed. SignPath signs
+      # the programs and scripts inside both and the installer itself.
+      - id: unsigned
+        name: the unsigned packages for SignPath
+        if: ${{ env.SIGN_REQUESTED == 'true' && env.HAS_SIGNPATH == 'true' && github.event_name != 'pull_request' }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: windows-package-unsigned
+          path: |
+            out/pkg/*.msi
+            out/pkg/*.zip
+          retention-days: 1
+          if-no-files-found: error
+      - name: SignPath signing request (waits for its approval)
+        if: ${{ env.SIGN_REQUESTED == 'true' && env.HAS_SIGNPATH == 'true' && github.event_name != 'pull_request' }}
+        timeout-minutes: 75
+        uses: signpath/github-action-submit-signing-request@a2c5b60d9c75f073142b653c354b632eedce097b # v3.2
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG }}
+          signing-policy-slug: ${{ vars.SIGNPATH_POLICY_SLUG }}
+          artifact-configuration-slug: ${{ vars.SIGNPATH_ARTIFACT_CONFIGURATION_SLUG }}
+          github-artifact-id: ${{ steps.unsigned.outputs.artifact-id }}
+          wait-for-completion: true
+          wait-for-completion-timeout-in-seconds: 3600
+          output-artifact-directory: out/signed
+      - name: take the signed packages
+        if: ${{ env.SIGN_REQUESTED == 'true' && env.HAS_SIGNPATH == 'true' && github.event_name != 'pull_request' }}
+        run: |
+          $signed = @(Get-ChildItem -Recurse -File out/signed -Include *.msi, *.zip)
+          if ($signed.Count -ne 2) { throw "SignPath gave back $($signed.Count) files, not the installer and the zip" }
+          foreach ($f in $signed) { Copy-Item -LiteralPath $f.FullName -Destination out/pkg -Force }
+          "signing: SignPath signed $(($signed | ForEach-Object { $_.Name }) -join ', ')" | Add-Content out/report/signing.txt
+      # When signed: the installer, the programs inside it (an administrative
+      # image of it) and the zip's contents must all carry valid signatures.
+      - name: verify the signatures
+        if: ${{ env.SIGN_REQUESTED == 'true' && (env.HAS_SIGNPATH == 'true' || env.HAS_CERTIFICATE == 'true') }}
+        run: |
+          $msi = (Get-ChildItem out/pkg/*.msi | Select-Object -First 1).FullName
+          $zip = (Get-ChildItem out/pkg/*.zip | Select-Object -First 1).FullName
+          ./scripts/windows/sign.ps1 -Folder out/pkg -Verify -Report out/report/signing.txt
+          $image = Join-Path $PWD 'out/verify/msi'
+          $p = Start-Process msiexec.exe -ArgumentList '/a', "`"$msi`"", '/qn', "TARGETDIR=`"$image`"" -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw "the administrative image of the installer failed ($($p.ExitCode))" }
+          ./scripts/windows/sign.ps1 -Folder $image -Verify -Report out/report/signing.txt
+          Expand-Archive -LiteralPath $zip -DestinationPath out/verify/zip
+          ./scripts/windows/sign.ps1 -Folder out/verify/zip -Verify -Report out/report/signing.txt
+      - name: the packages
+        if: ${{ !cancelled() }}
+        run: |
+          Get-ChildItem out/pkg, out/previous/pkg -File -ErrorAction SilentlyContinue | Format-Table Name, Length
+          Get-FileHash out/pkg/*.msi, out/pkg/*.zip -Algorithm SHA256 -ErrorAction SilentlyContinue | ForEach-Object { Write-Host "OBSERVED: sha256 $($_.Hash) $(Split-Path -Leaf $_.Path)" }
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: windows-package
+          path: |
+            out/pkg/*.msi
+            out/pkg/*.zip
+          retention-days: 7
+          if-no-files-found: error
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: windows-package-previous
+          path: out/previous/pkg/*.msi
+          retention-days: 1
+          if-no-files-found: error
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: ${{ !cancelled() }}
+        with:
+          name: windows-package-report
+          path: out/report
+          retention-days: 7
+          if-no-files-found: warn
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: ${{ !cancelled() && steps.cache.outputs.cache-hit != 'true' }}
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            target
+          key: windows-package-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}-${{ github.sha }}
+
+  # Server Windows (the runner is the elevated built-in administrator, and
+  # Windows Server refuses a per-user installer to an ordinary account by
+  # policy): the installer as the runner, the zip's script as an ordinary
+  # account, the resources and the signing step.
+  test-server:
+    needs: build
+    runs-on: windows-2022
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: windows-package*
+          path: pkg
+      - name: the downloaded packages
+        run: |
+          Get-ChildItem -Recurse pkg | Format-Table FullName, Length
+          Get-ComputerInfo -Property OsName, OsVersion, OsBuildNumber | Format-List
+          $zip = (Get-ChildItem pkg/windows-package/*.zip).FullName
+          $unzipped = Join-Path $env:RUNNER_TEMP 'unzipped'
+          Expand-Archive -LiteralPath $zip -DestinationPath $unzipped
+          $top = (Get-ChildItem -Directory $unzipped | Select-Object -First 1).FullName
+          "UNZIPPED=$top" >> $env:GITHUB_ENV
+      - name: what the signing step did (observations in the log)
+        if: ${{ !cancelled() }}
+        run: |
+          $report = 'pkg/windows-package-report/signing.txt'
+          if (-not (Test-Path $report)) { Write-Host '::error::no signing report'; exit 1 }
+          Get-Content $report | ForEach-Object { Write-Host "OBSERVED: signing report: $_" }
+          $text = Get-Content -Raw $report
+          if ($text -notmatch 'unsigned: ' -and $text -notmatch 'verify: \d+ files validly signed') {
+            Write-Host '::error::the signing report neither says why nothing was signed nor shows verified signatures'
+            exit 1
+          }
+      - name: version information and icon of every program (observations in the log)
+        if: ${{ !cancelled() }}
+        timeout-minutes: 10
+        run: ./scripts/windows/package-check.ps1 -Part resources -Folder $env:UNZIPPED
+      - name: the signing step with a certificate made for this run (observations in the log)
+        if: ${{ !cancelled() }}
+        timeout-minutes: 15
+        run: ./scripts/windows/package-check.ps1 -Part throwaway-sign -Folder $env:UNZIPPED
+      - name: install, update with a live session and remove the installer as the runner (observations in the log)
+        if: ${{ !cancelled() }}
+        timeout-minutes: 30
+        run: |
+          $msi = (Get-ChildItem pkg/windows-package/*.msi).FullName
+          $previous = (Get-ChildItem pkg/windows-package-previous/*.msi).FullName
+          ./scripts/windows/package-check.ps1 -Part msi-cycle -Msi $msi -PreviousMsi $previous
+      - name: the zip's install script as an ordinary account (observations in the log)
+        if: ${{ !cancelled() }}
+        timeout-minutes: 30
+        run: |
+          $share = 'C:\pkgcheck'
+          New-Item -ItemType Directory -Force $share | Out-Null
+          Copy-Item scripts/windows/package-check.ps1 $share
+          Copy-Item (Get-ChildItem pkg/windows-package/*.zip).FullName (Join-Path $share 'package.zip')
+          ./scripts/windows/as-ordinary-account.ps1 -Share $share -Script (Join-Path $share 'package-check.ps1') -Arguments '-Part', 'zip-cycle', '-Zip', (Join-Path $share 'package.zip')
+
+  # Desktop Windows (Windows 11 on Arm; the x64 programs run there under
+  # emulation): whether an ordinary account may install, update and remove
+  # the per-user installer without administrator rights. If this runner
+  # cannot be used by the repository, this job does not run and the
+  # question stays open.
+  test-desktop:
+    needs: build
+    runs-on: windows-11-arm
+    timeout-minutes: 60
+    continue-on-error: true
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: windows-package*
+          path: pkg
+      - name: this runner (observations in the log)
+        run: |
+          $os = Get-CimInstance Win32_OperatingSystem
+          Write-Host "OBSERVED: $($os.Caption) $($os.Version), product type $($os.ProductType) (1 is a desktop), architecture $env:PROCESSOR_ARCHITECTURE"
+          $policy = Get-ItemProperty 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\Installer' -ErrorAction SilentlyContinue
+          Write-Host "OBSERVED: installer policy: $(if ($policy) { ($policy | Out-String).Trim() } else { 'none set' })"
+      - name: install, update with a live session and remove the installer as an ordinary account (observations in the log)
+        timeout-minutes: 45
+        run: |
+          $share = 'C:\pkgcheck'
+          New-Item -ItemType Directory -Force $share | Out-Null
+          Copy-Item scripts/windows/package-check.ps1 $share
+          Copy-Item (Get-ChildItem pkg/windows-package/*.msi).FullName (Join-Path $share 'current.msi')
+          Copy-Item (Get-ChildItem pkg/windows-package-previous/*.msi).FullName (Join-Path $share 'previous.msi')
+          ./scripts/windows/as-ordinary-account.ps1 -Share $share -Script (Join-Path $share 'package-check.ps1') -Arguments '-Part', 'msi-cycle', '-Msi', (Join-Path $share 'current.msi'), '-PreviousMsi', (Join-Path $share 'previous.msi')
+          $code = $LASTEXITCODE
+          if ($code -eq 0) { Write-Host 'OBSERVED: an ordinary account installed, updated and removed the per-user installer on this desktop Windows' }
+          else { Write-Host 'OBSERVED: the per-user installer did not go through every step as an ordinary account here (see the lines above)' }
+          exit $code

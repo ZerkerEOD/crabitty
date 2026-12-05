@@ -62,5 +62,10 @@ crabitty-sessiond = { version = "0.0.0", path = "../../crates/sessiond" }
 crabitty-session-proto = { version = "0.0.0", path = "../../crates/session-proto" }
 crabitty-session-transport = { version = "0.0.0", path = "../../crates/session-transport" }
 
+# build.rs embeds the Windows resources (manifest, icon, version
+# information) through crabitty-winres; nothing happens for other targets.
+[build-dependencies]
+crabitty-winres = { version = "0.0.0", path = "../../crates/winres" }
+
 [lints]
 workspace = true
