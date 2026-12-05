@@ -25,9 +25,9 @@
 //!   ([`Prefetch`]); the take uses a worker's rows while the same file is
 //!   still at the name, and removes the file as before.
 //!
-//! The files exist on Linux and macOS only, and only in a build with the
-//! feature `kept-text` (the GTK and macOS shells turn it on): elsewhere
-//! [`AVAILABLE`] is `false` and every call returns at once.
+//! The files exist on Linux, macOS and Windows only, and only in a build
+//! with the feature `kept-text` (the GTK, macOS and Windows shells turn it
+//! on): elsewhere [`AVAILABLE`] is `false` and every call returns at once.
 
 use std::collections::{BTreeMap, VecDeque};
 use std::fmt;
@@ -41,7 +41,7 @@ use crabitty_vt_core::Terminal;
 use crate::layout::WindowId;
 use crate::window_registry::{Document, InstanceId, WindowKind, WindowRecord};
 
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 mod files;
 mod prefetch;
 
@@ -63,8 +63,9 @@ pub const QUIT_WAIT: Duration = Duration::from_secs(3);
 /// is kept this long (the record is written a moment after the file).
 pub const YOUNG: Duration = Duration::from_secs(120);
 
-/// Whether this build keeps text at all: Linux or macOS, with the codec.
-pub const AVAILABLE: bool = cfg!(any(target_os = "linux", target_os = "macos"))
+/// Whether this build keeps text at all: Linux, macOS or Windows, with the
+/// codec.
+pub const AVAILABLE: bool = cfg!(any(target_os = "linux", target_os = "macos", windows))
     && cfg!(any(feature = "kept-text", all(test, target_os = "linux")));
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -465,7 +466,7 @@ impl KeptText {
         if !self.is_on() {
             return Vec::new();
         }
-        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        #[cfg(any(target_os = "linux", target_os = "macos", windows))]
         {
             let now = crate::window_registry::now_ms();
             match claim {
@@ -476,7 +477,7 @@ impl KeptText {
                 prefetch::Claim::Nothing => Vec::new(),
             }
         }
-        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+        #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
         {
             let _ = (instance, state_dir, pane, claim);
             Vec::new()
@@ -506,13 +507,13 @@ impl KeptText {
                 _ => return false,
             }
         };
-        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        #[cfg(any(target_os = "linux", target_os = "macos", windows))]
         {
             panes
                 .iter()
                 .any(|p| files::exists(&state_dir, instance, p.pane))
         }
-        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+        #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
         {
             let _ = (instance, state_dir, panes);
             false
@@ -753,7 +754,7 @@ fn save_one(save: &Save) -> bool {
             t.engine_params(),
         )
     };
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
     {
         files::save(
             &save.state_dir,
@@ -765,7 +766,7 @@ fn save_one(save: &Save) -> bool {
         )
         .is_ok()
     }
-    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
     {
         let _ = (&save.state_dir, save.instance, save.pane, state, params);
         false
@@ -773,7 +774,7 @@ fn save_one(save: &Save) -> bool {
 }
 
 fn run_job(state_dir: &Path, job: Job, mine: Option<InstanceId>) {
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
     {
         let _ = match job {
             Job::Sweep => files::sweep(state_dir, mine),
@@ -782,7 +783,7 @@ fn run_job(state_dir: &Path, job: Job, mine: Option<InstanceId>) {
             Job::Remove(id, pane) => files::remove_one(state_dir, id, pane),
         };
     }
-    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
     {
         let _ = (state_dir, job, mine);
     }
