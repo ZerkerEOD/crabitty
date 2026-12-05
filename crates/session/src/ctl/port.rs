@@ -193,16 +193,20 @@ impl Live {
     /// bit, which allows the same question) is offered for `WhereAmI`
     /// (`detach` without `-s` in a shell that has no session variable),
     /// and the bit of programs that drive sessions for their requests, with
-    /// the overview's for the tree `stream` resolves its targets in.
+    /// the overview's for the tree `stream` resolves its targets in, and
+    /// the bit of moves between sessions.
     pub(crate) fn new(events: bool) -> Self {
         // The overview's tree names the panes and tabs a pane or tab
         // target of a command that changes a layout resolves against.
+        // `MOVE_IN` for `join`, `move-tab`, `move-pane` and `detach-pane`
+        // (a daemon without it refuses them before anything is sent).
         let mut f = features::ZSTD
             | features::TMUX_SESSIONS
             | features::HANDOVER
             | features::WHERE_AM_I_OFFERED
             | features::AUTOMATION
-            | features::OVERVIEW;
+            | features::OVERVIEW
+            | features::MOVE_IN;
         if events {
             f |= features::EVENTS | features::COMMANDS;
         }

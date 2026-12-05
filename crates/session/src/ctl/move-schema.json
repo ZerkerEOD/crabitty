@@ -1,0 +1,31 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "join, move-tab and move-pane --json, version 1",
+  "description": "What a move brought into another session of the same daemon: every tab of a session (join), one tab (move-tab) or one pane (move-pane). The programs kept running and the tabs and panes kept their ids. Fields are only added within version 1; consumers ignore fields they do not know. A failure prints the object of error-schema.json instead.",
+  "type": "object",
+  "required": ["v", "moved", "session", "tabs", "panes", "source_ended"],
+  "properties": {
+    "v": { "const": 1 },
+    "moved": { "enum": ["session", "tab", "pane"], "description": "What the command moved: a whole session (join), one tab (move-tab) or one pane (move-pane)." },
+    "session": {
+      "type": "object",
+      "required": ["id", "name"],
+      "description": "The session that holds what moved now.",
+      "properties": {
+        "id": { "type": "integer", "minimum": 0, "description": "Its id (the $ID of a target)." },
+        "name": { "type": "string", "pattern": "^[A-Za-z0-9._-]{1,64}$", "description": "Its name." }
+      }
+    },
+    "tabs": {
+      "type": "array",
+      "description": "The ids of the tabs that moved, in their new order (the @ID of a target); for a pane, the tab it went into.",
+      "items": { "type": "integer", "minimum": 0 }
+    },
+    "panes": {
+      "type": "array",
+      "description": "The ids of the panes that moved (the %ID of a target), shown ones first, then parked ones; unchanged by the move.",
+      "items": { "type": "integer", "minimum": 0 }
+    },
+    "source_ended": { "type": "boolean", "description": "The session they came from was left empty and went away (no program in it ended)." }
+  }
+}

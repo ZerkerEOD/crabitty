@@ -39,6 +39,9 @@ mod ls;
 // Programs that drive sessions: closing panes and tabs, forgetting, new
 // tabs, splits, the answer of a new session.
 mod manage;
+// Moving tabs and panes between sessions of one daemon: `join`,
+// `move-tab`, `move-pane`, `detach-pane`.
+mod move_in;
 // The MCP server of the control API (session-control 10).
 mod mcp;
 mod notify_push;

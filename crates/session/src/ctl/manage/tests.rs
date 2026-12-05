@@ -22,7 +22,9 @@ use super::super::control::ERROR_SCHEMA;
 use super::super::control_tests::valid;
 use super::super::port::{Connector, Port};
 use super::super::run::Console;
-use super::{FORGET_SCHEMA, KILL_SCHEMA, NEW_SCHEMA, NEW_TAB_SCHEMA, SPLIT_SCHEMA};
+use super::{
+    FORGET_SCHEMA, KILL_ALL_SCHEMA, KILL_SCHEMA, NEW_SCHEMA, NEW_TAB_SCHEMA, SPLIT_SCHEMA,
+};
 
 #[derive(Default)]
 struct Script {
@@ -225,6 +227,7 @@ fn run(c: &Fake, words: &[&str], inside: Option<SessionEnv>) -> (u8, String, Str
     let code = match &cmd {
         SessionCommand::Kill { .. }
         | SessionCommand::Forget { .. }
+        | SessionCommand::KillAll { .. }
         | SessionCommand::NewTab(_)
         | SessionCommand::Split(_)
         | SessionCommand::New(_) => super::run(&cmd, c, &mut con),
@@ -644,4 +647,134 @@ fn new_tab_and_split_send_their_change_and_print_the_ids() {
     );
     let (code, _, err) = run(&f, &["split", "-t", "%109"], None);
     assert_eq!(code, exit_code::USAGE, "{err}");
+}
+
+// ------------------------------------------------------------ kill --all
+
+// Broken, this would show `kill --all` ending sessions without the
+// person's word (no terminal and no -y), ending the session this command
+// runs in before the others (its end takes the command's terminal away),
+// hiding what runs and who is attached, or printing something other than
+// its schema's one line.
+#[test]
+fn kill_all_lists_asks_and_ends_every_session_this_one_last() {
+    // No terminal, no -y: the list, then refused (1); nothing ended.
+    let f = two();
+    {
+        let mut s = f.0.lock().unwrap();
+        s.tree[0].tabs[0].panes[0].running = Some(true);
+        s.tree[0].tabs[0].panes[0].program = "vim".into();
+        s.list[0].clients = 2;
+    }
+    let (code, out, err) = run(&f, &["kill", "--all"], None);
+    assert_eq!(code, exit_code::FAILURE);
+    assert!(err.contains("pass -y"), "{err}");
+    assert!(out.starts_with("these sessions will end:\n"), "{out}");
+    assert!(out.contains("runs vim; 2 clients attached"), "{out}");
+    assert!(out.contains("nothing runs but shells; detached"), "{out}");
+    assert!(f.sent().is_empty());
+
+    // -y inside `play` (2): `work` first, `play` last; with --json the
+    // list goes to standard error and the one JSON line to standard
+    // output.
+    let f = two();
+    f.reply(ControlMsg::Done).reply(ControlMsg::Done);
+    let inside = SessionEnv {
+        socket: PathBuf::from("/run/s.sock"),
+        session: 2,
+        epoch: 9,
+    };
+    let (code, out, err) = run(&f, &["kill", "--all", "-y", "--json"], Some(inside));
+    assert_eq!(code, 0, "{err}");
+    assert_eq!(
+        f.sent(),
+        [
+            ControlMsg::KillSession {
+                target: SessionTarget::Id(SessionId(1))
+            },
+            ControlMsg::KillSession {
+                target: SessionTarget::Id(SessionId(2))
+            },
+        ]
+    );
+    assert_eq!(out.lines().count(), 1);
+    assert_eq!(
+        valid(KILL_ALL_SCHEMA, &out),
+        serde_json::json!({
+            "v": 1,
+            "ended": [{"id": 1, "name": "work"}, {"id": 2, "name": "play"}],
+            "already_ended": [],
+        })
+    );
+    assert!(err.contains("(this command runs in it)"), "{err}");
+    // It never starts a daemon to end its sessions.
+    assert!(f.0.lock().unwrap().connects.iter().all(|c| !c.2));
+
+    // One that ended meanwhile is said so (by name order: `play` first).
+    let f = two();
+    f.refuse(ErrorCode::NotFound, "no such session")
+        .reply(ControlMsg::Done);
+    let (code, out, err) = run(&f, &["kill", "--all", "-y"], None);
+    assert_eq!(code, 0, "{err}");
+    assert!(out.contains("play had ended already"), "{out}");
+    assert!(out.contains("ended work"), "{out}");
+
+    // A refusal stops it with its own status.
+    let f = two();
+    f.refuse(
+        ErrorCode::Forbidden,
+        "only the owner or an admin device can do this",
+    );
+    let (code, out, _) = run(&f, &["kill", "--all", "-y", "--json"], None);
+    assert_eq!(code, exit_code::REFUSED);
+    assert_eq!(valid(ERROR_SCHEMA, &out)["error"]["name"], "forbidden");
+    assert_eq!(f.sent().len(), 1);
+
+    // Nothing to end.
+    let f = Fake::new(Vec::new());
+    let (code, out, _) = run(&f, &["kill", "--all"], None);
+    assert_eq!(
+        (code, out.as_str()),
+        (0, "no session is running; nothing was ended\n")
+    );
+    let (code, out, _) = run(&f, &["kill", "--all", "--json"], None);
+    assert_eq!(code, 0);
+    assert_eq!(valid(KILL_ALL_SCHEMA, &out)["ended"], serde_json::json!([]));
+}
+
+// Broken, this would show the question of `kill --all` not saying how many
+// sessions end, or a "no" on the terminal ending them all the same.
+#[test]
+fn kill_all_asks_how_many_end_and_a_no_ends_none() {
+    let args: Vec<OsString> = ["kill", "--all"].iter().map(OsString::from).collect();
+    let Some(Ok(cmd)) = parse_session_command(&args) else {
+        panic!()
+    };
+    for (answer, sent) in [(false, 0), (true, 2)] {
+        let f = two();
+        f.reply(ControlMsg::Done).reply(ControlMsg::Done);
+        let mut out = Vec::new();
+        let mut err = Vec::new();
+        let mut input: &[u8] = &[];
+        let mut asked = Vec::new();
+        let mut ask = |q: &str| {
+            asked.push(q.to_owned());
+            answer
+        };
+        let mut con = Console {
+            out: &mut out,
+            err: &mut err,
+            interactive: true,
+            ask: &mut ask,
+            stdin: &mut input,
+            now_ms: 0,
+            inside: None,
+            cwd: None,
+        };
+        let code = super::run(&cmd, &f, &mut con);
+        drop(con);
+        assert_eq!(code, if answer { 0 } else { exit_code::FAILURE });
+        assert_eq!(asked, ["End all 2 sessions? [y/N] "]);
+        assert_eq!(f.sent().len(), sent);
+    }
 }

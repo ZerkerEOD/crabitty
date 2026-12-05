@@ -492,8 +492,14 @@ fn run_inner(cmd: &SessionCommand, c: &dyn Connector, con: &mut Console<'_>) -> 
         // a new tab; a split (`manage.rs`).
         SessionCommand::Kill { .. }
         | SessionCommand::Forget { .. }
+        | SessionCommand::KillAll { .. }
         | SessionCommand::NewTab(_)
         | SessionCommand::Split(_) => Ok(super::manage::run(cmd, c, con)),
+        // Moves between sessions of one daemon (`move_in.rs`).
+        SessionCommand::Join(_)
+        | SessionCommand::MoveTab(_)
+        | SessionCommand::MovePane(_)
+        | SessionCommand::DetachPane(_) => Ok(super::move_in::run(cmd, c, con)),
         SessionCommand::Stream(a) => Ok(super::stream::run(a, c, con)),
         // Answered from the table, without connecting.
         SessionCommand::Features { json } => Ok(super::features::run(*json, con)),
