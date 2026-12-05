@@ -1,0 +1,788 @@
+//! The echo model, the ledger and its limits, and the prompt-mark rule.
+//! Pure: no terminal, every system. No test touches the process-wide
+//! switch (another test of this crate turns it off): the switch is given
+//! to the ledger's inner calls instead.
+
+use std::time::Duration;
+
+use super::model::{Flavour, LineModel, Out, Piece, Shape};
+use super::*;
+
+/// The flags a Linux terminal starts with (`stty sane`): echo with
+/// `ECHOE`, `ECHOK`, `ECHOKE`, `ECHOCTL`; canonical; `ICRNL`, `IXON`;
+/// `OPOST`, `ONLCR`.
+fn linux() -> EchoModes {
+    EchoModes {
+        echo: true,
+        echoe: true,
+        echok: true,
+        echoke: true,
+        echonl: false,
+        echoctl: true,
+        echoprt: false,
+        icanon: true,
+        isig: true,
+        iexten: true,
+        noflsh: false,
+        icrnl: true,
+        inlcr: false,
+        igncr: false,
+        ixon: true,
+        iutf8: false,
+        opost: true,
+        onlcr: true,
+        verase: Some(0x7f),
+        vkill: Some(0x15),
+        vwerase: Some(0x17),
+        vreprint: Some(0x12),
+        vlnext: Some(0x16),
+        vintr: Some(0x03),
+        vquit: Some(0x1c),
+        vsusp: Some(0x1a),
+        veof: Some(0x04),
+        vstart: Some(0x11),
+        vstop: Some(0x13),
+    }
+}
+
+/// macOS's: the same but `ECHOK` off.
+fn macos() -> EchoModes {
+    EchoModes {
+        echok: false,
+        ..linux()
+    }
+}
+
+/// The pieces `bytes` produce, as text: `T(..)` typed text that must
+/// match, `t(..)` text printed again, `f(..)` formatting.
+fn shapes(bytes: &[u8], m: EchoModes, f: Flavour) -> String {
+    let mut model = LineModel::new(f);
+    let mut out = Out::default();
+    for &c in bytes {
+        model.feed(c, &m, &mut out);
+    }
+    describe(&out.pieces)
+}
+
+fn describe(pieces: &[Piece]) -> String {
+    pieces
+        .iter()
+        .map(|p| {
+            let kind = match (p.text, p.optional) {
+                (true, false) => 'T',
+                (true, true) => 't',
+                (false, _) => 'f',
+            };
+            let body = match &p.shape {
+                Shape::Exact(b) => b
+                    .iter()
+                    .flat_map(|&c| std::ascii::escape_default(c))
+                    .map(char::from)
+                    .collect::<String>(),
+                Shape::Tab => "<tab>".to_owned(),
+                Shape::Backspaces => "<bs>".to_owned(),
+                Shape::Either(c) => format!("<{c:02x}>"),
+            };
+            format!("{kind}({body})")
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// Typed with echo on in both readings.
+fn typed(l: &mut EchoLedger, bytes: &[u8], m: EchoModes, anchor: u64, now: Instant) {
+    l.written_with(true, bytes, Some(m), Some(m), anchor, now);
+}
+
+/// What of `chunk` (at `pos`) is kept, checking the holes are in order,
+/// inside the chunk and do not overlap.
+fn kept_at(
+    l: &mut EchoLedger,
+    chunk: &[u8],
+    pos: u64,
+    phase: Phase,
+    marks: &[PromptMark],
+    now: Instant,
+) -> Vec<u8> {
+    let mut holes = Vec::new();
+    l.holes_with(true, chunk, pos, phase, marks, now, &mut holes);
+    let mut kept = Vec::new();
+    let mut at = 0;
+    for h in &holes {
+        assert!(
+            h.start >= at && h.end > h.start && h.end <= chunk.len(),
+            "{holes:?}"
+        );
+        kept.extend_from_slice(&chunk[at..h.start]);
+        at = h.end;
+    }
+    kept.extend_from_slice(&chunk[at..]);
+    kept
+}
+
+fn kept(l: &mut EchoLedger, chunk: &[u8], pos: u64, now: Instant) -> Vec<u8> {
+    kept_at(l, chunk, pos, Phase::Unknown, &[], now)
+}
+
+// ---------------------------------------------------------------- shapes
+
+/// Broken, this shows the echo of a line typed into `cat` stored, or
+/// `cat`'s own copy left out, on either system (the bytes both drivers
+/// wrote for `hello` and Enter).
+#[test]
+fn a_cooked_line_is_left_out_once_on_both_systems() {
+    for (f, m) in [(Flavour::Linux, linux()), (Flavour::Bsd, macos())] {
+        assert_eq!(shapes(b"hello\n", m, f), r"T(hello) f(\r\n)");
+        let mut l = EchoLedger::with_flavour(f);
+        let t = Instant::now();
+        typed(&mut l, b"hello\n", m, 0, t);
+        assert_eq!(kept(&mut l, b"hello\r\nhello\r\n", 0, t), b"hello\r\n");
+        assert_eq!(l.counts().matched, 1);
+        assert_eq!(l.pending(), 0);
+    }
+}
+
+/// Broken, this shows a `b` or a rub left in a recording after a typed
+/// erase (the bytes both drivers wrote for `ab`, erase, `c`, Enter).
+#[test]
+fn an_erase_leaves_no_trace() {
+    for (f, m) in [(Flavour::Linux, linux()), (Flavour::Bsd, macos())] {
+        assert_eq!(
+            shapes(b"ab\x7fc\n", m, f),
+            r"T(ab) f(\x08 \x08) T(c) f(\r\n)"
+        );
+        let mut l = EchoLedger::with_flavour(f);
+        let t = Instant::now();
+        typed(&mut l, b"ab\x7fc\n", m, 0, t);
+        assert_eq!(kept(&mut l, b"ab\x08 \x08c\r\nac\r\n", 0, t), b"ac\r\n");
+    }
+}
+
+/// Broken, this shows `^C` kept, or the line before it still counted
+/// as typed (a signal character flushes what was not read yet).
+#[test]
+fn ctrl_c_with_and_without_echoctl() {
+    let m = linux();
+    assert_eq!(shapes(b"\x03", m, Flavour::Linux), "f(^C)");
+    let raw = EchoModes {
+        echoctl: false,
+        ..m
+    };
+    assert_eq!(shapes(b"\x03", raw, Flavour::Linux), r"f(\x03)");
+    // What came before may or may not have been echoed; the line is gone,
+    // so a kill after it erases nothing.
+    assert_eq!(shapes(b"ab\x03\x15", m, Flavour::Linux), "t(ab) f(^C)");
+    // Without the flush the line stays.
+    let keep = EchoModes { noflsh: true, ..m };
+    assert_eq!(
+        shapes(b"ab\x03\x15", keep, Flavour::Linux),
+        r"T(ab) f(^C) f(\x08 \x08) f(\x08 \x08)"
+    );
+    let mut l = EchoLedger::with_flavour(Flavour::Linux);
+    let t = Instant::now();
+    typed(&mut l, b"\x03", m, 0, t);
+    assert_eq!(kept(&mut l, b"^C", 0, t), b"");
+}
+
+/// Broken, this shows the erase character kept where `ECHOE` is off.
+#[test]
+fn erase_without_echoe_echoes_the_erase_character() {
+    let m = EchoModes {
+        echoe: false,
+        ..linux()
+    };
+    assert_eq!(shapes(b"ab\x7f", m, Flavour::Linux), "T(ab) f(^?)");
+}
+
+/// Broken, this shows erased characters printed again by `ECHOPRT` kept
+/// in a recording.
+#[test]
+fn echoprt_prints_erased_characters_again() {
+    let m = EchoModes {
+        echoprt: true,
+        ..linux()
+    };
+    assert_eq!(
+        shapes(b"ab\x7f\x7fc", m, Flavour::Linux),
+        r"T(ab) f(\\) t(ba) f(/) T(c)"
+    );
+    let mut l = EchoLedger::with_flavour(Flavour::Linux);
+    let t = Instant::now();
+    typed(&mut l, b"ab\x7f\x7fc", m, 0, t);
+    assert_eq!(kept(&mut l, b"ab\\ba/c", 0, t), b"");
+}
+
+/// Broken, this shows a kill with `ECHOKE` not rubbing out each typed
+/// character on either system.
+#[test]
+fn kill_with_echoke_rubs_out_the_line() {
+    let rubs = r"T(abc) f(\x08 \x08) f(\x08 \x08) f(\x08 \x08)";
+    assert_eq!(shapes(b"abc\x15", linux(), Flavour::Linux), rubs);
+    assert_eq!(shapes(b"abc\x15", macos(), Flavour::Bsd), rubs);
+}
+
+/// Broken, this shows a kill with `ECHOK` only not echoed as the kill
+/// character and a newline.
+#[test]
+fn kill_with_echok_only_echoes_the_kill_character_and_a_newline() {
+    let m = EchoModes {
+        echoke: false,
+        ..linux()
+    };
+    assert_eq!(
+        shapes(b"abc\x15", m, Flavour::Linux),
+        r"T(abc) f(^U) f(\r\n)"
+    );
+    assert_eq!(shapes(b"abc\x15", m, Flavour::Bsd), r"T(abc) f(^U) f(\r\n)");
+}
+
+/// Broken, this shows the one place the two drivers differ for kill
+/// shaped the same: with `ECHOKE` but not `ECHOK`, Linux echoes the kill
+/// character, BSD rubs out the line.
+#[test]
+fn kill_with_echoke_but_not_echok_differs_between_the_drivers() {
+    assert_eq!(shapes(b"abc\x15", macos(), Flavour::Linux), "T(abc) f(^U)");
+    assert_eq!(
+        shapes(b"abc\x15", macos(), Flavour::Bsd),
+        r"T(abc) f(\x08 \x08) f(\x08 \x08) f(\x08 \x08)"
+    );
+}
+
+/// Broken, this shows the line printed again by `^R` kept.
+#[test]
+fn reprint_prints_the_line_again() {
+    let m = linux();
+    assert_eq!(
+        shapes(b"ab\x12", m, Flavour::Linux),
+        r"T(ab) f(^R) f(\r\n) t(ab)"
+    );
+    let mut l = EchoLedger::with_flavour(Flavour::Linux);
+    let t = Instant::now();
+    typed(&mut l, b"ab\x12", m, 0, t);
+    assert_eq!(kept(&mut l, b"ab^R\r\nab", 0, t), b"");
+}
+
+/// Broken, this shows a word erase acting on the wrong part of the line
+/// (the reprint after it shows what the model holds).
+#[test]
+fn word_erase_follows_each_drivers_rule() {
+    let rub = r"f(\x08 \x08)";
+    for (f, m) in [(Flavour::Linux, linux()), (Flavour::Bsd, macos())] {
+        assert_eq!(
+            shapes(b"foo bar\x17\x12", m, f),
+            format!(r"T(foo bar) {rub} {rub} {rub} f(^R) f(\r\n) t(foo )")
+        );
+    }
+    // Linux stops at punctuation, BSD only at a blank.
+    let mut out = Out::default();
+    let mut lm = LineModel::new(Flavour::Linux);
+    for &c in b"a.b-c\x17" {
+        lm.feed(c, &linux(), &mut out);
+    }
+    assert_eq!(lm.line(), b"a.b-");
+    let mut lm = LineModel::new(Flavour::Bsd);
+    for &c in b"x a.b-c\x17" {
+        lm.feed(c, &macos(), &mut out);
+    }
+    assert_eq!(lm.line(), b"x ");
+}
+
+/// Broken, this shows a tab's echo kept, whether the terminal wrote it as
+/// a tab or as spaces.
+#[test]
+fn a_tab_is_a_tab_or_spaces() {
+    let m = linux();
+    assert_eq!(shapes(b"a\tb", m, Flavour::Linux), "T(a) f(<tab>) T(b)");
+    for out in [&b"a   b"[..], b"a\tb", b"a        b"] {
+        let mut l = EchoLedger::with_flavour(Flavour::Linux);
+        let t = Instant::now();
+        typed(&mut l, b"a\tb", m, 0, t);
+        assert_eq!(kept(&mut l, out, 0, t), b"", "{out:?}");
+    }
+}
+
+/// Broken, this shows a carriage return not mapped as `ICRNL`, `IGNCR`
+/// and `INLCR` say.
+#[test]
+fn carriage_return_is_mapped_as_the_flags_say() {
+    let m = linux();
+    assert_eq!(shapes(b"pw\r", m, Flavour::Linux), r"T(pw) f(\r\n)");
+    let no_icrnl = EchoModes { icrnl: false, ..m };
+    assert_eq!(shapes(b"pw\r", no_icrnl, Flavour::Linux), "T(pw) f(^M)");
+    let igncr = EchoModes { igncr: true, ..m };
+    assert_eq!(shapes(b"pw\r", igncr, Flavour::Linux), "T(pw)");
+    let inlcr = EchoModes { inlcr: true, ..m };
+    assert_eq!(shapes(b"pw\n", inlcr, Flavour::Linux), "T(pw) f(^M)");
+}
+
+/// Broken, this shows the start and stop characters of `IXON` expected
+/// as echo (the driver takes them and echoes nothing).
+#[test]
+fn start_and_stop_are_not_echoed() {
+    let m = linux();
+    assert_eq!(shapes(b"a\x13b\x11c", m, Flavour::Linux), "T(abc)");
+    let no_ixon = EchoModes { ixon: false, ..m };
+    assert_eq!(
+        shapes(b"a\x13b\x11c", no_ixon, Flavour::Linux),
+        "T(a) f(^S) T(b) f(^Q) T(c)"
+    );
+}
+
+/// Broken, this shows an erase with `IUTF8` leaving part of a character
+/// in the line, or without it erasing more than one byte.
+#[test]
+fn utf8_erase_removes_a_whole_character() {
+    let utf8 = EchoModes {
+        iutf8: true,
+        ..linux()
+    };
+    assert_eq!(
+        shapes("é\x7f".as_bytes(), utf8, Flavour::Linux),
+        r"T(\xc3\xa9) f(\x08 \x08)"
+    );
+    let mut out = Out::default();
+    let mut lm = LineModel::new(Flavour::Linux);
+    for &c in "aé\x7f".as_bytes() {
+        lm.feed(c, &utf8, &mut out);
+    }
+    assert_eq!(lm.line(), b"a");
+    let mut lm = LineModel::new(Flavour::Linux);
+    for &c in "aé\x7f".as_bytes() {
+        lm.feed(c, &linux(), &mut out);
+    }
+    assert_eq!(lm.line(), b"a\xc3");
+}
+
+/// Broken, this shows a character holding a byte Linux counts as a
+/// control character (`€` holds `0x82`) kept in one of the two forms a
+/// driver may write it in.
+#[test]
+fn a_byte_linux_counts_as_control_matches_either_form() {
+    let m = EchoModes {
+        iutf8: true,
+        ..linux()
+    };
+    assert_eq!(
+        shapes("€".as_bytes(), m, Flavour::Linux),
+        r"T(\xe2) T(<82>) T(\xac)"
+    );
+    for out in [&b"\xe2\x82\xac"[..], b"\xe2^\xc2\xac"] {
+        let mut l = EchoLedger::with_flavour(Flavour::Linux);
+        let t = Instant::now();
+        typed(&mut l, "€".as_bytes(), m, 0, t);
+        assert_eq!(kept(&mut l, out, 0, t), b"", "{out:?}");
+    }
+}
+
+/// Broken, this shows end of file expected as echo on Linux (it echoes
+/// nothing) or BSD's `^D` and backspaces kept.
+#[test]
+fn end_of_file() {
+    assert_eq!(shapes(b"ab\x04", linux(), Flavour::Linux), "T(ab)");
+    assert_eq!(
+        shapes(b"ab\x04", macos(), Flavour::Bsd),
+        "T(ab) f(^D) f(<bs>)"
+    );
+    let mut l = EchoLedger::with_flavour(Flavour::Bsd);
+    let t = Instant::now();
+    typed(&mut l, b"\x04", macos(), 0, t);
+    assert_eq!(kept(&mut l, b"^D\x08\x08", 0, t), b"");
+}
+
+/// Broken, this shows literal next's `^` and backspace kept, or the
+/// character after it taken as special.
+#[test]
+fn literal_next() {
+    let mut out = Out::default();
+    let mut lm = LineModel::new(Flavour::Linux);
+    for &c in b"\x16\x03" {
+        lm.feed(c, &linux(), &mut out);
+    }
+    assert_eq!(describe(&out.pieces), r"f(^\x08) f(^C)");
+    assert!(!out.flushed);
+    assert_eq!(lm.line(), b"\x03");
+    // Not special outside canonical mode on Linux.
+    let raw = EchoModes {
+        icanon: false,
+        ..linux()
+    };
+    assert_eq!(shapes(b"\x16", raw, Flavour::Linux), "f(^V)");
+    assert_eq!(shapes(b"\x16", raw, Flavour::Bsd), r"f(^\x08)");
+}
+
+/// Broken, this shows keys a program reads with echo on in raw mode kept
+/// (each is echoed as it arrives; erase is not special there).
+#[test]
+fn raw_mode_with_echo_on() {
+    let m = EchoModes {
+        icanon: false,
+        ..linux()
+    };
+    assert_eq!(shapes(b"ab\x7f", m, Flavour::Linux), "T(ab) f(^?)");
+    let mut l = EchoLedger::with_flavour(Flavour::Linux);
+    let t = Instant::now();
+    typed(&mut l, b"ab\x7f", m, 0, t);
+    assert_eq!(kept(&mut l, b"ab^?", 0, t), b"");
+}
+
+// ---------------------------------------------------------------- the ledger
+
+/// Broken, this shows output the program wrote before the keystroke
+/// taken for its echo.
+#[test]
+fn output_before_the_position_is_never_dropped() {
+    let mut l = EchoLedger::new();
+    let t = Instant::now();
+    typed(&mut l, b"secret\n", linux(), 8, t);
+    let mut holes = Vec::new();
+    l.holes_with(
+        true,
+        b"secret\r\nsecret\r\n",
+        0,
+        Phase::Unknown,
+        &[],
+        t,
+        &mut holes,
+    );
+    assert_eq!(holes, vec![8..16]);
+    // In a later chunk the position counts from the chunk's own.
+    let mut l = EchoLedger::new();
+    typed(&mut l, b"pw\n", linux(), 104, t);
+    assert_eq!(kept(&mut l, b"pw\r\nxxpw\r\n", 100, t), b"pw\r\nxx");
+}
+
+/// Broken, this shows the keys typed one write each (as a person types)
+/// not all left out.
+#[test]
+fn keys_written_one_at_a_time() {
+    let mut l = EchoLedger::new();
+    let t = Instant::now();
+    for (i, k) in b"Zq7mW".iter().enumerate() {
+        typed(&mut l, &[*k], linux(), i as u64, t);
+    }
+    typed(&mut l, b"\r", linux(), 5, t);
+    assert_eq!(l.pending(), 6);
+    assert_eq!(kept(&mut l, b"Zq7mW\r\nLEN=5\r\n", 0, t), b"LEN=5\r\n");
+    // Five keys and Enter.
+    assert_eq!(l.counts().matched, 6);
+    assert_eq!(l.pending(), 0);
+}
+
+/// Broken, this shows echo that starts after more than 16 KiB of other
+/// output still left out (or echo within it kept).
+#[test]
+fn echo_must_start_within_16_kib() {
+    let t = Instant::now();
+    let mut l = EchoLedger::new();
+    typed(&mut l, b"pw\n", linux(), 0, t);
+    let mut far = vec![b'x'; 16 * 1024 + 1];
+    far.extend_from_slice(b"pw\r\n");
+    assert_eq!(kept(&mut l, &far, 0, t), far);
+    assert_eq!(l.counts().abandoned, 1);
+    assert_eq!(l.pending(), 0);
+    let mut l = EchoLedger::new();
+    typed(&mut l, b"pw\n", linux(), 0, t);
+    let mut near = vec![b'x'; 1000];
+    near.extend_from_slice(b"pw\r\n");
+    assert_eq!(kept(&mut l, &near, 0, t), vec![b'x'; 1000]);
+}
+
+/// Broken, this shows echo that starts more than a second after the keys
+/// still left out.
+#[test]
+fn echo_must_start_within_one_second() {
+    let t = Instant::now();
+    let mut l = EchoLedger::new();
+    typed(&mut l, b"pw\n", linux(), 0, t);
+    let late = t + Duration::from_millis(1500);
+    assert_eq!(kept(&mut l, b"pw\r\n", 0, late), b"pw\r\n");
+    assert_eq!(l.counts().abandoned, 1);
+}
+
+/// Broken, this shows the rest of an echo left out after more than 4 KiB
+/// or a second of other output, or other output between its pieces not
+/// allowed.
+#[test]
+fn later_bytes_must_follow_within_4_kib_and_one_second() {
+    let t = Instant::now();
+    // Within: other output between two pieces is kept, the echo is not.
+    let mut l = EchoLedger::new();
+    typed(&mut l, b"ab\n", linux(), 0, t);
+    assert_eq!(kept(&mut l, b"a", 0, t), b"");
+    let mut mid = vec![b'z'; 100];
+    mid.extend_from_slice(b"b\r\n");
+    assert_eq!(kept(&mut l, &mid, 1, t), vec![b'z'; 100]);
+    assert_eq!(l.counts().matched, 1);
+    // Beyond 4 KiB.
+    let mut l = EchoLedger::new();
+    typed(&mut l, b"ab\n", linux(), 0, t);
+    assert_eq!(kept(&mut l, b"a", 0, t), b"");
+    let mut far = vec![b'z'; 4097];
+    far.extend_from_slice(b"b\r\n");
+    assert_eq!(kept(&mut l, &far, 1, t), far);
+    assert_eq!(l.counts().abandoned, 1);
+    // Beyond a second.
+    let mut l = EchoLedger::new();
+    typed(&mut l, b"ab\n", linux(), 0, t);
+    assert_eq!(kept(&mut l, b"a", 0, t), b"");
+    let late = t + Duration::from_millis(1200);
+    assert_eq!(kept(&mut l, b"b\r\n", 1, late), b"b\r\n");
+    assert_eq!(l.counts().abandoned, 1);
+}
+
+/// Broken, this shows program output that merely begins like the typed
+/// text taken for its echo within a chunk, or a match broken across
+/// chunks not starting over when the typed text appears again.
+#[test]
+fn a_false_start_is_kept_and_a_broken_match_starts_over() {
+    let t = Instant::now();
+    let mut l = EchoLedger::new();
+    typed(&mut l, b"hello\n", linux(), 0, t);
+    assert_eq!(kept(&mut l, b"help hello\r\n", 0, t), b"help ");
+    assert_eq!(l.counts().restarted, 0);
+    assert_eq!(l.counts().matched, 1);
+    // Across chunks the first three bytes looked like the start; the
+    // real echo starts it over (the three stay left out).
+    let mut l = EchoLedger::new();
+    typed(&mut l, b"hello\n", linux(), 0, t);
+    assert_eq!(kept(&mut l, b"hel", 0, t), b"");
+    assert_eq!(kept(&mut l, b"p hello\r\n", 3, t), b"p ");
+    assert_eq!(l.counts().restarted, 1);
+    assert_eq!(l.counts().matched, 1);
+}
+
+/// Broken, this shows formatting that never came holding up the typed
+/// text after it.
+#[test]
+fn missing_formatting_is_skipped() {
+    let t = Instant::now();
+    let mut l = EchoLedger::new();
+    typed(&mut l, b"a\tb\n", linux(), 0, t);
+    // No tab and no newline came back.
+    assert_eq!(kept(&mut l, b"abX", 0, t), b"X");
+    assert_eq!(l.counts().matched, 1);
+}
+
+/// Broken, this shows more than 64 KiB of expected echo held, or the
+/// first 64 KiB of a long paste kept.
+#[test]
+fn at_most_64_kib_of_echo_is_expected() {
+    let t = Instant::now();
+    let m = EchoModes {
+        icanon: false,
+        ..linux()
+    };
+    let paste = vec![b'a'; 70 * 1024];
+    let mut l = EchoLedger::new();
+    typed(&mut l, &paste, m, 0, t);
+    typed(&mut l, b"b", m, 0, t);
+    assert_eq!(l.counts().over_budget, 6 * 1024 + 1);
+    assert_eq!(kept(&mut l, &paste, 0, t), vec![b'a'; 6 * 1024]);
+    assert_eq!(l.counts().matched, 1);
+}
+
+/// Broken, this shows an expectation whose echo cannot come (echo went off
+/// in the instant of the write) holding up the keys after it, or a sure
+/// one skipped.
+#[test]
+fn an_expectation_that_may_never_come_is_retired_by_a_later_one() {
+    let t = Instant::now();
+    let off = EchoModes {
+        echo: false,
+        ..linux()
+    };
+    let mut l = EchoLedger::new();
+    l.written_with(true, b"x", Some(linux()), Some(off), 0, t);
+    typed(&mut l, b"y", linux(), 0, t);
+    assert_eq!(kept(&mut l, b"y", 0, t), b"");
+    assert_eq!(l.counts().abandoned, 1);
+    assert_eq!(l.counts().matched, 1);
+    let mut l = EchoLedger::new();
+    typed(&mut l, b"x", linux(), 0, t);
+    typed(&mut l, b"y", linux(), 0, t);
+    assert_eq!(kept(&mut l, b"y", 0, t), b"y");
+    assert_eq!(l.pending(), 2);
+}
+
+/// Broken, this shows the echo of keys a `^C` threw away holding up the
+/// `^C` itself.
+#[test]
+fn a_signal_character_frees_what_came_before() {
+    let t = Instant::now();
+    let mut l = EchoLedger::new();
+    typed(&mut l, b"abc", linux(), 0, t);
+    typed(&mut l, b"\x03", linux(), 0, t);
+    assert_eq!(kept(&mut l, b"^C", 0, t), b"");
+    assert_eq!(l.counts().abandoned, 0);
+    assert_eq!(l.pending(), 0);
+}
+
+/// Broken, this shows the ledger expecting echo from flags it never read.
+#[test]
+fn flags_never_read_expect_nothing() {
+    let t = Instant::now();
+    let mut l = EchoLedger::new();
+    l.written_with(true, b"pw", None, None, 0, t);
+    assert_eq!(l.pending(), 0);
+    // Once read, the last flags stand in for a failed reading.
+    l.written_with(true, b"a", Some(linux()), None, 0, t);
+    l.written_with(true, b"b", None, None, 0, t);
+    assert_eq!(l.pending(), 2);
+    assert_eq!(kept(&mut l, b"ab", 0, t), b"");
+}
+
+/// Broken, this shows the ledger asking for flag readings without a
+/// recording or capture, or with the switch off, or the switch off still
+/// leaving bytes out. The switch is given, never set: the process-wide
+/// one belongs to every test of this crate.
+#[test]
+fn the_switch_and_the_taps_decide() {
+    let t = Instant::now();
+    let mut l = EchoLedger::new();
+    assert!(l.wanted_with(true, true));
+    assert!(!l.wanted_with(true, false));
+    assert!(!l.wanted_with(false, true));
+    l.written_with(false, b"pw\n", Some(linux()), Some(linux()), 0, t);
+    assert_eq!(l.pending(), 0);
+    typed(&mut l, b"pw\n", linux(), 0, t);
+    assert_eq!(l.pending(), 1);
+    // Turned off while echo was expected: nothing is left out.
+    let mut holes = Vec::new();
+    l.holes_with(false, b"pw\r\n", 0, Phase::Unknown, &[], t, &mut holes);
+    assert!(holes.is_empty());
+    assert_eq!(l.pending(), 0);
+}
+
+/// Broken, this shows a write told before it reached the terminal (only
+/// the reading before it known) expecting nothing, or bytes told twice
+/// (echo was off before the write and on after it) expected twice or
+/// typed twice into the line, or two equal keys typed in a row taken for
+/// one telling.
+#[test]
+fn a_write_told_ahead_and_told_again() {
+    let t = Instant::now();
+    let off = EchoModes {
+        echo: false,
+        ..linux()
+    };
+    // Told ahead with echo on: expected, and sure.
+    let mut l = EchoLedger::new();
+    l.written_with(true, b"pw\n", Some(linux()), None, 0, t);
+    assert_eq!(l.pending(), 1);
+    assert_eq!(kept(&mut l, b"pw\r\n", 0, t), b"");
+    // Echo off before, on after: told again with both readings.
+    let mut l = EchoLedger::new();
+    l.written_with(true, b"ab", Some(off), None, 0, t);
+    assert_eq!(l.pending(), 0);
+    l.written_with(true, b"ab", Some(off), Some(linux()), 0, t);
+    assert_eq!(l.pending(), 1);
+    // The line holds "ab" once: a kill rubs out two characters.
+    l.written_with(true, b"\x15", Some(linux()), None, 0, t);
+    assert_eq!(
+        kept(&mut l, b"ab\x08 \x08\x08 \x08\x08 \x08", 0, t),
+        b"\x08 \x08"
+    );
+    // The same key twice at the same position, echo on: two keys.
+    let mut l = EchoLedger::new();
+    l.written_with(true, b"a", Some(linux()), None, 0, t);
+    l.written_with(true, b"a", Some(linux()), None, 0, t);
+    assert_eq!(l.pending(), 2);
+    assert_eq!(kept(&mut l, b"aa", 0, t), b"");
+}
+
+/// Broken, this shows the counters the real-terminal tests print not
+/// following what the ledger did.
+#[test]
+fn the_counters_follow_the_counts() {
+    let t = Instant::now();
+    let mut l = EchoLedger::new();
+    typed(&mut l, b"a", linux(), 0, t);
+    typed(&mut l, b"b", linux(), 0, t);
+    assert_eq!(kept(&mut l, b"a", 0, t), b"");
+    let late = t + Duration::from_secs(2);
+    assert_eq!(kept(&mut l, b"b", 1, late), b"b");
+    assert_eq!(l.counters(), (1, 1));
+}
+
+/// Broken, this shows what was typed in the ledger's debug text (which
+/// can reach a log).
+#[test]
+fn debug_text_never_holds_what_was_typed() {
+    let mut l = EchoLedger::new();
+    typed(&mut l, b"hunter2", linux(), 0, Instant::now());
+    let d = format!("{l:?}");
+    assert!(!d.contains("hunter2"), "{d}");
+    assert!(d.contains("pending: 1"), "{d}");
+}
+
+/// Broken, this shows the reader's count not adding up.
+#[test]
+fn the_reader_count_adds_up() {
+    let mut l = EchoLedger::new();
+    l.read(10);
+    l.read(5);
+    assert_eq!(l.read_so_far(), 15);
+}
+
+// ---------------------------------------------------------------- prompt marks
+
+/// Broken, this shows a command line typed into a shell without a line
+/// editor left out (or looked for again later), or echo after a command
+/// ended, in its output or without marks kept.
+#[test]
+fn the_prompt_mark_rule() {
+    let t = Instant::now();
+    let m = linux();
+    // Between B and C: kept, and not looked for again.
+    let mut l = EchoLedger::new();
+    typed(&mut l, b"ls\n", m, 0, t);
+    assert_eq!(
+        kept_at(&mut l, b"ls\r\n", 0, Phase::CommandLine, &[], t),
+        b"ls\r\n"
+    );
+    assert_eq!(l.pending(), 0);
+    assert_eq!(l.counts().matched, 1);
+    // A chunk that also holds C, D or A: left out.
+    for mark in [
+        PromptMark::OutputStart,
+        PromptMark::CommandEnd,
+        PromptMark::PromptStart,
+    ] {
+        let mut l = EchoLedger::new();
+        typed(&mut l, b"ls\n", m, 0, t);
+        assert_eq!(
+            kept_at(&mut l, b"ls\r\n", 0, Phase::CommandLine, &[mark], t),
+            b"",
+            "{mark:?}"
+        );
+    }
+    // After D, in output, without marks: left out.
+    for phase in [Phase::Ended, Phase::Output, Phase::Unknown, Phase::Prompt] {
+        let mut l = EchoLedger::new();
+        typed(&mut l, b"pw\n", m, 0, t);
+        assert_eq!(
+            kept_at(&mut l, b"pw\r\n", 0, phase, &[], t),
+            b"",
+            "{phase:?}"
+        );
+    }
+    assert!(keeps_echo(Phase::CommandLine, &[PromptMark::CommandStart]));
+    assert!(!keeps_echo(Phase::Prompt, &[PromptMark::CommandStart]));
+}
+
+/// Broken, this shows the phase after a chunk's marks wrong.
+#[test]
+fn the_phase_follows_the_last_mark() {
+    use PromptMark::{CommandEnd, CommandStart, OutputStart, PromptStart};
+    assert_eq!(Phase::Unknown.after(&[]), Phase::Unknown);
+    assert_eq!(Phase::Ended.after(&[PromptStart]), Phase::Prompt);
+    assert_eq!(Phase::Prompt.after(&[CommandStart]), Phase::CommandLine);
+    assert_eq!(
+        Phase::CommandLine.after(&[OutputStart, CommandEnd]),
+        Phase::Ended
+    );
+    assert_eq!(
+        Phase::Unknown.after(&[PromptStart, CommandStart, OutputStart]),
+        Phase::Output
+    );
+}
