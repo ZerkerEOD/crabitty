@@ -1702,8 +1702,7 @@ fn the_right_click_menu_greys_what_cannot_be_done_with_the_reason() {
     // one, else greyed with that reason; detach is only for the session
     // this window shows.
     assert!(
-        items[1].2.is_none()
-            || items[1].2.as_deref() == Some(super::overview::BRING_PLAIN_CANNOT),
+        items[1].2.is_none() || items[1].2.as_deref() == Some(super::overview::BRING_PLAIN_CANNOT),
         "{items:?}"
     );
     assert_eq!(

@@ -1539,6 +1539,7 @@ impl Overview {
             connected: false,
             asking: false,
             data: Data::None,
+            shown: None,
         };
         // In their class's place, after the ones listed before.
         let at = self

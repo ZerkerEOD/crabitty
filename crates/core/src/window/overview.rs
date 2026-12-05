@@ -947,7 +947,7 @@ impl TerminalWindow {
                 (window, FocusAsk::Session(focus.map(hint)))
             }
             open @ Target::OpenSession { .. } => {
-                Self::overview_open(host, open);
+                Self::open_for_overview(host, open);
                 return;
             }
             Target::RaiseElsewhere {
@@ -976,7 +976,7 @@ impl TerminalWindow {
                         host.schedule_wake(until);
                     }
                     _ => {
-                        Self::overview_open(host, *open);
+                        Self::open_for_overview(host, *open);
                         st.closed = true;
                     }
                 }
@@ -999,7 +999,7 @@ impl TerminalWindow {
 
     /// A new window for the session an [`Target::OpenSession`] names, with
     /// the pane to focus and what it says once it shows the session.
-    fn overview_open(host: &mut dyn Host, open: Target) {
+    fn open_for_overview(host: &mut dyn Host, open: Target) {
         let Target::OpenSession {
             daemon,
             session,
@@ -1041,7 +1041,7 @@ impl TerminalWindow {
         if result == Ok(true) {
             self.show_toast(host, RAISE_ASKED.to_owned(), Instant::now());
         } else {
-            Self::overview_open(host, r.open);
+            Self::open_for_overview(host, r.open);
         }
         host.request_redraw();
     }
@@ -1274,7 +1274,7 @@ impl TerminalWindow {
         match st.raise.as_ref().map(|r| r.until) {
             Some(until) if now >= until => {
                 if let Some(r) = st.raise.take() {
-                    Self::overview_open(host, r.open);
+                    Self::open_for_overview(host, r.open);
                 }
                 st.closed = true;
                 return true;
