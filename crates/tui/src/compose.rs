@@ -532,6 +532,27 @@ impl Compositor {
                 self.theme.status
             }
         };
+        // A line the status bar's model laid out: every segment where the
+        // model put it (a centred middle group included), the separator in
+        // the gap between two segments of one group. The model keeps the
+        // line within the width; the clip at `cols` is a second guard.
+        let all = || s.left.iter().chain(&s.middle).chain(&s.right);
+        if all().next().is_some() && all().all(|seg| seg.col.is_some()) {
+            for group in [&s.left, &s.middle, &s.right] {
+                let mut end: Option<u16> = None;
+                for seg in group.iter().filter(|g| !g.text.is_empty()) {
+                    let col = seg.col.unwrap_or(0);
+                    if let Some(e) = end
+                        && e < col
+                        && !s.separator.is_empty()
+                    {
+                        draw_text(f, row, e, col, &s.separator, self.theme.status);
+                    }
+                    end = Some(draw_text(f, row, col, cols, &seg.text, seg_style(seg)));
+                }
+            }
+            return;
+        }
         let width = |segs: &[StatusSegment]| -> usize {
             segs.iter().map(|s| text_width(&s.text)).sum::<usize>() + segs.len().saturating_sub(1)
         };

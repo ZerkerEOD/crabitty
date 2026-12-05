@@ -10,6 +10,7 @@ use std::time::{Duration, Instant};
 
 use crabitty_config::remote::StatusPosition;
 use crabitty_core::keybind::Chord;
+use crabitty_core::launch::control::{MOVE_FORMS, parse_move_source};
 use crabitty_core::layout::{Axis, PaneId, SplitPath, TabId};
 use crabitty_core::session::controls::{KickShown, KickStanding, kick_refusal};
 use crabitty_core::session::{
@@ -19,7 +20,8 @@ use crabitty_core::session::{
 use crabitty_core::session_layout::{
     CELL_PARAMS, ClientView, client_view, followed_cell, task_elapsed,
 };
-use crabitty_core::shown_time::ShownZone;
+use crabitty_core::shown_time::{ShownZone, Zone};
+use crabitty_core::status_bar::{BarInput, BarMarks, BarSpec};
 use crabitty_vt_core::Terminal;
 use crabitty_vt_core::input::{
     Key, KeyEvent, KeyEventKind, Modifiers, MouseButton, MouseEvent, MouseEventKind, MouseTracking,
@@ -28,14 +30,15 @@ use crabitty_vt_core::input::{
 
 use super::Exit;
 use super::actions::{self, Action, ScrollTo};
+use super::bar::{self, Bar};
 use super::copy::{CopyMode, CopyOutcome};
 use super::link::{
-    Answer, AppPane, Choice, ClientLink, Cmd, Outcome, RestoreHow, Update, ViewFacts, ViewJob,
-    ViewLayout, lock,
+    Answer, AppPane, Choice, ClientLink, Cmd, EndAllEntry, EndAllReport, MoveAnswer, MoveSource,
+    Outcome, RestoreHow, Update, ViewFacts, ViewJob, ViewLayout, lock,
 };
 use super::programs::{Programs, ProgramsKey};
 use super::prompt::{AskKind, AskTicket, EditOutcome, LineEdit};
-use super::status::{self, StatusInput, TabLabel};
+use super::status::{self, TabLabel};
 use super::tray;
 use crate::compose::{Compositor, Theme};
 use crate::encode::{self, OuterColor};
@@ -55,6 +58,19 @@ pub const NOT_ADMIN_RENAME: &str = "only the owner or an admin device can rename
 /// question, which was declined without being shown.
 pub const FOREIGN_QUESTION: &str = "a question from another account's session was declined";
 
+/// The question when a pane or tab in which something runs is closed,
+/// after the daemon's sentence about what runs.
+pub const CLOSE_QUESTION: &str = "Detach or close? (d/c, Esc cancels)";
+
+/// The prompt of `bring_here`.
+pub const BRING_LABEL: &str = "Bring here (NAME, NAME:N or %ID):";
+
+/// The word that ends every session.
+pub const END_ALL_WORD: &str = "yes";
+
+/// What the status line says when ending every session was not confirmed.
+pub const END_ALL_KEPT: &str = "Nothing was ended.";
+
 /// The client's settings (`[client]` and the keys it borrows).
 #[derive(Clone, Debug)]
 pub struct AppConfig {
@@ -69,6 +85,9 @@ pub struct AppConfig {
     pub help: Vec<(String, String)>,
     /// Status line position.
     pub status: StatusPosition,
+    /// What the status line shows (`[status_bar]`, with the marks and the
+    /// prefix always kept).
+    pub bar: BarSpec,
     /// Copy when a mouse selection ends.
     pub copy_on_select: bool,
     /// Ring the outer terminal's bell for a pane's bell.
@@ -94,6 +113,7 @@ impl Default for AppConfig {
                 .map(|(k, a)| ((*k).to_owned(), (*a).to_owned()))
                 .collect(),
             status: StatusPosition::Bottom,
+            bar: BarSpec::for_terminal_client(&crabitty_config::status_bar::StatusBar::default()),
             copy_on_select: true,
             bell_forward: true,
             desktop_notifications: false,
@@ -162,6 +182,7 @@ impl AppConfig {
             direct,
             help,
             status: client.status,
+            bar: BarSpec::for_terminal_client(&c.status_bar),
             copy_on_select: client.copy_on_select,
             bell_forward: client.bell == crabitty_config::remote::Bell::Forward,
             desktop_notifications: client.desktop_notifications,
@@ -211,12 +232,52 @@ enum PromptFor {
     },
     /// The session picker: the daemon's sessions' names.
     Session(Vec<String>),
+    /// What to bring into this session.
+    Bring,
+    /// The word that ends every session listed in the label.
+    EndAll,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum ConfirmFor {
     Intent(Cmd),
-    Plugin { id: u64, always: bool },
+    Plugin {
+        id: u64,
+        always: bool,
+    },
+    /// The daemon asks before bringing this here (the source and the text
+    /// it was typed as).
+    Bring(MoveSource, String),
+    /// A pane or tab in which something runs: leave it running as a
+    /// session of its own, or close it.
+    Close {
+        close: Cmd,
+        detach: Leaving,
+    },
+}
+
+/// What leaves as a session of its own when the person answers "detach"
+/// to the close question.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Leaving {
+    Pane(PaneId),
+    Tab(TabId),
+}
+
+/// Where ending every session stands.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+enum EndAll {
+    /// Nothing asked.
+    #[default]
+    Idle,
+    /// The list was asked for.
+    Listing,
+    /// The list is shown and the word is awaited.
+    Asked,
+    /// The sessions are being ended; how the client would have left
+    /// meanwhile (its own session ending, the link closing) waits for the
+    /// report.
+    Ending(Option<Exit>),
 }
 
 /// Where things were drawn last, for mouse hit tests.
@@ -336,6 +397,12 @@ pub struct App {
     window_opening: bool,
     redraw_requested: bool,
     last_render: Instant,
+    /// The status line's figures, times and commands.
+    bar: Bar,
+    /// A bring-here on its way: the source and the text it was typed as.
+    bringing: Option<(MoveSource, String)>,
+    /// Ending every session.
+    end_all: EndAll,
 }
 
 /// One step of the client's output: what to write to the outer terminal.
@@ -353,6 +420,13 @@ impl App {
         comp.set_theme(cfg.theme);
         let prefix = PrefixMachine::new(cfg.bindings.clone());
         let info = link.info();
+        let mut bar = Bar::new(cfg.bar.clone(), Zone::try_local_shared());
+        // Only a line that is shown asks for figures or runs commands; a
+        // read-only attachment and another account's session run none.
+        if cfg.status != StatusPosition::Off {
+            let may_run = info.role != Role::ReadOnly && link.guest_of().is_none();
+            bar.start(link.as_ref(), may_run, now);
+        }
         // Only a terminal that says it is this product can show the
         // session in a window of its own; the link checks the rest.
         if caps
@@ -405,7 +479,30 @@ impl App {
             window_opening: false,
             redraw_requested: false,
             last_render: now,
+            bar,
+            bringing: None,
+            end_all: EndAll::Idle,
         }
+    }
+
+    /// What wakes the event loop when a command of the status line has
+    /// finished on this machine.
+    pub fn set_waker(&mut self, waker: std::sync::Arc<dyn crabitty_core::Waker>) {
+        self.bar.set_waker(waker);
+    }
+
+    /// The status line's figures and commands (tests).
+    #[must_use]
+    pub fn bar(&self) -> &Bar {
+        &self.bar
+    }
+
+    /// Leaves the session: the figures are no longer asked for, and the
+    /// link detaches (the session lives on).
+    fn leave(&mut self) {
+        self.bar.stop(self.link.as_ref());
+        self.detached = true;
+        self.link.detach();
     }
 
     /// Why the client should stop, once it should.
@@ -477,8 +574,9 @@ impl App {
     /// stopping for another reason); the session lives on.
     pub fn shutdown(&mut self) {
         if !self.detached {
-            self.detached = true;
-            self.link.detach();
+            self.leave();
+        } else {
+            self.bar.stop(self.link.as_ref());
         }
     }
 
@@ -602,6 +700,7 @@ impl App {
         for u in self.link.take_updates() {
             self.apply(u, now);
         }
+        self.bar.poll();
         self.info = self.link.info();
         let mut bell = false;
         for p in self.panes.values() {
@@ -654,20 +753,36 @@ impl App {
                     Outcome::Applied | Outcome::Stale => {}
                     Outcome::NeedsConfirm(text) => {
                         if let Some(c) = cmd {
-                            let confirmed = match c {
-                                Cmd::ClosePane { pane, .. } => Cmd::ClosePane {
-                                    pane,
-                                    confirmed: true,
-                                },
-                                Cmd::CloseTab { tab, .. } => Cmd::CloseTab {
-                                    tab,
-                                    confirmed: true,
-                                },
-                                other => other,
+                            // Something runs in the pane or tab: it may
+                            // leave as a session of its own and keep
+                            // running, or close.
+                            let (close, detach) = match c {
+                                Cmd::ClosePane { pane, .. } => (
+                                    Cmd::ClosePane {
+                                        pane,
+                                        confirmed: true,
+                                    },
+                                    Some(Leaving::Pane(pane)),
+                                ),
+                                Cmd::CloseTab { tab, .. } => (
+                                    Cmd::CloseTab {
+                                        tab,
+                                        confirmed: true,
+                                    },
+                                    Some(Leaving::Tab(tab)),
+                                ),
+                                other => (other, None),
                             };
-                            self.push_overlay(Overlay::Confirm {
-                                text: format!("{} Close anyway? (y/n)", status::clip(&text, 200)),
-                                purpose: ConfirmFor::Intent(confirmed),
+                            let text = status::clip(&text, 200);
+                            self.push_overlay(match detach {
+                                Some(detach) => Overlay::Confirm {
+                                    text: format!("{text} {CLOSE_QUESTION}"),
+                                    purpose: ConfirmFor::Close { close, detach },
+                                },
+                                None => Overlay::Confirm {
+                                    text: format!("{text} Close anyway? (y/n)"),
+                                    purpose: ConfirmFor::Intent(close),
+                                },
                             });
                         }
                     }
@@ -747,11 +862,12 @@ impl App {
                 if let ConnectionState::Closed(text) = &state
                     && self.exit.is_none()
                 {
-                    self.exit = Some(if self.detached {
+                    let exit = if self.detached {
                         self.farewell.take().map_or(Exit::Detached, Exit::Removed)
                     } else {
                         Exit::Closed(status::clip(text, 200))
-                    });
+                    };
+                    self.leave_with(exit);
                 }
                 self.info.state = state;
             }
@@ -790,7 +906,11 @@ impl App {
                 Some(sentence) => self.say(sentence, now),
             },
             Update::Ended(code) => {
-                if self.exit.is_none() || matches!(self.exit, Some(Exit::Closed(_))) {
+                if let EndAll::Ending(held) = &mut self.end_all {
+                    // Its own session ended with the others: the report
+                    // says so when it comes.
+                    *held = Some(Exit::SessionEnded(code));
+                } else if self.exit.is_none() || matches!(self.exit, Some(Exit::Closed(_))) {
                     self.exit = Some(Exit::SessionEnded(code));
                 }
             }
@@ -823,8 +943,7 @@ impl App {
                     // The window shows the session now: this client
                     // leaves it, as `detach` does.
                     Ok(()) => {
-                        self.detached = true;
-                        self.link.detach();
+                        self.leave();
                         self.exit = Some(Exit::Detached);
                     }
                     Err(why) => self.say(
@@ -833,7 +952,92 @@ impl App {
                     ),
                 }
             }
+            Update::HostStats(f) => self.bar.host_stats(*f),
+            Update::Brought(answer) => {
+                let Some((source, typed)) = self.bringing.take() else {
+                    // Nothing was asked for: not an answer to act on.
+                    return;
+                };
+                match answer {
+                    MoveAnswer::Done { .. } => {
+                        self.say(format!("Brought {} here.", status::clip(&typed, 64)), now);
+                    }
+                    MoveAnswer::NeedsConfirm(text) => self.push_overlay(Overlay::Confirm {
+                        text: format!("{} Bring it here? (y/n)", status::clip(&text, 200)),
+                        purpose: ConfirmFor::Bring(source, typed),
+                    }),
+                    MoveAnswer::Refused(why) => self.say(status::clip(&why, 200), now),
+                }
+            }
+            Update::PaneDetached(answer) | Update::TabDetached(answer) => match answer {
+                MoveAnswer::Done { name } => self.say(detached_text(&name), now),
+                // A pane or tab that leaves asks nothing: a question here is
+                // a refusal.
+                MoveAnswer::NeedsConfirm(why) | MoveAnswer::Refused(why) => {
+                    self.say(status::clip(&why, 200), now);
+                }
+            },
+            Update::Merged { into_name } => {
+                // Its tabs and panes run on in the other session: this
+                // client leaves and says how to reach them.
+                self.leave_with(Exit::Away(merged_text(&into_name)));
+            }
+            Update::EndAllList(list) => {
+                if self.end_all != EndAll::Listing {
+                    return;
+                }
+                match list {
+                    Ok(list) if list.is_empty() => {
+                        self.end_all = EndAll::Idle;
+                        self.say("No session is running.", now);
+                    }
+                    Ok(list) => {
+                        self.end_all = EndAll::Asked;
+                        self.push_overlay(Overlay::Prompt {
+                            label: end_all_label(&list),
+                            edit: LineEdit::new("", false),
+                            purpose: PromptFor::EndAll,
+                        });
+                    }
+                    Err(why) => {
+                        self.end_all = EndAll::Idle;
+                        self.say(status::clip(&why, 200), now);
+                    }
+                }
+            }
+            Update::EndAllDone(result) => {
+                if !matches!(self.end_all, EndAll::Ending(_)) {
+                    // Nothing was asked for: not an answer to act on.
+                    return;
+                }
+                let EndAll::Ending(held) = std::mem::take(&mut self.end_all) else {
+                    return;
+                };
+                match result {
+                    Ok(report) => self.leave_with(Exit::Away(end_all_text(&report))),
+                    Err(why) => match held {
+                        // Nothing could be asked, yet the session went away
+                        // meanwhile: leave as that said.
+                        Some(exit) => self.leave_with(exit),
+                        None => self.say(status::clip(&why, 200), now),
+                    },
+                }
+            }
         }
+    }
+
+    /// Leaves with `exit`, unless the client is ending every session (then
+    /// the report decides, and `exit` waits for it).
+    fn leave_with(&mut self, exit: Exit) {
+        if let EndAll::Ending(held) = &mut self.end_all {
+            if held.is_none() {
+                *held = Some(exit);
+            }
+            return;
+        }
+        // The event loop's shutdown detaches what is still attached.
+        self.bar.stop(self.link.as_ref());
+        self.exit = Some(exit);
     }
 
     fn push_overlay(&mut self, o: Overlay) {
@@ -999,10 +1203,37 @@ impl App {
                         purpose,
                     });
                 }
-                EditOutcome::Cancel => self.close_overlay(),
+                EditOutcome::Cancel => {
+                    self.close_overlay();
+                    if purpose == PromptFor::EndAll {
+                        self.end_all = EndAll::Idle;
+                        self.say(END_ALL_KEPT, now);
+                    }
+                }
                 EditOutcome::Submit(text) => {
                     self.close_overlay();
                     self.prompt_done(purpose, text, now);
+                }
+            },
+            Overlay::Confirm {
+                text,
+                purpose: ConfirmFor::Close { close, detach },
+            } => match ch {
+                Some('d' | 'D') => {
+                    self.close_overlay();
+                    self.detach_part(detach, now);
+                }
+                Some('c' | 'C') => {
+                    self.close_overlay();
+                    self.send(close);
+                }
+                Some('n' | 'N') => self.close_overlay(),
+                _ if escape => self.close_overlay(),
+                _ => {
+                    self.overlay = Some(Overlay::Confirm {
+                        text,
+                        purpose: ConfirmFor::Close { close, detach },
+                    });
                 }
             },
             Overlay::Confirm { text, purpose } => {
@@ -1030,6 +1261,13 @@ impl App {
                             ConfirmFor::Plugin { id, .. } => {
                                 self.link.answer(Answer::Confirm { id, choice });
                             }
+                            ConfirmFor::Bring(source, typed) => {
+                                if choice != Choice::Decline {
+                                    self.ask_bring(source, typed, true, now);
+                                }
+                            }
+                            // Answered above.
+                            ConfirmFor::Close { .. } => {}
                         }
                     }
                 }
@@ -1194,9 +1432,9 @@ impl App {
                 });
                 match pick {
                     Some(name) if !t.is_empty() => {
-                        self.detached = true;
-                        self.link.detach();
-                        self.exit = Some(Exit::Switch(name.clone()));
+                        let name = name.clone();
+                        self.leave();
+                        self.exit = Some(Exit::Switch(name));
                     }
                     _ => self.say(
                         format!("no single session matches {}", status::clip(t, 40)),
@@ -1204,6 +1442,66 @@ impl App {
                     ),
                 }
             }
+            PromptFor::Bring => {
+                let t = text.trim();
+                if t.is_empty() {
+                    return;
+                }
+                match parse_move_source("bring here", t) {
+                    Ok(source) => self.ask_bring(source, t.to_owned(), false, now),
+                    Err(_) => self.say(format!("Name what to bring here: {MOVE_FORMS}."), now),
+                }
+            }
+            PromptFor::EndAll => {
+                if text.trim().eq_ignore_ascii_case(END_ALL_WORD) {
+                    match self.link.end_all() {
+                        Ok(()) => {
+                            self.end_all = EndAll::Ending(None);
+                            self.say("Ending every session…", now);
+                        }
+                        Err(why) => {
+                            self.end_all = EndAll::Idle;
+                            self.say(status::clip(&why, 200), now);
+                        }
+                    }
+                } else {
+                    self.end_all = EndAll::Idle;
+                    self.say(END_ALL_KEPT, now);
+                }
+            }
+        }
+    }
+
+    /// Asks the link to bring `source` (typed as `typed`) here.
+    fn ask_bring(&mut self, source: MoveSource, typed: String, confirmed: bool, now: Instant) {
+        if self.bringing.is_some() {
+            self.say("Something is already being brought here; wait for it.", now);
+            return;
+        }
+        match self.link.bring_here(source.clone(), confirmed) {
+            Ok(()) => {
+                self.say(format!("Bringing {} here…", status::clip(&typed, 64)), now);
+                self.bringing = Some((source, typed));
+            }
+            Err(why) => self.say(status::clip(&why, 200), now),
+        }
+    }
+
+    /// The pane or tab leaves as a session of its own, running on.
+    fn detach_part(&mut self, what: Leaving, now: Instant) {
+        let asked = match what {
+            Leaving::Pane(pane) => {
+                let name = self.facts.get(&pane).and_then(|f| name_after(&f.program));
+                self.link.detach_pane(pane, name)
+            }
+            Leaving::Tab(tab) => {
+                let stem = self.session_name();
+                self.link.detach_tab(tab, &stem)
+            }
+        };
+        match asked {
+            Ok(()) => self.say("Detaching…", now),
+            Err(why) => self.say(status::clip(&why, 200), now),
         }
     }
 
@@ -1225,8 +1523,7 @@ impl App {
         match a {
             Action::Nothing => {}
             Action::Detach => {
-                self.detached = true;
-                self.link.detach();
+                self.leave();
                 self.exit = Some(Exit::Detached);
             }
             Action::NewTab => self.send(Cmd::NewTab),
@@ -1450,9 +1747,35 @@ impl App {
                     None => self.say("no program controls this session now", now),
                 }
             }
-            // r7: T fills this
-            Action::BringHere | Action::EndAllSessions | Action::DetachPane => {
-                self.say("not available yet", now);
+            Action::BringHere => self.push_overlay(Overlay::Prompt {
+                label: BRING_LABEL.into(),
+                edit: LineEdit::new("", false),
+                purpose: PromptFor::Bring,
+            }),
+            Action::DetachPane => {
+                if let Some(pane) = focused {
+                    self.detach_part(Leaving::Pane(pane), now);
+                }
+            }
+            Action::EndAllSessions => {
+                if self.link.guest_of().is_some() {
+                    self.say("Another account's sessions are not ended from here.", now);
+                } else if self.info.role == Role::ReadOnly {
+                    self.say(
+                        "This client is attached read-only, so it ends no sessions.",
+                        now,
+                    );
+                } else if self.end_all != EndAll::Idle {
+                    self.say("Ending every session is already under way.", now);
+                } else {
+                    match self.link.end_all_list() {
+                        Ok(()) => {
+                            self.end_all = EndAll::Listing;
+                            self.say("Listing the sessions…", now);
+                        }
+                        Err(why) => self.say(status::clip(&why, 200), now),
+                    }
+                }
             }
             Action::Unavailable(id) => {
                 self.say(format!("{id} is not available in the terminal client"), now);
@@ -1763,6 +2086,8 @@ impl App {
             self.message = None;
         }
         out.append(&mut self.extra);
+        // The status line's commands that are due on this machine.
+        self.bar.tick(now);
         let (cols, rows) = self.size;
         // The tray band (or the help) above the status line.
         let help_lines = self.help_lines();
@@ -1997,6 +2322,44 @@ impl App {
         if !row.is_empty() {
             v.push(row);
         }
+        // The actions with no key: run from the palette, or given a key in
+        // `[client.prefix_keys]`.
+        let bound: Vec<Action> = self
+            .cfg
+            .help
+            .iter()
+            .map(|(_, a)| a.as_str())
+            .chain(self.cfg.direct.iter().map(|(_, a)| a.as_str()))
+            .filter_map(actions::parse)
+            .collect();
+        let unbound: Vec<&str> = actions::PALETTE_IDS
+            .iter()
+            .copied()
+            .filter(|id| actions::parse(id).is_some_and(|a| !bound.contains(&a)))
+            .collect();
+        if !unbound.is_empty() {
+            let palette = self
+                .cfg
+                .help
+                .iter()
+                .find(|(_, a)| actions::parse(a) == Some(Action::Palette))
+                .map(|(k, _)| k.clone());
+            v.push(match palette {
+                Some(k) => format!(" without a key, from the palette ({k}):"),
+                None => " without a key:".to_owned(),
+            });
+            let mut row = String::new();
+            for id in unbound {
+                if !row.is_empty() && row.len() + id.len() + 3 > usize::from(self.size.0).max(20) {
+                    v.push(std::mem::take(&mut row));
+                }
+                row.push_str("   ");
+                row.push_str(id);
+            }
+            if !row.is_empty() {
+                v.push(row);
+            }
+        }
         v
     }
 
@@ -2095,7 +2458,7 @@ impl App {
             return (status::banner(row, m, false), Vec::new());
         }
         let focused = self.focused_pane();
-        let input = StatusInput {
+        let mut input = BarInput {
             session: self.session_name(),
             host: self.info.host.clone(),
             tabs: tabs.to_vec(),
@@ -2105,24 +2468,34 @@ impl App {
                 .map(|l| l.tray.iter().map(|c| c.state).collect())
                 .unwrap_or_default(),
             jobs: focused.and_then(|p| self.jobs.get(&p)).map_or(0, Vec::len),
-            connection: Some(self.info.state.clone()),
-            prefix: self.prefix.armed().then(|| self.cfg.prefix_label.clone()),
-            viewport: g.view.clipped,
-            // Another account's session says how it is shared instead.
-            read_only: self.info.role == Role::ReadOnly && self.link.guest_of().is_none(),
-            shared: status::shared_text(
-                &self.roster,
-                self.link.guest_of().as_deref(),
-                self.info.role,
-            ),
-            control: if self.link.guest_of().is_none() {
-                status::control_text(&self.controls)
-            } else {
-                None
-            },
             mode: self.copy.as_ref().map(|_| "COPY".to_owned()),
+            marks: BarMarks {
+                viewport: g.view.clipped,
+                shared: status::shared_text(
+                    &self.roster,
+                    self.link.guest_of().as_deref(),
+                    self.info.role,
+                ),
+                control: if self.link.guest_of().is_none() {
+                    status::control_text(&self.controls)
+                } else {
+                    None
+                },
+                // Another account's session says how it is shared instead.
+                read_only: self.info.role == Role::ReadOnly && self.link.guest_of().is_none(),
+                connection: Some(self.info.state.clone()),
+            },
+            prefix: self.prefix.armed().then(|| self.cfg.prefix_label.clone()),
+            // The client is told no pane's folder.
+            folder: None,
+            program: focused
+                .and_then(|p| self.facts.get(&p))
+                .map(|f| f.program.clone())
+                .filter(|p| !p.is_empty()),
+            ..BarInput::default()
         };
-        status::build(&input, row, cols)
+        self.bar.fill(&mut input, bar::wall_ms());
+        status::build(self.bar.spec(), &input, row, cols)
     }
 
     /// Whether this client may manage the session (disconnect a program
@@ -2182,10 +2555,11 @@ impl App {
         let clock = self
             .tray_shown()
             .then(|| self.last_render + Duration::from_secs(1));
-        match (msg, clock) {
-            (Some(a), Some(b)) => Some(a.min(b)),
-            (a, b) => a.or(b),
-        }
+        // The status line's time items and its commands on this machine.
+        let bar = (self.cfg.status != StatusPosition::Off)
+            .then(|| self.bar.deadline(self.last_render))
+            .flatten();
+        [msg, clock, bar].into_iter().flatten().min()
     }
 
     /// The focused pane's engine (tests).
@@ -2212,6 +2586,104 @@ fn typed_char(ev: &KeyEvent) -> Option<char> {
         Key::Char(c) => Some(c),
         Key::Named(_) => None,
     }
+}
+
+/// What the status line says when a pane or tab left as the session
+/// `name`.
+#[must_use]
+pub fn detached_text(name: &str) -> String {
+    format!("Detached as '{}'.", status::clip(name, 64))
+}
+
+/// What the client says on leaving when its session was brought into the
+/// session `into`: where its tabs and panes are, and how to reach them.
+#[must_use]
+pub fn merged_text(into: &str) -> String {
+    let name = status::clip(into, 64);
+    if valid_session_name(&name) {
+        format!(
+            "This session was brought into '{name}'. To reach it: {} attach -t {name}",
+            crabitty_brand::BINARY_NAME
+        )
+    } else {
+        format!("This session was brought into '{name}'.")
+    }
+}
+
+/// A session name after a program's name (`vim` from `/usr/bin/vim`),
+/// for a pane that leaves as a session of its own; `None` when nothing of
+/// it fits the name rule.
+#[must_use]
+pub fn name_after(program: &str) -> Option<String> {
+    let base = program.rsplit(['/', '\\']).next().unwrap_or(program);
+    let base = base.strip_suffix(".exe").unwrap_or(base);
+    let name: String = base
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+        .take(64)
+        .collect();
+    valid_session_name(&name).then_some(name)
+}
+
+/// One session in the list of what ending every session would end:
+/// `name` and, when programs other than a shell run in it, `(a, b)`.
+fn end_all_entry(e: &EndAllEntry) -> String {
+    let name = status::clip(&e.name, 32);
+    if e.programs.is_empty() {
+        return name;
+    }
+    let programs: Vec<String> = e
+        .programs
+        .iter()
+        .take(3)
+        .map(|p| status::clip(p, 16))
+        .collect();
+    let more = if e.programs.len() > 3 { ", …" } else { "" };
+    format!("{name} ({}{more})", programs.join(", "))
+}
+
+/// The prompt that lists what ending every session would end and asks for
+/// the word.
+#[must_use]
+pub fn end_all_label(list: &[EndAllEntry]) -> String {
+    let shown: Vec<String> = list.iter().map(end_all_entry).collect();
+    let what = status::clip(&shown.join(", "), 160);
+    let n = list.len();
+    let sessions = if n == 1 { "session" } else { "sessions" };
+    format!("This ends {n} {sessions}: {what}. Type {END_ALL_WORD} to end them:")
+}
+
+/// What the client says on leaving after ending every session: what ended
+/// and what did not.
+#[must_use]
+pub fn end_all_text(r: &EndAllReport) -> String {
+    let names = |v: &[String]| -> String {
+        let all: Vec<String> = v.iter().map(|n| status::clip(n, 32)).collect();
+        status::clip(&all.join(", "), 400)
+    };
+    let mut out = if r.ended.is_empty() {
+        "No session was ended.".to_owned()
+    } else {
+        format!("Ended {} session(s): {}.", r.ended.len(), names(&r.ended))
+    };
+    if !r.refused.is_empty() {
+        let kept: Vec<String> = r
+            .refused
+            .iter()
+            .map(|(n, why)| format!("{} ({})", status::clip(n, 32), status::clip(why, 120)))
+            .collect();
+        out.push_str(&format!(
+            " Not ended: {}.",
+            status::clip(&kept.join("; "), 600)
+        ));
+    }
+    if !r.appeared.is_empty() {
+        out.push_str(&format!(
+            " Started meanwhile and left running: {}.",
+            names(&r.appeared)
+        ));
+    }
+    out
 }
 
 /// Spec 8.2's session name rule.

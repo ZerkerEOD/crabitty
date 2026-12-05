@@ -129,13 +129,16 @@ fn scene<'a>(a: &'a Terminal, b: &'a Terminal, title: &str, scroll: usize) -> Tu
             left: vec![StatusSegment {
                 text: title.to_owned(),
                 highlight: false,
+                col: None,
             }],
             middle: vec![StatusSegment {
                 text: title.to_owned(),
                 highlight: true,
+                col: None,
             }],
             right: vec![],
             banner: None,
+            separator: String::new(),
         },
         tray: None,
         letterbox: vec![rect(48, 0, 2, 11)],

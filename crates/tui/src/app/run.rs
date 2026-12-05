@@ -290,6 +290,7 @@ impl Loop {
         let size = size_of().unwrap_or((80, 24));
         let now = Instant::now();
         let mut app = App::new(cfg, link, caps.clone(), size, now);
+        app.set_waker(self.waker.clone());
         if let Some(w) = warnings.first() {
             app.notice(w, now);
         }

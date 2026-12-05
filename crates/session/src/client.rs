@@ -26,22 +26,25 @@ use crabitty_core::Waker;
 use crabitty_core::launch::{AttachSession, SessionCommand, exit_code, parse_session_command};
 use crabitty_core::layout::PaneId;
 use crabitty_core::session::{
-    ClientAnswer, IntentId, Presence, SessionInfoView, SessionLink, SessionUpdate,
+    CallRefused, ClientAnswer, IntentId, MOVE_IN_OLDER, Presence, SessionInfoView, SessionLink,
+    SessionUpdate, StatsSpec,
 };
-use crabitty_session_client::ClientError;
+use crabitty_session_client::{ClientError, TreeAnswer};
 use crabitty_session_proto::ids;
 use crabitty_session_proto::intent::{
     Axis as WAxis, Dir, Intent, IntentOutcome, Launch, ParkReason, RestoreHow as WRestoreHow,
     TaskSelector,
 };
 use crabitty_session_proto::layout::JobStateDoc;
+use crabitty_session_proto::move_in::{MoveOutcome, MoveWhat};
 use crabitty_session_proto::msg::{
     Area, AttachParams, ClientKind, ClipboardKind, ConfirmChoice, ControlMsg, Role, SessionInfo,
     SessionTarget, Subscription, ViewMode,
 };
+use crabitty_session_proto::overview::TreeSession;
 use crabitty_tui::app::link::{
-    Answer, AppPane, Choice, ClientLink, Cmd, Outcome, RestoreHow, Update, ViewCard, ViewFacts,
-    ViewJob, ViewLayout, ViewTab,
+    Answer, AppPane, Choice, ClientLink, Cmd, EndAllEntry, EndAllReport, MoveAnswer, MoveSource,
+    Outcome, RestoreHow, Update, ViewCard, ViewFacts, ViewJob, ViewLayout, ViewTab,
 };
 use crabitty_tui::app::{Exit, RunOptions, term};
 
@@ -174,7 +177,7 @@ fn switch_to(cmd: &SessionCommand, name: &str) -> SessionCommand {
 /// failure's status, else 1.
 fn exit_status(exit: &Exit, failed: Option<u8>) -> u8 {
     match exit {
-        Exit::Detached | Exit::Switch(_) | Exit::Removed(_) => exit_code::SUCCESS,
+        Exit::Detached | Exit::Switch(_) | Exit::Removed(_) | Exit::Away(_) => exit_code::SUCCESS,
         Exit::SessionEnded(_) => exit.code(),
         Exit::Failed(_) => failed.unwrap_or(exit_code::FAILURE),
         Exit::Closed(_) => exit_code::FAILURE,
@@ -355,7 +358,10 @@ fn attach(
         SessionCommand::Attach(a) => a.of.as_deref(),
         _ => None,
     };
-    let (mut conn, endpoint) = match host {
+    // How the client reaches the same daemon again on a connection of its
+    // own (the tree a bring-here names its source in, ending every
+    // session); none for another account's session.
+    let (mut conn, endpoint, reach) = match host {
         // `attach --of OWNER`: the owner's shared socket, never starting a
         // daemon; every failure before the hello is one refusal.
         None if of.is_some() => {
@@ -366,7 +372,7 @@ fn attach(
                 &crabitty_config::sharing::Lookup::system(),
                 hello,
             )?;
-            (conn, None)
+            (conn, None, None)
         }
         // `attach -D NAME` (supporter-services 6.5, 16): through the local
         // daemon's `Dial`, never starting it.
@@ -380,10 +386,11 @@ fn attach(
                 .map_err(|m| (exit_code::FAILURE, m))?;
             let local =
                 tr::Endpoint::from_env_or(&dirs).map_err(|e| fail(&ClientError::Transport(e)))?;
-            let dialer = crabitty_session_client::DialDialer { local, target };
-            let conn = Connection::dial(Arc::new(dialer), hello, Timing::default())
-                .map_err(|e| fail(&e))?;
-            (conn, None)
+            let dialer: Arc<dyn crabitty_session_client::Dialer> =
+                Arc::new(crabitty_session_client::DialDialer { local, target });
+            let conn =
+                Connection::dial(dialer.clone(), hello, Timing::default()).map_err(|e| fail(&e))?;
+            (conn, None, Some(Reach::Dial(dialer)))
         }
         None => {
             let dirs = crabitty_config::dirs::AppDirs::from_env().ok_or((
@@ -400,9 +407,11 @@ fn attach(
                 },
             )
             .map_err(|e| fail(&ClientError::Transport(e)))?;
+            let reach = Reach::Local(e.clone());
             (
                 Connection::open(t, hello).map_err(|e| fail(&e))?,
                 Some(e.path),
+                Some(reach),
             )
         }
         Some(alias) => {
@@ -410,15 +419,16 @@ fn attach(
             // lives in the dialer, so it outlives this connect and serves
             // every reconnect's prompts too, and the hello timer waits
             // while the user answers.
-            let dialer = crate::askpass::SshDialer::new(
-                alias.to_owned(),
-                host_cfg.and_then(|h| h.remote_command.clone()),
-                ssh_askpass(broker),
-                tr::SshOptions::default(),
-            );
-            let conn = Connection::dial(Arc::new(dialer), hello, Timing::default())
-                .map_err(|e| fail(&e))?;
-            (conn, None)
+            let dialer: Arc<dyn crabitty_session_client::Dialer> =
+                Arc::new(crate::askpass::SshDialer::new(
+                    alias.to_owned(),
+                    host_cfg.and_then(|h| h.remote_command.clone()),
+                    ssh_askpass(broker),
+                    tr::SshOptions::default(),
+                ));
+            let conn =
+                Connection::dial(dialer.clone(), hello, Timing::default()).map_err(|e| fail(&e))?;
+            (conn, None, Some(Reach::Dial(dialer)))
         }
     };
     // `attach -t NAME` where NAME is an open window that is not a session
@@ -545,12 +555,14 @@ fn attach(
                 params,
                 detach_others,
             },
-            waker,
+            waker.clone(),
         )
         .map_err(|e| fail(&e))?;
     let mut bridge = Bridge::new(Box::new(session));
     bridge.door = door;
     bridge.guest_of = of.map(str::to_owned);
+    bridge.reach = reach;
+    bridge.waker = Some(waker);
     if !said.is_empty() {
         // The nesting warning (spec 8.3), shown in the status line.
         bridge.early(Update::Notify {
@@ -639,6 +651,214 @@ struct Bridge {
     door: Option<Door>,
     /// `attach --of OWNER`: the other account whose session this is.
     guest_of: Option<String>,
+    /// How to reach the same daemon on a connection of the client's own;
+    /// `None` for another account's session and a tmux server.
+    reach: Option<Reach>,
+    /// Wakes the client's loop when a thread of this bridge has an answer.
+    waker: Option<Arc<dyn Waker>>,
+    /// Bring-here sources resolved on a thread, for the client's thread to
+    /// send (the attachment is used from that thread only).
+    resolved: Arc<Mutex<Vec<Resolved>>>,
+    /// What each move call of this attachment was for, by its number.
+    calls: Mutex<std::collections::HashMap<u32, MoveCall>>,
+}
+
+/// How the client reaches the daemon of its session again, on a
+/// management connection of its own: the attachment carries no tree and
+/// no session list, and ends no other session.
+#[derive(Clone)]
+enum Reach {
+    /// This machine's daemon at this endpoint (never started by this).
+    Local(crabitty_session_transport::Endpoint),
+    /// The dialer of the attachment: SSH (its askpass prompts go to the
+    /// client), or a paired device.
+    Dial(Arc<dyn crabitty_session_client::Dialer>),
+}
+
+impl Reach {
+    fn open(&self) -> Result<crabitty_session_client::Connection, ClientError> {
+        use crabitty_session_client::{Connection, HelloOptions, Timing};
+        let hello = HelloOptions {
+            client_kind: ClientKind::Ctl,
+            features: crabitty_session_proto::features::OFFERED,
+            max_frame: crabitty_session_proto::DEFAULT_MAX_FRAME,
+            app_version: env!("CARGO_PKG_VERSION").into(),
+            resume: false,
+        };
+        match self {
+            Self::Local(e) => {
+                let t = crabitty_session_transport::connect_local(
+                    e,
+                    crabitty_session_transport::Autostart::Never,
+                )
+                .map_err(ClientError::Transport)?;
+                Connection::open(t, hello)
+            }
+            Self::Dial(d) => Connection::dial(d.clone(), hello, Timing::default()),
+        }
+    }
+}
+
+/// A bring-here source as a thread resolved it against the daemon's tree.
+struct Resolved {
+    what: Result<MoveWhat, String>,
+    confirmed: bool,
+}
+
+/// What a move call of the attachment asked.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum MoveCall {
+    Bring,
+    Pane,
+}
+
+/// Why another account's session cannot move tabs and panes.
+const GUEST_MOVES: &str = "Tabs and panes do not move to or from another account's session.";
+
+/// Why a tmux session cannot move tabs and panes.
+const TMUX_MOVES: &str = "A tmux session cannot take tabs or panes from other sessions, nor give \
+                          them away.";
+
+/// Why a tab could not leave as a session of its own.
+const NO_TAB_BREAK: &str = "This tab cannot leave as a session of its own: the session daemon \
+                            is older, or this client is attached read-only.";
+
+/// Why the link is not connected for a call.
+const NOT_CONNECTED: &str = "The connection to the session daemon is being restored. Try again \
+                             in a moment.";
+
+/// What the client's link says for a refused call.
+fn refused(r: CallRefused) -> String {
+    match r {
+        CallRefused::Unsupported => MOVE_IN_OLDER.to_owned(),
+        CallRefused::NotConnected => NOT_CONNECTED.to_owned(),
+    }
+}
+
+/// The client's answer for a move's outcome (texts already cleaned by the
+/// link).
+fn move_answer(o: MoveOutcome) -> MoveAnswer {
+    match o {
+        MoveOutcome::Done { name, .. } => MoveAnswer::Done { name },
+        MoveOutcome::NeedsConfirm(t) => MoveAnswer::NeedsConfirm(t),
+        MoveOutcome::Refused { text, .. } => MoveAnswer::Refused(text),
+    }
+}
+
+/// The part of `sessions` that `source` names, as `move-tab` and
+/// `move-pane` resolve theirs: a tab or pane id alone in whichever session
+/// has it, a written session by its name (`NAME`, `=NAME`, `$ID`), else
+/// this client's own session `own` (`:N`). What is in `own` already is
+/// refused: it is here.
+fn resolve_bring(
+    sessions: &[TreeSession],
+    source: &MoveSource,
+    own: &str,
+) -> Result<MoveWhat, String> {
+    use crabitty_core::launch::control::{PaneSel, TabSel};
+    let shown = |n: &str| crabitty_session_proto::text::sanitize(n, 64);
+    let t = source.target();
+    let has_tab = |s: &TreeSession, id: u64| s.tabs.iter().any(|x| x.tab.0 == id);
+    let has_pane = |s: &TreeSession, id: u64| {
+        s.tabs
+            .iter()
+            .flat_map(|x| x.panes.iter())
+            .chain(s.parked.iter())
+            .any(|p| p.pane.0 == id)
+    };
+    let session = match (&t.session, t.tab, t.pane) {
+        (None, Some(TabSel::Id(id)), _) => sessions
+            .iter()
+            .find(|s| has_tab(s, id))
+            .ok_or_else(|| format!("There is no tab @{id}."))?,
+        (None, None, Some(PaneSel::Id(id))) => sessions
+            .iter()
+            .find(|s| has_pane(s, id))
+            .ok_or_else(|| format!("There is no pane %{id}."))?,
+        (Some(name), _, _) => {
+            let infos: Vec<SessionInfo> = sessions.iter().map(|s| s.info.clone()).collect();
+            let id = crabitty_core::launch::resolve_target(Some(name), &infos, false)
+                .map_err(|e| crabitty_session_proto::text::sanitize(&e.to_string(), 200))?;
+            sessions
+                .iter()
+                .find(|s| s.info.id == id)
+                .ok_or_else(|| format!("There is no session {}.", shown(name)))?
+        }
+        (None, _, _) => sessions
+            .iter()
+            .find(|s| s.info.name == own)
+            .ok_or_else(|| "This session is not in the daemon's list.".to_owned())?,
+    };
+    let here = session.info.name == own;
+    let name = shown(&session.info.name);
+    let pick_tab = |sel: Option<TabSel>| {
+        let found = match sel {
+            None => session.tabs.iter().find(|x| x.active),
+            Some(TabSel::Position(n)) => usize::try_from(n)
+                .ok()
+                .and_then(|n| n.checked_sub(1))
+                .and_then(|i| session.tabs.get(i)),
+            Some(TabSel::Id(id)) => session.tabs.iter().find(|x| x.tab.0 == id),
+        };
+        found.ok_or_else(|| match sel {
+            Some(TabSel::Position(n)) => format!("Session {name} has no tab {n}."),
+            Some(TabSel::Id(id)) => format!("Session {name} has no tab @{id}."),
+            None => format!("Session {name} has no active tab."),
+        })
+    };
+    match source {
+        MoveSource::Session(_) => {
+            if here {
+                return Err("That is this session.".into());
+            }
+            Ok(MoveWhat::Session(session.info.id))
+        }
+        MoveSource::Tab(_) => {
+            let tab = pick_tab(t.tab)?;
+            if here {
+                return Err("That tab is in this session already.".into());
+            }
+            Ok(MoveWhat::Tab {
+                session: session.info.id,
+                tab: tab.tab,
+            })
+        }
+        MoveSource::Pane(_) => {
+            let pane = match (t.tab, t.pane) {
+                (None, Some(PaneSel::Id(id))) => session
+                    .tabs
+                    .iter()
+                    .flat_map(|x| x.panes.iter())
+                    .chain(session.parked.iter())
+                    .find(|p| p.pane.0 == id)
+                    .map(|p| p.pane)
+                    .ok_or_else(|| format!("Session {name} has no pane %{id}."))?,
+                (tab, Some(sel)) => {
+                    let tab = pick_tab(tab)?;
+                    let found = match sel {
+                        PaneSel::Position(n) => usize::try_from(n)
+                            .ok()
+                            .and_then(|n| n.checked_sub(1))
+                            .and_then(|i| tab.panes.get(i)),
+                        PaneSel::Id(id) => tab.panes.iter().find(|p| p.pane.0 == id),
+                    };
+                    found
+                        .map(|p| p.pane)
+                        .ok_or_else(|| format!("That tab of session {name} has no such pane."))?
+                }
+                (_, None) => return Err(crabitty_core::launch::control::MOVE_FORMS.to_owned()),
+            };
+            if here {
+                return Err("That pane is in this session already.".into());
+            }
+            Ok(MoveWhat::Pane {
+                session: session.info.id,
+                pane,
+                beside: None,
+                axis: None,
+            })
+        }
+    }
 }
 
 /// How the client asks the running window instance to show its session
@@ -661,7 +881,55 @@ impl Bridge {
             keep: None,
             door: None,
             guest_of: None,
+            reach: None,
+            waker: None,
+            resolved: Arc::new(Mutex::new(Vec::new())),
+            calls: Mutex::new(std::collections::HashMap::new()),
         }
+    }
+
+    /// Why this attachment cannot move tabs and panes, if it cannot; the
+    /// daemon decides the rest.
+    fn moves_refused(&self) -> Option<String> {
+        if self.guest_of.is_some() {
+            return Some(GUEST_MOVES.to_owned());
+        }
+        if self.link.info().tmux {
+            return Some(TMUX_MOVES.to_owned());
+        }
+        if self.link.features() & crabitty_session_proto::features::MOVE_IN == 0 {
+            return Some(MOVE_IN_OLDER.to_owned());
+        }
+        None
+    }
+
+    /// Runs `work` on a thread of its own with a management connection to
+    /// the daemon, and hands its update to the client's loop. `Err`:
+    /// nothing was asked.
+    fn on_daemon(
+        &self,
+        what: &str,
+        unreachable: &str,
+        work: impl FnOnce(Result<crabitty_session_client::Connection, String>) -> Update
+        + Send
+        + 'static,
+    ) -> Result<(), String> {
+        let (Some(reach), Some(waker)) = (self.reach.clone(), self.waker.clone()) else {
+            return Err(unreachable.to_owned());
+        };
+        let out = self.early.clone();
+        std::thread::Builder::new()
+            .name(what.to_owned())
+            .spawn(move || {
+                let conn = reach.open().map_err(|e| message_for(&e));
+                let update = work(conn);
+                out.lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .push(update);
+                waker.wake();
+            })
+            .map(|_| ())
+            .map_err(|e| format!("The request could not be started: {e}."))
     }
 
     fn early(&self, u: Update) {
@@ -911,18 +1179,21 @@ fn update(u: SessionUpdate) -> Option<Update> {
         SessionUpdate::ControlKicked { control, outcome } => {
             Update::ControlKicked { control, outcome }
         }
+        // The client asks for a tab to leave only from the close question.
+        SessionUpdate::TabBroken { result, .. } => Update::TabDetached(match result {
+            Ok(b) => MoveAnswer::Done { name: b.name },
+            Err(why) => MoveAnswer::Refused(why),
+        }),
+        SessionUpdate::Merged { into_name, .. } => Update::Merged { into_name },
+        SessionUpdate::HostStats(f) => Update::HostStats(f),
         SessionUpdate::Event(_)
-        | SessionUpdate::TabBroken { .. }
         | SessionUpdate::ChannelOpened(_)
         | SessionUpdate::ChannelData { .. }
         | SessionUpdate::ChannelClosed { .. } => return None,
-        // r7: T fills this (bring here, the session brought into another,
-        // the status bar's figures). Until then the client asks for none
-        // of them, and a raise is a window's.
-        SessionUpdate::MovedIn { .. }
-        | SessionUpdate::Merged { .. }
-        | SessionUpdate::RaiseAsked { .. }
-        | SessionUpdate::HostStats(_) => return None,
+        // A move's answer is matched to its call by the bridge
+        // (`take_updates`); a raise is a window's, and the client never
+        // says it can be raised.
+        SessionUpdate::MovedIn { .. } | SessionUpdate::RaiseAsked { .. } => return None,
     })
 }
 
@@ -954,7 +1225,46 @@ impl ClientLink for Bridge {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner),
         );
-        out.extend(self.link.take_updates().into_iter().filter_map(update));
+        // Bring-here sources resolved since: sent on the attachment from
+        // this thread, their call numbers kept before any answer is read.
+        let resolved = std::mem::take(
+            &mut *self
+                .resolved
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+        );
+        for r in resolved {
+            match r.what {
+                Err(why) => out.push(Update::Brought(MoveAnswer::Refused(why))),
+                Ok(what) => match self.link.move_in(what, true, r.confirmed) {
+                    Ok(call) => {
+                        self.calls
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner)
+                            .insert(call, MoveCall::Bring);
+                    }
+                    Err(e) => out.push(Update::Brought(MoveAnswer::Refused(refused(e)))),
+                },
+            }
+        }
+        for u in self.link.take_updates() {
+            if let SessionUpdate::MovedIn { call, outcome } = u {
+                let asked = self
+                    .calls
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .remove(&call);
+                let answer = move_answer(outcome);
+                match asked {
+                    Some(MoveCall::Bring) => out.push(Update::Brought(answer)),
+                    Some(MoveCall::Pane) => out.push(Update::PaneDetached(answer)),
+                    // Not this client's call.
+                    None => {}
+                }
+                continue;
+            }
+            out.extend(update(u));
+        }
         out
     }
 
@@ -1021,6 +1331,129 @@ impl ClientLink for Bridge {
 
     fn detach(&self) {
         self.link.detach();
+    }
+
+    /// The source is resolved against the daemon's tree on a management
+    /// connection of the client's own (on a thread: it may take a moment,
+    /// or an SSH prompt); the move itself goes on the attachment, into
+    /// this session, and the daemon decides whether it may.
+    fn bring_here(&self, source: MoveSource, confirmed: bool) -> Result<(), String> {
+        if let Some(why) = self.moves_refused() {
+            return Err(why);
+        }
+        let (Some(reach), Some(waker)) = (self.reach.clone(), self.waker.clone()) else {
+            return Err(crabitty_tui::app::link::NO_MOVES.to_owned());
+        };
+        let own = self.link.info().name;
+        let out = self.resolved.clone();
+        std::thread::Builder::new()
+            .name("bring-here".into())
+            .spawn(move || {
+                let what = reach
+                    .open()
+                    .and_then(|mut c| c.tree(false))
+                    .map_err(|e| message_for(&e))
+                    .and_then(|t| match t {
+                        TreeAnswer::Tree(sessions, _) => resolve_bring(&sessions, &source, &own),
+                        TreeAnswer::Flat(_) => Err(MOVE_IN_OLDER.to_owned()),
+                    });
+                out.lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .push(Resolved { what, confirmed });
+                waker.wake();
+            })
+            .map(|_| ())
+            .map_err(|e| format!("The request could not be started: {e}."))
+    }
+
+    fn detach_pane(&self, pane: PaneId, name: Option<String>) -> Result<(), String> {
+        if let Some(why) = self.moves_refused() {
+            return Err(why);
+        }
+        // Named after its program when that name is free, else the next
+        // free name after it.
+        let call = self
+            .link
+            .break_pane(pane, name.as_deref(), true)
+            .map_err(refused)?;
+        self.calls
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(call, MoveCall::Pane);
+        Ok(())
+    }
+
+    fn detach_tab(&self, tab: crabitty_core::layout::TabId, stem: &str) -> Result<(), String> {
+        if self.guest_of.is_some() {
+            return Err(GUEST_MOVES.to_owned());
+        }
+        if self.link.info().tmux {
+            return Err(TMUX_MOVES.to_owned());
+        }
+        if self.link.break_tab(tab, stem) {
+            Ok(())
+        } else {
+            Err(NO_TAB_BREAK.to_owned())
+        }
+    }
+
+    fn stats_subscribe(&self, spec: StatsSpec) -> Result<(), CallRefused> {
+        self.link.stats_subscribe(spec)
+    }
+
+    fn stats_unsubscribe(&self) {
+        self.link.stats_unsubscribe();
+    }
+
+    /// The running sessions with their programs, from the daemon's tree on
+    /// a management connection of the client's own.
+    fn end_all_list(&self) -> Result<(), String> {
+        if self.guest_of.is_some() || self.link.info().tmux {
+            return Err(crabitty_tui::app::link::NO_END_ALL.to_owned());
+        }
+        self.on_daemon(
+            "end-all-list",
+            crabitty_tui::app::link::NO_END_ALL,
+            |conn| {
+                Update::EndAllList(conn.and_then(|mut c| {
+                    c.summaries()
+                        .map(|list| {
+                            list.into_iter()
+                                .map(|s| EndAllEntry {
+                                    name: s.info.name,
+                                    programs: s.programs,
+                                })
+                                .collect()
+                        })
+                        .map_err(|e| message_for(&e))
+                }))
+            },
+        )
+    }
+
+    /// Every running session of the daemon ended on a management
+    /// connection of the client's own (`Connection::end_all`: each by its
+    /// id, then the list again for sessions started meanwhile, which are
+    /// left running).
+    fn end_all(&self) -> Result<(), String> {
+        if self.guest_of.is_some() || self.link.info().tmux {
+            return Err(crabitty_tui::app::link::NO_END_ALL.to_owned());
+        }
+        self.on_daemon("end-all", crabitty_tui::app::link::NO_END_ALL, |conn| {
+            Update::EndAllDone(conn.and_then(|mut c| {
+                c.end_all()
+                    .map(|r| EndAllReport {
+                        ended: r.ended.into_iter().map(|s| s.name).collect(),
+                        refused: r
+                            .refused
+                            .into_iter()
+                            .map(|(s, why)| (s.name, why))
+                            .collect(),
+                        appeared: r.appeared.into_iter().map(|s| s.name).collect(),
+                    })
+                    .map_err(|e| message_for(&e))
+            }))
+        })
     }
 }
 
@@ -1201,6 +1634,12 @@ mod tests {
             exit_status(&Exit::Closed("kicked".into()), None),
             exit_code::FAILURE
         );
+        // Brought into another session, or every session ended on purpose:
+        // not a failure.
+        assert_eq!(
+            exit_status(&Exit::Away("elsewhere".into()), None),
+            exit_code::SUCCESS
+        );
     }
 
     #[test]
@@ -1307,6 +1746,8 @@ mod tests {
         updates: Vec<SessionUpdate>,
         answers: Vec<ClientAnswer>,
         detached: bool,
+        features: u64,
+        breaks: Vec<(PaneId, Option<String>, bool)>,
     }
 
     struct FakeSession(Arc<Mutex<Rec>>);
@@ -1343,6 +1784,22 @@ mod tests {
         fn channel_send(&self, _: ChannelId, _: Vec<u8>) {}
         fn detach(&self) {
             self.0.lock().unwrap().detached = true;
+        }
+        fn features(&self) -> u64 {
+            self.0.lock().unwrap().features
+        }
+        fn break_pane(
+            &self,
+            pane: PaneId,
+            name: Option<&str>,
+            free_name: bool,
+        ) -> Result<u32, CallRefused> {
+            let mut r = self.0.lock().unwrap();
+            if r.features & crabitty_session_proto::features::MOVE_IN == 0 {
+                return Err(CallRefused::Unsupported);
+            }
+            r.breaks.push((pane, name.map(str::to_owned), free_name));
+            Ok(7)
         }
     }
 
@@ -1533,5 +1990,164 @@ mod tests {
             }]
         );
         assert!(r.detached);
+    }
+
+    fn tree_pane(id: u64, focused: bool) -> crabitty_session_proto::overview::TreePane {
+        crabitty_session_proto::overview::TreePane {
+            pane: ids::PaneId(id),
+            title: String::new(),
+            cwd: None,
+            program: String::new(),
+            cols: 80,
+            rows: 24,
+            focused,
+            running: None,
+            exited: false,
+            command_since_ms: None,
+        }
+    }
+
+    fn tree_session(name: &str, id: u64, tabs: &[(u64, &[u64])]) -> TreeSession {
+        TreeSession {
+            info: info(name, id, id, false),
+            tabs: tabs
+                .iter()
+                .enumerate()
+                .map(
+                    |(i, (tab, panes))| crabitty_session_proto::overview::TreeTab {
+                        tab: ids::TabId(*tab),
+                        name: None,
+                        active: i == 0,
+                        panes: panes
+                            .iter()
+                            .enumerate()
+                            .map(|(j, p)| tree_pane(*p, j == 0))
+                            .collect(),
+                    },
+                )
+                .collect(),
+            parked: Vec::new(),
+        }
+    }
+
+    fn source(s: &str) -> MoveSource {
+        crabitty_core::launch::control::parse_move_source("bring here", s).expect("source")
+    }
+
+    /// Broken, this shows the bring-here prompt resolving a name to the
+    /// wrong session, tab or pane (something else would be moved), or
+    /// sending a move of what is in this session already.
+    #[test]
+    fn a_bring_source_resolves_as_the_move_commands_resolve_theirs() {
+        let tree = vec![
+            tree_session("here", 1, &[(10, &[100])]),
+            tree_session("logs", 2, &[(20, &[200, 201]), (21, &[210])]),
+            tree_session("build", 3, &[(30, &[300])]),
+        ];
+        assert_eq!(
+            resolve_bring(&tree, &source("logs"), "here"),
+            Ok(MoveWhat::Session(ids::SessionId(2)))
+        );
+        // A unique prefix and an id name the session too.
+        assert_eq!(
+            resolve_bring(&tree, &source("bui"), "here"),
+            Ok(MoveWhat::Session(ids::SessionId(3)))
+        );
+        assert_eq!(
+            resolve_bring(&tree, &source("$3"), "here"),
+            Ok(MoveWhat::Session(ids::SessionId(3)))
+        );
+        assert_eq!(
+            resolve_bring(&tree, &source("logs:2"), "here"),
+            Ok(MoveWhat::Tab {
+                session: ids::SessionId(2),
+                tab: ids::TabId(21)
+            })
+        );
+        assert_eq!(
+            resolve_bring(&tree, &source("%201"), "here"),
+            Ok(MoveWhat::Pane {
+                session: ids::SessionId(2),
+                pane: ids::PaneId(201),
+                beside: None,
+                axis: None
+            })
+        );
+        assert_eq!(
+            resolve_bring(&tree, &source("logs:1.2"), "here"),
+            Ok(MoveWhat::Pane {
+                session: ids::SessionId(2),
+                pane: ids::PaneId(201),
+                beside: None,
+                axis: None
+            })
+        );
+        // What is here already, and what is not there at all.
+        assert!(resolve_bring(&tree, &source("here"), "here").is_err());
+        assert!(resolve_bring(&tree, &source(":1"), "here").is_err());
+        assert!(resolve_bring(&tree, &source("%100"), "here").is_err());
+        assert!(resolve_bring(&tree, &source("logs:9"), "here").is_err());
+        assert!(resolve_bring(&tree, &source("%999"), "here").is_err());
+        assert!(resolve_bring(&tree, &source("nothing"), "here").is_err());
+    }
+
+    /// Broken, this shows a pane that left answered as something else (or
+    /// not at all), another client's move answered to this one, an older
+    /// daemon asked anyway, or the figures and the merge lost on the way
+    /// to the client.
+    #[test]
+    fn moves_are_answered_by_their_call_and_the_new_updates_reach_the_client() {
+        let rec = Arc::new(Mutex::new(Rec::default()));
+        let b = Bridge::new(Box::new(FakeSession(rec.clone())));
+        // An older daemon: nothing is sent, and the sentence says why.
+        assert_eq!(
+            b.detach_pane(PaneId(4), Some("vim".into())),
+            Err(MOVE_IN_OLDER.to_owned())
+        );
+        assert!(rec.lock().unwrap().breaks.is_empty());
+        rec.lock().unwrap().features = crabitty_session_proto::features::MOVE_IN;
+        assert_eq!(b.detach_pane(PaneId(4), Some("vim".into())), Ok(()));
+        assert_eq!(
+            rec.lock().unwrap().breaks,
+            vec![(PaneId(4), Some("vim".to_owned()), true)]
+        );
+        // Without a way to reach the daemon, no source is resolved.
+        assert!(b.bring_here(source("logs"), false).is_err());
+        {
+            let mut r = rec.lock().unwrap();
+            r.updates.push(SessionUpdate::MovedIn {
+                call: 99,
+                outcome: MoveOutcome::NeedsConfirm("not ours".into()),
+            });
+            r.updates.push(SessionUpdate::MovedIn {
+                call: 7,
+                outcome: MoveOutcome::Done {
+                    session: ids::SessionId(9),
+                    name: "vim".into(),
+                    tabs: vec![ids::TabId(1)],
+                    panes: vec![ids::PaneId(4)],
+                    source_ended: false,
+                },
+            });
+            r.updates.push(SessionUpdate::HostStats(Box::default()));
+            r.updates.push(SessionUpdate::Merged {
+                into: ids::SessionId(5),
+                into_name: "main".into(),
+            });
+        }
+        let u = b.take_updates();
+        assert_eq!(u.len(), 3, "{u:?}");
+        assert!(matches!(
+            &u[0],
+            Update::PaneDetached(MoveAnswer::Done { name }) if name == "vim"
+        ));
+        assert!(matches!(&u[1], Update::HostStats(_)));
+        assert!(matches!(&u[2], Update::Merged { into_name } if into_name == "main"));
+        // Each call is answered once.
+        rec.lock().unwrap().updates.push(SessionUpdate::MovedIn {
+            call: 7,
+            outcome: MoveOutcome::NeedsConfirm("again".into()),
+        });
+        assert!(b.take_updates().is_empty());
     }
 }

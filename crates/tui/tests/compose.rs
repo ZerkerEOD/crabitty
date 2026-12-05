@@ -36,6 +36,7 @@ fn seg(t: &str, h: bool) -> StatusSegment {
     StatusSegment {
         text: t.into(),
         highlight: h,
+        col: None,
     }
 }
 
@@ -81,6 +82,7 @@ fn two_panes<'a>(l: &'a Terminal, r: &'a Terminal) -> TuiScene<'a> {
             middle: vec![seg("1:sh", true), seg("2:vim", false)],
             right: vec![seg("host", false)],
             banner: None,
+            separator: String::new(),
         },
         tray: None,
         letterbox: vec![rect(32, 0, 2, 7)],
@@ -325,6 +327,41 @@ fn status_line_tray_letterbox_and_banner() {
     let f = comp.last_frame().unwrap();
     assert!(f.row_text(7).starts_with("transport lost; reconnecting"));
     assert!(!f.row_text(7).contains("host"));
+}
+
+/// Broken, this shows a status line laid out by the status bar's model
+/// drawn packed instead of where the model put each segment (a centred
+/// middle group would sit at the left), or a separator missing between two
+/// segments of one group or drawn between two groups.
+#[test]
+fn placed_status_segments_keep_their_columns_and_separators() {
+    let l = pane(20, 7, b"");
+    let r = pane(11, 7, b"");
+    let mut scene = two_panes(&l, &r);
+    let at = |t: &str, col: u16| StatusSegment {
+        text: t.into(),
+        highlight: false,
+        col: Some(col),
+    };
+    scene.status.left = vec![at("a", 0), at("b", 4)];
+    scene.status.middle = vec![at("mid", 15)];
+    scene.status.right = vec![at("z", 33)];
+    scene.status.separator = " | ".into();
+    let caps = caps(ColorDepth::Indexed256, false);
+    let mut comp = Compositor::default();
+    let mut o = outer(34, 8);
+    through_outer(&mut comp, &scene, &caps, &mut o);
+    let f = comp.last_frame().unwrap();
+    let status = f.row_text(7);
+    assert_eq!(status.chars().count(), 34);
+    assert!(status.starts_with("a | b"), "{status:?}");
+    assert_eq!(status.chars().skip(15).take(3).collect::<String>(), "mid");
+    assert!(status.ends_with('z'), "{status:?}");
+    // No separator between the groups: blank from after b to mid.
+    assert!(
+        status.chars().skip(5).take(10).all(|c| c == ' '),
+        "{status:?}"
+    );
 }
 
 #[test]

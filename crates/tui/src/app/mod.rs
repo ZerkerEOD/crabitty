@@ -13,9 +13,11 @@
 //! - [`console`]: a Windows console's key records as the bytes a terminal
 //!   sends.
 //! - [`actions`], [`status`], [`tray`], [`copy`], [`prompt`]: the parts.
+//! - [`bar`]: the status line's figures, times and commands.
 //! - [`programs`]: the list of programs that control the session.
 
 pub mod actions;
+pub mod bar;
 pub mod console;
 pub mod copy;
 pub mod link;
@@ -62,6 +64,11 @@ pub enum Exit {
     /// access (detached it, or took it off its list). Exit status 0, as
     /// for any detach by another; the text says who.
     Removed(String),
+    /// The session went on elsewhere or ended because of something asked
+    /// for on purpose: it was brought into another session, or every
+    /// session was ended from this client. Exit status 0; the text says
+    /// where it is now or what ended.
+    Away(String),
 }
 
 impl Exit {
@@ -70,7 +77,7 @@ impl Exit {
     #[must_use]
     pub fn code(&self) -> u8 {
         match self {
-            Self::Detached | Self::Switch(_) | Self::Removed(_) => 0,
+            Self::Detached | Self::Switch(_) | Self::Removed(_) | Self::Away(_) => 0,
             Self::SessionEnded(c) => c.map_or(0, |c| (c & 0xff) as u8),
             Self::Closed(_) | Self::Failed(_) => 1,
         }
@@ -82,7 +89,7 @@ impl Exit {
         match self {
             Self::Detached | Self::SessionEnded(_) | Self::Switch(_) => None,
             Self::Closed(m) => Some(format!("the session link closed: {m}")),
-            Self::Failed(m) | Self::Removed(m) => Some(m.clone()),
+            Self::Failed(m) | Self::Removed(m) | Self::Away(m) => Some(m.clone()),
         }
     }
 }

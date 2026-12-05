@@ -11,8 +11,10 @@
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
+pub use crabitty_core::launch::control::MoveSource;
 use crabitty_core::layout::{Axis, Direction, PaneId, SplitTree, TabId};
 use crabitty_core::park::TaskState;
+pub use crabitty_core::session::{CallRefused, HostFigures, StatsSpec};
 use crabitty_core::session::{
     ConnectionState, ControlMember, IntentId, KickOutcome, Presence, RosterMember, SessionInfoView,
 };
@@ -308,6 +310,47 @@ pub struct ViewJob {
     pub command: String,
 }
 
+/// What became of a move: bringing something here
+/// ([`ClientLink::bring_here`]), or a pane or tab leaving as a session of
+/// its own ([`ClientLink::detach_pane`], [`ClientLink::detach_tab`]).
+/// Texts are the daemon's, cleaned by the link and again at display.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum MoveAnswer {
+    /// Done. `name` is the session that holds what moved: this one for a
+    /// bring, the new one for a pane or tab that left.
+    Done {
+        /// That session's name.
+        name: String,
+    },
+    /// The daemon asks the person first; the text says why. Asking again
+    /// with `confirmed` goes ahead.
+    NeedsConfirm(String),
+    /// Refused or failed; the sentence says why.
+    Refused(String),
+}
+
+/// One session that ending every session would end
+/// ([`ClientLink::end_all_list`]).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct EndAllEntry {
+    /// Its name (untrusted, sanitised at display).
+    pub name: String,
+    /// The programs other than a shell that run in it (untrusted).
+    pub programs: Vec<String>,
+}
+
+/// What ending every session did ([`ClientLink::end_all`]). Names are
+/// untrusted, sanitised at display.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct EndAllReport {
+    /// The sessions that ended.
+    pub ended: Vec<String>,
+    /// The sessions that were kept, each with the daemon's reason.
+    pub refused: Vec<(String, String)>,
+    /// Sessions started meanwhile, left running.
+    pub appeared: Vec<String>,
+}
+
 /// What a link reports, in order (`SessionUpdate`).
 pub enum Update {
     /// A new layout.
@@ -430,6 +473,28 @@ pub enum Update {
         /// The daemon's answer.
         outcome: KickOutcome,
     },
+    /// The answer to [`ClientLink::bring_here`].
+    Brought(MoveAnswer),
+    /// The answer to [`ClientLink::detach_pane`].
+    PaneDetached(MoveAnswer),
+    /// The answer to [`ClientLink::detach_tab`].
+    TabDetached(MoveAnswer),
+    /// This session was brought into another session of the same daemon
+    /// and went away; its tabs and panes run on there. The session's end
+    /// and the link's close follow.
+    Merged {
+        /// The session that holds them now (untrusted).
+        into_name: String,
+    },
+    /// A sample of the figures of the session's machine, after
+    /// [`ClientLink::stats_subscribe`].
+    HostStats(Box<HostFigures>),
+    /// The answer to [`ClientLink::end_all_list`]: the sessions that
+    /// ending every session would end, or why they could not be listed.
+    EndAllList(Result<Vec<EndAllEntry>, String>),
+    /// The answer to [`ClientLink::end_all`]: what ended and what did not,
+    /// or why nothing could be asked.
+    EndAllDone(Result<EndAllReport, String>),
 }
 
 impl std::fmt::Debug for Update {
@@ -457,6 +522,13 @@ impl std::fmt::Debug for Update {
             Self::ControlKicked { control, outcome } => {
                 write!(f, "ControlKicked({control}, {outcome:?})")
             }
+            Self::Brought(a) => write!(f, "Brought({a:?})"),
+            Self::PaneDetached(a) => write!(f, "PaneDetached({a:?})"),
+            Self::TabDetached(a) => write!(f, "TabDetached({a:?})"),
+            Self::Merged { .. } => f.write_str("Merged"),
+            Self::HostStats(_) => f.write_str("HostStats"),
+            Self::EndAllList(r) => write!(f, "EndAllList(ok: {})", r.is_ok()),
+            Self::EndAllDone(r) => write!(f, "EndAllDone(ok: {})", r.is_ok()),
         }
     }
 }
@@ -520,7 +592,58 @@ pub trait ClientLink: Send {
         let _ = control;
         false
     }
+    /// Asks the daemon to bring the session, tab or pane `source` names
+    /// into this session ([`Update::Brought`] answers). The link resolves
+    /// the names against the daemon's sessions; `confirmed` says the person
+    /// agreed to what an earlier [`MoveAnswer::NeedsConfirm`] asked. `Err`:
+    /// nothing was asked and no answer follows; the sentence says why.
+    fn bring_here(&self, source: MoveSource, confirmed: bool) -> Result<(), String> {
+        let _ = (source, confirmed);
+        Err(NO_MOVES.to_owned())
+    }
+    /// Asks the daemon to make `pane` a session of its own, named `name`
+    /// or, when that is taken, the next free name after it (`None`: the
+    /// daemon's choice). [`Update::PaneDetached`] answers. `Err` as
+    /// [`ClientLink::bring_here`].
+    fn detach_pane(&self, pane: PaneId, name: Option<String>) -> Result<(), String> {
+        let _ = (pane, name);
+        Err(NO_MOVES.to_owned())
+    }
+    /// Asks the daemon to make `tab` a session of its own, named after
+    /// `stem` ([`Update::TabDetached`] answers). `Err` as
+    /// [`ClientLink::bring_here`].
+    fn detach_tab(&self, tab: TabId, stem: &str) -> Result<(), String> {
+        let _ = (tab, stem);
+        Err(NO_MOVES.to_owned())
+    }
+    /// Asks the daemon for the figures of its machine
+    /// ([`Update::HostStats`] brings them), replacing an earlier request;
+    /// kept for every reconnect. `Err(Unsupported)`: the daemon is older
+    /// and sends none.
+    fn stats_subscribe(&self, spec: StatsSpec) -> Result<(), CallRefused> {
+        let _ = spec;
+        Err(CallRefused::Unsupported)
+    }
+    /// Ends the request of [`ClientLink::stats_subscribe`].
+    fn stats_unsubscribe(&self) {}
+    /// Lists the sessions that ending every session would end
+    /// ([`Update::EndAllList`] answers). `Err`: nothing was asked.
+    fn end_all_list(&self) -> Result<(), String> {
+        Err(NO_END_ALL.to_owned())
+    }
+    /// Ends every session of this session's daemon that may be ended, this
+    /// one included ([`Update::EndAllDone`] answers). `Err`: nothing was
+    /// asked.
+    fn end_all(&self) -> Result<(), String> {
+        Err(NO_END_ALL.to_owned())
+    }
 }
+
+/// Why a link that cannot move tabs and panes between sessions does not.
+pub const NO_MOVES: &str = "This session cannot move tabs or panes to or from other sessions.";
+
+/// Why a link that cannot end every session does not.
+pub const NO_END_ALL: &str = "This client cannot end every session of this daemon.";
 
 /// A mirrored pane: its engine and the path of input to its program.
 pub trait AppPane: Send {

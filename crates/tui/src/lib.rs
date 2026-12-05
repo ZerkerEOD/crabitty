@@ -67,6 +67,9 @@ pub struct StatusSegment {
     pub text: String,
     /// Highlighted (the active tab, an armed prefix).
     pub highlight: bool,
+    /// The column it starts at, as the status bar's model placed it;
+    /// `None`: the compositor packs the group's segments one cell apart.
+    pub col: Option<u16>,
 }
 
 /// The status line (spec 9.3): left, middle (tabs) and right parts. Empty
@@ -84,6 +87,9 @@ pub struct StatusLine {
     /// A banner that takes the whole line instead (transport lost,
     /// confirmations, prompts); input hidden when `secret`.
     pub banner: Option<StatusSegment>,
+    /// What goes between two placed segments of one group (`[status_bar]
+    /// separator`, already cleaned); empty leaves the gap blank.
+    pub separator: String,
 }
 
 /// The tray band (spec 9.3), above the status line when expanded.

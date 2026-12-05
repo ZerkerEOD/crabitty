@@ -16,7 +16,10 @@ use crabitty_vt_core::{Config, Event, Screen, Size, Terminal};
 
 use super::Exit;
 use super::fake::{self, PaneHandle, Script};
-use super::link::{Answer, Choice, Cmd, Outcome, RestoreHow, Update, ViewCard, ViewJob};
+use super::link::{
+    Answer, Choice, Cmd, EndAllEntry, EndAllReport, MoveAnswer, Outcome, RestoreHow, Update,
+    ViewCard, ViewJob,
+};
 use super::prompt::{AskKind, AskRequest, prompt_channel};
 use super::state::{App, AppConfig};
 use crate::caps::OuterCaps;
@@ -335,22 +338,28 @@ fn single_character_prefix_keys_are_case_sensitive() {
     assert!(h.app.tray_shown());
 }
 
+/// Broken, this shows a pane or tab in which something runs closed
+/// without the question, the old yes/no question asked instead of detach
+/// or close, a detach that closes, or a cancel that sends anything.
 #[test]
-fn close_asks_for_confirmation_when_the_daemon_wants_one() {
+fn closing_a_busy_pane_or_tab_asks_detach_or_close() {
     let mut h = H::session();
+    h.s().moves = true;
     h.type_bytes(b"\x02x");
     h.s()
         .reply_last(Outcome::NeedsConfirm("vim is running.".into()));
     h.poll();
     h.frame();
     assert!(
-        h.row(23).contains("vim is running. Close anyway? (y/n)"),
+        h.row(23)
+            .contains("vim is running. Detach or close? (d/c, Esc cancels)"),
         "{:?}",
         h.row(23)
     );
     h.type_bytes(b"q");
-    assert_eq!(h.sent().len(), 1, "other keys wait");
     h.type_bytes(b"y");
+    assert_eq!(h.sent().len(), 1, "other keys wait, y among them");
+    h.type_bytes(b"c");
     assert_eq!(
         h.last_sent(),
         Some(Cmd::ClosePane {
@@ -358,12 +367,50 @@ fn close_asks_for_confirmation_when_the_daemon_wants_one() {
             confirmed: true
         })
     );
-    // Declined: nothing more is sent.
+    // Detach: the pane leaves as a session of its own; nothing is closed.
     h.type_bytes(b"\x02x");
     h.s().reply_last(Outcome::NeedsConfirm("x".into()));
     h.poll();
-    h.type_bytes(b"n");
+    h.type_bytes(b"d");
     assert_eq!(h.sent().len(), 3);
+    assert_eq!(h.s().pane_detaches, vec![(PaneId(2), None)]);
+    // Esc cancels: nothing more is sent or asked.
+    h.type_bytes(b"\x02x");
+    h.s().reply_last(Outcome::NeedsConfirm("x".into()));
+    h.poll();
+    h.type_bytes(b"\x1b");
+    assert_eq!(h.sent().len(), 4);
+    assert_eq!(h.s().pane_detaches.len(), 1);
+    // A tab leaves under a name after this session's.
+    h.type_bytes(b"\x02&");
+    h.s()
+        .reply_last(Outcome::NeedsConfirm("2 programs run.".into()));
+    h.poll();
+    h.type_bytes(b"d");
+    assert_eq!(h.s().tab_detaches, vec![(TabId(1), "work".to_owned())]);
+    h.push(Update::TabDetached(MoveAnswer::Done {
+        name: "work-1".into(),
+    }));
+    h.poll();
+    h.frame();
+    assert!(
+        h.row(23).contains("Detached as 'work-1'."),
+        "{:?}",
+        h.row(23)
+    );
+}
+
+/// Broken, this shows an idle pane asked about (the daemon asked nothing,
+/// so the close goes through as before).
+#[test]
+fn closing_an_idle_pane_asks_nothing() {
+    let mut h = H::session();
+    h.type_bytes(b"\x02x");
+    h.s().reply_last(Outcome::Applied);
+    h.poll();
+    h.frame();
+    assert!(!h.row(23).contains("Detach or close"), "{:?}", h.row(23));
+    assert_eq!(h.sent().len(), 1);
 }
 
 #[test]
@@ -1685,4 +1732,274 @@ fn another_accounts_service_reaches_nothing_beyond_the_screen() {
     assert!(!text.contains('\u{202e}'));
     assert!(g.row(23).contains("build"), "{:?}", g.row(23));
     assert!(g.row(23).contains("done"), "{:?}", g.row(23));
+}
+
+// ---------------------------------------------------------------- moves
+
+/// Broken, this shows the bring-here prompt not opening on its key,
+/// sending something that does not parse, losing the daemon's question or
+/// its refusal, or asking again without the person's yes.
+#[test]
+fn bring_here_asks_resolves_confirms_and_says_the_answer() {
+    let mut h = H::session();
+    h.s().moves = true;
+    h.type_bytes(b"\x02B");
+    h.frame();
+    assert!(
+        h.row(23).contains("Bring here (NAME, NAME:N or %ID):"),
+        "{:?}",
+        h.row(23)
+    );
+    // Text that names nothing a move can take: said, nothing sent.
+    h.type_bytes(b"a b\r");
+    h.frame();
+    assert!(h.s().brings.is_empty());
+    assert!(
+        h.row(23).contains("Name what to bring here"),
+        "{:?}",
+        h.row(23)
+    );
+    // A tab of another session.
+    h.type_bytes(b"\x02Blogs:2\r");
+    let want = crabitty_core::launch::control::parse_move_source("x", "logs:2").expect("source");
+    assert_eq!(h.s().brings, vec![(want.clone(), false)]);
+    // The daemon asks first; yes sends it again, confirmed.
+    h.push(Update::Brought(MoveAnswer::NeedsConfirm(
+        "Session logs is open in another window.".into(),
+    )));
+    h.poll();
+    h.frame();
+    assert!(
+        h.row(23)
+            .contains("Session logs is open in another window. Bring it here? (y/n)"),
+        "{:?}",
+        h.row(23)
+    );
+    h.type_bytes(b"y");
+    assert_eq!(h.s().brings.last(), Some(&(want, true)));
+    h.push(Update::Brought(MoveAnswer::Done {
+        name: "work".into(),
+    }));
+    h.poll();
+    h.frame();
+    assert!(
+        h.row(23).contains("Brought logs:2 here."),
+        "{:?}",
+        h.row(23)
+    );
+    // A refusal is the daemon's sentence.
+    h.type_bytes(b"\x02B%7\r");
+    h.push(Update::Brought(MoveAnswer::Refused(
+        "Only the owner may move this.".into(),
+    )));
+    h.poll();
+    h.frame();
+    assert!(
+        h.row(23).contains("Only the owner may move this."),
+        "{:?}",
+        h.row(23)
+    );
+    // No answer nobody asked for is acted on.
+    h.push(Update::Brought(MoveAnswer::NeedsConfirm("stray".into())));
+    h.poll();
+    h.frame();
+    assert!(!h.row(23).contains("stray"), "{:?}", h.row(23));
+}
+
+/// Broken, this shows an older daemon asked to move anyway, or its
+/// sentence lost.
+#[test]
+fn an_older_daemon_gets_its_one_sentence() {
+    let mut h = H::session();
+    h.type_bytes(b"\x02Blogs\r");
+    h.frame();
+    assert!(h.s().brings.is_empty());
+    assert!(h.row(23).contains(fake::OLDER), "{:?}", h.row(23));
+}
+
+/// Broken, this shows a client whose session was brought into another
+/// staying attached to nothing, leaving with a failure status, or not
+/// saying where its tabs and panes went and how to reach them.
+#[test]
+fn a_session_brought_elsewhere_leaves_and_says_where() {
+    let mut h = H::session();
+    h.push(Update::Merged {
+        into_name: "main".into(),
+    });
+    h.push(Update::Ended(None));
+    h.poll();
+    let exit = h.app.exit().cloned().expect("left");
+    assert_eq!(exit.code(), 0);
+    let said = exit.message().expect("says where");
+    assert!(said.contains("'main'"), "{said}");
+    assert!(
+        said.contains(&format!("{} attach -t main", crabitty_brand::BINARY_NAME)),
+        "{said}"
+    );
+}
+
+/// Broken, this shows `detach_pane` doing nothing, detaching another pane
+/// than the focused one, or its answer not shown.
+#[test]
+fn detach_pane_from_the_palette_says_the_new_session() {
+    let mut h = H::session();
+    h.s().moves = true;
+    h.type_bytes(b"\x02:detach_pane\r");
+    assert_eq!(h.s().pane_detaches, vec![(PaneId(2), None)]);
+    h.push(Update::PaneDetached(MoveAnswer::Done {
+        name: "vim".into(),
+    }));
+    h.poll();
+    h.frame();
+    assert!(h.row(23).contains("Detached as 'vim'."), "{:?}", h.row(23));
+    assert!(h.app.exit().is_none(), "the client stays with its session");
+}
+
+// ---------------------------------------------------------------- end all
+
+/// Broken, this shows every session ended without the typed word, the
+/// list not shown first, the client leaving before the report (or without
+/// it), or a read-only client or another account's session able to end
+/// sessions.
+#[test]
+fn ending_every_session_needs_the_typed_word() {
+    let mut h = H::session();
+    let list = || {
+        vec![
+            EndAllEntry {
+                name: "work".into(),
+                programs: vec!["vim".into()],
+            },
+            EndAllEntry {
+                name: "logs".into(),
+                programs: Vec::new(),
+            },
+        ]
+    };
+    h.type_bytes(b"\x02:session_end_all\r");
+    assert_eq!(h.s().end_lists, 1);
+    h.push(Update::EndAllList(Ok(list())));
+    h.poll();
+    h.frame();
+    assert!(
+        h.row(23)
+            .contains("This ends 2 sessions: work (vim), logs. Type yes to end them:"),
+        "{:?}",
+        h.row(23)
+    );
+    // Anything but the word ends nothing.
+    h.type_bytes(b"y\r");
+    h.frame();
+    assert_eq!(h.s().end_alls, 0);
+    assert!(h.row(23).contains("Nothing was ended."), "{:?}", h.row(23));
+    // The word: asked; the client's own session ending meanwhile waits
+    // for the report.
+    h.type_bytes(b"\x02:session_end_all\r");
+    h.push(Update::EndAllList(Ok(list())));
+    h.poll();
+    h.type_bytes(b"yes\r");
+    assert_eq!(h.s().end_alls, 1);
+    h.push(Update::Ended(Some(0)));
+    h.push(Update::Connection(ConnectionState::Closed("ended".into())));
+    h.poll();
+    assert!(h.app.exit().is_none(), "the report decides");
+    h.push(Update::EndAllDone(Ok(EndAllReport {
+        ended: vec!["work".into()],
+        refused: vec![("logs".into(), "not yours".into())],
+        appeared: vec!["new".into()],
+    })));
+    h.poll();
+    let exit = h.app.exit().cloned().expect("left");
+    assert_eq!(exit.code(), 0);
+    let said = exit.message().expect("report");
+    assert!(said.contains("Ended 1 session(s): work."), "{said}");
+    assert!(said.contains("Not ended: logs (not yours)."), "{said}");
+    assert!(
+        said.contains("Started meanwhile and left running: new."),
+        "{said}"
+    );
+
+    // Read-only, and another account's session: nothing is asked.
+    let mut h = H::session();
+    let mut ro = fake::info("work");
+    ro.role = Role::ReadOnly;
+    h.s().info = Some(ro);
+    h.poll();
+    h.type_bytes(b"\x02:session_end_all\r");
+    assert_eq!(h.s().end_lists, 0);
+    let mut h = H::session();
+    h.s().guest_of = Some("alex".into());
+    h.type_bytes(b"\x02:session_end_all\r");
+    assert_eq!(h.s().end_lists, 0);
+}
+
+// ---------------------------------------------------------------- key sheet
+
+/// Broken, this shows the key sheet without the new actions: bring here
+/// with its key, and the two without a key, which the palette runs.
+#[test]
+fn the_key_sheet_lists_the_new_actions() {
+    let mut h = H::session();
+    h.type_bytes(b"\x02?");
+    h.frame();
+    let screen = h.screen();
+    assert!(screen.contains("B bring_here"), "{screen}");
+    assert!(
+        screen.contains("without a key, from the palette (:)"),
+        "{screen}"
+    );
+    assert!(screen.contains("detach_pane"), "{screen}");
+    assert!(screen.contains("session_end_all"), "{screen}");
+    // Still the old sheet too.
+    assert!(screen.contains("d detach"), "{screen}");
+}
+
+// ---------------------------------------------------------------- the bar
+
+/// Broken, this shows the client asking its daemon for figures although
+/// no list holds one, not asking when one does, or keeping the request
+/// after it detached.
+#[test]
+fn figures_are_asked_for_only_when_listed_and_dropped_on_detach() {
+    let mut h = H::session();
+    h.type_bytes(b"\x02d");
+    assert!(h.s().stats.is_empty());
+    assert_eq!(h.s().unsubscribed, 0);
+
+    let bar = crabitty_config::status_bar::StatusBar {
+        right: vec![crabitty_config::status_bar::BarItem::Cpu],
+        ..crabitty_config::status_bar::StatusBar::default()
+    };
+    let cfg = AppConfig {
+        bar: crabitty_core::status_bar::BarSpec::for_terminal_client(&bar),
+        ..AppConfig::default()
+    };
+    let (link, script) = fake::link();
+    script.lock().unwrap().stats_bit = true;
+    let now = Instant::now();
+    let mut app = App::new(cfg, link, caps(), (80, 24), now);
+    assert_eq!(script.lock().unwrap().stats.len(), 1);
+    assert!(script.lock().unwrap().stats[0].what.cpu);
+    script.lock().unwrap().push(Update::HostStats(Box::new(
+        crabitty_core::session::HostFigures {
+            at_ms: 1,
+            sample: crabitty_core::session::hoststat::Sample {
+                cpu_permille: Some(420),
+                ..Default::default()
+            },
+            commands: Vec::new(),
+        },
+    )));
+    app.poll_link(now);
+    let mut out = Vec::new();
+    app.render(now, &mut out);
+    let mut outer = Terminal::new(Config {
+        size: Size::new(80, 24),
+        ..Config::default()
+    });
+    outer.advance(&out);
+    let status = outer.grid().active_row(23).expect("row").text();
+    assert!(status.contains("cpu 42%"), "{status:?}");
+    app.run_action("detach", now);
+    assert_eq!(script.lock().unwrap().unsubscribed, 1);
 }
