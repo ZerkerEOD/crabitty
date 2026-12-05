@@ -450,4 +450,5 @@ removed.
 Session windows do not use this setting: their text is kept by the daemon when
 `sessiond.persist_scrollback` is on ("Save scrollback to disk" in the settings window).
 
-Kept text works on Windows too (written; not yet run).
+Kept text works on Windows too. The code that stores and reads it has run in tests on a build
+machine; a Windows window bringing its text back has not been run.

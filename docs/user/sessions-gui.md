@@ -64,8 +64,8 @@ window stays as it was and a banner says why.
 
 On Windows a window can become a session only if its panes were started by the helper program
 installed beside Crabitty (each pane is kept by one, so that it can move to the daemon);
-otherwise the window says so and stays as it is. On macOS and Windows this is written but has not
-yet been run.
+otherwise the window says so and stays as it is. On macOS and Windows a window becoming a
+session has run on the project's build machines, not yet on a person's own computer.
 
 Every ordinary window has a name from the moment it opens (`<profile>-<number>`, for example
 `default-1`). The window shows it where a session window shows its session's name, and

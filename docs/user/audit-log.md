@@ -206,6 +206,13 @@ echo off inside a line and the program's copy follows, the two are the same char
 nothing tells them apart. `[plugins] hide_typed_echo = false` turns this off. A plugin cannot
 switch it off for itself.
 
+This has run on the project's Linux and macOS build machines, on real terminals: a password
+typed ahead of its prompt, `cat`, a program that draws its keys itself, a shell line, and a
+paste of 10 KiB into a program that answers every line, which left nothing of the paste in the
+recording (twenty times in a row on Linux). On those runs macOS dropped none of the paste's
+echo, so what happens after a dropped part has run only as replayed tests, not on a real
+terminal.
+
 ### Pieces of a secret on the screen
 
 Where the echo is not left out, keys you type while a program is still running are shown by the

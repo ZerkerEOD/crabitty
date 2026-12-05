@@ -7,10 +7,12 @@ Macs with one screen); it has not yet been tried on a person's own Mac, so
 read every "works" below as "works on those machines". Of what is newest on
 this page, these have run there: signing without a certificate, a window that
 becomes a session, the live upgrade, and the command for starting at login.
-The helper `crab` is in the signed app, but its commands have not been run
-from it. Signing with a Developer ID, root's reach into another account's
-sessions and the daemon really starting at a login have not been run; each
-part says so.
+The helper `crab` is in the signed app; only its help has been run from it.
+On one Mac mini (macOS 27, over SSH, without opening a window) the live
+upgrade of an app installed in Applications has run, and the command for
+starting at login against a private home folder. Signing with a Developer
+ID, root's reach into another account's sessions and the daemon really
+starting at a login have not been run; each part says so.
 
 ## Getting it
 

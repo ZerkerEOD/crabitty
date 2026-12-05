@@ -1372,9 +1372,25 @@ fn guest_step() {
             std::thread::sleep(T);
         }
         "read-write" => {
-            let mut c = shared(owner).expect("hello");
+            // The daemon reads the list a moment after the change that
+            // raised this account, and nothing the account's owner can see
+            // shows a changed role: until then the hello still says
+            // read-only (a run on macOS showed it).
+            let until = Instant::now() + T;
+            let mut c = loop {
+                let c = shared(owner).expect("hello");
+                if c.server().role_ceiling == Role::ReadWrite {
+                    break c;
+                }
+                assert!(
+                    Instant::now() < until,
+                    "the hello never said read-write: {:?}",
+                    c.server().role_ceiling
+                );
+                drop(c);
+                std::thread::sleep(Duration::from_millis(100));
+            };
             assert!(!c.server().admin);
-            assert_eq!(c.server().role_ceiling, Role::ReadWrite);
             admin_refused(&mut c);
             let (code, _) = refused(
                 &mut c,

@@ -108,7 +108,8 @@ An ordinary window of the running Crabitty has a name from the moment it opens
 shows its session's name. `crabitty ls` lists these windows after the sessions and marks each
 "open window, not a session yet". Their programs are not in a session, so they end when the
 window closes. Such a window can become a session without restarting anything in it, on Linux,
-macOS and Windows (on macOS and Windows this is written but has not yet been run):
+macOS and Windows (on macOS and Windows this has run on the project's build machines, not yet
+on a person's own computer):
 
 - `crabitty attach -t NAME`, when no session matches `NAME` and an open window does (its name
   or a unique prefix), makes that window a session, keeps the window open, and attaches as

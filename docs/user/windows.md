@@ -38,8 +38,8 @@ installer or a program. See the [code signing policy](../../CODE_SIGNING.md).
 
 On a build machine the installer has been run from an administrator's account: installing,
 updating while a session runs (the session's program kept running), starting at login and
-removing. Installing from an account without administrator rights, and the zip's two scripts,
-have not yet been run.
+removing. An account without administrator rights has also installed, updated and removed it
+there (on desktop Windows 11), and has run the zip's two scripts (on Windows Server).
 
 ## The programs
 

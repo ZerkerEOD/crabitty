@@ -87,7 +87,8 @@ how many results or commands there are, whether more are loading, and any proble
 Copy, Select All, the search bar (Ctrl+Shift+F) and jumping between commands work in a view as in
 a terminal pane. A view is the window's own: it is not saved with the window, not restored at the
 next start, not part of a session, and nothing typed into it reaches a program. Closing the window
-closes its views. Views work on Windows too; there they are written but have not yet been run.
+closes its views. Views work on Windows too; there the code behind them has run in tests on a
+build machine, but no view has been opened in a window.
 
 ## Plugins that manage windows
 
