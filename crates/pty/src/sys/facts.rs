@@ -167,10 +167,18 @@ mod apple {
     }
 
     /// `proc_pidinfo(pid, PROC_PIDTBSDINFO)` (flavour 3, mod.rs:3983): the
-    /// process's state, parent, group, terminal group, uids and names.
-    /// Allowed for any process of any account (from memory: `ps` reads it
-    /// without privilege). A process that ended and waits to be reaped is
-    /// either answered with `SZOMB` or not found; both read as not alive.
+    /// process's state, parent, group, terminal group, uids, names, start
+    /// time and controlling terminal. Allowed for any process of any
+    /// account (from memory: `ps` reads it without privilege). A process
+    /// that ended and waits to be reaped is not found (`ESRCH`, seen on
+    /// macOS 15 in the project's macOS workflow); `SZOMB` is still read as
+    /// not alive should a system answer with it.
+    ///
+    /// Seen on that run: the start time (`pbi_start_tvsec`,
+    /// `pbi_start_tvusec`) has microsecond precision, is the same on every
+    /// read, differs for two processes started 552 µs apart and does not
+    /// change at `exec`; `e_tdev` equals `st_rdev` of the terminal
+    /// `ptsname` names, and is `0xffffffff` for a process without one.
     pub(crate) fn bsd_info(pid: u32) -> io::Result<Option<BsdInfo>> {
         // SAFETY: `proc_bsdinfo` holds only integers and `c_char` arrays.
         let Some(i) = (unsafe { pid_info::<libc::proc_bsdinfo>(pid, libc::PROC_PIDTBSDINFO)? })
@@ -194,7 +202,30 @@ mod apple {
             ruid: i.pbi_ruid,
             comm,
             name,
+            started_us: crate::process::start_us(i.pbi_start_tvsec, i.pbi_start_tvusec),
+            tdev: i.e_tdev,
         }))
+    }
+
+    /// `proc_pidpath(getpid())` (`<libproc.h>`; mod.rs:5501): the path of
+    /// the executable this process runs, as the system names it (seen on
+    /// macOS 15: the real path, the same as `current_exe`). `None` when the
+    /// call fails or the answer is not an absolute path.
+    pub(crate) fn own_path() -> Option<PathBuf> {
+        use std::os::unix::ffi::OsStrExt as _;
+        const SIZE: usize = 4096;
+        const _: () = assert!(SIZE as c_int == libc::PROC_PIDPATHINFO_MAXSIZE);
+        let pid = rustix::process::getpid().as_raw_nonzero().get();
+        let mut buf = vec![0u8; SIZE];
+        // SAFETY: `buf` holds `SIZE` bytes and outlives the call, which
+        // writes at most `buffersize` bytes into it (the path and its NUL)
+        // and keeps no pointer; `SIZE` fits in `u32`. It returns the
+        // path's length, or 0 or less on an error.
+        let n = unsafe { libc::proc_pidpath(pid, buf.as_mut_ptr().cast(), SIZE as u32) };
+        let n = usize::try_from(n).ok().filter(|n| *n > 0 && *n < SIZE)?;
+        buf.truncate(n);
+        let path = crate::process::until_nul(&buf);
+        (path.first() == Some(&b'/')).then(|| PathBuf::from(std::ffi::OsStr::from_bytes(path)))
     }
 
     /// `proc_pidinfo(pid, PROC_PIDVNODEPATHINFO)` (flavour 9, mod.rs:3986):

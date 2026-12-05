@@ -1,6 +1,6 @@
 //! Facts about processes where the system has no proc file system
 //! (macOS): a process's parent, group, terminal foreground group, owner,
-//! name and state; its command line; its current folder; the session it
+//! name, state, start time and controlling terminal; its command line; its current folder; the session it
 //! belongs to; the list of every process; and an account's login shell.
 //!
 //! Linux reads these from `/proc` in the crates that ask, without
@@ -38,6 +38,10 @@ pub const MAX_ARGS_BYTES: usize = 4 << 20;
 /// Longest login shell path kept, in bytes.
 pub const MAX_SHELL: usize = 4096;
 
+/// The terminal device of a process that has no controlling terminal
+/// (`NODEV` in `<sys/types.h>`: macOS reports it as `0xffffffff`).
+pub const NO_TERMINAL: u32 = u32::MAX;
+
 /// What the system's process table says of one process.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Facts {
@@ -54,6 +58,13 @@ pub struct Facts {
     pub ruid: u32,
     /// The process ended and waits to be reaped.
     pub ended: bool,
+    /// When the process started, in microseconds since the epoch. With
+    /// the process id it names one process: an id is reused, a start time
+    /// with it is not.
+    pub started_us: u64,
+    /// The device number of the process's controlling terminal; `None`
+    /// when it has none.
+    pub terminal: Option<u32>,
     /// The program's name as the process table keeps it (the longer name
     /// when there is one, else the short one), without control
     /// characters; `None` when empty. Untrusted.
@@ -80,6 +91,21 @@ pub struct BsdInfo {
     pub comm: [u8; 16],
     /// `pbi_name` (`2 * MAXCOMLEN` bytes, NUL-terminated when shorter).
     pub name: [u8; 32],
+    /// `pbi_start_tvsec` and `pbi_start_tvusec` as one count of
+    /// microseconds ([`start_us`]).
+    pub started_us: u64,
+    /// `e_tdev`: the controlling terminal's device, [`NO_TERMINAL`] for
+    /// none.
+    pub tdev: u32,
+}
+
+/// A start time given as seconds and microseconds, as one count of
+/// microseconds. Saturates instead of wrapping, so that two different
+/// answers never come out equal by overflow (a saturated value is
+/// compared like any other and only ever equals itself).
+#[must_use]
+pub fn start_us(sec: u64, usec: u64) -> u64 {
+    sec.saturating_mul(1_000_000).saturating_add(usec)
 }
 
 impl BsdInfo {
@@ -94,6 +120,8 @@ impl BsdInfo {
             euid: self.uid,
             ruid: self.ruid,
             ended: self.status == SZOMB,
+            started_us: self.started_us,
+            terminal: (self.tdev != NO_TERMINAL).then_some(self.tdev),
             name,
         }
     }
@@ -546,6 +574,8 @@ mod tests {
             tpgid: 301,
             uid: 501,
             ruid: 501,
+            started_us: start_us(1_796_435_097, 994_002),
+            tdev: 0x1000_0000,
             ..BsdInfo::default()
         };
         i.comm[..4].copy_from_slice(b"sudo");
@@ -559,6 +589,8 @@ mod tests {
                 euid: 501,
                 ruid: 501,
                 ended: false,
+                started_us: 1_796_435_097_994_002,
+                terminal: Some(0x1000_0000),
                 name: Some("sudo".into()),
             }
         );
@@ -573,12 +605,27 @@ mod tests {
         i.name[0] = 0x07;
         i.comm = [0; 16];
         assert_eq!(i.facts().name, None);
-        // No terminal: no foreground group. Ended: a zombie.
+        // No terminal: no foreground group and no terminal device.
+        // Ended: a zombie.
         i.tpgid = 0;
+        i.tdev = NO_TERMINAL;
         i.status = SZOMB;
         let f = i.facts();
         assert_eq!(f.tpgid, None);
+        assert_eq!(f.terminal, None);
         assert!(f.ended);
+    }
+
+    /// Broken, this would let two different start times read as one (a
+    /// wrapped product) or move a start time by its microseconds.
+    #[test]
+    fn a_start_time_is_one_count_of_microseconds_that_never_wraps() {
+        assert_eq!(start_us(0, 0), 0);
+        assert_eq!(start_us(1, 1), 1_000_001);
+        assert_eq!(start_us(1_796_435_097, 994_002), 1_796_435_097_994_002);
+        assert_eq!(start_us(u64::MAX / 1_000_000 + 1, 0), u64::MAX);
+        assert_eq!(start_us(u64::MAX / 1_000_000, 999_999_999), u64::MAX);
+        assert_ne!(start_us(2, 0), start_us(1, 999_999));
     }
 
     #[test]

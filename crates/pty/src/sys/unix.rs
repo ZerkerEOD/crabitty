@@ -18,14 +18,15 @@
 //! - Exit: the child is waited for with `waitid(WNOWAIT)` first and reaped
 //!   under a lock afterwards, so [`Control::terminate`] never signals a
 //!   process id that has been reaped and possibly reused.
-//! - Live upgrade (Linux, remote-sessions 4.4): a child's pidfd is opened
-//!   when its PTY is handed over, under the reap lock with the child not
-//!   yet reaped (we are its parent, so the id cannot have been reused);
-//!   no pane holds one otherwise. A PTY handed to another process is
+//! - Live upgrade (Linux and macOS, remote-sessions 4.4): when a PTY is
+//!   handed over, what names its child beside the id is taken under the
+//!   reap lock with the child not yet reaped (we are its parent, so the id
+//!   cannot have been reused): a pidfd on Linux, the start time on macOS;
+//!   no pane holds either otherwise. A PTY handed to another process is
 //!   *adopted* there (`sys::handover`): that process is not the child's
-//!   parent, so it waits on the pidfd and reads the exit status with
-//!   `PIDFD_GET_INFO`. A handed-over [`Control`] is *released*: it never
-//!   signals the child again.
+//!   parent, so it waits on a process watch (the pidfd, or a kqueue) and
+//!   reads the exit status from it. A handed-over [`Control`] is
+//!   *released*: it never signals the child again.
 
 #![allow(unsafe_code)]
 
@@ -115,18 +116,76 @@ impl Writer {
         self.fd.as_fd()
     }
 
-    /// The terminal's echo flags and characters (`tcgetattr` on the master
-    /// reports the slave's). `None` for now.
+    /// The terminal's echo flags and characters: `tcgetattr` on the master
+    /// reports the slave's (Linux: the kernel's ioctl swaps in the slave for
+    /// a master; seen on Linux and on macOS 15 at every step of `stty
+    /// -echo`, `-icanon`, `-echoctl`). `None` when the read fails: macOS
+    /// answers `ENOTTY` until the slave has been opened, so a caller keeps
+    /// the last flags it read.
     pub(crate) fn echo_modes(&self) -> Option<crate::EchoModes> {
-        // r6: P-unix fills this
-        None
+        rustix::termios::tcgetattr(&self.fd)
+            .ok()
+            .map(|t| echo_modes_of(&t))
     }
 
-    /// Output the program wrote that nobody read yet (`FIONREAD` on the
-    /// master). `None` for now.
+    /// Output the program wrote that nobody read yet: `FIONREAD` on the
+    /// master (Linux). `None` on Apple systems, where `FIONREAD` on a
+    /// master answers 0 while output waits (seen on macOS 15 with 10 bytes
+    /// unread), so a reader there counts the bytes it read itself.
     pub(crate) fn unread_output(&self) -> Option<u32> {
-        // r6: P-unix fills this
-        None
+        #[cfg(target_vendor = "apple")]
+        {
+            let _ = self;
+            None
+        }
+        #[cfg(not(target_vendor = "apple"))]
+        {
+            rustix::io::ioctl_fionread(&self.fd)
+                .ok()
+                .and_then(|n| u32::try_from(n).ok())
+        }
+    }
+}
+
+/// The echo settings of `t` in the form every system shares. A special
+/// character set to `_POSIX_VDISABLE` (0 on Linux, `0xff` on macOS) is off.
+fn echo_modes_of(t: &rustix::termios::Termios) -> crate::EchoModes {
+    use rustix::termios::{InputModes as I, LocalModes as L, OutputModes as O, SpecialCodeIndex};
+    let (l, i, o) = (t.local_modes, t.input_modes, t.output_modes);
+    let cc = |at: SpecialCodeIndex| {
+        let c = t.special_codes[at];
+        (c != libc::_POSIX_VDISABLE).then_some(c)
+    };
+    crate::EchoModes {
+        echo: l.contains(L::ECHO),
+        echoe: l.contains(L::ECHOE),
+        echok: l.contains(L::ECHOK),
+        echoke: l.contains(L::ECHOKE),
+        echonl: l.contains(L::ECHONL),
+        echoctl: l.contains(L::ECHOCTL),
+        echoprt: l.contains(L::ECHOPRT),
+        icanon: l.contains(L::ICANON),
+        isig: l.contains(L::ISIG),
+        iexten: l.contains(L::IEXTEN),
+        noflsh: l.contains(L::NOFLSH),
+        icrnl: i.contains(I::ICRNL),
+        inlcr: i.contains(I::INLCR),
+        igncr: i.contains(I::IGNCR),
+        ixon: i.contains(I::IXON),
+        iutf8: i.contains(I::IUTF8),
+        opost: o.contains(O::OPOST),
+        onlcr: o.contains(O::ONLCR),
+        verase: cc(SpecialCodeIndex::VERASE),
+        vkill: cc(SpecialCodeIndex::VKILL),
+        vwerase: cc(SpecialCodeIndex::VWERASE),
+        vreprint: cc(SpecialCodeIndex::VREPRINT),
+        vlnext: cc(SpecialCodeIndex::VLNEXT),
+        vintr: cc(SpecialCodeIndex::VINTR),
+        vquit: cc(SpecialCodeIndex::VQUIT),
+        vsusp: cc(SpecialCodeIndex::VSUSP),
+        veof: cc(SpecialCodeIndex::VEOF),
+        vstart: cc(SpecialCodeIndex::VSTART),
+        vstop: cc(SpecialCodeIndex::VSTOP),
     }
 }
 
@@ -138,12 +197,16 @@ impl Writer {
 pub(crate) struct Process {
     pub(crate) pid: Pid,
     /// Reaped by us (parent), or, for an adopted process, seen to exit (its
-    /// pidfd became readable): its id may be reused and is never
-    /// signalled again.
+    /// watch fired): its id may be reused and is never signalled again.
     pub(crate) reaped: Mutex<bool>,
-    /// The pidfd of an adopted process (received with its PTY). A spawned
-    /// child has none: `sys::handover` opens one when it is handed over.
-    pub(crate) pidfd: Option<OwnedFd>,
+    /// The exit watch of an adopted process (Linux: the pidfd received
+    /// with its PTY; macOS: a kqueue registered when it was adopted). A
+    /// spawned child has none.
+    pub(crate) watch: Option<super::handover::ProcWatch>,
+    /// macOS: the start time an adopted process was adopted with, which
+    /// names it beside its id. `None` for a spawned child and on Linux.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    pub(crate) started_us: Option<u64>,
     /// Whether this process is the child's parent and reaps it with
     /// `waitpid`; `false` for a PTY adopted at a live upgrade.
     pub(crate) parent: bool,
@@ -156,21 +219,22 @@ impl Process {
         Self {
             pid,
             reaped: Mutex::new(false),
-            pidfd: None,
+            watch: None,
+            started_us: None,
             parent: true,
             released: AtomicBool::new(false),
         }
     }
 
     /// Blocks until the child has exited; reaps it when we are its parent.
-    /// An adopted process's status comes from its pidfd (both fields
-    /// `None` when the kernel cannot tell, remote-sessions 4.4).
+    /// An adopted process's status comes from its watch (both fields
+    /// `None` when the system cannot tell, remote-sessions 4.4).
     fn wait_exit(&self) -> io::Result<ExitStatus> {
         if !self.parent {
-            let Some(fd) = &self.pidfd else {
-                return Err(io::Error::other("an adopted process without a pidfd"));
+            let Some(w) = &self.watch else {
+                return Err(io::Error::other("an adopted process without a watch"));
             };
-            let status = super::handover::wait_adopted(fd)?;
+            let status = super::handover::wait_adopted(w)?;
             *lock(&self.reaped) = true;
             return Ok(status);
         }
@@ -216,9 +280,9 @@ impl Process {
         }
         if !self.parent {
             *reaped = self
-                .pidfd
+                .watch
                 .as_ref()
-                .is_none_or(super::handover::pidfd_exited);
+                .is_none_or(super::handover::ProcWatch::exited);
             return *reaped;
         }
         if let Ok(Some(_)) = rustix::process::waitpid(Some(self.pid), WaitOptions::NOHANG) {
@@ -255,7 +319,7 @@ impl Control {
         }
         if !self.process.parent {
             // Not our child: its id is only known to be its own until its
-            // pidfd reports the exit, so the hang-up goes through the pidfd.
+            // watch reports the exit, so the hang-up goes through the watch.
             let foreground = master
                 .as_ref()
                 .and_then(|fd| rustix::termios::tcgetpgrp(fd).ok());
@@ -1072,6 +1136,38 @@ mod tests {
             .collect();
         assert_eq!(fds, vec![0, 1, 2], "{listing}");
         drop((read, write));
+    }
+
+    /// Broken, this would read the flags from the wrong side or map them
+    /// wrongly: the master must report what was set on the slave, and a
+    /// special character switched off must read as `None`.
+    #[test]
+    fn the_master_reports_the_echo_settings_of_the_slave() {
+        use rustix::termios::{LocalModes, OptionalActions, SpecialCodeIndex};
+        let (master, slave) = open_pty(WinSize {
+            cols: 10,
+            rows: 5,
+            pixel_width: 0,
+            pixel_height: 0,
+        })
+        .unwrap();
+        let mut t = rustix::termios::tcgetattr(&slave).unwrap();
+        t.local_modes |= LocalModes::ECHO | LocalModes::ICANON | LocalModes::ECHOCTL;
+        t.special_codes[SpecialCodeIndex::VINTR] = 3;
+        t.special_codes[SpecialCodeIndex::VERASE] = 0x7f;
+        rustix::termios::tcsetattr(&slave, OptionalActions::Now, &t).unwrap();
+        let m = echo_modes_of(&rustix::termios::tcgetattr(&master).unwrap());
+        assert!(m.echo && m.icanon && m.echoctl, "{m:?}");
+        assert_eq!((m.vintr, m.verase), (Some(3), Some(0x7f)), "{m:?}");
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        assert!(m.iutf8, "set by open_pty: {m:?}");
+        t.local_modes -= LocalModes::ECHO | LocalModes::ICANON | LocalModes::ECHOCTL;
+        t.special_codes[SpecialCodeIndex::VINTR] = libc::_POSIX_VDISABLE;
+        rustix::termios::tcsetattr(&slave, OptionalActions::Now, &t).unwrap();
+        let m = echo_modes_of(&rustix::termios::tcgetattr(&master).unwrap());
+        assert!(!m.echo && !m.icanon && !m.echoctl, "{m:?}");
+        assert_eq!(m.vintr, None, "{m:?}");
+        assert_eq!(m.verase, Some(0x7f), "{m:?}");
     }
 
     #[test]

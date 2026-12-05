@@ -1,8 +1,18 @@
 //! Who is at the other end of a Unix socket ([`crabitty_pty::peer_cred`]),
 //! on the two systems with an implementation: Linux (`SO_PEERCRED`) and
 //! macOS (`getpeereid` and `LOCAL_PEERPID`). Written to run unchanged on
-//! both; only Linux has run it so far. The other process is this test
-//! executable started again with `PEER_TEST_ROLE` set.
+//! both, and run on both: on Linux, and on macOS 15 (Apple silicon) in the
+//! project's macOS workflow, where all three tests passed. The other
+//! process is this test executable started again with `PEER_TEST_ROLE`
+//! set.
+//!
+//! What these tests do not cover on a Mac: a socket pair whose other end
+//! was handed to a child. There `LOCAL_PEERPID` names the last process
+//! that used the other end (the creator until the child writes, nothing
+//! once the child has exited), so no caller may compare it with a parent
+//! or child before that child's first message; decisions use the uid,
+//! which `getpeereid` gives right on both ends. A peer of another account
+//! is not covered here either.
 
 #![cfg(any(target_os = "linux", target_os = "macos"))]
 

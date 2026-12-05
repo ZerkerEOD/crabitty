@@ -1,5 +1,5 @@
 //! Platform implementations. `unix.rs`, `handover.rs` (Unix: the live
-//! upgrade's pidfds, gated I/O and descriptor passing), `facts.rs` (Unix:
+//! upgrade's process watches, gated I/O and descriptor passing), `facts.rs` (Unix:
 //! the system calls behind `crate::process`), `peer.rs` (Unix: who is at
 //! the other end of a socket), `windows.rs` and `winproc.rs` (Windows: the
 //! facts of a pane's processes and its job) are the only files in this
