@@ -1195,9 +1195,11 @@ fn every_unassigned_kind_on_every_lane_closes() {
     // The gaps WIRE.md leaves between the Phase 6 groups stay free (0x63
     // to 0x6E and 0x99 to 0x9D went to programs that drive sessions, 0x6F,
     // 0x9E, 0x9F and 0xB7 to a window as a session, 0xB8 to one large
-    // paste, 0xB9 to a restored window's first lines).
-    for k in (0xBA..=0xBF)
-        .chain(0xC2..=0xCF)
+    // paste, 0xB9 to a restored window's first lines, 0xBA to 0xBD and
+    // 0xC2 to 0xC9 to bring here, who shows a session and the machine's
+    // figures).
+    for k in (0xBE..=0xBF)
+        .chain(0xCA..=0xCF)
         .chain(0xD8..=0xDF)
         .chain(0xFA..=0xFF)
     {
@@ -1277,6 +1279,15 @@ fn feature_of(name: &str) -> u64 {
     const CLIENT_ENV: &[&str] = &["NewSessionLayout", "SessionBuilt", "BreakTab"];
     const PASTE: &[&str] = &["PanePaste"];
     const PRELUDE: &[&str] = &["NewSessionLayout2"];
+    const MOVE_IN: &[&str] = &["MoveIn", "MovedIn", "SessionMerged", "BreakPane"];
+    const SHOWN: &[&str] = &[
+        "ClientPlace",
+        "SessionShown",
+        "RaiseView",
+        "RaiseDone",
+        "RaiseAsked",
+    ];
+    const HOST_STATS: &[&str] = &["StatsSubscribe", "StatsUnsubscribe", "HostStats"];
     const COMMANDS: &[&str] = &["CommandsRequest", "CommandsReply", "CallError"];
     const CONTROL: &[&str] = &[
         "CallCancel",
@@ -1310,6 +1321,12 @@ fn feature_of(name: &str) -> u64 {
         features::PASTE
     } else if PRELUDE.contains(&name) {
         features::PRELUDE
+    } else if MOVE_IN.contains(&name) {
+        features::MOVE_IN
+    } else if SHOWN.contains(&name) {
+        features::SHOWN
+    } else if HOST_STATS.contains(&name) {
+        features::HOST_STATS
     } else if SHARING.contains(&name) {
         features::SHARING
     } else if ROSTER.contains(&name) {
@@ -1373,6 +1390,16 @@ fn the_phase6_bits_extend_version_1_without_changing_it() {
             | features::WHERE_AM_I_OFFERED
             | features::ACCOUNT_IDS
             | features::SHARE_APPLIED
+            | features::MOVE_IN
+            | features::SHOWN
+            | features::HOST_STATS
+    );
+    // Bring here, who shows a session and the machine's figures: bits 29,
+    // 30 and 31, offered everywhere (the daemon never grants the first to
+    // a peer from another account).
+    assert_eq!(
+        (features::MOVE_IN, features::SHOWN, features::HOST_STATS),
+        (1 << 29, 1 << 30, 1 << 31)
     );
     // The list the daemon applied, in the sharing status: bit 28, offered
     // everywhere.
@@ -1437,8 +1464,10 @@ fn each_phase6_kind_needs_its_feature_bit_in_the_decoder() {
     // 95, the five kinds of the screen stream (0x99 to 0x9D), the three of
     // a window as a session at 0x9E, 0x9F and 0xB7, one large paste at
     // 0xB8, a restored window's first lines at 0xB9, the sharing status by
-    // account identifier at 0xD6 and the one with the applied list at 0xD7.
-    assert_eq!(samples.len(), 107);
+    // account identifier at 0xD6 and the one with the applied list at 0xD7,
+    // and the twelve of bring here, who shows a session and the machine's
+    // figures (0xBA to 0xBD, 0xC2 to 0xC9).
+    assert_eq!(samples.len(), 119);
     for c in samples {
         let m = Message::Control(c.clone());
         let (_, k, name) = kind_of(&m);

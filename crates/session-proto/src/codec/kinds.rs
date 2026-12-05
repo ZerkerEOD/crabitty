@@ -270,9 +270,27 @@ pub(crate) const CONTROL: &[(u8, &str, Cap)] = &[
     // A restored window as a session with its panes' first lines (feature
     // PRELUDE).
     (0xB9, "NewSessionLayout2", Cap::LargeControl),
+    // Bring here (feature MOVE_IN): a session, a tab or a pane joins
+    // another session; a pane leaves as a session of its own. 0xBE and
+    // 0xBF stay free.
+    (0xBA, "MoveIn", Cap::Control),
+    (0xBB, "MovedIn", Cap::Control),
+    (0xBC, "SessionMerged", Cap::Control),
+    (0xBD, "BreakPane", Cap::Control),
     // After Phase 6 (feature DEVICES; `devices rotate-key`).
     (0xC0, "RotateOwnKey", Cap::Control),
     (0xC1, "OwnKeyRotation", Cap::Control),
+    // Who shows a session (feature SHOWN).
+    (0xC2, "ClientPlace", Cap::Control),
+    (0xC3, "SessionShown", Cap::Control),
+    (0xC4, "RaiseView", Cap::Control),
+    (0xC5, "RaiseDone", Cap::Control),
+    (0xC6, "RaiseAsked", Cap::Control),
+    // Figures of the session's machine (feature HOST_STATS). 0xCA to 0xCF
+    // stay free.
+    (0xC7, "StatsSubscribe", Cap::Control),
+    (0xC8, "StatsUnsubscribe", Cap::Control),
+    (0xC9, "HostStats", Cap::Control),
     // Window hand-over (feature PROMOTE): which pane the asker runs in.
     (0xD0, "WhereAmI", Cap::Control),
     (0xD1, "Here", Cap::Control),

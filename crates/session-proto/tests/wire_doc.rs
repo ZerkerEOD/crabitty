@@ -107,6 +107,9 @@ fn the_kind_tables_match_the_codec() {
                 features::CLIENT_ENV => "(`CLIENT_ENV`)",
                 features::PASTE => "(`PASTE`)",
                 features::PRELUDE => "(`PRELUDE`)",
+                features::MOVE_IN => "(`MOVE_IN`)",
+                features::SHOWN => "(`SHOWN`)",
+                features::HOST_STATS => "(`HOST_STATS`)",
                 x => panic!("{name}: feature {x:#x}"),
             };
             assert!(fields.ends_with(bit), "{name}: {fields}");

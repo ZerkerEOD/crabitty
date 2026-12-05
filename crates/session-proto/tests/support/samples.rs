@@ -14,6 +14,7 @@ use crabitty_session_proto::control::{
     RowText, SendMode, TextScope, TokenInfo, WaitFor, WaitResult,
 };
 use crabitty_session_proto::features;
+use crabitty_session_proto::host_stats::{Battery, BatteryState, DiskStat, HostSample};
 use crabitty_session_proto::ids::{ClientId, Instance, PaneId, SessionId, TabId};
 use crabitty_session_proto::intent::{
     Axis, Dir, Intent, IntentOutcome, Launch, ParkReason, RestoreHow, SizePolicy, TaskSelector,
@@ -22,12 +23,14 @@ use crabitty_session_proto::layout::{
     ExitDoc, JobDoc, JobStateDoc, LayoutDoc, Node, PaneFacts, PaneMetaDoc, Progress, TabDoc,
     TaskStateDoc, TrayDoc,
 };
+use crabitty_session_proto::move_in::{MoveInto, MoveOutcome, MoveWhat};
 use crabitty_session_proto::msg::*;
 use crabitty_session_proto::overview::{TreePane, TreeSession, TreeTab};
 use crabitty_session_proto::sharing::{
     RosterEntry, RosterWho, ShareAccount, ShareAccountById, ShareAccountId, ShareAttachment,
     ShareSocket,
 };
+use crabitty_session_proto::shown::{ShownSession, ShownView};
 use crabitty_session_proto::token::TokenValue;
 
 fn facts(p: u64) -> PaneFacts {
@@ -493,6 +496,9 @@ pub fn all() -> Vec<Message> {
     v.extend(window_session().into_iter().map(c));
     v.extend(paste().into_iter().map(c));
     v.extend(prelude().into_iter().map(c));
+    v.extend(move_in().into_iter().map(c));
+    v.extend(shown().into_iter().map(c));
+    v.extend(host_stats().into_iter().map(c));
     v.extend([
         Message::Input(InputMsg::Input {
             pane: PaneId(1),
@@ -647,6 +653,236 @@ pub fn prelude() -> Vec<ControlMsg> {
             Vec::new(),
         ],
     }]
+}
+
+/// Bring here (feature `MOVE_IN`): one sample of each kind.
+pub fn move_in() -> Vec<ControlMsg> {
+    use ControlMsg as C;
+    vec![
+        C::MoveIn {
+            call: 5,
+            into: MoveInto::Session(SessionId(7)),
+            what: MoveWhat::Pane {
+                session: SessionId(8),
+                pane: PaneId(9),
+                beside: Some(PaneId(3)),
+                axis: Some(Axis::Vertical),
+            },
+            select: true,
+            confirmed: true,
+        },
+        C::MovedIn {
+            call: 5,
+            outcome: MoveOutcome::Done {
+                session: SessionId(7),
+                name: "work".into(),
+                tabs: vec![TabId(2), TabId(4)],
+                panes: vec![PaneId(9), PaneId(10)],
+                source_ended: true,
+            },
+        },
+        C::SessionMerged {
+            session: SessionId(8),
+            into: SessionId(7),
+            into_name: "work".into(),
+        },
+        C::BreakPane {
+            call: 6,
+            pane: PaneId(9),
+            name: Some("logs".into()),
+            free_name: true,
+        },
+    ]
+}
+
+/// Who shows a session (feature `SHOWN`): one sample of each kind.
+pub fn shown() -> Vec<ControlMsg> {
+    use ControlMsg as C;
+    vec![
+        C::ClientPlace {
+            process: [0x5A; 16],
+            window: 300,
+            raise: true,
+        },
+        C::SessionShown {
+            sessions: vec![ShownSession {
+                session: SessionId(7),
+                views: vec![
+                    ShownView {
+                        client: ClientId(1),
+                        kind: ClientKind::Gui,
+                        who: RosterWho::Owner,
+                        role: Role::ReadWrite,
+                        connected: true,
+                        process: Some([0x5A; 16]),
+                        window: Some(300),
+                        raise: true,
+                    },
+                    ShownView {
+                        client: ClientId(2),
+                        kind: ClientKind::Tui,
+                        who: RosterWho::Account,
+                        role: Role::ReadOnly,
+                        connected: false,
+                        process: None,
+                        window: None,
+                        raise: false,
+                    },
+                ],
+            }],
+        },
+        C::RaiseView {
+            call: 3,
+            session: SessionId(7),
+            client: ClientId(1),
+            token: Some("_TIME42".into()),
+            focus: Some((TabId(2), PaneId(9))),
+        },
+        C::RaiseDone {
+            call: 3,
+            sent: true,
+        },
+        C::RaiseAsked {
+            session: SessionId(7),
+            token: Some("_TIME42".into()),
+            focus: Some((TabId(2), PaneId(9))),
+        },
+    ]
+}
+
+/// Figures of the session's machine (feature `HOST_STATS`): one sample of
+/// each kind.
+pub fn host_stats() -> Vec<ControlMsg> {
+    use ControlMsg as C;
+    vec![
+        C::StatsSubscribe {
+            every_ms: 2000,
+            what: crabitty_session_proto::host_stats::STATS_ALL,
+            disks: vec!["/".into(), "/home".into()],
+            commands: vec!["weather".into()],
+        },
+        C::StatsUnsubscribe,
+        C::HostStats(HostSample {
+            at_ms: 1_763_300_000_000,
+            cpu_permille: Some(250),
+            load_x100: Some([12, 34, 56]),
+            mem_total: Some(16 << 30),
+            mem_avail: Some(8 << 30),
+            swap_total: Some(0),
+            swap_free: None,
+            disks: vec![DiskStat {
+                index: 1,
+                free: Some(1000),
+                total: Some(5000),
+            }],
+            battery: Some(Battery {
+                percent: 80,
+                state: BatteryState::Discharging,
+            }),
+            uptime_s: Some(3600),
+            commands: vec![("weather".into(), "sunny".into())],
+        }),
+    ]
+}
+
+/// The variants of the nested enums of bring here, who shows a session
+/// and the machine's figures not covered by `all`, and every `None`
+/// (pinned by `tests/fixtures/nested-move-shown-stats.bin`).
+#[allow(dead_code)] // the golden test does not use it
+pub fn move_shown_stats_nested() -> Vec<ControlMsg> {
+    use ControlMsg as C;
+    let sample = |battery| {
+        C::HostStats(HostSample {
+            at_ms: 0,
+            cpu_permille: None,
+            load_x100: None,
+            mem_total: None,
+            mem_avail: None,
+            swap_total: None,
+            swap_free: None,
+            disks: vec![DiskStat {
+                index: 3,
+                free: None,
+                total: None,
+            }],
+            battery,
+            uptime_s: None,
+            commands: Vec::new(),
+        })
+    };
+    vec![
+        C::MoveIn {
+            call: 1,
+            into: MoveInto::Attached,
+            what: MoveWhat::Session(SessionId(8)),
+            select: false,
+            confirmed: false,
+        },
+        C::MoveIn {
+            call: 2,
+            into: MoveInto::Attached,
+            what: MoveWhat::Tab {
+                session: SessionId(8),
+                tab: TabId(2),
+            },
+            select: true,
+            confirmed: false,
+        },
+        C::MoveIn {
+            call: 3,
+            into: MoveInto::Attached,
+            what: MoveWhat::Pane {
+                session: SessionId(8),
+                pane: PaneId(9),
+                beside: None,
+                axis: Some(Axis::Horizontal),
+            },
+            select: false,
+            confirmed: true,
+        },
+        C::MovedIn {
+            call: 1,
+            outcome: MoveOutcome::NeedsConfirm("confirm".into()),
+        },
+        C::MovedIn {
+            call: 2,
+            outcome: MoveOutcome::Refused {
+                code: ErrorCode::Unsupported,
+                text: "refused".into(),
+            },
+        },
+        C::BreakPane {
+            call: 4,
+            pane: PaneId(9),
+            name: None,
+            free_name: false,
+        },
+        C::RaiseView {
+            call: 4,
+            session: SessionId(7),
+            client: ClientId(2),
+            token: None,
+            focus: None,
+        },
+        C::RaiseAsked {
+            session: SessionId(7),
+            token: None,
+            focus: None,
+        },
+        sample(Some(Battery {
+            percent: 100,
+            state: BatteryState::Charging,
+        })),
+        sample(Some(Battery {
+            percent: 0,
+            state: BatteryState::Full,
+        })),
+        sample(Some(Battery {
+            percent: 50,
+            state: BatteryState::Unknown,
+        })),
+        sample(None),
+    ]
 }
 
 /// One large paste (feature `PASTE`): one sample.

@@ -25,13 +25,16 @@ use crate::control::{
     TokenInfo, WaitFor, WaitResult,
 };
 use crate::features;
+use crate::host_stats::HostSample;
 use crate::ids::{
     ChanId, ClientId, DaemonEpoch, Instance, IntentId, PaneId, ResumeToken, SessionId, TabId,
 };
 use crate::intent::{Intent, IntentOutcome, Launch, SizePolicy};
 use crate::layout::{LayoutDoc, PaneMetaDoc};
+use crate::move_in::{MoveInto, MoveOutcome, MoveWhat};
 use crate::overview::TreeSession;
 use crate::sharing::{RosterEntry, ShareAccount, ShareAccountById, ShareSocket};
+use crate::shown::ShownSession;
 use crate::token::TokenValue;
 
 // ------------------------------------------------------------------ shared
@@ -2501,6 +2504,132 @@ pub enum ControlMsg {
         /// together.
         preludes: Vec<Vec<u8>>,
     },
+    // ------------------------------------------------------------ Bring here
+    /// Client → daemon: bring a session, a tab or a pane of this daemon
+    /// into another session (feature `MOVE_IN`). The panes keep running
+    /// with their ids. Answered `MovedIn` with the same `call`.
+    MoveIn {
+        /// The caller's id for this call; the answer repeats it.
+        call: u32,
+        /// Where it goes.
+        into: MoveInto,
+        /// What moves.
+        what: MoveWhat,
+        /// What moved becomes the target's active tab and focused pane.
+        select: bool,
+        /// The person agreed to what a `NeedsConfirm` answer asked.
+        confirmed: bool,
+    },
+    /// The answer to `MoveIn` and to `BreakPane` (feature `MOVE_IN`).
+    MovedIn {
+        /// The request's `call`.
+        call: u32,
+        /// What it came to.
+        outcome: MoveOutcome,
+    },
+    /// Daemon → every client of a session that a move emptied and that
+    /// negotiated `MOVE_IN`: the session went into another one. Sent just
+    /// before `Bye` with `SessionEnded`.
+    SessionMerged {
+        /// The session that went away.
+        session: SessionId,
+        /// The session that holds its tabs and panes now.
+        into: SessionId,
+        /// That session's name (at most 64 bytes).
+        into_name: String,
+    },
+    /// Client → daemon: the pane leaves the session this client is
+    /// attached to and becomes a session of its own, with one tab; it keeps
+    /// running with its id (feature `MOVE_IN`). Answered `MovedIn` with the
+    /// same `call`.
+    BreakPane {
+        /// The caller's id for this call; the answer repeats it.
+        call: u32,
+        /// The pane.
+        pane: PaneId,
+        /// The new session's name (at most 64 bytes); `None`: the daemon
+        /// picks one.
+        name: Option<String>,
+        /// When `name` is taken, the daemon takes the next free name after
+        /// it instead of refusing.
+        free_name: bool,
+    },
+    // ---------------------------------------------------- Who shows a session
+    /// Client → daemon: which process and which window this attachment is
+    /// shown in (feature `SHOWN`), sent after `Attached` and again when it
+    /// changes. No answer.
+    ClientPlace {
+        /// A random tag the client process chose for its life.
+        process: [u8; crate::shown::PROCESS_TAG_LEN],
+        /// The window's number in that process.
+        window: u64,
+        /// The client can bring that window to the front when asked
+        /// (`RaiseAsked`).
+        raise: bool,
+    },
+    /// Daemon → client: every view of every session the connection may
+    /// list (feature `SHOWN`). Sent right after every `SessionTree`.
+    SessionShown {
+        /// The sessions (at most `shown::SHOWN_SESSIONS_MAX`, with at most
+        /// `shown::SHOWN_VIEWS_TOTAL_MAX` views together).
+        sessions: Vec<ShownSession>,
+    },
+    /// Client → daemon: ask another client to bring its window that shows
+    /// a session to the front (feature `SHOWN`). Answered `RaiseDone` with
+    /// the same `call`.
+    RaiseView {
+        /// The caller's id for this call; the answer repeats it.
+        call: u32,
+        /// The session.
+        session: SessionId,
+        /// The client whose window should come forward.
+        client: ClientId,
+        /// The activation token the asking window got from its desktop (1
+        /// to 256 bytes of printable ASCII), passed on as it is.
+        token: Option<String>,
+        /// The tab and pane to show when the window comes forward.
+        focus: Option<(TabId, PaneId)>,
+    },
+    /// The answer to `RaiseView` (feature `SHOWN`).
+    RaiseDone {
+        /// The request's `call`.
+        call: u32,
+        /// `RaiseAsked` was sent to the client; whether its window came
+        /// forward is its desktop's to decide.
+        sent: bool,
+    },
+    /// Daemon → the client named in a `RaiseView`: bring the window that
+    /// shows this session to the front (feature `SHOWN`). No answer.
+    RaiseAsked {
+        /// The session.
+        session: SessionId,
+        /// The asking window's activation token, as `RaiseView.token`.
+        token: Option<String>,
+        /// The tab and pane to show first.
+        focus: Option<(TabId, PaneId)>,
+    },
+    // -------------------------------------------- Figures of the machine
+    /// Client → daemon: send this connection samples of the machine's
+    /// figures (feature `HOST_STATS`), replacing its last subscription. The
+    /// first sample follows at once, then one each period.
+    StatsSubscribe {
+        /// The period in milliseconds; the daemon clamps it to 1000 to
+        /// 60 000 (`host_stats::clamp_every`).
+        every_ms: u32,
+        /// Which figures: `host_stats::STATS_*` bits; others are ignored.
+        what: u32,
+        /// The folders whose disks to report (at most 4, each 1 to 4096
+        /// bytes without NUL); a peer from another account is sent none.
+        disks: Vec<String>,
+        /// Names of commands the daemon's own machine defines (at most 8,
+        /// each as `host_stats::command_name_ok`); never a command line. A
+        /// name it does not define is left out of the samples.
+        commands: Vec<String>,
+    },
+    /// Client → daemon: no more samples (feature `HOST_STATS`). No answer.
+    StatsUnsubscribe,
+    /// Daemon → client: one sample (feature `HOST_STATS`).
+    HostStats(HostSample),
 }
 
 /// What `PairVia` pairs with (supporter-services 7.2, 7.6; J2).
@@ -2806,6 +2935,18 @@ impl Message {
                 | ControlMsg::BreakTab { .. } => features::CLIENT_ENV,
                 ControlMsg::PanePaste { .. } => features::PASTE,
                 ControlMsg::NewSessionLayout2 { .. } => features::PRELUDE,
+                ControlMsg::MoveIn { .. }
+                | ControlMsg::MovedIn { .. }
+                | ControlMsg::SessionMerged { .. }
+                | ControlMsg::BreakPane { .. } => features::MOVE_IN,
+                ControlMsg::ClientPlace { .. }
+                | ControlMsg::SessionShown { .. }
+                | ControlMsg::RaiseView { .. }
+                | ControlMsg::RaiseDone { .. }
+                | ControlMsg::RaiseAsked { .. } => features::SHOWN,
+                ControlMsg::StatsSubscribe { .. }
+                | ControlMsg::StatsUnsubscribe
+                | ControlMsg::HostStats(_) => features::HOST_STATS,
                 c => c.phase6_feature(),
             },
             Self::Input(_) => 0,

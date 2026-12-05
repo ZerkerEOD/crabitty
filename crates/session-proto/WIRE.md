@@ -295,12 +295,62 @@ preludes hold at most 786 432 bytes together; a window cuts each pane's
 oldest rows to fit. An older daemon without the bit is sent
 `NewSessionLayout` as before, without the preludes.
 
+**Bring here** (feature `MOVE_IN`, bit 29). The kinds 0xBA to 0xBD need
+the bit; a peer without it is sent none and may send none, and a peer from
+another account is never granted it. `MoveIn` moves a whole session, one
+tab or one pane (shown or parked) of the daemon into another session of the
+same daemon: the session the asking connection is attached to
+(`MoveInto::Attached`), or a named one for a connection that is not
+attached (`MoveInto::Session`, the command line's management connection).
+`BreakPane` moves one pane of the session the asking client is attached to
+into a new session of its own, with one tab. Nothing is ended: the panes
+keep their programs, ids, instances and scrollback, and their size follows
+the target's size policy. Both are answered `MovedIn` with the request's
+`call`: `Done` (the target session, its name, the tabs and panes that
+moved, and whether the source session went away), `NeedsConfirm` (nothing
+was moved; the sentence says why the person's word is needed, and the same
+request with `confirmed` set does it) or `Refused` (nothing was moved). A
+move is all or nothing. A source session that a move empties goes away:
+its clients that negotiated the bit get `SessionMerged` and then `Bye` with
+`SessionEnded`; an older client gets the `Bye` only and reads it as the
+session's end, while every program goes on running in the target.
+
+**Who shows a session** (feature `SHOWN`, bit 30). The kinds 0xC2 to 0xC6
+need the bit; a peer without it is sent none and may send none. Unlike the
+roster it is offered on every system. A client that shows a session says
+which process (a random tag chosen once per process) and which window it is
+with `ClientPlace` after `Attached`. The daemon sends `SessionShown` right
+after every `SessionTree`: every view of every session the connection may
+list. A view of a peer from another account never carries its process, its
+window or a raise, for any reader (a list that says otherwise is
+malformed), and a reader that is such a peer gets every view that way.
+`RaiseView` asks the daemon to pass `RaiseAsked` to another client so that
+it brings its window to the front, with the activation token the asking
+window got from its desktop (1 to 256 bytes of printable ASCII, passed on
+unchanged); it is answered `RaiseDone`, whose `sent` says only that the
+request went out: whether the window comes forward is the desktop's to
+decide.
+
+**Figures of the session's machine** (feature `HOST_STATS`, bit 31). The
+kinds 0xC7 to 0xC9 need the bit; a peer without it is sent none and may
+send none. `StatsSubscribe` replaces the connection's subscription; the
+daemon samples while somebody subscribes, at the period asked (clamped to
+1 to 60 seconds, never refused), sends the first `HostStats` at once and
+then one each period, until `StatsUnsubscribe` or the connection's end.
+Figures that were not asked for, that the system lacks (the load average on
+Windows) or that could not be read are `None`. A subscription names
+commands by name only, never a command line: the daemon runs a command only
+when its own machine's configuration defines that name, and sends the
+first line of its last output without control or bidirectional formatting
+characters, at most 256 bytes. A peer from another account is sent no
+disk and no command.
+
 **Phase 6 kinds** (`docs/specs/supporter-services.md` 6.4; additive, each
 behind its feature bit of section 10; no version-1 struct changes). Keys
 are 65-byte SEC1 points, signatures 64 bytes `r ‖ s` and tickets 106 bytes
 (supporter-services 8.4), each refused at any other length; names ≤ 64,
 URLs ≤ 2048, addresses and endpoints ≤ 255. Free control kinds, never to be
-reused by accident: 0xBA to 0xBF, 0xC2 to 0xCF,
+reused by accident: 0xBE to 0xBF, 0xCA to 0xCF,
 0xD8 to 0xDF, 0xFA to 0xFF.
 The kinds 0x8D to 0x8F, 0xA7 to 0xAA and 0xB0 to 0xB1 were added at the J2
 integration pass (pairing through the local daemon, the sync commands and
@@ -418,8 +468,20 @@ one of them it is unknown.
 | 0xB7 | `BreakTab` | C | `tab: TabId`, `name: Option<String>` (≤ 64), `free_name: bool` (`CLIENT_ENV`) |
 | 0xB8 | `PanePaste` | P | `call: u32`, `pane: PaneId`, `text: String` (1 to 1 048 576 bytes) (`PASTE`) |
 | 0xB9 | `NewSessionLayout2` | L | `layout: LayoutDoc`, `name: Option<String>` (≤ 64), `free_name: bool`, `launches: Vec<Launch>` (≤ 1040; one per `layout.panes`), `preludes: Vec<Vec<u8>>` (≤ 1040; one per launch; ≤ 786 432 bytes together) (`PRELUDE`) |
+| 0xBA | `MoveIn` | C | `call: u32`, `into: MoveInto`, `what: MoveWhat`, `select: bool` (what moved becomes the target's active tab and focused pane), `confirmed: bool` (the person agreed to what a `NeedsConfirm` asked) (`MOVE_IN`) |
+| 0xBB | `MovedIn` | C | `call: u32` (the request's), `outcome: MoveOutcome` (`MOVE_IN`) |
+| 0xBC | `SessionMerged` | C | `session: SessionId` (the session that went away), `into: SessionId`, `into_name: String` (≤ 64) (`MOVE_IN`) |
+| 0xBD | `BreakPane` | C | `call: u32`, `pane: PaneId`, `name: Option<String>` (≤ 64), `free_name: bool` (`MOVE_IN`) |
 | 0xC0 | `RotateOwnKey` | C | `finish: bool` (`DEVICES`) |
 | 0xC1 | `OwnKeyRotation` | C | `current_key_id: [u8; 16]`, `next_key_id: Option<[u8; 16]>`, `results: Vec<OwnKeyResult>` (≤ 256; `OwnKeyResult` = `daemon_key_id: [u8; 16]`, `name: String` (≤ 255), `outcome: OwnKeyOutcome`), `finished: bool` (`DEVICES`) |
+| 0xC2 | `ClientPlace` | C | `process: [u8; 16]` (a random tag the client process chose for its life), `window: u64` (the window's number in that process), `raise: bool` (it can bring that window to the front when asked) (`SHOWN`) |
+| 0xC3 | `SessionShown` | C | `sessions: Vec<ShownSession>` (≤ 1024, with ≤ 320 views together) (`SHOWN`) |
+| 0xC4 | `RaiseView` | C | `call: u32`, `session: SessionId`, `client: ClientId` (whose window should come forward), `token: Option<String>` (1 to 256 bytes of printable ASCII), `focus: Option<(TabId, PaneId)>` (`SHOWN`) |
+| 0xC5 | `RaiseDone` | C | `call: u32` (the request's), `sent: bool` (`RaiseAsked` went to the client) (`SHOWN`) |
+| 0xC6 | `RaiseAsked` | C | `session: SessionId`, `token: Option<String>` (as `RaiseView`'s), `focus: Option<(TabId, PaneId)>` (`SHOWN`) |
+| 0xC7 | `StatsSubscribe` | C | `every_ms: u32` (clamped to 1000 to 60 000), `what: u32` (figure bits; others ignored), `disks: Vec<String>` (≤ 4, each 1 to 4096 bytes without NUL), `commands: Vec<String>` (≤ 8 names, each 1 to 32 of `A-Z a-z 0-9 _ -`) (`HOST_STATS`) |
+| 0xC8 | `StatsUnsubscribe` | C | — (`HOST_STATS`) |
+| 0xC9 | `HostStats` | C | `HostSample` (`HOST_STATS`) |
 | 0xD0 | `WhereAmI` | C | — (the daemon reads the asking process from the local connection, never from the message) (`PROMOTE`) |
 | 0xD1 | `Here` | C | `session: SessionId`, `pane: PaneId` (`PROMOTE`) |
 | 0xD2 | `Nowhere` | C | — (`PROMOTE`) |
@@ -566,6 +628,17 @@ daemon enforces it from `PeerInfo`, the codec is direction-blind):
 | `BreakTab` | a client attached to the session as a read-write client that may write; never a peer from another account and never a control connection | `SessionBuilt`, or `Error` with `Forbidden`, `Invalid` (not attached, a name), `NotFound` (no such tab in its session), `Exists`, `Limit` or `Unsupported` (a session that mirrors tmux) |
 | `NewSessionLayout2` | as `NewSessionLayout` (feature `PRELUDE`, never granted to a peer from another account) | as `NewSessionLayout`; `Invalid` also for a prelude count other than the launch count |
 | `PanePaste` | as `PaneInput`: a control attachment holding `write` (feature `PASTE`); one write of the same rate, one access-log record with the paste's size before the bytes, then one write to the pane | `PaneSent` (`written`: the bytes handed to the program) or `CallError` |
+| `MoveIn` | an attached client that may write, for `MoveInto::Attached` (a read-write attachment that is not a peer from another account); a management connection that may manage, for `MoveInto::Session`; a whole session needs the right to manage either way; never a control connection | `MovedIn` |
+| `MovedIn` | daemon, to the connection that asked, once | — |
+| `SessionMerged` | daemon, to every client of the emptied session that was granted `MOVE_IN`, just before `Bye` | — |
+| `BreakPane` | as `BreakTab`: a client attached to the pane's session as a read-write client that may write; never a control connection | `MovedIn` |
+| `ClientPlace` | an attached client, for its own attachment; never a control connection | none |
+| `SessionShown` | daemon, right after every `SessionTree`, to a connection granted `SHOWN` | — |
+| `RaiseView` | a client of the owner's account that may list the session; never a control connection | `RaiseDone` |
+| `RaiseDone` | daemon, to the connection that asked, once | — |
+| `RaiseAsked` | daemon, to the client named in a `RaiseView` that said it can raise its window | none |
+| `StatsSubscribe`, `StatsUnsubscribe` | an attached client; never a control connection | `HostStats` at each period (none for `StatsUnsubscribe`) |
+| `HostStats` | daemon, to a subscribed connection | — |
 
 "Admin" is a local or SSH peer or an admin device (supporter-services 4.3);
 a peer from another account (section 4.3) never is.
@@ -812,6 +885,23 @@ Structs list their fields in order; enums list `index: Variant(fields)`.
 - `PairTarget` (J2): 0 `Uri(uri: String (≤ 1024))`, 1 `ShortCode(endpoint: String (≤ 255), short_code: String (≤ 64))`
 - `RotationStep` (J2): 0 `Status`, 1 `Begin`, 2 `Switch(force: bool)`
 
+**Bring here** (feature `MOVE_IN`):
+- `MoveInto`: 0 `Attached` (the session of the asking attachment), 1 `Session(SessionId)` (for a connection that is not attached)
+- `MoveWhat`: 0 `Session(SessionId)` (every tab and parked pane of it), 1 `Tab { session: SessionId, tab: TabId }`, 2 `Pane { session: SessionId, pane: PaneId, beside: Option<PaneId>, axis: Option<Axis> }` (`beside`: the target's pane to split, `None` for its focused pane; `axis`: `None` for along the longer side)
+- `MoveOutcome`: 0 `Done { session: SessionId, name: String ≤ 64, tabs: Vec<TabId> (≤ 512), panes: Vec<PaneId> (≤ 1040), source_ended: bool }`, 1 `NeedsConfirm(String ≤ 4096)`, 2 `Refused { code: ErrorCode, text: String ≤ 4096 }`
+
+**Who shows a session** (feature `SHOWN`). Text another party chose is in
+none of these; a process tag means nothing but itself:
+- `ShownSession`: `session: SessionId`, `views: Vec<ShownView>` (≤ 72, in the order of their client ids; a session nobody shows may be left out or sent with no view)
+- `ShownView`: `client: ClientId`, `kind: ClientKind`, `who: RosterWho`, `role: Role`, `connected: bool` (`false` while the daemon keeps the client's place for a resume), `process: Option<[u8; 16]>`, `window: Option<u64>`, `raise: bool` (for `who` = `Account`, and for every view sent to a peer from another account: `None`, `None`, `false`)
+
+**Figures of the session's machine** (feature `HOST_STATS`):
+- `what` bits of `StatsSubscribe`: 1 processor, 2 load average, 4 memory and swap, 8 disks, 16 battery, 32 time since start
+- `HostSample`: `at_ms: u64`, `cpu_permille: Option<u16>` (≤ 1000; the busy share since the sample before), `load_x100: Option<[u32; 3]>` (1, 5 and 15 minutes, times 100), `mem_total: Option<u64>`, `mem_avail: Option<u64>`, `swap_total: Option<u64>`, `swap_free: Option<u64>` (bytes), `disks: Vec<DiskStat>` (≤ 4), `battery: Option<Battery>`, `uptime_s: Option<u64>`, `commands: Vec<(String, String)>` (≤ 8; a name as in `StatsSubscribe`, then the first line of its output, ≤ 256 bytes)
+- `DiskStat`: `index: u8` (< 4; the place in the subscription's `disks`), `free: Option<u64>`, `total: Option<u64>` (bytes)
+- `Battery`: `percent: u8` (≤ 100), `state: BatteryState`
+- `BatteryState`: 0 `Charging`, 1 `Discharging`, 2 `Full`, 3 `Unknown`
+
 **Command records** (feature `COMMANDS`). A record is what the pane's
 output claimed with its shell-integration marks (OSC 133). A program that
 prints the same marks produces the same records as the shell, so a receiver
@@ -969,7 +1059,8 @@ formatting characters before it shows one:
 `resume_token`, `recovery_code`, `short_code`, `SecretSet.value`,
 `PaneSend.bytes`, `PaneCaptured.rows`, `PaneRows.rows`, `PaneRows.tail`,
 `PaneRun.command`, `PaneRan.output`, `PanePeeked.container`, `PaneInput.items`, `PanePaste.text`,
-`NewSessionLayout2.preludes`, `PaneCaptured2.part`, `ScreenFrame.part`, or a `url`
+`NewSessionLayout2.preludes`, `PaneCaptured2.part`, `ScreenFrame.part`,
+`RaiseView.token`, `RaiseAsked.token`, or a `url`
 field holding userinfo (`crabitty_session_proto::redact`); the wire is not
 affected.
 
@@ -1161,9 +1252,12 @@ rows ≤ `history_rows` (2000); over either the page is refused.
 | 26 | `WHERE_AM_I` (the which-pane question without window hand-over: allows `WhereAmI`, `Here` and `Nowhere`, as `PROMOTE` does) |
 | 27 | `ACCOUNT_IDS` (accounts named by the system's own identifier, a uid or a Windows security identifier, in the sharing status: with bit 24 it allows `SharingStatus2`; never granted to a peer from another account) |
 | 28 | `SHARE_APPLIED` (the list the daemon applied, in the sharing status: with bits 24 and 27 it allows `SharingStatus3`; never granted to a peer from another account) |
+| 29 | `MOVE_IN` (bring here: allows `MoveIn`, `MovedIn`, `SessionMerged` and `BreakPane`; never granted to a peer from another account) |
+| 30 | `SHOWN` (who shows a session: allows `ClientPlace`, `SessionShown`, `RaiseView`, `RaiseDone` and `RaiseAsked`) |
+| 31 | `HOST_STATS` (figures of the session's machine: allows `StatsSubscribe`, `StatsUnsubscribe` and `HostStats`) |
 
 `features::ALL_V1` stays bits 0 to 9. This build offers bits 0 to 14,
-bits 16 to 22, bit 27 and bit 28 on every platform, bit 15 and bit 24 on Linux,
+bits 16 to 22 and bits 27 to 31 on every platform, bit 15 and bit 24 on Linux,
 macOS and Windows, where the hand-over endpoint and the shared socket (on
 Windows the shared pipe) exist, and bits 25 and 26 on Linux and macOS,
 where a process's ancestry is read and the roster is built

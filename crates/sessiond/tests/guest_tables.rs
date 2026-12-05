@@ -68,6 +68,21 @@ const MAY_SEND: &[&str] = &[
 
 /// What a guest may not send.
 const MAY_NOT_SEND: &[&str] = &[
+    // Added on 2026-12-05 until the daemon decides them (a guest is not
+    // granted their bits): bring here, who shows a session, the machine's
+    // figures, and their answers (a daemon sends those).
+    "MoveIn",
+    "BreakPane",
+    "ClientPlace",
+    "RaiseView",
+    "StatsSubscribe",
+    "StatsUnsubscribe",
+    "MovedIn",
+    "SessionMerged",
+    "SessionShown",
+    "RaiseDone",
+    "RaiseAsked",
+    "HostStats",
     // Added on 2026-12-03: a window's environment, a session from a
     // layout, a tab that leaves its session (a guest cannot create a
     // session), and their answer.
@@ -293,6 +308,21 @@ const IS_SENT: &[&str] = &[
 /// What a guest is never sent: the owner's clipboard, notifications,
 /// prompts and events, and every answer to a request it may not make.
 const IS_NEVER_SENT: &[&str] = &[
+    // Added on 2026-12-05 until the daemon decides them (a guest is not
+    // granted their bits): bring here, who shows a session, the machine's
+    // figures, and the requests of a client.
+    "MovedIn",
+    "SessionMerged",
+    "SessionShown",
+    "RaiseDone",
+    "RaiseAsked",
+    "HostStats",
+    "MoveIn",
+    "BreakPane",
+    "ClientPlace",
+    "RaiseView",
+    "StatsSubscribe",
+    "StatsUnsubscribe",
     // Added on 2026-12-03: a window's session requests and their answer.
     "SessionBuilt",
     "ClientEnv",

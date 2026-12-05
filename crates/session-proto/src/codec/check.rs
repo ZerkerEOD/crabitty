@@ -13,7 +13,12 @@ use crate::control::{
     CAPTURE_ROWS_MAX, CAPTURE_TEXT_MAX, CONTROLS_MAX, LABEL_MAX, READ_TAIL_MAX, RUN_OUTPUT_MAX,
     SEND_MAX, TOKEN_NAME_MAX, TOKENS_MAX, WHO_MAX, WaitResult,
 };
+use crate::host_stats::{
+    COMMAND_NAME_MAX, COMMAND_OUTPUT_MAX, HostSample, STATS_COMMANDS_MAX, STATS_DISKS_MAX,
+    command_name_ok, disk_path_ok,
+};
 use crate::intent::{Intent, IntentOutcome, Launch};
+use crate::move_in::MoveOutcome;
 use crate::msg::{
     AttachParams, BrokerState, BulkMsg, ControlMsg, DialTarget, InputMsg, Message, OwnKeyOutcome,
     PairTarget, PluginMsg, Presence, SessionTarget, StreamMsg, WatchGranted,
@@ -22,6 +27,10 @@ use crate::overview::PEEK_CONTAINER_MAX;
 use crate::sharing::{
     ROSTER_ENTRIES_MAX, ROSTER_LABEL_MAX, SHARE_ACCOUNTS_MAX, SHARE_ATTACHED_MAX, SHARE_PATH_MAX,
     SHARE_REASON_MAX, SHARE_SESSION_MAX, ShareAccountId, ShareAttachment, ShareSocket, sid_text_ok,
+};
+use crate::shown::{
+    ACTIVATION_TOKEN_MAX, SHOWN_SESSIONS_MAX, SHOWN_VIEWS_MAX, SHOWN_VIEWS_TOTAL_MAX, ShownSession,
+    activation_token_ok,
 };
 use crate::text::{ARG_MAX, ARGV_MAX, HOST_LABEL_MAX, MESSAGE_MAX, NAME_MAX, PATH_MAX, TITLE_MAX};
 use crate::{Limits, MAX_MAX_FRAME, MIN_MAX_FRAME, ProtoError};
@@ -970,5 +979,116 @@ fn control(c: &ControlMsg, l: &Limits) -> Result<(), ProtoError> {
             }
             crate::window_session::check_preludes(preludes)
         }
+        // Bring here (feature MOVE_IN). Who may move what is the daemon's
+        // to answer; names, sentences and lists have their caps.
+        C::MoveIn { .. } => Ok(()),
+        C::MovedIn { outcome, .. } => move_outcome(outcome, l),
+        C::SessionMerged { into_name, .. } => s("session name", into_name, NAME_MAX),
+        C::BreakPane { name, .. } => opt("session name", name.as_ref(), NAME_MAX),
+        // Who shows a session (feature SHOWN).
+        C::ClientPlace { .. } | C::RaiseDone { .. } => Ok(()),
+        C::SessionShown { sessions } => shown(sessions),
+        C::RaiseView { token, .. } | C::RaiseAsked { token, .. } => {
+            token.as_deref().map_or(Ok(()), activation_token)
+        }
+        // Figures of the session's machine (feature HOST_STATS). The period
+        // and the figure bits are the daemon's to clamp and ignore.
+        C::StatsSubscribe {
+            disks, commands, ..
+        } => {
+            n("disks", disks.len(), STATS_DISKS_MAX)?;
+            for d in disks {
+                s("disk path", d, PATH_MAX)?;
+                if !disk_path_ok(d) {
+                    return Err(ProtoError::Malformed("disk path"));
+                }
+            }
+            n("commands", commands.len(), STATS_COMMANDS_MAX)?;
+            for name in commands {
+                command_name(name)?;
+            }
+            Ok(())
+        }
+        C::StatsUnsubscribe => Ok(()),
+        C::HostStats(sample) => host_sample(sample),
     }
+}
+
+/// A move's outcome within its caps.
+fn move_outcome(o: &MoveOutcome, l: &Limits) -> Result<(), ProtoError> {
+    match o {
+        MoveOutcome::Done {
+            name, tabs, panes, ..
+        } => {
+            s("session name", name, NAME_MAX)?;
+            n("tabs", tabs.len(), l.layout_tabs)?;
+            n(
+                "panes",
+                panes.len(),
+                l.layout_panes.saturating_add(l.layout_tray),
+            )
+        }
+        MoveOutcome::NeedsConfirm(text) | MoveOutcome::Refused { text, .. } => {
+            s("message", text, MESSAGE_MAX)
+        }
+    }
+}
+
+/// The views of `SessionShown` within their caps, every view of a peer
+/// from another account without process, window or raise.
+fn shown(sessions: &[ShownSession]) -> Result<(), ProtoError> {
+    n("shown sessions", sessions.len(), SHOWN_SESSIONS_MAX)?;
+    let mut total = 0usize;
+    for x in sessions {
+        n("views", x.views.len(), SHOWN_VIEWS_MAX)?;
+        total = total.saturating_add(x.views.len());
+        if x.views.iter().any(|v| !v.guest_rule_kept()) {
+            return Err(ProtoError::Malformed("a guest's view with its place"));
+        }
+    }
+    n("views", total, SHOWN_VIEWS_TOTAL_MAX)
+}
+
+/// An activation token: 1 to 256 bytes of printable ASCII.
+fn activation_token(t: &str) -> Result<(), ProtoError> {
+    s("activation token", t, ACTIVATION_TOKEN_MAX)?;
+    if activation_token_ok(t) {
+        Ok(())
+    } else {
+        Err(ProtoError::Malformed("activation token"))
+    }
+}
+
+/// A command's name: a short identifier.
+fn command_name(c: &str) -> Result<(), ProtoError> {
+    s("command name", c, COMMAND_NAME_MAX)?;
+    if command_name_ok(c) {
+        Ok(())
+    } else {
+        Err(ProtoError::Malformed("command name"))
+    }
+}
+
+/// A sample within its caps; a share, a charge or a disk's place out of
+/// range is malformed.
+fn host_sample(x: &HostSample) -> Result<(), ProtoError> {
+    if x.cpu_permille.is_some_and(|p| p > 1000) {
+        return Err(ProtoError::Malformed("processor share"));
+    }
+    if x.battery.is_some_and(|b| b.percent > 100) {
+        return Err(ProtoError::Malformed("battery charge"));
+    }
+    n("disks", x.disks.len(), STATS_DISKS_MAX)?;
+    if x.disks
+        .iter()
+        .any(|d| usize::from(d.index) >= STATS_DISKS_MAX)
+    {
+        return Err(ProtoError::Malformed("disk index"));
+    }
+    n("commands", x.commands.len(), STATS_COMMANDS_MAX)?;
+    for (name, out) in &x.commands {
+        command_name(name)?;
+        s("command output", out, COMMAND_OUTPUT_MAX)?;
+    }
+    Ok(())
 }
