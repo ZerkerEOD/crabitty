@@ -1,7 +1,7 @@
 //! Windows build steps for the three programs of this package. Nothing
 //! happens for other targets.
 //!
-//! 1. The resources of each program, written by `crabitty-winres`: the
+//! 1. The resources of each program, written by the winres crate: the
 //!    application manifest generated from the brand crate (its settings
 //!    and sources are listed in that crate), the icon, and the version
 //!    information with the program's own description and the file name it

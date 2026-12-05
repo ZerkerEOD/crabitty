@@ -1,5 +1,5 @@
 //! Windows: embeds the resources of the e-mail notification plugin's program (manifest, icon,
-//! version information) through `crabitty-winres`. Nothing happens for
+//! version information) through the winres crate. Nothing happens for
 //! other targets.
 
 use crabitty_winres::Program;
