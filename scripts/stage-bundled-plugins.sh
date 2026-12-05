@@ -13,15 +13,26 @@
 # (`crabitty_config::dirs::AppDirs`: `<exe dir>/plugins`). Files are hard
 # links where the file system allows it, else copies.
 #
-#   scripts/stage-bundled-plugins.sh target/debug [DEST]
+# With a third argument `windows`, the manifests' Windows entries are
+# staged instead (`bin/<name>.exe`, from BIN_DIR/<name>.exe; for example a
+# cross build's target/x86_64-pc-windows-msvc/release). The Windows package
+# itself is laid out by scripts/windows/stage.ps1, which follows the same
+# rules.
+#
+#   scripts/stage-bundled-plugins.sh target/debug [DEST [linux|windows]]
 set -euo pipefail
 root="$(cd "$(dirname "$0")/.." && pwd)"
 bin_dir="${1:?usage: $0 BIN_DIR [DEST]}"
 dest="${2:-$bin_dir/plugins}"
+os="${3:-linux}"
+case "$os" in
+    linux | windows) ;;
+    *) echo "unknown system $os: linux or windows" >&2; exit 2 ;;
+esac
 for manifest in "$root"/plugins/*/plugin.toml "$root"/plugins/*/pkg/plugin.toml; do
     [[ -f "$manifest" ]] || continue
     id="$(sed -n 's/^id *= *"\([^"]*\)".*/\1/p' "$manifest" | head -n 1)"
-    entry="$(sed -n '/^\[entry\]/,/^\[/s/^linux *= *"\([^"]*\)".*/\1/p' "$manifest" | head -n 1)"
+    entry="$(sed -n "/^\\[entry\\]/,/^\\[/s/^$os *= *\"\\([^\"]*\\)\".*/\\1/p" "$manifest" | head -n 1)"
     # A component plugin has no executable: its committed .wasm is taken from
     # its plugin directory.
     component="$(sed -n '/^\[entry\]/,/^\[/s/^component *= *"\([^"]*\)".*/\1/p' "$manifest" | head -n 1)"
@@ -40,11 +51,12 @@ for manifest in "$root"/plugins/*/plugin.toml "$root"/plugins/*/pkg/plugin.toml;
         continue
     fi
     if [[ -z "$id" || -z "$entry" ]]; then
-        echo "$manifest: no id or Linux entry" >&2
+        echo "$manifest: no id or $os entry" >&2
         exit 1
     fi
     exe="$bin_dir/$(basename "$entry")"
-    if [[ ! -x "$exe" ]]; then
+    # A Windows program built on another system has no execute bit.
+    if [[ ! -f "$exe" || ( "$os" == linux && ! -x "$exe" ) ]]; then
         echo "$exe is missing: build the workspace binaries first" >&2
         exit 1
     fi

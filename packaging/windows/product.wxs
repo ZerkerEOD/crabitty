@@ -1,0 +1,111 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  The Windows package: a per-user installer built with WiX 5
+  (scripts/windows/build-msi.ps1 builds it). No administrator rights are
+  asked for: everything goes under the account's own folders and registry.
+
+  - The staged folder (scripts/windows/stage.ps1) is installed under
+    %LOCALAPPDATA%\Programs\<product>; its files are listed by build-msi.ps1
+    in a generated file (component group StagedFiles), one component per
+    folder, each with a registry key path under HKCU as Windows Installer
+    asks of per-user components.
+  - The install folder is added to the account's PATH, so `crabitty` (the
+    console build, .com) and `crab` work in any new console.
+  - A Start menu entry carries the application id that notifications and
+    the taskbar use, and the application id is registered with its display
+    name.
+  - Installing a newer package replaces an older one (the older one is
+    removed first). Then, if the daemon was running, it is moved to the new
+    programs by the live upgrade of the daemon (custom action UpgradeDaemon
+    below); its sessions keep running. Restart
+    Manager is not used, so a running daemon is never stopped by the
+    installer; a file in use is replaced at the next restart.
+  - A full uninstall turns starting at login off and stops the daemon
+    before the files go. Settings and data are left in place.
+
+  Preprocessor variables (all given by build-msi.ps1): ProductName,
+  Manufacturer, AppId, MsiVersion (0.0.N, N the build's commit count: the
+  installer replaces a package only when the number rises), ShownVersion
+  (0.0.0), BuildId, IconFile, HelpUrl.
+-->
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <Package Name="$(var.ProductName)"
+           Manufacturer="$(var.Manufacturer)"
+           Version="$(var.MsiVersion)"
+           UpgradeCode="a1b39378-1803-4fc2-96b6-72eae7da19f5"
+           Scope="perUser"
+           Language="1033"
+           Compressed="yes">
+    <SummaryInformation Description="$(var.ProductName) $(var.ShownVersion) (build $(var.BuildId))" />
+    <MajorUpgrade Schedule="afterInstallInitialize"
+                  DowngradeErrorMessage="A newer version of $(var.ProductName) is already installed. Remove it in Settings, Apps, before installing this one." />
+    <MediaTemplate EmbedCab="yes" CompressionLevel="high" />
+
+    <Icon Id="app.ico" SourceFile="$(var.IconFile)" />
+    <Property Id="ARPPRODUCTICON" Value="app.ico" />
+    <Property Id="ARPHELPLINK" Value="$(var.HelpUrl)" />
+    <Property Id="ARPURLINFOABOUT" Value="$(var.HelpUrl)" />
+    <Property Id="ARPCOMMENTS" Value="Version $(var.ShownVersion), build $(var.BuildId)" />
+    <Property Id="ARPNOMODIFY" Value="1" />
+    <!-- Never stop a running program to replace its files: the daemon and
+         the panes keep running, and a file in use is replaced at the next
+         restart. -->
+    <Property Id="MSIRESTARTMANAGERCONTROL" Value="Disable" />
+
+    <StandardDirectory Id="LocalAppDataFolder">
+      <Directory Id="UserProgramsFolder" Name="Programs">
+        <Directory Id="INSTALLFOLDER" Name="$(var.ProductName)" />
+      </Directory>
+    </StandardDirectory>
+
+    <DirectoryRef Id="INSTALLFOLDER">
+      <Component Id="Main" Guid="f3f7833d-6444-4e3f-839e-489eaa997b77">
+        <RegistryValue Root="HKCU" Key="Software\$(var.AppId)\Installer" Name="Main" Type="integer" Value="1" KeyPath="yes" />
+        <Environment Id="UserPath" Name="PATH" Value="[INSTALLFOLDER]" Action="set" Part="last" Permanent="no" System="no" />
+        <RemoveFolder Id="RemoveInstallFolder" Directory="INSTALLFOLDER" On="uninstall" />
+        <RemoveFolder Id="RemoveUserProgramsFolder" Directory="UserProgramsFolder" On="uninstall" />
+        <RemoveRegistryKey Id="RemoveInstallerKey" Root="HKCU" Key="Software\$(var.AppId)\Installer" Action="removeOnUninstall" />
+      </Component>
+      <!-- The application id with the name notifications show as their
+           source; the program registers the same key itself. -->
+      <Component Id="AppUserModelId" Guid="320facf9-9988-4145-83f7-a0f6463df9d2">
+        <RegistryValue Root="HKCU" Key="Software\Classes\AppUserModelId\$(var.AppId)" Name="DisplayName" Type="string" Value="$(var.ProductName)" KeyPath="yes" />
+      </Component>
+    </DirectoryRef>
+
+    <StandardDirectory Id="ProgramMenuFolder">
+      <Component Id="StartMenu" Guid="939388dc-88aa-43b9-8b08-9b1086924883">
+        <Shortcut Id="StartMenuShortcut"
+                  Name="$(var.ProductName)"
+                  Description="$(var.ProductName) terminal"
+                  Target="[#LauncherExe]"
+                  WorkingDirectory="INSTALLFOLDER">
+          <ShortcutProperty Key="System.AppUserModel.ID" Value="$(var.AppId)" />
+        </Shortcut>
+        <RegistryValue Root="HKCU" Key="Software\$(var.AppId)\Installer" Name="StartMenu" Type="integer" Value="1" KeyPath="yes" />
+      </Component>
+    </StandardDirectory>
+
+    <Feature Id="Main" Title="$(var.ProductName)">
+      <ComponentRef Id="Main" />
+      <ComponentRef Id="AppUserModelId" />
+      <ComponentRef Id="StartMenu" />
+      <ComponentGroupRef Id="StagedFiles" />
+    </Feature>
+
+    <!-- After an update: move a running daemon to the new programs. When no
+         daemon runs the command fails, which is ignored. The launcher is a
+         window program, so no console opens. -->
+    <CustomAction Id="UpgradeDaemon" FileRef="LauncherExe" ExeCommand="sessiond --upgrade" Execute="immediate" Return="ignore" />
+    <!-- Before a full uninstall removes the files: starting at login off,
+         then the daemon stopped. Not when an update removes the older
+         package. -->
+    <CustomAction Id="AtLoginOff" FileRef="LauncherExe" ExeCommand="sessiond --at-login off" Execute="deferred" Impersonate="yes" Return="ignore" />
+    <CustomAction Id="StopDaemon" FileRef="LauncherExe" ExeCommand="sessiond --stop -y" Execute="deferred" Impersonate="yes" Return="ignore" />
+    <InstallExecuteSequence>
+      <Custom Action="AtLoginOff" Before="StopDaemon" Condition='REMOVE~="ALL" AND NOT UPGRADINGPRODUCTCODE' />
+      <Custom Action="StopDaemon" Before="RemoveFiles" Condition='REMOVE~="ALL" AND NOT UPGRADINGPRODUCTCODE' />
+      <Custom Action="UpgradeDaemon" After="InstallFinalize" Condition='WIX_UPGRADE_DETECTED AND NOT (REMOVE~="ALL")' />
+    </InstallExecuteSequence>
+  </Package>
+</Wix>
