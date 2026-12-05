@@ -170,7 +170,7 @@ fn snapshot() -> Option<Vec<Row>> {
 static TABLE: Mutex<Option<(Instant, Arc<Vec<Row>>)>> = Mutex::new(None);
 
 /// A snapshot at most [`TABLE_FRESH`] old.
-fn table() -> Option<Arc<Vec<Row>>> {
+pub(crate) fn table() -> Option<Arc<Vec<Row>>> {
     let mut t = lock(&TABLE);
     if let Some((at, rows)) = t.as_ref()
         && at.elapsed() < TABLE_FRESH
@@ -183,7 +183,7 @@ fn table() -> Option<Arc<Vec<Row>>> {
 }
 
 /// When process `pid` was created (100 ns since 1601), if the system says.
-fn created(pid: u32) -> Option<u64> {
+pub(crate) fn created(pid: u32) -> Option<u64> {
     let h = open(pid, PROCESS_QUERY_LIMITED_INFORMATION)?;
     let (mut c, mut e, mut k, mut u) = (
         FILETIME::default(),

@@ -43,6 +43,9 @@ pub use groups::{
 // account's login shell.
 #[cfg(unix)]
 pub mod process;
+// Running programs of this account by name, and the parent chain of a
+// process, on Linux, macOS and Windows.
+pub mod proclist;
 /// Windows: what the system tells of a pane's processes. A pane's
 /// foreground program is the youngest live descendant of its first program
 /// that is not a console host (`conhost.exe`, `OpenConsole.exe`), found

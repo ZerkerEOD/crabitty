@@ -114,3 +114,89 @@ interface net-connect {
     /// trusted).
     connect: func(host: string, port: u16) -> result<u32, error>;
 }
+
+/// Folder listings with times for service-tier plugins (API 1.5). The
+/// same rules as `fs.list-dir`, with each entry's kind, size and
+/// modification time, newest first, so that the newest files of a folder
+/// take one call.
+interface fs2 {
+    use types.{error};
+
+    /// One entry of a folder.
+    record dir-entry {
+        /// The entry's name (never `.` or `..`).
+        name: string,
+        /// Whether it is a folder. A symbolic link is listed as itself:
+        /// never a folder, with the link's own size and time.
+        is-folder: bool,
+        /// Its size in bytes.
+        size: u64,
+        /// When it was last changed, in milliseconds since the Unix epoch
+        /// (0 when the system does not tell).
+        modified-ms: u64,
+    }
+
+    /// The entries of a folder, sorted by modification time, newest first
+    /// (by name among equal times), and only then cut to at most 4096: the
+    /// 4096 newest. Only entries whose name matches the last component of
+    /// an `fs.read` glob whose folder is `path` are listed, as for
+    /// `fs.list-dir`; symbolic links are not followed in `path`. Of a
+    /// folder with more than 262144 entries, the first 262144 the system
+    /// gives are looked at. Capability: `fs.read:<dir>/<pattern>`.
+    list-dir-timed: func(path: string) -> result<list<dir-entry>, error>;
+}
+
+/// Running programs by name for service-tier plugins (API 1.5). A plugin
+/// declares the program names it may ask about
+/// (`processes.list:claude,codex`); the host answers with the processes of
+/// the account it runs as whose program has one of those names, and
+/// describes no other process. It never gives a process's arguments or
+/// environment.
+///
+/// A process runs the program `N` when the base name of its executable is
+/// `N` (on Linux and macOS also the name the process table keeps, or the
+/// base name of its first argument; on Windows also `N.exe`, `N.cmd` or
+/// `N.bat`, case aside); when it is a script runner (`node`, `nodejs`,
+/// `bun`, `deno`, `python` followed by digits and dots) whose first
+/// argument that is not an option, with one ending `.js`, `.mjs`, `.cjs`
+/// or `.py` removed, has the base name `N`; on Windows when it is
+/// `cmd.exe` running `N.cmd` or `N.bat` with `/c` or `/k`; and on Linux
+/// and macOS when a script runner runs the file that `N`, found in a
+/// folder of the host's `PATH`, is a link to (an `npm` install). On
+/// Windows a program started through a PowerShell `N.ps1` script is found
+/// only when its script is named `N`.
+interface processes {
+    use types.{error};
+
+    /// One running program.
+    record process-info {
+        /// Its process id.
+        pid: u32,
+        /// Its parent's process id (0 when it has none or it cannot be
+        /// read).
+        parent: u32,
+        /// When it started, in the system's own unit: clock ticks since
+        /// boot on Linux, microseconds since the Unix epoch on macOS, 100
+        /// nanoseconds since 1601 on Windows (0 when the system does not
+        /// tell). Compare it only with another start time from the same
+        /// computer: with the process id it names one process, as an id
+        /// alone does not.
+        started: u64,
+        /// Its working folder, when the system tells it.
+        cwd: option<string>,
+        /// The declared name it matched.
+        name: string,
+        /// Its parents, nearest first, at most 64, ending before the first
+        /// process of another account. A pane's program is a descendant of
+        /// the pane's shell: compare these with the process ids of panes
+        /// (`sessions.pane-info2`) to find the pane it runs in.
+        ancestors: list<u32>,
+    }
+
+    /// The running programs that match `names` (each one declared;
+    /// empty: every declared name), ordered by process id, at most 256 and
+    /// at most 256 KiB. A name not declared fails the call with `denied`.
+    /// At most 4 calls a second (`limited` beyond). Capability:
+    /// `processes.list:<name>,...`.
+    list-running: func(names: list<string>) -> result<list<process-info>, error>;
+}

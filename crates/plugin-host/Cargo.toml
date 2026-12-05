@@ -21,6 +21,12 @@ crabitty-core = { version = "0.0.0", path = "../core" }
 crabitty-plugin-api = { version = "0.0.0", path = "../plugin-api" }
 crabitty-plugin-package = { version = "0.0.0", path = "../plugin-package" }
 crabitty-plugin-rpc = { version = "0.0.0", path = "../plugin-rpc" }
+# The pty crate holds the process facts: the running programs a service
+# plugin may ask about (`processes.list-running`, `service_procs`) on every
+# system, and on macOS a service plugin's memory footprint (the kernel
+# enforces no data limit there). A workspace crate already in the graph
+# through the core.
+crabitty-pty = { version = "0.0.0", path = "../pty" }
 # The askpass endpoint of brokered programs (`service_askpass`, re-exported
 # from the transport crate, where the session executable shares it).
 crabitty-session-transport = { version = "0.0.0", path = "../session-transport" }
@@ -53,12 +59,6 @@ wasmtime = { version = "=48.0.11", default-features = false, features = ["runtim
 # brokered file access, and killing a spawned program's process group.
 [target.'cfg(unix)'.dependencies]
 rustix = { workspace = true, features = ["fs", "net", "process", "std"] }
-
-# macOS: the supervisor reads a service plugin's memory footprint (the
-# kernel enforces no data limit there); the pty crate holds the system
-# call. A workspace crate already in the service's graph.
-[target.'cfg(target_os = "macos")'.dependencies]
-crabitty-pty = { version = "0.0.0", path = "../pty" }
 
 # windows-sys (already in the graph): AppContainer profile, job object,
 # process creation with attributes, anonymous pipes, DACL entries for the

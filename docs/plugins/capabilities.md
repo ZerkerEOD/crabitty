@@ -33,7 +33,7 @@ may appear more than once; scopes are merged. At most 64 capabilities, 512 bytes
 | `profiles` | contribute profiles to the new-tab menu (each profile's program must be on `pane.open:`) | `profiles.set-profiles` | medium |
 | `secrets` | store secrets in the OS keychain under this plugin's own namespace | `secrets.*` | medium |
 | `net:<pattern>,...` | HTTPS requests to URLs matching the patterns, made by the host | `net.fetch` | medium |
-| `fs.read:<glob>,...` | (service plugins) read matching files, opened by the host | `fs.open` (read), `fs.stat` | high |
+| `fs.read:<glob>,...` | (service plugins) read matching files, opened by the host; list the matching names of a folder, also (API 1.5) with each entry's kind, size and time, newest first | `fs.open` (read), `fs.stat`, `fs.list-dir`, `fs2.list-dir-timed` | high |
 | `fs.write:<glob>,...` | (service plugins) write matching files | `fs.open` (write, append), `fs.replace` | high |
 | `process.spawn:<prog>,...` | (service plugins) have the host run these programs with checked arguments | `process.run` | high; never for unsigned or signed plugins |
 | `agent.sock` | (service plugins) programs the host runs for it may use the SSH agent | - | high; bundled only |
@@ -47,6 +47,7 @@ may appear more than once; scopes are merged. At most 64 capabilities, 512 bytes
 | `sessions.create` | (API 1.2) start a background session on this computer with a profile's program, never a program of its own | `sessions2.create-session` | medium |
 | `ui.view` | (API 1.3) open the views its manifest declares (`[[views]]`) as tabs of a terminal window, drawn by the terminal from the plugin's answers to search, timeline and details | `views.open-view`, `views.close-view`, `views.invalidate` | low |
 | `terminal.capture` | (API 1.3) the output of every command in every pane the host runs, as the program wrote it, cut and bounded by the host | `capture.set-capture`; capture events | high; bundled plugins only (never granted at any other trust level) |
+| `processes.list:<prog>,...` | (API 1.5, service plugins) see which of these programs run under the account the host runs as: process id, parent, start time, working folder and the chain of parents; never their arguments or environment, and nothing of any other program or account | `processes.list-running` | high; service plugins only |
 
 `terminal.record` also covers `terminal2.set-recording` (switch a pane's recording on or off, as
 the user's "record this pane" does; a repeated request changes nothing) and the
@@ -153,6 +154,7 @@ high-risk capabilities are confirmed one by one, and the user can block them ent
 | `pty.write:any` | declared | individual | **never** |
 | `fs.read:`, `fs.write:` (service) | declared | individual | individual |
 | `process.spawn:`, `agent.sock` (service) | declared | individual | **never** |
+| `processes.list:` (service) | declared | individual | individual |
 | `terminal.capture` | declared | **never** | **never** |
 
 - **declared**: granted by the declaration itself (listed in the plugin's card, under Permissions).

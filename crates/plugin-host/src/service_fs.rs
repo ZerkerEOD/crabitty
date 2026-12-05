@@ -31,6 +31,7 @@ use std::io;
 use std::path::{Component, Path, PathBuf};
 
 use crabitty_plugin_rpc::api::{OpenMode, WitError};
+use crabitty_plugin_rpc::procs::DirEntry;
 
 /// Largest `fs.replace`.
 pub const MAX_REPLACE: usize = 16 << 20;
@@ -164,15 +165,15 @@ impl FsPolicy {
             })
     }
 
-    /// The names in directory `raw` that match the last component of a
-    /// glob in `globs` whose directory is `raw` (lexically and after
-    /// canonicalisation), sorted, at most [`MAX_LIST`].
-    pub fn list(
+    /// The canonical directory of `raw` and the name patterns an `fs.read`
+    /// glob gives it (lexically and after canonicalisation), for
+    /// [`Self::list`] and [`Self::list_timed`].
+    fn listing(
         &self,
         raw: &str,
         globs: &[String],
         capability: &str,
-    ) -> Result<Vec<String>, WitError> {
+    ) -> Result<(PathBuf, Vec<String>), WitError> {
         let denied = || WitError::Denied(capability.to_owned());
         let lexical = expand(raw, &self.home)?;
         // (directory glob, name pattern) of every glob.
@@ -184,11 +185,11 @@ impl FsPolicy {
             })
             .filter(|(d, n)| !d.is_empty() && !n.is_empty())
             .collect();
-        let patterns_for = |dir: &Path| -> Vec<&str> {
+        let patterns_for = |dir: &Path| -> Vec<String> {
             split
                 .iter()
                 .filter(|(d, _)| glob_matches(d, dir, &self.home))
-                .map(|(_, n)| n.as_str())
+                .map(|(_, n)| n.clone())
                 .collect()
         };
         if self.is_protected(&lexical) || patterns_for(&lexical).is_empty() {
@@ -199,23 +200,105 @@ impl FsPolicy {
         if self.is_protected(&canonical) || patterns.is_empty() {
             return Err(denied());
         }
+        Ok((canonical, patterns))
+    }
+
+    /// The names in directory `raw` that match the last component of a
+    /// glob in `globs` whose directory is `raw` (lexically and after
+    /// canonicalisation), sorted, then cut to the first [`MAX_LIST`]. Of a
+    /// directory with more than [`MAX_SCAN`] entries, the first
+    /// [`MAX_SCAN`] the system gives are looked at.
+    pub fn list(
+        &self,
+        raw: &str,
+        globs: &[String],
+        capability: &str,
+    ) -> Result<Vec<String>, WitError> {
+        let (canonical, patterns) = self.listing(raw, globs, capability)?;
         let mut out = Vec::new();
-        for e in std::fs::read_dir(&canonical).map_err(|e| io_error(&e))? {
+        for e in std::fs::read_dir(&canonical)
+            .map_err(|e| io_error(&e))?
+            .take(MAX_SCAN)
+        {
             let e = e.map_err(|e| io_error(&e))?;
             let Some(name) = e.file_name().to_str().map(str::to_owned) else {
                 continue;
             };
             if patterns.iter().any(|p| wildcard(p, &name)) {
                 out.push(name);
-                if out.len() >= MAX_LIST {
-                    break;
+                // Sorted and cut as it goes, so memory stays bounded.
+                if out.len() >= 2 * MAX_LIST {
+                    out.sort();
+                    out.truncate(MAX_LIST);
                 }
             }
         }
         out.sort();
+        out.truncate(MAX_LIST);
+        Ok(out)
+    }
+
+    /// [`Self::list`] with each entry's kind, size and modification time,
+    /// sorted newest first (by name among equal times) before the cut to
+    /// [`MAX_LIST`], so the answer is the newest entries. Entries are
+    /// looked at without following a symbolic link (a link is listed as
+    /// itself, never as a folder); one that goes between the listing and
+    /// the look is left out.
+    pub fn list_timed(
+        &self,
+        raw: &str,
+        globs: &[String],
+        capability: &str,
+    ) -> Result<Vec<DirEntry>, WitError> {
+        let (canonical, patterns) = self.listing(raw, globs, capability)?;
+        let mut out: Vec<DirEntry> = Vec::new();
+        for e in std::fs::read_dir(&canonical)
+            .map_err(|e| io_error(&e))?
+            .take(MAX_SCAN)
+        {
+            let e = e.map_err(|e| io_error(&e))?;
+            let Some(name) = e.file_name().to_str().map(str::to_owned) else {
+                continue;
+            };
+            if !patterns.iter().any(|p| wildcard(p, &name)) {
+                continue;
+            }
+            let Ok(m) = e.metadata() else {
+                continue;
+            };
+            out.push(DirEntry {
+                name,
+                is_folder: m.is_dir(),
+                size: m.len(),
+                modified_ms: m
+                    .modified()
+                    .ok()
+                    .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                    .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX)),
+            });
+            if out.len() >= 2 * MAX_LIST {
+                newest_first(&mut out);
+                out.truncate(MAX_LIST);
+            }
+        }
+        newest_first(&mut out);
+        out.truncate(MAX_LIST);
         Ok(out)
     }
 }
+
+/// Newest first; by name among equal times.
+fn newest_first(v: &mut [DirEntry]) {
+    v.sort_by(|a, b| {
+        b.modified_ms
+            .cmp(&a.modified_ms)
+            .then_with(|| a.name.cmp(&b.name))
+    });
+}
+
+/// Most entries of one directory [`FsPolicy::list`] and
+/// [`FsPolicy::list_timed`] look at.
+pub const MAX_SCAN: usize = 262_144;
 
 /// Most names [`FsPolicy::list`] returns.
 pub const MAX_LIST: usize = 4096;

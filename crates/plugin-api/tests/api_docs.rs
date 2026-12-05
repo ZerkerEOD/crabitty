@@ -107,6 +107,10 @@ fn sdk_names(iface: &str) -> (&'static str, &'static str) {
             "service plugins only (no Rust service SDK yet)",
             "`service` package: `Conn.FS`, `Conn.Process`",
         ),
+        "fs2" | "processes" => (
+            "service plugins only: `crabitty_plugin_rpc::procs`",
+            "`service` package: `Conn.Call` with the WIT name (no typed call yet)",
+        ),
         _ => ("-", "-"),
     }
 }
