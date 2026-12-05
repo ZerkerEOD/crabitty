@@ -127,6 +127,7 @@ enum ActionJson {
     ShareSocket,
     ShareRefused,
     Peek,
+    Moved,
 }
 
 impl From<AccessAction> for ActionJson {
@@ -171,6 +172,7 @@ impl From<AccessAction> for ActionJson {
             AccessAction::ShareSocket => Self::ShareSocket,
             AccessAction::ShareRefused => Self::ShareRefused,
             AccessAction::Peek => Self::Peek,
+            AccessAction::Moved => Self::Moved,
         }
     }
 }
@@ -1388,6 +1390,22 @@ mod tests {
         let l = lines(&d.0);
         assert!(l[0].contains("\"transport\":\"shared\""), "{}", l[0]);
         assert!(l[1].contains("\"action\":\"rename\""), "{}", l[1]);
+    }
+
+    /// Broken, this shows a move between sessions written under another
+    /// action's name, or a log with one that no longer verifies.
+    #[test]
+    fn a_move_is_written_as_moved_and_verifies() {
+        let d = TempDir::new();
+        let mut log = AccessLog::open(&d.0, None, T0).unwrap();
+        let mut moved = rec(0, AccessAction::Moved);
+        moved.detail = Some("tab @12 from work".into());
+        log.append(&moved, T0).unwrap();
+        let v = verify_log(&d.0, None);
+        assert!(v.ok, "{}", v.message);
+        let l = lines(&d.0);
+        assert!(l[0].contains("\"action\":\"moved\""), "{}", l[0]);
+        assert!(l[0].contains("tab @12 from work"), "{}", l[0]);
     }
 
     #[test]

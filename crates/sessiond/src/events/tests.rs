@@ -2110,3 +2110,27 @@ fn the_host_id_never_follows_a_link_or_trusts_a_loose_file() {
     let c = host_ref(&dir.0, None, "", &[]).unwrap();
     assert_eq!(b.id, c.id);
 }
+
+/// Broken, this shows a session that was brought into another one reported
+/// as one that exited, or a person notified by the built-in rules about a
+/// move in which no program ended.
+#[test]
+fn a_merged_session_says_so_and_the_built_in_rules_stay_silent() {
+    let h = host();
+    let s = SessionRef {
+        id: 7,
+        name: "work".into(),
+    };
+    let e = session_exited(&h, &s, SessionExitReason::Merged, T0);
+    assert_eq!(e.data["reason"], "merged");
+    // The built-in rules only (`default_rules` is on when nothing is said).
+    let (rules, diags) = crabitty_notify::RuleSet::load(&toml::Table::new());
+    assert!(diags.is_empty(), "{diags:?}");
+    let got = rules.evaluate(
+        &e,
+        &crabitty_notify::Facts::default(),
+        t(T0),
+        &mut crabitty_notify::Cooldowns::default(),
+    );
+    assert!(got.is_empty(), "{got:?}");
+}

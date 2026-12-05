@@ -564,6 +564,10 @@ pub enum SessionExitReason {
     Killed,
     /// The daemon stopped.
     ServerExit,
+    /// Everything of it was brought into another session (bring here): no
+    /// program ended. The built-in notification rules say nothing about
+    /// it (none of them is about `session.exited`).
+    Merged,
 }
 
 /// `session.exited`.
@@ -579,6 +583,7 @@ pub fn session_exited(
         SessionExitReason::Exited => "exited",
         SessionExitReason::Killed => "killed",
         SessionExitReason::ServerExit => "server-exit",
+        SessionExitReason::Merged => "merged",
     };
     e.data.insert("reason".into(), r.into());
     e
