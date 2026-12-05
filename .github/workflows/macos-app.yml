@@ -71,7 +71,7 @@ jobs:
         run: cargo run -p crabitty-shell-macos --example draw_probe
       # Every later step runs even when an earlier one failed (`!cancelled()`),
       # so one run reports every failure; the job still fails if any step did.
-      - name: build the launcher, the window app, the service and the plugin tool
+      - name: build the launcher, the window app, the daemon and the plugin tool
         if: ${{ !cancelled() }}
         timeout-minutes: 40
         run: cargo build -p crabitty -p crabitty-gui -p crabitty-session -p crabitty-plugin-tool --bins

@@ -255,7 +255,7 @@ pub fn systemd_unit_allows_upgrade(
         "the daemon runs as a systemd service that would stop it and every session when \
          the old process exits: set `ExitType=cgroup` (systemd 250 or newer) and \
          `Environment={}=cgroup` in its unit, as the shipped `{}` does, or restart the \
-         service instead",
+         daemon instead",
         unit_exit_type_var(),
         crabitty_brand::SESSIOND_UNIT_NAME
     ))
