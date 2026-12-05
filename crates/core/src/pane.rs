@@ -1,11 +1,12 @@
 //! Panes: one engine fed by one source (ADR 0112 `PaneSource`).
 //!
 //! Threads per local pane (renderer spec section 4.1, with the IO thread
-//! split in two so reading and parsing overlap). On every Unix they run in
-//! `pane::gated`, where reads and writes can be paused, so a pane can be
+//! split in two so reading and parsing overlap). On every system they run
+//! in `pane::gated`, where reads and writes can be paused, so a pane can be
 //! given to another process and an ended pane closes every copy of its
-//! terminal; on Windows they are the blocking threads below.
-//! - **Reader thread**: blocking `read` of up to 256 KiB into one of
+//! terminal (Unix: the pseudoterminal's master; Windows: the pane's pipes,
+//! through the pty crate's pausable pipe reads and writes).
+//! - **Reader thread**: `read` of up to 256 KiB into one of
 //!   [`READ_BUFFERS`] recycled buffers, handed to the parser thread through
 //!   a bounded channel (when the parser falls behind the reader blocks, the
 //!   kernel buffer fills and the child waits: memory stays bounded).
@@ -33,15 +34,11 @@
 //! read its input (a reply flood cannot grow memory without bound); user
 //! input is never dropped.
 
-#[cfg(not(unix))]
-use std::io::{Read, Write};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::Duration;
 
-#[cfg(not(unix))]
-use crabitty_pty::PtyControl;
 use crabitty_pty::{Command, ExitStatus, WinSize};
 use crabitty_vt_core::Terminal;
 use crabitty_vt_core::config::EngineRole;
@@ -52,7 +49,9 @@ use crate::layout::PaneId;
 use crate::plugins::{OutputSink, RecordSink};
 use crate::{CoreError, Waker};
 
-#[cfg(unix)]
+// The crate root names this module only on Unix so far: on Windows the
+// parts only the session daemon calls look unused.
+#[cfg_attr(windows, allow(dead_code))]
 pub mod gated;
 
 /// Bytes read and parsed per lock (renderer spec section 4.2).
@@ -878,42 +877,6 @@ fn panic_message(payload: &(dyn std::any::Any + Send)) -> String {
     format!("the pane's parser failed: {clean}")
 }
 
-/// The direct PTY source on Windows (on Unix: `gated::HandoverSource`).
-#[cfg(not(unix))]
-struct LocalPty {
-    control: PtyControl,
-    input: Mutex<Sender<Vec<u8>>>,
-    shared: Arc<Shared>,
-    pid: u32,
-}
-
-#[cfg(not(unix))]
-impl PaneSource for LocalPty {
-    fn write(&self, bytes: Vec<u8>) {
-        if bytes.is_empty() {
-            return;
-        }
-        self.shared.queued.fetch_add(bytes.len(), Ordering::AcqRel);
-        let _ = lock(&self.input).send(bytes);
-    }
-
-    fn resize(&self, size: WinSize) {
-        let _ = self.control.resize(size);
-    }
-
-    fn terminate(&self) {
-        self.control.terminate();
-    }
-
-    fn engine_role(&self) -> EngineRole {
-        EngineRole::Owner
-    }
-
-    fn process_id(&self) -> Option<u32> {
-        Some(self.pid)
-    }
-}
-
 /// The source of [`Pane::message`]: no program; input and replies are
 /// dropped.
 #[derive(Debug)]
@@ -973,7 +936,6 @@ pub struct Pane {
     /// The record ring of a streamed pane.
     stream: Option<Arc<crate::stream::StreamTap>>,
     /// The state of a local PTY pane ([`gated::start`]).
-    #[cfg(unix)]
     gated: Option<Arc<gated::Live>>,
     /// The kept-text flag ([`Pane::kept_mark`]); never made while kept
     /// text is off.
@@ -1090,13 +1052,24 @@ impl Pane {
         engine.size = crabitty_vt_core::Size::new(options.size.cols, options.size.rows);
         engine.role = EngineRole::Owner;
         let terminal = Terminal::new(engine);
-        let pty = crabitty_pty::spawn(&crabitty_pty::SpawnOptions {
+        let spawn = crabitty_pty::SpawnOptions {
             command: options.command,
             size: options.size,
             conpty: crabitty_pty::ConptySource::Auto,
-        })?;
-        #[cfg(unix)]
-        let pane = gated::start(
+        };
+        // Windows: every pane is kept by a pane host when the host program
+        // is there, so that it can be handed to another process; without
+        // it (a build without the host, some tests) the pane is started
+        // here and can never be.
+        #[cfg(windows)]
+        let (pty, hosted) = match crabitty_pty::hosted::spawn_hosted(&spawn) {
+            Ok(pty) => (pty, true),
+            Err(crabitty_pty::PtyError::Unsupported(_)) => (crabitty_pty::spawn(&spawn)?, false),
+            Err(e) => return Err(e.into()),
+        };
+        #[cfg(not(windows))]
+        let pty = crabitty_pty::spawn(&spawn)?;
+        let (pane, live) = gated::start(
             pty,
             terminal,
             waker,
@@ -1105,165 +1078,14 @@ impl Pane {
             prelude,
             Vec::new(),
         )
-        .map(|(pane, _)| pane)
         .map_err(|e| CoreError::Pty(crabitty_pty::PtyError::Io(e)))?;
-        #[cfg(not(unix))]
-        let pane = Self::start_blocking(
-            pty,
-            terminal,
-            waker,
-            ring.map(|r| Arc::new(crate::stream::StreamTap::new(r))),
-            prelude,
-        )?;
-        crate::trace::mark_with("pty_spawned", &[crate::trace::Field::Str("thread", "pty")]);
-        Ok(pane)
-    }
-
-    /// The pane's threads over blocking reads and writes: Windows only.
-    /// Unix panes are `gated`. On Unix this reader had a fault the gated
-    /// one has not: a program that ignores the hang-up kept the terminal
-    /// open, because the reader and the writer held their copies of the
-    /// master for good, and the pane's four threads never ended.
-    #[cfg(not(unix))]
-    fn start_blocking(
-        pty: crabitty_pty::Pty,
-        terminal: Terminal,
-        waker: Arc<dyn Waker>,
-        stream: Option<Arc<crate::stream::StreamTap>>,
-        prelude: &[u8],
-    ) -> Result<Self, CoreError> {
-        let crabitty_pty::Pty {
-            mut reader,
-            mut writer,
-            control,
-            mut child,
-        } = pty;
-        let (tx, rx) = mpsc::channel::<Vec<u8>>();
-        let shared = Arc::new(Shared::default());
-        let source = Arc::new(LocalPty {
-            control,
-            input: Mutex::new(tx.clone()),
-            shared: shared.clone(),
-            pid: child.id(),
-        });
-        let (pane, mut input) = Self::assemble(
-            terminal,
-            source.clone(),
-            shared.clone(),
-            waker,
-            {
-                let shared = shared.clone();
-                let tx = Mutex::new(tx);
-                Box::new(move |bytes: Vec<u8>| {
-                    if shared.queued.load(Ordering::Acquire) > MAX_QUEUED_REPLY_BYTES {
-                        return;
-                    }
-                    shared.queued.fetch_add(bytes.len(), Ordering::AcqRel);
-                    let _ = lock(&tx).send(bytes);
-                })
-            },
-            stream,
-        );
-        // Before the parser thread exists: whatever the program prints
-        // first lands below the prelude.
-        input.feed_prelude(prelude);
-
-        let spawn = |name: &str, f: Box<dyn FnOnce() + Send>| {
-            std::thread::Builder::new()
-                .name(name.into())
-                .spawn(f)
-                .map(|_| ())
-                .map_err(|e| CoreError::Pty(crabitty_pty::PtyError::Io(e)))
-        };
-
-        let wshared = shared.clone();
-        spawn(
-            "pane-writer",
-            Box::new(move || {
-                while let Ok(bytes) = rx.recv() {
-                    let n = bytes.len();
-                    let ok = writer.write_all(&bytes).is_ok();
-                    wshared.queued.fetch_sub(n, Ordering::AcqRel);
-                    if !ok {
-                        // The child stopped reading for good; drain the
-                        // queue so the counters stay right.
-                        while let Ok(b) = rx.recv() {
-                            wshared.queued.fetch_sub(b.len(), Ordering::AcqRel);
-                        }
-                        break;
-                    }
-                }
-            }),
-        )?;
-
-        let exit_events = input.events.clone();
-        let exit_waker = input.waker.clone();
-        let exit_shared = shared.clone();
-        // Reader → parser: filled buffers one way, empty ones back.
-        let (full_tx, full_rx) =
-            mpsc::sync_channel::<Result<(Vec<u8>, usize), String>>(READ_BUFFERS);
-        let (empty_tx, empty_rx) = mpsc::sync_channel::<Vec<u8>>(READ_BUFFERS);
-        for _ in 0..READ_BUFFERS {
-            let _ = empty_tx.send(vec![0u8; READ_BUFFER_BYTES]);
+        #[cfg(windows)]
+        if !hosted {
+            live.not_movable();
         }
-        spawn(
-            "pane-read",
-            Box::new(move || {
-                while let Ok(mut buf) = empty_rx.recv() {
-                    let r = loop {
-                        match reader.read(&mut buf) {
-                            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
-                            r => break r,
-                        }
-                    };
-                    let msg = match r {
-                        Ok(0) => break,
-                        Ok(n) => Ok((buf, n)),
-                        Err(e) => Err(format!("read: {e}")),
-                    };
-                    let failed = msg.is_err();
-                    if full_tx.send(msg).is_err() || failed {
-                        break;
-                    }
-                }
-                // Dropping `full_tx` tells the parser: end of output.
-            }),
-        )?;
-        spawn(
-            "pane-io",
-            Box::new(move || {
-                while let Ok(msg) = full_rx.recv() {
-                    match msg {
-                        Ok((buf, n)) => {
-                            input.feed(&buf[..n]);
-                            let _ = empty_tx.send(buf);
-                        }
-                        Err(e) => {
-                            input.post(PaneEvent::Failed(e));
-                            break;
-                        }
-                    }
-                }
-                input.end_of_output();
-            }),
-        )?;
-
-        spawn(
-            "pane-waiter",
-            Box::new(move || {
-                let status = child.wait().ok();
-                {
-                    let eof = lock(&exit_shared.eof);
-                    let _ = exit_shared
-                        .eof_cv
-                        .wait_timeout_while(eof, EXIT_DRAIN, |done| !*done);
-                }
-                let _ = exit_events.send(PaneEvent::Exited(status));
-                if !exit_shared.wake_pending.swap(true, Ordering::AcqRel) {
-                    exit_waker.wake();
-                }
-            }),
-        )?;
+        #[cfg(not(windows))]
+        drop(live);
+        crate::trace::mark_with("pty_spawned", &[crate::trace::Field::Str("thread", "pty")]);
         Ok(pane)
     }
 
@@ -1389,7 +1211,6 @@ impl Pane {
                 custom_program: false,
                 started_with: Vec::new(),
                 stream,
-                #[cfg(unix)]
                 gated: None,
                 kept: std::sync::OnceLock::new(),
             },
