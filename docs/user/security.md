@@ -128,3 +128,10 @@ Each setting above that is turned on stops root's daemon from starting, or, when
 while the daemon runs, is not applied; the message says which. New panes get `HOME`, `USER`,
 `LOGNAME` and `SHELL` from the account database, not from the environment the daemon was
 started in. No program of the product runs when its real and effective user ids differ.
+
+On macOS root's folders are under `/private/var/root` and its system config file is
+`/private/etc/xdg/crabitty/config.toml`; root's daemon is always started directly, never by
+launchd as a login item, and is never started at login on any system. This is written for macOS
+but has not yet been run there. On Windows root's place is held by an elevated administrator:
+a window run as administrator has a daemon of its own, which shares nothing with other accounts
+([Windows](windows.md)).

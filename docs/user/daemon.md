@@ -73,17 +73,17 @@ On macOS the daemon is started through launchd, in this order:
    always for a socket named by `CRABITTY_SESSIOND_SOCKET`.
 
 Started through launchd, the daemon is launchd's process: it does not stop with whatever
-started it and is in none of its process groups. To have it running from login on, change
-`RunAtLoad` in the installed agent's file to `true`; it then starts at your next login.
+started it and is in none of its process groups. To have it running from login on, see
+[Starting at login](#starting-at-login).
 
 A window of this computer gives the daemon its whole environment when it connects, and the
 panes it asks for (a new session, a new tab or split from the window) get that environment, as
 an ordinary window's shells do: the `PATH` additions, `EDITOR` and your desktop's own variables
 of the window's login come along. The daemon keeps its own socket variable, the session and
 pane variables and the toolkit variables named below, and never takes an ordinary window's
-`CRABITTY_WINDOW`. A service that runs as root takes no window's environment.
+`CRABITTY_WINDOW`. A daemon that runs as root takes no window's environment.
 
-A service started as a unit (ways 1 and 2) has the environment of your systemd user manager,
+A daemon started as a unit (ways 1 and 2) has the environment of your systemd user manager,
 not that of the window or command that started it. Panes that no window asked for (`crabitty
 new` from a terminal, a program that drives sessions, panes brought back after a restart)
 inherit that environment.
@@ -103,8 +103,43 @@ The user manager stops the daemon when your last login ends, unless lingering is
 fresh shells. A separate process (way 3) stops at logout only when your system ends user
 processes then (logind `KillUserProcesses=yes`); `crabitty sessiond --status` warns about it.
 
-To have the daemon running from login on, enable the installed unit:
-`systemctl --user enable --now crabitty-sessiond.service`. A temporary unit cannot be enabled.
+To have the daemon running from login on, see [Starting at login](#starting-at-login). A
+temporary unit cannot be enabled.
+
+### Starting at login
+
+One command, the same on Linux, macOS and Windows, makes the system start the daemon when you
+log in:
+
+```sh
+crabitty sessiond --at-login on       # start it at every login from now on
+crabitty sessiond --at-login off      # stop doing that
+crabitty sessiond --at-login status   # what the system does now
+```
+
+The setting `[sessiond] start_at_login` ("Start at login" in the settings window) holds the same
+choice: `on` and `off` record it there, and saving the setting in the settings window runs the
+command in the background. Editing the configuration file by hand does not run it; `status` says
+when the system and the setting differ, and which command sets the system up again.
+
+- **Linux:** the systemd user unit is enabled in your user manager. When no unit is installed,
+  the command first writes one into `~/.config/systemd/user/`. Without a systemd user manager it
+  is refused; start the daemon from your desktop's start-up programs with `crabitty sessiond
+  --start` instead.
+- **macOS:** an agent file in `~/Library/LaunchAgents` with `RunAtLoad` set, which launchd reads
+  at your next login; the daemon is not started now. An agent file installed for every account in
+  `/Library/LaunchAgents` is the administrator's: there the command refuses and says so. If the
+  agent is switched off in System Settings, General, Login Items, `status` says so and `on`
+  switches it on again.
+- **Windows:** a value under your account's `Run` key that runs `crabitty.exe sessiond --start`
+  when you sign in. It is refused when that command line would be longer than the 260 characters
+  Windows runs. If the entry is switched off in Task Manager or in Settings, Apps, Startup,
+  `status` says so and `on` switches it on again.
+
+Root, and on Windows the SYSTEM account, do not log in to a desktop: the command is refused for
+them with one sentence, and root's daemon is never started at login. The command exits with 0 when
+done, 7 when it was refused before anything changed, and 1 for other failures. It is written for
+all three systems but has not yet been run: only a real login can show the daemon starting.
 
 ### The systemd user unit
 
@@ -140,8 +175,8 @@ To install it yourself:
    `ExecStart` the same way.
 3. Run `systemctl --user daemon-reload`.
 
-From then on the client starts the unit when it needs the daemon. `systemctl --user enable
---now crabitty-sessiond.service` also starts it at login. Turn lingering on with
+From then on the client starts the unit when it needs the daemon. `crabitty sessiond --at-login
+on` also starts it at login. Turn lingering on with
 `loginctl enable-linger` to keep the daemon and its sessions running after your last login
 ends; without it they end then (the sessions become dormant). Lingering also keeps sharing with
 another account working while you are logged out ([Sharing](sharing.md)).
@@ -247,15 +282,20 @@ not load changes nothing.
 After installing a new version, the running daemon keeps serving. A client whose protocol it
 does not speak is refused with exit code 5.
 
-### Live upgrade (Linux)
+### Live upgrade
 
 ```sh
 crabitty sessiond --upgrade
 ```
 
-The running daemon starts the executable now installed at its own path (the path it was started
-from; the command takes no path) and hands every session over to it. On success it prints
-`the session daemon was handed over to process <pid>`.
+On Linux, macOS and Windows, `crabitty sessiond --upgrade` hands the running daemon's sessions and
+running programs to the newly installed version; if anything fails on the way, the running daemon
+keeps serving. On Linux and macOS the running daemon starts the executable now installed at its
+own path (the path it was started from; the command takes no path). On Windows the command, run
+from the newly installed version, starts that version's daemon, and the running daemon hands over
+only to the process the command named. On success it prints
+`the session daemon was handed over to process <pid>`. On macOS and Windows this is written but
+has not yet been run.
 
 - **Carried over:** sessions, tabs and splits, and every pane with its running program, its
   screen and scrollback, and input not yet written to it.
@@ -264,20 +304,36 @@ from; the command takes no path) and hands every session over to it. On success 
 - **Restarted:** adopted tmux sessions are adopted again by name (tmux keeps them), plugins start
   afresh, and the relay agent restarts without sending a goodbye.
 
+What differs by system:
+
+- On Linux, a program that was already running before the upgrade and ends afterwards is shown
+  with its exit code only on Linux 6.15 or newer; on an older kernel it is shown as ended without
+  one, because the system tells a program's exit code only to its parent there. macOS reports it.
+- On macOS, after a live upgrade launchd no longer lists the daemon as its job; the daemon keeps
+  running. An application installed in Applications by another administrator account can be
+  upgraded live, because the daemon trusts the same accounts it trusted when it started.
+- On Windows, each pane's helper process stays at the version that started the pane until the
+  pane ends ([Windows](windows.md)). If the new daemon stops in the moment between taking its
+  first pane and taking the daemon's pipe, the panes it had already taken are lost, and so is a
+  pane whose helper refuses the new daemon after another pane was taken.
+
 If anything fails before the new daemon takes over, the command exits 1 with the reason and the
 old daemon keeps serving. It is refused when:
 
-- the platform is not Linux: `live upgrade is supported on Linux only`;
 - the daemon runs as a systemd service without `ExitType=cgroup` and
   `Environment=CRABITTY_SESSIOND_EXIT_TYPE=cgroup` (the message names both; restart the daemon
   instead, or use the shipped unit);
-- the new executable is not trusted. It must be a regular executable file owned by you or root
+- on Linux and macOS, the new executable is not trusted. It must be a regular executable file owned by you or root
   and not writable by other users, and every directory from `/` down to it must be a real
   directory owned by you or root and not writable by other users (a sticky directory such as
   `/tmp` is accepted when the entry in it is yours or root's). Install it where only you or root
   can write. The message names the path, for example
-  `/opt/x: writable by other users; the executable could be replaced`;
-- another upgrade is running, or the daemon is stopping.
+  `/opt/x: writable by other users; the executable could be replaced`. On macOS the owner of
+  the executable and the folders the administrators' group could write when the daemon started
+  are trusted as well, and nothing else;
+- on Windows, the command does not run as the same account at the same integrity level as the
+  daemon (an ordinary prompt cannot upgrade an elevated window's daemon, nor the other way round);
+- another upgrade is running, a window is becoming a session, or the daemon is stopping.
 
 With no daemon running it exits 1 with `no running daemon accepts upgrades (…)`.
 
@@ -288,5 +344,8 @@ Detach everything and run `crabitty kill-server` (sessions end), or stop the dae
 
 ## Windows
 
-The Windows daemon is a preview: it serves a named pipe, runs ConPTY panes, and has not run
-outside type-checking yet. It does not refuse to run elevated.
+On Windows the daemon serves a named pipe of your account instead of a socket, and each pane is
+kept by a small helper program, so that panes can move to the daemon and survive a live upgrade.
+A window run as administrator has a daemon of its own, separate from your ordinary one. Its
+settings and data are in your profile's application data folders. [Windows](windows.md) describes
+it, and what has and has not been run there.
