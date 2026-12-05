@@ -145,11 +145,11 @@ fn reported_rev() -> u32 {
 /// descriptor leak test; the daemon is not dumpable, so the test cannot
 /// read them itself). Windows: nothing.
 fn report_fds() {
-    if !cfg!(debug_assertions) {
-        return;
-    }
     #[cfg(unix)]
     {
+        if !cfg!(debug_assertions) {
+            return;
+        }
         let var = format!("{}_TEST_UPGRADE_FDS", crabitty_brand::ENV_PREFIX);
         let Some(p) = std::env::var_os(var) else {
             return;
