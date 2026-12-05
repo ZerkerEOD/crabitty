@@ -617,6 +617,10 @@ mod real {
                     ));
                 }
                 assert!(find(&tape, b"len=13").is_some(), "{}", shown(&tape));
+                let (matched, abandoned) = r.pane.echo_counters();
+                if matched != 1 || abandoned != 0 {
+                    println!("echo: wave {wave}: matched {matched} abandoned {abandoned}");
+                }
                 r.pane.terminate();
             }
         }
@@ -822,6 +826,8 @@ mod real {
         for (i, l) in lines.iter().enumerate() {
             assert_eq!(count(&t, l), 1, "line {i}: {}", shown(&t));
         }
+        let (matched, abandoned) = pane.echo_counters();
+        println!("echo: a long paste: matched {matched} abandoned {abandoned}");
         pane.terminate();
     }
 }

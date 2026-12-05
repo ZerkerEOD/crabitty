@@ -1052,7 +1052,7 @@ fn writer_loop(live: &Live, mut writer: PtyWriter) {
                 let modes = marks.modes(&writer);
                 let anchor = echo_anchor(live, &writer);
                 live.shared
-                    .echo_written(&buf[told.max(at)..end], modes, modes, anchor);
+                    .echo_written(&buf[told.max(at)..end], modes, None, anchor);
                 told = end;
                 before = Some((modes, anchor));
             }
