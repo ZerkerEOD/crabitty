@@ -1,5 +1,8 @@
 # Packaging and signing
 
+The commands on this page are those of the plugin tool, run as `crab plugin COMMAND`
+([crab](../user/crab.md)). Where `crab` is not installed, `crabitty +plugin COMMAND` does the same.
+
 ## The package
 
 A package is one file, `<name>.crabitty-plugin`: a gzip-compressed tar archive with `plugin.toml`
@@ -11,8 +14,8 @@ files (names starting with `.`), absolute paths or `..`.
 mkdir -p pkg
 cp plugin.toml pkg/
 cp target/wasm32-wasip2/release/my_plugin.wasm pkg/<the [entry] component name>
-crabitty-plugin check pkg                    # manifest valid? what will each capability need?
-crabitty-plugin pack pkg my-plugin.crabitty-plugin
+crab plugin check pkg                        # manifest valid? what will each capability need?
+crab plugin pack pkg my-plugin.crabitty-plugin
 ```
 
 `pack` puts **every** file of the directory into the package and refuses hidden ones, so use a
@@ -22,14 +25,14 @@ package that packs also installs. Packing is reproducible (the same files give t
 ## Installing
 
 ```sh
-crabitty +plugin install my-plugin.crabitty-plugin       # shows what it asks for, then asks "Install?"
-crabitty +plugin install my-plugin.crabitty-plugin --yes --grant scrollback.read
-crabitty +plugin list
-crabitty +plugin info dev.example.hello
-crabitty +plugin disable dev.example.hello               # live, in running windows
-crabitty +plugin enable dev.example.hello
-crabitty +plugin grants dev.example.hello [--revoke CAP]
-crabitty +plugin remove dev.example.hello [--purge]      # --purge also deletes its data and secrets
+crab plugin install my-plugin.crabitty-plugin            # shows what it asks for, then asks "Install?"
+crab plugin install my-plugin.crabitty-plugin --yes --grant scrollback.read
+crab plugin list
+crab plugin info dev.example.hello
+crab plugin disable dev.example.hello                    # live, in running windows
+crab plugin enable dev.example.hello
+crab plugin grants dev.example.hello [--revoke CAP]
+crab plugin remove dev.example.hello [--purge]           # --purge also deletes its data and secrets
 ```
 
 The installer verifies the package (and its signature, if any), shows the plugin's trust level and
@@ -37,7 +40,7 @@ the capabilities with how each is granted ([capabilities](capabilities.md)), and
 consent: `--yes` consents to the "install" capabilities, `--grant CAP` to an "individual" one. It
 compiles the component ahead of time, so the first activation is fast. Installed plugins are
 recorded with their archive's SHA-256 in `plugins.lock` next to the config file;
-`crabitty +plugin sync` installs exactly what a lock file pins (for example on another machine).
+`crab plugin sync` installs exactly what a lock file pins (for example on another machine).
 
 Updating: install a newer version of the same id. A lower version is refused unless
 `--allow-downgrade`; new capabilities are asked for again; for signed plugins a different key needs
@@ -46,11 +49,11 @@ Updating: install a newer version of the same id. A lower version is refused unl
 ## Developer mode
 
 `plugins.developer_mode = true` in the `[plugins]` table of the config file, then
-`crabitty +plugin dev DIR` registers an unpacked plugin directory (`plugin.toml` plus the component).
+`crab plugin dev DIR` registers an unpacked plugin directory (`plugin.toml` plus the component).
 It is loaded as Unsigned with a "dev" badge and reloaded whenever the directory changes: the running
 instance is asked for `save-state`, stopped, the component recompiled, and the new instance
-activated with that state in `restored-state`. `crabitty +plugin dev` lists development directories;
-`crabitty +plugin dev --remove ID` forgets one. Development directories are never bundled ids and
+activated with that state in `restored-state`. `crab plugin dev` lists development directories;
+`crab plugin dev --remove ID` forgets one. Development directories are never bundled ids and
 never come from a registry.
 
 ## Signing
@@ -77,7 +80,7 @@ minisign -G -W -p my.pub -s my.key     # -W: no password (the tool refuses passw
 Sign a package (writes `FILE.minisig`):
 
 ```sh
-crabitty-plugin sign my-plugin.crabitty-plugin --key my.key
+crab plugin sign my-plugin.crabitty-plugin --key my.key
 # or, with minisign itself:
 minisign -S -H -s my.key -m my-plugin.crabitty-plugin \
     -t "crabitty-plugin-signature-v1 id=dev.example.hello version=0.1.0"
@@ -86,8 +89,8 @@ minisign -S -H -s my.key -m my-plugin.crabitty-plugin \
 Verify, as a user would (`--key` takes the public key file or the key itself):
 
 ```sh
-crabitty-plugin verify my-plugin.crabitty-plugin my-plugin.crabitty-plugin.minisig --key my.pub
-crabitty +plugin install my-plugin.crabitty-plugin --key my.pub
+crab plugin verify my-plugin.crabitty-plugin my-plugin.crabitty-plugin.minisig --key my.pub
+crab plugin install my-plugin.crabitty-plugin --key my.pub
 ```
 
 Ship `FILE.minisig` next to the package; the installer looks for it automatically. Legacy

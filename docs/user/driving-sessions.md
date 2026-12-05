@@ -376,6 +376,11 @@ exits with the same status; `message` is a sentence for a person. Without `--jso
 goes to standard error. `ls` and `resize-policy` have no error object: they write the sentence to
 standard error, so read their exit status.
 
+A program that drives sessions goes by the exit code and the JSON, never by the text of a
+message: sentences are written for people and change between versions (for example, the process
+that keeps sessions was once called "the background session service" and is now "the session
+daemon"), while exit codes, `name` values and JSON keys stay the same within version 1.
+
 ## Untrusted text
 
 Text that a program in a pane chooses (screen text, titles, folders, program names) is listed by
@@ -466,7 +471,7 @@ Instead:
 Check `service.automation` in `ls --json --panes`. When it is `false`, `capture` without
 `--styled` and `--history`, `send` without `--key`, `ls`, `new -d` without `--json`, `--size` and
 `--on-exit`, and `kill -t NAME` of a whole session work as before; everything else on this page
-exits with status 5 before changing anything. Such a service cannot be asked which session has
+exits with status 5 before changing anything. Such a daemon cannot be asked which session has
 an id, so `capture`, `send`, `wait`, `watch`, `run` and `commands` look for a `%ID` or `@ID` given
 alone in the default session only (the session this command runs in, else the one attached
 most recently, else the newest): name the session as well (`'$7:%12'`). `positions` then have no

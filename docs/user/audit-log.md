@@ -108,7 +108,7 @@ daemon's own check of its log. **Export…** and **Export with output…** write
 then the daemon's log after a line that marks it as the daemon's; the daemon's
 stored output is not in the file. The notice says when the daemon's records could not be read
 (the file then holds the window's log only), and when its oldest records did not fit in 64 MiB.
-`audit-log verify` checks both parts of such a file. Other computers' logs are not in the
+`crab audit verify FILE` checks both parts of such a file. Other computers' logs are not in the
 record list: read them in the History tab.
 
 **Audit Log: Record This Pane (on/off)** works in a session window too. The session daemon records the pane's output, in its own log and its own recordings folder, with the same
@@ -167,11 +167,38 @@ A secret is recognised by its shape, or by the name in front of it, such as `PAS
 where the name is missing is not recognised: a value a program prints on its own, or a password
 typed before its prompt appeared, which the shell then shows as a command.
 
-Keys you type while a program is still running are shown by the terminal as you type them, but
-only in part: keys that came while the program had their display switched off, as a password
-prompt does, are never shown. A secret typed this way can stand on the screen in pieces, without
-its name. Those pieces are hidden only when the whole line is recognised soon after, as it is
-when the shell then shows the line you typed:
+### Keys a program echoes
+
+On Linux and macOS, the terminal's echo of keys you type or paste into a program that reads them
+with echo on (such as `cat`, or a password typed before its prompt appears) is left out of
+recordings and of stored command output. The screen still shows it. This happens only while a
+recording or stored output is on: keys typed before either was switched on can still appear.
+
+What a program draws itself is its own output and is recorded: the line editor of a shell,
+editors, interactive interpreters and finders show what you type by drawing it, not through the
+terminal's echo. A line typed into a shell without a line editor, between its prompt and the
+start of the command, is kept too, because that is the command line the audit log records.
+
+The echo is not left out, and so can be recorded, when:
+
+- it comes more than a second after the keys, or after more than 16 KiB of other output;
+- it belongs to one paste of more than 64 KiB (the part beyond 64 KiB);
+- it is written by a terminal on another computer (over `ssh`, `docker exec`, WSL, or in an
+  adopted tmux session), because there the echo is part of what that computer sends;
+- the program runs on Windows: the system does not mark which output is echo, so keys a program
+  reads with echo on stay in recordings there.
+
+A very long paste into a program that prints it straight back can lose a few characters of the
+program's copy in what is stored. `[plugins] hide_typed_echo = false` turns this off. A plugin
+cannot switch it off for itself. This is written for Linux and macOS but has not yet been run.
+
+### Pieces of a secret on the screen
+
+Where the echo is not left out, keys you type while a program is still running are shown by the
+terminal as you type them, but only in part: keys that came while the program had their display
+switched off, as a password prompt does, are never shown. A secret typed this way can stand on
+the screen in pieces, without its name. Those pieces are hidden only when the whole line is
+recognised soon after, as it is when the shell then shows the line you typed:
 
 - in stored output, when that line is run within two seconds of the end of the program that was
   running;
@@ -179,7 +206,7 @@ when the shell then shows the line you typed:
   4 MiB of the recording, or within ten seconds after the line was recognised;
 - never for a piece shorter than four characters.
 
-Other limits:
+### Other limits
 
 - Redaction is best effort. A secret its rules do not recognise is stored and shown.
 - It looks at one line at a time. A secret split across two lines, drawn out of order with
@@ -191,22 +218,21 @@ Other limits:
   always print a secret in a form no rule recognises, for example one character per line.
 
 What you can do: wait for the prompt before you type a line that holds a secret, and check
-recordings with `audit-log scan-recordings` and a `--pattern` of your own that matches the
+recordings with `crab audit scan-recordings` and a `--pattern` of your own that matches the
 secret's shape (below).
 
 Recordings made by earlier versions were checked in pieces as the output arrived, with the
 terminal's escape sequences still in them. The shell's own escape sequences, or a pause while
 a line was printed, could split a secret so that no rule saw it whole, and then the secret was
-written to the recording. To find such recordings, run the audit log's own program on its data
-folders. On Linux, after `just install-user`:
+written to the recording. To find such recordings, run:
 
 ```
-~/.local/lib/crabitty/plugins/io.zerkersec.audit-log/bin/audit-log scan-recordings \
-    ~/.local/share/crabitty/plugins/io.zerkersec.audit-log/data \
-    ~/.local/share/crabitty/plugins/io.zerkersec.audit-log/data@sessiond
+crab audit scan-recordings
 ```
 
-The first folder holds what your windows recorded, the second what the daemon recorded. The program reads every recording there, checks it with today's rules, and
+With no folder named, it reads both of the audit log's data folders: the one that holds what your
+windows recorded and the one that holds what the daemon recorded ([crab](crab.md) lists them). It
+reads every recording there, checks it with today's rules, and
 prints the file and line numbers where it finds text that a rule matches and that is not hidden,
 with the rule's name. It never prints that text, and it changes nothing. Add `--pattern` before
 each of your own redaction patterns to check those too. What you do with a recording it names is

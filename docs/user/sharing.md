@@ -20,7 +20,7 @@ Nothing on this page is needed for that.
 You can let a co-worker's account on the same machine attach to your sessions with their own
 client. There is no invitation, code or key to pass on: you put their account on a list, and the
 daemon lets that account in. Sharing works on Linux and macOS; on macOS it has not yet been
-tried between two real accounts.
+tried between two real accounts. On Windows it is written but has not yet been run.
 
 ### Giving access
 
@@ -32,7 +32,9 @@ crabitty access allow sam --rw              # sam can also type (asks you first)
 ```
 
 `USER` is the name of an account on this machine. For an account the system cannot look up,
-give its number instead: `crabitty access allow '#1001'`. Root cannot be listed: root can reach
+give its number instead: `crabitty access allow '#1001'`. On Windows, accounts in the list are
+named `name`, `DOMAIN\name`, `name@domain` or by their security identifier (`S-1-5-21-…`), and
+SYSTEM cannot be listed, because it can already reach every session on the machine. Root cannot be listed: root can reach
 every session on the machine without a list (see [Root](#root)), so listing it would suggest a
 control that does not exist.
 
@@ -136,7 +138,10 @@ crabitty access ls
 ```
 
 lists every account on your list, its role, its sessions, where it is attached right now, and
-whether sharing works.
+whether sharing works. This holds on Windows too, also for an account given by its security
+identifier, and there `crabitty access deny` also tells you how many connections it closed. A
+daemon of an older version cannot say who is attached for an account that the list names only
+by its security identifier.
 
 ### Taking access away
 
@@ -166,6 +171,12 @@ account the system reports for it, never by file permissions, and closes any con
 account that is not on the list without reading from it. When the list becomes empty, the
 socket and its folder are removed.
 
+On Windows the daemon opens a shared pipe instead, `\\.\pipe\crabitty-share-` followed by your
+account's security identifier. Windows decides who may open it from its access list, which the
+daemon builds from the accounts on your list and rebuilds when the list changes; the daemon then
+checks every connection's account as well. Your co-worker's client checks that the pipe belongs
+to you before it sends anything.
+
 If another account made that folder before your daemon did, sharing cannot start until the
 folder is removed (by that account or by root). `crabitty access ls` then says why. Your
 co-worker's client checks that the socket really belongs to you before it sends anything, so a
@@ -175,8 +186,7 @@ Sharing stops when your daemon stops, for example when you log out and your syst
 programs at logout. `loginctl enable-linger` keeps your daemon and your sessions running while
 you are logged out; `crabitty access allow` reminds you when it is off.
 
-Root can reach every session on the machine whatever the list says; see [Root](#root). On macOS
-root's reach is not built yet: as root, `attach --of` and `ls --users` say so and do nothing.
+Root can reach every session on the machine whatever the list says; see [Root](#root).
 
 There are limits, so that other accounts can never crowd you out: at most 32 accounts can be
 listed, one account can hold 4 connections at a time, all other accounts together 16, and at
@@ -200,9 +210,24 @@ You see root as you see any other account: `[shared rw: root]` in a terminal's s
 goes, and "root is attached to: build." in `crabitty access ls`. Its attaches and detaches are in
 your access log under the name root.
 
-As root, `crabitty ls --users` lists the live sessions of every account whose session daemon answers, with a USER column. A service of an older version does not let root in, and
-`ls --users` says so for that account. The session window does not open another account's
-sessions while it runs as root: use `crabitty attach --of ACCOUNT` in a terminal.
+As root, `crabitty ls --users` lists the live sessions of every account whose session daemon
+answers, with a USER column. A daemon of an older version does not let root in, and `ls --users`
+says so for that account. The session window does not open another account's sessions while it
+runs as root: use `crabitty attach --of ACCOUNT` in a terminal.
+
+On macOS root reaches other accounts' sessions as on Linux. `ls --users` finds an account by its
+running daemon (a process named like the session daemon), and looks for its socket only in the
+account's default folders: a daemon started with another state or runtime folder is not found,
+because root does not know that account's settings. This is written for macOS but has not yet
+been run there.
+
+On Windows, root's place is held by an administrator, but only from an elevated (Run as
+administrator) prompt; an administrator's ordinary prompt is treated like any other account. An
+elevated window has a session daemon of its own, separate from your ordinary one, and that daemon
+shares nothing. From an elevated prompt, `crabitty ls --users` also lists other administrators'
+elevated daemons, named with "(administrator)" after the account, apart from that account's
+ordinary daemon. The sessions of SYSTEM cannot be reached from another account. This is written
+for Windows but has not yet been run there.
 
 A session of another account can show anything that account's programs print. So, for root and
 for every account that attaches to someone else's session, the client never writes to your

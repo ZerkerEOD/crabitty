@@ -87,4 +87,21 @@ how many results or commands there are, whether more are loading, and any proble
 Copy, Select All, the search bar (Ctrl+Shift+F) and jumping between commands work in a view as in
 a terminal pane. A view is the window's own: it is not saved with the window, not restored at the
 next start, not part of a session, and nothing typed into it reaches a program. Closing the window
-closes its views. Views are not available on Windows yet.
+closes its views. Views work on Windows too; there they are written but have not yet been run.
+
+## Plugins that manage windows
+
+Plugins allowed to manage windows can open a window and give it its size, its monitor, its
+position and whether it is maximised or full screen. On Windows an application cannot put a
+window on a virtual desktop or snap it into a layout, so a window is never put on a workspace
+and never tiled there; a plugin that asks for a workspace is told it was not done. macOS does
+not let an application choose a Space either.
+
+## What plugins see of what you type
+
+On Linux and macOS, the terminal's echo of keys you type or paste into a program that reads them
+with echo on is left out of what plugins record (recordings and stored command output); the
+screen still shows it. `[plugins] hide_typed_echo = false` turns this off for every plugin, and
+a plugin cannot switch it off for itself. On Windows the system does not mark which output is
+echo, so it stays in what plugins record. [The audit log's history](audit-log.md#keys-a-program-echoes)
+says what is left out and what is not.

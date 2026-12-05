@@ -107,7 +107,8 @@ An ordinary window of the running Crabitty has a name from the moment it opens
 (`<profile>-<number>`, for example `default-1`); the window shows it where a session window
 shows its session's name. `crabitty ls` lists these windows after the sessions and marks each
 "open window, not a session yet". Their programs are not in a session, so they end when the
-window closes. On Linux such a window can become a session without restarting anything in it:
+window closes. Such a window can become a session without restarting anything in it, on Linux,
+macOS and Windows (on macOS and Windows this is written but has not yet been run):
 
 - `crabitty attach -t NAME`, when no session matches `NAME` and an open window does (its name
   or a unique prefix), makes that window a session, keeps the window open, and attaches as
@@ -135,9 +136,10 @@ window closes. On Linux such a window can become a session without restarting an
   programs that were already running keep the environment they started with.
 
 If the window cannot become a session, the command exits 1 and says why, and the window stays
-as it was. On other systems the windows are listed, and these commands answer that a window
-can be turned into a session only on Linux. The windows of another desktop session, and of a
-host named with `-H`, are not listed.
+as it was. On Windows a window can become a session only if its panes were started by the helper
+program installed beside Crabitty; otherwise the command says "a pane of this window was started
+without the program that keeps panes for sessions, so it cannot move to a session". The windows
+of another desktop session, and of a host named with `-H`, are not listed.
 
 ### Exit codes
 
@@ -223,7 +225,8 @@ crabitty send -D laptop -t work --enter ls       # your sessions on a paired dev
   key. As with `attach -H`, the other side starts the daemon there if it is not running.
 - `--of ACCOUNT` works as `attach --of` does: only the sessions that account's allow list gives
   you, with the role it gives you (see [Sharing sessions with other accounts](sharing.md)). A
-  session it does not give you is reported as one that does not exist. Linux and macOS.
+  session it does not give you is reported as one that does not exist. Linux, macOS and Windows
+  (on Windows written but not yet run).
 - `-D NAME [--via direct|hosted]` reaches your sessions on a paired device as `attach -D` does.
   The other side decides by this machine's role there: it types with the read-write or admin
   role, and only reads with the read-only role.
@@ -558,4 +561,9 @@ process that asks. So `detach`, and the check below, work in both kinds of pane.
 Attaching to the same session from inside one of its own panes is refused (use `--nested` to
 force it); attaching another session from inside a pane works, shown nested.
 
-The in-terminal client is not available on Windows yet; use `--window` there.
+On Windows the in-terminal client runs in a console window: Windows Terminal, Command Prompt or
+PowerShell. There `crabitty attach` starts `crabitty.com`, the console build, which draws the
+session in that same console and ends with the session's exit status. It needs Windows 10
+version 1809 or later; on an older console it stops with "this console does not understand
+terminal sequences; the in-terminal client needs Windows 10 version 1809 or later". This is
+written but has not yet been run.

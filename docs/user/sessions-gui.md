@@ -52,7 +52,8 @@ local daemon's sessions. A session that gains a client or starts a program befor
 kept, and the banner says why. A program in the background of a shell (started with `&`) does
 not count as running and ends with its session.
 
-On Linux an ordinary window can become a session without restarting anything in it. "Make This
+An ordinary window can become a session without restarting anything in it, on Linux, macOS and
+Windows. "Make This
 Window a Session" (`session_promote`, also in the new-tab menu) moves the window's running
 programs into a new session of the daemon and keeps the window open as that session's window.
 "Detach This Window" (in the new-tab menu; in the palette with "(Its Programs Keep Running)")
@@ -60,6 +61,11 @@ does the same in an ordinary window and then closes the window. The programs are
 interrupted, and keys typed meanwhile arrive afterwards. While the banner says "Detaching…" or
 "Making this window a session…", choose the same entry again to stop. If it cannot be done, the
 window stays as it was and a banner says why.
+
+On Windows a window can become a session only if its panes were started by the helper program
+installed beside Crabitty (each pane is kept by one, so that it can move to the daemon);
+otherwise the window says so and stays as it is. On macOS and Windows this is written but has not
+yet been run.
 
 Every ordinary window has a name from the moment it opens (`<profile>-<number>`, for example
 `default-1`). The window shows it where a session window shows its session's name, and
@@ -101,8 +107,8 @@ The tree lists:
   are contacted only when you expand them, because SSH may ask for a password. A host whose
   sessions could not be listed says why and is not asked again until you press `Ctrl+R` or
   expand it again.
-- "Another host…" asks for an SSH alias and adds that host. On Linux, "Another account…" asks
-  for an account that shares its sessions with you.
+- "Another host…" asks for an SSH alias and adds that host. "Another account…" asks for an
+  account that shares its sessions with you.
 
 Keys:
 
@@ -189,9 +195,8 @@ ordinary window where nothing is running ends its shells, and a window that show
 detaches. The question says so. When nothing is running anywhere, nothing is asked.
 
 Where the programs cannot be kept, there is no Detach: the window asks "Close this window?"
-only when a program is still running (`tabs.confirm_close`), as before. That is the case on
-Windows, when the daemon is not available, and for a window with a pane that is not a local
-program. A session window that is read-only, disconnected or already ended closes
+only when a program is still running (`tabs.confirm_close`), as before. That is the case when
+the daemon is not available, and for a window with a pane that is not a local program. A session window that is read-only, disconnected or already ended closes
 without a question and leaves the session alone.
 
 Closing a tab or a pane is not affected (`tabs.confirm_close`), and a window whose last shell
@@ -456,7 +461,7 @@ first.
 
 ## Another account's sessions
 
-On Linux, another account of the same machine can share its sessions with yours (it lists your
+Another account of the same machine can share its sessions with yours (it lists your
 account with `crabitty access allow`; see [Sharing sessions](sharing.md)). You can then open one
 of those sessions in a window of your own.
 
@@ -489,4 +494,6 @@ A window on another account's session:
   When the owner disconnects you or changes your access, the window says "NAME disconnected you
   from this session or changed your access to it." and does not reconnect.
 
-Another account's sessions are not offered on Windows or macOS.
+This is offered on Linux, macOS and Windows. On Windows the account is named as in the list of
+[Sharing sessions](sharing.md) (`name`, `DOMAIN\name`, `name@domain` or a security identifier);
+on macOS and Windows it is written but has not yet been run between two real accounts.

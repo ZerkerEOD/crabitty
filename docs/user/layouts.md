@@ -215,7 +215,13 @@ or set it in the configuration file:
 offer_project = false
 ```
 
-With it off, no folder is looked at. On Windows there is no bar.
+With it off, no folder is looked at.
+
+On Windows the bar leaves a project file alone when the file, or the `.crabitty` folder that
+holds it, is a symbolic link or a junction. It does not look at who owns the file there, so it
+can offer a file from a folder that another account may write to. Before anything starts, the
+dialog still lists every program the file would run, unless you have trusted that very file
+already. The bar on Windows is written but has not yet been run.
 
 ## The file
 
@@ -563,11 +569,14 @@ sentence. If Crabitty is not running there are no windows to save, and the exit 
 
 ### On Windows
 
-Layout files are read, listed, checked and trusted on Windows as everywhere else. Applying and
-saving are not built there yet: `layout apply` opens nothing and says that a layout cannot be
-applied on this system yet, and `layout save` says that layouts cannot be applied or saved on
-this system yet. Both exit with code 1; `layout save` exits with code 4 when Crabitty is not
-running.
+Layout files are read, listed, checked and trusted on Windows as everywhere else, and `layout
+apply` and `layout save` work there as described above; this is written but has not yet been run
+on Windows. A window gets its size and state as the file says, on the monitor the file names
+when that monitor is there (monitors are named after their device, such as `DISPLAY1`, as
+`layout save` writes them). Windows does not let an application put a window on a virtual
+desktop, so `workspace` is always reported as not applied there. `layout apply` does not put a
+window back at its position on the screen; a restore of the windows from last time does
+([Restoring windows](restore.md#windows)).
 
 ### What a check prints
 
