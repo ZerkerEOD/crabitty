@@ -22,18 +22,18 @@ use std::time::{Duration, Instant};
 use crabitty_config::layout as lay;
 use crabitty_core::ConfirmRequest;
 use crabitty_core::layout::WindowId;
-use crabitty_core::plugins::PluginRequest;
 use crabitty_core::plugins::windows::{
     Parts, WindowAnswer, WindowCall, WindowError, WindowEvent, WindowShown, WindowSnapshot,
     WindowWant,
 };
+use crabitty_core::plugins::{PaneOpenError, PluginRequest};
 use crabitty_plugin_api::{Capability, TrustLevel};
 
 use crate::bindings::plugin::crabitty::plugin::{sessions2, types, windows};
 use crate::bindings::plugin::exports::crabitty::plugin::windows_guest;
 use crate::caps::Check;
 use crate::ctx::{OPEN_WAIT, PluginCtx, UI_WAIT};
-use crate::env::{HostEnv, lock};
+use crate::env::{HostEnv, OpenReply, lock};
 use crate::sanitize;
 
 type Error = types::Error;
@@ -371,13 +371,24 @@ pub(crate) fn deliver_answer(
         return Delivered::Waiter;
     }
     if let Some(tx) = lock(&env.open_replies).remove(&token) {
-        let _ = tx.send(match result {
-            Ok(WindowAnswer::Opened { pane, .. }) => Some(pane.0),
-            _ => None,
-        });
+        let _ = tx.send(open_reply_of(result));
         return Delivered::Waiter;
     }
     Delivered::Nobody(result)
+}
+
+/// A shell's answer to a `terminal.open` with `new-window`, as the call
+/// that waits for it takes it: the pane of the new window, or why none
+/// opened (a shell without a reason: the sentence the call always gave).
+fn open_reply_of(result: Result<WindowAnswer, WindowError>) -> OpenReply {
+    match result {
+        Ok(WindowAnswer::Opened { pane, .. }) => Ok(pane.0),
+        Err(WindowError::Invalid(m)) => Err(PaneOpenError::Invalid(m)),
+        Err(WindowError::Other(m) | WindowError::Unsupported(m)) if !m.trim().is_empty() => {
+            Err(PaneOpenError::Other(m))
+        }
+        _ => Err(PaneOpenError::Other(crate::ctx::OPEN_FAILED.into())),
+    }
 }
 
 fn error_of(e: WindowError) -> Error {
@@ -504,16 +515,13 @@ fn want_of(p: &windows::Placement) -> R<WindowWant> {
     })
 }
 
-/// Checks a folder a program is to start in: absolute, and a folder.
+/// Checks a folder a program is to start in: absolute, and a folder of
+/// this computer that exists (a new window runs its panes here). The
+/// refusal names the folder.
 fn folder_of(cwd: Option<&str>) -> R<Option<PathBuf>> {
     let Some(cwd) = cwd else { return Ok(None) };
-    let path = Path::new(cwd);
-    if cwd.contains('\0') || cwd.len() > 4096 || !path.is_absolute() || !path.is_dir() {
-        return Err(Error::Invalid(
-            "the folder must be an absolute path of a folder that exists".into(),
-        ));
-    }
-    Ok(Some(path.to_path_buf()))
+    crate::ctx::open_folder_check(cwd, true)?;
+    Ok(Some(Path::new(cwd).to_path_buf()))
 }
 
 impl PluginCtx {

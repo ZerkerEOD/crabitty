@@ -29,6 +29,10 @@ use crate::seams::{
 use crate::storage::Storage;
 use crate::worker::WorkerMsg;
 
+/// The answer to a plugin's `terminal.open`: the pane, or why none opened
+/// (`Invalid`: the folder; `Other`: the window's reason).
+pub type OpenReply = Result<u64, crabitty_core::plugins::PaneOpenError>;
+
 /// Locks a mutex, recovering from poisoning (a panicking plugin call must
 /// not take the host down with it).
 pub fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -230,8 +234,9 @@ pub struct HostEnv {
     pub tx: Sender<HostMsg>,
     /// Ids: prompts, panes-open tokens, timers, file handles.
     next_id: AtomicU64,
-    /// Replies to `OpenPane` requests, by token.
-    pub open_replies: Mutex<HashMap<u64, Sender<Option<u64>>>>,
+    /// Replies to `OpenPane` requests, by token: the pane, or why none
+    /// opened.
+    pub open_replies: Mutex<HashMap<u64, Sender<OpenReply>>>,
     /// The outcomes of `SendText` requests the session daemon answers, by
     /// token.
     pub send_replies: Mutex<HashMap<u64, Sender<Result<(), String>>>>,

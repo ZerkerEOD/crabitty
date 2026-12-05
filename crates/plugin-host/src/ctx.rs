@@ -10,8 +10,8 @@ use crabitty_config::ActionRef;
 use crabitty_core::ConfirmRequest;
 use crabitty_core::layout::{PaneId, WindowId};
 use crabitty_core::plugins::{
-    FieldKind, FormField, PaneAccessError, PaneSnapshot, PanelContent, PanelModel, PanelRow,
-    PluginRequest, Tone,
+    FieldKind, FormField, PaneAccessError, PaneOpenError, PaneSnapshot, PanelContent, PanelModel,
+    PanelRow, PluginRequest, Tone,
 };
 use crabitty_plugin_api::index::{CachedEntry, CachedProfile};
 use crabitty_plugin_api::{Capability, TrustLevel};
@@ -456,10 +456,8 @@ impl terminal::Host for PluginCtx {
             Check::Denied(n) => return Err(Error::Denied(n)),
             Check::Ask => return Err(Error::Denied("pane.open".into())),
         }
-        if let Some(cwd) = &request.cwd
-            && (!std::path::Path::new(cwd).is_absolute() || cwd.contains('\0'))
-        {
-            return Err(Error::Invalid("cwd must be absolute".into()));
+        if let Some(cwd) = &request.cwd {
+            open_folder_check(cwd, self.shared.env.mode.is_headless())?;
         }
         if let Some(p) = &request.profile
             && !sanitize::valid_id(p, 200)
@@ -490,11 +488,11 @@ impl terminal::Host for PluginCtx {
         lock(&self.shared.env.open_replies).remove(&token);
         self.extend(start.elapsed());
         match reply {
-            Ok(Some(pane)) => {
+            Ok(Ok(pane)) => {
                 lock(&self.shared.owned_panes).insert(pane);
                 Ok(pane)
             }
-            Ok(None) => Err(Error::Other("the pane could not be opened".into())),
+            Ok(Err(why)) => Err(open_error(&why)),
             Err(_) => Err(Error::Other("the window did not answer".into())),
         }
     }
@@ -506,6 +504,44 @@ impl terminal::Host for PluginCtx {
         self.used("terminal.info", &pane.to_string());
         self.request(PluginRequest::Focus(PaneId(pane)));
         Ok(())
+    }
+}
+
+/// What a plugin's `terminal.open` is told when no pane opened: a refused
+/// folder as `invalid`, anything else as `other`, with the reason cleaned
+/// and cut as text from the window always is (an empty reason: the
+/// sentence a window without one gives).
+pub(crate) fn open_error(why: &PaneOpenError) -> Error {
+    let text = sanitize::line(why.text(), 256);
+    match why {
+        PaneOpenError::Invalid(_) => Error::Invalid(text),
+        PaneOpenError::Other(_) if text.trim().is_empty() => Error::Other(OPEN_FAILED.into()),
+        PaneOpenError::Other(_) => Error::Other(text),
+    }
+}
+
+/// Why a pane did not open, when the window gave no reason.
+pub(crate) const OPEN_FAILED: &str = "the pane could not be opened";
+
+/// The folder of a `terminal.open`, checked before the request leaves the
+/// host. The session daemon's host (`headless`) starts panes on this
+/// computer: the folder must exist here. A window's host cannot tell
+/// where the window's panes run (a session window may show another
+/// computer's), so it checks the form only and the window checks the
+/// folder where its panes run.
+pub(crate) fn open_folder_check(cwd: &str, headless: bool) -> R<()> {
+    let path = std::path::Path::new(cwd);
+    let named = !cwd.is_empty() && cwd.len() <= 4096 && !cwd.chars().any(char::is_control);
+    let ok = named
+        && if headless {
+            path.is_absolute() && path.is_dir()
+        } else {
+            path.is_absolute() || crabitty_core::plugins::folder_is_absolute_anywhere(cwd)
+        };
+    if ok {
+        Ok(())
+    } else {
+        Err(open_error(&PaneOpenError::folder(cwd)))
     }
 }
 

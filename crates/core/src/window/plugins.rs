@@ -33,11 +33,12 @@
 //!   instance of the audit-log plugin reads); the daemon's instance
 //!   records them (spec 16.5).
 
-use std::collections::HashMap;
-use std::sync::Arc;
+use std::collections::{HashMap, HashSet};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use crabitty_config::ActionRef;
+use crabitty_session_proto::intent::{Intent, IntentOutcome, Launch};
 
 use super::{BannerKind, Pending, TerminalWindow};
 use crate::action::ActionError;
@@ -46,10 +47,10 @@ use crate::notify::{Decision, NotifyPolicy, Trigger, Visibility};
 use crate::pane_access::PaneHandle;
 use crate::plugin_ui::PluginPrompt;
 use crate::plugins::{
-    ChannelOpen, Contributions, CoreEvent, Invocation, MenuPlace, PaneSnapshot, PluginRequest,
-    RemoteRequest, SessionSnapshot, UiEvent,
+    ChannelOpen, Contributions, CoreEvent, Invocation, MenuPlace, PaneOpenError, PaneSnapshot,
+    PluginRequest, RemoteRequest, SessionSnapshot, UiEvent,
 };
-use crate::session::{SessionLink, SessionUpdate};
+use crate::session::{IntentId, SessionLink, SessionUpdate};
 use crate::views::ViewRequest;
 use crate::{ClipboardKind, ConfirmRequest, Host, MenuItem, PromptId};
 
@@ -84,6 +85,76 @@ const MAX_LABEL_CHARS: usize = 64;
 /// A view's answer when no plugin host runs.
 const NO_PLUGINS: &str = "Plugins are not running.";
 
+/// How long a session window waits for its daemon to open a plugin's pane
+/// before it answers that none opened (the plugin's call waits 5 seconds).
+const PLUGIN_OPEN_WAIT: Duration = Duration::from_secs(4);
+
+/// Longest reason for a refused open passed to a plugin, in characters.
+const MAX_OPEN_REASON_CHARS: usize = 256;
+
+/// Why a plugin's pane did not open, when nothing more is known.
+const OPEN_NOT_OPENED: &str = "the pane could not open";
+/// A read-only attachment opens nothing for plugins.
+const OPEN_READ_ONLY: &str = "this window is a read-only session attachment";
+/// A tmux session starts its own shell where tmux likes.
+const OPEN_TMUX: &str = "a tmux session starts its own shell in its own folder, so a plugin cannot choose the program or folder of a pane there";
+/// The session window's link ended.
+const OPEN_NO_SESSION: &str = "the session ended before the pane opened";
+/// The daemon did not answer in time.
+const OPEN_NO_ANSWER: &str = "the session did not open the pane in time";
+
+/// What a plugin asked to open (`PluginRequest::OpenPane`).
+struct OpenAsked {
+    profile: Option<String>,
+    argv: Option<Vec<String>>,
+    cwd: Option<String>,
+    /// 0 tab, 1 split right, 2 split down, 3 window.
+    placement: u8,
+}
+
+/// A plugin's open a session window sent to its daemon, waiting for the
+/// pane.
+#[derive(Debug)]
+struct PendingOpen {
+    plugin: String,
+    token: u64,
+    /// The intent that asked for the pane.
+    intent: IntentId,
+    /// The window's panes when it was sent (and panes other opens took).
+    before: HashSet<PaneId>,
+    /// Answered by then, pane or not.
+    until: Instant,
+    /// The daemon's outcome: the layout revision that holds the pane, or
+    /// why it refused.
+    outcome: Option<Result<u64, String>>,
+}
+
+fn lock_opening(m: &Mutex<Vec<PendingOpen>>) -> MutexGuard<'_, Vec<PendingOpen>> {
+    m.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Checks the folder a plugin asked a pane to start in: `here`, an
+/// absolute path of a folder that exists on this computer; else (the
+/// panes run on another computer, which checks it) an absolute path on
+/// some system. Never replaced by another folder.
+fn check_plugin_folder(cwd: Option<&str>, here: bool) -> Result<(), PaneOpenError> {
+    let Some(cwd) = cwd else {
+        return Ok(());
+    };
+    let named = !cwd.is_empty() && cwd.len() <= 4096 && !cwd.chars().any(char::is_control);
+    let ok = named
+        && if here {
+            crate::instance::working_directory_is_acceptable(std::path::Path::new(cwd))
+        } else {
+            crate::plugins::folder_is_absolute_anywhere(cwd)
+        };
+    if ok {
+        Ok(())
+    } else {
+        Err(PaneOpenError::folder(cwd))
+    }
+}
+
 /// The plugin state of one window.
 #[derive(Debug, Default)]
 pub(super) struct WindowPlugins {
@@ -116,6 +187,9 @@ pub(super) struct WindowPlugins {
     published_session: Option<SessionSnapshot>,
     /// Plugin writes refused (read-only attachment).
     refused_writes: u64,
+    /// Plugins' opens a session window waits for (noted from the link's
+    /// updates, which are read through a shared borrow).
+    opening: Mutex<Vec<PendingOpen>>,
 }
 
 fn clip_chars(s: &str, max: usize) -> String {
@@ -170,6 +244,7 @@ impl TerminalWindow {
         for (plugin, token, call) in calls {
             self.plugin_window_call(host, &plugin, token, call);
         }
+        self.plugin_opens_check(host, now);
         // Channel traffic for session windows: filed under the window
         // whose link carries it; a session window carries out its own in
         // `plugin_session_wake`, where it has its link.
@@ -776,6 +851,9 @@ impl TerminalWindow {
         }
         let mut rest = Vec::with_capacity(updates.len());
         for u in updates {
+            if let SessionUpdate::IntentResult { id, outcome } = &u {
+                self.plugin_open_outcome(*id, outcome);
+            }
             match u {
                 SessionUpdate::ChannelOpened(c) => {
                     let Some(chan) = reg.chan_of_link(self.id, c) else {
@@ -958,27 +1036,22 @@ impl TerminalWindow {
                 placement,
                 ..
             } => {
-                // A new window: the shell that can tell which pane opened
-                // answers itself, later, with the same token.
-                if placement == 3 {
-                    let call = crate::plugins::windows::WindowCall::Open {
-                        profile: profile.clone(),
-                        argv: argv.clone().unwrap_or_default(),
-                        session: None,
-                        cwd: cwd
-                            .as_deref()
-                            .map(std::path::PathBuf::from)
-                            .filter(|p| p.is_absolute() && p.is_dir()),
-                        want: crate::plugins::windows::WindowWant::default(),
-                    };
-                    if host.plugin_window_call(&plugin, token, call) {
-                        return false;
+                let asked = OpenAsked {
+                    profile,
+                    argv,
+                    cwd,
+                    placement,
+                };
+                // `None`: answered later, with the same token (a shell
+                // that opens the new window, or the session's daemon).
+                match self.plugin_open_pane(host, &plugin, token, asked, now) {
+                    Some(result) => {
+                        self.process
+                            .with_plugin_bridge(|b| b.pane_opened(&plugin, token, result));
+                        true
                     }
+                    None => false,
                 }
-                let result = self.plugin_open_pane(host, profile, argv, cwd, placement);
-                self.process
-                    .with_plugin_bridge(|b| b.pane_opened(&plugin, token, result));
-                true
             }
             PluginRequest::Focus(pane) => {
                 if self.panes.contains_key(&pane) {
@@ -1143,27 +1216,67 @@ impl TerminalWindow {
 
     /// Opens a pane for a plugin: its profile, or its argument vector (the
     /// host checked it against the plugin's `pane.open:` list; it is never
-    /// run through a shell).
+    /// run through a shell), in the folder it asked for or not at all.
+    /// `None`: the answer comes later with the same token (the shell that
+    /// opens a new window, or a session window once its daemon opened the
+    /// pane, [`plugin_opens_check`](Self::plugin_opens_check)).
+    ///
+    /// The folder is checked where the panes run: here for a new window,
+    /// an ordinary window and a session of this computer's own daemon of
+    /// this account; a session on another computer (or another account's)
+    /// gets the folder as asked, and its daemon starts nothing when the
+    /// folder is not there (the pane says why). A tmux session starts its
+    /// own shell wherever tmux likes, so a plugin cannot open a pane there.
     fn plugin_open_pane(
         &mut self,
         host: &mut dyn Host,
-        profile: Option<String>,
-        argv: Option<Vec<String>>,
-        cwd: Option<String>,
-        placement: u8,
-    ) -> Result<PaneId, String> {
-        if self.plugin_read_only() && placement != 3 {
-            return Err("this window is a read-only session attachment".into());
+        plugin: &str,
+        token: u64,
+        asked: OpenAsked,
+        now: Instant,
+    ) -> Option<Result<PaneId, PaneOpenError>> {
+        let new_window = asked.placement == 3;
+        if self.plugin_read_only() && !new_window {
+            return Some(Err(PaneOpenError::Other(OPEN_READ_ONLY.into())));
+        }
+        if !new_window && self.session_info().is_some_and(|i| i.tmux) {
+            return Some(Err(PaneOpenError::Other(OPEN_TMUX.into())));
+        }
+        let here = new_window || !self.is_session() || self.session_of_this_machine();
+        if let Err(e) = check_plugin_folder(asked.cwd.as_deref(), here) {
+            return Some(Err(e));
+        }
+        if !new_window && self.is_session() {
+            return self.plugin_open_in_session(host, plugin, token, asked, now);
+        }
+        let OpenAsked {
+            profile,
+            argv,
+            cwd,
+            placement,
+        } = asked;
+        let cwd = cwd.map(std::path::PathBuf::from);
+        if new_window {
+            // The shell that can tell which pane opened answers itself.
+            let call = crate::plugins::windows::WindowCall::Open {
+                profile: profile.clone(),
+                argv: argv.clone().unwrap_or_default(),
+                session: None,
+                cwd: cwd.clone(),
+                want: crate::plugins::windows::WindowWant::default(),
+            };
+            if host.plugin_window_call(plugin, token, call) {
+                return None;
+            }
         }
         let command: Vec<std::ffi::OsString> = argv
             .unwrap_or_default()
             .into_iter()
             .map(Into::into)
             .collect();
-        let cwd = cwd
-            .map(std::path::PathBuf::from)
-            .filter(|p| p.is_absolute() && p.is_dir());
-        match placement {
+        let banner_before = self.banner.as_ref().map(|b| b.text.clone());
+        let failed = |w: &Self| PaneOpenError::Other(w.open_failure(banner_before.as_deref()));
+        Some(match placement {
             1 | 2 => {
                 let axis = if placement == 1 {
                     Axis::Horizontal
@@ -1172,8 +1285,8 @@ impl TerminalWindow {
                 };
                 match self.split_with(host, axis, profile, command, cwd) {
                     Ok(Some(p)) => Ok(p),
-                    Ok(None) => Err("the pane could not open".into()),
-                    Err(e) => Err(e.to_string()),
+                    Ok(None) => Err(failed(self)),
+                    Err(e) => Err(PaneOpenError::Other(e.to_string())),
                 }
             }
             3 => {
@@ -1183,12 +1296,15 @@ impl TerminalWindow {
                     working_directory: cwd,
                     ..Default::default()
                 });
-                Err("opened in a new window, whose pane id is not known yet".into())
+                Err(PaneOpenError::Other(
+                    "opened in a new window, whose pane id is not known yet".into(),
+                ))
             }
             _ => {
-                let (profile, config) = self
-                    .profile_config(profile.as_deref())
-                    .map_err(|e| e.to_string())?;
+                let (profile, config) = match self.profile_config(profile.as_deref()) {
+                    Ok(p) => p,
+                    Err(e) => return Some(Err(PaneOpenError::Other(e.to_string()))),
+                };
                 let before = self.model.len();
                 let req = crate::instance::PaneRequest {
                     profile,
@@ -1199,15 +1315,162 @@ impl TerminalWindow {
                     notes: Vec::new(),
                     restored_text: Vec::new(),
                 };
-                let tab = self.open_tab(host, req).map_err(|e| e.to_string())?;
-                if self.model.len() == before {
-                    return Err("the pane could not open".into());
+                match self.open_tab(host, req) {
+                    Err(e) => Err(PaneOpenError::Other(e.to_string())),
+                    Ok(_) if self.model.len() == before => Err(failed(self)),
+                    Ok(tab) => self
+                        .tab_panes(tab)
+                        .first()
+                        .copied()
+                        .ok_or_else(|| failed(self)),
                 }
-                self.tab_panes(tab)
-                    .first()
-                    .copied()
-                    .ok_or_else(|| "the pane could not open".into())
             }
+        })
+    }
+
+    /// Why a pane of this window did not open: the banner the attempt
+    /// put up, when it put one up, else a plain sentence.
+    fn open_failure(&self, banner_before: Option<&str>) -> String {
+        match self.banner.as_ref().map(|b| b.text.as_str()) {
+            Some(t) if Some(t) != banner_before && !t.is_empty() => {
+                clip_chars(t, MAX_OPEN_REASON_CHARS)
+            }
+            _ => OPEN_NOT_OPENED.into(),
+        }
+    }
+
+    /// A tab or split in a session window: the daemon opens it. The
+    /// answer waits for the daemon's outcome and the layout that holds
+    /// the new pane ([`plugin_opens_check`](Self::plugin_opens_check)).
+    fn plugin_open_in_session(
+        &mut self,
+        host: &mut dyn Host,
+        plugin: &str,
+        token: u64,
+        asked: OpenAsked,
+        now: Instant,
+    ) -> Option<Result<PaneId, PaneOpenError>> {
+        let (profile, _) = match self.profile_config(asked.profile.as_deref()) {
+            Ok(p) => p,
+            Err(e) => return Some(Err(PaneOpenError::Other(e.to_string()))),
+        };
+        let launch = Launch {
+            profile,
+            cwd: asked.cwd,
+            argv: asked.argv.filter(|a| !a.is_empty()),
+        };
+        let intent = match asked.placement {
+            1 | 2 => Intent::Split {
+                pane: super::model::wp(self.focused_pane()),
+                axis: super::actions::wire_axis(if asked.placement == 1 {
+                    Axis::Horizontal
+                } else {
+                    Axis::Vertical
+                }),
+                launch,
+            },
+            _ => Intent::NewTab(launch),
+        };
+        let before = self.plugin_model_panes().into_iter().collect();
+        let Some(intent) = self.session_intent(intent, now) else {
+            return Some(Err(PaneOpenError::Other(OPEN_NO_SESSION.into())));
+        };
+        let until = now + PLUGIN_OPEN_WAIT;
+        lock_opening(&self.plugin.opening).push(PendingOpen {
+            plugin: plugin.to_owned(),
+            token,
+            intent,
+            before,
+            until,
+            outcome: None,
+        });
+        host.schedule_wake(until);
+        None
+    }
+
+    /// The panes of the window's tabs, in tab order.
+    fn plugin_model_panes(&self) -> Vec<PaneId> {
+        self.model
+            .tabs()
+            .iter()
+            .flat_map(|t| t.tree().panes())
+            .collect()
+    }
+
+    /// Notes the daemon's outcome of an intent a plugin's open sent
+    /// (called with every update of the link, before the window's own
+    /// handling, which still shows a refusal in the banner).
+    fn plugin_open_outcome(&self, id: IntentId, outcome: &IntentOutcome) {
+        let mut opening = lock_opening(&self.plugin.opening);
+        let Some(p) = opening.iter_mut().find(|p| p.intent == id) else {
+            return;
+        };
+        p.outcome = Some(match outcome {
+            IntentOutcome::Applied { rev } => Ok(*rev),
+            IntentOutcome::Failed(t) if !t.trim().is_empty() => {
+                Err(clip_chars(t, MAX_OPEN_REASON_CHARS))
+            }
+            IntentOutcome::Forbidden => Err("this window may not change its session".into()),
+            IntentOutcome::Limited => Err("too many changes at once; try again".into()),
+            IntentOutcome::Stale => Err("the session changed before the pane opened".into()),
+            IntentOutcome::Failed(_) | IntentOutcome::NeedsConfirm(_) => {
+                Err(OPEN_NOT_OPENED.into())
+            }
+        });
+    }
+
+    /// Answers the plugins' opens a session window waits for: the new
+    /// pane once the layout at the daemon's revision is in, the daemon's
+    /// reason when it refused, and a sentence when the session ended or
+    /// did not answer in time.
+    fn plugin_opens_check(&mut self, host: &mut dyn Host, now: Instant) {
+        let pending = std::mem::take(&mut *lock_opening(&self.plugin.opening));
+        if pending.is_empty() {
+            return;
+        }
+        let rev = self
+            .session
+            .as_ref()
+            .filter(|s| s.end.is_none())
+            .map(|s| s.rev);
+        let panes = self.plugin_model_panes();
+        let mut taken: Vec<PaneId> = Vec::new();
+        let mut keep = Vec::new();
+        let mut answers = Vec::new();
+        for p in pending {
+            let answer = match (&p.outcome, rev) {
+                (_, None) => Some(Err(PaneOpenError::Other(OPEN_NO_SESSION.into()))),
+                (Some(Err(why)), _) => Some(Err(PaneOpenError::Other(why.clone()))),
+                (Some(Ok(at)), Some(rev)) if rev >= *at => Some(
+                    panes
+                        .iter()
+                        .find(|q| !p.before.contains(q) && !taken.contains(q))
+                        .copied()
+                        .ok_or_else(|| PaneOpenError::Other(OPEN_NOT_OPENED.into())),
+                ),
+                _ if now >= p.until => Some(Err(PaneOpenError::Other(OPEN_NO_ANSWER.into()))),
+                _ => None,
+            };
+            match answer {
+                Some(r) => {
+                    if let Ok(pane) = &r {
+                        taken.push(*pane);
+                    }
+                    answers.push((p.plugin, p.token, r));
+                }
+                None => keep.push(p),
+            }
+        }
+        for p in &mut keep {
+            p.before.extend(taken.iter().copied());
+        }
+        if let Some(next) = keep.iter().map(|p| p.until).min() {
+            host.schedule_wake(next);
+        }
+        lock_opening(&self.plugin.opening).extend(keep);
+        for (plugin, token, r) in answers {
+            self.process
+                .with_plugin_bridge(|b| b.pane_opened(&plugin, token, r));
         }
     }
 

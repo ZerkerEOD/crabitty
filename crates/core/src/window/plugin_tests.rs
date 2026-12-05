@@ -608,7 +608,12 @@ mod session {
             std::mem::take(&mut *self.requests.lock().unwrap())
         }
         fn shutdown(&mut self) {}
-        fn pane_opened(&mut self, plugin: &str, token: u64, result: Result<PaneId, String>) {
+        fn pane_opened(
+            &mut self,
+            plugin: &str,
+            token: u64,
+            result: Result<PaneId, crate::plugins::PaneOpenError>,
+        ) {
             self.log
                 .lock()
                 .unwrap()
@@ -1373,4 +1378,465 @@ fn the_palette_lists_declared_views() {
         assert_eq!(crate::plugins::view_action_target(&a), None, "{other}");
     }
     w.shutdown();
+}
+
+/// A plugin's `OpenPane` with a folder: the folder is used, or nothing
+/// starts and the plugin is told why; a session window's open waits for
+/// its daemon.
+mod open_folder {
+    use std::path::PathBuf;
+    use std::sync::{Arc, Mutex};
+    use std::time::{Duration, Instant};
+
+    use crabitty_config::{ActionRef, Config};
+    use crabitty_pty::ExitStatus;
+    use crabitty_render::{Renderer, SurfaceSize};
+    use crabitty_session_proto::intent::{Intent, IntentOutcome, Launch};
+    use crabitty_session_proto::msg::{Role, ViewMode};
+    use crabitty_text::{FontConfig, FontSystem, Hinting, Scale};
+
+    use super::NoWake;
+    use crate::action::ActionError;
+    use crate::layout::{PaneId, WindowId};
+    use crate::plugins::{
+        BridgeError, BridgeStart, Contributions, CoreEvent, Invocation, PANE_FOLDER_RULE,
+        PaneOpenError, PluginBridge, PluginRequest, UiEvent,
+    };
+    use crate::session::{ConnectionState, IntentId, SessionUpdate};
+    use crate::session_layout::{Effect, IntentCtx, SessionLayout};
+    use crate::window::TerminalWindow;
+    use crate::window::session_tests::{
+        FakeLink, TestHost, info, layout_update, split_layout, window_with,
+    };
+    use crate::{
+        ClipboardKind, ClipboardToken, ConfirmRequest, CoreError, Host, Pane, PointerShape,
+        PromptId,
+    };
+
+    const PLUGIN: &str = "dev.example.agents-ui";
+    const GONE: &str = "/nonexistent-folder-for-this-test/gone";
+
+    type Opened = Vec<(u64, Result<PaneId, PaneOpenError>)>;
+
+    /// The plugin host: requests to hand out, and the answers to opens.
+    #[derive(Clone, Default)]
+    struct Bridge {
+        requests: Arc<Mutex<Vec<PluginRequest>>>,
+        opened: Arc<Mutex<Opened>>,
+    }
+
+    impl Bridge {
+        fn open(&self, token: u64, cwd: Option<&str>, placement: u8, window: WindowId) {
+            self.requests.lock().unwrap().push(PluginRequest::OpenPane {
+                plugin: PLUGIN.into(),
+                token,
+                profile: None,
+                argv: Some(vec!["claude".into(), "--resume".into(), "abc".into()]),
+                cwd: cwd.map(str::to_owned),
+                window: Some(window),
+                placement,
+            });
+        }
+        fn opened(&self) -> Opened {
+            std::mem::take(&mut *self.opened.lock().unwrap())
+        }
+    }
+
+    impl PluginBridge for Bridge {
+        fn start(&mut self, _: BridgeStart) -> Result<(), BridgeError> {
+            Ok(())
+        }
+        fn contributions(&self) -> Arc<Contributions> {
+            Arc::new(Contributions::default())
+        }
+        fn run_action(&mut self, _: &ActionRef, _: Invocation) -> Result<(), ActionError> {
+            Ok(())
+        }
+        fn ui_event(&mut self, _: &str, _: UiEvent) {}
+        fn core_event(&mut self, _: CoreEvent) {}
+        fn set_enabled(&mut self, _: &str, _: bool) {}
+        fn take_requests(&mut self) -> Vec<PluginRequest> {
+            std::mem::take(&mut *self.requests.lock().unwrap())
+        }
+        fn shutdown(&mut self) {}
+        fn pane_opened(&mut self, plugin: &str, token: u64, result: Result<PaneId, PaneOpenError>) {
+            assert_eq!(plugin, PLUGIN);
+            self.opened.lock().unwrap().push((token, result));
+        }
+    }
+
+    /// A shell that keeps the new windows asked for; `takes` says whether
+    /// it opens a plugin's window itself (and answers later).
+    #[derive(Default)]
+    struct Shell {
+        takes: bool,
+        window_calls: u32,
+        windows: Vec<crate::instance::WindowRequest>,
+    }
+
+    impl Host for Shell {
+        fn request_redraw(&mut self) {}
+        fn set_tooltip(&mut self, _: Option<&str>) {}
+        fn schedule_wake(&mut self, _: Instant) {}
+        fn set_title(&mut self, _: &str) {}
+        fn bell(&mut self) {}
+        fn set_clipboard(&mut self, _: ClipboardKind, _: String) {}
+        fn read_clipboard(&mut self, _: ClipboardKind, _: ClipboardToken) {}
+        fn ask_clipboard_read(&mut self, _: PromptId) {}
+        fn set_pointer(&mut self, _: PointerShape) {}
+        fn set_ime_cursor_area(&mut self, _: [u32; 4]) {}
+        fn request_surface_size(&mut self, _: u32, _: u32) {}
+        fn set_decorations(&mut self, _: bool) {}
+        fn close(&mut self, _: Option<ExitStatus>) {}
+        fn confirm(&mut self, _: PromptId, _: &ConfirmRequest) -> bool {
+            false
+        }
+        fn open_settings(&mut self) {}
+        fn plugin_window_call(
+            &mut self,
+            _: &str,
+            _: u64,
+            _: crate::plugins::windows::WindowCall,
+        ) -> bool {
+            self.window_calls += 1;
+            self.takes
+        }
+        fn request_window(&mut self, r: crate::instance::WindowRequest) {
+            self.windows.push(r);
+        }
+    }
+
+    /// What the window asked its spawner for: the folder of each pane.
+    type Spawned = Arc<Mutex<Vec<Option<PathBuf>>>>;
+
+    /// An ordinary window whose spawner records each pane's folder, and
+    /// fails while `fail` is set.
+    fn local() -> (TerminalWindow, Bridge, Spawned, Arc<Mutex<bool>>) {
+        let config = Config::default();
+        let fc = FontConfig {
+            families: vec!["TestMono".into()],
+            size_pt: 12.0,
+            hinting: Hinting::None,
+            ..FontConfig::default()
+        };
+        let fonts = FontSystem::new(
+            &fc,
+            Scale(1.0),
+            Some(&crabitty_text::test_fonts::mono_record()),
+        )
+        .expect("test font loads");
+        let surface = SurfaceSize {
+            width: 800,
+            height: 400,
+            scale: Scale(1.0),
+        };
+        let size = crabitty_vt_core::Size::new(80, 24);
+        let first = Pane::message(
+            "",
+            "test",
+            crate::apply::engine_config(&config, size),
+            Arc::new(NoWake),
+        );
+        let pane_config = config.clone();
+        let renderer = Renderer::new(fonts, crate::apply::render_options(&config), surface);
+        let mut w = TerminalWindow::new(config, first, renderer);
+        w.disable_discovery();
+        let spawned: Spawned = Arc::default();
+        let fail = Arc::new(Mutex::new(false));
+        let (seen, failing) = (spawned.clone(), fail.clone());
+        w.set_pane_spawner(Box::new(move |req| {
+            if *failing.lock().unwrap() {
+                return Err(CoreError::Pty(crabitty_pty::PtyError::Spawn {
+                    program: "claude".into(),
+                    source: std::io::Error::other("no such program"),
+                }));
+            }
+            seen.lock().unwrap().push(req.working_directory.clone());
+            Ok(Pane::message(
+                "",
+                "test",
+                crate::apply::engine_config(&pane_config, size),
+                Arc::new(NoWake),
+            ))
+        }));
+        let bridge = Bridge::default();
+        w.process_state()
+            .set_plugin_bridge(Box::new(bridge.clone()));
+        (w, bridge, spawned, fail)
+    }
+
+    fn panes(w: &TerminalWindow) -> usize {
+        w.tabs().into_iter().map(|t| w.tab_panes(t).len()).sum()
+    }
+
+    fn refused_for_the_folder(r: &Result<PaneId, PaneOpenError>, folder: &str) {
+        match r {
+            Err(PaneOpenError::Invalid(m)) => {
+                assert!(m.starts_with(PANE_FOLDER_RULE), "{m}");
+                assert!(m.ends_with(folder), "the folder is named: {m}");
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+
+    /// Broken, a resumed agent would start in the window's default folder
+    /// when its own is gone (the old behaviour), in a tab, a split or a
+    /// new window, and the plugin could not tell.
+    #[test]
+    fn a_folder_that_does_not_exist_starts_nothing_anywhere() {
+        let (mut w, bridge, spawned, _) = local();
+        let mut shell = Shell {
+            takes: true,
+            ..Shell::default()
+        };
+        let now = Instant::now();
+        w.on_wake(&mut shell, now);
+        let before = panes(&w);
+        for (token, placement) in [(1, 0), (2, 1), (3, 2), (4, 3)] {
+            bridge.open(token, Some(GONE), placement, w.id);
+        }
+        bridge.open(5, Some("relative/folder"), 0, w.id);
+        w.on_wake(&mut shell, now);
+        let opened = bridge.opened();
+        assert_eq!(
+            opened.iter().map(|(t, _)| *t).collect::<Vec<_>>(),
+            [1, 2, 3, 4, 5]
+        );
+        for (token, r) in &opened[..4] {
+            refused_for_the_folder(r, GONE);
+            assert!(*token <= 4);
+        }
+        refused_for_the_folder(&opened[4].1, "relative/folder");
+        assert_eq!(panes(&w), before, "no pane opened");
+        assert!(spawned.lock().unwrap().is_empty(), "nothing was started");
+        assert_eq!(shell.window_calls, 0, "no new window was asked for");
+        assert!(shell.windows.is_empty());
+    }
+
+    /// Broken, a folder that exists would be dropped (the pane starting
+    /// elsewhere), or the plugin would not learn which pane opened; with
+    /// no folder the window would no longer open as before.
+    #[test]
+    fn a_folder_that_exists_is_used_and_none_is_as_before() {
+        let (mut w, bridge, spawned, _) = local();
+        let mut shell = Shell::default();
+        let now = Instant::now();
+        w.on_wake(&mut shell, now);
+        let dir = std::env::temp_dir();
+        let folder = dir.to_string_lossy().into_owned();
+        bridge.open(1, Some(&folder), 0, w.id);
+        w.on_wake(&mut shell, now);
+        let opened = bridge.opened();
+        let tab_pane = opened[0].1.clone().expect("a tab opened");
+        assert_eq!(w.focused_pane(), tab_pane);
+        assert_eq!(*spawned.lock().unwrap(), [Some(dir.clone())]);
+
+        bridge.open(2, Some(&folder), 1, w.id);
+        w.on_wake(&mut shell, now);
+        let split = bridge.opened()[0].1.clone().expect("a split opened");
+        assert_ne!(split, tab_pane);
+        assert_eq!(spawned.lock().unwrap()[1], Some(dir.clone()));
+
+        // No folder: a tab opens where a new tab opens (the window's
+        // setting decides), as it always did.
+        let before = panes(&w);
+        bridge.open(3, None, 0, w.id);
+        w.on_wake(&mut shell, now);
+        assert!(bridge.opened()[0].1.is_ok());
+        assert_eq!(panes(&w), before + 1);
+        assert_eq!(spawned.lock().unwrap().len(), 3);
+
+        // A new window that the shell does not open itself gets the folder.
+        bridge.open(4, Some(&folder), 3, w.id);
+        w.on_wake(&mut shell, now);
+        assert!(matches!(bridge.opened()[0].1, Err(PaneOpenError::Other(_))));
+        assert_eq!(shell.windows.len(), 1);
+        assert_eq!(shell.windows[0].working_directory, Some(dir));
+    }
+
+    /// Broken, a plugin would hear "the pane could not open" when the
+    /// window knows why (the program could not start).
+    #[test]
+    fn another_failure_reaches_the_plugin_with_the_windows_reason() {
+        let (mut w, bridge, _, fail) = local();
+        let mut shell = Shell::default();
+        let now = Instant::now();
+        w.on_wake(&mut shell, now);
+        *fail.lock().unwrap() = true;
+        let before = panes(&w);
+        bridge.open(7, None, 0, w.id);
+        w.on_wake(&mut shell, now);
+        match &bridge.opened()[0] {
+            (7, Err(PaneOpenError::Other(m))) => {
+                assert!(m.starts_with("Cannot open a tab"), "{m}");
+                assert!(m.contains("no such program"), "{m}");
+            }
+            other => panic!("{other:?}"),
+        }
+        assert_eq!(panes(&w), before);
+    }
+
+    // ------------------------------------------------- session windows
+
+    fn connected(alias: Option<&str>, tmux: bool) -> FakeLink {
+        let link = FakeLink::default();
+        let mut i = info(
+            Role::ReadWrite,
+            ViewMode::Follow,
+            ConnectionState::Connected { screen_mode: false },
+        );
+        i.alias = alias.map(str::to_owned);
+        i.tmux = tmux;
+        link.with(|s| s.info = Some(i));
+        link
+    }
+
+    /// A session window over the split session (two panes), with a bridge.
+    fn session(link: &FakeLink) -> (TerminalWindow, TestHost, Bridge, SessionLayout) {
+        let (mut w, mut host) = window_with(Config::default(), link);
+        let (l, _, _) = split_layout();
+        link.push(layout_update(l.clone(), 1));
+        let bridge = Bridge::default();
+        w.process_state()
+            .set_plugin_bridge(Box::new(bridge.clone()));
+        w.on_wake(&mut host, Instant::now());
+        (w, host, bridge, l)
+    }
+
+    /// `l` with one more tab, and its pane.
+    fn with_new_tab(mut l: SessionLayout) -> (SessionLayout, PaneId) {
+        let running = |_: PaneId| None;
+        let jobs = |_: PaneId| None;
+        let ctx = IntentCtx {
+            cols: 80,
+            rows: 24,
+            now_ms: 0,
+            program_running: &running,
+            jobs: &jobs,
+        };
+        let fx = l
+            .apply(&Intent::NewTab(Launch::default()), &ctx)
+            .expect("a tab applies");
+        let pane = fx
+            .iter()
+            .find_map(|e| match e {
+                Effect::Spawn { pane, .. } => Some(*pane),
+                _ => None,
+            })
+            .expect("a new pane");
+        (l, pane)
+    }
+
+    fn last_intent(link: &FakeLink) -> IntentId {
+        IntentId(link.intents().len() as u64)
+    }
+
+    /// Broken, a session of this computer would hand a folder that is
+    /// gone to its daemon (which shows a pane that failed to start and
+    /// tells nothing to the plugin).
+    #[test]
+    fn a_session_of_this_computer_checks_the_folder_here() {
+        let link = connected(None, false);
+        let (mut w, mut host, bridge, _) = session(&link);
+        let before = panes(&w);
+        let sent = link.intents().len();
+        for (token, placement) in [(1, 0), (2, 1)] {
+            bridge.open(token, Some(GONE), placement, w.id);
+        }
+        w.on_wake(&mut host, Instant::now());
+        let opened = bridge.opened();
+        assert_eq!(opened.len(), 2);
+        for (_, r) in &opened {
+            refused_for_the_folder(r, GONE);
+        }
+        assert_eq!(link.intents().len(), sent, "nothing went to the daemon");
+        assert_eq!(panes(&w), before);
+    }
+
+    /// Broken, a plugin's open in a session window (every window, by
+    /// default) would be answered "not opened" while the daemon opens it,
+    /// a folder of another computer would be refused or dropped here, and
+    /// a refusal of the daemon would not reach the plugin.
+    #[test]
+    fn a_session_on_another_computer_gets_the_folder_and_the_answer_waits_for_the_pane() {
+        let link = connected(Some("me@build-box"), false);
+        let (mut w, mut host, bridge, l) = session(&link);
+        let far = "/home/far/project";
+        bridge.open(1, Some(far), 0, w.id);
+        let now = Instant::now();
+        w.on_wake(&mut host, now);
+        assert!(
+            bridge.opened().is_empty(),
+            "the answer waits for the daemon"
+        );
+        match link.intents().last() {
+            Some(Intent::NewTab(launch)) => {
+                assert_eq!(launch.cwd.as_deref(), Some(far));
+                assert_eq!(
+                    launch.argv.as_deref(),
+                    Some(["claude", "--resume", "abc"].map(str::to_owned).as_slice())
+                );
+            }
+            other => panic!("{other:?}"),
+        }
+        let id = last_intent(&link);
+        let (l2, new) = with_new_tab(l);
+        link.push(SessionUpdate::IntentResult {
+            id,
+            outcome: IntentOutcome::Applied { rev: 2 },
+        });
+        w.on_wake(&mut host, now);
+        assert!(bridge.opened().is_empty(), "the layout is not in yet");
+        link.push(layout_update(l2, 2));
+        w.on_wake(&mut host, now);
+        assert_eq!(bridge.opened(), [(1, Ok(new))]);
+
+        // The daemon refuses: its reason reaches the plugin.
+        bridge.open(2, Some(far), 1, w.id);
+        w.on_wake(&mut host, now);
+        assert!(matches!(link.intents().last(), Some(Intent::Split { .. })));
+        link.push(SessionUpdate::IntentResult {
+            id: last_intent(&link),
+            outcome: IntentOutcome::Failed("the session has too many panes\u{1b}[2J".into()),
+        });
+        w.on_wake(&mut host, now);
+        match bridge.opened().as_slice() {
+            [(2, Err(PaneOpenError::Other(m)))] => {
+                assert_eq!(m, "the session has too many panes[2J");
+            }
+            other => panic!("{other:?}"),
+        }
+
+        // No answer: the plugin hears so before its call gives up.
+        bridge.open(3, None, 0, w.id);
+        w.on_wake(&mut host, now);
+        w.on_wake(&mut host, now + Duration::from_secs(5));
+        assert!(matches!(
+            bridge.opened().as_slice(),
+            [(3, Err(PaneOpenError::Other(_)))]
+        ));
+
+        // What is no absolute path on any system is refused here.
+        bridge.open(4, Some("relative"), 0, w.id);
+        let sent = link.intents().len();
+        w.on_wake(&mut host, now);
+        refused_for_the_folder(&bridge.opened()[0].1, "relative");
+        assert_eq!(link.intents().len(), sent);
+    }
+
+    /// Broken, a tmux session would start its own shell where tmux likes
+    /// while the plugin believes its program runs in its folder.
+    #[test]
+    fn a_tmux_session_opens_nothing_for_a_plugin() {
+        let link = connected(None, true);
+        let (mut w, mut host, bridge, _) = session(&link);
+        let sent = link.intents().len();
+        bridge.open(1, Some("/tmp"), 0, w.id);
+        w.on_wake(&mut host, Instant::now());
+        assert!(matches!(
+            bridge.opened().as_slice(),
+            [(1, Err(PaneOpenError::Other(_)))]
+        ));
+        assert_eq!(link.intents().len(), sent);
+    }
 }
