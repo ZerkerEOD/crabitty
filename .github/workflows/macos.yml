@@ -6,11 +6,17 @@ name: macos
 # nothing about other versions of macOS or about a person's own setup.
 #
 # What it does: with the toolchain pinned in rust-toolchain.toml, it builds
-# the background session service and the command line, runs the tests of
-# the crates they are made of, each crate in a step of its own with a time
-# limit, then the end-to-end tests that drive the commands against a
-# private service, then the service plugins in their box. A first, short
-# job prints the facts of this macOS that the box relies on.
+# the background session service and the command line, then runs the tests
+# that print what they observed first (hand-over of terminals, the echo of
+# typed keys, live upgrade, start at login, a window becoming a session),
+# then the tests of the crates the service is made of, each in a step of
+# its own with a time limit, the end-to-end tests that drive the commands
+# against a private service, and the service plugins in their box. Every
+# test step runs whatever failed before it, and keeps its output in a log;
+# the last step adds up every `test result` line of those logs and names
+# every failed test. A first, short job prints the facts of this macOS that
+# the box relies on; another job makes real accounts on the runner and
+# runs the sharing and root checks between them.
 on:
   workflow_dispatch:
   push:
@@ -60,7 +66,12 @@ jobs:
           done
   macos:
     runs-on: macos-15
-    timeout-minutes: 180
+    timeout-minutes: 240
+    # `bash -eo pipefail`: a test command piped into its log keeps its own
+    # exit code.
+    defaults:
+      run:
+        shell: bash
     steps:
       # Pinned by commit; the comment names the release.
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
@@ -77,8 +88,13 @@ jobs:
           uname -m
           zsh --version
           bash --version | head -n 1
+          mkdir -p test-logs
+      # The session executable is built before every test step: the
+      # upgrade, hand-over and end-to-end tests start it, and skip (saying
+      # so) where it is not built.
       - name: build the session executable and the command line
-        run: cargo build -p crabitty-session -p crabitty --bins
+        timeout-minutes: 40
+        run: cargo build -p crabitty-session -p crabitty --bins 2>&1 | tee test-logs/00-build.log
       # Every later step runs even when an earlier one failed (`!cancelled()`),
       # so one run reports every failure; the job still fails if any step did.
       # The programs this run built, to try by hand on a Mac: the launcher,
@@ -88,7 +104,7 @@ jobs:
       - name: build the test programs of the pty crate
         if: ${{ !cancelled() }}
         timeout-minutes: 20
-        run: cargo test --no-run -p crabitty-pty
+        run: cargo test --no-run -p crabitty-pty 2>&1 | tee test-logs/00-build-pty.log
       - name: collect the built programs
         if: ${{ !cancelled() }}
         run: |
@@ -98,7 +114,7 @@ jobs:
           done
           find target/debug/deps -maxdepth 1 -type f -perm +111 \
             \( -name 'crabitty_pty-*' -o -name 'unix-*' -o -name 'unix_gate-*' \
-            -o -name 'unix_handover-*' -o -name 'unix_leaks-*' -o -name 'peer-*' \
+            -o -name 'unix_handover-*' -o -name 'unix_echo-*' -o -name 'peer-*' \
             -o -name 'shell_resize-*' \) ! -name '*.d' -exec cp {} out/tests/ \;
           ls -l out out/tests
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
@@ -108,37 +124,95 @@ jobs:
           path: out
           retention-days: 3
           if-no-files-found: warn
-      # Each crate in a step of its own, with its own time limit: a test that
-      # hangs ends its step and the next crate still runs.
+      # ---- New this time, cheapest first; each prints what it saw
+      # (--nocapture keeps the lines of passing tests too).
+      # A terminal handed from an exiting process to another, the kqueue
+      # watch on a process that is not our child, descriptor passing, the
+      # lock proof; the flags the master side reports and the unread count.
+      - name: hand-over and terminal flags of the pty crate (observations in the log)
+        if: ${{ !cancelled() }}
+        timeout-minutes: 15
+        run: >-
+          cargo test --no-fail-fast -p crabitty-pty
+          --test unix_handover --test peer --test unix_echo -- --nocapture
+          2>&1 | tee test-logs/01-pty-handover.log
+      # The echo of keys typed ahead of a prompt: the pane's cases with
+      # real programs (they print the ledger's counters, "echo: ..."), the
+      # model's own tests, and a password typed ahead through a daemon pane.
+      - name: echo of typed keys kept out of recordings (observations in the log)
+        if: ${{ !cancelled() }}
+        timeout-minutes: 25
+        run: |
+          rc=0
+          cargo test --no-fail-fast -p crabitty-core --lib -- pane::echo_tests:: echo:: --nocapture 2>&1 | tee test-logs/02-echo-core.log || rc=$?
+          cargo test --no-fail-fast -p crabitty-sessiond --test typed_echo -- --nocapture 2>&1 | tee test-logs/03-echo-daemon.log || rc=$?
+          exit $rc
+      # Live upgrade with real daemons, one test at a time; the last runs
+      # the daemon as a launchd job of its own and upgrades it there.
+      - name: live upgrade, also under launchd (observations in the log)
+        if: ${{ !cancelled() }}
+        timeout-minutes: 30
+        run: >-
+          cargo test --no-fail-fast -p crabitty-sessiond --lib -- upgrade::
+          --nocapture --test-threads=1
+          2>&1 | tee test-logs/04-upgrade.log
+      # Start at login: the plans as data, and the agent file written into
+      # a private home and handed to launchd.
+      - name: start at login (observations in the log)
+        if: ${{ !cancelled() }}
+        timeout-minutes: 15
+        run: |
+          rc=0
+          cargo test --no-fail-fast -p crabitty-session-transport --lib -- at_login:: --nocapture 2>&1 | tee test-logs/05-at-login.log || rc=$?
+          cargo test --no-fail-fast -p crabitty-session --test launchd_agent -- at_login --nocapture 2>&1 | tee test-logs/06-at-login-agent.log || rc=$?
+          exit $rc
+      # A window's panes handed to a real daemon in place (the window
+      # library, no window on screen).
+      - name: a window becomes a session (observations in the log)
+        if: ${{ !cancelled() }}
+        timeout-minutes: 40
+        run: cargo test --no-fail-fast -p crabitty-gui --test handover -- --nocapture 2>&1 | tee test-logs/07-window-handover.log
+      # ---- The crates, each in a step of its own with its own time limit:
+      # a test that hangs ends its step and the next crate still runs. The
+      # tests run above are left out here.
       - name: tests of the pty crate
         if: ${{ !cancelled() }}
         timeout-minutes: 20
-        run: cargo test --no-fail-fast -p crabitty-pty
+        run: |
+          rc=0
+          cargo test --no-fail-fast -p crabitty-pty --lib --test unix --test unix_gate --test shell_resize --test spawn_stress 2>&1 | tee test-logs/10-pty.log || rc=$?
+          cargo test --no-fail-fast -p crabitty-pty --doc 2>&1 | tee -a test-logs/10-pty.log || rc=$?
+          exit $rc
       # The configuration watcher (kqueue on macOS): the service reloads
       # its settings through it.
       - name: tests of the configuration watcher
         if: ${{ !cancelled() }}
         timeout-minutes: 15
-        run: cargo test --no-fail-fast -p crabitty-config --test watch --test theme_watch
+        run: cargo test --no-fail-fast -p crabitty-config --test watch --test theme_watch 2>&1 | tee test-logs/11-config-watch.log
       - name: tests of the ipc crate
         if: ${{ !cancelled() }}
         timeout-minutes: 20
-        run: cargo test --no-fail-fast -p crabitty-ipc
+        run: cargo test --no-fail-fast -p crabitty-ipc 2>&1 | tee test-logs/12-ipc.log
       - name: tests of the session transport crate
         if: ${{ !cancelled() }}
         timeout-minutes: 20
-        run: cargo test --no-fail-fast -p crabitty-session-transport
+        run: >-
+          cargo test --no-fail-fast -p crabitty-session-transport -- --skip at_login:: 2>&1 | tee test-logs/13-session-transport.log
       - name: tests of the service crate
         if: ${{ !cancelled() }}
         timeout-minutes: 30
-        run: cargo test --no-fail-fast -p crabitty-sessiond
+        run: >-
+          cargo test --no-fail-fast -p crabitty-sessiond --
+          --skip upgrade:: --skip a_password_typed_ahead_stays_out_of_recordings_and_stored_output
+          2>&1 | tee test-logs/14-sessiond.log
       # The pane reader (its wait on the terminal and its wake-up) is tested
       # in the core library; only those tests, since the rest of that crate
-      # belongs to the window app, which is not built for macOS yet.
+      # belongs to the window app.
       - name: pane tests of the core library
         if: ${{ !cancelled() }}
         timeout-minutes: 20
-        run: "cargo test --no-fail-fast -p crabitty-core --lib -- pane::"
+        run: >-
+          cargo test --no-fail-fast -p crabitty-core --lib -- pane:: --skip pane::echo_tests:: 2>&1 | tee test-logs/15-core-pane.log
       # The login keychain of the runner's own account: the variable lets the
       # test that stores, reads and removes an entry of its own run here. It
       # is never set on a person's Mac, so `cargo test` there leaves their
@@ -148,36 +222,42 @@ jobs:
         timeout-minutes: 20
         env:
           CRABITTY_TEST_KEYCHAIN: "1"
-        run: cargo test --no-fail-fast -p crabitty-keychain -p crabitty-plugin-tool
+        run: cargo test --no-fail-fast -p crabitty-keychain -p crabitty-plugin-tool 2>&1 | tee test-logs/16-keychain.log
       - name: unit tests of the session executable
         if: ${{ !cancelled() }}
         timeout-minutes: 20
-        run: cargo test --no-fail-fast -p crabitty-session --bins
+        run: cargo test --no-fail-fast -p crabitty-session --bins 2>&1 | tee test-logs/17-session-unit.log
       - name: unit tests of the command line
         if: ${{ !cancelled() }}
         timeout-minutes: 20
-        run: cargo test --no-fail-fast -p crabitty --lib --bins
+        run: cargo test --no-fail-fast -p crabitty --lib --bins 2>&1 | tee test-logs/18-cli-unit.log
       # The protocol's kinds and feature bits as this build offers them.
       - name: tests of the session protocol
         if: ${{ !cancelled() }}
         timeout-minutes: 15
-        run: cargo test --no-fail-fast -p crabitty-session-proto
+        run: cargo test --no-fail-fast -p crabitty-session-proto 2>&1 | tee test-logs/19-proto.log
       # Shell integration with the system's bash 3.2 and the other shells
       # the runner has, and the look at who runs a pane's command.
       - name: shell integration and the elevation look of the core library
         if: ${{ !cancelled() }}
         timeout-minutes: 20
         run: |
-          cargo test --no-fail-fast -p crabitty-core --test integration_shells
-          cargo test --no-fail-fast -p crabitty-core --lib -- elevation::
-      # Sharing with other accounts: the account lookup through `id`, and
-      # the guest client against a shared socket in a private folder.
+          rc=0
+          cargo test --no-fail-fast -p crabitty-core --test integration_shells 2>&1 | tee test-logs/20-shells.log || rc=$?
+          cargo test --no-fail-fast -p crabitty-core --lib -- elevation:: 2>&1 | tee -a test-logs/20-shells.log || rc=$?
+          exit $rc
+      # Sharing with other accounts: the account lookup through `id`, the
+      # guest client against a shared socket in a private folder, and
+      # root's search for other accounts' daemons as pure functions (the
+      # real accounts are the job `two-accounts` below).
       - name: tests of sharing with other accounts
         if: ${{ !cancelled() }}
         timeout-minutes: 15
         run: |
-          cargo test --no-fail-fast -p crabitty-config --test sharing
-          cargo test --no-fail-fast -p crabitty-session-client --lib -- guest::
+          rc=0
+          cargo test --no-fail-fast -p crabitty-config --test sharing 2>&1 | tee test-logs/21-sharing.log || rc=$?
+          cargo test --no-fail-fast -p crabitty-session-client --lib -- guest:: root:: 2>&1 | tee -a test-logs/21-sharing.log || rc=$?
+          exit $rc
       # The secret helper the service keeps its tokens through, beside the
       # session executable for the token test below; and every package of
       # the lock file, which the launcher guard's offline `cargo tree` reads.
@@ -185,18 +265,22 @@ jobs:
         if: ${{ !cancelled() }}
         timeout-minutes: 20
         run: |
-          cargo build -p crabitty-plugin-tool --bins
+          cargo build -p crabitty-plugin-tool --bins 2>&1 | tee test-logs/00-build-plugin-tool.log
           cargo fetch --locked
       # The commands against a private service: each test isolates HOME,
       # every XDG folder and the service socket. The token test may use the
       # runner's login keychain (it removes what it made); one test starts
-      # the service through launchd as a job of its own and unloads it.
+      # the service through launchd as a job of its own and unloads it. The
+      # start-at-login test of the agent ran above.
       - name: end-to-end command tests
         if: ${{ !cancelled() }}
         timeout-minutes: 40
         env:
           CRABITTY_TEST_KEYCHAIN: "1"
-        run: cargo test --no-fail-fast -p crabitty-session -p crabitty --test '*'
+        run: >-
+          cargo test --no-fail-fast -p crabitty-session -p crabitty --test '*' --
+          --skip at_login_writes_the_agent_into_a_private_home_and_launchd_takes_it
+          2>&1 | tee test-logs/22-end-to-end.log
       # Service plugins: the launcher's box (the system sandbox, a watcher
       # that ends a plugin whose service ended), the supervisor, and the
       # four bundled service plugins. The tests start the workspace's own
@@ -210,20 +294,22 @@ jobs:
           -p crabitty-plugin-rpc --features crabitty-plugin-rpc/test-service
           -p crabitty-plugin-audit-log -p crabitty-plugin-ssh-manager
           -p crabitty-plugin-notify-email -p crabitty-plugin-agents
+          2>&1 | tee test-logs/00-build-plugins.log
       - name: tests of the plugin channel and its descriptor passing
         if: ${{ !cancelled() }}
         timeout-minutes: 20
-        run: cargo test --no-fail-fast -p crabitty-plugin-rpc --all-features
+        run: cargo test --no-fail-fast -p crabitty-plugin-rpc --all-features 2>&1 | tee test-logs/23-plugin-rpc.log
       - name: tests of the plugin box, the supervisor and the file broker
         if: ${{ !cancelled() }}
         timeout-minutes: 20
         run: >-
           cargo test --no-fail-fast -p crabitty-plugin-host
           --lib --test service_e2e --test service_broker
+          2>&1 | tee test-logs/24-plugin-host.log
       - name: a service plugin driven through the real plugin host
         if: ${{ !cancelled() }}
         timeout-minutes: 20
-        run: cargo test --no-fail-fast -p crabitty-plugin-testkit --test service
+        run: cargo test --no-fail-fast -p crabitty-plugin-testkit --test service 2>&1 | tee test-logs/25-plugin-testkit.log
       - name: tests of the bundled service plugins
         if: ${{ !cancelled() }}
         timeout-minutes: 30
@@ -231,3 +317,117 @@ jobs:
           cargo test --no-fail-fast
           -p crabitty-plugin-audit-log -p crabitty-plugin-ssh-manager
           -p crabitty-plugin-notify-email -p crabitty-plugin-agents
+          2>&1 | tee test-logs/26-bundled-plugins.log
+      # Every `test result` line of the logs above added up, the failed
+      # tests by name, the test programs that never told their result, and
+      # the packages that did not compile; also on the run's summary page.
+      - name: summary of every test step
+        if: ${{ always() }}
+        timeout-minutes: 5
+        run: |
+          logs=test-logs
+          esc=$(printf '\033')
+          report=$(mktemp)
+          tp=0; tf=0; ti=0
+          failed=""; unfinished=""; slow=""; broken=""
+          {
+            echo "| step | passed | failed | ignored | OBSERVED lines | skip lines |"
+            echo "|---|---:|---:|---:|---:|---:|"
+          } >"$report"
+          for log in "$logs"/*.log; do
+            [ -f "$log" ] || continue
+            step=$(basename "$log" .log)
+            clean=$(sed "s/${esc}\[[0-9;]*[A-Za-z]//g" "$log" | tr -d '\r')
+            read -r p f g <<<"$(printf '%s\n' "$clean" | awk '
+              /test result:/ {
+                for (i = 1; i < NF; i++) {
+                  if ($(i + 1) ~ /^passed;?$/) p += $i
+                  if ($(i + 1) ~ /^failed;?$/) f += $i
+                  if ($(i + 1) ~ /^ignored;?$/) g += $i
+                }
+              }
+              END { printf "%d %d %d\n", p, f, g }')"
+            tp=$((tp + p)); tf=$((tf + f)); ti=$((ti + g))
+            seen=$(printf '%s\n' "$clean" | grep -c 'OBSERVED' || true)
+            skips=$(printf '%s\n' "$clean" | grep -cE 'SKIPPED|^skipping:|^skipped:' || true)
+            echo "| $step | $p | $f | $g | $seen | $skips |" >>"$report"
+            # The names under the last `failures:` list before each
+            # `test result: FAILED`, with the test target they belong to.
+            names=$(printf '%s\n' "$clean" | awk -v step="$step" '
+              /^ *Running / { target = ($2 == "unittests") ? $3 : $2 }
+              /^ *Doc-tests / { target = "doc " $2 }
+              /^failures:$/ { n = 0; next }
+              /^    [^ ]+$/ { buf[n++] = $1; next }
+              /^test result: FAILED/ { for (i = 0; i < n; i++) print step ": " target ": " buf[i]; n = 0; next }
+              /^test result:/ { n = 0 }')
+            [ -n "$names" ] && failed="$failed$names"$'\n'
+            # A test target that started and never told its result: the
+            # step's time limit ended it, or it crashed.
+            last=$(printf '%s\n' "$clean" | awk '
+              /^ *(Running|Doc-tests) / { pending = $0 }
+              /^test result:/ { pending = "" }
+              END { if (pending != "") print pending }')
+            [ -n "$last" ] && unfinished="$unfinished$step: $(echo "$last" | sed 's/^ *//')"$'\n'
+            long=$(printf '%s\n' "$clean" | grep -E 'has been running for over [0-9]+ seconds' | sed "s/^/$step: /" || true)
+            [ -n "$long" ] && slow="$slow$long"$'\n'
+            nc=$(printf '%s\n' "$clean" | grep -oE 'could not compile `[^`]+`' | sort -u | sed "s/^/$step: /" || true)
+            [ -n "$nc" ] && broken="$broken$nc"$'\n'
+          done
+          {
+            echo
+            echo "Total: $tp passed, $tf failed, $ti ignored (every \`test result\` line of the logs above)."
+            echo
+            echo "Failed tests:"
+            if [ -n "$failed" ]; then printf '%s' "$failed" | sed 's/^/- /'; else echo "- none"; fi
+            echo
+            echo "Test programs that started and never told their result (time limit or crash):"
+            if [ -n "$unfinished" ]; then printf '%s' "$unfinished" | sed 's/^/- /'; else echo "- none"; fi
+            echo
+            echo "Tests that ran for over a minute:"
+            if [ -n "$slow" ]; then printf '%s' "$slow" | sed 's/^/- /'; else echo "- none"; fi
+            echo
+            echo "Packages that did not compile:"
+            if [ -n "$broken" ]; then printf '%s' "$broken" | sed 's/^/- /'; else echo "- none"; fi
+          } >>"$report"
+          cat "$report"
+          if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then cat "$report" >>"$GITHUB_STEP_SUMMARY"; fi
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: ${{ always() }}
+        with:
+          name: macos-test-logs
+          path: test-logs
+          retention-days: 7
+          if-no-files-found: warn
+  # Sharing between real accounts and root's reach: three ordinary
+  # accounts made on the runner with dscl, the built programs in a folder
+  # owned by root, the test binary of crates/sessiond/tests/two_accounts.rs
+  # run as root through sudo (the daemon as one account, each client as
+  # another, root's ls --users, send --of and capture --of, root's own
+  # daemon). The accounts are removed in a step that always runs.
+  two-accounts:
+    runs-on: macos-15
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: pinned toolchain
+        run: |
+          rustup toolchain install
+          rustc -vV
+      - name: build the programs and the two-account test
+        timeout-minutes: 50
+        run: |
+          cargo build -p crabitty-session -p crabitty --bins
+          cargo test -p crabitty-sessiond --test two_accounts --no-run
+      - name: sharing and root between real accounts (observations in the log)
+        if: ${{ !cancelled() }}
+        timeout-minutes: 30
+        run: scripts/two-accounts-macos.sh run target/debug
+      - name: remove the accounts and what they left
+        if: ${{ always() }}
+        timeout-minutes: 5
+        run: scripts/two-accounts-macos.sh remove
