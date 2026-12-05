@@ -440,6 +440,58 @@ mod win {
         (!n.is_empty()).then(|| (from_wide(&dom), n))
     }
 
+    /// Whether the system says the SID `sid` is a user's account:
+    /// `Some(true)` for a user (`SidTypeUser`), `Some(false)` for any other
+    /// kind it names (a group, an alias, a well-known group, a domain, a
+    /// computer, a deleted account, a label); `None` when it cannot say:
+    /// it does not know the SID now (for example an account of a domain
+    /// that cannot be reached), the lookup failed, the kind is unknown or
+    /// invalid, or `sid` is not a SID's text form.
+    #[must_use]
+    pub fn sid_is_user(sid: &str) -> Option<bool> {
+        use windows_sys::Win32::Security::{SidTypeInvalid, SidTypeUnknown};
+        if !super::sid_text_ok(sid) {
+            return None;
+        }
+        let w = wide(OsStr::new(sid));
+        let mut psid: PSID = std::ptr::null_mut();
+        // SAFETY: NUL-terminated text; on success `psid` is a LocalAlloc
+        // block freed below.
+        if unsafe { ConvertStringSidToSidW(w.as_ptr(), &mut psid) } == 0 {
+            return None;
+        }
+        let mut name = vec![0u16; 257];
+        let mut dom = vec![0u16; 257];
+        let mut name_len = 257u32;
+        let mut dom_len = 257u32;
+        let mut kind: SID_NAME_USE = 0;
+        // SAFETY: `psid` is a valid SID; both buffers are writable for the
+        // lengths passed (in characters) and outlive the call.
+        let ok = unsafe {
+            LookupAccountSidW(
+                std::ptr::null(),
+                psid,
+                name.as_mut_ptr(),
+                &mut name_len,
+                dom.as_mut_ptr(),
+                &mut dom_len,
+                &mut kind,
+            )
+        };
+        // SAFETY: allocated by ConvertStringSidToSidW, freed once.
+        unsafe { LocalFree(psid as HLOCAL) };
+        if ok == 0 {
+            return None;
+        }
+        if kind == SidTypeUser {
+            Some(true)
+        } else if kind == SidTypeUnknown || kind == SidTypeInvalid {
+            None
+        } else {
+            Some(false)
+        }
+    }
+
     /// The names of the pipes of this machine (`\\.\pipe\*`), at most
     /// `max` (and never more than [`PIPES_MAX`]). Every account can list
     /// them and every account chooses its own: the names are hostile text,

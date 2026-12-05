@@ -1644,7 +1644,7 @@ pub fn endpoint_holder(e: &Endpoint) -> Option<u32> {
         let s = std::os::unix::net::UnixStream::connect(&e.path).ok()?;
         crabitty_pty::handover::peer_cred(&s)
             .ok()
-            .map(|p| p.pid)
+            .and_then(|p| p.pid)
             .filter(|&p| p > 0)
     }
 }

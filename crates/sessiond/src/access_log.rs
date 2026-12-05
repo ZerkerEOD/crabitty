@@ -42,7 +42,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::msg::{AccessAction, AccessRecord};
 use crate::persist::{
-    DAY_MS, PersistError, ensure_private_dir, io_err, open_private_append, read_private,
+    DAY_MS, PersistError, SESSIOND_DIR, ensure_private_dir, io_err, open_private_append,
+    read_private,
 };
 
 /// The current file's name.
@@ -1189,6 +1190,42 @@ pub fn verify_log_with_store(dir: &Path, store: &dyn KeyStore) -> LogVerdict {
     v
 }
 
+/// `sessiond --verify-log` with no daemon running, from the client: the
+/// log under `state_dir` (the daemon's state directory, `AppDirs::state`)
+/// checked as [`verify_log_with_store`] does, with the identity read
+/// (never created) from the store the daemon opens there. Reads only:
+/// nothing is started, created or written. The message says that the log
+/// was read without the daemon.
+#[must_use]
+pub fn verify_log_offline(state_dir: &Path) -> LogVerdict {
+    // The store `actor::open_key_store` opens, without its lines on
+    // standard error: the secret helper beside this executable, none as
+    // root.
+    let tool = std::env::current_exe()
+        .ok()
+        .and_then(|e| Some(e.parent()?.join(crabitty_brand::PLUGIN_TOOL_BINARY_NAME)))
+        .filter(|p| p.is_file() && !crate::root::is_root());
+    let store = crabitty_crypto::KeychainStore::new(crabitty_keychain::headless_chain(
+        state_dir,
+        tool.as_deref(),
+    ));
+    verify_offline_with_store(state_dir, &store)
+}
+
+/// [`verify_log_offline`] with `store` in place of the daemon's.
+#[must_use]
+pub fn verify_offline_with_store(state_dir: &Path, store: &dyn KeyStore) -> LogVerdict {
+    let mut v = verify_log_with_store(&state_dir.join(SESSIOND_DIR), store);
+    let note = "read from the log's files, because the session daemon is not running";
+    let found = v.message.trim();
+    v.message = if found.is_empty() {
+        note.to_owned()
+    } else {
+        sanitize(&format!("{found}; {note}"), MESSAGE_MAX)
+    };
+    v
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1239,6 +1276,89 @@ mod tests {
 
     fn store() -> Arc<dyn KeyStore> {
         Arc::new(MemoryKeyStore::default())
+    }
+
+    /// Every file of `dir` with its bytes, sorted by name (none when the
+    /// folder does not exist).
+    fn contents(dir: &Path) -> Vec<(String, Vec<u8>)> {
+        let mut v: Vec<(String, Vec<u8>)> = std::fs::read_dir(dir)
+            .map(|r| {
+                r.filter_map(Result::ok)
+                    .map(|e| {
+                        let b = std::fs::read(e.path()).unwrap_or_default();
+                        (e.file_name().to_string_lossy().into_owned(), b)
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        v.sort();
+        v
+    }
+
+    /// Broken, `sessiond --verify-log` with no daemon running would create
+    /// the state folder, write to the log or make a daemon identity, or
+    /// would give another verdict than the daemon gives for the same files,
+    /// or would not say that the daemon was not asked.
+    #[test]
+    fn the_log_is_verified_without_a_daemon_and_nothing_is_written() {
+        let d = TempDir::new();
+        let ks = store();
+        // No state folder at all: an empty, sound log, and still no folder.
+        let absent = d.0.join("never");
+        let v = verify_offline_with_store(&absent, &*ks);
+        assert!(v.ok, "{}", v.message);
+        assert_eq!(v.records, 0);
+        assert!(
+            v.message.contains("the session daemon is not running"),
+            "{}",
+            v.message
+        );
+        assert!(
+            std::fs::symlink_metadata(&absent).is_err(),
+            "nothing was created"
+        );
+        assert!(
+            ks.get(identity_service(), IDENTITY_NAME).unwrap().is_none(),
+            "no identity was made"
+        );
+
+        // A log the daemon wrote, with a signed checkpoint.
+        let dir = d.0.join(SESSIOND_DIR);
+        let mut log = AccessLog::open(&dir, Some(Arc::clone(&ks)), T0).unwrap();
+        for i in 0..CHECKPOINT_EVERY {
+            log.append(&rec(i, AccessAction::Attach), T0 + i).unwrap();
+        }
+        drop(log);
+        let before = contents(&dir);
+        let daemon = verify_log_with_store(&dir, &*ks);
+        let v = verify_offline_with_store(&d.0, &*ks);
+        assert!(v.ok, "{}", v.message);
+        assert_eq!(
+            (v.records, v.checkpoints, v.signed_checkpoints, v.first_bad),
+            (
+                daemon.records,
+                daemon.checkpoints,
+                daemon.signed_checkpoints,
+                daemon.first_bad
+            )
+        );
+        assert_eq!(v.signed_checkpoints, 1);
+        assert!(
+            v.message.contains("the session daemon is not running"),
+            "{}",
+            v.message
+        );
+        assert_eq!(contents(&dir), before, "the log was not written to");
+
+        // A broken log is reported broken, at the same record.
+        let mut l = lines(&dir);
+        l[3] = l[3].replace("\"uid\":1000", "\"uid\":1001");
+        rewrite(&dir, &l);
+        let daemon = verify_log_with_store(&dir, &*ks);
+        let v = verify_offline_with_store(&d.0, &*ks);
+        assert!(!v.ok);
+        assert_eq!(v.first_bad, daemon.first_bad);
+        assert!(v.first_bad.is_some());
     }
 
     fn lines(dir: &Path) -> Vec<String> {

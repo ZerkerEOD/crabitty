@@ -841,7 +841,12 @@ fn control(c: &ControlMsg, l: &Limits) -> Result<(), ProtoError> {
             }
             Ok(())
         }
-        C::SharingStatus2 { socket, accounts } => {
+        // The digest has its length by its type; only the receiver
+        // compares it.
+        C::SharingStatus2 { socket, accounts }
+        | C::SharingStatus3 {
+            socket, accounts, ..
+        } => {
             share_socket(socket)?;
             n("shared accounts", accounts.len(), SHARE_ACCOUNTS_MAX)?;
             for a in accounts {

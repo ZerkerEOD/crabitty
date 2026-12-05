@@ -49,17 +49,19 @@
 //! settings and the output position from which the echo can appear, and
 //! the reader counts the bytes it reads; the parser then leaves the echo
 //! out of what those taps get. Windows marks nothing (`MARKS_ECHO` says
-//! why).
+//! why). On macOS the writer then also waits, before each piece of a
+//! paste, until the echo of the piece before it was read (`PACES_ECHO`),
+//! never longer than `PACE_WAIT`, and without the lock the parser needs.
 
 use std::collections::VecDeque;
 use std::io;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, SyncSender};
 use std::sync::{Arc, Condvar, Mutex, PoisonError, Weak};
 use std::time::{Duration, Instant};
 
 use crabitty_pty::handover::{Gate, Gated, PtyHandover};
-use crabitty_pty::{ExitStatus, PtyControl, PtyError, PtyReader, PtyWriter, WinSize};
+use crabitty_pty::{EchoModes, ExitStatus, PtyControl, PtyError, PtyReader, PtyWriter, WinSize};
 use crabitty_vt_core::Terminal;
 use crabitty_vt_core::config::EngineRole;
 
@@ -126,6 +128,13 @@ pub struct Live {
     /// The program's exit and when the waiter learned of it.
     exit: Mutex<Option<(ExitStatus, Instant)>>,
     size: Mutex<WinSize>,
+    /// The writer waits for the echo of each piece of a paste
+    /// ([`PACES_ECHO`]).
+    paces_echo: bool,
+    /// Pieces whose echo the writer waited for and saw read, and waits
+    /// that ran out ([`Live::wait_echo`]).
+    paced: AtomicU64,
+    pace_ran_out: AtomicU64,
     /// Tests: the pane's four threads.
     #[cfg(test)]
     threads: Mutex<Vec<std::thread::JoinHandle<()>>>,
@@ -399,6 +408,44 @@ impl Live {
     fn wake_writer(&self) {
         drop(lock(&self.input));
         self.input_cv.notify_all();
+        self.wake_pacing();
+    }
+
+    /// Wakes a writer that waits for echo ([`Live::wait_echo`]): the write
+    /// gate closed.
+    fn wake_pacing(&self) {
+        drop(lock(&self.shared.echo));
+        self.shared.echo_cv.notify_all();
+    }
+
+    /// Waits until the echo of the expectation numbered `seq` was read
+    /// and judged (`crate::echo::EchoLedger::echoed`), the write gate
+    /// closed, or `until` came. The echo lock is held only to look: the
+    /// parser takes it for every chunk, and it notifies after each chunk
+    /// while this waits.
+    fn wait_echo(&self, seq: u64, until: Instant) -> Paced {
+        let mut echo = lock(&self.shared.echo);
+        self.shared.echo_waiting.store(true, Ordering::SeqCst);
+        let outcome = loop {
+            if echo.ledger.echoed(seq) {
+                break Paced::Echoed;
+            }
+            if self.write_gate.is_paused() {
+                break Paced::Stopped;
+            }
+            let left = until.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                break Paced::RanOut;
+            }
+            echo = self
+                .shared
+                .echo_cv
+                .wait_timeout(echo, left)
+                .map(|r| r.0)
+                .unwrap_or_else(|e| e.into_inner().0);
+        };
+        self.shared.echo_waiting.store(false, Ordering::SeqCst);
+        outcome
     }
 
     /// Opens the gates again: the pane reads and writes as before, input
@@ -451,6 +498,7 @@ impl Live {
         self.write_gate.pause();
         lock(&self.input).done = true;
         self.input_cv.notify_all();
+        self.wake_pacing();
         self.wake_reader();
         self.quiet_cv.notify_all();
     }
@@ -485,6 +533,7 @@ impl Live {
         }
         lock(&self.input).done = true;
         self.input_cv.notify_all();
+        self.wake_pacing();
         self.wake_reader();
     }
 
@@ -776,6 +825,9 @@ pub fn start(
         ended: Mutex::new(false),
         exit: Mutex::new(None),
         size: Mutex::new(size),
+        paces_echo: paces_echo(),
+        paced: AtomicU64::new(0),
+        pace_ran_out: AtomicU64::new(0),
         #[cfg(test)]
         threads: Mutex::new(Vec::new()),
         #[cfg(all(test, target_os = "linux"))]
@@ -977,24 +1029,169 @@ const MARKS_ECHO: bool = cfg!(unix);
 /// (Linux writes echo in pieces of at most 256 bytes).
 const ECHO_PIECE: usize = 256;
 
-/// The writer's side of marking echo ([`MARKS_ECHO`]).
+/// Whether the writer, while it marks echo, waits for the echo of each
+/// piece of a paste to be read before it writes the next piece. macOS
+/// loses echo when output is not read as fast as it comes (a run showed
+/// runs of a 10 KiB paste's echo missing from the stream, so from the
+/// screen too): with the echo of one piece read before the next is
+/// written, at most one piece of echo waits to be read. The terminal
+/// echoes a piece as it takes it, and a program takes a paste no faster
+/// than it reads it, so the wait is the reader's own delay. Linux writes
+/// on at once: a run showed the echo of a 10 KiB paste whole twenty times
+/// in a row. Windows marks nothing.
+const PACES_ECHO: bool = cfg!(target_os = "macos");
+
+/// The longest the writer waits for the echo of one piece
+/// ([`PACES_ECHO`]). The first wait that runs out ends the waiting for
+/// the rest of the input that waits to be written: a program whose echo
+/// does not come as the ledger expects it (one that reads in raw mode
+/// with the echo flag on, for one) must not turn a large paste into
+/// minutes.
+const PACE_WAIT: Duration = Duration::from_millis(200);
+
+/// Whether a pane started now paces its writer: [`PACES_ECHO`], and in
+/// tests also where `with_paced_echo` asks for it.
+fn paces_echo() -> bool {
+    #[cfg(all(test, unix))]
+    if PACED_ECHO.with(std::cell::Cell::get) {
+        return true;
+    }
+    PACES_ECHO
+}
+
+#[cfg(all(test, unix))]
+thread_local! {
+    /// Panes started on this thread pace their writer as on macOS.
+    static PACED_ECHO: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Tests: runs `test` with every pane it starts on this thread pacing its
+/// writer ([`PACES_ECHO`]), so that Linux runs that code too.
+#[cfg(all(test, unix))]
+pub(crate) fn with_paced_echo(test: impl FnOnce()) {
+    struct Reset;
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            PACED_ECHO.with(|p| p.set(false));
+        }
+    }
+    PACED_ECHO.with(|p| p.set(true));
+    let _reset = Reset;
+    test();
+}
+
+#[cfg(all(test, unix))]
+impl Pane {
+    /// Tests: how many pieces the writer waited for the echo of and saw it
+    /// read, and how many waits ran out ([`PACES_ECHO`]).
+    pub(crate) fn echo_pacing(&self) -> (u64, u64) {
+        let Some(live) = &self.gated else {
+            return (0, 0);
+        };
+        let waited = live.paced.load(Ordering::Relaxed);
+        (waited, live.pace_ran_out.load(Ordering::Relaxed))
+    }
+}
+
+/// What a wait for the echo of a piece came to ([`Live::wait_echo`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Paced {
+    /// The echo was read.
+    Echoed,
+    /// [`PACE_WAIT`] passed first.
+    RanOut,
+    /// The write gate closed (a quiesce, a hand-over, the end): the next
+    /// write stops there.
+    Stopped,
+}
+
+/// A piece told to the ledger with echo off in the reading before its
+/// write, kept until all of it is written: if a reading after a write of
+/// it has echo on (the program turned echo on in the instant of the
+/// write), the same bytes are told again with both readings, which
+/// replaces the first telling (`crate::echo`).
+struct Again {
+    bytes: Vec<u8>,
+    before: Option<EchoModes>,
+    anchor: u64,
+}
+
+impl Drop for Again {
+    // Typed while echo was off: likely a password.
+    fn drop(&mut self) {
+        zeroize::Zeroize::zeroize(&mut self.bytes);
+    }
+}
+
+/// The writer's side of marking echo ([`MARKS_ECHO`]) and of pacing
+/// ([`PACES_ECHO`]).
 #[derive(Default)]
 struct EchoMarks {
     /// The terminal's echo settings last read (macOS answers nothing until
     /// the program's side of the terminal is open: the last answer
     /// stands).
-    last: Option<crabitty_pty::EchoModes>,
+    last: Option<EchoModes>,
     /// Bytes at the start of the queue's first buffer that were told to
     /// the ledger before a closed gate stopped the write.
     carried: usize,
+    /// The piece being written, told with echo off ([`Again`]).
+    again: Option<Again>,
+    /// The number of the expectation of the piece being written.
+    seq: Option<u64>,
+    /// This pane paces its writer ([`paces_echo`]).
+    paces: bool,
+    /// A wait ran out: no more waits until the input that waits to be
+    /// written has all been written.
+    gave_up: bool,
+    /// The expectation of the last piece written whole, and until when
+    /// the next piece waits for its echo.
+    waiting: Option<(u64, Instant)>,
 }
 
 impl EchoMarks {
-    fn modes(&mut self, writer: &PtyWriter) -> Option<crabitty_pty::EchoModes> {
-        if let Some(m) = writer.echo_modes() {
+    fn modes(&mut self, t: &impl WriteTarget) -> Option<EchoModes> {
+        if let Some(m) = t.echo_modes() {
             self.last = Some(m);
         }
         self.last
+    }
+
+    /// Before a new piece is told: waits, where the writer paces, for the
+    /// echo of the piece written before it to be read.
+    fn pace(&mut self, t: &impl WriteTarget) {
+        let Some((seq, until)) = self.waiting.take() else {
+            return;
+        };
+        if self.gave_up {
+            return;
+        }
+        let outcome = t.wait_echo(seq, until);
+        if outcome == Paced::RanOut {
+            self.gave_up = true;
+        }
+        t.paced(outcome);
+    }
+
+    /// After a write of the piece being written; `whole`: all of it is
+    /// written now.
+    fn wrote(&mut self, t: &impl WriteTarget, whole: bool) {
+        if self.again.is_some() {
+            let after = self.modes(t);
+            if after.is_some_and(|m| m.echo) {
+                if let Some(a) = self.again.take() {
+                    self.seq = t.tell(&a.bytes, a.before, after, a.anchor);
+                }
+            } else if whole {
+                self.again = None;
+            }
+        }
+        if whole
+            && let Some(seq) = self.seq.take()
+            && self.paces
+            && !self.gave_up
+        {
+            self.waiting = Some((seq, t.now() + PACE_WAIT));
+        }
     }
 }
 
@@ -1008,14 +1205,182 @@ fn echo_anchor(live: &Live, writer: &PtyWriter) -> u64 {
     read + u64::from(writer.unread_output().unwrap_or(0))
 }
 
-fn writer_loop(live: &Live, mut writer: PtyWriter) {
+/// What the writer does around its writes: the pane's terminal and ledger
+/// ([`PaneWriter`]), or in tests a script, so that [`write_buffer`] runs
+/// without a terminal.
+trait WriteTarget {
+    /// Whether the writer marks echo now ([`MARKS_ECHO`], a recording or
+    /// a capture on, the switch on).
+    fn marking(&self) -> bool;
+    /// The terminal's echo settings now; `None` where they could not be
+    /// read.
+    fn echo_modes(&self) -> Option<EchoModes>;
+    /// [`echo_anchor`].
+    fn anchor(&self) -> u64;
+    /// Tells the ledger of a write (`crate::echo::EchoLedger::written`):
+    /// the number of the expectation it added, if any.
+    fn tell(
+        &self,
+        bytes: &[u8],
+        before: Option<EchoModes>,
+        after: Option<EchoModes>,
+        anchor: u64,
+    ) -> Option<u64>;
+    /// One gated write.
+    fn write(&mut self, bytes: &[u8]) -> io::Result<Gated>;
+    /// [`Live::wait_echo`].
+    fn wait_echo(&self, seq: u64, until: Instant) -> Paced;
+    /// What a wait came to, for the tests that count them.
+    fn paced(&self, outcome: Paced);
+    /// The time now.
+    fn now(&self) -> Instant;
+}
+
+/// The writer's [`WriteTarget`]: the pane's terminal and its ledger.
+struct PaneWriter<'a> {
+    live: &'a Live,
+    writer: PtyWriter,
+}
+
+impl WriteTarget for PaneWriter<'_> {
+    fn marking(&self) -> bool {
+        MARKS_ECHO && self.live.shared.echo_wanted()
+    }
+
+    fn echo_modes(&self) -> Option<EchoModes> {
+        self.writer.echo_modes()
+    }
+
+    fn anchor(&self) -> u64 {
+        echo_anchor(self.live, &self.writer)
+    }
+
+    fn tell(
+        &self,
+        bytes: &[u8],
+        before: Option<EchoModes>,
+        after: Option<EchoModes>,
+        anchor: u64,
+    ) -> Option<u64> {
+        self.live.shared.echo_written(bytes, before, after, anchor)
+    }
+
+    fn write(&mut self, bytes: &[u8]) -> io::Result<Gated> {
+        let wrote = self.writer.write_gated(bytes, &self.live.write_gate);
+        if let Ok(Gated::Done(n)) = &wrote {
+            self.live.shared.queued.fetch_sub(*n, Ordering::AcqRel);
+        }
+        wrote
+    }
+
+    fn wait_echo(&self, seq: u64, until: Instant) -> Paced {
+        self.live.wait_echo(seq, until)
+    }
+
+    fn paced(&self, outcome: Paced) {
+        let n = match outcome {
+            Paced::Echoed => &self.live.paced,
+            Paced::RanOut => &self.live.pace_ran_out,
+            Paced::Stopped => return,
+        };
+        n.fetch_add(1, Ordering::Relaxed);
+    }
+
+    fn now(&self) -> Instant {
+        Instant::now()
+    }
+}
+
+/// How the writing of one buffer ended ([`write_buffer`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Wrote {
+    /// All of it is written.
+    All,
+    /// The write gate closed after this many bytes.
+    Paused(usize),
+    /// The program stopped reading after this many bytes.
+    Failed(usize),
+}
+
+/// Writes `buf`: whole while echo is not marked; while it is, in pieces of
+/// at most [`ECHO_PIECE`] bytes, each told to the ledger before it is
+/// written, and (where the writer paces) each after the echo of the one
+/// before it was read.
+fn write_buffer(t: &mut impl WriteTarget, marks: &mut EchoMarks, buf: &[u8]) -> Wrote {
+    let mut at = 0;
+    // Bytes of `buf` told to the ledger (a buffer put back at a closed
+    // gate keeps what was told of it).
+    let mut told = std::mem::take(&mut marks.carried).min(buf.len());
+    while at < buf.len() {
+        // Marking (`crate::echo`): the settings and the position are read
+        // before the write and the piece is told to the ledger then,
+        // because its echo can be read and parsed before the write call
+        // returns; the settings are read again after it.
+        let marking = t.marking();
+        if !marking {
+            // Nothing is told while nothing is marked.
+            marks.again = None;
+        }
+        let end = if !marking {
+            buf.len()
+        } else if told > at {
+            // The rest of a piece told before (a short write, or a buffer
+            // put back at a closed gate) is written alone: a telling again
+            // must be of the same bytes as the first, or the ledger takes
+            // it for new bytes and the line it follows holds the first
+            // bytes twice.
+            told
+        } else {
+            (at + ECHO_PIECE).min(buf.len())
+        };
+        if marking && told <= at {
+            marks.pace(&*t);
+            let modes = marks.modes(&*t);
+            let anchor = t.anchor();
+            let piece = &buf[at..end];
+            marks.seq = t.tell(piece, modes, None, anchor);
+            marks.again = if modes.is_some_and(|m| m.echo) {
+                None
+            } else {
+                Some(Again {
+                    bytes: piece.to_vec(),
+                    before: modes,
+                    anchor,
+                })
+            };
+            told = end;
+        }
+        match t.write(&buf[at..end]) {
+            Ok(Gated::Done(n)) => {
+                at += n;
+                if marking {
+                    marks.wrote(&*t, at >= told);
+                }
+            }
+            Ok(Gated::Paused) => {
+                // What of the rest the ledger was told stays told.
+                marks.carried = told.saturating_sub(at);
+                return Wrote::Paused(at);
+            }
+            Err(_) => return Wrote::Failed(at),
+        }
+    }
+    Wrote::All
+}
+
+fn writer_loop(live: &Live, writer: PtyWriter) {
     #[cfg(test)]
     live.note_thread();
     let queued = &live.shared.queued;
-    let mut marks = EchoMarks::default();
+    let mut target = PaneWriter { live, writer };
+    let mut marks = EchoMarks {
+        paces: live.paces_echo,
+        ..EchoMarks::default()
+    };
     loop {
-        let buf = {
+        let (buf, idle) = {
             let mut input = lock(&live.input);
+            let mut idle = false;
             loop {
                 if input.done {
                     // Nothing more is written: drop what waits so the
@@ -1028,8 +1393,11 @@ fn writer_loop(live: &Live, mut writer: PtyWriter) {
                     && let Some(b) = input.queue.pop_front()
                 {
                     input.busy = true;
-                    break b;
+                    break (b, idle);
                 }
+                // All of the input was written: what comes next is new
+                // input, not the rest of a paste.
+                idle |= input.queue.is_empty();
                 // Every change the writer waits for (input, the gate
                 // opening, the stop) notifies under the lock: no poll.
                 input = live
@@ -1038,65 +1406,25 @@ fn writer_loop(live: &Live, mut writer: PtyWriter) {
                     .unwrap_or_else(PoisonError::into_inner);
             }
         };
-        let mut at = 0;
-        let mut failed = false;
-        // Bytes of `buf` told to the ledger (a buffer put back at a closed
-        // gate keeps what was told of it).
-        let mut told = std::mem::take(&mut marks.carried).min(buf.len());
-        while at < buf.len() {
-            // Marking (`crate::echo`): the settings and the position are
-            // read before the write and the piece is told to the ledger
-            // then, because its echo can be read and parsed before the
-            // write call returns; the settings are read again after it.
-            let marking = MARKS_ECHO && live.shared.echo_wanted();
-            let end = if marking {
-                (at + ECHO_PIECE).min(buf.len())
-            } else {
-                buf.len()
-            };
-            let mut before = None;
-            if marking && told < end {
-                let modes = marks.modes(&writer);
-                let anchor = echo_anchor(live, &writer);
-                live.shared
-                    .echo_written(&buf[told.max(at)..end], modes, None, anchor);
-                told = end;
-                before = Some((modes, anchor));
-            }
-            match writer.write_gated(&buf[at..end], &live.write_gate) {
-                Ok(Gated::Done(n)) => {
-                    // A program that turned echo on in the instant of the
-                    // write: the bytes are told again with both readings.
-                    if let Some((modes, anchor)) = before
-                        && !modes.is_some_and(|m| m.echo)
-                    {
-                        let after = marks.modes(&writer);
-                        if after.is_some_and(|m| m.echo) {
-                            live.shared
-                                .echo_written(&buf[at..at + n], modes, after, anchor);
-                        }
-                    }
-                    at += n;
-                    queued.fetch_sub(n, Ordering::AcqRel);
-                }
-                Ok(Gated::Paused) => break,
-                Err(_) => {
-                    failed = true;
-                    break;
-                }
-            }
+        if idle {
+            // New input after all of it was written: a wait that ran out
+            // ended the waiting for the input of then only.
+            marks.gave_up = false;
         }
+        let wrote = write_buffer(&mut target, &mut marks, &buf);
         let mut input = lock(&live.input);
         input.busy = false;
-        if failed {
-            // The program stopped reading for good.
-            queued.fetch_sub(buf.len() - at, Ordering::AcqRel);
-            input.done = true;
-        } else if at < buf.len() {
-            // Stopped at the gate: the rest stays first in line, and what
-            // of it the ledger was told stays told.
-            marks.carried = told.saturating_sub(at);
-            input.queue.push_front(buf[at..].to_vec());
+        match wrote {
+            Wrote::All => {}
+            Wrote::Paused(at) => {
+                // Stopped at the gate: the rest stays first in line.
+                input.queue.push_front(buf[at..].to_vec());
+            }
+            Wrote::Failed(at) => {
+                // The program stopped reading for good.
+                queued.fetch_sub(buf.len() - at, Ordering::AcqRel);
+                input.done = true;
+            }
         }
         drop(input);
         live.input_cv.notify_all();
@@ -1927,5 +2255,276 @@ mod tests {
             #[cfg(target_os = "linux")]
             an_idle_pane_makes_no_wake_ups,
         );
+    }
+}
+
+/// The writer's pieces, tellings and waits against a script instead of a
+/// terminal: pure, every system.
+#[cfg(test)]
+mod writer_tests {
+    use super::*;
+    use std::cell::RefCell;
+
+    /// One telling: its bytes, the echo flag of the reading before and of
+    /// the reading after the write.
+    type Telling = (Vec<u8>, Option<bool>, Option<bool>);
+
+    /// A terminal that takes at most `take` bytes a write, whose echo flag
+    /// reads as `readings` say (in turn; the last one stays), and a ledger
+    /// that numbers every telling and expects echo where a reading had it
+    /// on.
+    struct Script {
+        take: usize,
+        /// The write gate closes once, before the first write after this
+        /// many bytes were written.
+        pause_at: Option<usize>,
+        readings: RefCell<VecDeque<bool>>,
+        tellings: RefCell<Vec<Telling>>,
+        written: Vec<u8>,
+        /// What each wait comes to, in turn; then: the echo was read.
+        waits: RefCell<VecDeque<Paced>>,
+        /// The expectation and the end of each wait.
+        waited: RefCell<Vec<(u64, Instant)>>,
+        outcomes: RefCell<Vec<Paced>>,
+        start: Instant,
+    }
+
+    impl Script {
+        fn new(take: usize, readings: &[bool]) -> Self {
+            Self {
+                take,
+                pause_at: None,
+                readings: RefCell::new(readings.iter().copied().collect()),
+                tellings: RefCell::new(Vec::new()),
+                written: Vec::new(),
+                waits: RefCell::new(VecDeque::new()),
+                waited: RefCell::new(Vec::new()),
+                outcomes: RefCell::new(Vec::new()),
+                start: Instant::now(),
+            }
+        }
+
+        fn told(&self) -> Vec<Telling> {
+            self.tellings.borrow().clone()
+        }
+
+        fn waited_for(&self) -> Vec<u64> {
+            self.waited.borrow().iter().map(|w| w.0).collect()
+        }
+    }
+
+    fn modes(echo: bool) -> EchoModes {
+        EchoModes {
+            echo,
+            ..EchoModes::default()
+        }
+    }
+
+    impl WriteTarget for Script {
+        fn marking(&self) -> bool {
+            true
+        }
+
+        fn echo_modes(&self) -> Option<EchoModes> {
+            let mut r = self.readings.borrow_mut();
+            let echo = if r.len() > 1 {
+                r.pop_front()
+            } else {
+                r.front().copied()
+            };
+            echo.map(modes)
+        }
+
+        fn anchor(&self) -> u64 {
+            7
+        }
+
+        fn tell(
+            &self,
+            bytes: &[u8],
+            before: Option<EchoModes>,
+            after: Option<EchoModes>,
+            anchor: u64,
+        ) -> Option<u64> {
+            assert_eq!(anchor, 7);
+            let mut t = self.tellings.borrow_mut();
+            let seq = t.len() as u64;
+            let (b, a) = (before.map(|m| m.echo), after.map(|m| m.echo));
+            t.push((bytes.to_vec(), b, a));
+            (b == Some(true) || a == Some(true)).then_some(seq)
+        }
+
+        fn write(&mut self, bytes: &[u8]) -> io::Result<Gated> {
+            if self.pause_at.is_some_and(|p| self.written.len() >= p) {
+                self.pause_at = None;
+                return Ok(Gated::Paused);
+            }
+            let n = bytes.len().min(self.take);
+            self.written.extend_from_slice(&bytes[..n]);
+            Ok(Gated::Done(n))
+        }
+
+        fn wait_echo(&self, seq: u64, until: Instant) -> Paced {
+            self.waited.borrow_mut().push((seq, until));
+            self.waits.borrow_mut().pop_front().unwrap_or(Paced::Echoed)
+        }
+
+        fn paced(&self, outcome: Paced) {
+            self.outcomes.borrow_mut().push(outcome);
+        }
+
+        fn now(&self) -> Instant {
+            self.start
+        }
+    }
+
+    const PW: &[u8] = b"hunter2\n";
+
+    /// Broken, this shows the bytes told again after a write that took
+    /// only part of them (echo off in the reading before the write, on in
+    /// the reading after it) differ from the bytes first told: the ledger
+    /// then takes them for new bytes, keeps both tellings, has the first
+    /// bytes in the line it follows twice (an erase or a kill then expects
+    /// the wrong echo), and the rest of the piece is never told with echo
+    /// on.
+    #[test]
+    fn after_a_short_write_the_bytes_told_again_are_the_bytes_first_told() {
+        let mut s = Script::new(3, &[false, true]);
+        let mut marks = EchoMarks::default();
+        assert_eq!(write_buffer(&mut s, &mut marks, PW), Wrote::All);
+        assert_eq!(s.written, PW);
+        assert_eq!(
+            s.told(),
+            vec![
+                (PW.to_vec(), Some(false), None),
+                (PW.to_vec(), Some(false), Some(true)),
+            ]
+        );
+        assert!(marks.again.is_none());
+
+        // Echo on only in the reading after the last part.
+        let mut s = Script::new(3, &[false, false, false, true]);
+        let mut marks = EchoMarks::default();
+        assert_eq!(write_buffer(&mut s, &mut marks, PW), Wrote::All);
+        assert_eq!(
+            s.told(),
+            vec![
+                (PW.to_vec(), Some(false), None),
+                (PW.to_vec(), Some(false), Some(true)),
+            ]
+        );
+
+        // Echo off in every reading: told once, and nothing is kept.
+        let mut s = Script::new(3, &[false]);
+        let mut marks = EchoMarks::default();
+        assert_eq!(write_buffer(&mut s, &mut marks, PW), Wrote::All);
+        assert_eq!(s.told(), vec![(PW.to_vec(), Some(false), None)]);
+        assert!(marks.again.is_none());
+    }
+
+    /// Broken, this shows a piece whose write a closed gate stopped told
+    /// again (when the program turned echo on) as the part left, or the
+    /// part left told as a new piece.
+    #[test]
+    fn a_piece_stopped_at_the_gate_is_told_again_whole() {
+        let mut s = Script::new(3, &[false, false, true]);
+        s.pause_at = Some(3);
+        let mut marks = EchoMarks::default();
+        assert_eq!(write_buffer(&mut s, &mut marks, PW), Wrote::Paused(3));
+        assert_eq!(marks.carried, PW.len() - 3);
+        // The writer puts the rest back first in line and writes it later.
+        assert_eq!(write_buffer(&mut s, &mut marks, &PW[3..]), Wrote::All);
+        assert_eq!(s.written, PW);
+        assert_eq!(
+            s.told(),
+            vec![
+                (PW.to_vec(), Some(false), None),
+                (PW.to_vec(), Some(false), Some(true)),
+            ]
+        );
+    }
+
+    /// 600 bytes: three pieces of 256, 256 and 88.
+    fn paste() -> Vec<u8> {
+        (0..600u32).map(|i| b'a' + (i % 26) as u8).collect()
+    }
+
+    /// Broken, this shows the writer that paces (macOS) writing a piece
+    /// before it waited for the echo of the one before, waiting for the
+    /// wrong piece or for longer than its bound, or waiting where it does
+    /// not pace.
+    #[test]
+    fn a_paced_writer_waits_for_the_echo_of_each_piece_before_the_next() {
+        let buf = paste();
+        let mut s = Script::new(1000, &[true]);
+        let mut marks = EchoMarks {
+            paces: true,
+            ..EchoMarks::default()
+        };
+        assert_eq!(write_buffer(&mut s, &mut marks, &buf), Wrote::All);
+        assert_eq!(s.written, buf);
+        let sizes: Vec<usize> = s.told().iter().map(|t| t.0.len()).collect();
+        assert_eq!(sizes, vec![ECHO_PIECE, ECHO_PIECE, 600 - 2 * ECHO_PIECE]);
+        assert_eq!(s.waited_for(), vec![0, 1]);
+        let ends: Vec<Instant> = s.waited.borrow().iter().map(|w| w.1).collect();
+        assert_eq!(ends, vec![s.start + PACE_WAIT; 2]);
+        assert_eq!(*s.outcomes.borrow(), vec![Paced::Echoed, Paced::Echoed]);
+        // The last piece's echo is waited for only before a piece after it.
+        assert_eq!(marks.waiting, Some((2, s.start + PACE_WAIT)));
+
+        // Where it does not pace, nothing waits.
+        let mut s = Script::new(1000, &[true]);
+        let mut marks = EchoMarks::default();
+        assert_eq!(write_buffer(&mut s, &mut marks, &buf), Wrote::All);
+        assert!(s.waited_for().is_empty());
+        assert_eq!(marks.waiting, None);
+
+        // Nor where no echo is expected (echo off).
+        let mut s = Script::new(1000, &[false]);
+        let mut marks = EchoMarks {
+            paces: true,
+            ..EchoMarks::default()
+        };
+        assert_eq!(write_buffer(&mut s, &mut marks, &buf), Wrote::All);
+        assert!(s.waited_for().is_empty());
+    }
+
+    /// Broken, this shows a paste into a program whose echo never comes
+    /// as expected waiting the whole bound for every piece (a large paste
+    /// would take minutes), or the waiting not back for the next input
+    /// after the input that waited was all written, or a wait cut short
+    /// by a closed gate taken for one that ran out.
+    #[test]
+    fn the_first_wait_that_runs_out_ends_the_waiting_for_the_rest_of_the_paste() {
+        let buf = paste();
+        let mut s = Script::new(1000, &[true]);
+        s.waits.borrow_mut().push_back(Paced::RanOut);
+        let mut marks = EchoMarks {
+            paces: true,
+            ..EchoMarks::default()
+        };
+        assert_eq!(write_buffer(&mut s, &mut marks, &buf), Wrote::All);
+        assert_eq!(s.waited_for(), vec![0]);
+        assert_eq!(*s.outcomes.borrow(), vec![Paced::RanOut]);
+        // More of the same paste (the input queue was not empty): no wait.
+        assert_eq!(write_buffer(&mut s, &mut marks, &buf[..300]), Wrote::All);
+        assert_eq!(s.waited_for(), vec![0]);
+        // New input after the writer had written everything (its loop
+        // turns the waiting on again): the second piece waits for the
+        // first, told sixth.
+        marks.gave_up = false;
+        assert_eq!(write_buffer(&mut s, &mut marks, &buf[..300]), Wrote::All);
+        assert_eq!(s.waited_for(), vec![0, 5]);
+
+        // A wait the closed gate ended does not end the waiting.
+        let mut s = Script::new(1000, &[true]);
+        s.waits.borrow_mut().push_back(Paced::Stopped);
+        let mut marks = EchoMarks {
+            paces: true,
+            ..EchoMarks::default()
+        };
+        assert_eq!(write_buffer(&mut s, &mut marks, &buf), Wrote::All);
+        assert_eq!(s.waited_for(), vec![0, 1]);
+        assert_eq!(*s.outcomes.borrow(), vec![Paced::Stopped, Paced::Echoed]);
     }
 }

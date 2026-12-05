@@ -117,10 +117,19 @@ type Memory = Mutex<VecDeque<(u64, Vec<u64>)>>;
 /// Who is at the other end of a connection.
 #[derive(Clone, Copy, Debug)]
 struct Peer {
-    /// Its process.
-    pid: u32,
+    /// Its process; `None` when the system could not tell it.
+    pid: Option<u32>,
     /// Its user (ours; 0 on Windows, which names accounts otherwise).
     uid: u32,
+}
+
+/// A peer's process for the log: "process 123", or "an unknown process"
+/// when the system could not tell it.
+fn process(pid: Option<u32>) -> String {
+    pid.map_or_else(
+        || "an unknown process".to_owned(),
+        |p| format!("process {p}"),
+    )
 }
 
 /// What ends the connection being served, from another thread.
@@ -207,7 +216,7 @@ impl Server {
                         return;
                     }
                     let peer = Peer {
-                        pid: h.peer_pid().unwrap_or(0),
+                        pid: h.peer_pid(),
                         uid,
                     };
                     match tx.try_send((Channel::new(h), peer)) {
@@ -370,7 +379,7 @@ fn work(
             return;
         }
         if let Err(e) = serve(deps, &memory, &ch, peer) {
-            log(&format!("the window of process {}: {e}", peer.pid));
+            log(&format!("the window of {}: {e}", process(peer.pid)));
             // Tells a peer that is still there; one that is gone or broke
             // the framing is just closed.
             let _ = wire::send(&ch, &Msg::Failed(clip(&e)), &[]);
@@ -580,8 +589,8 @@ fn serve(deps: &Deps, memory: &Memory, ch: &Channel, peer: Peer) -> Result<(), S
         _ => return Err("the daemon is stopping".into()),
     };
     log(&format!(
-        "the window of process {} is session {} now ({count} panes, {} not started)",
-        peer.pid,
+        "the window of {} is session {} now ({count} panes, {} not started)",
+        process(peer.pid),
         sid.0,
         not_started.len()
     ));

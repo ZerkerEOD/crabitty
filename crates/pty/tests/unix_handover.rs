@@ -318,7 +318,7 @@ fn descriptors_pass_and_the_peer_is_known() {
     let cred = handover::peer_cred(&a).unwrap();
     // A socketpair reports its creator on both ends (on macOS also: until
     // the other end is used by another process).
-    assert_eq!(cred.pid, std::process::id());
+    assert_eq!(cred.pid, Some(std::process::id()));
     let f = std::fs::File::open(std::env::current_exe().unwrap()).unwrap();
     handover::send_fds(&a, b"hello", &[f.as_fd()]).unwrap();
     let mut buf = [0u8; 16];

@@ -654,6 +654,13 @@ struct Shared {
     /// the whole stream. Never set on a pane whose writer marks nothing
     /// (Windows, a pane over another source).
     echo_used: AtomicBool,
+    /// Notified after a chunk was judged while the writer waits for the
+    /// echo of a piece it wrote (macOS paces a paste), and when its write
+    /// gate closes.
+    echo_cv: Condvar,
+    /// The writer waits on [`Shared::echo_cv`]: a chunk notifies only
+    /// then.
+    echo_waiting: AtomicBool,
 }
 
 /// [`Shared::echo`].
@@ -687,19 +694,30 @@ impl Shared {
         lock(&self.echo).read
     }
 
-    /// The writer wrote `bytes` ([`crate::echo::EchoLedger::written`]).
+    /// The writer wrote `bytes` ([`crate::echo::EchoLedger::written`]):
+    /// the number of the expectation the ledger added, if any.
     fn echo_written(
         &self,
         bytes: &[u8],
         before: Option<crabitty_pty::EchoModes>,
         after: Option<crabitty_pty::EchoModes>,
         anchor: u64,
-    ) {
+    ) -> Option<u64> {
         let now = std::time::Instant::now();
-        lock(&self.echo)
+        let seq = lock(&self.echo)
             .ledger
             .written(bytes, before, after, anchor, now);
         self.echo_used.store(true, Ordering::Release);
+        seq
+    }
+
+    /// The parser judged a chunk: a writer that waits for echo looks
+    /// again. The ledger changed under the lock and the writer looks under
+    /// it, so a writer that began to wait after the change sees it.
+    fn echo_judged(&self) {
+        if self.echo_waiting.load(Ordering::SeqCst) {
+            self.echo_cv.notify_all();
+        }
     }
 }
 
@@ -930,6 +948,7 @@ impl PaneInput {
         lock(&self.shared.echo)
             .ledger
             .holes(chunk, pos, phase, &e.marks, now, &mut e.holes);
+        self.shared.echo_judged();
         // The ledger promises ordered ranges inside the chunk; the
         // recording and the capture leave out the same bytes either way.
         echo_cut::clean(&mut e.holes, chunk.len());

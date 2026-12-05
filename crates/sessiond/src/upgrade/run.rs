@@ -1542,7 +1542,8 @@ fn check_peer(
         .ok_or("no parent process")?;
     let me = rustix::process::geteuid().as_raw();
     let peer = crabitty_pty::handover::peer_cred(ch.socket()).map_err(|e| e.to_string())?;
-    if peer.uid != me || peer.pid != parent {
+    // A pid the system could not tell is not our parent's: refused.
+    if peer.uid != me || peer.pid != Some(parent) {
         return Err("the hand-over channel is not our parent's".into());
     }
     match lock_holder(&o.endpoint) {

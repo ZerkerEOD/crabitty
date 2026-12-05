@@ -1704,6 +1704,36 @@ fn phase6() -> Vec<ControlMsg> {
                 },
             ],
         },
+        // The same with the digest of the list the daemon applied last
+        // (features SHARING, ACCOUNT_IDS and SHARE_APPLIED).
+        C::SharingStatus3 {
+            socket: ShareSocket::Listening {
+                path: "/tmp/share-1000/s".into(),
+            },
+            accounts: vec![
+                ShareAccountById {
+                    id: ShareAccountId::Uid(0),
+                    connections: 1,
+                    attached: Vec::new(),
+                },
+                ShareAccountById {
+                    id: ShareAccountId::Sid("S-1-5-21-1-2-3-1001".into()),
+                    connections: 2,
+                    attached: vec![ShareAttachment {
+                        session: "build".into(),
+                        role: Role::ReadOnly,
+                        pid: Some(4242),
+                        since_ms: 1_795_000_000_000,
+                    }],
+                },
+                ShareAccountById {
+                    id: ShareAccountId::Uid(1002),
+                    connections: 0,
+                    attached: Vec::new(),
+                },
+            ],
+            applied: Some([7; 32]),
+        },
         // Who is attached (feature ROSTER).
         C::Roster {
             session: SessionId(7),

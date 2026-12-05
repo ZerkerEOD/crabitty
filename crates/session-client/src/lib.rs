@@ -38,7 +38,7 @@ use crabitty_session_proto::msg::{
     Area, AttachParams, ClientKind, ControlMsg, SessionInfo, SessionTarget,
 };
 use crabitty_session_proto::overview::TreeSession;
-use crabitty_session_proto::sharing::ShareSocket;
+use crabitty_session_proto::sharing::{ListApplied, ShareSocket};
 use crabitty_session_proto::{Message, features, text};
 use crabitty_session_transport::{Transport, TransportError};
 
@@ -605,23 +605,37 @@ impl Connection {
     /// socket's state and the other accounts attached through it, each
     /// named by the system's own identifier. A daemon that negotiated
     /// `ACCOUNT_IDS` answers `SharingStatus2`; an older one `SharingStatus`,
-    /// whose accounts are taken by uid. Paths, reasons and session names
-    /// are sanitised; a security identifier is in its text form (the
-    /// codec refused any other).
+    /// whose accounts are taken by uid. A daemon that negotiated
+    /// `SHARE_APPLIED` as well answers `SharingStatus3`, which also says
+    /// which list it applied last; the earlier answers give
+    /// [`ListApplied::Unknown`]. Paths, reasons and session names are
+    /// sanitised; a security identifier is in its text form (the codec
+    /// refused any other).
     pub fn sharing_status(
         &mut self,
     ) -> Result<
         (
             ShareSocket,
             Vec<crabitty_session_proto::sharing::ShareAccountById>,
+            ListApplied,
         ),
         ClientError,
     > {
-        let (socket, mut accounts) = match self.control(ControlMsg::SharingStatusRequest)? {
-            ControlMsg::SharingStatus2 { socket, accounts } => (socket, accounts),
-            ControlMsg::SharingStatus { socket, accounts } => {
-                (socket, accounts.into_iter().map(Into::into).collect())
+        let reply = self.control(ControlMsg::SharingStatusRequest)?;
+        let (socket, mut accounts, applied) = match reply {
+            ControlMsg::SharingStatus3 {
+                socket,
+                accounts,
+                applied,
+            } => (socket, accounts, ListApplied::of(applied)),
+            ControlMsg::SharingStatus2 { socket, accounts } => {
+                (socket, accounts, ListApplied::Unknown)
             }
+            ControlMsg::SharingStatus { socket, accounts } => (
+                socket,
+                accounts.into_iter().map(Into::into).collect(),
+                ListApplied::Unknown,
+            ),
             _ => {
                 return Err(ClientError::Protocol(
                     crabitty_session_proto::ProtoError::Malformed("reply"),
@@ -642,7 +656,7 @@ impl Connection {
                 x.session = text::sanitize(&x.session, text::NAME_MAX);
             }
         }
-        Ok((socket, accounts))
+        Ok((socket, accounts, applied))
     }
 
     /// A request of spec 6.4 that has one reply, and its reply: the
@@ -952,7 +966,7 @@ pub(crate) fn reply_of(c: &ControlMsg) -> Option<fn(&ControlMsg) -> bool> {
         C::VerifyLog => |m| matches!(m, C::LogVerdict(_)),
         C::TmuxPane { .. } => |m| matches!(m, C::TmuxPaneIs { .. }),
         C::WhereAmI => |m| matches!(m, C::Here { .. } | C::Nowhere),
-        C::SharingStatusRequest => |m| matches!(m, C::SharingStatus { .. } | C::SharingStatus2 { .. }),
+        C::SharingStatusRequest => |m| matches!(m, C::SharingStatus { .. } | C::SharingStatus2 { .. } | C::SharingStatus3 { .. }),
         C::TreeRequest { .. } => |m| matches!(m, C::SessionTree { .. }),
         C::PanePeek { .. } => |m| matches!(m, C::PanePeeked { .. }),
         // Programs that drive sessions (feature AUTOMATION). The calls
@@ -1046,6 +1060,7 @@ fn is_reply(m: &ControlMsg) -> bool {
             | C::Nowhere
             | C::SharingStatus { .. }
             | C::SharingStatus2 { .. }
+            | C::SharingStatus3 { .. }
             | C::SessionTree { .. }
             | C::PanePeeked { .. }
             | C::ManageDone { .. }

@@ -33,8 +33,14 @@
 //! (root connected to a second account's socket and got its uid), not
 //! through these functions.
 //!
-//! The pid is shown and logged; no caller decides who may connect by it.
-//! Decisions use the uid alone.
+//! The uid decides; the pid is a fact for people (shown and logged) and
+//! may be absent. macOS cannot read it once the peer has exited (a short
+//! command that wrote its request and closed), so a pid that cannot be
+//! read is `None` there and the lookup still answers with the uid; a
+//! failure of `getpeereid` fails the whole lookup. No caller decides who
+//! may connect by the pid. The one place that compares it, the Linux
+//! live upgrade's check that its hand-over channel was made by its
+//! parent, refuses when it is absent.
 
 #![allow(unsafe_code)]
 
@@ -46,8 +52,9 @@ use std::os::unix::net::UnixStream;
 /// process uses the other end; see the module comment).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PeerCred {
-    /// Process id.
-    pub pid: u32,
+    /// Process id; `None` when the system could not tell it (on macOS:
+    /// the peer has exited). Never a reason to refuse a peer.
+    pub pid: Option<u32>,
     /// Effective uid.
     pub uid: u32,
 }
@@ -55,8 +62,9 @@ pub struct PeerCred {
 /// [`PeerCred`] of `sock`.
 ///
 /// # Errors
-/// The system call failed, the system reported no process id, or this
-/// system has no way to ask ([`io::ErrorKind::Unsupported`]).
+/// The uid could not be read, or this system has no way to ask
+/// ([`io::ErrorKind::Unsupported`]). A process id that cannot be read is
+/// not an error: it is `None`.
 pub fn peer_cred(sock: &UnixStream) -> io::Result<PeerCred> {
     imp::peer_cred(sock)
 }
@@ -71,7 +79,7 @@ mod imp {
     pub(super) fn peer_cred(sock: &UnixStream) -> io::Result<PeerCred> {
         let c = rustix::net::sockopt::socket_peercred(sock)?;
         Ok(PeerCred {
-            pid: c.pid.as_raw_nonzero().get().unsigned_abs(),
+            pid: Some(c.pid.as_raw_nonzero().get().unsigned_abs()),
             uid: c.uid.as_raw(),
         })
     }
@@ -81,10 +89,10 @@ mod imp {
 mod imp {
     use std::io;
     use std::mem::size_of;
-    use std::os::fd::AsRawFd as _;
+    use std::os::fd::{AsRawFd as _, RawFd};
     use std::os::unix::net::UnixStream;
 
-    use super::PeerCred;
+    use super::{PeerCred, pid_or_absent};
 
     pub(super) fn peer_cred(sock: &UnixStream) -> io::Result<PeerCred> {
         let fd = sock.as_raw_fd();
@@ -99,11 +107,22 @@ mod imp {
         if r != 0 {
             return Err(io::Error::last_os_error());
         }
+        Ok(PeerCred {
+            pid: peer_pid(fd),
+            uid,
+        })
+    }
+
+    /// `LOCAL_PEERPID` of `fd`, which the caller keeps open for the whole
+    /// call; `None` when it cannot be read (`ENOTCONN` once the peer has
+    /// exited).
+    fn peer_pid(fd: RawFd) -> Option<u32> {
         let mut pid: libc::pid_t = 0;
         let size = size_of::<libc::pid_t>();
-        let mut len = libc::socklen_t::try_from(size).map_err(io::Error::other)?;
-        // SAFETY: as above for `fd`. The option value points at `pid`, a
-        // live, aligned `pid_t`, and `len` holds its size in bytes, so the
+        let mut len = libc::socklen_t::try_from(size).ok()?;
+        // SAFETY: `fd` is open for the whole call (the caller borrows the
+        // socket that owns it). The option value points at `pid`, a live,
+        // aligned `pid_t`, and `len` holds its size in bytes, so the
         // kernel writes at most that many bytes there and the new length
         // into `len`; neither pointer is kept after the call.
         let r = unsafe {
@@ -115,22 +134,12 @@ mod imp {
                 &mut len,
             )
         };
-        if r != 0 {
-            return Err(io::Error::last_os_error());
-        }
-        if usize::try_from(len).ok() != Some(size) {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "the system gave a peer process id of an unexpected size",
-            ));
-        }
-        let pid = u32::try_from(pid).ok().filter(|p| *p != 0).ok_or_else(|| {
-            io::Error::new(
-                io::ErrorKind::InvalidData,
-                "the system gave no process id for the peer",
-            )
-        })?;
-        Ok(PeerCred { pid, uid })
+        let read = if r == 0 {
+            Ok(i64::from(pid))
+        } else {
+            Err(io::Error::last_os_error())
+        };
+        pid_or_absent(read, usize::try_from(len).ok() == Some(size))
     }
 }
 
@@ -147,5 +156,39 @@ mod imp {
             io::ErrorKind::Unsupported,
             "this system cannot tell who is at the other end of a socket",
         ))
+    }
+}
+
+/// The process id one read of the peer gave: `None` when the read failed,
+/// gave a value of another size than a process id's (`whole` false), or
+/// gave no positive number. The macOS lookup turns its `LOCAL_PEERPID`
+/// read into the pid with this; an absent pid never fails the lookup.
+#[cfg(any(target_os = "macos", test))]
+fn pid_or_absent(read: io::Result<i64>, whole: bool) -> Option<u32> {
+    read.ok()
+        .filter(|_| whole)
+        .and_then(|p| u32::try_from(p).ok())
+        .filter(|p| *p != 0)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io;
+
+    use super::pid_or_absent;
+
+    /// Broken, a peer whose process id the system no longer tells (macOS
+    /// says `ENOTCONN` once the peer has exited) would fail the whole
+    /// lookup, and with it a short command whose uid is known; or a
+    /// half-read, zero or negative value would pass as a process id.
+    #[test]
+    fn a_pid_that_cannot_be_read_is_absent_not_an_error() {
+        assert_eq!(pid_or_absent(Ok(4321), true), Some(4321));
+        let gone = io::Error::from(io::ErrorKind::NotConnected);
+        assert_eq!(pid_or_absent(Err(gone), true), None);
+        assert_eq!(pid_or_absent(Ok(4321), false), None, "a short read");
+        assert_eq!(pid_or_absent(Ok(0), true), None, "no process");
+        assert_eq!(pid_or_absent(Ok(-1), true), None);
+        assert_eq!(pid_or_absent(Ok(i64::from(u32::MAX) + 1), true), None);
     }
 }

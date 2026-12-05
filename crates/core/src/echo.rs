@@ -75,6 +75,14 @@
 //!   4 are taken on trust and must be confirmed as a start is. A jump past
 //!   an expectation gives that one up: the echo of a later write comes
 //!   after the echo of the earlier ones, so the earlier echo is over.
+//!   This search runs on the pane's reader path for every byte that does
+//!   not continue the match, so its cost is bounded: a place in typed
+//!   text whose byte differs from the output byte costs one comparison, a
+//!   place in formatting none, and at most 2048 bytes are compared past
+//!   the first at the places looked at (echo that repeats itself, such as
+//!   a line of `=`, matches a few bytes at many places; past that bound a
+//!   farther place is not found, and the echo there is kept until the
+//!   match is found again).
 //! - **One that may never come.** An expectation is "sure" when the flags
 //!   read before its write had echo on, and so did the reading after it
 //!   where there is one. One that is not may never come (the program
@@ -103,7 +111,9 @@
 //!   echo and a program's newline side by side may change places: one of
 //!   the two is left out.
 //! - **Echo the system lost** (a run showed macOS losing part of a long
-//!   paste's echo when output is not read as fast as it comes): the echo
+//!   paste's echo when output is not read as fast as it comes; the writer
+//!   there now paces a paste so that its echo is read as it comes, below,
+//!   and what follows is for where that wait ran out): the echo
 //!   after each place where it resumes is left out again once 4 of its
 //!   bytes have come with nothing between them (or 8, where fewer than 16
 //!   of the expected bytes are left); until then its bytes are kept:
@@ -124,6 +134,15 @@
 //! flags read before it. When those had echo off, it may read the flags
 //! again after the write and, if echo is on then, tell the same bytes a
 //! second time with both readings: the second telling replaces the first.
+//! It must be the same bytes at the same anchor, also after a write that
+//! took only part of them (the writer then writes the rest of them alone
+//! before it tells anything else); other bytes are a new telling, and the
+//! line the terminal holds would then have the first bytes in it twice.
+//!
+//! [`EchoLedger::written`] numbers the expectation it adds, and
+//! [`EchoLedger::echoed`] says when its echo was read: on macOS the
+//! writer waits for that before it writes the next piece of a paste
+//! (`pane/gated.rs`).
 
 use std::collections::VecDeque;
 use std::ops::Range;
@@ -175,6 +194,11 @@ const JUMP_END: usize = 8;
 const BACK: usize = 16;
 /// How many places in the expected echo a jump looks at.
 const WINDOW: usize = 1024;
+/// How many bytes a jump compares at the places it looks at, past their
+/// first byte: echo that repeats itself (a line of `=`, indentation)
+/// matches a few bytes at many places, and must not cost much more than
+/// other echo on the pane's reader path.
+const DEPTH: usize = 2 * WINDOW;
 
 /// Where the shell's prompt marks (OSC 133) say the output stream is.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -366,6 +390,8 @@ struct Expect {
     run_text: bool,
     /// Its share of the budget.
     size: usize,
+    /// Its number, as [`EchoLedger::written`] returned it.
+    seq: u64,
 }
 
 impl Expect {
@@ -565,6 +591,8 @@ pub struct EchoLedger {
     /// How many more bytes in a row after one taken in place on as little
     /// as one byte count as weak.
     shaky: usize,
+    /// The number the next expectation gets.
+    next_seq: u64,
 }
 
 impl std::fmt::Debug for EchoLedger {
@@ -620,6 +648,9 @@ impl EchoLedger {
     /// line the terminal holds. The same bytes at the same anchor told
     /// again right after (with the reading after the write) replace the
     /// first telling.
+    ///
+    /// Returns the number of the expectation the telling added, if it
+    /// added one, for [`EchoLedger::echoed`].
     pub fn written(
         &mut self,
         bytes: &[u8],
@@ -627,8 +658,8 @@ impl EchoLedger {
         after: Option<EchoModes>,
         anchor: u64,
         now: Instant,
-    ) {
-        self.written_with(hidden(), bytes, before, after, anchor, now);
+    ) -> Option<u64> {
+        self.written_with(hidden(), bytes, before, after, anchor, now)
     }
 
     /// [`EchoLedger::written`] with the switch given.
@@ -640,9 +671,9 @@ impl EchoLedger {
         after: Option<EchoModes>,
         anchor: u64,
         now: Instant,
-    ) {
+    ) -> Option<u64> {
         if !on || bytes.is_empty() {
-            return;
+            return None;
         }
         self.expire(now);
         // Told again: undo the first telling.
@@ -669,12 +700,30 @@ impl EchoLedger {
             pushed: false,
             again: after.is_none() && !before.or(self.last).is_some_and(|m| m.echo),
         };
-        let pushed_before = self.queue.len();
-        self.feed_and_expect(bytes, before, after, anchor, now);
-        told.pushed = self.queue.len() > pushed_before;
+        let seq = self.feed_and_expect(bytes, before, after, anchor, now);
+        told.pushed = seq.is_some();
         self.told = Some(told);
+        seq
     }
 
+    /// Whether the echo of the expectation numbered `seq` (as
+    /// [`EchoLedger::written`] returned it) no longer waits to be read:
+    /// its typed text was all found, or it left the ledger (matched,
+    /// given up, passed over, replaced, or every expectation dropped
+    /// because the switch went off). A match taken on trust at a chunk's
+    /// end counts once the next bytes confirm it.
+    #[must_use]
+    pub fn echoed(&self, seq: u64) -> bool {
+        let held_back = self.undo.iter().flat_map(|u| u.front.iter());
+        !self
+            .queue
+            .iter()
+            .chain(held_back)
+            .any(|e| e.seq == seq && e.wants_text())
+    }
+
+    /// Feeds `bytes` to the line model and adds their expectation, if
+    /// they expect echo: its number.
     fn feed_and_expect(
         &mut self,
         bytes: &[u8],
@@ -682,7 +731,7 @@ impl EchoLedger {
         after: Option<EchoModes>,
         anchor: u64,
         now: Instant,
-    ) {
+    ) -> Option<u64> {
         // Told before the write, the reading before it is all there is.
         let sure = before.is_some_and(|m| m.echo) && after.is_none_or(|m| m.echo);
         let b = before.or(self.last);
@@ -692,7 +741,7 @@ impl EchoLedger {
         }
         let (Some(b), Some(a)) = (b, a) else {
             // The flags were never read: nothing can be told.
-            return;
+            return None;
         };
         // The flags the terminal most likely handled the bytes with.
         let m = if a.echo || !b.echo { a } else { b };
@@ -709,12 +758,12 @@ impl EchoLedger {
             }
         }
         if !(a.echo || b.echo) || out.pieces.is_empty() {
-            return;
+            return None;
         }
         let mut pieces = out.pieces;
         if self.held() >= MAX_PENDING {
             self.counts.over_budget += pieces.iter().map(Piece::size).sum::<usize>() as u64;
-            return;
+            return None;
         }
         // Up to the budget: what fits of the first piece that does not
         // fit is kept when it is text, the rest is counted.
@@ -743,9 +792,11 @@ impl EchoLedger {
         pieces.truncate(keep);
         self.counts.over_budget += over as u64;
         if pieces.is_empty() {
-            return;
+            return None;
         }
         self.expected += size;
+        let seq = self.next_seq;
+        self.next_seq += 1;
         self.queue.push_back(Expect {
             pieces,
             at: 0,
@@ -762,6 +813,7 @@ impl EchoLedger {
             run_from: (0, 0),
             run_text: false,
             size,
+            seq,
         });
         // The first in line, told soon after the one before it ended: it
         // may go on from there.
@@ -772,6 +824,7 @@ impl EchoLedger {
         {
             self.chain(p, now);
         }
+        Some(seq)
     }
 
     /// Expectations held, those a match taken on trust passed over
@@ -1014,9 +1067,14 @@ impl EchoLedger {
         }
         // One that may never come, or whose typed text is all found: a
         // later one that starts retires it (and every one before it that
-        // may never come either).
+        // may never come either), within the places a jump looks at.
         if (!h.started() && !h.sure) || (h.started() && !h.wants_text()) {
+            let mut places = 0;
             for (k, x) in self.queue.iter().enumerate().skip(1) {
+                if places >= WINDOW {
+                    break;
+                }
+                places += x.size;
                 if p >= x.anchor
                     && !x.too_far(p)
                     && let Some(need) = self.run(k, 0, 0, chunk, i, p).start_need()
@@ -1043,14 +1101,21 @@ impl EchoLedger {
     /// through the later expectations, at most [`WINDOW`] of them, where
     /// enough bytes match. `sure_only`: no place taken on trust; `beat`:
     /// only a place with more matching bytes than this.
+    ///
+    /// What it costs is bounded: a place in typed text whose byte is not
+    /// `chunk[i]` costs one comparison, a place in formatting none (it
+    /// still counts toward the window), and at most [`DEPTH`] bytes are
+    /// compared past the first at the places that are looked at.
     fn jump(&self, chunk: &[u8], i: usize, p: u64, sure_only: bool, beat: usize) -> Option<Take> {
         let h = self.queue.front()?;
+        let b = *chunk.get(i)?;
         let (mut from_at, mut from_off) = match (h.started(), h.run_text) {
             (true, true) => h.back(),
             (true, false) => (h.at, h.off),
             (false, _) => (0, 0),
         };
         let mut budget = WINDOW;
+        let mut depth = DEPTH;
         for (k, x) in self.queue.iter().enumerate() {
             if k > 0 {
                 if p < x.anchor || x.too_far(p) {
@@ -1065,29 +1130,64 @@ impl EchoLedger {
                     Shape::Exact(v) => v.len(),
                     _ => 1,
                 };
-                let from = if a == from_at { from_off } else { 0 };
-                for o in from..size {
+                let mut o = if a == from_at { from_off } else { 0 };
+                while o < size {
                     if budget == 0 {
                         return None;
                     }
-                    budget -= 1;
-                    // In place is not a jump.
-                    if k == 0 && h.started() && (a, o) == (h.at, h.off) {
+                    // The head over again is looked at as a start, whatever
+                    // its first piece is.
+                    if piece.optional && !(k == 0 && a == 0 && o == 0 && h.started()) {
+                        // A jump starts at typed text. From a place in
+                        // formatting the bytes could only go on matching
+                        // from the typed text after it, which is looked at
+                        // in its turn, with the bytes before it counted.
+                        let n = (size - o).min(budget);
+                        budget -= n;
+                        o += n;
                         continue;
                     }
-                    let r = self.run(k, a, o, chunk, i, p);
+                    if let Shape::Exact(v) = &piece.shape
+                        && !piece.optional
+                    {
+                        // In typed text a match starts only where the byte
+                        // is this one.
+                        let end = size.min(o + budget);
+                        let Some(q) = v[o..end].iter().position(|&e| e == b) else {
+                            budget -= end - o;
+                            o = end;
+                            continue;
+                        };
+                        budget -= q;
+                        o += q;
+                        if budget == 0 {
+                            return None;
+                        }
+                    }
+                    let here = o;
+                    budget -= 1;
+                    o += 1;
+                    // In place is not a jump.
+                    if k == 0 && h.started() && (a, here) == (h.at, h.off) {
+                        continue;
+                    }
+                    if depth == 0 {
+                        return None;
+                    }
+                    let r = self.run(k, a, here, chunk, i, p);
+                    depth = depth.saturating_sub(r.len + 1);
                     if r.len == 0 {
                         continue;
                     }
                     let take = |need| Take {
                         k,
                         at: a,
-                        off: o,
+                        off: here,
                         need,
                         jump: true,
                         weak: false,
                     };
-                    if k == 0 && a == 0 && o == 0 && h.started() {
+                    if k == 0 && a == 0 && here == 0 && h.started() {
                         // The head over again: as a start.
                         if r.len <= beat {
                             continue;
@@ -1104,7 +1204,9 @@ impl EchoLedger {
                     if !r.text_first {
                         continue;
                     }
-                    let e = r.len + self.behind(k, a, o);
+                    let before = self.behind(k, a, here);
+                    depth = depth.saturating_sub(before + 1);
+                    let e = r.len + before;
                     if e <= beat {
                         continue;
                     }
@@ -1429,5 +1531,7 @@ impl EchoLedger {
     }
 }
 
+#[cfg(test)]
+mod bench;
 #[cfg(test)]
 mod tests;

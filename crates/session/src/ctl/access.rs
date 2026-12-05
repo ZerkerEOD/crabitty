@@ -22,7 +22,11 @@
 //! What the session daemon does with the list (who is attached, the
 //! shared socket) comes from [`sharing_status`]: `ls` shows it, `allow`
 //! says when the socket is not working, `deny` how many connections the
-//! daemon closed. A daemon that does not report it is said to be one. A
+//! daemon closed. `allow` and `deny` return once the daemon reports that
+//! it applied the list they wrote (the digest of its list in force), and
+//! say so when that has not happened within the wait; with a daemon that
+//! does not report it they wait as before, on what the report can show.
+//! A daemon that does not report sharing is said to be one. A
 //! daemon that names accounts by the system's own identifier (a uid, or a
 //! Windows security identifier) is asked that way; an older one names
 //! them by uid only, so accounts that have no uid are not reported by it.
@@ -39,6 +43,7 @@ use crabitty_config::sharing::{
 use crabitty_config::{LOCAL_FILE_NAME, Layer, Severity};
 use crabitty_core::launch::exit_code;
 use crabitty_session_client::ClientError;
+use crabitty_session_proto::sharing::ListApplied;
 use crabitty_session_proto::text::sanitize;
 use crabitty_session_transport::TransportError;
 
@@ -200,6 +205,15 @@ fn resolve_id(env: &Env<'_>, user: &str) -> std::io::Result<Option<AccountId>> {
     }
 }
 
+/// Whether the system says `id` is one person's account (Windows only;
+/// `None` when it cannot say, and on Linux and macOS).
+fn is_person(env: &Env<'_>, id: &AccountId) -> Option<bool> {
+    match &env.windows {
+        Some((ids, _)) => ids.is_person(id),
+        None => None,
+    }
+}
+
 /// The name to show for `id`.
 fn name_of_id(env: &Env<'_>, id: &AccountId) -> Option<String> {
     match &env.windows {
@@ -210,7 +224,9 @@ fn name_of_id(env: &Env<'_>, id: &AccountId) -> Option<String> {
 
 /// `list` with each entry's account and state, for the owner `own`.
 fn resolved(env: &Env<'_>, own: &AccountId, list: &[SharedAccount]) -> Vec<ResolvedAccount> {
-    sharing::resolve_list_ids(list, own, &mut |u| resolve_id(env, u))
+    sharing::resolve_list_checked(list, own, &mut |u| resolve_id(env, u), &mut |id| {
+        is_person(env, id)
+    })
 }
 
 pub(crate) fn main(args: &[OsString]) -> ExitCode {
@@ -471,6 +487,8 @@ pub(crate) struct SharingStatus {
     pub attached: Vec<(AccountId, Vec<Attachment>)>,
     /// The connections of each account, attached or not.
     pub connections: Vec<(AccountId, u16)>,
+    /// The list the daemon applied last, as far as the report says.
+    pub applied: ListApplied,
 }
 
 /// The key under which the daemon reports root (on Windows an elevated
@@ -545,7 +563,7 @@ impl SharingStatus {
 /// left out.
 pub(crate) fn sharing_status(d: &mut dyn Daemon) -> Option<SharingStatus> {
     use crabitty_session_proto::sharing::{ShareAccountId, ShareSocket};
-    let (socket, accounts) = d.sharing_status().ok()?;
+    let (socket, accounts, applied) = d.sharing_status().ok()?;
     let id = |i: &ShareAccountId| match i {
         ShareAccountId::Uid(n) => Some(AccountId::Uid(*n)),
         ShareAccountId::Sid(s) => AccountId::parse(s).filter(|a| matches!(a, AccountId::Sid(_))),
@@ -581,6 +599,7 @@ pub(crate) fn sharing_status(d: &mut dyn Daemon) -> Option<SharingStatus> {
             .iter()
             .filter_map(|a| Some((id(&a.id)?, a.connections)))
             .collect(),
+        applied,
     })
 }
 
@@ -630,6 +649,59 @@ fn settle(c: &dyn Connect, done: &dyn Fn(&SharingStatus) -> bool) -> Option<Shar
         std::thread::sleep(std::time::Duration::from_millis(100));
     }
 }
+
+/// Whether the daemon has applied the list a command wrote.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Applied {
+    /// No daemon runs, or it does not say which list it applied (a
+    /// daemon of an earlier build).
+    Unknown,
+    /// Its report shows the list the command wrote.
+    Yes,
+    /// The wait ran out first.
+    NotYet,
+}
+
+/// Asks the running daemon (never starting one) until its report shows
+/// that it applied the list whose digest is `want`
+/// ([`sharing::list_digest`]), or [`SETTLE`] has passed. A daemon that does
+/// not say which list it applied is asked until `fallback` holds instead,
+/// as before. The last report (`None` without a daemon that reports
+/// sharing), and whether the list is known to be applied.
+fn settle_list(
+    c: &dyn Connect,
+    want: &[u8; 32],
+    fallback: &dyn Fn(&SharingStatus) -> bool,
+) -> (Option<SharingStatus>, Applied) {
+    let until = std::time::Instant::now() + SETTLE;
+    let Ok(mut d) = c.connect(None, false) else {
+        return (None, Applied::Unknown);
+    };
+    loop {
+        let Some(s) = sharing_status(&mut *d) else {
+            return (None, Applied::Unknown);
+        };
+        let applied = match s.applied {
+            ListApplied::Unknown => Applied::Unknown,
+            ListApplied::Digest(got) if got == *want => Applied::Yes,
+            ListApplied::Digest(_) | ListApplied::Nothing => Applied::NotYet,
+        };
+        let done = match applied {
+            Applied::Unknown => fallback(&s),
+            Applied::Yes => true,
+            Applied::NotYet => false,
+        };
+        if done || std::time::Instant::now() >= until {
+            return (Some(s), applied);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+}
+
+/// What `allow` and `deny` say when the daemon has not applied their list
+/// within [`SETTLE`].
+const NOT_APPLIED: &str = "The session daemon has not applied this change within 2 seconds; \
+                           until it does, connections get the access from before.";
 
 /// What could be learnt from the local daemon.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -728,6 +800,7 @@ fn state_text(state: AccountState, windows: bool) -> &'static str {
         AccountState::Root if windows => "SYSTEM can already reach every session; not used",
         AccountState::Root => "root can already read every session; not used",
         AccountState::LookupFailed => "could not be looked up",
+        AccountState::NotAPerson => "not one person's account (a group or another kind); not used",
     }
 }
 
@@ -849,6 +922,16 @@ fn allow(
             &format!("{user} is your own account, which can always attach to your sessions."),
         );
     }
+    // On Windows a group's security identifier has the form of a person's;
+    // the system says which it is. One it cannot look up now (an account
+    // of a directory that is offline) is taken as before.
+    if is_person(env, &uid) == Some(false) {
+        return fail(
+            con,
+            exit_code::FAILURE,
+            &sharing::not_a_person_refused(user),
+        );
+    }
     // On Windows `Dana` is the entry `dana` ([`sharing::same_user`]).
     let at = place
         .list
@@ -948,7 +1031,9 @@ fn allow(
     } else {
         None
     };
-    if changed {
+    // The digest of the list written, which the daemon reports once it
+    // has applied it.
+    let written = if changed {
         let mut list = place.list.clone();
         match at {
             Some(i) => list[i] = new.clone(),
@@ -965,24 +1050,34 @@ fn allow(
                 ),
             );
         }
-    }
+        Some(sharing::list_digest(&list))
+    } else {
+        None
+    };
     if json {
-        print_json(
-            con,
-            &serde_json::json!({
-                "v": 1,
-                "changed": changed,
-                "account": account_json(user, Some(&uid), &new),
-            }),
-        );
+        let mut v = serde_json::json!({
+            "v": 1,
+            "changed": changed,
+            "account": account_json(user, Some(&uid), &new),
+        });
+        // Until the daemon has applied the list; one that does not say
+        // which list it applied is not waited for, as before.
+        if let Some(want) = &written {
+            match settle_list(c, want, &|_| true).1 {
+                Applied::Yes => v["applied"] = serde_json::Value::Bool(true),
+                Applied::NotYet => v["applied"] = serde_json::Value::Bool(false),
+                Applied::Unknown => {}
+            }
+        }
+        print_json(con, &v);
         return exit_code::SUCCESS;
     }
-    // When a daemon runs: once its report shows the state after this
-    // change (or after a while), whether its shared socket works.
-    let live = if changed {
-        settle(c, &|s| allow_settled(before.as_ref(), s, &uid))
-    } else {
-        settle(c, &|_| true)
+    // When a daemon runs: once it has applied the list written (or, for a
+    // daemon that does not say, once its report shows the state after this
+    // change), or after a while, whether its shared socket works.
+    let (live, applied) = match &written {
+        Some(want) => settle_list(c, want, &|s| allow_settled(before.as_ref(), s, &uid)),
+        None => (settle(c, &|_| true), Applied::Unknown),
     };
     let out = &mut *con.out;
     if !changed {
@@ -1009,7 +1104,11 @@ fn allow(
              your sessions running."
         );
     }
-    if let Some(SharingStatus {
+    // A report from before the daemon applied the change says nothing
+    // about the socket after it.
+    if applied == Applied::NotYet {
+        let _ = writeln!(out, "{NOT_APPLIED}");
+    } else if let Some(SharingStatus {
         socket: SocketState::Failed(reason),
         ..
     }) = &live
@@ -1113,9 +1212,9 @@ fn deny(
     };
     let old = place.list[at].clone();
     // The daemon's count before the change, to say how many connections
-    // it closed.
+    // it closed, and whether it says which list it applied.
     let id = resolve_id(env, user).ok().flatten();
-    let before = id.as_ref().and_then(|_| settle(c, &|_| true));
+    let before = settle(c, &|_| true);
     let mut list = place.list.clone();
     let mut kept: Option<SharedAccount> = None;
     let mut missing: Vec<String> = Vec::new();
@@ -1188,6 +1287,14 @@ fn deny(
     } else {
         None
     };
+    // The digest of the list written, which the daemon reports once it has
+    // applied it.
+    let want = sharing::list_digest(&list);
+    // A daemon that says which list it applied is waited for until it has
+    // applied this one; with one that does not, the wait is as before.
+    let reports_list = before
+        .as_ref()
+        .is_some_and(|b| b.applied != ListApplied::Unknown);
     if json {
         let a = kept.as_ref().map_or(serde_json::Value::Null, |a| {
             let id = resolve_id(env, &a.user).ok().flatten();
@@ -1196,6 +1303,13 @@ fn deny(
         let mut v = serde_json::json!({"v": 1, "changed": true, "account": a});
         if let Some(other) = &also {
             v["also_listed_as"] = serde_json::Value::String(other.clone());
+        }
+        if reports_list {
+            match settle_list(c, &want, &|_| true).1 {
+                Applied::Yes => v["applied"] = serde_json::Value::Bool(true),
+                Applied::NotYet => v["applied"] = serde_json::Value::Bool(false),
+                Applied::Unknown => {}
+            }
         }
         print_json(con, &v);
         return if also.is_some() {
@@ -1219,7 +1333,21 @@ fn deny(
     // count after. A report taken before the daemon has read the new file
     // still shows the old state, so the wait ends only on a change that the
     // new list makes, never on what already held before the save.
+    let mut applied = Applied::Unknown;
     let closed = match (&id, &before) {
+        // The daemon applies the list, closes what the new list no longer
+        // covers and takes its count in one turn: its first report with
+        // the new list counts what was closed.
+        _ if reports_list => {
+            let (after, a) = settle_list(c, &want, &|_| true);
+            applied = a;
+            match (&id, &before, &after) {
+                (Some(id), Some(b), Some(s)) if a == Applied::Yes => {
+                    Some(b.connections_of(id).saturating_sub(s.connections_of(id)))
+                }
+                _ => None,
+            }
+        }
         (Some(id), Some(b)) => {
             let had = b.connections_of(id);
             let shown = b.of(Some(id));
@@ -1270,6 +1398,9 @@ fn deny(
             "{user} did not have these sessions: {}.",
             names(&missing)
         );
+    }
+    if applied == Applied::NotYet {
+        let _ = writeln!(out, "{NOT_APPLIED}");
     }
     exit_code::SUCCESS
 }
@@ -1951,6 +2082,7 @@ toor:x:0:0::/root:/bin/sh
                         })
                         .collect(),
                 }],
+                ListApplied::Unknown,
             )
         };
         let go = |args: &[&str], c: &FakeConnect| {
@@ -1976,6 +2108,7 @@ toor:x:0:0::/root:/bin/sh
                 path: r"\\.\pipe\x-share-S-1-5-21-9-1001".into(),
             },
             Vec::new(),
+            ListApplied::Unknown,
         );
         let c = reporting(vec![before, by_sid(0, &[]), by_sid(0, &[])]);
         let (code, out, _) = go(&["allow", "dana"], &c);
@@ -2001,7 +2134,7 @@ toor:x:0:0::/root:/bin/sh
         let c = reporting(vec![
             by_sid(2, &["a", "b"]),
             by_sid(2, &["a", "b"]),
-            (ShareSocket::Off, Vec::new()),
+            (ShareSocket::Off, Vec::new(), ListApplied::Unknown),
         ]);
         let (code, out, _) = go(&["deny", "dana"], &c);
         assert_eq!(code, 0, "{out}");
@@ -2015,6 +2148,7 @@ toor:x:0:0::/root:/bin/sh
                 connections: 1,
                 attached: Vec::new(),
             }],
+            ListApplied::Unknown,
         ));
         let mut d: Box<dyn Daemon> = Box::new(bad);
         let got = sharing_status(&mut *d).expect("a report");
@@ -2595,7 +2729,7 @@ toor:x:0:0::/root:/bin/sh
                     .collect(),
             })
             .collect();
-        (socket, accounts)
+        (socket, accounts, ListApplied::Unknown)
     }
 
     fn reporting(states: Vec<ShareState>) -> FakeConnect {
@@ -2658,6 +2792,7 @@ toor:x:0:0::/root:/bin/sh
                 }],
             )],
             connections: vec![(AccountId::Uid(1001), 1)],
+            applied: ListApplied::Unknown,
         };
         let rows = sharing::resolve_list(
             &[
@@ -2834,6 +2969,7 @@ toor:x:0:0::/root:/bin/sh
             socket: SocketState::Off,
             attached: vec![(ROOT, Vec::new())],
             connections: vec![(ROOT, 1)],
+            applied: ListApplied::Unknown,
         };
         assert_eq!(
             s.root_line(false).as_deref(),
@@ -3137,5 +3273,224 @@ toor:x:0:0::/root:/bin/sh
             io.out()
         );
         assert_eq!(asked(&c), 1);
+    }
+
+    /// `report` from a daemon that says it applied `list` last.
+    fn report_applied(
+        socket: ShareSocket,
+        accounts: &[(u32, u16, &[&str])],
+        list: &[SharedAccount],
+    ) -> ShareState {
+        let (socket, accounts, _) = report(socket, accounts);
+        (
+            socket,
+            accounts,
+            ListApplied::Digest(sharing::list_digest(list)),
+        )
+    }
+
+    fn dana(role: ShareRole) -> SharedAccount {
+        SharedAccount {
+            user: "dana".into(),
+            role,
+            sessions: None,
+        }
+    }
+
+    /// Broken, `allow --rw` on an account already listed would answer from
+    /// the first report after the save, which the daemon gives before it
+    /// has read the new file (the account was admitted and the socket
+    /// listened before the change too), so the account's next connection
+    /// would still be read-only: a run on macOS showed it. Fixed, the
+    /// command answers once the daemon reports the list it wrote.
+    #[test]
+    fn allow_returns_once_the_daemon_has_applied_the_changed_role() {
+        let f = Fixture::new();
+        std::fs::write(f.local(), "[sharing]\naccounts = [{ user = \"dana\" }]\n").unwrap();
+        let old = [dana(ShareRole::ReadOnly)];
+        let new = [dana(ShareRole::ReadWrite)];
+        let state = |list: &[SharedAccount]| {
+            report_applied(listening_socket(), &[(1001, 1, &["build"])], list)
+        };
+        let c = reporting(vec![state(&old), state(&old), state(&old), state(&new)]);
+        let mut io = Io::new("");
+        let args = ["allow", "dana", "--rw", "--yes"];
+        assert_eq!(f.run_with(&mut io, &args, Some(true), &c), 0);
+        let out = io.out();
+        assert!(
+            out.starts_with(
+                "dana can now watch and type in every session of yours on this machine.\n"
+            ),
+            "{out}"
+        );
+        assert!(!out.contains(NOT_APPLIED), "{out}");
+        assert_eq!(asked(&c), 4, "it answered before the daemon had the list");
+        assert_eq!(Fixture::users(f.local()), ["dana:read-write"]);
+        // The same in the JSON form, which says that the list is applied.
+        std::fs::write(f.local(), "[sharing]\naccounts = [{ user = \"dana\" }]\n").unwrap();
+        let c = reporting(vec![state(&old), state(&new)]);
+        let mut io = Io::new("");
+        let args = ["allow", "dana", "--rw", "--yes", "--json"];
+        assert_eq!(f.run_with(&mut io, &args, Some(true), &c), 0);
+        let v: serde_json::Value = serde_json::from_str(&io.out()).unwrap();
+        assert_eq!(v["applied"], true, "{v}");
+        assert_eq!(asked(&c), 2);
+    }
+
+    /// Broken, `allow` would say nothing when the daemon has not applied
+    /// its list within the wait (or would wait for ever), or would report
+    /// the state of the shared socket from before the change as the state
+    /// after it.
+    #[test]
+    fn allow_says_so_when_the_daemon_has_not_applied_the_list_in_time() {
+        let f = Fixture::new();
+        std::fs::write(f.local(), "[sharing]\naccounts = [{ user = \"dana\" }]\n").unwrap();
+        let old = [dana(ShareRole::ReadOnly)];
+        let c = reporting(vec![report_applied(squatted(), &[(1001, 0, &[])], &old)]);
+        let started = std::time::Instant::now();
+        let mut io = Io::new("");
+        let args = ["allow", "dana", "--rw", "--yes"];
+        assert_eq!(f.run_with(&mut io, &args, Some(true), &c), 0);
+        assert!(started.elapsed() >= SETTLE, "it did not wait");
+        assert!(started.elapsed() < SETTLE * 3, "it waited too long");
+        let out = io.out();
+        assert!(out.ends_with(&format!("{NOT_APPLIED}\n")), "{out}");
+        assert!(!out.contains("not working"), "{out}");
+        // The change is saved all the same.
+        assert_eq!(Fixture::users(f.local()), ["dana:read-write"]);
+        // In the JSON form.
+        std::fs::write(f.local(), "[sharing]\naccounts = [{ user = \"dana\" }]\n").unwrap();
+        let mut io = Io::new("");
+        let args = ["allow", "dana", "--rw", "--yes", "--json"];
+        assert_eq!(f.run_with(&mut io, &args, Some(true), &c), 0);
+        let v: serde_json::Value = serde_json::from_str(&io.out()).unwrap();
+        assert_eq!(v["applied"], false, "{v}");
+    }
+
+    /// Broken, `deny` (and `deny -t`) would answer before the daemon has
+    /// applied the list it wrote, counting the connections from a report of
+    /// the old list.
+    #[test]
+    fn deny_returns_once_the_daemon_has_applied_the_list() {
+        let f = Fixture::new();
+        let both = [
+            dana(ShareRole::ReadOnly),
+            SharedAccount {
+                user: "sam".into(),
+                role: ShareRole::ReadOnly,
+                sessions: Some(vec!["build".into(), "deploy".into()]),
+            },
+        ];
+        let text = "[sharing]\naccounts = [\n  { user = \"dana\" },\n  { user = \"sam\", sessions = [\"build\", \"deploy\"] },\n]\n";
+        std::fs::write(f.local(), text).unwrap();
+        let held = [(1001, 2, &["a", "b"][..])];
+        let c = reporting(vec![
+            report_applied(listening_socket(), &held, &both),
+            report_applied(listening_socket(), &held, &both),
+            report_applied(listening_socket(), &[], &both[1..]),
+        ]);
+        let mut io = Io::new("");
+        assert_eq!(f.run_with(&mut io, &["deny", "dana"], None, &c), 0);
+        assert_eq!(
+            io.out(),
+            "dana no longer has access. 2 connections closed.\n"
+        );
+        assert_eq!(asked(&c), 3, "it answered before the daemon had the list");
+        // `-t`: the list with one session less.
+        let left = [SharedAccount {
+            user: "sam".into(),
+            role: ShareRole::ReadOnly,
+            sessions: Some(vec!["deploy".into()]),
+        }];
+        let c = reporting(vec![
+            report_applied(listening_socket(), &[(1002, 1, &["deploy"])], &both[1..]),
+            report_applied(listening_socket(), &[(1002, 1, &["deploy"])], &left),
+        ]);
+        let mut io = Io::new("");
+        let args = ["deny", "sam", "-t", "build"];
+        assert_eq!(f.run_with(&mut io, &args, None, &c), 0);
+        assert!(
+            io.out().starts_with(
+                "sam can no longer attach to these sessions: build. 0 connections closed.\n"
+            ),
+            "{}",
+            io.out()
+        );
+        assert!(!io.out().contains(NOT_APPLIED), "{}", io.out());
+        assert_eq!(asked(&c), 2);
+    }
+
+    /// Windows' lookup, standing in, for an identifier that has the form
+    /// of a person's account and is a group's.
+    struct GroupIds;
+
+    const GROUP_SID: &str = "S-1-5-21-9-513";
+
+    impl AccountIds for GroupIds {
+        fn resolve_id(&self, user: &str) -> std::io::Result<Option<AccountId>> {
+            Ok(match user {
+                "dana" => Some(AccountId::Sid("S-1-5-21-9-1002".into())),
+                other => AccountId::parse(other),
+            })
+        }
+
+        fn name_of_id(&self, _id: &AccountId) -> Option<String> {
+            None
+        }
+
+        fn is_person(&self, id: &AccountId) -> Option<bool> {
+            Some(*id != AccountId::Sid(GROUP_SID.into()))
+        }
+    }
+
+    /// Broken, a group's security identifier (which has the form of a
+    /// person's, `S-1-5-21-…`) would be let onto the list, and from there
+    /// into the shared pipe's access list; or one already in the file would
+    /// be shown as an account that counts.
+    #[test]
+    fn a_groups_identifier_is_refused_and_shown_as_not_used() {
+        let f = Fixture::new();
+        let ids = GroupIds;
+        let go = |args: &[&str]| {
+            let (op, json) = parse(&words(args)).expect("parses");
+            let linger = |_: u32| -> Option<bool> { None };
+            let env = Env {
+                files: f.files.clone(),
+                lookup: f.lookup.clone(),
+                own_uid: None,
+                os: "windows",
+                lingering: &linger,
+                windows: Some((&ids as &dyn AccountIds, AccountId::Sid(ME_SID.into()))),
+            };
+            let mut io = Io::new("");
+            let c = no_daemon();
+            let code = io.run(|con| run(&op, json, &env, &c, con));
+            (code, io.out(), io.err())
+        };
+        let (code, out, err) = go(&["allow", GROUP_SID]);
+        assert_eq!(code, 1, "{out}");
+        let said = sharing::not_a_person_refused(GROUP_SID);
+        assert!(err.contains(&said), "{err}");
+        assert!(!f.local().exists(), "nothing is written");
+        // A list written by hand that holds it: the entry does not count.
+        let list = format!(
+            "[sharing]\naccounts = [{{ user = \"{GROUP_SID}\" }}, {{ user = \"dana\" }}]\n"
+        );
+        std::fs::write(f.local(), list).unwrap();
+        let (code, out, _) = go(&["ls"]);
+        assert_eq!(code, 0);
+        assert!(
+            out.contains("not one person's account (a group or another kind); not used"),
+            "{out}"
+        );
+        let (_, out, _) = go(&["ls", "--json"]);
+        let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(v["accounts"][0]["state"], "not-a-person");
+        assert_eq!(v["accounts"][1]["state"], "active");
+        // A person's account is still let on.
+        let (code, _, err) = go(&["deny", "dana"]);
+        assert_eq!(code, 0, "{err}");
+        let (code, _, err) = go(&["allow", "dana"]);
+        assert_eq!(code, 0, "{err}");
     }
 }

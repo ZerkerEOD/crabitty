@@ -174,6 +174,10 @@ pub(crate) struct HostLink {
     host_pid: u32,
     pipe: String,
     child_pid: u32,
+    /// A handle of the program: `child_pid` names no other process while
+    /// the link lives, and a hand-over forgets the program's entry of the
+    /// registry by it (`winproc::forget`).
+    process: OwnedHandle,
     backend: PtyBackend,
     released: AtomicBool,
 }
@@ -275,7 +279,7 @@ pub(crate) fn handover(c: &Control) -> Result<PtyHandover, PtyError> {
 pub(crate) fn release(c: &Control) {
     if let Control::Hosted(link) = c {
         link.released.store(true, Ordering::Release);
-        winproc::forget(link.child_pid);
+        winproc::forget(link.child_pid, &link.process);
     }
 }
 
@@ -549,6 +553,7 @@ fn hosted_pty(
         job,
     } = taken;
     let for_child = process.try_clone()?;
+    let for_link = process.try_clone()?;
     winproc::register_hosted(child_pid, process, job);
     Ok(Pty {
         reader: crate::PtyReader {
@@ -567,6 +572,7 @@ fn hosted_pty(
                 host_pid: control.host_pid,
                 pipe: control.pipe,
                 child_pid,
+                process: for_link,
                 backend: if bundled {
                     PtyBackend::ConptyBundled
                 } else {

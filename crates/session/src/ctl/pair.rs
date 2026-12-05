@@ -745,15 +745,16 @@ pub(crate) mod common {
     /// Phase 6 bits (6.4), events (`pair` waits for `device.paired`, 15)
     /// and sharing (`access` reads the state of the shared socket, with
     /// each account named by the system's own identifier where the daemon
-    /// can). A wrapper refuses, sending nothing, a request whose bit the
-    /// daemon did not grant.
+    /// can, and which list it applied). A wrapper refuses, sending nothing,
+    /// a request whose bit the daemon did not grant.
     pub(crate) const FEATURES: u64 = features::ZSTD
         | features::DEVICES
         | features::SERVICES
         | features::SYNC
         | features::EVENTS
         | features::SHARING
-        | features::ACCOUNT_IDS;
+        | features::ACCOUNT_IDS
+        | features::SHARE_APPLIED;
 
     /// Largest secret file read.
     const SECRET_FILE_MAX: u64 = 64 << 10;
@@ -828,10 +829,11 @@ pub(crate) mod common {
     }
 
     /// The shared socket and the accounts attached through it, as the
-    /// daemon reports them.
+    /// daemon reports them, and the list it applied last as far as it says.
     pub(crate) type ShareState = (
         crabitty_session_proto::sharing::ShareSocket,
         Vec<crabitty_session_proto::sharing::ShareAccountById>,
+        crabitty_session_proto::sharing::ListApplied,
     );
 
     impl Daemon for Connection {

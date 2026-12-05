@@ -23,6 +23,11 @@ account only.
   folder, adds it to your `PATH` and adds the Start menu entry, as the installer does. It is the
   way to install that never needs the Windows Installer.
 
+On Windows Server the system refuses the installer for an account without administrator rights
+(Windows Installer error 1625, "This installation is forbidden by system policy") unless an
+administrator allows it; use the zip there. A run on a Windows Server build machine showed that
+refusal, and the installer went through for such an account on desktop Windows 11.
+
 To update, install a newer package the same way: a newer installer replaces the older one, and
 `install.ps1` run from a newer folder replaces the programs. If the daemon is running, it moves to
 the new programs by a live upgrade, and your sessions keep running. Each build keeps its helper

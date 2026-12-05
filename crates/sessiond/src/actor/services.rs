@@ -1370,7 +1370,7 @@ impl Actor {
     pub(super) fn adopt(
         &mut self,
         saved: crate::persist::SavedSession,
-        pid: u32,
+        pid: Option<u32>,
         uid: u32,
     ) -> Result<Vec<PaneId>, String> {
         let held = self
@@ -1501,7 +1501,7 @@ impl Actor {
                 client_kind: None,
                 role: None,
                 transport: crabitty_session_transport::PeerKind::Local,
-                pid: Some(pid),
+                pid,
                 uid: Some(uid),
                 bridge_addr: None,
                 detail: Some(format!("panes={n} not_started={}", not_started.len())),

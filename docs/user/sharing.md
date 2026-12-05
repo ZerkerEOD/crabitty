@@ -38,7 +38,15 @@ named `name`, `DOMAIN\name`, `name@domain` or by their security identifier (`S-1
 SYSTEM cannot be listed, because it can already reach every session on the machine. Only one
 person's account can be listed by its security identifier there (`S-1-5-21-…`, or `S-1-12-1-…`
 for a work or school account); a group such as Administrators (`S-1-5-32-544`) or a built-in
-identity cannot. Names do not depend on case on Windows: `Dana` and `dana` are the same entry.
+identity cannot. A group of a domain, or one an administrator made on the machine, has an
+identifier of the same form: `crabitty access allow` asks Windows what the identifier is and
+refuses it when Windows says it is a group or another kind of account that is not one person's.
+An entry like that written into the file by hand is not used, and `crabitty access ls` and the
+access log say so. An identifier Windows cannot look up at the moment (an account of a domain
+that cannot be reached, for example) is taken as before, as one person's account. Whether the
+refusal works on a real machine is shown by the project's Windows test with the machine's own
+group "None"; it has not been tried with a domain. Names do not depend on case on Windows:
+`Dana` and `dana` are the same entry.
 Root cannot be listed: root can reach
 every session on the machine without a list (see [Root](#root)), so listing it would suggest a
 control that does not exist.
@@ -185,9 +193,16 @@ to you before it sends anything.
 If another account made that folder before your daemon did, sharing cannot start until the
 folder is removed (by that account or by root). `crabitty access ls` then says why. The daemon
 tries again whenever the list changes and every ten seconds. After `access allow` or `access
-deny`, the command waits up to two seconds for the daemon to take the new list and reports what
-the daemon does after the change: a failure that was there before is said again only when it
-has lasted through that wait. Your
+deny`, the command returns once the daemon has applied the list it saved, roles and sessions
+included, so a connection made right after it gets the new access. It waits at most two
+seconds; if the daemon has not applied the change by then, the command says so ("The session
+daemon has not applied this change within 2 seconds; until it does, connections get the access
+from before."), and the change still applies when the daemon reads the file. The command also
+reports what the daemon does after the change, such as a shared socket that cannot be made.
+With `--json`, the answer has `"applied": true` or `"applied": false`. A daemon of an older version
+does not say which list it applied: with it the commands wait, as before, only for what its
+report can show, and a change of role or sessions of an account already listed can still reach
+it a moment after the command has returned. Your
 co-worker's client checks that the socket really belongs to you before it sends anything, so a
 socket made by someone else is never used.
 
@@ -252,6 +267,8 @@ The daemon's access log ([Security notes](security.md#the-access-log)) records:
 
 - every change of the list as the daemon applies it (an account added, removed, given more or
   less), and the whole list each time the daemon starts;
+- on Windows, an entry that is not used because Windows says its account is a group or another
+  kind that is not one person's, once when the entry first appears;
 - when the shared socket opens, closes or cannot be made, and why;
 - every program another account connects to a session and every write it makes, with the
   account's name, and when you take its access away, why it was disconnected;

@@ -170,7 +170,7 @@ pub(crate) fn peer_or_root(peer_uid: u32, our_uid: u32) -> bool {
 /// ([`crabitty_pty::peer_cred`]).
 pub(crate) fn peer_cred(s: &UnixStream) -> io::Result<(u32, Option<u32>)> {
     let c = crabitty_pty::peer_cred(s)?;
-    Ok((c.uid, Some(c.pid)))
+    Ok((c.uid, c.pid))
 }
 
 /// The longest socket path macOS takes, in bytes: `sun_path` in

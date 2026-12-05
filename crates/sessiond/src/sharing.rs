@@ -384,6 +384,7 @@ fn why_gone(old: &AdmitEntry, old_id: &AccountId, now: &[ResolvedAccount]) -> St
         (S::Root, _) => format!("{} now resolves to root", old.user),
         (S::OwnAccount, _) => format!("{} now resolves to this account", old.user),
         (S::Duplicate, _) => format!("{} is now named by an earlier entry", old.user),
+        (S::NotAPerson, _) => format!("{} is not one person's account", old.user),
         (S::Active, Some(AccountId::Uid(u))) if AccountId::Uid(u) != *old_id => {
             format!("{} now resolves to uid {u}", old.user)
         }
@@ -874,7 +875,8 @@ impl AcceptRate {
 pub type Resolver = Arc<dyn Fn(&[SharedAccount]) -> Vec<ResolvedAccount> + Send + Sync>;
 
 /// The system's lookup: `/etc/passwd`, then `getent`, for this process's
-/// uid.
+/// uid; on Windows the system's account lookup, which also says whether a
+/// security identifier is one person's account.
 #[must_use]
 pub fn system_resolver() -> Resolver {
     #[cfg(windows)]
@@ -885,9 +887,15 @@ pub fn system_resolver() -> Resolver {
             let own = crabitty_session_transport::share::own_token()
                 .map_or_else(|_| AccountId::Sid(String::new()), |t| AccountId::Sid(t.sid));
             let lookup = crabitty_session_transport::share::WindowsAccounts;
-            crabitty_config::sharing::resolve_list_ids(accounts, &own, &mut |u| {
-                lookup.resolve_id(u)
-            })
+            // A group's security identifier has the form of a person's:
+            // the system says which it is, and a group's entry is left
+            // out (an identifier it cannot look up counts as before).
+            crabitty_config::sharing::resolve_list_checked(
+                accounts,
+                &own,
+                &mut |u| lookup.resolve_id(u),
+                &mut |id| lookup.is_person(id),
+            )
         })
     }
     #[cfg(not(windows))]
@@ -1683,5 +1691,96 @@ mod tests {
             assert!(r.take(t1).is_ok());
         }
         assert!(r.take(t1).is_err());
+    }
+
+    /// Broken, the owner's command would get no digest of the list in
+    /// force, so `access allow` would answer before the daemon had taken a
+    /// changed role (a run on macOS showed a guest's next connection still
+    /// read-only); or the digest would not follow the list as the daemon
+    /// applied it; or a command of an older build would be sent a kind it
+    /// cannot read.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn the_status_carries_the_digest_of_the_list_in_force() {
+        use crabitty_config::sharing::list_digest;
+        use crabitty_session_proto::features;
+        use crabitty_session_proto::msg::{ClientKind, ControlMsg};
+
+        use crate::testing::{TestConn, TestDaemon, TestOptions};
+
+        struct Port;
+        impl SharePort for Port {
+            fn resolve(&self, accounts: &[SharedAccount]) -> Vec<ResolvedAccount> {
+                crabitty_config::sharing::resolve_list(accounts, u32::MAX - 1, &mut |_| Ok(None))
+            }
+            fn set_table(&self, _table: Arc<AdmitTable>) {}
+            fn open(&self, _h: &crate::actor::ActorHandle) -> Result<String, String> {
+                Ok("/fake/s".into())
+            }
+            fn close(&self) {}
+        }
+        let td = TestDaemon::start_with(TestOptions {
+            scripted: true,
+            ports: crate::actor::Ports {
+                share: Some(Arc::new(Port) as Arc<dyn SharePort>),
+                ..crate::actor::Ports::default()
+            },
+            ..TestOptions::default()
+        })
+        .unwrap();
+        let owner = td.connect();
+        let older = td.connect_as(
+            ClientKind::Ctl,
+            features::OFFERED & !features::SHARE_APPLIED,
+            Role::ReadWrite,
+        );
+        let status = |c: &TestConn| {
+            c.send(ControlMsg::SharingStatusRequest);
+            c.expect("a sharing status", |m| {
+                matches!(
+                    m,
+                    ControlMsg::SharingStatus { .. }
+                        | ControlMsg::SharingStatus2 { .. }
+                        | ControlMsg::SharingStatus3 { .. }
+                )
+            })
+        };
+        let entry = |role: ShareRole| SharedAccount {
+            user: "dana".into(),
+            role,
+            sessions: Some(vec!["build".into()]),
+        };
+        let roles = [ShareRole::ReadOnly, ShareRole::ReadWrite];
+        for (n, role) in roles.into_iter().enumerate() {
+            let list = vec![entry(role)];
+            td.handle().post(crate::msg::ActorMsg::Sharing(ListUpdate {
+                seq: next_seq(),
+                refresh: false,
+                accounts: list.clone(),
+                resolved: vec![ResolvedAccount {
+                    user: "dana".into(),
+                    uid: Some(61_501),
+                    id: Some(AccountId::Uid(61_501)),
+                    role,
+                    sessions: list[0].sessions.clone(),
+                    state: AccountState::Active,
+                }],
+            }));
+            owner.send(ControlMsg::Ping {
+                nonce: 90 + n as u64,
+            });
+            owner.expect("Pong", |m| matches!(m, ControlMsg::Pong { .. }));
+            match status(&owner) {
+                ControlMsg::SharingStatus3 {
+                    applied, accounts, ..
+                } => {
+                    assert_eq!(applied, Some(list_digest(&list)), "{role:?}");
+                    assert_eq!(accounts.len(), 1);
+                }
+                other => panic!("the answer to a command with every bit: {other:?}"),
+            }
+        }
+        // A command without the bit gets the answer it can read.
+        assert!(matches!(status(&older), ControlMsg::SharingStatus2 { .. }));
     }
 }

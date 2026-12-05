@@ -19,7 +19,9 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Instant;
 
-use crabitty_config::sharing::{AccountId, ResolvedAccount, SharedAccount, is_root_id};
+use crabitty_config::sharing::{
+    AccountId, AccountState, ResolvedAccount, SharedAccount, is_root_id, list_digest,
+};
 use crabitty_session_proto::features;
 use crabitty_session_proto::ids::{ClientId, SessionId};
 use crabitty_session_proto::msg::{ByeReason, ClientKind, ControlMsg, ErrorAbout, ErrorCode, Role};
@@ -197,6 +199,11 @@ impl Actor {
                 .collect()
         };
         self.share.started = true;
+        // An entry whose account the system says is not one person's (a
+        // group's security identifier has the form of a person's): left
+        // out, and said once in the log when it first appears. One that
+        // counted until now has its record among the changes above.
+        let not_a_person = newly_not_a_person(&self.share.resolved, &u.resolved, &old);
         self.share.resolved = u.resolved;
         if let Some(p) = &self.ports.share {
             p.set_table(Arc::clone(&table));
@@ -205,6 +212,13 @@ impl Actor {
         let guests: Vec<ConnId> = self.share.guests.keys().copied().collect();
         for conn in guests {
             self.share_recheck(conn);
+        }
+        for user in not_a_person {
+            self.share_log(
+                AccessAction::ShareDeny,
+                None,
+                crabitty_config::sharing::not_a_person_unused(&user),
+            );
         }
         for c in changes {
             match c {
@@ -690,9 +704,13 @@ impl Actor {
         if self.share.guests.values().any(is_root_id) && !ids.iter().any(is_root_id) {
             ids.insert(0, AccountId::Uid(0));
         }
-        let by_id = self
-            .conn_info(conn)
-            .is_some_and(|i| i.features & features::ACCOUNT_IDS != 0);
+        let negotiated = self.conn_info(conn).map_or(0, |i| i.features);
+        let by_id = negotiated & features::ACCOUNT_IDS != 0;
+        // The digest of the list in force, for a client that can read it:
+        // a command that wrote a list knows from it when the change is
+        // applied (the table, the socket and every connection's recheck
+        // follow from the list in the same turn).
+        let with_applied = by_id && negotiated & features::SHARE_APPLIED != 0;
         let max = crabitty_session_proto::sharing::SHARE_ACCOUNTS_MAX;
         let accounts = ids
             .into_iter()
@@ -712,7 +730,18 @@ impl Actor {
                     attached,
                 })
             });
-        let msg = if by_id {
+        let applied = if self.share.started {
+            Some(list_digest(&self.share.configured))
+        } else {
+            None
+        };
+        let msg = if with_applied {
+            ControlMsg::SharingStatus3 {
+                socket,
+                accounts: accounts.collect(),
+                applied,
+            }
+        } else if by_id {
             ControlMsg::SharingStatus2 {
                 socket,
                 accounts: accounts.collect(),
@@ -780,6 +809,30 @@ impl Actor {
     }
 }
 
+/// The entries of `now` whose account the system says is not one
+/// person's, that were not so in `before` and that `old` did not admit:
+/// each is said once in the access log when it first appears.
+fn newly_not_a_person(
+    before: &[ResolvedAccount],
+    now: &[ResolvedAccount],
+    old: &AdmitTable,
+) -> Vec<String> {
+    let mut out = Vec::new();
+    for r in now {
+        if r.state != AccountState::NotAPerson {
+            continue;
+        }
+        let said = before
+            .iter()
+            .any(|o| o.user == r.user && o.state == AccountState::NotAPerson);
+        let counted = r.id.as_ref().is_some_and(|id| old.get_id(id).is_some());
+        if !said && !counted {
+            out.push(r.user.clone());
+        }
+    }
+    out
+}
+
 /// The account of a peer as the daemon keys its guests: what the
 /// transport named, else its uid; `None` for a peer that names neither.
 fn peer_id(p: &crabitty_session_transport::PeerInfo) -> Option<AccountId> {
@@ -804,4 +857,42 @@ fn cut(s: &str, max: usize) -> String {
         end -= 1;
     }
     s[..end].to_owned()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crabitty_config::sharing::ShareRole;
+
+    fn entry(user: &str, id: &str, state: AccountState) -> ResolvedAccount {
+        ResolvedAccount {
+            user: user.into(),
+            uid: None,
+            id: Some(AccountId::Sid(id.into())),
+            role: ShareRole::ReadOnly,
+            sessions: None,
+            state,
+        }
+    }
+
+    /// Broken, an entry whose account the system says is not one person's
+    /// (a group's security identifier) would be left out without a word in
+    /// the access log, or said again at every lookup of the names, or said
+    /// twice when it counted until now (its change already says why).
+    #[test]
+    fn an_entry_that_is_no_person_is_said_once() {
+        const G: &str = "S-1-5-21-9-513";
+        let group = entry(G, G, AccountState::NotAPerson);
+        let dana = entry("dana", "S-1-5-21-9-1002", AccountState::Active);
+        let none = AdmitTable::default();
+        let now = [group, dana.clone()];
+        assert_eq!(newly_not_a_person(&[], &now, &none), [G.to_owned()]);
+        // The same list looked up again: nothing new.
+        assert!(newly_not_a_person(&now, &now, &none).is_empty());
+        // It counted until now: the change of the list says why.
+        let was = [entry(G, G, AccountState::Active)];
+        let old = AdmitTable::from_resolved(&was);
+        assert!(newly_not_a_person(&was, &now, &old).is_empty());
+        assert!(newly_not_a_person(&[], &[dana], &none).is_empty());
+    }
 }

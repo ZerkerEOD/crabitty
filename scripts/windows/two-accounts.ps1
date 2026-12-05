@@ -423,6 +423,26 @@ foreach ($s in @('shared', 'mine')) {
     $r = Invoke-Ctl $Owner @('new', '-d', '-s', $s)
     Check "the owner makes the session $s" ($r.Code -eq 0) "exit $($r.Code)"
 }
+# A group's security identifier has the form of a person's (S-1-5-21-...):
+# the machine's own group None (RID 513) is one. The system says it is a
+# group, so the list refuses it and nothing is written. Broken, the entry
+# is saved and the group's members are let through the pipe's access list.
+$machine = $Owner.Sid.Substring(0, $Owner.Sid.LastIndexOf('-'))
+$group = "$machine-513"
+$groupName = $null
+try {
+    $groupName = (New-Object System.Security.Principal.SecurityIdentifier($group)).Translate([System.Security.Principal.NTAccount]).Value
+} catch {
+    $groupName = $null
+}
+if ($groupName) {
+    $r = Invoke-Ctl $Owner @('access', 'allow', $group)
+    Check "access allow refuses the group $groupName by its security identifier" ($r.Code -eq 1 -and $r.Out -match "not one person's account") "exit $($r.Code): $(Short $r.Out)"
+    $r = Invoke-Ctl $Owner @('access', 'ls')
+    Check 'the refused group is not on the list' ($r.Code -eq 0 -and -not $r.Out.Contains($group)) (Short $r.Out)
+} else {
+    Write-Host "SKIPPED: the group check: $group is not known on this runner"
+}
 $r = Invoke-Ctl $Owner @('access', 'allow', $Guest.Name, '-t', 'shared', '--yes')
 Check 'the owner lists share-guest' ($r.Code -eq 0) "exit $($r.Code)"
 if ($planted) {

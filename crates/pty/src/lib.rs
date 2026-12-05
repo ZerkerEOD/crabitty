@@ -34,7 +34,8 @@ mod sys;
 // The process groups of a pane's terminal session (a close with a grace).
 mod groups;
 pub use groups::{
-    NOT_AVAILABLE as GROUPS_NOT_AVAILABLE, leads_session, session_groups, terminate_groups,
+    NOT_AVAILABLE as GROUPS_NOT_AVAILABLE, SessionToken, leads_session, session_groups,
+    session_token, terminate_groups,
 };
 
 // Process facts where there is no proc file system (macOS): parent, group,

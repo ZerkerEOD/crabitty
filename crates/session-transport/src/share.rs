@@ -557,7 +557,7 @@ mod unix {
         let c = crabitty_pty::peer_cred(s)?;
         Ok(PeerCred {
             uid: c.uid,
-            pid: Some(c.pid),
+            pid: c.pid,
         })
     }
 
@@ -799,8 +799,10 @@ mod win {
     }
 
     /// The system's account lookup (`LookupAccountNameW` and
-    /// `LookupAccountSidW`): only user accounts resolve; a group or any
-    /// other kind of name is "no such account".
+    /// `LookupAccountSidW`): only user accounts resolve by name; a group or
+    /// any other kind of name is "no such account". A security identifier
+    /// resolves by its form, and [`AccountIds::is_person`] says what the
+    /// system knows it to be, so that a group's entry is left out.
     #[derive(Clone, Copy, Debug, Default)]
     pub struct WindowsAccounts;
 
@@ -824,6 +826,17 @@ mod win {
                 return None;
             };
             ipc::lookup_sid(sid).map(|(d, n)| if d.is_empty() { n } else { format!("{d}\\{n}") })
+        }
+
+        /// `LookupAccountSidW`'s use type: a user's account is one
+        /// person's; a group, an alias, a well-known group, a computer or a
+        /// deleted account is not; a SID the system does not know now (an
+        /// account of a domain that cannot be reached) cannot be told.
+        fn is_person(&self, id: &AccountId) -> Option<bool> {
+            let AccountId::Sid(sid) = id else {
+                return None;
+            };
+            ipc::sid_is_user(sid)
         }
     }
 

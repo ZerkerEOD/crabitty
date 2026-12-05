@@ -944,17 +944,47 @@ mod real {
     ///
     /// The stream itself need not hold all of the echo: a run on macOS
     /// showed the system dropping part of a large paste's echo when output
-    /// is not read as fast as it comes. Where it holds all of it, the
+    /// is not read as fast as it comes. On macOS the writer therefore waits
+    /// for the echo of each piece of the paste to be read before it writes
+    /// the next; where every one of those waits ended with the echo read
+    /// (the pacing held), the stream must hold all of the echo and the
+    /// recording is checked exactly, so a loss the pacing did not prevent
+    /// fails the test. Where the stream holds all of the echo, the
     /// recording holds the answers and nothing of the paste. Where it lost
-    /// some, the echo after each loss is found again once four of its bytes
-    /// have come together, so a few bytes of it can be kept there (usually
-    /// at most three; more where many parts were lost and lines that begin
-    /// alike let it pick the wrong line for a while): the recording must
-    /// still hold every answer in order, and at most 32 bytes of the paste
-    /// and one newline more or less per run lost. A matcher that lost its
-    /// place for good would keep whole lines of 99 bytes.
+    /// some (Linux never has; macOS where a wait ran out), the echo after
+    /// each loss is found again once four of its bytes have come together,
+    /// so a few bytes of it can be kept there (usually at most three; more
+    /// where many parts were lost and lines that begin alike let it pick
+    /// the wrong line for a while): the recording must still hold every
+    /// answer in order, and at most 32 bytes of the paste and one newline
+    /// more or less per run lost. A matcher that lost its place for good
+    /// would keep whole lines of 99 bytes. The test prints whether the
+    /// pacing held.
     #[test]
     fn the_echo_of_a_long_paste_is_left_out() {
+        long_paste(false);
+    }
+
+    /// Case 7 with the writer pacing the paste as it does on macOS, on
+    /// every system, so that the pacing runs where the terminal loses no
+    /// echo too. Broken, this shows the writer never told that the echo of
+    /// a piece was read (its first wait runs out and no piece is counted
+    /// as waited for: the parser's wake-up is missing), or the pacing
+    /// changing what is left out.
+    #[test]
+    fn the_echo_of_a_long_paste_the_writer_paces_is_left_out() {
+        crate::pane::gated::with_paced_echo(|| long_paste(true));
+    }
+
+    /// The writer paces a paste here without being asked (macOS).
+    const PACED_HERE: bool = cfg!(target_os = "macos");
+
+    /// The terminal here loses no echo and the reader keeps up with it (a
+    /// run showed a long paste's echo whole twenty times in a row).
+    const LOSES_NO_ECHO: bool = cfg!(target_os = "linux");
+
+    /// Case 7's body; `paced`: the writer was asked to pace on any system.
+    fn long_paste(paced: bool) {
         let _hide = hide_on();
         let home = Home::new();
         // The answers share no character with the paste.
@@ -985,10 +1015,34 @@ mod real {
             panic!("the stream's paste text is out of order: {}", shown(&ring));
         };
         let (matched, abandoned) = pane.echo_counters();
+        let (waited, ran_out) = pane.echo_pacing();
+        let on = paced || PACED_HERE;
+        let held = on && waited > 0 && ran_out == 0;
+        let pacing = match (on, held) {
+            (false, _) => "off",
+            (true, true) => "held",
+            (true, false) => "given up",
+        };
         println!(
             "echo: a long paste: matched {matched} abandoned {abandoned}; runs of echo the \
-             stream lacks: {lost}"
+             stream lacks: {lost}; pacing {pacing}: {waited} pieces waited for, {ran_out} \
+             waits ran out"
         );
+        if paced && LOSES_NO_ECHO {
+            // A writer that paces sees the echo of its pieces read.
+            assert!(
+                waited > 0,
+                "no piece was waited for: {ran_out} waits ran out"
+            );
+        }
+        if held {
+            assert_eq!(
+                lost,
+                0,
+                "the pacing held, and runs of echo are missing: {}",
+                shown(&ring)
+            );
+        }
         let mut want = b"READY".to_vec();
         for _ in &lines {
             want.extend_from_slice(b"ANSWERED");
@@ -1080,6 +1134,14 @@ mod real {
 #[cfg(windows)]
 #[test]
 fn on_windows_nothing_is_marked_and_the_recording_is_the_stream() {
+    // The pane is kept by a pane host, as the product's panes are: a pane
+    // started in this process instead (the host program missing beside
+    // the test) fails here with a sentence, never passes unseen.
+    let host = windows_host_beside_this_test();
+    println!(
+        "OBSERVED: the pane host program beside the test: {}",
+        host.display()
+    );
     let _hide = HIDE_SWITCH.read().unwrap_or_else(PoisonError::into_inner);
     let pane = Pane::spawn_streamed(
         crate::PaneOptions {
@@ -1101,6 +1163,15 @@ fn on_windows_nothing_is_marked_and_the_recording_is_the_stream() {
         RingConfig::default(),
     )
     .expect("spawn");
+    let hosted = pane.handover_handle().is_ok_and(|h| h.movable());
+    if !hosted {
+        pane.terminate();
+        panic!(
+            "the pane was started in this process, not by the pane host {}: \
+             the test would not see what the product's panes do",
+            host.display()
+        );
+    }
     let tape = Tape::on(&pane);
     until("the prompt", || tape.get().contains(&b'>'));
     pane.write(b"echo w3-mark\r".to_vec());
@@ -1119,4 +1190,44 @@ fn on_windows_nothing_is_marked_and_the_recording_is_the_stream() {
         "the writer marked input on Windows"
     );
     pane.terminate();
+}
+
+/// The pane host program where a pane of this test process looks for it
+/// (`crabitty_pty::hosted::host_program`: beside the running program): the
+/// build puts it one folder up, beside the product's programs (the
+/// workflow builds it before the tests), so it is copied down once,
+/// through a file of its own renamed into place so that a test process
+/// never starts a half-copied program.
+#[cfg(windows)]
+fn windows_host_beside_this_test() -> std::path::PathBuf {
+    let exe = std::env::current_exe().expect("this test's program");
+    let deps = exe.parent().expect("the test's folder");
+    let name = format!(
+        "{}{}",
+        crabitty_brand::PANE_HOST_BINARY_NAME,
+        std::env::consts::EXE_SUFFIX
+    );
+    let here = deps.join(&name);
+    if !here.is_file()
+        && let Some(built) = deps.parent().map(|t| t.join(&name)).filter(|p| p.is_file())
+    {
+        let part = deps.join(format!("{name}.{}.part", std::process::id()));
+        let copied = std::fs::copy(&built, &part).is_ok();
+        if !copied || std::fs::rename(&part, &here).is_err() {
+            let _ = std::fs::remove_file(&part);
+        }
+    }
+    assert!(
+        here.is_file(),
+        "the pane host program is not beside the test: {} is missing \
+         (build the package {} first)",
+        here.display(),
+        crabitty_brand::PANE_HOST_BINARY_NAME
+    );
+    assert_eq!(
+        crabitty_pty::hosted::host_program().as_deref(),
+        Some(here.as_path()),
+        "a pane of this test would not find the pane host program"
+    );
+    here
 }

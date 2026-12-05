@@ -280,10 +280,12 @@ pub(crate) const CONTROL: &[(u8, &str, Cap)] = &[
     // Who is attached to a session (feature ROSTER).
     (0xD3, "Roster", Cap::Control),
     // Sharing with other accounts (feature SHARING; 0xD6 also needs
-    // ACCOUNT_IDS). 0xD7 to 0xDF stay free for sharing.
+    // ACCOUNT_IDS, 0xD7 ACCOUNT_IDS and SHARE_APPLIED). 0xD8 to 0xDF stay
+    // free for sharing.
     (0xD4, "SharingStatusRequest", Cap::Control),
     (0xD5, "SharingStatus", Cap::Control),
     (0xD6, "SharingStatus2", Cap::Control),
+    (0xD7, "SharingStatus3", Cap::Control),
     // Command records (feature COMMANDS) and the cancel of a call (feature
     // CONTROL).
     (0xE0, "CommandsRequest", Cap::Control),

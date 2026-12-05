@@ -301,7 +301,7 @@ are 65-byte SEC1 points, signatures 64 bytes `r ‖ s` and tickets 106 bytes
 (supporter-services 8.4), each refused at any other length; names ≤ 64,
 URLs ≤ 2048, addresses and endpoints ≤ 255. Free control kinds, never to be
 reused by accident: 0xBA to 0xBF, 0xC2 to 0xCF,
-0xD6 to 0xDF, 0xFA to 0xFF.
+0xD8 to 0xDF, 0xFA to 0xFF.
 The kinds 0x8D to 0x8F, 0xA7 to 0xAA and 0xB0 to 0xB1 were added at the J2
 integration pass (pairing through the local daemon, the sync commands and
 the daemon key rotation trigger); their numbers are as final as the rest.
@@ -332,9 +332,14 @@ and need `SHARING` (bit 24). The kind 0xD6 (`SharingStatus2`) is the same
 answer with each account named by the system's own identifier, a uid or a
 Windows security identifier, and needs `SHARING` and `ACCOUNT_IDS` (bit
 27): the daemon answers `SharingStatusRequest` with it, in place of
-`SharingStatus`, on a connection that negotiated both bits. The kind 0xD3
+`SharingStatus`, on a connection that negotiated both bits. The kind 0xD7
+(`SharingStatus3`) adds the digest of the list the daemon applied last and
+needs `SHARING`, `ACCOUNT_IDS` and `SHARE_APPLIED` (bit 28): the daemon
+answers with it, in place of `SharingStatus2`, on a connection that
+negotiated all three, so that a command that wrote the list can tell when
+the daemon has taken it. The kind 0xD3
 (`Roster`) tells every client of a session who is attached to it and needs
-`ROSTER` (bit 25). 0xD7 to 0xDF are kept for sharing; until a kind is given
+`ROSTER` (bit 25). 0xD8 to 0xDF are kept for sharing; until a kind is given
 one of them it is unknown.
 
 | Kind | Message | Cap | Body fields (in order) |
@@ -422,6 +427,7 @@ one of them it is unknown.
 | 0xD4 | `SharingStatusRequest` | C | — (`SHARING`) |
 | 0xD5 | `SharingStatus` | C | `socket: ShareSocket`, `accounts: Vec<ShareAccount>` (≤ 32; the accounts the daemon admits now) (`SHARING`) |
 | 0xD6 | `SharingStatus2` | C | `socket: ShareSocket`, `accounts: Vec<ShareAccountById>` (≤ 32; the accounts the daemon admits now, root first while it is connected) (`SHARING`, `ACCOUNT_IDS`) |
+| 0xD7 | `SharingStatus3` | C | `socket: ShareSocket`, `accounts: Vec<ShareAccountById>` (≤ 32; as `SharingStatus2`), `applied: Option<[u8; 32]>` (SHA-256 of the list the daemon applied last, every entry's account, role and sessions; `None` until it has applied one since it started) (`SHARING`, `ACCOUNT_IDS`, `SHARE_APPLIED`) |
 | 0xE0 | `CommandsRequest` | C | `call: u32`, `pane: PaneId`, `after: u64` (only records with a larger id; 0 for all), `max: u16` (1 to 128; another value is answered `CallError`, it does not close) (`COMMANDS`) |
 | 0xE1 | `CommandsReply` | L | `call: u32`, `pane: PaneId`, `instance: Instance`, `marks: MarkLevel`, `at_prompt: bool`, `running: Option<u64>`, `oldest: u64`, `newest: u64` (both 0 when the pane keeps no record), `records: Vec<CommandRec>` (≤ 128, oldest first; `command` and `cwd` ≤ 4096 bytes each and ≤ 65 536 bytes over the whole reply) (`COMMANDS`) |
 | 0xE2 | `CallError` | C | `call: u32`, `name: Refusal`, `message: String` (≤ 256) (`COMMANDS`) |
@@ -550,9 +556,10 @@ daemon enforces it from `PeerInfo`, the codec is direction-blind):
 | `ScreenFrame` | daemon | — |
 | `ScreenGone` | daemon | — |
 | `ScreenUnwatch` | the watching client | — |
-| `SharingStatusRequest` | admin; never a peer from another account, which is not granted the bit, and never a control connection | `SharingStatus2` when `ACCOUNT_IDS` was negotiated too, else `SharingStatus`; or `Error{Forbidden}` for a peer that is no admin |
+| `SharingStatusRequest` | admin; never a peer from another account, which is not granted the bit, and never a control connection | `SharingStatus3` when `ACCOUNT_IDS` and `SHARE_APPLIED` were negotiated too, `SharingStatus2` when only `ACCOUNT_IDS` was, else `SharingStatus`; or `Error{Forbidden}` for a peer that is no admin |
 | `SharingStatus` | daemon | — |
 | `SharingStatus2` | daemon | — |
+| `SharingStatus3` | daemon | — |
 | `Roster` | daemon, to every attached client of the session that was granted `ROSTER`, peers from other accounts included; never to a control connection; at most one a second to each client and none while nothing in it changed | — |
 | `NewSessionLayout` | a client that may write (as `NewSession`); never a peer from another account, which is not granted the bit, and never a control connection | `SessionBuilt`, or `Error` with `Forbidden`, `Invalid` (the document, a launch count other than the document's pane count, a name), `Exists` (the name is taken and `free_name` is not set, or no free name was found), `Limit` or `Failed` |
 | `SessionBuilt` | daemon, to the connection that asked, once | — |
@@ -1149,13 +1156,14 @@ rows ≤ `history_rows` (2000); over either the page is refused.
 | 20 | `CLIENT_ENV` (a window as a session: allows `ClientEnv`, `NewSessionLayout`, `SessionBuilt` and `BreakTab`; never granted to a peer from another account) |
 | 21 | `PASTE` (one large paste: allows `PanePaste`; granted to peers from other accounts too, whose control attachment decides whether they may write) |
 | 22 | `PRELUDE` (a restored window as a session with what each pane shows first: allows `NewSessionLayout2`; never granted to a peer from another account) |
-| 24 | `SHARING` (sharing with other accounts: allows `SharingStatusRequest` and `SharingStatus`, and with bit 27 `SharingStatus2`; never granted to a peer from another account) |
+| 24 | `SHARING` (sharing with other accounts: allows `SharingStatusRequest` and `SharingStatus`, with bit 27 `SharingStatus2`, and with bits 27 and 28 `SharingStatus3`; never granted to a peer from another account) |
 | 25 | `ROSTER` (who is attached: allows `Roster`; granted to peers from other accounts too) |
 | 26 | `WHERE_AM_I` (the which-pane question without window hand-over: allows `WhereAmI`, `Here` and `Nowhere`, as `PROMOTE` does) |
 | 27 | `ACCOUNT_IDS` (accounts named by the system's own identifier, a uid or a Windows security identifier, in the sharing status: with bit 24 it allows `SharingStatus2`; never granted to a peer from another account) |
+| 28 | `SHARE_APPLIED` (the list the daemon applied, in the sharing status: with bits 24 and 27 it allows `SharingStatus3`; never granted to a peer from another account) |
 
 `features::ALL_V1` stays bits 0 to 9. This build offers bits 0 to 14,
-bits 16 to 22 and bit 27 on every platform, bit 15 and bit 24 on Linux,
+bits 16 to 22, bit 27 and bit 28 on every platform, bit 15 and bit 24 on Linux,
 macOS and Windows, where the hand-over endpoint and the shared socket (on
 Windows the shared pipe) exist, and bits 25 and 26 on Linux and macOS,
 where a process's ancestry is read and the roster is built

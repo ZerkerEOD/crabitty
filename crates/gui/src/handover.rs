@@ -523,8 +523,9 @@ struct Line {
 impl Line {
     /// Connects to the daemon's endpoint at `path` and says hello. The
     /// socket and the process behind it must be this user's. Also the
-    /// daemon's process id, as the system names the socket's other end.
-    fn open(path: &Path, wait: Duration) -> Result<(Self, u32), HandoverError> {
+    /// daemon's process id, as the system names the socket's other end
+    /// (`None` when it cannot tell).
+    fn open(path: &Path, wait: Duration) -> Result<(Self, Option<u32>), HandoverError> {
         let me = rustix::process::geteuid().as_raw();
         let meta = match std::fs::symlink_metadata(path) {
             Ok(m) => m,
@@ -806,6 +807,9 @@ impl Channel {
         let (mut line, pid) = Line::open(&self.path, STEP_WAIT)?;
         #[cfg(unix)]
         {
+            // No transfer starts without a watch, and no watch without the
+            // daemon's process id.
+            let pid = pid.ok_or_else(|| HandoverError::Channel(NO_WATCH.into()))?;
             // macOS names a process by its id and its start time: the
             // start time is read from the process that answered (elsewhere
             // the watch itself names it, and the facts are not read).

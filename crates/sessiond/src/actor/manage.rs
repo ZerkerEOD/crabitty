@@ -16,13 +16,18 @@
 //! Every change goes through the layout's own path
 //! (`Actor::apply_checked`), so attached clients and `events tail` see what
 //! a person's close, new tab or split gives them. A close with a grace
-//! answers when the closed panes' terminal sessions are empty or when the
-//! grace is over and what was left in them was ended
-//! (`crabitty_pty::terminate_groups`); a pane's processes that started a
-//! session of their own are never touched. On Windows a pane's "terminal
-//! session" is the job object its program runs in (`crabitty_pty::session_groups`), named
-//! by the same process id, and a process that left it on purpose is never
-//! touched.
+//! holds, for each closed pane whose program still runs, a token of the
+//! pane's terminal session made before the hang-up
+//! (`crabitty_pty::session_token`), never the bare process id: every look
+//! until the end and the end itself go through the token
+//! (`SessionToken::groups`, `SessionToken::terminate`), so they reach that
+//! pane's processes and never those of a program given the same process
+//! id later. The close answers when the sessions are empty or when the
+//! grace is over and what was left in them was ended; a pane's processes
+//! that started a session of their own are never touched. On Windows a
+//! pane's "terminal session" is the job object its program runs in, and
+//! the token holds handles of the program and of the job; a process that
+//! left the job on purpose is never touched.
 
 use std::time::{Duration, Instant};
 
@@ -65,14 +70,58 @@ pub(super) struct Manage {
 }
 
 /// One close with a grace: the terminal sessions of the panes it closed
-/// (their programs' process ids), when what is left of them is ended, and
-/// the answer.
+/// (tokens made while their programs ran, never bare process ids), when
+/// what is left of them is ended, and the answer.
 #[derive(Debug)]
 struct Reap {
     conn: ConnId,
     deadline: Instant,
-    sessions: Vec<u32>,
+    sessions: Vec<crabitty_pty::SessionToken>,
     answer: ControlMsg,
+}
+
+/// What a close with a grace looks at and ends: a pane's terminal session
+/// held as a token (tests stand in their own).
+trait Held {
+    fn groups(&self) -> std::io::Result<Vec<u32>>;
+    fn terminate(&self) -> std::io::Result<usize>;
+}
+
+impl Held for crabitty_pty::SessionToken {
+    fn groups(&self) -> std::io::Result<Vec<u32>> {
+        crabitty_pty::SessionToken::groups(self)
+    }
+
+    fn terminate(&self) -> std::io::Result<usize> {
+        crabitty_pty::SessionToken::terminate(self)
+    }
+}
+
+/// What a look at one close with a grace decides.
+#[derive(Debug, PartialEq, Eq)]
+enum Step {
+    /// Its sessions are empty, or what was left was just ended: answer.
+    Answer,
+    /// Something still runs and the grace is not over.
+    Wait,
+}
+
+/// One look at the sessions of a close with a grace at `now`: through
+/// the held tokens only; past `deadline`, what is left is ended.
+fn reap_step<H: Held>(sessions: &[H], deadline: Instant, now: Instant) -> Step {
+    let alive = sessions
+        .iter()
+        .any(|s| s.groups().is_ok_and(|g| !g.is_empty()));
+    if !alive {
+        return Step::Answer;
+    }
+    if now >= deadline {
+        for s in sessions {
+            let _ = s.terminate();
+        }
+        return Step::Answer;
+    }
+    Step::Wait
 }
 
 /// The service-wide setting a session's own end of panes stands for.
@@ -260,12 +309,14 @@ impl Actor {
             return Err((ErrorCode::Failed, crabitty_pty::GROUPS_NOT_AVAILABLE.into()));
         }
         // And only a process that is alive and leads its own terminal
-        // session now: the pane's program, seen before the hang-up. From
-        // here on the kernel keeps that id for this session until its last
-        // process is gone, and the look every `REAP_POLL` drops it then.
-        let leaders: Vec<u32> = running
+        // session now: the pane's program, seen before the hang-up. Its
+        // session is held as a token made now, while the program runs, so
+        // that every later look and the end after the grace reach this
+        // pane's processes and never those of a program that is given the
+        // same process id afterwards (`crabitty_pty::SessionToken`).
+        let leaders: Vec<crabitty_pty::SessionToken> = running
             .into_iter()
-            .filter(|pid| crabitty_pty::leads_session(*pid).unwrap_or(false))
+            .filter_map(|pid| crabitty_pty::session_token(pid).ok().flatten())
             .collect();
         let detail = match what {
             Closing::Pane(p) => format!("pane=%{} grace_ms={grace_ms}", p.0),
@@ -571,19 +622,11 @@ impl Actor {
         }
         let mut left = Vec::new();
         for r in std::mem::take(&mut self.manage.reaps) {
-            let alive = r
-                .sessions
-                .iter()
-                .any(|s| crabitty_pty::session_groups(*s).is_ok_and(|g| !g.is_empty()));
-            if !alive {
-                self.send(r.conn, r.answer);
-            } else if now >= r.deadline {
-                for s in &r.sessions {
-                    let _ = crabitty_pty::terminate_groups(*s);
+            match reap_step(&r.sessions, r.deadline, now) {
+                Step::Answer => {
+                    self.send(r.conn, r.answer);
                 }
-                self.send(r.conn, r.answer);
-            } else {
-                left.push(r);
+                Step::Wait => left.push(r),
             }
         }
         self.manage.reaps = left;

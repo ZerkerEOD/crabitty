@@ -6,6 +6,9 @@
 //! process is this test executable started again with `PEER_TEST_ROLE`
 //! set.
 //!
+//! A peer that wrote and exited before the server asked is known by its
+//! uid on both systems; its pid may then be absent (macOS).
+//!
 //! What these tests do not cover on a Mac: a socket pair whose other end
 //! was handed to a child. There `LOCAL_PEERPID` names the last process
 //! that used the other end (the creator until the child writes, nothing
@@ -56,7 +59,7 @@ fn a_socket_pair_reports_this_process_on_both_ends() {
     let (a, b) = UnixStream::pair().unwrap();
     for s in [&a, &b] {
         let c = peer_cred(s).unwrap();
-        assert_eq!(c.pid, std::process::id());
+        assert_eq!(c.pid, Some(std::process::id()));
         assert_eq!(c.uid, our_uid());
     }
 }
@@ -84,7 +87,11 @@ fn each_side_of_a_connection_sees_the_other_process() {
         .unwrap();
     let (server_side, _) = listener.accept().unwrap();
     let c = peer_cred(&server_side).unwrap();
-    assert_eq!(c.pid, child.id(), "the server sees the client's process");
+    assert_eq!(
+        c.pid,
+        Some(child.id()),
+        "the server sees the client's process"
+    );
     assert_eq!(c.uid, our_uid());
     // The client's view of the server, printed as one line.
     let out = BufReader::new(child.stdout.take().unwrap());
@@ -115,17 +122,71 @@ fn asking_after_the_peer_closed_does_not_hang() {
     }
 }
 
+/// A short command: the client connects, writes one request and exits
+/// before the server asks who it was. The uid is still known and decides,
+/// so the lookup answers; the pid is the client's or absent (macOS cannot
+/// read it once the peer has exited), never another process's. Broken
+/// (as a run on macOS would show it): the lookup fails with "Socket is not
+/// connected" (`ENOTCONN`), and every endpoint would refuse the command or
+/// lose its request although its uid is known.
+#[test]
+fn a_peer_that_wrote_and_exited_is_still_known_by_its_uid() {
+    let dir = Dir::new("gone");
+    let path = dir.0.join("s");
+    let listener = UnixListener::bind(&path).unwrap();
+    let mut child = Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "helper_process",
+            "--nocapture",
+            "--test-threads=1",
+        ])
+        .env(ROLE, "short")
+        .env(SOCKET, &path)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let (mut server_side, _) = listener.accept().unwrap();
+    let client = child.id();
+    // The client has exited (and been reaped) before anything is asked.
+    assert!(child.wait().unwrap().success(), "the helper ran");
+    let mut request = Vec::new();
+    server_side
+        .set_read_timeout(Some(Duration::from_secs(10)))
+        .unwrap();
+    server_side.read_to_end(&mut request).unwrap();
+    assert_eq!(request, b"request", "the request is still there to read");
+    let c = peer_cred(&server_side).expect("the uid of a peer that exited is known");
+    assert_eq!(c.uid, our_uid());
+    assert!(
+        c.pid.is_none_or(|p| p == client),
+        "the pid is the client's or absent, not {:?}",
+        c.pid
+    );
+}
+
 /// Not a test of its own: the body of the helper process.
 #[test]
 fn helper_process() {
     let Some(role) = std::env::var_os(ROLE) else {
         return;
     };
-    assert_eq!(role, "client");
     let path = PathBuf::from(std::env::var_os(SOCKET).unwrap());
+    if role == "short" {
+        // Writes one request and exits at once, as a short command does.
+        let mut s = UnixStream::connect(&path).unwrap();
+        s.write_all(b"request").unwrap();
+        return;
+    }
+    assert_eq!(role, "client");
     let s = UnixStream::connect(&path).unwrap();
     let c = peer_cred(&s).unwrap();
-    println!("ROLE:pid={} uid={}", c.pid, c.uid);
+    let pid = c
+        .pid
+        .map_or_else(|| "unknown".to_owned(), |p| p.to_string());
+    println!("ROLE:pid={pid} uid={}", c.uid);
     let _ = std::io::stdout().flush();
     // Stay connected until the test is done with this side.
     let mut rest = Vec::new();

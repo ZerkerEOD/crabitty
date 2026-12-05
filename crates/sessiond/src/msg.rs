@@ -330,8 +330,9 @@ pub enum ActorMsg {
     Adopt {
         /// The layout with the held ids.
         saved: Box<crate::persist::SavedSession>,
-        /// The window's process (the socket's peer), for the record.
-        pid: u32,
+        /// The window's process (the socket's peer), for the record;
+        /// `None` when the system could not tell it.
+        pid: Option<u32>,
         /// Its user (the socket's peer; ours).
         uid: u32,
         /// Panes not started, or the failure.

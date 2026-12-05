@@ -961,10 +961,12 @@ fn the_cap_table_covers_every_phase6_kind_with_a_variable_field() {
         "WhereAmI",
         "Here",
         "Nowhere",
-        // Sharing: no field, and three whose caps `tests/sharing.rs` checks.
+        // Sharing: no field, and four whose caps `tests/sharing.rs` and the
+        // codec's own tests check.
         "SharingStatusRequest",
         "SharingStatus",
         "SharingStatus2",
+        "SharingStatus3",
         "Roster",
         "CommandsRequest",
         "CallCancel",
@@ -1196,7 +1198,7 @@ fn every_unassigned_kind_on_every_lane_closes() {
     // paste, 0xB9 to a restored window's first lines).
     for k in (0xBA..=0xBF)
         .chain(0xC2..=0xCF)
-        .chain(0xD7..=0xDF)
+        .chain(0xD8..=0xDF)
         .chain(0xFA..=0xFF)
     {
         assert!(free_control.contains(&k), "0x{k:02X}");
@@ -1259,6 +1261,10 @@ fn feature_of(name: &str) -> u64 {
     // The status by account identifier needs both bits.
     if name == "SharingStatus2" {
         return features::SHARING | features::ACCOUNT_IDS;
+    }
+    // The status with the applied list needs all three.
+    if name == "SharingStatus3" {
+        return features::SHARING | features::ACCOUNT_IDS | features::SHARE_APPLIED;
     }
     const ROSTER: &[&str] = &["Roster"];
     const AUTOMATION: &[&str] = &[
@@ -1366,6 +1372,14 @@ fn the_phase6_bits_extend_version_1_without_changing_it() {
             | features::ROSTER_OFFERED
             | features::WHERE_AM_I_OFFERED
             | features::ACCOUNT_IDS
+            | features::SHARE_APPLIED
+    );
+    // The list the daemon applied, in the sharing status: bit 28, offered
+    // everywhere.
+    assert_eq!(features::SHARE_APPLIED, 1 << 28);
+    assert_eq!(
+        crabitty_session_proto::sharing::SHARE_APPLIED_OFFERED,
+        features::SHARE_APPLIED
     );
     let unix = cfg!(any(target_os = "linux", target_os = "macos"));
     // Sharing: bit 24, with `SharingStatusRequest` and its answer; offered
@@ -1422,9 +1436,9 @@ fn each_phase6_kind_needs_its_feature_bit_in_the_decoder() {
     let samples = phase6_samples();
     // 95, the five kinds of the screen stream (0x99 to 0x9D), the three of
     // a window as a session at 0x9E, 0x9F and 0xB7, one large paste at
-    // 0xB8, a restored window's first lines at 0xB9, and the sharing
-    // status by account identifier at 0xD6.
-    assert_eq!(samples.len(), 106);
+    // 0xB8, a restored window's first lines at 0xB9, the sharing status by
+    // account identifier at 0xD6 and the one with the applied list at 0xD7.
+    assert_eq!(samples.len(), 107);
     for c in samples {
         let m = Message::Control(c.clone());
         let (_, k, name) = kind_of(&m);

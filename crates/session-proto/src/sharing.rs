@@ -6,9 +6,11 @@
 //! The owner asks with `SharingStatusRequest` over the private socket; the
 //! answer is `SharingStatus`, or `SharingStatus2` to a client that also
 //! negotiated `ACCOUNT_IDS` (the accounts by the system's own identifier,
-//! a uid or a Windows security identifier). Only an admin peer may ask,
-//! and a peer from another account is never offered either bit, so none
-//! of these kinds can pass on such a connection.
+//! a uid or a Windows security identifier), or `SharingStatus3` to one
+//! that negotiated `SHARE_APPLIED` as well (with the digest of the list the
+//! daemon applied last). Only an admin peer may ask, and a peer from
+//! another account is never offered any of these bits, so none of these
+//! kinds can pass on such a connection.
 //!
 //! Bodies are postcard with frozen structs, as in [`crate::msg`]: the order
 //! of the fields and of the variants here is the wire order.
@@ -21,6 +23,38 @@ use crate::msg::{ClientKind, Role};
 /// The bit [`crate::features::ACCOUNT_IDS`] where this build offers it:
 /// everywhere (it changes only how the sharing status names accounts).
 pub const ACCOUNT_IDS_OFFERED: u64 = crate::features::ACCOUNT_IDS;
+
+/// The bit [`crate::features::SHARE_APPLIED`] where this build offers it:
+/// everywhere (it adds only the digest of the applied list to the sharing
+/// status).
+pub const SHARE_APPLIED_OFFERED: u64 = crate::features::SHARE_APPLIED;
+
+/// Bytes of a list digest (SHA-256; the receiver compares it, never
+/// reads it).
+pub const SHARE_DIGEST_LEN: usize = 32;
+
+/// What a sharing status says of the list the daemon applied last. Not a
+/// wire type: the client's reading of `SharingStatus3.applied`, and of an
+/// earlier answer that does not carry it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ListApplied {
+    /// The answer does not say (`SharingStatus` or `SharingStatus2`: a
+    /// daemon without `SHARE_APPLIED`).
+    Unknown,
+    /// The daemon has not applied a list since it started.
+    Nothing,
+    /// The digest of the list it applied last (the configuration crate's
+    /// `sharing::list_digest` of its entries).
+    Digest([u8; SHARE_DIGEST_LEN]),
+}
+
+impl ListApplied {
+    /// The reading of `SharingStatus3.applied`.
+    #[must_use]
+    pub fn of(applied: Option<[u8; SHARE_DIGEST_LEN]>) -> Self {
+        applied.map_or(Self::Nothing, Self::Digest)
+    }
+}
 
 /// Most entries of `SharingStatus.accounts` (the list's own limit).
 pub const SHARE_ACCOUNTS_MAX: usize = 32;

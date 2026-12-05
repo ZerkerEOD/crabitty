@@ -359,7 +359,7 @@ fn try_connect(path: &Path) -> Result<(UnixStream, Option<u32>), TransportError>
         IpcError::Io(e) => TransportError::Io(e),
         other => TransportError::Io(io::Error::other(other.to_string())),
     })?;
-    let pid = crabitty_pty::peer_cred(&stream).ok().map(|c| c.pid);
+    let pid = crabitty_pty::peer_cred(&stream).ok().and_then(|c| c.pid);
     Ok((stream, pid))
 }
 

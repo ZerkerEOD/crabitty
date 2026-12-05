@@ -993,6 +993,108 @@ fn an_expectation_whose_echo_was_lost_is_passed_over() {
     assert_eq!(l.pending(), 0);
 }
 
+/// Broken, this shows echo that repeats itself (lines of `=` between the
+/// lines of a paste) not found again after a place where some of it was
+/// lost, now that a jump compares at most so many bytes: whole lines of
+/// it kept, or a program's answer cut. A place not found would keep at
+/// least the rest of a line, sixteen bytes or more.
+#[test]
+fn echo_that_repeats_itself_is_found_again_after_a_loss() {
+    let t = Instant::now();
+    let mut paste = Vec::new();
+    for line in lines(6, 38, 11).split_inclusive(|&b| b == b'\n') {
+        paste.extend_from_slice(&[b'='; 60]);
+        paste.push(b'\n');
+        paste.extend_from_slice(line);
+    }
+    let e = echo_of(&paste);
+    for j in WHOLE_START..e.len() {
+        for lost in [1, 5, 17, 60, 100] {
+            if e.len() < j + lost + WHOLE_START {
+                continue;
+            }
+            let stream = [&e[..j], ANSWER, &e[j + lost..]].concat();
+            let cut = j + ANSWER.len();
+            let ways: [Vec<&[u8]>; 2] = [vec![&stream[..cut], &stream[cut..]], vec![&stream[..]]];
+            for (w, chunks) in ways.iter().enumerate() {
+                let mut l = EchoLedger::new();
+                tell_pieces(&mut l, &paste, 64, 0, t);
+                let got = feed(&mut l, chunks, t);
+                assert_eq!(
+                    upper(&got),
+                    b"ANSWERED",
+                    "j {j} lost {lost} way {w}: {got:?}"
+                );
+                let kept = paste_bytes(&got) + got.iter().filter(|&&b| b == b'=').count();
+                assert!(kept < 16, "j {j} lost {lost} way {w}: {got:?}");
+            }
+        }
+    }
+}
+
+/// Broken, this shows the writer on macOS, which waits for the echo of
+/// each piece of a paste before it writes the next, told that the echo
+/// was read before it was (the next piece could then overfill the output
+/// waiting to be read) or never told (every piece would wait its whole
+/// bound): the number a telling returns, and when its echo counts as
+/// read.
+#[test]
+fn a_telling_is_numbered_and_its_echo_is_known_once_read() {
+    let t = Instant::now();
+    let off = EchoModes {
+        echo: false,
+        ..linux()
+    };
+    // Nothing expected, nothing numbered: echo off in both readings, or
+    // flags never read.
+    let mut l = EchoLedger::new();
+    assert_eq!(
+        l.written_with(true, b"pw", Some(off), Some(off), 0, t),
+        None
+    );
+    assert_eq!(
+        EchoLedger::new().written_with(true, b"x", None, None, 0, t),
+        None
+    );
+    // Two pieces of a paste.
+    let first = l.written_with(true, b"abcdef", Some(linux()), None, 0, t);
+    let second = l.written_with(true, b"ghij\n", Some(linux()), None, 0, t);
+    let (Some(first), Some(second)) = (first, second) else {
+        panic!("both pieces expect echo: {first:?} {second:?}");
+    };
+    assert_ne!(first, second);
+    assert!(!l.echoed(first) && !l.echoed(second));
+    // Half of the first piece's echo (taken on trust at the chunk's end).
+    assert_eq!(kept(&mut l, b"abc", 0, t), b"");
+    assert!(!l.echoed(first));
+    assert_eq!(kept(&mut l, b"def", 3, t), b"");
+    assert!(l.echoed(first));
+    assert!(!l.echoed(second));
+    // Its text found and its line end not yet: read.
+    assert_eq!(kept(&mut l, b"ghij", 6, t), b"");
+    assert!(l.echoed(second));
+    // One whose limits run out leaves, and nothing waits for it.
+    let third = l.written_with(true, b"klm", Some(linux()), None, 10, t);
+    let Some(third) = third else {
+        panic!("the third piece expects echo");
+    };
+    assert!(!l.echoed(third));
+    let late = t + Duration::from_secs(2);
+    assert_eq!(kept(&mut l, b"zz", 10, late), b"zz");
+    assert!(l.echoed(third));
+    // Told again with the reading after the write: the new number is the
+    // one whose echo is waited for.
+    let mut l = EchoLedger::new();
+    assert_eq!(l.written_with(true, b"ab", Some(off), None, 0, t), None);
+    let again = l.written_with(true, b"ab", Some(off), Some(linux()), 0, t);
+    let Some(again) = again else {
+        panic!("echo on after the write: expected");
+    };
+    assert!(!l.echoed(again));
+    assert_eq!(kept(&mut l, b"ab", 0, t), b"");
+    assert!(l.echoed(again));
+}
+
 /// Broken, this shows the start of an echo cut by the chunk's end and
 /// then by a program's output (its first bytes are taken on trust) given
 /// up, so that the rest of the echo is kept.

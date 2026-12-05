@@ -148,6 +148,41 @@ pub fn accounts_value(accounts: &[SharedAccount]) -> toml::Value {
     toml::Value::Array(accounts.iter().map(SharedAccount::to_value).collect())
 }
 
+/// The digest of a list: SHA-256 over every entry in order, its account,
+/// its role and its sessions, each text with its length in front, so two
+/// lists have the same digest only when they are the same list. The
+/// session daemon reports the digest of the list it applied last, and
+/// `access allow` and `access deny` compare it with the one of the list
+/// they wrote, to know when the daemon has taken their change.
+#[must_use]
+pub fn list_digest(accounts: &[SharedAccount]) -> [u8; 32] {
+    use sha2::{Digest as _, Sha256};
+    fn text(out: &mut Vec<u8>, s: &str) {
+        out.extend_from_slice(&(s.len() as u64).to_le_bytes());
+        out.extend_from_slice(s.as_bytes());
+    }
+    let mut out = b"sharing.accounts 1\n".to_vec();
+    out.extend_from_slice(&(accounts.len() as u64).to_le_bytes());
+    for a in accounts {
+        text(&mut out, &a.user);
+        out.push(match a.role {
+            ShareRole::ReadOnly => 0,
+            ShareRole::ReadWrite => 1,
+        });
+        match &a.sessions {
+            None => out.push(0),
+            Some(names) => {
+                out.push(1);
+                out.extend_from_slice(&(names.len() as u64).to_le_bytes());
+                for n in names {
+                    text(&mut out, n);
+                }
+            }
+        }
+    }
+    Sha256::digest(&out).into()
+}
+
 // ================================================================ checks
 
 /// What an entry's `user` names.
@@ -923,6 +958,11 @@ pub enum AccountState {
     /// The lookup ran and did not answer (it took too long or failed).
     /// The entry does nothing until a later lookup answers.
     LookupFailed,
+    /// The system says the account is not one person's: a group, an
+    /// alias, a well-known group, a computer or another kind (Windows,
+    /// where a group's security identifier has the form of a person's).
+    /// The entry does nothing.
+    NotAPerson,
 }
 
 impl AccountState {
@@ -940,8 +980,26 @@ impl AccountState {
             Self::OwnAccount => "own-account",
             Self::Root => "root",
             Self::LookupFailed => "lookup-failed",
+            Self::NotAPerson => "not-a-person",
         }
     }
+}
+
+/// Why `user`, whose account the system says is not one person's, cannot
+/// be listed (`access allow`).
+#[must_use]
+pub fn not_a_person_refused(user: &str) -> String {
+    format!(
+        "{user} is not one person's account: the system says it is a group or another kind of \
+         account, and only a person's account can be listed. Nothing was changed."
+    )
+}
+
+/// What the access log says of an entry whose account the system says is
+/// not one person's.
+#[must_use]
+pub fn not_a_person_unused(user: &str) -> String {
+    format!("{user} is not one person's account; the entry is not used")
 }
 
 /// An entry with its uid and state.
@@ -1004,6 +1062,17 @@ pub trait AccountIds {
     fn resolve_id(&self, user: &str) -> io::Result<Option<AccountId>>;
     /// The name to show for `id`, when the system knows one.
     fn name_of_id(&self, id: &AccountId) -> Option<String>;
+    /// Whether the system says `id` is one person's account: `Some(true)`
+    /// for a user's account, `Some(false)` for a group, an alias, a
+    /// well-known group, a computer or any other kind, `None` when it
+    /// cannot say (it does not know the account now, for example one of a
+    /// directory that cannot be reached). An entry is left out only on
+    /// `Some(false)`. Linux and macOS name only accounts by number, so
+    /// there is nothing to ask.
+    fn is_person(&self, id: &AccountId) -> Option<bool> {
+        let _ = id;
+        None
+    }
 }
 
 impl AccountIds for Lookup {
@@ -1026,6 +1095,20 @@ pub fn resolve_list_ids(
     own: &AccountId,
     resolve: &mut dyn FnMut(&str) -> io::Result<Option<AccountId>>,
 ) -> Vec<ResolvedAccount> {
+    resolve_list_checked(accounts, own, resolve, &mut |_| None)
+}
+
+/// [`resolve_list_ids`] that also asks `is_person` (normally
+/// [`AccountIds::is_person`]) about each account found: one the system
+/// says is not one person's ([`AccountState::NotAPerson`]) never counts
+/// and takes no account's place. An answer of `None` (the system cannot
+/// say) leaves the entry as [`resolve_list_ids`] has it.
+pub fn resolve_list_checked(
+    accounts: &[SharedAccount],
+    own: &AccountId,
+    resolve: &mut dyn FnMut(&str) -> io::Result<Option<AccountId>>,
+    is_person: &mut dyn FnMut(&AccountId) -> Option<bool>,
+) -> Vec<ResolvedAccount> {
     let mut active = BTreeSet::new();
     accounts
         .iter()
@@ -1035,6 +1118,9 @@ pub fn resolve_list_ids(
                 Ok(None) => (None, AccountState::NoSuchAccount),
                 Ok(Some(id)) if is_root_id(&id) => (Some(id), AccountState::Root),
                 Ok(Some(id)) if id == *own => (Some(id), AccountState::OwnAccount),
+                Ok(Some(id)) if is_person(&id) == Some(false) => {
+                    (Some(id), AccountState::NotAPerson)
+                }
                 Ok(Some(id)) if !active.insert(id.clone()) => (Some(id), AccountState::Duplicate),
                 Ok(Some(id)) => (Some(id), AccountState::Active),
             };
@@ -1611,5 +1697,115 @@ mod account_id_tests {
         });
         assert_eq!(by_uid, by_id);
         assert_eq!(by_uid[0].id, Some(AccountId::Uid(1001)));
+    }
+
+    /// Broken, this shows a group's security identifier, which has the
+    /// form of a person's (`S-1-5-21-…`), counted as an account and so put
+    /// into the shared pipe's access list, an entry the system cannot say
+    /// anything about left out (an account of a directory that is offline
+    /// must keep working), or a group's entry taking the place of a later
+    /// entry.
+    #[test]
+    fn an_entry_the_system_says_is_no_person_does_not_count() {
+        let e = |u: &str| SharedAccount {
+            user: u.into(),
+            role: ShareRole::ReadOnly,
+            sessions: None,
+        };
+        let own = AccountId::Sid("S-1-5-21-9-1001".into());
+        let group = "S-1-5-21-9-513";
+        let offline = "S-1-5-21-77-1105";
+        let list = [e(group), e("dana"), e(offline), e(group)];
+        let dana = AccountId::Sid("S-1-5-21-9-1002".into());
+        let mut asked = Vec::new();
+        let got = resolve_list_checked(
+            &list,
+            &own,
+            &mut |u| Ok(AccountId::parse(u).or_else(|| Some(dana.clone()))),
+            &mut |id| {
+                asked.push(id.to_string());
+                match id {
+                    AccountId::Sid(s) if s == group => Some(false),
+                    AccountId::Sid(s) if s == offline => None,
+                    _ => Some(true),
+                }
+            },
+        );
+        let states: Vec<_> = got.iter().map(|r| (r.user.as_str(), r.state)).collect();
+        assert_eq!(
+            states,
+            [
+                (group, AccountState::NotAPerson),
+                ("dana", AccountState::Active),
+                (offline, AccountState::Active),
+                (group, AccountState::NotAPerson),
+            ]
+        );
+        assert_eq!(got[0].id, Some(AccountId::Sid(group.into())));
+        assert_eq!(asked.len(), 4, "every account found is asked about");
+        assert_eq!(AccountState::NotAPerson.as_str(), "not-a-person");
+        assert!(!AccountState::NotAPerson.is_active());
+        // SYSTEM and the owner keep their own words before the question.
+        let got = resolve_list_checked(
+            &[e("SYSTEM"), e("me")],
+            &own,
+            &mut |u| match u {
+                "SYSTEM" => Ok(Some(AccountId::Sid(SYSTEM_SID.into()))),
+                _ => Ok(Some(own.clone())),
+            },
+            &mut |_| Some(false),
+        );
+        assert_eq!(
+            got.iter().map(|r| r.state).collect::<Vec<_>>(),
+            [AccountState::Root, AccountState::OwnAccount]
+        );
+        // The lookup of Linux and macOS cannot say, and leaves every entry
+        // as it was.
+        let lookup = Lookup {
+            passwd: PathBuf::from("/nonexistent"),
+            getent: Vec::new(),
+            loginctl: Vec::new(),
+            deadline: Duration::from_secs(1),
+        };
+        assert_eq!(lookup.is_person(&AccountId::Uid(1001)), None);
+        let said = not_a_person_refused(group);
+        assert!(said.contains("only a person's account can be listed"));
+        assert!(not_a_person_unused(group).starts_with(group));
+    }
+
+    /// Broken, this shows two lists that differ (in an account, a role, a
+    /// session, the order or the presence of `sessions`) given the same
+    /// digest, so `access allow` would take the daemon's old list for the
+    /// one it wrote, or one list given two digests.
+    #[test]
+    fn a_list_digest_tells_lists_apart() {
+        let e = |u: &str, rw: bool, s: Option<&[&str]>| SharedAccount {
+            user: u.into(),
+            role: if rw {
+                ShareRole::ReadWrite
+            } else {
+                ShareRole::ReadOnly
+            },
+            sessions: s.map(|s| s.iter().map(|n| (*n).to_owned()).collect()),
+        };
+        let base = vec![e("dana", false, None), e("sam", true, Some(&["build"]))];
+        let variants = [
+            vec![],
+            vec![e("dana", false, None)],
+            vec![e("dana", true, None), e("sam", true, Some(&["build"]))],
+            vec![e("dana", false, None), e("sam", false, Some(&["build"]))],
+            vec![e("dana", false, None), e("sam", true, None)],
+            vec![e("dana", false, None), e("sam", true, Some(&["b", "x"]))],
+            vec![e("dana", false, None), e("sam", true, Some(&[]))],
+            vec![e("sam", true, Some(&["build"])), e("dana", false, None)],
+            vec![e("dan", false, None), e("asam", true, Some(&["build"]))],
+            vec![e("dana", false, Some(&["sam"])), e("build", true, None)],
+        ];
+        let mut seen = vec![list_digest(&base)];
+        for v in &variants {
+            let d = list_digest(v);
+            assert!(!seen.contains(&d), "{v:?}");
+            seen.push(d);
+        }
     }
 }

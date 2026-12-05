@@ -209,16 +209,22 @@ fn status(
     (socket, accounts)
 }
 
-/// The status of an owner that negotiated `ACCOUNT_IDS` (`SharingStatus2`).
+/// The status of an owner that negotiated `ACCOUNT_IDS` (`SharingStatus2`,
+/// or `SharingStatus3` with `SHARE_APPLIED`).
 fn status_by_id(owner: &TestConn) -> (ShareSocket, Vec<ShareAccountById>) {
     owner.send(ControlMsg::SharingStatusRequest);
     match owner.expect("SharingStatus2", |m| {
         matches!(
             m,
-            ControlMsg::SharingStatus2 { .. } | ControlMsg::SharingStatus { .. }
+            ControlMsg::SharingStatus2 { .. }
+                | ControlMsg::SharingStatus3 { .. }
+                | ControlMsg::SharingStatus { .. }
         )
     }) {
-        ControlMsg::SharingStatus2 { socket, accounts } => (socket, accounts),
+        ControlMsg::SharingStatus2 { socket, accounts }
+        | ControlMsg::SharingStatus3 {
+            socket, accounts, ..
+        } => (socket, accounts),
         other => panic!("the earlier answer to a client with ACCOUNT_IDS: {other:?}"),
     }
 }

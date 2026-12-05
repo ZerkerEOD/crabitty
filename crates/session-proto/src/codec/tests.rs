@@ -820,3 +820,67 @@ fn phase6_kinds_need_their_feature_and_keep_their_caps() {
         "managed rules travel as a large control kind"
     );
 }
+
+/// Broken, this shows the sharing status that carries the digest of the
+/// list the daemon applied written in other bytes than the wire document
+/// gives it (a command and a daemon of different builds would then not read
+/// each other), its kind not 0xD7, or a receiver taking it without all
+/// three of its bits (a command of an older build, which never asks for
+/// it, would be sent a kind it cannot read).
+#[test]
+fn the_sharing_status_with_the_applied_list_has_its_recorded_bytes() {
+    use crate::sharing::{ShareAccountById, ShareAccountId, ShareSocket};
+    let bits = features::SHARING | features::ACCOUNT_IDS | features::SHARE_APPLIED;
+    assert_eq!(features::SHARE_APPLIED, 1 << 28);
+    assert_ne!(features::OFFERED & features::SHARE_APPLIED, 0);
+    let m = Message::Control(ControlMsg::SharingStatus3 {
+        socket: ShareSocket::Off,
+        accounts: vec![ShareAccountById {
+            id: ShareAccountId::Uid(1001),
+            connections: 1,
+            attached: Vec::new(),
+        }],
+        applied: Some([0xAB; 32]),
+    });
+    assert_eq!(m.required_feature(), bits);
+    // The socket off (variant 0); one account: a uid (variant 0) of 1001
+    // (varint E9 07), one connection, no attachment; then the digest,
+    // present (1), and its 32 bytes with no length in front.
+    let mut body = vec![0x00, 0x01, 0x00, 0xE9, 0x07, 0x01, 0x00, 0x01];
+    body.extend_from_slice(&[0xAB; 32]);
+    let want = frame(Lane::Control, 0xD7, 0, &body);
+    let mut out = Vec::new();
+    Encoder::new(1 << 20, false).encode(&m, &mut out).unwrap();
+    assert_eq!(out, want);
+    let mut d = Decoder::new(Limits::default());
+    d.set_features(bits);
+    assert_eq!(decode_all(&mut d, &want), std::slice::from_ref(&m));
+    // Not yet applied: the digest is absent (0) and nothing follows.
+    let none = Message::Control(ControlMsg::SharingStatus3 {
+        socket: ShareSocket::Off,
+        accounts: Vec::new(),
+        applied: None,
+    });
+    let mut out = Vec::new();
+    Encoder::new(1 << 20, false)
+        .encode(&none, &mut out)
+        .unwrap();
+    assert_eq!(out, frame(Lane::Control, 0xD7, 0, &[0x00, 0x00, 0x00]));
+    // A digest one byte short is no message.
+    let mut d = Decoder::new(Limits::default());
+    d.set_features(bits);
+    d.push(&frame(Lane::Control, 0xD7, 0, &body[..body.len() - 1]))
+        .unwrap();
+    assert!(d.next().is_err());
+    // Without any one of the three bits the receiver refuses it.
+    for missing in [
+        features::SHARING,
+        features::ACCOUNT_IDS,
+        features::SHARE_APPLIED,
+    ] {
+        let mut d = Decoder::new(Limits::default());
+        d.set_features(bits & !missing);
+        d.push(&want).unwrap();
+        assert_eq!(d.next(), Err(ProtoError::Feature(bits)), "{missing:#x}");
+    }
+}

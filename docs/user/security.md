@@ -66,7 +66,10 @@ secrets are kept only in the login keychain and are refused when it cannot be us
 
 The daemon records who did what: creating, attaching, detaching, resuming, killing and renaming
 sessions, stopping the daemon, relay enrolment and watches, and refused requests, with the
-client kind, role, transport, process id, user id and, over SSH, the client's address. For
+client kind, role, transport, process id, user id and, over SSH, the client's address. On macOS
+the system cannot tell the process id of a program that has already exited (a short command
+that sent its request and closed), so such a record has none; the user id is always known, and
+it alone decides who may connect. For
 sharing with another account it also records each change of the list, the shared socket opening
 and closing, each attach and detach of another account with the reason it ended, each program
 of another account with the account's name, and refused attempts in a summary at most once a
@@ -87,7 +90,10 @@ crabitty sessiond --verify-log
 # ok: 1234 records, 3 checkpoints (3 signed)
 ```
 
-It exits 1 and names the first bad record when the chain is broken. Someone with your user's
+It exits 1 and names the first bad record when the chain is broken. It asks the running daemon,
+or, when no daemon runs, reads the log's files itself and says so; it never starts a daemon.
+Without the daemon's identity key at hand (a locked keyring, for example) any valid signature
+is accepted, and the answer says that too. Someone with your user's
 rights can still replace the whole log and key; the log shows tampering, it does not prevent it.
 
 ## Plugins in the daemon

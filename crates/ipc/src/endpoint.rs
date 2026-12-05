@@ -236,7 +236,7 @@ mod windows {
 
     pub use crate::sys::win_account::{
         IDENTIFY_WAIT, IDENTIFYING_MAX, PIPES_MAX, PeerToken, list_pipes, lookup_name, lookup_sid,
-        our_token,
+        our_token, sid_is_user,
     };
 
     /// One of the session daemon's pipes, its private one or its shared
@@ -369,8 +369,10 @@ mod windows {
 
     #[derive(Debug)]
     struct Shared {
-        /// A handle of the pipe instance kept for `DisconnectNamedPipe`.
-        handle: OwnedHandle,
+        /// A handle of the pipe instance kept for `DisconnectNamedPipe`
+        /// (shared with the thread that disconnects a server end once its
+        /// client has read what was written).
+        handle: Arc<OwnedHandle>,
         shut: AtomicBool,
         server_side: bool,
     }
@@ -379,7 +381,10 @@ mod windows {
         fn shutdown(&self) {
             if !self.shut.swap(true, Ordering::SeqCst) {
                 if self.server_side {
-                    sys::disconnect(&self.handle);
+                    // Unread data is discarded by a disconnect: the last
+                    // frame written (a refusal, an answer, a goodbye) is
+                    // left for the client to read first, within a bound.
+                    sys::disconnect_when_read(Arc::clone(&self.handle), sys::FLUSH_WAIT);
                 } else {
                     // A client cannot end its side but by closing its
                     // last handle, which the reading thread holds: its
@@ -394,8 +399,9 @@ mod windows {
 
     impl Drop for Shared {
         fn drop(&mut self) {
-            if self.server_side {
-                sys::disconnect(&self.handle);
+            // A server end shut down before is disconnected by then.
+            if self.server_side && !*self.shut.get_mut() {
+                sys::disconnect_when_read(Arc::clone(&self.handle), sys::FLUSH_WAIT);
             }
         }
     }
@@ -430,7 +436,7 @@ mod windows {
                 server_side: false,
             };
             let shared = Arc::new(Shared {
-                handle: conn.pipe.try_clone()?,
+                handle: Arc::new(conn.pipe.try_clone()?),
                 shut: AtomicBool::new(false),
                 server_side,
             });
@@ -502,7 +508,8 @@ mod windows {
 
         /// Ends the connection: reads return end of file within a quarter
         /// of a second, writes fail; the server side disconnects the
-        /// instance at once. Idempotent.
+        /// instance once the client has read what was written to it, or
+        /// after two seconds, without waiting here. Idempotent.
         pub fn shutdown(&self) {
             self.shared.shutdown();
         }
@@ -587,6 +594,109 @@ mod windows {
 
         fn flush(&mut self) -> io::Result<()> {
             Ok(())
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use std::io::{Read as _, Write as _};
+        use std::path::PathBuf;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::time::{Duration, Instant};
+
+        use super::{PipeConn, PipeListener};
+        use crate::sys;
+
+        fn pipe_name() -> PathBuf {
+            static N: AtomicUsize = AtomicUsize::new(0);
+            PathBuf::from(format!(
+                r"\\.\pipe\ipc-end-test-{}-{}",
+                std::process::id(),
+                N.fetch_add(1, Ordering::Relaxed)
+            ))
+        }
+
+        /// A connected pair on a fresh pipe: the server's end, the client's.
+        fn pair() -> (PipeConn, PipeConn) {
+            let name = pipe_name();
+            let mut listener = PipeListener::bind(&name).unwrap();
+            let at = name.clone();
+            let client = std::thread::spawn(move || {
+                PipeConn::connect(&at, Instant::now() + Duration::from_secs(10)).unwrap()
+            });
+            let (server, _pid) = listener.accept().unwrap().unwrap();
+            (server, client.join().unwrap())
+        }
+
+        /// Everything the client reads until the end of the connection.
+        fn read_to_end(client: &mut PipeConn) -> Vec<u8> {
+            let mut got = Vec::new();
+            let mut buf = [0u8; 256];
+            loop {
+                match client.read(&mut buf) {
+                    Ok(0) | Err(_) => return got,
+                    Ok(n) => got.extend_from_slice(&buf[..n]),
+                }
+            }
+        }
+
+        /// Broken, the work's answer is not waited for, or a work that
+        /// never ends holds the caller beyond the bound.
+        #[test]
+        fn a_bounded_wait_tells_finished_work_from_work_that_goes_on() {
+            assert!(sys::finished_within(|| {}, Duration::from_secs(10)));
+            let t = Instant::now();
+            let (stop, wait) = std::sync::mpsc::channel::<()>();
+            assert!(!sys::finished_within(
+                move || {
+                    let _ = wait.recv();
+                },
+                Duration::from_millis(200)
+            ));
+            assert!(t.elapsed() < Duration::from_secs(5), "{:?}", t.elapsed());
+            let _ = stop.send(());
+        }
+
+        /// Windows (CI). Broken (a server end that disconnects at once
+        /// when it goes, "DisconnectNamedPipe" discarding unread data),
+        /// the client reads the end of the connection instead of the
+        /// server's last frame (a refusal, an answer, a goodbye), whether
+        /// the end was dropped or shut down; or dropping the end waits for
+        /// the client.
+        #[test]
+        fn a_server_end_that_goes_leaves_its_last_frame_for_the_client() {
+            let (mut server, mut client) = pair();
+            server.write_all(b"goodbye after a drop").unwrap();
+            let t = Instant::now();
+            drop(server);
+            assert!(
+                t.elapsed() < Duration::from_millis(500),
+                "{:?}",
+                t.elapsed()
+            );
+            // The client reads only once the end has certainly gone.
+            std::thread::sleep(Duration::from_millis(300));
+            assert_eq!(read_to_end(&mut client), b"goodbye after a drop");
+
+            let (mut server, mut client) = pair();
+            server.write_all(b"goodbye after a shutdown").unwrap();
+            server.shutdown();
+            std::thread::sleep(Duration::from_millis(300));
+            assert_eq!(read_to_end(&mut client), b"goodbye after a shutdown");
+            drop(server);
+        }
+
+        /// Windows (CI). Broken, a client that never reads keeps the
+        /// server's end connected for good (the flush has no bound), and
+        /// its frame is still there long after the bound.
+        #[test]
+        fn a_client_that_does_not_read_is_disconnected_after_the_bound() {
+            let (mut server, mut client) = pair();
+            server.write_all(b"never read").unwrap();
+            drop(server);
+            std::thread::sleep(sys::FLUSH_WAIT + Duration::from_secs(2));
+            let got = read_to_end(&mut client);
+            assert!(got.is_empty(), "read {} bytes after the bound", got.len());
         }
     }
 }

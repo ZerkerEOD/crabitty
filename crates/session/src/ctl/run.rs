@@ -563,33 +563,7 @@ fn run_inner(cmd: &SessionCommand, c: &dyn Connector, con: &mut Console<'_>) -> 
             Ok(super::start::run(c, con, *json))
         }
         SessionCommand::Sessiond(SessiondOp::AtLogin(op)) => Ok(super::at_login::run(*op, con)),
-        SessionCommand::Sessiond(SessiondOp::VerifyLog) => {
-            let mut p = c.connect(None, None, true)?;
-            match p.control(ControlMsg::VerifyLog)? {
-                ControlMsg::LogVerdict(v) => {
-                    let _ = writeln!(
-                        con.out,
-                        "{}: {} records, {} checkpoints ({} signed){}",
-                        if v.ok { "ok" } else { "BROKEN" },
-                        v.records,
-                        v.checkpoints,
-                        v.signed_checkpoints,
-                        v.first_bad
-                            .map(|r| format!(", first bad record {r}"))
-                            .unwrap_or_default()
-                    );
-                    if !v.message.is_empty() {
-                        let _ = writeln!(con.out, "{}", sanitize(&v.message, MESSAGE_MAX));
-                    }
-                    Ok(if v.ok {
-                        exit_code::SUCCESS
-                    } else {
-                        exit_code::FAILURE
-                    })
-                }
-                other => Err(unexpected(other)),
-            }
-        }
+        SessionCommand::Sessiond(SessiondOp::VerifyLog) => verify_log(c, con),
         // Live upgrade (spec 4.4, WP-UPGRADE): the running daemon hands
         // over to its installed executable and still serves on failure.
         // Through the connector's endpoint, so tests (`Fake`) never reach a
@@ -1171,6 +1145,49 @@ fn new_detached(c: &dyn Connector, n: &NewSession, con: &mut Console<'_>) -> Res
     }
 }
 
+/// `sessiond --verify-log`: the running daemon's verdict on its access
+/// log; with no daemon running, the verdict on the log's files read here
+/// ([`Connector::verify_log_offline`]). Checking a log never starts a
+/// daemon.
+fn verify_log(c: &dyn Connector, con: &mut Console<'_>) -> Result<u8, Fail> {
+    let v = match c.connect(None, None, false) {
+        Ok(mut p) => match p.control(ControlMsg::VerifyLog)? {
+            ControlMsg::LogVerdict(v) => v,
+            other => return Err(unexpected(other)),
+        },
+        Err(e) if exit_for(&e) == exit_code::NOT_RUNNING => match c.verify_log_offline() {
+            Some(v) => v,
+            None => {
+                return Err(Fail::Code(con.fail(
+                    exit_code::NOT_RUNNING,
+                    "the session daemon is not running and its access log cannot be found \
+                     without it, so nothing was checked (no daemon was started)",
+                )));
+            }
+        },
+        Err(e) => return Err(e.into()),
+    };
+    let _ = writeln!(
+        con.out,
+        "{}: {} records, {} checkpoints ({} signed){}",
+        if v.ok { "ok" } else { "BROKEN" },
+        v.records,
+        v.checkpoints,
+        v.signed_checkpoints,
+        v.first_bad
+            .map(|r| format!(", first bad record {r}"))
+            .unwrap_or_default()
+    );
+    if !v.message.is_empty() {
+        let _ = writeln!(con.out, "{}", sanitize(&v.message, MESSAGE_MAX));
+    }
+    Ok(if v.ok {
+        exit_code::SUCCESS
+    } else {
+        exit_code::FAILURE
+    })
+}
+
 /// `sessiond --status` (spec 4.2 item 2): running or not, the sessions,
 /// and whether logind would end an on-demand daemon at logout.
 fn status(c: &dyn Connector, con: &mut Console<'_>) -> Result<u8, Fail> {
@@ -1398,5 +1415,147 @@ pub(crate) fn attach_nesting(
             Ok(target)
         }
         Nesting::Refuse(m) => Err(con.fail(exit_code::FAILURE, &m)),
+    }
+}
+
+#[cfg(test)]
+mod verify_log_tests {
+    use std::cell::RefCell;
+    use std::path::{Path, PathBuf};
+
+    use crabitty_core::launch::{SessionCommand, SessiondOp, exit_code};
+    use crabitty_session_client::ClientError;
+    use crabitty_session_proto::msg::LogVerdict;
+    use crabitty_session_transport::{Started, TransportError};
+
+    use super::{Console, run};
+    use crate::ctl::port::{Connector, Port};
+
+    /// No daemon runs: every connection fails as not running. Records each
+    /// connection's autostart flag and every start, and answers the
+    /// offline check with `offline`.
+    struct NoDaemon {
+        calls: RefCell<Vec<&'static str>>,
+        offline: Option<LogVerdict>,
+    }
+
+    impl NoDaemon {
+        fn new(offline: Option<LogVerdict>) -> Self {
+            Self {
+                calls: RefCell::new(Vec::new()),
+                offline,
+            }
+        }
+    }
+
+    impl Connector for NoDaemon {
+        fn connect(
+            &self,
+            _: Option<&str>,
+            _: Option<&Path>,
+            autostart: bool,
+        ) -> Result<Box<dyn Port>, ClientError> {
+            let call = if autostart {
+                "connect, starting a daemon"
+            } else {
+                "connect"
+            };
+            self.calls.borrow_mut().push(call);
+            Err(ClientError::Transport(TransportError::NotRunning))
+        }
+
+        fn local_endpoint(&self) -> Option<PathBuf> {
+            None
+        }
+
+        fn start(&self) -> Result<Started, ClientError> {
+            self.calls.borrow_mut().push("start");
+            Err(ClientError::Unsupported("no daemon in this test"))
+        }
+
+        fn verify_log_offline(&self) -> Option<LogVerdict> {
+            self.calls.borrow_mut().push("offline");
+            self.offline.clone()
+        }
+    }
+
+    /// `sessiond --verify-log` against `c`: the exit status, standard
+    /// output and standard error.
+    fn verify(c: &NoDaemon) -> (u8, String, String) {
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        let code = {
+            let mut ask = |_: &str| false;
+            let mut stdin = std::io::empty();
+            let mut con = Console {
+                out: &mut out,
+                err: &mut err,
+                interactive: false,
+                ask: &mut ask,
+                stdin: &mut stdin,
+                now_ms: 0,
+                inside: None,
+                cwd: None,
+            };
+            run(
+                &SessionCommand::Sessiond(SessiondOp::VerifyLog),
+                c,
+                &mut con,
+            )
+        };
+        (
+            code,
+            String::from_utf8_lossy(&out).into_owned(),
+            String::from_utf8_lossy(&err).into_owned(),
+        )
+    }
+
+    fn verdict(ok: bool) -> LogVerdict {
+        LogVerdict {
+            ok,
+            records: 4,
+            checkpoints: 1,
+            signed_checkpoints: 1,
+            first_bad: (!ok).then_some(2),
+            message: "read from the log's files, because the session daemon is not running".into(),
+        }
+    }
+
+    /// Broken, checking the log with no daemon running would start one
+    /// (the connection asks for a start, or a start is made), or would not
+    /// say in one sentence why nothing was checked.
+    #[test]
+    fn with_no_daemon_and_no_log_to_read_nothing_is_started() {
+        let c = NoDaemon::new(None);
+        let (code, out, err) = verify(&c);
+        assert_eq!(*c.calls.borrow(), ["connect", "offline"]);
+        assert_eq!(code, exit_code::NOT_RUNNING);
+        assert!(out.is_empty(), "{out}");
+        assert!(
+            err.contains("the session daemon is not running")
+                && err.contains("no daemon was started"),
+            "{err}"
+        );
+    }
+
+    /// Broken, the log would not be checked without a daemon (or a daemon
+    /// would be started for it), or a broken log would not fail the
+    /// command.
+    #[test]
+    fn with_no_daemon_the_log_is_checked_from_its_files() {
+        let c = NoDaemon::new(Some(verdict(true)));
+        let (code, out, _) = verify(&c);
+        assert_eq!(*c.calls.borrow(), ["connect", "offline"]);
+        assert_eq!(code, exit_code::SUCCESS);
+        assert!(
+            out.starts_with("ok: 4 records, 1 checkpoints (1 signed)\n"),
+            "{out}"
+        );
+        assert!(out.contains("the session daemon is not running"), "{out}");
+
+        let c = NoDaemon::new(Some(verdict(false)));
+        let (code, out, _) = verify(&c);
+        assert_eq!(*c.calls.borrow(), ["connect", "offline"]);
+        assert_eq!(code, exit_code::FAILURE);
+        assert!(out.contains("first bad record 2"), "{out}");
     }
 }

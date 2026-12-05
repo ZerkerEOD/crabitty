@@ -663,3 +663,77 @@ fn only_the_owners_commands_and_admin_devices_may_manage() {
     // Nothing changed.
     assert_eq!(panes_of(&tree(&c, sid).unwrap()), [p1]);
 }
+
+// ------------------------------------------------------------ the grace
+
+/// A stand-in for a pane's session token: what each look finds, and what
+/// was asked of it.
+struct FakeHeld {
+    left: Vec<u32>,
+    looks: std::cell::Cell<u32>,
+    ends: std::cell::Cell<u32>,
+}
+
+impl FakeHeld {
+    fn new(left: &[u32]) -> Self {
+        Self {
+            left: left.to_vec(),
+            looks: std::cell::Cell::new(0),
+            ends: std::cell::Cell::new(0),
+        }
+    }
+}
+
+impl super::Held for FakeHeld {
+    fn groups(&self) -> std::io::Result<Vec<u32>> {
+        self.looks.set(self.looks.get() + 1);
+        Ok(self.left.clone())
+    }
+
+    fn terminate(&self) -> std::io::Result<usize> {
+        self.ends.set(self.ends.get() + 1);
+        Ok(self.left.len())
+    }
+}
+
+/// The scripted panes of the tests above have no process, so a close
+/// with a grace makes no reap there (it is run end to end with real
+/// processes in `crates/session/tests/manage_commands.rs`). This pins
+/// what can be pinned without one. Broken, this shows a close with a
+/// grace keeping bare process ids instead of the tokens made while the
+/// panes lived (then this test does not compile), or a look or an end
+/// that does not go through the held tokens, an end before the grace is
+/// over, or no end when it is.
+#[test]
+fn a_close_with_a_grace_looks_and_ends_through_the_tokens_it_holds() {
+    use std::time::Instant;
+
+    use super::{Reap, Step, reap_step};
+    // What a reap holds: tokens of the panes' sessions.
+    fn held(r: &Reap) -> &[crabitty_pty::SessionToken] {
+        &r.sessions
+    }
+    let _ = held;
+
+    let now = Instant::now();
+    let later = now + Duration::from_secs(5);
+    // Empty: answered, nothing ended.
+    let empty = [FakeHeld::new(&[]), FakeHeld::new(&[])];
+    assert_eq!(reap_step(&empty, later, now), Step::Answer);
+    assert!(
+        empty
+            .iter()
+            .all(|h| h.looks.get() == 1 && h.ends.get() == 0)
+    );
+    // Something still runs within the grace: wait, nothing ended.
+    let running = [FakeHeld::new(&[]), FakeHeld::new(&[4242])];
+    assert_eq!(reap_step(&running, later, now), Step::Wait);
+    assert!(running.iter().all(|h| h.ends.get() == 0));
+    assert_eq!(running[1].looks.get(), 1);
+    // The grace is over: every held token ends what is left, once.
+    assert_eq!(reap_step(&running, now, later), Step::Answer);
+    assert!(
+        running.iter().all(|h| h.ends.get() == 1),
+        "not ended through each token"
+    );
+}

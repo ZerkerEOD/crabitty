@@ -10,11 +10,13 @@ daemon of that host.
 
 You rarely start it yourself. These commands start the local daemon when it is not running:
 `new` (with or without `-d`), `attach`, `resurrect`, `forget` (dormant sessions outlive the
-daemon), `tmux adopt`, `notify secret`, `relay enroll`, `relay watch`, `sessiond --verify-log` and
-`sessiond --start`. The other commands (`ls`, `send`, `capture`, `wait`, `watch`, `stream`,
-`kill`, `new-tab`, `split`, `kill-server`, `rename`, `detach`, `resize-policy`, `events tail`,
-`notify test`, `relay status`, `relay unwatch`, `sessiond --status`, `sessiond --stop`) do not
-start it, and exit with code 4 when it is not running. `features` never connects to it.
+daemon), `tmux adopt`, `notify secret`, `relay enroll`, `relay watch` and `sessiond --start`.
+The other commands (`ls`, `send`, `capture`, `wait`, `watch`, `stream`, `kill`, `new-tab`,
+`split`, `kill-server`, `rename`, `detach`, `resize-policy`, `events tail`, `notify test`,
+`relay status`, `relay unwatch`, `sessiond --status`, `sessiond --stop`) do not start it, and
+exit with code 4 when it is not running. `sessiond --verify-log` never starts it either: when
+the daemon is not running it checks the access log's files itself. `features` never connects to
+it.
 
 To start it by hand, without opening anything:
 
@@ -197,7 +199,7 @@ error such as another daemon already running is shown) and nothing after that.
 crabitty sessiond --start      # start it if it is not running, and say how
 crabitty sessiond --status     # running at <socket>: N sessions (D dormant), C clients
 crabitty sessiond --stop       # same as kill-server on this host (asks; -y skips the question)
-crabitty sessiond --verify-log # check the access log (see Security notes)
+crabitty sessiond --verify-log # check the access log, with or without the daemon (see Security notes)
 crabitty sessiond --upgrade    # hand the sessions to a newly installed daemon (see Upgrades)
 ```
 

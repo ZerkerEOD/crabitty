@@ -305,11 +305,20 @@ pub mod features {
     /// system ([`crate::sharing::ACCOUNT_IDS_OFFERED`]); never offered to a
     /// peer from another account.
     pub const ACCOUNT_IDS: u64 = 1 << 27;
+    /// The list the daemon applied, in the sharing status: with
+    /// [`SHARING`] and [`ACCOUNT_IDS`] it allows `SharingStatus3`, which
+    /// the daemon sends in place of `SharingStatus2` to a client that
+    /// negotiated all three, so that a command that changed the list can
+    /// tell when the daemon has taken the change. Offered on every system
+    /// ([`crate::sharing::SHARE_APPLIED_OFFERED`]); never offered to a
+    /// peer from another account.
+    pub const SHARE_APPLIED: u64 = 1 << 28;
     /// What this build offers in its hello: every version-1 bit, the
     /// Phase 6 bits, the Phase 7 bits, command records, the control calls,
     /// the overview, the commands of programs that drive sessions, the
     /// window's session requests, accounts by the system's own identifier,
-    /// on Linux and macOS the which-pane question and the roster, and on
+    /// the list the daemon applied in the sharing status, on Linux and
+    /// macOS the which-pane question and the roster, and on
     /// Linux, macOS and Windows window hand-over and sharing.
     /// `ZSTD` is
     /// offered again since the linked ruzstd is 0.9.1, which fixes
@@ -330,7 +339,8 @@ pub mod features {
         | SHARE
         | ROSTER_OFFERED
         | WHERE_AM_I_OFFERED
-        | crate::sharing::ACCOUNT_IDS_OFFERED;
+        | crate::sharing::ACCOUNT_IDS_OFFERED
+        | crate::sharing::SHARE_APPLIED_OFFERED;
 }
 
 /// The 8-byte frame header, little-endian (spec 6.2). Complete: parsing

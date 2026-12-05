@@ -624,10 +624,10 @@ fn sharing_between_real_accounts() {
 
     // The list changes (read-write for one session, then read-only, then
     // empty, then one session again), so the socket is made now that the
-    // name is free. The daemon reads its file a moment after each change,
-    // and two changes it reads as one leave no record of the first: each
-    // is waited for where `access ls` shows it (the state of the shared
-    // socket), or given the time of one reading where nothing shows it.
+    // name is free. Each `access` command returns once the daemon has
+    // applied its list, so no two changes are read as one (which would
+    // leave no record of the first); the state of the shared socket is
+    // still waited for where `access ls` shows it.
     let socket_says = |want: &str| {
         let until = Instant::now() + T;
         loop {
@@ -651,7 +651,7 @@ fn sharing_between_real_accounts() {
     socket_says("Shared socket: listening");
     let out = r.cli(o, &["access", "allow", &g1.name, "--ro"]);
     assert!(ok(&out), "{}", text(&out));
-    std::thread::sleep(Duration::from_secs(1));
+    assert!(!text(&out).contains("has not applied"), "{}", text(&out));
     let out = r.cli(o, &["access", "deny", &g1.name]);
     assert!(ok(&out), "{}", text(&out));
     socket_says("Shared socket: off");
@@ -688,6 +688,7 @@ fn sharing_between_real_accounts() {
     // 3. A listed read-write account.
     let out = r.cli(o, &["access", "allow", &g1.name, "--rw", "--yes"]);
     assert!(ok(&out), "{}", text(&out));
+    assert!(!text(&out).contains("has not applied"), "{}", text(&out));
     let mut s = r.step(g1, "read-write");
     wait_line(&mut s, "typed");
     let marker = PathBuf::from(format!("/tmp/two-accounts-rw-{}", g1.uid));
@@ -968,10 +969,22 @@ fn sharing_between_real_accounts() {
     let _ = daemon.wait();
     let out = r.cli(o, &["sessiond", "--verify-log"]);
     assert!(ok(&out), "{}", text(&out));
-    // `--verify-log` asks the daemon and starts one when none runs; that
-    // one is stopped again (it adds its start to the log, nothing the
-    // checks below look for).
-    let _ = r.cli(o, &["kill-server", "-y"]);
+    // With no daemon running the log is checked from its files, and no
+    // daemon is started for it. The verdict counts the records it read
+    // (`ok: N records, …`): none would mean another state folder than the
+    // daemon's was checked.
+    assert!(
+        text(&out).contains("the session daemon is not running"),
+        "{}",
+        text(&out)
+    );
+    let records: u64 = text(&out)
+        .split("ok: ")
+        .nth(1)
+        .and_then(|rest| rest.split(' ').next())
+        .and_then(|n| n.parse().ok())
+        .unwrap_or(0);
+    assert!(records > 0, "no records read: {}", text(&out));
     let log = std::fs::read_to_string(o.access_log()).expect("the access log");
     for want in [
         "\"action\":\"share_allow\"",
@@ -1372,24 +1385,17 @@ fn guest_step() {
             std::thread::sleep(T);
         }
         "read-write" => {
-            // The daemon reads the list a moment after the change that
-            // raised this account, and nothing the account's owner can see
-            // shows a changed role: until then the hello still says
-            // read-only (a run on macOS showed it).
-            let until = Instant::now() + T;
-            let mut c = loop {
-                let c = shared(owner).expect("hello");
-                if c.server().role_ceiling == Role::ReadWrite {
-                    break c;
-                }
-                assert!(
-                    Instant::now() < until,
-                    "the hello never said read-write: {:?}",
-                    c.server().role_ceiling
-                );
-                drop(c);
-                std::thread::sleep(Duration::from_millis(100));
-            };
+            // One hello: `access allow --rw` returned only once the daemon
+            // had applied the raised role, so the first connection after it
+            // is read-write. Broken, the hello still says read-only (a run
+            // on macOS showed it while the command answered before the
+            // daemon had read the change).
+            let mut c = shared(owner).expect("hello");
+            assert_eq!(
+                c.server().role_ceiling,
+                Role::ReadWrite,
+                "the hello right after `access allow --rw`"
+            );
             assert!(!c.server().admin);
             admin_refused(&mut c);
             let (code, _) = refused(

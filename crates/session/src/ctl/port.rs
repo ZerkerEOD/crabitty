@@ -12,7 +12,9 @@ use crabitty_core::launch::control::Reach;
 use crabitty_core::launch::exit_code;
 use crabitty_session_client::{ClientError, Connection, HelloOptions};
 use crabitty_session_proto::features;
-use crabitty_session_proto::msg::{ClientKind, ControlMsg, ErrorCode, RefuseReason, SessionInfo};
+use crabitty_session_proto::msg::{
+    ClientKind, ControlMsg, ErrorCode, LogVerdict, RefuseReason, SessionInfo,
+};
 use crabitty_session_transport::{Autostart, Endpoint, SshTarget, Started, TransportError};
 
 /// One connection to a daemon after the hello exchange.
@@ -113,6 +115,14 @@ pub(crate) trait Connector {
     ) -> Result<Box<dyn super::control::CallPort>, ClientError> {
         let _ = (endpoint, features);
         Err(ClientError::Unsupported("no control connection here"))
+    }
+
+    /// `sessiond --verify-log` when the local daemon is not running: the
+    /// verdict on this account's access log, read from its files without
+    /// starting anything. `None` when this connector has no local log it
+    /// may read (the default).
+    fn verify_log_offline(&self) -> Option<LogVerdict> {
+        None
     }
 }
 
@@ -297,6 +307,17 @@ impl Connector for Live {
             Some(p) => Some(p.clone()),
             None => local_endpoint().ok().map(|e| e.path),
         }
+    }
+
+    fn verify_log_offline(&self) -> Option<LogVerdict> {
+        // A test's endpoint has a state folder of its own, not known here.
+        if self.endpoint.is_some() {
+            return None;
+        }
+        let dirs = crabitty_config::dirs::AppDirs::from_env()?;
+        Some(crabitty_sessiond::access_log::verify_log_offline(
+            &dirs.state,
+        ))
     }
 
     fn start(&self) -> Result<Started, ClientError> {

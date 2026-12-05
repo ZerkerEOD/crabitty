@@ -2109,7 +2109,8 @@ pub enum ControlMsg {
     /// Client → daemon: the state of the shared socket and the other
     /// accounts attached through it (feature `SHARING`). An admin peer
     /// only; never on a connection from another account. Answered
-    /// `SharingStatus`.
+    /// `SharingStatus`, or `SharingStatus2` or `SharingStatus3` as the
+    /// client's features allow.
     SharingStatusRequest,
     /// The answer to `SharingStatusRequest` (feature `SHARING`) to a
     /// client that did not negotiate `ACCOUNT_IDS`: accounts by uid only.
@@ -2129,6 +2130,21 @@ pub enum ControlMsg {
         /// The accounts the daemon admits now, root first while it is
         /// connected, at most 32.
         accounts: Vec<ShareAccountById>,
+    },
+    /// The answer to `SharingStatusRequest` to a client that negotiated
+    /// `SHARING`, `ACCOUNT_IDS` and `SHARE_APPLIED`: as `SharingStatus2`,
+    /// with the digest of the list the daemon applied last, so that a
+    /// command that wrote a list can tell when the daemon has taken it.
+    SharingStatus3 {
+        /// The shared socket (or pipe).
+        socket: ShareSocket,
+        /// The accounts the daemon admits now, root first while it is
+        /// connected, at most 32.
+        accounts: Vec<ShareAccountById>,
+        /// SHA-256 of the list the daemon applied last, as the
+        /// configuration gave it (every entry's account, role and
+        /// sessions); `None` until it has applied one since it started.
+        applied: Option<[u8; 32]>,
     },
     /// Daemon → every attached client of a session that negotiated
     /// `ROSTER`, peers from other accounts included: who is attached to
@@ -2759,6 +2775,9 @@ impl Message {
                     features::SHARING
                 }
                 ControlMsg::SharingStatus2 { .. } => features::SHARING | features::ACCOUNT_IDS,
+                ControlMsg::SharingStatus3 { .. } => {
+                    features::SHARING | features::ACCOUNT_IDS | features::SHARE_APPLIED
+                }
                 ControlMsg::Roster { .. } => features::ROSTER,
                 ControlMsg::TreeRequest { .. }
                 | ControlMsg::SessionTree { .. }

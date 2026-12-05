@@ -261,8 +261,13 @@ function Invoke-MsiCycle {
     $before = Wait-Session $console $session 30
     Observe "session before the update: listed $($before.Listed), pane processes $($before.Pids -join ', ')"
     if (-not $before.Listed) { Fail "no session was listed before the update: $($before.Text)" }
-    $daemon = @(Get-Process -Name $SessionBinary -ErrorAction SilentlyContinue | ForEach-Object { "$($_.Id) $($_.Path)" })
-    Observe "daemon before the update: $($daemon -join '; ')"
+    # The daemon before the update, with a handle of each process kept: its
+    # id then names no other process, and its end can be waited for.
+    $oldDaemons = @(Get-Process -Name $SessionBinary -ErrorAction SilentlyContinue)
+    foreach ($d in $oldDaemons) { $null = $d.Handle }
+    $oldIds = @($oldDaemons | ForEach-Object { $_.Id })
+    Observe "daemon before the update: $(($oldDaemons | ForEach-Object { "$($_.Id) $($_.Path)" }) -join '; ')"
+    if ($before.Listed -and $oldDaemons.Count -ne 1) { Fail "$($oldDaemons.Count) daemons ran before the update, not one" }
 
     $code = Invoke-Msiexec @('/i', "`"$Msi`"") 'update'
     if ($code -ne 0 -and $code -ne 3010) { Fail "the update did not install (exit $code)"; return }
@@ -271,15 +276,45 @@ function Invoke-MsiCycle {
     $folders = @(Get-BuildFolders $InstallDir)
     if ($folders -contains $previous) { Observe "the previous build folder $previous is still there (in use until the next restart)" }
     else { Observe "the previous build folder $previous is gone" }
+    # What the installer did with its action that hands the daemon over
+    # (its exit code is ignored by the package, so the log is where a
+    # failure shows).
+    $updateLog = Join-Path $Work 'update.log'
+    $actionLines = @()
+    if (Test-Path -LiteralPath $updateLog) {
+        $actionLines = @(Get-Content -LiteralPath $updateLog | Select-String -SimpleMatch 'UpgradeDaemon' | ForEach-Object { $_.Line.Trim() })
+    }
+    foreach ($l in $actionLines) { Observe "update log: $l" }
+    if ($before.Listed) {
+        if ($actionLines.Count -eq 0) { Fail 'the update log does not mention the action that hands the daemon over' }
+        elseif (@($actionLines | Where-Object { $_ -like '*Skipping action: UpgradeDaemon*' }).Count -gt 0) { Fail 'the update skipped the action that hands the daemon over' }
+    }
 
     if ($before.Listed) {
         $after = Wait-Session $console $session 60
         Observe "session after the update: listed $($after.Listed), pane processes $($after.Pids -join ', ')"
         if (-not $after.Listed) { Fail "the session did not survive the update: $($after.Text)" }
         elseif (($after.Pids -join ',') -ne ($before.Pids -join ',')) { Fail 'the session survived with other pane processes than before' }
-        $daemon = @(Get-Process -Name $SessionBinary -ErrorAction SilentlyContinue | ForEach-Object { "$($_.Id) $($_.Path)" })
-        Observe "daemon after the update: $($daemon -join '; ')"
-        if (-not ($daemon | Where-Object { $_ -like "*\$current\*" })) { Fail "no daemon runs from the new build folder $current" }
+        # A kept session is also what a failed hand-over looks like (the
+        # old daemon then goes on serving it): the old daemon must have
+        # ended, and the one daemon left must be another process, started
+        # from the new build folder.
+        foreach ($old in $oldDaemons) {
+            if ($old.WaitForExit(30000)) { Observe "the daemon of the previous build ($($old.Id)) has ended" }
+            else { Fail "the daemon of the previous build ($($old.Id)) still runs: the update did not hand it over" }
+        }
+        $newBuild = (Join-Path $InstallDir $current) + '\'
+        $daemons = @(Get-Process -Name $SessionBinary -ErrorAction SilentlyContinue)
+        Observe "daemon after the update: $(($daemons | ForEach-Object { "$($_.Id) $($_.Path)" }) -join '; ')"
+        if ($daemons.Count -ne 1) { Fail "$($daemons.Count) daemons run after the update, not one" }
+        foreach ($d in $daemons) {
+            if ($oldIds -contains $d.Id) { Fail "the daemon after the update is the process of before ($($d.Id))" }
+            if (-not $d.Path -or -not $d.Path.StartsWith($newBuild, [StringComparison]::OrdinalIgnoreCase)) {
+                Fail "daemon $($d.Id) does not run from the new build folder ${current}: $($d.Path)"
+            } else {
+                Observe "the session is served by daemon $($d.Id) of the new build $current"
+            }
+        }
     }
 
     $r = Invoke-Bounded $console @('sessiond', '--at-login', 'on') 30 'at-login-on'

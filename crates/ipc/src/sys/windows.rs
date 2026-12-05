@@ -49,10 +49,14 @@
 //!   `wait_connect`).
 //! - "DisconnectNamedPipe": unread data is discarded; the page offers
 //!   `FlushFileBuffers`, which "does not return until the client process
-//!   has read all the data" and so has no time limit. The server instead
-//!   waits at most 200 ms for the client's end-of-file (`SysConn::drop`),
-//!   which a well-behaved client sends after reading the response; a
-//!   client that never reads cannot hold the connection thread.
+//!   has read all the data" and so has no time limit. A request and
+//!   response connection instead waits at most 200 ms for the client's
+//!   end-of-file (`SysConn::drop`), which a well-behaved client sends
+//!   after reading the response; a client that never reads cannot hold the
+//!   connection thread. A long-lived connection's server end flushes on a
+//!   thread of its own and disconnects when the flush returns or after
+//!   `FLUSH_WAIT` (`disconnect_when_read`), so its last frame reaches a
+//!   client that reads it, and nobody waits for one that does not.
 //! - "WaitNamedPipeW": with no instance it "returns immediately, regardless
 //!   of the time-out value", without a documented error code; `connect`
 //!   ignores its result and retries `CreateFileW`, whose
@@ -109,8 +113,9 @@ use windows_sys::Win32::Security::{
     TokenUser,
 };
 use windows_sys::Win32::Storage::FileSystem::{
-    CreateFileW, FILE_FLAG_FIRST_PIPE_INSTANCE, FILE_FLAG_OVERLAPPED, OPEN_EXISTING,
-    PIPE_ACCESS_DUPLEX, ReadFile, SECURITY_IDENTIFICATION, SECURITY_SQOS_PRESENT, WriteFile,
+    CreateFileW, FILE_FLAG_FIRST_PIPE_INSTANCE, FILE_FLAG_OVERLAPPED, FlushFileBuffers,
+    OPEN_EXISTING, PIPE_ACCESS_DUPLEX, ReadFile, SECURITY_IDENTIFICATION, SECURITY_SQOS_PRESENT,
+    WriteFile,
 };
 use windows_sys::Win32::System::IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED};
 use windows_sys::Win32::System::Pipes::{
@@ -496,6 +501,62 @@ pub(crate) fn disconnect(pipe: &OwnedHandle) {
     // SAFETY: our pipe handle; disconnecting an unconnected instance is
     // harmless.
     unsafe { DisconnectNamedPipe(raw(pipe)) };
+}
+
+/// How long the server end of a long-lived connection, when it ends,
+/// waits for its client to read what was written to it before it
+/// disconnects ("DisconnectNamedPipe": unread data is discarded).
+pub(crate) const FLUSH_WAIT: Duration = Duration::from_secs(2);
+
+/// Disconnects the server end `pipe` once its client has read everything
+/// written to it, or once `wait` has passed, whichever comes first
+/// ("FlushFileBuffers" on a pipe "does not return until the client process
+/// has read all the data"; it also returns when the client's end is
+/// closed). On threads of its own: the caller never waits and holds no
+/// lock of a reader or writer meanwhile; reads and writes of this end have
+/// already been told that it ends. When no thread can be started, it
+/// disconnects at once.
+pub(crate) fn disconnect_when_read(pipe: Arc<OwnedHandle>, wait: Duration) {
+    let waiting = Arc::clone(&pipe);
+    let started = std::thread::Builder::new()
+        .name("pipe-end".into())
+        .spawn(move || {
+            let flushing = Arc::clone(&waiting);
+            let read = finished_within(
+                move || {
+                    // SAFETY: our pipe handle, kept open by the Arc for
+                    // the call; no memory of ours is passed. The call
+                    // returns when the client has read everything, when
+                    // its end closes, or when the instance is
+                    // disconnected (below).
+                    unsafe { FlushFileBuffers(raw(&flushing)) };
+                },
+                wait,
+            );
+            if !read {
+                // The client did not read in time: the flush still waiting
+                // is cancelled, and the disconnect ends it in any case.
+                cancel_all(&waiting);
+            }
+            disconnect(&waiting);
+        });
+    if started.is_err() {
+        disconnect(&pipe);
+    }
+}
+
+/// Runs `work` on a thread of its own and waits at most `wait` for it to
+/// finish; whether it did. A `work` still running afterwards goes on
+/// alone. When no thread can be started, `false` at once.
+pub(crate) fn finished_within(work: impl FnOnce() + Send + 'static, wait: Duration) -> bool {
+    let (done, finished) = std::sync::mpsc::channel::<()>();
+    let started = std::thread::Builder::new()
+        .name("pipe-flush".into())
+        .spawn(move || {
+            work();
+            let _ = done.send(());
+        });
+    started.is_ok() && finished.recv_timeout(wait).is_ok()
 }
 
 impl SysListener {
