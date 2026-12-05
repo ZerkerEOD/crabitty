@@ -157,13 +157,41 @@ pub enum AccountRef<'a> {
     Uid(u32),
     /// An account name.
     Name(&'a str),
+    /// Windows: an account name with its domain, `DOMAIN\name` or
+    /// `name@domain`.
+    Qualified(&'a str),
+    /// Windows: a security identifier, the Windows form of `#N` (the
+    /// text as written; [`AccountId::parse`] gives its canonical form).
+    Sid(&'a str),
 }
+
+/// What the list says about SYSTEM on Windows.
+pub const SYSTEM_REFUSED: &str =
+    "SYSTEM can already reach every session on this machine; it cannot be listed";
+/// What a client on Windows says to someone who asked for SYSTEM's
+/// sessions.
+pub const SYSTEM_GUEST_REFUSED: &str =
+    "the sessions of SYSTEM cannot be reached from another account";
+/// Longest `DOMAIN\name` or `name@domain`, in bytes.
+pub const MAX_QUALIFIED_NAME_BYTES: usize = 2 * MAX_ACCOUNT_NAME_BYTES + 1;
 
 /// The form of an entry's `user`: a name of 1 to 64 bytes of ASCII
 /// letters, digits, `.`, `_` and `-` that does not start with `-` and is
 /// not digits only, or `#` and a decimal uid. Nothing else ever reaches a
 /// lookup.
 pub fn account_ref(user: &str) -> Result<AccountRef<'_>, String> {
+    account_ref_for(user, cfg!(windows))
+}
+
+/// [`account_ref`] with the forms of Windows (`windows`) or of Linux and
+/// macOS. On Windows an account is `name`, `DOMAIN\name`, `name@domain`
+/// or a security identifier (`S-1-5-21-…`); a name or a domain may also
+/// hold spaces (not first, not last) and a name `$` (not first); `#N` is
+/// not a Windows account.
+pub fn account_ref_for(user: &str, windows: bool) -> Result<AccountRef<'_>, String> {
+    if windows {
+        return windows_account_ref(user);
+    }
     if let Some(number) = user.strip_prefix('#') {
         let canonical = !number.is_empty()
             && number.len() <= 10
@@ -199,6 +227,93 @@ pub fn account_ref(user: &str) -> Result<AccountRef<'_>, String> {
     Ok(AccountRef::Name(user))
 }
 
+/// The Windows forms of an account (see [`account_ref_for`]).
+fn windows_account_ref(user: &str) -> Result<AccountRef<'_>, String> {
+    const FORMS: &str = "an account is a name, DOMAIN\\name, name@domain or a security identifier \
+         (S-1-5-…)";
+    if user.starts_with('#') {
+        return Err(format!("on Windows {FORMS}, not `#` and a number"));
+    }
+    if user.get(..2).is_some_and(|p| p.eq_ignore_ascii_case("s-")) {
+        return match sid_canonical(user) {
+            Some(_) => Ok(AccountRef::Sid(user)),
+            None => Err(format!("{user} is not a security identifier")),
+        };
+    }
+    let part = |p: &str, name: bool| {
+        !p.is_empty()
+            && p.len() <= MAX_ACCOUNT_NAME_BYTES
+            && !p.starts_with(['-', ' ', '$'])
+            && !p.ends_with(' ')
+            && p.bytes().all(|b| {
+                b.is_ascii_alphanumeric()
+                    || matches!(b, b'.' | b'_' | b'-' | b' ')
+                    || (name && b == b'$')
+            })
+    };
+    let bad = || {
+        Err(format!(
+            "{FORMS}; a name has letters, digits, `.`, `_`, `-`, spaces and `$`"
+        ))
+    };
+    if user.len() > MAX_QUALIFIED_NAME_BYTES {
+        return bad();
+    }
+    match (user.split_once('\\'), user.split_once('@')) {
+        (Some(_), Some(_)) => bad(),
+        (Some((domain, name)), None) => {
+            if part(domain, false) && part(name, true) {
+                Ok(AccountRef::Qualified(user))
+            } else {
+                bad()
+            }
+        }
+        (None, Some((name, domain))) => {
+            if part(domain, false) && part(name, true) {
+                Ok(AccountRef::Qualified(user))
+            } else {
+                bad()
+            }
+        }
+        (None, None) => {
+            if !part(user, true) {
+                return bad();
+            }
+            if user.bytes().all(|b| b.is_ascii_digit()) {
+                return Err(
+                    "an account name cannot be only digits; give its security identifier".into(),
+                );
+            }
+            Ok(AccountRef::Name(user))
+        }
+    }
+}
+
+/// Whether `r` (Windows forms) names SYSTEM by its form: its SID, or
+/// `SYSTEM` with or without `NT AUTHORITY\`.
+fn names_system(r: AccountRef<'_>) -> bool {
+    match r {
+        AccountRef::Sid(s) => sid_canonical(s).as_deref() == Some(SYSTEM_SID),
+        AccountRef::Name(n) => n.eq_ignore_ascii_case("SYSTEM"),
+        AccountRef::Qualified(q) => q.eq_ignore_ascii_case("NT AUTHORITY\\SYSTEM"),
+        AccountRef::Uid(_) => false,
+    }
+}
+
+/// The SID of SYSTEM.
+pub const SYSTEM_SID: &str = "S-1-5-18";
+
+/// Whether `id` is the system's highest authority: uid 0, or SYSTEM's SID.
+/// Also the key under which a session daemon keeps root, and on Windows an
+/// elevated administrator or SYSTEM, as a guest (`#0`).
+#[must_use]
+pub fn is_root_id(id: &AccountId) -> bool {
+    match id {
+        AccountId::Uid(n) => *n == 0,
+        AccountId::Sid(s) => s == SYSTEM_SID,
+    }
+}
+
 /// An account of this machine as the system names it: a uid on Linux
 /// and macOS, a security identifier (SID, such as `S-1-5-21-…-1001`) on
 /// Windows. Shown as `#uid` or as the SID itself, the form a list entry
@@ -224,7 +339,7 @@ impl AccountId {
     #[must_use]
     pub fn parse(text: &str) -> Option<Self> {
         if text.starts_with('#') {
-            return match account_ref(text) {
+            return match account_ref_for(text, false) {
                 Ok(AccountRef::Uid(n)) => Some(Self::Uid(n)),
                 _ => None,
             };
@@ -289,12 +404,13 @@ fn sid_canonical(text: &str) -> Option<String> {
 
 /// Why sharing sessions with other accounts is not offered on `os` (a
 /// `std::env::consts::OS` value), or `None` on Linux and macOS, the
-/// systems with the shared socket. The one sentence for the `access` commands and for
+/// systems with the shared socket, and on Windows, which has a shared
+/// pipe. The one sentence for the `access` commands and for
 /// every client of another account's sessions.
 #[must_use]
 pub fn platform_refusal(os: &str) -> Option<String> {
     let name = match os {
-        "linux" | "macos" => return None,
+        "linux" | "macos" | "windows" => return None,
         "windows" => "Windows",
         "ios" => "iOS",
         "android" => "Android",
@@ -316,7 +432,10 @@ pub fn platform_refusal(os: &str) -> Option<String> {
 pub fn account_error(user: &str) -> Option<String> {
     match account_ref(user) {
         Err(e) => Some(e),
-        Ok(AccountRef::Uid(0) | AccountRef::Name("root")) => Some(ROOT_REFUSED.into()),
+        Ok(r) if cfg!(windows) && names_system(r) => Some(SYSTEM_REFUSED.into()),
+        Ok(AccountRef::Uid(0) | AccountRef::Name("root")) if !cfg!(windows) => {
+            Some(ROOT_REFUSED.into())
+        }
         Ok(_) => None,
     }
 }
@@ -328,7 +447,10 @@ pub fn account_error(user: &str) -> Option<String> {
 pub fn guest_account_error(user: &str) -> Option<String> {
     match account_ref(user) {
         Err(e) => Some(e),
-        Ok(AccountRef::Uid(0) | AccountRef::Name("root")) => Some(ROOT_GUEST_REFUSED.into()),
+        Ok(r) if cfg!(windows) && names_system(r) => Some(SYSTEM_GUEST_REFUSED.into()),
+        Ok(AccountRef::Uid(0) | AccountRef::Name("root")) if !cfg!(windows) => {
+            Some(ROOT_GUEST_REFUSED.into())
+        }
         Ok(_) => None,
     }
 }
@@ -509,6 +631,12 @@ impl Lookup {
         let name = match account_ref(user) {
             Ok(AccountRef::Uid(n)) => return Ok(Some(n)),
             Ok(AccountRef::Name(name)) => name,
+            Ok(AccountRef::Qualified(_) | AccountRef::Sid(_)) => {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "this system names accounts by uid",
+                ));
+            }
             Err(e) => return Err(io::Error::new(io::ErrorKind::InvalidInput, e)),
         };
         if let Some(uid) = read_capped(&self.passwd)
@@ -774,8 +902,11 @@ impl AccountState {
 pub struct ResolvedAccount {
     /// `user` as the config file has it.
     pub user: String,
-    /// The uid, when a source knows the account.
+    /// The uid, when a source knows the account (Linux and macOS).
     pub uid: Option<u32>,
+    /// The account as the system names it, when a source knows it: the
+    /// uid on Linux and macOS, the security identifier on Windows.
+    pub id: Option<AccountId>,
     /// The entry's role.
     pub role: ShareRole,
     /// The entry's sessions; `None` is every session.
@@ -808,6 +939,62 @@ pub fn resolve_list(
             ResolvedAccount {
                 user: a.user.clone(),
                 uid,
+                id: uid.map(AccountId::Uid),
+                role: a.role,
+                sessions: a.sessions.clone(),
+                state,
+            }
+        })
+        .collect()
+}
+
+/// How account names become account ids and back, on one system: the
+/// passwd file and `getent` on Linux and macOS ([`Lookup`]), the
+/// system's account lookup on Windows.
+pub trait AccountIds {
+    /// The account `user` names, or `None` when no source knows it. An
+    /// error is "not known now", as for [`Lookup::resolve`].
+    fn resolve_id(&self, user: &str) -> io::Result<Option<AccountId>>;
+    /// The name to show for `id`, when the system knows one.
+    fn name_of_id(&self, id: &AccountId) -> Option<String>;
+}
+
+impl AccountIds for Lookup {
+    fn resolve_id(&self, user: &str) -> io::Result<Option<AccountId>> {
+        self.resolve(user).map(|u| u.map(AccountId::Uid))
+    }
+
+    fn name_of_id(&self, id: &AccountId) -> Option<String> {
+        id.uid().and_then(|u| self.name_of(u))
+    }
+}
+
+/// [`resolve_list`] by account id, for every system: `own` is the owner's
+/// own account, `resolve` gives each entry's id. Of two entries with the
+/// same id the first that counts wins; an entry for the system's highest
+/// authority ([`is_root_id`]) or for `own` never counts, and neither does
+/// one whose lookup failed.
+pub fn resolve_list_ids(
+    accounts: &[SharedAccount],
+    own: &AccountId,
+    resolve: &mut dyn FnMut(&str) -> io::Result<Option<AccountId>>,
+) -> Vec<ResolvedAccount> {
+    let mut active = BTreeSet::new();
+    accounts
+        .iter()
+        .map(|a| {
+            let (id, state) = match resolve(&a.user) {
+                Err(_) => (None, AccountState::LookupFailed),
+                Ok(None) => (None, AccountState::NoSuchAccount),
+                Ok(Some(id)) if is_root_id(&id) => (Some(id), AccountState::Root),
+                Ok(Some(id)) if id == *own => (Some(id), AccountState::OwnAccount),
+                Ok(Some(id)) if !active.insert(id.clone()) => (Some(id), AccountState::Duplicate),
+                Ok(Some(id)) => (Some(id), AccountState::Active),
+            };
+            ResolvedAccount {
+                user: a.user.clone(),
+                uid: id.as_ref().and_then(AccountId::uid),
+                id,
                 role: a.role,
                 sessions: a.sessions.clone(),
                 state,
@@ -839,10 +1026,14 @@ mod tests {
             "_svc",
             &"x".repeat(64),
         ] {
-            assert_eq!(account_ref(ok), Ok(AccountRef::Name(ok)), "{ok}");
+            assert_eq!(account_ref_for(ok, false), Ok(AccountRef::Name(ok)), "{ok}");
         }
         for (text, n) in [("#0", 0), ("#1001", 1001), ("#4294967294", 4_294_967_294)] {
-            assert_eq!(account_ref(text), Ok(AccountRef::Uid(n)), "{text}");
+            assert_eq!(
+                account_ref_for(text, false),
+                Ok(AccountRef::Uid(n)),
+                "{text}"
+            );
         }
         for bad in [
             "",
@@ -869,18 +1060,19 @@ mod tests {
             "##1",
             &"x".repeat(65),
         ] {
-            assert!(account_ref(bad).is_err(), "{bad:?}");
+            assert!(account_ref_for(bad, false).is_err(), "{bad:?}");
         }
     }
 
-    /// One sentence for every system without the shared socket, for the
-    /// `access` commands and for the clients alike.
+    /// One sentence for every system without the shared socket or pipe,
+    /// for the `access` commands and for the clients alike. Broken, this
+    /// shows Windows refused again, or another system offered sharing.
     #[test]
     fn sharing_is_refused_by_name_on_every_other_system() {
         assert_eq!(platform_refusal("linux"), None);
         assert_eq!(platform_refusal("macos"), None);
+        assert_eq!(platform_refusal("windows"), None);
         for (os, name) in [
-            ("windows", "Windows"),
             ("ios", "iOS"),
             ("android", "Android"),
             ("freebsd", "FreeBSD"),
@@ -902,6 +1094,9 @@ mod tests {
         }
     }
 
+    // Linux and macOS: on Windows root is no account (SYSTEM's test is
+    // `system_is_never_listed`).
+    #[cfg(not(windows))]
     #[test]
     fn root_is_never_listed() {
         assert_eq!(
@@ -922,6 +1117,22 @@ mod tests {
         assert_eq!(account_error("#1001"), None);
         assert_eq!(account_error("Root"), None);
         assert!(account_error("1001").unwrap().contains("#1001"));
+    }
+
+    /// Broken, this shows SYSTEM listed on Windows or reached as an
+    /// account's sessions.
+    #[cfg(windows)]
+    #[test]
+    fn system_is_never_listed() {
+        for system in ["SYSTEM", "NT AUTHORITY\\SYSTEM", "S-1-5-18"] {
+            assert_eq!(account_error(system).as_deref(), Some(SYSTEM_REFUSED));
+            assert_eq!(
+                guest_account_error(system).as_deref(),
+                Some(SYSTEM_GUEST_REFUSED)
+            );
+        }
+        assert_eq!(account_error("PC1\\dana"), None);
+        assert_eq!(guest_account_error("dana"), None);
     }
 
     #[test]
@@ -955,10 +1166,16 @@ mod tests {
                 .unwrap()
                 .contains("entry 2")
         );
+        // Root by its name on Linux and macOS, SYSTEM on Windows.
+        let (top, said) = if cfg!(windows) {
+            ("SYSTEM", SYSTEM_REFUSED)
+        } else {
+            ("root", ROOT_REFUSED)
+        };
         assert!(
-            accounts_error(&[entry("dana"), entry("root")])
+            accounts_error(&[entry("dana"), entry(top)])
                 .unwrap()
-                .contains(ROOT_REFUSED)
+                .contains(said)
         );
         let mut empty = entry("dana");
         empty.sessions = Some(Vec::new());
@@ -1143,5 +1360,129 @@ mod account_id_tests {
         assert_eq!(AccountId::Uid(7).to_string(), "#7");
         assert_eq!(AccountId::Uid(7).uid(), Some(7));
         assert_eq!(AccountId::Sid("S-1-5-18".into()).uid(), None);
+    }
+
+    /// Broken, this shows a Windows account form refused (`DOMAIN\name`,
+    /// `name@domain`, a SID, a name with a space), a malformed one
+    /// accepted, or the Windows forms leaking into the Linux and macOS
+    /// rule.
+    #[test]
+    fn windows_accounts_have_four_forms() {
+        for (text, want) in [
+            ("dana", AccountRef::Name("dana")),
+            ("Dana Smith", AccountRef::Name("Dana Smith")),
+            ("svc$", AccountRef::Name("svc$")),
+            ("PC1\\dana", AccountRef::Qualified("PC1\\dana")),
+            (
+                "NT AUTHORITY\\SYSTEM",
+                AccountRef::Qualified("NT AUTHORITY\\SYSTEM"),
+            ),
+            (
+                "dana@corp.example",
+                AccountRef::Qualified("dana@corp.example"),
+            ),
+            (
+                "S-1-5-21-1-2-3-1001",
+                AccountRef::Sid("S-1-5-21-1-2-3-1001"),
+            ),
+            ("s-1-5-18", AccountRef::Sid("s-1-5-18")),
+        ] {
+            assert_eq!(account_ref_for(text, true), Ok(want), "{text}");
+        }
+        for bad in [
+            "",
+            "#1001",
+            "1001",
+            " dana",
+            "dana ",
+            "-dana",
+            "$dana",
+            "a\\b\\c",
+            "a\\b@c",
+            "\\dana",
+            "dana\\",
+            "dana@",
+            "@corp",
+            "da/na",
+            "da:na",
+            "dané",
+            "dana\n",
+            "S-1-5",
+            "S-1-5-x",
+            "sé",
+            &"x".repeat(65),
+            &format!("{}\\{}", "d".repeat(64), "n".repeat(65)),
+        ] {
+            assert!(account_ref_for(bad, true).is_err(), "{bad:?}");
+        }
+        // The Linux and macOS rule is unchanged by them.
+        for unix_only in ["PC1\\dana", "dana@corp", "S-1-5-18", "Dana Smith"] {
+            assert!(account_ref_for(unix_only, false).is_err(), "{unix_only:?}");
+        }
+        assert_eq!(account_ref_for("#1001", false), Ok(AccountRef::Uid(1001)));
+        // SYSTEM by any of its forms.
+        for system in ["SYSTEM", "system", "NT AUTHORITY\\SYSTEM", "S-1-5-18"] {
+            assert!(
+                names_system(account_ref_for(system, true).unwrap()),
+                "{system}"
+            );
+        }
+        assert!(!names_system(account_ref_for("dana", true).unwrap()));
+        assert!(is_root_id(&AccountId::Uid(0)));
+        assert!(is_root_id(&AccountId::Sid(SYSTEM_SID.into())));
+        assert!(!is_root_id(&AccountId::Sid("S-1-5-21-1-2-3-500".into())));
+    }
+
+    /// Broken, this shows an entry of a security identifier admitted that
+    /// names SYSTEM or the owner, a second entry of one account counted,
+    /// or a failed lookup taking an account's place.
+    #[test]
+    fn a_list_resolves_by_account_id_on_every_system() {
+        let e = |u: &str| SharedAccount {
+            user: u.into(),
+            role: ShareRole::ReadOnly,
+            sessions: None,
+        };
+        let own = AccountId::Sid("S-1-5-21-9-1001".into());
+        let list = [
+            e("dana"),
+            e("PC1\\dana"),
+            e("me"),
+            e("SYSTEM"),
+            e("kim"),
+            e("lee"),
+            e("sam"),
+        ];
+        let got = resolve_list_ids(&list, &own, &mut |u| match u {
+            "dana" | "PC1\\dana" => Ok(Some(AccountId::Sid("S-1-5-21-9-1002".into()))),
+            "me" => Ok(Some(own.clone())),
+            "SYSTEM" => Ok(Some(AccountId::Sid(SYSTEM_SID.into()))),
+            "lee" => Err(io::Error::new(io::ErrorKind::TimedOut, "slow")),
+            "sam" => Ok(Some(AccountId::Sid("S-1-5-21-9-1003".into()))),
+            _ => Ok(None),
+        });
+        let states: Vec<_> = got.iter().map(|r| (r.user.as_str(), r.state)).collect();
+        assert_eq!(
+            states,
+            [
+                ("dana", AccountState::Active),
+                ("PC1\\dana", AccountState::Duplicate),
+                ("me", AccountState::OwnAccount),
+                ("SYSTEM", AccountState::Root),
+                ("kim", AccountState::NoSuchAccount),
+                ("lee", AccountState::LookupFailed),
+                ("sam", AccountState::Active),
+            ]
+        );
+        assert!(got.iter().all(|r| r.uid.is_none()), "a SID has no uid");
+        assert_eq!(got[6].id, Some(AccountId::Sid("S-1-5-21-9-1003".into())));
+        // The uid form gives the same states as `resolve_list`, with both
+        // the uid and the id filled.
+        let by_uid = resolve_list(&[e("dana")], 1000, &mut |_| Ok(Some(1001)));
+        let by_id = resolve_list_ids(&[e("dana")], &AccountId::Uid(1000), &mut |_| {
+            Ok(Some(AccountId::Uid(1001)))
+        });
+        assert_eq!(by_uid, by_id);
+        assert_eq!(by_uid[0].id, Some(AccountId::Uid(1001)));
     }
 }

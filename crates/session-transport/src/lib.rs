@@ -81,6 +81,52 @@ pub fn root_service_refusal(os: &str) -> Option<&'static str> {
     None
 }
 
+/// What a session daemon says when it is started as SYSTEM on Windows.
+pub const SYSTEM_SERVICE_REFUSED: &str =
+    "The session daemon does not run as SYSTEM. Start it from your own account.";
+
+/// Why a session daemon whose account is `sid` may not run, or `None`:
+/// SYSTEM (`S-1-5-18`) runs none. SYSTEM can still list and reach the
+/// sessions of other accounts.
+#[must_use]
+pub fn system_refusal_for(sid: &str) -> Option<&'static str> {
+    (sid == crabitty_ipc::endpoint::SYSTEM_SID).then_some(SYSTEM_SERVICE_REFUSED)
+}
+
+/// [`system_refusal_for`] this process's account: Windows only; `None`
+/// elsewhere and when the account cannot be read (the bind then fails on
+/// its own).
+#[must_use]
+pub fn system_service_refusal() -> Option<&'static str> {
+    #[cfg(windows)]
+    {
+        crabitty_ipc::endpoint::user_sid()
+            .ok()
+            .and_then(|sid| system_refusal_for(&sid))
+    }
+    #[cfg(not(windows))]
+    {
+        None
+    }
+}
+
+/// The name of an account's private pipe on Windows:
+/// `\\.\pipe\<DIR_NAME>-sessiond-<SID>`, and for an elevated window
+/// (Administrators enabled at high integrity) `…-<SID>-admin`, a daemon of
+/// its own apart from the account's ordinary one.
+#[must_use]
+pub fn pipe_name(sid: &str, elevated: bool) -> PathBuf {
+    PathBuf::from(format!(
+        r"\\.\pipe\{}-{}-{sid}{}",
+        crabitty_brand::DIR_NAME,
+        crabitty_brand::SESSION_SOCKET_NAME,
+        if elevated { ADMIN_SUFFIX } else { "" }
+    ))
+}
+
+/// The end of the private pipe name of an elevated window's own daemon.
+pub const ADMIN_SUFFIX: &str = "-admin";
+
 /// Why a transport operation failed.
 #[derive(Debug)]
 pub enum TransportError {
@@ -308,6 +354,106 @@ pub enum Integrity {
 /// service's own socket.
 pub const ROOT_ACCOUNT: &str = "root";
 
+impl Integrity {
+    /// The level of a mandatory-label RID (low 0x1000, medium 0x2000,
+    /// medium plus 0x2100, high 0x3000, system 0x4000 and above).
+    #[must_use]
+    pub fn from_rid(rid: u32) -> Self {
+        use crabitty_ipc::endpoint::{
+            INTEGRITY_HIGH, INTEGRITY_LOW, INTEGRITY_MEDIUM, INTEGRITY_SYSTEM,
+        };
+        match rid {
+            r if r >= INTEGRITY_SYSTEM => Self::System,
+            r if r >= INTEGRITY_HIGH => Self::High,
+            r if r >= INTEGRITY_MEDIUM => Self::Medium,
+            r if r >= INTEGRITY_LOW => Self::Low,
+            _ => Self::Untrusted,
+        }
+    }
+}
+
+/// What a Windows token says about the account behind it, as the session
+/// pipes judge a peer.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TokenFacts {
+    /// The user SID, canonical text.
+    pub sid: String,
+    /// The integrity level.
+    pub integrity: Integrity,
+    /// Administrators is enabled in the token.
+    pub admin: bool,
+}
+
+/// Who a client of the daemon's private pipe is on Windows.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PipePeer {
+    /// The daemon's own account at the daemon's integrity level: an admin
+    /// of the daemon.
+    Owner,
+    /// An elevated administrator (Administrators enabled, high integrity
+    /// or above), the owner's own account at a higher level included: a
+    /// guest with root's reach, never an admin of the daemon.
+    Administrator,
+    /// SYSTEM: a guest with root's reach.
+    System,
+    /// Anyone else; closed with nothing more read.
+    Refused(&'static str),
+}
+
+/// Why a peer of the private pipe is refused: a lower integrity level
+/// than the daemon's.
+pub const LOWER_INTEGRITY: &str = "a lower integrity level than the daemon's";
+/// Why a peer of the private pipe is refused: another account that is
+/// not an elevated administrator or SYSTEM.
+pub const NOT_ADMINISTRATOR: &str = "another account that is not an elevated administrator";
+
+/// Who the client `peer` of the private pipe of a daemon running as `own`
+/// is. The order is the rule: a lower integrity level than the daemon's is
+/// refused whoever it is (a sandboxed process must never drive a daemon
+/// above it); the daemon's own account at the daemon's level is the owner;
+/// SYSTEM, and an elevated administrator, are guests with root's reach;
+/// anyone else is refused. The system's access list lets only the owner,
+/// elevated administrators and SYSTEM open the pipe at all; this decides
+/// again from the token the client presented.
+#[must_use]
+pub fn classify_private(own: &TokenFacts, peer: &TokenFacts) -> PipePeer {
+    if peer.integrity < own.integrity {
+        return PipePeer::Refused(LOWER_INTEGRITY);
+    }
+    if peer.sid == own.sid && peer.integrity == own.integrity {
+        return PipePeer::Owner;
+    }
+    if peer.sid == crabitty_ipc::endpoint::SYSTEM_SID {
+        return PipePeer::System;
+    }
+    if peer.admin && peer.integrity >= Integrity::High {
+        return PipePeer::Administrator;
+    }
+    PipePeer::Refused(NOT_ADMINISTRATOR)
+}
+
+/// Whether a client of the shared pipe may be judged by the list at all:
+/// medium integrity or above (a sandboxed process of a listed account is
+/// not that account's person).
+#[must_use]
+pub fn shared_integrity_ok(peer: Integrity) -> bool {
+    peer >= Integrity::Medium
+}
+
+/// The name a daemon gives a guest with root's reach on Windows:
+/// `DOMAIN\name (administrator)` (the SID when the system has no name for
+/// it), or `SYSTEM`.
+#[must_use]
+pub fn root_guest_label(kind: &PipePeer, name: Option<&str>, sid: &str) -> String {
+    match kind {
+        PipePeer::System => "SYSTEM".to_owned(),
+        _ => format!(
+            "{} (administrator)",
+            name.filter(|n| !n.is_empty()).unwrap_or(sid)
+        ),
+    }
+}
+
 impl PeerInfo {
     /// Root on the private socket of a service that does not run as root:
     /// a peer from another account ([`PeerKind::Shared`]), never an admin,
@@ -327,6 +473,19 @@ impl PeerInfo {
             account: Some(ROOT_ACCOUNT.to_owned()),
             account_id: Some(AccountId::Uid(0)),
             integrity: None,
+        }
+    }
+
+    /// A guest with root's reach on Windows (an elevated administrator or
+    /// SYSTEM on the private pipe): as [`PeerInfo::root_guest`], with no
+    /// uid, the name `label` and the root key `#0`, under which a daemon
+    /// keeps root, so that every rule for root applies to it.
+    #[must_use]
+    pub fn root_guest_named(pid: Option<u32>, label: String) -> Self {
+        Self {
+            uid: None,
+            account: Some(label),
+            ..Self::root_guest(pid)
         }
     }
 
@@ -469,9 +628,13 @@ impl ListenerStopper {
 /// socket (if it is still the one it bound).
 ///
 /// Windows: the pipe's first instance (`FILE_FLAG_FIRST_PIPE_INSTANCE`;
-/// existing: `Io(AddrInUse)`), `PIPE_REJECT_REMOTE_CLIENTS`, a DACL for the
-/// user's SID; every client's token user SID and integrity level must
-/// equal ours.
+/// existing: `Io(AddrInUse)`), `PIPE_REJECT_REMOTE_CLIENTS`, an access
+/// list with the owner set explicitly, every right for the user's SID and
+/// the guest rights (no create-instance right) for elevated
+/// administrators and SYSTEM. Each client is identified from its token
+/// through impersonation after its first byte ([`classify_private`]): our
+/// SID at our integrity level is the owner; an elevated administrator or
+/// SYSTEM is [`PeerInfo::root_guest_named`]; anyone else is closed.
 #[derive(Debug)]
 pub struct Listener {
     sys: local::SysListener,
@@ -842,6 +1005,141 @@ pub enum BadAlias {
 /// the host to a local shell through `%h` (CVE-2023-51385 class).
 pub fn validate_alias(a: &str) -> Result<(), BadAlias> {
     ssh::validate_alias(a)
+}
+
+#[cfg(test)]
+mod pipe_peer_tests {
+    use super::*;
+
+    fn t(sid: &str, integrity: Integrity, admin: bool) -> TokenFacts {
+        TokenFacts {
+            sid: sid.into(),
+            integrity,
+            admin,
+        }
+    }
+
+    const ME: &str = "S-1-5-21-1-2-3-1001";
+    const OTHER: &str = "S-1-5-21-1-2-3-1002";
+
+    /// Broken, this shows a lower integrity level let in (a sandbox of the
+    /// owner driving the daemon), another ordinary account let in, an
+    /// administrator made an admin of the daemon instead of a guest, or
+    /// the owner refused.
+    #[test]
+    fn the_private_pipe_tells_owner_administrator_system_and_others_apart() {
+        let own = t(ME, Integrity::Medium, false);
+        assert_eq!(classify_private(&own, &own), PipePeer::Owner);
+        assert_eq!(
+            classify_private(&own, &t(ME, Integrity::Low, false)),
+            PipePeer::Refused(LOWER_INTEGRITY)
+        );
+        assert_eq!(
+            classify_private(&own, &t(OTHER, Integrity::Medium, false)),
+            PipePeer::Refused(NOT_ADMINISTRATOR)
+        );
+        // Administrators enabled but not elevated is not enough, nor is
+        // high integrity without it.
+        assert_eq!(
+            classify_private(&own, &t(OTHER, Integrity::Medium, true)),
+            PipePeer::Refused(NOT_ADMINISTRATOR)
+        );
+        assert_eq!(
+            classify_private(&own, &t(OTHER, Integrity::High, false)),
+            PipePeer::Refused(NOT_ADMINISTRATOR)
+        );
+        assert_eq!(
+            classify_private(&own, &t(OTHER, Integrity::High, true)),
+            PipePeer::Administrator
+        );
+        // The owner's own elevated window is an administrator here.
+        assert_eq!(
+            classify_private(&own, &t(ME, Integrity::High, true)),
+            PipePeer::Administrator
+        );
+        assert_eq!(
+            classify_private(&own, &t("S-1-5-18", Integrity::System, true)),
+            PipePeer::System
+        );
+        // An elevated window's own daemon: its owner at high integrity;
+        // the account's ordinary process is below it.
+        let elevated = t(ME, Integrity::High, true);
+        assert_eq!(classify_private(&elevated, &elevated), PipePeer::Owner);
+        assert_eq!(
+            classify_private(&elevated, &t(ME, Integrity::Medium, false)),
+            PipePeer::Refused(LOWER_INTEGRITY)
+        );
+        // SYSTEM at a lower level than the daemon's is still refused.
+        assert_eq!(
+            classify_private(&elevated, &t("S-1-5-18", Integrity::Medium, false)),
+            PipePeer::Refused(LOWER_INTEGRITY)
+        );
+    }
+
+    /// Broken, this shows an integrity RID read as the wrong level, or a
+    /// low-integrity guest judged by the list.
+    #[test]
+    fn integrity_levels_come_from_their_rids() {
+        assert_eq!(Integrity::from_rid(0), Integrity::Untrusted);
+        assert_eq!(Integrity::from_rid(0x1000), Integrity::Low);
+        assert_eq!(Integrity::from_rid(0x2000), Integrity::Medium);
+        assert_eq!(Integrity::from_rid(0x2100), Integrity::Medium);
+        assert_eq!(Integrity::from_rid(0x3000), Integrity::High);
+        assert_eq!(Integrity::from_rid(0x4000), Integrity::System);
+        assert_eq!(Integrity::from_rid(0x5000), Integrity::System);
+        assert!(!shared_integrity_ok(Integrity::Low));
+        assert!(shared_integrity_ok(Integrity::Medium));
+        assert!(shared_integrity_ok(Integrity::High));
+    }
+
+    /// Broken, this shows a guest with root's reach named wrongly, made
+    /// an admin, given a uid, or kept under another key than root's.
+    #[test]
+    fn a_guest_with_roots_reach_is_named_and_keyed_as_root() {
+        assert_eq!(
+            root_guest_label(&PipePeer::Administrator, Some("PC1\\ada"), OTHER),
+            "PC1\\ada (administrator)"
+        );
+        assert_eq!(
+            root_guest_label(&PipePeer::Administrator, None, OTHER),
+            format!("{OTHER} (administrator)")
+        );
+        assert_eq!(
+            root_guest_label(&PipePeer::System, Some("NT AUTHORITY\\SYSTEM"), "S-1-5-18"),
+            "SYSTEM"
+        );
+        let p = PeerInfo::root_guest_named(Some(7), "PC1\\ada (administrator)".into());
+        assert_eq!(p.kind, PeerKind::Shared);
+        assert!(!p.admin);
+        assert_eq!(p.uid, None);
+        assert_eq!(p.account_id, Some(AccountId::Uid(0)));
+        assert_eq!(p.role_ceiling, Role::ReadWrite);
+        assert_eq!(p.scope, Scope::All);
+        assert_eq!(p.account.as_deref(), Some("PC1\\ada (administrator)"));
+    }
+
+    /// Broken, this shows a daemon allowed to run as SYSTEM, an ordinary
+    /// account refused, or the elevated window's pipe the same as the
+    /// ordinary one.
+    #[test]
+    fn system_runs_no_daemon_and_an_elevated_window_has_its_own_pipe() {
+        assert_eq!(system_refusal_for("S-1-5-18"), Some(SYSTEM_SERVICE_REFUSED));
+        assert_eq!(system_refusal_for(ME), None);
+        let plain = pipe_name(ME, false);
+        let admin = pipe_name(ME, true);
+        assert_eq!(
+            plain.to_string_lossy(),
+            format!(
+                r"\\.\pipe\{}-{}-{ME}",
+                crabitty_brand::DIR_NAME,
+                crabitty_brand::SESSION_SOCKET_NAME
+            )
+        );
+        assert_eq!(
+            admin.to_string_lossy(),
+            format!("{}{ADMIN_SUFFIX}", plain.to_string_lossy())
+        );
+    }
 }
 
 #[cfg(test)]

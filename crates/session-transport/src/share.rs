@@ -25,7 +25,15 @@
 //!   server end of the connection to run as the owner, and never starts a
 //!   daemon.
 //!
-//! Linux and macOS; elsewhere every operation says it is not available.
+//! Linux and macOS. Windows has a shared pipe instead,
+//! `\\.\pipe\<DIR_NAME>-share-<owner SID>` ([`share_pipe_for`]): the
+//! system decides who may open it from its access list, which the daemon
+//! builds from the list's security identifiers and rebuilds when the list
+//! changes; the daemon then identifies every client from its token
+//! (impersonation after its first byte) and decides by its SID; the other
+//! account's side requires the pipe's owner to be the account it asked for
+//! before it writes a byte. Elsewhere every operation says it is not
+//! available.
 
 use std::ffi::OsString;
 use std::fmt;
@@ -736,6 +744,276 @@ mod unix {
     }
 }
 
+/// The shared pipe of the owner whose security identifier is `owner_sid`
+/// (Windows): `\\.\pipe\<DIR_NAME>-share-<SID>`, computed from the SID
+/// alone.
+#[must_use]
+pub fn share_pipe_for(owner_sid: &str) -> PathBuf {
+    PathBuf::from(format!(
+        r"\\.\pipe\{}-share-{owner_sid}",
+        crabitty_brand::DIR_NAME
+    ))
+}
+
+#[cfg(windows)]
+pub use win::{
+    GuestAccess, PipeGuest, SharedPipe, SharedPipeStopper, WindowsAccounts, connect_account_sid,
+    connect_shared_sid, list_pipes, own_token,
+};
+
+#[cfg(windows)]
+mod win {
+    use std::io;
+    use std::path::{Path, PathBuf};
+    use std::sync::Arc;
+    use std::time::{Duration, Instant};
+
+    use crabitty_config::sharing::{AccountId, AccountIds};
+    use crabitty_ipc::IpcError;
+    use crabitty_ipc::endpoint as ipc;
+
+    use super::{ShareError, share_pipe_for};
+    use crate::local::{PipeTransport, facts, map};
+    use crate::{
+        Integrity, PeerInfo, PeerKind, Role, Scope, TokenFacts, Transport, TransportError,
+    };
+
+    /// How long a client waits while every instance of a pipe is busy.
+    const BUSY_WAIT: Duration = Duration::from_secs(2);
+
+    /// This process's token facts.
+    ///
+    /// # Errors
+    /// The token could not be read.
+    pub fn own_token() -> io::Result<TokenFacts> {
+        Ok(facts(&ipc::our_token()?))
+    }
+
+    /// The names of the pipes of this machine, bounded. Every account
+    /// chooses its own: hostile text, only ever a candidate.
+    ///
+    /// # Errors
+    /// The list could not be read.
+    pub fn list_pipes() -> io::Result<Vec<String>> {
+        ipc::list_pipes(ipc::PIPES_MAX)
+    }
+
+    /// The system's account lookup (`LookupAccountNameW` and
+    /// `LookupAccountSidW`): only user accounts resolve; a group or any
+    /// other kind of name is "no such account".
+    #[derive(Clone, Copy, Debug, Default)]
+    pub struct WindowsAccounts;
+
+    impl AccountIds for WindowsAccounts {
+        fn resolve_id(&self, user: &str) -> io::Result<Option<AccountId>> {
+            use crabitty_config::sharing::{AccountRef, account_ref_for};
+            match account_ref_for(user, true) {
+                Ok(AccountRef::Sid(s)) => Ok(AccountId::parse(s)),
+                Ok(AccountRef::Name(n) | AccountRef::Qualified(n)) => Ok(ipc::lookup_name(n)?
+                    .filter(|(_, user)| *user)
+                    .and_then(|(sid, _)| AccountId::parse(&sid))),
+                Ok(AccountRef::Uid(_)) | Err(_) => Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "not an account of this system",
+                )),
+            }
+        }
+
+        fn name_of_id(&self, id: &AccountId) -> Option<String> {
+            let AccountId::Sid(sid) = id else {
+                return None;
+            };
+            ipc::lookup_sid(sid).map(|(d, n)| if d.is_empty() { n } else { format!("{d}\\{n}") })
+        }
+    }
+
+    /// Changes the shared pipe's access list from another thread.
+    #[derive(Clone, Debug)]
+    pub struct GuestAccess {
+        owner: String,
+        inner: ipc::PipeAccess,
+    }
+
+    impl GuestAccess {
+        /// From now on the pipe admits the owner and the accounts `guests`
+        /// (security identifiers) and nobody else.
+        pub fn set_guests(&self, guests: &[String]) {
+            if let Some(sddl) = ipc::share_pipe_sddl(&self.owner, guests) {
+                self.inner.set(sddl);
+            }
+        }
+    }
+
+    /// Stops [`SharedPipe::accept`] from another thread.
+    #[derive(Clone, Debug)]
+    pub struct SharedPipeStopper(Arc<ipc::PipeStopper>);
+
+    impl SharedPipeStopper {
+        /// Makes `accept` return `Ok(None)`, now and on every later call.
+        pub fn stop(&self) {
+            self.0.stop();
+        }
+    }
+
+    /// The shared pipe, listening. Dropping it closes its listening
+    /// instance; connections already handed over live on.
+    #[derive(Debug)]
+    pub struct SharedPipe {
+        pipe: ipc::SessionPipe,
+        path: PathBuf,
+        stopper: Arc<ipc::PipeStopper>,
+    }
+
+    /// An identified client of the shared pipe, not yet admitted.
+    #[derive(Debug)]
+    pub struct PipeGuest {
+        conn: ipc::PipeConn,
+        /// The client's account.
+        pub sid: String,
+        /// The client's integrity level.
+        pub integrity: Integrity,
+        /// The client's process id (shown, never a decision input).
+        pub pid: Option<u32>,
+    }
+
+    impl PipeGuest {
+        /// The admitted connection as a transport: always
+        /// [`PeerKind::Shared`] and never an admin, whatever `peer` says.
+        #[must_use]
+        pub fn into_transport(self, peer: PeerInfo) -> Box<dyn Transport> {
+            let peer = PeerInfo {
+                kind: PeerKind::Shared,
+                admin: false,
+                integrity: Some(self.integrity),
+                ..peer
+            };
+            Box::new(PipeTransport {
+                conn: self.conn,
+                peer,
+            })
+        }
+
+        /// Closes the connection with nothing more read.
+        pub fn close(self) {
+            self.conn.shutdown();
+        }
+    }
+
+    impl SharedPipe {
+        /// Makes the shared pipe of `owner_sid` (this process's account)
+        /// admitting `guests` (security identifiers). A pipe of that name
+        /// that exists already was not made by this daemon (its private
+        /// pipe keeps a second daemon of the account out), so it is
+        /// refused, never joined.
+        ///
+        /// # Errors
+        /// The sentence for the owner.
+        pub fn create(owner_sid: &str, guests: &[String]) -> Result<Self, ShareError> {
+            let path = share_pipe_for(owner_sid);
+            let shown = path.display().to_string();
+            let sddl = ipc::share_pipe_sddl(owner_sid, guests)
+                .ok_or_else(|| ShareError("this account's identifier is not readable".into()))?;
+            let pipe = ipc::SessionPipe::bind(&path, &sddl).map_err(|e| match e {
+                IpcError::InstanceRunning => {
+                    ShareError(format!("another program already holds the pipe {shown}"))
+                }
+                other => ShareError(format!("the pipe {shown} could not be made: {other}")),
+            })?;
+            let stopper = Arc::new(pipe.stopper());
+            Ok(Self {
+                pipe,
+                path,
+                stopper,
+            })
+        }
+
+        /// The pipe's name.
+        #[must_use]
+        pub fn path(&self) -> &Path {
+            &self.path
+        }
+
+        /// A handle that stops [`SharedPipe::accept`].
+        #[must_use]
+        pub fn stopper(&self) -> SharedPipeStopper {
+            SharedPipeStopper(Arc::clone(&self.stopper))
+        }
+
+        /// A handle that changes who the pipe admits.
+        #[must_use]
+        pub fn access(&self, owner_sid: &str) -> GuestAccess {
+            GuestAccess {
+                owner: owner_sid.to_owned(),
+                inner: self.pipe.access(),
+            }
+        }
+
+        /// The next identified client (one byte read, its token read
+        /// through impersonation; nothing else). `Ok(None)` once stopped.
+        ///
+        /// # Errors
+        /// The pipe failed.
+        pub fn accept(&mut self) -> io::Result<Option<PipeGuest>> {
+            Ok(self.pipe.accept()?.map(|(conn, token, pid)| PipeGuest {
+                conn,
+                integrity: Integrity::from_rid(token.integrity),
+                sid: token.sid,
+                pid,
+            }))
+        }
+    }
+
+    /// Connects to the pipe `path` of the account `owner_sid` as a client of
+    /// another account and checks its owner before anything is sent.
+    fn connect_owned(path: &Path, owner_sid: &str) -> Result<Box<dyn Transport>, TransportError> {
+        let conn = ipc::PipeConn::connect_guest(path, owner_sid, Instant::now() + BUSY_WAIT)
+            .map_err(map)?;
+        let pid = conn.server_pid();
+        Ok(Box::new(PipeTransport {
+            conn,
+            peer: PeerInfo {
+                kind: PeerKind::Shared,
+                admin: false,
+                pid,
+                uid: None,
+                bridge_addr: None,
+                device: None,
+                role_ceiling: Role::ReadOnly,
+                scope: Scope::All,
+                account: None,
+                account_id: Some(AccountId::Sid(owner_sid.to_owned())),
+                integrity: None,
+            },
+        }))
+    }
+
+    /// Connects to the shared pipe of the owner `owner_sid`, computed from
+    /// the SID alone: opened with the guest rights only, and the pipe's
+    /// owner must be `owner_sid` before a byte is written (a pipe that
+    /// someone else made under that name is refused). Never starts a
+    /// daemon.
+    ///
+    /// # Errors
+    /// No pipe ([`TransportError::NotRunning`]); no access or another owner
+    /// ([`TransportError::Peer`]).
+    pub fn connect_shared_sid(owner_sid: &str) -> Result<Box<dyn Transport>, TransportError> {
+        connect_owned(&share_pipe_for(owner_sid), owner_sid)
+    }
+
+    /// Connects, as an elevated administrator or SYSTEM, to the private
+    /// pipe `path` of the account `owner_sid`, with the same checks as
+    /// [`connect_shared_sid`]. Never starts a daemon.
+    ///
+    /// # Errors
+    /// As [`connect_shared_sid`].
+    pub fn connect_account_sid(
+        path: &Path,
+        owner_sid: &str,
+    ) -> Result<Box<dyn Transport>, TransportError> {
+        connect_owned(path, owner_sid)
+    }
+}
+
 /// Not available on this system (no shared socket is built here).
 #[cfg(not(any(target_os = "linux", target_os = "macos")))]
 const UNAVAILABLE: &str = "sharing sessions with other accounts on this system";
@@ -792,6 +1070,21 @@ pub fn connect_shared(
     _owner_uid: u32,
 ) -> Result<Box<dyn crate::Transport>, crate::TransportError> {
     Err(crate::TransportError::Unsupported(UNAVAILABLE))
+}
+
+#[cfg(test)]
+mod pipe_name_tests {
+    /// Broken, this shows the shared pipe's name taken from anything but
+    /// the owner's SID, or the private pipe's name.
+    #[test]
+    fn the_shared_pipe_is_named_by_the_owners_sid_alone() {
+        let sid = "S-1-5-21-1-2-3-1001";
+        assert_eq!(
+            super::share_pipe_for(sid).to_string_lossy(),
+            format!(r"\\.\pipe\{}-share-{sid}", crabitty_brand::DIR_NAME)
+        );
+        assert_ne!(super::share_pipe_for(sid), crate::pipe_name(sid, false));
+    }
 }
 
 #[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
