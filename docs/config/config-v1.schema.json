@@ -88,7 +88,8 @@
         "session_end_all",
         "detach_pane",
         "detach_tab",
-        "open_help"
+        "open_help",
+        "send_right_click"
       ]
     },
     "Backdrop": {
@@ -467,7 +468,8 @@
         "session_end_all",
         "detach_pane",
         "detach_tab",
-        "open_help"
+        "open_help",
+        "send_right_click"
       ],
       "x-client-actions": [
         "detach",

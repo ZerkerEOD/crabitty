@@ -43,7 +43,7 @@ use super::model::{wp, wt};
 use super::park::{RestoreTarget, restore_intent};
 use super::{BannerKind, PaneState, Pending, TerminalWindow};
 use crate::action::{ActionArg, ActionError, TabIndex};
-use crate::chrome::StatusChrome;
+use crate::chrome::{StatusChrome, StatusWidth};
 use crate::layout::{Axis, Layout, PaneId, Rect, TabId};
 use crate::plugins::Tone;
 use crate::session::{
@@ -385,9 +385,9 @@ impl SessionView {
         }
     }
 
-    /// The chip's text and tone (spec 10.1).
-    fn chip(&self) -> (String, Tone) {
-        let (state, tone) = match (&self.end, &self.info.state) {
+    /// The chip's state words and tone (spec 10.1).
+    fn chip_state(&self) -> (String, Tone) {
+        match (&self.end, &self.info.state) {
             (Some(SessionEnd::Ended(_)), _) => ("ended".to_owned(), Tone::Error),
             (Some(SessionEnd::Detached { .. }), _) => ("detached".to_owned(), Tone::Warning),
             (Some(SessionEnd::Closed(_)), _) | (None, ConnectionState::Closed(_)) => {
@@ -411,10 +411,28 @@ impl SessionView {
                 }
                 (s, Tone::Accent)
             }
-        };
-        let mut text = String::new();
-        let name = crate::notify::sanitize(&self.info.name, 64);
-        text.push_str(if name.is_empty() { "session" } else { &name });
+        }
+    }
+
+    /// The session's name as the chip shows it: cleaned, at most
+    /// `max` characters, "session" when it has none.
+    fn chip_name(&self, max: usize) -> String {
+        let name = crate::notify::sanitize(&self.info.name, max);
+        if name.is_empty() {
+            "session".to_owned()
+        } else {
+            name
+        }
+    }
+
+    /// The chip's text (`name @ host · state`, then the marks), how many
+    /// characters of it are the name (the part cut first when the strip is
+    /// short), and its tone (spec 10.1).
+    fn chip(&self) -> (String, usize, Tone) {
+        let (state, tone) = self.chip_state();
+        let name = self.chip_name(64);
+        let name_chars = name.chars().count();
+        let mut text = name;
         let host = crate::notify::sanitize(&self.info.host, 64);
         if !host.is_empty() {
             text.push_str(" @ ");
@@ -428,7 +446,34 @@ impl SessionView {
         if self.info.view == ViewMode::Independent {
             text.push_str(" \u{b7} independent");
         }
-        (text, tone)
+        (text, name_chars, tone)
+    }
+
+    /// Everything the chip says, whole, one fact a line, for its tooltip:
+    /// the name, the computer, the state, read-only or independent, and how
+    /// many clients are attached once the daemon has said.
+    fn chip_tooltip(&self) -> String {
+        let name = self.chip_name(256);
+        let mut lines = vec![format!("Session: {name}")];
+        let host = crate::notify::sanitize(&self.info.host, 256);
+        if !host.is_empty() {
+            lines.push(format!("Computer: {host}"));
+        }
+        let (state, _) = self.chip_state();
+        lines.push(format!("State: {state}"));
+        if self.read_only() {
+            lines.push("Read-only: this window can watch but not type.".to_owned());
+        }
+        if self.info.view == ViewMode::Independent {
+            lines.push("Independent: this window chooses its own tab and pane.".to_owned());
+        }
+        if self.rostered {
+            lines.push(match self.roster.len() {
+                1 => "1 client attached".to_owned(),
+                n => format!("{n} clients attached"),
+            });
+        }
+        lines.join("\n")
     }
 }
 
@@ -917,27 +962,34 @@ impl TerminalWindow {
 
     /// The chip (spec 10.1), first in the strip's status area. A plain
     /// window shows its name there: the name of the session it becomes.
-    /// That name is the first to give way when the strip is short; a
-    /// session's chip is the last.
+    /// Either one is the window's label: it is placed before every other
+    /// item, gets narrower rather than hidden when the strip is short
+    /// (its name cut in the middle), shows everything in its tooltip
+    /// ([`chip_tooltip`](Self::chip_tooltip)) and opens its menu on a
+    /// click ([`chip_menu`](Self::chip_menu)).
     pub(super) fn session_status(&self) -> Vec<StatusChrome> {
         let Some(s) = &self.session else {
+            let text = self.window_name().to_owned();
+            let name = text.chars().count();
             return vec![StatusChrome {
-                text: self.window_name().to_owned(),
+                text,
                 tone: Tone::Normal,
                 icon: None,
                 right: false,
                 priority: i16::MIN,
-                clickable: false,
+                clickable: true,
+                width: StatusWidth::Chip { name },
             }];
         };
-        let (text, tone) = s.chip();
+        let (text, name, tone) = s.chip();
         let mut out = vec![StatusChrome {
             text,
             tone,
             icon: None,
             right: false,
             priority: i16::MAX,
-            clickable: false,
+            clickable: true,
+            width: StatusWidth::Chip { name },
         }];
         // The sharing pill right after the chip; it gives way only after
         // every plugin's segment. It is the window's own, so the quiet
@@ -950,6 +1002,7 @@ impl TerminalWindow {
                 right: false,
                 priority: i16::MAX - 1,
                 clickable: true,
+                width: StatusWidth::Plugin,
             });
         }
         // The mark of the programs that control the session, after the
@@ -958,6 +1011,49 @@ impl TerminalWindow {
             out.push(mark);
         }
         out
+    }
+
+    /// The window label's tooltip: in a session window everything the
+    /// chip says, whole; in a plain window its name and what the name is
+    /// for.
+    pub(super) fn chip_tooltip(&self) -> String {
+        match &self.session {
+            Some(s) => s.chip_tooltip(),
+            None => format!(
+                "Window: {}\nThis window is not a session yet. If it becomes one, the session \
+                 takes this name.",
+                crate::notify::sanitize(self.window_name(), 256)
+            ),
+        }
+    }
+
+    /// The menu a click on the window's label opens. A session window:
+    /// rename, detach, the overview and ending the session (renaming and
+    /// ending greyed out where this attachment may not manage the
+    /// session). A plain window: rename, make it a session (greyed out
+    /// where that cannot be done) and the overview.
+    pub(super) fn chip_menu(&self) -> Vec<crate::MenuItem> {
+        match &self.session {
+            Some(s) => {
+                let manage = s.may_manage();
+                vec![
+                    self.keyed("Rename Session\u{2026}", "rename_window", manage),
+                    self.keyed("Detach", "session_detach", true),
+                    self.keyed("Overview\u{2026}", "open_overview", true),
+                    crate::MenuItem::Separator,
+                    self.keyed("End Session\u{2026}", "session_kill", manage),
+                ]
+            }
+            None => vec![
+                self.keyed("Rename Window\u{2026}", "rename_window", true),
+                self.keyed(
+                    "Make This Window a Session",
+                    "session_promote",
+                    self.handover_possible(),
+                ),
+                self.keyed("Overview\u{2026}", "open_overview", true),
+            ],
+        }
     }
 
     /// Whether the status item at `index` is the sharing pill.

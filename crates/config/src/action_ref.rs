@@ -109,6 +109,8 @@ pub const BUILTIN_ACTION_IDS: &[&str] = &[
     "detach_pane",
     "detach_tab",
     "open_help",
+    // The right-click the window kept for its menu, given to the program.
+    "send_right_click",
 ];
 
 /// Why a string is not an action reference.

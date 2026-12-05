@@ -595,6 +595,15 @@ pub const BUILTIN_ACTIONS: &[ActionSpec] = &[
     // The help window: the key sheet made from the keymap, and short
     // pages shipped in the program.
     a("open_help", "Help\u{2026}", C::App, K::None, HELP_CHORDS),
+    // While a program in the pane uses the mouse, the right-click the
+    // window kept to open its menu goes to the program after all.
+    a(
+        "send_right_click",
+        "Send Right-Click to the Program",
+        C::Pane,
+        K::None,
+        &[],
+    ),
 ];
 
 /// The spec of a built-in id.

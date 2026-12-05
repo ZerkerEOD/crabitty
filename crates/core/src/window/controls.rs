@@ -90,6 +90,7 @@ impl TerminalWindow {
             right: false,
             priority: i16::MAX - 2,
             clickable: true,
+            width: crate::chrome::StatusWidth::Plugin,
         })
     }
 
