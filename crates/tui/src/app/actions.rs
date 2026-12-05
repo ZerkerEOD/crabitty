@@ -313,6 +313,36 @@ mod tests {
         }
     }
 
+    /// Broken, this shows the settings window's list of the terminal
+    /// client's keys and this client's palette out of step: an action the
+    /// client runs that the list offers no key for, or a row in the list
+    /// the client cannot run (the list is kept by hand in the core).
+    #[test]
+    fn the_settings_key_list_and_the_palette_agree() {
+        use crabitty_core::settings::keys::{KeyList, KeysModel};
+        let model = KeysModel::from_config(&crabitty_config::Config::default());
+        let listed: Vec<String> = model
+            .rows_of(KeyList::Client)
+            .into_iter()
+            .filter_map(|i| model.row_at(i).map(|r| r.action.clone()))
+            .collect();
+        let listed_actions: Vec<Action> = listed.iter().filter_map(|a| parse(a)).collect();
+        for a in &listed {
+            let parsed = parse(a).unwrap_or_else(|| panic!("{a} is listed but unknown here"));
+            assert!(
+                !matches!(parsed, Action::Unavailable(_)),
+                "{a} is listed but does nothing in the terminal client"
+            );
+        }
+        for id in PALETTE_IDS {
+            let parsed = parse(id).unwrap_or_else(|| panic!("{id}"));
+            assert!(
+                listed_actions.contains(&parsed),
+                "{id} is in the palette but the key list offers no key for it"
+            );
+        }
+    }
+
     #[test]
     fn palette_is_a_subsequence_match() {
         let m = palette_matches("spr");

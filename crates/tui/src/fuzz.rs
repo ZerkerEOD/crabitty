@@ -111,6 +111,7 @@ fn scene_for<'a>(
     let seg = |t: &str, h: bool| StatusSegment {
         text: t.to_owned(),
         highlight: h,
+        col: None,
     };
     TuiScene {
         size: (44, 10),
@@ -158,6 +159,7 @@ fn scene_for<'a>(
             middle: vec![seg("1:sh", true), seg(title, false)],
             right: vec![seg(title, round == 1)],
             banner: None,
+            separator: String::new(),
         },
         tray: None,
         letterbox: vec![CellRect {

@@ -12,7 +12,10 @@ use crabitty_core::session::{
 use crabitty_core::session_layout::CELL_PARAMS;
 use crabitty_vt_core::{Config, Size, Terminal};
 
-use super::link::{Answer, AppPane, ClientLink, Cmd, Outcome, Update, ViewLayout, ViewTab, lock};
+use super::link::{
+    Answer, AppPane, CallRefused, ClientLink, Cmd, MoveSource, Outcome, StatsSpec, Update,
+    ViewLayout, ViewTab, lock,
+};
 
 /// What the fake link saw and will report.
 #[derive(Default)]
@@ -42,6 +45,24 @@ pub struct Script {
     pub guest_of: Option<String>,
     /// `control_kick` calls.
     pub kicks: Vec<u64>,
+    /// The daemon sends figures (`stats_subscribe` is accepted).
+    pub stats_bit: bool,
+    /// `stats_subscribe` calls.
+    pub stats: Vec<StatsSpec>,
+    /// `stats_unsubscribe` calls.
+    pub unsubscribed: usize,
+    /// The daemon can move tabs and panes between sessions.
+    pub moves: bool,
+    /// `bring_here` calls: the source and whether it was confirmed.
+    pub brings: Vec<(MoveSource, bool)>,
+    /// `detach_pane` calls.
+    pub pane_detaches: Vec<(PaneId, Option<String>)>,
+    /// `detach_tab` calls.
+    pub tab_detaches: Vec<(TabId, String)>,
+    /// `end_all_list` calls.
+    pub end_lists: usize,
+    /// `end_all` calls.
+    pub end_alls: usize,
     next: u64,
 }
 
@@ -120,7 +141,53 @@ impl ClientLink for FakeLink {
         guard(&self.0).kicks.push(control);
         true
     }
+    fn bring_here(&self, source: MoveSource, confirmed: bool) -> Result<(), String> {
+        let mut s = guard(&self.0);
+        if !s.moves {
+            return Err(OLDER.into());
+        }
+        s.brings.push((source, confirmed));
+        Ok(())
+    }
+    fn detach_pane(&self, pane: PaneId, name: Option<String>) -> Result<(), String> {
+        let mut s = guard(&self.0);
+        if !s.moves {
+            return Err(OLDER.into());
+        }
+        s.pane_detaches.push((pane, name));
+        Ok(())
+    }
+    fn detach_tab(&self, tab: TabId, stem: &str) -> Result<(), String> {
+        let mut s = guard(&self.0);
+        if !s.moves {
+            return Err(OLDER.into());
+        }
+        s.tab_detaches.push((tab, stem.to_owned()));
+        Ok(())
+    }
+    fn stats_subscribe(&self, spec: StatsSpec) -> Result<(), CallRefused> {
+        let mut s = guard(&self.0);
+        if !s.stats_bit {
+            return Err(CallRefused::Unsupported);
+        }
+        s.stats.push(spec);
+        Ok(())
+    }
+    fn stats_unsubscribe(&self) {
+        guard(&self.0).unsubscribed += 1;
+    }
+    fn end_all_list(&self) -> Result<(), String> {
+        guard(&self.0).end_lists += 1;
+        Ok(())
+    }
+    fn end_all(&self) -> Result<(), String> {
+        guard(&self.0).end_alls += 1;
+        Ok(())
+    }
 }
+
+/// What the fake link says when its daemon cannot move tabs and panes.
+pub const OLDER: &str = "the daemon is older";
 
 /// A fake link and the script the test keeps.
 pub fn link() -> (Box<dyn ClientLink>, Arc<Mutex<Script>>) {
