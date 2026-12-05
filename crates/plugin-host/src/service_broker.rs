@@ -11,7 +11,11 @@
 //!   [`CapabilityUse`] (spec 7.2: plugin, capability, target, time; never
 //!   content) to the [`CapabilityAudit`] sink; [`CapabilityLogFile`] writes
 //!   `capability-log.jsonl` with rotation at 10 MiB.
-//! - **`fs`**: [`crate::service_fs`].
+//! - **`fs`** and **`fs2`** (API 1.5: a folder listed with times):
+//!   [`crate::service_fs`].
+//! - **`processes`** (API 1.5): the running programs of this account by
+//!   declared name, [`crate::service_procs`], at most
+//!   [`crate::service_procs::CALLS_PER_SECOND`] calls a second.
 //! - **`process.run`**: the program is resolved by basename in fixed system
 //!   directories (never a plugin's `PATH`), its arguments checked by
 //!   [`crate::service_argv`], the environment built by the host (a short
@@ -40,8 +44,12 @@ use crabitty_plugin_rpc::api::{
     ProcessRunArgs, WitError, names,
 };
 use crabitty_plugin_rpc::call::Response;
+use crabitty_plugin_rpc::procs::{
+    DirEntry, ListDirTimedArgs, ListRunningArgs, ProcessInfo, names as names_1_5,
+};
 use crabitty_plugin_rpc::value::Value;
 
+use crate::limits::RateLimiter;
 use crate::service_argv::{self, PathRules};
 use crate::service_askpass::{AskpassServer, AskpassUi};
 use crate::service_fs::{self, FsPolicy};
@@ -311,6 +319,8 @@ pub struct Broker {
     cfg: BrokerConfig,
     fs: FsPolicy,
     running: AtomicUsize,
+    /// `processes.list-running` calls of this plugin.
+    procs_rate: Mutex<RateLimiter>,
 }
 
 impl std::fmt::Debug for Broker {
@@ -329,6 +339,7 @@ impl Broker {
             cfg,
             fs,
             running: AtomicUsize::new(0),
+            procs_rate: Mutex::new(RateLimiter::new(crate::service_procs::CALLS_PER_SECOND)),
         }
     }
 
@@ -349,6 +360,8 @@ impl Broker {
                 | names::PROCESS_RUN
                 | names::PROCESS_HAS_ASKPASS
                 | crabitty_plugin_rpc::remote::names::NET_CONNECT
+                | names_1_5::FS2_LIST_DIR_TIMED
+                | names_1_5::PROCESSES_LIST_RUNNING
         )
     }
 
@@ -379,6 +392,14 @@ impl Broker {
             },
             names::FS_LIST_DIR => match FsListArgs::from_bytes(args) {
                 Ok((path,)) => Brokered::value(&self.fs_list(&path)),
+                Err(e) => bad(e),
+            },
+            names_1_5::FS2_LIST_DIR_TIMED => match ListDirTimedArgs::from_bytes(args) {
+                Ok((path,)) => Brokered::value(&self.fs_list_timed(&path)),
+                Err(e) => bad(e),
+            },
+            names_1_5::PROCESSES_LIST_RUNNING => match ListRunningArgs::from_bytes(args) {
+                Ok((wanted,)) => Brokered::value(&self.processes_list(&wanted)),
                 Err(e) => bad(e),
             },
             names::FS_REPLACE_IF => match FsReplaceIfArgs::from_bytes(args) {
@@ -548,6 +569,61 @@ impl Broker {
         let r = self.fs.list(path, &self.globs(false), "fs.read");
         self.audit("fs.read", path, r.is_ok());
         r
+    }
+
+    /// `fs2.list-dir-timed` (API 1.5): [`FsPolicy::list_timed`].
+    pub fn fs_list_timed(&self, path: &str) -> Result<Vec<DirEntry>, WitError> {
+        let r = self.fs.list_timed(path, &self.globs(false), "fs.read");
+        self.audit("fs.read", path, r.is_ok());
+        r
+    }
+
+    /// The program names of the plugin's `processes.list` grants.
+    fn process_names(&self) -> Vec<String> {
+        self.effective()
+            .filter_map(|c| match c {
+                Capability::ProcessesList { names } => Some(names.clone()),
+                _ => None,
+            })
+            .flatten()
+            .collect()
+    }
+
+    /// `processes.list-running` (API 1.5, [`crate::service_procs`]): the
+    /// running programs of this account that match `wanted` (each one
+    /// granted; empty: every granted name). The grant is checked before
+    /// the rate, so a refused call costs nothing.
+    pub fn processes_list(&self, wanted: &[String]) -> Result<Vec<ProcessInfo>, WitError> {
+        let target = crate::service_procs::log_target(wanted);
+        let names = match crate::service_procs::names_to_find(wanted, &self.process_names()) {
+            Ok(n) => n,
+            Err(e) => {
+                self.audit("processes.list", &target, false);
+                return Err(e);
+            }
+        };
+        let allowed = self
+            .procs_rate
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .allow();
+        if !allowed {
+            return Err(WitError::Limited);
+        }
+        self.audit("processes.list", &target, true);
+        let asked: Vec<&str> = names.iter().map(String::as_str).collect();
+        let found = crabitty_pty::proclist::find(&asked).map_err(|e| {
+            if e.kind() == std::io::ErrorKind::Unsupported {
+                WitError::Unsupported(
+                    "the list of processes is not available on this system".into(),
+                )
+            } else {
+                WitError::Other(format!("the list of processes could not be read: {e}"))
+            }
+        })?;
+        Ok(crate::service_procs::bounded(
+            found.into_iter().map(crate::service_procs::info).collect(),
+        ))
     }
 
     /// `fs.replace-if`: `Ok(false)` when the current contents do not have
@@ -1068,6 +1144,220 @@ mod tests {
             b.fs_list("~/.ssh/config.d/../.."),
             Err(WitError::Denied(_))
         ));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// `fs.list-dir` sorts before it cuts. Broken (cut first, then
+    /// sorted, as it was before), the answer would be whichever 4096 names
+    /// the system happened to give first, not the first 4096 in order.
+    #[test]
+    fn list_dir_sorts_before_the_cap() {
+        use crate::service_fs::MAX_LIST;
+        let root = scratch("listcap");
+        let d = root.join("home/many");
+        std::fs::create_dir_all(&d).unwrap();
+        for i in (0..MAX_LIST + 4).rev() {
+            std::fs::write(d.join(format!("f{i:05}")), "").unwrap();
+        }
+        let b = broker_in(&root, &["fs.read:~/many/*"]);
+        let got = b.fs_list("~/many").unwrap();
+        assert_eq!(got.len(), MAX_LIST);
+        assert_eq!(got[0], "f00000");
+        assert_eq!(got[MAX_LIST - 1], format!("f{:05}", MAX_LIST - 1));
+        assert!(got.windows(2).all(|w| w[0] < w[1]), "sorted");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    fn touch(path: &Path, body: &str, secs: u64) {
+        std::fs::write(path, body).unwrap();
+        std::fs::File::options()
+            .write(true)
+            .open(path)
+            .unwrap()
+            .set_modified(std::time::UNIX_EPOCH + Duration::from_secs(secs))
+            .unwrap();
+    }
+
+    /// `fs2.list-dir-timed` gives each granted entry with its kind, size
+    /// and time, newest first and by name among equal times. Broken, the
+    /// order would be by name (the newest file of a folder would need a
+    /// look at every file), a fact would be wrong, an entry the grant does
+    /// not name would be listed, or another folder would be listed.
+    #[test]
+    fn list_dir_timed_gives_the_newest_first_with_their_facts() {
+        use crabitty_plugin_rpc::procs::ListDirTimedResult;
+        let root = scratch("timed");
+        let d = root.join("home/t");
+        std::fs::create_dir_all(d.join("sub.jsonl")).unwrap();
+        touch(&d.join("old.jsonl"), "a", 1_000);
+        touch(&d.join("new.jsonl"), "abc", 3_000);
+        touch(&d.join("b-tie.jsonl"), "", 2_000);
+        touch(&d.join("a-tie.jsonl"), "", 2_000);
+        touch(&d.join("other.txt"), "", 9_000);
+        let b = broker_in(&root, &["fs.read:~/t/*.jsonl"]);
+        let got = b.fs_list_timed("~/t").unwrap();
+        let names: Vec<&str> = got.iter().map(|e| e.name.as_str()).collect();
+        // The folder was made now, after every time set above.
+        assert_eq!(
+            names,
+            [
+                "sub.jsonl",
+                "new.jsonl",
+                "a-tie.jsonl",
+                "b-tie.jsonl",
+                "old.jsonl"
+            ]
+        );
+        assert!(got[0].is_folder);
+        assert_eq!(
+            got[1],
+            DirEntry {
+                name: "new.jsonl".into(),
+                is_folder: false,
+                size: 3,
+                modified_ms: 3_000_000,
+            }
+        );
+        assert!(matches!(b.fs_list_timed("~"), Err(WitError::Denied(_))));
+        assert!(matches!(
+            b.fs_list_timed("~/t/../.."),
+            Err(WitError::Denied(_))
+        ));
+        // Through the call, as a plugin makes it.
+        let r = b.call(
+            names_1_5::FS2_LIST_DIR_TIMED,
+            &("~/t".to_owned(),).to_bytes(),
+        );
+        let Response::Returned(v) = r.response else {
+            panic!("failed")
+        };
+        assert_eq!(ListDirTimedResult::from_bytes(&v), Ok(Ok(got)));
+        assert!(Broker::handles(names_1_5::FS2_LIST_DIR_TIMED));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// The cap keeps the newest entries. Broken (cut before the sort),
+    /// the newest files of a large folder could be missing.
+    #[test]
+    fn list_dir_timed_keeps_the_newest_when_it_cuts() {
+        use crate::service_fs::MAX_LIST;
+        let root = scratch("timedcap");
+        let d = root.join("home/many");
+        std::fs::create_dir_all(&d).unwrap();
+        let n = MAX_LIST + 3;
+        for i in 0..n {
+            touch(&d.join(format!("f{i:05}")), "", 1_000 + i as u64);
+        }
+        let b = broker_in(&root, &["fs.read:~/many/f*"]);
+        let got = b.fs_list_timed("~/many").unwrap();
+        assert_eq!(got.len(), MAX_LIST);
+        assert_eq!(got[0].name, format!("f{:05}", n - 1));
+        assert_eq!(got[MAX_LIST - 1].name, "f00003");
+        assert!(!got.iter().any(|e| e.name == "f00000"));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Broken, a plugin without the grant, or asking about a program it
+    /// did not declare, would learn what runs, or it could ask more often
+    /// than 4 times a second.
+    #[test]
+    fn processes_list_needs_the_declared_names_and_keeps_to_its_rate() {
+        use crabitty_plugin_rpc::procs::ListRunningResult;
+        let root = scratch("procs");
+        let denied = Err(WitError::Denied("processes.list".into()));
+        let none = broker_in(&root, &[]);
+        assert_eq!(none.processes_list(&[]), denied);
+        assert_eq!(none.processes_list(&["claude".into()]), denied);
+        // A grant of spawning is not a grant of listing.
+        let spawn = broker_in(&root, &["process.spawn:ssh"]);
+        assert_eq!(spawn.processes_list(&["ssh".into()]), denied);
+        let b = broker_in(&root, &["processes.list:crabprobe-none-a,crabprobe-none-b"]);
+        assert_eq!(b.processes_list(&["claude".into()]), denied);
+        assert_eq!(
+            b.processes_list(&["crabprobe-none-a".into(), "claude".into()]),
+            denied
+        );
+        assert!(Broker::handles(names_1_5::PROCESSES_LIST_RUNNING));
+        let r = b.call(
+            names_1_5::PROCESSES_LIST_RUNNING,
+            &(vec!["crabprobe-none-a".to_owned()],).to_bytes(),
+        );
+        let Response::Returned(v) = r.response else {
+            panic!("failed")
+        };
+        assert_eq!(ListRunningResult::from_bytes(&v), Ok(Ok(Vec::new())));
+        // The rest of this second's calls used up: the next one waits.
+        for _ in 0..crate::service_procs::CALLS_PER_SECOND {
+            let _ = b.procs_rate.lock().unwrap().allow();
+        }
+        assert_eq!(b.processes_list(&[]), Err(WitError::Limited));
+        // A refused call never counts against the rate.
+        assert_eq!(b.processes_list(&["ssh".into()]), denied);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Written to run unchanged on Linux, macOS and Windows. Broken, a
+    /// running program with a declared name would not reach the plugin, or
+    /// would reach it without its parent, chain or folder.
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+    #[test]
+    fn processes_list_reports_a_running_program() {
+        let me = std::process::id();
+        let root = scratch("procsrun");
+        let dir = root.join("home");
+        let name = format!("crabprobe-broker-{me}");
+        #[cfg(windows)]
+        let (exe, args) = {
+            let sys = std::env::var_os("SystemRoot")
+                .map_or_else(|| PathBuf::from(r"C:\Windows"), PathBuf::from);
+            let to = dir.join(format!("{name}.exe"));
+            std::fs::copy(sys.join(r"System32\PING.EXE"), &to).unwrap();
+            (to, vec!["-n", "60", "127.0.0.1"])
+        };
+        #[cfg(not(windows))]
+        let (exe, args) = {
+            let to = dir.join(&name);
+            std::fs::copy("/bin/sleep", &to).unwrap();
+            (to, vec!["60"])
+        };
+        let mut child = std::process::Command::new(&exe)
+            .args(&args)
+            .current_dir(&dir)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        let pid = child.id();
+        let b = broker_in(&root, &[&format!("processes.list:{name}")]);
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let found = loop {
+            // Each look takes a token; wait for the next one as the rate
+            // allows rather than failing.
+            match b.processes_list(&[]) {
+                Ok(list) => {
+                    if let Some(p) = list.into_iter().find(|p| p.pid == pid) {
+                        break Some(p);
+                    }
+                }
+                Err(WitError::Limited) => {}
+                Err(e) => panic!("{e}"),
+            }
+            if Instant::now() > deadline {
+                break None;
+            }
+            std::thread::sleep(Duration::from_millis(300));
+        };
+        let _ = child.kill();
+        let _ = child.wait();
+        let p = found.expect("the program is listed");
+        assert_eq!(p.name, name);
+        assert_eq!(p.parent, me);
+        assert_eq!(p.ancestors.first(), Some(&me));
+        let canon = |s: &Path| std::fs::canonicalize(s).unwrap();
+        assert_eq!(
+            p.cwd.as_deref().map(|c| canon(Path::new(c))),
+            Some(canon(&dir))
+        );
         let _ = std::fs::remove_dir_all(&root);
     }
 
