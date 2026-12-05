@@ -40,18 +40,18 @@ pub(crate) mod app;
 #[allow(dead_code)]
 #[path = "../../../../crates/gui/src/connector.rs"]
 mod connector;
-/// The window's side of turning a window into a session, the same source
-/// as `crates/gui`'s (see `connector`): on Windows a pane travels as a
-/// claim on the pane host that keeps it. Its test helpers go unused here.
-#[allow(dead_code)]
-#[path = "../../../../crates/gui/src/handover.rs"]
-mod handover;
 /// The GUI's local event bus (remote-sessions spec 12.3), the same source
 /// as `crates/gui`'s (see `connector`). Some of its public items are used
 /// only by the GUI crate's tests.
 #[allow(dead_code, unused_imports)]
 #[path = "../../../../crates/gui/src/events/mod.rs"]
 mod events;
+/// The window's side of turning a window into a session, the same source
+/// as `crates/gui`'s (see `connector`): on Windows a pane travels as a
+/// claim on the pane host that keeps it. Its test helpers go unused here.
+#[allow(dead_code)]
+#[path = "../../../../crates/gui/src/handover.rs"]
+mod handover;
 mod layouts;
 /// The Phase 6 pages' executor (supporter-services spec 15), the same
 /// source as `crates/gui`'s (see `connector`); its known-daemons reader
