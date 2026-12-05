@@ -1288,3 +1288,198 @@ fn create_session_checks_its_arguments() {
     unsupported(f.ctx.create_session(r));
     f.nothing_queued();
 }
+
+// ------------------------------------------------- terminal.open's answer
+
+/// Stands in for a window that answers every `OpenPane` with the next of
+/// `answers` (as the host thread hands the window's answer on), and keeps
+/// the folder each one asked for.
+struct Window {
+    stop: Arc<AtomicBool>,
+    folders: Arc<Mutex<Vec<Option<String>>>>,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl Window {
+    fn new(f: &Fx, answers: Vec<crate::env::OpenReply>) -> Self {
+        let stop = Arc::new(AtomicBool::new(false));
+        let folders = Arc::new(Mutex::new(Vec::new()));
+        let (env, stop2, folders2) = (f.env.clone(), stop.clone(), folders.clone());
+        let thread = std::thread::spawn(move || {
+            let mut answers = answers.into_iter();
+            while !stop2.load(Ordering::SeqCst) {
+                for r in env.requests.take() {
+                    if let PluginRequest::OpenPane { token, cwd, .. } = r {
+                        lock(&folders2).push(cwd);
+                        let answer = answers.next().expect("an answer for every open");
+                        if let Some(tx) = lock(&env.open_replies).remove(&token) {
+                            let _ = tx.send(answer);
+                        }
+                    }
+                }
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        });
+        Self {
+            stop,
+            folders,
+            thread: Some(thread),
+        }
+    }
+
+    fn folders(&self) -> Vec<Option<String>> {
+        lock(&self.folders).clone()
+    }
+}
+
+impl Drop for Window {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::SeqCst);
+        if let Some(t) = self.thread.take() {
+            let _ = t.join();
+        }
+    }
+}
+
+fn open_in(f: &mut Fx, cwd: Option<&str>, placement: terminal::Placement) -> Result<u64, Error> {
+    terminal::Host::open(
+        &mut f.ctx,
+        terminal::OpenRequest {
+            profile: None,
+            argv: Some(vec!["sh".into()]),
+            cwd: cwd.map(str::to_owned),
+            placement,
+            window: None,
+        },
+    )
+}
+
+/// Broken, a plugin would hear "the pane could not be opened" whatever
+/// happened: a folder that is gone would not read as `invalid` naming the
+/// folder (the agents window part could not say which folder is gone),
+/// and the window's own reason would be lost or reach the plugin with
+/// escape sequences in it.
+#[test]
+fn terminal_open_tells_why_no_pane_opened() {
+    use crabitty_core::plugins::{PANE_FOLDER_RULE, PaneOpenError};
+    let mut f = fx("open-why", &["pane.open:sh"]);
+    let w = Window::new(
+        &f,
+        vec![
+            Err(PaneOpenError::folder("/gone/x")),
+            Err(PaneOpenError::Other(
+                "Cannot open a tab: no such program\u{1b}[2J".into(),
+            )),
+            Err(PaneOpenError::Other("  ".into())),
+            Ok(42),
+        ],
+    );
+    match open_in(&mut f, Some("/gone/x"), terminal::Placement::NewTab) {
+        Err(Error::Invalid(m)) => {
+            assert!(m.starts_with(PANE_FOLDER_RULE), "{m}");
+            assert!(m.ends_with("/gone/x"), "the folder is named: {m}");
+        }
+        other => panic!("{other:?}"),
+    }
+    match open_in(&mut f, None, terminal::Placement::SplitRight) {
+        Err(Error::Other(m)) => {
+            assert!(m.starts_with("Cannot open a tab: no such program"), "{m}");
+            assert!(!m.contains('\u{1b}'), "cleaned: {m:?}");
+        }
+        other => panic!("{other:?}"),
+    }
+    // A window with no reason: what the call always said.
+    match open_in(&mut f, None, terminal::Placement::SplitDown) {
+        Err(Error::Other(m)) => assert_eq!(m, crate::ctx::OPEN_FAILED),
+        other => panic!("{other:?}"),
+    }
+    assert!(matches!(
+        open_in(&mut f, None, terminal::Placement::NewTab),
+        Ok(42)
+    ));
+    // A window's host passes a folder it cannot check on to the window
+    // (its panes may run on another computer): the window decided above.
+    assert_eq!(w.folders(), [Some("/gone/x".to_owned()), None, None, None]);
+    assert!(lock(&f.shared.owned_panes).contains(&42));
+}
+
+/// Broken, the session daemon's plugins would start an agent in a folder
+/// that is gone: the daemon would show a pane that failed to start and
+/// tell the plugin a pane opened. A relative or empty folder would reach
+/// a window at all.
+#[test]
+fn the_daemons_host_refuses_a_folder_that_is_not_there_before_anything_starts() {
+    use crabitty_core::plugins::PANE_FOLDER_RULE;
+    let mut f = fx_as(
+        "open-headless",
+        HostMode::Headless,
+        TrustLevel::Bundled,
+        &["pane.open:sh"],
+    );
+    for cwd in ["/nonexistent-folder-for-this-test", "relative", ""] {
+        match open_in(&mut f, Some(cwd), terminal::Placement::NewTab) {
+            Err(Error::Invalid(m)) => {
+                assert!(m.starts_with(PANE_FOLDER_RULE), "{cwd}: {m}");
+                assert!(m.ends_with(cwd), "{cwd}: {m}");
+            }
+            other => panic!("{cwd}: {other:?}"),
+        }
+    }
+    f.nothing_queued();
+    // A folder that exists goes to the daemon as asked.
+    let home = f.dir.join("home").to_string_lossy().into_owned();
+    let w = Window::new(&f, vec![Ok(5)]);
+    assert!(matches!(
+        open_in(&mut f, Some(&home), terminal::Placement::NewTab),
+        Ok(5)
+    ));
+    assert_eq!(w.folders(), [Some(home)]);
+    drop(w);
+    // A window's host refuses what is no absolute path on any system.
+    let mut g = fx("open-relative", &["pane.open:sh"]);
+    for cwd in ["relative", "", "a\nb"] {
+        assert!(
+            matches!(
+                open_in(&mut g, Some(cwd), terminal::Placement::NewTab),
+                Err(Error::Invalid(_))
+            ),
+            "{cwd:?}"
+        );
+    }
+    g.nothing_queued();
+}
+
+/// Broken, a shell's refusal of a new window would reach the plugin as
+/// "the pane could not be opened" and its reason would be lost.
+#[test]
+fn a_new_windows_refusal_reaches_terminal_open_with_its_reason() {
+    let f = fx("open-window-why", &["pane.open:sh"]);
+    for (answer, want) in [
+        (
+            Err(WindowError::Other("the window could not be opened".into())),
+            Error::Other("the window could not be opened".into()),
+        ),
+        (
+            Err(WindowError::Invalid("bad".into())),
+            Error::Invalid("bad".into()),
+        ),
+        (
+            Err(WindowError::Gone),
+            Error::Other(crate::ctx::OPEN_FAILED.into()),
+        ),
+        (
+            Ok(WindowAnswer::Count(1)),
+            Error::Other(crate::ctx::OPEN_FAILED.into()),
+        ),
+    ] {
+        let (tx, rx) = channel();
+        lock(&f.env.open_replies).insert(9, tx);
+        assert_eq!(deliver_answer(&f.env, 9, answer), Delivered::Waiter);
+        let got = rx.recv().unwrap();
+        let err = got.expect_err("no pane");
+        assert_eq!(
+            format!("{:?}", crate::ctx::open_error(&err)),
+            format!("{want:?}")
+        );
+    }
+}

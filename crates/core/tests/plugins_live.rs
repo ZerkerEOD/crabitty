@@ -137,12 +137,17 @@ impl PluginBridge for FakeBridge {
     fn configure(&mut self, config: &PluginsConfig) {
         self.0.lock().unwrap().configured.push(config.clone());
     }
-    fn pane_opened(&mut self, plugin: &str, token: u64, result: Result<PaneId, String>) {
-        self.0
-            .lock()
-            .unwrap()
-            .opened
-            .push((plugin.to_owned(), token, result));
+    fn pane_opened(
+        &mut self,
+        plugin: &str,
+        token: u64,
+        result: Result<PaneId, crabitty_core::plugins::PaneOpenError>,
+    ) {
+        self.0.lock().unwrap().opened.push((
+            plugin.to_owned(),
+            token,
+            result.map_err(|e| e.to_string()),
+        ));
     }
     fn view_request(
         &self,

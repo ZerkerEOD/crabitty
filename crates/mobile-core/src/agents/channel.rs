@@ -34,8 +34,8 @@ use super::ChannelPipe;
 use super::lock;
 use super::model::{self, Effect, Model};
 use crate::api::{
-    AgentSession, AgentState, AgentsEvents, CoreError, PermissionOutcome, PermissionRequest,
-    TranscriptEntry, TranscriptKind,
+    AgentGroup, AgentSession, AgentState, AgentsEvents, CoreError, PermissionOutcome,
+    PermissionRequest, TranscriptEntry, TranscriptKind,
 };
 use crate::sanitize;
 use crate::schema::{self, ClientMsg, Entry, Kind, Outcome, Role, ServerMsg, SessionView, State};
@@ -64,6 +64,22 @@ fn hello_can_decide(bytes: &[u8]) -> bool {
         .is_some_and(|h| h.kind == "hello" && h.can_decide)
 }
 
+/// Whether a `sessions` or `status` message tells whether its agents run:
+/// the `running` field, added to schema 1 later, which a plugin that has
+/// it always sends and an older plugin leaves out. `None`: the message
+/// holds no session, so it says nothing either way. Read from the raw
+/// message, as `can_decide` is: the compiled schema reads a missing field
+/// as `false`.
+fn tells_running(bytes: &[u8]) -> Option<bool> {
+    let v: serde_json::Value = serde_json::from_slice(bytes).ok()?;
+    let first = match v.get("type")?.as_str()? {
+        "sessions" => v.get("sessions")?.as_array()?.first()?,
+        "status" => v.get("session")?,
+        _ => return None,
+    };
+    Some(first.get("running").is_some())
+}
+
 /// One `AgentsEvents` call, made after the lock is released.
 enum Event {
     Sessions(Vec<AgentSession>),
@@ -85,6 +101,10 @@ struct Inner {
     subscribed: BTreeSet<String>,
     /// Expiry of each held request (the model does not keep it).
     expires: BTreeMap<u64, u64>,
+    /// The plugin tells whether its agents run: the list is grouped as
+    /// the window's is (running first, then recent, each newest first).
+    /// An older plugin's list stays one list in its own order.
+    grouped: bool,
 }
 
 /// The shared part of a channel (the `AgentsChannel` and its feed).
@@ -110,7 +130,13 @@ fn state(s: State) -> AgentState {
     }
 }
 
-fn session(v: &SessionView, read_only: bool) -> AgentSession {
+fn session(v: &SessionView, read_only: bool, grouped: bool) -> AgentSession {
+    let group = match (grouped, v.running) {
+        (false, _) => AgentGroup::All,
+        (true, true) => AgentGroup::Running,
+        (true, false) => AgentGroup::Recent,
+    };
+    let running = grouped && v.running;
     AgentSession {
         id: v.key.clone(),
         agent: v.agent.name().to_owned(),
@@ -119,6 +145,15 @@ fn session(v: &SessionView, read_only: bool) -> AgentSession {
         state: state(v.state),
         read_only: v.read_only || read_only,
         updated_ms: v.updated_ms,
+        group,
+        // Where it runs means nothing for an agent that does not run.
+        outside: running && v.outside,
+        pid: v.pid.filter(|_| running && v.outside),
+        session_name: v
+            .session_name
+            .clone()
+            .filter(|n| running && !v.outside && !n.is_empty()),
+        tab: v.tab.filter(|_| running && !v.outside),
     }
 }
 
@@ -170,10 +205,21 @@ impl Inner {
         admin && self.hello && self.hello_can_decide && !self.read_only()
     }
 
+    /// The list: grouped as the window's (`Model::listed`: running ones
+    /// first, then the rest, each newest first) when the plugin tells
+    /// whether agents run; else every session in the plugin's order.
     fn sessions(&self) -> Vec<AgentSession> {
         let ro = self.read_only();
+        if self.grouped {
+            return self
+                .model
+                .listed()
+                .iter()
+                .map(|l| session(&l.view, ro, true))
+                .collect();
+        }
         self.remote()
-            .map(|r| r.sessions.iter().map(|v| session(v, ro)).collect())
+            .map(|r| r.sessions.iter().map(|v| session(v, ro, false)).collect())
             .unwrap_or_default()
     }
 
@@ -351,6 +397,9 @@ impl Shared {
                     out.push(Event::Sessions(g.sessions()));
                 }
                 ServerMsg::Sessions { .. } | ServerMsg::Status { .. } => {
+                    if let Some(tells) = tells_running(bytes) {
+                        g.grouped = tells;
+                    }
                     g.model.apply(CHAN, m);
                     out.push(Event::Sessions(g.sessions()));
                 }

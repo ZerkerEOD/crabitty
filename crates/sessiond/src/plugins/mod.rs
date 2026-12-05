@@ -638,7 +638,11 @@ impl DaemonPlugins {
                 h.ui_event(&plugin, e);
             }
             for (plugin, token, r) in opened {
-                h.pane_opened(&plugin, token, r);
+                h.pane_opened(
+                    &plugin,
+                    token,
+                    r.map_err(crabitty_core::plugins::PaneOpenError::Other),
+                );
             }
         }
     }

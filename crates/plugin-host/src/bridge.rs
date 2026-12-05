@@ -398,11 +398,16 @@ impl PluginBridge for PluginHost {
         self.send(HostMsg::TextSent { token, result });
     }
 
-    fn pane_opened(&mut self, plugin: &str, token: u64, result: Result<PaneId, String>) {
+    fn pane_opened(
+        &mut self,
+        plugin: &str,
+        token: u64,
+        result: Result<PaneId, crabitty_core::plugins::PaneOpenError>,
+    ) {
         let _ = plugin;
         self.send(HostMsg::PaneOpened {
             token,
-            pane: result.ok().map(|p| p.0),
+            result: result.map(|p| p.0),
         });
     }
 

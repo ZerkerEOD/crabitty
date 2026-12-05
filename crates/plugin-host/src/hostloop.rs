@@ -225,8 +225,8 @@ pub enum HostMsg {
     PaneOpened {
         /// Token.
         token: u64,
-        /// The pane.
-        pane: Option<u64>,
+        /// The pane, or why none opened.
+        result: crate::env::OpenReply,
     },
     /// The UI thread answered a call about windows (plugin API 1.2).
     WindowReply {
@@ -2582,9 +2582,9 @@ impl HostLoop {
                     self.call(&plugin, Call::Ui(UiEvent::Cancelled(prompt), None), None);
                 }
             }
-            HostMsg::PaneOpened { token, pane } => {
+            HostMsg::PaneOpened { token, result } => {
                 if let Some(tx) = lock(&self.env.open_replies).remove(&token) {
-                    let _ = tx.send(pane);
+                    let _ = tx.send(result);
                 }
             }
             HostMsg::TextSent { token, result } => {

@@ -758,6 +758,18 @@ pub enum AgentState {
     Unknown,
 }
 
+/// Which part of the agents list a session belongs to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
+pub enum AgentGroup {
+    /// A program runs the agent now: listed first, newest first.
+    Running,
+    /// The agent stopped: listed after the running ones, newest first.
+    Recent,
+    /// The host's agents plugin does not tell whether agents run (an
+    /// older plugin): every session in one list, in the plugin's order.
+    All,
+}
+
 /// One agent session.
 #[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
 pub struct AgentSession {
@@ -775,6 +787,17 @@ pub struct AgentSession {
     pub read_only: bool,
     /// Last update (ms).
     pub updated_ms: u64,
+    /// Where it is listed (sessions come running first, then recent).
+    pub group: AgentGroup,
+    /// Running outside the host's sessions (another terminal): shown
+    /// with `pid`, never resumed while it runs.
+    pub outside: bool,
+    /// The process id of an agent running outside, when known.
+    pub pid: Option<u32>,
+    /// The name of the session the agent runs in (sanitised).
+    pub session_name: Option<String>,
+    /// The tab of that session it runs in, counted from 1.
+    pub tab: Option<u32>,
 }
 
 /// A transcript entry's kind.

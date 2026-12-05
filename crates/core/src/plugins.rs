@@ -66,6 +66,69 @@ impl std::fmt::Display for BridgeError {
 
 impl std::error::Error for BridgeError {}
 
+/// What a plugin is told when the folder it asked a pane to start in is
+/// refused (followed by the folder).
+pub const PANE_FOLDER_RULE: &str = "the folder must be an absolute path of a folder that exists";
+
+/// Longest folder named in a refusal, in characters.
+const PANE_FOLDER_SHOWN: usize = 512;
+
+/// Why no pane opened for a [`PluginRequest::OpenPane`]: what the
+/// plugin's call is told.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PaneOpenError {
+    /// The request cannot be carried out as asked: the folder is not an
+    /// absolute path of a folder that exists. The call fails `invalid`.
+    Invalid(String),
+    /// Anything else, with the window's reason. The call fails `other`.
+    Other(String),
+}
+
+impl PaneOpenError {
+    /// The refusal of `folder`: [`PANE_FOLDER_RULE`], then the folder
+    /// without control characters, cut to 512 characters.
+    #[must_use]
+    pub fn folder(folder: &str) -> Self {
+        let shown: String = folder
+            .chars()
+            .filter(|c| !c.is_control())
+            .take(PANE_FOLDER_SHOWN)
+            .collect();
+        Self::Invalid(format!("{PANE_FOLDER_RULE}: {shown}"))
+    }
+
+    /// The reason, as text.
+    #[must_use]
+    pub fn text(&self) -> &str {
+        match self {
+            Self::Invalid(m) | Self::Other(m) => m,
+        }
+    }
+}
+
+impl std::fmt::Display for PaneOpenError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.text())
+    }
+}
+
+impl std::error::Error for PaneOpenError {}
+
+/// Whether `folder` is written as an absolute path on Linux, macOS or
+/// Windows (`/x`, `C:\x`, `C:/x`, `\\server\share`), whichever system this
+/// process runs on: a folder of another computer is checked there, but it
+/// must at least name a place from the root.
+#[must_use]
+pub fn folder_is_absolute_anywhere(folder: &str) -> bool {
+    let b = folder.as_bytes();
+    folder.starts_with('/')
+        || folder.starts_with("\\\\")
+        || (b.len() >= 3
+            && b[0].is_ascii_alphabetic()
+            && b[1] == b':'
+            && matches!(b[2], b'\\' | b'/'))
+}
+
 /// The plugin host as the UI thread sees it. Every method returns at once.
 pub trait PluginBridge: Send {
     /// Starts the host: reads the manifest index on a worker thread, then
@@ -120,8 +183,9 @@ pub trait PluginBridge: Send {
     }
 
     /// The answer to [`PluginRequest::OpenPane`]: the pane that opened, or
-    /// why none did. Default: ignored.
-    fn pane_opened(&mut self, plugin: &str, token: u64, result: Result<PaneId, String>) {
+    /// why none did ([`PaneOpenError::Invalid`] for a folder that is not
+    /// an absolute path of a folder that exists). Default: ignored.
+    fn pane_opened(&mut self, plugin: &str, token: u64, result: Result<PaneId, PaneOpenError>) {
         let _ = (plugin, token, result);
     }
 
@@ -1392,7 +1456,9 @@ pub enum PluginRequest {
         profile: Option<String>,
         /// Explicit argv.
         argv: Option<Vec<String>>,
-        /// Directory.
+        /// The folder the program starts in. Given, it is used or the
+        /// open is refused ([`PaneOpenError::Invalid`]): never another
+        /// folder. The window checks it where its panes run.
         cwd: Option<String>,
         /// Window.
         window: Option<WindowId>,
@@ -1944,6 +2010,30 @@ impl PluginSession {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Broken, a plugin would be told a refusal without the folder, or
+    /// with a line break or escape a person then reads, or a folder of a
+    /// remote computer written for another system would be refused here.
+    #[test]
+    fn a_refused_folder_is_named_cleanly_and_absolute_paths_of_every_system_pass() {
+        let e = PaneOpenError::folder("/gone/x\n\u{1b}[31m");
+        assert_eq!(
+            e,
+            PaneOpenError::Invalid(format!("{PANE_FOLDER_RULE}: /gone/x[31m"))
+        );
+        assert_eq!(e.to_string(), e.text());
+        let long = format!("/{}", "a".repeat(2000));
+        assert_eq!(
+            PaneOpenError::folder(&long).text().chars().count(),
+            PANE_FOLDER_RULE.chars().count() + 2 + PANE_FOLDER_SHOWN
+        );
+        for ok in ["/home/u", "C:\\Users\\u", "d:/src", "\\\\server\\share\\x"] {
+            assert!(folder_is_absolute_anywhere(ok), "{ok}");
+        }
+        for bad in ["", "src", "./x", "~/x", "C:", "C:x", "1:\\x", "\\x"] {
+            assert!(!folder_is_absolute_anywhere(bad), "{bad}");
+        }
+    }
 
     #[test]
     fn bounded_output_drops_and_counts() {
