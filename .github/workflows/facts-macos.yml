@@ -1,0 +1,88 @@
+name: facts-macos
+# Short probes of how macOS behaves where its documentation leaves a
+# question open: identity of socket ends, exit notices, process identity,
+# locks, descriptor passing, launchd and detached children, the terminal
+# seen from the master side, code signing of data files and of the plugin
+# runtime, a second account, and the /private paths. Each probe prints
+# `FACT <name>: <answer>` lines (facts/macos/) and decides nothing; a "no"
+# never fails a step. Runs only on pushes to the branch facts/macos.
+on:
+  push:
+    branches: ["facts/macos"]
+permissions:
+  contents: read
+concurrency:
+  group: facts-macos-${{ github.ref }}
+  cancel-in-progress: true
+env:
+  CARGO_TERM_COLOR: never
+  CARGO_PROFILE_DEV_DEBUG: 0
+  CARGO_INCREMENTAL: 0
+jobs:
+  probes:
+    runs-on: macos-15
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: toolchain and system
+        timeout-minutes: 5
+        run: |
+          rustup toolchain install
+          rustc -V
+          sw_vers
+          uname -a
+          id
+          sysctl -n hw.ncpu
+      - name: build the probes
+        timeout-minutes: 6
+        run: |
+          cp Cargo.lock facts/macos/Cargo.lock
+          cd facts/macos && cargo build --bin facts-macos
+      - name: probes (each with its own time limit)
+        if: ${{ !cancelled() }}
+        timeout-minutes: 9
+        run: facts/macos/target/debug/facts-macos all
+      - name: signing data files in a bundle
+        if: ${{ !cancelled() }}
+        timeout-minutes: 3
+        run: bash facts/macos/sign-data.sh
+      - name: a second account
+        if: ${{ !cancelled() }}
+        timeout-minutes: 3
+        run: bash facts/macos/second-account.sh facts/macos/target/debug/facts-macos
+      - name: remove the second account
+        if: ${{ always() }}
+        timeout-minutes: 2
+        run: bash facts/macos/second-account.sh remove
+  wasm:
+    runs-on: macos-15
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: toolchain
+        timeout-minutes: 5
+        run: |
+          rustup toolchain install
+          rustc -V
+      - name: build the compiler (wasmtime with Cranelift)
+        timeout-minutes: 7
+        run: |
+          cp Cargo.lock facts/macos/Cargo.lock
+          cd facts/macos
+          start=$SECONDS
+          cargo build --features compile --bin wasm-compile
+          echo "FACT wasm build-compiler-seconds: $((SECONDS - start))"
+      - name: build the loader (wasmtime without a compiler)
+        timeout-minutes: 5
+        run: |
+          cd facts/macos
+          start=$SECONDS
+          cargo build --features load --bin wasm-load
+          echo "FACT wasm build-loader-seconds: $((SECONDS - start))"
+      - name: hardened runtime and deserialize
+        timeout-minutes: 3
+        run: bash facts/macos/wasm-sign.sh facts/macos/target/debug/wasm-compile facts/macos/target/debug/wasm-load
