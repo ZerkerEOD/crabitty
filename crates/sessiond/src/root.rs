@@ -12,7 +12,7 @@
 //!   into their real form (`/private/...`) first, and the real path is
 //!   what is checked.
 //! - On macOS the service is started detached, never as a launchd job
-//!   (`crabitty_session_transport` decides that when it starts one).
+//!   (the session transport decides that when it starts one).
 //! - The features that run other code, reach the network or let another
 //!   account in are refused at configuration time, each with its own
 //!   sentence ([`refusals`]): at start (the service does not start) and at

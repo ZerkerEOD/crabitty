@@ -890,7 +890,7 @@ mod tests {
         // For another account the same folder is no one's state folder
         // (not its own): only the default socket, which the connect
         // checks decide on.
-        assert_eq!(t.candidates(1002), [t.first.clone()]);
+        assert_eq!(t.candidates(1002), std::slice::from_ref(&t.first));
         // No home: nothing to try.
         assert!(home_candidates(1001, None, &|_| Vec::new(), &|_| None).is_empty());
     }
@@ -904,14 +904,14 @@ mod tests {
         let mut t = Tree::new();
         t.nodes[0].1.kind = NodeKind::Link;
         let t = t.entry("run-a", MINE_DIR, MINE_SOCK);
-        assert_eq!(t.candidates(1001), [t.first.clone()]);
+        assert_eq!(t.candidates(1001), std::slice::from_ref(&t.first));
         let mut t = Tree::new();
         t.nodes[0].1.uid = 1002;
         let t = t.entry("run-a", MINE_DIR, MINE_SOCK);
-        assert_eq!(t.candidates(1001), [t.first.clone()]);
+        assert_eq!(t.candidates(1001), std::slice::from_ref(&t.first));
         // Too long for a socket address.
         let t = Tree::new().entry(&format!("run-{}", "x".repeat(100)), MINE_DIR, MINE_SOCK);
-        assert_eq!(t.candidates(1001), [t.first.clone()]);
+        assert_eq!(t.candidates(1001), std::slice::from_ref(&t.first));
         // Many run folders: the limit, the default socket first.
         let mut t = Tree::new();
         for i in 0..40 {
