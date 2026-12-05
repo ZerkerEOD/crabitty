@@ -81,7 +81,8 @@ serves a named pipe of your account instead of a socket.
   over, the window notices and keeps its panes; if it cannot watch the daemon, it waits a minute
   before it does so.
 - **Elevated windows.** A window run as administrator has a session daemon of its own, separate
-  from your ordinary one, and that daemon shares nothing with other accounts.
+  from your ordinary one, and that daemon shares nothing with other accounts. The daemon
+  does not run as SYSTEM: started from that account, it says so and stops.
 - **Starting at login.** `crabitty sessiond --at-login on` adds a value under your account's
   `Run` key that starts the daemon when you sign in; `off` removes it. It is refused when the
   command line would be longer than the 260 characters Windows runs; install Crabitty in a folder
