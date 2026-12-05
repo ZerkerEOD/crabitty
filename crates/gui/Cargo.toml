@@ -57,17 +57,31 @@ crabitty-plugin-package = { version = "0.0.0", path = "../plugin-package" }
 # Channel secrets for local rules (remote-sessions spec 14.1, 18.3): the
 # platform keychain, already linked through the plugin host.
 crabitty-keychain = { version = "0.0.0", path = "../keychain" }
+
 # The window's side of the daemon's hand-over endpoint (src/handover.rs,
-# window-handover spec 4, 5): descriptor passing and peer credentials from
-# the pty crate, the frames in postcard, buffers that held typed input
-# wiped, and a pidfd on the daemon's process. All already in the graph
-# through the core and the client crates; no cryptography.
-# MIT OR Apache-2.0 (rustix also Apache-2.0 WITH LLVM-exception).
+# window-handover spec 4, 5) on Linux, macOS and Windows: the pty crate's
+# hand-over types (descriptor passing and peer credentials on Unix, the
+# pane host's claim on Windows), the frames in postcard, and buffers that
+# held typed input wiped. All already in the graph through the core and
+# the client crates; no cryptography. MIT OR Apache-2.0.
+[target.'cfg(any(target_os = "linux", target_os = "macos", windows))'.dependencies]
 crabitty-pty = { version = "0.0.0", path = "../pty" }
 postcard.workspace = true
 serde.workspace = true
 zeroize = "1.9.1"
+
+# Unix: this user's id and a watch on the daemon's process that can be
+# polled (a pidfd on Linux, a kqueue on macOS). Already in the graph
+# through the pty crate; Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT.
+[target.'cfg(any(target_os = "linux", target_os = "macos"))'.dependencies]
 rustix = { workspace = true, features = ["std", "process", "event"] }
+
+# Windows: the hand-over endpoint is a named pipe of this user, connected
+# and checked (the server's account and integrity level) as the ipc crate
+# does for the instance pipe. A workspace crate the Windows shell links
+# already.
+[target.'cfg(windows)'.dependencies]
+crabitty-ipc = { version = "0.0.0", path = "../ipc" }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 # macOS: the window app (the AppKit shell), the launch steps it shares with
@@ -84,14 +98,17 @@ crabitty-plugin-host = { version = "0.0.0", path = "../plugin-host" }
 # The instance test's hello probe (already in the graph through the
 # launcher).
 crabitty-ipc = { version = "0.0.0", path = "../ipc" }
-# The session window end-to-end tests (tests/session_window.rs): a
-# `TestDaemon` (test-only: the daemon and its cryptography never reach the
-# GUI's normal graph), the test fonts and the software renderer.
-crabitty-sessiond = { version = "0.0.0", path = "../sessiond" }
-crabitty-text = { version = "0.0.0", path = "../text", features = ["test-fonts"] }
 # The page models' short code against the pairing crate's encoder
 # (src/manage.rs tests; test-only, already in the daemon's graph).
 crabitty-pairing = { version = "0.0.0", path = "../pairing" }
+
+# The session window end-to-end tests (tests/session_window.rs) and the
+# hand-over tests (tests/handover.rs, Linux, macOS and Windows): a
+# `TestDaemon` (test-only: the daemon and its cryptography never reach the
+# GUI's normal graph), the test fonts and the software renderer.
+[target.'cfg(any(target_os = "linux", target_os = "macos", windows))'.dev-dependencies]
+crabitty-sessiond = { version = "0.0.0", path = "../sessiond" }
+crabitty-text = { version = "0.0.0", path = "../text", features = ["test-fonts"] }
 
 [lints]
 workspace = true

@@ -2,7 +2,10 @@
 //! window takes, what it does when one of them fails, and what happens to
 //! its panes and to the keys typed meanwhile. The programs are real ones
 //! on real terminals; the daemon is a recording of what it was sent.
-//! (The same against the real daemon: the shell's own tests.)
+//! (The same against the real daemon: the shell's own tests.) Every Unix:
+//! the programs are `/bin/sh` scripts. Windows hands a window over through
+//! the same code; its test runs against a real daemon
+//! (`crates/gui/tests/handover.rs`).
 
 use std::collections::VecDeque;
 use std::ffi::OsString;
@@ -487,13 +490,21 @@ impl Rig {
     }
 }
 
+/// Whether process `pid` runs: it exists and has not ended (a process
+/// that ended and was not collected yet is still listed, as ended). Linux
+/// reads `/proc`, macOS its process table.
 pub(super) fn runs(pid: u32) -> bool {
-    // A process that ended and was not collected yet still has a folder:
-    // its state says so.
-    std::fs::read_to_string(format!("/proc/{pid}/stat"))
-        .ok()
-        .and_then(|s| s.rsplit(") ").next().map(|r| !r.starts_with('Z')))
-        .unwrap_or(false)
+    #[cfg(target_os = "linux")]
+    {
+        std::fs::read_to_string(format!("/proc/{pid}/stat"))
+            .ok()
+            .and_then(|s| s.rsplit(") ").next().map(|r| !r.starts_with('Z')))
+            .unwrap_or(false)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        crabitty_pty::process::facts(pid).is_ok_and(|f| f.is_some_and(|f| !f.ended))
+    }
 }
 
 fn unavailable(r: Result<(), ActionError>) -> bool {

@@ -202,13 +202,13 @@ pub mod features {
     /// depend on the bit: `WhereAmI` and its answers `Here` and `Nowhere`,
     /// by which a process asks which pane it runs in.
     pub const PROMOTE: u64 = 1 << 15;
-    /// The window hand-over bit where this build has the endpoint (Linux),
-    /// nothing elsewhere.
-    #[cfg(target_os = "linux")]
+    /// The window hand-over bit where this build has the endpoint (Linux,
+    /// macOS and Windows), nothing elsewhere.
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
     pub const HANDOVER: u64 = PROMOTE;
-    /// The window hand-over bit where this build has the endpoint (Linux),
-    /// nothing elsewhere.
-    #[cfg(not(target_os = "linux"))]
+    /// The window hand-over bit where this build has the endpoint (Linux,
+    /// macOS and Windows), nothing elsewhere.
+    #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
     pub const HANDOVER: u64 = 0;
     /// Command records (session-control 5.1): `CommandsRequest`, its
     /// answer `CommandsReply` and the refusal `CallError`. A daemon that
@@ -307,7 +307,8 @@ pub mod features {
     /// Phase 6 bits, the Phase 7 bits, command records, the control calls,
     /// the overview, the commands of programs that drive sessions, the
     /// window's session requests, on Linux and macOS the which-pane
-    /// question, sharing and the roster, and on Linux window hand-over.
+    /// question, sharing and the roster, and on Linux, macOS and Windows
+    /// window hand-over.
     /// `ZSTD` is
     /// offered again since the linked ruzstd is 0.9.1, which fixes
     /// RUSTSEC-2026-0344 (a decompression bomb); decompression is bounded

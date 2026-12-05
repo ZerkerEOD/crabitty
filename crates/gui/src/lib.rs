@@ -9,9 +9,10 @@
 //! local panes' events evaluated with `[notify]` through the `notify`
 //! crate, installed with [`events::install`].
 //!
-//! On Linux also the window's side of the daemon's hand-over endpoint
-//! ([`handover`], `docs/specs/window-handover.md` 4, 5), installed with
-//! [`handover::install`].
+//! On Linux, macOS and Windows also the window's side of the daemon's
+//! hand-over endpoint ([`handover`], `docs/specs/window-handover.md` 4,
+//! 5), installed with [`handover::install`] (the Windows window compiles
+//! the same file itself).
 //!
 //! No cryptography and no TLS here or below (`just session-guards`).
 
@@ -19,7 +20,7 @@
 
 pub mod connector;
 pub mod events;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 pub mod handover;
 pub mod manage;
 pub mod models;

@@ -35,14 +35,15 @@ fn window_texts_hold_no_run_of_spaces_or_line_break() {
     ]);
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 #[test]
 fn promote_texts_hold_no_run_of_spaces_or_line_break() {
-    use super::promote::linux::{
-        DETACHING, NOT_TAKEN, PROMOTING, STOPPED, STOPPED_FIRST, STOPPING, UNKNOWN,
+    use super::promote::transfer::{
+        DETACHING, NO_HOST, NOT_TAKEN, PROMOTING, STOPPED, STOPPED_FIRST, STOPPING, UNKNOWN,
     };
     check(&[
         DETACHING,
+        NO_HOST,
         NOT_TAKEN,
         PROMOTING,
         STOPPED,

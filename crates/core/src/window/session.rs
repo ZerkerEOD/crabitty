@@ -1406,7 +1406,7 @@ impl TerminalWindow {
         let before_tab = self.active_tab();
         // A window that has just become this session keeps its panes'
         // last frames under the session's ids (`promote`).
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "macos", windows))]
         let rekeyed = self.handover_layout(&view.facts);
         let Some(s) = self.session.as_mut() else {
             return;
@@ -1473,7 +1473,7 @@ impl TerminalWindow {
         let after_tab = self.active_tab();
         // The same panes and tabs under the session's ids: nothing was
         // hidden and the focus did not move.
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "macos", windows))]
         let (before, before_tab) = if rekeyed {
             (after, after_tab)
         } else {
@@ -1507,7 +1507,7 @@ impl TerminalWindow {
                 self.panes.insert(pane, PaneState::new(handle));
             }
         }
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "macos", windows))]
         self.handover_mirror(pane);
         if let Some(s) = self.session.as_mut() {
             s.history_asked.remove(&pane);

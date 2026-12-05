@@ -1057,8 +1057,9 @@ pub trait LocalEventSink: Send + Sync {
 /// Giving a plain window's running programs to the local session daemon
 /// (window hand-over): the calls the window makes, carried out by the GUI
 /// executable. The window drives the transaction; an implementation only
-/// moves messages and descriptors.
-#[cfg(target_os = "linux")]
+/// moves messages and what names each program (Unix: descriptors;
+/// Windows: a claim on the pane's host). Linux, macOS and Windows.
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 pub mod handover {
     use std::sync::Arc;
     use std::time::Duration;
@@ -1069,7 +1070,7 @@ pub mod handover {
     use crabitty_vt_core::snapshot::SavedState;
 
     use super::SessionLink;
-    use crate::gated::Quiet;
+    use crate::pane::gated::Quiet;
     use crate::{PaneLaunch, Waker};
 
     /// Why the daemon refused before anything was sent.
@@ -1179,7 +1180,7 @@ pub mod handover {
         pub size: WinSize,
         /// How the pane was started.
         pub launch: &'a PaneLaunch,
-        /// Unwritten input and the program's descriptors.
+        /// Unwritten input and what names the program for the daemon.
         pub quiet: &'a Quiet,
         /// The engine's state with its whole history.
         pub state: &'a SavedState,

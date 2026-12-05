@@ -28,7 +28,7 @@ use super::{PaneState, TerminalWindow};
 use crate::pane::lock;
 
 /// Most names tried when the daemon answers that a name is taken.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 pub const NAME_TRIES: u32 = 64;
 
 /// The longest session name.
@@ -249,7 +249,7 @@ impl Wiped {
         wipe(&mut bytes);
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
     fn take(&mut self) -> Vec<u8> {
         std::mem::take(&mut self.0)
     }
@@ -281,13 +281,13 @@ impl PaneState {
     }
 
     /// From now on input is kept.
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
     fn hold_input(&self) {
         lock(&self.hold).get_or_insert_with(Wiped::default);
     }
 
     /// Ends the hold: what was kept goes to the pane the state has now.
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
     fn release_input(&self) {
         let held = lock(&self.hold).take();
         if let Some(mut h) = held {
@@ -299,17 +299,17 @@ impl PaneState {
     }
 
     /// Ends the hold and wipes what was kept.
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
     fn drop_input(&self) {
         lock(&self.hold).take();
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
     fn holds_input(&self) -> bool {
         lock(&self.hold).as_ref().is_some_and(|h| !h.0.is_empty())
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
     fn holding(&self) -> bool {
         lock(&self.hold).is_some()
     }
@@ -382,7 +382,7 @@ impl TerminalWindow {
     }
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
 impl TerminalWindow {
     /// `session_detach` and `session_promote` in a plain window.
     pub(super) fn handover_start(
@@ -404,7 +404,7 @@ impl TerminalWindow {
             if self.session.is_some() {
                 "this window already shows a session"
             } else {
-                super::reach::ONLY_ON_LINUX
+                super::reach::NOT_ON_THIS_SYSTEM
             },
         ))
     }
@@ -444,11 +444,14 @@ impl TerminalWindow {
     }
 }
 
-#[cfg(target_os = "linux")]
-pub(super) use linux::Promote;
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
+pub(super) use transfer::Promote;
 
-#[cfg(target_os = "linux")]
-pub(super) mod linux {
+/// The hand-over itself: the transfer thread and what the window does
+/// with its outcome. The same on Linux, macOS and Windows; what names a
+/// pane's program for the daemon is the pane's (`Quiet::fds`).
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
+pub(super) mod transfer {
     use std::collections::{HashMap, HashSet};
     use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
     use std::sync::{Arc, Mutex};
@@ -461,8 +464,8 @@ pub(super) mod linux {
 
     use super::{NAME_TRIES, NAMES, Then, name_after};
     use crate::action::ActionError;
-    use crate::gated::{HandoverHandle, Quiet};
     use crate::layout::{PaneId, TabId};
+    use crate::pane::gated::{HandoverHandle, Quiet};
     use crate::pane::lock;
     use crate::session::handover::{
         Bound, HandoverChannel, HandoverConnector, HandoverError, PaneOffer, PaneStart, Query,
@@ -497,6 +500,9 @@ pub(super) mod linux {
     pub(in crate::window) const STOPPED: &str = "Stopped. The window is as it was.";
     pub(in crate::window) const STOPPED_FIRST: &str = "The background session service stopped before it took the \
         session. The window is as it was.";
+    /// A Windows pane that was started without the pane host program.
+    pub(in crate::window) const NO_HOST: &str = "a pane of this window was started without the \
+        program that keeps panes for sessions, so it cannot move to a session";
 
     /// How far the transfer is. Its lock orders the worker's last steps
     /// against a cancel and against the window going away.
@@ -998,9 +1004,11 @@ pub(super) mod linux {
                 && self.promote.is_none()
                 && self.handover_possible()
                 && self.model.layout().pane_ids().iter().all(|id| {
-                    self.panes
-                        .get(id)
-                        .is_some_and(|st| st.pane.handover_handle().is_ok())
+                    self.panes.get(id).is_some_and(|st| {
+                        st.pane
+                            .handover_handle()
+                            .is_ok_and(|h| h.movable() || h.exit().is_some())
+                    })
                 })
         }
 
@@ -1113,6 +1121,9 @@ pub(super) mod linux {
                 let Ok(handle) = st.pane.handover_handle() else {
                     return Err(unsupported);
                 };
+                if !handle.movable() && handle.exit().is_none() {
+                    return Err(ActionError::Unavailable(NO_HOST));
+                }
                 let cwd = st
                     .pane
                     .process_cwd()

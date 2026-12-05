@@ -1324,11 +1324,12 @@ fn the_phase6_bits_extend_version_1_without_changing_it() {
     assert_eq!(features::CHANNELS_UNATTACHED, 1 << 13);
     assert_eq!(features::EPOCH_ACK, 1 << 14);
     // Window hand-over: bit 15, with `WhereAmI` and its two answers;
-    // offered where the build has the endpoint (Linux), nowhere else.
+    // offered where the build has the endpoint (Linux, macOS and Windows),
+    // nowhere else.
     assert_eq!(features::PROMOTE, 1 << 15);
     assert_eq!(
         features::HANDOVER,
-        if cfg!(target_os = "linux") {
+        if cfg!(any(target_os = "linux", target_os = "macos", windows)) {
             features::PROMOTE
         } else {
             0

@@ -237,7 +237,7 @@ impl TerminalWindow {
     /// Every pane of this window now runs in the local session `name`:
     /// the daemon keeps their text from now on, so this window's kept
     /// text goes.
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
     pub(super) fn record_handed_over(&self, name: &str) {
         self.process.window_registry().handed_over(self.id, name);
         self.process.kept_text().window_closed(self.id);
