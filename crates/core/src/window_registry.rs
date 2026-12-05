@@ -380,6 +380,13 @@ pub enum Desktop {
     /// the screen coordinates AppKit uses (origin at the bottom left of
     /// the main screen).
     Macos,
+    /// Windows: the window's frame as the window manager has it, in
+    /// physical pixels of the virtual screen (the process is Per-Monitor
+    /// v2 aware). The position is the frame's top left corner, counted
+    /// from the top left corner of the primary monitor, and the size the
+    /// frame's width and height. The last variant, so that every record
+    /// written before it reads as it did.
+    Windows,
 }
 
 impl WindowRecord {
