@@ -43,6 +43,13 @@
 //! `PaneInputHandle::queued`), so a caller's back-pressure works as it does
 //! for any pane. Engine replies are dropped past
 //! [`MAX_QUEUED_REPLY_BYTES`]; user input is never dropped.
+//!
+//! While a recording or a capture is on, the writer tells the pane's echo
+//! ledger (`crate::echo`) what it writes, with the terminal's echo
+//! settings and the output position from which the echo can appear, and
+//! the reader counts the bytes it reads; the parser then leaves the echo
+//! out of what those taps get. Windows marks nothing (`MARKS_ECHO` says
+//! why).
 
 use std::collections::VecDeque;
 use std::io;
@@ -71,7 +78,8 @@ pub const UNSUPPORTED: &str = "unsupported: the pane is not a local terminal";
 
 /// From the reader to the parser.
 enum ToParser {
-    Data(Vec<u8>, usize),
+    /// A buffer, its first `n` bytes read, and when they were read.
+    Data(Vec<u8>, usize, Instant),
     /// Everything before was fed: answer.
     Barrier(Sender<()>),
     Error(String),
@@ -858,7 +866,11 @@ fn reader_loop(
             // Dropping `tx` tells the parser: end of output.
             Ok(Gated::Done(0)) => return,
             Ok(Gated::Done(n)) => {
-                if tx.send(ToParser::Data(buf, n)).is_err() {
+                // The stream position the writer anchors expected echo to
+                // (`crate::echo`): counted here, before the parser sees
+                // the bytes.
+                live.shared.echo_read(n);
+                if tx.send(ToParser::Data(buf, n, Instant::now())).is_err() {
                     return;
                 }
             }
@@ -916,9 +928,9 @@ fn parser_loop(
     live.note_thread();
     while let Ok(m) = rx.recv() {
         match m {
-            ToParser::Data(buf, n) => {
+            ToParser::Data(buf, n, at) => {
                 if !live.is_handed() {
-                    input.feed(&buf[..n]);
+                    input.feed_read_at(&buf[..n], at);
                 }
                 let _ = empty.send(buf);
             }
@@ -940,10 +952,60 @@ fn parser_loop(
     }
 }
 
+/// Whether the writer tells the pane's echo ledger what it writes
+/// (`crate::echo`). Linux and macOS: the terminal echoes a key when it
+/// arrives, while its echo flag is on, so keys typed ahead of a prompt
+/// that hides typing are echoed before the prompt turns echo off. Windows:
+/// the console echoes typed keys only inside a line-mode read by a
+/// program that asked for echo, and keys typed ahead wait unshown in its
+/// input buffer; what it shows there cannot be told apart from output,
+/// and its mode cannot be read from this side of the pane, so nothing is
+/// marked and nothing is left out.
+const MARKS_ECHO: bool = cfg!(unix);
+
+/// Most bytes written in one call while the writer marks echo: each piece
+/// is told to the ledger before it is written (its echo can be read and
+/// parsed before the write call returns), so a long paste becomes pieces
+/// whose echo the ledger follows one by one, as the terminal echoes them
+/// (Linux writes echo in pieces of at most 256 bytes).
+const ECHO_PIECE: usize = 256;
+
+/// The writer's side of marking echo ([`MARKS_ECHO`]).
+#[derive(Default)]
+struct EchoMarks {
+    /// The terminal's echo settings last read (macOS answers nothing until
+    /// the program's side of the terminal is open: the last answer
+    /// stands).
+    last: Option<crabitty_pty::EchoModes>,
+    /// Bytes at the start of the queue's first buffer that were told to
+    /// the ledger before a closed gate stopped the write.
+    carried: usize,
+}
+
+impl EchoMarks {
+    fn modes(&mut self, writer: &PtyWriter) -> Option<crabitty_pty::EchoModes> {
+        if let Some(m) = writer.echo_modes() {
+            self.last = Some(m);
+        }
+        self.last
+    }
+}
+
+/// The earliest output position at which the echo of a write made now can
+/// appear: the bytes read so far, then the bytes waiting to be read (in
+/// that order, so a read in between can only make it smaller, which is
+/// the safe side). macOS cannot tell what waits ([`PtyWriter::unread_output`]
+/// is `None`): the bytes read so far alone.
+fn echo_anchor(live: &Live, writer: &PtyWriter) -> u64 {
+    let read = live.shared.echo_read_so_far();
+    read + u64::from(writer.unread_output().unwrap_or(0))
+}
+
 fn writer_loop(live: &Live, mut writer: PtyWriter) {
     #[cfg(test)]
     live.note_thread();
     let queued = &live.shared.queued;
+    let mut marks = EchoMarks::default();
     loop {
         let buf = {
             let mut input = lock(&live.input);
@@ -971,9 +1033,42 @@ fn writer_loop(live: &Live, mut writer: PtyWriter) {
         };
         let mut at = 0;
         let mut failed = false;
+        // Bytes of `buf` told to the ledger (a buffer put back at a closed
+        // gate keeps what was told of it).
+        let mut told = std::mem::take(&mut marks.carried).min(buf.len());
         while at < buf.len() {
-            match writer.write_gated(&buf[at..], &live.write_gate) {
+            // Marking (`crate::echo`): the settings and the position are
+            // read before the write and the piece is told to the ledger
+            // then, because its echo can be read and parsed before the
+            // write call returns; the settings are read again after it.
+            let marking = MARKS_ECHO && live.shared.echo_wanted();
+            let end = if marking {
+                (at + ECHO_PIECE).min(buf.len())
+            } else {
+                buf.len()
+            };
+            let mut before = None;
+            if marking && told < end {
+                let modes = marks.modes(&writer);
+                let anchor = echo_anchor(live, &writer);
+                live.shared
+                    .echo_written(&buf[told.max(at)..end], modes, modes, anchor);
+                told = end;
+                before = Some((modes, anchor));
+            }
+            match writer.write_gated(&buf[at..end], &live.write_gate) {
                 Ok(Gated::Done(n)) => {
+                    // A program that turned echo on in the instant of the
+                    // write: the bytes are told again with both readings.
+                    if let Some((modes, anchor)) = before
+                        && !modes.is_some_and(|m| m.echo)
+                    {
+                        let after = marks.modes(&writer);
+                        if after.is_some_and(|m| m.echo) {
+                            live.shared
+                                .echo_written(&buf[at..at + n], modes, after, anchor);
+                        }
+                    }
                     at += n;
                     queued.fetch_sub(n, Ordering::AcqRel);
                 }
@@ -991,7 +1086,9 @@ fn writer_loop(live: &Live, mut writer: PtyWriter) {
             queued.fetch_sub(buf.len() - at, Ordering::AcqRel);
             input.done = true;
         } else if at < buf.len() {
-            // Stopped at the gate: the rest stays first in line.
+            // Stopped at the gate: the rest stays first in line, and what
+            // of it the ledger was told stays told.
+            marks.carried = told.saturating_sub(at);
             input.queue.push_front(buf[at..].to_vec());
         }
         drop(input);
@@ -1272,13 +1369,16 @@ mod tests {
     fn quiesce_and_resume_under_a_flood_lose_and_repeat_no_byte() {
         const LINES: usize = 4000;
         let home = Home::new();
+        // Echo off before the go, so the recording holds the program's
+        // output only (the echo of typed keys is left out of recordings).
         let pane = home.spawn(&format!(
-            "read go; i=0; while [ $i -lt {LINES} ]; do \
+            "stty -echo; printf set; read go; i=0; while [ $i -lt {LINES} ]; do \
              printf '%06d:%0400d\\n' $i 0; i=$((i+1)); done"
         ));
         let tape = Tape::on(&pane);
+        until("echo to be off", || lock(&tape.bytes).ends_with(b"set"));
         pane.write(b"go\n".to_vec());
-        let mut expect = b"go\r\n".to_vec();
+        let mut expect = b"set".to_vec();
         for i in 0..LINES {
             expect.extend_from_slice(format!("{i:06}:{:0400}\r\n", 0).as_bytes());
         }
@@ -1424,14 +1524,18 @@ mod tests {
         let home = Home::new();
         // Raw, so the terminal passes every byte through; the program
         // reads nothing for a while, so the writer stops in mid-buffer.
-        let pane = home.spawn("read go; stty raw -echo; printf ready; sleep 1; cat");
+        // Echo is off before the go: the recording holds the program's
+        // output only (the echo of typed keys is left out of recordings).
+        let pane = home
+            .spawn("stty -echo; printf set; read go; stty raw -echo; printf ready; sleep 1; cat");
         let tape = Tape::on(&pane);
+        until("echo to be off", || lock(&tape.bytes).ends_with(b"set"));
         pane.write(b"go\n".to_vec());
         until("the program to be ready", || {
             lock(&tape.bytes).ends_with(b"ready")
         });
         let mut expect = lock(&tape.bytes).clone();
-        assert_eq!(expect, b"go\r\nready");
+        assert_eq!(expect, b"setready");
 
         let pattern: Vec<u8> = (0..512 * 1024usize)
             .map(|i| b'!' + ((i * 31 + i / 97) % 90) as u8)
