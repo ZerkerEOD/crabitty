@@ -11,13 +11,14 @@
 //! session in the daemon with `new -d`, which is all the commands can
 //! see of one.
 //!
-//! Linux only: windows hand their programs over there only (on macOS a
-//! window cannot be turned into a session, so this feature does not exist
-//! there), and the parents of a process are read from `/proc`. Every process gets the
-//! private root's environment (home, the five XDG directories, the
-//! daemon's socket) and nothing else; the instance's socket lies in the
-//! root's runtime directory.
-#![cfg(target_os = "linux")]
+//! Linux and macOS: the stand-in pane is a `/bin/sh`, and the parents of a
+//! process are read from `/proc` on Linux and from the process table on
+//! macOS (Windows finds a pane's programs by its job, which a stand-in
+//! without real panes has not got). Every process gets the private root's
+//! environment (home, the five XDG directories, the daemon's socket) and
+//! nothing else; the instance's socket lies in the root's runtime
+//! directory.
+#![cfg(any(target_os = "linux", target_os = "macos"))]
 
 #[macro_use]
 mod support;

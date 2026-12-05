@@ -2,7 +2,20 @@
 //! (`docs/specs/window-handover.md` 4, 5): the
 //! [`HandoverConnector`](crabitty_core::session::handover::HandoverConnector)
 //! the core uses when a plain window gives its running programs to the
-//! local daemon. Linux only.
+//! local daemon. Linux, macOS and Windows; the GUI executable installs it
+//! on Linux and macOS, and the Windows window compiles this same file
+//! beside the connector (it cannot link this crate) and installs it with
+//! [`install`].
+//!
+//! What differs by system is the endpoint and what names a pane's
+//! program. Linux and macOS: a Unix socket of this user beside the
+//! daemon's, whose peer must be this user; a pane's master travels as a
+//! descriptor, with the program's pidfd (Linux, a `Pane` frame) or its
+//! start time (macOS, a `PaneAt` frame). Windows: a named pipe of this
+//! user beside the daemon's, whose server must be this user at this
+//! integrity level; a pane travels as a claim on the pane host that keeps
+//! it (a `PaneHosted` frame), armed before it is sent, and no handle
+//! crosses the pipe.
 //!
 //! The GUI must not link the daemon's crate (`just session-guards`), so
 //! [`wire`] is this side's own copy of the endpoint's frames. The copy is
@@ -13,9 +26,12 @@
 //! Every call here may block and runs on the core's hand-over thread,
 //! never on the UI thread.
 
-use std::io::{self, Read, Write};
-use std::os::fd::BorrowedFd;
+#[cfg(unix)]
+use std::io::Read;
+use std::io::{self, Write};
+#[cfg(unix)]
 use std::os::unix::fs::{FileTypeExt, MetadataExt};
+#[cfg(unix)]
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -30,7 +46,17 @@ use crabitty_core::session::{AttachTarget, Role, SessionConnector, SessionLink, 
 use crabitty_session_proto::layout::LayoutDoc;
 use zeroize::Zeroizing;
 
-use crate::connector::Connector;
+// `super`, not `crate`: the Windows window compiles this file as a
+// sibling of its own copy of the connector.
+use super::connector::Connector;
+
+/// What travels with a frame beside its bytes: descriptors on Unix.
+#[cfg(unix)]
+type Fd<'a> = std::os::fd::BorrowedFd<'a>;
+/// Windows: nothing travels beside the bytes (a pane carries a claim on
+/// its host in its frame), so every list of these is empty.
+#[cfg(windows)]
+type Fd<'a> = std::marker::PhantomData<&'a ()>;
 
 /// How long one step of the daemon may take before the window gives up
 /// (the daemon's own wait for a step is as long).
@@ -45,7 +71,8 @@ const LAST_WORDS_WAIT: Duration = Duration::from_secs(1);
 /// u32` little-endian, then one [`Msg`](wire::Msg) in postcard with
 /// nothing after it. A `Pane` frame of a running program carries two
 /// descriptors (the PTY master, then the pidfd), a `PaneAt` frame of a
-/// running program one (the PTY master); no other frame carries any.
+/// running program one (the PTY master); no other frame carries any (a
+/// `PaneHosted` frame carries a claim on the pane's host instead).
 pub mod wire {
     use crabitty_session_proto::layout::LayoutDoc;
     use serde::{Deserialize, Serialize};
@@ -269,11 +296,10 @@ pub mod wire {
             reserved: Reserved,
         },
         /// Window: one pane whose program is named by its start time in
-        /// microseconds, with the master when its program runs. Nothing
-        /// sends it yet.
+        /// microseconds, with the master when its program runs (macOS).
         PaneAt(PaneMsg, u64),
         /// Window: one pane kept by a pane host, with a claim on the host
-        /// instead of descriptors. Nothing sends it yet.
+        /// instead of descriptors (Windows).
         PaneHosted(PaneMsg, crabitty_pty::hostwire::HostClaim),
     }
 
@@ -365,6 +391,7 @@ const OTHER_VERSION: &str =
     "The background session service is a different version from this window and cannot take it.";
 const NOT_OURS: &str = "The background session service's connection point does not belong to you, so the \
                         window's programs were not moved.";
+#[cfg(unix)]
 const NO_WATCH: &str = "The window could not keep watch on the background session service, so its programs were not moved.";
 const TOO_MUCH_HISTORY: &str = "A pane holds more history than can be moved to a session.";
 const TOO_MUCH_INPUT: &str = "A pane holds more unsent input than can be moved to a session.";
@@ -477,16 +504,20 @@ fn clip(s: &str) -> String {
     s[..end].to_owned()
 }
 
-// ------------------------------------------------------------------ one socket
+// ------------------------------------------------------------------ one line
 
-/// One connection to the endpoint after its hello was welcomed.
+/// One connection to the endpoint after its hello was welcomed: a Unix
+/// socket on Linux and macOS, a named pipe on Windows.
+#[cfg(unix)]
 struct Line {
     sock: UnixStream,
 }
 
+#[cfg(unix)]
 impl Line {
     /// Connects to the daemon's endpoint at `path` and says hello. The
-    /// socket and the process behind it must be this user's.
+    /// socket and the process behind it must be this user's. Also the
+    /// daemon's process id, as the system names the socket's other end.
     fn open(path: &Path, wait: Duration) -> Result<(Self, u32), HandoverError> {
         let me = rustix::process::geteuid().as_raw();
         let meta = match std::fs::symlink_metadata(path) {
@@ -507,63 +538,40 @@ impl Line {
         sock.set_write_timeout(Some(wait))
             .map_err(|e| channel(&e))?;
         let line = Self { sock };
-        line.send(
-            &Msg::Hello(wire::Hello {
-                magic: wire::MAGIC,
-                version: wire::VERSION,
-                pid: std::process::id(),
-                app_version: clip(env!("CARGO_PKG_VERSION")),
-                conformance_rev: crabitty_vt_core::CONFORMANCE_REV,
-                saved_state_version: crabitty_vt_core::snapshot::SAVED_STATE_VERSION,
-            }),
-            &[],
-        )?;
-        match line.recv(wait)? {
-            Msg::Welcome(w) if w.version == wire::VERSION => Ok((line, peer.pid)),
-            Msg::Welcome(_) => Err(HandoverError::Unsupported(OTHER_VERSION.into())),
-            m => Err(said_no(m)),
+        line.hello(wait)?;
+        // Read again once the daemon has written: macOS names the last
+        // process that used the other end, which is the daemon for sure
+        // only after it answered (Linux names the same process either
+        // way).
+        let peer = crabitty_pty::handover::peer_cred(&line.sock).map_err(|e| channel(&e))?;
+        if peer.uid != me {
+            return Err(HandoverError::Channel(NOT_OURS.into()));
         }
+        Ok((line, peer.pid))
     }
 
-    /// Writes one frame. When that fails because the daemon has closed
-    /// already, its last words (a refusal or a failure) are the error.
-    fn send(&self, m: &Msg, fds: &[BorrowedFd<'_>]) -> Result<(), HandoverError> {
-        if fds.len() != m.fds() {
-            return Err(HandoverError::Channel(NOT_UNDERSTOOD.into()));
-        }
-        let frame = wire::encode(m).map_err(|e| match (e, m) {
-            (wire::WireError::TooLarge, Msg::Pane(_)) => {
-                HandoverError::Failed(TOO_MUCH_HISTORY.into())
-            }
-            _ => HandoverError::Channel(NOT_UNDERSTOOD.into()),
-        })?;
-        let sent = if fds.is_empty() {
-            (&self.sock).write_all(&frame)
+    /// Writes one whole frame, with its descriptors.
+    fn write_frame(&self, frame: &[u8], fds: &[Fd<'_>]) -> io::Result<()> {
+        if fds.is_empty() {
+            (&self.sock).write_all(frame)
         } else {
-            crabitty_pty::handover::send_fds(&self.sock, &frame, fds)
-        };
-        match sent {
-            Ok(()) => Ok(()),
-            Err(e) => match self.recv(LAST_WORDS_WAIT) {
-                Ok(m @ (Msg::Failed(_) | Msg::Refused { .. })) => Err(said_no(m)),
-                _ => Err(channel(&e)),
-            },
+            crabitty_pty::handover::send_fds(&self.sock, frame, fds)
         }
     }
 
-    /// Reads one frame, all of it within `wait`. The daemon sends this
-    /// side small frames only and never a descriptor.
-    fn recv(&self, wait: Duration) -> Result<Msg, HandoverError> {
+    /// Reads one frame's body, all of it within `wait`. The daemon sends
+    /// this side small frames only and never a descriptor.
+    fn read_body(&self, wait: Duration) -> io::Result<Zeroizing<Vec<u8>>> {
         let until = Instant::now() + wait;
         let mut len = [0u8; 4];
-        self.fill(&mut len, until).map_err(|e| channel(&e))?;
+        self.fill(&mut len, until)?;
         let n = u32::from_le_bytes(len) as usize;
         if n == 0 || n > wire::MAX_SMALL_FRAME {
-            return Err(HandoverError::Channel(NOT_UNDERSTOOD.into()));
+            return Err(io::ErrorKind::InvalidData.into());
         }
         let mut body = Zeroizing::new(vec![0u8; n]);
-        self.fill(&mut body, until).map_err(|e| channel(&e))?;
-        wire::decode(&body).map_err(|_| HandoverError::Channel(NOT_UNDERSTOOD.into()))
+        self.fill(&mut body, until)?;
+        Ok(body)
     }
 
     fn fill(&self, mut buf: &mut [u8], until: Instant) -> io::Result<()> {
@@ -581,6 +589,151 @@ impl Line {
             }
         }
         Ok(())
+    }
+}
+
+/// Windows: the pipe's writer, and the frames a reading thread of its own
+/// took from the pipe (the pipe's reads have no deadline of their own).
+/// Dropping it ends the connection; the thread ends with it.
+#[cfg(windows)]
+struct Line {
+    writer: std::cell::RefCell<crabitty_ipc::endpoint::PipeWriter>,
+    bodies: std::sync::mpsc::Receiver<io::Result<Zeroizing<Vec<u8>>>>,
+    end: crabitty_ipc::endpoint::PipeShutdown,
+}
+
+#[cfg(windows)]
+impl Drop for Line {
+    fn drop(&mut self) {
+        self.end.shutdown();
+    }
+}
+
+#[cfg(windows)]
+impl Line {
+    /// Connects to the daemon's endpoint pipe `path` and says hello. The
+    /// pipe's server must run as this user at this integrity level (the
+    /// ipc crate checks it). Also the server's process id.
+    fn open(path: &Path, wait: Duration) -> Result<(Self, u32), HandoverError> {
+        use crabitty_ipc::IpcError;
+        let conn = crabitty_ipc::endpoint::PipeConn::connect(path, Instant::now() + wait).map_err(
+            |e| match e {
+                IpcError::NoInstance => HandoverError::Unsupported(NOT_READY.into()),
+                IpcError::Untrusted(_) => HandoverError::Channel(NOT_OURS.into()),
+                IpcError::Unresponsive => HandoverError::Channel(NO_ANSWER.into()),
+                IpcError::Io(e) => channel(&e),
+                _ => HandoverError::Channel(LOST.into()),
+            },
+        )?;
+        let pid = conn.server_pid().unwrap_or(0);
+        let writer = conn.writer();
+        let end = conn.shutdown_handle();
+        let (tx, bodies) = std::sync::mpsc::channel();
+        if let Err(e) = std::thread::Builder::new()
+            .name("handover-read".into())
+            .spawn(move || read_frames(conn, &tx))
+        {
+            end.shutdown();
+            return Err(channel(&e));
+        }
+        let line = Self {
+            writer: std::cell::RefCell::new(writer),
+            bodies,
+            end,
+        };
+        line.hello(wait)?;
+        Ok((line, pid))
+    }
+
+    /// Writes one whole frame (nothing travels beside it).
+    fn write_frame(&self, frame: &[u8], _fds: &[Fd<'_>]) -> io::Result<()> {
+        self.writer.borrow_mut().write_all(frame)
+    }
+
+    /// The next frame's body the reading thread took, within `wait`.
+    fn read_body(&self, wait: Duration) -> io::Result<Zeroizing<Vec<u8>>> {
+        use std::sync::mpsc::RecvTimeoutError;
+        match self.bodies.recv_timeout(wait) {
+            Ok(body) => body,
+            Err(RecvTimeoutError::Timeout) => Err(io::ErrorKind::TimedOut.into()),
+            Err(RecvTimeoutError::Disconnected) => Err(io::ErrorKind::UnexpectedEof.into()),
+        }
+    }
+}
+
+/// Windows: reads frames from the pipe until it ends or a frame is not one
+/// this side reads (larger than the daemon ever sends this side); each
+/// body, or the error that ended the reading, goes to `tx`.
+#[cfg(windows)]
+fn read_frames(
+    mut conn: crabitty_ipc::endpoint::PipeConn,
+    tx: &std::sync::mpsc::Sender<io::Result<Zeroizing<Vec<u8>>>>,
+) {
+    use std::io::Read as _;
+    loop {
+        let mut len = [0u8; 4];
+        let got = conn.read_exact(&mut len).and_then(|()| {
+            let n = u32::from_le_bytes(len) as usize;
+            if n == 0 || n > wire::MAX_SMALL_FRAME {
+                return Err(io::Error::from(io::ErrorKind::InvalidData));
+            }
+            let mut body = Zeroizing::new(vec![0u8; n]);
+            conn.read_exact(&mut body)?;
+            Ok(body)
+        });
+        let failed = got.is_err();
+        if tx.send(got).is_err() || failed {
+            return;
+        }
+    }
+}
+
+impl Line {
+    /// Says hello and waits for the welcome.
+    fn hello(&self, wait: Duration) -> Result<(), HandoverError> {
+        self.send(
+            &Msg::Hello(wire::Hello {
+                magic: wire::MAGIC,
+                version: wire::VERSION,
+                pid: std::process::id(),
+                app_version: clip(env!("CARGO_PKG_VERSION")),
+                conformance_rev: crabitty_vt_core::CONFORMANCE_REV,
+                saved_state_version: crabitty_vt_core::snapshot::SAVED_STATE_VERSION,
+            }),
+            &[],
+        )?;
+        match self.recv(wait)? {
+            Msg::Welcome(w) if w.version == wire::VERSION => Ok(()),
+            Msg::Welcome(_) => Err(HandoverError::Unsupported(OTHER_VERSION.into())),
+            m => Err(said_no(m)),
+        }
+    }
+
+    /// Writes one frame. When that fails because the daemon has closed
+    /// already, its last words (a refusal or a failure) are the error.
+    fn send(&self, m: &Msg, fds: &[Fd<'_>]) -> Result<(), HandoverError> {
+        if fds.len() != m.fds() {
+            return Err(HandoverError::Channel(NOT_UNDERSTOOD.into()));
+        }
+        let frame = wire::encode(m).map_err(|e| match (e, m) {
+            (wire::WireError::TooLarge, Msg::Pane(_) | Msg::PaneAt(..) | Msg::PaneHosted(..)) => {
+                HandoverError::Failed(TOO_MUCH_HISTORY.into())
+            }
+            _ => HandoverError::Channel(NOT_UNDERSTOOD.into()),
+        })?;
+        match self.write_frame(&frame, fds) {
+            Ok(()) => Ok(()),
+            Err(e) => match self.recv(LAST_WORDS_WAIT) {
+                Ok(m @ (Msg::Failed(_) | Msg::Refused { .. })) => Err(said_no(m)),
+                _ => Err(channel(&e)),
+            },
+        }
+    }
+
+    /// Reads one frame, all of it within `wait`.
+    fn recv(&self, wait: Duration) -> Result<Msg, HandoverError> {
+        let body = self.read_body(wait).map_err(|e| channel(&e))?;
+        wire::decode(&body).map_err(|_| HandoverError::Channel(NOT_UNDERSTOOD.into()))
     }
 
     /// The next frame, a refusal or a failure turned into the error.
@@ -601,7 +754,9 @@ struct Channel {
     /// The connection the hand-over runs on. `None` after the daemon
     /// refused (it closes then) and after the window gave up.
     line: Option<Line>,
-    /// The daemon's process as it was at the last connect.
+    /// The daemon's process as it was at the last connect (Unix; Windows
+    /// keeps no watch, see [`HandoverChannel::daemon_exited`]).
+    #[cfg(unix)]
     daemon: Option<crabitty_pty::handover::ProcWatch>,
     /// The daemon could not read `ReserveFree` (it is older): names are
     /// asked for as they are.
@@ -613,6 +768,7 @@ impl Channel {
         let mut ch = Self {
             path,
             line: None,
+            #[cfg(unix)]
             daemon: None,
             names_as_asked: false,
         };
@@ -620,13 +776,19 @@ impl Channel {
         Ok(ch)
     }
 
-    /// A new connection, and a watch on the process that answered it.
+    /// A new connection, and (Unix) a watch on the process that answered
+    /// it.
     fn reconnect(&mut self) -> Result<(), HandoverError> {
         self.line = None;
         let (line, pid) = Line::open(&self.path, STEP_WAIT)?;
-        let watch = crabitty_pty::handover::watch_process(pid, None)
-            .map_err(|_| HandoverError::Channel(NO_WATCH.into()))?;
-        self.daemon = Some(watch);
+        #[cfg(unix)]
+        {
+            let watch = crabitty_pty::handover::watch_process(pid, None)
+                .map_err(|_| HandoverError::Channel(NO_WATCH.into()))?;
+            self.daemon = Some(watch);
+        }
+        #[cfg(windows)]
+        let _ = pid;
         self.line = Some(line);
         Ok(())
     }
@@ -738,7 +900,7 @@ impl HandoverChannel for Channel {
         .map_err(|_| HandoverError::Failed(TOO_MUCH_HISTORY.into()))?
         .bytes;
         let fds = p.quiet.fds.as_ref();
-        let msg = Msg::Pane(wire::PaneMsg {
+        let msg = wire::PaneMsg {
             session: p.session,
             pane: p.pane,
             size: [
@@ -762,11 +924,27 @@ impl HandoverChannel for Channel {
                 .then(|| p.quiet.exit.map_or((None, None), |s| (s.code, s.signal))),
             pending_input: p.quiet.pending.clone(),
             snapshot,
-        });
+        };
         let line = self.line()?;
+        // Linux: the master and the pidfd travel; macOS: the master, and
+        // the program's start time in the frame.
+        #[cfg(unix)]
         match fds {
-            Some(f) => line.send(&msg, &f.fds()),
-            None => line.send(&msg, &[]),
+            Some(f) => {
+                let frame = match f.started_us() {
+                    Some(t) => Msg::PaneAt(msg, t),
+                    None => Msg::Pane(msg),
+                };
+                line.send(&frame, &f.fds())
+            }
+            None => line.send(&Msg::Pane(msg), &[]),
+        }
+        // Windows: the claim on the pane's host, armed for the daemon when
+        // the pane came to rest; nothing travels beside the frame.
+        #[cfg(windows)]
+        match fds {
+            Some(f) => line.send(&Msg::PaneHosted(msg, f.claim.clone()), &[]),
+            None => line.send(&Msg::Pane(msg), &[]),
         }
     }
 
@@ -789,7 +967,7 @@ impl HandoverChannel for Channel {
         if let Some(line) = self.line.take()
             && let Ok(frame) = wire::encode(&Msg::Failed(clip(why)))
         {
-            let _ = (&line.sock).write_all(&frame);
+            let _ = line.write_frame(&frame, &[]);
         }
     }
 
@@ -817,6 +995,17 @@ impl HandoverChannel for Channel {
         }
     }
 
+    /// Unix: the watch on the daemon's process. Windows: this side holds
+    /// nothing that tells when the daemon's process ends, so it never says
+    /// that it did; the window goes on asking, its panes paused, until
+    /// the daemon (or one that took its place) answers.
+    #[cfg(windows)]
+    fn daemon_exited(&mut self, wait: Duration) -> bool {
+        std::thread::sleep(wait);
+        false
+    }
+
+    #[cfg(unix)]
     fn daemon_exited(&mut self, wait: Duration) -> bool {
         let Some(fd) = &self.daemon else {
             std::thread::sleep(wait);
@@ -890,7 +1079,8 @@ pub fn install(launch: &crabitty_core::LaunchOptions) {
     crabitty_core::instance::set_handover_connector(Some(Arc::new(Connector::lazy(launch))));
 }
 
-#[cfg(test)]
+// A stand-in endpoint on a Unix socket: Linux and macOS.
+#[cfg(all(test, unix))]
 mod tests {
     use std::os::unix::net::UnixListener;
 
@@ -913,7 +1103,7 @@ mod tests {
                     return;
                 }
                 let frame = wire::encode(&a).expect("frame");
-                if (&line.sock).write_all(&frame).is_err() {
+                if line.write_frame(&frame, &[]).is_err() {
                     return;
                 }
             }

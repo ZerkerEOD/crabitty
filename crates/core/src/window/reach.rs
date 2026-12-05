@@ -124,9 +124,27 @@ pub fn parent_of(_pid: u32) -> Option<u32> {
 
 /// The window whose pane `pid` runs in: `pid` or one of its ancestors (at
 /// most [`PARENT_STEPS`] steps up, each from `parent`) is a pane's own
-/// program.
+/// program. On Windows, where [`parent_of`] knows no parents, also a
+/// window one of whose panes holds `pid` in its job (the job a pane's
+/// first program and everything it starts run in; a program that left
+/// the job on purpose is not found).
 #[must_use]
 pub fn window_of(
+    windows: &[WindowFacts],
+    pid: u32,
+    parent: &dyn Fn(u32) -> Option<u32>,
+) -> Option<WindowId> {
+    #[cfg(windows)]
+    {
+        window_up(windows, pid, parent).or_else(|| window_by_job(windows, pid))
+    }
+    #[cfg(not(windows))]
+    {
+        window_up(windows, pid, parent)
+    }
+}
+
+fn window_up(
     windows: &[WindowFacts],
     pid: u32,
     parent: &dyn Fn(u32) -> Option<u32>,
@@ -146,8 +164,32 @@ pub fn window_of(
     None
 }
 
-/// Why a build for another system hands no window over.
-pub const ONLY_ON_LINUX: &str = "a window can be turned into a session only on Linux";
+/// Windows: the window one of whose panes' jobs holds `pid`
+/// (`crabitty_pty::session_groups` names the processes of the job of a
+/// pane this process started or claimed).
+#[cfg(windows)]
+fn window_by_job(windows: &[WindowFacts], pid: u32) -> Option<WindowId> {
+    if pid <= 1 {
+        return None;
+    }
+    windows
+        .iter()
+        .find(|w| {
+            w.pids.iter().any(|&p| {
+                crabitty_pty::session_groups(p).is_ok_and(|members| members.contains(&pid))
+            })
+        })
+        .map(|w| w.id)
+}
+
+/// Why a build for a system other than Linux, macOS and Windows hands no
+/// window over.
+pub const NOT_ON_THIS_SYSTEM: &str = "a window cannot be turned into a session on this system";
+
+/// The earlier name of [`NOT_ON_THIS_SYSTEM`], kept until no shell uses
+/// it.
+#[doc(hidden)]
+pub const ONLY_ON_LINUX: &str = NOT_ON_THIS_SYSTEM;
 
 /// The answer to a request for the plain windows: session windows are
 /// left out.
@@ -512,11 +554,11 @@ impl TerminalWindow {
 
     /// A hand-over runs or waits for its outcome.
     fn reach_handing_over(&self) -> bool {
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "macos", windows))]
         {
             self.handover_active()
         }
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
         {
             false
         }
@@ -570,7 +612,7 @@ impl TerminalWindow {
         Ok(self.reach_report(before))
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
     fn reach_report(
         &mut self,
         name_before: Option<super::promote::KeptName>,
@@ -579,7 +621,7 @@ impl TerminalWindow {
     }
 
     /// No hand-over starts on this system, so nothing reports.
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
     fn reach_report(
         &mut self,
         _name_before: Option<super::promote::KeptName>,

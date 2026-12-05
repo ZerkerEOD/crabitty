@@ -1,6 +1,12 @@
-//! The local PTY pane on every Unix: a pane that can stop reading without
-//! closing, and on Linux be given to another process (session spec 4.4;
-//! that needs pidfds, so elsewhere [`Live::quiesce`] gives no descriptors).
+//! The local pane on every system: a pane that can stop reading without
+//! closing, and be given to another process (session spec 4.4). On Unix
+//! it reads and writes the pseudoterminal's master; on Windows the pane's
+//! two pipes, through the pty crate's pausable pipe reads and writes, the
+//! same calls under the same names. What a pane gives away differs by
+//! system ([`Quiet::fds`]): Linux its master and its program's pidfd,
+//! macOS its master and its program's start time, Windows a claim on the
+//! pane host that keeps it. A Windows pane that was started without a
+//! pane host can be paused but never given away ([`Live::movable`]).
 //!
 //! The threads are the ones the parent module describes (a reader, a
 //! parser feeding [`PaneInput`], a writer and a waiter), with two
@@ -29,8 +35,9 @@
 //!
 //! An idle pane makes no wake-ups: the reader waits in `poll` on the PTY
 //! and the gate's wake-up descriptor (an `eventfd` on Linux, a pipe where
-//! there is none, such as macOS), the writer and a parked reader on
-//! condition variables, the parser on its queue, the waiter on the child.
+//! there is none, such as macOS; on Windows a wait on the pipe's transfer
+//! and the gate's event), the writer and a parked reader on condition
+//! variables, the parser on its queue, the waiter on the child.
 //!
 //! Input is counted in the pane's own counter ([`Pane::queued_input_bytes`],
 //! `PaneInputHandle::queued`), so a caller's back-pressure works as it does
@@ -101,6 +108,8 @@ pub struct Live {
     quiet: Mutex<bool>,
     quiet_cv: Condvar,
     handed: AtomicBool,
+    /// The pane can be given to another process ([`Live::movable`]).
+    movable: AtomicBool,
     /// Ended ([`Live::end`]), for good. Its lock orders the ending, which
     /// does not wait for the `quiet` lock, with every opening of a gate:
     /// the gates of an ended pane never open again. The reader looks at
@@ -128,12 +137,13 @@ impl std::fmt::Debug for Live {
 
 /// What [`Live::quiesce`] captured.
 ///
-/// It owns duplicates of the PTY and of the program's pidfd: drop it once
-/// they were sent, or the PTY stays open here.
+/// It owns what names the program for the next owner (Unix: duplicates of
+/// the PTY and of the program's pidfd; Windows: a claim on its pane host):
+/// drop it once that was sent, or the PTY stays open here.
 pub struct Quiet {
     /// Input not yet written, in order.
     pub pending: Vec<u8>,
-    /// The program's descriptors (`None`: it exited).
+    /// What the next owner takes the program with (`None`: it exited).
     pub fds: Option<PtyHandover>,
     /// Its exit, when it exited.
     pub exit: Option<ExitStatus>,
@@ -174,6 +184,21 @@ impl Live {
     #[must_use]
     pub fn exit(&self) -> Option<ExitStatus> {
         lock(&self.exit).map(|(status, _)| status)
+    }
+
+    /// Whether the pane can be given to another process while its
+    /// program runs. Always on Unix; on Windows only for a pane a pane
+    /// host keeps.
+    #[must_use]
+    pub fn movable(&self) -> bool {
+        self.movable.load(Ordering::Acquire)
+    }
+
+    /// The pane was started without a pane host (Windows): it can be
+    /// paused, but a quiesce of its running program fails instead of
+    /// giving it away as if it had ended.
+    pub fn not_movable(&self) {
+        self.movable.store(false, Ordering::Release);
     }
 
     /// Stops reading and writing after the current transfer and waits (at
@@ -226,6 +251,14 @@ impl Live {
             self.stop(Instant::now() + QUIESCE_WAIT)?;
         }
         let (fds, drain_until) = self.program();
+        if fds.is_none() && drain_until.is_none() && !self.movable() && !self.is_ended() {
+            // A running program that nothing can take over: the pane is
+            // not given away as if it had ended.
+            return Err(format!(
+                "pane of pid {} was started without a pane host and cannot move",
+                self.pid
+            ));
+        }
         let left = match drain_until {
             Some(until) if !self.at_end() => until.saturating_duration_since(Instant::now()),
             _ => Duration::ZERO,
@@ -261,8 +294,9 @@ impl Live {
         }
         match self.control.handover() {
             Ok(fds) => (Some(fds), None),
-            // The PTY was closed here (`terminate`), or this kernel has no
-            // pidfds: nothing to give and nothing to wait for.
+            // The PTY was closed here (`terminate`), this kernel has no
+            // pidfds, or (Windows) no pane host keeps the pane: nothing to
+            // give and nothing to wait for.
             Err(PtyError::Io(e)) if e.kind() == io::ErrorKind::NotConnected => (None, None),
             Err(PtyError::Unsupported(_)) => (None, None),
             // Ended this instant: the waiter has not said so yet.
@@ -588,6 +622,18 @@ impl HandoverHandle {
         &self.launch
     }
 
+    /// [`Live::movable`].
+    #[must_use]
+    pub fn movable(&self) -> bool {
+        self.live.movable()
+    }
+
+    /// [`Live::exit`].
+    #[must_use]
+    pub fn exit(&self) -> Option<ExitStatus> {
+        self.live.exit()
+    }
+
     /// [`Pane::handover_quiesce`].
     pub fn quiesce(&self) -> Result<Quiet, String> {
         self.live.quiesce()
@@ -711,6 +757,7 @@ pub fn start(
         quiet: Mutex::new(false),
         quiet_cv: Condvar::new(),
         handed: AtomicBool::new(false),
+        movable: AtomicBool::new(true),
         ended: Mutex::new(false),
         exit: Mutex::new(None),
         size: Mutex::new(size),
@@ -1013,7 +1060,10 @@ fn waiter_loop(
     }
 }
 
-#[cfg(test)]
+// The tests run real programs through `/bin/sh`: Unix only. A Windows
+// pane is paused, given away and resumed by the window's hand-over test
+// against a real daemon (`crates/gui/tests/handover.rs`).
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use crate::PaneOptions;
@@ -1175,16 +1225,16 @@ mod tests {
         }
     }
 
-    /// The process exists, running or not yet reaped.
-    /// Whether a quiesced pane gives its terminal's descriptors (live
-    /// upgrade, Linux only; elsewhere a quiesce is a pause and no more).
-    const HANDS_OVER: bool = cfg!(target_os = "linux");
+    /// Whether a quiesced pane gives its terminal's descriptors (Linux and
+    /// macOS; elsewhere a quiesce is a pause and no more).
+    const HANDS_OVER: bool = cfg!(any(target_os = "linux", target_os = "macos"));
 
     /// Whether a program whose last output is still unread in its terminal
     /// can finish ending (Linux); macOS keeps it in the exit until the
     /// output is read (seen as `ps` state `E`).
     const ENDS_WITH_OUTPUT_UNREAD: bool = cfg!(target_os = "linux");
 
+    /// The process exists, running or not yet reaped.
     fn exists(pid: u32) -> bool {
         child_state(pid).is_some()
     }
@@ -1431,9 +1481,9 @@ mod tests {
         pane.terminate();
     }
 
-    // Release gives the terminal to the next owner: live upgrade, Linux's
-    // alone.
-    #[cfg(target_os = "linux")]
+    // Release gives the terminal to the next owner: Linux and macOS (a
+    // Windows pane gives a claim on its host instead).
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[test]
     fn a_released_pane_never_signals_its_program_and_still_reaps_it() {
         let home = Home::new();

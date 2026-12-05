@@ -2023,20 +2023,20 @@ pub fn session_connector() -> Option<Arc<dyn crate::session::SessionConnector>> 
     lock(&CONNECTOR).clone()
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 static HANDOVER: Mutex<Option<Arc<dyn crate::session::handover::HandoverConnector>>> =
     Mutex::new(None);
 
 /// Installs the GUI executable's hand-over connector: with it a plain
 /// window can give its programs to the local session daemon. Without one
 /// the two actions say that sessions are not available.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 pub fn set_handover_connector(c: Option<Arc<dyn crate::session::handover::HandoverConnector>>) {
     *lock(&HANDOVER) = c;
 }
 
 /// The installed hand-over connector.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 pub fn handover_connector() -> Option<Arc<dyn crate::session::handover::HandoverConnector>> {
     lock(&HANDOVER).clone()
 }

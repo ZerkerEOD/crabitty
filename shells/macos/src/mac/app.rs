@@ -19,6 +19,7 @@
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use crabitty_config::ActionRef;
 use crabitty_config::model::InstanceMode;
@@ -31,7 +32,7 @@ use crabitty_core::{
 };
 use crabitty_ipc::{InstanceRequest, Listener, Response, Server, WindowsRequest};
 use crabitty_render_wgpu::GpuContext;
-use dispatch2::DispatchQueue;
+use dispatch2::{DispatchQueue, DispatchTime};
 use objc2::MainThreadMarker;
 use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
@@ -184,6 +185,35 @@ pub(crate) struct App {
     /// Windows opened for another launch, until their first frame.
     mapping: Vec<WindowId>,
     exit_after: Option<ExitAfter>,
+    /// Requests from other launches for a window to become a session,
+    /// answered once the outcome is known or the wait is over.
+    promotes: reach::Pending<crabitty_ipc::Replier>,
+    /// A look at the waiting requests is scheduled.
+    promote_poll: bool,
+}
+
+/// How often the waiting hand-over requests are looked at.
+const PROMOTE_POLL: Duration = Duration::from_millis(100);
+
+/// The scheduled look at the waiting hand-over requests. When the process
+/// state is busy this instant, it looks again a moment later.
+fn promote_tick() {
+    let done = with_app(|a| {
+        a.promote_poll = false;
+        a.answer_promotes();
+    });
+    if done.is_none() && installed() {
+        schedule_promote_tick();
+    }
+}
+
+fn schedule_promote_tick() {
+    match DispatchTime::try_from(PROMOTE_POLL) {
+        Ok(when) => {
+            let _ = DispatchQueue::main().after(when, promote_tick);
+        }
+        Err(()) => DispatchQueue::main().exec_async(promote_tick),
+    }
 }
 
 impl App {
@@ -197,6 +227,8 @@ impl App {
             started: false,
             mapping: Vec::new(),
             exit_after,
+            promotes: reach::Pending::default(),
+            promote_poll: false,
         }
     }
 
@@ -556,30 +588,9 @@ impl App {
         }
         while let Some(inc) = self.server.as_ref().and_then(Server::try_next_windows) {
             trace::mark_instant("ipc_request_received", inc.received, &[]);
-            let facts: Vec<reach::WindowFacts> = window::cells()
-                .iter()
-                .filter_map(|c| {
-                    window::with_shell(c.key, |s| s.terminal().map(|t| t.reach_facts())).flatten()
-                })
-                .collect();
-            let answer = match &inc.request {
-                WindowsRequest::List => reach::listing(&facts),
-                WindowsRequest::Inside => Response::Inside(false),
-                WindowsRequest::Promote(p) => Response::Failed(
-                    match reach::pick(
-                        &facts,
-                        p.window.as_deref(),
-                        p.nested,
-                        inc.peer_pid,
-                        &reach::parent_of,
-                    ) {
-                        Ok(_) => reach::ONLY_ON_LINUX.to_owned(),
-                        Err(why) => why,
-                    },
-                ),
-            };
-            inc.reply(answer);
+            self.serve_windows(inc);
         }
+        self.answer_promotes();
         loop {
             let Some(inc) = self.server.as_ref().and_then(Server::try_next) else {
                 return;
@@ -606,6 +617,82 @@ impl App {
                     }
                 }
             }
+        }
+    }
+
+    /// A request about the plain windows, as the GTK shell serves it: the
+    /// list and whether the asker runs in one at once; a hand-over is
+    /// started and answered when its outcome is known
+    /// ([`App::answer_promotes`]), never by waiting here. Which window the
+    /// asker runs in is read from the socket's peer and its parents, never
+    /// from the message.
+    fn serve_windows(&mut self, inc: crabitty_ipc::IncomingWindows) {
+        let shown: Vec<(u64, reach::WindowFacts)> = window::cells()
+            .iter()
+            .filter_map(|c| {
+                window::with_shell(c.key, |s| s.terminal().map(|t| (c.key, t.reach_facts())))
+                    .flatten()
+            })
+            .collect();
+        let facts: Vec<reach::WindowFacts> = shown.iter().map(|(_, f)| f.clone()).collect();
+        let ask = match inc.request.clone() {
+            WindowsRequest::List => {
+                inc.reply(reach::listing(&facts));
+                return;
+            }
+            WindowsRequest::Inside => {
+                let peer = inc.peer_pid;
+                inc.reply(reach::inside(&facts, peer, &reach::parent_of));
+                return;
+            }
+            WindowsRequest::Promote(p) => p,
+        };
+        let started = reach::pick(
+            &facts,
+            ask.window.as_deref(),
+            ask.nested,
+            inc.peer_pid,
+            &reach::parent_of,
+        )
+        .and_then(|id| {
+            shown
+                .iter()
+                .find(|(_, f)| f.id == id)
+                .and_then(|(key, _)| {
+                    window::with_shell(*key, |s| {
+                        s.with_terminal(|t, host| {
+                            t.promote_for_request(host, ask.keep_open, ask.name.as_deref())
+                        })
+                    })
+                    .flatten()
+                })
+                .unwrap_or_else(|| Err("the window is busy; try again".to_owned()))
+        });
+        match started {
+            Err(why) => inc.reply(Response::Failed(why)),
+            Ok(outcome) => {
+                self.promotes.push(outcome, inc.replier(), Instant::now());
+                self.answer_promotes();
+            }
+        }
+    }
+
+    /// Answers the hand-over requests whose outcome is known by now, or
+    /// has been unknown for too long, and looks again shortly while any
+    /// still waits.
+    fn answer_promotes(&mut self) {
+        if self.promotes.is_empty() {
+            return;
+        }
+        for (replier, outcome) in self.promotes.ready(Instant::now()) {
+            replier.reply(match outcome {
+                Ok(name) => Response::Promoted(name),
+                Err(why) => Response::Failed(why),
+            });
+        }
+        if !self.promotes.is_empty() && !self.promote_poll {
+            self.promote_poll = true;
+            schedule_promote_tick();
         }
     }
 

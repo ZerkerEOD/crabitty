@@ -137,6 +137,13 @@ impl Host for MacHost<'_> {
         self.st.redraw = true;
     }
 
+    /// The strip changed (a tab, the sharing pill, the mark that programs
+    /// control the session): the next frame shows it, as GTK queues a
+    /// render.
+    fn chrome_changed(&mut self) {
+        self.st.redraw = true;
+    }
+
     fn schedule_wake(&mut self, at: Instant) {
         if self.st.wake_at.is_some_and(|w| w <= at) {
             return;
@@ -1087,4 +1094,32 @@ pub(crate) fn backend_for(
         ),
     };
     WgpuBackend::with_surface(ctx, target, width.max(1), height.max(1)).map_err(|e| e.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{HostState, MacHost};
+
+    /// The core tells the host that the strip changed (the mark that
+    /// programs control the session appears or goes) and asks for nothing
+    /// else. Broken, the window would keep showing the mark it had until
+    /// some other change drew a frame: this asks for that frame.
+    #[test]
+    fn a_change_of_the_strip_asks_for_a_frame() {
+        let object = objc2::runtime::NSObject::new();
+        let mut st = HostState::default();
+        let mut deferred = Vec::new();
+        {
+            let mut host = MacHost {
+                key: 1,
+                window: &object,
+                view: &object,
+                st: &mut st,
+                deferred: &mut deferred,
+            };
+            crabitty_core::Host::chrome_changed(&mut host);
+        }
+        assert!(st.redraw, "a change of the strip asked for no frame");
+        assert!(deferred.is_empty());
+    }
 }

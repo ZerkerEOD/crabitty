@@ -50,7 +50,8 @@ mod plugin_glue;
 mod plugin_tests;
 mod plugins;
 mod promote;
-#[cfg(all(test, target_os = "linux"))]
+// Real programs through `/bin/sh`: every Unix.
+#[cfg(all(test, unix))]
 mod promote_tests;
 pub mod reach;
 mod registry;
@@ -518,11 +519,11 @@ pub struct TerminalWindow {
     /// A hand-over to the session daemon in progress (`promote`). The
     /// first field, so it is dropped before the panes: its drop decides
     /// whether theirs may signal the programs.
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
     promote: Option<Box<promote::Promote>>,
     /// This window's own way to the daemon for a hand-over, instead of
     /// the process's.
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
     handover: Option<Arc<dyn crate::session::handover::HandoverConnector>>,
     /// The window's name (`promote`): the session it becomes has it.
     name: promote::WindowName,
@@ -748,9 +749,9 @@ impl TerminalWindow {
             Keymap::build_with_plugins(&config.keybinds, &registry, &[], false);
         renderer.set_highlight_colors(apply::highlight_colors(&config));
         let mut w = Self {
-            #[cfg(target_os = "linux")]
+            #[cfg(any(target_os = "linux", target_os = "macos", windows))]
             promote: None,
-            #[cfg(target_os = "linux")]
+            #[cfg(any(target_os = "linux", target_os = "macos", windows))]
             handover: None,
             name: promote::WindowName::new(None),
             reach: reach::Place::default(),

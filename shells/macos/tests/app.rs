@@ -31,6 +31,10 @@
 //!   appear in the window; closing the idle window ends its session.
 //! - `fallback`: no service runs and the window cannot start one; the window opens as an ordinary window with the notice and a
 //!   working shell whose first pane carries the window variable.
+//! - `promote`: with new windows not kept running, the first window is an
+//!   ordinary one; `promote -t <its name>` from the command line makes it
+//!   a session of the service, its shell keeps its process id, and keys
+//!   typed through AppKit still reach the shell.
 
 #[cfg(not(target_os = "macos"))]
 fn main() {
@@ -77,11 +81,19 @@ mod mac {
             };
         // As the window app executable does.
         crabitty_gui::install(&options);
+        crabitty_gui::handover::install(&options);
         let events = crabitty_gui::events::install(None);
         crabitty_gui::connector::set_transport_events(Some(events));
         let step = step.to_owned();
         say("step", &step);
-        testing::run(
+        // The promote step is asked from the command line, through the
+        // single-instance endpoint the app serves.
+        let run = if step == "promote" {
+            testing::run_serving
+        } else {
+            testing::run
+        };
+        run(
             options,
             Box::new(move || {
                 match step.as_str() {
@@ -89,6 +101,7 @@ mod mac {
                     "fallback" => fallback(),
                     "seed" => seed(),
                     "restored" => restored(),
+                    "promote" => promote(),
                     other => say("unknown_step", other),
                 }
                 say("exiting", "");
@@ -423,6 +436,65 @@ mod mac {
                     .map_or_else(|| "no pid".into(), |p| product_variables(u64::from(p)))
             ),
         );
+        let key = a.key;
+        testing::on_main(move || testing::close_window(key));
+        let _ = wait(Duration::from_secs(10), || windows().is_empty());
+    }
+
+    /// An ordinary window becomes a session from the command line. What
+    /// this shows when it is broken: `promote` fails or never finishes
+    /// (the window's side of the hand-over does not work on macOS), the
+    /// shell has another process id afterwards (it was started again, not
+    /// handed over), or typed keys no longer reach it (the window lost its
+    /// pane on the way).
+    fn promote() {
+        let ready = wait(Duration::from_secs(60), || {
+            first().is_some_and(|w| !w.session && at_prompt(&w))
+        });
+        let Some(a) = first() else {
+            say("promote_window", "none");
+            return;
+        };
+        say("promote_ready", ready);
+        say("promote_window", describe(&a));
+        say(
+            "promote_pid_before",
+            a.pid.map_or_else(|| "none".to_owned(), |p| p.to_string()),
+        );
+        if !ready {
+            say("promote_rows", a.rows.join("|"));
+            return;
+        }
+        let name = a.window_name.clone();
+        let (code, out, err) = cli(&["promote", "-t", &name]);
+        say("promote_cli", format!("exit={code} {out} {err}"));
+        let became = wait(Duration::from_secs(30), || {
+            first().is_some_and(|w| w.session && w.laid_out)
+        });
+        say(
+            "promote_after",
+            format!(
+                "{became} {}",
+                first().map(|w| describe(&w)).unwrap_or_default()
+            ),
+        );
+        let listed = ls_until(|j| {
+            positions(j, &name)
+                .iter()
+                .any(|p| p["pid"].as_u64().is_some())
+        });
+        say("promote_ls", &listed);
+        say("promote_name", &name);
+        // `seq 41 43` prints a line holding only 42, which the typed
+        // command does not.
+        testing::on_main(|| testing::type_line("seq 41 43"));
+        let typed = wait(Duration::from_secs(10), || {
+            first().is_some_and(|w| w.rows.iter().any(|r| r.trim() == "42"))
+        });
+        say("promote_typed", typed);
+        shot("promote", a.number);
+        // Closing the session's window detaches; the parent ends the
+        // service, and with it the shell.
         let key = a.key;
         testing::on_main(move || testing::close_window(key));
         let _ = wait(Duration::from_secs(10), || windows().is_empty());
@@ -818,6 +890,64 @@ mod mac {
             );
         } else {
             checks.check("the restore scenario's service answers", false, "");
+        }
+        stop_service(service);
+
+        // ---- promote: an ordinary window becomes a session of the
+        // service from the command line.
+        let root = Root::new("prom");
+        let config_dir = root.dir.join("config").join(crabitty_brand::DIR_NAME);
+        std::fs::create_dir_all(&config_dir).expect("config folder");
+        std::fs::write(
+            config_dir.join("config.toml"),
+            "[sessiond]\ndefault_persistent = false\n",
+        )
+        .expect("config");
+        let (service, up) = start_service(&root, &bins);
+        if up {
+            let lines = run_child(&root, "promote", &[], &bins.cli);
+            let before = get(&lines, "promote_window");
+            checks.check(
+                "with new windows not kept running the first window is an ordinary one",
+                get(&lines, "promote_ready") == "true" && before.contains("session=false"),
+                before,
+            );
+            checks.check(
+                "promote makes the ordinary window a session of the service",
+                get(&lines, "promote_cli").starts_with("exit=0")
+                    && get(&lines, "promote_after").starts_with("true")
+                    && get(&lines, "promote_after").contains("session=true"),
+                &format!(
+                    "{} / {}",
+                    get(&lines, "promote_cli"),
+                    get(&lines, "promote_after")
+                ),
+            );
+            let pid_before = get(&lines, "promote_pid_before").parse::<u64>().ok();
+            let ls = json(get(&lines, "promote_ls"));
+            let name = get(&lines, "promote_name");
+            let pid_after = ls["sessions"]
+                .as_array()
+                .and_then(|a| a.iter().find(|s| s["name"].as_str() == Some(name)))
+                .and_then(|s| s["positions"].as_array())
+                .and_then(|p| p.first())
+                .and_then(|p| p["pid"].as_u64());
+            checks.check(
+                "the shell keeps its process id when its window becomes a session",
+                pid_before.is_some() && pid_before == pid_after,
+                &format!(
+                    "before={} ls={}",
+                    get(&lines, "promote_pid_before"),
+                    get(&lines, "promote_ls")
+                ),
+            );
+            checks.check(
+                "typing reaches the shell after its window became a session",
+                get(&lines, "promote_typed") == "true",
+                get(&lines, "promote_typed"),
+            );
+        } else {
+            checks.check("the promote scenario's service answers", false, "");
         }
         stop_service(service);
 

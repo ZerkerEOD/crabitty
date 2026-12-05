@@ -10,12 +10,18 @@
 //! child process whose home and whose configuration, data, state, cache
 //! and runtime folders are private ones, with no session bus. Headless
 //! (software renderer); never the user's daemon or runtime folder.
+//!
+//! Linux and macOS run every test (the programs are `/bin/sh` scripts).
+//! Windows runs the frame tests and its own hand-over of a window whose
+//! pane runs `cmd`, kept by a pane host.
 
-#![cfg(target_os = "linux")]
+#![cfg(any(target_os = "linux", target_os = "macos", windows))]
+// Windows runs the frame tests and one hand-over: the helpers of the Unix
+// hand-overs are not used there.
+#![cfg_attr(windows, allow(dead_code, unused_imports))]
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::ffi::OsString;
-use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -64,6 +70,30 @@ const FOLDERS: [(&str, &str); 6] = [
     ("XDG_RUNTIME_DIR", "run"),
 ];
 
+/// Windows: the account's folders as the system names them, each private
+/// in the child too.
+#[cfg(windows)]
+const WINDOWS_FOLDERS: [(&str, &str); 3] = [
+    ("USERPROFILE", "home"),
+    ("APPDATA", "config"),
+    ("LOCALAPPDATA", "data"),
+];
+
+/// Makes a private folder (only this account may open it, on Unix).
+fn make_private(p: &Path) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt as _;
+        std::fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(p)
+            .expect("a private folder");
+    }
+    #[cfg(windows)]
+    std::fs::create_dir_all(p).expect("a private folder");
+}
+
 /// `true` in the child that runs `test`'s body. Otherwise runs this test
 /// again in a child with private folders and nothing else of this
 /// process's environment, checks that it passed, and returns `false`.
@@ -75,27 +105,45 @@ fn private(test: &str) -> bool {
     let n = NEXT.fetch_add(1, Ordering::SeqCst);
     let dir = std::env::temp_dir().join(format!("gui-handover-{}-{n}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
-    let make = |p: &Path| {
-        std::fs::DirBuilder::new()
-            .recursive(true)
-            .mode(0o700)
-            .create(p)
-            .expect("a private folder");
-    };
-    make(&dir);
+    make_private(&dir);
     let mut child = std::process::Command::new(std::env::current_exe().expect("this test"));
     child
         .args([test, "--exact", "--nocapture", "--test-threads=1"])
         .env_clear()
-        .env("PATH", "/usr/local/bin:/usr/bin:/bin")
-        .env(PRIVATE, "1")
-        .env(
-            "DBUS_SESSION_BUS_ADDRESS",
-            "unix:path=/nonexistent/session-bus",
-        );
+        .env(PRIVATE, "1");
+    #[cfg(unix)]
+    child.env("PATH", "/usr/local/bin:/usr/bin:/bin").env(
+        "DBUS_SESSION_BUS_ADDRESS",
+        "unix:path=/nonexistent/session-bus",
+    );
+    // Windows: what any program needs to start (the system's folders and
+    // the search path), nothing of the account's own.
+    #[cfg(windows)]
+    for var in [
+        "PATH",
+        "SystemRoot",
+        "windir",
+        "ComSpec",
+        "PATHEXT",
+        "SystemDrive",
+    ] {
+        if let Some(v) = std::env::var_os(var) {
+            child.env(var, v);
+        }
+    }
     for (var, sub) in FOLDERS {
-        make(&dir.join(sub));
+        make_private(&dir.join(sub));
         child.env(var, dir.join(sub));
+    }
+    #[cfg(windows)]
+    {
+        for (var, sub) in WINDOWS_FOLDERS {
+            child.env(var, dir.join(sub));
+        }
+        make_private(&dir.join("temp"));
+        child
+            .env("TEMP", dir.join("temp"))
+            .env("TMP", dir.join("temp"));
     }
     let skip_log = crabitty_sessiond::testing::skip_log_variable();
     for var in ["RUST_BACKTRACE", "LD_LIBRARY_PATH", skip_log.as_str()] {
@@ -120,6 +168,7 @@ fn home() -> PathBuf {
 }
 
 /// A program on a terminal of its own that sees the private folders only.
+#[cfg(unix)]
 fn options(script: &str) -> PaneOptions {
     let mut env: Vec<(OsString, Option<OsString>)> =
         vec![("PATH".into(), Some("/usr/local/bin:/usr/bin:/bin".into()))];
@@ -133,6 +182,28 @@ fn options(script: &str) -> PaneOptions {
             cwd: Some(home()),
             inherit_env: false,
             env,
+            ..Default::default()
+        },
+        size: WinSize {
+            cols: 80,
+            rows: 24,
+            pixel_width: 0,
+            pixel_height: 0,
+        },
+        engine: Default::default(),
+    }
+}
+
+/// Windows: `cmd` running `line` and then waiting at its prompt, in the
+/// private home, with the private environment this child has.
+#[cfg(windows)]
+fn options(line: &str) -> PaneOptions {
+    PaneOptions {
+        command: crabitty_pty::Command {
+            program: "cmd.exe".into(),
+            args: vec!["/d".into(), "/q".into(), "/k".into(), line.into()],
+            cwd: Some(home()),
+            inherit_env: true,
             ..Default::default()
         },
         size: WinSize {
@@ -652,13 +723,25 @@ fn ink(img: &Image) -> usize {
     n - seen.values().copied().max().unwrap_or(0)
 }
 
+/// Whether process `pid` runs: Linux reads `/proc` (a process that ended
+/// and was not collected yet is listed as a zombie), macOS its process
+/// table, Windows whether the system still names the process's image.
 fn runs(pid: u32) -> bool {
-    // A process that ended and was not collected yet still has a folder:
-    // its state says so.
-    std::fs::read_to_string(format!("/proc/{pid}/stat"))
-        .ok()
-        .and_then(|s| s.rsplit(") ").next().map(|r| !r.starts_with('Z')))
-        .unwrap_or(false)
+    #[cfg(target_os = "linux")]
+    {
+        std::fs::read_to_string(format!("/proc/{pid}/stat"))
+            .ok()
+            .and_then(|s| s.rsplit(") ").next().map(|r| !r.starts_with('Z')))
+            .unwrap_or(false)
+    }
+    #[cfg(target_os = "macos")]
+    {
+        crabitty_pty::process::facts(pid).is_ok_and(|f| f.is_some_and(|f| !f.ended))
+    }
+    #[cfg(windows)]
+    {
+        crabitty_pty::winprocess::image_name(pid).is_some()
+    }
 }
 
 fn eventually(what: &str, mut f: impl FnMut() -> bool) {
@@ -966,6 +1049,7 @@ fn a_panes_job_report_secret_is_in_the_frame_the_daemon_reads() {
 
 // ---------------------------------------------------------------- end to end
 
+#[cfg(unix)]
 #[test]
 fn detaching_hands_every_program_to_the_daemon_untouched() {
     if !private("detaching_hands_every_program_to_the_daemon_untouched") {
@@ -1111,6 +1195,7 @@ fn detaching_hands_every_program_to_the_daemon_untouched() {
     finish(td, &pids);
 }
 
+#[cfg(unix)]
 #[test]
 fn promoting_in_place_shows_no_blank_frame_and_loses_no_key() {
     if !private("promoting_in_place_shows_no_blank_frame_and_loses_no_key") {
@@ -1206,6 +1291,7 @@ fn promoting_in_place_shows_no_blank_frame_and_loses_no_key() {
     finish(td, &pids);
 }
 
+#[cfg(unix)]
 #[test]
 fn a_failure_before_the_end_leaves_the_window_reading_as_before() {
     if !private("a_failure_before_the_end_leaves_the_window_reading_as_before") {
@@ -1335,6 +1421,7 @@ fn a_failure_before_the_end_leaves_the_window_reading_as_before() {
     }
 }
 
+#[cfg(unix)]
 #[test]
 fn an_answer_lost_after_the_end_never_gives_a_pane_two_readers() {
     if !private("an_answer_lost_after_the_end_never_gives_a_pane_two_readers") {
@@ -1394,6 +1481,7 @@ fn an_answer_lost_after_the_end_never_gives_a_pane_two_readers() {
     finish(td, &pids);
 }
 
+#[cfg(unix)]
 #[test]
 fn a_session_the_daemon_did_not_take_gives_the_panes_back() {
     if !private("a_session_the_daemon_did_not_take_gives_the_panes_back") {
@@ -1446,6 +1534,7 @@ fn a_session_the_daemon_did_not_take_gives_the_panes_back() {
     drop(td);
 }
 
+#[cfg(unix)]
 #[test]
 fn a_name_the_daemon_has_is_replaced_by_the_daemons_next_free_one() {
     if !private("a_name_the_daemon_has_is_replaced_by_the_daemons_next_free_one") {
@@ -1479,5 +1568,125 @@ fn a_name_the_daemon_has_is_replaced_by_the_daemons_next_free_one() {
     assert!(!hung_up("a") && !hung_up("b"));
 
     drop(b);
+    finish(td, &pids);
+}
+
+// ------------------------------------------------------------------ Windows
+
+/// Windows: whether the pane host program is beside this test, where the
+/// window looks for it (the build puts it one folder up, beside the
+/// product's programs: it is copied down once).
+#[cfg(windows)]
+fn host_beside_this_test() -> bool {
+    let exe = std::env::current_exe().expect("this test");
+    let Some(deps) = exe.parent() else {
+        return false;
+    };
+    let name = format!("{}.exe", crabitty_brand::PANE_HOST_BINARY_NAME);
+    let here = deps.join(&name);
+    if !here.is_file()
+        && let Some(built) = deps.parent().map(|t| t.join(&name)).filter(|p| p.is_file())
+    {
+        let _ = std::fs::copy(&built, &here);
+    }
+    here.is_file()
+}
+
+/// Windows: a plain window whose pane runs `cmd`, kept by a pane host,
+/// becomes a session of a real daemon in place, with keys typed during the
+/// transfer and after it. What this shows when it is broken: the pane is
+/// not kept by a host (the host program is missing, or the window starts
+/// panes in its own process), the hand-over fails or never ends, the
+/// daemon runs another process than the window had, keys typed during or
+/// after the transfer are lost or doubled, or the program ends with the
+/// window although the daemon holds it.
+#[cfg(windows)]
+#[test]
+fn a_window_whose_pane_runs_cmd_becomes_a_session_on_windows() {
+    if !private("a_window_whose_pane_runs_cmd_becomes_a_session_on_windows") {
+        return;
+    }
+    let host = host_beside_this_test();
+    println!("OBSERVED: the pane host program is beside the test: {host}");
+    let td = daemon();
+    let mut w = Win::open(&td, &["echo ready-hosted".to_owned()], None);
+    let pane = w.window.focused_pane();
+    w.ready(pane, "ready-hosted");
+    let pid = w.pid(pane);
+    let movable = w
+        .window
+        .pane_by_id(pane)
+        .expect("the pane")
+        .handover_handle()
+        .expect("a local pane")
+        .movable();
+    println!("OBSERVED: cmd runs as pid {pid}; kept by a pane host: {movable}");
+    if !movable {
+        // Without a host the window says why and stays as it was.
+        let r = w
+            .window
+            .perform(&mut w.host, &ActionRef::parse("session_promote").unwrap());
+        println!("OBSERVED: a hand-over without a pane host: {r:?}");
+        assert!(r.is_err(), "a pane without a host was handed over");
+        assert!(!w.window.handover_active());
+        assert!(sessions(&td).is_empty());
+        drop(w);
+        drop(td);
+        panic!(
+            "the pane was not kept by a pane host, so nothing could be handed over \
+             (is the pane host program built beside the test?)"
+        );
+    }
+    let pids = w.pids();
+    let started = Instant::now();
+    w.tap.hold.store(true, Ordering::SeqCst);
+    w.run("session_promote");
+    w.until("the transfer to pause the pane", |w| {
+        w.tap.waiting.load(Ordering::SeqCst)
+    });
+    // Typed while the pane is paused, and as it moves.
+    w.type_text("echo typed-");
+    w.tap.hold.store(false, Ordering::SeqCst);
+    w.type_text("during\r");
+    w.until("the window to become the session", |w| {
+        w.window.is_session() && !w.window.handover_active()
+    });
+    println!(
+        "OBSERVED: the window became a session after {:?}; banner {:?}",
+        started.elapsed(),
+        w.window.banner()
+    );
+    let sent = w.tap.panes();
+    println!("OBSERVED: panes sent (daemon id, pid): {sent:?}");
+    same_processes(&td, &sent, &pids);
+    assert!(!w.host.closed);
+
+    // `cmd` echoes the typed line after its prompt; the line that is only
+    // the word is the command's output.
+    let shown = w.window.focused_pane();
+    let alone = |text: &str, word: &str| text.lines().filter(|l| l.trim() == word).count();
+    w.until("the keys typed during the transfer", |w| {
+        alone(&w.text(shown), "typed-during") == 1
+    });
+    // `af^ter` is typed; `cmd` prints `after`.
+    w.type_text("echo af^ter\r");
+    w.until("a key typed afterwards", |w| {
+        alone(&w.text(shown), "after") == 1
+    });
+    w.idle(Duration::from_millis(300));
+    let text = w.text(shown);
+    println!(
+        "OBSERVED: the session's pane shows {} lines, the last: {:?}",
+        text.lines().count(),
+        text.lines().last()
+    );
+    assert_eq!(alone(&text, "typed-during"), 1, "{text:?}");
+    assert_eq!(alone(&text, "after"), 1, "{text:?}");
+
+    // The window goes; the daemon keeps the program.
+    drop(w);
+    std::thread::sleep(Duration::from_millis(500));
+    assert!(runs(pid), "the program ended with the window");
+    println!("OBSERVED: pid {pid} runs on after the window closed");
     finish(td, &pids);
 }
