@@ -105,6 +105,10 @@ pub struct BarSpec {
     pub interval: Duration,
     /// The command entries a `cmd:NAME` item names.
     pub commands: Vec<BarCommand>,
+    /// The centre group starts right after the left group instead of in
+    /// the middle of the width: the terminal client's line, whose tabs
+    /// have always followed the session's name. The window centres.
+    pub center_after_left: bool,
 }
 
 impl Default for BarSpec {
@@ -126,16 +130,19 @@ impl BarSpec {
             formats: bar.format.clone(),
             interval: bar.interval.as_std(),
             commands: bar.command.clone(),
+            center_after_left: false,
         }
     }
 
     /// The spec of the terminal client's line: [`BarSpec::from_config`],
     /// with `marks` and then `prefix` appended to the right list when no
-    /// list holds them.
+    /// list holds them, and the centre group right after the left one (the
+    /// columns the line has always had).
     #[must_use]
     pub fn for_terminal_client(bar: &StatusBar) -> Self {
         let mut spec = Self::from_config(bar);
         spec.keep_marks_and_prefix();
+        spec.center_after_left = true;
         spec
     }
 
@@ -1349,7 +1356,11 @@ pub fn render(spec: &BarSpec, input: &BarInput, width: u32, measure: Measure<'_>
         .saturating_sub(with_gap(used_r))
         .saturating_sub(used_c)
         .max(lo);
-    let cx = (width.saturating_sub(used_c) / 2).clamp(lo, hi);
+    let cx = if spec.center_after_left {
+        lo
+    } else {
+        (width.saturating_sub(used_c) / 2).clamp(lo, hi)
+    };
     BarLine {
         left: place(left, 0, sep_w),
         center: place(center, cx, sep_w),
@@ -1447,11 +1458,17 @@ mod tests {
         let spec = BarSpec::for_terminal_client(&StatusBar::default());
         assert_eq!(
             spec,
-            BarSpec::default(),
+            BarSpec {
+                center_after_left: true,
+                ..BarSpec::default()
+            },
             "the defaults hold marks and prefix"
         );
         let line = render(&spec, &client_input(), 80, &cells);
         assert_eq!(texts(&line.left), ["work", "@box"]);
+        // The tabs follow the session and host, one cell apart, as the
+        // terminal client has always drawn them ("work @box" is 9 cells).
+        assert_eq!(line.center[0].x, 10);
         assert_eq!(highlights(&line.left), [true, false]);
         assert_eq!(texts(&line.center), ["1:vim Z", "2:logs]2;x!#"]);
         assert_eq!(highlights(&line.center), [true, false]);
