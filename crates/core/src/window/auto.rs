@@ -623,14 +623,19 @@ impl TerminalWindow {
     }
 
     /// The service's answer to a tab that left the session: a new window
-    /// attached to the new session, or a banner that says why not.
+    /// attached to the new session, or a banner that says why not. A tab
+    /// this window detached (`detach_tab`, the tab's Detach) gets no
+    /// window: a toast says where it went (`close`).
     pub(super) fn tab_broken(
         &mut self,
         host: &mut dyn Host,
         tab: TabId,
         result: Result<BrokenTab, String>,
     ) -> bool {
-        let _ = tab;
+        if self.tab_detach_awaited(tab) {
+            self.tab_detach_answered(host, tab, result, std::time::Instant::now());
+            return true;
+        }
         match result {
             Ok(b) => {
                 let (target, own) = match self.session.as_ref() {

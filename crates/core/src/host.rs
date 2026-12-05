@@ -323,6 +323,52 @@ pub trait Host {
         false
     }
 
+    /// The question of [`ask_close`](Self::ask_close) with id `id` has
+    /// changed while it is open: the list of other sessions arrived
+    /// ([`ClosePrompt::others`]). The shell shows the new list in the open
+    /// dialog and keeps everything the person did in it (the tick box, the
+    /// name field). The default does nothing.
+    fn update_close(&mut self, id: PromptId, prompt: &ClosePrompt) {
+        let _ = (id, prompt);
+    }
+
+    /// Whether this shell can change a dialog that is open
+    /// ([`update_close`](Self::update_close),
+    /// [`update_close_all`](Self::update_close_all)). A shell whose dialogs
+    /// run a modal loop that nothing can reach answers `false`: the core
+    /// then waits a moment for the list before it asks. The default is
+    /// `true`.
+    fn updates_open_dialogs(&self) -> bool {
+        true
+    }
+
+    /// Asks whether to end every session and close every window (the
+    /// second, special confirmation of Close all): Cancel is the default,
+    /// and the button that ends everything is enabled only while the tick
+    /// box is set. Non-modal; the shell answers later with
+    /// `TerminalWindow::answer_close_all(id, yes)`. Returns `false` when
+    /// the shell has no such dialog: then nothing is ended.
+    fn ask_close_all(&mut self, id: PromptId, prompt: &CloseAllPrompt) -> bool {
+        let _ = (id, prompt);
+        false
+    }
+
+    /// The question of [`ask_close_all`](Self::ask_close_all) with id `id`
+    /// has changed while it is open (the list arrived, the number of
+    /// sessions with it). The shell shows the new text and labels; the tick
+    /// box is cleared when the number changed. The default does nothing.
+    fn update_close_all(&mut self, id: PromptId, prompt: &CloseAllPrompt) {
+        let _ = (id, prompt);
+    }
+
+    /// Closes every window of the application after Close all ended the
+    /// sessions: the shell calls `TerminalWindow::close_for_end_all` on
+    /// each, this one included. Returns `false` when the shell cannot:
+    /// the core then closes only this window that way.
+    fn close_all_windows(&mut self) -> bool {
+        false
+    }
+
     /// Closes every window of the application (`quit`). The shell asks at
     /// most one question for all of them: it collects each window's
     /// `TerminalWindow::close_state`, shows what `quit_plan` says and
@@ -568,7 +614,10 @@ pub struct ConfirmRequest {
 }
 
 /// The question a window asks before it closes ([`Host::ask_close`]):
-/// three buttons and a tick box. The cancel button is the shell's own.
+/// Detach, Close and (for a whole window) Close all, a tick box, the list
+/// of the other sessions and a short text on the difference. The cancel
+/// button is the shell's own. A pane or a tab is asked with the same
+/// dialog: two choices, no tick box, no list.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ClosePrompt {
     /// Short question (dialog heading).
@@ -577,12 +626,31 @@ pub struct ClosePrompt {
     /// escapes it).
     pub detail: String,
     /// Label of the button that keeps the programs running. It is the
-    /// default button.
+    /// default button. Not shown when [`no_detach`](Self::no_detach) says
+    /// why there is no such choice.
     pub detach: String,
     /// Label of the button that ends the programs (destructive).
     pub close: String,
-    /// Label of the tick box that stores the answer.
+    /// Label of the third button, which ends every session and closes
+    /// every window after a confirmation of its own
+    /// ([`Host::ask_close_all`]). `None`: no third button (a pane or a
+    /// tab).
+    pub close_all: Option<String>,
+    /// Why there is no Detach here, in one line shown in its place; `None`
+    /// when Detach is offered.
+    pub no_detach: Option<String>,
+    /// Label of the tick box that stores the answer; empty: no tick box (a
+    /// pane or a tab). Stores Detach or Close only: with Close all the tick
+    /// is ignored, and a shell greys it while that button is the one about
+    /// to be pressed.
     pub remember: String,
+    /// The other sessions; `None`: the question shows no list.
+    pub others: Option<SessionList>,
+    /// Label of what opens [`difference`](Self::difference) ("What is the
+    /// difference?"); the text is folded away behind it.
+    pub difference_label: String,
+    /// What Detach, Close and Close all each do, in a few sentences.
+    pub difference: String,
     /// The name Detach gives the new session, which the person may
     /// change: the shell shows it in an editable field labelled
     /// [`name_label`](Self::name_label) and returns the text in
@@ -605,8 +673,115 @@ pub enum CloseChoice {
     /// End the programs (a session window: end its session) and close
     /// the window.
     Close,
+    /// End every session and close every window, after the confirmation
+    /// of [`Host::ask_close_all`]. Never stored.
+    CloseAll,
     /// Do nothing (also a dialog that was dismissed).
     Cancel,
+}
+
+/// One session as a close question lists it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SessionLine {
+    /// Its name (cleaned).
+    pub name: String,
+    /// What runs in it, as a few words ("vim, cargo", "nothing is
+    /// running").
+    pub runs: String,
+    /// Where it is: "detached", or where it is open.
+    pub place: String,
+}
+
+impl SessionLine {
+    /// The line a dialog shows: `name: runs, place`.
+    #[must_use]
+    pub fn text(&self) -> String {
+        format!("{}: {}, {}", self.name, self.runs, self.place)
+    }
+}
+
+/// The list of sessions a close question shows, which arrives a moment
+/// after the dialog opened.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SessionList {
+    /// Not known yet: the dialog says it is looking.
+    Looking,
+    /// The sessions, possibly none.
+    Listed(Vec<SessionLine>),
+    /// The list could not be had: why, as one sentence.
+    Failed(String),
+}
+
+impl SessionList {
+    /// What a dialog shows while it looks.
+    pub const LOOKING: &'static str = "Looking for other sessions\u{2026}";
+    /// What a dialog shows when no other session runs.
+    pub const NONE: &'static str = "No other session is running.";
+
+    /// The text a dialog shows: one line per session, or the sentence of
+    /// [`LOOKING`](Self::LOOKING), [`NONE`](Self::NONE) or the failure.
+    #[must_use]
+    pub fn text(&self) -> String {
+        match self {
+            Self::Looking => Self::LOOKING.to_owned(),
+            Self::Listed(l) if l.is_empty() => Self::NONE.to_owned(),
+            Self::Listed(l) => l
+                .iter()
+                .map(SessionLine::text)
+                .collect::<Vec<_>>()
+                .join("\n"),
+            Self::Failed(why) => why.clone(),
+        }
+    }
+}
+
+/// The second, special confirmation of Close all ([`Host::ask_close_all`]):
+/// what ends, what is not touched and why, a tick box that must be set
+/// before the button that ends everything can be pressed, and Cancel as the
+/// default. There is never a "do not ask again".
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CloseAllPrompt {
+    /// Short question (dialog heading): "End all sessions?".
+    pub title: String,
+    /// What happens, in a sentence or two.
+    pub detail: String,
+    /// The sessions and windows that end, with what runs in each and who
+    /// else is attached; [`SessionList::Looking`] until the list arrived.
+    pub ending: SessionList,
+    /// What is not touched, one line each, with the reason.
+    pub kept: Vec<String>,
+    /// How many sessions end; `None` while the list is not known (the
+    /// button then stays disabled whatever the tick box says).
+    pub count: Option<usize>,
+    /// Label of the tick box.
+    pub tick: String,
+    /// Label of the button that ends everything (destructive; enabled only
+    /// while the tick box is set and [`count`](Self::count) is known).
+    pub accept: String,
+    /// Label of the default button, which ends nothing.
+    pub cancel: String,
+}
+
+impl CloseAllPrompt {
+    /// The text under the heading: the detail, what ends and what is kept.
+    #[must_use]
+    pub fn body(&self) -> String {
+        let mut out = self.detail.clone();
+        out.push_str("\n\n");
+        out.push_str(&self.ending.text());
+        if !self.kept.is_empty() {
+            out.push_str("\n\n");
+            out.push_str(&self.kept.join("\n"));
+        }
+        out
+    }
+
+    /// Whether the button that ends everything may be enabled now, with
+    /// the tick box `ticked`.
+    #[must_use]
+    pub fn may_accept(&self, ticked: bool) -> bool {
+        ticked && self.count.is_some()
+    }
 }
 
 /// The user's answer to a [`ClosePrompt`].

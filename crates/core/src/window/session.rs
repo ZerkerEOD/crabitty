@@ -1267,6 +1267,12 @@ impl TerminalWindow {
                 self.session_outcome(host, id, &outcome);
                 true
             }
+            // A pane this window detached (`close`); other moves are the
+            // overview's.
+            SessionUpdate::MovedIn { call, outcome } if self.pane_detach_awaited(call) => {
+                self.pane_detach_answered(host, call, outcome, now);
+                true
+            }
             // Another account's session reaches nothing of this account's
             // desktop: the daemon sends a guest no notification, clipboard
             // or question (session-sharing 3.3), and a window as a guest
@@ -2100,10 +2106,8 @@ impl TerminalWindow {
             super::CloseTarget::Parked(p) => {
                 self.session_intent(Intent::DismissParked { pane: wp(p) }, now);
             }
-            super::CloseTarget::Window => {
-                self.detach_session();
-                host.close(None);
-            }
+            // Every way of closing the window asks as `close` says.
+            super::CloseTarget::Window => self.close_window_action(host),
         }
         host.request_redraw();
         true

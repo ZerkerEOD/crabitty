@@ -235,6 +235,18 @@ fn let_go(w: &mut TerminalWindow, host: &mut TestHost, link: &FakeLink) {
     assert!(link.detached() && !told_to_end(link), "the session stays");
 }
 
+/// A session that is not the window's own only is never ended by
+/// `sessions.on_idle_close`: closing asks, as for any session window, and
+/// nothing has happened to the session yet.
+fn asked_not_ended(w: &mut TerminalWindow, host: &mut TestHost, link: &FakeLink) {
+    assert!(!w.close_requested(host), "the window stays while it asks");
+    assert_eq!(host.asked.len(), 1, "the question");
+    assert!(
+        !link.detached() && !told_to_end(link),
+        "the session is as it was"
+    );
+}
+
 // ---------------------------------------------------- one decision point
 
 #[test]
@@ -851,6 +863,8 @@ fn a_session_asked_for_keeps_the_session_ended_message() {
 
 #[test]
 fn end_ends_an_idle_auto_session_without_a_question() {
+    // A person who set `on_idle_close = "end"` keeps it: broken, the window
+    // would ask or let the idle session run on.
     let (mut w, mut host, link) = idle(on_idle(OnIdleClose::End));
     assert!(w.session_auto());
     assert!(
@@ -862,8 +876,19 @@ fn end_ends_an_idle_auto_session_without_a_question() {
     link.push(SessionUpdate::Ended { code: Some(0) });
     w.on_wake(&mut host, Instant::now());
     assert!(host.closed);
-    // It is the default.
-    assert_eq!(Config::default().sessions.on_idle_close, OnIdleClose::End);
+}
+
+#[test]
+fn by_default_an_idle_auto_session_asks() {
+    // The default is to ask: broken, closing a window where nothing runs
+    // would end (or keep) its session without a word.
+    assert_eq!(Config::default().sessions.on_idle_close, OnIdleClose::Ask);
+    let (mut w, mut host, link) = idle(config());
+    assert!(w.session_auto());
+    assert!(!w.close_requested(&mut host));
+    assert_eq!(host.asked.len(), 1);
+    assert_eq!(host.asked[0].1.close_all.as_deref(), Some("Close all"));
+    assert!(!told_to_end(&link) && !link.detached());
 }
 
 #[test]
@@ -884,13 +909,16 @@ fn ask_asks_the_question_of_a_busy_window_with_its_two_answers() {
 
 #[test]
 fn a_session_attached_to_by_name_is_never_ended_this_way() {
+    // Broken, a session the person asked for by name would be ended by an
+    // idle rule; it is asked about instead.
     let (mut w, mut host, link) = shown(on_idle(OnIdleClose::End), &named_request(), Some(false));
     assert_eq!(w.session_kept(), Some(Kept::AskedFor));
-    let_go(&mut w, &mut host, &link);
+    asked_not_ended(&mut w, &mut host, &link);
 }
 
 #[test]
 fn a_renamed_session_is_never_ended_this_way() {
+    // Broken, a session the person renamed would be ended by an idle rule.
     let (mut w, mut host, link) = idle(on_idle(OnIdleClose::End));
     let (l, a, b) = split_layout();
     link.push(layout(
@@ -901,7 +929,7 @@ fn a_renamed_session_is_never_ended_this_way() {
     ));
     w.on_wake(&mut host, Instant::now());
     assert_eq!(w.session_kept(), Some(Kept::Renamed));
-    let_go(&mut w, &mut host, &link);
+    asked_not_ended(&mut w, &mut host, &link);
 }
 
 #[test]
@@ -928,7 +956,8 @@ fn a_session_detached_by_hand_is_recorded_as_the_persons() {
 }
 
 #[test]
-fn a_session_another_client_is_attached_to_is_only_let_go() {
+fn a_session_another_client_is_attached_to_is_never_ended_this_way() {
+    // Broken, a session someone else uses would be ended by an idle rule.
     let (mut w, mut host, link) = idle(on_idle(OnIdleClose::End));
     let other = RosterMember {
         client: 2,
@@ -939,19 +968,22 @@ fn a_session_another_client_is_attached_to_is_only_let_go() {
     };
     link.push(SessionUpdate::Roster(vec![me(), other]));
     w.on_wake(&mut host, Instant::now());
-    let_go(&mut w, &mut host, &link);
+    asked_not_ended(&mut w, &mut host, &link);
 }
 
 #[test]
-fn a_session_a_program_controls_is_only_let_go() {
+fn a_session_a_program_controls_is_never_ended_this_way() {
+    // Broken, a session a program drives would be ended by an idle rule.
     let (mut w, mut host, link) = idle(on_idle(OnIdleClose::End));
     link.push(SessionUpdate::Controls(vec![program()]));
     w.on_wake(&mut host, Instant::now());
-    let_go(&mut w, &mut host, &link);
+    asked_not_ended(&mut w, &mut host, &link);
 }
 
 #[test]
 fn before_the_first_list_of_who_is_attached_nothing_is_ended() {
+    // Broken, a session would be ended before the window knows who else
+    // is attached to it.
     let link = FakeLink::default();
     let (mut w, mut host, _) = window_for(on_idle(OnIdleClose::End), &link, &auto_request());
     let (l, a, b) = split_layout();
@@ -963,7 +995,7 @@ fn before_the_first_list_of_who_is_attached_nothing_is_ended() {
     ));
     w.on_wake(&mut host, Instant::now());
     host.close_dialog = true;
-    let_go(&mut w, &mut host, &link);
+    asked_not_ended(&mut w, &mut host, &link);
 }
 
 #[test]
@@ -1609,7 +1641,7 @@ fn a_restored_window_never_ends_a_session_that_is_not_the_records() {
         w.on_wake(&mut host, Instant::now());
         assert!(!w.session_auto(), "{other:?}");
         assert_eq!(w.session_kept(), Some(Kept::Stranger));
-        let_go(&mut w, &mut host, &link);
+        asked_not_ended(&mut w, &mut host, &link);
     }
     // The link said it before the window learned what to expect: the same.
     let (mut w, mut host, link) = shown(config(), &own_request(), Some(false));
@@ -1617,7 +1649,7 @@ fn a_restored_window_never_ends_a_session_that_is_not_the_records() {
     w.on_wake(&mut host, Instant::now());
     w.restored_from(&default_session_record());
     assert_eq!(w.session_kept(), Some(Kept::Stranger));
-    let_go(&mut w, &mut host, &link);
+    asked_not_ended(&mut w, &mut host, &link);
     // A record without its stamp: never the window's own.
     let mut unstamped = default_session_record();
     if let WindowKind::DefaultSession { stamp, .. } = &mut unstamped.kind {
@@ -1626,7 +1658,7 @@ fn a_restored_window_never_ends_a_session_that_is_not_the_records() {
     let (mut w, mut host, link) = shown(config(), &own_request(), Some(false));
     w.restored_from(&unstamped);
     assert_eq!(w.session_kept(), Some(Kept::Stranger));
-    let_go(&mut w, &mut host, &link);
+    asked_not_ended(&mut w, &mut host, &link);
 }
 
 fn session_info(name: &str) -> crate::session::SessionInfo {

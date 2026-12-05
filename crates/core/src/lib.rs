@@ -114,8 +114,9 @@ pub mod window_restore;
 
 pub use error::CoreError;
 pub use host::{
-    ClipboardKind, ClipboardToken, CloseAnswer, CloseChoice, ClosePrompt, ConfirmRequest,
-    FilePurpose, Host, MenuItem, PointerShape, ProgramPointer, PromptId, Waker, Win32Cursor,
+    ClipboardKind, ClipboardToken, CloseAllPrompt, CloseAnswer, CloseChoice, ClosePrompt,
+    ConfirmRequest, FilePurpose, Host, MenuItem, PointerShape, ProgramPointer, PromptId,
+    SessionLine, SessionList, Waker, Win32Cursor,
 };
 pub use input::{
     ImeEvent, InputEvent, KeyInput, MouseInput, MouseInputKind, PhysicalKey, ScrollInput,

@@ -144,6 +144,21 @@ impl TerminalWindow {
                 "this window is being moved to a session",
             ));
         }
+        // Closing a tab or a pane asks and acts the same way in a plain
+        // window and a session window (`close`).
+        match action.id() {
+            "close_tab" => {
+                let id = self.active_tab();
+                self.request_close(host, CloseTarget::Tab(id));
+                return Ok(());
+            }
+            "close_pane" => {
+                let id = self.focused_pane();
+                self.request_close(host, CloseTarget::Pane(id));
+                return Ok(());
+            }
+            _ => {}
+        }
         // A session window sends layout actions to its daemon
         // (remote-sessions 5.6, 10.1).
         if let Some(r) = self.session_perform(host, action.id(), &arg) {
@@ -383,12 +398,15 @@ impl TerminalWindow {
             }
             ("session_end_idle", _) => self.end_idle_sessions_action(host),
             ("open_overview", _) => self.toggle_overview(host),
-            // r7: CL fills this
-            ("session_end_all", _) => self.show_warning(host, NOT_AVAILABLE_YET.into()),
-            // r7: CL fills this
-            ("detach_pane", _) => self.show_warning(host, NOT_AVAILABLE_YET.into()),
-            // r7: CL fills this
-            ("detach_tab", _) => self.show_warning(host, NOT_AVAILABLE_YET.into()),
+            ("session_end_all", _) => self.end_all_sessions(host),
+            ("detach_pane", _) => {
+                let id = self.focused_pane();
+                self.detach_part(host, CloseTarget::Pane(id))?;
+            }
+            ("detach_tab", _) => {
+                let id = self.active_tab();
+                self.detach_part(host, CloseTarget::Tab(id))?;
+            }
             // r7: HP fills this
             ("open_help", _) => self.show_warning(host, NOT_AVAILABLE_YET.into()),
             ("session_kill" | "session_follow", _) => {
@@ -572,6 +590,9 @@ impl TerminalWindow {
             Some(Pending::Askpass(id)) => {
                 crate::instance::askpass_answer(id, yes.then(String::new));
             }
+            // A yes/no question of closing (`close`): what Close all could
+            // not end.
+            Some(Pending::CloseWindow) => self.close_confirm_answered(host, id, yes),
             Some(
                 p @ (Pending::SessionIntent(_)
                 | Pending::SessionConfirm(_)
@@ -1057,7 +1078,7 @@ impl TerminalWindow {
 
     /// Whether closing `target` closes the window (its parked tasks end
     /// too; background-tasks spec 6).
-    fn closes_window(&self, target: CloseTarget) -> bool {
+    pub(super) fn closes_window(&self, target: CloseTarget) -> bool {
         match target {
             CloseTarget::Window => true,
             CloseTarget::Tab(_) => self.model.len() == 1,
@@ -1072,7 +1093,7 @@ impl TerminalWindow {
         }
     }
 
-    fn panes_of(&self, target: CloseTarget) -> Vec<PaneId> {
+    pub(super) fn panes_of(&self, target: CloseTarget) -> Vec<PaneId> {
         if self.closes_window(target) {
             let mut all = self.pane_ids();
             all.extend(self.tray.panes());
@@ -1107,10 +1128,23 @@ impl TerminalWindow {
         }
     }
 
-    /// Closes `target`, asking first when `tabs.confirm_close` says so.
+    /// Closes `target`, asking first when something runs in it
+    /// (`tabs.confirm_close`). The whole window, and a tab or a pane whose
+    /// closing closes the window, go through the window's own question
+    /// (`close`); a tab or a pane in which something runs is asked about
+    /// with Detach and Close.
     pub(super) fn request_close(&mut self, host: &mut dyn Host, target: CloseTarget) {
         if let CloseTarget::Tab(t) = target
             && self.close_view_tab(host, t)
+        {
+            return;
+        }
+        if target == CloseTarget::Window || self.closes_window(target) {
+            self.close_window_action(host);
+            return;
+        }
+        if matches!(target, CloseTarget::Tab(_) | CloseTarget::Pane(_))
+            && self.ask_close_part(host, target)
         {
             return;
         }
@@ -1219,7 +1253,12 @@ impl TerminalWindow {
 
     /// Removes a pane; its tab closes with its last pane, the window with
     /// its last tab.
-    fn remove_pane(&mut self, host: &mut dyn Host, id: PaneId, status: Option<Option<ExitStatus>>) {
+    pub(super) fn remove_pane(
+        &mut self,
+        host: &mut dyn Host,
+        id: PaneId,
+        status: Option<Option<ExitStatus>>,
+    ) {
         let Some(i) = self.tab_index_of_pane(id) else {
             return;
         };
@@ -1255,7 +1294,12 @@ impl TerminalWindow {
         self.chrome_update(host);
     }
 
-    fn remove_tab(&mut self, host: &mut dyn Host, tab: TabId, status: Option<Option<ExitStatus>>) {
+    pub(super) fn remove_tab(
+        &mut self,
+        host: &mut dyn Host,
+        tab: TabId,
+        status: Option<Option<ExitStatus>>,
+    ) {
         let Some(i) = self.model.index_of(tab) else {
             return;
         };
