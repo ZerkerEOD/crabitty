@@ -232,7 +232,9 @@ impl PtyWriter {
     }
 
     /// How many bytes of output the program wrote that have not been read
-    /// yet; `None` where it cannot be told.
+    /// yet; `None` where it cannot be told (Windows, and macOS, whose
+    /// terminal answers 0 while output waits: count the bytes read
+    /// instead).
     #[must_use]
     pub fn unread_output(&self) -> Option<u32> {
         self.inner.unread_output()
@@ -403,29 +405,35 @@ pub fn has_child_processes(pid: u32) -> Option<bool> {
     }
 }
 
-/// Live upgrade of the session daemon (remote-sessions spec 4.4, Linux):
-/// a running PTY's descriptors handed to another process and adopted
-/// there, gated (pausable) reads and writes of the master, descriptor
-/// passing over a Unix socket and the new daemon's hand-over channel.
-/// Gated reads and writes ([`handover::Gate`]) work on every Unix and are
-/// how every local pane reads; the rest needs pidfds and elsewhere on Unix
+/// Live upgrade of the session daemon (remote-sessions spec 4.4, Linux and
+/// macOS): a running PTY's descriptors handed to another process and
+/// adopted there, gated (pausable) reads and writes of the master,
+/// descriptor passing over a Unix socket and the new daemon's hand-over
+/// channel. Gated reads and writes ([`handover::Gate`]) work on every Unix
+/// and are how every local pane reads; adopting a PTY needs a process
+/// watch (a pidfd on Linux, a kqueue on macOS) and elsewhere on Unix
 /// reports "unsupported". A program is named by a [`handover::ProcRef`]
 /// beside its id and watched through a [`handover::ProcWatch`].
 #[cfg(unix)]
 pub mod handover {
     pub use crate::sys::handover::{
         CHANNEL_FD, EXIT_INFO_WAIT, Gate, Gated, LOCK_FD, MAX_FDS, PeerCred, PidfdInfo, ProcRef,
-        ProcWatch, PtyHandover, claim_channel, claim_lock_proof, lock_proof, own_executable,
-        peer_cred, pidfd_info, pidfd_pid, recv_fds, send_fds, spawn_with_channel, watch_process,
+        ProcWatch, PtyHandover, claim_channel, claim_lock_proof, lock_proof, open_descriptors,
+        own_executable, peer_cred, pidfd_info, pidfd_pid, recv_fds, send_fds, spawn_with_channel,
+        watch_process,
     };
 
     /// Builds a [`crate::Pty`] over a PTY another process started and handed
-    /// over (Linux): the pidfd must name `h.pid`, a live process of our
-    /// real user, and the master must be a terminal. Waiting uses the
-    /// pidfd (the status is unknown when the kernel cannot tell, spec 4.4);
-    /// terminating hangs up the process group through the pidfd. The
-    /// process is never reaped here: its parent, or whoever it was
-    /// reparented to, does that.
+    /// over. The master must be a terminal. Linux: the pidfd must name
+    /// `h.pid`, a live process of our real user. macOS: an exit watch on
+    /// `h.pid` is registered first, then the process must be alive, have
+    /// the start time the hand-over names, run as our real and effective
+    /// user, and have the master's terminal as its controlling terminal.
+    /// Waiting uses the watch (the status is unknown when the system
+    /// cannot tell, spec 4.4); terminating hangs up the process group
+    /// (through the pidfd on Linux; on macOS by number, after the start
+    /// time was read again). The process is never reaped here: its parent,
+    /// or whoever it was reparented to, does that.
     pub fn adopt(h: PtyHandover) -> Result<crate::Pty, crate::PtyError> {
         crate::sys::handover::adopt(h)
     }
@@ -524,9 +532,10 @@ impl PtyWriter {
 
 #[cfg(unix)]
 impl PtyControl {
-    /// Duplicates of the master and of the child's pidfd, for a live
-    /// upgrade (Linux). Fails when the child has exited, when the PTY was
-    /// closed, or without pidfds. Nothing changes here: call
+    /// A duplicate of the master and what names the child beside its id
+    /// (Linux: a pidfd; macOS: its start time), for a live upgrade. Fails
+    /// when the child has exited, when the PTY was closed, or where the
+    /// system has neither. Nothing changes here: call
     /// [`PtyControl::release`] once the other side took over.
     pub fn handover(&self) -> Result<handover::PtyHandover, PtyError> {
         sys::handover::handover(&self.inner)
