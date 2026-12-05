@@ -702,6 +702,9 @@ impl TerminalWindow {
                             result.map(|p| (p.cols, p.rows, *p.terminal)),
                         );
                     }
+                    // r7: O fills this (who shows each session, and the
+                    // answer to a raise). Until then neither is used.
+                    OverviewAnswer::Shown(_) | OverviewAnswer::RaiseDone { .. } => {}
                 }
             }
         }

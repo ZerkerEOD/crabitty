@@ -916,6 +916,13 @@ fn update(u: SessionUpdate) -> Option<Update> {
         | SessionUpdate::ChannelOpened(_)
         | SessionUpdate::ChannelData { .. }
         | SessionUpdate::ChannelClosed { .. } => return None,
+        // r7: T fills this (bring here, the session brought into another,
+        // the status bar's figures). Until then the client asks for none
+        // of them, and a raise is a window's.
+        SessionUpdate::MovedIn { .. }
+        | SessionUpdate::Merged { .. }
+        | SessionUpdate::RaiseAsked { .. }
+        | SessionUpdate::HostStats(_) => return None,
     })
 }
 
