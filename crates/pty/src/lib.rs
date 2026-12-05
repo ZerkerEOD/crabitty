@@ -221,6 +221,95 @@ impl io::Write for PtyWriter {
     }
 }
 
+impl PtyWriter {
+    /// The terminal's echo flags and special characters as they are now,
+    /// read from our side of the terminal; `None` where they cannot be
+    /// read (Windows, where the console echoes only inside a line-mode
+    /// read, and where the read failed).
+    #[must_use]
+    pub fn echo_modes(&self) -> Option<EchoModes> {
+        self.inner.echo_modes()
+    }
+
+    /// How many bytes of output the program wrote that have not been read
+    /// yet; `None` where it cannot be told.
+    #[must_use]
+    pub fn unread_output(&self) -> Option<u32> {
+        self.inner.unread_output()
+    }
+}
+
+/// The terminal's echo settings, in a form that is the same on every
+/// system: the flags that decide whether and how typed input is echoed,
+/// and the special characters that change the line being typed. A
+/// character is `None` when it is switched off.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct EchoModes {
+    // Local flags.
+    /// `ECHO`: typed characters are echoed.
+    pub echo: bool,
+    /// `ECHOE`: erase removes the character from the screen.
+    pub echoe: bool,
+    /// `ECHOK`: a newline follows the kill character.
+    pub echok: bool,
+    /// `ECHOKE`: kill erases the whole line from the screen.
+    pub echoke: bool,
+    /// `ECHONL`: a newline is echoed even without `ECHO`.
+    pub echonl: bool,
+    /// `ECHOCTL`: control characters are echoed as `^X`.
+    pub echoctl: bool,
+    /// `ECHOPRT`: erased characters are printed again between `\` and `/`.
+    pub echoprt: bool,
+    /// `ICANON`: input is read a line at a time.
+    pub icanon: bool,
+    /// `ISIG`: the interrupt, quit and suspend characters send signals.
+    pub isig: bool,
+    /// `IEXTEN`: the extended characters (word erase, reprint, literal
+    /// next) work.
+    pub iexten: bool,
+    /// `NOFLSH`: a signal character does not flush the input.
+    pub noflsh: bool,
+    // Input flags.
+    /// `ICRNL`: a carriage return becomes a newline.
+    pub icrnl: bool,
+    /// `INLCR`: a newline becomes a carriage return.
+    pub inlcr: bool,
+    /// `IGNCR`: carriage returns are dropped.
+    pub igncr: bool,
+    /// `IXON`: the start and stop characters control output.
+    pub ixon: bool,
+    /// `IUTF8`: erase removes a whole UTF-8 character.
+    pub iutf8: bool,
+    // Output flags.
+    /// `OPOST`: output is processed.
+    pub opost: bool,
+    /// `ONLCR`: a newline is written as carriage return and newline.
+    pub onlcr: bool,
+    // Special characters.
+    /// `VERASE`.
+    pub verase: Option<u8>,
+    /// `VKILL`.
+    pub vkill: Option<u8>,
+    /// `VWERASE`.
+    pub vwerase: Option<u8>,
+    /// `VREPRINT`.
+    pub vreprint: Option<u8>,
+    /// `VLNEXT`.
+    pub vlnext: Option<u8>,
+    /// `VINTR`.
+    pub vintr: Option<u8>,
+    /// `VQUIT`.
+    pub vquit: Option<u8>,
+    /// `VSUSP`.
+    pub vsusp: Option<u8>,
+    /// `VEOF`.
+    pub veof: Option<u8>,
+    /// `VSTART`.
+    pub vstart: Option<u8>,
+    /// `VSTOP`.
+    pub vstop: Option<u8>,
+}
+
 /// Resize and teardown. `Send + Sync`.
 ///
 /// **Dropping it ends the session** exactly as [`PtyControl::terminate`]
@@ -320,12 +409,14 @@ pub fn has_child_processes(pid: u32) -> Option<bool> {
 /// passing over a Unix socket and the new daemon's hand-over channel.
 /// Gated reads and writes ([`handover::Gate`]) work on every Unix and are
 /// how every local pane reads; the rest needs pidfds and elsewhere on Unix
-/// reports "unsupported".
+/// reports "unsupported". A program is named by a [`handover::ProcRef`]
+/// beside its id and watched through a [`handover::ProcWatch`].
 #[cfg(unix)]
 pub mod handover {
     pub use crate::sys::handover::{
-        CHANNEL_FD, EXIT_INFO_WAIT, Gate, Gated, MAX_FDS, PeerCred, PidfdInfo, PtyHandover,
-        claim_channel, peer_cred, pidfd_info, pidfd_pid, recv_fds, send_fds, spawn_with_channel,
+        CHANNEL_FD, EXIT_INFO_WAIT, Gate, Gated, LOCK_FD, MAX_FDS, PeerCred, PidfdInfo, ProcRef,
+        ProcWatch, PtyHandover, claim_channel, claim_lock_proof, lock_proof, own_executable,
+        peer_cred, pidfd_info, pidfd_pid, recv_fds, send_fds, spawn_with_channel, watch_process,
     };
 
     /// Builds a [`crate::Pty`] over a PTY another process started and handed
@@ -337,6 +428,97 @@ pub mod handover {
     /// reparented to, does that.
     pub fn adopt(h: PtyHandover) -> Result<crate::Pty, crate::PtyError> {
         crate::sys::handover::adopt(h)
+    }
+}
+
+/// Windows: a pane kept by a pane host process (one per pane), so that
+/// another process can claim it. The same names as on Unix where the
+/// meaning is the same: [`handover::Gate`] and [`handover::Gated`] for
+/// pausable reads and writes, [`handover::PtyHandover`] for a pane handed
+/// to another process (here a claim on its host, [`crate::hostwire::HostClaim`]),
+/// [`handover::adopt`] to take one.
+#[cfg(windows)]
+pub mod handover {
+    pub use crate::hostwire::HostClaim;
+    pub use crate::sys::hosted::PtyHandover;
+    pub use crate::sys::wingate::{Gate, Gated};
+
+    /// Builds a [`crate::Pty`] over a pane another process handed over:
+    /// claims the pane from its host.
+    pub fn adopt(h: PtyHandover) -> Result<crate::Pty, crate::PtyError> {
+        crate::sys::hosted::adopt(h)
+    }
+}
+
+/// Windows: starting a pane in a pane host and claiming one
+/// ([`hosted::spawn_hosted`], [`hosted::claim`]).
+#[cfg(windows)]
+pub mod hosted {
+    pub use crate::sys::hosted::*;
+}
+
+/// Windows: the named pipes of a pane host.
+#[cfg(windows)]
+pub mod winpipe {
+    pub use crate::sys::winpipe::*;
+}
+
+/// Windows: the console this process runs in, for the in-terminal
+/// client ([`console::save`], [`console::restore`], [`console::enable_vt`],
+/// [`console::size`]).
+#[cfg(windows)]
+pub mod console {
+    pub use crate::sys::console::*;
+}
+
+/// The frames of a pane host's control pipe (Windows), compiled
+/// everywhere so that they are tested on every system.
+pub mod hostwire;
+
+#[cfg(windows)]
+impl PtyControl {
+    /// A claim another process can use to take this pane from its host.
+    /// Nothing changes here: call [`PtyControl::release`] once the other
+    /// side took over.
+    pub fn handover(&self) -> Result<handover::PtyHandover, PtyError> {
+        sys::hosted::handover(&self.inner)
+    }
+
+    /// The pane was handed over: from now on [`PtyControl::terminate`] and
+    /// dropping this value never end the program.
+    pub fn release(&self) {
+        sys::hosted::release(&self.inner);
+    }
+}
+
+#[cfg(windows)]
+impl PtyReader {
+    /// Reads unless `gate` is closed ([`handover::Gated::Paused`]: nothing
+    /// was read). `Done(0)` at end of output.
+    pub fn read_gated(
+        &mut self,
+        buf: &mut [u8],
+        gate: &handover::Gate,
+    ) -> io::Result<handover::Gated> {
+        sys::wingate::read_gated(&mut self.inner, buf, gate)
+    }
+
+    /// Prepares the output for gated reads.
+    pub fn set_nonblocking(&self) -> io::Result<()> {
+        sys::wingate::set_nonblocking(&self.inner)
+    }
+}
+
+#[cfg(windows)]
+impl PtyWriter {
+    /// Writes some of `buf` unless `gate` is closed
+    /// ([`handover::Gated::Paused`]: nothing was written).
+    pub fn write_gated(
+        &mut self,
+        buf: &[u8],
+        gate: &handover::Gate,
+    ) -> io::Result<handover::Gated> {
+        sys::wingate::write_gated(&mut self.inner, buf, gate)
     }
 }
 

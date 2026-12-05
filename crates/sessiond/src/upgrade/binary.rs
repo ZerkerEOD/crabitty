@@ -42,9 +42,7 @@ fn trusted_owner(uid: u32, me: u32) -> bool {
 /// The executable this daemon runs, as recorded at start.
 #[must_use]
 pub fn own_executable() -> Option<PathBuf> {
-    std::fs::read_link("/proc/self/exe")
-        .ok()
-        .filter(|p| p.is_absolute())
+    crabitty_pty::handover::own_executable()
 }
 
 /// Checks `path` (module comment) and opens it for execution.

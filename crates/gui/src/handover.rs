@@ -14,7 +14,7 @@
 //! never on the UI thread.
 
 use std::io::{self, Read, Write};
-use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
+use std::os::fd::BorrowedFd;
 use std::os::unix::fs::{FileTypeExt, MetadataExt};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
@@ -44,8 +44,8 @@ const LAST_WORDS_WAIT: Duration = Duration::from_secs(1);
 /// The frames of the endpoint as this side reads and writes them: `len:
 /// u32` little-endian, then one [`Msg`](wire::Msg) in postcard with
 /// nothing after it. A `Pane` frame of a running program carries two
-/// descriptors (the PTY master, then the pidfd); no other frame carries
-/// any.
+/// descriptors (the PTY master, then the pidfd), a `PaneAt` frame of a
+/// running program one (the PTY master); no other frame carries any.
 pub mod wire {
     use crabitty_session_proto::layout::LayoutDoc;
     use serde::{Deserialize, Serialize};
@@ -268,6 +268,13 @@ pub mod wire {
             /// The ids held.
             reserved: Reserved,
         },
+        /// Window: one pane whose program is named by its start time in
+        /// microseconds, with the master when its program runs. Nothing
+        /// sends it yet.
+        PaneAt(PaneMsg, u64),
+        /// Window: one pane kept by a pane host, with a claim on the host
+        /// instead of descriptors. Nothing sends it yet.
+        PaneHosted(PaneMsg, crabitty_pty::hostwire::HostClaim),
     }
 
     impl Msg {
@@ -276,6 +283,7 @@ pub mod wire {
         pub fn fds(&self) -> usize {
             match self {
                 Self::Pane(p) if p.live => 2,
+                Self::PaneAt(p, _) if p.live => 1,
                 _ => 0,
             }
         }
@@ -284,7 +292,7 @@ pub mod wire {
         #[must_use]
         pub fn max_frame(&self) -> usize {
             match self {
-                Self::Pane(_) => MAX_FRAME,
+                Self::Pane(_) | Self::PaneAt(..) | Self::PaneHosted(..) => MAX_FRAME,
                 Self::Session(_) => MAX_SESSION_FRAME,
                 _ => MAX_SMALL_FRAME,
             }
@@ -594,7 +602,7 @@ struct Channel {
     /// refused (it closes then) and after the window gave up.
     line: Option<Line>,
     /// The daemon's process as it was at the last connect.
-    daemon: Option<OwnedFd>,
+    daemon: Option<crabitty_pty::handover::ProcWatch>,
     /// The daemon could not read `ReserveFree` (it is older): names are
     /// asked for as they are.
     names_as_asked: bool,
@@ -616,11 +624,8 @@ impl Channel {
     fn reconnect(&mut self) -> Result<(), HandoverError> {
         self.line = None;
         let (line, pid) = Line::open(&self.path, STEP_WAIT)?;
-        let watch = i32::try_from(pid)
-            .ok()
-            .and_then(rustix::process::Pid::from_raw)
-            .and_then(|p| rustix::process::pidfd_open(p, rustix::process::PidfdFlags::empty()).ok())
-            .ok_or_else(|| HandoverError::Channel(NO_WATCH.into()))?;
+        let watch = crabitty_pty::handover::watch_process(pid, None)
+            .map_err(|_| HandoverError::Channel(NO_WATCH.into()))?;
         self.daemon = Some(watch);
         self.line = Some(line);
         Ok(())
@@ -760,7 +765,7 @@ impl HandoverChannel for Channel {
         });
         let line = self.line()?;
         match fds {
-            Some(f) => line.send(&msg, &[f.master.as_fd(), f.pidfd.as_fd()]),
+            Some(f) => line.send(&msg, &f.fds()),
             None => line.send(&msg, &[]),
         }
     }

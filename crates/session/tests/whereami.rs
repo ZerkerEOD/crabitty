@@ -258,7 +258,7 @@ mod handed_over {
                 pending_input: Vec::new(),
                 snapshot,
             },
-            Some((h.master.as_fd(), h.pidfd.as_fd())),
+            Some((h.master.as_fd(), h.fds()[1])),
         )
         .expect("the pane is sent");
         let b = c.end().expect("the window is bound");

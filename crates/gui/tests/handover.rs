@@ -801,6 +801,16 @@ fn to_daemon() -> Vec<ours::Msg> {
         })),
         ours::Msg::Pane(pane_frame(true)),
         ours::Msg::Pane(pane_frame(false)),
+        ours::Msg::PaneAt(pane_frame(true), 1_733_000_000_000_000),
+        ours::Msg::PaneHosted(
+            pane_frame(true),
+            crabitty_pty::hostwire::HostClaim {
+                host_pid: 77,
+                pipe: crabitty_pty::hostwire::control_pipe_name("d", "S-1-5-21-1-2-3-1001", "0a1b"),
+                token: crabitty_pty::hostwire::Token([5; crabitty_pty::hostwire::TOKEN_LEN]),
+                child_pid: 4243,
+            },
+        ),
         ours::Msg::End,
         ours::Msg::Query { session: 9 },
         ours::Msg::Failed("stopped".into()),
@@ -867,6 +877,8 @@ fn window_sends(m: &theirs::Msg) -> bool {
         | theirs::Msg::ReserveFree(_)
         | theirs::Msg::Session(_)
         | theirs::Msg::Pane(_)
+        | theirs::Msg::PaneAt(..)
+        | theirs::Msg::PaneHosted(..)
         | theirs::Msg::End
         | theirs::Msg::Query { .. }
         | theirs::Msg::Failed(_) => true,
@@ -908,7 +920,7 @@ fn the_daemon_reads_every_frame_the_window_writes() {
         assert_eq!(back[..], frame[..], "{m:?}");
         kinds.insert(std::mem::discriminant(&seen));
     }
-    assert_eq!(kinds.len(), 8, "one of every kind the window sends");
+    assert_eq!(kinds.len(), 10, "one of every kind the window sends");
 }
 
 #[test]

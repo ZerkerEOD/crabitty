@@ -8,6 +8,15 @@ license.workspace = true
 repository.workspace = true
 publish.workspace = true
 
+# The frames of a pane host's control pipe (`src/hostwire.rs`, compiled
+# everywhere so that they are tested everywhere): postcard and serde as the
+# other wires of the workspace use them, and zeroize for the secrets they
+# carry. All three are already in the lock file.
+[dependencies]
+postcard.workspace = true
+serde.workspace = true
+zeroize = "1.9.1"
+
 # Own crate rather than portable-pty (report 12, section 7; ADR 0112). All
 # FFI is in src/sys/{unix,windows,winproc}.rs (and the Unix helpers listed in
 # src/sys/mod.rs), the only modules that may use `unsafe`
@@ -36,6 +45,7 @@ windows-sys = { workspace = true, features = [
   "Win32_System_Console",
   "Win32_System_Diagnostics_Debug",
   "Win32_System_Diagnostics_ToolHelp",
+  "Win32_System_IO",
   "Win32_System_JobObjects",
   "Win32_System_Kernel",
   "Win32_System_LibraryLoader",

@@ -662,7 +662,7 @@ fn a_hostile_peer_on_the_hand_over_channel_is_refused() {
     let theirs: OwnedFd = theirs.into();
     let mut cmd = r.command(&["daemon", "--detach", "--take-over"]);
     cmd.stdout(Stdio::null()).stderr(Stdio::piped());
-    let child = crabitty_pty::handover::spawn_with_channel(&mut cmd, &theirs).unwrap();
+    let child = crabitty_pty::handover::spawn_with_channel(&mut cmd, &theirs, None).unwrap();
     drop(theirs);
     let out = child.wait_with_output().unwrap();
     assert!(!out.status.success());

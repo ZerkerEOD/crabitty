@@ -236,6 +236,9 @@ impl ControlConn {
                     role_ceiling: Role::ReadWrite,
                     scope: crabitty_session_transport::Scope::All,
                     account: None,
+                    account_id: crate::hardening::current_euid()
+                        .map(crabitty_session_transport::AccountId::Uid),
+                    integrity: None,
                 },
                 exporter: None,
             },
@@ -832,7 +835,7 @@ fn upgrade(ctx: &Arc<Ctx>) -> Result<String, String> {
         .stdout(std::process::Stdio::null())
         .current_dir("/");
     let theirs: std::os::fd::OwnedFd = theirs.into();
-    let mut child = crabitty_pty::handover::spawn_with_channel(&mut cmd, &theirs)
+    let mut child = crabitty_pty::handover::spawn_with_channel(&mut cmd, &theirs, None)
         .map_err(|e| format!("cannot start {}: {e}", binary.display()))?;
     drop(theirs);
     drop(file);
@@ -1134,7 +1137,7 @@ fn send_all(
         });
         let fds: Vec<std::os::fd::BorrowedFd<'_>> =
             match q.and_then(|(_, _, quiet)| quiet.fds.as_ref()) {
-                Some(f) => vec![f.master.as_fd(), f.pidfd.as_fd()],
+                Some(f) => f.fds(),
                 None => Vec::new(),
             };
         ch.send(&msg, &fds).map_err(|e| e.to_string())?;
@@ -1482,7 +1485,7 @@ pub(super) fn adopt_pane(
         Some(
             super::pane::adopt_pty(crabitty_pty::handover::PtyHandover {
                 master,
-                pidfd,
+                proc: crabitty_pty::handover::ProcRef::Pidfd(pidfd),
                 pid: p.pid,
             })
             .map_err(|e| format!("pane {}: {e}", p.pane))?,

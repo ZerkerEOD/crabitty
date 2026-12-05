@@ -54,3 +54,16 @@ mod wintree;
 
 #[cfg(windows)]
 pub(crate) mod winproc;
+
+// Windows: a pane kept by a pane host process, the host's named pipes and
+// the pausable (gated) reads and writes of a pane's pipes.
+#[cfg(windows)]
+pub(crate) mod hosted;
+#[cfg(windows)]
+pub(crate) mod wingate;
+#[cfg(windows)]
+pub(crate) mod winpipe;
+
+// Windows: the console this process runs in (the in-terminal client).
+#[cfg(windows)]
+pub(crate) mod console;

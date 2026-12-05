@@ -289,6 +289,35 @@ impl Tap {
         }
     }
 
+    /// Raw bytes of one chunk without the byte ranges `holes` (the
+    /// terminal's echo of typed keys, `crate::echo`): the kept bytes are
+    /// recorded, and the running offset counts kept bytes only. With no
+    /// holes this is [`Tap::record`]. `holes` are in order, do not
+    /// overlap and lie inside `bytes`; a range that does not is ignored.
+    #[allow(dead_code)] // r6: E3 calls this from the pane
+    pub(crate) fn record_parts(&self, bytes: &[u8], holes: &[std::ops::Range<usize>]) {
+        if holes.is_empty() {
+            self.record(bytes);
+            return;
+        }
+        if !self.record_on.load(Ordering::Acquire) {
+            return;
+        }
+        let mut kept = Vec::with_capacity(bytes.len());
+        let mut at = 0;
+        for h in holes {
+            if h.start < at || h.end < h.start || h.end > bytes.len() {
+                continue;
+            }
+            kept.extend_from_slice(&bytes[at..h.start]);
+            at = h.end;
+        }
+        kept.extend_from_slice(&bytes[at..]);
+        if !kept.is_empty() {
+            self.record(&kept);
+        }
+    }
+
     /// The lines this chunk completed, read under the terminal lock the
     /// caller holds, and the number of completed rows skipped unread (a
     /// burst over [`MAX_LINES_PER_CHUNK`], rows evicted from the

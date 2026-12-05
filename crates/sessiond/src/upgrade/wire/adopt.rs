@@ -6,7 +6,11 @@
 //! Framing, the descriptor rule and the wiping of buffers are the upgrade
 //! channel's ([`super`]): `len: u32` LE, one [`Msg`] in postcard with
 //! nothing after it; a `Pane` frame with a live program carries exactly two
-//! descriptors (the PTY master, then the pidfd), every other frame none.
+//! descriptors (the PTY master, then the pidfd), a `PaneAt` frame with a
+//! live program exactly one (the PTY master; the program is named by its
+//! start time in the frame), every other frame none (a `PaneHosted` frame
+//! carries a claim on the pane's host instead). New kinds are appended at
+//! the end of [`Msg`], so the earlier kinds keep their numbers.
 //!
 //! Order (anything else is answered `Failed` and the connection closed):
 //! ```text
@@ -29,7 +33,7 @@ use crabitty_session_proto::Limits;
 use crabitty_session_proto::layout::LayoutDoc;
 use serde::{Deserialize, Serialize};
 
-use super::{Frame, Hello, MAX_FRAME, MAX_SMALL_FRAME, PaneMsg, WireError, text_ok};
+use super::{Frame, Hello, HostClaim, MAX_FRAME, MAX_SMALL_FRAME, PaneMsg, WireError, text_ok};
 use crabitty_crypto::zeroize::Zeroizing;
 
 /// First bytes of a hello on this endpoint.
@@ -184,6 +188,13 @@ pub enum Msg {
         /// The ids held.
         reserved: Reserved,
     },
+    /// Window: one pane whose program is named by its start time in
+    /// microseconds (where there are no pidfds), with the master when its
+    /// program runs. Nothing sends it yet.
+    PaneAt(PaneMsg, u64),
+    /// Window: one pane kept by a pane host (Windows), with a claim on the
+    /// host instead of descriptors. Nothing sends it yet.
+    PaneHosted(PaneMsg, HostClaim),
 }
 
 impl Msg {
@@ -192,6 +203,7 @@ impl Msg {
     pub fn fds(&self) -> usize {
         match self {
             Self::Pane(p) if p.live => 2,
+            Self::PaneAt(p, _) if p.live => 1,
             _ => 0,
         }
     }
@@ -200,7 +212,7 @@ impl Msg {
     #[must_use]
     pub fn max_frame(&self) -> usize {
         match self {
-            Self::Pane(_) => MAX_FRAME,
+            Self::Pane(_) | Self::PaneAt(..) | Self::PaneHosted(..) => MAX_FRAME,
             Self::Session(_) => MAX_SESSION_FRAME,
             _ => MAX_SMALL_FRAME,
         }
@@ -315,6 +327,8 @@ fn validate(m: &Msg) -> Result<(), WireError> {
             }
         }
         Msg::Pane(p) => super::validate_pane(p)?,
+        Msg::PaneAt(p, started_us) => super::validate_pane_at(p, *started_us)?,
+        Msg::PaneHosted(p, claim) => super::validate_pane_hosted(p, claim)?,
         Msg::Bound { not_started, .. } => {
             if !ids_ok(not_started, MAX_WINDOW_PANES) {
                 return Err(bad("id count"));
@@ -510,6 +524,61 @@ mod tests {
             let f = encode(&m).unwrap();
             assert_eq!(decode(body(&f), m.fds()).unwrap(), m, "{m:?}");
         }
+    }
+
+    fn claim(child_pid: u32) -> HostClaim {
+        HostClaim {
+            host_pid: 77,
+            pipe: crabitty_pty::hostwire::control_pipe_name("d", "S-1-5-21-1-2-3-1001", "0a1b"),
+            token: crabitty_pty::hostwire::Token([5; crabitty_pty::hostwire::TOKEN_LEN]),
+            child_pid,
+        }
+    }
+
+    /// Broken, this shows a kind appended for macOS (a start time in the
+    /// frame) or Windows (a claim on the pane's host) that does not come
+    /// back as sent, that asks for the wrong number of descriptors, or
+    /// whose checks let a live program without a start time or a claim
+    /// for another program through.
+    #[test]
+    fn the_appended_pane_kinds_round_trip_and_are_checked() {
+        let kinds = [
+            (Msg::PaneAt(pane(true), 1_733_000_000_000_000), 1),
+            (Msg::PaneAt(pane(false), 0), 0),
+            (Msg::PaneHosted(pane(true), claim(4242)), 0),
+        ];
+        for (m, fds) in kinds {
+            assert_eq!(m.fds(), fds, "{m:?}");
+            let f = encode(&m).unwrap();
+            assert_eq!(decode(body(&f), fds).unwrap(), m);
+            for wrong in [0, 1, 2, 3].into_iter().filter(|&n| n != fds) {
+                assert!(decode(body(&f), wrong).is_err(), "{m:?} with {wrong}");
+            }
+        }
+        let f = encode(&Msg::PaneAt(pane(true), 0)).unwrap();
+        assert!(decode(body(&f), 1).is_err());
+        let f = encode(&Msg::PaneHosted(pane(true), claim(4243))).unwrap();
+        assert!(decode(body(&f), 0).is_err());
+    }
+
+    /// The body of a live `Pane` frame as this format wrote it before any
+    /// kind was appended (the committed seed `fuzz/seeds/adopt/06` without
+    /// its descriptor count): `pane(true)`.
+    const RECORDED_PANE: &[u8] = &[
+        0x06, 0x07, 0x09, 0x50, 0x18, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x02, 0x73, 0x68, 0x00,
+        0x92, 0x21, 0x01, 0x00, 0x05, 0x74, 0x79, 0x70, 0x65, 0x64, 0x03, 0x01, 0x02, 0x03,
+    ];
+
+    /// Broken, this shows a window's `Pane` frame of an earlier build no
+    /// longer read the same by the daemon (a kind inserted before it, or
+    /// its fields changed).
+    #[test]
+    fn a_recorded_pane_frame_still_decodes() {
+        assert_eq!(decode(RECORDED_PANE, 2).unwrap(), Msg::Pane(pane(true)));
+        assert_eq!(
+            body(&encode(&Msg::Pane(pane(true))).unwrap()),
+            RECORDED_PANE
+        );
     }
 
     #[test]

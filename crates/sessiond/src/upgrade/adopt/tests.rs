@@ -237,6 +237,9 @@ impl Daemon {
                     role_ceiling: Role::ReadWrite,
                     scope: crabitty_session_transport::Scope::All,
                     account: None,
+                    account_id: crate::hardening::current_euid()
+                        .map(crabitty_session_transport::AccountId::Uid),
+                    integrity: None,
                 },
                 exporter: None,
             },
@@ -555,7 +558,7 @@ impl WinPane {
         match &self.pty {
             Some(pty) => {
                 let h = pty.control.handover().expect("the pane's descriptors");
-                c.send_pane(&m, Some((h.master.as_fd(), h.pidfd.as_fd())))
+                c.send_pane(&m, Some((h.master.as_fd(), h.fds()[1])))
             }
             None => c.send_pane(&m, None),
         }
@@ -1130,14 +1133,14 @@ fn a_wrong_descriptor_count_fails_and_leaves_nothing() {
     let (p, r) = Peer::at_panes(&d, "fds", &[1], 0);
     p.send_wrong(
         &Msg::Pane(w.panes[0].msg(r.session, r.pane_ids[0])),
-        &[h.master.as_fd(), h.pidfd.as_fd(), null.as_fd()],
+        &[h.master.as_fd(), h.fds()[1], null.as_fd()],
     );
     after(&p);
     // An exited pane with descriptors.
     let (p, r) = Peer::at_panes(&d, "fds", &[1], 0);
     p.send_wrong(
         &gone(&d, r.session, r.pane_ids[0]),
-        &[h.master.as_fd(), h.pidfd.as_fd()],
+        &[h.master.as_fd(), h.fds()[1]],
     );
     after(&p);
     // Descriptors where none belong: the reservation, the layout, the end.
@@ -1152,7 +1155,7 @@ fn a_wrong_descriptor_count_fails_and_leaves_nothing() {
     after(&p);
     let (p, r) = Peer::at_panes(&d, "fds", &[1], 0);
     let pane = Msg::Pane(w.panes[0].msg(r.session, r.pane_ids[0]));
-    p.send_with(&pane, &[h.master.as_fd(), h.pidfd.as_fd()]);
+    p.send_with(&pane, &[h.master.as_fd(), h.fds()[1]]);
     p.send_wrong(&Msg::End, &[null.as_fd()]);
     after(&p);
 
@@ -1177,21 +1180,21 @@ fn descriptors_that_are_not_the_pane_fail_and_leave_nothing() {
     let (a, b) = (hand(0), hand(1));
     let cases: [(BorrowedFd<'_>, BorrowedFd<'_>, &str); 5] = [
         // The pidfd of another process than the frame's pid.
-        (a.master.as_fd(), b.pidfd.as_fd(), "names another process"),
+        (a.master.as_fd(), b.fds()[1], "names another process"),
         // A master that is no terminal.
-        (null.as_fd(), a.pidfd.as_fd(), "not a terminal"),
-        (sock.as_fd(), a.pidfd.as_fd(), "not a terminal"),
+        (null.as_fd(), a.fds()[1], "not a terminal"),
+        (sock.as_fd(), a.fds()[1], "not a terminal"),
         // A pidfd that is none.
         (a.master.as_fd(), null.as_fd(), "not a pidfd"),
         // The two the wrong way round.
-        (a.pidfd.as_fd(), a.master.as_fd(), "not a terminal"),
+        (a.fds()[1], a.master.as_fd(), "not a terminal"),
     ];
     for (master, pidfd, needle) in cases {
         let (p, r) = Peer::at_panes(&d, "odd", &[2], 0);
         // The second pane is fine and held when the first one is refused.
         p.send_with(
             &Msg::Pane(w.panes[1].msg(r.session, r.pane_ids[1])),
-            &[b.master.as_fd(), b.pidfd.as_fd()],
+            &[b.master.as_fd(), b.fds()[1]],
         );
         p.send_with(
             &Msg::Pane(w.panes[0].msg(r.session, r.pane_ids[0])),
@@ -1209,7 +1212,7 @@ fn descriptors_that_are_not_the_pane_fail_and_leave_nothing() {
     let (p, r) = Peer::at_panes(&d, "odd", &[2], 0);
     let mut m = w.panes[0].msg(r.session, r.pane_ids[0]);
     m.pid = w.panes[1].pid;
-    p.send_with(&Msg::Pane(m), &[a.master.as_fd(), a.pidfd.as_fd()]);
+    p.send_with(&Msg::Pane(m), &[a.master.as_fd(), a.fds()[1]]);
     let t = p.failed();
     assert!(t.contains("names another process"), "{t}");
     d.holds_nothing();
@@ -1219,7 +1222,7 @@ fn descriptors_that_are_not_the_pane_fail_and_leave_nothing() {
     let (p, r) = Peer::at_panes(&d, "odd", &[2], 0);
     let mut m = w.panes[0].msg(r.session, r.pane_ids[0]);
     m.snapshot = vec![1, 2, 3];
-    p.send_with(&Msg::Pane(m), &[a.master.as_fd(), a.pidfd.as_fd()]);
+    p.send_with(&Msg::Pane(m), &[a.master.as_fd(), a.fds()[1]]);
     let t = p.failed();
     assert!(t.starts_with(&format!("pane {}:", r.pane_ids[0])), "{t}");
     d.holds_nothing();

@@ -20,7 +20,7 @@ use std::os::unix::net::UnixStream;
 use std::time::{Duration, Instant};
 
 use common::{Collector, command, options, shell};
-use crabitty_pty::handover::{self, PtyHandover};
+use crabitty_pty::handover::{self, ProcRef, PtyHandover};
 
 const HELPER: &str = "PTY_HANDOVER_TEST_OLD_DAEMON";
 
@@ -36,7 +36,7 @@ fn old_daemon_helper() {
     let pty = crabitty_pty::spawn(&options(shell(&[]))).expect("spawn");
     let h = pty.control.handover().expect("handover");
     let pid = h.pid.to_le_bytes();
-    handover::send_fds(&chan, &pid, &[h.master.as_fd(), h.pidfd.as_fd()]).expect("send");
+    handover::send_fds(&chan, &pid, &h.fds()).expect("send");
     let mut ack = [0u8; 1];
     (&chan).read_exact(&mut ack).expect("ack");
     pty.control.release();
@@ -58,7 +58,7 @@ fn start_old_daemon() -> (UnixStream, std::process::Child) {
     .env(HELPER, "1")
     .stdin(std::process::Stdio::null());
     let theirs: std::os::fd::OwnedFd = theirs.into();
-    let child = handover::spawn_with_channel(&mut cmd, &theirs).unwrap();
+    let child = handover::spawn_with_channel(&mut cmd, &theirs, None).unwrap();
     (ours, child)
 }
 
@@ -76,7 +76,7 @@ fn receive(chan: &UnixStream) -> PtyHandover {
     let master = fds.pop().unwrap();
     PtyHandover {
         master,
-        pidfd,
+        proc: ProcRef::Pidfd(pidfd),
         pid: u32::from_le_bytes(buf),
     }
 }
@@ -240,14 +240,14 @@ fn adopt_refuses_a_pidfd_of_another_process() {
     let h = pty.control.handover().unwrap();
     let wrong = PtyHandover {
         master: h.master,
-        pidfd: h.pidfd,
+        proc: h.proc,
         pid: h.pid + 1,
     };
     assert!(handover::adopt(wrong).is_err());
     let h = pty.control.handover().unwrap();
     let not_tty = PtyHandover {
         master: std::fs::File::open("/dev/null").unwrap().into(),
-        pidfd: h.pidfd,
+        proc: h.proc,
         pid: h.pid,
     };
     assert!(handover::adopt(not_tty).is_err());

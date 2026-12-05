@@ -114,6 +114,20 @@ impl Writer {
     pub(crate) fn fd(&self) -> BorrowedFd<'_> {
         self.fd.as_fd()
     }
+
+    /// The terminal's echo flags and characters (`tcgetattr` on the master
+    /// reports the slave's). `None` for now.
+    pub(crate) fn echo_modes(&self) -> Option<crate::EchoModes> {
+        // r6: P-unix fills this
+        None
+    }
+
+    /// Output the program wrote that nobody read yet (`FIONREAD` on the
+    /// master). `None` for now.
+    pub(crate) fn unread_output(&self) -> Option<u32> {
+        // r6: P-unix fills this
+        None
+    }
 }
 
 /// The child's process id and whether it has been reaped. The flag is

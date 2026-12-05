@@ -57,6 +57,8 @@ pub mod capture;
 pub mod chrome;
 #[cfg(feature = "desktop")]
 pub mod devices_ui;
+// The terminal's echo of typed keys, kept out of what plugins record.
+pub mod echo;
 pub mod elevation;
 pub mod env;
 mod error;

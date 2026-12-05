@@ -338,6 +338,17 @@ impl Writer {
     pub(crate) fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
         self.file.write(buf)
     }
+
+    /// The console echoes typed keys only inside a line-mode read, so
+    /// nothing is marked here: always `None`.
+    pub(crate) fn echo_modes(&self) -> Option<crate::EchoModes> {
+        None
+    }
+
+    /// Always `None` (see [`Writer::echo_modes`]).
+    pub(crate) fn unread_output(&self) -> Option<u32> {
+        None
+    }
 }
 
 #[derive(Debug)]

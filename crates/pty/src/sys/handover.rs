@@ -243,6 +243,81 @@ pub(crate) fn hang_up_adopted(p: &Process, foreground: Option<Pid>) {
     }
 }
 
+// ------------------------------------------------- process watch and identity
+
+/// What names a handed-over program beside its process id, so that a
+/// reused id is never taken for it.
+#[derive(Debug)]
+pub enum ProcRef {
+    /// Linux: the program's pidfd (sent as a descriptor).
+    Pidfd(OwnedFd),
+    /// macOS: the program's start time in microseconds since the epoch, as
+    /// the system reports it for the process (sent in the frame).
+    Started(u64),
+}
+
+/// A descriptor that becomes readable when a process exits: a pidfd on
+/// Linux, a kqueue with one exit registration on macOS. It can be polled
+/// wherever a pidfd was polled before.
+#[derive(Debug)]
+pub struct ProcWatch {
+    fd: OwnedFd,
+}
+
+impl ProcWatch {
+    /// Whether the process has exited (the descriptor is readable now).
+    #[must_use]
+    pub fn exited(&self) -> bool {
+        pidfd_exited(&self.fd)
+    }
+}
+
+impl AsFd for ProcWatch {
+    fn as_fd(&self) -> BorrowedFd<'_> {
+        self.fd.as_fd()
+    }
+}
+
+/// A watch on process `pid`. On Linux a pidfd (`started_us` is not
+/// needed: the pidfd itself names the process). On macOS the watch is
+/// registered first and the start time compared after, so a reused id is
+/// refused.
+pub fn watch_process(pid: u32, started_us: Option<u64>) -> io::Result<ProcWatch> {
+    #[cfg(target_os = "linux")]
+    {
+        let _ = started_us;
+        let pid = i32::try_from(pid)
+            .ok()
+            .and_then(Pid::from_raw)
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "invalid process id"))?;
+        let fd = rustix::process::pidfd_open(pid, rustix::process::PidfdFlags::empty())?;
+        Ok(ProcWatch { fd })
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        // r6: P-unix fills this
+        let _ = (pid, started_us);
+        Err(io::Error::new(io::ErrorKind::Unsupported, "no pidfds"))
+    }
+}
+
+/// The executable this process runs, as the system names it: Linux
+/// `/proc/self/exe`; elsewhere unknown for now.
+#[must_use]
+pub fn own_executable() -> Option<std::path::PathBuf> {
+    #[cfg(target_os = "linux")]
+    {
+        std::fs::read_link("/proc/self/exe")
+            .ok()
+            .filter(|p| p.is_absolute())
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        // r6: P-unix fills this
+        None
+    }
+}
+
 // --------------------------------------------------------- hand-over of a PTY
 
 /// A running PTY's descriptors as one daemon hands them to the next
@@ -251,10 +326,32 @@ pub(crate) fn hang_up_adopted(p: &Process, foreground: Option<Pid>) {
 pub struct PtyHandover {
     /// A duplicate of the PTY master (the same open file description).
     pub master: OwnedFd,
-    /// The child's pidfd.
-    pub pidfd: OwnedFd,
+    /// What names the program beside its id.
+    pub proc: ProcRef,
     /// The child's process id.
     pub pid: u32,
+}
+
+impl PtyHandover {
+    /// The descriptors that travel with the pane: the master, then the
+    /// pidfd where [`ProcRef::Pidfd`] names the program.
+    #[must_use]
+    pub fn fds(&self) -> Vec<BorrowedFd<'_>> {
+        let mut v = vec![self.master.as_fd()];
+        if let ProcRef::Pidfd(fd) = &self.proc {
+            v.push(fd.as_fd());
+        }
+        v
+    }
+
+    /// The program's start time where [`ProcRef::Started`] names it.
+    #[must_use]
+    pub fn started_us(&self) -> Option<u64> {
+        match self.proc {
+            ProcRef::Started(t) => Some(t),
+            ProcRef::Pidfd(_) => None,
+        }
+    }
 }
 
 pub(crate) fn handover(c: &Control) -> Result<PtyHandover, PtyError> {
@@ -284,7 +381,7 @@ pub(crate) fn handover(c: &Control) -> Result<PtyHandover, PtyError> {
     }
     Ok(PtyHandover {
         master: m.try_clone().map_err(PtyError::Io)?,
-        pidfd,
+        proc: ProcRef::Pidfd(pidfd),
         pid: c.process.pid.as_raw_nonzero().get().unsigned_abs(),
     })
 }
@@ -305,13 +402,20 @@ pub(crate) fn adopt(h: PtyHandover) -> Result<crate::Pty, PtyError> {
     if !rustix::termios::isatty(&h.master) {
         return Err(bad("the handed master is not a terminal"));
     }
-    match pidfd_pid(h.pidfd.as_fd()) {
+    let pidfd = match h.proc {
+        ProcRef::Pidfd(fd) => fd,
+        // r6: P-unix fills this
+        ProcRef::Started(_) => {
+            return Err(PtyError::Unsupported("live upgrade is Linux only"));
+        }
+    };
+    match pidfd_pid(pidfd.as_fd()) {
         Some(p) if p == h.pid => {}
         Some(_) => return Err(bad("the pidfd names another process")),
         None => return Err(bad("the handed process has exited or is not a pidfd")),
     }
     let uid = rustix::process::getuid().as_raw();
-    match pidfd_info(h.pidfd.as_fd()) {
+    match pidfd_info(pidfd.as_fd()) {
         Ok(i) if i.pid != h.pid || i.ruid != uid => {
             return Err(bad("the handed process is not ours"));
         }
@@ -341,7 +445,7 @@ pub(crate) fn adopt(h: PtyHandover) -> Result<crate::Pty, PtyError> {
     let process = Arc::new(Process {
         pid,
         reaped: Mutex::new(false),
-        pidfd: Some(h.pidfd),
+        pidfd: Some(pidfd),
         parent: false,
         released: AtomicBool::new(false),
     });
@@ -745,16 +849,36 @@ pub use super::peer::{PeerCred, peer_cred};
 /// The descriptor number the hand-over channel has in the new daemon.
 pub const CHANNEL_FD: RawFd = 3;
 
-/// Starts `cmd` with `channel` as its descriptor [`CHANNEL_FD`] (the only
-/// descriptor above 2 it inherits; everything else is close-on-exec), an
-/// empty signal mask and default signal dispositions. Returns the child.
+/// The descriptor number the old daemon's endpoint lock has in the new
+/// daemon when it is passed as a proof that the parent holds the endpoint
+/// ([`spawn_with_channel`] with a lock, [`claim_lock_proof`]).
+pub const LOCK_FD: RawFd = 4;
+
+/// Starts `cmd` with `channel` as its descriptor [`CHANNEL_FD`] and, when
+/// given, `lock` as its descriptor [`LOCK_FD`] (the only descriptors above
+/// 2 it inherits; everything else is close-on-exec), an empty signal mask
+/// and default signal dispositions. Returns the child.
 pub fn spawn_with_channel(
     cmd: &mut std::process::Command,
     channel: &OwnedFd,
+    lock: Option<&OwnedFd>,
 ) -> io::Result<std::process::Child> {
     use std::os::unix::process::CommandExt;
     let raw = channel.as_raw_fd();
+    let lock_raw = lock.map(AsRawFd::as_raw_fd);
     let child_setup = move || -> io::Result<()> {
+        // The lock first goes above both targets, so that placing the
+        // channel on 3 cannot overwrite it.
+        let lock_high = match lock_raw {
+            // SAFETY: `l` is open in the child (the parent holds `lock`
+            // for the whole `spawn` call, and `fork` copies the table);
+            // `BorrowedFd` only names it for the next call.
+            Some(l) => Some(rustix::io::fcntl_dupfd_cloexec(
+                unsafe { BorrowedFd::borrow_raw(l) },
+                LOCK_FD + 1,
+            )?),
+            None => None,
+        };
         // SAFETY: `raw` is open in the child (the parent holds `channel`
         // for the whole `spawn` call, and `fork` copies the table);
         // `BorrowedFd` only names it for the next calls.
@@ -773,18 +897,87 @@ pub fn spawn_with_channel(
             std::mem::forget(target);
             r?;
         }
+        let keep_from = if let Some(high) = lock_high {
+            // SAFETY: as for descriptor 3: descriptor 4 in the child is
+            // unused or a close-on-exec descriptor nothing here uses (the
+            // channel is on 3 already and the lock's copy is above 4).
+            let mut target = unsafe { OwnedFd::from_raw_fd(LOCK_FD) };
+            let r = rustix::io::dup2(&high, &mut target);
+            std::mem::forget(target);
+            r?;
+            // Closing the copy is async-signal-safe.
+            drop(high);
+            LOCK_FD + 1
+        } else {
+            LOCK_FD
+        };
         super::reset_signals()?;
-        super::cloexec_from(4)?;
+        super::cloexec_from(keep_from.unsigned_abs())?;
         Ok(())
     };
     // SAFETY: `pre_exec` requires async-signal-safe work only: `child_setup`
-    // makes raw system calls (`fcntl`, `dup2`, `sigprocmask`, `sigaction`,
-    // `close_range`), does not allocate (errors are `Os` variants) and
-    // takes no lock; it captures one integer.
+    // makes raw system calls (`fcntl`, `dup2`, `close`, `sigprocmask`,
+    // `sigaction`, `close_range`), does not allocate (errors are `Os`
+    // variants) and takes no lock; it captures two integers.
     unsafe {
         cmd.pre_exec(child_setup);
     }
     cmd.spawn()
+}
+
+/// Takes descriptor [`LOCK_FD`] as the old daemon's endpoint lock, passed
+/// as a proof that the parent holds the endpoint: `None` when descriptor 4
+/// is not open, else the file, made close-on-exec at once. Call before
+/// anything else opens a file (right after [`claim_channel`]).
+pub fn claim_lock_proof() -> io::Result<Option<std::fs::File>> {
+    // SAFETY: descriptor 4 is only named here; nothing is done with it
+    // until `fstat` says it is open and a regular file.
+    let fd = unsafe { BorrowedFd::borrow_raw(LOCK_FD) };
+    let Ok(st) = rustix::fs::fstat(fd) else {
+        return Ok(None);
+    };
+    if rustix::fs::FileType::from_raw_mode(st.st_mode) != rustix::fs::FileType::RegularFile {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "fd 4 is not a regular file",
+        ));
+    }
+    rustix::io::fcntl_setfd(fd, rustix::io::FdFlags::CLOEXEC)?;
+    // SAFETY: descriptor 4 is open (fstat succeeded), was inherited at
+    // exec and is owned by nothing else in this process (called first,
+    // before anything opens a file); from here the `File` owns it.
+    Ok(Some(unsafe { std::fs::File::from_raw_fd(LOCK_FD) }))
+}
+
+/// Checks that `fd` is the open file description that holds the
+/// exclusive `flock` of `lock_path`: the same file (device and inode), a
+/// fresh open of the path cannot take the lock (somebody holds it), and
+/// then a lock on `fd` itself succeeds (so the holder is `fd`: a lock
+/// belongs to one open file description, and another one's request is
+/// refused). The lock is never released here: the caller closes `fd`
+/// once the check passed.
+pub fn lock_proof(fd: &std::fs::File, lock_path: &std::path::Path) -> Result<(), String> {
+    use rustix::fs::FlockOperation;
+    let shown = lock_path.display();
+    let held = rustix::fs::fstat(fd).map_err(|e| format!("the passed lock: {e}"))?;
+    let fresh = rustix::fs::open(
+        lock_path,
+        rustix::fs::OFlags::RDONLY | rustix::fs::OFlags::NOFOLLOW | rustix::fs::OFlags::CLOEXEC,
+        rustix::fs::Mode::empty(),
+    )
+    .map_err(|e| format!("{shown}: {e}"))?;
+    let named = rustix::fs::fstat(&fresh).map_err(|e| format!("{shown}: {e}"))?;
+    if (held.st_dev, held.st_ino) != (named.st_dev, named.st_ino) {
+        return Err(format!("the passed lock is not {shown}"));
+    }
+    match rustix::fs::flock(&fresh, FlockOperation::NonBlockingLockExclusive) {
+        Err(Errno::WOULDBLOCK) => {}
+        Err(e) => return Err(format!("{shown}: {e}")),
+        // Nobody held it: closing `fresh` (dropped here) lets it go again.
+        Ok(()) => return Err(format!("nobody holds {shown}")),
+    }
+    rustix::fs::flock(fd, FlockOperation::NonBlockingLockExclusive)
+        .map_err(|e| format!("the passed lock is not the one that holds {shown}: {e}"))
 }
 
 /// Takes descriptor [`CHANNEL_FD`] as the hand-over channel of a daemon

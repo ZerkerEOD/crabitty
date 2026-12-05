@@ -27,6 +27,14 @@ impl Writer {
     pub(crate) fn write(&mut self, _buf: &[u8]) -> io::Result<usize> {
         match self.0 {}
     }
+
+    pub(crate) fn echo_modes(&self) -> Option<crate::EchoModes> {
+        match self.0 {}
+    }
+
+    pub(crate) fn unread_output(&self) -> Option<u32> {
+        match self.0 {}
+    }
 }
 
 #[derive(Debug)]

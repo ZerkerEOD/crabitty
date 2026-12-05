@@ -579,6 +579,21 @@ pub(crate) fn register(pid: u32, process: &OwnedHandle) {
     });
 }
 
+/// Remembers a pane whose program a pane host started (or that was
+/// claimed from its host): `process` and `job` are handles the host
+/// duplicated into this process, so a close with a grace and the process
+/// facts work as for a program started here.
+#[allow(dead_code)] // r6: P-win calls this from the hosted pane
+pub(crate) fn register_hosted(pid: u32, process: OwnedHandle, job: OwnedHandle) {
+    let mut jobs = lock(&JOBS);
+    jobs.retain(|e| e.pid != pid);
+    jobs.push(Entry {
+        pid,
+        process,
+        job: Some(job),
+    });
+}
+
 fn unsupported() -> io::Error {
     io::Error::new(io::ErrorKind::Unsupported, crate::groups::NOT_AVAILABLE)
 }
