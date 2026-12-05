@@ -3,8 +3,8 @@
 //!
 //! - `--name`: the product's name (the bundle is `<name>.app`);
 //! - `--app-id`: the bundle identifier (the icon files are named by it);
-//! - `--binaries`: the launcher, the window app, the session service and
-//!   the plugin tool, one per line, the launcher first;
+//! - `--binaries`: the launcher, the window app, the session service, the
+//!   plugin tool and the helper program, one per line, the launcher first;
 //! - `--plist [icon]`: the bundle's `Info.plist`, with an icon entry when
 //!   the word `icon` follows.
 
@@ -19,6 +19,7 @@ fn main() -> std::process::ExitCode {
                 crabitty_brand::GUI_BINARY_NAME,
                 crabitty_brand::SESSION_BINARY_NAME,
                 crabitty_brand::PLUGIN_TOOL_BINARY_NAME,
+                crabitty_brand::HELPER_BINARY_NAME,
             ] {
                 println!("{b}");
             }
