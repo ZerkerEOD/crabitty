@@ -65,6 +65,14 @@ crabitty-session-client = { version = "0.0.0", path = "../../crates/session-clie
 crabitty-session-proto = { version = "0.0.0", path = "../../crates/session-proto" }
 crabitty-session-transport = { version = "0.0.0", path = "../../crates/session-transport" }
 crabitty-vt-core = { version = "0.0.0", path = "../../crates/vt-core" }
+# Turning a window into a session (`crates/gui/src/handover.rs`, compiled
+# here like the connector): a pane travels as a claim on its pane host
+# (the pty crate), the frames in postcard, and buffers that held a claim
+# are wiped. No TLS or cryptography (`just session-guards`).
+crabitty-pty = { version = "0.0.0", path = "../../crates/pty" }
+postcard.workspace = true
+serde.workspace = true
+zeroize = "1.9.1"
 # The local event bus (remote-sessions spec 12.3; `crates/gui/src/events`,
 # compiled here like the connector): rules, outbox and channels for local
 # panes; channel secrets from the platform keychain (Credential Manager,

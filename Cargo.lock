@@ -1382,9 +1382,12 @@ dependencies = [
  "crabitty-text",
  "crabitty-vt-core",
  "getrandom 0.2.17",
+ "postcard",
+ "serde",
  "serde_json",
  "toml",
  "windows",
+ "zeroize",
 ]
 
 [[package]]

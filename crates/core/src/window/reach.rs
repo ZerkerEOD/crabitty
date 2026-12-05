@@ -186,11 +186,6 @@ fn window_by_job(windows: &[WindowFacts], pid: u32) -> Option<WindowId> {
 /// window over.
 pub const NOT_ON_THIS_SYSTEM: &str = "a window cannot be turned into a session on this system";
 
-/// The earlier name of [`NOT_ON_THIS_SYSTEM`], kept until no shell uses
-/// it.
-#[doc(hidden)]
-pub const ONLY_ON_LINUX: &str = NOT_ON_THIS_SYSTEM;
-
 /// The answer to a request for the plain windows: session windows are
 /// left out.
 #[must_use]

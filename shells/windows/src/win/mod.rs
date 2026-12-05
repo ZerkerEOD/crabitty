@@ -40,6 +40,12 @@ pub(crate) mod app;
 #[allow(dead_code)]
 #[path = "../../../../crates/gui/src/connector.rs"]
 mod connector;
+/// The window's side of turning a window into a session, the same source
+/// as `crates/gui`'s (see `connector`): on Windows a pane travels as a
+/// claim on the pane host that keeps it. Its test helpers go unused here.
+#[allow(dead_code)]
+#[path = "../../../../crates/gui/src/handover.rs"]
+mod handover;
 /// The GUI's local event bus (remote-sessions spec 12.3), the same source
 /// as `crates/gui`'s (see `connector`). Some of its public items are used
 /// only by the GUI crate's tests.
@@ -177,6 +183,9 @@ pub(crate) fn run_with_instance(
     // Session windows (remote-sessions spec 3.1, 10): the connector over
     // `session-client`; it connects to nothing until a window asks.
     connector::install(&options);
+    // Turning a window into a session: like the connector, this connects
+    // to nothing until a window asks.
+    handover::install(&options);
     // The Phase 6 pages (supporter-services spec 15): installing the
     // opener connects to nothing; a page connects when it opens.
     pages::install(&options);
