@@ -198,6 +198,7 @@ pub(crate) fn ls_users(
             user: crabitty_session_transport::ROOT_ACCOUNT.to_owned(),
             uid: 0,
             sid: None,
+            elevated: false,
             state: ls::UserState::Answered(list),
         });
     }
@@ -216,6 +217,7 @@ pub(crate) fn ls_users(
             user,
             uid,
             sid: None,
+            elevated: false,
             state,
         });
     }
@@ -262,10 +264,11 @@ fn other_accounts() -> Vec<(u32, ls::UserState)> {
 
 /// `ls --users` on Windows, for an elevated administrator or SYSTEM: the
 /// sessions of its own daemon (the elevated window's, named
-/// `name (administrator)`; SYSTEM runs none), then every account whose
-/// daemon's pipe passed the checks of `crabitty_session_client::root_windows`
-/// (the pipe's owner is the SID in its name), named from that SID alone,
-/// else by the SID.
+/// `name (administrator)`; SYSTEM runs none), then every daemon whose pipe
+/// passed the checks of `crabitty_session_client::root_windows` (the
+/// pipe's owner is the SID in its name): an account's ordinary daemon named
+/// from that SID alone, else by the SID, and another administrator's
+/// elevated daemon named the same with ` (administrator)` after it.
 #[cfg(windows)]
 fn users_windows(c: &dyn Connector, json: bool, now_ms: u64) -> Result<String, String> {
     use crabitty_config::sharing::{AccountId, AccountIds as _, SYSTEM_SID};
@@ -281,28 +284,42 @@ fn users_windows(c: &dyn Connector, json: bool, now_ms: u64) -> Result<String, S
             .unwrap_or_else(|| sid.to_owned())
     };
     let mut users = Vec::new();
+    let mut own: Option<String> = None;
     if let Ok(me) = crabitty_session_transport::share::own_token()
         && let Ok(mut list) = c.connect(None, None, false).and_then(|mut p| p.list(false))
     {
         list.sort_by(|a, b| a.name.cmp(&b.name));
-        let user = if me.sid == SYSTEM_SID {
+        let is_system = me.sid == SYSTEM_SID;
+        let user = if is_system {
             "SYSTEM".to_owned()
         } else {
             format!("{} (administrator)", name_of(&me.sid))
         };
+        own = Some(me.sid.clone());
         users.push(ls::UserSessions {
             user,
             uid: 0,
             sid: Some(me.sid),
+            elevated: !is_system,
             state: ls::UserState::Answered(list),
         });
     }
-    for sid in root_windows::survey() {
+    for daemon in root_windows::survey() {
+        // This window's own elevated daemon is listed above.
+        if daemon.elevated && own.as_deref() == Some(daemon.sid.as_str()) {
+            continue;
+        }
         let hello = crabitty_session_client::HelloOptions::new(
             crabitty_session_proto::msg::ClientKind::Ctl,
             env!("CARGO_PKG_VERSION"),
         );
-        let mut state = match root_windows::list_with(&sid, &root_windows::reach, hello) {
+        let reach: &root_windows::ReachSid<'_> = if daemon.elevated {
+            &root_windows::reach_elevated
+        } else {
+            &root_windows::reach
+        };
+        let sid = daemon.sid;
+        let mut state = match root_windows::list_with(&sid, reach, hello) {
             Listed::Sessions(l) => ls::UserState::Answered(l),
             Listed::Older => ls::UserState::Older,
             Listed::Failed => ls::UserState::Failed,
@@ -311,10 +328,16 @@ fn users_windows(c: &dyn Connector, json: bool, now_ms: u64) -> Result<String, S
         if let ls::UserState::Answered(list) = &mut state {
             list.sort_by(|a, b| a.name.cmp(&b.name));
         }
+        let user = if daemon.elevated {
+            format!("{} (administrator)", name_of(&sid))
+        } else {
+            name_of(&sid)
+        };
         users.push(ls::UserSessions {
-            user: name_of(&sid),
+            user,
             uid: 0,
             sid: Some(sid),
+            elevated: daemon.elevated,
             state,
         });
     }
