@@ -18,8 +18,9 @@
 //! Logic that does not need Windows (scan-code and virtual-key tables,
 //! message parameter decoding, AltGr detection, dead keys, surrogate
 //! assembly, wheel accumulation, click counting, DPI maths, IME strings,
-//! clipboard text, wake coalescing) is in the modules below and unit-tested
-//! on every platform; `win` holds the thin Win32 layer.
+//! clipboard text, wake coalescing, what plugins' window calls can get)
+//! is in the modules below and unit-tested on every platform; `win` holds
+//! the thin Win32 layer.
 //!
 //! On other platforms [`run`] reports that this shell is Windows-only.
 
@@ -55,6 +56,8 @@ mod models {
 mod mouse;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod page_layout;
+#[cfg_attr(not(windows), allow(dead_code))]
+mod plugin_place;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod plugin_view;
 #[cfg_attr(not(windows), allow(dead_code))]

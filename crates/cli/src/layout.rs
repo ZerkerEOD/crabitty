@@ -108,23 +108,53 @@ fn start_instance(args: &[OsString]) -> u8 {
     exit_code::FAILURE
 }
 
-/// Here an instance cannot open a layout file yet.
-#[cfg(not(unix))]
+/// Windows: this executable is the window app, so it becomes the instance
+/// that opens the layout file in this process, as the Unix launcher
+/// becomes the window app by `exec`: the options are parsed as a start's,
+/// the single-instance pipe is bound (an instance that started meanwhile
+/// gets the file instead, and its answer is printed), and the shell runs
+/// until its last window closes. The answer of the apply is printed by
+/// the shell once the windows are open. Comes back when the app ends, with
+/// its exit status.
+#[cfg(windows)]
+fn start_instance(args: &[OsString]) -> u8 {
+    let options = match launch::parse_args(args.iter().cloned()) {
+        Ok(crabitty_core::Invocation::Run(options)) => options,
+        Ok(_) | Err(_) => {
+            eprintln!(
+                "{}: the window app could not be started with the layout file.",
+                crabitty_brand::BINARY_NAME
+            );
+            return exit_code::FAILURE;
+        }
+    };
+    let Some(start) = options.layout.as_deref() else {
+        return exit_code::FAILURE;
+    };
+    let listener = match crabitty_ipc::endpoint() {
+        Ok(endpoint) => match crabitty_ipc::Listener::bind_at(&endpoint) {
+            Ok(l) => Some(l),
+            Err(IpcError::InstanceRunning) => return join_code(&endpoint, start),
+            Err(_) => None,
+        },
+        Err(_) => None,
+    };
+    let code = crabitty_shell_windows::run_with_instance(options, listener);
+    if code == ExitCode::SUCCESS {
+        exit_code::SUCCESS
+    } else {
+        exit_code::FAILURE
+    }
+}
+
+/// Here no instance opens a layout file.
+#[cfg(not(any(unix, windows)))]
 fn start_instance(_args: &[OsString]) -> u8 {
     eprintln!(
-        "{}: a layout cannot be applied on this system yet.",
+        "{}: a layout cannot be applied on this system.",
         crabitty_brand::BINARY_NAME
     );
     exit_code::FAILURE
-}
-
-/// A start that was given a layout file to open, on a system where no
-/// instance opens one yet: says so and opens no window. The exit status
-/// of that.
-#[cfg(not(unix))]
-#[must_use]
-pub fn layout_start_refused() -> ExitCode {
-    ExitCode::from(start_instance(&[]))
 }
 
 /// A start that opens a layout file found an instance running after all
@@ -132,6 +162,11 @@ pub fn layout_start_refused() -> ExitCode {
 /// file is handed to it, its answer is printed, and this is the exit
 /// status.
 pub(crate) fn join_with_layout(endpoint: &Path, start: &LayoutStart) -> ExitCode {
+    ExitCode::from(join_code(endpoint, start))
+}
+
+/// [`join_with_layout`]'s exit status as a number.
+fn join_code(endpoint: &Path, start: &LayoutStart) -> u8 {
     let request = apply_request(&start.path, start.file_hash, start.user);
     let began = std::time::Instant::now();
     let answer = loop {
@@ -146,7 +181,7 @@ pub(crate) fn join_with_layout(endpoint: &Path, start: &LayoutStart) -> ExitCode
         break answer;
     };
     let (mut out, mut err) = (std::io::stdout().lock(), std::io::stderr().lock());
-    let code = match answer {
+    match answer {
         Ok(Response::LayoutApplied(report)) if report.fits() => {
             say(&mut out, &mut err, &report, start.json)
         }
@@ -162,8 +197,7 @@ pub(crate) fn join_with_layout(endpoint: &Path, start: &LayoutStart) -> ExitCode
             }
             failure.code
         }
-    };
-    ExitCode::from(code)
+    }
 }
 
 /// What a layout command takes from the world around it: the folders, the
