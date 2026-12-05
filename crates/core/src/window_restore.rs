@@ -1162,10 +1162,10 @@ impl Run {
 
 // -------------------------------------------------------------- the files
 
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 pub use files::{Found, discard, finish, forget, look};
 
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 mod files {
     use std::io;
     use std::path::Path;

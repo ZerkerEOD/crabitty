@@ -477,16 +477,16 @@ fn encode_fitting(doc: &mut Document) -> Result<Vec<u8>, Refusal> {
 
 // ------------------------------------------------------------------- files
 
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 type Files = super::store::Claim;
 
-/// The record's files exist on Linux and macOS only; elsewhere there are
-/// never any.
-#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+/// The record's files exist on Linux, macOS and Windows only; elsewhere
+/// there are never any.
+#[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
 #[derive(Debug)]
 enum Files {}
 
-#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+#[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
 impl Files {
     fn write(&self, _bytes: &[u8]) -> io::Result<()> {
         match *self {}
@@ -757,7 +757,7 @@ impl Recorder {
     /// if needed, picks this process's id and takes its lock. Nothing is
     /// written until a window reports. The windows that are already open
     /// must each report once afterwards.
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
     pub fn enable(&self, state_dir: &Path) -> io::Result<()> {
         {
             let mut w = lock(&self.inner.writer);
@@ -779,7 +779,7 @@ impl Recorder {
     }
 
     /// Turns recording on. This platform keeps no record: always fails.
-    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
     pub fn enable(&self, _state_dir: &Path) -> io::Result<()> {
         Err(io::ErrorKind::Unsupported.into())
     }

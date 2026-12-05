@@ -9,10 +9,10 @@
 //! both before a write and after a read.
 //!
 //! This file holds the document, its encoding and its checks, which are
-//! the same on every platform. [`store`] holds the files (Linux only):
-//! the private folder, the lock of a running process, the atomic write and
-//! the scan for records whose process is gone. [`recorder`] is what the
-//! windows feed.
+//! the same on every platform. [`store`] holds the files (Linux, macOS and
+//! Windows): the private folder, the lock of a running process, the atomic
+//! write and the scan for records whose process is gone. [`recorder`] is
+//! what the windows feed.
 //!
 //! A file that fails a check is refused and deleted, never repaired: it
 //! holds folder paths. Opening windows from a record is not done here.
@@ -30,7 +30,7 @@ use sha2::{Digest, Sha256};
 
 pub mod fuzz;
 pub mod recorder;
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 pub mod store;
 
 pub use recorder::{
