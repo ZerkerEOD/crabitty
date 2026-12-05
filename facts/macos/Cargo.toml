@@ -1,0 +1,41 @@
+# Probes of how macOS behaves where its documentation leaves a question open
+# (the terminal probe runs on Linux too). Each probe prints `FACT <name>:
+# <answer>` lines and never fails for a "no". A project of its own, outside
+# the workspace; `.github/workflows/facts-macos.yml` builds and runs it.
+#
+# The lock file is the workspace's, copied in before a build, so these
+# probes use the same versions as the product.
+[package]
+name = "facts-macos"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+# Not a member of the repository's workspace.
+[workspace]
+
+[features]
+# The plugin runtime as the product links it: no compiler.
+load = ["dep:wasmtime"]
+# The compiler as the plugin tool links it, plus the text format for the
+# probe's own small component.
+compile = ["load", "wasmtime/cranelift", "wasmtime/wat"]
+
+[dependencies]
+libc = "0.2.191"
+# Same version and features as crates/plugin-host.
+wasmtime = { version = "=48.0.10", default-features = false, features = ["runtime", "component-model", "std"], optional = true }
+
+[[bin]]
+name = "facts-macos"
+path = "src/main.rs"
+
+[[bin]]
+name = "wasm-compile"
+path = "src/wasm_compile.rs"
+required-features = ["compile"]
+
+[[bin]]
+name = "wasm-load"
+path = "src/wasm_load.rs"
+required-features = ["load"]
