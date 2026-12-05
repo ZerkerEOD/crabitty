@@ -37,7 +37,11 @@ use support::samples;
 /// may offer. `PROMOTE`, `SHARING` and `ROSTER` are named because
 /// `OFFERED` holds them on Linux only, and their kinds are tested on every
 /// platform.
-const EVERY_BIT: u64 = features::OFFERED | features::PROMOTE | features::SHARING | features::ROSTER;
+const EVERY_BIT: u64 = features::OFFERED
+    | features::PROMOTE
+    | features::SHARING
+    | features::ROSTER
+    | features::ACCOUNT_IDS;
 
 /// The Phase 6 samples of the golden fixtures (control kinds from 0x70).
 fn phase6_samples() -> Vec<ControlMsg> {
@@ -957,9 +961,10 @@ fn the_cap_table_covers_every_phase6_kind_with_a_variable_field() {
         "WhereAmI",
         "Here",
         "Nowhere",
-        // Sharing: no field, and two whose caps `tests/sharing.rs` checks.
+        // Sharing: no field, and three whose caps `tests/sharing.rs` checks.
         "SharingStatusRequest",
         "SharingStatus",
+        "SharingStatus2",
         "Roster",
         "CommandsRequest",
         "CallCancel",
@@ -1191,7 +1196,7 @@ fn every_unassigned_kind_on_every_lane_closes() {
     // paste, 0xB9 to a restored window's first lines).
     for k in (0xBA..=0xBF)
         .chain(0xC2..=0xCF)
-        .chain(0xD6..=0xDF)
+        .chain(0xD7..=0xDF)
         .chain(0xFA..=0xFF)
     {
         assert!(free_control.contains(&k), "0x{k:02X}");
@@ -1251,6 +1256,10 @@ fn feature_of(name: &str) -> u64 {
     ];
     const PROMOTE: &[&str] = &["WhereAmI", "Here", "Nowhere"];
     const SHARING: &[&str] = &["SharingStatusRequest", "SharingStatus"];
+    // The status by account identifier needs both bits.
+    if name == "SharingStatus2" {
+        return features::SHARING | features::ACCOUNT_IDS;
+    }
     const ROSTER: &[&str] = &["Roster"];
     const AUTOMATION: &[&str] = &[
         "ScreenWatch",
@@ -1356,13 +1365,27 @@ fn the_phase6_bits_extend_version_1_without_changing_it() {
             | features::SHARE
             | features::ROSTER_OFFERED
             | features::WHERE_AM_I_OFFERED
+            | features::ACCOUNT_IDS
     );
     let unix = cfg!(any(target_os = "linux", target_os = "macos"));
     // Sharing: bit 24, with `SharingStatusRequest` and its answer; offered
-    // where the build has the shared socket (Linux and macOS), nowhere
-    // else.
+    // where the build has the shared socket (Linux and macOS) or the
+    // shared pipe (Windows), nowhere else.
     assert_eq!(features::SHARING, 1 << 24);
-    assert_eq!(features::SHARE, if unix { features::SHARING } else { 0 });
+    assert_eq!(
+        features::SHARE,
+        if unix || cfg!(windows) {
+            features::SHARING
+        } else {
+            0
+        }
+    );
+    // Accounts by the system's own identifier: bit 27, offered everywhere.
+    assert_eq!(features::ACCOUNT_IDS, 1 << 27);
+    assert_eq!(
+        crabitty_session_proto::sharing::ACCOUNT_IDS_OFFERED,
+        features::ACCOUNT_IDS
+    );
     // The roster: bit 25, with `Roster`; offered where sharing is.
     assert_eq!(features::ROSTER, 1 << 25);
     assert_eq!(
@@ -1399,8 +1422,9 @@ fn each_phase6_kind_needs_its_feature_bit_in_the_decoder() {
     let samples = phase6_samples();
     // 95, the five kinds of the screen stream (0x99 to 0x9D), the three of
     // a window as a session at 0x9E, 0x9F and 0xB7, one large paste at
-    // 0xB8, and a restored window's first lines at 0xB9.
-    assert_eq!(samples.len(), 105);
+    // 0xB8, a restored window's first lines at 0xB9, and the sharing
+    // status by account identifier at 0xD6.
+    assert_eq!(samples.len(), 106);
     for c in samples {
         let m = Message::Control(c.clone());
         let (_, k, name) = kind_of(&m);

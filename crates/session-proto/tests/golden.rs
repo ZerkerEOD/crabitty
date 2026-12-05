@@ -46,9 +46,16 @@ fn frame(m: &Message) -> Vec<u8> {
 
 fn decoder() -> Decoder {
     let mut d = Decoder::new(Limits::default());
-    // `PROMOTE`, `SHARING` and `ROSTER` by name: `OFFERED` holds them on
-    // Linux only, and their kinds have fixtures on every platform.
-    d.set_features(features::OFFERED | features::PROMOTE | features::SHARING | features::ROSTER);
+    // `PROMOTE`, `SHARING`, `ROSTER` and `ACCOUNT_IDS` by name: `OFFERED`
+    // does not hold each of them on every platform, and their kinds have
+    // fixtures on every platform.
+    d.set_features(
+        features::OFFERED
+            | features::PROMOTE
+            | features::SHARING
+            | features::ROSTER
+            | features::ACCOUNT_IDS,
+    );
     d
 }
 

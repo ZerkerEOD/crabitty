@@ -620,6 +620,7 @@ pub fn client_may_send(m: &Message) -> bool {
             | ControlMsg::TokenListed { .. }
             | ControlMsg::ControlNotice { .. }
             | ControlMsg::SharingStatus { .. }
+            | ControlMsg::SharingStatus2 { .. }
             | ControlMsg::Roster { .. }
             | ControlMsg::SessionTree { .. }
             | ControlMsg::PanePeeked { .. }
@@ -906,6 +907,7 @@ pub fn guest_may_send_control(c: &ControlMsg) -> bool {
         | ControlMsg::TokenListed { .. }
         | ControlMsg::ControlNotice { .. }
         | ControlMsg::SharingStatus { .. }
+        | ControlMsg::SharingStatus2 { .. }
         | ControlMsg::Roster { .. }
         | ControlMsg::SessionTree { .. }
         | ControlMsg::PanePeeked { .. }
@@ -1125,6 +1127,7 @@ pub fn control_may_send_control(c: &ControlMsg) -> bool {
         | ControlMsg::TokenListed { .. }
         | ControlMsg::ControlNotice { .. }
         | ControlMsg::SharingStatus { .. }
+        | ControlMsg::SharingStatus2 { .. }
         | ControlMsg::Roster { .. }
         | ControlMsg::SessionTree { .. }
         | ControlMsg::PanePeeked { .. }
@@ -1289,6 +1292,7 @@ pub fn guest_may_receive(m: &Message) -> bool {
             | ControlMsg::TokenListed { .. }
             // Who else the owner shares with.
             | ControlMsg::SharingStatus { .. }
+            | ControlMsg::SharingStatus2 { .. }
             // Answers to the managing requests of programs that drive
             // sessions, which a guest may not make.
             | ControlMsg::ManageDone { .. }

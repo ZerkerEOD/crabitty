@@ -4,9 +4,11 @@
 //! session, which the daemon tells every client of it (feature `ROSTER`).
 //!
 //! The owner asks with `SharingStatusRequest` over the private socket; the
-//! answer is `SharingStatus`. Only an admin peer may ask, and a peer from
-//! another account is never offered the bit, so neither kind can pass on
-//! such a connection.
+//! answer is `SharingStatus`, or `SharingStatus2` to a client that also
+//! negotiated `ACCOUNT_IDS` (the accounts by the system's own identifier,
+//! a uid or a Windows security identifier). Only an admin peer may ask,
+//! and a peer from another account is never offered either bit, so none
+//! of these kinds can pass on such a connection.
 //!
 //! Bodies are postcard with frozen structs, as in [`crate::msg`]: the order
 //! of the fields and of the variants here is the wire order.
@@ -17,8 +19,8 @@ use crate::ids::{ClientId, PaneId};
 use crate::msg::{ClientKind, Role};
 
 /// The bit [`crate::features::ACCOUNT_IDS`] where this build offers it:
-/// nowhere yet.
-pub const ACCOUNT_IDS_OFFERED: u64 = 0;
+/// everywhere (it changes only how the sharing status names accounts).
+pub const ACCOUNT_IDS_OFFERED: u64 = crate::features::ACCOUNT_IDS;
 
 /// Most entries of `SharingStatus.accounts` (the list's own limit).
 pub const SHARE_ACCOUNTS_MAX: usize = 32;
@@ -30,6 +32,10 @@ pub const SHARE_PATH_MAX: usize = 1024;
 pub const SHARE_REASON_MAX: usize = 256;
 /// Most bytes of `ShareAttachment.session` (a session name).
 pub const SHARE_SESSION_MAX: usize = 64;
+/// Most bytes of `ShareAccountId::Sid`. A security identifier in text form
+/// is at most `S-1-`, a 48-bit authority and 15 sub-authorities of 32 bits
+/// (184 bytes with their dashes).
+pub const SHARE_SID_MAX: usize = 192;
 
 /// The shared socket as the daemon has it now.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -58,6 +64,51 @@ pub struct ShareAccount {
     pub connections: u16,
     /// Its attachments (at most [`SHARE_ATTACHED_MAX`]).
     pub attached: Vec<ShareAttachment>,
+}
+
+/// An account as the system names it (feature `ACCOUNT_IDS`).
+#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+pub enum ShareAccountId {
+    /// A Unix account's uid. Root, which no list holds, is `Uid(0)` on
+    /// every system (on Windows an elevated administrator or SYSTEM).
+    Uid(u32),
+    /// A Windows account's security identifier in text form (`S-1-…`, at
+    /// most [`SHARE_SID_MAX`] bytes, digits and dashes after `S-`).
+    Sid(String),
+}
+
+/// One account the daemon admits now, by the system's own identifier
+/// (`SharingStatus2`, feature `ACCOUNT_IDS`); otherwise as [`ShareAccount`].
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct ShareAccountById {
+    /// The account.
+    pub id: ShareAccountId,
+    /// Its connections past their hello, attached or not.
+    pub connections: u16,
+    /// Its attachments (at most [`SHARE_ATTACHED_MAX`]).
+    pub attached: Vec<ShareAttachment>,
+}
+
+impl From<ShareAccount> for ShareAccountById {
+    /// An account of the earlier answer, which names accounts by uid.
+    fn from(a: ShareAccount) -> Self {
+        Self {
+            id: ShareAccountId::Uid(a.uid),
+            connections: a.connections,
+            attached: a.attached,
+        }
+    }
+}
+
+/// Whether `s` has the text form of a security identifier as far as the
+/// wire cares: `S-`, then digits and dashes only, at most
+/// [`SHARE_SID_MAX`] bytes. What it names is the receiver's to look up.
+#[must_use]
+pub fn sid_text_ok(s: &str) -> bool {
+    s.len() <= SHARE_SID_MAX
+        && s.strip_prefix("S-").is_some_and(|rest| {
+            !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_digit() || b == b'-')
+        })
 }
 
 /// One attachment of another account.

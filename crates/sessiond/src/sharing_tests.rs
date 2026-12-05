@@ -25,7 +25,7 @@ use crabitty_session_proto::intent::Launch;
 use crabitty_session_proto::msg::{
     ByeReason, ClientKind, ControlMsg, ErrorCode, Role, SessionTarget,
 };
-use crabitty_session_proto::sharing::ShareSocket;
+use crabitty_session_proto::sharing::{ShareAccountById, ShareAccountId, ShareSocket};
 use crabitty_session_transport::share::PeerCred;
 use crabitty_session_transport::{PeerInfo, PeerKind, Scope};
 
@@ -185,18 +185,41 @@ fn alive(c: &TestConn) {
     sync(c);
 }
 
+/// The owner's status. The owner (`td.connect()`) negotiated
+/// `ACCOUNT_IDS`, so the answer names accounts by identifier; every
+/// account of these tests has a uid, and it is given back by uid.
 fn status(
     owner: &TestConn,
 ) -> (
     ShareSocket,
     Vec<crabitty_session_proto::sharing::ShareAccount>,
 ) {
+    let (socket, accounts) = status_by_id(owner);
+    let accounts = accounts
+        .into_iter()
+        .map(|a| match a.id {
+            ShareAccountId::Uid(uid) => crabitty_session_proto::sharing::ShareAccount {
+                uid,
+                connections: a.connections,
+                attached: a.attached,
+            },
+            ShareAccountId::Sid(s) => panic!("an account by identifier {s}"),
+        })
+        .collect();
+    (socket, accounts)
+}
+
+/// The status of an owner that negotiated `ACCOUNT_IDS` (`SharingStatus2`).
+fn status_by_id(owner: &TestConn) -> (ShareSocket, Vec<ShareAccountById>) {
     owner.send(ControlMsg::SharingStatusRequest);
-    match owner.expect("SharingStatus", |m| {
-        matches!(m, ControlMsg::SharingStatus { .. })
+    match owner.expect("SharingStatus2", |m| {
+        matches!(
+            m,
+            ControlMsg::SharingStatus2 { .. } | ControlMsg::SharingStatus { .. }
+        )
     }) {
-        ControlMsg::SharingStatus { socket, accounts } => (socket, accounts),
-        _ => unreachable!(),
+        ControlMsg::SharingStatus2 { socket, accounts } => (socket, accounts),
+        other => panic!("the earlier answer to a client with ACCOUNT_IDS: {other:?}"),
     }
 }
 
@@ -710,6 +733,74 @@ fn the_owner_asks_for_the_state_and_nobody_else_may() {
             assert_eq!(message, crate::conn::GUEST_REFUSED);
         }
         _ => unreachable!(),
+    }
+}
+
+/// Broken, an owner whose command reads accounts by identifier would get
+/// the answer by uid (an account named by a Windows security identifier
+/// would be missing), or an older command would be sent a kind it cannot
+/// read.
+#[test]
+fn the_status_names_accounts_by_identifier_only_to_an_owner_that_asked_for_it() {
+    const SID: &str = "S-1-5-21-1-2-3-1001";
+    let port = Arc::new(FakePort::default());
+    let td = with_port(&port, None);
+    let owner = td.connect();
+    let older = td.connect_as(
+        ClientKind::Ctl,
+        features::OFFERED & !features::ACCOUNT_IDS,
+        Role::ReadWrite,
+    );
+    let by_sid = ResolvedAccount {
+        user: "dana".into(),
+        uid: None,
+        id: Some(crabitty_config::sharing::AccountId::Sid(SID.into())),
+        role: ShareRole::ReadOnly,
+        sessions: None,
+        state: AccountState::Active,
+    };
+    apply(
+        &td,
+        &owner,
+        vec![
+            by_sid,
+            entry("sam", Some(61_401), ShareRole::ReadOnly, None),
+        ],
+    );
+    new_session(&owner, "build");
+    let mut p = peer(0, Role::ReadOnly, Scope::All);
+    p.uid = None;
+    p.account = Some("dana".into());
+    p.account_id = Some(crabitty_session_transport::AccountId::Sid(SID.into()));
+    let g = td.connect_with(
+        ClientKind::Gui,
+        features::OFFERED & crate::conn::GUEST_FEATURES,
+        p,
+    );
+    attach(&g, "build");
+    // By identifier: both accounts, the one named by its identifier with
+    // its connection and attachment (accounts by uid sort first).
+    let (_, accounts) = status_by_id(&owner);
+    assert_eq!(accounts.len(), 2, "{accounts:?}");
+    assert_eq!(accounts[0].id, ShareAccountId::Uid(61_401));
+    assert_eq!(accounts[0].connections, 0);
+    assert_eq!(accounts[1].id, ShareAccountId::Sid(SID.into()));
+    assert_eq!(accounts[1].connections, 1);
+    assert_eq!(accounts[1].attached.len(), 1);
+    assert_eq!(accounts[1].attached[0].session, "build");
+    // By uid, to the older command: the account with a uid only.
+    older.send(ControlMsg::SharingStatusRequest);
+    match older.expect("SharingStatus", |m| {
+        matches!(
+            m,
+            ControlMsg::SharingStatus { .. } | ControlMsg::SharingStatus2 { .. }
+        )
+    }) {
+        ControlMsg::SharingStatus { accounts, .. } => {
+            assert_eq!(accounts.len(), 1, "{accounts:?}");
+            assert_eq!(accounts[0].uid, 61_401);
+        }
+        other => panic!("the new answer to a command without the bit: {other:?}"),
     }
 }
 

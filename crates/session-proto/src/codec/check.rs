@@ -21,7 +21,7 @@ use crate::msg::{
 use crate::overview::PEEK_CONTAINER_MAX;
 use crate::sharing::{
     ROSTER_ENTRIES_MAX, ROSTER_LABEL_MAX, SHARE_ACCOUNTS_MAX, SHARE_ATTACHED_MAX, SHARE_PATH_MAX,
-    SHARE_REASON_MAX, SHARE_SESSION_MAX, ShareSocket,
+    SHARE_REASON_MAX, SHARE_SESSION_MAX, ShareAccountId, ShareAttachment, ShareSocket, sid_text_ok,
 };
 use crate::text::{ARG_MAX, ARGV_MAX, HOST_LABEL_MAX, MESSAGE_MAX, NAME_MAX, PATH_MAX, TITLE_MAX};
 use crate::{Limits, MAX_MAX_FRAME, MIN_MAX_FRAME, ProtoError};
@@ -322,6 +322,24 @@ fn phase6(c: &ControlMsg) -> Result<(), ProtoError> {
         }
         _ => Ok(()),
     }
+}
+
+/// The shared socket's path or reason within its cap.
+fn share_socket(socket: &ShareSocket) -> Result<(), ProtoError> {
+    match socket {
+        ShareSocket::Off => Ok(()),
+        ShareSocket::Listening { path } => s("socket path", path, SHARE_PATH_MAX),
+        ShareSocket::Failed { reason } => s("socket reason", reason, SHARE_REASON_MAX),
+    }
+}
+
+/// One shared account's attachments within their caps.
+fn share_attached(attached: &[ShareAttachment]) -> Result<(), ProtoError> {
+    n("shared attachments", attached.len(), SHARE_ATTACHED_MAX)?;
+    for x in attached {
+        s("session name", &x.session, SHARE_SESSION_MAX)?;
+    }
+    Ok(())
 }
 
 fn s(what: &'static str, v: &str, max: usize) -> Result<(), ProtoError> {
@@ -816,17 +834,23 @@ fn control(c: &ControlMsg, l: &Limits) -> Result<(), ProtoError> {
         // Sharing (feature SHARING).
         C::SharingStatusRequest => Ok(()),
         C::SharingStatus { socket, accounts } => {
-            match socket {
-                ShareSocket::Off => {}
-                ShareSocket::Listening { path } => s("socket path", path, SHARE_PATH_MAX)?,
-                ShareSocket::Failed { reason } => s("socket reason", reason, SHARE_REASON_MAX)?,
-            }
+            share_socket(socket)?;
             n("shared accounts", accounts.len(), SHARE_ACCOUNTS_MAX)?;
             for a in accounts {
-                n("shared attachments", a.attached.len(), SHARE_ATTACHED_MAX)?;
-                for x in &a.attached {
-                    s("session name", &x.session, SHARE_SESSION_MAX)?;
+                share_attached(&a.attached)?;
+            }
+            Ok(())
+        }
+        C::SharingStatus2 { socket, accounts } => {
+            share_socket(socket)?;
+            n("shared accounts", accounts.len(), SHARE_ACCOUNTS_MAX)?;
+            for a in accounts {
+                if let ShareAccountId::Sid(sid) = &a.id
+                    && !sid_text_ok(sid)
+                {
+                    return Err(ProtoError::Malformed("shared account identifier"));
                 }
+                share_attached(&a.attached)?;
             }
             Ok(())
         }

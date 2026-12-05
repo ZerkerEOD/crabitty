@@ -20,9 +20,12 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use crabitty_config::sharing::{AccountId, ResolvedAccount, SharedAccount, is_root_id};
+use crabitty_session_proto::features;
 use crabitty_session_proto::ids::{ClientId, SessionId};
 use crabitty_session_proto::msg::{ByeReason, ClientKind, ControlMsg, ErrorAbout, ErrorCode, Role};
-use crabitty_session_proto::sharing::{ShareAccount, ShareAttachment, ShareSocket};
+use crabitty_session_proto::sharing::{
+    ShareAccount, ShareAccountById, ShareAccountId, ShareAttachment, ShareSocket, sid_text_ok,
+};
 use crabitty_session_transport::PeerKind;
 
 use super::{Actor, lock, now_ms};
@@ -681,53 +684,83 @@ impl Actor {
             },
         };
         // Root first while it is connected: it is in no table, and the cut
-        // below never drops it.
-        let mut uids = self.share.table.uids();
-        if self.share.guests.values().any(is_root_id) && !uids.contains(&0) {
-            uids.insert(0, 0);
+        // below never drops it. Root (on Windows an elevated administrator
+        // or SYSTEM) is reported as uid 0 on every system.
+        let mut ids = self.share.table.ids();
+        if self.share.guests.values().any(is_root_id) && !ids.iter().any(is_root_id) {
+            ids.insert(0, AccountId::Uid(0));
         }
-        let accounts = uids
+        let by_id = self
+            .conn_info(conn)
+            .is_some_and(|i| i.features & features::ACCOUNT_IDS != 0);
+        let max = crabitty_session_proto::sharing::SHARE_ACCOUNTS_MAX;
+        let accounts = ids
             .into_iter()
-            .take(crabitty_session_proto::sharing::SHARE_ACCOUNTS_MAX)
-            .map(|uid| {
-                let conns: Vec<ConnId> = self
-                    .share
-                    .guests
-                    .iter()
-                    .filter(|(_, u)| {
-                        if uid == 0 {
-                            is_root_id(u)
-                        } else {
-                            **u == AccountId::Uid(uid)
-                        }
-                    })
-                    .map(|(c, _)| *c)
-                    .collect();
-                let attached = conns
-                    .iter()
-                    .filter_map(|c| {
-                        let slot = self.attached.get(c).and_then(|id| self.clients.get(id))?;
-                        let s = self.sessions.get(&slot.session)?;
-                        Some(ShareAttachment {
-                            session: cut(
-                                &s.name,
-                                crabitty_session_proto::sharing::SHARE_SESSION_MAX,
-                            ),
-                            role: slot.role,
-                            pid: self.conn_info(*c).and_then(|i| i.peer.pid),
-                            since_ms: self.share.since.get(c).copied().unwrap_or(0),
-                        })
-                    })
-                    .take(crabitty_session_proto::sharing::SHARE_ATTACHED_MAX)
-                    .collect();
-                ShareAccount {
-                    uid,
-                    connections: u16::try_from(conns.len()).unwrap_or(u16::MAX),
+            // The earlier answer names accounts by uid only.
+            .filter(|id| by_id || id.uid().is_some())
+            .take(max)
+            .filter_map(|id| {
+                let (connections, attached) = self.share_account(&id);
+                let id = match id {
+                    AccountId::Uid(n) => ShareAccountId::Uid(n),
+                    AccountId::Sid(s) if sid_text_ok(&s) => ShareAccountId::Sid(s),
+                    AccountId::Sid(_) => return None,
+                };
+                Some(ShareAccountById {
+                    id,
+                    connections,
                     attached,
-                }
-            })
+                })
+            });
+        let msg = if by_id {
+            ControlMsg::SharingStatus2 {
+                socket,
+                accounts: accounts.collect(),
+            }
+        } else {
+            ControlMsg::SharingStatus {
+                socket,
+                accounts: accounts
+                    .filter_map(|a| match a.id {
+                        ShareAccountId::Uid(uid) => Some(ShareAccount {
+                            uid,
+                            connections: a.connections,
+                            attached: a.attached,
+                        }),
+                        ShareAccountId::Sid(_) => None,
+                    })
+                    .collect(),
+            }
+        };
+        self.send(conn, msg);
+    }
+
+    /// The connections of the account `id` (root's key: every guest with
+    /// root's reach) and its attachments, for the owner's status.
+    fn share_account(&self, id: &AccountId) -> (u16, Vec<ShareAttachment>) {
+        let root = is_root_id(id);
+        let conns: Vec<ConnId> = self
+            .share
+            .guests
+            .iter()
+            .filter(|(_, u)| if root { is_root_id(u) } else { *u == id })
+            .map(|(c, _)| *c)
             .collect();
-        self.send(conn, ControlMsg::SharingStatus { socket, accounts });
+        let attached = conns
+            .iter()
+            .filter_map(|c| {
+                let slot = self.attached.get(c).and_then(|cid| self.clients.get(cid))?;
+                let s = self.sessions.get(&slot.session)?;
+                Some(ShareAttachment {
+                    session: cut(&s.name, crabitty_session_proto::sharing::SHARE_SESSION_MAX),
+                    role: slot.role,
+                    pid: self.conn_info(*c).and_then(|i| i.peer.pid),
+                    since_ms: self.share.since.get(c).copied().unwrap_or(0),
+                })
+            })
+            .take(crabitty_session_proto::sharing::SHARE_ATTACHED_MAX)
+            .collect();
+        (u16::try_from(conns.len()).unwrap_or(u16::MAX), attached)
     }
 
     /// The daemon stops: the guests were told already; the socket and its

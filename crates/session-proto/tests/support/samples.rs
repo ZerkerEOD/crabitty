@@ -25,7 +25,8 @@ use crabitty_session_proto::layout::{
 use crabitty_session_proto::msg::*;
 use crabitty_session_proto::overview::{TreePane, TreeSession, TreeTab};
 use crabitty_session_proto::sharing::{
-    RosterEntry, RosterWho, ShareAccount, ShareAttachment, ShareSocket,
+    RosterEntry, RosterWho, ShareAccount, ShareAccountById, ShareAccountId, ShareAttachment,
+    ShareSocket,
 };
 use crabitty_session_proto::token::TokenValue;
 
@@ -1668,6 +1669,36 @@ fn phase6() -> Vec<ControlMsg> {
                 },
                 ShareAccount {
                     uid: 1002,
+                    connections: 0,
+                    attached: Vec::new(),
+                },
+            ],
+        },
+        // The same by the system's own identifier (features SHARING and
+        // ACCOUNT_IDS): root while connected, an account named by a
+        // security identifier, one by a uid.
+        C::SharingStatus2 {
+            socket: ShareSocket::Listening {
+                path: "/tmp/share-1000/s".into(),
+            },
+            accounts: vec![
+                ShareAccountById {
+                    id: ShareAccountId::Uid(0),
+                    connections: 1,
+                    attached: Vec::new(),
+                },
+                ShareAccountById {
+                    id: ShareAccountId::Sid("S-1-5-21-1-2-3-1001".into()),
+                    connections: 2,
+                    attached: vec![ShareAttachment {
+                        session: "build".into(),
+                        role: Role::ReadOnly,
+                        pid: Some(4242),
+                        since_ms: 1_795_000_000_000,
+                    }],
+                },
+                ShareAccountById {
+                    id: ShareAccountId::Uid(1002),
                     connections: 0,
                     attached: Vec::new(),
                 },
