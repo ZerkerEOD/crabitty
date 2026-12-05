@@ -4,9 +4,9 @@ This page is about Crabitty on Windows: how to install it, the programs it puts 
 how the session daemon keeps your panes there, and what Windows does differently. It is written
 for Windows 10 version 1809 or later and Windows 11, on 64-bit x86 computers.
 
-Most of what this page describes is new and has not been run yet. Where a part has only been
-type-checked, the page says "written; not yet run". Nothing on this page has been tried on a
-person's own Windows desktop: the parts that have run, ran on the project's build machines.
+Most of what this page describes has run only on the project's build machines (Windows Server
+2022, without a person at a desktop). Where a part has not run even there, the page says so.
+Nothing on this page has been tried on a person's own Windows desktop.
 
 ## Installing
 
@@ -36,7 +36,10 @@ the daemon is stopped, which ends its sessions. Your settings and data stay wher
 Until signing is in place, Windows may warn that the publisher is unknown when you open the
 installer or a program. See the [code signing policy](../../CODE_SIGNING.md).
 
-The installer and the scripts are written but have not yet been run.
+On a build machine the installer has been run from an administrator's account: installing,
+updating while a session runs (the session's program kept running), starting at login and
+removing. Installing from an account without administrator rights, and the zip's two scripts,
+have not yet been run.
 
 ## The programs
 
@@ -80,9 +83,11 @@ never talk to such a pipe, because they check who serves it.
   panes still work but cannot be handed over: a window whose panes were not started by the helper
   cannot become a session, and says so.
 - **A window that becomes a session.** "Make This Window a Session", "Detach This Window" and
-  `crabitty promote` work as on Linux. If the daemon stops while a window is handing its panes
-  over, the window notices and keeps its panes; if it cannot watch the daemon, it waits a minute
-  before it does so.
+  `crabitty promote` work as on Linux. Keys you type while the window is becoming a session are
+  held by the window and reach the program once, in the order you typed them, as soon as the
+  session shows the pane; if the move fails, they go to the window's own pane instead. If the
+  daemon stops while a window is handing its panes over, the window notices and keeps its panes;
+  if it cannot watch the daemon, it waits a minute before it does so.
 - **Elevated windows.** A window run as administrator has a session daemon of its own, separate
   from your ordinary one, and that daemon shares nothing with other accounts. The daemon
   does not run as SYSTEM: started from that account, it says so and stops.
@@ -99,15 +104,20 @@ never talk to such a pipe, because they check who serves it.
   ([Sharing sessions](sharing.md)). An administrator reaches other accounts' sessions only from
   an elevated prompt.
 
-All of this is written; not yet run.
+On a build machine these have run: panes kept by their helper, a live upgrade that keeps every
+program, the in-terminal client's handling of its console (keys, resizing, giving the console
+back), starting at login, and sharing between three accounts and an administrator. An elevated
+window's own daemon and the daemon's refusal to run as SYSTEM have not yet been run.
 
 ## Windows, layouts and plugins
 
 The Windows window has what the Linux window has: the windows from last time come back on their
 monitor, at their place and size ([Restoring windows](restore.md#windows)); layout files are
 applied and saved, and a project's layout file is offered in a bar ([Layouts](layouts.md));
-plugins' windows and views open as they do on Linux ([The Plugins page](plugins.md)). This is
-written; not yet run.
+plugins' windows and views open as they do on Linux ([The Plugins page](plugins.md)). On a build
+machine with one virtual screen, windows came back at their places, the strip's tooltip showed,
+and the rules of the project bar and of plugin windows' places ran; none of it has been seen on
+a real desktop.
 
 ## What Windows does differently, and why
 

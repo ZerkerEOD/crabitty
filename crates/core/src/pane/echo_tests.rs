@@ -887,13 +887,72 @@ mod real {
         paste
     }
 
+    /// The upper-case bytes of `t`: the program's answers, whole even where
+    /// echo kept inside an answer the terminal broke off stands between
+    /// their letters.
+    fn upper(t: &[u8]) -> Vec<u8> {
+        t.iter().copied().filter(u8::is_ascii_uppercase).collect()
+    }
+
+    /// Whether `b` can be a byte of the paste (the answers hold none).
+    fn paste_byte(b: u8) -> bool {
+        b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-'
+    }
+
+    /// How many runs of the paste's text are missing from the stream: its
+    /// bytes of the paste, in order, are the paste with those runs taken
+    /// out. `None` when they are not (the stream holds paste text in
+    /// another order, which no loss explains).
+    fn lost_runs(paste: &[u8], ring: &[u8]) -> Option<usize> {
+        let p: Vec<u8> = paste.iter().copied().filter(|&b| paste_byte(b)).collect();
+        let s: Vec<u8> = ring.iter().copied().filter(|&b| paste_byte(b)).collect();
+        let (mut i, mut runs) = (0, 0);
+        let mut j = 0;
+        while j < s.len() {
+            if p.get(i) == Some(&s[j]) {
+                i += 1;
+                j += 1;
+                continue;
+            }
+            // Lost here: the stream goes on where its next bytes (twelve,
+            // or what is left) stand in the paste. Where another loss
+            // follows within those, fewer bytes place it: the first place
+            // they stand at is never past the real one, so a wrong guess
+            // only counts one run more.
+            let skip = [12, 6, 3, 1].into_iter().find_map(|n| {
+                let next = &s[j..(j + n).min(s.len())];
+                (i..p.len()).position(|x| p[x..].starts_with(next))
+            })?;
+            runs += 1;
+            i += skip;
+        }
+        if i < p.len() {
+            runs += 1;
+        }
+        Some(runs)
+    }
+
     /// Case 7. A paste of 10 KiB into a program that answers every line
     /// with a line of its own: the terminal takes the paste in pieces as
     /// the program reads lines, so the echo is broken off in the middle of
     /// lines and the program's answers fall in between. Broken, this shows
-    /// part of the paste's echo recorded, or an answer cut. (A line's end
-    /// may be taken from an answer instead of from the echo beside it; the
-    /// bytes are the same, so the check counts them and compares the rest.)
+    /// part of the paste's echo recorded (a run on Linux showed whole lines
+    /// of it once an answer fell inside a line), or an answer cut. A line's
+    /// end may be taken from an answer instead of from the echo beside it;
+    /// the bytes are the same, so the check counts them and compares the
+    /// rest.
+    ///
+    /// The stream itself need not hold all of the echo: a run on macOS
+    /// showed the system dropping part of a large paste's echo when output
+    /// is not read as fast as it comes. Where it holds all of it, the
+    /// recording holds the answers and nothing of the paste. Where it lost
+    /// some, the echo after each loss is found again once four of its bytes
+    /// have come together, so a few bytes of it can be kept there (usually
+    /// at most three; more where many parts were lost and lines that begin
+    /// alike let it pick the wrong line for a while): the recording must
+    /// still hold every answer in order, and at most 32 bytes of the paste
+    /// and one newline more or less per run lost. A matcher that lost its
+    /// place for good would keep whole lines of 99 bytes.
     #[test]
     fn the_echo_of_a_long_paste_is_left_out() {
         let _hide = hide_on();
@@ -902,7 +961,8 @@ mod real {
         let (pane, tape) = home.sh("printf READY; while read line; do echo ANSWERED; done");
         until("the program", || tape.get().ends_with(b"READY"));
         let lines = paste_lines();
-        pane.write(pasted(&lines));
+        let paste = pasted(&lines);
+        pane.write(paste.clone());
         let seen = || {
             let (matched, abandoned) = pane.echo_counters();
             format!(
@@ -916,33 +976,55 @@ mod real {
         // recorded, all of the echo went by.
         until_or(
             "every answer",
-            || count(&tape.get(), b"ANSWERED") == lines.len(),
+            || count(&upper(&tape.get()), b"ANSWERED") == lines.len(),
             seen,
         );
-        // The stream itself need not hold all of the echo: a run on macOS
-        // showed the system dropping part of a large paste's echo when
-        // output is not read as fast as it comes. What the recording must
-        // hold is the same either way: the program's answers and nothing
-        // of the paste.
         let t = tape.get();
-        let text: Vec<u8> = t
-            .iter()
-            .copied()
-            .filter(|b| !matches!(b, b'\r' | b'\n'))
-            .collect();
+        let ring = ring_data(&pane);
+        let Some(lost) = lost_runs(&paste, &ring) else {
+            panic!("the stream's paste text is out of order: {}", shown(&ring));
+        };
+        let (matched, abandoned) = pane.echo_counters();
+        println!(
+            "echo: a long paste: matched {matched} abandoned {abandoned}; runs of echo the \
+             stream lacks: {lost}"
+        );
         let mut want = b"READY".to_vec();
         for _ in &lines {
             want.extend_from_slice(b"ANSWERED");
         }
-        assert_eq!(
-            shown(&text),
-            shown(&want),
-            "the whole recording: {}",
-            shown(&t)
-        );
-        assert_eq!(count(&t, b"\n"), lines.len(), "{}", shown(&t));
-        let (matched, abandoned) = pane.echo_counters();
-        println!("echo: a long paste: matched {matched} abandoned {abandoned}");
+        if lost == 0 {
+            let text: Vec<u8> = t
+                .iter()
+                .copied()
+                .filter(|b| !matches!(b, b'\r' | b'\n'))
+                .collect();
+            assert_eq!(
+                shown(&text),
+                shown(&want),
+                "the whole recording: {}",
+                shown(&t)
+            );
+            assert_eq!(count(&t, b"\n"), lines.len(), "{}", shown(&t));
+        } else {
+            assert_eq!(
+                shown(&upper(&t)),
+                shown(&want),
+                "the whole recording: {}",
+                shown(&t)
+            );
+            let kept = t.iter().filter(|&&b| paste_byte(b)).count();
+            assert!(
+                kept <= 32 * lost,
+                "{kept} bytes of the paste kept, {lost} runs lost: {}",
+                shown(&t)
+            );
+            assert!(
+                count(&t, b"\n").abs_diff(lines.len()) <= lost,
+                "{lost} runs lost: {}",
+                shown(&t)
+            );
+        }
         pane.terminate();
     }
 

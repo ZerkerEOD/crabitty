@@ -4,10 +4,13 @@ This page is about the macOS window app: what it is, what it does so far,
 and what it does not do yet. It is written for Apple silicon Macs with macOS
 13 or newer. The app has been run on GitHub's macOS 15 build machines (virtual
 Macs with one screen); it has not yet been tried on a person's own Mac, so
-read every "works" below as "works on those machines". What is new on this
-page (signing, the helper `crab`, a window that becomes a session, the live
-upgrade, root's reach and starting at login) is written but has not yet been
-run, not even on those machines; each part says so.
+read every "works" below as "works on those machines". Of what is newest on
+this page, these have run there: signing without a certificate, a window that
+becomes a session, the live upgrade, and the command for starting at login.
+The helper `crab` is in the signed app, but its commands have not been run
+from it. Signing with a Developer ID, root's reach into another account's
+sessions and the daemon really starting at a login have not been run; each
+part says so.
 
 ## Getting it
 
@@ -57,7 +60,7 @@ program that drives sessions finds it with `ls --json --panes`, reads it with
   `sessions.on_close` says.
 - An ordinary window can become a session without restarting anything in it
   ("Make This Window a Session", "Detach This Window", `crabitty promote`),
-  as on Linux. This is written but has not yet been run.
+  as on Linux.
 - Settings and data live in the same folders as on Linux
   (`~/.config`, `~/.local/share`, `~/.local/state`, `~/.cache`).
 - Starting the app again while it runs (from a terminal or the Finder)
@@ -191,19 +194,21 @@ program that drives sessions finds it with `ls --json --panes`, reads it with
   be upgraded live, because the daemon trusts the same accounts it trusted
   when it started. A program that was already running before the upgrade is
   shown with its exit code when it ends, because macOS reports the exit of a
-  process that is not the daemon's child. This is written but has not yet
-  been run.
+  process that is not the daemon's child. This has run on the build
+  machines, also for a daemon that launchd started.
 - **Starting at login.** `crabitty sessiond --at-login on` writes the daemon's
   agent into `~/Library/LaunchAgents` with `RunAtLoad` set, so launchd starts
   the daemon at your next login ([Starting at login](daemon.md#starting-at-login)).
-  This is written but has not yet been run.
+  On the build machines the command wrote and removed the agent in a private
+  home folder; the daemon starting at a real login has not been tried.
 - **Root.** Root can run a daemon of its own on macOS. Its folders are under
   `/private/var/root`, its system config file is
   `/private/etc/xdg/crabitty/config.toml`, and it is always started directly,
   never as a login item. Panes of root's daemon get `HOME=/private/var/root`.
   Root reaches other accounts' sessions as on Linux, but finds another
   account's daemon only in its default folders under that account's home
-  ([Sharing](sharing.md#root)). This is written but has not yet been run.
+  ([Sharing](sharing.md#root)). A daemon of root's own has run on the build
+  machines; root reaching another account's sessions has not yet been run.
 
 ## What the macOS app does not have yet
 

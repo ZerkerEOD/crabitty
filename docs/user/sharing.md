@@ -19,8 +19,10 @@ Nothing on this page is needed for that.
 
 You can let a co-worker's account on the same machine attach to your sessions with their own
 client. There is no invitation, code or key to pass on: you put their account on a list, and the
-daemon lets that account in. Sharing works on Linux and macOS; on macOS it has not yet been
-tried between two real accounts. On Windows it is written but has not yet been run.
+daemon lets that account in. Sharing works on Linux, macOS and Windows. On Windows it has run
+between three real accounts on one of the project's build machines. On macOS it has run between
+real accounts only as far as the daemon refusing a shared folder that another account made
+first; a guest attaching has not yet been run there.
 
 ### Giving access
 
@@ -182,7 +184,11 @@ checks every connection's account as well. Your co-worker's client checks that t
 to you before it sends anything.
 
 If another account made that folder before your daemon did, sharing cannot start until the
-folder is removed (by that account or by root). `crabitty access ls` then says why. Your
+folder is removed (by that account or by root). `crabitty access ls` then says why. The daemon
+tries again whenever the list changes and every ten seconds. After `access allow` or `access
+deny`, the command waits up to two seconds for the daemon to take the new list and reports what
+the daemon does after the change: a failure that was there before is said again only when it
+has lasted through that wait. Your
 co-worker's client checks that the socket really belongs to you before it sends anything, so a
 socket made by someone else is never used.
 
@@ -230,8 +236,9 @@ administrator) prompt; an administrator's ordinary prompt is treated like any ot
 elevated window has a session daemon of its own, separate from your ordinary one, and that daemon
 shares nothing. From an elevated prompt, `crabitty ls --users` also lists other administrators'
 elevated daemons, named with "(administrator)" after the account, apart from that account's
-ordinary daemon. The sessions of SYSTEM cannot be reached from another account. This is written
-for Windows but has not yet been run there.
+ordinary daemon. The sessions of SYSTEM cannot be reached from another account. On a build
+machine an administrator has listed another account's daemon, typed into its session and read
+it; other administrators' elevated daemons and SYSTEM have not yet been run.
 
 A session of another account can show anything that account's programs print. So, for root and
 for every account that attaches to someone else's session, the client never writes to your

@@ -724,6 +724,289 @@ fn the_reader_count_adds_up() {
     assert_eq!(l.read_so_far(), 15);
 }
 
+// ---------------------------------------------------------------- a long paste
+
+/// What a program prints for every line of a paste in these replays: it
+/// shares no byte with the paste but the line end.
+const ANSWER: &[u8] = b"ANSWERED\r\n";
+
+/// The first bytes of a paste's echo come whole in these replays: an
+/// expectation starts only on 16 bytes (or a chunk's end), so that output
+/// which merely begins like the typed text is kept.
+const WHOLE_START: usize = 16;
+
+/// `n` lines of `width` bytes and a newline: a number, then lower-case
+/// letters in no pattern.
+fn lines(n: usize, width: usize, seed: u32) -> Vec<u8> {
+    let mut x = seed;
+    let mut out = Vec::new();
+    for i in 0..n {
+        out.extend_from_slice(format!("ln-{i:04}-").as_bytes());
+        for _ in 8..width {
+            x = x.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+            out.push(b'a' + ((x >> 16) % 26) as u8);
+        }
+        out.push(b'\n');
+    }
+    out
+}
+
+/// The echo of plain lines with the usual flags: newline as `\r\n`.
+fn echo_of(paste: &[u8]) -> Vec<u8> {
+    let mut out = Vec::new();
+    for &c in paste {
+        if c == b'\n' {
+            out.push(b'\r');
+        }
+        out.push(c);
+    }
+    out
+}
+
+/// `paste` told as the writer tells it, `piece` bytes per write, every
+/// write at `anchor`.
+fn tell_pieces(l: &mut EchoLedger, paste: &[u8], piece: usize, anchor: u64, t: Instant) {
+    for p in paste.chunks(piece) {
+        typed(l, p, linux(), anchor, t);
+    }
+}
+
+/// What is kept of `chunks`, read one after another from position 0.
+fn feed(l: &mut EchoLedger, chunks: &[&[u8]], t: Instant) -> Vec<u8> {
+    let mut out = Vec::new();
+    let mut pos = 0;
+    for c in chunks {
+        out.extend_from_slice(&kept(l, c, pos, t));
+        pos += c.len() as u64;
+    }
+    out
+}
+
+/// `bytes` one byte per chunk.
+fn bytewise(bytes: &[u8]) -> Vec<&[u8]> {
+    bytes.chunks(1).collect()
+}
+
+/// `bytes` without carriage returns and newlines.
+fn strip(bytes: &[u8]) -> Vec<u8> {
+    bytes
+        .iter()
+        .copied()
+        .filter(|b| !matches!(b, b'\r' | b'\n'))
+        .collect()
+}
+
+/// The same text and as many newlines. Where the echo of a newline and a
+/// program's newline stand side by side the bytes are the same, and
+/// either may be the one left out.
+fn same(got: &[u8], want: &[u8]) -> bool {
+    strip(got) == strip(want) && count_newlines(got) == count_newlines(want)
+}
+
+fn count_newlines(bytes: &[u8]) -> usize {
+    bytes.iter().filter(|&&b| b == b'\n').count()
+}
+
+/// The upper-case bytes of `bytes` (the program's answers).
+fn upper(bytes: &[u8]) -> Vec<u8> {
+    bytes
+        .iter()
+        .copied()
+        .filter(u8::is_ascii_uppercase)
+        .collect()
+}
+
+/// Bytes of the paste (lower case, digits, `-`) in `bytes`.
+fn paste_bytes(bytes: &[u8]) -> usize {
+    bytes
+        .iter()
+        .filter(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || **b == b'-')
+        .count()
+}
+
+/// Broken, this shows a paste's echo kept once the terminal echoes it in
+/// pieces of any size with a program's output between them and inside a
+/// line, the chunks cut anywhere (the shape a run on Linux showed: the
+/// matcher lost its place at an answer inside a line and kept whole lines
+/// after it), or a program's answer cut. Every write is told before any
+/// of its echo comes (Linux: the writer is far ahead of the echo).
+#[test]
+fn the_echo_of_a_paste_cut_anywhere_around_program_output_is_left_out() {
+    let t = Instant::now();
+    let paste = lines(2, 24, 7);
+    let e = echo_of(&paste);
+    let want = ANSWER.repeat(3);
+    for j in WHOLE_START..=e.len() {
+        for k in 1..=8 {
+            // A piece of `k` bytes between two answers, then two answers.
+            let k = k.min(e.len() - j);
+            let stream = [&e[..j], ANSWER, &e[j..j + k], ANSWER, ANSWER, &e[j + k..]].concat();
+            for s in 0..=stream.len() {
+                let mut l = EchoLedger::new();
+                tell_pieces(&mut l, &paste, 20, 0, t);
+                let got = feed(&mut l, &[&stream[..s], &stream[s..]], t);
+                assert!(same(&got, &want), "j {j} k {k} s {s}: {got:?}");
+            }
+            let mut l = EchoLedger::new();
+            tell_pieces(&mut l, &paste, 20, 0, t);
+            let got = feed(&mut l, &bytewise(&stream), t);
+            assert!(same(&got, &want), "j {j} k {k} byte by byte: {got:?}");
+        }
+    }
+}
+
+/// Broken, this shows the echo of a write told only after the echo of
+/// the write before it was written (macOS: the writer's write returns
+/// once the terminal took the bytes, and the reader may already have
+/// read past that echo) kept when its start is cut off by a program's
+/// output, or a program's answer cut.
+#[test]
+fn writes_told_after_the_echo_before_them_are_followed() {
+    let t = Instant::now();
+    let paste = lines(2, 24, 8);
+    let e = echo_of(&paste);
+    let piece = 20;
+    let want = ANSWER.repeat(2);
+    for j in WHOLE_START..=e.len() {
+        for k in 1..=8 {
+            let k = k.min(e.len() - j);
+            let stream = [&e[..j], ANSWER, &e[j..j + k], ANSWER, &e[j + k..]].concat();
+            // Where the echo of each write begins in the stream.
+            let starts: Vec<usize> = (0..paste.len())
+                .step_by(piece)
+                .map(|n| {
+                    let at = echo_of(&paste[..n]).len();
+                    let answers = usize::from(at >= j) + usize::from(at >= j + k);
+                    at + answers * ANSWER.len()
+                })
+                .collect();
+            let mut cuts: Vec<Vec<&[u8]>> = (0..=stream.len())
+                .map(|s| vec![&stream[..s], &stream[s..]])
+                .collect();
+            cuts.push(bytewise(&stream));
+            for chunks in &cuts {
+                let mut l = EchoLedger::new();
+                let mut got = Vec::new();
+                let mut pos = 0;
+                let mut next = 0;
+                for c in chunks {
+                    // Told before the chunk that holds its echo is read,
+                    // anchored at what was read by then.
+                    while next < starts.len() && starts[next] < pos + c.len() {
+                        let from = next * piece;
+                        let to = (from + piece).min(paste.len());
+                        typed(&mut l, &paste[from..to], linux(), pos as u64, t);
+                        next += 1;
+                    }
+                    got.extend_from_slice(&kept(&mut l, c, pos as u64, t));
+                    pos += c.len();
+                }
+                let cut: Vec<usize> = chunks.iter().map(|c| c.len()).collect();
+                assert!(same(&got, &want), "j {j} k {k} chunks {cut:?}: {got:?}");
+            }
+        }
+    }
+}
+
+/// Broken, this shows echo after a place where the system lost part of
+/// it (macOS, when output is not read as fast as it comes) kept for good,
+/// or more than three of its bytes kept where it resumes, or the
+/// program's answer cut. Read in one chunk, nothing of it is kept; cut
+/// anywhere or read a byte at a time, at most three bytes.
+#[test]
+fn echo_after_a_place_where_some_was_lost_is_found_again() {
+    let t = Instant::now();
+    let paste = lines(4, 40, 9);
+    let e = echo_of(&paste);
+    for j in WHOLE_START..e.len() {
+        for lost in [1, 2, 5, 17, 60, 100] {
+            if e.len() < j + lost + WHOLE_START {
+                continue;
+            }
+            let stream = [&e[..j], ANSWER, &e[j + lost..]].concat();
+            let cut = j + ANSWER.len();
+            let mut ways: Vec<Vec<&[u8]>> = vec![vec![&stream[..cut], &stream[cut..]]];
+            for s in cut..=stream.len() {
+                ways.push(vec![&stream[..s], &stream[s..]]);
+            }
+            let mut by_byte = vec![&stream[..cut]];
+            by_byte.extend(bytewise(&stream[cut..]));
+            ways.push(by_byte);
+            for (w, chunks) in ways.iter().enumerate() {
+                let mut l = EchoLedger::new();
+                tell_pieces(&mut l, &paste, 64, 0, t);
+                let got = feed(&mut l, chunks, t);
+                assert_eq!(
+                    upper(&got),
+                    b"ANSWERED",
+                    "j {j} lost {lost} way {w}: {got:?}"
+                );
+                let most = if w == 0 { 0 } else { 3 };
+                assert!(
+                    paste_bytes(&got) <= most,
+                    "j {j} lost {lost} way {w}: {got:?}"
+                );
+                // The echo of a lost newline and the answer's newline are
+                // the same bytes: one of them may stand for the other.
+                assert!(
+                    count_newlines(&got).abs_diff(1) <= 1,
+                    "j {j} lost {lost} way {w}: {got:?}"
+                );
+            }
+        }
+    }
+}
+
+/// Broken, this shows one byte of a program's output that equals the next
+/// typed byte shift the match, so that the echo after it is kept (in the
+/// middle of a match, without other output before it).
+#[test]
+fn a_byte_of_output_equal_to_the_next_typed_byte_does_not_shift_the_match() {
+    let t = Instant::now();
+    let mut l = EchoLedger::new();
+    typed(&mut l, b"abcdefghijklmnopqrstuvwxyz\n", linux(), 0, t);
+    let stream = [
+        &b"abcdefghijklmnopq"[..],
+        &b"rZZ\r\n"[..],
+        &b"rstuvwxyz\r\n"[..],
+    ]
+    .concat();
+    // The program's `r` is taken for the echo's, and the echo's `r` too.
+    assert_eq!(kept(&mut l, &stream, 0, t), b"ZZ\r\n");
+    assert_eq!(l.counts().matched, 1);
+    assert_eq!(l.pending(), 0);
+}
+
+/// Broken, this shows an expectation whose echo the system lost holding
+/// up the echo of the writes after it (it is sure, so only later echo can
+/// end it before its limits run out).
+#[test]
+fn an_expectation_whose_echo_was_lost_is_passed_over() {
+    let t = Instant::now();
+    let paste = lines(2, 40, 10);
+    let mut l = EchoLedger::new();
+    tell_pieces(&mut l, &paste, 41, 0, t);
+    let second = echo_of(&paste[41..]);
+    let stream = [&b"xyz"[..], &second].concat();
+    assert_eq!(kept(&mut l, &stream, 0, t), b"xyz");
+    assert_eq!(l.counters(), (1, 1));
+    assert_eq!(l.pending(), 0);
+}
+
+/// Broken, this shows the start of an echo cut by the chunk's end and
+/// then by a program's output (its first bytes are taken on trust) given
+/// up, so that the rest of the echo is kept.
+#[test]
+fn a_start_cut_by_the_chunk_end_survives_output_after_it() {
+    let t = Instant::now();
+    let mut l = EchoLedger::new();
+    typed(&mut l, b"hfwyptaskqsxeumvp\n", linux(), 0, t);
+    let chunks: [&[u8]; 3] = [b"hf", ANSWER, b"wyptaskqsxeumvp\r\n"];
+    let got = feed(&mut l, &chunks, t);
+    assert_eq!(got, b"ANSWERED\r\n");
+    assert_eq!(l.counters(), (1, 0));
+}
+
 // ---------------------------------------------------------------- prompt marks
 
 /// Broken, this shows a command line typed into a shell without a line

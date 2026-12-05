@@ -226,7 +226,7 @@ crabitty send -D laptop -t work --enter ls       # your sessions on a paired dev
 - `--of ACCOUNT` works as `attach --of` does: only the sessions that account's allow list gives
   you, with the role it gives you (see [Sharing sessions with other accounts](sharing.md)). A
   session it does not give you is reported as one that does not exist. Linux, macOS and Windows
-  (on Windows written but not yet run).
+  (on Windows this has run between real accounts on one of the project's build machines).
 - `-D NAME [--via direct|hosted]` reaches your sessions on a paired device as `attach -D` does.
   The other side decides by this machine's role there: it types with the read-write or admin
   role, and only reads with the read-only role.
@@ -565,5 +565,7 @@ On Windows the in-terminal client runs in a console window: Windows Terminal, Co
 PowerShell. There `crabitty attach` starts `crabitty.com`, the console build, which draws the
 session in that same console and ends with the session's exit status. It needs Windows 10
 version 1809 or later; on an older console it stops with "this console does not understand
-terminal sequences; the in-terminal client needs Windows 10 version 1809 or later". This is
-written but has not yet been run.
+terminal sequences; the in-terminal client needs Windows 10 version 1809 or later". Its handling
+of the console (keys, resizing, giving the console back, also after the client is ended from
+outside) has run on one of the project's build machines; attaching from a console window with a
+person at it has not yet been tried.

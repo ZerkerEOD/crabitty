@@ -5,8 +5,10 @@ start by themselves. After you quit Crabitty, the next start asks you first. Eac
 back with its tabs, its splits and the folder every pane was in. Both cases can be changed in
 the settings. This page describes what comes back, what does not, and the settings.
 
-This works on Linux and on macOS ([macOS](macos.md) says what differs there). On Windows it is
-written but has not yet been run; the [Windows](#windows) section below says what it does there.
+This works on Linux and on macOS ([macOS](macos.md) says what differs there). On Windows it has
+run on one of the project's build machines (windows came back at their places on its one virtual
+screen), not yet on a person's desktop; the [Windows](#windows) section below says what it does
+there.
 
 The parts that open and place windows have automated tests for their logic only. They have not
 been checked by hand on every desktop, and the page says where that matters.

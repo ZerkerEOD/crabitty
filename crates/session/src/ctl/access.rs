@@ -585,8 +585,36 @@ pub(crate) fn sharing_status(d: &mut dyn Daemon) -> Option<SharingStatus> {
 }
 
 /// How long `allow` and `deny` wait for the daemon to apply what they
-/// wrote (the daemon reloads its configuration on its own).
+/// wrote (the daemon reloads its configuration on its own, a moment after
+/// the file changed).
 const SETTLE: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// Whether `now`, a report taken after `allow` saved a changed entry for
+/// the account `id`, tells the daemon's state after that change, given
+/// `before`, its report from just before the save.
+///
+/// The report carries no number of the list it comes from, and not the
+/// role or the sessions of an entry: what tells that the daemon has read
+/// the new file is the account entering (or leaving) the accounts it
+/// admits, or the shared socket's state changing (the daemon tries to make
+/// a socket that failed again whenever it takes a new list). A report that
+/// equals the one from before is the old state, except where nothing can
+/// change: an account admitted already while the socket listens keeps the
+/// socket listening, because the daemon never closes it while the list
+/// admits someone. A failure that was there before is therefore reported
+/// only once the account has come in, the reason has changed, or it has
+/// lasted to the end of the wait. Without a report from before, the rule
+/// of the report alone holds: the account is in it, or the socket failed.
+fn allow_settled(before: Option<&SharingStatus>, now: &SharingStatus, id: &AccountId) -> bool {
+    let has = |s: &SharingStatus| s.connections.iter().any(|(u, _)| u == id);
+    let Some(b) = before else {
+        return matches!(now.socket, SocketState::Failed(_)) || has(now);
+    };
+    if has(now) != has(b) || now.socket != b.socket {
+        return true;
+    }
+    has(b) && matches!(b.socket, SocketState::Listening(_))
+}
 
 /// Asks the running daemon (never starting one) until `done` holds or
 /// [`SETTLE`] has passed; the last report, or `None` without a daemon that
@@ -912,6 +940,14 @@ fn allow(
             }
         }
     }
+    // The daemon's report from before the change, which the report after
+    // it is told apart from (a daemon that has not read the new file yet
+    // still answers with the old state).
+    let before = if changed && !json {
+        settle(c, &|_| true)
+    } else {
+        None
+    };
     if changed {
         let mut list = place.list.clone();
         match at {
@@ -941,13 +977,10 @@ fn allow(
         );
         return exit_code::SUCCESS;
     }
-    // When a daemon runs: once it has the account in force (or after a
-    // while), whether its shared socket works.
+    // When a daemon runs: once its report shows the state after this
+    // change (or after a while), whether its shared socket works.
     let live = if changed {
-        settle(c, &|s| {
-            matches!(s.socket, SocketState::Failed(_))
-                || s.connections.iter().any(|(u, _)| *u == uid)
-        })
+        settle(c, &|s| allow_settled(before.as_ref(), s, &uid))
     } else {
         settle(c, &|_| true)
     };
@@ -1183,14 +1216,32 @@ fn deny(
         );
     }
     // Until the daemon has closed what it must (or after a while): its
-    // count after.
+    // count after. A report taken before the daemon has read the new file
+    // still shows the old state, so the wait ends only on a change that the
+    // new list makes, never on what already held before the save.
     let closed = match (&id, &before) {
         (Some(id), Some(b)) => {
-            let gone = |s: &SharingStatus| match &kept {
-                None => s.connections_of(id) == 0,
-                Some(_) => s.of(Some(id)).iter().all(|a| !removed.contains(&a.session)),
-            };
-            settle(c, &gone).map(|a| b.connections_of(id).saturating_sub(a.connections_of(id)))
+            let had = b.connections_of(id);
+            let shown = b.of(Some(id));
+            // Attachments to a removed session, which the daemon ends.
+            let ending = shown.iter().any(|a| removed.contains(&a.session));
+            // Connections the report shows no attachment of: a control
+            // attachment to a removed session ends too, and the report
+            // does not name it.
+            let unseen = usize::from(had) > shown.len();
+            if had == 0 || (kept.is_some() && !ending && !unseen) {
+                // Nothing of the account's can be closed by this change.
+                Some(0)
+            } else {
+                let gone = |s: &SharingStatus| match &kept {
+                    None => s.connections_of(id) == 0,
+                    Some(_) if ending => {
+                        s.of(Some(id)).iter().all(|a| !removed.contains(&a.session))
+                    }
+                    Some(_) => s.connections_of(id) < had,
+                };
+                settle(c, &gone).map(|a| had.saturating_sub(a.connections_of(id)))
+            }
         }
         _ => None,
     };
@@ -1917,19 +1968,19 @@ toor:x:0:0::/root:/bin/sh
             let code = io.run(|con| run(&op, json, &env, c, con));
             (code, io.out(), io.err())
         };
-        // `allow`: the first report already holds the account, so the
-        // command does not wait for more (one report is asked for).
-        let c = reporting(vec![by_sid(0, &[]), by_sid(0, &[])]);
+        // `allow`: the first report after the save already holds the
+        // account, so the command does not wait for more (one report from
+        // before the save, one after).
+        let before = (
+            ShareSocket::Listening {
+                path: r"\\.\pipe\x-share-S-1-5-21-9-1001".into(),
+            },
+            Vec::new(),
+        );
+        let c = reporting(vec![before, by_sid(0, &[]), by_sid(0, &[])]);
         let (code, out, _) = go(&["allow", "dana"], &c);
         assert_eq!(code, 0, "{out}");
-        let asked = c
-            .fake
-            .log
-            .borrow()
-            .iter()
-            .filter(|l| *l == "sharing_status")
-            .count();
-        assert_eq!(asked, 1, "allow asked again for an account it had");
+        assert_eq!(asked(&c), 2, "allow asked again for an account it had");
         // `ls`: where the account is attached, in the text and the JSON.
         let c = reporting(vec![by_sid(1, &["build"])]);
         let (code, out, _) = go(&["ls"], &c);
@@ -2553,6 +2604,16 @@ toor:x:0:0::/root:/bin/sh
         FakeConnect::new(f)
     }
 
+    /// How many reports the scripted daemon of `c` was asked for.
+    fn asked(c: &FakeConnect) -> usize {
+        c.fake
+            .log
+            .borrow()
+            .iter()
+            .filter(|l| *l == "sharing_status")
+            .count()
+    }
+
     #[test]
     fn the_seam_reads_the_daemons_report() {
         // A daemon that does not know the request: nothing, and `ls` says
@@ -2787,13 +2848,15 @@ toor:x:0:0::/root:/bin/sh
     #[test]
     fn allow_says_when_the_shared_socket_is_not_working() {
         let f = Fixture::new();
+        // Before the save the list is empty and there is no socket; after
+        // it the daemon admits dana and could not make the socket.
         let failed = report(
             ShareSocket::Failed {
                 reason: "/tmp/x exists and is not ours".into(),
             },
             &[(1001, 0, &[])],
         );
-        let c = reporting(vec![failed]);
+        let c = reporting(vec![report(ShareSocket::Off, &[]), failed]);
         let mut io = Io::new("");
         assert_eq!(f.run_with(&mut io, &["allow", "dana"], Some(true), &c), 0);
         assert!(
@@ -2804,18 +2867,17 @@ toor:x:0:0::/root:/bin/sh
         );
         // The entry is written all the same; the exit code stays 0.
         assert_eq!(Fixture::users(f.local()), ["dana:read-only"]);
+        assert_eq!(asked(&c), 2, "one report before the save, one after");
         // A socket that works, or no daemon: no such line.
-        let ok = report(
-            ShareSocket::Listening {
-                path: "/tmp/x/s".into(),
-            },
-            &[(1002, 0, &[])],
-        );
+        let listening = || ShareSocket::Listening {
+            path: "/tmp/x/s".into(),
+        };
+        let ok = reporting(vec![
+            report(listening(), &[(1001, 0, &[])]),
+            report(listening(), &[(1001, 0, &[]), (1002, 0, &[])]),
+        ]);
         let mut io = Io::new("");
-        assert_eq!(
-            f.run_with(&mut io, &["allow", "sam"], Some(true), &reporting(vec![ok])),
-            0
-        );
+        assert_eq!(f.run_with(&mut io, &["allow", "sam"], Some(true), &ok), 0);
         assert!(!io.out().contains("not working"), "{}", io.out());
         let (_, out, _) = f.run(&["allow", "kim"]);
         assert!(!out.contains("not working"), "{out}");
@@ -2864,5 +2926,216 @@ toor:x:0:0::/root:/bin/sh
         // Without a daemon the count is left out.
         let (code, out, _) = f.run(&["deny", "sam"]);
         assert_eq!((code, out.as_str()), (0, "sam no longer has access.\n"));
+    }
+
+    /// The reason of a shared socket that could not be made, in the tests
+    /// below.
+    const SQUATTED: &str = "/tmp/x exists and is not a private folder of yours";
+
+    fn squatted() -> ShareSocket {
+        ShareSocket::Failed {
+            reason: SQUATTED.into(),
+        }
+    }
+
+    fn listening_socket() -> ShareSocket {
+        ShareSocket::Listening {
+            path: "/tmp/x/s".into(),
+        }
+    }
+
+    /// Broken, `allow` would repeat a failure of the shared socket that
+    /// the daemon had before the change, read from a report taken before
+    /// the daemon had read the new file, although the change let it make
+    /// the socket (a run showed this after the folder in the way was
+    /// removed).
+    #[test]
+    fn allow_does_not_repeat_a_failure_its_change_cured() {
+        let f = Fixture::new();
+        std::fs::write(f.local(), "[sharing]\naccounts = [{ user = \"kim\" }]\n").unwrap();
+        // A new entry: the daemon answers with the old state twice, then
+        // admits dana and listens.
+        let c = reporting(vec![
+            report(squatted(), &[(1003, 0, &[])]),
+            report(squatted(), &[(1003, 0, &[])]),
+            report(listening_socket(), &[(1003, 0, &[]), (1001, 0, &[])]),
+        ]);
+        let mut io = Io::new("");
+        assert_eq!(f.run_with(&mut io, &["allow", "dana"], Some(true), &c), 0);
+        assert!(!io.out().contains("not working"), "{}", io.out());
+        assert_eq!(asked(&c), 3, "it waited for the state after the change");
+        // An entry already listed whose role changes: the daemon admits the
+        // account before and after, so only the socket can tell.
+        let c = reporting(vec![
+            report(squatted(), &[(1003, 0, &[]), (1001, 0, &[])]),
+            report(squatted(), &[(1003, 0, &[]), (1001, 0, &[])]),
+            report(listening_socket(), &[(1003, 0, &[]), (1001, 0, &[])]),
+        ]);
+        let mut io = Io::new("");
+        let args = ["allow", "dana", "--rw", "--yes"];
+        assert_eq!(f.run_with(&mut io, &args, Some(true), &c), 0);
+        assert!(!io.out().contains("not working"), "{}", io.out());
+        assert_eq!(asked(&c), 3, "it waited for the state after the change");
+        assert_eq!(
+            Fixture::users(f.local()),
+            ["kim:read-only", "dana:read-write"]
+        );
+    }
+
+    /// Broken, `allow` would stay silent about a shared socket that still
+    /// cannot be made after its change, would not say a new reason, or
+    /// would say an old failure from the first report after the save,
+    /// before the daemon had tried again.
+    #[test]
+    fn allow_reports_a_failure_that_stays_after_its_change() {
+        let f = Fixture::new();
+        std::fs::write(f.local(), "[sharing]\naccounts = [{ user = \"kim\" }]\n").unwrap();
+        let said = format!("Saved, but sharing is not working: {SQUATTED}\n");
+        // A new entry: once the daemon admits sam it has tried the socket
+        // again, so the failure is the state after the change.
+        let c = reporting(vec![
+            report(squatted(), &[(1003, 0, &[])]),
+            report(squatted(), &[(1003, 0, &[])]),
+            report(squatted(), &[(1003, 0, &[]), (1002, 0, &[])]),
+        ]);
+        let mut io = Io::new("");
+        assert_eq!(f.run_with(&mut io, &["allow", "sam"], Some(true), &c), 0);
+        assert!(io.out().ends_with(&said), "{}", io.out());
+        assert_eq!(asked(&c), 3);
+        // The reason changes: the new one is said at once.
+        let both: [(u32, u16, &[&str]); 2] = [(1003, 0, &[]), (1002, 0, &[])];
+        let c = reporting(vec![
+            report(squatted(), &both),
+            report(
+                ShareSocket::Failed {
+                    reason: "no room".into(),
+                },
+                &both,
+            ),
+        ]);
+        let mut io = Io::new("");
+        let args = ["allow", "sam", "--rw", "--yes"];
+        assert_eq!(f.run_with(&mut io, &args, Some(true), &c), 0);
+        assert!(
+            io.out()
+                .ends_with("Saved, but sharing is not working: no room\n"),
+            "{}",
+            io.out()
+        );
+        assert_eq!(asked(&c), 2);
+        // Nothing in the report changes: the failure is said once it has
+        // lasted the whole wait, never from the first report after the
+        // save.
+        let c = reporting(vec![report(squatted(), &both)]);
+        let started = std::time::Instant::now();
+        let mut io = Io::new("");
+        let args = ["allow", "kim", "--rw", "--yes"];
+        assert_eq!(f.run_with(&mut io, &args, Some(true), &c), 0);
+        assert!(io.out().ends_with(&said), "{}", io.out());
+        assert!(started.elapsed() >= SETTLE, "said before the wait ended");
+        assert!(asked(&c) > 2, "{}", asked(&c));
+        assert_eq!(
+            Fixture::users(f.local()),
+            ["kim:read-write", "sam:read-write"]
+        );
+    }
+
+    /// Broken, a change of an entry the daemon already admits while its
+    /// shared socket listens would wait the whole settle time for a sign
+    /// the report cannot give, or say that sharing is not working.
+    #[test]
+    fn an_entry_already_listed_whose_role_changes_answers_at_once() {
+        let f = Fixture::new();
+        std::fs::write(f.local(), "[sharing]\naccounts = [{ user = \"dana\" }]\n").unwrap();
+        let state = report(listening_socket(), &[(1001, 1, &["build"])]);
+        let c = reporting(vec![state]);
+        let mut io = Io::new("");
+        let args = ["allow", "dana", "--rw", "--yes"];
+        assert_eq!(f.run_with(&mut io, &args, Some(true), &c), 0);
+        let out = io.out();
+        assert!(
+            out.starts_with(
+                "dana can now watch and type in every session of yours on this machine.\n"
+            ),
+            "{out}"
+        );
+        assert!(!out.contains("not working"), "{out}");
+        assert_eq!(asked(&c), 2, "one report before the save, one after");
+        assert_eq!(Fixture::users(f.local()), ["dana:read-write"]);
+    }
+
+    /// Broken, `allow` or `deny` without a daemon, or with a daemon that
+    /// does not report sharing, would wait, fail, or say something about a
+    /// socket or a count it cannot know.
+    #[test]
+    fn without_a_report_allow_and_deny_answer_as_before() {
+        let b = crabitty_brand::BINARY_NAME;
+        for c in [no_daemon(), FakeConnect::new(Fake::default())] {
+            let f = Fixture::new();
+            let started = std::time::Instant::now();
+            let mut io = Io::new("");
+            assert_eq!(f.run_with(&mut io, &["allow", "dana"], Some(true), &c), 0);
+            assert_eq!(
+                io.out(),
+                format!(
+                    "dana can now watch every session of yours on this machine.\n\
+                     That includes earlier output still in the scrollback.\n\
+                     dana attaches with: {b} attach --of alex\n"
+                )
+            );
+            let mut io = Io::new("");
+            assert_eq!(f.run_with(&mut io, &["deny", "dana"], Some(true), &c), 0);
+            assert_eq!(io.out(), "dana no longer has access.\n");
+            assert!(started.elapsed() < SETTLE, "it waited for a report");
+            assert!(Fixture::users(f.local()).is_empty());
+            assert!(
+                c.hosts.borrow().iter().all(Option::is_none),
+                "only the local daemon is asked"
+            );
+        }
+    }
+
+    /// Broken, `deny -t` would say "0 connections closed." from a report
+    /// taken before the daemon had read the new file, when a connection of
+    /// the account that the report shows no attachment of (a control
+    /// attachment to a removed session) is closed a moment later; or it
+    /// would wait when nothing of the account's can be closed.
+    #[test]
+    fn deny_counts_what_its_own_change_closed() {
+        let f = Fixture::new();
+        let list =
+            "[sharing]\naccounts = [{ user = \"sam\", sessions = [\"build\", \"deploy\"] }]\n";
+        std::fs::write(f.local(), list).unwrap();
+        let c = reporting(vec![
+            report(listening_socket(), &[(1002, 2, &["deploy"])]),
+            report(listening_socket(), &[(1002, 2, &["deploy"])]),
+            report(listening_socket(), &[(1002, 1, &["deploy"])]),
+        ]);
+        let mut io = Io::new("");
+        let args = ["deny", "sam", "-t", "build"];
+        assert_eq!(f.run_with(&mut io, &args, None, &c), 0);
+        assert!(
+            io.out().starts_with(
+                "sam can no longer attach to these sessions: build. 1 connection closed.\n"
+            ),
+            "{}",
+            io.out()
+        );
+        assert_eq!(asked(&c), 3, "it waited for the state after the change");
+        // Its one connection is attached to a session that stays: nothing
+        // can be closed, and that is known from the report before the save.
+        std::fs::write(f.local(), list).unwrap();
+        let state = report(listening_socket(), &[(1002, 1, &["deploy"])]);
+        let c = reporting(vec![state]);
+        let mut io = Io::new("");
+        assert_eq!(f.run_with(&mut io, &args, None, &c), 0);
+        assert!(
+            io.out().starts_with(
+                "sam can no longer attach to these sessions: build. 0 connections closed.\n"
+            ),
+            "{}",
+            io.out()
+        );
+        assert_eq!(asked(&c), 1);
     }
 }

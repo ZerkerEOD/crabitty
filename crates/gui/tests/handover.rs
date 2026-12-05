@@ -603,12 +603,43 @@ impl Win {
         self.until(word, |w| w.text(pane).contains(word));
     }
 
-    /// Types into the focused pane, as the keyboard does.
+    /// Types into the focused pane, as the keyboard does. The text goes in
+    /// as an input method's commit, and the window drops every control
+    /// character of a commit (a line break or an escape never comes from
+    /// one): Enter is a key press ([`Win::press_enter`]).
     fn type_text(&mut self, text: &str) {
+        assert!(
+            !text.chars().any(char::is_control),
+            "a commit never carries a control character: press the key instead"
+        );
         self.window.handle_input(
             &mut self.host,
             InputEvent::Ime(ImeEvent::Commit(text.into())),
         );
+    }
+
+    /// Windows: presses and releases Enter in the focused pane, as the
+    /// keyboard does.
+    #[cfg(windows)]
+    fn press_enter(&mut self) {
+        use crabitty_core::KeyInput;
+        use crabitty_vt_core::input::{Key, KeyEvent, KeyEventKind, Modifiers, NamedKey};
+        for kind in [KeyEventKind::Press, KeyEventKind::Release] {
+            self.window.handle_input(
+                &mut self.host,
+                InputEvent::Key(KeyInput {
+                    event: KeyEvent {
+                        key: Key::Named(NamedKey::Enter),
+                        mods: Modifiers::NONE,
+                        kind,
+                        shifted: None,
+                        base_layout: None,
+                        text: String::new(),
+                    },
+                    physical: None,
+                }),
+            );
+        }
     }
 
     /// Every pane: the ones in tabs, then the parked ones.
@@ -1648,10 +1679,14 @@ fn a_window_whose_pane_runs_cmd_becomes_a_session_on_windows() {
     w.until("the transfer to pause the pane", |w| {
         w.tap.waiting.load(Ordering::SeqCst)
     });
-    // Typed while the pane is paused, and as it moves.
+    // Typed while the pane is paused, and as it moves. Enter is a key
+    // press: the window drops every control character from committed
+    // text, so a line break typed as text never reaches `cmd` and the
+    // line never runs.
     w.type_text("echo typed-");
     w.tap.hold.store(false, Ordering::SeqCst);
-    w.type_text("during\r");
+    w.type_text("during");
+    w.press_enter();
     w.until("the window to become the session", |w| {
         w.window.is_session() && !w.window.handover_active()
     });
@@ -1669,14 +1704,35 @@ fn a_window_whose_pane_runs_cmd_becomes_a_session_on_windows() {
     // the word is the command's output.
     let shown = w.window.focused_pane();
     let alone = |text: &str, word: &str| text.lines().filter(|l| l.trim() == word).count();
-    w.until("the keys typed during the transfer", |w| {
-        alone(&w.text(shown), "typed-during") == 1
-    });
+    // On a time-out both sides are shown: the word missing from the
+    // daemon's own pane too means the keys never reached `cmd`; there
+    // once and missing (or twice) in the window means the window does
+    // not show the session's pane as it is.
+    let wire = sent[0].0;
+    let shows_once = |w: &mut Win, what: &str, word: &str| {
+        let end = Instant::now() + T;
+        loop {
+            w.wake();
+            if alone(&w.text(shown), word) == 1 {
+                return;
+            }
+            if Instant::now() >= end {
+                panic!(
+                    "timed out waiting for {what}; banner: {:?}; the window's pane shows: {:?}; \
+                     the daemon's pane holds: {:?}",
+                    w.window.banner(),
+                    w.text(shown),
+                    daemon_text(&td, wire)
+                );
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    };
+    shows_once(&mut w, "the keys typed during the transfer", "typed-during");
     // `af^ter` is typed; `cmd` prints `after`.
-    w.type_text("echo af^ter\r");
-    w.until("a key typed afterwards", |w| {
-        alone(&w.text(shown), "after") == 1
-    });
+    w.type_text("echo af^ter");
+    w.press_enter();
+    shows_once(&mut w, "a key typed afterwards", "after");
     w.idle(Duration::from_millis(300));
     let text = w.text(shown);
     println!(

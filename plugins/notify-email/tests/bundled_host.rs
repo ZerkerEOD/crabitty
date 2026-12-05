@@ -20,6 +20,7 @@
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{SocketAddr, TcpListener};
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
@@ -94,8 +95,15 @@ fn kit(port: u16) -> Testkit {
         .collect::<Vec<_>>()
         .join("\n");
     assert!(manifest.contains(&format!("127.0.0.1:{port}")));
-    let root =
-        std::env::temp_dir().join(format!("notify-email-host-{}-{port}", std::process::id()));
+    // Each harness of this process has its own root, counted. A root
+    // named after the port was shared: one test grants the port next to
+    // its server's, and the system can give the next test's server that
+    // very port (macOS hands out ephemeral ports in sequence), so one
+    // test removed the other's root while that host started, and the
+    // start failed with "No such file or directory".
+    static NEXT: AtomicU32 = AtomicU32::new(0);
+    let n = NEXT.fetch_add(1, Ordering::Relaxed);
+    let root = std::env::temp_dir().join(format!("notify-email-host-{}-{n}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
     Testkit::load_service(env!("CARGO_BIN_EXE_notify-email"))
         .manifest(manifest)

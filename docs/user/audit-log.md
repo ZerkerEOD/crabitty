@@ -179,20 +179,32 @@ editors, interactive interpreters and finders show what you type by drawing it, 
 terminal's echo. A line typed into a shell without a line editor, between its prompt and the
 start of the command, is kept too, because that is the command line the audit log records.
 
-The echo is not left out, and so can be recorded, when:
+The echo can be kept, and so recorded, when:
 
-- it comes more than a second after the keys, or after more than 16 KiB of other output;
+- it comes more than a second after the keys, or after more than 16 KiB of other output; or,
+  once it has started, more than a second or 4 KiB of other output passes before the rest of it;
 - it belongs to one paste of more than 64 KiB (the part beyond 64 KiB);
+- the program's output breaks it off within its first 16 characters, before it is recognised
+  (unless it follows straight on from the echo of keys sent just before);
+- the system dropped part of it (macOS does this with a long paste when output is not read as
+  fast as it comes): where the echo goes on after a dropped part, its first few characters
+  (usually at most three) can be kept, until four of them have come in a row, and more where
+  many parts were dropped and the lines of the paste begin alike;
 - it is written by a terminal on another computer (over `ssh`, `docker exec`, WSL, or in an
   adopted tmux session), because there the echo is part of what that computer sends;
 - the program runs on Windows: the system does not mark which output is echo, so keys a program
   reads with echo on stay in recordings there.
 
-A long paste into a program that prints the same text straight back, as `cat` does, can lose a
-few characters of the program's copy in what is stored, or keep a few of the echo: where the
-terminal breaks its echo off inside a line and the program's copy follows, the two are the same
-characters and nothing tells them apart. `[plugins] hide_typed_echo = false` turns this off. A plugin
-cannot switch it off for itself. This is written for Linux and macOS but has not yet been run.
+The terminal may echo a long paste a few characters at a time, with the program's own output in
+between and even inside a line; the echo is followed through those pieces. Where a line's end
+from the echo and one from the program stand side by side, either may be the one left out: the
+characters are the same. Output a program prints between pieces of the echo can lose a few
+characters in what is stored when it begins with exactly the characters typed next. A long paste
+into a program that prints the same text straight back, as `cat` does, can lose a few characters
+of the program's copy in what is stored, or keep a few of the echo: where the terminal breaks its
+echo off inside a line and the program's copy follows, the two are the same characters and
+nothing tells them apart. `[plugins] hide_typed_echo = false` turns this off. A plugin cannot
+switch it off for itself.
 
 ### Pieces of a secret on the screen
 

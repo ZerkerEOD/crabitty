@@ -131,7 +131,8 @@ started in. No program of the product runs when its real and effective user ids 
 
 On macOS root's folders are under `/private/var/root` and its system config file is
 `/private/etc/xdg/crabitty/config.toml`; root's daemon is always started directly, never by
-launchd as a login item, and is never started at login on any system. This is written for macOS
-but has not yet been run there. On Windows root's place is held by an elevated administrator:
+launchd as a login item, and is never started at login on any system. On macOS a daemon of
+root's own has run on the project's build machines; root reaching another account's sessions has
+not yet been run there. On Windows root's place is held by an elevated administrator:
 a window run as administrator has a daemon of its own, which shares nothing with other accounts
 ([Windows](windows.md)).

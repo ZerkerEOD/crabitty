@@ -221,7 +221,8 @@ On Windows the bar leaves a project file alone when the file, or the `.crabitty`
 holds it, is a symbolic link or a junction. It does not look at who owns the file there, so it
 can offer a file from a folder that another account may write to. Before anything starts, the
 dialog still lists every program the file would run, unless you have trusted that very file
-already. The bar on Windows is written but has not yet been run.
+already. The bar's rules have run on one of the project's build machines; the bar itself has
+not yet been seen on a real Windows desktop.
 
 ## The file
 
@@ -570,8 +571,8 @@ sentence. If Crabitty is not running there are no windows to save, and the exit 
 ### On Windows
 
 Layout files are read, listed, checked and trusted on Windows as everywhere else, and `layout
-apply` and `layout save` work there as described above; this is written but has not yet been run
-on Windows. A window gets its size and state as the file says, on the monitor the file names
+apply` and `layout save` work there as described above; their rules have run on one of the
+project's build machines, not yet with real windows on a desktop. A window gets its size and state as the file says, on the monitor the file names
 when that monitor is there (monitors are named after their device, such as `DISPLAY1`, as
 `layout save` writes them). Windows does not let an application put a window on a virtual
 desktop, so `workspace` is always reported as not applied there. `layout apply` does not put a

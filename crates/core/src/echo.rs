@@ -18,37 +18,106 @@
 //! `[plugins] hide_typed_echo`), so that no plugin can turn it off for
 //! itself.
 //!
+//! # What is certain
+//!
+//! Each write (at most 256 bytes: the writer cuts a paste into pieces)
+//! becomes one expectation: the pieces of echo the terminal will write for
+//! it (the model in `echo/model.rs`), tied to the output position from
+//! which they can appear. Typed text must match exactly; formatting (`^X`,
+//! newlines, rubs, tabs) is dropped where it appears and skipped where it
+//! does not. The echo of a write comes after its position and after the
+//! echo of the writes before it, in order, but it can be cut anywhere: a
+//! terminal whose input is full echoes a paste a few bytes at a time as
+//! the program reads, and the program's output falls between the pieces,
+//! even inside a line. macOS also loses echo when output is not read as
+//! fast as it comes: the stream then lacks runs of it. Every decision is
+//! made on the chunk in hand (its bytes go to the recording at once), so
+//! a decision near a chunk's end can be taken on fewer bytes and undone by
+//! the next chunk. Matching is greedy: a wrong match drops output equal to
+//! what was typed.
+//!
 //! # How echo is found
 //!
-//! Each write becomes one expectation: the pieces of echo the terminal
-//! will write for it (the model in `echo/model.rs`), tied to the output
-//! position from which they can appear. Typed text must match exactly;
-//! formatting (`^X`, newlines, rubs, tabs) is dropped where it appears and
-//! skipped where it does not. Expectations are matched in the order they
-//! were written. Matching is greedy: a wrong match drops output equal to
-//! what was typed, so what is stored stays the same or loses more, never
-//! less.
+//! Expectations are matched in order, from the first one (the head).
 //!
-//! - An expectation starts only where the bytes that follow (up to 16, or
-//!   to the end of the chunk, or to its own end) match it, so program
-//!   output that merely begins like the typed text is kept.
-//! - Once started, other output may come between its pieces (a terminal
-//!   writes long echo in batches, and a program's output can fall between
-//!   them). If a partial match breaks and the start of the expected text
-//!   shows up again within its first 256 bytes, matching starts over from
-//!   the beginning; the bytes already dropped stay dropped.
-//! - Limits: echo must start within 1 s and 16 KiB of output after its
+//! - **Starting.** An expectation starts only where the bytes that follow
+//!   (16 of them, or to its own end) match it, so program output that
+//!   merely begins like the typed text is kept. Cut short by the chunk's
+//!   end, the start is taken on what there is and must be confirmed by the
+//!   next bytes; if, while it waits, the bytes match the expectation as a
+//!   start again, the first start was wrong and is given up (the bytes
+//!   already dropped stay dropped).
+//! - **Going on.** A byte that continues the match directly is echo. After
+//!   other output, the match goes on where the next bytes continue it in
+//!   place: one byte of typed text is enough, and so are formatting bytes
+//!   that complete the formatting before the next typed text (a newline's
+//!   echo can come alone between two lines of a program's output). A place
+//!   further on is taken instead where the bytes stop matching in place at
+//!   once and match there for sure, or where the chunk ends after fewer
+//!   than 4 of them and more match there (a byte of echo that was lost can
+//!   equal the byte that comes next). An expectation whose text is all
+//!   found waits for its formatting the same way.
+//! - **In a row.** When an expectation is complete, the next one goes on
+//!   from it as if they were one (its echo follows straight on) if it was
+//!   told within 4 KiB of output and a second of that end and the flags
+//!   read for it had echo on.
+//! - **Picking up the place again.** When the next bytes do not continue
+//!   in place, the expected echo is searched, forward from there (from up
+//!   to 16 bytes back over typed text when the bytes just taken may have
+//!   been program output) and on into the later expectations, at most
+//!   1024 places, for where the stream goes on. Such a jump starts at
+//!   typed text (a program's newline looks like the echo's) and needs 16
+//!   matching bytes, 8 where they reach the end of what is expected. The
+//!   typed text among the bytes just before (kept, or taken on trust,
+//!   since the last byte taken for sure) counts toward them where those
+//!   bytes are the echo expected just before the place, so echo that comes
+//!   a byte or two per chunk is found again. Cut short by the chunk's end,
+//!   4 are taken on trust and must be confirmed as a start is. A jump past
+//!   an expectation gives that one up: the echo of a later write comes
+//!   after the echo of the earlier ones, so the earlier echo is over.
+//! - **One that may never come.** An expectation is "sure" when the flags
+//!   read before its write had echo on, and so did the reading after it
+//!   where there is one. One that is not may never come (the program
+//!   turned echo off in the instant of the write); a later expectation
+//!   that starts retires it, as does one after an expectation whose typed
+//!   text is all found.
+//! - **Limits.** Echo must start within 1 s and 16 KiB of output after its
 //!   position; each later byte must follow within 1 s and 4 KiB; at most
 //!   64 KiB of echo is expected per pane at a time (the rest is counted,
 //!   not hidden). An expectation that runs out is abandoned: its echo, if
 //!   it comes, is kept.
-//! - An expectation is "sure" when the flags read before its write had
-//!   echo on, and so did the reading after it where there is one. One that is not may never come (the program
-//!   turned echo off in the instant of the write); a later expectation
-//!   that matches retires it. A sure one is waited for until its limits
-//!   run out.
 //! - A signal character (`^C`) makes the terminal throw away output not
 //!   read yet, echo included: what came before it may or may not appear.
+//!
+//! # What is promised
+//!
+//! - **No stall.** Every expectation ends within its limits (1 s, and 4
+//!   KiB or 16 KiB of output); one whose echo was lost is passed over as
+//!   soon as later echo is found.
+//! - **Echo that all arrives** (Linux, and macOS while it loses nothing),
+//!   cut anywhere and read in chunks cut anywhere, with program output
+//!   between its pieces: once an expectation has started, or goes on from
+//!   the one before it, every byte of its echo is left out. Where program
+//!   output's first byte equals the next typed byte, that byte is taken
+//!   instead and the echo still found (up to 16 bytes back). A newline's
+//!   echo and a program's newline side by side may change places: one of
+//!   the two is left out.
+//! - **Echo the system lost** (a run showed macOS losing part of a long
+//!   paste's echo when output is not read as fast as it comes): the echo
+//!   after each place where it resumes is left out again once 4 of its
+//!   bytes have come with nothing between them (or 8, where fewer than 16
+//!   of the expected bytes are left); until then its bytes are kept:
+//!   usually at most three at each place, and a stretch of fewer than 16
+//!   bytes between two losses can be kept whole. Where many parts were
+//!   lost and the lines of a paste begin alike, a jump on so few bytes can
+//!   pick the wrong line, and more is kept until the place is found again.
+//!   A newline there may be kept or taken from program output.
+//! - **Program output lost.** Program output is left out only where it
+//!   equals what was typed: at most the bytes a start or a jump took on
+//!   trust at a chunk's end, a byte or a few that continue a match in place
+//!   after other output (or that follow the end of one write's echo when
+//!   the next goes on from it), and the bytes taken before a match is
+//!   found again up to 16 bytes back.
 //!
 //! The pane tells the ledger about a write before the bytes reach the
 //! terminal (the echo can come microseconds after the write), with the
@@ -94,11 +163,18 @@ const PIECE_SLACK: u64 = 4 * 1024;
 const MAX_EXPECTED: usize = 64 * 1024;
 /// The most expectations a pane holds at a time.
 const MAX_PENDING: usize = 4096;
-/// A broken match starts over only within this many matched bytes.
-const RESTART_MAX: usize = 256;
-/// How many following bytes must match for an expectation to start (or
-/// to go on after other output).
+/// How many following bytes must match for an expectation to start, or
+/// for matching to pick up its place again.
 const LOOKAHEAD: usize = 16;
+/// The fewest bytes a jump cut short by the chunk's end is taken on (it
+/// must then be confirmed).
+const JUMP_TAIL: usize = 4;
+/// The fewest bytes a jump that reaches the end of what is expected needs.
+const JUMP_END: usize = 8;
+/// How far back over typed text a broken match may be taken again.
+const BACK: usize = 16;
+/// How many places in the expected echo a jump looks at.
+const WINDOW: usize = 1024;
 
 /// Where the shell's prompt marks (OSC 133) say the output stream is.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -166,10 +242,11 @@ pub struct EchoCounts {
     /// it was on a command line).
     pub matched: u64,
     /// Expectations given up with typed text not found: their limits ran
-    /// out, or a later expectation matched first. Their echo, if it came
-    /// later, was kept.
+    /// out, or later echo was found first. Their echo, if it came later,
+    /// was kept.
     pub abandoned: u64,
-    /// Broken partial matches that started over.
+    /// Times matching picked up its place again: a jump in the expected
+    /// echo, or a match taken at a chunk's end and found wrong.
     pub restarted: u64,
     /// Bytes of expected echo not held because the pane already expected
     /// 64 KiB: their echo is kept.
@@ -187,7 +264,79 @@ enum Step {
     Miss,
 }
 
+/// What one byte does to the queue, from an expectation on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum QStep {
+    /// It is echo of expectation `.0`, which goes on at piece `.1`, offset
+    /// `.2`; `.3`: it is typed text (not formatting).
+    Hole(usize, usize, usize, bool),
+    /// Nothing more is expected from there.
+    End,
+    /// Not the echo expected there.
+    Miss,
+}
+
+/// Why a run of matching bytes stopped.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RunEnd {
+    /// It reached [`LOOKAHEAD`] bytes.
+    Cap,
+    /// The chunk ended.
+    Chunk,
+    /// Nothing more is expected from there.
+    End,
+    /// A byte that is not the echo expected there.
+    Miss,
+}
+
+/// How far the bytes from one of a chunk go on matching from a place in
+/// the expected echo (at most [`LOOKAHEAD`] of them).
+#[derive(Clone, Copy, Debug)]
+struct Run {
+    len: usize,
+    /// Of them, typed text.
+    text: usize,
+    /// The first is typed text.
+    text_first: bool,
+    end: RunEnd,
+    /// It stopped at a piece's start (formatting completed).
+    boundary: bool,
+    /// It reached the end of the expectation it started in.
+    own_end: bool,
+    /// Where it stopped: expectation, piece, offset, and the output
+    /// position of the next byte.
+    stop: (usize, usize, usize, u64),
+}
+
+impl Run {
+    /// What a start on this run still needs to be sure: `Some(0)` sure,
+    /// `Some(n)` taken on trust (cut by the chunk's end), `None` no start.
+    fn start_need(&self) -> Option<usize> {
+        if self.len >= LOOKAHEAD || (self.len > 0 && self.own_end) {
+            Some(0)
+        } else if self.len > 0 && self.end == RunEnd::Chunk {
+            Some(LOOKAHEAD - self.len)
+        } else {
+            None
+        }
+    }
+}
+
+/// Where a byte is taken: expectation `k`, piece `at`, offset `off`, with
+/// `need` more bytes to confirm it; `jump`: a jump in the expected echo;
+/// `weak`: in place after other output, on as little as one byte.
+#[derive(Clone, Copy, Debug)]
+struct Take {
+    k: usize,
+    at: usize,
+    off: usize,
+    need: usize,
+    jump: bool,
+    weak: bool,
+}
+
 /// The echo one write should produce.
+#[derive(Clone)]
 struct Expect {
     pieces: Vec<Piece>,
     /// The piece matching is at, and the offset into it.
@@ -199,20 +348,29 @@ struct Expect {
     written: Instant,
     /// Both flag readings had echo on.
     sure: bool,
-    /// Bytes matched since it (re)started; 0: not started.
-    matched: usize,
+    /// Bytes matched.
+    taken: usize,
+    /// It goes on from the expectation before it (whose echo it follows
+    /// straight on).
+    chained: bool,
+    /// Counted as matched (its typed text is all found).
+    counted: bool,
     /// Other output came since its last match.
     gap: bool,
-    /// Where and when it last matched.
+    /// Where and when it last matched (or the one before it ended).
     last_pos: u64,
     last_time: Instant,
+    /// Where its latest stretch of directly following bytes started, and
+    /// whether it holds typed text.
+    run_from: (usize, usize),
+    run_text: bool,
     /// Its share of the budget.
     size: usize,
 }
 
 impl Expect {
     fn started(&self) -> bool {
-        self.matched > 0
+        self.taken > 0 || self.chained
     }
 
     /// Output byte `b` from piece `at`, offset `off`.
@@ -233,26 +391,18 @@ impl Expect {
         }
     }
 
-    /// The state after `chunk[i]` when it is echo of this expectation from
-    /// piece `at`, offset `off`, and the bytes after it go on matching (up
-    /// to [`LOOKAHEAD`] of them, the end of the chunk, or the end of the
-    /// expectation).
-    fn fits(&self, at: usize, off: usize, chunk: &[u8], i: usize) -> Option<(usize, usize)> {
-        let Step::Hole(a0, o0) = self.step(at, off, chunk[i]) else {
-            return None;
+    /// Whether the byte that left matching at `(at, off)` was typed text:
+    /// the piece that took it is the one before a piece's start.
+    fn took_text(&self, at: usize, off: usize) -> bool {
+        let piece = if off == 0 {
+            at.checked_sub(1)
+        } else {
+            Some(at)
         };
-        let (mut a, mut o) = (a0, o0);
-        for &b in chunk.iter().skip(i + 1).take(LOOKAHEAD - 1) {
-            if a >= self.pieces.len() {
-                break;
-            }
-            match self.step(a, o, b) {
-                Step::Hole(na, no) => (a, o) = (na, no),
-                Step::Done => break,
-                Step::Miss => return None,
-            }
-        }
-        Some((a0, o0))
+        let Some(p) = piece.and_then(|p| self.pieces.get(p)) else {
+            return false;
+        };
+        !p.optional
     }
 
     /// Whether typed text is still to come.
@@ -260,17 +410,52 @@ impl Expect {
         self.pieces.iter().skip(self.at).any(|p| !p.optional)
     }
 
-    fn take(&mut self, (at, off): (usize, usize), pos: u64, now: Instant) {
-        self.at = at;
-        self.off = off;
-        self.matched += 1;
-        self.gap = false;
-        self.last_pos = pos;
-        self.last_time = now;
-    }
-
     fn complete(&self) -> bool {
         self.at >= self.pieces.len()
+    }
+
+    /// Expected bytes from `(at, off)` to its end.
+    fn left_from(&self, at: usize, off: usize) -> usize {
+        let rest: usize = self.pieces.iter().skip(at).map(Piece::size).sum();
+        if at < self.pieces.len() {
+            rest.saturating_sub(off)
+        } else {
+            rest
+        }
+    }
+
+    /// Where matching was up to [`BACK`] bytes ago, over typed text only
+    /// and not before the start of its latest stretch.
+    fn back(&self) -> (usize, usize) {
+        let (mut at, mut off) = (self.at, self.off);
+        let mut n = BACK;
+        while n > 0 && (at, off) > self.run_from {
+            if off > 0 {
+                if self.pieces.get(at).is_none_or(|p| p.optional) {
+                    break;
+                }
+                let step = off.min(n);
+                off -= step;
+                n -= step;
+            } else {
+                let Some(prev) = at.checked_sub(1) else {
+                    break;
+                };
+                let Some(p) = self.pieces.get(prev) else {
+                    break;
+                };
+                if p.optional {
+                    break;
+                }
+                at = prev;
+                off = p.size();
+            }
+        }
+        if (at, off) < self.run_from {
+            self.run_from
+        } else {
+            (at, off)
+        }
     }
 
     /// Too old at `now`.
@@ -299,6 +484,32 @@ impl Expect {
         }
         self.sure = false;
     }
+}
+
+/// Counts an expectation that leaves the ledger.
+fn count(counts: &mut EchoCounts, e: &Expect) {
+    if e.counted {
+        return;
+    }
+    if e.wants_text() {
+        counts.abandoned += 1;
+    } else if e.taken > 0 {
+        counts.matched += 1;
+    }
+}
+
+/// A match taken on trust at a chunk's end, until the next bytes confirm
+/// it: what the front of the queue was before it, to go back to.
+struct Undo {
+    /// Bytes that must still go on matching for it to stand.
+    need: usize,
+    /// The other state's front of the queue: before the match, the
+    /// expectations it passed over (not counted yet) and the one it was
+    /// taken in, as they were.
+    front: Vec<Expect>,
+    /// How many expectations at the queue's front belong to the state in
+    /// the queue.
+    cur: usize,
 }
 
 /// The last write told, so that the same bytes told again (with the
@@ -336,6 +547,24 @@ pub struct EchoLedger {
     /// Bytes of expected echo held.
     expected: usize,
     counts: EchoCounts,
+    /// A match taken on trust at a chunk's end.
+    undo: Option<Undo>,
+    /// Where and when the last complete expectation ended (the next one
+    /// may go on from there).
+    last_done: Option<(u64, Instant)>,
+    /// The bytes just before the byte being judged since one was taken
+    /// for sure (the last `recent_len` of them), and the output position
+    /// after them.
+    recent: [u8; LOOKAHEAD - 1],
+    recent_len: usize,
+    recent_end: u64,
+    /// The byte just judged was taken in place on as little as one byte,
+    /// or is one of the few right after such a byte: it does not end the
+    /// bytes in a row ([`EchoLedger::behind`]).
+    weak: bool,
+    /// How many more bytes in a row after one taken in place on as little
+    /// as one byte count as weak.
+    shaky: usize,
 }
 
 impl std::fmt::Debug for EchoLedger {
@@ -427,7 +656,7 @@ impl EchoLedger {
                 && self
                     .queue
                     .back()
-                    .is_some_and(|e| !e.started() && e.anchor == anchor)
+                    .is_some_and(|e| e.taken == 0 && e.anchor == anchor)
                 && let Some(e) = self.queue.pop_back()
             {
                 self.expected = self.expected.saturating_sub(e.size);
@@ -472,6 +701,9 @@ impl EchoLedger {
             self.model.feed(c, &m, &mut out);
         }
         if out.flushed {
+            // A match taken on trust stands: what it would go back to may
+            // have been thrown away too.
+            self.commit();
             for e in &mut self.queue {
                 e.relax();
             }
@@ -480,7 +712,7 @@ impl EchoLedger {
             return;
         }
         let mut pieces = out.pieces;
-        if self.queue.len() >= MAX_PENDING {
+        if self.held() >= MAX_PENDING {
             self.counts.over_budget += pieces.iter().map(Piece::size).sum::<usize>() as u64;
             return;
         }
@@ -521,12 +753,32 @@ impl EchoLedger {
             anchor,
             written: now,
             sure,
-            matched: 0,
+            taken: 0,
+            chained: false,
+            counted: false,
             gap: false,
             last_pos: anchor,
             last_time: now,
+            run_from: (0, 0),
+            run_text: false,
             size,
         });
+        // The first in line, told soon after the one before it ended: it
+        // may go on from there.
+        if self.queue.len() == 1
+            && self.undo.is_none()
+            && let Some((p, t)) = self.last_done
+            && now.saturating_duration_since(t) <= SLACK_TIME
+        {
+            self.chain(p, now);
+        }
+    }
+
+    /// Expectations held, those a match taken on trust passed over
+    /// included.
+    fn held(&self) -> usize {
+        let passed = self.undo.as_ref().map_or(0, |u| u.front.len());
+        self.queue.len() + passed.saturating_sub(1)
     }
 
     /// The reader read `n` more bytes of output.
@@ -556,9 +808,9 @@ impl EchoLedger {
     /// `(matched, abandoned)`: expectations whose typed text was all found
     /// (and left out), and expectations given up with typed text not
     /// found (their limits of 1 s and 16 KiB to start, or 1 s and 4 KiB
-    /// between bytes, ran out, or a later expectation matched first). A
-    /// non-zero abandoned count in a test means echo that came late or in
-    /// a shape the model did not expect, which was then kept.
+    /// between bytes, ran out, or later echo was found first). A non-zero
+    /// abandoned count in a test means echo that came late, was lost, or
+    /// came in a shape the model did not expect.
     #[must_use]
     pub fn counters(&self) -> (u64, u64) {
         (self.counts.matched, self.counts.abandoned)
@@ -602,17 +854,26 @@ impl EchoLedger {
         }
         if !on {
             self.queue.clear();
+            self.undo = None;
+            self.last_done = None;
             self.expected = 0;
             return;
         }
         self.expire(now);
         let keep = keeps_echo(phase, marks);
         let first = out.len();
-        for i in 0..chunk.len() {
+        if pos != self.recent_end {
+            self.recent_len = 0;
+        }
+        for (i, &b) in chunk.iter().enumerate() {
             if self.queue.is_empty() {
                 break;
             }
-            if !self.advance(chunk, i, pos.saturating_add(i as u64), now) || keep {
+            let p = pos.saturating_add(i as u64);
+            let hole = self.advance(chunk, i, p, now);
+            self.remember(b, hole);
+            self.recent_end = p.saturating_add(1);
+            if !hole || keep {
                 continue;
             }
             let joins = out.len() > first && out.last().is_some_and(|r| r.end == i);
@@ -623,104 +884,541 @@ impl EchoLedger {
         }
     }
 
+    /// Keeps the last bytes in a row since one was taken for sure
+    /// ([`EchoLedger::behind`]).
+    fn remember(&mut self, b: u8, hole: bool) {
+        if hole && self.undo.is_none() && !self.weak {
+            self.recent_len = 0;
+        } else if self.recent_len < self.recent.len() {
+            self.recent[self.recent_len] = b;
+            self.recent_len += 1;
+        } else {
+            self.recent.copy_within(1.., 0);
+            if let Some(last) = self.recent.last_mut() {
+                *last = b;
+            }
+        }
+    }
+
     /// Whether `chunk[i]`, at output position `p`, is echo.
     fn advance(&mut self, chunk: &[u8], i: usize, p: u64, now: Instant) -> bool {
         let b = chunk[i];
+        self.weak = false;
         loop {
-            let Some(e) = self.queue.front_mut() else {
+            let Some(h) = self.queue.front() else {
                 return false;
             };
-            if p < e.anchor {
+            if p < h.anchor {
                 return false;
             }
-            if e.too_far(p) {
+            if h.too_far(p) {
                 self.retire();
                 continue;
             }
-            if !e.started() || e.gap {
-                // Starting, or going on after other output: the bytes
-                // after it must match too.
-                if let Some(next) = e.fits(e.at, e.off, chunk, i) {
-                    e.take(next, p, now);
-                    return self.after_take();
-                }
-                // Nothing it still needs (formatting only): it is done.
-                if e.step(e.at, e.off, b) == Step::Done {
-                    self.retire();
-                    continue;
-                }
-            } else {
-                match e.step(e.at, e.off, b) {
-                    Step::Hole(at, off) => {
-                        e.take((at, off), p, now);
-                        return self.after_take();
+            let (at, off) = (h.at, h.off);
+            if h.started() && !h.gap {
+                if let QStep::Hole(..) = self.step_q(0, at, off, b, p) {
+                    if self.shaky > 0 {
+                        self.shaky -= 1;
+                        self.weak = true;
                     }
-                    Step::Done => {
-                        self.retire();
-                        continue;
-                    }
-                    Step::Miss => {}
+                    return self.take(0, at, off, chunk, i, p, now, 0, false);
+                }
+                // Other output: from here on the match goes on only where
+                // the bytes show it.
+                if let Some(h) = self.queue.front_mut() {
+                    h.gap = true;
                 }
             }
-            if e.started() {
-                // A broken match: the start of the expected text again
-                // starts it over.
-                if e.matched < RESTART_MAX
-                    && let Some(next) = e.fits(0, 0, chunk, i)
-                {
-                    e.matched = 0;
-                    e.take(next, p, now);
+            let Some(h) = self.queue.front() else {
+                return false;
+            };
+            // Not started and nothing it still needs (formatting only):
+            // it is done.
+            if !h.started() && h.step(h.at, h.off, b) == Step::Done {
+                self.retire();
+                continue;
+            }
+            if let Some(t) = self.decide(chunk, i, p) {
+                if t.jump {
                     self.counts.restarted += 1;
-                    return self.after_take();
                 }
-                e.gap = true;
-                return false;
+                self.weak = t.weak;
+                self.shaky = if t.weak { JUMP_TAIL - 1 } else { 0 };
+                return self.take(t.k, t.at, t.off, chunk, i, p, now, t.need, true);
             }
-            if e.sure {
-                return false;
+            if self.undo.is_some() {
+                // A match taken on trust: where this byte fits the state
+                // before it, that match was wrong.
+                self.swap();
+                if let Some(t) = self.decide(chunk, i, p) {
+                    self.undo = None;
+                    self.counts.restarted += 1;
+                    self.weak = t.weak;
+                    self.shaky = if t.weak { JUMP_TAIL - 1 } else { 0 };
+                    return self.take(t.k, t.at, t.off, chunk, i, p, now, t.need, true);
+                }
+                self.swap();
             }
-            // An expectation that may never come: a later one that takes
-            // this byte retires it (and every one before it that may
-            // never come either).
-            let mut found = None;
+            return false;
+        }
+    }
+
+    /// Where `chunk[i]` (after other output, or with the head not
+    /// started) is taken, if anywhere. Changes nothing.
+    fn decide(&self, chunk: &[u8], i: usize, p: u64) -> Option<Take> {
+        let h = self.queue.front()?;
+        if h.started() {
+            // In place: one byte of typed text, or formatting completed.
+            let r = self.run(0, h.at, h.off, chunk, i, p);
+            let fits = r.text > 0 || matches!(r.end, RunEnd::Chunk | RunEnd::Cap) || r.boundary;
+            if r.len > 0 && fits {
+                // Cut short by a byte that does not go on: where the bytes
+                // match for sure further on, the place was lost and this
+                // byte only happens to be the next one expected. Cut short
+                // by the chunk's end on fewer bytes than a jump needs: a
+                // jump on more bytes (the bytes before counted on both
+                // sides) is the better guess.
+                let here = r.len + self.behind(0, h.at, h.off);
+                let jump = match r.end {
+                    RunEnd::Miss => self.jump(chunk, i, p, true, 0),
+                    RunEnd::Chunk if r.len < JUMP_TAIL => self.jump(chunk, i, p, false, here),
+                    _ => None,
+                };
+                if jump.is_some() {
+                    return jump;
+                }
+                return Some(Take {
+                    k: 0,
+                    at: h.at,
+                    off: h.off,
+                    need: 0,
+                    jump: false,
+                    weak: true,
+                });
+            }
+        } else if p >= h.anchor
+            && let Some(need) = self.run(0, 0, 0, chunk, i, p).start_need()
+        {
+            return Some(Take {
+                k: 0,
+                at: 0,
+                off: 0,
+                need,
+                jump: false,
+                weak: false,
+            });
+        }
+        if let Some(t) = self.jump(chunk, i, p, false, 0) {
+            return Some(t);
+        }
+        // One that may never come, or whose typed text is all found: a
+        // later one that starts retires it (and every one before it that
+        // may never come either).
+        if (!h.started() && !h.sure) || (h.started() && !h.wants_text()) {
             for (k, x) in self.queue.iter().enumerate().skip(1) {
-                if p >= x.anchor && !x.too_far(p) && x.fits(x.at, x.off, chunk, i).is_some() {
-                    found = Some(k);
-                    break;
+                if p >= x.anchor
+                    && !x.too_far(p)
+                    && let Some(need) = self.run(k, 0, 0, chunk, i, p).start_need()
+                {
+                    return Some(Take {
+                        k,
+                        at: 0,
+                        off: 0,
+                        need,
+                        jump: false,
+                        weak: false,
+                    });
                 }
                 if x.sure {
                     break;
                 }
             }
-            let Some(k) = found else {
-                return false;
+        }
+        None
+    }
+
+    /// Where matching picks up its place again for `chunk[i]`: the
+    /// nearest place, from the head's (or up to [`BACK`] bytes back) on
+    /// through the later expectations, at most [`WINDOW`] of them, where
+    /// enough bytes match. `sure_only`: no place taken on trust; `beat`:
+    /// only a place with more matching bytes than this.
+    fn jump(&self, chunk: &[u8], i: usize, p: u64, sure_only: bool, beat: usize) -> Option<Take> {
+        let h = self.queue.front()?;
+        let (mut from_at, mut from_off) = match (h.started(), h.run_text) {
+            (true, true) => h.back(),
+            (true, false) => (h.at, h.off),
+            (false, _) => (0, 0),
+        };
+        let mut budget = WINDOW;
+        for (k, x) in self.queue.iter().enumerate() {
+            if k > 0 {
+                if p < x.anchor || x.too_far(p) {
+                    break;
+                }
+                (from_at, from_off) = (0, 0);
+            }
+            for (a, piece) in x.pieces.iter().enumerate().skip(from_at) {
+                // A place inside a piece other than exact bytes is its
+                // start only.
+                let size = match &piece.shape {
+                    Shape::Exact(v) => v.len(),
+                    _ => 1,
+                };
+                let from = if a == from_at { from_off } else { 0 };
+                for o in from..size {
+                    if budget == 0 {
+                        return None;
+                    }
+                    budget -= 1;
+                    // In place is not a jump.
+                    if k == 0 && h.started() && (a, o) == (h.at, h.off) {
+                        continue;
+                    }
+                    let r = self.run(k, a, o, chunk, i, p);
+                    if r.len == 0 {
+                        continue;
+                    }
+                    let take = |need| Take {
+                        k,
+                        at: a,
+                        off: o,
+                        need,
+                        jump: true,
+                        weak: false,
+                    };
+                    if k == 0 && a == 0 && o == 0 && h.started() {
+                        // The head over again: as a start.
+                        if r.len <= beat {
+                            continue;
+                        }
+                        if let Some(need) = r.start_need()
+                            && (need == 0 || !sure_only)
+                        {
+                            return Some(take(need));
+                        }
+                        continue;
+                    }
+                    // A jump starts at typed text: a newline of the
+                    // program's output looks like the echo's.
+                    if !r.text_first {
+                        continue;
+                    }
+                    let e = r.len + self.behind(k, a, o);
+                    if e <= beat {
+                        continue;
+                    }
+                    if e >= LOOKAHEAD || (r.end == RunEnd::End && e >= JUMP_END) {
+                        return Some(take(0));
+                    }
+                    if r.end == RunEnd::Chunk && !sure_only {
+                        // On trust only where the bytes still to come can
+                        // show it wrong before what it took ends.
+                        let need = LOOKAHEAD - e;
+                        let left = self.left(r.stop);
+                        if e >= JUMP_TAIL && left >= need {
+                            return Some(take(need));
+                        }
+                        if e >= JUMP_END && left > 0 && left < need {
+                            return Some(take(left));
+                        }
+                    }
+                }
+            }
+        }
+        None
+    }
+
+    /// How many bytes of typed text the bytes just before this one (kept,
+    /// or taken on trust) are, where they are the echo expected just
+    /// before piece `at`, offset `off` of expectation `k`, which is typed
+    /// text. Formatting there must match too but does not count: a
+    /// program's newline looks like the echo's.
+    fn behind(&self, k: usize, at: usize, off: usize) -> usize {
+        let Some(mut x) = self.queue.get(k) else {
+            return 0;
+        };
+        if x.pieces.get(at).is_none_or(|p| p.optional) {
+            return 0;
+        }
+        let recent = &self.recent[..self.recent_len];
+        let (mut k, mut a, mut o) = (k, at, off);
+        let (mut m, mut text) = (0, 0);
+        while m < recent.len() {
+            if o == 0 {
+                if let Some(prev) = a.checked_sub(1) {
+                    a = prev;
+                    o = x.pieces.get(a).map_or(0, Piece::size);
+                } else {
+                    // On from the end of the expectation before it.
+                    let Some(prev) = k.checked_sub(1).and_then(|j| self.queue.get(j)) else {
+                        break;
+                    };
+                    k -= 1;
+                    x = prev;
+                    a = x.pieces.len();
+                }
+                continue;
+            }
+            let Some(piece) = x.pieces.get(a) else {
+                break;
             };
-            for _ in 0..k {
-                self.retire();
+            let Shape::Exact(v) = &piece.shape else {
+                break;
+            };
+            if v.get(o - 1) != Some(&recent[recent.len() - 1 - m]) {
+                break;
+            }
+            m += 1;
+            if !piece.optional {
+                text += 1;
+            }
+            o -= 1;
+        }
+        text
+    }
+
+    /// Whether expectation `k` goes on from the end of the one before it,
+    /// whose echo ended at `p`: it is sure, not started, and its position
+    /// is within [`PIECE_SLACK`] of there.
+    fn chains(&self, k: usize, p: u64) -> bool {
+        let Some(x) = self.queue.get(k) else {
+            return false;
+        };
+        x.sure && !x.started() && x.anchor.saturating_sub(p) <= PIECE_SLACK
+    }
+
+    /// Output byte `b` (at output position `p`) from expectation `k`,
+    /// piece `at`, offset `off`, going on into the expectations that go on
+    /// from it.
+    fn step_q(&self, mut k: usize, mut at: usize, mut off: usize, b: u8, p: u64) -> QStep {
+        loop {
+            let Some(x) = self.queue.get(k) else {
+                return QStep::End;
+            };
+            match x.step(at, off, b) {
+                Step::Hole(na, no) => return QStep::Hole(k, na, no, x.took_text(na, no)),
+                Step::Miss => return QStep::Miss,
+                Step::Done if self.chains(k + 1, p) => {
+                    k += 1;
+                    at = 0;
+                    off = 0;
+                }
+                Step::Done => return QStep::End,
             }
         }
     }
 
-    /// After a byte was taken by the first expectation: retire it when
-    /// complete.
-    fn after_take(&mut self) -> bool {
-        if self.queue.front().is_some_and(Expect::complete) {
-            self.retire();
+    /// How far the bytes from `chunk[i]` (at output position `p`) go on
+    /// matching from expectation `k`, piece `at`, offset `off`.
+    fn run(&self, k: usize, at: usize, off: usize, chunk: &[u8], i: usize, p: u64) -> Run {
+        let k0 = k;
+        let (mut k, mut at, mut off) = (k, at, off);
+        let mut r = Run {
+            len: 0,
+            text: 0,
+            text_first: false,
+            end: RunEnd::Cap,
+            boundary: false,
+            own_end: false,
+            stop: (k, at, off, p),
+        };
+        while r.len < LOOKAHEAD {
+            let Some(&b) = chunk.get(i + r.len) else {
+                r.end = RunEnd::Chunk;
+                break;
+            };
+            match self.step_q(k, at, off, b, p.saturating_add(r.len as u64)) {
+                QStep::Hole(nk, na, no, text) => {
+                    if r.len == 0 {
+                        r.text_first = text;
+                    }
+                    r.len += 1;
+                    if text {
+                        r.text += 1;
+                    }
+                    (k, at, off) = (nk, na, no);
+                }
+                QStep::End => {
+                    r.end = RunEnd::End;
+                    break;
+                }
+                QStep::Miss => {
+                    r.end = RunEnd::Miss;
+                    break;
+                }
+            }
+        }
+        let next = p.saturating_add(r.len as u64);
+        let done = self.queue.get(k).is_none_or(|x| at >= x.pieces.len());
+        if matches!(r.end, RunEnd::Chunk | RunEnd::Cap) && done && !self.chains(k + 1, next) {
+            r.end = RunEnd::End;
+        }
+        r.own_end = k > k0 || done || r.end == RunEnd::End;
+        r.boundary = off == 0;
+        r.stop = (k, at, off, next);
+        r
+    }
+
+    /// Expected bytes from where a run stopped to the end of its
+    /// expectation and of the expectations that go on from it, counted up
+    /// to [`LOOKAHEAD`].
+    fn left(&self, (mut k, at, off, p): (usize, usize, usize, u64)) -> usize {
+        let mut n = self.queue.get(k).map_or(0, |x| x.left_from(at, off));
+        while n < LOOKAHEAD && self.chains(k + 1, p) {
+            k += 1;
+            n += self.queue.get(k).map_or(0, |x| x.size);
+        }
+        n
+    }
+
+    /// Takes `chunk[i]` (at output position `p`) as the echo expected at
+    /// expectation `k`, piece `at`, offset `off`; `need`: bytes still to
+    /// confirm it (it is taken on trust); `fresh`: it starts a new stretch
+    /// (after other output, a start or a jump).
+    #[allow(clippy::too_many_arguments)]
+    fn take(
+        &mut self,
+        k: usize,
+        at: usize,
+        off: usize,
+        chunk: &[u8],
+        i: usize,
+        p: u64,
+        now: Instant,
+        need: usize,
+        fresh: bool,
+    ) -> bool {
+        let QStep::Hole(k2, a2, o2, text) = self.step_q(k, at, off, chunk[i], p) else {
+            return false;
+        };
+        if need > 0 {
+            // On trust: the front as it was, to go back to.
+            self.commit();
+            let front: Vec<Expect> = self.queue.iter().take(k2 + 1).cloned().collect();
+            for _ in 0..k2 {
+                self.queue.pop_front();
+            }
+            self.undo = Some(Undo {
+                need,
+                front,
+                cur: 1,
+            });
+        } else {
+            let commit = match self.undo.as_mut() {
+                Some(u) if k2 == 0 => {
+                    u.need = u.need.saturating_sub(1);
+                    u.need == 0
+                }
+                Some(_) => true,
+                None => false,
+            };
+            if commit {
+                self.commit();
+            }
+            for _ in 0..k2 {
+                self.retire();
+            }
+        }
+        let Some(h) = self.queue.front_mut() else {
+            return false;
+        };
+        if fresh {
+            h.run_from = if k2 == k { (at, off) } else { (0, 0) };
+            h.run_text = false;
+        }
+        h.at = a2;
+        h.off = o2;
+        h.taken += 1;
+        h.gap = false;
+        h.last_pos = p;
+        h.last_time = now;
+        h.run_text |= text;
+        if h.complete() {
+            self.finish(p, now);
+        } else {
+            self.text_done();
         }
         true
     }
 
+    /// The head is complete: it leaves, and the next one may go on from
+    /// where it ended.
+    fn finish(&mut self, p: u64, now: Instant) {
+        self.retire();
+        self.last_done = Some((p, now));
+        self.chain(p, now);
+    }
+
+    /// The head goes on from where the expectation before it ended (at
+    /// `p`), when its echo can follow straight on.
+    fn chain(&mut self, p: u64, now: Instant) {
+        if !self.chains(0, p) {
+            return;
+        }
+        if let Some(x) = self.queue.front_mut() {
+            x.chained = true;
+            x.gap = false;
+            x.last_pos = p;
+            x.last_time = now;
+            x.run_from = (0, 0);
+            x.run_text = false;
+        }
+    }
+
+    /// Counts the head as matched once all of its typed text is found and
+    /// nothing is taken on trust.
+    fn text_done(&mut self) {
+        if self.undo.is_some() {
+            return;
+        }
+        if let Some(h) = self.queue.front_mut()
+            && h.taken > 0
+            && !h.counted
+            && !h.wants_text()
+        {
+            h.counted = true;
+            self.counts.matched += 1;
+        }
+    }
+
+    /// A match taken on trust stands: what it passed over leaves, counted.
+    fn commit(&mut self) {
+        let Some(u) = self.undo.take() else {
+            return;
+        };
+        let passed = u.front.len().saturating_sub(1);
+        for e in &u.front[..passed] {
+            self.expected = self.expected.saturating_sub(e.size);
+            count(&mut self.counts, e);
+        }
+        self.text_done();
+    }
+
+    /// Exchanges the state in the queue and the one a match taken on trust
+    /// keeps to go back to.
+    fn swap(&mut self) {
+        let Some(u) = self.undo.as_mut() else {
+            return;
+        };
+        let n = u.cur.min(self.queue.len());
+        let cur: Vec<Expect> = self.queue.drain(..n).collect();
+        u.cur = u.front.len();
+        for e in u.front.drain(..).rev() {
+            self.queue.push_front(e);
+        }
+        u.front = cur;
+    }
+
     /// Drops the first expectation, counting it.
     fn retire(&mut self) {
+        self.last_done = None;
+        self.commit();
         let Some(e) = self.queue.pop_front() else {
             return;
         };
         self.expected = self.expected.saturating_sub(e.size);
-        if e.wants_text() {
-            self.counts.abandoned += 1;
-        } else if e.started() {
-            self.counts.matched += 1;
-        }
+        count(&mut self.counts, &e);
     }
 
     /// Drops the expectations at the front that waited too long.

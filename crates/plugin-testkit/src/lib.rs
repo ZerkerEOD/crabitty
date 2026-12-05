@@ -559,8 +559,9 @@ impl Builder {
         };
         let manifest = Manifest::parse(text.as_bytes()).map_err(|e| e.to_string())?;
         let dir = layout.version_dir(&manifest.id, &manifest.version);
-        std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-        std::fs::write(dir.join("plugin.toml"), &text).map_err(|e| e.to_string())?;
+        std::fs::create_dir_all(&dir).map_err(at(&dir))?;
+        let manifest_path = dir.join("plugin.toml");
+        std::fs::write(&manifest_path, &text).map_err(at(&manifest_path))?;
         let entry_name = match manifest.kind {
             crabitty_plugin_api::PluginKind::Component => manifest
                 .entry
@@ -580,17 +581,18 @@ impl Builder {
             std::fs::read(&self.wasm).map_err(|e| format!("{}: {e}", self.wasm.display()))?;
         let entry_path = dir.join(&entry_name);
         if let Some(parent) = entry_path.parent() {
-            std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+            std::fs::create_dir_all(parent).map_err(at(parent))?;
         }
-        std::fs::write(&entry_path, &wasm).map_err(|e| e.to_string())?;
+        std::fs::write(&entry_path, &wasm).map_err(at(&entry_path))?;
         #[cfg(unix)]
         if manifest.kind == crabitty_plugin_api::PluginKind::Service {
             use std::os::unix::fs::PermissionsExt;
             std::fs::set_permissions(&entry_path, std::fs::Permissions::from_mode(0o755))
-                .map_err(|e| e.to_string())?;
+                .map_err(at(&entry_path))?;
         }
         for (n, c) in &self.extra_files {
-            std::fs::write(dir.join(n), c).map_err(|e| e.to_string())?;
+            let p = dir.join(n);
+            std::fs::write(&p, c).map_err(at(&p))?;
         }
         let entry = IndexEntry {
             manifest: manifest.clone(),
@@ -629,12 +631,13 @@ impl Builder {
             }
         }
         let gdir = layout.state.join("plugins");
-        std::fs::create_dir_all(&gdir).map_err(|e| e.to_string())?;
+        std::fs::create_dir_all(&gdir).map_err(at(&gdir))?;
+        let grants_path = gdir.join("grants.toml");
         std::fs::write(
-            gdir.join("grants.toml"),
+            &grants_path,
             toml::to_string(&grants).map_err(|e| e.to_string())?,
         )
-        .map_err(|e| e.to_string())?;
+        .map_err(at(&grants_path))?;
 
         let panes = Arc::new(FakePanes::default());
         *panes.panes.lock().unwrap() = self.panes.clone();
@@ -708,6 +711,12 @@ impl Builder {
         kit.wait_idle();
         Ok(kit)
     }
+}
+
+/// An error of a file operation on `path`, with the path: a bare "No such
+/// file or directory" does not say which file.
+fn at(path: &Path) -> impl Fn(std::io::Error) -> String + '_ {
+    move |e| format!("{}: {e}", path.display())
 }
 
 /// A plugin running in the real host with fakes around it.

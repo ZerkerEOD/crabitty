@@ -138,8 +138,9 @@ when the system and the setting differ, and which command sets the system up aga
 
 Root, and on Windows the SYSTEM account, do not log in to a desktop: the command is refused for
 them with one sentence, and root's daemon is never started at login. The command exits with 0 when
-done, 7 when it was refused before anything changed, and 1 for other failures. It is written for
-all three systems but has not yet been run: only a real login can show the daemon starting.
+done, 7 when it was refused before anything changed, and 1 for other failures. On the project's
+build machines the command has written, reported and removed its entry on all three systems; the
+daemon starting at a real login has not been tried, because those machines have no login.
 
 ### The systemd user unit
 
@@ -294,8 +295,9 @@ keeps serving. On Linux and macOS the running daemon starts the executable now i
 own path (the path it was started from; the command takes no path). On Windows the command, run
 from the newly installed version, starts that version's daemon, and the running daemon hands over
 only to the process the command named. On success it prints
-`the session daemon was handed over to process <pid>`. On macOS and Windows this is written but
-has not yet been run.
+`the session daemon was handed over to process <pid>`. On macOS and Windows this has run on the
+project's build machines (on macOS also for a daemon that launchd started, on Windows also as
+part of the installer's update), not yet on a person's own computer.
 
 - **Carried over:** sessions, tabs and splits, and every pane with its running program, its
   screen and scrollback, and input not yet written to it.
