@@ -2053,7 +2053,7 @@ mod tests {
         let mut long = input.clone();
         long.session = "a-very-long-session-name".into();
         let line = render(&spec, &long, 60, &chars);
-        assert!(line.center[0].x >= line.left[0].x + line.left[0].width + 1);
+        assert!(line.center[0].x > line.left[0].x + line.left[0].width);
     }
 
     /// Broken, this shows the bar waking later than the next minute for a
