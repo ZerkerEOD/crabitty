@@ -4,8 +4,6 @@
 //!
 //! Not built yet: every word says so and fails.
 
-use std::io::Write as _;
-
 use crabitty_core::launch::{AtLogin, exit_code};
 
 use super::run::Console;

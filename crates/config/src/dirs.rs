@@ -570,7 +570,10 @@ mod tests {
             ]
         );
         let lib = Path::new("/p/lib").join(dir);
-        assert_eq!(helper_candidates(&lib, "linux", "1.2.3"), [lib.clone()]);
+        assert_eq!(
+            helper_candidates(&lib, "linux", "1.2.3"),
+            std::slice::from_ref(&lib)
+        );
     }
 
     #[test]

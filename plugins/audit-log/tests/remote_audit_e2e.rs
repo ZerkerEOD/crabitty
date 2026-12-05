@@ -432,6 +432,8 @@ fn the_window_reads_the_service_log_over_the_channel() {
             role_ceiling: Role::ReadWrite,
             scope: crabitty_session_transport::Scope::All,
             account: None,
+            account_id: None,
+            integrity: None,
         },
     );
     let m = try_open(&port, &device, 1).unwrap_err();
