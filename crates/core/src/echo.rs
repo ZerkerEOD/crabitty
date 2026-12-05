@@ -615,8 +615,9 @@ impl EchoLedger {
             if !self.advance(chunk, i, pos.saturating_add(i as u64), now) || keep {
                 continue;
             }
+            let joins = out.len() > first && out.last().is_some_and(|r| r.end == i);
             match out.last_mut() {
-                Some(r) if out.len() > first && r.end == i => r.end = i + 1,
+                Some(r) if joins => r.end = i + 1,
                 _ => out.push(i..i + 1),
             }
         }
