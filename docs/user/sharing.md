@@ -34,7 +34,11 @@ crabitty access allow sam --rw              # sam can also type (asks you first)
 `USER` is the name of an account on this machine. For an account the system cannot look up,
 give its number instead: `crabitty access allow '#1001'`. On Windows, accounts in the list are
 named `name`, `DOMAIN\name`, `name@domain` or by their security identifier (`S-1-5-21-…`), and
-SYSTEM cannot be listed, because it can already reach every session on the machine. Root cannot be listed: root can reach
+SYSTEM cannot be listed, because it can already reach every session on the machine. Only one
+person's account can be listed by its security identifier there (`S-1-5-21-…`, or `S-1-12-1-…`
+for a work or school account); a group such as Administrators (`S-1-5-32-544`) or a built-in
+identity cannot. Names do not depend on case on Windows: `Dana` and `dana` are the same entry.
+Root cannot be listed: root can reach
 every session on the machine without a list (see [Root](#root)), so listing it would suggest a
 control that does not exist.
 

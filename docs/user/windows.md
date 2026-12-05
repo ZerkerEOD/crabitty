@@ -64,7 +64,10 @@ Settings are in `%APPDATA%\crabitty\config.toml`. Data, state and caches are in
 Windows has the same sessions as Linux and macOS: the session daemon keeps your panes' programs
 running while no window shows them, and you reattach from a window or a console
 ([Sessions in the GUI](sessions-gui.md), [Sessions from a terminal](sessions-terminal.md)). It
-serves a named pipe of your account instead of a socket.
+serves a named pipe of your account instead of a socket. The pipe's name holds your account's
+security identifier, and another account on the machine could make a pipe of that name first.
+Your daemon then does not start and says that the name is taken; your windows and commands
+never talk to such a pipe, because they check who serves it.
 
 - **One helper process per pane.** On Windows a console lives only as long as the process that
   made it. So each pane is kept by a small helper program, `crabitty-pane-host.exe`, and that is

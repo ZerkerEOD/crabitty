@@ -76,7 +76,18 @@ bin=$(find "$work/target/debug/deps" -maxdepth 1 -type f -perm -u+x -name 'two_a
 unset CRABITTY_SHARE_BASE
 export CRABITTY_TEST_ACCOUNTS="$owner,$guest1,$guest2"
 export CRABITTY_TEST_BIN_DIR="$work/target/debug"
-"$bin" --ignored --test-threads=1 --nocapture sharing_between_real_accounts
-"$bin" --ignored --test-threads=1 --nocapture a_paired_read_write_device_is_not_an_admin
-"$bin" --ignored --test-threads=1 --nocapture a_root_service_ignores_a_guests_folders
+# Each test on its own, so one that fails leaves the others to run.
+failed=""
+for t in sharing_between_real_accounts a_paired_read_write_device_is_not_an_admin \
+    a_root_service_ignores_a_guests_folders; do
+    echo "== $t"
+    code=0
+    "$bin" --ignored --exact --test-threads=1 --nocapture "$t" || code=$?
+    echo "OBSERVED: $t exit $code"
+    [ "$code" = 0 ] || failed="$failed $t"
+done
+if [ -n "$failed" ]; then
+    echo "two-accounts: failed:$failed"
+    exit 1
+fi
 echo "two-accounts: passed"

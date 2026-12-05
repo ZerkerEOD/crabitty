@@ -876,7 +876,7 @@ fn shared_accounts(
                     if let Some(problem) = account_error(s) {
                         sink.error(text, at(x), format!("{entry}: {problem}"));
                         ok = false;
-                    } else if users.iter().any(|u| u == s) {
+                    } else if users.iter().any(|u| crate::sharing::same_user(u, s)) {
                         sink.error(text, at(x), format!("{entry}: `{s}` is listed twice"));
                         ok = false;
                     } else {

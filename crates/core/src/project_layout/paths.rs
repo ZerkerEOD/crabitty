@@ -146,6 +146,26 @@ pub(crate) fn shown(path: &str, home: &str, windows: bool) -> String {
     plain(path, windows)
 }
 
+/// A Windows path in its plain form ([`plain`]) for a sentence: as it is
+/// when every character is plain, the backslash included (on Windows it
+/// separates folders and escapes nothing, so doubling it would show
+/// another path than the file's); in double quotes when it holds a space,
+/// `'`, `(` or `)`, so that it can be copied into a command whole (a
+/// Windows name cannot hold `"`, so the quotes cannot be read as part of
+/// it); escaped and quoted ([`crabitty_config::layout::quoted`]) when it
+/// holds a `"` or a character that is never shown raw.
+pub(crate) fn windows_sentence(path: &str) -> String {
+    use crabitty_config::layout::{is_never_raw, quoted};
+    if path.is_empty() || path.chars().any(|c| c == '"' || is_never_raw(c)) {
+        return quoted(path);
+    }
+    if path.chars().any(|c| matches!(c, ' ' | '\'' | '(' | ')')) {
+        format!("\"{path}\"")
+    } else {
+        path.to_owned()
+    }
+}
+
 /// Whether `name` may be looked up on `PATH` for a trust summary: not
 /// empty, no NUL, and no folder in it (no slash; on Windows no backslash
 /// and no drive colon either).
@@ -247,6 +267,27 @@ mod tests {
             shown("/srv/x/layout.toml", "/home/dana", false),
             "/srv/x/layout.toml"
         );
+    }
+
+    // Broken: a Windows path in a sentence with its backslashes doubled,
+    // a path with a space not quoted, or a control character shown raw,
+    // would fail.
+    #[test]
+    fn a_windows_path_in_a_sentence_keeps_its_backslashes() {
+        assert_eq!(
+            windows_sentence(r"C:\Users\Dana\work\.x\layout.toml"),
+            r"C:\Users\Dana\work\.x\layout.toml"
+        );
+        assert_eq!(
+            windows_sentence(r"\\files\share\a.toml"),
+            r"\\files\share\a.toml"
+        );
+        assert_eq!(
+            windows_sentence(r"C:\Users\Dana Smith\x (1)\layout.toml"),
+            r#""C:\Users\Dana Smith\x (1)\layout.toml""#
+        );
+        assert_eq!(windows_sentence("C:\\a\u{1b}b"), r#""C:\\a\u{1b}b""#);
+        assert_eq!(windows_sentence(""), r#""""#);
     }
 
     // Broken: a name with a folder in it (either slash, or a drive on

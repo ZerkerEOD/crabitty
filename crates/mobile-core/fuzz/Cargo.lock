@@ -279,15 +279,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "crabitty-civil-time"
+version = "0.0.0"
+
+[[package]]
 name = "crabitty-config"
 version = "0.0.0"
 dependencies = [
  "crabitty-brand",
+ "crabitty-privilege",
  "crabitty-theme",
  "notify",
  "postcard",
+ "rustix",
  "schemars",
  "serde",
+ "sha2",
  "toml",
  "toml_edit",
 ]
@@ -297,6 +304,7 @@ name = "crabitty-core"
 version = "0.0.0"
 dependencies = [
  "crabitty-brand",
+ "crabitty-civil-time",
  "crabitty-config",
  "crabitty-image",
  "crabitty-ipc",
@@ -311,6 +319,8 @@ dependencies = [
  "regex",
  "rustix",
  "serde",
+ "sha2",
+ "zeroize",
 ]
 
 [[package]]
@@ -366,6 +376,7 @@ name = "crabitty-ipc"
 version = "0.0.0"
 dependencies = [
  "crabitty-brand",
+ "crabitty-pty",
  "postcard",
  "rustix",
  "serde",
@@ -376,8 +387,10 @@ dependencies = [
 name = "crabitty-keychain"
 version = "0.0.0"
 dependencies = [
+ "core-foundation",
  "crabitty-brand",
  "rustix",
+ "security-framework",
  "windows-sys 0.61.2",
  "zeroize",
 ]
@@ -484,12 +497,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "crabitty-privilege"
+version = "0.0.0"
+dependencies = [
+ "rustix",
+]
+
+[[package]]
 name = "crabitty-pty"
 version = "0.0.0"
 dependencies = [
+ "crabitty-brand",
  "libc",
+ "postcard",
  "rustix",
+ "serde",
  "windows-sys 0.61.2",
+ "zeroize",
 ]
 
 [[package]]
@@ -526,6 +550,7 @@ name = "crabitty-session-client"
 version = "0.0.0"
 dependencies = [
  "crabitty-brand",
+ "crabitty-config",
  "crabitty-core",
  "crabitty-pty",
  "crabitty-session-proto",
@@ -547,6 +572,7 @@ dependencies = [
  "ruzstd",
  "serde",
  "sha2",
+ "zeroize",
 ]
 
 [[package]]
@@ -567,6 +593,8 @@ dependencies = [
  "crabitty-brand",
  "crabitty-config",
  "crabitty-ipc",
+ "crabitty-privilege",
+ "crabitty-pty",
  "crabitty-session-proto",
  "getrandom 0.2.17",
  "rustix",
@@ -1501,9 +1529,9 @@ checksum = "73072a9470554c8e794778acece2312661218aaabb635600957d952cf01c716e"
 
 [[package]]
 name = "pin-project-lite"
-version = "0.2.17"
+version = "0.2.19"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a89322df9ebe1c1578d689c92318e070967d1042b512afbe49518723f4e6d5cd"
+checksum = "f120c8d5021b34abd2f2ffd7ee96687cbcd6c54a3e68d86b6169f4a5cd480ffe"
 
 [[package]]
 name = "pkg-config"

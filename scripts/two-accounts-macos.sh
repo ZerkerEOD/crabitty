@@ -150,8 +150,9 @@ echo "OBSERVED: daemons running before the tests: $(pgrep -lf "$dir_name-session
 
 failed=""
 # Most seconds one test may take; then it and what it started are ended
-# and it counts as failed (the step's own limit would end the whole job).
-limit=600
+# and it counts as failed (the step's own limit would end the whole job:
+# three tests at this limit stay inside the step's 30 minutes).
+limit=420
 run_test() { # test name
     echo "== $1"
     (

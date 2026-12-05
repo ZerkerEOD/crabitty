@@ -84,19 +84,45 @@ fn read_exact(h: &Handoff, buf: &mut [u8]) -> io::Result<()> {
     Ok(())
 }
 
-/// Reads until the other end closed, at most `max` bytes.
-fn read_to_end(h: &Handoff, max: usize) -> io::Result<Vec<u8>> {
-    let mut out = Vec::new();
-    let mut chunk = [0u8; 1024];
-    while out.len() < max {
-        match h.read_some(&mut chunk, None) {
-            Ok(0) => break,
-            Ok(n) => out.extend_from_slice(&chunk[..n.min(max - out.len())]),
-            Err(e) if e.kind() == io::ErrorKind::BrokenPipe => break,
-            Err(e) => return Err(e),
-        }
+/// Reads the text of an answer ([`reply`]): its length (`u32`
+/// little-endian, at most `wire::MAX_TEXT`), then that many bytes. The
+/// length comes first so that the requester never reads past the answer:
+/// closing the server's end of a pipe drops what the client has not read
+/// yet ("DisconnectNamedPipe", Microsoft Learn), so the daemon waits for
+/// the requester to close first, and the requester closes once it has the
+/// whole answer.
+fn read_text(h: &Handoff) -> io::Result<String> {
+    let mut len = [0u8; 4];
+    read_exact(h, &mut len)?;
+    let n = u32::from_le_bytes(len) as usize;
+    if n > wire::MAX_TEXT {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "the answer is longer than any the daemon gives",
+        ));
     }
-    Ok(out)
+    let mut text = vec![0u8; n];
+    read_exact(h, &mut text)?;
+    Ok(String::from_utf8_lossy(&text).into_owned())
+}
+
+/// How long the daemon waits for a requester to read its answer and close.
+const ANSWER_READ_WAIT: Duration = Duration::from_secs(2);
+
+/// Debug builds only (tests): the file named by
+/// `<ENV_PREFIX>_TEST_UPGRADE_LOG`, opened to append, to which the new
+/// daemon's standard error goes. A detached daemon's goes nowhere
+/// otherwise, and a test must be able to show why a take-over failed.
+fn test_log() -> Option<std::fs::File> {
+    if !cfg!(debug_assertions) {
+        return None;
+    }
+    let p = std::env::var_os(format!("{}_TEST_UPGRADE_LOG", crabitty_brand::ENV_PREFIX))?;
+    std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(p)
+        .ok()
 }
 
 /// The session executable of this installation: this process's own when
@@ -133,11 +159,12 @@ fn start_new_daemon(binary: &std::path::Path) -> io::Result<std::process::Child>
     use std::process::{Command, Stdio};
     windows_handoff::std_handles_not_inherited();
     let spawn = |flags: u32| {
+        let err = test_log().map_or_else(Stdio::null, Stdio::from);
         Command::new(binary)
             .args(["daemon", "--detach", "--take-over"])
             .stdin(Stdio::null())
             .stdout(Stdio::null())
-            .stderr(Stdio::null())
+            .stderr(err)
             .creation_flags(flags)
             .spawn()
     };
@@ -163,11 +190,13 @@ pub fn request(e: &Endpoint, wait: Duration) -> Result<String, String> {
     let mut req = REQUEST_MAGIC.to_vec();
     req.extend_from_slice(&wire::VERSION.to_le_bytes());
     h.write_all(&req).map_err(|e| e.to_string())?;
+    // The first byte: 0 is "go on"; anything else starts the refusal
+    // ([`reply`]).
     let mut go = [0u8; 1];
     read_exact(&h, &mut go).map_err(|e| format!("no answer from the daemon: {e}"))?;
     if go[0] != 0 {
-        let text = read_to_end(&h, wire::MAX_TEXT).unwrap_or_default();
-        return Err(String::from_utf8_lossy(&text).into_owned());
+        let why = read_text(&h).unwrap_or_else(|e| format!("no reason was given ({e})"));
+        return Err(why);
     }
     let binary = session_binary()?;
     let child = start_new_daemon(&binary)
@@ -175,13 +204,10 @@ pub fn request(e: &Endpoint, wait: Duration) -> Result<String, String> {
     h.write_all(&child.id().to_le_bytes())
         .map_err(|e| e.to_string())?;
     h.set_deadline(Some(wait));
-    let b = read_to_end(&h, 1 + wire::MAX_TEXT)
-        .map_err(|e| format!("no answer from the daemon: {e}"))?;
-    let Some((&status, text)) = b.split_first() else {
-        return Err("the daemon closed the request without an answer".into());
-    };
-    let text = String::from_utf8_lossy(text).into_owned();
-    if status == 0 { Ok(text) } else { Err(text) }
+    let mut status = [0u8; 1];
+    read_exact(&h, &mut status).map_err(|e| format!("no answer from the daemon: {e}"))?;
+    let text = read_text(&h).map_err(|e| format!("the daemon's answer was cut off ({e})"))?;
+    if status[0] == 0 { Ok(text) } else { Err(text) }
 }
 
 // ------------------------------------------------------------- old daemon
@@ -194,10 +220,14 @@ pub(super) struct RequestServer {
     accept: Option<std::thread::JoinHandle<()>>,
     worker: Option<std::thread::JoinHandle<()>>,
     current: Arc<Mutex<Option<windows_handoff::HandoffShutdown>>>,
+    /// Whether a hand-over went through (then the requester's answer is
+    /// on its way and is not cut off).
+    ctx: Arc<Ctx>,
 }
 
 impl RequestServer {
     pub(super) fn start(ctx: Arc<Ctx>) -> io::Result<Self> {
+        let own = Arc::clone(&ctx);
         let mut l = windows_handoff::listen(&ctx.o.endpoint)?;
         let stopper = l.stopper();
         let (tx, rx) = sync_channel::<Handoff>(WAITING);
@@ -240,6 +270,7 @@ impl RequestServer {
             accept: Some(accept),
             worker: Some(worker),
             current,
+            ctx: own,
         })
     }
 }
@@ -247,7 +278,13 @@ impl RequestServer {
 impl Drop for RequestServer {
     fn drop(&mut self) {
         self.stopper.stop();
-        if let Some(c) = lock(&self.current).as_ref() {
+        // The daemon stops after a hand-over while the worker may still be
+        // writing the requester's answer: that connection is left to the
+        // worker, which ends it within `ANSWER_READ_WAIT`. Any other stop
+        // ends the connection being served.
+        if !self.ctx.handed_over()
+            && let Some(c) = lock(&self.current).as_ref()
+        {
             c.shutdown();
         }
         // The accept thread ends (and with it the queue's sender), so the
@@ -261,15 +298,25 @@ impl Drop for RequestServer {
     }
 }
 
-/// The final answer to a requester: a status byte (0: done) and a text.
+/// The final answer to a requester: a status byte (0: done), the text's
+/// length (`u32` little-endian) and the text ([`read_text`]). Then the
+/// daemon waits, [`ANSWER_READ_WAIT`] at most, for the requester to read
+/// it and close: closing the server's end of a pipe first would drop an
+/// answer not read yet.
 fn reply(req: &Handoff, r: &Result<String, String>) {
     let (status, text) = match r {
         Ok(t) => (0u8, t),
         Err(t) => (1u8, t),
     };
+    let text = &text.as_bytes()[..text.len().min(wire::MAX_TEXT)];
     let mut b = vec![status];
-    b.extend_from_slice(&text.as_bytes()[..text.len().min(wire::MAX_TEXT)]);
-    let _ = req.write_all(&b);
+    b.extend_from_slice(&u32::try_from(text.len()).unwrap_or(0).to_le_bytes());
+    b.extend_from_slice(text);
+    if req.write_all(&b).is_ok() {
+        req.set_deadline(Some(ANSWER_READ_WAIT));
+        let mut one = [0u8; 1];
+        let _ = req.read_some(&mut one, None);
+    }
 }
 
 /// One connection taken from the queue as a request.

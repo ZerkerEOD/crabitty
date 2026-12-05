@@ -190,6 +190,10 @@ impl Root {
             .env("TMP", d("tmp"))
             .env(format!("{p}_SESSIOND_SOCKET"), &self.pipe)
             .env(format!("{p}_TEST_UPGRADE_FAIL_FILE"), self.fail_file())
+            // The new daemon of an upgrade is detached: its standard error
+            // is appended here (debug builds), so a failed take-over says
+            // why.
+            .env(format!("{p}_TEST_UPGRADE_LOG"), self.new_log_file())
             .args(args)
             .current_dir(d("work"))
             .stdin(Stdio::null());
@@ -226,6 +230,15 @@ impl Root {
 
     fn log(&self) -> String {
         std::fs::read_to_string(self.dir.join("daemon.log")).unwrap_or_default()
+    }
+
+    fn new_log_file(&self) -> PathBuf {
+        self.dir.join("new-daemon.log")
+    }
+
+    /// What the new daemons of the upgrades wrote.
+    fn new_log(&self) -> String {
+        std::fs::read_to_string(self.new_log_file()).unwrap_or_default()
     }
 
     fn old_pid(&self) -> u32 {
@@ -468,7 +481,8 @@ fn an_upgrade_keeps_the_program_and_a_dead_successor_leaves_the_old_daemon_servi
     let failed = std::mem::take(&mut root.failed);
     assert!(
         failed.is_empty(),
-        "steps that failed: {failed:?}\nold daemon's log: {}",
-        root.log()
+        "steps that failed: {failed:?}\nold daemon's log: {}\nnew daemons' log: {}",
+        root.log(),
+        root.new_log()
     );
 }

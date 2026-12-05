@@ -58,9 +58,9 @@
 #![cfg(any(target_os = "linux", target_os = "macos"))]
 
 use std::collections::BTreeMap;
-use std::io::{BufRead as _, BufReader};
+use std::io::Read as _;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Output, Stdio};
+use std::process::{Child, ChildStdout, Command, Output, Stdio};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -511,28 +511,51 @@ fn marked(line: &str) -> Option<&str> {
     line.find(MARK).map(|at| &line[at + MARK.len()..])
 }
 
+/// The next line a step printed, read one byte at a time, so that nothing
+/// after that line is taken from the pipe: a buffered reader made for one
+/// call would read ahead and lose, when it is dropped, the lines the next
+/// call waits for. `None` at the end of the output.
+fn next_line(out: &mut ChildStdout) -> Option<String> {
+    let mut line = Vec::new();
+    let mut b = [0u8; 1];
+    loop {
+        match out.read(&mut b) {
+            Ok(1) if b[0] == b'\n' => break,
+            Ok(1) => line.push(b[0]),
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+            // The end, or a pipe that cannot be read.
+            _ if line.is_empty() => return None,
+            _ => break,
+        }
+    }
+    // A line that came through a terminal (should `sudo` give the program
+    // one) ends in a carriage return as well.
+    if line.last() == Some(&b'\r') {
+        line.pop();
+    }
+    Some(String::from_utf8_lossy(&line).into_owned())
+}
+
 /// Every result line a step still prints until it ends, as `(key, value)`.
 fn rest(child: &mut Child) -> Vec<(String, String)> {
     let Some(out) = child.stdout.as_mut() else {
         return Vec::new();
     };
-    BufReader::new(out)
-        .lines()
-        .map_while(Result::ok)
-        .filter_map(|l| {
-            let rest = marked(&l)?;
+    let mut seen = Vec::new();
+    while let Some(l) = next_line(out) {
+        if let Some(rest) = marked(&l) {
             let (k, v) = rest.split_once(' ').unwrap_or((rest, ""));
-            Some((k.to_owned(), v.to_owned()))
-        })
-        .collect()
+            seen.push((k.to_owned(), v.to_owned()));
+        }
+    }
+    seen
 }
 
 /// Reads a step's result lines until one equals `want`.
 fn wait_line(child: &mut Child, want: &str) -> BTreeMap<String, String> {
     let out = child.stdout.as_mut().expect("piped");
     let mut seen = BTreeMap::new();
-    for line in BufReader::new(out).lines() {
-        let Ok(line) = line else { break };
+    while let Some(line) = next_line(out) {
         let Some(rest) = marked(&line) else {
             continue;
         };
@@ -613,7 +636,14 @@ fn sharing_between_real_accounts() {
     let out = r.cli(o, &["access", "allow", &g1.name, "-t", "work"]);
     assert!(ok(&out), "{}", text(&out));
     assert!(!text(&out).contains("not working"), "{}", text(&out));
-    assert!(share_dir.join("s").exists(), "the shared socket");
+    // The command may answer before the daemon has read every change of
+    // the four (an earlier entry still in force satisfies it), so the
+    // socket is waited for.
+    let until = Instant::now() + T;
+    while !share_dir.join("s").exists() {
+        assert!(Instant::now() < until, "no shared socket");
+        std::thread::sleep(Duration::from_millis(50));
+    }
 
     // 1. An account that is not listed.
     let out = r.cli(g2, &["ls", "--of", &o.name]);
@@ -900,6 +930,22 @@ fn sharing_between_real_accounts() {
         );
     }
     root_link.detach();
+    // The detach is sent by the link's own thread: the daemon must have
+    // taken it before the owner stops the daemon, or root's attachment
+    // ends with the daemon and its record never says that root left.
+    let until = Instant::now() + Duration::from_secs(5);
+    'left: while Instant::now() < until {
+        for u in root_link.take_updates() {
+            if matches!(
+                u,
+                SessionUpdate::Detached { .. }
+                    | SessionUpdate::Connection(crabitty_core::session::ConnectionState::Closed(_))
+            ) {
+                break 'left;
+            }
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
 
     // 11. The log holds the run, and verifies.
     let out = r.cli(o, &["kill-server", "-y"]);
@@ -907,6 +953,10 @@ fn sharing_between_real_accounts() {
     let _ = daemon.wait();
     let out = r.cli(o, &["sessiond", "--verify-log"]);
     assert!(ok(&out), "{}", text(&out));
+    // `--verify-log` asks the daemon and starts one when none runs; that
+    // one is stopped again (it adds its start to the log, nothing the
+    // checks below look for).
+    let _ = r.cli(o, &["kill-server", "-y"]);
     let log = std::fs::read_to_string(o.access_log()).expect("the access log");
     for want in [
         "\"action\":\"share_allow\"",
@@ -1413,6 +1463,12 @@ fn guest_step() {
                         && let Some(m) = members.iter().find(|m| m.who == RosterWho::Account)
                     {
                         say("account", &m.label);
+                        // Attached a little longer than the daemon's
+                        // second between two rosters to one client: a
+                        // guest that had one less than a second ago is
+                        // sent the next at the end of that second, made
+                        // then, and the owner must still be in it.
+                        std::thread::sleep(Duration::from_secs(2));
                         link.detach();
                         say("done", "");
                         return;

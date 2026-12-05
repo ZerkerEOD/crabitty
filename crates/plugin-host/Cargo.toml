@@ -46,7 +46,7 @@ serde_json.workspace = true
 # Windows), no `profiling` (keeps ittapi out, ADR 0108), no wasmtime-wasi
 # (the host supplies its own deny-all WASI 0.2 shim, spec 6.2). Apache-2.0
 # WITH LLVM-exception. Pinned exactly; upgraded LTS to LTS.
-wasmtime = { version = "=48.0.10", default-features = false, features = ["runtime", "component-model", "std"] }
+wasmtime = { version = "=48.0.11", default-features = false, features = ["runtime", "component-model", "std"] }
 
 # Service plugins (WP-SVC; spec 8). rustix (already in the graph):
 # `openat` without following links, `fstat`, `renameat`, `fsync` for the
@@ -85,7 +85,7 @@ libc = "0.2.191"
 crabitty-plugin-rpc = { version = "0.0.0", path = "../plugin-rpc", features = ["test-service"] }
 # The API 1.1 compatibility tests compile the committed components in the
 # test process (as the test kit does); release builds keep no compiler.
-wasmtime = { version = "=48.0.10", default-features = false, features = ["runtime", "component-model", "std", "cranelift"] }
+wasmtime = { version = "=48.0.11", default-features = false, features = ["runtime", "component-model", "std", "cranelift"] }
 
 [lints]
 workspace = true

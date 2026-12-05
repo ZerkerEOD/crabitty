@@ -20,7 +20,7 @@ toml = { workspace = true, features = ["display"] }
 # runs the plugin tool). Same pinned version and configuration as the host;
 # `wat` lets fixtures be written as component text. Apache-2.0 WITH
 # LLVM-exception. A test-support crate: never linked into the GUI.
-wasmtime = { version = "=48.0.10", default-features = false, features = ["runtime", "component-model", "std", "cranelift", "wat"] }
+wasmtime = { version = "=48.0.11", default-features = false, features = ["runtime", "component-model", "std", "cranelift", "wat"] }
 
 [dev-dependencies]
 # The Go service test (tests/go_service.rs) drives the supervisor directly;

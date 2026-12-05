@@ -531,15 +531,21 @@ mod tests {
 
     /// Broken, this would show root's home kept as a link (which the chain
     /// check then refuses, so root's own service never starts on macOS),
-    /// or a failed or relative answer taken as the home.
+    /// or a failed or relative answer taken as the home. The rule is the
+    /// system's own idea of an absolute path, so on Windows (where
+    /// `/private/var/root` has no drive and is not absolute) the real path
+    /// carries a drive.
     #[test]
     fn roots_home_is_put_into_its_real_form() {
         let home = PathBuf::from("/var/root");
-        let real = |_: &Path| Ok(PathBuf::from("/private/var/root"));
-        assert_eq!(
-            real_home(home.clone(), &real),
-            Path::new("/private/var/root")
-        );
+        let real_path = if cfg!(windows) {
+            PathBuf::from(r"C:\private\var\root")
+        } else {
+            PathBuf::from("/private/var/root")
+        };
+        let answer = real_path.clone();
+        let real = move |_: &Path| Ok(answer.clone());
+        assert_eq!(real_home(home.clone(), &real), real_path);
         let gone = |_: &Path| Err(std::io::Error::from(std::io::ErrorKind::NotFound));
         assert_eq!(real_home(home.clone(), &gone), home);
         let relative = |_: &Path| Ok(PathBuf::from("private/var/root"));

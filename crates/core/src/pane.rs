@@ -1306,23 +1306,32 @@ impl Pane {
         // it (a build without the host, some tests) the pane is started
         // here and can never be.
         #[cfg(windows)]
-        let (pty, hosted) = match crabitty_pty::hosted::spawn_hosted(&spawn) {
-            Ok(pty) => (pty, true),
-            // No host program, or the host could not be started or did
-            // not answer: the pane must still open. It is started here
-            // and can never be given to another process (the window says
-            // so when it is asked to become a session). A failed hosted
-            // start leaves nothing running: the host ends its program
-            // when it ends.
-            Err(e) => {
-                crate::trace::mark_with(
-                    "pane_host_unused",
-                    &[crate::trace::Field::Bool(
-                        "missing",
-                        matches!(e, crabitty_pty::PtyError::Unsupported(_)),
-                    )],
-                );
-                (crabitty_pty::spawn(&spawn)?, false)
+        let (pty, hosted) = {
+            // The host program is looked for here, not left to
+            // `spawn_hosted`: that starts the pane in this process when
+            // there is none (or hosts are turned off) and does not say so.
+            let off = std::env::var_os(crabitty_pty::hosted::host_switch_variable())
+                .is_some_and(|v| v.eq_ignore_ascii_case("off"));
+            let host = if off {
+                None
+            } else {
+                crabitty_pty::hosted::host_program()
+            };
+            match host.map(|h| crabitty_pty::hosted::spawn_hosted_at(&spawn, &h)) {
+                Some(Ok(pty)) => (pty, true),
+                // No host program, or the host could not be started or
+                // did not answer: the pane must still open. It is started
+                // here and can never be given to another process (the
+                // window says so when it is asked to become a session). A
+                // failed hosted start leaves nothing running: the host
+                // ends its program when it ends.
+                other => {
+                    crate::trace::mark_with(
+                        "pane_host_unused",
+                        &[crate::trace::Field::Bool("missing", other.is_none())],
+                    );
+                    (crabitty_pty::spawn(&spawn)?, false)
+                }
             }
         };
         #[cfg(not(windows))]

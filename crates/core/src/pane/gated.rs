@@ -306,7 +306,14 @@ impl Live {
             // pidfds, or (Windows) no pane host keeps the pane: nothing to
             // give and nothing to wait for.
             Err(PtyError::Io(e)) if e.kind() == io::ErrorKind::NotConnected => (None, None),
-            Err(PtyError::Unsupported(_)) => (None, None),
+            Err(PtyError::Unsupported(_)) => {
+                // Windows: a running program that no pane host keeps. It
+                // is not given away as if it had ended: the quiesce says
+                // that it cannot move.
+                #[cfg(windows)]
+                self.not_movable();
+                (None, None)
+            }
             // Ended this instant: the waiter has not said so yet.
             Err(_) => (None, Some(Instant::now() + EXIT_DRAIN)),
         }

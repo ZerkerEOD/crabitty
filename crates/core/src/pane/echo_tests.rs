@@ -199,6 +199,7 @@ fn until_or(what: &str, mut done: impl FnMut() -> bool, seen: impl Fn() -> Strin
 }
 
 /// The last `n` bytes of `bytes`, shown.
+#[cfg(unix)]
 fn tail(bytes: &[u8], n: usize) -> String {
     shown(&bytes[bytes.len().saturating_sub(n)..])
 }
@@ -962,13 +963,13 @@ mod real {
         until("cat", || tape.get().ends_with(b"ready"));
         let lines = paste_lines();
         pane.write(pasted(&lines));
-        // Every line twice, each time with its line end: the echo and
-        // cat's own.
-        let all = 5 + 2 * lines.len() * 101;
+        // cat prints the last line after all of the echo went by, so the
+        // stream ends with it.
+        let last = [&lines[102][..], b"\r\n"].concat();
         until_or(
-            "the whole paste and all of cat's lines in the stream",
-            || ring_data(&pane).len() >= all,
-            || format!("; the stream holds {} of {all} bytes", ring_data(&pane).len()),
+            "cat's last line at the end of the stream",
+            || ring_data(&pane).ends_with(&last),
+            || format!("; the stream ends: {}", tail(&ring_data(&pane), 300)),
         );
         // What was read last is recorded a moment after it is in the ring.
         std::thread::sleep(Duration::from_millis(500));
@@ -978,8 +979,8 @@ mod real {
         let (matched, abandoned) = pane.echo_counters();
         println!(
             "OBSERVED: a paste printed back: {whole} of {} lines once and whole in the recording, \
-             {twice} more than once; the recording holds {} bytes of the stream's {} (cat wrote {}); \
-             echo: matched {matched} abandoned {abandoned}",
+             {twice} more than once; the recording holds {} bytes of the stream's {} (cat wrote {}, \
+             the echo is as much again); echo: matched {matched} abandoned {abandoned}",
             lines.len(),
             t.len(),
             ring.len(),

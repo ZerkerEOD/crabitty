@@ -172,16 +172,19 @@ fn helper(name: &str, role: &str, extra: &[(&str, String)]) -> std::process::Chi
     c.spawn().unwrap()
 }
 
-/// The first line of `out` that starts with `prefix`, within [`TIMEOUT`].
+/// The first line of `out` that holds `prefix`, from `prefix` on, within
+/// [`TIMEOUT`]. Not only at the start of a line: run one test at a time,
+/// the test harness of the helper writes `test <name> ... ` before the
+/// test runs, so the helper's first line of its own follows on that line.
 fn line_with(out: std::process::ChildStdout, prefix: &'static str) -> String {
     with_timeout(prefix, move || {
         for line in BufReader::new(out).lines() {
             let line = line.unwrap();
-            if line.starts_with(prefix) {
-                return line;
+            if let Some(at) = line.find(prefix) {
+                return line[at..].to_owned();
             }
         }
-        panic!("the helper ended without a line starting {prefix}");
+        panic!("the helper ended without a line holding {prefix}");
     })
 }
 
@@ -480,8 +483,14 @@ fn a_claim_mid_stream_loses_and_doubles_nothing() {
     let _ = with_timeout("claimant", move || claimant.wait());
     let b = std::fs::read(&file).unwrap();
     let (na, nb) = (numbers(&a), numbers(&b));
-    let mut all = na.clone();
-    all.extend_from_slice(&nb);
+    // A read ends wherever the bytes waiting in the pipe end, not at a line
+    // end, so one line may begin in `a` and end in `b`. The lines are
+    // therefore counted in the two parts put back together, in order: a
+    // byte lost or read twice at the hand-over still shows as a number
+    // missing or doubled.
+    let mut joined = a.clone();
+    joined.extend_from_slice(&b);
+    let all = numbers(&joined);
     let max = all.iter().copied().max().unwrap_or(0);
     let mut seen = vec![0u32; usize::try_from(max).unwrap() + 1];
     for &n in &all {

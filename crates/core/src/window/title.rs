@@ -85,7 +85,8 @@ pub fn short_dir(path: &str, home: Option<&str>) -> String {
     let home = home
         .map(|h| h.trim_end_matches('/'))
         .filter(|h| !h.is_empty());
-    if home == Some(trimmed) {
+    let is_home = |dir: &str| home.is_some_and(|h| same_folder(dir, h));
+    if is_home(trimmed) {
         return "~".to_owned();
     }
     let mut parts = trimmed.rsplit('/');
@@ -99,11 +100,28 @@ pub fn short_dir(path: &str, home: Option<&str>) -> String {
     if parent_path.is_empty() {
         return format!("/{last}");
     }
-    if home == Some(parent_path) {
+    if is_home(parent_path) {
         return format!("~/{last}");
     }
     let parent = parent_path.rsplit('/').next().unwrap_or_default();
     format!("{parent}/{last}")
+}
+
+/// Whether `dir`, a folder as a shell reports it (OSC 7: `/home/dana`; on
+/// Windows `/C:/Users/dana`, RFC 8089 appendix E.2), is `home` as the
+/// environment gives it (`/home/dana`; on Windows `C:\Users\dana`). A
+/// Windows home is compared in the form the shell reports, without regard
+/// to the case of ASCII letters, as Windows compares names.
+fn same_folder(dir: &str, home: &str) -> bool {
+    if dir == home {
+        return true;
+    }
+    let b = home.as_bytes();
+    if b.len() >= 2 && b[0].is_ascii_alphabetic() && b[1] == b':' {
+        let reported = format!("/{}", home.replace('\\', "/"));
+        return dir.eq_ignore_ascii_case(reported.trim_end_matches('/'));
+    }
+    false
 }
 
 /// Whether a program's title says no more than a directory: empty, the
@@ -326,6 +344,21 @@ mod tests {
         assert_eq!(short_dir("/", None), "/");
         assert_eq!(short_dir("/etc", None), "/etc");
         assert_eq!(short_dir("/srv/www/", None), "srv/www");
+    }
+
+    /// Broken, this shows the home folder on Windows (`C:\Users\dana` in
+    /// the environment, `/C:/Users/dana` from the shell) not shown as `~`,
+    /// or a folder that only starts like it taken for it.
+    #[test]
+    fn a_windows_home_is_known_in_the_form_the_shell_reports() {
+        let home = Some(r"C:\Users\dana");
+        assert_eq!(short_dir("/C:/Users/dana", home), "~");
+        assert_eq!(short_dir("/c:/users/Dana/", home), "~");
+        assert_eq!(short_dir("/C:/Users/dana/src", home), "~/src");
+        assert_eq!(short_dir("/C:/Users/dana/work", home), "work");
+        assert_eq!(short_dir("/C:/Users/dana2", home), "dana2");
+        assert_eq!(short_dir("/D:/Users/dana", home), "dana");
+        assert_eq!(short_dir("/C:/Users/dana", Some(r"C:\Users\dana\")), "~");
     }
 
     #[test]

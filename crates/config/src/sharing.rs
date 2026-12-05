@@ -256,26 +256,28 @@ fn windows_account_ref(user: &str) -> Result<AccountRef<'_>, String> {
             "{FORMS}; a name has letters, digits, `.`, `_`, `-`, spaces and `$`"
         ))
     };
-    if user.len() > MAX_QUALIFIED_NAME_BYTES {
-        return bad();
-    }
+    // A name or a domain longer than the limit is told as such, as on the
+    // other systems, not as a fault of its form.
+    let long = || {
+        Err(format!(
+            "an account name is 1 to {MAX_ACCOUNT_NAME_BYTES} bytes, and so is a domain"
+        ))
+    };
     match (user.split_once('\\'), user.split_once('@')) {
         (Some(_), Some(_)) => bad(),
-        (Some((domain, name)), None) => {
-            if part(domain, false) && part(name, true) {
-                Ok(AccountRef::Qualified(user))
-            } else {
-                bad()
-            }
-        }
-        (None, Some((name, domain))) => {
-            if part(domain, false) && part(name, true) {
+        (Some((domain, name)), None) | (None, Some((name, domain))) => {
+            if domain.len() > MAX_ACCOUNT_NAME_BYTES || name.len() > MAX_ACCOUNT_NAME_BYTES {
+                long()
+            } else if part(domain, false) && part(name, true) {
                 Ok(AccountRef::Qualified(user))
             } else {
                 bad()
             }
         }
         (None, None) => {
+            if user.len() > MAX_ACCOUNT_NAME_BYTES {
+                return long();
+            }
             if !part(user, true) {
                 return bad();
             }
@@ -427,27 +429,74 @@ pub fn platform_refusal(os: &str) -> Option<String> {
 }
 
 /// Why `user` cannot be listed, or `None`: the form of [`account_ref`],
-/// and never root.
+/// and never root (on Windows never SYSTEM, and never a security
+/// identifier that is not one person's account).
 pub fn account_error(user: &str) -> Option<String> {
-    match account_ref(user) {
+    account_error_for(user, cfg!(windows))
+}
+
+/// [`account_error`] by the rules of Windows (`windows`) or of Linux and
+/// macOS.
+pub fn account_error_for(user: &str, windows: bool) -> Option<String> {
+    match account_ref_for(user, windows) {
         Err(e) => Some(e),
-        Ok(r) if cfg!(windows) && names_system(r) => Some(SYSTEM_REFUSED.into()),
-        Ok(AccountRef::Uid(0) | AccountRef::Name("root")) if !cfg!(windows) => {
-            Some(ROOT_REFUSED.into())
-        }
+        Ok(r) if windows && names_system(r) => Some(SYSTEM_REFUSED.into()),
+        Ok(AccountRef::Sid(s)) if windows && !is_person_sid(s) => Some(format!(
+            "{s} is not the security identifier of one person's account (S-1-5-21-…, or \
+             S-1-12-1-… for a work or school account): a group or a built-in identity cannot be \
+             listed"
+        )),
+        Ok(AccountRef::Uid(0) | AccountRef::Name("root")) if !windows => Some(ROOT_REFUSED.into()),
         Ok(_) => None,
+    }
+}
+
+/// Whether the security identifier `sid` (already of the right form) can
+/// be one person's account: a local or domain account (`S-1-5-21-…`) or a
+/// work or school account (`S-1-12-1-…`). The built-in groups
+/// (Administrators is `S-1-5-32-544`), Everyone (`S-1-1-0`), the service
+/// identities and the like are never anyone's own account; listed, they
+/// would open the shared pipe to everyone they hold.
+fn is_person_sid(sid: &str) -> bool {
+    sid_canonical(sid).is_some_and(|c| c.starts_with("S-1-5-21-") || c.starts_with("S-1-12-1-"))
+}
+
+/// Whether two entries' `user` name the same account by their text alone:
+/// the same text on Linux and macOS; on Windows, where names do not
+/// depend on case, the same text without regard to case, or the same
+/// security identifier. Two names of one account that only a lookup can
+/// tell apart (`dana` and `PC1\dana`) are told by [`resolve_list_ids`].
+pub fn same_user(a: &str, b: &str) -> bool {
+    same_user_for(a, b, cfg!(windows))
+}
+
+/// [`same_user`] by the rules of Windows (`windows`) or of Linux and
+/// macOS.
+pub fn same_user_for(a: &str, b: &str, windows: bool) -> bool {
+    if !windows {
+        return a == b;
+    }
+    match (sid_canonical(a), sid_canonical(b)) {
+        (Some(x), Some(y)) => x == y,
+        _ => a.eq_ignore_ascii_case(b),
     }
 }
 
 /// Why `user` cannot be the account whose sessions a client reaches (`--of
 /// ACCOUNT`, the window's account field), or `None`: the form of
 /// [`account_ref`], and never root ([`ROOT_GUEST_REFUSED`], the client's own
-/// sentence, not the list's).
+/// sentence, not the list's; on Windows never SYSTEM).
 pub fn guest_account_error(user: &str) -> Option<String> {
-    match account_ref(user) {
+    guest_account_error_for(user, cfg!(windows))
+}
+
+/// [`guest_account_error`] by the rules of Windows (`windows`) or of Linux
+/// and macOS.
+pub fn guest_account_error_for(user: &str, windows: bool) -> Option<String> {
+    match account_ref_for(user, windows) {
         Err(e) => Some(e),
-        Ok(r) if cfg!(windows) && names_system(r) => Some(SYSTEM_GUEST_REFUSED.into()),
-        Ok(AccountRef::Uid(0) | AccountRef::Name("root")) if !cfg!(windows) => {
+        Ok(r) if windows && names_system(r) => Some(SYSTEM_GUEST_REFUSED.into()),
+        Ok(AccountRef::Uid(0) | AccountRef::Name("root")) if !windows => {
             Some(ROOT_GUEST_REFUSED.into())
         }
         Ok(_) => None,
@@ -498,13 +547,12 @@ pub fn accounts_error(accounts: &[SharedAccount]) -> Option<String> {
             "at most {MAX_SHARED_ACCOUNTS} accounts can be listed"
         ));
     }
-    let mut seen = BTreeSet::new();
     for (i, a) in accounts.iter().enumerate() {
         let n = i + 1;
         if let Some(e) = account_error(&a.user) {
             return Some(format!("entry {n}: {e}"));
         }
-        if !seen.insert(a.user.as_str()) {
+        if accounts[..i].iter().any(|b| same_user(&b.user, &a.user)) {
             return Some(format!("entry {n}: `{}` is listed twice", a.user));
         }
         if let Some(e) = a.sessions.as_deref().and_then(sessions_error) {
@@ -1093,45 +1141,120 @@ mod tests {
         }
     }
 
-    // Linux and macOS: on Windows root is no account (SYSTEM's test is
-    // `system_is_never_listed`).
-    #[cfg(not(windows))]
+    /// The rules of Linux and macOS, on every system. Broken, this shows
+    /// root listed or reached as an account's sessions, or an ordinary
+    /// account refused.
     #[test]
     fn root_is_never_listed() {
-        assert_eq!(
-            guest_account_error("root").as_deref(),
-            Some(ROOT_GUEST_REFUSED)
-        );
-        assert_eq!(
-            guest_account_error("#0").as_deref(),
-            Some(ROOT_GUEST_REFUSED)
-        );
-        assert_eq!(guest_account_error("dana"), None);
-        assert_eq!(guest_account_error("#1001"), None);
-        assert_eq!(guest_account_error("1001"), account_error("1001"));
-        assert!(guest_account_error("-x").is_some());
-        assert_eq!(account_error("root").as_deref(), Some(ROOT_REFUSED));
-        assert_eq!(account_error("#0").as_deref(), Some(ROOT_REFUSED));
-        assert_eq!(account_error("dana"), None);
-        assert_eq!(account_error("#1001"), None);
-        assert_eq!(account_error("Root"), None);
-        assert!(account_error("1001").unwrap().contains("#1001"));
+        let guest = |u: &str| guest_account_error_for(u, false);
+        let list = |u: &str| account_error_for(u, false);
+        assert_eq!(guest("root").as_deref(), Some(ROOT_GUEST_REFUSED));
+        assert_eq!(guest("#0").as_deref(), Some(ROOT_GUEST_REFUSED));
+        assert_eq!(guest("dana"), None);
+        assert_eq!(guest("#1001"), None);
+        assert_eq!(guest("1001"), list("1001"));
+        assert!(guest("-x").is_some());
+        assert_eq!(list("root").as_deref(), Some(ROOT_REFUSED));
+        assert_eq!(list("#0").as_deref(), Some(ROOT_REFUSED));
+        assert_eq!(list("dana"), None);
+        assert_eq!(list("#1001"), None);
+        assert_eq!(list("Root"), None);
+        assert!(list("1001").unwrap().contains("#1001"));
+        // On Linux and macOS a text in the form of a security identifier is
+        // an account name like any other.
+        assert_eq!(list("S-1-5-32-544"), None);
     }
 
-    /// Broken, this shows SYSTEM listed on Windows or reached as an
-    /// account's sessions.
-    #[cfg(windows)]
+    /// The rules of Windows, on every system. Broken, this shows SYSTEM
+    /// listed on Windows or reached as an account's sessions, a group's
+    /// security identifier (Administrators, Everyone) let onto the list,
+    /// root refused there although it is an ordinary name, or a person's
+    /// account refused.
     #[test]
     fn system_is_never_listed() {
-        for system in ["SYSTEM", "NT AUTHORITY\\SYSTEM", "S-1-5-18"] {
-            assert_eq!(account_error(system).as_deref(), Some(SYSTEM_REFUSED));
+        for system in ["SYSTEM", "system", "NT AUTHORITY\\SYSTEM", "S-1-5-18"] {
             assert_eq!(
-                guest_account_error(system).as_deref(),
+                account_error_for(system, true).as_deref(),
+                Some(SYSTEM_REFUSED)
+            );
+            assert_eq!(
+                guest_account_error_for(system, true).as_deref(),
                 Some(SYSTEM_GUEST_REFUSED)
             );
         }
-        assert_eq!(account_error("PC1\\dana"), None);
-        assert_eq!(guest_account_error("dana"), None);
+        for group in [
+            "S-1-5-32-544",
+            "S-1-1-0",
+            "S-1-5-11",
+            "S-1-5-19",
+            "S-1-5-80-1-2",
+        ] {
+            let e = account_error_for(group, true).unwrap_or_default();
+            assert!(e.contains("a group or a built-in identity"), "{group}: {e}");
+        }
+        for ok in [
+            "PC1\\dana",
+            "dana",
+            "root",
+            "S-1-5-21-1-2-3-1001",
+            "s-1-5-21-1-2-3-1001",
+            "S-1-12-1-1-2-3-4",
+        ] {
+            assert_eq!(account_error_for(ok, true), None, "{ok}");
+        }
+        assert_eq!(guest_account_error_for("dana", true), None);
+        assert!(account_error_for("#0", true).is_some());
+        assert!(
+            account_error_for("1001", true)
+                .unwrap()
+                .contains("security identifier")
+        );
+        // The system's own rules are the ones in force here.
+        let here = account_error_for("1001", cfg!(windows));
+        assert_eq!(account_error("1001"), here);
+    }
+
+    /// Broken, this shows one Windows account listed twice under two
+    /// spellings of its name or its identifier, or Linux and macOS names
+    /// that differ in case taken for one account.
+    #[test]
+    fn the_same_account_by_its_text() {
+        assert!(same_user_for("dana", "dana", false));
+        assert!(!same_user_for("dana", "Dana", false));
+        assert!(same_user_for("dana", "Dana", true));
+        assert!(same_user_for("PC1\\dana", "pc1\\DANA", true));
+        assert!(same_user_for("S-1-5-21-9-1001", "s-1-5-21-9-1001", true));
+        assert!(!same_user_for("dana", "PC1\\dana", true));
+        assert!(!same_user_for("dana", "sam", true));
+        let e = |u: &str| SharedAccount {
+            user: u.into(),
+            role: ShareRole::ReadOnly,
+            sessions: None,
+        };
+        let twice = accounts_error(&[e("dana"), e("DANA")]);
+        if cfg!(windows) {
+            assert!(twice.unwrap().contains("entry 2"));
+        } else {
+            assert_eq!(twice, None);
+        }
+    }
+
+    /// Broken, this shows a Windows name or domain over the limit refused
+    /// without saying the limit.
+    #[test]
+    fn a_long_windows_name_is_told_by_its_length() {
+        for long in [
+            "x".repeat(65),
+            format!("PC1\\{}", "n".repeat(65)),
+            format!("{}\\dana", "d".repeat(65)),
+            format!("{}@corp", "n".repeat(65)),
+        ] {
+            let e = account_ref_for(&long, true).unwrap_err();
+            assert!(e.contains("1 to 64 bytes"), "{long}: {e}");
+        }
+        assert!(account_ref_for(&"x".repeat(64), true).is_ok());
+        let longest = format!("{}\\{}", "d".repeat(64), "n".repeat(64));
+        assert!(account_ref_for(&longest, true).is_ok());
     }
 
     #[test]

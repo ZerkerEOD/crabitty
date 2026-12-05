@@ -398,13 +398,20 @@ pub(crate) struct UserSessions {
     pub(crate) state: UserState,
 }
 
-/// The line for an account whose service did not list its sessions.
+/// The line for an account whose service did not list its sessions. A
+/// Windows account (named by its security identifier) is asked by an
+/// elevated administrator, not by root.
 pub(crate) fn user_note(u: &UserSessions) -> Option<String> {
     let user = sanitize(&u.user, NAME_MAX);
+    let asker = if u.sid.is_some() {
+        "an administrator"
+    } else {
+        "root"
+    };
     match u.state {
         UserState::Answered(_) => None,
         UserState::Older => Some(format!(
-            "{user}: the session daemon does not admit root: it runs an older version."
+            "{user}: the session daemon does not admit {asker}: it runs an older version."
         )),
         UserState::Failed => Some(format!("{user}: the session daemon did not answer.")),
     }
@@ -821,6 +828,19 @@ mod tests {
         let v: serde_json::Value = serde_json::from_str(j.trim()).unwrap();
         assert!(v["users"][0]["uid"].is_null());
         assert_eq!(v["users"][0]["elevated"], false);
+        // An older daemon of a Windows account kept out an administrator,
+        // not root, which Windows does not have.
+        let older = UserSessions {
+            state: UserState::Older,
+            ..windows[0].clone()
+        };
+        assert_eq!(
+            user_note(&older).as_deref(),
+            Some(
+                "PC1\\dana: the session daemon does not admit an administrator: it runs an \
+                 older version."
+            )
+        );
     }
 
     /// Broken, this shows another administrator's elevated daemon not told

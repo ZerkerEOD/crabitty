@@ -9,9 +9,16 @@
 #   share-other  is on no list; it also plants a pipe of the shared pipe's
 #                name before the owner shares anything.
 # The runner plays the administrator (`ls --users`, `send --of`,
-# `capture --of`). Each account's command runs through
-# CreateProcessWithLogonW (.NET's Process with a user name and password,
-# the account's own profile and environment), never a scheduled task.
+# `capture --of`).
+#
+# Each account gets one long-lived helper process (its agent), started
+# once through CreateProcessWithLogonW (.NET's Process with a user name and
+# password, the account's own profile and environment), never a scheduled
+# task. Every command of that account then runs as a child of its agent,
+# inside that one logon: the owner's daemon, started by one command, lives
+# on in the logon its later commands use, and the logon, its loaded profile
+# and its access to the desktop last until the end of the script, whatever
+# the secondary logon service does when the process it started ends.
 #
 # It changes the machine it runs on (accounts, profiles, a folder on C:),
 # so it refuses to run anywhere but on a GitHub Actions Windows runner.
@@ -45,6 +52,7 @@ $PaneHost = "$DirName-pane-host.exe"
 $Names = @('share-owner', 'share-guest', 'share-other')
 $Root = 'C:\two-accounts'
 $BinDir = Join-Path $Root 'bin'
+$WinPs = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
 
 function Get-Sid([string]$name) {
     try {
@@ -58,7 +66,15 @@ function Get-Sid([string]$name) {
 function Remove-Everything {
     $sids = @{}
     foreach ($n in $Names) { $sids[$n] = Get-Sid $n }
-    # Every process of the accounts (their daemons, panes, pane hosts).
+    # The agents end by themselves when told; whatever is left is ended.
+    foreach ($n in $Names) {
+        $d = Join-Path $Root $n
+        if (Test-Path -LiteralPath $d) {
+            Set-Content -LiteralPath (Join-Path $d 'agent.stop') -Value 'stop' -ErrorAction SilentlyContinue
+        }
+    }
+    Start-Sleep -Seconds 1
+    # Every process of the accounts (agents, daemons, panes, pane hosts).
     for ($i = 0; $i -lt 3; $i++) {
         Get-Process -IncludeUserName -ErrorAction SilentlyContinue |
             Where-Object { $_.UserName -and ($Names -contains ($_.UserName -split '\\')[-1]) } |
@@ -126,7 +142,10 @@ Write-Host "OBSERVED: secondary logon service $($seclogon.Status) $($seclogon.St
 foreach ($f in @($Session, $PaneHost)) {
     if (-not (Test-Path (Join-Path $Bin $f))) { Skip-All "$f is not built in $Bin; the build step failed" }
 }
+# Outside the runner's own folders, with read and run for Users given
+# here (not left to what C:\ passes on), so that the accounts may run them.
 New-Item -ItemType Directory -Force $BinDir | Out-Null
+$null = icacls $BinDir /grant '*S-1-5-32-545:(OI)(CI)RX' 2>&1
 foreach ($f in @($Session, $PaneHost)) { Copy-Item (Join-Path $Bin $f) $BinDir -Force }
 $Ses = Join-Path $BinDir $Session
 
@@ -149,7 +168,7 @@ foreach ($n in $Names) {
     New-Item -ItemType Directory -Force $dir | Out-Null
     # The account's own folder: the account, the administrators, SYSTEM.
     $null = icacls $dir /inheritance:r /grant:r "${n}:(OI)(CI)M" '*S-1-5-32-544:(OI)(CI)F' '*S-1-5-18:(OI)(CI)F' 2>&1
-    $Acct[$n] = [pscustomobject]@{ Name = $n; Secure = $secure; Dir = $dir; Sid = (Get-Sid $n) }
+    $Acct[$n] = [pscustomobject]@{ Name = $n; Secure = $secure; Dir = $dir; Sid = (Get-Sid $n); Agent = $null }
     Write-Host "OBSERVED: account $n made, SID $($Acct[$n].Sid)"
 }
 $Owner = $Acct['share-owner']
@@ -174,8 +193,9 @@ function Start-As($account, [string]$program, [string[]]$arguments, [string]$out
     $psi.UseShellExecute = $false
     $psi.CreateNoWindow = $true
     if ($account) {
-        # The environment is left alone, so the account gets the one of
-        # its own profile (its APPDATA, LOCALAPPDATA, TEMP).
+        # The environment is left alone (never read here: reading it fills
+        # it with this process's), so the account gets the one of its own
+        # profile (its APPDATA, LOCALAPPDATA, TEMP).
         $psi.UserName = $account.Name
         $psi.Domain = $env:COMPUTERNAME
         $psi.Password = $account.Secure
@@ -187,47 +207,153 @@ function Start-As($account, [string]$program, [string[]]$arguments, [string]$out
     return [System.Diagnostics.Process]::Start($psi)
 }
 
-# Runs `crabitty-session ctl args` as the account (or the runner), at most
-# $seconds; the exit code and what it wrote. The code is -1000 when the
-# command could not be started and -1001 when it was ended at $seconds (a
-# crash also gives a negative code: never a refusal).
+# The agent: Windows PowerShell as the account, in the account's folder.
+# Each request is one command line for cmd.exe in req-NNNN.txt (its
+# output already sent to a file); the agent writes the process id of the
+# cmd.exe it starts to req-NNNN.pid and, when that ends, its exit code to
+# req-NNNN.done (written under another name first and then renamed, so
+# that a file of that name is always complete).
+$AgentText = @'
+param([string]$Dir)
+$ErrorActionPreference = 'Continue'
+$cmd = Join-Path $env:SystemRoot 'System32\cmd.exe'
+$until = (Get-Date).AddMinutes(45)
+$taken = @{}
+[System.IO.File]::WriteAllText((Join-Path $Dir 'agent.ready'), [string]$PID)
+while ((Get-Date) -lt $until) {
+    if (Test-Path -LiteralPath (Join-Path $Dir 'agent.stop')) { break }
+    $req = Get-ChildItem -LiteralPath $Dir -Filter 'req-*.txt' -File -ErrorAction SilentlyContinue |
+        Where-Object { -not $taken.ContainsKey($_.Name) } | Sort-Object Name | Select-Object -First 1
+    if (-not $req) { Start-Sleep -Milliseconds 100; continue }
+    $taken[$req.Name] = $true
+    $base = Join-Path $Dir $req.BaseName
+    $code = -1000
+    try {
+        $line = [System.IO.File]::ReadAllText($req.FullName).Trim()
+        $psi = New-Object System.Diagnostics.ProcessStartInfo
+        $psi.FileName = $cmd
+        $psi.Arguments = '/d /s /c "' + $line + '"'
+        $psi.UseShellExecute = $false
+        $psi.CreateNoWindow = $true
+        $psi.WorkingDirectory = $Dir
+        $p = [System.Diagnostics.Process]::Start($psi)
+        [System.IO.File]::WriteAllText($base + '.pid', [string]$p.Id)
+        $p.WaitForExit()
+        $code = $p.ExitCode
+    } catch {
+        [System.IO.File]::WriteAllText($base + '.err', [string]$_.Exception.Message)
+    }
+    [System.IO.File]::WriteAllText($base + '.part', [string]$code)
+    Move-Item -LiteralPath ($base + '.part') -Destination ($base + '.done') -Force
+}
+'@
+
+# One request to the account's agent: `line`, a command line for cmd.exe
+# with its output already sent to a file, at most $seconds. The exit code;
+# -1000 when it could not be started, -1001 when it was ended at $seconds.
+function Invoke-Line($account, [string]$line, [int]$seconds) {
+    $script:Seq++
+    $base = Join-Path $account.Dir ('req-{0:D4}' -f $script:Seq)
+    [System.IO.File]::WriteAllText($base + '.new', $line)
+    Move-Item -LiteralPath ($base + '.new') -Destination ($base + '.txt')
+    $deadline = (Get-Date).AddSeconds($seconds)
+    while (-not (Test-Path -LiteralPath ($base + '.done'))) {
+        if ($account.Agent.HasExited) {
+            Write-Host "OBSERVED: the agent of $($account.Name) has ended"
+            return -1000
+        }
+        if ((Get-Date) -ge $deadline) {
+            if (Test-Path -LiteralPath ($base + '.pid')) {
+                $id = ([System.IO.File]::ReadAllText($base + '.pid')).Trim()
+                $null = taskkill /T /F /PID $id 2>&1
+            }
+            # The agent notes the end before it takes the next request.
+            $until = (Get-Date).AddSeconds(15)
+            while (-not (Test-Path -LiteralPath ($base + '.done')) -and (Get-Date) -lt $until) {
+                Start-Sleep -Milliseconds 100
+            }
+            return -1001
+        }
+        Start-Sleep -Milliseconds 100
+    }
+    if (Test-Path -LiteralPath ($base + '.err')) {
+        Write-Host "OBSERVED: the agent of $($account.Name) could not start a command: $([System.IO.File]::ReadAllText($base + '.err'))"
+    }
+    $n = 0
+    if ([int]::TryParse(([System.IO.File]::ReadAllText($base + '.done')).Trim(), [ref]$n)) { return $n }
+    return -1000
+}
+
+# Runs `crabitty-session ctl args` as the account (through its agent) or
+# as the runner ($null), at most $seconds; the exit code and what it wrote.
+# The code is -1000 when the command could not be started and -1001 when
+# it was ended at $seconds (a crash also gives a negative code: never a
+# refusal).
 function Invoke-Ctl($account, [string[]]$arguments, [int]$seconds = 60) {
     $script:Seq++
     $folder = if ($account) { $account.Dir } else { $Root }
     $out = Join-Path $folder "out-$($script:Seq).txt"
     $who = if ($account) { $account.Name } else { 'runner' }
-    try {
-        $p = Start-As $account $Ses (@('ctl') + $arguments) $out
-    } catch {
-        $r = [pscustomobject]@{ Code = -1000; Out = $_.Exception.Message; Who = $who; Args = ($arguments -join ' ') }
-        Write-Host "OBSERVED: $who could not run ctl $($r.Args): $(Short $r.Out)"
-        return $r
-    }
     [int]$code = 0
-    if ($p.WaitForExit($seconds * 1000)) {
-        $code = $p.ExitCode
+    if ($account) {
+        $line = (@((Format-Arg $Ses), 'ctl') + @($arguments | ForEach-Object { Format-Arg $_ })) -join ' '
+        $code = Invoke-Line $account "$line > `"$out`" 2>&1" $seconds
     } else {
-        $null = taskkill /T /F /PID $p.Id 2>&1
-        $code = -1001
+        try {
+            $p = Start-As $null $Ses (@('ctl') + $arguments) $out
+        } catch {
+            $r = [pscustomobject]@{ Code = -1000; Out = $_.Exception.Message; Who = $who; Args = ($arguments -join ' ') }
+            Write-Host "OBSERVED: $who could not run ctl $($r.Args): $(Short $r.Out)"
+            return $r
+        }
+        if ($p.WaitForExit($seconds * 1000)) {
+            $code = $p.ExitCode
+        } else {
+            $null = taskkill /T /F /PID $p.Id 2>&1
+            $code = -1001
+        }
     }
-    $text = if (Test-Path $out) { Get-Content -Raw $out -ErrorAction SilentlyContinue } else { '' }
+    $text = if (Test-Path -LiteralPath $out) { Get-Content -Raw -LiteralPath $out -ErrorAction SilentlyContinue } else { '' }
     $r = [pscustomobject]@{ Code = $code; Out = "$text"; Who = $who; Args = ($arguments -join ' ') }
     Write-Host "OBSERVED: $who ran ctl $($r.Args): exit $($r.Code): $(Short $r.Out)"
     return $r
 }
 
+# Invoke-Ctl again, a second apart, until `done` holds for its result or
+# $seconds have passed; the last result. For a state the daemon reaches
+# after a change of its configuration, which it reads on its own.
+function Invoke-CtlUntil($account, [string[]]$arguments, [scriptblock]$done, [int]$seconds = 30) {
+    $deadline = (Get-Date).AddSeconds($seconds)
+    while ($true) {
+        $r = Invoke-Ctl $account $arguments
+        if ((& $done $r) -or (Get-Date) -ge $deadline) { return $r }
+        Start-Sleep -Seconds 1
+    }
+}
+
 # ---------------------------------------------------------------- each account
 foreach ($a in @($Owner, $Guest, $Other)) {
-    $script:Seq++
-    $out = Join-Path $a.Dir "whoami-$($script:Seq).txt"
+    $agentScript = Join-Path $a.Dir 'agent.ps1'
+    Set-Content -LiteralPath $agentScript -Value $AgentText -Encoding ascii
+    $ready = Join-Path $a.Dir 'agent.ready'
+    $agentOut = Join-Path $a.Dir 'agent-out.txt'
     try {
-        $p = Start-As $a (Join-Path $env:SystemRoot 'System32\whoami.exe') @('/groups', '/fo', 'csv', '/nh') $out
-        $done = $p.WaitForExit(60000)
+        $a.Agent = Start-As $a $WinPs @('-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', $agentScript, '-Dir', $a.Dir) $agentOut
     } catch {
         Skip-All "a program cannot be started as $($a.Name): $($_.Exception.Message)"
     }
-    $groups = if (Test-Path $out) { Get-Content -Raw $out } else { '' }
-    if (-not $done -or -not $groups) { Skip-All "a program started as $($a.Name) did not answer" }
+    $deadline = (Get-Date).AddSeconds(120)
+    while (-not (Test-Path -LiteralPath $ready) -and -not $a.Agent.HasExited -and (Get-Date) -lt $deadline) {
+        Start-Sleep -Milliseconds 250
+    }
+    if (-not (Test-Path -LiteralPath $ready)) {
+        $said = if (Test-Path -LiteralPath $agentOut) { Get-Content -Raw -LiteralPath $agentOut } else { '' }
+        Skip-All "a program started as $($a.Name) did not answer ($(Short "$said"))"
+    }
+    $out = Join-Path $a.Dir 'whoami.txt'
+    $code = Invoke-Line $a ((Format-Arg (Join-Path $env:SystemRoot 'System32\whoami.exe')) + " /groups /fo csv /nh > `"$out`" 2>&1") 60
+    $groups = if (Test-Path -LiteralPath $out) { Get-Content -Raw -LiteralPath $out } else { '' }
+    if ($code -ne 0 -or -not $groups) { Skip-All "a command run through the agent of $($a.Name) did not answer (exit $code)" }
     $lvl = if ($groups -match 'Mandatory Label\\(\w+) Mandatory Level') { $Matches[1] } else { 'unknown' }
     $admin = $groups -match 'BUILTIN\\Administrators'
     Write-Host "OBSERVED: $($a.Name) runs at integrity $lvl, in Administrators $admin"
@@ -237,7 +363,8 @@ foreach ($a in @($Owner, $Guest, $Other)) {
 # Before the owner shares anything, share-other serves a pipe of the
 # shared pipe's name that admits everyone. The owner's daemon must refuse
 # to share through it; a guest must refuse it on its owner before it
-# writes a byte.
+# writes a byte. It runs in a logon of its own (not through the agent,
+# which takes one request at a time), so that it can be ended alone.
 $plantPipe = "$DirName-share-$($Owner.Sid)"
 $plantLog = Join-Path $Other.Dir 'plant.log'
 $plantScript = Join-Path $Other.Dir 'plant.ps1'
@@ -263,11 +390,12 @@ try {
 } catch {
     Add-Content '$plantLog' "failed: `$(`$_.Exception.Message)"
 }
-"@ | Set-Content -Path $plantScript -Encoding UTF8
+"@ | Set-Content -Path $plantScript -Encoding ascii
 $script:Seq++
 $planted = $false
+$plantProc = $null
 try {
-    $null = Start-As $Other (Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe') `
+    $plantProc = Start-As $Other $WinPs `
         @('-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', $plantScript) `
         (Join-Path $Other.Dir "plant-out-$($script:Seq).txt")
     $deadline = (Get-Date).AddSeconds(60)
@@ -281,7 +409,7 @@ try {
     Write-Host "OBSERVED: the planted pipe could not be started: $($_.Exception.Message)"
 }
 $plantText = if (Test-Path $plantLog) { Get-Content -Raw $plantLog } else { '' }
-Write-Host "OBSERVED: share-other serves \\.\pipe\$plantPipe`: $planted ($(Short $plantText))"
+Write-Host "OBSERVED: share-other serves \\.\pipe\$plantPipe`: $planted ($(Short "$plantText"))"
 
 # ---------------------------------------------------------------- the owner
 $r = Invoke-Ctl $Owner @('sessiond', '--start') 90
@@ -298,32 +426,33 @@ foreach ($s in @('shared', 'mine')) {
 $r = Invoke-Ctl $Owner @('access', 'allow', $Guest.Name, '-t', 'shared', '--yes')
 Check 'the owner lists share-guest' ($r.Code -eq 0) "exit $($r.Code)"
 if ($planted) {
-    $r = Invoke-Ctl $Owner @('access', 'ls')
+    $r = Invoke-CtlUntil $Owner @('access', 'ls') { param($x) $x.Out -match 'another program already holds the pipe' } 20
     Check 'access ls says another program holds the shared pipe' ($r.Out -match 'another program already holds the pipe') (Short $r.Out)
-    $before = (Get-Content -Raw $plantLog)
+    $before = "$(Get-Content -Raw $plantLog)"
     $r = Invoke-Ctl $Guest @('ls', '--of', $Owner.Name, '--json')
     Check "share-guest's ls --of refuses the planted pipe" (Refused $r) "exit $($r.Code)"
     Start-Sleep -Seconds 2
-    $after = (Get-Content -Raw $plantLog)
+    $after = "$(Get-Content -Raw $plantLog)"
     $new = $after.Substring([Math]::Min($before.Length, $after.Length))
     $wrote = [regex]::Matches($new, 'connected bytes=(\d+)') | Where-Object { [int]$_.Groups[1].Value -gt 0 }
     Check 'share-guest wrote nothing to the planted pipe' (-not $wrote) "planted pipe saw: $(Short $new)"
-    # The planted pipe goes; the owner shares again.
-    Get-Process -IncludeUserName -ErrorAction SilentlyContinue |
-        Where-Object { $_.UserName -and ($_.UserName -split '\\')[-1] -eq $Other.Name } |
-        ForEach-Object { Stop-Process -Id $_.Id -Force -ErrorAction SilentlyContinue }
+    # The planted pipe goes (its process tree alone: share-other's agent
+    # stays for its own step); the owner shares again.
+    if ($plantProc) { $null = taskkill /T /F /PID $plantProc.Id 2>&1 }
     Start-Sleep -Seconds 1
     $null = Invoke-Ctl $Owner @('access', 'deny', $Guest.Name)
     $r = Invoke-Ctl $Owner @('access', 'allow', $Guest.Name, '-t', 'shared', '--yes')
     Check 'the owner lists share-guest again' ($r.Code -eq 0) "exit $($r.Code)"
 } else {
     Write-Host 'SKIPPED: the planted pipe checks: share-other could not serve the pipe'
+    if ($plantProc) { $null = taskkill /T /F /PID $plantProc.Id 2>&1 }
 }
-$r = Invoke-Ctl $Owner @('access', 'ls')
-Check 'access ls says nothing holds the shared pipe now' ($r.Code -eq 0 -and $r.Out -notmatch 'another program|not working') (Short $r.Out)
+# The daemon tries the pipe again on its own every few seconds.
+$r = Invoke-CtlUntil $Owner @('access', 'ls') { param($x) $x.Code -eq 0 -and $x.Out -match 'Shared pipe: listening' } 30
+Check 'access ls says the shared pipe listens and nothing else holds it' ($r.Code -eq 0 -and $r.Out -match 'Shared pipe: listening' -and $r.Out -notmatch 'another program|not working') (Short $r.Out)
 
 # ---------------------------------------------------------------- the listed guest
-$r = Invoke-Ctl $Guest @('ls', '--of', $Owner.Name, '--json')
+$r = Invoke-CtlUntil $Guest @('ls', '--of', $Owner.Name, '--json') { param($x) $x.Code -eq 0 } 30
 Check "share-guest's ls --of lists the shared session and not the other" ($r.Code -eq 0 -and $r.Out -match '"shared"' -and $r.Out -notmatch '"mine"') "exit $($r.Code)"
 $r = Invoke-Ctl $Guest @('capture', '--of', $Owner.Name, '-t', 'shared')
 Check "share-guest's capture --of reads the shared session" ($r.Code -eq 0) "exit $($r.Code)"
@@ -344,8 +473,10 @@ $want = '"uid":null,"sid":"' + $Owner.Sid + '","state":"answered"'
 Check "the administrator's ls --users lists share-owner's daemon by its SID" ($r.Code -eq 0 -and $r.Out.Contains($want) -and $r.Out -match '"shared"') "exit $($r.Code)"
 $r = Invoke-Ctl $null @('send', '--of', $Owner.Name, '-t', 'shared', '--enter', '--', 'echo two-accounts-from-admin')
 Check "the administrator's send --of types into share-owner's session" ($r.Code -eq 0) "exit $($r.Code)"
+# The session's shell may still be starting (the account's first PowerShell):
+# typed keys wait in its input until it reads them.
 $seen = $false
-$deadline = (Get-Date).AddSeconds(20)
+$deadline = (Get-Date).AddSeconds(60)
 while ((Get-Date) -lt $deadline) {
     $r = Invoke-Ctl $null @('capture', '--of', $Owner.Name, '-t', 'shared')
     if ($r.Code -eq 0 -and $r.Out -match 'two-accounts-from-admin') { $seen = $true; break }

@@ -2825,6 +2825,30 @@ mod session_tests {
         parse(args).unwrap_or_else(|e| panic!("{args:?}: {e}"))
     }
 
+    /// An account named by number: `#1001` on Linux and macOS; on Windows,
+    /// where `#N` is no account, a security identifier.
+    const BY_NUMBER: &str = if cfg!(windows) {
+        "S-1-5-21-1-2-3-1001"
+    } else {
+        "#1001"
+    };
+
+    /// The names of the account whose sessions are never reached from
+    /// another account, and the client's sentence for it: root on Linux
+    /// and macOS, SYSTEM on Windows (where `root` is an ordinary name and
+    /// `#0` no account at all).
+    const TOPS: (&[&str], &str) = if cfg!(windows) {
+        (
+            &["SYSTEM", "NT AUTHORITY\\SYSTEM", "S-1-5-18"],
+            crabitty_config::sharing::SYSTEM_GUEST_REFUSED,
+        )
+    } else {
+        (
+            &["root", "#0"],
+            crabitty_config::sharing::ROOT_GUEST_REFUSED,
+        )
+    };
+
     #[test]
     fn every_alias_of_8_1_is_its_command() {
         let table: &[(&str, &[&str])] = &[
@@ -3105,7 +3129,7 @@ mod session_tests {
         let SessionCommand::Attach(a) = ok(&[
             "attach",
             "--of",
-            "#1001",
+            BY_NUMBER,
             "-t",
             "build",
             "-r",
@@ -3116,7 +3140,7 @@ mod session_tests {
         };
         assert_eq!(
             (a.of.as_deref(), a.target.as_deref(), a.read_only),
-            (Some("#1001"), Some("build"), true)
+            (Some(BY_NUMBER), Some("build"), true)
         );
         for (bad, says) in [
             (
@@ -3170,7 +3194,7 @@ mod session_tests {
         let cmd = ok(&[
             "attach",
             "--of",
-            "#1001",
+            BY_NUMBER,
             "-t",
             "build",
             "-r",
@@ -3186,7 +3210,7 @@ mod session_tests {
                 session: Some("build".into()),
                 read_only: true,
                 independent: true,
-                of: Some("#1001".into()),
+                of: Some(BY_NUMBER.into()),
                 ..SessionWindow::default()
             }
         );
@@ -3236,21 +3260,27 @@ mod session_tests {
         ] {
             assert!(gui(extra).is_err(), "{extra:?}");
         }
-        for bad in ["1001", "-x", "root", "#0", "a b"] {
+        // Never an account's form on any system; `a b` on Linux and macOS
+        // only (a Windows name may hold a space); and the names of root
+        // (SYSTEM on Windows, where `root` is an ordinary name).
+        let mut bad = vec!["1001", "-x", "#0", "a:b"];
+        if !cfg!(windows) {
+            bad.push("a b");
+        }
+        bad.extend(TOPS.0);
+        for bad in bad {
             assert!(
                 parse_args(["--session", "--session-of", bad].map(OsString::from)).is_err(),
                 "{bad:?}"
             );
         }
-        // Root is refused with the client's sentence, not the list's.
-        for root in ["root", "#0"] {
+        // Root (SYSTEM on Windows) is refused with the client's sentence,
+        // not the list's.
+        for &root in TOPS.0 {
             let e = parse_args(["--session", "--session-of", root].map(OsString::from))
                 .unwrap_err()
                 .0;
-            assert!(
-                e.ends_with(crabitty_config::sharing::ROOT_GUEST_REFUSED),
-                "{e}"
-            );
+            assert!(e.ends_with(TOPS.1), "{e}");
         }
     }
 
@@ -3282,23 +3312,25 @@ mod session_tests {
         }
     }
 
-    /// `--of root` and `--of '#0'`: refused when the words are read, with
-    /// the sentence for the side that asks.
+    /// `--of root` and `--of '#0'` (on Windows SYSTEM by its names):
+    /// refused when the words are read, with the sentence for the side that
+    /// asks.
     #[test]
     fn of_root_is_refused_with_the_clients_sentence() {
-        for root in ["root", "#0"] {
+        for &root in TOPS.0 {
             for cmd in [
                 &["ls", "--of", root][..],
                 &["attach", "--of", root],
                 &["capture", "--of", root],
             ] {
                 let e = parse(cmd).unwrap_err().0;
-                assert!(
-                    e.ends_with(crabitty_config::sharing::ROOT_GUEST_REFUSED),
-                    "{cmd:?}: {e}"
-                );
+                assert!(e.ends_with(TOPS.1), "{cmd:?}: {e}");
                 assert!(!e.contains("cannot be listed"), "{cmd:?}: {e}");
             }
+        }
+        // On Windows `root` is an ordinary account name.
+        if cfg!(windows) {
+            assert!(parse(&["ls", "--of", "root"]).is_ok());
         }
     }
 

@@ -37,7 +37,7 @@ use std::os::unix::fs::{DirBuilderExt as _, MetadataExt as _, PermissionsExt as 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use crabitty_config::layout::{self, LayoutKind, LayoutSource, shown_path};
+use crabitty_config::layout::{self, LayoutKind, LayoutSource};
 use crabitty_config::layout_trust::{self, TrustKey, TrustStore};
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 use rustix::fs::{Mode, OFlags};
@@ -115,15 +115,16 @@ pub fn late_text(path: &Path) -> String {
 }
 
 /// A file's path in a sentence, quoted when it is not plain text. On
-/// Windows without the long-form prefix of a canonical path (`\\?\`).
+/// Windows without the long-form prefix of a canonical path (`\\?\`), and
+/// with its backslashes as they are ([`paths::windows_sentence`]).
 fn file_text(path: &Path) -> String {
     #[cfg(windows)]
     {
-        shown_path(Path::new(&paths::plain(&path.to_string_lossy(), true)))
+        paths::windows_sentence(&paths::plain(&path.to_string_lossy(), true))
     }
     #[cfg(not(windows))]
     {
-        shown_path(path)
+        layout::shown_path(path)
     }
 }
 

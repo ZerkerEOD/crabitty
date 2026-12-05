@@ -88,7 +88,7 @@ pub fn engine_config() -> wasmtime::Config {
 
 /// The wasmtime version pinned in this crate's manifest (a test checks
 /// they agree).
-pub const WASMTIME_VERSION: &str = "48.0.10";
+pub const WASMTIME_VERSION: &str = "48.0.11";
 
 /// Describes [`engine_config`]; change it whenever the configuration
 /// changes, so old AOT artefacts are not even tried.

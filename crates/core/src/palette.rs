@@ -149,6 +149,9 @@ impl TextPrompt {
             Self::WindowName { session: false } => "Rename window:",
             Self::WindowName { session: true } => "Rename session:",
             Self::SessionHost => "Sessions on host (SSH alias):",
+            Self::SessionAccount if cfg!(windows) => {
+                "Sessions of another account (its name, DOMAIN\\name, or its security identifier):"
+            }
             Self::SessionAccount => "Sessions of another account (its name, or # and its number):",
             Self::SessionName { .. } => "New session name (empty: automatic):",
             Self::Askpass { label, .. } => label,

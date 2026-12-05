@@ -18,7 +18,7 @@ serde = { version = "1.0.229", features = ["derive"] }
 sha2 = "0.10.9"
 toml = { version = "1.2.1", default-features = false, features = ["parse", "serde", "std"] }
 ureq = { version = "3.5.2", default-features = false, features = ["rustls"] }
-wasmtime = { version = "50.0.3", default-features = false, features = ["cranelift", "parallel-compilation", "runtime", "std"] }
+wasmtime = { version = "50.0.4", default-features = false, features = ["cranelift", "parallel-compilation", "runtime", "std"] }
 
 # The PTY bridge (src/pty.rs) uses rustix's safe PTY, termios and poll
 # wrappers, so this crate keeps `#![forbid(unsafe_code)]`. rustix is already in

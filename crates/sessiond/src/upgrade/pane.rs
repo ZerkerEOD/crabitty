@@ -26,8 +26,8 @@
 //! where the pane host program is missing the pane is started in this
 //! process as before and cannot be handed over. A pane handed to this
 //! daemon arrives as a claim on its host (`Adopted::claim`), taken only
-//! when the hand-over commits (`Adopted::take_claim`): until then the
-//! host is still the sender's.
+//! when an upgrade commits, or for a window's pane when the factory starts
+//! it (`Adopted::take_claim`): until then the host is still the sender's.
 //!
 //! This module keeps what is the daemon's own: which pane is which
 //! ([`Registry`]), the panes taken over ([`Adopted`]) and the factory.
@@ -78,7 +78,8 @@ pub struct Adopted {
     /// is not taken yet).
     pub pty: Option<crabitty_pty::Pty>,
     /// Windows: the claim on the pane's host, taken by
-    /// [`Adopted::take_claim`] when the hand-over commits.
+    /// [`Adopted::take_claim`] when an upgrade commits, or for a window's
+    /// pane when the factory starts it.
     #[cfg(windows)]
     pub claim: Option<crabitty_pty::handover::PtyHandover>,
     /// The pane could not be taken over after all (why): the factory
@@ -202,7 +203,7 @@ impl UpgradeFactory {
             size,
             conpty: crabitty_pty::ConptySource::Auto,
         };
-        let pty = spawn_pty(&spawn).map_err(|e| e.to_string())?;
+        let (pty, hosted) = spawn_pty(&spawn).map_err(|e| e.to_string())?;
         let terminal = Terminal::new(options.engine);
         let (mut pane, live) = start(
             pty,
@@ -214,6 +215,12 @@ impl UpgradeFactory {
             Vec::new(),
         )
         .map_err(|e| e.to_string())?;
+        if !hosted {
+            // Windows, a pane started in this process: an upgrade refuses
+            // to move it (`run::quiesce`) instead of giving it away as if
+            // its program had ended.
+            live.not_movable();
+        }
         self.registry.insert(r.pane, &live);
         pane.set_launch(PaneLaunch {
             profile,
@@ -234,6 +241,14 @@ impl UpgradeFactory {
     ) -> Result<Pane, String> {
         if let Some(why) = a.refused.take() {
             return Err(why);
+        }
+        // Windows: a window's pane is claimed from its host only now, when
+        // it is started (an upgrade took its claims at the commit already,
+        // so this does nothing then). A refused claim leaves the pane with
+        // the window, which the actor's answer names it to.
+        #[cfg(windows)]
+        if let Err(e) = a.take_claim() {
+            return Err(format!("its pane host refused the claim: {e}"));
         }
         let launch = std::mem::take(&mut a.launch);
         let terminal = std::mem::replace(
@@ -350,31 +365,52 @@ pub fn restore_engine(
     }
 }
 
-/// Starts a pane's program: on Windows kept by a pane host when the host
-/// program is there and starts the pane (so the pane can be handed over),
-/// else in this process; elsewhere as `crabitty_pty::spawn`. A pane host
-/// that is there but fails must not keep a session from starting: the
-/// pane is started here then, the daemon's log says why, and that pane
-/// does not outlive this daemon. A failed hosted start leaves nothing
-/// running: the host ends its program when it ends.
-fn spawn_pty(o: &crabitty_pty::SpawnOptions) -> Result<crabitty_pty::Pty, crabitty_pty::PtyError> {
+/// Starts a pane's program, and says whether another process can take it
+/// over: on Windows kept by a pane host when the host program is there
+/// and starts the pane (so the pane can be handed over), else in this
+/// process (`false`); elsewhere as `crabitty_pty::spawn` (always `true`).
+/// A pane host that is there but fails must not keep a session from
+/// starting: the pane is started here then, the daemon's log says why, and
+/// that pane does not outlive this daemon. A failed hosted start leaves
+/// nothing running: the host ends its program when it ends.
+///
+/// The host program is looked for here, not by
+/// `crabitty_pty::hosted::spawn_hosted`: that one starts the pane in this
+/// process when there is no host program, and its result does not say so.
+fn spawn_pty(
+    o: &crabitty_pty::SpawnOptions,
+) -> Result<(crabitty_pty::Pty, bool), crabitty_pty::PtyError> {
     #[cfg(windows)]
     {
-        match crabitty_pty::hosted::spawn_hosted(o) {
-            Err(crabitty_pty::PtyError::Unsupported(_)) => crabitty_pty::spawn(o),
+        use crabitty_pty::hosted;
+        let off = std::env::var_os(hosted::host_switch_variable())
+            .is_some_and(|v| v.eq_ignore_ascii_case("off"));
+        let Some(host) = (!off).then(hosted::host_program).flatten() else {
+            if !off {
+                static SAID: std::sync::Once = std::sync::Once::new();
+                SAID.call_once(|| {
+                    eprintln!(
+                        "{}: the pane host program is not beside the daemon; panes run in the daemon, end with it and cannot move to a new daemon",
+                        crabitty_brand::SESSION_BINARY_NAME
+                    );
+                });
+            }
+            return crabitty_pty::spawn(o).map(|p| (p, false));
+        };
+        match hosted::spawn_hosted_at(o, &host) {
+            Ok(p) => Ok((p, true)),
             Err(e) => {
                 eprintln!(
                     "{}: the pane host did not start a pane ({e}); the pane runs in the daemon and ends with it",
                     crabitty_brand::SESSION_BINARY_NAME
                 );
-                crabitty_pty::spawn(o)
+                crabitty_pty::spawn(o).map(|p| (p, false))
             }
-            ok => ok,
         }
     }
     #[cfg(not(windows))]
     {
-        crabitty_pty::spawn(o)
+        crabitty_pty::spawn(o).map(|p| (p, true))
     }
 }
 

@@ -703,12 +703,28 @@ fn default_tab_titles_say_more_than_the_bare_directory() {
     let (mut h, _s) = spawning(80, 24, config());
     let tab = h.window.active_tab();
     let title = |h: &Harness| h.window.tab_title(tab).unwrap();
-    let home = std::env::var("HOME").unwrap_or_default();
+    // The home folder as the window reads it: `HOME`, else (Windows)
+    // `USERPROFILE`.
+    let home = std::env::var("HOME")
+        .or_else(|_| std::env::var("USERPROFILE"))
+        .unwrap_or_default();
+    // The home folder as a shell reports it in OSC 7: the path itself, or
+    // on Windows (`C:\Users\dana`) `/C:/Users/dana` (RFC 8089 appendix
+    // E.2). A run showed a Windows `HOME` sent as it is: a URL with no
+    // path, which the terminal rightly ignores.
+    let reported = if cfg!(windows) {
+        let b = home.as_bytes();
+        (b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':')
+            .then(|| format!("/{}", home.replace('\\', "/")))
+    } else {
+        Some(home)
+    };
     // fish's default title is the directory: `~` at home. With a shell
     // name it reads `fish ~` (unit tests in `window::title`); the test
     // spawner names no program, so here it stays `~`.
-    if !home.is_empty() && home != "/" {
-        h.output(format!("\x1b]7;file://{}\x07\x1b]2;~\x07", home).as_bytes());
+    if let Some(reported) = reported.filter(|r| !r.is_empty() && r != "/") {
+        let reported = reported.replace(' ', "%20");
+        h.output(format!("\x1b]7;file://{reported}\x07\x1b]2;~\x07").as_bytes());
         assert_eq!(title(&h), "~");
     }
     h.output(b"\x1b]7;file:///srv/work/crabshell\x07\x1b]2;/srv/work/crabshell\x07");

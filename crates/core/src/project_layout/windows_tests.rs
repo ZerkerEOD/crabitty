@@ -157,8 +157,9 @@ fn a_declined_file_is_not_offered_and_the_bar_shows_a_plain_path() {
     }
 }
 
-// Broken: a sentence that names the file with the long-form prefix would
-// fail.
+// Broken: a sentence that names the file with the long-form prefix, or
+// with its backslashes doubled (a run showed the path escaped as a Rust
+// string), would fail.
 #[test]
 fn a_sentence_names_the_file_without_the_long_form_prefix() {
     let text = fault_text(Path::new(r"\\?\C:\Users\Dana\work\.x\layout.toml"));

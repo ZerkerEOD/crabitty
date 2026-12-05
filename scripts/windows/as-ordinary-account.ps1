@@ -23,6 +23,9 @@ param(
     [int]$Minutes = 30
 )
 $ErrorActionPreference = 'Stop'
+# A program's exit code is looked at where it matters; it never stops the
+# script by itself (the clean-up at the end must always run to its end).
+$PSNativeCommandUseErrorActionPreference = $false
 Set-StrictMode -Version 3
 
 $Share = (Resolve-Path -LiteralPath $Share).Path

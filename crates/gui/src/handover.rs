@@ -1089,9 +1089,18 @@ impl HandoverConnector for Connector {
         let endpoint = self.local_endpoint().map_err(|e| {
             HandoverError::Channel(with_detail("The session daemon could not be reached", &e))
         })?;
-        Ok(Box::new(Channel::connect(
-            endpoint.path.with_extension("adopt"),
-        )?))
+        #[cfg(unix)]
+        let path = endpoint.path.with_extension("adopt");
+        // Windows: the daemon serves `<endpoint>.adopt`, the pipe's whole
+        // name with `.adopt` after it; a name with a dot in it keeps all
+        // of it.
+        #[cfg(windows)]
+        let path = {
+            let mut name = endpoint.path.into_os_string();
+            name.push(".adopt");
+            PathBuf::from(name)
+        };
+        Ok(Box::new(Channel::connect(path)?))
     }
 
     fn attach(&self, name: &str, waker: Arc<dyn Waker>) -> Result<Box<dyn SessionLink>, String> {

@@ -1859,8 +1859,18 @@ mod tests {
             let got = cmd(&[c, "x", "-H", "box"]).unwrap();
             assert_eq!(got.reach(), &Reach::Own);
         }
+        // An account by number: `#1001`, on Windows (where `#N` is no
+        // account) its security identifier.
+        let by_number = if cfg!(windows) {
+            "S-1-5-21-1-2-3-1001"
+        } else {
+            "#1001"
+        };
         for c in ["capture", "commands"] {
-            assert_eq!(reach(&[c, "--of", "#1001"]), Ok(Reach::Of("#1001".into())));
+            assert_eq!(
+                reach(&[c, "--of", by_number]),
+                Ok(Reach::Of(by_number.into()))
+            );
         }
         assert_eq!(
             reach(&["wait", "-H", "box", "--prompt"]),

@@ -21,10 +21,11 @@
 //!   table. Nothing is read from any PTY. A window sends `Pane` on Linux,
 //!   `PaneAt` on macOS and `PaneHosted` on Windows, where the pane's claim
 //!   on its host is only kept here;
-//! - at `End`: on Windows every kept claim is taken (a pane whose host
-//!   refuses is not started and stays the window's), then the panes move
-//!   into the factory's table and the actor makes the session
-//!   (`ActorMsg::Adopt`); only then do the panes' threads start reading.
+//! - at `End`: the panes move into the factory's table and the actor makes
+//!   the session (`ActorMsg::Adopt`); only then do the panes' threads start
+//!   reading. On Windows the factory takes each kept claim as the actor
+//!   starts that pane (a pane whose host refuses is not started and stays
+//!   the window's), so a refused session takes nothing from the window.
 //!
 //! Until the actor has made the session, anything that goes wrong (a frame
 //! out of order or refused, a deadline, the window gone, the actor's
@@ -374,8 +375,28 @@ fn work(
             // the framing is just closed.
             let _ = wire::send(&ch, &Msg::Failed(clip(&e)), &[]);
         }
+        #[cfg(windows)]
+        wait_closed(&ch);
         *lock(current) = None;
     }
+}
+
+/// How long the daemon waits on Windows for a window to read its last
+/// frame and close the connection.
+#[cfg(windows)]
+const LAST_FRAME_WAIT: Duration = Duration::from_secs(2);
+
+/// Windows: closing the server's end of a pipe drops what the client has
+/// not read yet ("DisconnectNamedPipe", Microsoft Learn): a `Bound` lost
+/// that way sends the window on to ask again, a refusal lost that way
+/// reads as a lost connection. So after its last frame the daemon waits,
+/// [`LAST_FRAME_WAIT`] at most, for the window to close its end first (a
+/// window closes once it has the answer). Also ended by the server's
+/// stop, through the connection's closer.
+#[cfg(windows)]
+fn wait_closed(ch: &Channel) {
+    let _ = ch.set_deadline(Some(LAST_FRAME_WAIT));
+    let _ = wire::recv(ch, Some(Instant::now() + LAST_FRAME_WAIT));
 }
 
 /// The hold of a connection: released when the connection is done with it,
@@ -522,23 +543,12 @@ fn serve(deps: &Deps, memory: &Memory, ch: &Channel, peer: Peer) -> Result<(), S
     if panes.len() != want.len() {
         return Err("a pane of the layout was not sent".into());
     }
-    // Windows: the panes become the daemon's only now. A pane whose host
-    // refuses the claim is not started (the factory refuses it), so the
-    // actor names it in `not_started` and the window keeps it: its host
-    // is still the window's.
-    #[cfg(windows)]
-    {
-        let mut ids: Vec<PaneId> = panes.keys().copied().collect();
-        ids.sort();
-        for id in ids {
-            if let Some(a) = panes.get_mut(&id)
-                && let Err(e) = a.take_claim()
-            {
-                log(&format!("pane {}: its host refused the claim: {e}", id.0));
-                a.refused = Some(e);
-            }
-        }
-    }
+    // Windows: each pane's claim stays untaken here; the factory takes it
+    // when the actor starts that pane (`pane::UpgradeFactory`). A pane
+    // whose host refuses is not started, so the actor names it in
+    // `not_started` and the window keeps it. An actor that refuses the
+    // session took no claim at all: every host is still the window's,
+    // which resumes its panes.
 
     // End: the factory's table gets the panes, the actor makes the session.
     let count = panes.len();

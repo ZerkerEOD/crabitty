@@ -503,6 +503,10 @@ pub(super) mod transfer {
     /// A Windows pane that was started without the pane host program.
     pub(in crate::window) const NO_HOST: &str = "a pane of this window was started without the \
         program that keeps panes for sessions, so it cannot move to a session";
+    /// [`NO_HOST`] found once the transfer runs, as the window's banner.
+    #[cfg(windows)]
+    const NO_HOST_STAYED: &str = "A pane of this window was started without the program that \
+        keeps panes for sessions, so it cannot move to a session. The window is as it was.";
 
     /// How far the transfer is. Its lock orders the worker's last steps
     /// against a cancel and against the window going away.
@@ -733,6 +737,14 @@ pub(super) mod transfer {
                 let q = p.handle.quiesce().map_err(|e| {
                     HandoverError::Failed(format!("A pane could not be paused: {e}."))
                 })?;
+                // Windows: a pane whose program runs in this process (no
+                // pane host) comes to rest with nothing to give. It is never
+                // sent as a pane whose program ended: the window would end
+                // it once the daemon took the session.
+                #[cfg(windows)]
+                if q.fds.is_none() && q.exit.is_none() && p.handle.exit().is_none() {
+                    return Err(HandoverError::Failed(NO_HOST_STAYED.into()));
+                }
                 quiets.push(q);
             }
             let map = ReservedIds {

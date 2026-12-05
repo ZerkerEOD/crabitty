@@ -47,11 +47,23 @@ use super::port;
 use super::run::Console;
 
 pub(super) fn usage() -> String {
+    usage_for(cfg!(windows))
+}
+
+/// [`usage`] with the account forms of Windows (`windows`) or of Linux and
+/// macOS.
+fn usage_for(windows: bool) -> String {
+    let user = if windows {
+        "an account of this machine (name, DOMAIN\\name or name@domain), or its security \
+         identifier (S-1-5-21-…)"
+    } else {
+        "an account of this machine, or # and its number, such as '#1001'"
+    };
     format!(
         "usage: {0} access allow USER [--rw | --ro] [-t SESSION]... [--yes] [--json]\n       \
          {0} access deny USER [-t SESSION]... [--json]\n       \
          {0} access ls [--json]\n       \
-         (USER: an account of this machine, or # and its number, such as '#1001')",
+         (USER: {user})",
         crabitty_brand::BINARY_NAME
     )
 }
@@ -481,8 +493,10 @@ impl SharingStatus {
     }
 
     /// What `ls` says about root, which no list holds and no setting keeps
-    /// out: where it is attached while it is connected, else nothing.
-    fn root_line(&self) -> Option<String> {
+    /// out: where it is attached while it is connected, else nothing. On
+    /// Windows (`windows`) root's place is held by an elevated
+    /// administrator or SYSTEM.
+    fn root_line(&self, windows: bool) -> Option<String> {
         if self.connections_of(&ROOT) == 0 {
             return None;
         }
@@ -491,9 +505,7 @@ impl SharingStatus {
             .into_iter()
             .map(|a| clean(&a.session))
             .collect();
-        // On Windows root's place is held by an elevated administrator or
-        // SYSTEM.
-        let who = if cfg!(windows) {
+        let who = if windows {
             "An administrator or SYSTEM"
         } else {
             "root"
@@ -677,13 +689,15 @@ fn typing_warning(user: &str, sessions: Option<&[String]>) -> String {
     t
 }
 
-/// The text of an entry's state in `ls`.
-fn state_text(state: AccountState) -> &'static str {
+/// The text of an entry's state in `ls`. On Windows (`windows`) the
+/// highest authority an entry can name is SYSTEM.
+fn state_text(state: AccountState, windows: bool) -> &'static str {
     match state {
         AccountState::Active => "",
         AccountState::NoSuchAccount => "no such account",
         AccountState::Duplicate => "listed twice, this entry is not used",
         AccountState::OwnAccount => "that is your own account",
+        AccountState::Root if windows => "SYSTEM can already reach every session; not used",
         AccountState::Root => "root can already read every session; not used",
         AccountState::LookupFailed => "could not be looked up",
     }
@@ -807,7 +821,11 @@ fn allow(
             &format!("{user} is your own account, which can always attach to your sessions."),
         );
     }
-    let at = place.list.iter().position(|e| e.user == user);
+    // On Windows `Dana` is the entry `dana` ([`sharing::same_user`]).
+    let at = place
+        .list
+        .iter()
+        .position(|e| sharing::same_user(&e.user, user));
     if at.is_none()
         && let Some(other) = same_account(env, own, &place.list, &uid)
     {
@@ -1037,7 +1055,11 @@ fn deny(
         }
         exit_code::SUCCESS
     };
-    let Some(at) = place.list.iter().position(|e| e.user == user) else {
+    let Some(at) = place
+        .list
+        .iter()
+        .position(|e| sharing::same_user(&e.user, user))
+    else {
         // Not under that name; the same account under another name is
         // not quietly left in place.
         if let Ok(Some(id)) = resolve_id(env, user)
@@ -1217,6 +1239,9 @@ fn ls(env: &Env<'_>, own: &AccountId, json: bool, c: &dyn Connect, con: &mut Con
     };
     let resolved = resolved(env, own, &place.list);
     let live = probe(c);
+    // The words of the system the commands run on (its shared pipe, its
+    // highest authority), from the environment they were given.
+    let windows = env.os == "windows";
     let status = match &live {
         Live::Known(s) => Some(s),
         _ => None,
@@ -1282,14 +1307,14 @@ fn ls(env: &Env<'_>, own: &AccountId, json: bool, c: &dyn Connect, con: &mut Con
                 "Accounts that can attach to your sessions (from {}):\n",
                 shown(file)
             );
-            table(out, &resolved, status);
+            table(out, &resolved, status, windows);
             let _ = writeln!(out);
         }
         _ => {
             let _ = writeln!(out, "No other account can attach to your sessions.");
         }
     }
-    if let Some(line) = status.and_then(SharingStatus::root_line) {
+    if let Some(line) = status.and_then(|s| s.root_line(windows)) {
         let _ = writeln!(out, "{line}");
     }
     if let Some(user_file) = &place.hidden {
@@ -1322,7 +1347,7 @@ fn ls(env: &Env<'_>, own: &AccountId, json: bool, c: &dyn Connect, con: &mut Con
                 SocketState::Off => "off".into(),
                 SocketState::Failed(r) => format!("not working: {}", common::clean(r)),
             };
-            let what = if cfg!(windows) {
+            let what = if windows {
                 "Shared pipe"
             } else {
                 "Shared socket"
@@ -1333,8 +1358,14 @@ fn ls(env: &Env<'_>, own: &AccountId, json: bool, c: &dyn Connect, con: &mut Con
     exit_code::SUCCESS
 }
 
-/// The rows of `ls`.
-fn table(out: &mut dyn std::io::Write, rows: &[ResolvedAccount], status: Option<&SharingStatus>) {
+/// The rows of `ls`, in the words of Windows (`windows`) or of Linux and
+/// macOS.
+fn table(
+    out: &mut dyn std::io::Write,
+    rows: &[ResolvedAccount],
+    status: Option<&SharingStatus>,
+    windows: bool,
+) {
     let scope = |r: &ResolvedAccount| match &r.sessions {
         None => "every session".to_owned(),
         Some(s) => names(s),
@@ -1352,7 +1383,7 @@ fn table(out: &mut dyn std::io::Write, rows: &[ResolvedAccount], status: Option<
                     format!("attached: {}", names(&list))
                 }
             }
-            (st, _) => state_text(st).to_owned(),
+            (st, _) => state_text(st, windows).to_owned(),
         };
         let line = format!(
             "  {:wu$}   {:10}   {:ws$}   {state}",
@@ -1462,13 +1493,27 @@ toor:x:0:0::/root:/bin/sh
         ) -> u8 {
             let (op, json) = parse(&words(args)).expect("parses");
             let linger = move |_: u32| lingering;
+            // The fixture's accounts as this system names them: by uid
+            // through the passwd file on Linux and macOS; on Windows by
+            // security identifier, where the forms of the list and of the
+            // config file are Windows' own.
+            let ids = FixtureIds;
+            let (own_uid, os, windows) = if cfg!(windows) {
+                (
+                    None,
+                    "windows",
+                    Some((&ids as &dyn AccountIds, AccountId::Sid(sid(1000)))),
+                )
+            } else {
+                (Some(1000), "linux", None)
+            };
             let env = Env {
                 files: self.files.clone(),
                 lookup: self.lookup.clone(),
-                own_uid: Some(1000),
-                os: "linux",
+                own_uid,
+                os,
                 lingering: &linger,
-                windows: None,
+                windows,
             };
             io.run(|con| run(&op, json, &env, c, con))
         }
@@ -1493,9 +1538,76 @@ toor:x:0:0::/root:/bin/sh
         c
     }
 
+    /// The security identifier the fixture gives the account with the
+    /// uid `n` of [`PASSWD`] on Windows.
+    fn sid(n: u32) -> String {
+        format!("S-1-5-21-7-{n}")
+    }
+
+    /// The fixture's account `n` as a list entry names it by number:
+    /// `#n` on Linux and macOS, its security identifier on Windows.
+    fn num(n: u32) -> String {
+        if cfg!(windows) {
+            sid(n)
+        } else {
+            format!("#{n}")
+        }
+    }
+
+    /// The fixture's account `n` as this system names it.
+    fn id(n: u32) -> AccountId {
+        if cfg!(windows) {
+            AccountId::Sid(sid(n))
+        } else {
+            AccountId::Uid(n)
+        }
+    }
+
+    /// An account object of the JSON output for the fixture's account `n`:
+    /// `uid` on Linux and macOS; `"uid": null` and `sid` on Windows.
+    fn with_id(mut v: serde_json::Value, n: u32) -> serde_json::Value {
+        if cfg!(windows) {
+            v["uid"] = serde_json::Value::Null;
+            v["sid"] = serde_json::Value::String(sid(n));
+        } else {
+            v["uid"] = n.into();
+        }
+        v
+    }
+
+    /// The accounts of [`PASSWD`] as Windows' lookup would give them:
+    /// `toor`, a second name of the highest authority there, is SYSTEM.
+    struct FixtureIds;
+
+    impl AccountIds for FixtureIds {
+        fn resolve_id(&self, user: &str) -> std::io::Result<Option<AccountId>> {
+            if let Some(id @ AccountId::Sid(_)) = AccountId::parse(user) {
+                return Ok(Some(id));
+            }
+            // Windows looks names up without regard to case.
+            Ok(match user.to_ascii_lowercase().as_str() {
+                "toor" => Some(AccountId::Sid(sharing::SYSTEM_SID.into())),
+                "alex" => Some(AccountId::Sid(sid(1000))),
+                "dana" => Some(AccountId::Sid(sid(1001))),
+                "sam" => Some(AccountId::Sid(sid(1002))),
+                "kim" => Some(AccountId::Sid(sid(1003))),
+                _ => None,
+            })
+        }
+
+        fn name_of_id(&self, id: &AccountId) -> Option<String> {
+            (*id == AccountId::Sid(sid(1000))).then(|| "alex".to_owned())
+        }
+    }
+
+    /// Broken, this shows a command read wrongly, an account of the wrong
+    /// form for this system (root on Linux and macOS, SYSTEM or a group on
+    /// Windows) accepted, or the usage naming the other system's forms.
     #[test]
     fn parses() {
         let p = |w: &[&str]| parse(&words(w));
+        let by_number = num(1001);
+        let n = by_number.as_str();
         assert_eq!(
             p(&["allow", "dana"]).unwrap(),
             (
@@ -1510,13 +1622,12 @@ toor:x:0:0::/root:/bin/sh
         );
         assert_eq!(
             p(&[
-                "allow", "#1001", "--rw", "-t", "build", "-t", "deploy", "-t", "build", "--yes",
-                "--json"
+                "allow", n, "--rw", "-t", "build", "-t", "deploy", "-t", "build", "--yes", "--json"
             ])
             .unwrap(),
             (
                 Op::Allow {
-                    user: "#1001".into(),
+                    user: by_number.clone(),
                     role: Some(ShareRole::ReadWrite),
                     sessions: vec!["build".into(), "deploy".into()],
                     yes: true
@@ -1549,11 +1660,10 @@ toor:x:0:0::/root:/bin/sh
             &["allow"],
             &["allow", "dana", "sam"],
             &["allow", "dana", "--rw", "--ro"],
-            &["allow", "root"],
             &["allow", "#0"],
             &["allow", "1001"],
             &["allow", "-dana"],
-            &["allow", "da na"],
+            &["allow", "da:na"],
             &["allow", "dana", "-t"],
             &["allow", "dana", "-t", "tmux:main"],
             &["allow", "dana", "-t", "a b"],
@@ -1566,9 +1676,22 @@ toor:x:0:0::/root:/bin/sh
         ] {
             assert!(p(bad).is_err(), "{bad:?}");
         }
+        // Root's names on Linux and macOS (`da na` is a name only Windows
+        // allows); on Windows SYSTEM's and a group's identifier.
+        let tops: &[&str] = if cfg!(windows) {
+            &["SYSTEM", "NT AUTHORITY\\SYSTEM", "S-1-5-18", "S-1-5-32-544"]
+        } else {
+            &["root", "da na"]
+        };
+        for &top in tops {
+            assert!(p(&["allow", top]).is_err(), "{top:?}");
+        }
         // No word at all is a usage error, with the usage.
         assert!(p(&[]).unwrap_err().contains("allow, deny or ls"));
         assert!(usage().contains("access allow USER"));
+        assert!(usage_for(false).contains("'#1001'"));
+        assert!(usage_for(true).contains("DOMAIN\\name"));
+        assert!(!usage_for(true).contains('#'));
     }
 
     #[test]
@@ -1650,16 +1773,20 @@ toor:x:0:0::/root:/bin/sh
                 crabitty_brand::BINARY_NAME
             )
         );
-        // With session names, and an account given by number.
-        let (code, out, _) = f.run(&["allow", "#1002", "-t", "build", "-t", "deploy"]);
+        // With session names, and an account given by number (on Windows
+        // by its security identifier).
+        let n = num(1002);
+        let n = n.as_str();
+        let (code, out, _) = f.run(&["allow", n, "-t", "build", "-t", "deploy"]);
         assert_eq!(code, 0);
-        assert!(
-            out.starts_with("#1002 can now watch these sessions: build, deploy.\n"),
-            "{out}"
-        );
+        let said = format!("{n} can now watch these sessions: build, deploy.\n");
+        assert!(out.starts_with(&said), "{out}");
         assert_eq!(
             Fixture::users(f.local()),
-            ["dana:read-only", "#1002:read-only:build,deploy"]
+            [
+                "dana:read-only".to_owned(),
+                format!("{n}:read-only:build,deploy"),
+            ]
         );
     }
 
@@ -1808,6 +1935,11 @@ toor:x:0:0::/root:/bin/sh
         let (code, out, _) = go(&["ls"], &c);
         assert_eq!(code, 0);
         assert!(out.contains("attached: build"), "{out}");
+        // In Windows' words, whatever system runs the test.
+        assert!(
+            out.ends_with("\nShared pipe: listening at \\\\.\\pipe\\x-share-S-1-5-21-9-1001\n"),
+            "{out}"
+        );
         let (code, out, _) = go(&["ls", "--json"], &c);
         assert_eq!(code, 0);
         let v: serde_json::Value = serde_json::from_str(&out).unwrap();
@@ -1879,10 +2011,13 @@ toor:x:0:0::/root:/bin/sh
         let (code, out, _) = f.run(&["allow", "dana", "--ro", "--json"]);
         assert_eq!(code, 0);
         let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+        let account = with_id(
+            serde_json::json!({"user": "dana", "role": "read-only", "sessions": null}),
+            1001,
+        );
         assert_eq!(
             v,
-            serde_json::json!({"v": 1, "changed": false, "account":
-                {"user": "dana", "uid": 1001, "role": "read-only", "sessions": null}})
+            serde_json::json!({"v": 1, "changed": false, "account": account})
         );
         // Lowering needs no question.
         std::fs::write(
@@ -1963,17 +2098,28 @@ toor:x:0:0::/root:/bin/sh
         assert!(out.starts_with("Nothing changed.\n"), "{out}");
     }
 
+    /// Broken, this shows an account let onto the list that is no
+    /// account, the highest authority under another name (root on Linux
+    /// and macOS, SYSTEM on Windows), the owner, or an account already
+    /// listed under another name.
     #[test]
     fn accounts_that_cannot_be_listed_are_refused() {
         let f = Fixture::new();
+        let own = num(1000);
+        let own_said = format!("{own} is your own account");
+        let top_said = if cfg!(windows) {
+            sharing::SYSTEM_REFUSED
+        } else {
+            ROOT_REFUSED
+        };
         for (user, says) in [
             (
                 "nobody-here",
                 "no account named nobody-here on this machine",
             ),
-            ("toor", ROOT_REFUSED),
+            ("toor", top_said),
             ("alex", "alex is your own account"),
-            ("#1000", "#1000 is your own account"),
+            (own.as_str(), own_said.as_str()),
         ] {
             let (code, out, err) = f.run(&["allow", user]);
             assert_eq!(code, 1, "{user}");
@@ -1983,54 +2129,71 @@ toor:x:0:0::/root:/bin/sh
         assert!(!f.local().exists());
         // The same account under another name.
         f.run(&["allow", "dana"]);
-        let (code, _, err) = f.run(&["allow", "#1001", "--json"]);
+        let other = num(1001);
+        let other = other.as_str();
+        let (code, _, err) = f.run(&["allow", other, "--json"]);
         assert_eq!(code, 1);
         assert!(err.contains("already on the list as dana"), "{err}");
-        let (code, _, err) = f.run(&["deny", "#1001"]);
+        let (code, _, err) = f.run(&["deny", other]);
         assert_eq!(code, 1);
         assert!(
             err.contains("listed as dana. Nothing was changed; dana still has access."),
             "{err}"
         );
         assert_eq!(Fixture::users(f.local()), ["dana:read-only"]);
+        if cfg!(windows) {
+            // Names do not depend on case there: `DANA` is the entry `dana`,
+            // not a second entry for the same account.
+            let (code, out, _) = f.run(&["allow", "DANA"]);
+            assert_eq!(code, 0);
+            assert!(out.starts_with("Nothing changed.\n"), "{out}");
+            assert_eq!(Fixture::users(f.local()), ["dana:read-only"]);
+        }
     }
 
+    /// Broken, this shows `deny` saying an account lost its access while
+    /// a second entry for it (by number, on Windows by its security
+    /// identifier) still admits it.
     #[test]
     fn deny_says_so_when_a_second_entry_still_admits_the_account() {
         // Two entries for one account can only be written by hand. The
         // second does not count until the first is removed.
-        let two = "[sharing]\naccounts = [\n  { user = \"dana\", sessions = [\"build\"] },\n  { user = \"#1001\", role = \"read-write\" },\n]\n";
+        let n = num(1001);
+        let n = n.as_str();
+        let two = format!(
+            "[sharing]\naccounts = [\n  {{ user = \"dana\", sessions = [\"build\"] }},\n  {{ user = \"{n}\", role = \"read-write\" }},\n]\n"
+        );
         let f = Fixture::new();
-        std::fs::write(f.local(), two).unwrap();
+        std::fs::write(f.local(), &two).unwrap();
         let (code, out, err) = f.run(&["deny", "dana"]);
         assert_eq!(code, 1);
         assert!(out.is_empty(), "{out}");
         assert!(
             err.contains(&format!(
-                "The entry dana was removed, but the same account is also listed as #1001 and \
-                 still has access. Remove it with `{} access deny #1001`.",
+                "The entry dana was removed, but the same account is also listed as {n} and \
+                 still has access. Remove it with `{} access deny {n}`.",
                 crabitty_brand::BINARY_NAME
             )),
             "{err}"
         );
-        assert_eq!(Fixture::users(f.local()), ["#1001:read-write"]);
+        assert_eq!(Fixture::users(f.local()), [format!("{n}:read-write")]);
         // The second entry is the last one for that account.
-        let (code, out, _) = f.run(&["deny", "#1001"]);
+        let (code, out, _) = f.run(&["deny", n]);
         assert_eq!(code, 0);
-        assert_eq!(out, "#1001 no longer has access.\n");
+        assert_eq!(out, format!("{n} no longer has access.\n"));
 
         // The same when the last session name of the first entry goes,
         // and in the JSON form.
-        std::fs::write(f.local(), two).unwrap();
+        std::fs::write(f.local(), &two).unwrap();
         let (code, out, _) = f.run(&["deny", "dana", "-t", "build", "--json"]);
         assert_eq!(code, 1);
         assert_eq!(
             serde_json::from_str::<serde_json::Value>(&out).unwrap(),
             serde_json::json!({
-                "v": 1, "changed": true, "account": null, "also_listed_as": "#1001"
+                "v": 1, "changed": true, "account": null, "also_listed_as": n
             })
         );
-        assert_eq!(Fixture::users(f.local()), ["#1001:read-write"]);
+        assert_eq!(Fixture::users(f.local()), [format!("{n}:read-write")]);
     }
 
     #[test]
@@ -2244,25 +2407,40 @@ toor:x:0:0::/root:/bin/sh
             out,
             "No other account can attach to your sessions.\nThe session daemon is not running.\n"
         );
+        // The number is `#1001` on Linux and macOS, a security identifier
+        // on Windows; the column of names is as wide as the longest.
+        let n = num(1001);
         std::fs::write(
             f.local(),
-            "[sharing]\naccounts = [\n  { user = \"dana\" },\n  { user = \"sam\", role = \"read-write\", sessions = [\"build\", \"deploy\"] },\n  { user = \"gone\" },\n  { user = \"#1001\" },\n  { user = \"alex\" },\n  { user = \"toor\" },\n]\n",
+            format!("[sharing]\naccounts = [\n  {{ user = \"dana\" }},\n  {{ user = \"sam\", role = \"read-write\", sessions = [\"build\", \"deploy\"] }},\n  {{ user = \"gone\" }},\n  {{ user = \"{n}\" }},\n  {{ user = \"alex\" }},\n  {{ user = \"toor\" }},\n]\n"),
         )
         .unwrap();
         let (code, out, _) = f.run(&["ls"]);
         assert_eq!(code, 0);
+        let w = n.len();
+        let top = if cfg!(windows) {
+            "SYSTEM can already reach every session; not used"
+        } else {
+            "root can already read every session; not used"
+        };
         assert_eq!(
             out,
             format!(
                 "Accounts that can attach to your sessions (from {}):\n\n\
-                 \x20 dana    read-only    every session\n\
-                 \x20 sam     read-write   build, deploy\n\
-                 \x20 gone    read-only    every session   no such account\n\
-                 \x20 #1001   read-only    every session   listed twice, this entry is not used\n\
-                 \x20 alex    read-only    every session   that is your own account\n\
-                 \x20 toor    read-only    every session   root can already read every session; not used\n\
+                 \x20 {:w$}   read-only    every session\n\
+                 \x20 {:w$}   read-write   build, deploy\n\
+                 \x20 {:w$}   read-only    every session   no such account\n\
+                 \x20 {:w$}   read-only    every session   listed twice, this entry is not used\n\
+                 \x20 {:w$}   read-only    every session   that is your own account\n\
+                 \x20 {:w$}   read-only    every session   {top}\n\
                  \nThe session daemon is not running.\n",
-                f.local().display()
+                f.local().display(),
+                "dana",
+                "sam",
+                "gone",
+                n,
+                "alex",
+                "toor",
             )
         );
         // A daemon that runs but does not report sharing.
@@ -2286,8 +2464,11 @@ toor:x:0:0::/root:/bin/sh
         );
         assert_eq!(
             v["accounts"][1],
-            serde_json::json!({"user": "sam", "uid": 1002, "role": "read-write",
-                "sessions": ["build", "deploy"], "state": "active", "attached": null})
+            with_id(
+                serde_json::json!({"user": "sam", "role": "read-write",
+                    "sessions": ["build", "deploy"], "state": "active", "attached": null}),
+                1002
+            )
         );
         let states: Vec<&str> = v["accounts"]
             .as_array()
@@ -2317,6 +2498,9 @@ toor:x:0:0::/root:/bin/sh
         );
     }
 
+    /// Broken, this shows the line about `loginctl` missing while lingering
+    /// is off, shown otherwise, or shown on Windows, which has no
+    /// lingering.
     #[test]
     fn the_lingering_line_is_shown_only_when_lingering_is_off() {
         let f = Fixture::new();
@@ -2329,15 +2513,25 @@ toor:x:0:0::/root:/bin/sh
             let mut io = Io::new("");
             let code = f.run_with(&mut io, &["allow", user], lingering, &no_daemon());
             assert_eq!(code, 0);
+            let shown = shown && !cfg!(windows);
             assert_eq!(io.out().contains(line), shown, "{lingering:?}");
         }
     }
 
+    /// The daemon's report of `accounts` (the fixture's account number,
+    /// its connections, its sessions), each named as this system's daemon
+    /// names it: by uid, on Windows by security identifier. Root (0) is
+    /// always the key `#0`, under which a daemon reports root, and on
+    /// Windows an elevated administrator or SYSTEM.
     fn report(socket: ShareSocket, accounts: &[(u32, u16, &[&str])]) -> ShareState {
         let accounts = accounts
             .iter()
             .map(|(uid, connections, sessions)| ShareAccountById {
-                id: ShareAccountId::Uid(*uid),
+                id: if cfg!(windows) && *uid != 0 {
+                    ShareAccountId::Sid(sid(*uid))
+                } else {
+                    ShareAccountId::Uid(*uid)
+                },
                 connections: *connections,
                 attached: sessions
                     .iter()
@@ -2379,12 +2573,9 @@ toor:x:0:0::/root:/bin/sh
             panic!("a report");
         };
         assert_eq!(got.socket, SocketState::Listening("/tmp/x/s".into()));
+        assert_eq!(got.connections, vec![(id(1001), 2), (id(1002), 0)]);
         assert_eq!(
-            got.connections,
-            vec![(AccountId::Uid(1001), 2), (AccountId::Uid(1002), 0)]
-        );
-        assert_eq!(
-            got.of(Some(&AccountId::Uid(1001))),
+            got.of(Some(&id(1001))),
             vec![Attachment {
                 session: "build".into(),
                 role: ShareRole::ReadOnly,
@@ -2392,7 +2583,7 @@ toor:x:0:0::/root:/bin/sh
                 since_ms: 7,
             }]
         );
-        assert!(got.of(Some(&AccountId::Uid(1002))).is_empty());
+        assert!(got.of(Some(&id(1002))).is_empty());
         // A report is shown when there is one.
         let s = SharingStatus {
             socket: SocketState::Listening("/tmp/x/s".into()),
@@ -2424,16 +2615,43 @@ toor:x:0:0::/root:/bin/sh
             &mut |u| Ok(Some(if u == "dana" { 1001 } else { 1002 })),
         );
         let mut out = Vec::new();
-        table(&mut out, &rows, Some(&s));
+        table(&mut out, &rows, Some(&s), false);
         assert_eq!(
             String::from_utf8(out).unwrap(),
             "  dana   read-only    every session   attached: build\n\
              \x20 sam    read-only    every session   not attached\n"
         );
+        // An entry for the highest authority, in the words of each system.
+        let top = sharing::resolve_list(
+            &[SharedAccount {
+                user: "toor".into(),
+                role: ShareRole::ReadOnly,
+                sessions: None,
+            }],
+            1000,
+            &mut |_| Ok(Some(0)),
+        );
+        for (windows, said) in [
+            (false, "root can already read every session; not used"),
+            (true, "SYSTEM can already reach every session; not used"),
+        ] {
+            let mut out = Vec::new();
+            table(&mut out, &top, Some(&s), windows);
+            let out = String::from_utf8(out).unwrap();
+            assert!(out.ends_with(&format!("{said}\n")), "{out}");
+        }
     }
 
+    /// Broken, this shows who is attached or the state of the shared
+    /// socket (on Windows the shared pipe) missing from `ls`, or named in
+    /// the other system's words.
     #[test]
     fn ls_shows_who_is_attached_and_the_socket() {
+        let what = if cfg!(windows) {
+            "Shared pipe"
+        } else {
+            "Shared socket"
+        };
         let f = Fixture::new();
         std::fs::write(
             f.local(),
@@ -2457,10 +2675,8 @@ toor:x:0:0::/root:/bin/sh
             out.contains("  sam    read-only    every session   not attached\n"),
             "{out}"
         );
-        assert!(
-            out.ends_with("\nShared socket: listening at /tmp/x/s\n"),
-            "{out}"
-        );
+        let said = format!("\n{what}: listening at /tmp/x/s\n");
+        assert!(out.ends_with(&said), "{out}");
         let mut io = Io::new("");
         assert_eq!(f.run_with(&mut io, &["ls", "--json"], None, &c), 0);
         let v: serde_json::Value = serde_json::from_str(&io.out()).unwrap();
@@ -2479,15 +2695,15 @@ toor:x:0:0::/root:/bin/sh
                 ShareSocket::Failed {
                     reason: "/tmp/x exists and is not ours".into(),
                 },
-                "Shared socket: not working: /tmp/x exists and is not ours\n",
+                format!("{what}: not working: /tmp/x exists and is not ours\n"),
                 "failed",
             ),
-            (ShareSocket::Off, "Shared socket: off\n", "off"),
+            (ShareSocket::Off, format!("{what}: off\n"), "off"),
         ] {
             let c = reporting(vec![report(socket, &[])]);
             let mut io = Io::new("");
             assert_eq!(f.run_with(&mut io, &["ls"], None, &c), 0);
-            assert!(io.out().ends_with(line), "{}", io.out());
+            assert!(io.out().ends_with(&line), "{}", io.out());
             let mut io = Io::new("");
             assert_eq!(f.run_with(&mut io, &["ls", "--json"], None, &c), 0);
             let v: serde_json::Value = serde_json::from_str(&io.out()).unwrap();
@@ -2499,6 +2715,13 @@ toor:x:0:0::/root:/bin/sh
     /// is attached, or that it is attached nowhere; otherwise nothing.
     #[test]
     fn ls_shows_root_while_it_is_connected() {
+        // Root's place is held on Windows by an elevated administrator or
+        // SYSTEM, and `ls` says so in those words.
+        let who = if cfg!(windows) {
+            "An administrator or SYSTEM"
+        } else {
+            "root"
+        };
         let f = Fixture::new();
         std::fs::write(
             f.local(),
@@ -2515,10 +2738,8 @@ toor:x:0:0::/root:/bin/sh
         let mut io = Io::new("");
         assert_eq!(f.run_with(&mut io, &["ls"], None, &c), 0);
         let out = io.out();
-        assert!(
-            out.contains("\nroot is attached to: build, work.\n"),
-            "{out}"
-        );
+        let said = format!("\n{who} is attached to: build, work.\n");
+        assert!(out.contains(&said), "{out}");
         assert!(out.contains("  dana   read-only    every session   not attached\n"));
         let mut io = Io::new("");
         assert_eq!(f.run_with(&mut io, &["ls", "--json"], None, &c), 0);
@@ -2534,19 +2755,33 @@ toor:x:0:0::/root:/bin/sh
         let mut io = Io::new("");
         assert_eq!(f.run_with(&mut io, &["ls"], None, &c), 0);
         let out = io.out();
-        assert!(
-            out.contains("No other account can attach to your sessions.\nroot is connected and attached to no session.\n"),
-            "{out}"
+        let said = format!(
+            "No other account can attach to your sessions.\n{who} is connected and attached to no session.\n"
         );
+        assert!(out.contains(&said), "{out}");
         // Not connected: nothing about root.
         let c = reporting(vec![report(listening(), &[(1001, 1, &["build"])])]);
         let mut io = Io::new("");
         assert_eq!(f.run_with(&mut io, &["ls"], None, &c), 0);
-        assert!(!io.out().contains("root is"), "{}", io.out());
+        assert!(!io.out().contains(&format!("{who} is")), "{}", io.out());
         let mut io = Io::new("");
         assert_eq!(f.run_with(&mut io, &["ls", "--json"], None, &c), 0);
         let v: serde_json::Value = serde_json::from_str(&io.out()).unwrap();
         assert_eq!(v["root"], serde_json::Value::Null);
+        // Both systems' words, on every system.
+        let s = SharingStatus {
+            socket: SocketState::Off,
+            attached: vec![(ROOT, Vec::new())],
+            connections: vec![(ROOT, 1)],
+        };
+        assert_eq!(
+            s.root_line(false).as_deref(),
+            Some("root is connected and attached to no session.")
+        );
+        assert_eq!(
+            s.root_line(true).as_deref(),
+            Some("An administrator or SYSTEM is connected and attached to no session.")
+        );
     }
 
     #[test]

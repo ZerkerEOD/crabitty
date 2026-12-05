@@ -8,7 +8,7 @@ use common::TempDir;
 use crabitty_config::edit::{self, Edit, EditError};
 use crabitty_config::placement::{is_host_only, is_synced};
 use crabitty_config::sharing::{
-    EMPTY_SESSIONS, ROOT_REFUSED, ShareRole, SharedAccount, accounts_value,
+    EMPTY_SESSIONS, ROOT_REFUSED, SYSTEM_REFUSED, ShareRole, SharedAccount, accounts_value,
 };
 use crabitty_config::{
     ApplyScope, Config, Layer, SETTINGS, Severity, Sources, decode_snapshot, encode_snapshot,
@@ -53,6 +53,24 @@ fn refused(text: &str, needle: &str, says: &str) {
     assert!(message.contains(says), "{text}: {message}");
 }
 
+/// An account named by number: `#1001` on Linux and macOS; on Windows,
+/// where `#N` is no account, a security identifier, the form Windows gives
+/// an account by number.
+const BY_NUMBER: &str = if cfg!(windows) {
+    "S-1-5-21-1-2-3-1001"
+} else {
+    "#1001"
+};
+
+/// The account that can already reach every session and is never listed:
+/// root on Linux and macOS, SYSTEM on Windows (where `root` is an ordinary
+/// name), with what the list says about it.
+const TOP: (&str, &str) = if cfg!(windows) {
+    ("SYSTEM", SYSTEM_REFUSED)
+} else {
+    ("root", ROOT_REFUSED)
+};
+
 fn entry(user: &str, role: ShareRole, sessions: Option<&[&str]>) -> SharedAccount {
     SharedAccount {
         user: user.into(),
@@ -70,23 +88,31 @@ fn the_list_is_empty_by_default() {
     assert_eq!(config("[sharing]\naccounts = []\n"), c);
 }
 
+/// Broken, this shows one of the two ways of writing the list read
+/// differently, or an account named by number refused.
 #[test]
 fn entries_parse_in_both_spellings() {
     let want = vec![
         entry("dana", ShareRole::ReadOnly, None),
         entry("sam", ShareRole::ReadWrite, Some(&["build", "deploy"])),
-        entry("#1001", ShareRole::ReadOnly, Some(&["a.b_c-1"])),
+        entry(BY_NUMBER, ShareRole::ReadOnly, Some(&["a.b_c-1"])),
     ];
-    let inline = r##"
+    // The number is written `#1001` here and is the form of this system
+    // once read.
+    let by_number = |text: &str| text.replace("\"#1001\"", &format!("\"{BY_NUMBER}\""));
+    let inline = by_number(
+        r##"
 [sharing]
 accounts = [
   { user = "dana" },
   { user = "sam", role = "read-write", sessions = ["build", "deploy"] },
   { user = "#1001", role = "read-only", sessions = ["a.b_c-1"] },
 ]
-"##;
-    assert_eq!(config(inline).sharing.accounts, want);
-    let headers = r##"
+"##,
+    );
+    assert_eq!(config(&inline).sharing.accounts, want);
+    let headers = by_number(
+        r##"
 [[sharing.accounts]]
 user = "dana"
 
@@ -98,20 +124,27 @@ sessions = ["build", "deploy"]
 [[sharing.accounts]]
 user = "#1001"
 sessions = ["a.b_c-1"]
-"##;
-    assert_eq!(config(headers).sharing.accounts, want);
+"##,
+    );
+    assert_eq!(config(&headers).sharing.accounts, want);
     // Left out, `sessions` is every session; that is not the same as a
     // list.
     assert!(want[0].covers("anything"));
     assert!(want[1].covers("build") && !want[1].covers("other"));
 }
 
+/// Broken, this shows a malformed account accepted, or its error put
+/// elsewhere than at the value. The forms differ by system: on Windows a
+/// name may hold a space and `#N` is no account.
 #[test]
 fn the_form_of_user_is_checked_where_it_stands() {
+    // `da na` is a name Windows allows; there a name cannot end with a
+    // space.
+    let spaced = if cfg!(windows) { "da na " } else { "da na" };
     for bad in [
         "",
         "-dana",
-        "da na",
+        spaced,
         "dana\\n",
         "da:na",
         "da/na",
@@ -140,12 +173,23 @@ fn the_form_of_user_is_checked_where_it_stands() {
     ));
     assert_eq!(c.sharing.accounts[0].user, longest);
     // Digits only would be read as a number by a lookup: the number is
-    // written with `#`.
+    // written with `#` (on Windows: the security identifier is given).
     refused(
         "[sharing]\naccounts = [{ user = \"1001\" }]\n",
         "\"1001\"",
-        "`#1001`",
+        if cfg!(windows) {
+            "security identifier"
+        } else {
+            "`#1001`"
+        },
     );
+    if cfg!(windows) {
+        // The forms only Windows has.
+        for ok in ["da na", "PC1\\\\dana", "dana@corp.example", BY_NUMBER] {
+            let c = config(&format!("[sharing]\naccounts = [{{ user = \"{ok}\" }}]\n"));
+            assert_eq!(c.sharing.accounts[0].user, ok.replace("\\\\", "\\"));
+        }
+    }
     refused(
         "[sharing]\naccounts = [{ user = 1001 }]\n",
         "1001",
@@ -153,13 +197,29 @@ fn the_form_of_user_is_checked_where_it_stands() {
     );
 }
 
+/// Broken, this shows root (on Windows SYSTEM, by any of its names, or a
+/// group's security identifier) let onto the list.
 #[test]
 fn root_is_refused() {
-    for root in ["root", "#0"] {
+    let tops: &[&str] = if cfg!(windows) {
+        &["SYSTEM", "system", "NT AUTHORITY\\\\SYSTEM", "S-1-5-18"]
+    } else {
+        &["root", "#0"]
+    };
+    for root in tops {
         refused(
             &format!("[sharing]\naccounts = [{{ user = \"dana\" }}, {{ user = \"{root}\" }}]\n"),
             &format!("\"{root}\""),
-            ROOT_REFUSED,
+            TOP.1,
+        );
+    }
+    if cfg!(windows) {
+        // Administrators: every administrator would be let through the
+        // shared pipe's access list.
+        refused(
+            "[sharing]\naccounts = [{ user = \"S-1-5-32-544\" }]\n",
+            "\"S-1-5-32-544\"",
+            "a group or a built-in identity",
         );
     }
 }
@@ -331,10 +391,17 @@ fn an_account_is_listed_once_and_the_list_has_a_limit() {
         .map(|i| entry(&format!("u{i}"), ShareRole::ReadOnly, None))
         .collect();
     assert!(crabitty_config::validate(&c).is_err());
-    c.sharing.accounts = vec![entry("root", ShareRole::ReadOnly, None)];
+    c.sharing.accounts = vec![entry(TOP.0, ShareRole::ReadOnly, None)];
     assert!(crabitty_config::validate(&c).is_err());
     c.sharing.accounts = vec![entry("dana", ShareRole::ReadOnly, Some(&["tmux:main"]))];
     assert!(crabitty_config::validate(&c).is_err());
+    // On Windows names do not depend on case: one account in two cases is
+    // listed twice; on Linux and macOS they are two accounts.
+    c.sharing.accounts = vec![
+        entry("dana", ShareRole::ReadOnly, None),
+        entry("Dana", ShareRole::ReadOnly, None),
+    ];
+    assert_eq!(crabitty_config::validate(&c).is_err(), cfg!(windows));
 }
 
 #[test]
@@ -432,7 +499,7 @@ fn the_list_is_written_by_the_editor_and_a_bad_one_is_refused() {
     assert_eq!(c.sharing.accounts, list);
     assert_eq!(c.font.size, 12.0);
     for bad in [
-        vec![entry("root", ShareRole::ReadOnly, None)],
+        vec![entry(TOP.0, ShareRole::ReadOnly, None)],
         vec![entry("1001", ShareRole::ReadOnly, None)],
         vec![entry("dana", ShareRole::ReadOnly, Some(&[]))],
         vec![entry("dana", ShareRole::ReadOnly, Some(&["tmux:main"]))],

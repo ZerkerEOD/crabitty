@@ -641,6 +641,15 @@ pub(super) struct Ctx {
     released: Mutex<Option<Channel>>,
 }
 
+#[cfg(windows)]
+impl Ctx {
+    /// A hand-over went through: the new daemon holds the endpoint and
+    /// this daemon is stopping.
+    pub(super) fn handed_over(&self) -> bool {
+        lock(&self.released).is_some()
+    }
+}
+
 /// Run once the actor runs, before the endpoint is served (the take-over's
 /// import).
 pub(super) type AfterStart = Box<dyn FnOnce(&ActorHandle) + Send>;
@@ -903,9 +912,19 @@ pub(super) fn serve(
         a.stop();
     }
     services.shutdown();
-    if let Some(ch) = lock(&ctx.released).take() {
+    let released = lock(&ctx.released).take();
+    if let Some(ch) = released {
         // The new daemon may start its own services now.
         let _ = ch.send(&Msg::Released, &[]);
+        // Windows: closing the server's end of a pipe drops what the
+        // client has not read yet ("DisconnectNamedPipe", Microsoft
+        // Learn), so this daemon waits, a moment at most, for the new one
+        // to read `Released` and close its end first.
+        #[cfg(windows)]
+        {
+            let _ = ch.set_deadline(Some(Duration::from_secs(2)));
+            let _ = ch.recv();
+        }
     }
     Ok(())
 }
@@ -1185,13 +1204,40 @@ fn collect(ctx: &Ctx, infos: &[SessionInfo]) -> Result<Collected, String> {
     Ok((sessions, tmux, panes))
 }
 
+/// Windows: why a pane whose program runs in this daemon (its pane host
+/// did not start, or there is no host program) stops an upgrade. Its
+/// program would end with this daemon, so nothing is handed over.
+#[cfg(windows)]
+fn not_hosted(p: PaneId) -> String {
+    format!(
+        "pane %{} runs inside the daemon, without the program that keeps panes for sessions, \
+         so it cannot move to a new daemon; close that pane or restart the daemon instead",
+        p.0
+    )
+}
+
 fn quiesce(ctx: &Ctx, panes: &PaneList) -> Result<Quiesced, String> {
     let mut q = Quiesced(Vec::new());
     for &(_, p) in panes {
         let Some(l) = ctx.registry.get(p) else {
             continue;
         };
+        #[cfg(windows)]
+        if !l.movable() && l.exit().is_none() {
+            q.resume();
+            return Err(not_hosted(p));
+        }
         match l.quiesce() {
+            // Windows: a running program with nothing to give (a pane in
+            // this process that was not marked so) is never sent as one
+            // that ended: the old daemon would close it at the commit.
+            #[cfg(windows)]
+            Ok(quiet) if quiet.fds.is_none() && quiet.exit.is_none() && l.exit().is_none() => {
+                drop(quiet);
+                l.resume();
+                q.resume();
+                return Err(not_hosted(p));
+            }
             Ok(quiet) => q.0.push((p, l, quiet)),
             Err(e) => {
                 l.resume();

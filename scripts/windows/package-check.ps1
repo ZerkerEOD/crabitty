@@ -33,6 +33,9 @@ param(
     [string]$Log = ''
 )
 $ErrorActionPreference = 'Stop'
+# A program's exit code is looked at where it matters; it never stops the
+# script by itself (whatever this PowerShell's default for it is).
+$PSNativeCommandUseErrorActionPreference = $false
 Set-StrictMode -Version 3
 if ($Log -ne '') { Start-Transcript -LiteralPath $Log -Force | Out-Null }
 
@@ -105,6 +108,21 @@ function Invoke-Bounded([string]$file, [string[]]$arguments, [int]$seconds, [str
     return [pscustomobject]@{ Code = $code; Out = $o.Trim(); Err = $e.Trim() }
 }
 
+# Windows PowerShell running `file`, at most $seconds. It gets the module
+# path of Windows PowerShell: the one in this process's environment is
+# PowerShell 7's, whose own modules come first on it and do not load in
+# Windows PowerShell, and a child started this way inherits it.
+function Invoke-WindowsPowerShell([string]$file, [int]$seconds, [string]$name) {
+    $shell = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+    $saved = $env:PSModulePath
+    $env:PSModulePath = [Environment]::GetEnvironmentVariable('PSModulePath', 'Machine')
+    try {
+        return Invoke-Bounded $shell @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $file) $seconds $name
+    } finally {
+        $env:PSModulePath = $saved
+    }
+}
+
 function Invoke-Msiexec([string[]]$arguments, [string]$name) {
     $log = Join-Path $Work "$name.log"
     $r = Invoke-Bounded 'msiexec.exe' ($arguments + @('/qn', '/norestart', '/l*v', "`"$log`"")) 900 $name
@@ -158,7 +176,10 @@ function Test-Installed([string]$what, [string]$older = '') {
     if ($builds.Count -lt 1) {
         Fail "${what}: no build folder"
     } else {
-        $id = @($builds | Where-Object { $_ -ne $older })[-1]
+        # Only the older build's folder: an update that brought none (the
+        # caller says so); its folder is checked all the same.
+        $newer = @($builds | Where-Object { $_ -ne $older })
+        $id = if ($newer.Count -gt 0) { $newer[-1] } else { $builds[-1] }
         $build = Join-Path $InstallDir $id
         foreach ($f in @("$PaneHostBinary.exe", "$PluginToolBinary.exe")) {
             if (-not (Test-Path -LiteralPath (Join-Path $build $f))) { Fail "${what}: $id\$f is missing" }
@@ -291,15 +312,14 @@ function Invoke-ZipCycle {
     if ($top.Count -ne 1) { Fail 'the zip does not hold one top folder'; return }
     $top = $top[0].FullName
     # Windows PowerShell, as a person without PowerShell 7 has it.
-    $shell = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
-    $r = Invoke-Bounded $shell @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', (Join-Path $top 'install.ps1')) 300 'zip-install'
+    $r = Invoke-WindowsPowerShell (Join-Path $top 'install.ps1') 300 'zip-install'
     Observe "install.ps1: exit $($r.Code)"
     $r.Out -split "`n" | ForEach-Object { Write-Host "install.ps1: $_" }
     if ($r.Err) { $r.Err -split "`n" | ForEach-Object { Write-Host "install.ps1 (error): $_" } }
     if ($r.Code -ne 0) { Fail "install.ps1 failed (exit $($r.Code))"; return }
     $null = Test-Installed 'after install.ps1'
 
-    $r = Invoke-Bounded $shell @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', (Join-Path $InstallDir 'uninstall.ps1')) 300 'zip-uninstall'
+    $r = Invoke-WindowsPowerShell (Join-Path $InstallDir 'uninstall.ps1') 300 'zip-uninstall'
     Observe "uninstall.ps1: exit $($r.Code)"
     $r.Out -split "`n" | ForEach-Object { Write-Host "uninstall.ps1: $_" }
     if ($r.Err) { $r.Err -split "`n" | ForEach-Object { Write-Host "uninstall.ps1 (error): $_" } }

@@ -736,10 +736,11 @@ pub fn connect(
 pub fn duplicate_into(peer_pid: u32, items: &[(BorrowedHandle<'_>, u32)]) -> io::Result<Vec<u64>> {
     // SAFETY: plain call with a process id; the handle is checked by
     // `owned`.
-    let target = owned(unsafe { OpenProcess(PROCESS_DUP_HANDLE, 0, peer_pid) }).ok_or_else(|| {
-        let e = io::Error::last_os_error();
-        io::Error::new(e.kind(), format!("opening the receiving process: {e}"))
-    })?;
+    let target =
+        owned(unsafe { OpenProcess(PROCESS_DUP_HANDLE, 0, peer_pid) }).ok_or_else(|| {
+            let e = io::Error::last_os_error();
+            io::Error::new(e.kind(), format!("opening the receiving process: {e}"))
+        })?;
     let mut made: Vec<HANDLE> = Vec::with_capacity(items.len());
     for (n, (h, rights)) in items.iter().enumerate() {
         let mut out: HANDLE = std::ptr::null_mut();
@@ -778,7 +779,11 @@ pub fn duplicate_into(peer_pid: u32, items: &[(BorrowedHandle<'_>, u32)]) -> io:
             }
             return Err(io::Error::new(
                 e.kind(),
-                format!("handle {} of {} with rights {rights:#x}: {e}", n + 1, items.len()),
+                format!(
+                    "handle {} of {} with rights {rights:#x}: {e}",
+                    n + 1,
+                    items.len()
+                ),
             ));
         }
         made.push(out);
@@ -830,16 +835,26 @@ pub(crate) fn take(h: &Handles) -> io::Result<Taken> {
         }
     }
     // SAFETY: `GetFileType` only reads the handle's object type; a value
-    // that is not an open file handle makes it report unknown.
-    let pipes =
-        unsafe { GetFileType(reader) == FILE_TYPE_PIPE && GetFileType(writer) == FILE_TYPE_PIPE };
-    if !pipes {
-        return Err(bad("something other than two pipe ends"));
+    // that is not an open file handle makes it report unknown. It needs no
+    // particular right on the handle (the write end has only
+    // `INPUT_RIGHTS`).
+    let types = unsafe { (GetFileType(reader), GetFileType(writer)) };
+    if types != (FILE_TYPE_PIPE, FILE_TYPE_PIPE) {
+        let e = io::Error::last_os_error();
+        return Err(bad(&format!(
+            "something other than two pipe ends (types {} and {}: {e})",
+            types.0, types.1
+        )));
     }
     // SAFETY: `GetProcessId` only reads; a handle that is not a process
     // handle with query rights makes it return 0.
-    if unsafe { GetProcessId(process) } != h.child_pid {
-        return Err(bad("another process than the pane's program"));
+    let pid = unsafe { GetProcessId(process) };
+    if pid != h.child_pid {
+        let e = io::Error::last_os_error();
+        return Err(bad(&format!(
+            "another process than the pane's program ({pid}, not {}: {e})",
+            h.child_pid
+        )));
     }
     if let Some(job) = job {
         let mut info = JOBOBJECT_BASIC_ACCOUNTING_INFORMATION::default();
