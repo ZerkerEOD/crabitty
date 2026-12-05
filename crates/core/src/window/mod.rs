@@ -1387,7 +1387,7 @@ impl TerminalWindow {
                 .map(crate::chrome::tab_tooltip),
             ChromeHit::Status(i) => self.status_tooltip(i),
             ChromeHit::Indicator => self.indicator_tooltip(),
-            _ => None,
+            _ => self.button_tooltip(hit),
         }
     }
 
