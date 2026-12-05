@@ -90,6 +90,14 @@ impl SysListener {
         })
     }
 
+    /// A further instance of a pipe another process of ours may serve
+    /// (`windows_handoff::bind_next`).
+    pub(crate) fn bind_next(path: &Path) -> Result<Self, TransportError> {
+        Ok(Self {
+            inner: ipc::PipeListener::bind_next(path).map_err(map)?,
+        })
+    }
+
     pub(crate) fn stopper(&self) -> SysStopper {
         SysStopper(self.inner.stopper())
     }
