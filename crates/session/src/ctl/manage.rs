@@ -5,7 +5,10 @@
 //! the session daemon as `ManageLayout`, `ForgetDormant` and
 //! `NewSession2` (feature `AUTOMATION`) on a management connection; a
 //! service without the feature fails them with exit 5 before anything is
-//! sent (`control::need_automation`).
+//! sent (`control::need_automation`). `kill --all` ends every live session
+//! with `KillSession`, which every service has, and leaves the service
+//! running. The moves between sessions (`move_in.rs`) share the helpers
+//! here.
 //!
 //! Targets are resolved here, against the overview's tree of the live
 //! sessions (`TreeRequest`, one request, no control attachment): a session
@@ -19,8 +22,8 @@
 //! a plain `kill` does; without a terminal they refuse.
 //!
 //! `--json`: `kill-schema.json`, `forget-schema.json`, `new-schema.json`,
-//! `new-tab-schema.json`, `split-schema.json`; a failure is the object of
-//! `error-schema.json` with the same exit status.
+//! `new-tab-schema.json`, `split-schema.json`, `kill-all-schema.json`; a
+//! failure is the object of `error-schema.json` with the same exit status.
 
 use std::ffi::OsString;
 use std::path::PathBuf;
@@ -30,9 +33,10 @@ use crabitty_core::launch::control::{PaneSel, TabSel, Target};
 use crabitty_core::launch::{NewSession, NewTabArgs, SessionCommand, SplitArgs, exit_code};
 use crabitty_session_client::ClientError;
 use crabitty_session_proto::automation::{ManageOp, SplitAxis};
+use crabitty_session_proto::features;
 use crabitty_session_proto::ids::{PaneId, SessionId, TabId};
 use crabitty_session_proto::intent::Launch;
-use crabitty_session_proto::msg::{Area, ControlMsg, SessionInfo, SessionTarget};
+use crabitty_session_proto::msg::{Area, ControlMsg, ErrorCode, SessionInfo, SessionTarget};
 use crabitty_session_proto::overview::{TreeSession, TreeTab};
 use crabitty_session_proto::text::{MESSAGE_MAX, sanitize};
 
@@ -51,6 +55,8 @@ pub(crate) const NEW_SCHEMA: &str = include_str!("new-schema.json");
 pub(crate) const NEW_TAB_SCHEMA: &str = include_str!("new-tab-schema.json");
 #[cfg_attr(not(test), allow(dead_code))]
 pub(crate) const SPLIT_SCHEMA: &str = include_str!("split-schema.json");
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) const KILL_ALL_SCHEMA: &str = include_str!("kill-all-schema.json");
 
 /// How much longer than its grace a close is waited for: the hang-up, the
 /// end of what is left and the answer.
@@ -58,8 +64,8 @@ const GRACE_MARGIN: Duration = Duration::from_secs(30);
 /// The shortest wait for any answer (the request timer of every command).
 const REQUEST_WAIT: Duration = Duration::from_secs(60);
 
-/// What failed, for [`run`].
-enum Fail {
+/// What failed, for [`run`] (and the moves of `move_in.rs`).
+pub(super) enum Fail {
     /// Reported as `--json` or on standard error, with its exit status.
     Ctl(CtlError),
     /// The service did not answer in time (exit 8).
@@ -87,7 +93,9 @@ impl From<ClientError> for Fail {
 /// Runs `cmd` (one of the commands of this module); the exit status.
 pub(crate) fn run(cmd: &SessionCommand, c: &dyn Connector, con: &mut Console<'_>) -> u8 {
     let json = match cmd {
-        SessionCommand::Kill { json, .. } | SessionCommand::Forget { json, .. } => *json,
+        SessionCommand::Kill { json, .. }
+        | SessionCommand::Forget { json, .. }
+        | SessionCommand::KillAll { json, .. } => *json,
         SessionCommand::NewTab(a) => a.json,
         SessionCommand::Split(a) => a.json,
         SessionCommand::New(n) => n.json,
@@ -110,6 +118,9 @@ pub(crate) fn run(cmd: &SessionCommand, c: &dyn Connector, con: &mut Console<'_>
             grace_ms.unwrap_or(0),
         ),
         SessionCommand::Forget { target, yes, json } => forget(c, con, target, *yes, *json),
+        SessionCommand::KillAll { host, yes, json } => {
+            kill_all(c, con, host.as_deref(), *yes, *json)
+        }
         SessionCommand::NewTab(a) => new_tab(c, con, a),
         SessionCommand::Split(a) => split(c, con, a),
         SessionCommand::New(n) => new_session(c, con, n),
@@ -117,6 +128,12 @@ pub(crate) fn run(cmd: &SessionCommand, c: &dyn Connector, con: &mut Console<'_>
             "not a command that changes sessions".into(),
         ))),
     };
+    report(con, json, r)
+}
+
+/// The exit status of `r`, with a failure reported as `--json` or on
+/// standard error.
+pub(super) fn report(con: &mut Console<'_>, json: bool, r: Result<u8, Fail>) -> u8 {
     match r {
         Ok(code) => code,
         Err(Fail::Ctl(e)) => control::fail(con, json, &e),
@@ -140,7 +157,7 @@ pub(crate) fn run(cmd: &SessionCommand, c: &dyn Connector, con: &mut Console<'_>
 
 /// A confirmation unless `yes`, as a plain `kill` asks it: refused without
 /// a terminal.
-fn confirm(con: &mut Console<'_>, yes: bool, question: &str) -> Result<(), Fail> {
+pub(super) fn confirm(con: &mut Console<'_>, yes: bool, question: &str) -> Result<(), Fail> {
     if yes {
         return Ok(());
     }
@@ -156,7 +173,7 @@ fn confirm(con: &mut Console<'_>, yes: bool, question: &str) -> Result<(), Fail>
     }
 }
 
-fn shown(name: &str) -> String {
+pub(super) fn shown(name: &str) -> String {
     sanitize(name, 69)
 }
 
@@ -164,9 +181,9 @@ fn shown(name: &str) -> String {
 
 /// A management connection to the service a command is for, and the
 /// session this process runs in when that service is its own.
-struct Place {
-    port: Box<dyn Port>,
-    inside: Option<SessionId>,
+pub(super) struct Place {
+    pub(super) port: Box<dyn Port>,
+    pub(super) inside: Option<SessionId>,
 }
 
 /// Connects for a command whose target names `session` (`None`: the
@@ -195,26 +212,26 @@ fn connect(
 }
 
 /// The live sessions with their tabs and panes.
-fn tree(port: &mut dyn Port) -> Result<Vec<TreeSession>, Fail> {
+pub(super) fn tree(port: &mut dyn Port) -> Result<Vec<TreeSession>, Fail> {
     match port.control(ControlMsg::TreeRequest { dormant: false })? {
         ControlMsg::SessionTree { sessions, .. } => Ok(sessions),
         _ => Err(unexpected()),
     }
 }
 
-fn unexpected() -> Fail {
+pub(super) fn unexpected() -> Fail {
     Fail::Ctl(CtlError::Failed(
         "unexpected answer from the session daemon".into(),
     ))
 }
 
-fn not_found(m: String) -> Fail {
+pub(super) fn not_found(m: String) -> Fail {
     Fail::Ctl(CtlError::NotFound(sanitize(&m, MESSAGE_MAX)))
 }
 
 /// The session `text` names (`NAME`, `=NAME`, `$ID`), else this process's
 /// own, else the most recently used.
-fn pick_session<'a>(
+pub(super) fn pick_session<'a>(
     sessions: &'a [TreeSession],
     text: Option<&str>,
     inside: Option<SessionId>,
@@ -239,14 +256,14 @@ fn pick_session<'a>(
 
 /// What a `kill` target names in a session.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Named {
+pub(super) enum Named {
     Session,
     Tab(TabId),
     Pane(PaneId),
 }
 
 /// The tab `sel` names in `s` (`None`: the active tab).
-fn pick_tab(s: &TreeSession, sel: Option<TabSel>) -> Result<&TreeTab, Fail> {
+pub(super) fn pick_tab(s: &TreeSession, sel: Option<TabSel>) -> Result<&TreeTab, Fail> {
     let name = shown(&s.info.name);
     let found = match sel {
         None => s.tabs.iter().find(|t| t.active),
@@ -267,7 +284,7 @@ fn pick_tab(s: &TreeSession, sel: Option<TabSel>) -> Result<&TreeTab, Fail> {
 
 /// What `t` names in `s`: the session, a tab, or a pane (a pane by id may
 /// be a parked one).
-fn pick_named(s: &TreeSession, t: &Target) -> Result<Named, Fail> {
+pub(super) fn pick_named(s: &TreeSession, t: &Target) -> Result<Named, Fail> {
     let name = shown(&s.info.name);
     match (t.tab, t.pane) {
         (None, None) => Ok(Named::Session),
@@ -300,7 +317,7 @@ fn pick_named(s: &TreeSession, t: &Target) -> Result<Named, Fail> {
 }
 
 /// The focused pane of the tab `sel` names (`None`: the active tab).
-fn focused_of(s: &TreeSession, sel: Option<TabSel>) -> Result<PaneId, Fail> {
+pub(super) fn focused_of(s: &TreeSession, sel: Option<TabSel>) -> Result<PaneId, Fail> {
     let tab = pick_tab(s, sel)?;
     tab.panes
         .iter()
@@ -394,6 +411,173 @@ fn kill_json(
         "tab": tab.map(|t| t.0),
         "pane": pane.map(|p| p.0),
         "session_ended": session_ended,
+    })
+}
+
+// ------------------------------------------------------------ kill --all
+
+/// What a person reads about one session before `kill --all` ends it:
+/// what runs in it and who is attached.
+fn session_line(s: &SessionInfo, tree: Option<&TreeSession>) -> String {
+    let runs = if s.tmux {
+        "a tmux session (tmux keeps it; only this view of it ends)".to_owned()
+    } else if let Some(t) = tree {
+        let mut programs: Vec<String> = Vec::new();
+        for p in t
+            .tabs
+            .iter()
+            .flat_map(|x| x.panes.iter())
+            .chain(t.parked.iter())
+            .filter(|p| p.running == Some(true) && !p.program.is_empty())
+        {
+            let name = sanitize(&p.program, 64);
+            if !name.is_empty() && !programs.contains(&name) {
+                programs.push(name);
+            }
+        }
+        match programs.len() {
+            0 => "nothing runs but shells".to_owned(),
+            1..=4 => format!("runs {}", programs.join(", ")),
+            n => format!("runs {} and {} more", programs[..3].join(", "), n - 3),
+        }
+    } else if s.running {
+        "a program runs in it".to_owned()
+    } else {
+        "nothing runs but shells".to_owned()
+    };
+    let who = match s.clients {
+        0 => "detached".to_owned(),
+        1 => "1 client attached".to_owned(),
+        n => format!("{n} clients attached"),
+    };
+    format!("{runs}; {who}")
+}
+
+/// `kill --all`: every live session of the service, listed with what runs
+/// in it and who is attached, one question, then `KillSession` for each by
+/// id. The service keeps running. The session this command runs in, when
+/// it is one of them, ends last: its end takes this command's terminal
+/// away. A session that ended in the meantime is said so; any other
+/// refusal stops the command with its exit status.
+fn kill_all(
+    c: &dyn Connector,
+    con: &mut Console<'_>,
+    host: Option<&str>,
+    yes: bool,
+    json: bool,
+) -> Result<u8, Fail> {
+    let mut port = c.connect(host, None, false)?;
+    let mut sessions: Vec<SessionInfo> = port
+        .list(false)?
+        .into_iter()
+        .filter(|s| !s.dormant)
+        .collect();
+    if sessions.is_empty() {
+        if json {
+            control::print_json(con.out, &kill_all_json(&[], &[]));
+        } else {
+            let _ = writeln!(con.out, "no session is running; nothing was ended");
+        }
+        return Ok(exit_code::SUCCESS);
+    }
+    // What runs in each: the overview's tree, when the service has it.
+    let tree = if port.features() & features::OVERVIEW != 0 {
+        tree(port.as_mut()).ok()
+    } else {
+        None
+    };
+    let own = con
+        .inside
+        .as_ref()
+        .filter(|i| host.is_none() && i.epoch == port.daemon_epoch())
+        .map(|i| SessionId(i.session));
+    sessions.sort_by(|a, b| a.name.cmp(&b.name));
+    if let Some(i) = sessions.iter().position(|s| Some(s.id) == own) {
+        let last = sessions.remove(i);
+        sessions.push(last);
+    }
+    let width = sessions
+        .iter()
+        .map(|s| shown(&s.name).chars().count())
+        .max()
+        .unwrap_or(0);
+    let mut list = String::from("these sessions will end:\n");
+    for s in &sessions {
+        let t = tree
+            .as_ref()
+            .and_then(|t| t.iter().find(|x| x.info.id == s.id));
+        let mark = if Some(s.id) == own {
+            " (this command runs in it)"
+        } else {
+            ""
+        };
+        list.push_str(&format!(
+            "  {:<width$}  {}{mark}\n",
+            shown(&s.name),
+            session_line(s, t)
+        ));
+    }
+    // With --json the list is for the person only: standard output holds
+    // the one JSON line.
+    if json {
+        let _ = con.err.write_all(list.as_bytes());
+    } else {
+        let _ = con.out.write_all(list.as_bytes());
+    }
+    let question = match sessions.len() {
+        1 => "End this session? [y/N] ".to_owned(),
+        n => format!("End all {n} sessions? [y/N] "),
+    };
+    confirm(con, yes, &question)?;
+    let (mut ended, mut gone) = (Vec::new(), Vec::new());
+    for s in &sessions {
+        let reply = port.control(ControlMsg::KillSession {
+            target: SessionTarget::Id(s.id),
+        });
+        let name = shown(&s.name);
+        match reply {
+            Ok(ControlMsg::Done) => {
+                if !json {
+                    let _ = writeln!(con.out, "ended {name}");
+                }
+                ended.push((s.id, name));
+            }
+            Ok(ControlMsg::Error {
+                code: ErrorCode::NotFound,
+                ..
+            })
+            | Err(ClientError::Daemon {
+                code: ErrorCode::NotFound,
+                ..
+            }) => {
+                if !json {
+                    let _ = writeln!(con.out, "{name} had ended already");
+                }
+                gone.push((s.id, name));
+            }
+            Ok(ControlMsg::Error { code, message, .. }) => {
+                return Err(Fail::Ctl(CtlError::Daemon { code, message }));
+            }
+            Ok(_) => return Err(unexpected()),
+            Err(e) => return Err(e.into()),
+        }
+    }
+    if json {
+        control::print_json(con.out, &kill_all_json(&ended, &gone));
+    }
+    Ok(exit_code::SUCCESS)
+}
+
+fn kill_all_json(ended: &[(SessionId, String)], gone: &[(SessionId, String)]) -> serde_json::Value {
+    let list = |v: &[(SessionId, String)]| {
+        v.iter()
+            .map(|(id, name)| serde_json::json!({ "id": id.0, "name": name }))
+            .collect::<Vec<_>>()
+    };
+    serde_json::json!({
+        "v": 1,
+        "ended": list(ended),
+        "already_ended": list(gone),
     })
 }
 

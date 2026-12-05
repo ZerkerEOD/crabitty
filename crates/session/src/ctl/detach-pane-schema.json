@@ -1,0 +1,20 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "detach-pane --json, version 1",
+  "description": "The session detach-pane made of one pane: the pane left its session with its program still running and its id unchanged, in the one tab of a session of its own. Fields are only added within version 1; consumers ignore fields they do not know. A failure prints the object of error-schema.json instead.",
+  "type": "object",
+  "required": ["v", "session", "tab", "pane"],
+  "properties": {
+    "v": { "const": 1 },
+    "session": {
+      "type": "object",
+      "required": ["id", "name"],
+      "properties": {
+        "id": { "type": "integer", "minimum": 0, "description": "The new session's id (the $ID of a target)." },
+        "name": { "type": "string", "pattern": "^[A-Za-z0-9._-]{1,64}$", "description": "The new session's name." }
+      }
+    },
+    "tab": { "type": "integer", "minimum": 0, "description": "The new session's one tab (the @ID of a target)." },
+    "pane": { "type": "integer", "minimum": 0, "description": "The pane that left, with the id it had (the %ID of a target)." }
+  }
+}

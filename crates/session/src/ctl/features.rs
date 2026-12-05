@@ -61,6 +61,16 @@ pub(crate) const FEATURES: &[&str] = &[
     "send.paste_large",
     // `stream --json`: the screens of panes as they change.
     "stream",
+    // `kill --all`: every session ends, the daemon keeps running.
+    "kill.all",
+    // `join SRC -t DST`: every tab of a session into another one.
+    "join",
+    // `move-tab -s SRC[:TAB] -t DST`.
+    "move_tab",
+    // `move-pane -s PANE -t DST[:PANE]` (and `join-pane`).
+    "move_pane",
+    // `detach-pane`: a pane becomes a session of its own.
+    "detach_pane",
 ];
 
 /// The names whose command line part is still a stub, and what the stub
@@ -128,6 +138,11 @@ mod tests {
         "send.keys",
         "send.paste_large",
         "stream",
+        "kill.all",
+        "join",
+        "move_tab",
+        "move_pane",
+        "detach_pane",
     ];
 
     #[test]
