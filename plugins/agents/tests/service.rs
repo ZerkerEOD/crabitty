@@ -453,6 +453,10 @@ fn transcripts_tail_and_reach_watchers() {
             verified: true,
         },
     );
+    // Only a watched transcript is read: a watcher makes the plugin try,
+    // and the broker's refusal marks it failed.
+    w.open(1, true);
+    w.subscribe(1);
     assert!(w.svc.registry().sessions[KEY].tail.as_ref().unwrap().failed);
 }
 

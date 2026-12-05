@@ -3,13 +3,13 @@
 //!
 //! Sources, most trusted first: a **verified** hook call (the daemon placed
 //! the caller below the named pane's shell) binds an agent session to its
-//! pane; the **process scan** (every 5 s: a pane whose foreground program
-//! is `claude` or `codex`) binds a pane to the newest transcript of its
-//! working directory, or to a placeholder until a hook names the session;
-//! **files** (the agents' session directories, read through the broker)
-//! add sessions that run outside the daemon's panes, which are shown
-//! read-only (no input, no permissions). An unverified hook call updates
-//! status only and never binds a pane.
+//! pane; the **process scan** (every 5 s: the account's `claude` and
+//! `codex` programs, placed in a pane by their parents) ties each running
+//! program to its transcript ([`crate::live`]), or shows it with a
+//! placeholder ("transcript not known") when that cannot be told;
+//! **files** (the agents' transcript folders, newest first) add recent
+//! agents that no longer run, which can be resumed. An unverified hook
+//! call updates status only and never binds a pane.
 
 use std::collections::BTreeMap;
 
@@ -18,6 +18,11 @@ use crate::transcript::{Format, Lines, Ring};
 
 /// Agent sessions kept at most (the least recently updated go first).
 pub const MAX_SESSIONS: usize = 256;
+/// The session id of a running program's row while its transcript is not
+/// known: `pane-<pane>` in a pane, `pid-<pid>` outside.
+pub fn is_placeholder(session_id: &str) -> bool {
+    session_id.starts_with("pane-") || session_id.starts_with("pid-")
+}
 /// Bytes read from one transcript per poll at most.
 pub const READ_CHUNK: usize = 4 << 20;
 /// A transcript's history read on first sight at most (older bytes are
@@ -124,8 +129,28 @@ pub struct AgentSession {
     pub tail: Option<Tail>,
     /// Scripted.
     pub demo: bool,
-    /// Last change (ms).
+    /// Last change (ms): the transcript file's own time when it is known
+    /// from the file, else the time of the hook call or the scan.
     pub updated_ms: u64,
+    /// The running program outside the daemon's panes (its pid), when one
+    /// runs it there.
+    pub outside: Option<u32>,
+    /// The process id of the running program, in a pane or outside.
+    pub pid: Option<u32>,
+    /// The daemon session's name of `session`.
+    pub session_name: Option<String>,
+    /// The tab of `pane`, from 1.
+    pub tab: Option<u32>,
+    /// A program whose transcript is not known runs in this folder.
+    pub may_run: bool,
+    /// A hook said the agent session ended at this time (ms): the scan
+    /// does not tie a program to this transcript again unless it is
+    /// written after.
+    pub ended_ms: Option<u64>,
+    /// The transcript's head was read for the row (session id, folder).
+    pub peeked: bool,
+    /// The last verified hook call from its pane (ms).
+    pub hook_ms: Option<u64>,
 }
 
 /// The key of an agent session.
@@ -149,12 +174,40 @@ impl AgentSession {
             tail: None,
             demo: false,
             updated_ms: now_ms,
+            outside: None,
+            pid: None,
+            session_name: None,
+            tab: None,
+            may_run: false,
+            ended_ms: None,
+            peeked: false,
+            hook_ms: None,
         }
     }
 
     /// Whether input and permissions are possible (a pane is known).
     pub fn read_only(&self) -> bool {
         self.pane.is_none() || self.demo
+    }
+
+    /// Whether a program runs this agent now (in a pane or outside).
+    pub fn running(&self) -> bool {
+        self.pane.is_some() || self.outside.is_some()
+    }
+
+    /// The program no longer runs: no pane, no pid (the state says it
+    /// ended unless a hook already said more).
+    pub fn stop(&mut self) {
+        self.pane = None;
+        self.session = None;
+        self.bound = Bound::None;
+        self.outside = None;
+        self.pid = None;
+        self.session_name = None;
+        self.tab = None;
+        if !self.demo {
+            self.state = State::Ended;
+        }
     }
 
     /// The title shown: the session's own, else the working directory's
@@ -178,15 +231,25 @@ impl AgentSession {
             session_id: self.session_id.clone(),
             state: self.state,
             title: self.display_title(),
-            cwd: self.cwd.as_deref().map(|c| crate::sanitize::line(c, 512)),
+            cwd: self.cwd.as_deref().map(|c| crate::sanitize::text(c, 4096)),
             pane: self.pane,
             session: self.session,
-            in_pane: self.bound != Bound::None,
+            in_pane: self.pane.is_some() && self.bound != Bound::None,
             read_only: self.read_only(),
             demo: self.demo,
             updated_ms: self.updated_ms,
             permissions,
             entries: self.tail.as_ref().map_or(0, |t| t.ring.next_seq()),
+            running: self.running() || self.demo,
+            outside: self.outside.is_some() && self.pane.is_none(),
+            pid: self.pid.or(self.outside),
+            session_name: self
+                .session_name
+                .as_deref()
+                .map(|n| crate::sanitize::line(n, 64)),
+            tab: self.tab,
+            transcript: !is_placeholder(&self.session_id) && (self.tail.is_some() || self.demo),
+            may_run: self.may_run && !self.running(),
         }
     }
 }
@@ -201,7 +264,7 @@ pub struct Registry {
 impl Registry {
     /// The session `key`, created (as `agent`/`session_id`) when missing.
     /// The least recently updated session is dropped beyond
-    /// [`MAX_SESSIONS`] (never one with a pane).
+    /// [`MAX_SESSIONS`] (never a running one while another is left).
     pub fn entry(&mut self, agent: Agent, session_id: &str, now_ms: u64) -> &mut AgentSession {
         let k = key(agent, session_id);
         if !self.sessions.contains_key(&k) {
@@ -209,7 +272,7 @@ impl Registry {
                 let victim = self
                     .sessions
                     .values()
-                    .filter(|s| s.pane.is_none())
+                    .filter(|s| !s.running())
                     .min_by_key(|s| s.updated_ms)
                     .or_else(|| self.sessions.values().min_by_key(|s| s.updated_ms))
                     .map(|s| s.key.clone());
@@ -229,10 +292,10 @@ impl Registry {
     }
 
     /// Binds `pane` to `key` (a pane runs one agent: any other session
-    /// bound to it loses the binding; a placeholder of the scan for that
-    /// pane is removed).
+    /// bound to it loses the binding and stops running; a placeholder of
+    /// the scan for that pane is removed).
     pub fn bind(&mut self, key: &str, pane: u64, session: Option<u64>, how: Bound) {
-        let placeholder = |s: &AgentSession| s.session_id.starts_with("pane-");
+        let placeholder = |s: &AgentSession| is_placeholder(&s.session_id);
         let others: Vec<String> = self
             .sessions
             .values()
@@ -244,19 +307,24 @@ impl Registry {
             if drop_it {
                 self.sessions.remove(&o);
             } else if let Some(s) = self.sessions.get_mut(&o) {
-                s.pane = None;
-                s.session = None;
-                s.bound = Bound::None;
+                s.stop();
             }
         }
         if let Some(s) = self.sessions.get_mut(key) {
             s.pane = Some(pane);
+            s.outside = None;
+            s.may_run = false;
             s.session = session.or(s.session);
             // A verified hook outranks the scan.
             if s.bound != Bound::Hook || how == Bound::Hook {
                 s.bound = how;
             }
         }
+    }
+
+    /// Removes every placeholder row of the scan.
+    pub fn drop_placeholders(&mut self) {
+        self.sessions.retain(|_, s| !is_placeholder(&s.session_id));
     }
 
     /// Sessions, most recently updated first.

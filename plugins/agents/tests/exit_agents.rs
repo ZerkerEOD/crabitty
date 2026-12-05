@@ -141,7 +141,17 @@ impl Harness {
         };
         crabitty_plugin_host::indexio::write(&layout, &index).unwrap();
         let mut grants = Grants::default();
-        for capability in manifest.capabilities.clone() {
+        // No agent program runs in this test: without the process list
+        // the plugin finds agents by the panes' foreground programs (pane
+        // 7 says `claude`), so the hook-bound pane stays the agent's. With
+        // the grant, the host's real list (no `claude` here) would end
+        // the binding at the first scan, as it must for a real pane.
+        for capability in manifest
+            .capabilities
+            .clone()
+            .into_iter()
+            .filter(|c| !c.to_string().starts_with("processes.list"))
+        {
             grants
                 .plugin
                 .entry(manifest.id.clone())

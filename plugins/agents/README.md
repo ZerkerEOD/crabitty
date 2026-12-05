@@ -10,12 +10,12 @@ plugin.
 
 | Spec | Where |
 |---|---|
-| 17.2 discovery: hooks, process scan every 5 s, files | `service.rs` (`on_hook`, `scan_panes`, `scan_files`), `registry.rs` |
-| 17.3 transcripts: appended bytes, 500 ms watched / 5 s otherwise, lines ≤ 1 MiB, entries ≤ 64 KiB, ring of 2 000 | `transcript.rs`, `claude.rs`, `codex.rs`, `service.rs` (`poll_one`) |
+| 17.2 discovery: hooks, process scan every 5 s, files newest first | `service.rs` (`on_hook`, `scan_live`, `scan_files`), `live.rs`, `registry.rs` |
+| 17.3 transcripts: appended bytes of watched ones every 500 ms (others only their head, once), lines ≤ 1 MiB, entries ≤ 64 KiB, ring of 2 000 | `transcript.rs`, `claude.rs`, `codex.rs`, `service.rs` (`poll_one`, `peek`) |
 | 17.4 status hooks and bus events `waiting`, `finished`, `permission`, `permission-decided` | `hook.rs`, `service.rs` |
 | 17.4 permission broker | `broker.rs` (rules), `service.rs` (`decide`, timer, watchers) |
 | 17.4 hook installation as a reviewed diff | `install.rs`, `json.rs`, `service.rs` (`preview`, `apply`) |
-| 17.5 prompts (typed text then Enter, read-write only), starting agents within `workspaces` | `service.rs` (`prompt`, `spawn`) |
+| 17.5 prompts (typed text then Enter, read-write only), starting agents from another device within `workspaces` | `service.rs` (`prompt`, `spawn`) |
 | 17.7 channel schema | `schema.rs` |
 | demo mode (scripted data, inert) | `demo.rs` |
 
@@ -72,6 +72,35 @@ Still Unverified (each isolated in one place, with hand-written fixtures in `tes
 8. Codex has a hooks engine of its own in 0.163.0 (strings `codex_hooks`); not used: Codex
    permission requests are not brokered, only its turn-complete notification is read.
 
+## Running agents and recent ones
+
+An agent is listed as running only while its program runs. Every 5 s the plugin asks the host
+for the account's `claude` and `codex` programs (`processes.list:claude,codex`: process id,
+start time, working folder and parents; never arguments). A program whose parent chain holds a
+pane's program runs in that pane (the row names the session and the tab); any other runs outside
+the daemon's panes (another terminal, tmux outside the daemon: the row says so, with its pid,
+read-only). A program below another of the same agent is its helper (npm's Codex) and is not
+listed again.
+
+A program is tied to the transcript whose recorded folder (`cwd`, never the project folder's
+name) is its working folder and whose last write came after it started (macOS and Windows tell
+the start as a time; on Linux the time the plugin first saw the program stands in, which is
+later). When two programs of one folder could own the same transcript, nothing is guessed: each
+shows "transcript not known", a tie made earlier is kept (two agents never swap), and a stopped
+transcript of that folder that may be the running one's is marked `may_run` and not resumed.
+Hooks stay the exact source: a pane a verified hook bound keeps its agent while that agent's
+program runs there (and for 10 s after its last hook).
+
+Agents that no longer run are listed (`recent_hours`, default 24, 0 for none; at most
+`recent_max`, default 20) from the transcript folders, read newest first (`fs2.list-dir-timed`):
+of a transcript nobody watches only its head (64 KiB) is read, once, for its session id and
+folder, and its time is the file's own. Older rows leave the list.
+
+Without the process list (an older host) agents are found by the panes' foreground programs, as
+before, with Windows's `.exe`, `.cmd` and `.bat` names understood. On Windows the working folder
+of a 32-bit program or of another account's cannot be read: it is listed as running with its pid
+and no transcript.
+
 ## Reading panes and their commands
 
 The manifest also holds `terminal.commands` (the `commands` event kind, with each finished
@@ -118,10 +147,9 @@ read: a reworded, split or older line passes, and then only the `pty.write` gran
   launcher name, found through `PATH` by the agent); a service plugin cannot learn the launcher's
   path itself. Removal is offered by the "Remove hooks" actions; it is not offered automatically
   when the plugin is disabled (the host does not tell a plugin it is being disabled).
-- `workspaces` globs are absolute paths (`~` is not expanded: the sandboxed plugin does not know
-  the home directory's path).
-- The process scan pairs a Codex pane with a placeholder until a hook names the session (rollouts
-  are named by date, not by directory).
+- `workspaces` globs are absolute paths, `/...` or a Windows drive path (`~` is not expanded: the
+  sandboxed plugin does not know the home folder's path). They limit only a start asked over the
+  channel from another device; the window starts and resumes agents itself (`terminal.open`).
 - The GUI-side channel path depends on GUIC's wiring of `RemoteRequest::OpenRemoteChannel`
   (wave 3); `plugins/agents-ui/tests/component.rs` plays the GUI glue's part.
 
