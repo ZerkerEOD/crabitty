@@ -188,9 +188,9 @@ uninstall-user:
 
 # macOS: builds the release launcher, session executable and plugin tool
 # and installs them (<prefix>/bin, <prefix>/lib/<dir name>/) with the
-# launchd agent of the background session service in
+# launchd agent of the session daemon in
 # ~/Library/LaunchAgents (read at login, never started then: the first
-# window or command that needs the service starts it). PREFIX defaults to
+# window or command that needs the daemon starts it). PREFIX defaults to
 # ~/.local (docs/user/daemon.md).
 install-user-macos:
     scripts/macos/install.sh install
@@ -218,7 +218,7 @@ check-windows:
         --config 'target.x86_64-pc-windows-msvc.aws_lc_0_47_0.include="unused-by-a-type-check"' \
         --all-targets --all-features --target x86_64-pc-windows-msvc -- -D warnings
 
-# Type-checks and lints, tests included, the background session service and
+# Type-checks and lints, tests included, the session daemon and
 # the command line (the session executable, the launcher and every workspace
 # crate in their trees) for aarch64-apple-darwin from Linux. Needs
 # `rustup target add aarch64-apple-darwin`; no Apple SDK: aws-lc-sys's build

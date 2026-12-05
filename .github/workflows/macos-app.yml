@@ -10,8 +10,7 @@ name: macos-app
 # What it does, with the toolchain pinned in rust-toolchain.toml: the drawing
 # probe (one frame through wgpu into an AppKit window, and the system's
 # picture of that window); the executables; the shell's unit tests; the app's
-# end-to-end test (its windows as sessions of a private background session
-# service, driven with the command line); the application bundle, always
+# end-to-end test (its windows as sessions of a private session daemon, driven with the command line); the application bundle, always
 # signed ad hoc with the hardened runtime and checked strictly, then opened
 # once with private folders with a plugin of each kind running from it; and
 # it keeps the bundle and the pictures as artifacts.

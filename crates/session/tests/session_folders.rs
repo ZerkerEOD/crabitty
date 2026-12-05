@@ -1,4 +1,4 @@
-//! A window that is a session of the background session service records
+//! A window that is a session of the session daemon records
 //! where each of its panes' programs is: its link reads the folder from
 //! the service, as `ls --json --panes` lists it, with a real shell that
 //! reports nothing (no shell integration). The shell starts in one folder

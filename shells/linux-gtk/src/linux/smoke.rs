@@ -73,7 +73,7 @@ mod project;
 /// puts them back where they were.
 #[path = "smoke_restore.rs"]
 mod restoring;
-/// Windows that are sessions of the background session service from
+/// Windows that are sessions of the session daemon from
 /// their first frame, with the GUI's own session connector.
 #[path = "smoke_sessions.rs"]
 mod sessions;

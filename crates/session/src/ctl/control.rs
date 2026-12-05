@@ -251,16 +251,13 @@ impl CtlError {
                 // control was turned off, or its account was taken off the
                 // list, lowered or narrowed. The user documents list them.
                 ByeReason::Kicked => {
-                    "the background session service disconnected this program from the session"
-                        .into()
+                    "the session daemon disconnected this program from the session".into()
                 }
                 ByeReason::SessionEnded => "the session ended".into(),
-                ByeReason::ServerExit | ByeReason::Upgrade => {
-                    "the background session service stopped".into()
-                }
-                _ => "the background session service closed the connection".into(),
+                ByeReason::ServerExit | ByeReason::Upgrade => "the session daemon stopped".into(),
+                _ => "the session daemon closed the connection".into(),
             },
-            Self::Version => "the background session service cannot serve this command: it is \
+            Self::Version => "the session daemon cannot serve this command: it is \
                  older than this command (update it, then restart it)"
                 .into(),
             Self::NotFound(m) | Self::Usage(m) | Self::Keychain(m) | Self::Failed(m) => m.clone(),

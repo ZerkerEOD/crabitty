@@ -144,8 +144,7 @@ pub(crate) fn command_record(folder: &str, marker: &str) -> bool {
 }
 
 /// The records of the audit log's instance whose data folder is `folder`
-/// (`data`: the window's; `data@sessiond`: the background session
-/// service's).
+/// (`data`: the window's; `data@sessiond`: the session daemon's).
 pub(crate) fn audit_log_text_in(folder: &str) -> String {
     let Some(data) = std::env::var_os("XDG_DATA_HOME") else {
         return String::new();
@@ -202,7 +201,7 @@ pub(crate) fn audit_recordings_in(folder: &str) -> Vec<(String, String)> {
     out
 }
 
-/// The Agents ids of the window and of the background session service.
+/// The Agents ids of the window and of the session daemon.
 const AGENTS: [&str; 2] = ["io.zerkersec.agents-ui", "io.zerkersec.agents"];
 /// The plugins whose cards must read "Running".
 const RUNNING: [&str; 2] = [AUDIT, "io.zerkersec.layouts"];

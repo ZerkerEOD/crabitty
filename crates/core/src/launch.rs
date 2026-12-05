@@ -420,7 +420,7 @@ pub fn session_usage() -> String {
          \x20      LIST: read_screen, read_history, read, write; DUR: a number and ms, s, m, h or d (--grace: at most 5m)\n\
          \x20      WHERE: -H HOST | --of ACCOUNT | -D NAME [--via direct|hosted] (default: this computer);\n\
          \x20      with --of no TOKEN, with -H or -D only --token-stdin\n\
-         exit status: 0 success, 1 failure, 2 usage, 3 no such session, 4 background session service not running,\n\
+         exit status: 0 success, 1 failure, 2 usage, 3 no such session, 4 session daemon not running,\n\
          5 version mismatch, 6 transport failure, 7 refused, 8 timed out (run: the command's own status)\n",
         crabitty_brand::BINARY_NAME
     )

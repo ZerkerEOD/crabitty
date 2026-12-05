@@ -1,4 +1,4 @@
-//! A window that is a session of the background session service from its
+//! A window that is a session of the session daemon from its
 //! first frame (feature `CLIENT_ENV`): the window's environment for the
 //! panes it asks for (`ClientEnv`), a session made from a whole layout
 //! (`NewSessionLayout`), a tab that leaves its session and becomes a

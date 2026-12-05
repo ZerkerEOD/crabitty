@@ -4,7 +4,7 @@
 //! wherever a session would behave differently.
 //!
 //! - **Never a dead window.** When the session cannot be made (the
-//!   background session service does not start, refuses, or is too old)
+//!   session daemon does not start, refuses, or is too old)
 //!   the window becomes an ordinary window with its first shell running
 //!   and one notice that says why ([`TerminalWindow::fall_back_to_plain`]).
 //!   A session the person asked for keeps its banner instead.
@@ -79,7 +79,7 @@ pub const SESSION_TAB_MOVE_REFUSED: &str = "a session window's tabs cannot move 
 /// person can meet it ([`fell_back_reason`]).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum FellBack {
-    /// The background session service is not running and could not be
+    /// The session daemon is not running and could not be
     /// started, or stopped while it started.
     NotStarted,
     /// The service that runs is older than this window: it cannot take a
@@ -101,12 +101,12 @@ pub enum FellBack {
 /// [`fell_back_reason`] maps; a test of the GUI crate checks them against
 /// the client's own texts.
 const UNSAFE_PATH: &str = "refusing unsafe path ";
-const NOT_RUNNING: &str = "the background session service is not running";
-const STOPPED_STARTING: &str = "the background session service stopped while starting";
-const OLDER: &str = "the background session service is older";
-const REFUSED: &str = "the background session service refused";
+const NOT_RUNNING: &str = "the session daemon is not running";
+const STOPPED_STARTING: &str = "the session daemon stopped while starting";
+const OLDER: &str = "the session daemon is older";
+const REFUSED: &str = "the session daemon refused";
 const NO_COMMON_VERSION: &str = "no common protocol version";
-const SAVED_STATE_NEWER: &str = "saved-state version of the background session service is newer";
+const SAVED_STATE_NEWER: &str = "saved-state version of the session daemon is newer";
 
 /// The words of the client's refusal to ask a service that cannot show a
 /// restored window's kept text (`window_session::NO_KEPT_TEXT`); a test
@@ -159,26 +159,22 @@ const ORDINARY: &str = "This window is an ordinary window: closing it ends its p
 #[must_use]
 pub fn fell_back_text(why: &str) -> String {
     let first = match fell_back_reason(why) {
-        FellBack::NotStarted => "The background session service could not be started.".to_owned(),
-        FellBack::Older => {
-            "The background session service that is running is older than this window and \
+        FellBack::NotStarted => "The session daemon could not be started.".to_owned(),
+        FellBack::Older => "The session daemon that is running is older than this window and \
              cannot keep it."
-                .to_owned()
-        }
+            .to_owned(),
         FellBack::OtherVersion => {
-            "The background session service that is running is a different version from this \
+            "The session daemon that is running is a different version from this \
              window and cannot keep it."
                 .to_owned()
         }
-        FellBack::Refused => {
-            "The background session service refused to keep this window.".to_owned()
-        }
+        FellBack::Refused => "The session daemon refused to keep this window.".to_owned(),
         FellBack::Unsafe(path) => format!(
-            "The background session service was not used because {path} is not safe: it must be \
+            "The session daemon was not used because {path} is not safe: it must be \
              a folder of your own that other users cannot open."
         ),
         FellBack::Other(why) => {
-            format!("The background session service could not keep this window ({why}).")
+            format!("The session daemon could not keep this window ({why}).")
         }
     };
     format!("{first} {ORDINARY}")

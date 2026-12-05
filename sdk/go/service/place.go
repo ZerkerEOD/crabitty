@@ -79,7 +79,7 @@ func DecodePanePlace(d *Decoder) (PanePlace, error) {
 }
 
 // PanePlace says where a pane runs (sessions3.pane-place): here, or in a
-// session of a background session service with that service's ids.
+// session of a session daemon with that daemon's ids.
 // Capability: terminal.info.
 func (c *Conn) PanePlace(pane uint64) (PanePlace, error) {
 	var e Encoder

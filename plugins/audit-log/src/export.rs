@@ -1,4 +1,4 @@
-//! The background session service's records in a session window's export
+//! The session daemon's records in a session window's export
 //! (PROTOCOL.md op 10 `Export`, FORMAT.md 1.1).
 //!
 //! In a session window the record list shows the service's records beside

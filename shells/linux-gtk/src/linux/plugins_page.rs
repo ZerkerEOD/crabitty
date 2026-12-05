@@ -1,7 +1,7 @@
 //! The installed-plugins part of the settings window's **Plugins** page
 //! (`docs/specs/plugins.md` 9.5, 7.2, 4.8), built from
 //! `crabitty_plugin_ui::page`: one card per plugin, the parts of a plugin
-//! (its half in the background session service) inside the card of the
+//! (its half in the session daemon) inside the card of the
 //! plugin they belong to. A card shows the name, the version and where
 //! the plugin comes from, what it is doing (beside the switch), the
 //! indicator note while it uses a high-risk capability, problems, and
@@ -224,7 +224,7 @@ fn log_of(app: &Rc<App>, id: &str) -> Vec<String> {
 }
 
 /// The log of the members that run in the window's plugin host, in
-/// member order (the background session service's log is not read from
+/// member order (the session daemon's log is not read from
 /// here).
 fn window_log(c: &PluginCard) -> Vec<String> {
     c.all()
@@ -235,13 +235,13 @@ fn window_log(c: &PluginCard) -> Vec<String> {
 
 /// A part's line under the heading: what it is doing, after its name
 /// when that differs from the card's. A part of the same name that runs
-/// in the background session service is said as a part, so the line does
+/// in the session daemon is said as a part, so the line does
 /// not read as a second state of the plugin beside the first.
 fn part_line(c: &PluginCard, part: &page::PluginEntry) -> String {
     if part.name != c.primary.name {
         format!("{}: {}", part.name, part.activity)
     } else if part.background_only && part.activity == crabitty_core::plugin_ui::RUNS_IN_SERVICE {
-        "A part of it runs in the background session service.".to_owned()
+        "A part of it runs in the session daemon.".to_owned()
     } else {
         part.activity.clone()
     }
@@ -538,7 +538,7 @@ fn entry_widget(
     fill_problems(&problems, &problems_of(c));
     col.append(&problems);
     // Settings of every member, drawn like every other setting; those of
-    // a member that runs only in the background session service under a
+    // a member that runs only in the session daemon under a
     // caption.
     let list = gtk4::Box::new(gtk4::Orientation::Vertical, 8);
     list.set_margin_top(6);
@@ -550,7 +550,7 @@ fn entry_widget(
         }
         count += rows.len();
         if m.background_only {
-            let l = dim("These apply to the background session service.");
+            let l = dim("These apply to the session daemon.");
             l.set_widget_name(&format!("background-settings:{}", m.id));
             list.append(&l);
         }

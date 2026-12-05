@@ -266,7 +266,7 @@ interface channels3 {
 
     /// Why a channel opened with `open-host` closed or could not be opened,
     /// as one sentence for people, when the host has one (for example
-    /// that the session service there is not running, or what the daemon
+    /// that the session daemon there is not running, or what the daemon
     /// said when it refused). Kept until the plugin asks or the instance
     /// ends: at most 16 are kept, each at most 256 characters; asking
     /// forgets it. Call it when `channels-guest` reports `closed`.

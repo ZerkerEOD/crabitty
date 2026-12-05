@@ -4,8 +4,8 @@
 //! and the build id come with it.
 //!
 //! A name is in [`FEATURES`] only when its command works end to end: its
-//! options are parsed, its command line part is built and the background
-//! session service of the same build handles its requests. While a part is
+//! options are parsed, its command line part is built and the session
+//! daemon of the same build handles its requests. While a part is
 //! a stub, its name is in [`NOT_BUILT`] (this command line) or in
 //! `crabitty_sessiond::STUBBED` (the service), and a test refuses it in
 //! [`FEATURES`].
@@ -140,7 +140,7 @@ mod tests {
             );
             assert!(
                 !crabitty_sessiond::STUBBED.contains(f),
-                "{f} is listed but the service's part is still a stub"
+                "{f} is listed but the daemon's part is still a stub"
             );
         }
         for (n, _) in NOT_BUILT {

@@ -271,7 +271,7 @@ fn enroll(
     let token_text = String::from_utf8_lossy(&token.0).into_owned();
     let mut local = match c.connect(None, None, true) {
         Ok(p) => p,
-        Err(e) => return client_fail(con, "this computer's background session service", &e),
+        Err(e) => return client_fail(con, "this computer's session daemon", &e),
     };
     let r = local.control(ControlMsg::RelayEnroll {
         url: url.to_owned(),
@@ -309,7 +309,7 @@ fn local_status(local: &mut dyn Port) -> Result<RelayStatusReply, ClientError> {
 fn status(c: &dyn Connector, con: &mut Console<'_>) -> u8 {
     let mut local = match c.connect(None, None, false) {
         Ok(p) => p,
-        Err(e) => return client_fail(con, "this computer's background session service", &e),
+        Err(e) => return client_fail(con, "this computer's session daemon", &e),
     };
     let s = match local_status(&mut *local) {
         Ok(s) => s,
@@ -397,17 +397,13 @@ fn local_host_name() -> String {
 fn watch(c: &dyn Connector, con: &mut Console<'_>, host: &str, me: &str) -> u8 {
     let mut local = match c.connect(None, None, true) {
         Ok(p) => p,
-        Err(e) => return client_fail(con, "this computer's background session service", &e),
+        Err(e) => return client_fail(con, "this computer's session daemon", &e),
     };
     let public = match local.control(ControlMsg::IdentityRequest) {
         Ok(ControlMsg::IdentityKey { public, .. }) => public,
         Ok(_) => return fail(con, exit_code::FAILURE, "unexpected reply"),
         Err(e) => {
-            return client_fail(
-                con,
-                "the key of the background session service on this computer",
-                &e,
-            );
+            return client_fail(con, "the key of the session daemon on this computer", &e);
         }
     };
     let own = match local_status(&mut *local) {
@@ -471,7 +467,7 @@ fn is_host_id(s: &str) -> bool {
 fn unwatch(c: &dyn Connector, con: &mut Console<'_>, host: &str) -> u8 {
     let mut local = match c.connect(None, None, false) {
         Ok(p) => p,
-        Err(e) => return client_fail(con, "this computer's background session service", &e),
+        Err(e) => return client_fail(con, "this computer's session daemon", &e),
     };
     let held = match local_status(&mut *local) {
         Ok(s) => s.watching,

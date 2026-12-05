@@ -1,4 +1,4 @@
-//! A background session service that runs as root.
+//! A session daemon that runs as root.
 //!
 //! Root may run sessions of its own on Linux and macOS. What changes then:
 //!
@@ -31,24 +31,25 @@ use crabitty_config::{Config, Sources};
 use crate::{DaemonError, DaemonOptions};
 
 /// Plugins written on.
-pub const PLUGINS: &str = "The background session service does not run plugins as root. Remove plugins = true from the [sessiond] table.";
+pub const PLUGINS: &str = "The session daemon does not run plugins as root. Remove plugins = true from the [sessiond] table.";
 /// The network listener on.
-pub const LISTEN: &str = "The background session service does not listen for other devices as root. Turn off [sessiond.listen].";
+pub const LISTEN: &str =
+    "The session daemon does not listen for other devices as root. Turn off [sessiond.listen].";
 /// The broker on.
 pub const BROKER: &str =
-    "The background session service does not connect to a broker as root. Turn off [broker].";
+    "The session daemon does not connect to a broker as root. Turn off [broker].";
 /// A relay address.
-pub const RELAY: &str = "The background session service does not report to a relay as root. Remove url from the [relay] table.";
+pub const RELAY: &str =
+    "The session daemon does not report to a relay as root. Remove url from the [relay] table.";
 /// tmux sessions to adopt.
-pub const TMUX: &str = "The background session service does not adopt tmux sessions as root. Remove adopt from the [tmux] table.";
+pub const TMUX: &str =
+    "The session daemon does not adopt tmux sessions as root. Remove adopt from the [tmux] table.";
 /// An allow list.
 pub const SHARING: &str = "Root's sessions cannot be shared with other accounts. Remove the accounts from the [sharing] table.";
 /// A tmux adoption asked for at run time.
-pub const TMUX_RUNTIME: &str =
-    "The background session service does not adopt tmux sessions as root.";
+pub const TMUX_RUNTIME: &str = "The session daemon does not adopt tmux sessions as root.";
 /// A relay request at run time.
-pub const RELAY_RUNTIME: &str =
-    "The background session service does not report to a relay as root.";
+pub const RELAY_RUNTIME: &str = "The session daemon does not report to a relay as root.";
 
 /// The settings key of the plugins switch.
 const PLUGINS_KEY: &str = "sessiond.plugins";
@@ -134,7 +135,7 @@ pub fn effective(mut config: Config) -> Config {
 #[cfg(unix)]
 #[must_use]
 pub fn untrusted(e: &crabitty_privilege::chain::ChainError) -> String {
-    format!("The background session service does not start as root, because {e}.")
+    format!("The session daemon does not start as root, because {e}.")
 }
 
 /// The sentence of refused features (one or more).
@@ -331,7 +332,7 @@ mod tests {
         };
         assert_eq!(
             untrusted(&e),
-            "The background session service does not start as root, because /home/dana belongs to another account (user id 1000)."
+            "The session daemon does not start as root, because /home/dana belongs to another account (user id 1000)."
         );
     }
 }

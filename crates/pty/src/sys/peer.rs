@@ -1,6 +1,6 @@
 //! Who is at the other end of a connected Unix socket: the peer's
 //! effective uid and process id. The one function every endpoint of the
-//! workspace asks (the background session service's socket, the
+//! workspace asks (the session daemon's socket, the
 //! single-instance socket, the shared socket, the askpass socket and the
 //! live upgrade's channel), so that each system's way of asking is written
 //! once. Allowed to use `unsafe` (see `sys/mod.rs`): the macOS calls go

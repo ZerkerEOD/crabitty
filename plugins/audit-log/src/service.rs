@@ -187,10 +187,10 @@ pub const VIEW_SETTLE: Duration = Duration::from_millis(250);
 pub const ADD_HOST_PANEL: &str = "add-host";
 
 /// How long the record list, its check and a record's details wait for the
-/// background session service before they say it did not answer.
+/// session daemon before they say it did not answer.
 pub const SERVICE_WAIT: Duration = Duration::from_secs(10);
 
-/// The start of the id of a row of the background session service in the
+/// The start of the id of a row of the session daemon in the
 /// record list (the rest is the row id in the service's log).
 pub const SERVICE_ROW: &str = "service|";
 
@@ -198,37 +198,36 @@ pub const SERVICE_ROW: &str = "service|";
 pub const SERVICE_STATE_ROW: &str = "service-state";
 
 /// The record list's first line while the service's rows load.
-pub const SERVICE_LOADING: &str = "Loading the background session service's records\u{2026}";
+pub const SERVICE_LOADING: &str = "Loading the session daemon's records\u{2026}";
 
 /// The record list's first line when the service's rows cannot be read
 /// (the reason is its detail).
-pub const SERVICE_NOT_SHOWN: &str = "The background session service's records are not shown.";
+pub const SERVICE_NOT_SHOWN: &str = "The session daemon's records are not shown.";
 
 /// The reason when the service did not answer in time.
-pub const SERVICE_NO_ANSWER: &str = "The background session service did not answer in time.";
+pub const SERVICE_NO_ANSWER: &str = "The session daemon did not answer in time.";
 
-/// What an export from a session window adds when the background session
-/// service's records are in the file.
-pub const EXPORT_SERVICE: &str = "The background session service's records follow the window's own in the file, marked as the session service's.";
+/// What an export from a session window adds when the session daemon's records are in the file.
+pub const EXPORT_SERVICE: &str =
+    "The session daemon's records follow the window's own in the file, marked as the daemon's.";
 
 /// The same, when the service's oldest records did not fit.
-pub const EXPORT_SERVICE_CUT: &str = "The background session service's records follow the window's own in the file, marked as the session service's; its oldest records did not fit in 64 MiB and were left out.";
+pub const EXPORT_SERVICE_CUT: &str = "The session daemon's records follow the window's own in the file, marked as the daemon's; its oldest records did not fit in 64 MiB and were left out.";
 
 /// What an export from a session window adds when the service's records
 /// could not be read (the reason follows).
-pub const EXPORT_NOT_SERVICE: &str =
-    "The background session service's records are not in the file.";
+pub const EXPORT_NOT_SERVICE: &str = "The session daemon's records are not in the file.";
 
 /// What an export with output from a session window adds: the service's
 /// stored output stays with the service.
 pub const EXPORT_NO_SERVICE_OUTPUT: &str =
-    "The stored output of the session service's commands is not in the file.";
+    "The stored output of the session daemon's commands is not in the file.";
 
 /// The reason when the service is too old to export its records.
 pub const EXPORT_SERVICE_TOO_OLD: &str =
-    "The background session service is older than this window and cannot export its records.";
+    "The session daemon is older than this window and cannot export its records.";
 
-/// An export from a session window while the background session service's
+/// An export from a session window while the session daemon's
 /// part is read, a page at a time ([`crate::export`]).
 #[derive(Debug)]
 struct ServiceExport {
@@ -304,8 +303,7 @@ pub fn status_of(rec: &Recorder) -> Status {
     status_with(rec, 0)
 }
 
-/// [`status_of`], counting also `remote` panes that the background session
-/// service records at this window's request (`crate::winrec`).
+/// [`status_of`], counting also `remote` panes that the session daemon records at this window's request (`crate::winrec`).
 pub fn status_with(rec: &Recorder, remote: usize) -> Status {
     let n = rec.switched_on().len() + remote;
     let s = rec.settings();
@@ -441,7 +439,7 @@ struct Located<'a> {
     folder: &'a str,
     local: &'a LocalTime,
     now: u64,
-    /// A record of the background session service's log: what its proof
+    /// A record of the session daemon's log: what its proof
     /// says, in words (in place of "Signed"); `file` and `folder` then name
     /// where it is in that log.
     checked: Option<&'a str>,
@@ -555,7 +553,7 @@ fn details(x: &Located<'_>) -> String {
     }
     if let Some(c) = x.checked {
         item("Checked", c.to_owned());
-        item("Kept by", "the background session service".to_owned());
+        item("Kept by", "the session daemon".to_owned());
         item(
             "Place in its log",
             format!("{}, {}, line {}", x.folder, x.file, x.line_no),
@@ -591,7 +589,7 @@ fn pretty_line(line: &[u8]) -> String {
         .unwrap_or_default()
 }
 
-/// The details view of a record of the background session service's log,
+/// The details view of a record of the session daemon's log,
 /// from its `Details` answer: the proof's first line is the record;
 /// `checked` says what its proof says.
 pub fn service_details_text(
@@ -601,10 +599,10 @@ pub fn service_details_text(
     now: u64,
 ) -> String {
     let Some(first) = d.lines.first() else {
-        return "The background session service sent no record.".into();
+        return "The session daemon sent no record.".into();
     };
     let Ok(r) = record::parse_line(first.as_bytes()) else {
-        return "The record the background session service sent cannot be read.".into();
+        return "The record the session daemon sent cannot be read.".into();
     };
     let at = RowId::parse(&d.id);
     let text = details(&Located {
@@ -700,11 +698,11 @@ fn chain_title(name: &str) -> &'static str {
     }
 }
 
-/// The check panel's text with the background session service's part
+/// The check panel's text with the session daemon's part
 /// after this window's own summary (before the public key and the technical
 /// report).
 pub fn with_service_check(own: &str, part: &str) -> String {
-    let section = format!("\nThe background session service's log\n{part}");
+    let section = format!("\nThe session daemon's log\n{part}");
     let at = own
         .find("\nThis installation's public key")
         .or_else(|| own.find("\nThere is no signing key"));
@@ -919,7 +917,7 @@ pub struct Service {
     out_reader: std::sync::Arc<crate::outread::OutReader>,
     /// The history tab's state.
     history: crate::history::History,
-    /// When the background session service will have written the record
+    /// When the session daemon will have written the record
     /// of a session pane's command that just ended (its output waits for
     /// the next command line, at most [`recorder::HOLD_MS`]): the open
     /// history tab asks the service again then.
@@ -929,7 +927,7 @@ pub struct Service {
     asker: crate::winrec::Asker,
     /// The service's side of the `record` channel.
     rec_server: crate::winrec::Server,
-    /// An export waiting for the background session service's part.
+    /// An export waiting for the session daemon's part.
     service_export: Option<ServiceExport>,
 }
 
@@ -949,7 +947,7 @@ impl crate::winrec::Recordings for RecOf<'_> {
 }
 
 /// Where a page of the record list starts: this window's log, the
-/// background session service's (in a session window), and the number of
+/// session daemon's (in a session window), and the number of
 /// rows before it.
 #[derive(Clone, Debug)]
 struct PageStart {
@@ -1101,7 +1099,7 @@ impl Service {
         self
     }
 
-    /// Waits `d` for the background session service before the record
+    /// Waits `d` for the session daemon before the record
     /// list and its panels say it did not answer (tests).
     pub fn with_service_wait(mut self, d: Duration) -> Self {
         self.service_wait = d;
@@ -1769,7 +1767,7 @@ impl Service {
         found
     }
 
-    /// Whether the record list shows the background session service's
+    /// Whether the record list shows the session daemon's
     /// records too: this window process has a session pane.
     fn with_service<H: Host>(&mut self, host: &mut H) -> bool {
         if !self.in_gui(host) {
@@ -1803,7 +1801,7 @@ impl Service {
         false
     }
 
-    /// GUI only: asks the background session service which of this window
+    /// GUI only: asks the session daemon which of this window
     /// process's session panes it records, however they were switched on,
     /// so that the status item counts them (at most every few seconds; see
     /// [`crate::winrec::Asker::poll`]).
@@ -2304,7 +2302,7 @@ impl Service {
         let _ = call_result::<(), H>(host, "ui.show-text-panel", &args);
     }
 
-    /// The details of the background session service's row the details
+    /// The details of the session daemon's row the details
     /// panel waits for: asked over the `audit` channel, shown when they
     /// come.
     fn show_service_details<H: Host>(&mut self, host: &mut H) {
@@ -2318,7 +2316,7 @@ impl Service {
         });
         let (text, waiting) = match got {
             crate::remote::Got::Loading if since.elapsed() < self.service_wait => (
-                "Loading this record from the background session service\u{2026}".to_owned(),
+                "Loading this record from the session daemon\u{2026}".to_owned(),
                 true,
             ),
             crate::remote::Got::Loading => (
@@ -2404,7 +2402,7 @@ impl Service {
         self.status(host);
     }
 
-    /// The check panel with the background session service's part: its
+    /// The check panel with the session daemon's part: its
     /// check as it says it, or that it is still checking, or why not.
     fn show_service_verify<H: Host>(&mut self, host: &mut H) {
         let Some((since, own)) = self.verify_wait.clone() else {
@@ -2616,7 +2614,7 @@ impl Service {
         let _ = host.call("ui.notify", &wit::notify("Audit log", note));
     }
 
-    /// An export waiting for the background session service's part asks
+    /// An export waiting for the session daemon's part asks
     /// for its next page, takes what arrived, and writes the file once the
     /// last page is in, the part fills the export's size, or the service
     /// cannot be read (it took too long, it is older, it is not running).
@@ -2758,8 +2756,8 @@ impl Service {
 
     /// Answers arrived (the fast timer, a channel event): the timeline's
     /// output fetches go on and the open tab asks again; the record list,
-    /// its check and a record's details that wait for the background
-    /// session service are shown again (also when it took too long).
+    /// its check and a record's details that wait for the session
+    /// daemon are shown again (also when it took too long).
     fn history_news<H: Host>(&mut self, host: &mut H) {
         let Some(a) = &mut self.audit else { return };
         let changed = a.take_changed();
@@ -2771,7 +2769,7 @@ impl Service {
         self.panel_news(host, changed);
     }
 
-    /// Shows again what waits for the background session service when an
+    /// Shows again what waits for the session daemon when an
     /// answer came (`changed`) or it waited too long.
     fn panel_news<H: Host>(&mut self, host: &mut H, changed: bool) {
         if self.service_export.is_some() {
@@ -2820,7 +2818,7 @@ impl Service {
         self.history_grew(host, &panes);
     }
 
-    /// The background session service's log grew (or will have, once its
+    /// The session daemon's log grew (or will have, once its
     /// held record is written): an open history tab asks it again.
     fn service_grew<H: Host>(&mut self, host: &mut H) {
         if !self.history.open {
@@ -2886,7 +2884,7 @@ impl Service {
             id: "alias".into(),
             label: "SSH alias".into(),
             help: Some(
-                "The computer's name as your ssh configuration knows it, such as proxmox. What ran in sessions of the session service on that computer can be read."
+                "The computer's name as your ssh configuration knows it, such as proxmox. What ran in sessions of the session daemon on that computer can be read."
                     .into(),
             ),
             kind: FieldKind::Text(false),
@@ -3074,8 +3072,7 @@ impl Service {
                     use crate::winrec::{self, Where};
                     match winrec::place_of(host, pane) {
                         Where::Here => {}
-                        // The pane's output is the background session
-                        // service's: its own instance of this plugin
+                        // The pane's output is the session daemon's: its own instance of this plugin
                         // records it, asked over the `record` channel.
                         Where::Session(p) => {
                             if let Some(why) = winrec::refusal(&p) {
@@ -3088,7 +3085,7 @@ impl Service {
                         // to the service.
                         Where::Unanswered if self.session_pane(host, pane) => {
                             return Err(
-                                "This pane runs in the background session service, and its output cannot be recorded from a window yet."
+                                "This pane runs in the session daemon, and its output cannot be recorded from a window yet."
                                     .into(),
                             );
                         }

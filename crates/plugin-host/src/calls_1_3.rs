@@ -635,12 +635,12 @@ mod tests {
         assert_eq!(c.close_detail(chan), None);
         c.shared
             .ext
-            .keep_close_detail(chan, "The background session service is not running.");
+            .keep_close_detail(chan, "The session daemon is not running.");
         // Another instance's channel of the same number: nothing.
         assert_eq!(other.close_detail(chan), None);
         assert_eq!(
             c.close_detail(chan).as_deref(),
-            Some("The background session service is not running.")
+            Some("The session daemon is not running.")
         );
         assert_eq!(c.close_detail(chan), None, "given once");
         // Cleaned and bounded.

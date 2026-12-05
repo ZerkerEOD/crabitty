@@ -11,7 +11,7 @@ name: windows
 # main, and more: the pane host's probes first (the cheapest answers about
 # the newest code), the echo of keys typed ahead, live upgrade, a window
 # becoming a session, the in-terminal client, the start-at-login entry, the
-# background session service driven by its commands, and a window of its
+# session daemon driven by its commands, and a window of its
 # own as a session. Every test step runs whatever failed before it, each
 # with a time limit of its own, and keeps its output in a log; the last
 # step adds up every `test result` line of those logs and names every
@@ -203,9 +203,9 @@ jobs:
         run: >-
           cargo test --all-features --no-fail-fast -p crabitty-ipc --test pipe -- --nocapture
           2>&1 | tee test-logs/13-pipe.log
-      # A program that drives sessions, against a private background
-      # session service started on demand: each step prints OBSERVED.
-      - name: the background session service and its commands (observations in the log)
+      # A program that drives sessions, against a private session
+      # daemon started on demand: each step prints OBSERVED.
+      - name: the session daemon and its commands (observations in the log)
         if: ${{ !cancelled() }}
         timeout-minutes: 20
         run: >-
@@ -274,7 +274,7 @@ jobs:
             exit 1
           }
       # A window started with nothing to run is a session of the
-      # background session service, which the window starts: with private
+      # session daemon, which the window starts: with private
       # folders and a pipe of its own, the window runs to its first
       # content while the service's list is read. Observations only: what
       # is listed is printed, and a failure to list is an error.

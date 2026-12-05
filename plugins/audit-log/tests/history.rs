@@ -30,7 +30,7 @@ const RUN: &str = "00000000000000aa";
 const T: u64 = 1_764_300_000_000;
 
 /// [`FakeHost`] as a window of plugin API 1.3: it says who it is, captures
-/// output, has no background session service, opens channels to hosts
+/// output, has no session daemon, opens channels to hosts
 /// (which never answer) and remembers the view calls.
 struct Win {
     inner: FakeHost,
@@ -63,7 +63,7 @@ impl Host for Win {
                     .map_err(|e| e.to_string())?;
                 Ok(match alias {
                     None => Err::<u64, WitError>(WitError::Other(
-                        "The background session service is not running.".into(),
+                        "The session daemon is not running.".into(),
                     ))
                     .to_bytes(),
                     Some(_) => {
@@ -1135,7 +1135,7 @@ fn a_held_record_written_later_has_the_open_tab_ask_again() {
 
 #[test]
 fn a_session_panes_command_has_the_service_asked_again() {
-    // Pane 9 belongs to a session: the background session service logs
+    // Pane 9 belongs to a session: the session daemon logs
     // it. When its next command starts there, the service has written
     // the previous one: the open tab asks the service again at once. When
     // a command ends, the service writes it within its hold: the tab asks

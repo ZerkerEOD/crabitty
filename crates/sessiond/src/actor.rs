@@ -81,7 +81,7 @@ mod winproto;
 /// answered so in this build; the next kind added starts with it.
 #[allow(dead_code)]
 pub(crate) const NOT_BUILT_YET: &str =
-    "This build of the background session service does not have this command yet.";
+    "This build of the session daemon does not have this command yet.";
 
 pub(crate) use sharing::INTENT_REFUSED;
 

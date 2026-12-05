@@ -1,7 +1,7 @@
 //! `sandbox-exec`: the launcher of service plugins on Linux and macOS
 //! (`docs/specs/plugins.md` 8.2, ADR 0114 and its amendments).
 //!
-//! The supervisor (in the window or the background session service)
+//! The supervisor (in the window or the session daemon)
 //! starts this subcommand with the plugin's end of the RPC socketpair as
 //! standard input. On Linux, still single-threaded, it:
 //!

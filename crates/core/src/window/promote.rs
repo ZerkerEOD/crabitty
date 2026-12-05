@@ -484,7 +484,7 @@ pub(super) mod transfer {
     const ASKS_AFTER_EXIT: u32 = 2;
     const ASK_AFTER_EXIT_EVERY: Duration = Duration::from_millis(500);
     pub(in crate::window) const NOT_TAKEN: &str =
-        "The background session service did not take the session. The window is as it was.";
+        "The session daemon did not take the session. The window is as it was.";
 
     /// How long a closing window waits for the session's panes so that
     /// typed keys reach them.
@@ -495,10 +495,10 @@ pub(super) mod transfer {
     pub(in crate::window) const PROMOTING: &str =
         "Making this window a session… To stop, choose Make This Window a Session again.";
     pub(in crate::window) const STOPPING: &str = "Stopping…";
-    pub(in crate::window) const UNKNOWN: &str = "The background session service has not answered. The panes are paused \
+    pub(in crate::window) const UNKNOWN: &str = "The session daemon has not answered. The panes are paused \
         until it is known whether the session exists.";
     pub(in crate::window) const STOPPED: &str = "Stopped. The window is as it was.";
-    pub(in crate::window) const STOPPED_FIRST: &str = "The background session service stopped before it took the \
+    pub(in crate::window) const STOPPED_FIRST: &str = "The session daemon stopped before it took the \
         session. The window is as it was.";
     /// A Windows pane that was started without the pane host program.
     pub(in crate::window) const NO_HOST: &str = "a pane of this window was started without the \
@@ -721,7 +721,7 @@ pub(super) mod transfer {
             let (name, ids) = self.reserve(ch)?;
             if ids.tab_ids.len() != self.tabs.len() || ids.pane_ids.len() != self.panes.len() {
                 return Err(HandoverError::Failed(
-                    "The background session service reserved the wrong number of panes.".into(),
+                    "The session daemon reserved the wrong number of panes.".into(),
                 ));
             }
             if self.cancelled() {

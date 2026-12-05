@@ -1,4 +1,4 @@
-//! How the background session service starts, through the real session
+//! How the session daemon starts, through the real session
 //! executable in a private root (a socket of its own, so never a systemd
 //! unit: the detached start):
 //!

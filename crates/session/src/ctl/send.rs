@@ -12,7 +12,7 @@
 //! (`send-schema.json`).
 //!
 //! `--key NAME...` types named keys (`Enter`, `C-c`, `S-Enter`, …) with
-//! one `PaneInput`: the background session service encodes each for the
+//! one `PaneInput`: the session daemon encodes each for the
 //! pane's keyboard modes at that moment and says of each whether the mode
 //! could tell it from the same key with fewer modifiers (`lossy`). It needs
 //! a service with the commands of programs that drive sessions (exit 5
@@ -204,7 +204,7 @@ fn write(
     match att.call(msg, &mut hooks)? {
         ControlMsg::PaneSent { written, .. } => Ok(written),
         _ => Err(CtlError::Failed(
-            "unexpected answer from the background session service".into(),
+            "unexpected answer from the session daemon".into(),
         )),
     }
 }
@@ -272,7 +272,7 @@ fn keys(
         ControlMsg::PaneInputDone { written, lossy, .. } => (written, lossy),
         _ => {
             return Err(CtlError::Failed(
-                "unexpected answer from the background session service".into(),
+                "unexpected answer from the session daemon".into(),
             ));
         }
     };

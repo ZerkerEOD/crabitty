@@ -440,7 +440,7 @@ impl Connector {
             return Ok(e.clone());
         }
         let dirs = crabitty_config::dirs::AppDirs::from_env()
-            .ok_or("no home directory to find the background session service in")?;
+            .ok_or("no home directory to find the session daemon in")?;
         Endpoint::from_env_or(&dirs).map_err(|e| e.to_string())
     }
 
@@ -875,7 +875,7 @@ impl Connector {
             // No direct local transport (spec 11.1, 11.3): the session
             // daemon adopts a local tmux server.
             return Err(format!(
-                "tmux on this host is attached through the background session service: run `{0} tmux adopt -t NAME`, then `{0} attach -t tmux:NAME --window`; a host alias attaches a remote tmux server",
+                "tmux on this host is attached through the session daemon: run `{0} tmux adopt -t NAME`, then `{0} attach -t tmux:NAME --window`; a host alias attaches a remote tmux server",
                 crabitty_brand::BINARY_NAME
             ));
         };
@@ -1102,7 +1102,7 @@ mod paired_tests {
 fn text(e: &ClientError) -> String {
     match e {
         ClientError::Transport(TransportError::NotRunning) => {
-            "the background session service is not running".into()
+            "the session daemon is not running".into()
         }
         // The window shows ssh's questions, so a password may have been
         // asked: the in-terminal client's hint ("passwords cannot be asked
@@ -1806,15 +1806,15 @@ fn dial_failure(host: Option<&str>, e: &ClientError) -> String {
     let product = crabitty_brand::PRODUCT_NAME;
     match (host_words(host), e) {
         (None, ClientError::Transport(TransportError::NotRunning)) => {
-            "The background session service is not running.".into()
+            "The session daemon is not running.".into()
         }
         (Some(h), ClientError::Transport(TransportError::Ssh(SshFailure::CommandNotFound))) => {
-            format!("{h} has no {product} session service.")
+            format!("{h} has no {product} session daemon.")
         }
         // An `ssh` failure: the session picker's text for that host.
         (Some(_), ClientError::Transport(TransportError::Ssh(_))) => sentence(&text(e)),
         (None, e) => sentence(&format!(
-            "The background session service could not be reached: {}",
+            "The session daemon could not be reached: {}",
             text(e)
         )),
         (Some(h), e) => sentence(&format!("{h} could not be reached: {}", text(e))),
@@ -1826,7 +1826,7 @@ fn too_old(host: Option<&str>) -> String {
     match host_words(host) {
         // Locally the window is the newer side: the running service
         // predates it.
-        None => "The background session service is older than this window; restart it.".into(),
+        None => "The session daemon is older than this window; restart it.".into(),
         Some(h) => format!(
             "{} on {h} is too old for this; update it.",
             crabitty_brand::PRODUCT_NAME
@@ -1836,7 +1836,7 @@ fn too_old(host: Option<&str>) -> String {
 
 /// The daemon refused the channel, with its reason.
 fn not_accepted(host: Option<&str>, reason: &str) -> String {
-    let who = host_words(host).unwrap_or_else(|| "The background session service".into());
+    let who = host_words(host).unwrap_or_else(|| "The session daemon".into());
     sentence(&format!("{who} did not accept the connection: {reason}"))
 }
 
@@ -1871,8 +1871,7 @@ fn close_cause(e: &ClientError) -> ChannelCloseCause {
 fn close_reason(host: Option<&str>, cause: ChannelCloseCause, e: &ClientError) -> String {
     match cause {
         ChannelCloseCause::LinkEnded => {
-            let who =
-                host_words(host).unwrap_or_else(|| "the background session service".to_owned());
+            let who = host_words(host).unwrap_or_else(|| "the session daemon".to_owned());
             sentence(&format!("The connection to {who} was lost: {}", text(e)))
         }
         _ => sentence(&e.to_string()),
@@ -2722,14 +2721,14 @@ mod host_channel_tests {
         let p = product();
         assert_eq!(
             dial_failure(None, &ClientError::Transport(TransportError::NotRunning)),
-            "The background session service is not running."
+            "The session daemon is not running."
         );
         assert_eq!(
             dial_failure(
                 Some("prox1"),
                 &ClientError::Transport(TransportError::Ssh(SshFailure::CommandNotFound))
             ),
-            format!("prox1 has no {p} session service.")
+            format!("prox1 has no {p} session daemon.")
         );
         // An `ssh` failure: the picker's text for that host.
         let e = ClientError::Transport(TransportError::Ssh(SshFailure::PermissionDenied));
@@ -2761,7 +2760,7 @@ mod host_channel_tests {
                     message: "the plugin serves no such channel".into(),
                 }
             ),
-            "The background session service did not accept the connection: the plugin serves no such channel."
+            "The session daemon did not accept the connection: the plugin serves no such channel."
         );
         // Cleaned: a hostile alias or reason cannot add lines.
         let s = not_accepted(Some("h\u{1b}[2Jx"), "a\nb\u{202e}c");
@@ -2789,7 +2788,7 @@ mod host_channel_tests {
         assert_eq!(
             reason(ClientError::Transport(TransportError::Io(
                 std::io::Error::other(
-                    "the background session service stopped while starting (exit status: 1): \
+                    "the session daemon stopped while starting (exit status: 1): \
                      cannot bind"
                 )
             ))),
@@ -2804,7 +2803,7 @@ mod host_channel_tests {
         assert_eq!(
             reason(ClientError::Refused {
                 reason: RefuseReason::Version,
-                message: "no common protocol version (the background session service speaks 1 \
+                message: "no common protocol version (the session daemon speaks 1 \
                           to 1)"
                     .into(),
             }),
@@ -2813,7 +2812,7 @@ mod host_channel_tests {
         assert_eq!(
             reason(ClientError::Refused {
                 reason: RefuseReason::SavedState,
-                message: "the saved-state version of the background session service is newer: \
+                message: "the saved-state version of the session daemon is newer: \
                           update this program"
                     .into(),
             }),
@@ -2842,7 +2841,7 @@ mod host_channel_tests {
         // Anything else keeps the client's words.
         assert_eq!(
             reason(ClientError::Timeout),
-            FellBack::Other("the background session service did not answer in time".into())
+            FellBack::Other("the session daemon did not answer in time".into())
         );
         // A service too old to show a restored window's kept text leaves
         // the window ordinary without a notice; no other reason does.
@@ -2864,7 +2863,7 @@ mod host_channel_tests {
         );
         assert_eq!(
             too_old(None),
-            "The background session service is older than this window; restart it."
+            "The session daemon is older than this window; restart it."
         );
     }
 
@@ -2891,12 +2890,12 @@ mod host_channel_tests {
         );
         let lost = ClientError::Transport(TransportError::Io(std::io::Error::new(
             std::io::ErrorKind::ConnectionAborted,
-            "the background session service stopped answering",
+            "the session daemon stopped answering",
         )));
         assert_eq!(close_cause(&lost), ChannelCloseCause::LinkEnded);
         assert_eq!(
             close_reason(None, ChannelCloseCause::LinkEnded, &lost),
-            "The connection to the background session service was lost: the background session service stopped answering."
+            "The connection to the session daemon was lost: the session daemon stopped answering."
         );
     }
 
@@ -2945,7 +2944,7 @@ mod host_channel_tests {
             .open_channel(None, "dev.example.d", "audit", Arc::new(Wake))
             .unwrap();
         let (cause, reason) = closed(&*link);
-        assert_eq!(reason, "The background session service is not running.");
+        assert_eq!(reason, "The session daemon is not running.");
         assert_eq!(
             cause.plugin_end(false),
             crabitty_core::plugins::ChannelEnd::Refused

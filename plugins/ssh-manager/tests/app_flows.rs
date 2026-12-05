@@ -360,7 +360,7 @@ fn attach_sessions_lists_a_host_and_opens_the_chosen_session() {
             .detail
             .as_deref()
             .unwrap()
-            .contains("background session service is not running there")
+            .contains("session daemon is not running there")
     );
     a.on_ui(&mut h, UiEvent::Picked(id, "new".into())).unwrap();
     let (req,): (OpenRequest,) = last(&h, "terminal.open");

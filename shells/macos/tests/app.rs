@@ -1,5 +1,5 @@
 //! The window app end to end on a Mac: every window is a session of the
-//! background session service from its first frame, and a program that
+//! session daemon from its first frame, and a program that
 //! drives sessions reaches it with the command line.
 //!
 //! A test of its own `main` (no test harness): AppKit must run on the
@@ -14,7 +14,7 @@
 //!
 //! Every run has a private root: home, every XDG folder and the runtime
 //! folder in a scratch folder under `/tmp` (short, for the 103-byte socket
-//! path limit), and a private background session service (the real session
+//! path limit), and a private session daemon (the real session
 //! executable, its socket in the private runtime folder).
 //! Nothing reaches the account's own service, configuration or keychain.
 //!

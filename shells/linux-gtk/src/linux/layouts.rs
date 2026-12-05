@@ -425,10 +425,7 @@ fn begin(app: &Rc<App>, apply: &ApplyLayout, answer: Answer) {
         if let Some(app) = weak.upgrade()
             && app.layouts.step.get() == token
         {
-            listed(
-                &app,
-                Err("the background session service did not answer".to_owned()),
-            );
+            listed(&app, Err("the session daemon did not answer".to_owned()));
         }
     });
 }

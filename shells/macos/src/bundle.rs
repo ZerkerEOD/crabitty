@@ -5,7 +5,7 @@
 //! The bundle's executable is the launcher: started from the Finder or the
 //! Dock it hands the launch to a running instance, or replaces itself with
 //! the window app beside it (same process, so the system sees one
-//! application). The background session service and the plugin tool sit
+//! application). The session daemon and the plugin tool sit
 //! beside them in `Contents/MacOS`.
 
 /// The lowest macOS the app is built for.

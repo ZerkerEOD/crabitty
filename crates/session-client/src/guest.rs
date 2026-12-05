@@ -57,7 +57,7 @@ pub fn refusal(name: &str) -> String {
 #[must_use]
 pub fn root_refusal(name: &str) -> String {
     format!(
-        "cannot reach {name}'s sessions: {name} has no background session service running, or \
+        "cannot reach {name}'s sessions: {name} has no session daemon running, or \
          it runs an older version that does not admit root"
     )
 }

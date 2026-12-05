@@ -1,4 +1,4 @@
-//! Linux: starting the background session service through systemd's user
+//! Linux: starting the session daemon through systemd's user
 //! manager (spec 4.2): the installed user unit, else a transient one, for
 //! the default endpoint only. Moved out of the shared Unix module
 //! unchanged; macOS has no user manager start in this stage (the detached

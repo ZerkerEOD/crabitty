@@ -2,8 +2,8 @@
 //! and notices end to end on a Mac.
 //!
 //! A test of its own `main` (AppKit must run on the process's main
-//! thread), built like `app.rs`: the parent starts a private background
-//! session service in a private root (home, every XDG folder and the
+//! thread), built like `app.rs`: the parent starts a private session
+//! daemon in a private root (home, every XDG folder and the
 //! runtime folder under `/tmp`), then runs the steps in a child process of
 //! this same executable, which starts the app as the window app executable
 //! does (the session connector, the event bus and the plugin host's

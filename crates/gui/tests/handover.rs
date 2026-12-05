@@ -1439,7 +1439,7 @@ fn an_answer_lost_after_the_end_never_gives_a_pane_two_readers() {
     w.until("the answer to be lost", |w| {
         w.window
             .banner()
-            .is_some_and(|b| b.starts_with("The background session service has not answered"))
+            .is_some_and(|b| b.starts_with("The session daemon has not answered"))
     });
 
     // The daemon holds the session; the window does not know, and reads
@@ -1502,7 +1502,7 @@ fn a_session_the_daemon_did_not_take_gives_the_panes_back() {
     w.until("the outcome", |w| !w.window.handover_active());
     assert_eq!(
         w.window.banner(),
-        Some("The background session service did not take the session. The window is as it was.")
+        Some("The session daemon did not take the session. The window is as it was.")
     );
     assert!(!w.window.is_session());
     assert!(!w.host.closed);

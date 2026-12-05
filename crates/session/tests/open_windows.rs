@@ -487,14 +487,13 @@ fn promote_that_fails_or_stays_unknown_says_so_and_changes_nothing() {
 
     // A failure before the end: the reason, and the window as it was.
     desk.outcome(Outcome::Fails(
-        "the session service refused the window".into(),
+        "the session daemon refused the window".into(),
     ));
     let out = root.ctl(&["promote", "-t", "desk-1", "--name", "work"]);
     assert_eq!(out.code, FAILURE, "{out}");
     assert_eq!(out.stdout, "");
     assert!(
-        out.stderr
-            .contains("the session service refused the window"),
+        out.stderr.contains("the session daemon refused the window"),
         "{out}"
     );
     assert_eq!(names(&json_windows(&root)), ["desk-1"]);

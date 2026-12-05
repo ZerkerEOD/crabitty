@@ -858,10 +858,7 @@ fn list_sessions() {
         return listed(token, Err(e.to_string()));
     }
     after(SESSIONS_WAIT.saturating_sub(started.elapsed()), move || {
-        listed(
-            token,
-            Err("the background session service did not answer".to_owned()),
-        );
+        listed(token, Err("the session daemon did not answer".to_owned()));
     });
 }
 

@@ -6,8 +6,8 @@
 #
 # The bundle holds, in Contents/MacOS, the launcher (the bundle's executable:
 # opened from the Finder it hands the launch to a running window app or
-# replaces itself with the one beside it), the window app, the background
-# session service, the plugin tool and the helper program people run inside
+# replaces itself with the one beside it), the window app, the session
+# daemon, the plugin tool and the helper program people run inside
 # a pane; Contents/Info.plist from the brand crate (the `info_plist` example
 # of the macOS shell); the bundled plugins in Contents/Resources/plugins when
 # they were built; and, when the tracked icon can be drawn at 1024 pixels on
@@ -75,7 +75,7 @@ is_macho() {
 # The bundled plugins, when their executables were built (cargo build -p
 # crabitty-plugin-...): laid out in a scratch folder first, then copied
 # into the bundle, data to Contents/Resources and programs where the layout
-# says. The window app's plugin host and the background session service
+# says. The window app's plugin host and the session daemon
 # find them at `<exe dir>/../Resources/plugins`.
 plugins=no
 stage="$work/plugins"

@@ -12,7 +12,7 @@
 //! and its runtime folder there.
 //!
 //! The session chain runs the same offer in a window that is a session of
-//! a private background session service (the real session executable, its
+//! a private session daemon (the real session executable, its
 //! socket in `<P>_SESSIOND_SOCKET` inside the scratch directory, started
 //! before each run and stopped after it).
 

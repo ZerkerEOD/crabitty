@@ -207,10 +207,7 @@ impl SysListener {
         let inner = ipc::SocketListener::bind(path).map_err(|e| match e {
             IpcError::InstanceRunning => TransportError::Io(io::Error::new(
                 io::ErrorKind::AddrInUse,
-                format!(
-                    "another background session service holds {}",
-                    lock.display()
-                ),
+                format!("another session daemon holds {}", lock.display()),
             )),
             IpcError::Unsupported => TransportError::Unsafe(runtime.to_path_buf()),
             IpcError::Untrusted(m) if m.contains("lock file") => TransportError::Unsafe(lock),
@@ -355,7 +352,7 @@ fn try_connect(path: &Path) -> Result<(UnixStream, Option<u32>), TransportError>
         IpcError::NoInstance => TransportError::NotRunning,
         IpcError::Unresponsive => TransportError::Io(io::Error::new(
             io::ErrorKind::TimedOut,
-            "the background session service does not accept connections",
+            "the session daemon does not accept connections",
         )),
         IpcError::Untrusted(m) => TransportError::Peer(m),
         IpcError::Unsupported => invalid(format!("unusable socket path {}", path.display())),
@@ -558,9 +555,9 @@ fn wait_for_daemon(
             let said = c.stderr.as_mut().and_then(last_said);
             return Err(TransportError::Io(io::Error::other(match said {
                 Some(line) => {
-                    format!("the background session service stopped while starting ({st}): {line}")
+                    format!("the session daemon stopped while starting ({st}): {line}")
                 }
-                None => format!("the background session service stopped while starting ({st})"),
+                None => format!("the session daemon stopped while starting ({st})"),
             })));
         }
         if Instant::now() >= deadline {
@@ -733,11 +730,11 @@ mod tests {
     fn the_last_line_a_stopped_service_said_is_carried_cleaned() {
         let name = crabitty_brand::SESSION_BINARY_NAME;
         let said = format!(
-            "{name}: config: something\n{name}: The background session service does not run plugins as root.\n\n"
+            "{name}: config: something\n{name}: The session daemon does not run plugins as root.\n\n"
         );
         assert_eq!(
             said_line(said.as_bytes()).as_deref(),
-            Some("The background session service does not run plugins as root.")
+            Some("The session daemon does not run plugins as root.")
         );
         assert_eq!(said_line(b"  \n\n"), None);
         assert_eq!(said_line(b""), None);

@@ -98,7 +98,7 @@ pub mod action {
 pub enum On {
     /// This window's own log (`here`).
     Here,
-    /// The background session service (`service`).
+    /// The session daemon (`service`).
     Service,
     /// A host by its alias.
     Host(String),
@@ -383,7 +383,7 @@ fn alias_of(log: &str) -> Option<&str> {
 pub(crate) fn log_badge(log: &str) -> String {
     match log {
         remote::LOCAL => "this computer".to_owned(),
-        remote::SERVICE => "session service".to_owned(),
+        remote::SERVICE => "session daemon".to_owned(),
         other => alias_of(other).unwrap_or(other).chars().take(16).collect(),
     }
 }

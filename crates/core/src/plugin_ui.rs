@@ -1027,8 +1027,8 @@ pub fn state_text(state: &PluginState) -> String {
 }
 
 /// What [`activity_text`] says of a plugin that runs only in the
-/// background session service and not in the window.
-pub const RUNS_IN_SERVICE: &str = "Runs in the background session service";
+/// session daemon and not in the window.
+pub const RUNS_IN_SERVICE: &str = "Runs in the session daemon";
 
 /// What a plugin is doing, in one line beside its switch on the plugins
 /// page (`summary` and `detail` of the same plugin). Plugin-supplied
@@ -1092,10 +1092,10 @@ fn trigger_text(when: &StartWhen) -> String {
 }
 
 /// A second, quiet line for a plugin that runs in the window and in the
-/// background session service.
+/// session daemon.
 pub fn background_line(detail: &PluginDetail) -> Option<String> {
     (detail.gui && detail.daemon)
-        .then(|| "Also runs in the background session service, for your sessions.".into())
+        .then(|| "Also runs in the session daemon, for your sessions.".into())
 }
 
 /// Where a plugin comes from, after its version on the plugins page

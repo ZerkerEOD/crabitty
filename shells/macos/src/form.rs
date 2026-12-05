@@ -895,7 +895,7 @@ fn part_line(c: &PluginCard, part: &crabitty_plugin_ui::page::PluginEntry) -> St
     if part.name != c.primary.name {
         format!("{}: {}", part.name, part.activity)
     } else if part.background_only && part.activity == crabitty_core::plugin_ui::RUNS_IN_SERVICE {
-        "A part of it runs in the background session service.".to_owned()
+        "A part of it runs in the session daemon.".to_owned()
     } else {
         part.activity.clone()
     }
@@ -948,7 +948,7 @@ fn card_nodes(c: &PluginCard, input: &PluginsInput<'_>) -> Node {
         out.push(label(p, Style::Error));
     }
     // Settings of every member; those of a member that runs only in the
-    // background session service under a caption.
+    // session daemon under a caption.
     let mut settings = Vec::new();
     let mut count = 0;
     for m in c.all() {
@@ -958,10 +958,7 @@ fn card_nodes(c: &PluginCard, input: &PluginsInput<'_>) -> Node {
         }
         count += rows.len();
         if m.background_only {
-            settings.push(label(
-                "These apply to the background session service.",
-                Style::Dim,
-            ));
+            settings.push(label("These apply to the session daemon.", Style::Dim));
         }
         for r in &rows {
             settings.extend(setting_nodes(r));

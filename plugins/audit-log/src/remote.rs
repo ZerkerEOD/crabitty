@@ -1,5 +1,5 @@
 //! Reading logs (plugins spec 29.5): this instance's own log through the
-//! reader thread, the background session service of this machine and
+//! reader thread, the session daemon of this machine and
 //! hosts by SSH alias through the `audit` channel ([`crate::proto`]), all
 //! behind one [`QueryApi`] for the history view.
 //!
@@ -53,16 +53,16 @@ pub const MAX_ALIAS: usize = 255;
 
 /// The source id of this instance's own log.
 pub const LOCAL: &str = "local";
-/// The source id of the background session service.
+/// The source id of the session daemon.
 pub const SERVICE: &str = "service";
 /// The note of a search whose cursor was forgotten.
 pub const NOTE_RESTARTED: &str = "This list was started again from the newest entries.";
-/// What the record list says when the background session service is older
+/// What the record list says when the session daemon is older
 /// than the window and cannot list its records.
-pub const SERVICE_TOO_OLD: &str = "The background session service is older than this window and cannot list its records. Its commands are in the History tab.";
+pub const SERVICE_TOO_OLD: &str = "The session daemon is older than this window and cannot list its records. Its commands are in the History tab.";
 /// What a host's log holds (the view says it where it lists a host).
 pub const HOST_NOTE: &str = concat!(
-    "This holds only what ran in sessions of the session service on that machine, ",
+    "This holds only what ran in sessions of the session daemon on that machine, ",
     "not what ran in its other terminals."
 );
 
@@ -82,7 +82,7 @@ pub enum SourceState {
     Connecting,
     /// Answering.
     Ready,
-    /// The background session service does not run: nothing to read,
+    /// The session daemon does not run: nothing to read,
     /// not an error.
     NotRunning,
     /// The host's audit key differs from the one pinned; reading goes on,
@@ -376,7 +376,7 @@ impl Cache {
 
 #[derive(Debug)]
 struct Remote {
-    /// `None`: the background session service.
+    /// `None`: the session daemon.
     alias: Option<String>,
     chan: Option<u64>,
     state: SourceState,
@@ -406,7 +406,7 @@ impl Remote {
     fn label(&self) -> String {
         match &self.alias {
             Some(a) => query::clean(a, MAX_ALIAS),
-            None => "the background session service".to_owned(),
+            None => "the session daemon".to_owned(),
         }
     }
 }
@@ -417,7 +417,7 @@ pub fn failure_state(alias: Option<&str>, detail: &str) -> SourceState {
     let product = crabitty_brand::PRODUCT_NAME;
     let d = query::clean(detail, 256);
     let host = alias.map_or_else(
-        || "the background session service".to_owned(),
+        || "the session daemon".to_owned(),
         |a| query::clean(a, MAX_ALIAS),
     );
     if alias.is_none() && d.contains("is not running") {
@@ -426,7 +426,7 @@ pub fn failure_state(alias: Option<&str>, detail: &str) -> SourceState {
     let s = if d.contains("no such plugin") {
         match alias {
             Some(_) => format!("The audit log on {host} is switched off."),
-            None => "The audit log of the background session service is switched off.".to_owned(),
+            None => "The audit log of the session daemon is switched off.".to_owned(),
         }
     } else if d.contains("serves no such channel")
         || d.contains("is too old for this")
@@ -434,11 +434,10 @@ pub fn failure_state(alias: Option<&str>, detail: &str) -> SourceState {
     {
         match alias {
             Some(_) => format!("{product} on {host} is too old to share its audit log; update it."),
-            None => "The background session service is too old to share its audit log; restart it."
-                .to_owned(),
+            None => "The session daemon is too old to share its audit log; restart it.".to_owned(),
         }
-    } else if alias.is_some() && d.contains("session service.") && d.contains(" has no ") {
-        format!("{host} has no {product} session service, so it keeps no audit log.")
+    } else if alias.is_some() && d.contains("session daemon.") && d.contains(" has no ") {
+        format!("{host} has no {product} session daemon, so it keeps no audit log.")
     } else if d.starts_with("Only an administrator connection")
         || d.starts_with("Only a connection")
     {
@@ -1062,7 +1061,7 @@ impl QueryApi {
         match self.remotes.get(source).and_then(|r| r.alias.as_ref()) {
             Some(a) => format!("{}'s", query::clean(a, MAX_ALIAS)),
             None if source == LOCAL => "this computer's".to_owned(),
-            None => "the session service's".to_owned(),
+            None => "the session daemon's".to_owned(),
         }
     }
 
@@ -1356,7 +1355,7 @@ impl QueryApi {
 
 fn failed(d: Done) -> String {
     match d {
-        Done::Failed(s) if s.is_empty() => "The background session service is not running.".into(),
+        Done::Failed(s) if s.is_empty() => "The session daemon is not running.".into(),
         Done::Failed(s) => s,
         _ => "The answer did not fit the question.".into(),
     }

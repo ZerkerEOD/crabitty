@@ -103,24 +103,23 @@ impl std::fmt::Display for DialError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Transport(e) => e.fmt(f),
-            Self::Refused { message, .. } => write!(
-                f,
-                "the background session service on this computer refused: {message}"
-            ),
+            Self::Refused { message, .. } => {
+                write!(f, "the session daemon on this computer refused: {message}")
+            }
             Self::Unsupported(x) => {
                 write!(
                     f,
-                    "the background session service on this computer cannot dial: {}",
+                    "the session daemon on this computer cannot dial: {}",
                     x.not_granted()
                 )
             }
             Self::Daemon { code, message } => write!(f, "dial failed ({code:?}): {message}"),
             Self::Protocol(e) => write!(f, "dial failed: {e}"),
-            Self::KeyMismatch => f.write_str(
-                "the background session service on this computer reached a host with another key",
-            ),
+            Self::KeyMismatch => {
+                f.write_str("the session daemon on this computer reached a host with another key")
+            }
             Self::Timeout => {
-                f.write_str("the background session service on this computer did not dial in time")
+                f.write_str("the session daemon on this computer did not dial in time")
             }
         }
     }
@@ -340,7 +339,7 @@ pub(crate) fn preamble<S: Read + Write + ?Sized>(
                     std::io::Error::new(
                         std::io::ErrorKind::ConnectionAborted,
                         format!(
-                            "the background session service on this computer closed the connection ({})",
+                            "the session daemon on this computer closed the connection ({})",
                             crate::bye_words(reason)
                         ),
                     ),

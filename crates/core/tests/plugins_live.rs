@@ -544,7 +544,7 @@ fn details_carry_parts_hosts_and_permissions() {
     );
     assert_eq!(
         background_line(part).as_deref(),
-        Some("Also runs in the background session service, for your sessions.")
+        Some("Also runs in the session daemon, for your sessions.")
     );
     let captions: Vec<String> = part
         .permissions
@@ -585,7 +585,7 @@ fn a_plugin_that_cannot_run_here_still_publishes_its_settings() {
     let c = h.window.plugin_contributions();
     assert_eq!(
         crabitty_core::plugin_ui::activity_text(&c.plugins[0], &c.details[0]),
-        "Runs in the background session service"
+        "Runs in the session daemon"
     );
     let pages = c.settings.clone();
     assert_eq!(pages.len(), 1);

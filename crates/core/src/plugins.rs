@@ -594,7 +594,7 @@ pub enum CaptureEvent {
     },
 }
 
-/// How a window reaches the background session service that runs a pane
+/// How a window reaches the session daemon that runs a pane
 /// (`sessions3.service-link`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ServiceLink {
@@ -628,7 +628,7 @@ pub struct ServicePane {
 pub enum PanePlace {
     /// In this process: a pane of an ordinary window.
     Here,
-    /// In a session of a background session service.
+    /// In a session of a session daemon.
     Session(ServicePane),
     /// A session pane whose ids in the service are not known (yet): the
     /// window's link has not said, or cannot.
@@ -1091,7 +1091,7 @@ pub struct PluginDetail {
     pub part_of: Option<String>,
     /// Its manifest lets it run in the window's plugin host.
     pub gui: bool,
-    /// Its manifest lets it run in the background session service.
+    /// Its manifest lets it run in the session daemon.
     pub daemon: bool,
     /// What starts it besides start-up, without duplicates, in manifest
     /// order.

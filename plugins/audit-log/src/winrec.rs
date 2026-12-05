@@ -1,5 +1,5 @@
 //! "Record This Pane" for a pane of a window that is a session of the
-//! background session service (PROTOCOL.md section 6): the pane's output is
+//! session daemon (PROTOCOL.md section 6): the pane's output is
 //! the service's, so the service's instance of this plugin records it with
 //! its own recorder, into its own log and recordings folder, and the
 //! window's instance asks it to over the `record` channel.
@@ -68,12 +68,12 @@ pub const READ_ONLY: &str =
 /// Refusal: the session mirrors tmux.
 pub const TMUX: &str = "This pane mirrors a tmux session. Its output cannot be recorded here.";
 /// Refusal: the window does not know the service's ids of the pane yet.
-pub const NOT_KNOWN: &str = "The background session service has not said which of its panes this is yet. Try again in a moment.";
+pub const NOT_KNOWN: &str =
+    "The session daemon has not said which of its panes this is yet. Try again in a moment.";
 /// Refusal: too many questions are open.
 pub const BUSY: &str = "Too many recordings are being switched at once. Try again in a moment.";
 /// Refusal: the service could not be asked.
-pub const NOT_ASKED: &str =
-    "The background session service could not be asked to record this pane.";
+pub const NOT_ASKED: &str = "The session daemon could not be asked to record this pane.";
 /// Refusal (service): the connection may not switch recording.
 pub const NOT_ALLOWED: &str = "Only a window of this account on this computer that may change the session can switch recording on or off.";
 /// Refusal (service): the pane is not in the session named.
@@ -82,7 +82,7 @@ pub const NO_PANE: &str = "This pane is no longer in the session.";
 pub const MALFORMED: &str = "The request could not be read.";
 /// Refusal (service): the audit log is not running there.
 pub const NOT_LOGGING: &str =
-    "The audit log of the background session service is not running, so it cannot record.";
+    "The audit log of the session daemon is not running, so it cannot record.";
 
 /// One message of the `record` channel.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -279,7 +279,7 @@ fn close<H: Host + ?Sized>(host: &mut H, chan: u64) {
 pub enum Where {
     /// A pane of this process.
     Here,
-    /// A pane of a session of a background session service.
+    /// A pane of a session of a session daemon.
     Session(ServicePane),
     /// The host does not know the service's ids of the pane yet.
     NotKnown,

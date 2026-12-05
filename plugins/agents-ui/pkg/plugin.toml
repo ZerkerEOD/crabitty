@@ -7,7 +7,7 @@ kind = "component"
 # The GUI side of io.zerkersec.agents (remote-sessions spec 17.1): it talks
 # to the daemon plugin over the `agents` channel of each attached session.
 hosts = ["gui"]
-description = "Agent sessions (Claude Code, Codex) in your background session services: what they do, their transcripts, and their permission requests answered from here."
+description = "Agent sessions (Claude Code, Codex) in your session daemons: what they do, their transcripts, and their permission requests answered from here."
 publisher = "Crabitty"
 license = "Apache-2.0"
 priority = "idle"

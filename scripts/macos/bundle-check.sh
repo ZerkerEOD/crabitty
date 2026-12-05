@@ -2,7 +2,7 @@
 # Opens a built bundle once, as a person's first start would, with private
 # folders (HOME and every XDG folder in a new temporary folder), and checks
 # with the bundle's own command line that the window is a session of the
-# background session service the window started itself from the bundle:
+# session daemon the window started itself from the bundle:
 # `scripts/macos/bundle-check.sh [--plugins] <path/to/Name.app> [pictures-folder]`.
 # Runs on a Mac only. With a pictures folder it saves a picture of the screen
 # there once the window is a session.
@@ -21,7 +21,7 @@
 # service plugins) are what it sees. On a failure it prints the newest
 # crash reports of the bundle's programs.
 #
-# The background session service it started, and the plugin program it
+# The session daemon it started, and the plugin program it
 # saw, are stopped at the end.
 # Written for the bash 3.2 macOS ships.
 set -euo pipefail
@@ -156,7 +156,7 @@ if [ "$found" != yes ]; then
     echo "bundle-check: FAILED: no session with a pane process appeared"
     status=1
 else
-    echo "bundle-check: the bundled window started the service and is a session of it"
+    echo "bundle-check: the bundled window started the daemon and is a session of it"
 fi
 if [ "$want_plugins" = yes ]; then
     if [ "$component" = yes ]; then

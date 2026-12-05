@@ -819,7 +819,7 @@ fn list_sessions(app: &mut App) {
             listed(
                 app,
                 token,
-                Err("the background session service did not answer".to_owned()),
+                Err("the session daemon did not answer".to_owned()),
             );
         },
     );

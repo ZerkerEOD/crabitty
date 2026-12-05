@@ -29,7 +29,7 @@ impl Connection {
         if !probe.feature_negotiated(self.server.features) {
             crate::secrets::wipe(&mut probe);
             return Err(ClientError::Unsupported(
-                "the background session service does not offer this",
+                "the session daemon does not offer this",
             ));
         }
         if let Err(e) = crabitty_session_proto::check_message(&probe, self.wire.decoder.limits()) {

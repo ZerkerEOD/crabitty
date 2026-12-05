@@ -246,7 +246,7 @@ fn action(ui: &mut Ui, id: &str) -> Result<(), String> {
                 _ => return Err(format!("unknown action {a}")),
             };
             let (chan, session, cwd) =
-                target(ui).ok_or("This window is not attached to a background session service.")?;
+                target(ui).ok_or("This window is not attached to a session daemon.")?;
             match kind {
                 0 => {
                     let cwd = cwd.ok_or("The focused pane does not report its folder.")?;

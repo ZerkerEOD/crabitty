@@ -781,7 +781,7 @@ impl PluginCtx {
             None => Err(Error::Gone),
             Some(PanePlace::Here) => Ok(sessions3::Place::Here),
             Some(PanePlace::Unknown) => Err(Error::Unsupported(
-                "the background session service's ids of this pane are not known yet".into(),
+                "the session daemon's ids of this pane are not known yet".into(),
             )),
             Some(PanePlace::Session(s)) => Ok(sessions3::Place::Session(sessions3::ServicePane {
                 session: s.session,

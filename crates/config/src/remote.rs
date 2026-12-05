@@ -96,7 +96,7 @@ pub struct Sessiond {
     /// Fitting the largest screen shows smaller screens only part of it.
     /// Applies to new sessions.
     pub size_policy: SizePolicy,
-    /// Stop the background session service when it has had no sessions and
+    /// Stop the session daemon when it has had no sessions and
     /// no connections for this long, such as "60s", up to "24h". "0s" keeps
     /// it running.
     pub exit_when_idle: Duration,
@@ -115,7 +115,7 @@ pub struct Sessiond {
     /// 0 to 365.
     #[schemars(range(min = 0, max = 365))]
     pub dormant_days: u32,
-    /// Open new windows as sessions of the background session service, so
+    /// Open new windows as sessions of the session daemon, so
     /// that their programs keep running after the window closes and you can
     /// attach to them again. Off: new windows are ordinary windows, and a
     /// profile can still turn this on for its own windows.

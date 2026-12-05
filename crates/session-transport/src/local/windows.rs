@@ -78,11 +78,11 @@ pub(crate) fn map(e: IpcError) -> TransportError {
         IpcError::NoInstance => TransportError::NotRunning,
         IpcError::InstanceRunning => TransportError::Io(io::Error::new(
             io::ErrorKind::AddrInUse,
-            "another background session service holds the pipe",
+            "another session daemon holds the pipe",
         )),
         IpcError::Unresponsive => TransportError::Io(io::Error::new(
             io::ErrorKind::TimedOut,
-            "the background session service does not accept connections",
+            "the session daemon does not accept connections",
         )),
         IpcError::Untrusted(m) => TransportError::Peer(m),
         IpcError::Io(e) => TransportError::Io(e),
@@ -332,7 +332,7 @@ fn autostart(path: &Path, session_binary: &Path) -> Result<ipc::PipeConn, Transp
                 return Ok(c);
             }
             return Err(TransportError::Io(io::Error::other(format!(
-                "the background session service stopped while starting ({st})"
+                "the session daemon stopped while starting ({st})"
             ))));
         }
         if Instant::now() >= deadline {

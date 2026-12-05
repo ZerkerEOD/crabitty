@@ -17,8 +17,8 @@
 #                     N.entitlements from there when that file exists, and
 #                     with no entitlements otherwise.
 #
-# No entitlement files are shipped: the window app and the background
-# session service load precompiled plugin code under the hardened runtime
+# No entitlement files are shipped: the window app and the session
+# daemon load precompiled plugin code under the hardened runtime
 # without any (shown on GitHub's macOS 15 runner with an ad hoc signature).
 # A file that would allow a debugger to attach (get-task-allow) is refused:
 # notarisation rejects it.

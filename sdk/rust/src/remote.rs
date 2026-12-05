@@ -209,8 +209,8 @@ pub mod sessions {
 
     /// API 1.4 (WIT interface `sessions3`): where a pane runs. `Here` for a
     /// pane of an ordinary window; for a pane of a session window, the ids
-    /// of the session and the pane in the background session service that
-    /// runs it, and how the window reaches that service. In the service's
+    /// of the session and the pane in the session daemon that
+    /// runs it, and how the window reaches that daemon. In the daemon's
     /// own host, every pane with its own ids. Capability: `terminal.info`.
     pub fn place(pane: PaneId) -> Result<Place> {
         r(crate::generated::crabitty::plugin::sessions3::pane_place(

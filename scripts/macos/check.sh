@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # `just check-macos`: clippy with -D warnings, tests included, for
-# aarch64-apple-darwin of the background session service and the command line:
+# aarch64-apple-darwin of the session daemon and the command line:
 # the `crabitty-session` and `crabitty` executables, the plugin tool (the
 # service and the command line run its `secret` helper, which serves the
 # Keychain on macOS, though neither depends on it as a crate), the window

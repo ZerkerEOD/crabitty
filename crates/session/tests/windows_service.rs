@@ -1,4 +1,4 @@
-//! Windows: the background session service and the commands of a program
+//! Windows: the session daemon and the commands of a program
 //! that drives sessions, run for real against a private service (the
 //! session executable cargo built, a pipe of the test's own, private
 //! folders for the profile and the application data).
@@ -75,7 +75,7 @@ impl Root {
         for sub in ["profile", "appdata", "local", "tmp", "work", r"work\sub"] {
             std::fs::create_dir_all(dir.join(sub)).expect("a private folder");
         }
-        // The settings: the background session service's own, nothing of
+        // The settings: the session daemon's own, nothing of
         // the person's.
         let cfg = dir.join("appdata").join(crabitty_brand::DIR_NAME);
         std::fs::create_dir_all(&cfg).expect("the settings folder");

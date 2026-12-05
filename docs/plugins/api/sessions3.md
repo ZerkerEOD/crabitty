@@ -5,11 +5,11 @@
 WIT interface `crabitty:plugin/sessions3@1.0.0-draft.1`.
 
 API 1.4: where a pane really runs. A window can show a session of a
-background session service: its panes then run in that service, and
-the service knows them by its own ids, not by the window's. This tells
-a plugin those ids and how the window reaches the service, so that a
+session daemon: its panes then run in that daemon, and
+the daemon knows them by its own ids, not by the window's. This tells
+a plugin those ids and how the window reaches the daemon, so that a
 plugin's instance in the window can name the pane to the plugin's own
-instance in the service. It tells ids only: nothing a pane shows or
+instance in the daemon. It tells ids only: nothing a pane shows or
 runs.
 
 | SDK | Where |
@@ -73,7 +73,7 @@ record service-pane {
 variant place {
     /// In this process: a pane of an ordinary window.
     here,
-    /// In a session of a background session service. In the service's
+    /// In a session of a session daemon. In the daemon's
     /// own plugin host every pane is one, with the ids the plugin
     /// already uses and the link `this-service`.
     session(service-pane),

@@ -1,5 +1,5 @@
-//! A window that is a session reads its panes' folders from the background
-//! session service, for its record: one `TreeRequest2` on the attached
+//! A window that is a session reads its panes' folders from the session
+//! daemon, for its record: one `TreeRequest2` on the attached
 //! connection when the record is written, at most one in the record's
 //! debounce, only its own session's folders kept, and nothing asked of a
 //! service without the request, over SSH, or for another account's

@@ -560,7 +560,7 @@ fn activity_text_says_what_the_plugin_is_doing() {
             PluginState::Unavailable("runs only in session daemons".into()),
             &daemon_only
         ),
-        "Runs in the background session service"
+        "Runs in the session daemon"
     );
     // Switched off wins over where it runs.
     assert_eq!(say(PluginState::Disabled, &daemon_only), "Off");
@@ -638,7 +638,7 @@ fn activity_text_says_what_the_plugin_is_doing() {
     both.daemon = true;
     assert_eq!(
         background_line(&both).as_deref(),
-        Some("Also runs in the background session service, for your sessions.")
+        Some("Also runs in the session daemon, for your sessions.")
     );
 }
 

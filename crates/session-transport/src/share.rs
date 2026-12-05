@@ -711,7 +711,7 @@ mod unix {
             Err(Errno::AGAIN | Errno::INPROGRESS) => {
                 return Err(TransportError::Io(io::Error::new(
                     io::ErrorKind::TimedOut,
-                    "the background session service does not accept connections",
+                    "the session daemon does not accept connections",
                 )));
             }
             Err(e) => return Err(TransportError::Io(e.into())),

@@ -238,10 +238,7 @@ fn begin(apply: &ApplyLayout, answer: Answer) {
         });
     });
     after(SESSIONS_WAIT, move || {
-        listed(
-            token,
-            Err("the background session service did not answer".to_owned()),
-        );
+        listed(token, Err("the session daemon did not answer".to_owned()));
     });
 }
 

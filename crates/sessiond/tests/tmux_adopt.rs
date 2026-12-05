@@ -237,7 +237,7 @@ fn a_root_service_refuses_to_adopt_or_enrol_and_says_why() {
     });
     admin.expect(
         "the tmux refusal",
-        refused("The background session service does not adopt tmux sessions as root."),
+        refused("The session daemon does not adopt tmux sessions as root."),
     );
     assert!(conn.with(|t| t.received.is_empty()), "tmux was started");
     admin.send(ControlMsg::RelayEnroll {
@@ -246,7 +246,7 @@ fn a_root_service_refuses_to_adopt_or_enrol_and_says_why() {
     });
     admin.expect(
         "the relay refusal",
-        refused("The background session service does not report to a relay as root."),
+        refused("The session daemon does not report to a relay as root."),
     );
     // The relay status changes nothing and is still answered (or said to
     // be missing when the test daemon runs no relay agent).
@@ -259,7 +259,7 @@ fn a_root_service_refuses_to_adopt_or_enrol_and_says_why() {
                     code: ErrorCode::Unsupported,
                     message,
                     ..
-                } if message != "The background session service does not report to a relay as root."
+                } if message != "The session daemon does not report to a relay as root."
             )
     });
 }

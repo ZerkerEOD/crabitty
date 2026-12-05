@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "features --json, version 1",
-  "description": "What this command line can do, answered without connecting to anything. A name is listed only when its command works with the background session service of the same build. Fields are only added within version 1; consumers ignore fields they do not know.",
+  "description": "What this command line can do, answered without connecting to anything. A name is listed only when its command works with the session daemon of the same build. Fields are only added within version 1; consumers ignore fields they do not know.",
   "type": "object",
   "required": ["v", "version", "build", "features"],
   "properties": {

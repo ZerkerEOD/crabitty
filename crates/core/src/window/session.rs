@@ -612,7 +612,7 @@ impl TerminalWindow {
     }
 
     /// Whether this window shows a session of this machine's own
-    /// background session service, of this account: not over SSH or a
+    /// session daemon, of this account: not over SSH or a
     /// pairing, not an adopted tmux session, not another account's
     /// session. `false` for an ordinary window.
     pub fn session_of_this_machine(&self) -> bool {

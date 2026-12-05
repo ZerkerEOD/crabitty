@@ -9,7 +9,7 @@
     "untrusted": { "type": "array", "items": { "type": "string" }, "description": "With --panes, when service.automation is true: the paths of text a program in a pane chose (sessions[].positions[].cwd, .program, .title and .tab_name)." },
     "service": {
       "type": "object",
-      "description": "With --panes only: what the running background session service can do.",
+      "description": "With --panes only: what the running session daemon can do.",
       "required": ["automation"],
       "properties": {
         "automation": { "type": "boolean", "description": "It has the commands of programs that drive sessions. When true, every position has the keys from pid to focused; when false (an older service), positions have tab, tab_id, pane and id only." }
@@ -52,7 +52,7 @@
                 "pane": { "type": "integer", "minimum": 1 },
                 "id": { "type": "integer", "minimum": 0 },
                 "pid": { "type": ["integer", "null"], "minimum": 0, "description": "The process id of the pane's program; null when unknown, and for another account's sessions." },
-                "cwd": { "type": ["string", "null"], "description": "The pane's folder as the background session service knows it; null when unknown, and for another account's sessions. Untrusted." },
+                "cwd": { "type": ["string", "null"], "description": "The pane's folder as the session daemon knows it; null when unknown, and for another account's sessions. Untrusted." },
                 "program": { "type": ["string", "null"], "description": "The name of the program in the foreground of the pane now (the pane's own program when nothing else runs, or when it ended); null when the system does not tell it. Untrusted." },
                 "title": { "type": "string", "description": "The title the pane's program set. Untrusted." },
                 "tab_name": { "type": ["string", "null"], "description": "The tab's own name (new-tab --title, or a rename in an attached client); null when the tab has none. Untrusted: a read-write client from another account may rename a tab, and an adopted tmux session's window names come from tmux." },
@@ -87,7 +87,7 @@
     },
     "users": {
       "type": "array",
-      "description": "With --users only (run as root): every account of this machine whose background session service was found, in uid order after root's own. sessions and windows are then empty.",
+      "description": "With --users only (run as root): every account of this machine whose session daemon was found, in uid order after root's own. sessions and windows are then empty.",
       "items": {
         "type": "object",
         "required": ["user", "uid", "state", "sessions"],
