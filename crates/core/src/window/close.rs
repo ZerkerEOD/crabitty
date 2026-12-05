@@ -146,7 +146,7 @@ enum Step {
 #[derive(Debug)]
 enum Asked {
     /// The window's question, as it was last shown.
-    Window(ClosePrompt),
+    Window(Box<ClosePrompt>),
     /// A tab's or a pane's question.
     Part(CloseTarget),
     /// The confirmation of Close all.
@@ -254,6 +254,8 @@ pub struct CloseState {
 }
 
 /// What an application that quits asks, once for all its windows.
+// Made once per quit and handed to a shell: its size does not matter.
+#[allow(clippy::large_enum_variant)]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum QuitPlan {
     /// Nothing: every window gets
@@ -864,7 +866,9 @@ impl TerminalWindow {
         let id = self.next_prompt();
         if host.ask_close(id, &prompt) {
             self.closes.insert(id, Pending::CloseWindow);
-            self.closing.asked.insert(id, Asked::Window(prompt));
+            self.closing
+                .asked
+                .insert(id, Asked::Window(Box::new(prompt)));
             return false;
         }
         self.closing.others = None;
