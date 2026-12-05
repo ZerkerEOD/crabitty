@@ -12,7 +12,9 @@
 //! program is named by its start time in the frame), a `Commit` frame
 //! exactly one (the endpoint's start lock), every other frame none (a
 //! `PaneHosted` frame carries a claim on the pane's host instead);
-//! anything else refuses the frame. New kinds are appended at the end of
+//! anything else refuses the frame. On Windows nothing travels beside a
+//! frame (the channel is a named pipe; `Commit` carries nothing there) and
+//! panes move as `PaneHosted`. New kinds are appended at the end of
 //! [`Msg`], so the earlier kinds keep their numbers. Every buffer holding a frame is
 //! wiped when dropped ([`Frame`]); [`PaneMsg`] wipes the pane's pending
 //! input and job token on drop (spec 4.4: secrets in the hand-over are
@@ -35,6 +37,23 @@ use std::io;
 use std::io::{Read, Write};
 #[cfg(unix)]
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
+
+/// A descriptor sent beside a frame (Unix).
+#[cfg(unix)]
+pub type SendFd<'a> = BorrowedFd<'a>;
+/// A descriptor received beside a frame (Unix).
+#[cfg(unix)]
+pub type RecvFd = OwnedFd;
+/// Nothing travels beside a frame on Windows: no value of this type exists.
+#[cfg(windows)]
+#[derive(Debug)]
+pub enum NoFd {}
+/// What is sent beside a frame: nothing on Windows.
+#[cfg(windows)]
+pub type SendFd<'a> = &'a NoFd;
+/// What is received beside a frame: nothing on Windows.
+#[cfg(windows)]
+pub type RecvFd = NoFd;
 
 use crabitty_crypto::zeroize::{Zeroize, Zeroizing};
 pub use crabitty_pty::hostwire::HostClaim;
@@ -197,7 +216,8 @@ impl Msg {
         match self {
             Self::Pane(p) if p.live => 2,
             Self::PaneAt(p, _) if p.live => 1,
-            Self::Commit => 1,
+            // The start lock (Unix; Windows has none to pass).
+            Self::Commit => usize::from(cfg!(unix)),
             _ => 0,
         }
     }
@@ -384,6 +404,13 @@ impl Channel {
         &self.sock
     }
 
+    /// Another handle on the same channel.
+    pub fn try_clone(&self) -> io::Result<Self> {
+        Ok(Self {
+            sock: self.sock.try_clone()?,
+        })
+    }
+
     /// Bounds every later receive (`None`: wait for ever).
     pub fn set_deadline(&self, d: Option<std::time::Duration>) -> io::Result<()> {
         self.sock.set_read_timeout(d)?;
@@ -486,6 +513,113 @@ impl AsFd for Channel {
     }
 }
 
+/// One end of the hand-over channel on Windows: a connection on the
+/// upgrade pipe (`crabitty_session_transport::windows_handoff`), whose
+/// both ends checked the other's account and integrity level. Clones share
+/// the connection.
+#[cfg(windows)]
+#[derive(Clone, Debug)]
+pub struct Channel {
+    pipe: std::sync::Arc<crabitty_session_transport::windows_handoff::Handoff>,
+}
+
+#[cfg(windows)]
+impl Channel {
+    /// Over a connection on a hand-over pipe.
+    #[must_use]
+    pub fn new(pipe: crabitty_session_transport::windows_handoff::Handoff) -> Self {
+        Self {
+            pipe: std::sync::Arc::new(pipe),
+        }
+    }
+
+    /// The other end's process id, as the pipe reports it.
+    #[must_use]
+    pub fn peer_pid(&self) -> Option<u32> {
+        self.pipe.peer_pid()
+    }
+
+    /// Bounds every later read and write (`None`: wait for ever).
+    pub fn set_deadline(&self, d: Option<std::time::Duration>) -> io::Result<()> {
+        self.pipe.set_deadline(d);
+        Ok(())
+    }
+
+    /// Another handle on the same channel.
+    pub fn try_clone(&self) -> io::Result<Self> {
+        Ok(self.clone())
+    }
+
+    /// Ends the connection from any thread.
+    #[must_use]
+    pub fn shutdown_handle(&self) -> crabitty_session_transport::windows_handoff::HandoffShutdown {
+        self.pipe.shutdown_handle()
+    }
+
+    /// Sends `m` (which must carry nothing beside it on Windows).
+    pub fn send(&self, m: &Msg, fds: &[SendFd<'_>]) -> Result<(), WireError> {
+        if fds.len() != m.fds() {
+            return Err(WireError::Invalid("descriptor count"));
+        }
+        self.send_frame(&encode(m)?, fds)
+    }
+
+    /// Sends one encoded frame (length and body).
+    pub(crate) fn send_frame(&self, f: &Frame, fds: &[SendFd<'_>]) -> Result<(), WireError> {
+        if !fds.is_empty() {
+            return Err(WireError::Invalid("descriptor count"));
+        }
+        self.pipe.write_all(f)?;
+        Ok(())
+    }
+
+    /// Receives one message.
+    pub fn recv(&self) -> Result<(Msg, Vec<RecvFd>), WireError> {
+        let (body, fds) = self.recv_frame(MAX_FRAME, None)?;
+        let m = decode(&body, fds.len())?;
+        Ok((m, fds))
+    }
+
+    /// Receives one frame body of at most `max` bytes; with `until`, the
+    /// whole frame must be in by then.
+    pub(crate) fn recv_frame(
+        &self,
+        max: usize,
+        until: Option<std::time::Instant>,
+    ) -> Result<(Frame, Vec<RecvFd>), WireError> {
+        let mut len = [0u8; 4];
+        let mut at = 0;
+        while at < len.len() {
+            at += self.read_some(&mut len[at..], until)?;
+        }
+        let n = u32::from_le_bytes(len) as usize;
+        if n == 0 || n > max {
+            return Err(WireError::Invalid("frame size"));
+        }
+        let mut body: Frame = Zeroizing::new(Vec::new());
+        // Grow as bytes arrive, as on Unix.
+        let mut chunk = Zeroizing::new(vec![0u8; n.min(256 << 10)]);
+        while body.len() < n {
+            let want = (n - body.len()).min(chunk.len());
+            let got = self.read_some(&mut chunk[..want], until)?;
+            body.extend_from_slice(&chunk[..got]);
+        }
+        Ok((body, Vec::new()))
+    }
+
+    fn read_some(
+        &self,
+        buf: &mut [u8],
+        until: Option<std::time::Instant>,
+    ) -> Result<usize, WireError> {
+        let got = self.pipe.read_some(buf, until)?;
+        if got == 0 {
+            return Err(WireError::Io(io::ErrorKind::UnexpectedEof.into()));
+        }
+        Ok(got)
+    }
+}
+
 /// Fuzz body of `handover` (spec 23.4): the frame decoder on arbitrary
 /// bytes, with every descriptor count it may see.
 pub fn fuzz(data: &[u8]) {
@@ -495,7 +629,7 @@ pub fn fuzz(data: &[u8]) {
     let _ = decode(body, usize::from(fds % 4));
 }
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -552,7 +686,9 @@ mod tests {
 
     /// The committed fuzz seeds (`fuzz/seeds/handover`: the descriptor
     /// count, then a frame body; made from [`every_kind`]) are one valid
-    /// frame of every kind.
+    /// frame of every kind. Unix: the seed of `Commit` carries the start
+    /// lock, which Windows does not pass.
+    #[cfg(unix)]
     #[test]
     fn the_fuzz_seeds_are_valid_frames_of_every_kind() {
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("fuzz/seeds/handover");
@@ -562,7 +698,8 @@ mod tests {
             let m = decode(&seed[1..], usize::from(seed[0] % 4)).unwrap();
             kinds.insert(format!("{:?}", std::mem::discriminant(&m)));
         }
-        assert_eq!(kinds.len(), 9, "every kind");
+        // Every kind, the two appended pane kinds included (`10`, `11`).
+        assert_eq!(kinds.len(), 11, "every kind");
     }
 
     #[test]
@@ -624,8 +761,8 @@ mod tests {
         assert!(decode(body(&f), 0).is_err());
     }
 
-    // Descriptors travel with frames only on Linux: live upgrade is Linux's alone.
-    #[cfg(target_os = "linux")]
+    // Descriptors travel with frames on Linux and macOS.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[test]
     fn frames_travel_with_their_descriptors() {
         let (a, b) = std::os::unix::net::UnixStream::pair().unwrap();
@@ -646,8 +783,7 @@ mod tests {
         assert!(b.recv().is_err());
     }
 
-    // Descriptors travel with frames only on Linux: live upgrade is Linux's alone.
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[test]
     fn a_forged_length_allocates_nothing_it_was_not_sent() {
         let (a, b) = std::os::unix::net::UnixStream::pair().unwrap();

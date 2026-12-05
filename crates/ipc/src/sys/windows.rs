@@ -483,6 +483,24 @@ impl SysListener {
         })
     }
 
+    /// [`SysListener::bind`] without `FILE_FLAG_FIRST_PIPE_INSTANCE`: a
+    /// further instance of a pipe of this name, which may exist already.
+    pub(crate) fn bind_next(path: &Path) -> Result<Self, IpcError> {
+        let me = our_identity()?;
+        let sd = Descriptor::new(&pipe_sddl(&me.sid))?;
+        let name = wide(path.as_os_str());
+        let next = create_instance(&name, &sd, false)?;
+        Ok(Self {
+            listening: Some(next),
+            name,
+            sd,
+            me,
+            connect_event: event()?,
+            stop_event: Arc::new(event()?),
+            stop: Arc::new(AtomicBool::new(false)),
+        })
+    }
+
     pub(crate) fn stopper(&self) -> SysStopper {
         SysStopper {
             stop_event: Arc::clone(&self.stop_event),

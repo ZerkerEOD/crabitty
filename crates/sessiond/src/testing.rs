@@ -175,10 +175,11 @@ pub struct TestOptions {
     /// (Unix ms) instead of the system's, so a test can let the daemon key
     /// rotation window (7.7, 30 days) run out.
     pub device_clock: Option<crate::devices::WallClock>,
-    /// Linux, with real panes (not [`scripted`](Self::scripted)): serve
-    /// the window hand-over endpoint beside the private socket
-    /// (`upgrade::adopt_path`) and start panes that can take over a
-    /// window's programs, as `run_daemon` does. Ignored elsewhere.
+    /// Linux, macOS and Windows, with real panes (not
+    /// [`scripted`](Self::scripted)): serve the window hand-over endpoint
+    /// beside the private socket (`upgrade::adopt_path`; a pipe on
+    /// Windows) and start panes that can take over a window's programs, as
+    /// `run_daemon` does. Ignored elsewhere.
     pub handover: bool,
     /// A shorter wait of the control calls for the access log. Only the
     /// tests of this crate have it.
@@ -301,7 +302,7 @@ pub struct TestDaemon {
     /// [`TestOptions::tls_listen`]).
     tls: Option<TlsEndpoint>,
     /// The window hand-over endpoint (with [`TestOptions::handover`]).
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
     adopt: Option<crate::upgrade::adopt::Server>,
     /// The shared socket's service (with [`TestOptions::share_base`]).
     #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -524,9 +525,9 @@ impl TestDaemon {
             (o.ports, None)
         };
         let kept = ports.clone();
-        // The window hand-over endpoint (Linux, real panes): the factory
+        // The window hand-over endpoint (real panes): the factory
         // `run_daemon` uses, whose table the endpoint fills.
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "macos", windows))]
         let handover = (o.handover && !o.scripted)
             .then(|| (startup.clone(), crate::upgrade::pane::Adoptions::default()));
         let factory: Box<dyn PaneFactory> = if o.scripted {
@@ -540,7 +541,7 @@ impl TestDaemon {
                     .collect(),
             })
         } else {
-            #[cfg(target_os = "linux")]
+            #[cfg(any(target_os = "linux", target_os = "macos", windows))]
             let real: Box<dyn PaneFactory> = match &handover {
                 Some((startup, adopted)) => Box::new(crate::upgrade::pane::UpgradeFactory::new(
                     startup.clone(),
@@ -549,7 +550,7 @@ impl TestDaemon {
                 )),
                 None => Box::new(crate::panes::ConfigFactory::new(startup)),
             };
-            #[cfg(not(target_os = "linux"))]
+            #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
             let real: Box<dyn PaneFactory> = Box::new(crate::panes::ConfigFactory::new(startup));
             real
         };
@@ -604,7 +605,7 @@ impl TestDaemon {
         let handle = running.handle.clone();
         let _ = late.set(handle.clone());
         control_watch.started(&handle);
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "macos", windows))]
         let adopt = match handover {
             Some((startup, adopted)) => Some(
                 crate::upgrade::adopt::Server::start(
@@ -663,7 +664,7 @@ impl TestDaemon {
             keep_root,
             watcher,
             tls,
-            #[cfg(target_os = "linux")]
+            #[cfg(any(target_os = "linux", target_os = "macos", windows))]
             adopt,
             #[cfg(any(target_os = "linux", target_os = "macos"))]
             share,
@@ -932,7 +933,7 @@ impl TestDaemon {
     /// services.
     pub fn stop(mut self) -> ShutdownReason {
         drop(self.watcher.take());
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "macos", windows))]
         drop(self.adopt.take());
         if let Some(TlsEndpoint(l, _)) = self.tls.take() {
             l.stop();
@@ -966,7 +967,7 @@ impl TestDaemon {
 impl Drop for TestDaemon {
     fn drop(&mut self) {
         drop(self.watcher.take());
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "macos", windows))]
         drop(self.adopt.take());
         if let Some(TlsEndpoint(l, _)) = self.tls.take() {
             l.stop();
@@ -1469,11 +1470,12 @@ pub fn attach_params(cols: u16, rows: u16) -> crabitty_session_proto::msg::Attac
 
 /// Every daemon process of one private endpoint, stopped when the guard
 /// is dropped (also when the test fails). A daemon is found through the
-/// endpoint (the process holding its lock, from `/proc/locks`) or told to
-/// the guard by pid ([`DaemonGuard::track`]: the test's own child, the pid
-/// a live upgrade names); a pid is remembered with its start time, so a
-/// reused pid is never signalled. Never found by name.
-#[cfg(target_os = "linux")]
+/// endpoint ([`endpoint_holder`]) or told to the guard by pid
+/// ([`DaemonGuard::track`]: the test's own child, the pid a live upgrade
+/// names); on Linux a pid is remembered with its start time, so a reused
+/// pid is never signalled (macOS: by pid alone, see [`proc_start_time`]).
+/// Never found by name.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 pub struct DaemonGuard {
     endpoint: Endpoint,
     known: Mutex<Vec<(u32, u64)>>,
@@ -1483,7 +1485,7 @@ pub struct DaemonGuard {
     born: Instant,
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 impl DaemonGuard {
     /// A guard for the daemons of `endpoint`.
     #[must_use]
@@ -1498,7 +1500,7 @@ impl DaemonGuard {
 
     /// The process holding the endpoint (its daemon), remembered.
     pub fn holder(&self) -> Option<u32> {
-        let p = crate::upgrade::run::lock_holder(&self.endpoint)?;
+        let p = endpoint_holder(&self.endpoint)?;
         self.learn(p, "holds the lock");
         Some(p)
     }
@@ -1593,14 +1595,14 @@ impl DaemonGuard {
             self.report(&left)
         );
         assert_eq!(
-            crate::upgrade::run::lock_holder(&self.endpoint),
+            endpoint_holder(&self.endpoint),
             None,
             "the endpoint is still held"
         );
     }
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 impl Drop for DaemonGuard {
     fn drop(&mut self) {
         let killed = self.stop(Duration::from_secs(5));
@@ -1608,6 +1610,65 @@ impl Drop for DaemonGuard {
             eprintln!("daemons {killed:?} needed SIGKILL");
         }
     }
+}
+
+/// The process holding the endpoint `e`, its daemon: on Linux the holder
+/// of its lock (`/proc/locks`); macOS names no lock's holder, so there it
+/// is the process at the other end of a connection to the endpoint's
+/// socket (`None` when nothing listens).
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[must_use]
+pub fn endpoint_holder(e: &Endpoint) -> Option<u32> {
+    #[cfg(target_os = "linux")]
+    {
+        crate::upgrade::run::lock_holder(e)
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let s = std::os::unix::net::UnixStream::connect(&e.path).ok()?;
+        crabitty_pty::handover::peer_cred(&s)
+            .ok()
+            .map(|p| p.pid)
+            .filter(|&p| p > 0)
+    }
+}
+
+/// macOS: whether `pid` runs (not ended), with a start time of 0: the
+/// process facts the pty crate reads carry no start time, so a pid is
+/// remembered alone (pids count up to 99999 there; a reuse within one test
+/// is not expected).
+#[cfg(target_os = "macos")]
+fn proc_start_time(pid: u32) -> Option<u64> {
+    crabitty_pty::process::facts(pid)
+        .ok()
+        .flatten()
+        .filter(|f| !f.ended)
+        .map(|_| 0)
+}
+
+/// macOS: as [`proc_start_time`] (a zombie cannot be read there at all).
+#[cfg(target_os = "macos")]
+fn proc_running_since(pid: u32) -> Option<u64> {
+    proc_start_time(pid)
+}
+
+/// macOS: what the process facts say of `pid`.
+#[cfg(target_os = "macos")]
+fn proc_describe(pid: u32) -> String {
+    match crabitty_pty::process::facts(pid) {
+        Ok(Some(f)) => format!(
+            "pid {pid} ended {} name {:?} parent {}",
+            f.ended, f.name, f.ppid
+        ),
+        Ok(None) => format!("pid {pid}: no such process"),
+        Err(e) => format!("pid {pid}: {e}"),
+    }
+}
+
+/// macOS lists no lock's holder.
+#[cfg(target_os = "macos")]
+fn lock_lines(_e: &Endpoint) -> Vec<String> {
+    vec!["no lock listing on this system".into()]
 }
 
 /// `/proc/<pid>/stat` after the command name.

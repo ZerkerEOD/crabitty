@@ -8,8 +8,12 @@
 //! anything else; `--foreground` (the user unit, where systemd already
 //! made the daemon a session leader) never calls it. Under `--take-over`
 //! the hand-over channel (descriptor 3, `crabitty_pty::handover`) is
-//! claimed next, before anything opens a file. Then inherited descriptors
-//! above 2 (the channel excepted) are closed (Unix), the toolkit variables
+//! claimed next, before anything opens a file, and with it, on macOS, the
+//! running daemon's endpoint lock it passed as descriptor 4 (the proof that
+//! the channel's other end holds the endpoint); on Windows there is nothing
+//! to claim (the new daemon connects to the running daemon's upgrade pipe
+//! once it knows its endpoint). Then inherited descriptors above 2 (the
+//! claimed ones excepted) are closed (Unix), the toolkit variables
 //! a window sets for itself are removed from the environment
 //! ([`gui_only_vars`]), then the options are
 //! read, the uid rule and a root service's checks run (their refusal is
@@ -18,7 +22,8 @@
 //! the endpoint bound before any other side effect; a detached daemon
 //! sends its standard streams to `/dev/null` right after the bind, so a
 //! bind error is still shown; and the daemon itself, able to hand over on
-//! Linux) or, taking over, `crabitty_sessiond::upgrade::run_take_over`.
+//! Linux, macOS and Windows) or, taking over on Unix,
+//! `crabitty_sessiond::upgrade::run_take_over`.
 //!
 //! `daemon --upgrade` asks the running daemon to hand over to a new one
 //! (spec 4.4) and prints the outcome.
@@ -71,9 +76,10 @@ pub(crate) fn parse(args: &[OsString]) -> Result<Args, String> {
 pub(crate) trait Steps {
     /// `session_transport::detach()`.
     fn detach(&mut self) -> std::io::Result<()>;
-    /// Takes descriptor 3 as the hand-over channel (`--take-over`).
+    /// Takes descriptor 3 as the hand-over channel (`--take-over`), and on
+    /// macOS descriptor 4 as the passed endpoint lock.
     fn claim_channel(&mut self) -> std::io::Result<()>;
-    /// Closes inherited descriptors above 2 (the claimed channel excepted).
+    /// Closes inherited descriptors above 2 (the claimed ones excepted).
     fn close_inherited(&mut self);
     /// Removes [`gui_only_vars`] from this process's environment.
     fn clean_env(&mut self);
@@ -123,6 +129,9 @@ pub(crate) fn start(a: &Args, s: &mut dyn Steps) -> ExitCode {
 struct Real {
     #[cfg(unix)]
     channel: Option<std::os::unix::net::UnixStream>,
+    /// macOS: the running daemon's endpoint lock, passed as descriptor 4.
+    #[cfg(unix)]
+    lock: Option<std::fs::File>,
 }
 
 impl Steps for Real {
@@ -134,13 +143,22 @@ impl Steps for Real {
         #[cfg(unix)]
         {
             self.channel = Some(crabitty_sessiond::upgrade::claim_channel()?);
+            // Linux proves the parent's lock through `/proc/locks` and is
+            // passed nothing here; descriptor 4 is not even looked at.
+            if cfg!(target_os = "macos") {
+                self.lock = crabitty_sessiond::upgrade::claim_lock_proof()?;
+            }
             Ok(())
         }
-        #[cfg(not(unix))]
+        #[cfg(windows)]
+        {
+            Ok(())
+        }
+        #[cfg(not(any(unix, windows)))]
         {
             Err(std::io::Error::new(
                 std::io::ErrorKind::Unsupported,
-                "live upgrade is supported on Linux only",
+                "live upgrade is not supported on this system",
             ))
         }
     }
@@ -149,15 +167,19 @@ impl Steps for Real {
     fn close_inherited(&mut self) {
         #[cfg(unix)]
         {
-            let keep = self.channel.as_ref().map(std::os::fd::AsRawFd::as_raw_fd);
+            let keep = [
+                self.channel.as_ref().map(std::os::fd::AsRawFd::as_raw_fd),
+                self.lock.as_ref().map(std::os::fd::AsRawFd::as_raw_fd),
+            ];
             for fd in crabitty_sessiond::hardening::inherited_fds() {
-                if Some(fd) == keep {
+                if keep.contains(&Some(fd)) {
                     continue;
                 }
                 // SAFETY: this runs on the main thread before the daemon
                 // starts any thread or opens any file of its own (only the
                 // `setsid` above came first, which opens nothing, and the
-                // hand-over channel, which is skipped here), so every other
+                // hand-over channel and passed lock, which are skipped
+                // here), so every other
                 // descriptor above 2 was inherited from the starter and
                 // nothing in this process holds or will use it: no owner of
                 // it can observe a double close or a reused number. The
@@ -211,9 +233,10 @@ impl Steps for Real {
         crabitty_sessiond::root::preflight(&o)?;
         // A daemon taking over keeps the streams the running daemon gave
         // it (never a client's pipe): its refusal and its log go there.
+        // On Windows `run_daemon` takes over itself (`o.take_over`).
         #[cfg(unix)]
         if let Some(c) = self.channel.take() {
-            return crabitty_sessiond::upgrade::run_take_over(o, c);
+            return crabitty_sessiond::upgrade::run_take_over(o, c, self.lock.take());
         }
         crabitty_sessiond::upgrade::run_daemon(o)
     }

@@ -256,6 +256,15 @@ mod windows {
             })
         }
 
+        /// Binds the pipe `name` as a further instance, not the first: the
+        /// pipe may already be served by another process of this user (a
+        /// session daemon that hands over to its successor).
+        pub fn bind_next(name: &Path) -> Result<Self, IpcError> {
+            Ok(Self {
+                sys: sys::SysListener::bind_next(name)?,
+            })
+        }
+
         /// The next client whose token user SID and integrity level equal
         /// ours, with its process id; others are disconnected before a byte
         /// is read. `Ok(None)` once stopped.
