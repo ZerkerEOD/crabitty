@@ -54,7 +54,7 @@ mod link;
 pub mod mirror;
 pub mod phase6;
 pub mod phase7;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 pub mod root;
 mod secrets;
 pub mod tmux;

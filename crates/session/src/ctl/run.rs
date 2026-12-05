@@ -155,17 +155,16 @@ pub(crate) const USERS_NOT_ROOT: &str = "ls: --users lists every account's sessi
      only as root; for the sessions another account shares with you, use ls --of ACCOUNT";
 
 /// Why `ls --users` is refused on `os` (a `std::env::consts::OS` value)
-/// for anyone, root included, or `None` on Linux, the one system where
-/// root reaches the other accounts' services.
+/// for anyone, root included, or `None` on Linux and macOS, the systems
+/// where root reaches the other accounts' services.
 pub(crate) fn users_refusal(os: &str) -> Option<String> {
     let name = match os {
-        "linux" => return None,
-        "macos" => "macOS",
+        "linux" | "macos" => return None,
         "windows" => "Windows",
         other => other,
     };
     Some(format!(
-        "ls: --users is not available on {name} yet: listing every account's sessions works only on Linux"
+        "ls: --users is not available on {name} yet: listing every account's sessions works only on Linux and macOS"
     ))
 }
 
@@ -214,14 +213,12 @@ pub(crate) fn ls_users(
 }
 
 /// Every other account of this machine whose service root found, and what
-/// it said (Linux).
-#[cfg(target_os = "linux")]
+/// it said (Linux and macOS).
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 fn other_accounts() -> Vec<(u32, ls::UserState)> {
     use crabitty_session_client::root::{self, Listed};
-    let bound = root::read_bound_sockets();
     let mut out = Vec::new();
-    for uid in root::accounts(&root::runtime_uids(), &bound, &root::owner_of) {
-        let paths = root::candidates(uid, &bound, &root::owner_of);
+    for (uid, paths) in root::survey() {
         let reach = |u: u32| {
             root::reach_with(
                 u,
@@ -244,7 +241,7 @@ fn other_accounts() -> Vec<(u32, ls::UserState)> {
     out
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
 fn other_accounts() -> Vec<(u32, ls::UserState)> {
     Vec::new()
 }

@@ -94,15 +94,14 @@ pub struct GuestDialer {
     as_root: bool,
 }
 
-/// How root reaches an account (Linux; on macOS root's reach into other
-/// accounts' services is not built, and elsewhere sharing is refused
-/// before a dialer exists).
-#[cfg(target_os = "linux")]
+/// How root reaches an account (Linux and macOS; elsewhere sharing is
+/// refused before a dialer exists).
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 fn root_reach() -> Reach {
     Arc::new(|_, uid| crate::root::reach(uid))
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
 fn root_reach() -> Reach {
     Arc::new(|_, _| {
         Err(TransportError::Unsupported(
