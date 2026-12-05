@@ -552,8 +552,8 @@ pub fn client_may_send(m: &Message) -> bool {
             | ControlMsg::NewSessionLayout { .. }
             | ControlMsg::NewSessionLayout2 { .. }
             | ControlMsg::BreakTab { .. }
-            // r7: daemon fills this. Bring here, who shows a session and
-            // the machine's figures; the actor answers them until then.
+            // Bring here, who shows a session and the machine's figures
+            // (the actor checks who asks and which connection it comes on).
             | ControlMsg::MoveIn { .. }
             | ControlMsg::BreakPane { .. }
             | ControlMsg::ClientPlace { .. }
@@ -711,7 +711,10 @@ pub fn client_may_send(m: &Message) -> bool {
 /// given (with the role of its entry as their ceiling, never a token), who
 /// else is attached to it, the overview of the sessions it was given, and
 /// of the commands of programs that drive sessions the reading and typing
-/// ones (the kind lists below leave out every request that manages). A
+/// ones (the kind lists below leave out every request that manages), who
+/// shows the sessions it may list (every view without its process, window
+/// or raise), and the figures of the machine (no disk, no command). Never
+/// bring here (`MOVE_IN`): a guest moves nothing between sessions. A
 /// feature added later is not here until somebody decides that it is for
 /// guests.
 pub const GUEST_FEATURES: u64 = features::ZSTD
@@ -725,7 +728,9 @@ pub const GUEST_FEATURES: u64 = features::ZSTD
     | features::OVERVIEW
     | features::AUTOMATION
     | features::PASTE
-    | features::ROSTER;
+    | features::ROSTER
+    | features::SHOWN
+    | features::HOST_STATS;
 
 /// The answer to a request that a client may make and a peer from another
 /// account may not.
@@ -793,7 +798,14 @@ pub fn guest_may_send_control(c: &ControlMsg) -> bool {
         | ControlMsg::PanePaste { .. }
         | ControlMsg::ScreenWatch { .. }
         | ControlMsg::ScreenAck { .. }
-        | ControlMsg::ScreenUnwatch { .. } => true,
+        | ControlMsg::ScreenUnwatch { .. }
+        // Which window shows its attachment (taken and never passed on: a
+        // guest's view is sent to nobody with a process, a window or a
+        // raise), and the figures of the machine (sent without disks and
+        // commands).
+        | ControlMsg::ClientPlace { .. }
+        | ControlMsg::StatsSubscribe { .. }
+        | ControlMsg::StatsUnsubscribe => true,
         // Creating, ending and managing sessions and the daemon, and a
         // window's environment and its sessions.
         ControlMsg::NewSession { .. }
@@ -841,14 +853,12 @@ pub fn guest_may_send_control(c: &ControlMsg) -> bool {
         | ControlMsg::TokenRevoke { .. }
         // Who else the owner shares with: the owner's to know.
         | ControlMsg::SharingStatusRequest
-        // r7: daemon fills this: bring here, who shows a session and the
-        // machine's figures (a guest is not granted their bits until then).
+        // Moving tabs and panes between sessions (a guest is never offered
+        // the bit), and bringing another client's window to the front
+        // (the owner's windows are the owner's to raise).
         | ControlMsg::MoveIn { .. }
         | ControlMsg::BreakPane { .. }
-        | ControlMsg::ClientPlace { .. }
-        | ControlMsg::RaiseView { .. }
-        | ControlMsg::StatsSubscribe { .. }
-        | ControlMsg::StatsUnsubscribe => false,
+        | ControlMsg::RaiseView { .. } => false,
         // Devices, services and sync.
         ControlMsg::PairRequest { .. }
         | ControlMsg::InviteCreate { .. }
@@ -1307,7 +1317,12 @@ pub fn guest_may_receive(m: &Message) -> bool {
             | ControlMsg::PaneCaptured2 { .. }
             | ControlMsg::PaneInputDone { .. }
             | ControlMsg::ScreenFrame { .. }
-            | ControlMsg::ScreenGone { .. } => true,
+            | ControlMsg::ScreenGone { .. }
+            // Who shows the sessions of its scope, every view stripped of
+            // its process, window and raise; the machine's figures without
+            // disks and commands.
+            | ControlMsg::SessionShown { .. }
+            | ControlMsg::HostStats(_) => true,
             // The owner's clipboard, notifications, questions and events.
             ControlMsg::ClipboardWrite { .. }
             | ControlMsg::ClipboardRead { .. }
@@ -1345,12 +1360,12 @@ pub fn guest_may_receive(m: &Message) -> bool {
             // The answer to a window's session requests, which a guest
             // may not make.
             | ControlMsg::SessionBuilt { .. }
+            // Bring here, which a guest may not ask for, and a raise, which
+            // it may neither ask for nor be asked.
             | ControlMsg::MovedIn { .. }
             | ControlMsg::SessionMerged { .. }
-            | ControlMsg::SessionShown { .. }
             | ControlMsg::RaiseDone { .. }
-            | ControlMsg::RaiseAsked { .. }
-            | ControlMsg::HostStats(_) => false,
+            | ControlMsg::RaiseAsked { .. } => false,
             // Devices, services and sync: answers and pushes.
             ControlMsg::PairedVia { .. }
             | ControlMsg::PairViaCheck { .. }
@@ -1489,8 +1504,6 @@ pub fn guest_may_receive(m: &Message) -> bool {
             | ControlMsg::JoinMint { .. }
             | ControlMsg::DeviceLeave
             | ControlMsg::NotifyEpochAck { .. }
-            // r7: daemon fills this: bring here, who shows a session and
-            // the machine's figures are not granted to a guest until then.
             | ControlMsg::MoveIn { .. }
             | ControlMsg::BreakPane { .. }
             | ControlMsg::ClientPlace { .. }
@@ -5282,6 +5295,11 @@ mod tests {
         assert_eq!(got & features::CONTROL, features::CONTROL);
         // Who else is attached is for guests too, where the build has it.
         assert_eq!(got & features::ROSTER, features::ROSTER_OFFERED);
+        // Who shows a session and the machine's figures too (stripped by
+        // the daemon); bring here never.
+        assert_eq!(got & features::SHOWN, features::SHOWN);
+        assert_eq!(got & features::HOST_STATS, features::HOST_STATS);
+        assert_eq!(GUEST_FEATURES & features::MOVE_IN, 0);
         // The overview of the sessions it was given too.
         assert_eq!(got & features::OVERVIEW, features::OVERVIEW);
         assert!(!admin);
