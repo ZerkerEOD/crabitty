@@ -1,0 +1,35 @@
+# Probe programs that ask a Windows machine how its pseudoconsole, pipes,
+# tokens and accounts behave. They print `FACT <name>: <answer>` lines and
+# are run by `.github/workflows/facts-windows.yml` on a GitHub runner. This
+# is not part of the workspace and is not shipped.
+[package]
+name = "facts-windows"
+version = "0.0.0"
+edition = "2024"
+license = "Apache-2.0"
+publish = false
+
+[[bin]]
+name = "facts"
+path = "src/main.rs"
+
+# The same windows-sys release as the workspace.
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "=0.61.2", features = [
+  "Win32_Foundation",
+  "Win32_Security",
+  "Win32_Security_Authorization",
+  "Win32_Storage_FileSystem",
+  "Win32_System_Console",
+  "Win32_System_IO",
+  "Win32_System_JobObjects",
+  "Win32_System_Pipes",
+  "Win32_System_RemoteDesktop",
+  "Win32_System_StationsAndDesktops",
+  "Win32_System_SystemServices",
+  "Win32_System_Threading",
+  "Win32_UI_WindowsAndMessaging",
+] }
+
+# A workspace of its own, so the repository's workspace never builds it.
+[workspace]

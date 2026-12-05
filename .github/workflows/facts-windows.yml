@@ -1,0 +1,93 @@
+name: facts-windows
+# Asks a GitHub `windows-2022` runner how Windows behaves where the
+# documentation does not say: pseudoconsoles and their pipes across
+# processes, handle duplication, tokens through a named pipe, a second
+# account, pipe listing, echo of keys typed ahead, `.com` before `.exe`,
+# WiX 5 and the per-user Run key. The probe programs live in
+# `facts/windows` and print `FACT <name>: <answer>` lines; a "no" is an
+# answer, not a failure. Runs only on pushes to the `facts/windows` branch.
+# No secret is used. The ordinary account the probes create is removed in
+# the last step.
+on:
+  push:
+    branches: ["facts/windows"]
+permissions:
+  contents: read
+concurrency:
+  group: facts-windows-${{ github.ref }}
+  cancel-in-progress: true
+env:
+  CARGO_TERM_COLOR: never
+  FACTS_EXE: ${{ github.workspace }}\facts\windows\target\release\facts.exe
+  FACTS_LOG: ${{ github.workspace }}\facts-log.txt
+jobs:
+  facts:
+    runs-on: windows-2022
+    timeout-minutes: 25
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      # Pinned by commit; the comment names the release.
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: build the probes
+        timeout-minutes: 10
+        run: |
+          rustup toolchain install
+          cargo build --release --locked --manifest-path facts/windows/Cargo.toml
+      - name: "probe 4: whose runner is it"
+        if: ${{ !cancelled() }}
+        timeout-minutes: 2
+        run: ./facts/windows/ps/whoami.ps1 | Tee-Object -FilePath $env:FACTS_LOG -Append; exit 0
+      - name: "probe 1: does a pseudoconsole end with its creator"
+        if: ${{ !cancelled() }}
+        timeout-minutes: 5
+        run: '& $env:FACTS_EXE p1 | Tee-Object -FilePath $env:FACTS_LOG -Append; exit 0'
+      - name: "probe 2: named pipes handed over mid-stream"
+        if: ${{ !cancelled() }}
+        timeout-minutes: 4
+        run: '& $env:FACTS_EXE p2 | Tee-Object -FilePath $env:FACTS_LOG -Append; exit 0'
+      - name: "probe 3: handle duplication in one account"
+        if: ${{ !cancelled() }}
+        timeout-minutes: 4
+        run: |
+          & $env:FACTS_EXE p3 | Tee-Object -FilePath $env:FACTS_LOG -Append
+          & $env:FACTS_EXE asmedium p3 --tag medium | Tee-Object -FilePath $env:FACTS_LOG -Append
+          exit 0
+      - name: "probe 8: keys typed ahead of a prompt"
+        if: ${{ !cancelled() }}
+        timeout-minutes: 4
+        run: '& $env:FACTS_EXE p8 | Tee-Object -FilePath $env:FACTS_LOG -Append; exit 0'
+      - name: "probe 9: .com before .exe"
+        if: ${{ !cancelled() }}
+        timeout-minutes: 2
+        run: ./facts/windows/ps/probe9.ps1 | Tee-Object -FilePath $env:FACTS_LOG -Append; exit 0
+      - name: "probe 11: the Run key"
+        if: ${{ !cancelled() }}
+        timeout-minutes: 2
+        run: ./facts/windows/ps/probe11.ps1 | Tee-Object -FilePath $env:FACTS_LOG -Append; exit 0
+      - name: "probe 10: WiX 5 and a per-user MSI"
+        if: ${{ !cancelled() }}
+        timeout-minutes: 6
+        run: ./facts/windows/ps/probe10.ps1 | Tee-Object -FilePath $env:FACTS_LOG -Append; exit 0
+      - name: "probes 5, 6, 7: a second account"
+        if: ${{ !cancelled() }}
+        timeout-minutes: 6
+        run: ./facts/windows/ps/guest.ps1 | Tee-Object -FilePath $env:FACTS_LOG -Append; exit 0
+      - name: remove the second account and what the probes left
+        if: ${{ always() }}
+        timeout-minutes: 2
+        run: |
+          Get-Process facts -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+          Unregister-ScheduledTask -TaskName 'FactsGuest' -Confirm:$false -ErrorAction SilentlyContinue
+          net user crabguest1 /delete
+          Remove-ItemProperty -Path 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run' -Name 'FactsProbeRun' -ErrorAction SilentlyContinue
+          Remove-Item -Recurse -Force 'C:\factsguest' -ErrorAction SilentlyContinue
+          exit 0
+      - name: every answer
+        if: ${{ always() }}
+        run: |
+          if (Test-Path $env:FACTS_LOG) { Select-String -Path $env:FACTS_LOG -Pattern '^(FACT|NOTE) ' | ForEach-Object { $_.Line } }
+          exit 0
