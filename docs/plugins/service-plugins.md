@@ -8,9 +8,10 @@ and logs it:
 
 | Power | How | Capability |
 |---|---|---|
-| Read the user's files | `fs.open` (read) hands over an open file; `fs.stat` | `fs.read:<globs>` |
+| Read the user's files | `fs.open` (read) hands over an open file; `fs.stat`; `fs.list-dir` and (API 1.5) `fs2.list-dir-timed`, a folder newest first | `fs.read:<globs>` |
 | Write the user's files | `fs.open` (write, append), `fs.replace` (atomic) | `fs.write:<globs>` |
 | Run a program | `process.run`: the host resolves the program in fixed system directories (never your `PATH`), checks the arguments against a per-program schema, runs it without a terminal and with capped output and time | `process.spawn:<programs>` (never for unsigned or signed plugins) |
+| See which programs run | (API 1.5) `processes.list-running`: the processes of the account the host runs as whose program has one of the declared names | `processes.list:<programs>` |
 | Everything a component can do | the same interfaces (`log`, `ui`, `terminal`, ...) over the channel | as for components |
 
 Choose a service plugin only for these powers or for existing native code: components are cheaper
@@ -79,6 +80,50 @@ arguments) is `*service.CallFailed`.
 
 `~` in paths means the user's home directory. Paths in the terminal's own configuration, data,
 cache and state directories are refused whatever the globs say.
+
+## Folders with times and running programs (API 1.5)
+
+Two calls a service plugin makes by name (`c.Call` in Go; in Rust the crate
+`crabitty-plugin-rpc` has them as `PluginConn::list_dir_timed` and
+`PluginConn::list_processes`, with the types in `crabitty_plugin_rpc::procs`).
+
+`fs2.list-dir-timed(path)` answers what `fs.list-dir` answers, with each entry's name, whether
+it is a folder, its size and its modification time in milliseconds since 1970. The list is sorted
+newest first (by name among equal times) before it is cut to 4096 entries, so the newest files of
+a folder take one call. A symbolic link is listed as itself, never as a folder. It needs the same
+`fs.read:<dir>/<pattern>` grant.
+
+`processes.list-running(names)` answers which programs run, for the names the manifest declares in
+`processes.list:<name>,...` (an empty list asks for all of them; a name not declared refuses the
+whole call). Only processes of the account the host runs as are described; another account's
+processes, and every program without a declared name, are never mentioned. Each answer has:
+
+| Field | What it is |
+|---|---|
+| `pid`, `parent` | the process id and its parent's (0 when it has none) |
+| `started` | when it started, in the system's own unit (Linux: clock ticks since boot; macOS: microseconds since 1970; Windows: 100 nanoseconds since 1601); with the process id it names one process |
+| `cwd` | its working folder, when the system tells it |
+| `name` | the declared name it matched |
+| `ancestors` | its parents, nearest first, at most 64, ending before the first process of another account; compare them with the process ids of panes (`sessions.pane-info2`, needs `terminal.processes`) to find the pane it runs in |
+
+Never its arguments, never its environment. A process runs the program `N` when:
+
+| How it runs | Matches `N` |
+|---|---|
+| a program file named `N` (Windows: `N.exe`, `N.cmd`, `N.bat`, case aside) | yes |
+| Linux and macOS: a program whose process name or first argument is `N`, such as an install that links `N` to a file named after its version | yes |
+| `node`, `nodejs`, `bun`, `deno` or `python3.12` and the like, whose first argument that is not an option is `N.js`, `N.mjs`, `N.cjs`, `N.py` or `N` | yes |
+| Windows: `cmd.exe /c` running `N.cmd` or `N.bat` (an `npm` install started from the command prompt) | yes |
+| Linux and macOS: a script runner running the file that `N` in the host's `PATH` links to (an `npm` install whose script has another name) | yes |
+| `N-helper`, `myN`, a different case on Linux and macOS, `N.ps1` | no |
+
+On Windows a program that PowerShell starts through an `npm` install's `N.ps1` runs `node.exe`
+with the package's script directly, and is found only when that script is named `N`. The working
+folder of another process is read from its memory on Windows (a 64-bit process of the same
+account only); when that fails, `cwd` is empty.
+
+At most 256 processes and 256 KiB per answer, at most 4 calls a second (`limited` beyond). The
+names asked for are written to the capability log; what was found is not.
 
 ## Manifest
 
