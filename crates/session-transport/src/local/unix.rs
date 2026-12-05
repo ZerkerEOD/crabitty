@@ -232,6 +232,10 @@ impl SysListener {
         }
     }
 
+    pub(crate) fn lock_fd(&self) -> std::os::fd::BorrowedFd<'_> {
+        self.inner.lock_fd()
+    }
+
     pub(crate) fn accept(&mut self) -> Result<Box<dyn Transport>, TransportError> {
         let stopped = || {
             TransportError::Io(io::Error::new(
@@ -653,6 +657,8 @@ mod tests {
                 role_ceiling: crate::Role::ReadWrite,
                 scope: crate::Scope::All,
                 account: Some("root".into()),
+                account_id: Some(crate::AccountId::Uid(0)),
+                integrity: None,
             }
         );
         // What a daemon relies on keeps it a guest.

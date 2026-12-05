@@ -1143,6 +1143,7 @@ rows ≤ `history_rows` (2000); over either the page is refused.
 | 24 | `SHARING` (sharing with other accounts: allows `SharingStatusRequest` and `SharingStatus`; never granted to a peer from another account) |
 | 25 | `ROSTER` (who is attached: allows `Roster`; granted to peers from other accounts too) |
 | 26 | `WHERE_AM_I` (the which-pane question without window hand-over: allows `WhereAmI`, `Here` and `Nowhere`, as `PROMOTE` does) |
+| 27 | `ACCOUNT_IDS` (accounts named by the system's own identifier, a uid or a Windows security identifier, in the sharing status; declared, offered by no build yet, and it allows no kind yet) |
 
 `features::ALL_V1` stays bits 0 to 9. This build offers bits 0 to 14,
 bits 16 to 22 on every platform, bit 15 on Linux only, where the

@@ -127,6 +127,9 @@ fn peer(kind: PeerKind, admin: bool, device: bool, ceiling: Role) -> PeerInfo {
         role_ceiling: ceiling,
         scope: Scope::All,
         account: None,
+        account_id: crate::hardening::current_euid()
+            .map(crabitty_session_transport::AccountId::Uid),
+        integrity: None,
     }
 }
 

@@ -1335,6 +1335,11 @@
           "description": "Load plugins. When off, no plugin code runs, including the bundled\nplugins, and everything they add disappears.",
           "type": "boolean"
         },
+        "hide_typed_echo": {
+          "default": true,
+          "description": "Leave the terminal's echo of typed and pasted keys out of what\nplugins record (recordings and stored command output); the screen\nstill shows it. Linux and macOS.",
+          "type": "boolean"
+        },
         "memory_limit_mb": {
           "default": 64,
           "description": "Memory each plugin may use, in MiB, from 8 to 1024.",
@@ -1978,6 +1983,11 @@
           "$ref": "#/$defs/SizePolicy",
           "default": "smallest",
           "description": "How a session is sized when it is shown on several screens at once.\nFitting the largest screen shows smaller screens only part of it.\nApplies to new sessions."
+        },
+        "start_at_login": {
+          "default": false,
+          "description": "Start the session daemon when you log in.",
+          "type": "boolean"
         }
       },
       "type": "object"
@@ -2777,6 +2787,7 @@
         "developer_mode": false,
         "disabled": [],
         "enabled": true,
+        "hide_typed_echo": true,
         "memory_limit_mb": 64,
         "registry_url": ""
       },
@@ -2907,7 +2918,8 @@
         "persist_scrollback": false,
         "plugins": true,
         "resurrect": "shells",
-        "size_policy": "smallest"
+        "size_policy": "smallest",
+        "start_at_login": false
       },
       "description": "The session daemon on this host."
     },

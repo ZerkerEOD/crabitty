@@ -62,6 +62,8 @@ fn device(td: &TestDaemon, admin: bool) -> TestConn {
             role_ceiling: Role::ReadWrite,
             scope: Scope::All,
             account: None,
+            account_id: None,
+            integrity: None,
         },
     )
 }

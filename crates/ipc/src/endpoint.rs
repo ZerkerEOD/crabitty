@@ -166,6 +166,15 @@ mod unix {
         pub fn stopper(&self) -> SocketStopper {
             SocketStopper(self.sys.stopper())
         }
+
+        /// The lock file next to the socket (`path` with the extension
+        /// `lock`), whose exclusive `flock` this listener holds for as long
+        /// as it lives: passed to a process that must prove it was started
+        /// by the holder.
+        #[must_use]
+        pub fn lock_fd(&self) -> std::os::fd::BorrowedFd<'_> {
+            self.sys.lock_fd()
+        }
     }
 
     /// Connects to the socket at `path`: checks its directory

@@ -1176,6 +1176,8 @@ impl Inner {
             role_ceiling: role,
             scope: crabitty_session_transport::Scope::All,
             account: None,
+            account_id: None,
+            integrity: None,
         }
     }
 

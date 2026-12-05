@@ -366,6 +366,10 @@ memory_limit_mb = 64
 # Longest one plugin call may run before the plugin is stopped, in
 # milliseconds (50 to 10000). (live: next activation)
 call_timeout_ms = 1000
+# Leave the terminal's echo of typed and pasted keys out of what plugins
+# record (recordings and stored command output); the screen still shows
+# it. Linux and macOS. (live)
+hide_typed_echo = true
 
 # [plugin] tables, one per plugin, named by the plugin's id (live): the
 # settings its manifest declares (booleans, integers, strings and lists of
@@ -450,6 +454,8 @@ host_label = ""
 host_tags = []
 # Run plugins in the daemon. (live)
 plugins = true
+# Start the session daemon when you log in. (live)
+start_at_login = false
 
 [sessiond.limits]
 # Daemon-wide limits, each with a hard maximum. A new item past a limit is

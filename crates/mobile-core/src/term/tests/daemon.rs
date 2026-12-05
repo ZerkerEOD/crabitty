@@ -79,6 +79,8 @@ impl RefusingDaemon {
                 scope: crabitty_session_transport::Scope::All,
                 account: None,
                 device: None,
+                account_id: None,
+                integrity: None,
             },
         }
     }

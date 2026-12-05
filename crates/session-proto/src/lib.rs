@@ -298,6 +298,11 @@ pub mod features {
     /// (Linux's `/proc`, macOS's process table), nothing elsewhere.
     #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     pub const WHERE_AM_I_OFFERED: u64 = 0;
+    /// Accounts named by the system's own identifier (a uid, or a Windows
+    /// security identifier) in the sharing status, beside the uid the
+    /// earlier kinds carry. Declared; no build offers it yet
+    /// ([`crate::sharing::ACCOUNT_IDS_OFFERED`]).
+    pub const ACCOUNT_IDS: u64 = 1 << 27;
     /// What this build offers in its hello: every version-1 bit, the
     /// Phase 6 bits, the Phase 7 bits, command records, the control calls,
     /// the overview, the commands of programs that drive sessions, the
@@ -321,7 +326,8 @@ pub mod features {
         | PRELUDE
         | SHARE
         | ROSTER_OFFERED
-        | WHERE_AM_I_OFFERED;
+        | WHERE_AM_I_OFFERED
+        | crate::sharing::ACCOUNT_IDS_OFFERED;
 }
 
 /// The 8-byte frame header, little-endian (spec 6.2). Complete: parsing

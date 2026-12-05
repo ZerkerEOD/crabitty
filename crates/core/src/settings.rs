@@ -1169,6 +1169,7 @@ pub const LAYOUT: &[(&str, &str, &str)] = &[
     ("sessiond.host_label", "session", "Computer name"),
     ("sessiond.host_tags", "session", "Computer tags"),
     ("sessiond.plugins", "session", "Run plugins for sessions"),
+    ("sessiond.start_at_login", "session", "Start at login"),
     (
         "sessiond.control.enabled",
         "session",
@@ -1256,6 +1257,11 @@ pub const LAYOUT: &[(&str, &str, &str)] = &[
     ("plugins.disabled", "plugins", "Turned-off plugins"),
     ("plugins.developer_mode", "plugins", "Developer mode"),
     ("plugins.registry_url", "plugins", "Plugin registry address"),
+    (
+        "plugins.hide_typed_echo",
+        "plugins",
+        "Keep typed keys out of recordings",
+    ),
     // Key bindings.
     ("keybinds", "keybinds", "Key bindings"),
     // Advanced.

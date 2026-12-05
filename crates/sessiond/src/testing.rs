@@ -834,6 +834,9 @@ impl TestDaemon {
                 role_ceiling: ceiling,
                 scope: crabitty_session_transport::Scope::All,
                 account: None,
+                account_id: crate::hardening::current_euid()
+                    .map(crabitty_session_transport::AccountId::Uid),
+                integrity: None,
             },
         )
     }
@@ -889,6 +892,8 @@ impl TestDaemon {
                     sessions.iter().map(|s| (*s).to_owned()).collect(),
                 ),
                 account: Some("guest".into()),
+                account_id: Some(crabitty_session_transport::AccountId::Uid(uid)),
+                integrity: None,
             },
         )
     }

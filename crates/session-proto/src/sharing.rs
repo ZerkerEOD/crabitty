@@ -16,6 +16,10 @@ use serde::{Deserialize, Serialize};
 use crate::ids::{ClientId, PaneId};
 use crate::msg::{ClientKind, Role};
 
+/// The bit [`crate::features::ACCOUNT_IDS`] where this build offers it:
+/// nowhere yet.
+pub const ACCOUNT_IDS_OFFERED: u64 = 0;
+
 /// Most entries of `SharingStatus.accounts` (the list's own limit).
 pub const SHARE_ACCOUNTS_MAX: usize = 32;
 /// Most entries of `ShareAccount.attached`.

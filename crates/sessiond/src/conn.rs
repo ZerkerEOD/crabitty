@@ -3376,6 +3376,8 @@ pub fn fuzz_bridge_preamble(data: &[u8]) {
         role_ceiling: Role::ReadWrite,
         scope: crabitty_session_transport::Scope::All,
         account: None,
+        account_id: Some(crabitty_session_transport::AccountId::Uid(1000)),
+        integrity: None,
     };
     let mut rest = data;
     let len = match classify_prefix(rest, &l) {
@@ -3488,6 +3490,8 @@ mod tests {
             role_ceiling: Role::ReadWrite,
             scope: crabitty_session_transport::Scope::All,
             account: None,
+            account_id: Some(crabitty_session_transport::AccountId::Uid(1000)),
+            integrity: None,
         }
     }
 
@@ -4106,6 +4110,8 @@ mod tests {
                 role_ceiling: Role::ReadOnly,
                 scope: crabitty_session_transport::Scope::All,
                 account: None,
+                account_id: None,
+                integrity: None,
             };
             let mut r = rig_raw(|_| {}, peer.clone());
             let mut bytes = preamble::encode(Some("203.0.113.5 50000 192.0.2.1 22")).to_vec();
@@ -5138,6 +5144,8 @@ mod tests {
             role_ceiling,
             scope: crabitty_session_transport::Scope::All,
             account: None,
+            account_id: None,
+            integrity: None,
         }
     }
 
@@ -5156,6 +5164,8 @@ mod tests {
             role_ceiling: Role::ReadWrite,
             scope: crabitty_session_transport::Scope::Sessions(vec!["work".into()]),
             account: Some("guest".into()),
+            account_id: Some(crabitty_session_transport::AccountId::Uid(60_001)),
+            integrity: None,
         }
     }
 

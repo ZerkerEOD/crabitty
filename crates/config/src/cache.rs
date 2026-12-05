@@ -48,12 +48,13 @@ pub const SNAPSHOT_MAGIC: [u8; 8] = *b"CRBTCF01";
 /// `after_crash`, `after_quit` and `persist_scrollback` in place of
 /// `windows`. 20: `[layouts]`. 21: `[sessiond.limits.screen_watch]`. 22:
 /// `sessions.on_idle_close`. 23: `sessiond.default_persistent` defaults to
-/// true (a snapshot holds defaults too). 24: `window.option_as_meta`.
+/// true (a snapshot holds defaults too). 24: `window.option_as_meta`. 25:
+/// `plugins.hide_typed_echo` and `sessiond.start_at_login`.
 /// Version 5 and 6 snapshots are migrated (the `v5` and `v6` modules: the
-/// new keys take their defaults); a version 7 to 23 snapshot is not
+/// new keys take their defaults); a version 7 to 24 snapshot is not
 /// migrated and is simply not used (the header also names the build, so it
 /// only ever served starts of the same build).
-pub const SNAPSHOT_VERSION: u32 = 24;
+pub const SNAPSHOT_VERSION: u32 = 25;
 
 /// Snapshots larger than this are not decoded.
 const MAX_SNAPSHOT_BYTES: usize = 4 << 20;
@@ -222,7 +223,7 @@ mod v5 {
         instance: m::Instance,
         parking: m::Parking,
         jobs: m::Jobs,
-        plugins: m::Plugins,
+        plugins: super::Plugins24,
         plugin: BTreeMap<String, crate::plugin::PluginTable>,
         keybinds: BTreeMap<String, ActionRef>,
     }
@@ -346,7 +347,7 @@ mod v5 {
                 jobs: c.jobs,
                 restore: m::Restore::default(),
                 layouts: m::Layouts::default(),
-                plugins: c.plugins,
+                plugins: c.plugins.into(),
                 plugin: c.plugin,
                 keybinds: c.keybinds,
                 session: m::Session::default(),
@@ -407,7 +408,7 @@ mod v6 {
         instance: m::Instance,
         parking: m::Parking,
         jobs: m::Jobs,
-        plugins: m::Plugins,
+        plugins: super::Plugins24,
         plugin: BTreeMap<String, crate::plugin::PluginTable>,
         keybinds: BTreeMap<String, ActionRef>,
         session: m::Session,
@@ -456,6 +457,7 @@ mod v6 {
                 host_label: s.host_label,
                 host_tags: s.host_tags,
                 plugins: s.plugins,
+                start_at_login: false,
                 limits: s.limits.into(),
                 control: m::SessiondControl::default(),
                 listen: m::SessiondListen::default(),
@@ -505,7 +507,7 @@ mod v6 {
                 jobs: c.jobs,
                 restore: m::Restore::default(),
                 layouts: m::Layouts::default(),
-                plugins: c.plugins,
+                plugins: c.plugins.into(),
                 plugin: c.plugin,
                 keybinds: c.keybinds,
                 session: c.session,
@@ -566,6 +568,33 @@ impl From<SessiondLimits15> for crate::model::SessiondLimits {
             pending_connections: l.pending_connections,
             image_budget: l.image_budget,
             event_rate: l.event_rate,
+            ..Self::default()
+        }
+    }
+}
+
+/// `[plugins]` up to snapshot version 24: without `hide_typed_echo`.
+#[derive(Deserialize)]
+struct Plugins24 {
+    enabled: bool,
+    allow_untrusted: bool,
+    disabled: Vec<String>,
+    developer_mode: bool,
+    registry_url: String,
+    memory_limit_mb: u32,
+    call_timeout_ms: u32,
+}
+
+impl From<Plugins24> for crate::model::Plugins {
+    fn from(p: Plugins24) -> Self {
+        Self {
+            enabled: p.enabled,
+            allow_untrusted: p.allow_untrusted,
+            disabled: p.disabled,
+            developer_mode: p.developer_mode,
+            registry_url: p.registry_url,
+            memory_limit_mb: p.memory_limit_mb,
+            call_timeout_ms: p.call_timeout_ms,
             ..Self::default()
         }
     }

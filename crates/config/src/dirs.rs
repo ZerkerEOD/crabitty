@@ -16,7 +16,14 @@
 //!   the first that exists. `<prefix>` is the parent of the executable's
 //!   directory, or, for a helper installed in `<prefix>/lib/<dir>/` (the GTK
 //!   host, the session and plugin executables), the directory two levels
-//!   up (`docs/user/install.md`).
+//!   up (`docs/user/install.md`). After these: on macOS the app bundle's
+//!   `<exe dir>/../Resources/plugins` (plugin data; a plugin's programs
+//!   stay in `<exe dir>/plugins/<id>/bin`, [`bundled_program_dir`]), on
+//!   Windows `<exe dir>\<version>\plugins` (the installer's folder of this
+//!   version).
+//! - Helper programs (the session, plugin and pane host executables):
+//!   beside the executable, else (Unix) `<prefix>/lib/<dir>/`, else on
+//!   Windows `<exe dir>\<version>\` ([`helper_candidates`]).
 //!
 //! - Runtime (Unix only; remote-sessions spec 18.1): `$XDG_RUNTIME_DIR/<dir>`
 //!   when the variable is absolute, else `None` (the session daemon then
@@ -137,8 +144,15 @@ impl AppDirs {
                 pick("XDG_CACHE_HOME", &[".cache"])?,
             )
         };
+        // The app bundle's folder only on macOS itself; `windows` decides
+        // the rest, as before.
+        let os = match (windows, std::env::consts::OS) {
+            (true, _) => "windows",
+            (false, "macos") => "macos",
+            (false, _) => "unix",
+        };
         let bundled = exe.and_then(Path::parent).and_then(|bin| {
-            bundled_candidates(bin, windows)
+            bundled_candidates_on(bin, os, VERSION)
                 .into_iter()
                 .find(|c| c.is_dir())
         });
@@ -186,6 +200,71 @@ pub fn bundled_candidates(bin: &Path, windows: bool) -> Vec<PathBuf> {
                 candidates.push(c);
             }
         }
+    }
+    candidates
+}
+
+/// This build's version: the name of the installer's folder of helper
+/// programs and bundled plugins on Windows.
+const VERSION: &str = env!("CARGO_PKG_VERSION");
+
+/// [`bundled_candidates`] for the system `os` (a `std::env::consts::OS`
+/// value) and the build `version`: the same places in the same order,
+/// then on macOS the app bundle's `<bin>/../Resources/plugins` and on
+/// Windows `<bin>\<version>\plugins`.
+#[must_use]
+pub fn bundled_candidates_on(bin: &Path, os: &str, version: &str) -> Vec<PathBuf> {
+    let mut candidates = bundled_candidates(bin, os == "windows");
+    let extra = match os {
+        "macos" => bin
+            .parent()
+            .map(|contents| contents.join("Resources").join("plugins")),
+        "windows" => Some(bin.join(version).join("plugins")),
+        _ => None,
+    };
+    if let Some(c) = extra
+        && !candidates.contains(&c)
+    {
+        candidates.push(c);
+    }
+    candidates
+}
+
+/// macOS app bundle: the folder of the programs of the bundled plugin
+/// `id`, beside the executable in `bin` (`<bin>/plugins/<id>/bin`), when
+/// its data is in `<bin>/../Resources/plugins/<id>`.
+#[must_use]
+pub fn bundled_program_dir(bin: &Path, id: &str) -> PathBuf {
+    bin.join("plugins").join(id).join("bin")
+}
+
+/// The folders searched, in order, for a helper program of an executable
+/// in `bin` on the system `os` (a `std::env::consts::OS` value) of build
+/// `version`: `bin` itself, then `<prefix>/lib/<dir>`, then on Windows
+/// `<bin>\<version>` (the installer's folder of this version).
+#[must_use]
+pub fn helper_candidates(bin: &Path, os: &str, version: &str) -> Vec<PathBuf> {
+    let dir = crabitty_brand::DIR_NAME;
+    let mut candidates = vec![bin.to_path_buf()];
+    // A helper in `<prefix>/lib/<dir>/` has its prefix two levels up.
+    let in_lib_dir = bin.file_name().is_some_and(|n| n == dir)
+        && bin
+            .parent()
+            .and_then(Path::file_name)
+            .is_some_and(|n| n == "lib");
+    let prefix = if in_lib_dir {
+        bin.parent().and_then(Path::parent)
+    } else {
+        bin.parent()
+    };
+    if let Some(prefix) = prefix {
+        let lib = prefix.join("lib").join(dir);
+        if lib != bin {
+            candidates.push(lib);
+        }
+    }
+    if os == "windows" {
+        candidates.push(bin.join(version));
     }
     candidates
 }
@@ -448,6 +527,50 @@ mod tests {
             bundled_candidates(Path::new(r"C:\P"), true),
             [Path::new(r"C:\P").join("plugins")]
         );
+    }
+
+    /// Broken, this shows a new place searched before the existing ones,
+    /// an existing place lost, or the app bundle's or the installer's
+    /// folder of plugins missing on its system.
+    #[test]
+    fn the_app_bundle_and_the_versioned_folder_come_after_the_existing_places() {
+        let dir = crabitty_brand::DIR_NAME;
+        let bin = Path::new("/A.app/Contents/MacOS");
+        let mac = bundled_candidates_on(bin, "macos", "1.2.3");
+        assert_eq!(mac[..mac.len() - 1], bundled_candidates(bin, false)[..]);
+        assert_eq!(
+            mac.last().unwrap(),
+            &Path::new("/A.app/Contents/Resources/plugins")
+        );
+        assert_eq!(
+            bundled_program_dir(bin, "com.example.x"),
+            Path::new("/A.app/Contents/MacOS/plugins/com.example.x/bin")
+        );
+        let win = Path::new(r"C:\P");
+        assert_eq!(
+            bundled_candidates_on(win, "windows", "1.2.3"),
+            [win.join("plugins"), win.join("1.2.3").join("plugins")]
+        );
+        let linux = Path::new("/p/bin");
+        assert_eq!(
+            bundled_candidates_on(linux, "linux", "1.2.3"),
+            bundled_candidates(linux, false)
+        );
+        // Helpers: beside the executable first.
+        assert_eq!(
+            helper_candidates(linux, "linux", "1.2.3"),
+            [linux.to_path_buf(), Path::new("/p/lib").join(dir)]
+        );
+        assert_eq!(
+            helper_candidates(linux, "windows", "1.2.3"),
+            [
+                linux.to_path_buf(),
+                Path::new("/p/lib").join(dir),
+                linux.join("1.2.3")
+            ]
+        );
+        let lib = Path::new("/p/lib").join(dir);
+        assert_eq!(helper_candidates(&lib, "linux", "1.2.3"), [lib.clone()]);
     }
 
     #[test]

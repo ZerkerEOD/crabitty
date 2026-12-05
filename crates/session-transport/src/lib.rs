@@ -44,8 +44,13 @@ use crabitty_config::dirs::AppDirs;
 pub use crabitty_session_proto::msg::Role;
 
 pub mod askpass;
+// Starting the session daemon at login.
+pub mod at_login;
 mod bridge;
 mod local;
+/// Windows: the channel of a live upgrade.
+#[cfg(windows)]
+pub use local::windows_handoff;
 mod net;
 pub mod preamble;
 pub mod share;
@@ -273,6 +278,31 @@ pub struct PeerInfo {
     /// The account name of a [`PeerKind::Shared`] peer, as the daemon
     /// resolved it from the peer's uid; `None` for every other kind.
     pub account: Option<String>,
+    /// The peer's account as the system names it: its uid on Unix (the
+    /// same as [`PeerInfo::uid`]), its security identifier on Windows;
+    /// `None` where the transport cannot tell.
+    pub account_id: Option<AccountId>,
+    /// Windows: the integrity level of the peer's token; `None` elsewhere.
+    pub integrity: Option<Integrity>,
+}
+
+/// An account as the system names it (a uid, or a Windows security
+/// identifier).
+pub use crabitty_config::sharing::AccountId;
+
+/// The integrity level of a Windows peer's token, lowest first.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Integrity {
+    /// Untrusted.
+    Untrusted,
+    /// Low (a sandboxed process).
+    Low,
+    /// Medium (an ordinary process of a signed-in person).
+    Medium,
+    /// High (an elevated process).
+    High,
+    /// System.
+    System,
 }
 
 /// The account name a service gives root when root comes in on the
@@ -296,6 +326,8 @@ impl PeerInfo {
             role_ceiling: Role::ReadWrite,
             scope: Scope::All,
             account: Some(ROOT_ACCOUNT.to_owned()),
+            account_id: Some(AccountId::Uid(0)),
+            integrity: None,
         }
     }
 
@@ -311,6 +343,8 @@ impl PeerInfo {
             role_ceiling: Role::ReadWrite,
             scope: Scope::All,
             account: None,
+            account_id: uid.map(AccountId::Uid),
+            integrity: None,
         }
     }
 }
@@ -468,6 +502,16 @@ impl Listener {
         ListenerStopper {
             inner: Some(Arc::clone(&self.stopper)),
         }
+    }
+
+    /// The endpoint's lock file (`sessiond.lock`), whose exclusive `flock`
+    /// this listener holds for as long as it lives: what a live upgrade
+    /// passes to the new daemon as a proof that its parent holds the
+    /// endpoint.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[must_use]
+    pub fn lock_fd(&self) -> std::os::fd::BorrowedFd<'_> {
+        self.sys.lock_fd()
     }
 }
 

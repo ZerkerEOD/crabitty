@@ -636,6 +636,8 @@ mod unix {
                 role_ceiling: Role::ReadOnly,
                 scope: Scope::All,
                 account: None,
+                account_id: Some(crate::AccountId::Uid(cred.uid)),
+                integrity: None,
             },
         )))
     }
@@ -727,6 +729,8 @@ mod unix {
                 role_ceiling: Role::ReadOnly,
                 scope: Scope::All,
                 account: None,
+                account_id: Some(crate::AccountId::Uid(cred.uid)),
+                integrity: None,
             },
         )))
     }
@@ -1321,6 +1325,8 @@ mod tests {
                 role_ceiling: crate::Role::ReadWrite,
                 scope: crate::Scope::All,
                 account: Some("dana".into()),
+                account_id: Some(crate::AccountId::Uid(1001)),
+                integrity: None,
             },
         );
         assert_eq!(t.peer().kind, crate::PeerKind::Shared);

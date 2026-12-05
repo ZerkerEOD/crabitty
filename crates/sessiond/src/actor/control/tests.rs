@@ -686,6 +686,8 @@ fn a_read_write_device_types_direct_and_through_the_relay_as_an_admin_does() {
                 role_ceiling: Role::ReadWrite,
                 scope: Scope::All,
                 account: None,
+                account_id: None,
+                integrity: None,
             },
         )
     };
@@ -725,6 +727,8 @@ fn a_read_write_device_types_direct_and_through_the_relay_as_an_admin_does() {
             role_ceiling: Role::ReadWrite,
             scope: Scope::All,
             account: None,
+            account_id: None,
+            integrity: None,
         },
     );
     assert_eq!(open_with(&ssh, "work", ALL, "ssh").unwrap().1, Rights::ALL);
@@ -749,6 +753,8 @@ fn a_read_only_device_reads_direct_and_through_the_relay_and_is_refused_for_its_
                 role_ceiling: Role::ReadOnly,
                 scope: Scope::All,
                 account: None,
+                account_id: None,
+                integrity: None,
             },
         );
         let (_, rights, _) = open_with(&c, "work", ALL, "phone").unwrap();
@@ -1526,6 +1532,8 @@ fn dana(td: &TestDaemon, role: Role) -> TestConn {
             role_ceiling: role,
             scope: Scope::All,
             account: Some("dana".into()),
+            account_id: Some(crabitty_session_transport::AccountId::Uid(DANA)),
+            integrity: None,
         },
     );
     ping(&c);

@@ -167,6 +167,8 @@ pub fn pair_as(kind: PeerKind) -> (Box<dyn Transport>, FakeDaemon) {
             role_ceiling: Role::ReadWrite,
             scope: crabitty_session_transport::Scope::All,
             account: None,
+            account_id: None,
+            integrity: None,
         },
     };
     let d = FakeDaemon {

@@ -487,6 +487,8 @@ fn a_network_peer_never_becomes_an_ssh_peer() {
             role_ceiling: Role::ReadOnly,
             scope: crabitty_session_transport::Scope::All,
             account: None,
+            account_id: None,
+            integrity: None,
         };
         assert_eq!(peer.via_bridge(&p), peer, "{kind:?}");
     }

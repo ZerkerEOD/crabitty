@@ -134,6 +134,8 @@ fn peer(kind: PeerKind, device: Option<&str>, account: Option<&str>) -> PeerInfo
         role_ceiling: Role::ReadWrite,
         scope: Scope::All,
         account: account.map(Into::into),
+        account_id: Some(crabitty_session_transport::AccountId::Uid(1000)),
+        integrity: None,
     }
 }
 

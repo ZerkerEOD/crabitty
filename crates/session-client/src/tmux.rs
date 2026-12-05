@@ -710,6 +710,8 @@ mod tests {
                 role_ceiling: Role::ReadWrite,
                 scope: crabitty_session_transport::Scope::All,
                 account: None,
+                account_id: None,
+                integrity: None,
             },
         };
         let l = TmuxLink::over(
@@ -1143,6 +1145,8 @@ mod tests {
                 role_ceiling: Role::ReadWrite,
                 scope: crabitty_session_transport::Scope::All,
                 account: None,
+                account_id: None,
+                integrity: None,
             },
         };
         let l = TmuxLink::over(Box::new(tr), target, None, TmuxLinkOptions::default()).unwrap();

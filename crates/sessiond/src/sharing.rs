@@ -184,6 +184,8 @@ pub fn admit(uid: u32, pid: Option<u32>, owner: u32, table: &AdmitTable) -> Admi
             role_ceiling: e.role,
             scope: e.scope.clone(),
             account: Some(e.user.clone()),
+            account_id: Some(crabitty_session_transport::AccountId::Uid(uid)),
+            integrity: None,
         }),
     }
 }

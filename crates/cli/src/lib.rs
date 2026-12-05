@@ -174,8 +174,9 @@ pub fn session_gui_args(options: &LaunchOptions) -> Vec<std::ffi::OsString> {
 }
 
 /// The session executable (remote-sessions spec 3.1): next to this
-/// executable, else in `<prefix>/lib/<DIR_NAME>/`, as the plugin tool.
-/// Windows adds `.exe`.
+/// executable, else in `<prefix>/lib/<DIR_NAME>/`, as the plugin tool,
+/// else on Windows in the installer's folder of this version
+/// (`crabitty_config::dirs::helper_candidates`). Windows adds `.exe`.
 pub fn session_binary_near(launcher: &Path) -> Option<PathBuf> {
     let name = format!(
         "{}{}",
@@ -183,16 +184,10 @@ pub fn session_binary_near(launcher: &Path) -> Option<PathBuf> {
         std::env::consts::EXE_SUFFIX
     );
     let dir = launcher.parent()?;
-    let next = dir.join(&name);
-    if next.is_file() {
-        return Some(next);
-    }
-    let lib = dir
-        .parent()?
-        .join("lib")
-        .join(crabitty_brand::DIR_NAME)
-        .join(&name);
-    lib.is_file().then_some(lib)
+    crabitty_config::dirs::helper_candidates(dir, std::env::consts::OS, env!("CARGO_PKG_VERSION"))
+        .into_iter()
+        .map(|d| d.join(&name))
+        .find(|p| p.is_file())
 }
 
 /// Runs a session command that is not a `--window` one (spec 8.1): checks

@@ -144,6 +144,7 @@ pub const SETTINGS: &[Setting] = &[
     s("plugins.registry_url", Live),
     s("plugins.memory_limit_mb", Live),
     s("plugins.call_timeout_ms", Live),
+    s("plugins.hide_typed_echo", Live),
     s("plugin", Live),
     s("keybinds", Live),
     // Phase 5 (remote-sessions spec section 21): `live` unless the spec
@@ -167,6 +168,7 @@ pub const SETTINGS: &[Setting] = &[
     s("sessiond.host_label", Live),
     s("sessiond.host_tags", Live),
     s("sessiond.plugins", Live),
+    s("sessiond.start_at_login", Live),
     s("sessiond.limits.sessions", Restart),
     s("sessiond.limits.panes_per_session", Restart),
     s("sessiond.limits.panes", Restart),

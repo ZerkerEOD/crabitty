@@ -198,6 +198,8 @@ fn the_plaintext_transport_puts_the_plaintext_on_the_wire() {
         role_ceiling: Role::ReadOnly,
         scope: crabitty_session_transport::Scope::All,
         account: None,
+        account_id: None,
+        integrity: None,
     };
     let p = peer.clone();
     let server = thread::spawn(move || {

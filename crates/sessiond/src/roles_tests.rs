@@ -501,6 +501,8 @@ fn a_guest_with_no_sessions_sees_nothing() {
             role_ceiling: Role::ReadWrite,
             scope: crabitty_session_transport::Scope::All,
             account: Some("guest".into()),
+            account_id: Some(crabitty_session_transport::AccountId::Uid(59_999)),
+            integrity: None,
         },
     );
     assert!(unlisted.closed_within(Duration::from_secs(5)));

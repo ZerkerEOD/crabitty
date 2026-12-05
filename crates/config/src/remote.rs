@@ -130,6 +130,8 @@ pub struct Sessiond {
     /// notification channels and the audit log work while no window is
     /// open.
     pub plugins: bool,
+    /// Start the session daemon when you log in.
+    pub start_at_login: bool,
     /// Daemon-wide limits; each has a hard maximum. Applies after the
     /// daemon restarts.
     pub limits: SessiondLimits,
@@ -153,6 +155,7 @@ impl Default for Sessiond {
             host_label: String::new(),
             host_tags: Vec::new(),
             plugins: true,
+            start_at_login: false,
             limits: SessiondLimits::default(),
             control: SessiondControl::default(),
             listen: crate::services::SessiondListen::default(),

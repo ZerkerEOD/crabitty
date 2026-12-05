@@ -1522,6 +1522,10 @@ pub struct Plugins {
     /// milliseconds, from 50 to 10000.
     #[schemars(range(min = 50, max = 10000))]
     pub call_timeout_ms: u32,
+    /// Leave the terminal's echo of typed and pasted keys out of what
+    /// plugins record (recordings and stored command output); the screen
+    /// still shows it. Linux and macOS.
+    pub hide_typed_echo: bool,
 }
 
 impl Default for Plugins {
@@ -1534,6 +1538,7 @@ impl Default for Plugins {
             registry_url: String::new(),
             memory_limit_mb: 64,
             call_timeout_ms: 1000,
+            hide_typed_echo: true,
         }
     }
 }

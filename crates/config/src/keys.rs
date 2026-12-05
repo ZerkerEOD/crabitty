@@ -390,6 +390,7 @@ pub(crate) const KINDS: &[(&str, Kind)] = &[
             max: 10_000,
         },
     ),
+    ("plugins.hide_typed_echo", Bool),
     ("plugin", Kind::PluginTables),
     ("keybinds", Keybinds),
     // Phase 5 (remote-sessions spec section 21; bounds are ours where the
@@ -432,6 +433,7 @@ pub(crate) const KINDS: &[(&str, Kind)] = &[
     ("sessiond.host_label", Kind::HostLabel),
     ("sessiond.host_tags", Kind::HostTags),
     ("sessiond.plugins", Bool),
+    ("sessiond.start_at_login", Bool),
     ("sessiond.limits.sessions", Int { min: 1, max: 1024 }),
     (
         "sessiond.limits.panes_per_session",

@@ -266,7 +266,7 @@ pub(crate) struct SysListener {
     /// The exclusive `flock`, released when the file closes (after the
     /// socket is removed: fields drop in declaration order, but `Drop`
     /// below runs first).
-    _lock: File,
+    lock: File,
 }
 
 /// Stops a [`SysListener`]'s accept loop from another thread.
@@ -365,8 +365,14 @@ impl SysListener {
             id: (m.dev(), m.ino()),
             uid,
             stop: Arc::new(AtomicBool::new(false)),
-            _lock: lock,
+            lock,
         })
+    }
+
+    /// The endpoint lock's file, whose exclusive `flock` this listener
+    /// holds for as long as it lives.
+    pub(crate) fn lock_fd(&self) -> std::os::fd::BorrowedFd<'_> {
+        self.lock.as_fd()
     }
 
     pub(crate) fn stopper(&self) -> SysStopper {

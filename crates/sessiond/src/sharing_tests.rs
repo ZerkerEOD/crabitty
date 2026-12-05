@@ -98,6 +98,8 @@ fn peer(uid: u32, role: Role, scope: Scope) -> PeerInfo {
         role_ceiling: role,
         scope,
         account: Some("guest".into()),
+        account_id: Some(crabitty_session_transport::AccountId::Uid(uid)),
+        integrity: None,
     }
 }
 

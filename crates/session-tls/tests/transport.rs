@@ -210,6 +210,8 @@ fn an_unknown_client_key_completes_the_handshake_with_no_rights() {
             role_ceiling: Role::ReadOnly,
             scope: crabitty_session_transport::Scope::All,
             account: None,
+            account_id: None,
+            integrity: None,
         }
     );
     // The client's view of the daemon carries no device and no rights.

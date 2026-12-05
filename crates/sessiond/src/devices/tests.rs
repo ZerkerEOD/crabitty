@@ -232,6 +232,8 @@ fn local() -> PeerInfo {
         role_ceiling: Role::ReadWrite,
         scope: crabitty_session_transport::Scope::All,
         account: None,
+        account_id: Some(crabitty_session_transport::AccountId::Uid(1000)),
+        integrity: None,
     }
 }
 
@@ -254,6 +256,8 @@ fn unpaired() -> PeerInfo {
         role_ceiling: Role::ReadOnly,
         scope: crabitty_session_transport::Scope::All,
         account: None,
+        account_id: None,
+        integrity: None,
     }
 }
 

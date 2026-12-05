@@ -199,6 +199,94 @@ pub fn account_ref(user: &str) -> Result<AccountRef<'_>, String> {
     Ok(AccountRef::Name(user))
 }
 
+/// An account of this machine as the system names it: a uid on Linux
+/// and macOS, a security identifier (SID, such as `S-1-5-21-…-1001`) on
+/// Windows. Shown as `#uid` or as the SID itself, the form a list entry
+/// may use to name an account by number.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum AccountId {
+    /// A Unix account's number.
+    Uid(u32),
+    /// A Windows account's security identifier, in its canonical text
+    /// form (`S-` and decimal numbers).
+    Sid(String),
+}
+
+/// Sub-authorities a SID may have (the system's limit).
+const SID_MAX_SUB_AUTHORITIES: usize = 15;
+/// The largest identifier authority (48 bits).
+const SID_MAX_AUTHORITY: u64 = (1 << 48) - 1;
+
+impl AccountId {
+    /// Reads `#N` (a uid, as [`account_ref`] reads it) or a SID in text
+    /// form (`S-1-…`, with at most 15 sub-authorities). `None` for
+    /// anything else, an account name included.
+    #[must_use]
+    pub fn parse(text: &str) -> Option<Self> {
+        if text.starts_with('#') {
+            return match account_ref(text) {
+                Ok(AccountRef::Uid(n)) => Some(Self::Uid(n)),
+                _ => None,
+            };
+        }
+        sid_canonical(text).map(Self::Sid)
+    }
+
+    /// The uid, for a Unix account.
+    #[must_use]
+    pub fn uid(&self) -> Option<u32> {
+        match self {
+            Self::Uid(n) => Some(*n),
+            Self::Sid(_) => None,
+        }
+    }
+}
+
+impl std::fmt::Display for AccountId {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Uid(n) => write!(f, "#{n}"),
+            Self::Sid(s) => f.write_str(s),
+        }
+    }
+}
+
+/// `text` as a SID in canonical form (`S-1-5-21-…`: an upper-case `S`,
+/// revision 1, a decimal authority below 2^48 and 1 to 15 decimal
+/// sub-authorities of 32 bits, no leading zeros), or `None`.
+fn sid_canonical(text: &str) -> Option<String> {
+    let rest = text
+        .strip_prefix("S-")
+        .or_else(|| text.strip_prefix("s-"))?;
+    let mut parts = rest.split('-');
+    let number = |p: &str| -> Option<u64> {
+        let ok = !p.is_empty()
+            && p.len() <= 20
+            && p.bytes().all(|b| b.is_ascii_digit())
+            && (p == "0" || !p.starts_with('0'));
+        if ok { p.parse().ok() } else { None }
+    };
+    if number(parts.next()?)? != 1 {
+        return None;
+    }
+    let authority = number(parts.next()?)?;
+    if authority > SID_MAX_AUTHORITY {
+        return None;
+    }
+    let mut out = format!("S-1-{authority}");
+    let mut subs = 0;
+    for p in parts {
+        let n = u32::try_from(number(p)?).ok()?;
+        subs += 1;
+        if subs > SID_MAX_SUB_AUTHORITIES {
+            return None;
+        }
+        out.push('-');
+        out.push_str(&n.to_string());
+    }
+    (subs > 0).then_some(out)
+}
+
 /// Why sharing sessions with other accounts is not offered on `os` (a
 /// `std::env::consts::OS` value), or `None` on Linux and macOS, the
 /// systems with the shared socket. The one sentence for the `access` commands and for
@@ -996,5 +1084,64 @@ dana:x:1009:1009::/home/other:/bin/sh
         assert_eq!(items[0]["sessions"][0].as_str(), Some("build"));
         assert_eq!(items[0].as_table().unwrap().len(), 3);
         assert!(items[1].get("sessions").is_none());
+    }
+}
+
+#[cfg(test)]
+mod account_id_tests {
+    use super::*;
+
+    /// Broken, this shows a uid or a SID read wrongly, an account name
+    /// taken for a number, or a malformed SID accepted.
+    #[test]
+    fn account_ids_are_read_strictly() {
+        assert_eq!(AccountId::parse("#1001"), Some(AccountId::Uid(1001)));
+        assert_eq!(AccountId::parse("#0"), Some(AccountId::Uid(0)));
+        assert_eq!(
+            AccountId::parse("S-1-5-21-3623811015-3361044348-30300820-1013"),
+            Some(AccountId::Sid(
+                "S-1-5-21-3623811015-3361044348-30300820-1013".into()
+            ))
+        );
+        // The lower-case prefix is read and written in canonical form.
+        assert_eq!(
+            AccountId::parse("s-1-5-18"),
+            Some(AccountId::Sid("S-1-5-18".into()))
+        );
+        for bad in [
+            "",
+            "alice",
+            "#",
+            "#01",
+            "#4294967295",
+            "S-1",
+            "S-1-5",
+            "S-2-5-18",
+            "S-1-5-018",
+            "S-1-5-4294967296",
+            "S-1-281474976710656-1",
+            "S-1-5-18-",
+            "S-1-5--18",
+            "S-1-5-x",
+            "S-1-5-1-2-3-4-5-6-7-8-9-10-11-12-13-14-15-16",
+        ] {
+            assert_eq!(AccountId::parse(bad), None, "{bad:?}");
+        }
+        assert!(AccountId::parse("S-1-5-1-2-3-4-5-6-7-8-9-10-11-12-13-14-15").is_some());
+    }
+
+    /// Broken, this shows an account shown in a form that does not read
+    /// back as the same account.
+    #[test]
+    fn account_ids_show_as_they_are_written() {
+        for id in [
+            AccountId::Uid(1001),
+            AccountId::Sid("S-1-5-21-1-2-3-1001".into()),
+        ] {
+            assert_eq!(AccountId::parse(&id.to_string()), Some(id.clone()));
+        }
+        assert_eq!(AccountId::Uid(7).to_string(), "#7");
+        assert_eq!(AccountId::Uid(7).uid(), Some(7));
+        assert_eq!(AccountId::Sid("S-1-5-18".into()).uid(), None);
     }
 }

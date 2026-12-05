@@ -157,6 +157,8 @@ fn case(seed: u64, strict: bool) {
         role_ceiling: crabitty_session_proto::msg::Role::ReadWrite,
         scope: crabitty_session_transport::Scope::All,
         account: None,
+        account_id: None,
+        integrity: None,
     };
     let ControlMsg::Nonce { nonce } =
         svc.answer(&ssh, ConnId(u64::MAX), ControlMsg::EnrollNonce, None)

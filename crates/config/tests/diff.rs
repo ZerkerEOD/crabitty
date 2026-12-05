@@ -115,6 +115,7 @@ const NON_DEFAULT: &[(&str, &str)] = &[
     ("plugins.registry_url", "\"https://plugins.example\""),
     ("plugins.memory_limit_mb", "128"),
     ("plugins.call_timeout_ms", "500"),
+    ("plugins.hide_typed_echo", "false"),
     ("plugin", "{ \"com.example.tool\" = { label = \"x\" } }"),
     ("keybinds", "{ \"ctrl+q\" = \"copy\" }"),
     // Phase 5 (remote-sessions spec section 21).
@@ -135,6 +136,7 @@ const NON_DEFAULT: &[(&str, &str)] = &[
     ("sessiond.host_label", "\"Build box\""),
     ("sessiond.host_tags", "[\"prod\"]"),
     ("sessiond.plugins", "false"),
+    ("sessiond.start_at_login", "true"),
     ("sessiond.limits.sessions", "8"),
     ("sessiond.limits.panes_per_session", "8"),
     ("sessiond.limits.panes", "8"),
