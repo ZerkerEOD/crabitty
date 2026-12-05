@@ -884,6 +884,7 @@ dependencies = [
 name = "crabitty-plugin-agents-ui"
 version = "0.0.0"
 dependencies = [
+ "crabitty-brand",
  "crabitty-config",
  "crabitty-core",
  "crabitty-plugin-api",

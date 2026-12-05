@@ -246,6 +246,11 @@ fn session(key: &str, state: State, perms: u32) -> SessionView {
         updated_ms: 1,
         permissions: perms,
         entries: 0,
+        running: true,
+        transcript: true,
+        session_name: Some("work".into()),
+        tab: Some(1),
+        ..SessionView::default()
     }
 }
 
@@ -435,10 +440,7 @@ fn demo_mode_in_the_test_kit() {
             _ => None,
         })
         .collect();
-    assert_eq!(
-        panels.get("sessions").map(String::as_str),
-        Some("Agent sessions")
-    );
+    assert_eq!(panels.get("sessions").map(String::as_str), Some("Agents"));
     assert!(
         kit.requests()
             .iter()
