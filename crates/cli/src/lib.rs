@@ -31,8 +31,6 @@ use crabitty_ipc::{IpcError, OpenRequest, OsBytes, Request, Response};
 
 mod layout;
 
-#[cfg(not(unix))]
-pub use layout::layout_start_refused;
 pub use layout::{EXIT_REFUSED, LAYOUT_WORD, layout_words, run_layout_command};
 
 /// This build's version, as the IPC hello carries it.
