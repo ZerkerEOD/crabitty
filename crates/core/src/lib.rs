@@ -85,7 +85,7 @@ mod plugin_runtime;
 pub mod plugin_ui;
 pub mod plugins;
 pub mod profile;
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 pub mod project_layout;
 pub mod restore;
 pub mod search;
