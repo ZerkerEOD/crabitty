@@ -2125,3 +2125,299 @@ mod recording {
         }
     }
 }
+
+// ---------------------------------------------------------- Windows place
+
+/// A plain window placed as the Windows window records it.
+fn windows_placed(name: &str, at: (i32, i32)) -> WindowRecord {
+    let mut w = plain(name, &[&[1], &[2]]);
+    w.monitor = Some(MonitorRecord {
+        connector: "DISPLAY1".into(),
+        description: "DISPLAY1".into(),
+    });
+    w.floating = Some(true);
+    w.position = Some(at);
+    w.pixel_size = Some((724, 457));
+    w.desktop = Some(Desktop::Windows);
+    w
+}
+
+// Broken: the Windows form of a window's place lost in a round trip, or a
+// new desktop put before an old one (which would make every record
+// written before read as another desktop), would fail here; so would a
+// place recorded on Windows being asked of another desktop, or a
+// Windows place not given back on Windows.
+#[test]
+fn a_windows_window_s_place_survives_a_round_trip_and_is_asked_of_windows_only() {
+    use crate::window_restore::{Here, placed};
+    use crabitty_config::model::RestorePlacement;
+
+    assert_eq!(postcard::to_allocvec(&Desktop::Macos).unwrap(), [6]);
+    assert_eq!(postcard::to_allocvec(&Desktop::Windows).unwrap(), [7]);
+    let mut doc = document(
+        id(4),
+        vec![
+            windows_placed("one", (40, 60)),
+            windows_placed("two", (-1200, 30)),
+        ],
+    );
+    doc.windows[1].state = WindowState::Maximized;
+    let bytes = encode(&doc).unwrap();
+    assert_eq!(decode(&bytes).unwrap(), doc);
+
+    let monitors = ["DISPLAY1".to_owned()];
+    let here = Here {
+        desktop: Some(Desktop::Windows),
+        monitors: &monitors,
+    };
+    let (shape, place) = placed(&doc.windows[0], RestorePlacement::Full, here);
+    assert_eq!(shape.state, WindowState::Normal);
+    assert_eq!(place.position, Some((40, 60)));
+    assert_eq!(place.monitor.as_deref(), Some("DISPLAY1"));
+    // A maximised window is maximised again, not put at a position.
+    let (shape, place) = placed(&doc.windows[1], RestorePlacement::Full, here);
+    assert_eq!(shape.state, WindowState::Maximized);
+    assert_eq!(place.position, None);
+    // Another desktop is not asked for what Windows recorded.
+    let mac = Here {
+        desktop: Some(Desktop::Macos),
+        monitors: &monitors,
+    };
+    assert_eq!(
+        placed(&doc.windows[0], RestorePlacement::Full, mac)
+            .1
+            .position,
+        None
+    );
+    // A monitor that is gone takes the position with it.
+    let other = ["DISPLAY2".to_owned()];
+    let gone = Here {
+        desktop: Some(Desktop::Windows),
+        monitors: &other,
+    };
+    assert_eq!(
+        placed(&doc.windows[0], RestorePlacement::Full, gone)
+            .1
+            .position,
+        None
+    );
+    // `state` keeps the size and the state, never the place.
+    assert_eq!(
+        placed(&doc.windows[0], RestorePlacement::State, here)
+            .1
+            .position,
+        None
+    );
+}
+
+// ------------------------------------------------------- Windows files
+
+#[cfg(windows)]
+fn scratch_win(name: &str) -> PathBuf {
+    let d = std::env::temp_dir().join(format!(
+        "window-registry-win-test-{}-{name}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&d);
+    // The state folder of the store, inside a folder of the test as the
+    // application's folder would be.
+    let state = d.join("app").join("state");
+    std::fs::create_dir_all(&state).unwrap();
+    state
+}
+
+#[cfg(windows)]
+mod windows_files {
+    use std::fs;
+    use std::path::Path;
+    use std::process::Command;
+
+    use super::super::store::Store;
+    use super::*;
+
+    /// A junction at `link` leading to the folder `target` (`mklink /J`
+    /// needs no privilege). `false` when the system refused.
+    fn junction(link: &Path, target: &Path) -> bool {
+        Command::new("cmd")
+            .arg("/C")
+            .arg("mklink")
+            .arg("/J")
+            .arg(link)
+            .arg(target)
+            .output()
+            .is_ok_and(|o| o.status.success())
+    }
+
+    fn reg(store: &Store, id: InstanceId) -> PathBuf {
+        store.dir().join(format!("{}.reg", id.to_hex()))
+    }
+
+    // Broken: a claim that cannot write or be found again, a second claim
+    // of an id a process holds, a record of a running process offered, or
+    // files left behind by a write or a removal, would fail.
+    #[test]
+    fn a_record_is_written_held_found_and_removed() {
+        let state = scratch_win("round");
+        let store = Store::open(&state).unwrap();
+        let claim = store.claim(id(1)).unwrap();
+        let doc = document(id(1), vec![windows_placed("w", (10, 20))]);
+        claim.write(&encode(&doc).unwrap()).unwrap();
+        assert_eq!(fs::read_dir(store.dir()).unwrap().count(), 2);
+        assert!(store.claim(id(1)).is_err(), "the id is held");
+        let scan = store.scan(NOW).unwrap();
+        assert_eq!(scan.running, 1);
+        assert!(scan.orphans.is_empty());
+        // The process is gone: its record is an orphan with its place.
+        drop(claim);
+        let mut scan = store.scan(NOW).unwrap();
+        assert_eq!(scan.orphans.len(), 1);
+        let orphan = scan.orphans.remove(0);
+        assert_eq!(orphan.document(), &doc);
+        println!(
+            "OBSERVED: a record read back on Windows: {:?}",
+            orphan.document().windows[0].position
+        );
+        // Held by the scan: a second scan sees it as in use.
+        assert_eq!(store.scan(NOW).unwrap().running, 1);
+        orphan.delete().unwrap();
+        assert_eq!(fs::read_dir(store.dir()).unwrap().count(), 0);
+    }
+
+    // Broken: a registry folder, a state folder or an application folder
+    // that is a junction being used (a write would land where the link
+    // leads), would fail.
+    #[test]
+    fn a_reparse_point_in_the_path_is_refused() {
+        let base = scratch_win("links");
+        let real = base.join("..").join("real");
+        fs::create_dir_all(&real).unwrap();
+        // The registry's folder itself.
+        if junction(&base.join(super::super::store::FOLDER), &real) {
+            assert!(Store::open(&base).is_err());
+            println!("OBSERVED: a junction as the registry's folder is refused");
+        } else {
+            println!("SKIPPED: this account cannot make a junction");
+            return;
+        }
+        // The state folder.
+        let other = scratch_win("links-state");
+        let linked_state = other.join("..").join("state-link");
+        assert!(junction(&linked_state, &other));
+        assert!(Store::open(&linked_state).is_err());
+        // The application's folder above the state folder.
+        let app = scratch_win("links-app");
+        let app_dir = app.parent().unwrap().to_path_buf();
+        let linked_app = app_dir.parent().unwrap().join("app-link");
+        assert!(junction(&linked_app, &app_dir));
+        assert!(Store::open(&linked_app.join("state")).is_err());
+        println!("OBSERVED: a junction as the state or the application folder is refused");
+    }
+
+    // Broken: a record that is a symbolic link being read (its target is
+    // whatever the link's maker chose) or its target being deleted, would
+    // fail.
+    #[test]
+    fn a_record_that_is_a_link_is_refused_and_its_target_kept() {
+        let state = scratch_win("file-link");
+        let store = Store::open(&state).unwrap();
+        let target = state.join("elsewhere.reg");
+        let doc = document(id(7), vec![plain("w", &[&[1]])]);
+        fs::write(&target, encode(&doc).unwrap()).unwrap();
+        match std::os::windows::fs::symlink_file(&target, reg(&store, id(7))) {
+            Ok(()) => {
+                let scan = store.scan(NOW).unwrap();
+                assert!(scan.orphans.is_empty());
+                assert_eq!(scan.refused, vec![Refusal::Malformed("a link")]);
+                assert!(target.exists(), "the link's target is not touched");
+                println!("OBSERVED: a record that is a symbolic link is refused");
+            }
+            Err(e) => println!("SKIPPED: no symbolic link can be made here: {e}"),
+        }
+    }
+
+    // Broken: a recorder that cannot be turned on on Windows, a quit that
+    // does not keep both windows with their tabs and places, or a restore
+    // that does not hand them back and take them over, would fail.
+    #[test]
+    fn two_windows_recorded_at_a_quit_come_back_with_tabs_and_places() {
+        use crate::layout::WindowId;
+        use crate::window_restore::{self, Here, Policy, Reading, placed};
+        use crabitty_config::model::{RestorePlacement, RestoreWhen};
+
+        let state = scratch_win("recorded");
+        let rec = Recorder::new();
+        rec.enable(&state).unwrap();
+        for (n, at) in [(1u64, (40, 60)), (2, (160, 120))] {
+            let w = windows_placed(&format!("w{n}"), at);
+            let WindowKind::Plain { name, layout, .. } = w.kind else {
+                unreachable!("a plain window")
+            };
+            let panes = layout
+                .panes
+                .iter()
+                .map(|f| PaneSnapshot {
+                    pane: f.pane.0,
+                    custom_program: false,
+                    probe: FolderProbe::none(),
+                    reported: None,
+                })
+                .collect();
+            let mut snap = WindowSnapshot::new(
+                SnapshotKind::Plain {
+                    name,
+                    layout,
+                    panes,
+                },
+                w.cols,
+                w.rows,
+            );
+            snap.monitor = w.monitor;
+            snap.floating = w.floating;
+            snap.position = w.position;
+            snap.pixel_size = w.pixel_size;
+            snap.desktop = w.desktop;
+            rec.window_changed(WindowId(n), snap, Mark::Dirty);
+        }
+        // The quit writes at once, with its mark.
+        rec.quitting();
+        rec.shutdown();
+        drop(rec);
+
+        let policy = Policy {
+            after_crash: RestoreWhen::Ask,
+            after_quit: RestoreWhen::Restore,
+        };
+        let found = window_restore::look(&state, 64, policy, Reading::Start)
+            .unwrap()
+            .expect("the folder exists");
+        assert!(found.automatic());
+        assert_eq!(found.plan.windows.len(), 2);
+        let monitors = ["DISPLAY1".to_owned()];
+        let here = Here {
+            desktop: Some(Desktop::Windows),
+            monitors: &monitors,
+        };
+        let mut places = Vec::new();
+        for w in &found.plan.windows {
+            let WindowKind::Plain { layout, .. } = &w.kind else {
+                panic!("a plain window")
+            };
+            assert_eq!(layout.tabs.len(), 2);
+            places.push(placed(w, RestorePlacement::Full, here).1.position);
+        }
+        places.sort();
+        assert_eq!(places, vec![Some((40, 60)), Some((160, 120))]);
+        println!("OBSERVED: two windows recorded at a quit come back at {places:?}");
+
+        // The next process takes them over: its record names the old one
+        // as restored, then the old one goes.
+        let next = Recorder::new();
+        next.enable(&state).unwrap();
+        let (_, orphans) = found.into_parts();
+        window_restore::finish(orphans, &next);
+        let left = Store::open(&state).unwrap().scan(NOW).unwrap();
+        assert!(left.orphans.is_empty());
+        assert_eq!(left.running, 1, "only the new process's record is there");
+        next.shutdown();
+    }
+}

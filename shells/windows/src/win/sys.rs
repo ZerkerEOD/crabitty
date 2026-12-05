@@ -232,6 +232,18 @@ impl<H: WindowProc> WindowClass<H> {
         self.create_in(title, style, ex_style, state, None)
     }
 
+    /// A hidden window owned by `owner` (a popup: the owner is its
+    /// `hWndParent`, Microsoft Learn, "CreateWindowExW"), owning `state`.
+    pub(crate) fn create_owned(
+        &self,
+        owner: HWND,
+        style: WINDOW_STYLE,
+        ex_style: WINDOW_EX_STYLE,
+        state: H,
+    ) -> windows::core::Result<Window<H>> {
+        self.create_in("", style, ex_style, state, Some(owner))
+    }
+
     /// A message-only window (`HWND_MESSAGE` parent; Microsoft Learn,
     /// "Message-Only Windows"): receives posted messages, never shown,
     /// not enumerated, no broadcasts.

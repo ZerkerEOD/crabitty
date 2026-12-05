@@ -18,7 +18,8 @@
 //! Logic that does not need Windows (scan-code and virtual-key tables,
 //! message parameter decoding, AltGr detection, dead keys, surrogate
 //! assembly, wheel accumulation, click counting, DPI maths, IME strings,
-//! clipboard text, wake coalescing, what plugins' window calls can get)
+//! clipboard text, wake coalescing, what plugins' window calls can get,
+//! where the parts of an offer bar go)
 //! is in the modules below and unit-tested on every platform; `win` holds
 //! the thin Win32 layer.
 //!
@@ -54,6 +55,8 @@ mod models {
 }
 #[cfg_attr(not(windows), allow(dead_code))]
 mod mouse;
+#[cfg_attr(not(windows), allow(dead_code))]
+mod offer_bar;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod page_layout;
 #[cfg_attr(not(windows), allow(dead_code))]

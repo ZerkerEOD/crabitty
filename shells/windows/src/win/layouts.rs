@@ -1,8 +1,8 @@
 //! Layout files in the running process: the windows of a file another
-//! launch (`layout apply`), this process's own start (`--layout-file`) or
-//! a plugin asked to open, and the open windows written
-//! as a file (`layout save`). It follows the GTK and macOS shells' apply
-//! path.
+//! launch (`layout apply`), this process's own start (`--layout-file`), a
+//! plugin or a project's offer bar (`project`) asked to open, and the open
+//! windows written as a file (`layout save`). It follows the GTK and macOS
+//! shells' apply path.
 //!
 //! Whether a file may be opened (its path, its bytes, trust, every limit),
 //! what its windows are and every sentence of the answer are the core's
@@ -34,8 +34,8 @@ use crabitty_core::layout::WindowId;
 use crabitty_core::window_registry::WindowState;
 use crabitty_core::window_restore::NEXT_WINDOW_WAIT;
 use crabitty_ipc::{
-    ApplyLayout, IncomingLayout, LayoutReport, LayoutRequest, MAX_LAYOUT_WINDOWS, Replier,
-    Response, SaveLayout,
+    ApplyLayout, IncomingLayout, LayoutOutcome, LayoutReport, LayoutRequest, MAX_LAYOUT_WINDOWS,
+    Replier, Response, SaveLayout,
 };
 
 use super::app::App;
@@ -52,6 +52,9 @@ enum Answer {
     Peer(Replier),
     /// This process's own start: printed; `spare` is its first window.
     Print { json: bool, spare: Option<WindowId> },
+    /// A project's layout file opened from its bar: what did not open is
+    /// said over the window that showed the bar.
+    Bar { id: Option<WindowId> },
     /// To a plugin that asked for one of the user's layouts.
     Plugin { plugin: String, token: u64 },
 }
@@ -133,6 +136,12 @@ pub(crate) fn request_of_plugin(app: &mut App, plugin: String, token: u64, apply
     request(app, apply, Answer::Plugin { plugin, token });
 }
 
+/// A project's layout file the person opened from its bar (`project`),
+/// trusted with the bytes it was read with; `id` showed the bar.
+pub(crate) fn request_from_bar(app: &mut App, apply: ApplyLayout, id: Option<WindowId>) {
+    request(app, apply, Answer::Bar { id });
+}
+
 /// The open windows as the text of a layout file that starts no program,
 /// for a plugin that saves them. `None`: they cannot be written.
 pub(crate) fn text_for_plugin(app: &App) -> Option<String> {
@@ -182,6 +191,9 @@ fn begin(app: &mut App, apply: &ApplyLayout, answer: Answer) {
         Ok(admitted) => admitted,
         Err(report) => return end(app, answer, report),
     };
+    // Whichever way it was asked for, the file is not offered in a bar
+    // any more in this process.
+    super::project::opened_by_route(app, admitted.file());
     if !admitted.names_sessions() {
         return open_all(app, admitted, answer, &|_| false);
     }
@@ -372,7 +384,7 @@ fn open_window(app: &mut App, window: &WindowPlan) -> Option<(WindowId, Placed)>
             true
         }),
         None => match window.session_request(&plan::folder_usable) {
-            Some(request) => app.open_for_session(request),
+            Some(request) => app.open_for_session(request, None),
             None => {
                 let plan = window.clone();
                 app.open_filled(WindowRequest::default(), move |t, h| {
@@ -446,6 +458,11 @@ fn give(app: &mut App, answer: Answer, report: LayoutReport) {
     let report = report.bounded();
     match answer {
         Answer::Peer(replier) => replier.reply(Response::LayoutApplied(report)),
+        Answer::Bar { id } => {
+            if report.outcome != LayoutOutcome::Done {
+                super::project::apply_failed(app, id, &report);
+            }
+        }
         Answer::Plugin { plugin, token } => {
             super::plugin_windows::layout_applied(app, &plugin, token, &report);
         }

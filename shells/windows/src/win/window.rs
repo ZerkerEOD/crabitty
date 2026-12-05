@@ -57,6 +57,9 @@ pub(crate) const WM_APP_WAKE: u32 = WM_APP + 1;
 /// The process handed this window the question of an application that
 /// quits (`Shell::ask_quit`); 2 to 4 are the process window's.
 const WM_APP_QUIT: u32 = WM_APP + 5;
+/// The process handed this window the question before an untrusted
+/// project layout file opens (`Shell::ask_trust`).
+const WM_APP_TRUST: u32 = WM_APP + 7;
 /// `WM_MOUSELEAVE` and `WM_NCMOUSELEAVE` (Microsoft Learn), as numbers.
 const WM_MOUSELEAVE: u32 = 0x02A3;
 const WM_NCMOUSELEAVE: u32 = 0x02A2;
@@ -137,6 +140,9 @@ pub(crate) enum Deferred {
     AskClose(PromptId, ClosePrompt),
     /// Ask the one question of an application that quits.
     AskQuit(QuitPlan),
+    /// Ask whether an untrusted project layout file opens: token, title,
+    /// detail, the affirmative button.
+    AskTrust(u64, String, String, String),
     /// A popup menu at a client point (`Host::show_menu`).
     Menu(PopupMenu, f64, f64),
     /// The system window menu at a client point.
@@ -451,6 +457,12 @@ impl Host for WinHost<'_> {
         self.deferred.push(Deferred::Present);
     }
 
+    /// The windows of an earlier run come back (`win::restore`), from the
+    /// process's own turn of the loop.
+    fn restore_windows(&mut self) {
+        self.link.send(AppEvent::RestoreWindows);
+    }
+
     /// A tracking tooltip below the pointer (`sys::place::Tooltip`).
     fn set_tooltip(&mut self, text: Option<&str>) {
         let text = text.map(str::to_owned);
@@ -603,6 +615,12 @@ pub(crate) struct Shell {
     closing: bool,
     /// The question of an application that quits, until `WM_APP_QUIT`.
     quit_plan: Option<QuitPlan>,
+    /// The question before an untrusted project layout file opens, until
+    /// `WM_APP_TRUST`: token, title, detail, the affirmative button.
+    trust_ask: Option<(u64, String, String, String)>,
+    /// The process was told that this session window got its first
+    /// layout.
+    laid_out_told: bool,
     in_size_move: bool,
     device_resets: u32,
     reported_error: bool,
@@ -664,6 +682,8 @@ impl Shell {
             drew_after_close_request: false,
             closing: false,
             quit_plan: None,
+            trust_ask: None,
+            laid_out_told: false,
             in_size_move: false,
             device_resets: 0,
             reported_error: false,
@@ -779,6 +799,27 @@ impl Shell {
     pub(crate) fn ask_quit(&mut self, hwnd: HWND, plan: QuitPlan) {
         self.quit_plan = Some(plan);
         sys::post_message(sys::hwnd_raw(hwnd), WM_APP_QUIT);
+    }
+
+    /// The question before an untrusted project layout file opens
+    /// (`win::project`). The dialog is modal, so it runs from a message of
+    /// this window's own, outside the process's state; the answer goes
+    /// back as `AppEvent::TrustAnswered`.
+    pub(crate) fn ask_trust(
+        &mut self,
+        hwnd: HWND,
+        token: u64,
+        title: &str,
+        detail: &str,
+        accept: &str,
+    ) {
+        self.trust_ask = Some((
+            token,
+            title.to_owned(),
+            detail.to_owned(),
+            accept.to_owned(),
+        ));
+        sys::post_message(sys::hwnd_raw(hwnd), WM_APP_TRUST);
     }
 
     /// Whether the window is in full screen.
@@ -1028,6 +1069,21 @@ impl Shell {
                 deferred,
             };
             t.on_wake(&mut host, Instant::now());
+            // The folders its shells reported, and a session window's
+            // first layout, for the look for a project's layout file
+            // (`win::project`).
+            let folders: Vec<std::path::PathBuf> = t
+                .take_reported_folders()
+                .into_iter()
+                .map(|(_, folder)| folder)
+                .collect();
+            let first_layout = !self.laid_out_told && t.is_session() && t.session_size().is_some();
+            if (!folders.is_empty() || first_layout)
+                && let Some(id) = self.id
+            {
+                self.laid_out_told |= first_layout;
+                self.link.send(AppEvent::Woke(id, folders, first_layout));
+            }
         }
         self.apply_title_colors(hwnd);
     }
@@ -1342,6 +1398,12 @@ impl Shell {
             WM_APP_QUIT => {
                 if let Some(plan) = self.quit_plan.take() {
                     deferred.push(Deferred::AskQuit(plan));
+                }
+                zero
+            }
+            WM_APP_TRUST => {
+                if let Some((token, title, detail, accept)) = self.trust_ask.take() {
+                    deferred.push(Deferred::AskTrust(token, title, detail, accept));
                 }
                 zero
             }
@@ -1786,6 +1848,20 @@ impl Shell {
                     && let Ok(s) = state.try_borrow()
                 {
                     s.link.send(AppEvent::QuitAll(choice));
+                }
+                sys::invalidate(hwnd);
+            }
+            Deferred::AskTrust(token, title, detail, accept) => {
+                // Cancel is the default (`sys::dialogs::confirm`).
+                let yes = sys::dialogs::confirm(
+                    hwnd,
+                    crabitty_brand::PRODUCT_NAME,
+                    &title,
+                    &detail,
+                    &accept,
+                );
+                if let Ok(s) = state.try_borrow() {
+                    s.link.send(AppEvent::TrustAnswered(token, yes));
                 }
                 sys::invalidate(hwnd);
             }

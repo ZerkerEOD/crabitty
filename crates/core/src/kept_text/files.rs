@@ -1,4 +1,4 @@
-//! The files of the kept text (Linux and macOS): the private folder, the names, the
+//! The files of the kept text (Linux, macOS and Windows): the private folder, the names, the
 //! atomic write, the checked read and the removals.
 //!
 //! The checks are the window registry's: the folder must be a real folder
@@ -8,16 +8,26 @@
 //! to a fresh temporary file (never through a link) that is renamed over
 //! the name. No function here logs anything, and no error it returns holds
 //! a byte of a file.
+//!
+//! On Windows the checks are the registry's Windows ones
+//! (`window_registry::store`'s `sys_windows` says what they hold and what
+//! not): neither the folder nor a file may be a reparse point, a file is
+//! opened without following one, and the owner and the access list are
+//! the profile's, not compared.
 
 use std::collections::BTreeSet;
-use std::fs::{self, File};
+use std::fs;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+use std::fs::File;
 use std::io::{self, Read as _};
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 use std::os::unix::fs::{DirBuilderExt as _, MetadataExt as _, PermissionsExt as _};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
 use crabitty_vt_core::EngineParams;
 use crabitty_vt_core::snapshot::SavedState;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 use rustix::fs::{Mode, OFlags};
 
 use super::prefetch::{Fetched, Ident};
@@ -36,6 +46,7 @@ fn refused(why: &'static str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, why)
 }
 
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 fn own_uid() -> u32 {
     rustix::process::getuid().as_raw()
 }
@@ -73,6 +84,7 @@ pub(super) fn session_of(instance: InstanceId) -> u64 {
 }
 
 /// Checks the folder's own metadata.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 fn check_dir(dir: &Path, uid: u32) -> io::Result<()> {
     let m = fs::symlink_metadata(dir)?;
     if m.file_type().is_symlink() || !m.is_dir() {
@@ -89,6 +101,7 @@ fn check_dir(dir: &Path, uid: u32) -> io::Result<()> {
 
 /// The text folder under `state_dir`, checked; made (mode 0700) when
 /// `create`. `Ok(None)`: it does not exist and was not to be made.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 pub(super) fn folder(state_dir: &Path, create: bool) -> io::Result<Option<PathBuf>> {
     let dir = state_dir.join(FOLDER);
     match fs::symlink_metadata(&dir) {
@@ -109,6 +122,31 @@ pub(super) fn folder(state_dir: &Path, create: bool) -> io::Result<Option<PathBu
     Ok(Some(dir))
 }
 
+/// [`folder`] on Windows: made when `create` (it takes the profile's
+/// access list); neither it nor the state folder may be a reparse point.
+#[cfg(windows)]
+pub(super) fn folder(state_dir: &Path, create: bool) -> io::Result<Option<PathBuf>> {
+    use window_registry::store::is_reparse;
+    let dir = state_dir.join(FOLDER);
+    match fs::symlink_metadata(&dir) {
+        Ok(_) => {}
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            if !create {
+                return Ok(None);
+            }
+            fs::create_dir_all(&dir)?;
+        }
+        Err(e) => return Err(e),
+    }
+    for d in [dir.as_path(), state_dir] {
+        let m = fs::symlink_metadata(d)?;
+        if is_reparse(&m) || !m.is_dir() {
+            return Err(refused("the folder is not a folder"));
+        }
+    }
+    Ok(Some(dir))
+}
+
 /// Opens `path` for reading without following a link and without
 /// blocking, checks it and reads at most `cap` bytes.
 pub(super) fn read_private(path: &Path, cap: usize) -> io::Result<Vec<u8>> {
@@ -116,6 +154,7 @@ pub(super) fn read_private(path: &Path, cap: usize) -> io::Result<Vec<u8>> {
 }
 
 /// [`read_private`], with the metadata of the file that was opened.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 fn read_checked(path: &Path, cap: usize) -> io::Result<(Vec<u8>, fs::Metadata)> {
     let fd = match rustix::fs::open(
         path,
@@ -148,7 +187,24 @@ fn read_checked(path: &Path, cap: usize) -> io::Result<(Vec<u8>, fs::Metadata)> 
     Ok((out, m))
 }
 
+/// [`read_checked`] on Windows: never through a reparse point, a regular
+/// file of at most `cap` bytes; the owner is not compared.
+#[cfg(windows)]
+fn read_checked(path: &Path, cap: usize) -> io::Result<(Vec<u8>, fs::Metadata)> {
+    let (file, m) = window_registry::store::open_read(path)?;
+    if m.len() > cap as u64 {
+        return Err(refused("too large"));
+    }
+    let mut out = Vec::new();
+    file.take(cap as u64 + 1).read_to_end(&mut out)?;
+    if out.len() > cap {
+        return Err(refused("too large"));
+    }
+    Ok((out, m))
+}
+
 /// The identity of a file from its metadata.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 fn ident(m: &fs::Metadata) -> Ident {
     Ident {
         dev: m.dev(),
@@ -159,12 +215,31 @@ fn ident(m: &fs::Metadata) -> Ident {
     }
 }
 
+/// The identity of a file from its metadata, on Windows: the standard
+/// library gives no file index there, so its time of making, its length
+/// and its time of the last write (both times in 100 ns steps) stand for
+/// it. A file written again under the name was written later, so its time
+/// of the last write differs, even where the file system gives it the old
+/// file's time of making ("file system tunneling").
+#[cfg(windows)]
+fn ident(m: &fs::Metadata) -> Ident {
+    use std::os::windows::fs::MetadataExt as _;
+    Ident {
+        dev: 0,
+        ino: m.creation_time(),
+        len: m.len(),
+        mtime: i64::try_from(m.last_write_time()).unwrap_or(i64::MAX),
+        mtime_nsec: 0,
+    }
+}
+
 /// Writes `bytes` as `name` in `dir`: a fresh temporary file (mode 0600,
 /// never through a link), synced, renamed over the name, the folder
 /// synced. A rename replaces a link at the name, never its target.
 fn write_atomic(dir: &Path, name: &str, bytes: &[u8]) -> io::Result<()> {
     let tmp = window_registry::store::write_tmp(dir, name, bytes)?;
-    let done = fs::rename(&tmp, dir.join(name)).and_then(|()| File::open(dir)?.sync_all());
+    let done =
+        fs::rename(&tmp, dir.join(name)).and_then(|()| window_registry::store::sync_dir(dir));
     if done.is_err() {
         let _ = fs::remove_file(&tmp);
     }

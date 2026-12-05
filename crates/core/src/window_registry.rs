@@ -9,10 +9,10 @@
 //! both before a write and after a read.
 //!
 //! This file holds the document, its encoding and its checks, which are
-//! the same on every platform. [`store`] holds the files (Linux only):
-//! the private folder, the lock of a running process, the atomic write and
-//! the scan for records whose process is gone. [`recorder`] is what the
-//! windows feed.
+//! the same on every platform. [`store`] holds the files (Linux, macOS and
+//! Windows): the private folder, the lock of a running process, the atomic
+//! write and the scan for records whose process is gone. [`recorder`] is
+//! what the windows feed.
 //!
 //! A file that fails a check is refused and deleted, never repaired: it
 //! holds folder paths. Opening windows from a record is not done here.
@@ -30,7 +30,7 @@ use sha2::{Digest, Sha256};
 
 pub mod fuzz;
 pub mod recorder;
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 pub mod store;
 
 pub use recorder::{
@@ -380,6 +380,13 @@ pub enum Desktop {
     /// the screen coordinates AppKit uses (origin at the bottom left of
     /// the main screen).
     Macos,
+    /// Windows: the window's frame as the window manager has it, in
+    /// physical pixels of the virtual screen (the process is Per-Monitor
+    /// v2 aware). The position is the frame's top left corner, counted
+    /// from the top left corner of the primary monitor, and the size the
+    /// frame's width and height. The last variant, so that every record
+    /// written before it reads as it did.
+    Windows,
 }
 
 impl WindowRecord {

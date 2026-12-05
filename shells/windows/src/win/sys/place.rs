@@ -1,6 +1,8 @@
-//! Monitors, a window's frame and state, and the strip's tooltip: the
-//! calls behind plugins' window calls, the monitor a window reports and
-//! layouts (`win::place`, `win::plugin_windows`, `win::layouts`).
+//! Monitors, a window's frame and state, the strip's tooltip and the offer
+//! bar's popup: the calls behind plugins' window calls, the monitor and the
+//! place a window reports, layouts, restored windows and the offer bar
+//! (`win::place`, `win::plugin_windows`, `win::layouts`, `win::restore`,
+//! `win::offer`).
 //! Decisions are in `crate::plugin_place`; these are the calls.
 //!
 //! Coordinates are physical pixels of the virtual screen: the process is
@@ -20,8 +22,9 @@ use windows::Win32::UI::Controls::{
 use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 use windows::Win32::UI::WindowsAndMessaging::{
     CW_USEDEFAULT, CreateWindowExW, DestroyWindow, GetWindowRect, IsIconic, MONITORINFOF_PRIMARY,
-    SW_MAXIMIZE, SW_RESTORE, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, SendMessageW, SetWindowPos,
-    ShowWindow, WINDOW_STYLE, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+    SW_HIDE, SW_MAXIMIZE, SW_RESTORE, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW,
+    SendMessageW, SetWindowPos, ShowWindow, WINDOW_EX_STYLE, WINDOW_STYLE, WS_EX_NOACTIVATE,
+    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 use windows::core::{BOOL, PCWSTR, PWSTR};
 
@@ -165,6 +168,45 @@ pub(crate) fn maximize(hwnd: HWND) {
 pub(crate) fn restore(hwnd: HWND) {
     // SAFETY: scalar arguments.
     let _ = unsafe { ShowWindow(hwnd, SW_RESTORE) };
+}
+
+// ----------------------------------------------------------- offer bar
+
+/// The offer bar's style: a popup, owned by its terminal window (an owned
+/// window stays above its owner and is hidden with it; Microsoft Learn,
+/// "Window Features", "Owned Windows").
+pub(crate) const BAR_STYLE: WINDOW_STYLE = WS_POPUP;
+/// The offer bar's extended style: never activated, so the keyboard stays
+/// with the terminal, and no taskbar button.
+pub(crate) const BAR_EX_STYLE: WINDOW_EX_STYLE =
+    WINDOW_EX_STYLE(WS_EX_NOACTIVATE.0 | WS_EX_TOOLWINDOW.0);
+
+/// Shows the bar at `(x, y)` on the screen, `w` by `h`, without
+/// activating it. Sends messages.
+pub(crate) fn show_bar(hwnd: HWND, x: i32, y: i32, w: i32, h: i32) {
+    // SAFETY: scalar arguments for a window of this thread.
+    let _ = unsafe {
+        SetWindowPos(
+            hwnd,
+            None,
+            x,
+            y,
+            w.max(1),
+            h.max(1),
+            SWP_NOZORDER | SWP_NOACTIVATE | SWP_SHOWWINDOW,
+        )
+    };
+}
+
+/// Hides the bar (its owner is minimised). Sends messages.
+pub(crate) fn hide_bar(hwnd: HWND) {
+    // SAFETY: scalar arguments.
+    let _ = unsafe { ShowWindow(hwnd, SW_HIDE) };
+}
+
+/// The point `(x, y)` of `hwnd`'s client area on the screen.
+pub(crate) fn to_screen(hwnd: HWND, x: i32, y: i32) -> (i32, i32) {
+    super::nc::client_to_screen(hwnd, x, y)
 }
 
 // ------------------------------------------------------------- tooltip

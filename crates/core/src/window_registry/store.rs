@@ -9,19 +9,35 @@
 //! to a cap. A write goes to a temporary file first and is renamed into
 //! place, so a crash leaves the old record or the new one.
 //!
+//! What a check is made of is the system's: `sys_unix` (modes and owners)
+//! on Linux and macOS, `sys_windows` (no reparse point, the profile's
+//! access list) on Windows, which says beside each check what it does
+//! and does not hold.
+//!
 //! No function here logs anything, and no error it returns holds a path
 //! or a byte of a record.
 
 use std::collections::BTreeSet;
 use std::fs::{self, File};
-use std::io::{self, Read as _, Write as _};
-use std::os::unix::fs::{DirBuilderExt as _, MetadataExt as _, PermissionsExt as _};
+use std::io;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
-use rustix::fs::{Mode, OFlags};
+use super::{Document, InstanceId, MAX_AGE_MS, Refusal, decode, encode};
 
-use super::{Document, InstanceId, MAX_AGE_MS, MAX_FILE_BYTES, Refusal, decode, encode};
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+mod sys_unix;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+use sys_unix as sys;
+#[cfg(windows)]
+mod sys_windows;
+#[cfg(windows)]
+use sys_windows as sys;
+
+use sys::{Owner, read_private, take_lock};
+#[cfg(windows)]
+pub(crate) use sys::{is_reparse, open_read};
+pub(crate) use sys::{sync_dir, write_tmp};
 
 /// The folder's name under the state folder.
 pub const FOLDER: &str = "windows";
@@ -37,17 +53,13 @@ fn refused(why: &'static str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, why)
 }
 
-fn own_uid() -> u32 {
-    rustix::process::getuid().as_raw()
-}
-
 /// The registry's folder.
 #[derive(Clone, Debug)]
 pub struct Store {
     dir: PathBuf,
-    uid: u32,
+    uid: Owner,
     /// The user a record file must belong to: `uid`, except in a test.
-    record_uid: u32,
+    record_uid: Owner,
 }
 
 /// What a scan found.
@@ -97,33 +109,12 @@ enum Loaded {
 impl Store {
     /// The registry's folder under `state_dir`, made if missing (mode
     /// 0700). An existing folder must be a real folder of this user with
-    /// no bit for anyone else.
+    /// no bit for anyone else. On Windows: made if missing, and neither it
+    /// nor the two folders above it may be a reparse point (`sys_windows`).
     pub fn open(state_dir: &Path) -> io::Result<Self> {
         let dir = state_dir.join(FOLDER);
-        let uid = own_uid();
-        match fs::symlink_metadata(&dir) {
-            Ok(_) => {}
-            Err(e) if e.kind() == io::ErrorKind::NotFound => {
-                fs::DirBuilder::new()
-                    .recursive(true)
-                    .mode(0o700)
-                    .create(&dir)?;
-                // The mask of the process may have removed bits, never
-                // added one; make the mode exact.
-                fs::set_permissions(&dir, fs::Permissions::from_mode(0o700))?;
-            }
-            Err(e) => return Err(e),
-        }
-        let m = fs::symlink_metadata(&dir)?;
-        if m.file_type().is_symlink() || !m.is_dir() {
-            return Err(refused("the folder is not a folder"));
-        }
-        if m.uid() != uid {
-            return Err(refused("the folder belongs to another user"));
-        }
-        if m.mode() & 0o077 != 0 {
-            return Err(refused("the folder is open to other users"));
-        }
+        let uid = sys::own();
+        sys::open_folder(state_dir, &dir, uid)?;
         Ok(Self {
             dir,
             uid,
@@ -140,8 +131,9 @@ impl Store {
         self
     }
 
-    /// The folder (a test puts files into it; those tests run on Linux).
-    #[cfg(all(test, target_os = "linux"))]
+    /// The folder (a test puts files into it; those tests run on Linux
+    /// and Windows).
+    #[cfg(all(test, any(target_os = "linux", windows)))]
     pub(crate) fn dir(&self) -> &Path {
         &self.dir
     }
@@ -384,8 +376,7 @@ impl Claim {
     pub fn write(&self, bytes: &[u8]) -> io::Result<()> {
         let name = format!("{}.{REG}", self.id.to_hex());
         let tmp = write_tmp(&self.dir, &name, bytes)?;
-        let done =
-            fs::rename(&tmp, self.dir.join(&name)).and_then(|()| File::open(&self.dir)?.sync_all());
+        let done = fs::rename(&tmp, self.dir.join(&name)).and_then(|()| sync_dir(&self.dir));
         if done.is_err() {
             let _ = fs::remove_file(&tmp);
         }
@@ -434,108 +425,6 @@ impl Orphan {
     pub fn delete(self) -> io::Result<()> {
         self.claim.remove()
     }
-}
-
-// ------------------------------------------------------------ private files
-
-/// Writes `bytes` to a new temporary file beside `name` and flushes it to
-/// disk; the caller renames it. The file is made fresh (never an existing
-/// one, never through a link), mode 0600.
-pub(crate) fn write_tmp(dir: &Path, name: &str, bytes: &[u8]) -> io::Result<PathBuf> {
-    let mut r = [0u8; 8];
-    getrandom::getrandom(&mut r).map_err(|_| io::Error::other("no random bytes"))?;
-    let tmp = dir.join(format!(".{name}.{:016x}.tmp", u64::from_le_bytes(r)));
-    let fd = rustix::fs::open(
-        &tmp,
-        OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC,
-        Mode::RUSR | Mode::WUSR,
-    )?;
-    let mut file = File::from(fd);
-    let written = file
-        .set_permissions(fs::Permissions::from_mode(0o600))
-        .and_then(|()| file.write_all(bytes))
-        .and_then(|()| file.sync_all());
-    if let Err(e) = written {
-        let _ = fs::remove_file(&tmp);
-        return Err(e);
-    }
-    Ok(tmp)
-}
-
-/// Checks an open file: a regular file of `uid` with no bit for anyone
-/// else.
-fn check_file(m: &fs::Metadata, uid: u32) -> io::Result<()> {
-    if !m.is_file() {
-        return Err(refused("not a regular file"));
-    }
-    if m.uid() != uid {
-        return Err(refused("another user's file"));
-    }
-    if m.mode() & 0o077 != 0 {
-        return Err(refused("open to other users"));
-    }
-    Ok(())
-}
-
-/// Opens `path` for reading without following a link and without
-/// blocking on a pipe or a device.
-fn open_private_read(path: &Path) -> io::Result<File> {
-    match rustix::fs::open(
-        path,
-        OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
-        Mode::empty(),
-    ) {
-        Ok(fd) => Ok(File::from(fd)),
-        Err(rustix::io::Errno::LOOP) => Err(refused("a link")),
-        Err(e) => Err(e.into()),
-    }
-}
-
-/// Reads a private file of at most 1 MiB.
-fn read_private(path: &Path, uid: u32) -> io::Result<Vec<u8>> {
-    let file = open_private_read(path)?;
-    let m = file.metadata()?;
-    check_file(&m, uid)?;
-    if m.len() > MAX_FILE_BYTES as u64 {
-        return Err(refused("too large"));
-    }
-    let mut out = Vec::new();
-    file.take(MAX_FILE_BYTES as u64 + 1).read_to_end(&mut out)?;
-    if out.len() > MAX_FILE_BYTES {
-        return Err(refused("too large"));
-    }
-    Ok(out)
-}
-
-/// Opens (making it if missing) and locks a lock file. `None`: another
-/// process holds it. The name is looked up again once the lock is held,
-/// so a file that was deleted and made again in between is not mistaken
-/// for the one that is locked.
-fn take_lock(path: &Path, uid: u32) -> io::Result<Option<File>> {
-    for _ in 0..4 {
-        let fd = match rustix::fs::open(
-            path,
-            OFlags::RDWR | OFlags::CREATE | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
-            Mode::RUSR | Mode::WUSR,
-        ) {
-            Ok(fd) => fd,
-            Err(rustix::io::Errno::LOOP) => return Err(refused("a link")),
-            Err(e) => return Err(e.into()),
-        };
-        let file = File::from(fd);
-        let m = file.metadata()?;
-        check_file(&m, uid)?;
-        match file.try_lock() {
-            Ok(()) => {}
-            Err(fs::TryLockError::WouldBlock) => return Ok(None),
-            Err(fs::TryLockError::Error(e)) => return Err(e),
-        }
-        match fs::symlink_metadata(path) {
-            Ok(now) if now.dev() == m.dev() && now.ino() == m.ino() => return Ok(Some(file)),
-            _ => {}
-        }
-    }
-    Err(refused("the folder"))
 }
 
 fn older_than(path: &Path, now: SystemTime, age: Duration) -> bool {

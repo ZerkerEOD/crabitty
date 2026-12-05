@@ -10,7 +10,10 @@ publish.workspace = true
 
 [dependencies]
 crabitty-brand = { version = "0.0.0", path = "../../crates/brand" }
-crabitty-core = { version = "0.0.0", path = "../../crates/core" }
+# `kept-text`: the kept text of plain windows (`restore.persist_scrollback`),
+# as the GTK and macOS shells build the core; the codec it needs is already
+# in this shell's graph through `crabitty-session-proto`.
+crabitty-core = { version = "0.0.0", path = "../../crates/core", features = ["kept-text"] }
 # Phase 3: config types the shell reads (backdrop, instance mode, settings
 # values) and the single-instance server it serves (daily-driver spec 10).
 crabitty-config = { version = "0.0.0", path = "../../crates/config" }

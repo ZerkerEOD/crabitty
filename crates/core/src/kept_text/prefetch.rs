@@ -37,7 +37,10 @@ pub(super) type Key = (InstanceId, u64);
 
 /// What a worker found for one pane.
 #[derive(Debug, Default)]
-#[cfg_attr(not(any(target_os = "linux", target_os = "macos")), allow(dead_code))]
+#[cfg_attr(
+    not(any(target_os = "linux", target_os = "macos", windows)),
+    allow(dead_code)
+)]
 pub(super) enum Fetched {
     /// The file was read: its identity, and the rows to show (empty when
     /// it did not decode).
@@ -60,7 +63,10 @@ impl Fetched {
 /// The identity of a file as it was read: a take uses the worker's rows
 /// only while the same file is at the name.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[cfg_attr(not(any(target_os = "linux", target_os = "macos")), allow(dead_code))]
+#[cfg_attr(
+    not(any(target_os = "linux", target_os = "macos", windows)),
+    allow(dead_code)
+)]
 pub(super) struct Ident {
     pub dev: u64,
     pub ino: u64,
@@ -103,7 +109,10 @@ pub(super) struct Shared {
 
 /// What a take finds for its pane.
 #[derive(Debug)]
-#[cfg_attr(not(any(target_os = "linux", target_os = "macos")), allow(dead_code))]
+#[cfg_attr(
+    not(any(target_os = "linux", target_os = "macos", windows)),
+    allow(dead_code)
+)]
 pub(super) enum Claim {
     /// The worker's result.
     Ready(Fetched),
@@ -401,11 +410,11 @@ fn keys(records: &[&Document], windows: &[WindowRecord]) -> Vec<Key> {
 
 /// Whether a pane's file is there (one `lstat`, no read).
 fn exists(state_dir: &Path, instance: InstanceId, pane: u64) -> bool {
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
     {
         super::files::exists(state_dir, instance, pane)
     }
-    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
     {
         let _ = (state_dir, instance, pane);
         false
@@ -414,11 +423,11 @@ fn exists(state_dir: &Path, instance: InstanceId, pane: u64) -> bool {
 
 /// The workers' read: the take's read, decode and rows, no removal.
 fn fetch(state_dir: &Path, (instance, pane): Key) -> Fetched {
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
     {
         super::files::fetch(state_dir, instance, pane, crate::window_registry::now_ms())
     }
-    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
     {
         let _ = (state_dir, instance, pane);
         Fetched::Nothing

@@ -9,7 +9,10 @@
 //! | `about.rs` | the About dialog (spec 17) |
 //! | `plugin_windows.rs` | plugins' calls about windows (plugin API 1.2) |
 //! | `layouts.rs` | layout files: `layout apply`, `layout save`, `--layout-file` |
-//! | `place.rs` | a window's monitor, size and state |
+//! | `place.rs` | a window's monitor, size, position and state |
+//! | `restore.rs` | the record of the windows, the restore question, bringing windows back |
+//! | `project.rs` | a project's layout file offered in a bar |
+//! | `offer.rs` | the bar that offers something over a terminal window |
 //! | `startup.rs` | the core's start-up calls and the small adapters to core input and GPU reset |
 //! | `sys.rs`, `sys/` | the only `unsafe`: every Win32, COM and WinRT call goes through it |
 //!
@@ -59,12 +62,15 @@ mod layouts;
 #[allow(dead_code)]
 #[path = "../../../../crates/gui/src/manage.rs"]
 mod manage;
+mod offer;
 mod pages;
 mod place;
 mod plugin_dialogs;
 mod plugin_panel;
 mod plugin_windows;
 mod plugins;
+mod project;
+mod restore;
 mod settings;
 mod startup;
 pub(crate) mod sys;
@@ -198,9 +204,22 @@ pub(crate) fn run_with_instance(
     let build = sys::shell::windows_build();
     trace::set_info("windows_build", format!("{build:?}"));
     let waker = Arc::new(WinWaker::default());
-    // Config, then the pane (spawned before any window exists).
-    let (startup, pane, session) =
-        startup::load_and_spawn(&options, Arc::clone(&waker) as Arc<dyn Waker>);
+    // Config, then the pane (spawned before any window exists). What this
+    // start does with the windows of earlier runs is decided now and done
+    // after the first frame; a start that restores without a question may
+    // make its own window the first record's: it then starts nothing here
+    // and is filled before its first frame.
+    let startup = Startup::load(&options);
+    let first = restore::decide(&options, &startup.config);
+    let (pane, session) = startup::spawn_first(
+        &startup,
+        &options,
+        first.is_some(),
+        Arc::clone(&waker) as Arc<dyn Waker>,
+    );
+    let offered = first.is_none()
+        && project::ordinary_start(&options)
+        && session.as_ref().is_none_or(project::offered_for);
 
     let class = match sys::WindowClass::<Shell>::register(&class_name()) {
         Ok(c) => Rc::new(c),
@@ -253,7 +272,10 @@ pub(crate) fn run_with_instance(
             return fail(&options, "cannot load the font", e);
         }
     };
-    let (cw, ch) = client_for_grid(&startup, &fonts, scale);
+    let next = first
+        .as_ref()
+        .map(|record| restore::first_size(record, &startup.config));
+    let (cw, ch) = place::client_size(&startup, &fonts, scale, next);
     let (ww, wh) = sys::window_size_for_client_drawn(cw, ch, dpi);
     sys::set_window_rect(hwnd, 0, 0, ww, wh, false);
     trace::mark("window_realized");
@@ -291,6 +313,12 @@ pub(crate) fn run_with_instance(
         win.with(|s, d| s.open_session(hwnd, d, request));
     }
     app.with(|a, _| a.adopt(id, win.clone()));
+    // A restore that began before the window takes it over, filling it
+    // with the first record's window when there is one.
+    app.with(|a, _| restore::started(a, id, first.as_ref()));
+    if offered && !restore::claims_start() {
+        project::mark(id);
+    }
     // A start with `--layout-file` opens the file's windows after the
     // first frame.
     if let Some(layout) = options.layout.as_deref() {
