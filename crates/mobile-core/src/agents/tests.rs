@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use super::channel::{NOT_ADMIN, PAGE};
 use super::*;
-use crate::api::{AgentState, CoreError, PermissionOutcome, TranscriptKind};
+use crate::api::{AgentGroup, AgentState, CoreError, PermissionOutcome, TranscriptKind};
 use crate::schema::{self, Agent, ClientMsg, Entry, Kind, Role, ServerMsg, SessionView, State};
 use crate::testing::{AgentsEvent, RecordingAgentsEvents};
 
@@ -255,6 +255,102 @@ fn sessions_order_by_last_change() {
     });
     let ids: Vec<String> = sessions(f.c()).into_iter().map(|s| s.id).collect();
     assert_eq!(ids, ["claude:a", "claude:c", "claude:b"]);
+}
+
+/// Broken, the phone would list running and stopped agents mixed by
+/// time, or show a stopped agent as running in a session or with a pid,
+/// unlike the window's list.
+#[test]
+fn running_agents_come_first_with_where_they_run_then_recent_ones_newest_first() {
+    let f = open(true);
+    let old = view("claude:old", 10);
+    let mut new = view("codex:new", 40);
+    // A stopped agent's stale place is never shown.
+    new.pid = Some(1);
+    new.session_name = Some("gone".into());
+    new.tab = Some(1);
+    let mut pane = view("claude:pane", 20);
+    pane.running = true;
+    pane.transcript = true;
+    pane.session = Some(1);
+    pane.pane = Some(3);
+    pane.session_name = Some("work\u{1b}[2J".into());
+    pane.tab = Some(2);
+    let mut outside = view("claude:out", 30);
+    outside.running = true;
+    outside.outside = true;
+    outside.pid = Some(4242);
+    f.msg(&ServerMsg::Sessions {
+        sessions: vec![new, outside, pane, old],
+    });
+    let s = sessions(f.c());
+    let ids: Vec<&str> = s.iter().map(|x| x.id.as_str()).collect();
+    assert_eq!(
+        ids,
+        ["claude:out", "claude:pane", "codex:new", "claude:old"]
+    );
+    let groups: Vec<AgentGroup> = s.iter().map(|x| x.group).collect();
+    assert_eq!(
+        groups,
+        [
+            AgentGroup::Running,
+            AgentGroup::Running,
+            AgentGroup::Recent,
+            AgentGroup::Recent
+        ]
+    );
+    assert!(s[0].outside);
+    assert_eq!(s[0].pid, Some(4242));
+    assert_eq!((s[0].session_name.as_deref(), s[0].tab), (None, None));
+    assert!(!s[1].outside);
+    assert_eq!(s[1].pid, None);
+    assert_eq!(s[1].session_name.as_deref(), Some("work[2J"), "cleaned");
+    assert_eq!(s[1].tab, Some(2));
+    for r in &s[2..] {
+        assert!(!r.outside);
+        assert_eq!(
+            (r.pid, r.session_name.as_deref(), r.tab),
+            (None, None, None)
+        );
+    }
+    // The agent in the pane stops: it joins the recent ones, newest first.
+    f.msg(&ServerMsg::Status {
+        session: view("claude:pane", 50),
+    });
+    let ids: Vec<String> = sessions(f.c()).into_iter().map(|x| x.id).collect();
+    assert_eq!(
+        ids,
+        ["claude:out", "claude:pane", "codex:new", "claude:old"]
+    );
+    assert_eq!(sessions(f.c())[1].group, AgentGroup::Recent);
+    assert_eq!(sessions(f.c())[1].session_name, None);
+}
+
+/// Broken, a host whose agents plugin is older (no `running` field) would
+/// have every agent listed as stopped, or its list reordered.
+#[test]
+fn an_older_plugins_list_stays_one_list_in_its_order() {
+    let f = open(true);
+    f.send(concat!(
+        r#"{"type":"sessions","sessions":["#,
+        r#"{"key":"claude:a","agent":"claude","session_id":"a","state":"working","title":"a","in_pane":true,"read_only":false,"updated_ms":1000,"permissions":0,"entries":0},"#,
+        r#"{"key":"claude:b","agent":"claude","session_id":"b","state":"ended","title":"b","in_pane":false,"read_only":false,"updated_ms":2000,"permissions":0,"entries":0}"#,
+        r#"]}"#
+    ));
+    let s = sessions(f.c());
+    let ids: Vec<&str> = s.iter().map(|x| x.id.as_str()).collect();
+    assert_eq!(ids, ["claude:a", "claude:b"], "the plugin's order");
+    assert!(s.iter().all(|x| x.group == AgentGroup::All));
+    assert!(
+        s.iter()
+            .all(|x| !x.outside && x.pid.is_none() && x.tab.is_none())
+    );
+    // An empty list says nothing either way; a newer plugin's list groups.
+    f.send(r#"{"type":"sessions","sessions":[]}"#);
+    f.msg(&ServerMsg::Sessions {
+        sessions: vec![view("claude:c", 5)],
+    });
+    assert_eq!(sessions(f.c())[0].group, AgentGroup::Recent);
 }
 
 #[test]
