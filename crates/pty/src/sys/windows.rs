@@ -5,10 +5,17 @@
 //!   executable's directory (never through the DLL search path) when it and
 //!   `OpenConsole.exe` are present; else the inbox kernel32 API (ADR 0110).
 //!   Flags: none inbox; `PSEUDOCONSOLE_GLYPH_WIDTH_GRAPHEMES` bundled.
-//! - Pipes: two anonymous pipes from `std::io::pipe` (not inheritable).
-//!   ConPTY duplicates the ends it gets, so ours are closed right after
-//!   `CreatePseudoConsole` (Microsoft Learn, "Creating a Pseudoconsole
-//!   session").
+//! - Pipes: two named pipes (`winpipe::pipe_pair`: random names, one
+//!   instance each, for this account alone, not inheritable), so that a
+//!   pane's reads and writes can be paused (`wingate.rs`) and its ends
+//!   handed to another process. Our ends are overlapped server ends; the
+//!   pseudoconsole gets synchronous client ends, which it duplicates, so
+//!   ours are closed right after `CreatePseudoConsole` (Microsoft Learn,
+//!   "Creating a Pseudoconsole session").
+//! - A pane started in a pane host (`hosted.rs`): the host runs this same
+//!   spawn; here only the handles it duplicated into this process are
+//!   held, and resize and close go to the host. `Control` and `Child`
+//!   carry either kind.
 //! - Process: `CreateProcessW` with `STARTUPINFOEXW` carrying
 //!   `PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE`, `EXTENDED_STARTUPINFO_PRESENT |
 //!   CREATE_UNICODE_ENVIRONMENT`, `bInheritHandles = FALSE`, an environment
@@ -57,8 +64,7 @@
 #![allow(unsafe_code)]
 
 use std::ffi::{OsStr, OsString, c_void};
-use std::fs::File;
-use std::io::{self, Read, Write};
+use std::io;
 use std::os::windows::ffi::{OsStrExt, OsStringExt};
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::path::{Path, PathBuf};
@@ -82,7 +88,10 @@ use windows_sys::Win32::System::Threading::{
 };
 use windows_sys::core::HRESULT;
 
+use super::hosted::HostLink;
 use super::winargs;
+use super::wingate::OvPipe;
+use super::winpipe::{Direction, pipe_pair};
 use crate::{ConptySource, ExitStatus, PtyBackend, PtyError, SpawnOptions, WinSize};
 
 /// From the ConPTY package's `conpty.h` (not on Microsoft Learn): measure
@@ -257,7 +266,7 @@ impl Api {
 
 /// A pseudoconsole shared by the control and the child handle.
 #[derive(Debug)]
-struct Console {
+pub(crate) struct Console {
     hpc: Mutex<Option<HPCON>>,
     api: Api,
 }
@@ -283,7 +292,7 @@ impl Console {
     /// Closes the pseudoconsole if still open; with `release`, first lets
     /// it end on its own once its clients are gone. May block until the
     /// output pipe is drained on older builds.
-    fn close(&self, release: bool) {
+    pub(crate) fn close(&self, release: bool) {
         let Some(hpc) = lock(&self.hpc).take() else {
             return;
         };
@@ -312,31 +321,28 @@ fn coord(size: WinSize) -> COORD {
     }
 }
 
-/// Output: the read end of the pipe ConPTY writes to.
+/// Output: our (server) end of the pipe ConPTY writes to. The end of
+/// output (the pseudoconsole gone) reads as 0.
 #[derive(Debug)]
 pub(crate) struct Reader {
-    file: File,
+    pub(crate) io: OvPipe,
 }
 
 impl Reader {
     pub(crate) fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        match self.file.read(buf) {
-            // The write end closed: the pseudoconsole is gone.
-            Err(e) if e.kind() == io::ErrorKind::BrokenPipe => Ok(0),
-            other => other,
-        }
+        self.io.read(buf)
     }
 }
 
-/// Input: the write end of the pipe ConPTY reads from.
+/// Input: our (server) end of the pipe ConPTY reads from.
 #[derive(Debug)]
 pub(crate) struct Writer {
-    file: File,
+    pub(crate) io: OvPipe,
 }
 
 impl Writer {
     pub(crate) fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        self.file.write(buf)
+        self.io.write(buf)
     }
 
     /// The console echoes typed keys only inside a line-mode read, so
@@ -351,33 +357,50 @@ impl Writer {
     }
 }
 
+/// Where a pane's pseudoconsole is.
 #[derive(Debug)]
-pub(crate) struct Control {
-    console: Arc<Console>,
+pub(crate) enum Control {
+    /// In this process (no pane host).
+    Local(Arc<Console>),
+    /// In a pane host, reached through its control pipe.
+    Hosted(Arc<HostLink>),
 }
 
 impl Control {
     pub(crate) fn resize(&self, size: WinSize) -> Result<(), PtyError> {
-        self.console.resize(size).map_err(PtyError::Io)
+        match self {
+            Self::Local(console) => console.resize(size).map_err(PtyError::Io),
+            Self::Hosted(link) => link.resize(size),
+        }
     }
 
     pub(crate) fn terminate(&self) {
-        if lock(&self.console.hpc).is_none() {
+        let console = match self {
+            Self::Local(console) => console,
+            Self::Hosted(link) => {
+                link.terminate();
+                return;
+            }
+        };
+        if lock(&console.hpc).is_none() {
             return;
         }
         // Closing ends the clients; it may block until the output is
         // drained, so it never runs on the caller's (UI) thread.
-        let console = Arc::clone(&self.console);
-        let closer = std::thread::Builder::new()
+        let closer = Arc::clone(console);
+        let spawned = std::thread::Builder::new()
             .name("conpty-close".into())
-            .spawn(move || console.close(false));
-        if closer.is_err() {
-            self.console.close(false);
+            .spawn(move || closer.close(false));
+        if spawned.is_err() {
+            console.close(false);
         }
     }
 
     pub(crate) fn backend(&self) -> PtyBackend {
-        self.console.api.backend
+        match self {
+            Self::Local(console) => console.api.backend,
+            Self::Hosted(link) => link.backend(),
+        }
     }
 }
 
@@ -389,10 +412,12 @@ impl Drop for Control {
 
 #[derive(Debug)]
 pub(crate) struct Child {
-    process: OwnedHandle,
-    id: u32,
-    console: Arc<Console>,
-    status: Option<ExitStatus>,
+    pub(crate) process: OwnedHandle,
+    pub(crate) id: u32,
+    /// The pseudoconsole to close once the program exits; `None` for a
+    /// pane in a pane host, which closes it itself.
+    pub(crate) console: Option<Arc<Console>>,
+    pub(crate) status: Option<ExitStatus>,
 }
 
 impl Child {
@@ -415,8 +440,11 @@ impl Child {
             return Err(PtyError::Io(io::Error::last_os_error()));
         }
         // The program is gone: end the pseudoconsole so the output pipe
-        // reaches EOF once the reader has drained it.
-        self.console.close(true);
+        // reaches EOF once the reader has drained it (a pane host does
+        // this for its own pane).
+        if let Some(console) = &self.console {
+            console.close(true);
+        }
         let status = ExitStatus {
             code: Some(code.cast_signed()),
             signal: None,
@@ -488,14 +516,14 @@ impl Drop for AttributeList {
 
 /// Environment, program path, command line and directory, all as
 /// NUL-terminated UTF-16.
-struct Launch {
+pub(crate) struct Launch {
     application: Vec<u16>,
     command_line: Vec<u16>,
     environment: Vec<u16>,
     cwd: Option<Vec<u16>>,
 }
 
-fn prepare(command: &crate::Command) -> io::Result<Launch> {
+pub(crate) fn prepare(command: &crate::Command) -> io::Result<Launch> {
     let inherited: Vec<(Vec<u16>, Vec<u16>)> = if command.inherit_env {
         std::env::vars_os()
             .map(|(k, v)| (winargs::wide(&k), winargs::wide(&v)))
@@ -550,8 +578,12 @@ pub(crate) fn spawn(options: &SpawnOptions) -> Result<crate::Pty, PtyError> {
     let mut launch = prepare(command).map_err(spawn_error)?;
 
     let api = Api::select(&options.conpty).map_err(PtyError::Open)?;
-    let (input_read, input_write) = io::pipe().map_err(PtyError::Open)?;
-    let (output_read, output_write) = io::pipe().map_err(PtyError::Open)?;
+    let input = pipe_pair(Direction::Input).map_err(PtyError::Open)?;
+    let output = pipe_pair(Direction::Output).map_err(PtyError::Open)?;
+    let (input_read, input_write) = (input.client, input.server);
+    let (output_read, output_write) = (output.server, output.client);
+    let reader = OvPipe::new(output_read).map_err(PtyError::Open)?;
+    let writer = OvPipe::new(input_write).map_err(PtyError::Open)?;
     let mut hpc: HPCON = 0;
     // SAFETY: both handles are open pipe ends we own; `hpc` is a valid out
     // pointer. ConPTY duplicates the handles it keeps.
@@ -580,7 +612,7 @@ pub(crate) fn spawn(options: &SpawnOptions) -> Result<crate::Pty, PtyError> {
         Err(e) => {
             // Drop our read end first so a pseudoconsole that is writing
             // its first frame fails instead of blocking the close.
-            drop(output_read);
+            drop(reader);
             drop(console);
             return Err(spawn_error(e));
         }
@@ -588,25 +620,19 @@ pub(crate) fn spawn(options: &SpawnOptions) -> Result<crate::Pty, PtyError> {
 
     Ok(crate::Pty {
         reader: crate::PtyReader {
-            inner: Reader {
-                file: File::from(OwnedHandle::from(output_read)),
-            },
+            inner: Reader { io: reader },
         },
         writer: crate::PtyWriter {
-            inner: Writer {
-                file: File::from(OwnedHandle::from(input_write)),
-            },
+            inner: Writer { io: writer },
         },
         control: crate::PtyControl {
-            inner: Control {
-                console: Arc::clone(&console),
-            },
+            inner: Control::Local(Arc::clone(&console)),
         },
         child: crate::Child {
             inner: Child {
                 process,
                 id,
-                console,
+                console: Some(console),
                 status: None,
             },
         },

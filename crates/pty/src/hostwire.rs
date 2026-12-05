@@ -9,10 +9,16 @@
 //! ```text
 //! holder   → host   Open { token, spawn }    host → holder    Opened(handles)
 //! holder   → host   Resize(size) | Close
-//! holder   → host   Arm { token, deadline }  (a claim may follow)
+//! holder   → host   Arm { token, deadline }  host → holder    Armed
 //! claimant → host   Claim { token }          host → claimant  Claimed(handles)
 //! host     → any    Failed(text)
 //! ```
+//!
+//! The host answers `Open`, `Arm` and `Claim` and nothing else, so a
+//! holder reads the control pipe only right after one of those. The
+//! `Open` token is the holder's own secret; the host keeps it and checks
+//! nothing with it yet (the holder is the process that started the host,
+//! which the host knows by its process id).
 //!
 //! Frame: `len: u32` little-endian (1 to [`MAX_FRAME`]), then one
 //! [`HostMsg`] in postcard with nothing after it. Every buffer that holds
@@ -150,6 +156,8 @@ pub struct Handles {
     pub job: u64,
     /// The program's process id.
     pub child_pid: u32,
+    /// Whether the host uses the bundled pseudoconsole (else the system's).
+    pub bundled: bool,
 }
 
 /// One frame of the control pipe.
@@ -185,6 +193,9 @@ pub enum HostMsg {
     Claimed(Handles),
     /// Host: refused or failed (at most [`MAX_TEXT`] bytes).
     Failed(String),
+    /// Host: the arm took effect; a claim with its token is accepted until
+    /// its deadline.
+    Armed,
 }
 
 /// Why a frame was refused.
@@ -297,7 +308,7 @@ fn validate(m: &HostMsg) -> Result<(), HostWireError> {
                 return Err(bad("message"));
             }
         }
-        HostMsg::Close | HostMsg::Claim { .. } => {}
+        HostMsg::Close | HostMsg::Claim { .. } | HostMsg::Armed => {}
     }
     Ok(())
 }
@@ -355,6 +366,7 @@ mod tests {
             process: 0x18,
             job: 0x1c,
             child_pid: 4242,
+            bundled: false,
         }
     }
 
@@ -376,6 +388,7 @@ mod tests {
             HostMsg::Opened(handles()),
             HostMsg::Claimed(handles()),
             HostMsg::Failed("no".into()),
+            HostMsg::Armed,
         ]
     }
 
@@ -391,6 +404,36 @@ mod tests {
             );
             assert_eq!(decode(&f[4..]).unwrap(), m);
         }
+    }
+
+    /// Broken, this shows the bytes of a frame a claimant sends having
+    /// changed: a holder of a newer build (the daemon after a live upgrade)
+    /// could then no longer claim a pane from a host of an older build,
+    /// which keeps running at its own version until its pane ends.
+    #[test]
+    fn the_frames_a_newer_build_sends_an_older_host_keep_their_bytes() {
+        let f = encode(&HostMsg::Close).unwrap();
+        assert_eq!(&f[..], &[1, 0, 0, 0, 2]);
+        let f = encode(&HostMsg::Claim {
+            token: Token([9; TOKEN_LEN]),
+        })
+        .unwrap();
+        let mut want = vec![17, 0, 0, 0, 4];
+        want.extend_from_slice(&[9; TOKEN_LEN]);
+        assert_eq!(&f[..], &want[..]);
+        let f = encode(&HostMsg::Arm {
+            token: Token([9; TOKEN_LEN]),
+            deadline_ms: 30_000,
+        })
+        .unwrap();
+        let mut want = vec![20, 0, 0, 0, 3];
+        want.extend_from_slice(&[9; TOKEN_LEN]);
+        want.extend_from_slice(&[0xb0, 0xea, 0x01]);
+        assert_eq!(&f[..], &want[..]);
+        let f = encode(&HostMsg::Resize([100, 30, 0, 0])).unwrap();
+        assert_eq!(&f[..], &[5, 0, 0, 0, 1, 100, 30, 0, 0]);
+        let f = encode(&HostMsg::Armed).unwrap();
+        assert_eq!(&f[..], &[1, 0, 0, 0, 8]);
     }
 
     /// Broken, this shows a frame with extra or missing bytes, an empty

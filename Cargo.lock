@@ -1126,6 +1126,7 @@ dependencies = [
 name = "crabitty-pty"
 version = "0.0.0"
 dependencies = [
+ "crabitty-brand",
  "crabitty-vt-core",
  "libc",
  "postcard",
