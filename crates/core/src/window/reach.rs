@@ -391,6 +391,9 @@ pub(super) struct Place {
     /// Requests for a session's window that named this window, waiting
     /// for the list of sessions that decides.
     claim: Option<Claim>,
+    /// What the overview keeps on this window beyond its own life (bring
+    /// here, its questions and calls).
+    pub(super) bring: super::overview::BringState,
 }
 
 #[derive(Debug)]
@@ -400,9 +403,13 @@ struct Claim {
 }
 
 /// Another window asked this one to become a session (the flag), or to
-/// focus one of its panes (the overview's Enter).
+/// focus one of its panes (the overview's Enter), with the asking
+/// window's activation token.
 #[derive(Debug, Default)]
-struct Asked(AtomicBool, std::sync::Mutex<Option<FocusAsk>>);
+struct Asked(
+    AtomicBool,
+    std::sync::Mutex<Option<(FocusAsk, Option<String>)>>,
+);
 
 /// What another window's overview asks this one to focus.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -419,6 +426,44 @@ pub(super) enum FocusAsk {
     /// A pane of this session window by the daemon's ids; `None`: the
     /// window only.
     Session(Option<crate::launch::FocusHint>),
+    /// Something of this window closes (or its session ends) through the
+    /// question that goes with it (the overview's Delete).
+    Close(CloseAsk),
+    /// The rename prompt for something of this window (the overview's
+    /// F2).
+    Rename(RenameAsk),
+}
+
+/// What another window's overview asks this one to close or end.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum CloseAsk {
+    /// A pane of a tab of this window.
+    LocalPane(crate::layout::PaneId),
+    /// A parked pane of this window.
+    LocalParked(crate::layout::PaneId),
+    /// A tab of this window.
+    LocalTab(crate::layout::TabId),
+    /// The window itself.
+    Window,
+    /// This window's session ends.
+    Session,
+    /// A pane of this session window, by the daemon's id.
+    SessionPane(crabitty_session_proto::ids::PaneId),
+    /// The tab of this session window that holds this pane (the daemon's
+    /// id).
+    SessionTab(crabitty_session_proto::ids::PaneId),
+}
+
+/// What another window's overview asks this one to rename.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum RenameAsk {
+    /// The window, or the session it shows.
+    Window,
+    /// A tab of this window.
+    LocalTab(crate::layout::TabId),
+    /// The tab of this session window that holds this pane (the daemon's
+    /// id).
+    SessionTab(crabitty_session_proto::ids::PaneId),
 }
 
 /// What the windows of one process know of each other: the Sessions list
@@ -490,8 +535,10 @@ impl Board {
     }
 
     /// Asks window `id` to focus what `ask` names and come to the front on
-    /// its next wake (the overview's Enter). `false` when it is gone.
-    pub(super) fn ask_focus(&self, id: WindowId, ask: FocusAsk) -> bool {
+    /// its next wake (the overview's Enter), with the asking window's
+    /// activation `token` ([`crate::Host::grant_activation`]). `false` when
+    /// it is gone.
+    pub(super) fn ask_focus(&self, id: WindowId, ask: FocusAsk, token: Option<String>) -> bool {
         let Some((asked, waker)) = self
             .seats
             .iter()
@@ -503,9 +550,26 @@ impl Board {
         *asked
             .1
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(ask);
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some((ask, token));
         waker.wake();
         true
+    }
+
+    /// Whether a window of this process other than `except` shows session
+    /// `name` of `daemon`.
+    pub(super) fn shows(
+        &self,
+        except: WindowId,
+        daemon: &crate::session::OverviewTarget,
+        name: &str,
+    ) -> bool {
+        self.lines().iter().any(|l| {
+            l.id != except
+                && l.overview
+                    .session
+                    .as_ref()
+                    .is_some_and(|k| &k.daemon == daemon && k.name == name)
+        })
     }
 }
 
@@ -548,7 +612,7 @@ impl TerminalWindow {
     }
 
     /// A hand-over runs or waits for its outcome.
-    fn reach_handing_over(&self) -> bool {
+    pub(super) fn reach_handing_over(&self) -> bool {
         #[cfg(any(target_os = "linux", target_os = "macos", windows))]
         {
             self.handover_active()
@@ -675,13 +739,17 @@ impl TerminalWindow {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .take();
-        if let Some(ask) = focus {
-            self.focus_asked(host, ask, true);
+        let focused = focus.is_some();
+        if let Some((ask, token)) = focus {
+            self.focus_asked(host, ask, true, token);
         }
         let overview = self.overview_wake(host, Instant::now());
         let claimed = self.reach_claim_wake(host);
+        // What the overview waits for beyond its own life: a bring after a
+        // hand-over, calls on threads.
+        let brought = self.bring_wake(host);
         self.reach_sync();
-        asked || claimed || focus.is_some() || overview
+        asked || claimed || focused || overview || brought
     }
 
     /// A request to show a session in a window named this plain window
@@ -786,6 +854,9 @@ impl TerminalWindow {
     /// session window's: its session's).
     pub(super) fn open_window_name_prompt(&mut self, host: &mut dyn Host) {
         self.close_palette(host, false);
+        // This prompt is the window's own, not one the overview opened for
+        // another session.
+        self.overview_rename_dropped();
         let prompt = crate::palette::TextPrompt::WindowName {
             session: self.session.is_some(),
         };
@@ -801,6 +872,10 @@ impl TerminalWindow {
     /// session it becomes will have it); a session window asks its daemon
     /// to rename the session.
     pub(super) fn window_name_answered(&mut self, host: &mut dyn Host, text: &str) {
+        // The overview's prompt for a session no window here shows.
+        if self.overview_rename_answered(host, text) {
+            return;
+        }
         let name = text.trim();
         if name.is_empty() || name == self.reach_name() {
             return;
@@ -952,7 +1027,7 @@ impl TerminalWindow {
     /// daemon: another account's, a host's over SSH, a paired daemon's (the
     /// attach target the window keeps), else the local one. A tmux server
     /// in control mode has no daemon.
-    fn overview_session(&self) -> Option<super::overview_model::SessionKey> {
+    pub(super) fn overview_session(&self) -> Option<super::overview_model::SessionKey> {
         use crate::session::OverviewTarget;
         let s = self.session.as_ref()?;
         let i = &s.info;

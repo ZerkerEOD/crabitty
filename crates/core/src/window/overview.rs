@@ -23,18 +23,28 @@ use crabitty_render::{
 use crabitty_vt_core::Terminal;
 use crabitty_vt_core::input::{Key, KeyEvent, KeyEventKind, Modifiers, NamedKey};
 
+use crabitty_config::ActionRef;
+use crabitty_session_proto::ids::{PaneId as WirePane, SessionId, TabId as WireTab};
+use crabitty_session_proto::intent::Intent;
+use crabitty_session_proto::move_in::{MoveOutcome, MoveWhat};
+
+use super::model::{wp, wt};
 use super::overview_model::{
-    LocalWindow, NodeKind, Overview, OverviewEffect, OverviewKey, PaneSource, PreviewOk,
-    PromptKind, SessionFocus, Target,
+    BringTarget, LocalWindow, NodeKind, OpenMemory, Overview, OverviewEffect, OverviewKey,
+    PaneSource, PreviewOk, PromptKind, RowRef, SessionFocus, Target, hint_lines, key_sheet,
 };
-use super::reach::FocusAsk;
-use super::{BannerKind, RenderReport, TerminalWindow};
+use super::reach::{CloseAsk, FocusAsk, HandoverReport, RenameAsk};
+use super::{BannerKind, CloseTarget, RenderReport, TerminalWindow};
 use crate::input::{ImeEvent, MouseInput, MouseInputKind, ScrollInput};
 use crate::instance::WindowRequest;
 use crate::launch::{FocusHint, SessionWindow};
+use crate::layout::{PaneId, TabId};
 use crate::palette::{Palette, TextPrompt};
-use crate::session::{OverviewAnswer, OverviewLink, OverviewTarget, SessionConnector};
-use crate::{Host, InputEvent, PointerShape};
+use crate::session::{
+    ActivationToken, CallRefused, ConnectionState, OverviewAnswer, OverviewLink, OverviewTarget,
+    SessionConnector,
+};
+use crate::{ConfirmRequest, Host, InputEvent, MenuItem, PointerShape, PromptId};
 
 /// The renderer's key of the preview's view (pane ids never reach it).
 const PREVIEW: ViewKey = ViewKey(u64::MAX);
@@ -54,10 +64,318 @@ const OTHER_TREE_EVERY: Duration = Duration::from_secs(5);
 
 /// The filter line's label.
 pub const FILTER_LABEL: &str = "Filter";
-/// The hint on the last line.
-pub const HINT: &str = "Enter: go there \u{b7} Esc: close";
 /// The preview's sentence for a pane of this process that went away.
 pub const PANE_CLOSED: &str = "No preview: the pane has closed.";
+/// The heading of the key sheet (`?`).
+pub const KEYS_HEADING: &str = "Keys of the overview";
+
+/// How long the overview waits for the daemon to say whether it asked
+/// another window to come forward; then it opens a window of its own.
+const RAISE_WAIT: Duration = Duration::from_secs(5);
+
+/// A row of another daemon, account or host than this window's session.
+pub const BRING_OTHER_DAEMON: &str =
+    "Only sessions of the same daemon can be brought into this window.";
+/// A saved session (it runs nowhere yet).
+pub const BRING_SAVED: &str = "A saved session must be started first: press Enter.";
+/// The window's own session, or a tab or pane of it.
+pub const BRING_ALREADY: &str = "It is already here.";
+/// A tmux session, as the row or as this window's session.
+pub const BRING_TMUX: &str =
+    "Tabs and panes of a tmux session cannot be moved, and nothing can be moved into one.";
+/// A daemon without the feature `MOVE_IN`.
+pub const BRING_OLDER: &str =
+    "This daemon is older and cannot move tabs between sessions; restart it to update.";
+/// This window shows another account's session.
+pub const BRING_GUEST: &str =
+    "This window shows another account's session, so nothing can be brought into it.";
+/// A plain window takes only rows of this computer's daemon (it becomes a
+/// session there first).
+pub const BRING_PLAIN_REMOTE: &str =
+    "This window is not a session yet, so it can take only sessions of this computer.";
+/// A plain window that cannot be handed to the daemon.
+pub const BRING_PLAIN_CANNOT: &str =
+    "This window cannot become a session, so nothing can be brought into it.";
+/// A plain window that is becoming a session already.
+pub const BRING_BUSY: &str = "This window is becoming a session. Try again once it is one.";
+/// A bring that waits for the window to become a session.
+pub const BRING_WAITING: &str =
+    "Something is already on its way into this window. Try again once it is here.";
+/// The window's link is not connected now.
+pub const BRING_NOT_CONNECTED: &str =
+    "This window is not connected to its daemon now. Try again in a moment.";
+/// The window's session has ended.
+pub const BRING_ENDED: &str = "This window's session has ended, so nothing can be brought into it.";
+/// The toast after another process's window was asked to come forward.
+pub const RAISE_ASKED: &str = "Asked the other window to come forward.";
+/// A pane or tab of a session no window of this process shows.
+pub const END_NOT_SHOWN: &str = "Open the session in a window to close its panes and tabs.";
+/// A session of a paired host or another account that no window here
+/// shows: the overview ends only what this computer's daemon or a host
+/// over SSH runs.
+pub const END_ELSEWHERE: &str = "A session of a paired host or of another account can be ended \
+                                 only from a window that shows it.";
+/// A tab of a session no window of this process shows.
+pub const RENAME_NOT_SHOWN: &str = "Open the session in a window to rename its tabs.";
+/// A session of a paired host or another account that no window here
+/// shows.
+pub const RENAME_ELSEWHERE: &str = "A session of a paired host or of another account can be \
+                                    renamed only from a window that shows it.";
+/// Detach on a row that is not this window's session.
+pub const DETACH_ONLY_HERE: &str = "Only the session this window shows can be detached here.";
+/// Go on a row that leads nowhere.
+pub const NO_GO: &str = "This row has nowhere to go.";
+/// Undo of a tab brought from a paired host or another account.
+pub const UNDO_ELSEWHERE: &str =
+    "Only a tab brought from this computer or from a host over SSH can be put back.";
+/// A pane the overview named is not in this window's session any more.
+pub const PANE_GONE: &str = "That pane is no longer in this session.";
+
+/// The toast after a bring; `undo`: one tab came, which the overview can
+/// put back.
+#[must_use]
+pub fn brought(label: &str, undo: bool) -> String {
+    if undo {
+        format!("Brought '{label}' here. To put it back, right-click it in the overview.")
+    } else {
+        format!("Brought '{label}' here.")
+    }
+}
+
+/// The question before a plain window becomes a session to take `label`.
+#[must_use]
+pub fn promote_question(label: &str) -> ConfirmRequest {
+    ConfirmRequest {
+        title: "Make this window a session?".into(),
+        detail: format!("This window becomes a session so that '{label}' can join it."),
+        accept: "Bring Here".into(),
+        destructive: false,
+    }
+}
+
+/// What the window says when it did not become a session for a bring.
+#[must_use]
+pub fn promote_failed(label: &str, why: &str) -> String {
+    format!(
+        "This window did not become a session, so '{label}' was not brought here: {}",
+        sentence_lower(why)
+    )
+}
+
+/// The question the daemon asks before a move (its own sentence).
+#[must_use]
+pub fn move_question(text: &str) -> ConfirmRequest {
+    ConfirmRequest {
+        title: "Bring here?".into(),
+        detail: super::strip_controls(text),
+        accept: "Bring Here".into(),
+        destructive: false,
+    }
+}
+
+/// The question before session `name` ends: how many programs run in it
+/// (`programs`), or only whether one does (`running`, from a daemon that
+/// sent its list only).
+#[must_use]
+pub fn end_question(name: &str, programs: Option<u32>, running: bool) -> ConfirmRequest {
+    let detail = match (programs, running) {
+        (Some(0), _) | (None, false) => {
+            "No program other than a shell runs in it. Every shell in it ends.".to_owned()
+        }
+        (Some(1), _) => "1 program is running in it. It ends with the session.".to_owned(),
+        (Some(n), _) => format!("{n} programs are running in it. They end with the session."),
+        (None, true) => "A program is running in it. It ends with the session.".to_owned(),
+    };
+    ConfirmRequest {
+        title: format!("End session '{name}'?"),
+        detail,
+        accept: "End Session".into(),
+        destructive: true,
+    }
+}
+
+/// What the window says when its session was brought into `into`.
+#[must_use]
+pub fn merged_text(into: &str) -> String {
+    format!("This session was brought into '{into}'.")
+}
+
+/// `why` as the end of a sentence: a full stop at its end.
+fn sentence_lower(why: &str) -> String {
+    let mut s = super::strip_controls(why.trim());
+    if !s.ends_with('.') {
+        s.push('.');
+    }
+    s
+}
+
+/// The SSH alias the connector takes for `d`: `None` for this computer;
+/// `Err` for a daemon the connector cannot reach by alias.
+fn alias_of(d: &OverviewTarget) -> Result<Option<String>, ()> {
+    match d {
+        OverviewTarget::Local => Ok(None),
+        OverviewTarget::Ssh(a) => Ok(Some(a.clone())),
+        OverviewTarget::Paired { .. } | OverviewTarget::Account(_) => Err(()),
+    }
+}
+
+// ----------------------------------------------------------------- memory
+
+#[cfg(not(test))]
+static MEMORY: std::sync::Mutex<Option<OpenMemory>> = std::sync::Mutex::new(None);
+
+#[cfg(test)]
+thread_local! {
+    /// Each test thread keeps its own choices (tests run side by side).
+    static MEMORY: std::cell::RefCell<Option<OpenMemory>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// The person's open and closed rows, kept since an earlier opening.
+fn remembered() -> Option<OpenMemory> {
+    #[cfg(not(test))]
+    {
+        MEMORY
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    }
+    #[cfg(test)]
+    {
+        MEMORY.with(|m| m.borrow().clone())
+    }
+}
+
+/// Keeps the person's open and closed rows for the next opening.
+fn remember(m: &OpenMemory) {
+    #[cfg(not(test))]
+    {
+        *MEMORY
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(m.clone());
+    }
+    #[cfg(test)]
+    {
+        MEMORY.with(|x| *x.borrow_mut() = Some(m.clone()));
+    }
+}
+
+// ------------------------------------------------------------------ bring
+
+/// A question the overview asked through [`Host::confirm`].
+#[derive(Clone, Debug)]
+enum OverviewAsk {
+    /// This plain window becomes a session, then this comes in.
+    Promote(BringTarget),
+    /// The daemon asked first: the same move again, confirmed.
+    Confirm(BringTarget),
+    /// Put a brought tab back, confirmed.
+    UndoConfirm(LastBring),
+    /// End this window's own session.
+    EndOwn,
+    /// End a session of a daemon by its id.
+    EndById {
+        daemon: OverviewTarget,
+        id: SessionId,
+        name: String,
+    },
+    /// This window's session was brought into `into`: go there.
+    GoThere { into: String },
+}
+
+/// A bring that waits for this plain window to become a session.
+#[derive(Debug)]
+struct Waiting {
+    target: BringTarget,
+    /// The hand-over's report; `None` once it said the session runs.
+    report: Option<std::sync::mpsc::Receiver<HandoverReport>>,
+}
+
+/// A session the person renames in the overview's prompt.
+#[derive(Clone, Debug)]
+struct SessionRename {
+    daemon: OverviewTarget,
+    id: SessionId,
+    old: String,
+}
+
+/// The last tab brought into this window, which can be put back.
+#[derive(Clone, Debug)]
+struct LastBring {
+    daemon: OverviewTarget,
+    /// This window's session (the daemon's id).
+    into: SessionId,
+    /// The tab as the daemon names it now.
+    tab: WireTab,
+    /// Its panes as the daemon names them.
+    panes: Vec<WirePane>,
+    /// The session it came from, and its name.
+    source: SessionId,
+    source_name: String,
+    /// That session went away with it.
+    source_ended: bool,
+    /// What the tab is called.
+    label: String,
+}
+
+/// What a call on a thread came to.
+#[derive(Debug)]
+enum Job {
+    Ended {
+        name: String,
+        result: Result<(), String>,
+    },
+    Renamed {
+        old: String,
+        new: String,
+        result: Result<(), String>,
+    },
+    Undone {
+        last: LastBring,
+        result: Result<MoveOutcome, String>,
+    },
+}
+
+/// What the overview keeps on the window beyond its own life: questions it
+/// asked, moves on their way, a bring that waits for the window to become
+/// a session, a rename in the prompt and the tab that can be put back.
+#[derive(Debug, Default)]
+pub(super) struct BringState {
+    asks: Vec<(PromptId, OverviewAsk)>,
+    moves: Vec<(u32, BringTarget)>,
+    waiting: Option<Waiting>,
+    rename: Option<SessionRename>,
+    last: Option<LastBring>,
+    jobs: Vec<std::sync::mpsc::Receiver<Job>>,
+}
+
+/// A raise sent to another process's window, waiting for the daemon.
+#[derive(Debug)]
+struct PendingRaise {
+    daemon: OverviewTarget,
+    call: u32,
+    /// What is done when it cannot be raised.
+    open: Target,
+    until: Instant,
+}
+
+/// What the right-click menu was shown for.
+#[derive(Debug)]
+struct MenuFor {
+    serial: u64,
+    go: Option<Target>,
+    bring: Option<BringTarget>,
+    reference: Option<RowRef>,
+}
+
+/// The menu's actions (namespaced ids no plugin owns while the overview
+/// is open; the serial after the colon says which menu).
+const MENU_GO: &str = "overview.go";
+const MENU_BRING: &str = "overview.bring";
+const MENU_RENAME: &str = "overview.rename";
+const MENU_DETACH: &str = "overview.detach";
+const MENU_END: &str = "overview.end";
+const MENU_UNDO: &str = "overview.undo";
 /// The smallest window (in cells) that shows the preview beside the tree.
 const MIN_COLS: u32 = 60;
 const MIN_ROWS: u32 = 12;
@@ -169,6 +487,11 @@ pub(super) struct OverviewState {
     placed_for: Option<usize>,
     /// The overview was closed while it was taken out of the window.
     closed: bool,
+    /// A raise of another process's window waiting for the daemon.
+    raise: Option<PendingRaise>,
+    /// The right-click menu shown last, and the number the next one gets.
+    menu: Option<MenuFor>,
+    menu_serial: u64,
 }
 
 impl std::fmt::Debug for OverviewState {
@@ -197,9 +520,13 @@ struct Frame {
     /// Cells of the tree side (the whole width without the preview).
     tree_cols: u32,
     preview: bool,
-    /// Lines of the tree (between the filter line and the hint).
+    /// Lines of the tree (between the filter line and the banner or the
+    /// hint).
     list_rows: u32,
-    hint: bool,
+    /// Lines of the hint at the bottom (0 to 2).
+    hint_rows: u32,
+    /// The window's banner has a line above the hint.
+    banner: bool,
 }
 
 impl Frame {
@@ -299,6 +626,35 @@ impl TerminalWindow {
         });
     }
 
+    /// Keys for the overview as the keyboard gives them (tests).
+    #[cfg(test)]
+    pub(super) fn overview_keys_for_test(&mut self, host: &mut dyn Host, keys: Vec<OverviewKey>) {
+        self.overview_keys(host, keys);
+    }
+
+    /// Row `index` is right-clicked (tests): selected, and its menu shown.
+    #[cfg(test)]
+    pub(super) fn overview_test_menu(&mut self, host: &mut dyn Host, index: usize) {
+        self.with_overview(host, |w, host, st| {
+            let effects = st.model.select_row(index);
+            w.overview_effects(host, st, effects);
+            w.overview_menu(host, st, index, (0.0, 0.0));
+        });
+    }
+
+    /// The hint lines the overview draws now (tests).
+    #[cfg(test)]
+    pub(super) fn overview_hint_for_test(&self) -> Vec<String> {
+        let Some(st) = self.overview.as_ref() else {
+            return Vec::new();
+        };
+        let f = self.overview_frame();
+        hint_lines(st.model.enter_does(), cfg!(target_os = "macos"))
+            .into_iter()
+            .take(f.hint_rows as usize)
+            .collect()
+    }
+
     // ------------------------------------------------------- open, close
 
     /// `open_overview`: opens the overview, or closes it when it is open.
@@ -312,12 +668,18 @@ impl TerminalWindow {
         self.mouse.selecting = None;
         self.mouse.divider = None;
         let now = Instant::now();
+        let mut model = Overview::new(
+            super::title::home_dir(),
+            cfg!(target_os = "linux"),
+            Some(self.id),
+        );
+        // As the person left it the last time, by `[overview]` otherwise.
+        if let Some(m) = remembered() {
+            model.set_memory(m);
+        }
+        model.configure(self.config.overview.expand, self.config.overview.enter);
         let mut st = Box::new(OverviewState {
-            model: Overview::new(
-                super::title::home_dir(),
-                cfg!(target_os = "linux"),
-                Some(self.id),
-            ),
+            model,
             links: HashMap::new(),
             failed: HashSet::new(),
             next_tree: HashMap::new(),
@@ -331,6 +693,9 @@ impl TerminalWindow {
             top: 0,
             placed_for: None,
             closed: false,
+            raise: None,
+            menu: None,
+            menu_serial: 0,
         });
         // The paired daemons come from the local daemon, which is never
         // started for them: on a thread, the answer wakes the window.
@@ -383,9 +748,10 @@ impl TerminalWindow {
     /// Closes the overview: its links (and so their connections) and the
     /// preview go; the panes are drawn again from the next frame.
     pub(super) fn close_overview(&mut self, host: &mut dyn Host) {
-        if self.overview.take().is_none() {
+        let Some(st) = self.overview.take() else {
             return;
-        }
+        };
+        remember(st.model.memory());
         self.overview_closed(host);
     }
 
@@ -409,6 +775,8 @@ impl TerminalWindow {
     ) -> Option<R> {
         let mut st = self.overview.take()?;
         let r = f(self, &mut *host, &mut st);
+        // The rows the person opened and closed stay for the next opening.
+        remember(st.model.memory());
         if st.closed {
             self.overview_closed(host);
         } else if self.overview.is_none() {
@@ -488,9 +856,29 @@ impl TerminalWindow {
                     self.preedit = None;
                     host.request_redraw();
                 }
-                OverviewEffect::Go(target) => self.overview_go(host, target),
+                OverviewEffect::Go(target) => self.overview_go(host, st, target),
+                OverviewEffect::Bring(b) => self.overview_bring(host, b),
+                OverviewEffect::End(r) => self.overview_end(host, st, r),
+                OverviewEffect::Rename(r) => self.overview_rename(host, st, r),
+                OverviewEffect::Action(id) => {
+                    st.closed = true;
+                    if let Ok(a) = ActionRef::parse(id)
+                        && let Err(e) = self.perform(host, &a)
+                    {
+                        self.show_banner(format!("{}: {e}", a.as_str()), BannerKind::Warning);
+                    }
+                    host.request_redraw();
+                }
+                OverviewEffect::Refuse(why) => self.overview_says(host, why.to_owned()),
             }
         }
+    }
+
+    /// Says `text` in the window's banner (above the overview's hint
+    /// while it is open).
+    fn overview_says(&mut self, host: &mut dyn Host, text: String) {
+        self.show_banner(text, BannerKind::Warning);
+        host.request_redraw();
     }
 
     /// Makes the link to `t` (once); a refusal is that daemon's failure.
@@ -551,41 +939,123 @@ impl TerminalWindow {
     }
 
     /// The overview's Enter.
-    fn overview_go(&mut self, host: &mut dyn Host, target: Target) {
+    fn overview_go(&mut self, host: &mut dyn Host, st: &mut OverviewState, target: Target) {
         let (window, ask) = match target {
             Target::FocusLocal { window, tab, pane } => (window, FocusAsk::Local { tab, pane }),
             Target::RestoreParkedLocal { window, pane } => (window, FocusAsk::Parked(pane)),
             Target::FocusSessionWindow { window, focus } => {
                 (window, FocusAsk::Session(focus.map(hint)))
             }
-            Target::OpenSession {
+            open @ Target::OpenSession { .. } => {
+                Self::overview_open(host, open);
+                return;
+            }
+            Target::RaiseElsewhere {
                 daemon,
                 session,
+                client,
                 focus,
+                open,
             } => {
-                host.request_window(WindowRequest {
-                    session: Some(session_window(
-                        &daemon,
-                        session,
-                        focus.map(|f| Box::new(hint(f))),
-                    )),
-                    ..WindowRequest::default()
-                });
+                // The window that comes forward gets this window's right to
+                // take the focus, where the desktop hands one out.
+                let token = host.grant_activation();
+                let sent = st
+                    .links
+                    .get_mut(&daemon)
+                    .map(|l| l.raise_view(session, client, token, focus));
+                match sent {
+                    Some(Ok(call)) => {
+                        let until = Instant::now() + RAISE_WAIT;
+                        st.raise = Some(PendingRaise {
+                            daemon,
+                            call,
+                            open: *open,
+                            until,
+                        });
+                        host.schedule_wake(until);
+                    }
+                    _ => {
+                        Self::overview_open(host, *open);
+                        st.closed = true;
+                    }
+                }
                 return;
             }
         };
         if window == self.id {
-            self.focus_asked(host, ask, false);
-        } else if !self.process.with_windows(|b| b.ask_focus(window, ask)) {
-            self.show_banner("That window has closed.".into(), BannerKind::Warning);
-            host.request_redraw();
+            self.focus_asked(host, ask, false, None);
+        } else {
+            let token = host.grant_activation();
+            if !self
+                .process
+                .with_windows(|b| b.ask_focus(window, ask, token))
+            {
+                self.show_banner("That window has closed.".into(), BannerKind::Warning);
+                host.request_redraw();
+            }
         }
     }
 
+    /// A new window for the session an [`Target::OpenSession`] names, with
+    /// the pane to focus and what it says once it shows the session.
+    fn overview_open(host: &mut dyn Host, open: Target) {
+        let Target::OpenSession {
+            daemon,
+            session,
+            focus,
+            note,
+        } = open
+        else {
+            return;
+        };
+        let mut w = session_window(&daemon, session, focus.map(|f| Box::new(hint(f))));
+        w.note = note.as_deref().and_then(crate::launch::clean_note);
+        host.request_window(WindowRequest {
+            session: Some(w),
+            ..WindowRequest::default()
+        });
+    }
+
+    /// The daemon's answer to a raise: asked (the overview closes and says
+    /// so), or not (a window of this process opens instead).
+    fn raise_done(
+        &mut self,
+        host: &mut dyn Host,
+        st: &mut OverviewState,
+        daemon: &OverviewTarget,
+        call: u32,
+        result: Result<bool, CallRefused>,
+    ) {
+        let ours = st
+            .raise
+            .as_ref()
+            .is_some_and(|r| &r.daemon == daemon && r.call == call);
+        if !ours {
+            return;
+        }
+        let Some(r) = st.raise.take() else {
+            return;
+        };
+        st.closed = true;
+        if result == Ok(true) {
+            self.show_toast(host, RAISE_ASKED.to_owned(), Instant::now());
+        } else {
+            Self::overview_open(host, r.open);
+        }
+        host.request_redraw();
+    }
+
     /// Carries out what an overview asked of this window (its own, or
-    /// another window's: then the window is brought to the front). Its own
-    /// overview closes.
-    pub(super) fn focus_asked(&mut self, host: &mut dyn Host, ask: FocusAsk, present: bool) {
+    /// another window's: then the window is brought to the front with the
+    /// asking window's activation `token`). Its own overview closes.
+    pub(super) fn focus_asked(
+        &mut self,
+        host: &mut dyn Host,
+        ask: FocusAsk,
+        present: bool,
+        token: Option<String>,
+    ) {
         self.close_overview(host);
         let failed = match ask {
             FocusAsk::Local { tab, pane } => {
@@ -609,14 +1079,98 @@ impl TerminalWindow {
                 .err()
                 .map(str::to_owned),
             FocusAsk::Session(None) => None,
+            FocusAsk::Close(c) => self.close_asked(host, c),
+            FocusAsk::Rename(r) => self.rename_asked(host, r),
         };
         if let Some(why) = failed {
             self.show_banner(sentence(&why), BannerKind::Warning);
         }
         if present {
-            host.present_window(None);
+            host.present_window(token.as_deref());
         }
         host.request_redraw();
+    }
+
+    /// This window's own pane of the daemon's id `wire` (shown or parked).
+    fn local_pane_of(&self, wire: WirePane) -> Option<PaneId> {
+        let mut ids = self.pane_ids();
+        ids.extend(self.parked_panes());
+        ids.into_iter()
+            .find(|p| self.session_pane_facts(*p).is_some_and(|f| f.pane == wire))
+    }
+
+    /// The tab of this window that holds the pane of the daemon's id
+    /// `wire`.
+    fn local_tab_of(&self, wire: WirePane) -> Option<TabId> {
+        let pane = self.local_pane_of(wire)?;
+        let i = self.model.index_of_pane(pane)?;
+        Some(self.model.tabs()[i].id())
+    }
+
+    /// Something of this window closes, or this window's session ends,
+    /// through the question that goes with it. Returns why nothing was
+    /// asked.
+    fn close_asked(&mut self, host: &mut dyn Host, c: CloseAsk) -> Option<String> {
+        let target = match c {
+            CloseAsk::LocalPane(p) => CloseTarget::Pane(p),
+            CloseAsk::LocalParked(p) => CloseTarget::Parked(p),
+            CloseAsk::LocalTab(t) => CloseTarget::Tab(t),
+            CloseAsk::Window => {
+                self.close_window_action(host);
+                return None;
+            }
+            CloseAsk::Session => {
+                let name = self.session_info().map(|i| i.name).unwrap_or_default();
+                let q = end_question(&crate::notify::sanitize(&name, 64), None, true);
+                self.overview_ask(host, &q, OverviewAsk::EndOwn);
+                return None;
+            }
+            CloseAsk::SessionPane(wire) => {
+                let Some(p) = self.local_pane_of(wire) else {
+                    return Some(PANE_GONE.to_owned());
+                };
+                if self.parked_panes().contains(&p) {
+                    CloseTarget::Parked(p)
+                } else {
+                    CloseTarget::Pane(p)
+                }
+            }
+            CloseAsk::SessionTab(wire) => match self.local_tab_of(wire) {
+                Some(t) => CloseTarget::Tab(t),
+                None => return Some(PANE_GONE.to_owned()),
+            },
+        };
+        self.request_close(host, target);
+        None
+    }
+
+    /// The rename prompt for something of this window. Returns why none
+    /// opened.
+    fn rename_asked(&mut self, host: &mut dyn Host, r: RenameAsk) -> Option<String> {
+        let tab = match r {
+            RenameAsk::Window => {
+                self.open_window_name_prompt(host);
+                return None;
+            }
+            RenameAsk::LocalTab(t) => t,
+            RenameAsk::SessionTab(wire) => match self.local_tab_of(wire) {
+                Some(t) => t,
+                None => return Some(PANE_GONE.to_owned()),
+            },
+        };
+        self.select_tab_id(host, tab);
+        let rename = ActionRef::parse("rename_tab").ok()?;
+        self.perform(host, &rename).err().map(|e| e.to_string())
+    }
+
+    /// Asks `q` through the shell; the answer comes to
+    /// [`overview_prompt_answered`](Self::overview_prompt_answered).
+    fn overview_ask(&mut self, host: &mut dyn Host, q: &ConfirmRequest, ask: OverviewAsk) {
+        let pid = PromptId(self.next_token);
+        self.next_token += 1;
+        if host.confirm(pid, q) {
+            self.reach.bring.asks.push((pid, ask));
+        }
     }
 
     /// A daemon the person named in the overview's prompt ("Another
@@ -702,11 +1256,31 @@ impl TerminalWindow {
                             result.map(|p| (p.cols, p.rows, *p.terminal)),
                         );
                     }
-                    // r7: O fills this (who shows each session, and the
-                    // answer to a raise). Until then neither is used.
-                    OverviewAnswer::Shown(_) | OverviewAnswer::RaiseDone { .. } => {}
+                    OverviewAnswer::Shown(list) => {
+                        effects.extend(st.model.shown_arrived(&t, list));
+                    }
+                    OverviewAnswer::RaiseDone { call, result } => {
+                        self.raise_done(host, st, &t, call, result);
+                        redraw = true;
+                    }
                 }
             }
+        }
+        if st.closed {
+            return true;
+        }
+        // A raise the daemon did not answer in time: a window of this
+        // process instead.
+        match st.raise.as_ref().map(|r| r.until) {
+            Some(until) if now >= until => {
+                if let Some(r) = st.raise.take() {
+                    Self::overview_open(host, r.open);
+                }
+                st.closed = true;
+                return true;
+            }
+            Some(until) => host.schedule_wake(until),
+            None => {}
         }
         // This process's windows, at most twice a second.
         if now >= st.next_windows {
@@ -862,6 +1436,7 @@ impl TerminalWindow {
             return;
         }
         let held = ev.mods.0 & (Modifiers::CTRL.0 | Modifiers::ALT.0 | Modifiers::SUPER.0);
+        let shift = ev.mods.0 & Modifiers::SHIFT.0 != 0;
         let k = match &ev.key {
             Key::Char(c)
                 if held == Modifiers::CTRL.0
@@ -869,6 +1444,14 @@ impl TerminalWindow {
             {
                 Some(OverviewKey::Refresh)
             }
+            Key::Named(NamedKey::Enter) if held == 0 && shift => Some(OverviewKey::Bring),
+            Key::Named(NamedKey::Delete) if held == 0 => Some(OverviewKey::Delete),
+            // A Mac keyboard's Delete key is Backspace, which edits the
+            // filter: with Command it ends the row's session.
+            Key::Named(NamedKey::Backspace) if held == Modifiers::SUPER.0 => {
+                Some(OverviewKey::Delete)
+            }
+            Key::Named(NamedKey::F(2)) if held == 0 => Some(OverviewKey::Rename),
             Key::Named(n) if held == 0 => match n {
                 NamedKey::Up => Some(OverviewKey::Up),
                 NamedKey::Down => Some(OverviewKey::Down),
@@ -958,12 +1541,25 @@ impl TerminalWindow {
             self.pointer = PointerShape::Default;
             host.set_pointer(PointerShape::Default);
         }
-        let MouseInputKind::Press(crabitty_vt_core::input::MouseButton::Left) = m.kind else {
-            return;
+        let right = match m.kind {
+            MouseInputKind::Press(crabitty_vt_core::input::MouseButton::Left) => false,
+            MouseInputKind::Press(crabitty_vt_core::input::MouseButton::Right) => true,
+            _ => return,
         };
         let Some(index) = self.overview_row_at(m.x, m.y) else {
             return;
         };
+        if right {
+            // The row is selected, then its menu shows.
+            self.with_overview(host, |w, host, st| {
+                let effects = st.model.select_row(index);
+                w.overview_effects(host, st, effects);
+                if !st.closed {
+                    w.overview_menu(host, st, index, (m.x, m.y));
+                }
+            });
+            return;
+        }
         let double = m.clicks >= 2;
         self.with_overview(host, |w, host, st| {
             let mut effects = st.model.select_row(index);
@@ -1034,8 +1630,17 @@ impl TerminalWindow {
         } else {
             cols
         };
-        let hint = rows >= 8;
-        let list_rows = rows.saturating_sub(1 + u32::from(hint)).max(1);
+        // Two hint lines, one in a short window, none in a tiny one; the
+        // banner takes a line of its own above them.
+        let hint_rows = match rows {
+            10.. => 2,
+            8..=9 => 1,
+            _ => 0,
+        };
+        let banner = self.banner.is_some() && rows >= 6;
+        let list_rows = rows
+            .saturating_sub(1 + hint_rows + u32::from(banner))
+            .max(1);
         Frame {
             area,
             cw,
@@ -1045,7 +1650,8 @@ impl TerminalWindow {
             tree_cols,
             preview,
             list_rows,
-            hint,
+            hint_rows,
+            banner,
         }
     }
 
@@ -1118,7 +1724,10 @@ impl TerminalWindow {
             .preview()
             .filter(|p| p.ready)
             .and_then(|p| p.source.clone());
+        // The key sheet covers the preview: the preview is not drawn then.
+        let help = st.model.help_open();
         if let Some((src, term)) = st.shown.as_mut()
+            && !help
             && ready.as_ref() == Some(&*src)
             && let Some((viewport, window)) = Self::preview_place(&f, term)
         {
@@ -1265,8 +1874,12 @@ impl TerminalWindow {
                 *x += w + 2.0 * cw;
             };
             put(&r.title, color, &mut x);
-            let badges: Vec<&str> = r.badges.iter().map(|b| b.text()).collect();
-            put(&badges.join(" "), style.accent, &mut x);
+            let badges: Vec<String> = r
+                .badges
+                .iter()
+                .map(super::overview_model::Badge::text)
+                .collect();
+            put(&badges.join(" \u{b7} "), style.accent, &mut x);
             put(&r.detail, style.dim, &mut x);
         }
         // Where the rows shown are among all of them.
@@ -1277,58 +1890,1018 @@ impl TerminalWindow {
                 f.y(1) + (track - h) * st.top as f32 / (rows.len() - f.list_rows as usize) as f32;
             out.push(rect([f.x(0) + tree_w - bar, y, bar, h], style.dim));
         }
-        // The hint, or the window's banner.
-        if f.hint {
-            let y = f.y(f.rows - 1);
-            match self.banner.as_ref() {
-                Some(b) => out.push(text(
-                    &b.text,
-                    [f.x(1), y, tree_w - 2.0 * cw, ch],
+        // The window's banner above the hint, which it never replaces.
+        if f.banner
+            && let Some(b) = self.banner.as_ref()
+        {
+            let y = f.y(f.rows - 1 - f.hint_rows);
+            out.push(text(
+                &b.text,
+                [f.x(1), y, tree_w - 2.0 * cw, ch],
+                style.foreground,
+                TextAlign::Start,
+                false,
+            ));
+        }
+        let mac = cfg!(target_os = "macos");
+        let lines = hint_lines(st.model.enter_does(), mac);
+        for (i, line) in lines.iter().take(f.hint_rows as usize).enumerate() {
+            let y = f.y(f.rows - f.hint_rows + i as u32);
+            out.push(text(
+                line,
+                [f.x(1), y, tree_w - 2.0 * cw, ch],
+                style.dim,
+                TextAlign::Start,
+                false,
+            ));
+        }
+        if f.preview {
+            // The divider, the header and the preview's sentence.
+            let line = self.renderer.geometry().surface.scale.0.max(1.0).round();
+            out.push(rect(
+                [f.x(f.tree_cols) + (cw - line) / 2.0, f.y(0), line, area_h],
+                style.border,
+            ));
+            let px = f.x(f.tree_cols + 1);
+            let pw = (f.cols.saturating_sub(f.tree_cols + 1)) as f32 * cw;
+            out.push(rect([px, f.y(0), pw, ch], style.background));
+            if let Some(p) = st.model.preview() {
+                out.push(text(
+                    &p.header,
+                    [px + cw, f.y(0), (pw - 2.0 * cw).max(cw), ch],
                     style.foreground,
                     TextAlign::Start,
-                    false,
-                )),
-                None => out.push(text(
-                    HINT,
-                    [f.x(1), y, tree_w - 2.0 * cw, ch],
-                    style.dim,
-                    TextAlign::Start,
-                    false,
-                )),
+                    true,
+                ));
+                if !drawn && let Some(e) = &p.error {
+                    let (_, _, _, ar) = f.preview_cells();
+                    out.push(text(
+                        e,
+                        [px + cw, f.y(1 + ar / 2), (pw - 2.0 * cw).max(cw), ch],
+                        style.dim,
+                        TextAlign::Center,
+                        false,
+                    ));
+                }
             }
         }
-        if !f.preview {
-            return out;
+        // The key sheet, over the preview (over the tree when there is no
+        // room for a preview), last so that nothing covers it.
+        if st.model.help_open() {
+            self.key_sheet_items(&mut out, st, f);
         }
-        // The divider, the header and the preview's sentence.
-        let line = self.renderer.geometry().surface.scale.0.max(1.0).round();
-        out.push(rect(
-            [f.x(f.tree_cols) + (cw - line) / 2.0, f.y(0), line, area_h],
-            style.border,
-        ));
-        let px = f.x(f.tree_cols + 1);
-        let pw = (f.cols.saturating_sub(f.tree_cols + 1)) as f32 * cw;
-        out.push(rect([px, f.y(0), pw, ch], style.background));
-        let Some(p) = st.model.preview() else {
-            return out;
+        out
+    }
+
+    /// The key sheet (`?`): a heading and one line per key of the
+    /// overview.
+    fn key_sheet_items(&self, out: &mut Vec<ChromeItem>, st: &OverviewState, f: &Frame) {
+        let style = self.overlay_style();
+        let (cw, ch) = (f.cw as f32, f.ch as f32);
+        let (x0, cols) = if f.preview {
+            (f.tree_cols + 1, f.cols.saturating_sub(f.tree_cols + 1))
+        } else {
+            (0, f.cols)
         };
+        let x = f.x(x0);
+        let w = cols as f32 * cw;
+        out.push(rect([x, f.y(0), w, f.area[3] as f32], style.background));
+        let mac = cfg!(target_os = "macos");
+        let lines = key_sheet(st.model.enter_does(), mac);
         out.push(text(
-            &p.header,
-            [px + cw, f.y(0), (pw - 2.0 * cw).max(cw), ch],
+            KEYS_HEADING,
+            [x + cw, f.y(0), (w - 2.0 * cw).max(cw), ch],
             style.foreground,
             TextAlign::Start,
             true,
         ));
-        if !drawn && let Some(e) = &p.error {
-            let (_, _, _, ar) = f.preview_cells();
+        for (i, line) in lines.iter().enumerate() {
+            let row = 2 + i as u32;
+            if row >= f.rows {
+                break;
+            }
             out.push(text(
-                e,
-                [px + cw, f.y(1 + ar / 2), (pw - 2.0 * cw).max(cw), ch],
-                style.dim,
-                TextAlign::Center,
+                line,
+                [x + cw, f.y(row), (w - 2.0 * cw).max(cw), ch],
+                style.foreground,
+                TextAlign::Start,
                 false,
             ));
         }
-        out
+    }
+}
+
+// ------------------------------------------------------------ bring here
+
+impl TerminalWindow {
+    /// Why `b` cannot be brought into this window now; `None` when it can
+    /// (a window that is not a session becomes one first).
+    pub(super) fn bring_refusal(&self, b: &BringTarget) -> Option<&'static str> {
+        if b.dormant {
+            return Some(BRING_SAVED);
+        }
+        if b.tmux {
+            return Some(BRING_TMUX);
+        }
+        let Some(s) = self.session.as_ref() else {
+            // The window becomes a session of this computer's daemon.
+            if b.daemon != OverviewTarget::Local {
+                return Some(BRING_PLAIN_REMOTE);
+            }
+            if self.reach.bring.waiting.is_some() {
+                return Some(BRING_WAITING);
+            }
+            if self.reach_handing_over() {
+                return Some(BRING_BUSY);
+            }
+            if !self.handover_possible() {
+                return Some(BRING_PLAIN_CANNOT);
+            }
+            return None;
+        };
+        if s.link.guest_of().is_some() {
+            return Some(BRING_GUEST);
+        }
+        if s.info.tmux {
+            return Some(BRING_TMUX);
+        }
+        let Some(key) = self.overview_session() else {
+            return Some(BRING_OTHER_DAEMON);
+        };
+        if key.daemon != b.daemon {
+            return Some(BRING_OTHER_DAEMON);
+        }
+        if b.open_here == Some(self.id) || key.name == b.session_name {
+            return Some(BRING_ALREADY);
+        }
+        if s.end.is_some() {
+            return Some(BRING_ENDED);
+        }
+        let features = s.link.features();
+        if features != 0 && features & crabitty_session_proto::features::MOVE_IN == 0 {
+            return Some(BRING_OLDER);
+        }
+        if !matches!(s.info.state, ConnectionState::Connected { .. }) {
+            return Some(BRING_NOT_CONNECTED);
+        }
+        None
+    }
+
+    /// The overview's "bring here": refused with a sentence, asked first
+    /// for a window that is not a session, else sent.
+    pub(super) fn overview_bring(&mut self, host: &mut dyn Host, b: BringTarget) {
+        if let Some(why) = self.bring_refusal(&b) {
+            self.overview_says(host, why.to_owned());
+            return;
+        }
+        if self.session.is_none() {
+            let q = promote_question(&b.label);
+            self.overview_ask(host, &q, OverviewAsk::Promote(b));
+            return;
+        }
+        self.bring_send(host, b, false);
+    }
+
+    /// Asks the daemon to bring `b` in, its tab or pane selected; the
+    /// answer comes as the link's `MovedIn`.
+    fn bring_send(&mut self, host: &mut dyn Host, b: BringTarget, confirmed: bool) {
+        let Some(s) = self.session.as_ref() else {
+            return;
+        };
+        match s.link.move_in(b.what, true, confirmed) {
+            Ok(call) => self.reach.bring.moves.push((call, b)),
+            Err(CallRefused::Unsupported) => self.overview_says(host, BRING_OLDER.to_owned()),
+            Err(CallRefused::NotConnected) => {
+                self.overview_says(host, BRING_NOT_CONNECTED.to_owned());
+            }
+        }
+    }
+
+    /// The person agreed that this window becomes a session for `b`: the
+    /// hand-over starts, and `b` follows once the window shows the
+    /// session.
+    fn bring_promote(&mut self, host: &mut dyn Host, b: BringTarget) {
+        if self.session.is_some() {
+            // It became one meanwhile.
+            match self.bring_refusal(&b) {
+                Some(why) => self.overview_says(host, why.to_owned()),
+                None => self.bring_send(host, b, false),
+            }
+            return;
+        }
+        if let Some(why) = self.bring_refusal(&b) {
+            self.overview_says(host, why.to_owned());
+            return;
+        }
+        match self.promote_for_request(host, true, None) {
+            Ok(report) => {
+                self.reach.bring.waiting = Some(Waiting {
+                    target: b,
+                    report: Some(report),
+                });
+                self.close_overview(host);
+            }
+            Err(why) => self.overview_says(host, promote_failed(&b.label, &why)),
+        }
+    }
+
+    /// Once per wake: calls on threads that answered, and the bring that
+    /// waits for this window to become a session. Returns whether to
+    /// redraw.
+    pub(super) fn bring_wake(&mut self, host: &mut dyn Host) -> bool {
+        let mut redraw = false;
+        for rx in std::mem::take(&mut self.reach.bring.jobs) {
+            match rx.try_recv() {
+                Ok(job) => {
+                    self.job_done(host, job);
+                    redraw = true;
+                }
+                Err(TryRecvError::Empty) => self.reach.bring.jobs.push(rx),
+                Err(TryRecvError::Disconnected) => {}
+            }
+        }
+        let report = match self.reach.bring.waiting.as_ref() {
+            Some(Waiting {
+                report: Some(rx), ..
+            }) => Some(rx.try_recv()),
+            _ => None,
+        };
+        match report {
+            Some(Ok(HandoverReport::Session(_))) => {
+                if let Some(w) = self.reach.bring.waiting.as_mut() {
+                    w.report = None;
+                }
+            }
+            Some(Ok(HandoverReport::Failed(why))) => {
+                if let Some(w) = self.reach.bring.waiting.take() {
+                    self.overview_says(host, promote_failed(&w.target.label, &why));
+                }
+                redraw = true;
+            }
+            Some(Err(TryRecvError::Disconnected)) => {
+                if let Some(w) = self.reach.bring.waiting.take() {
+                    let why = "the hand-over ended without saying how";
+                    self.overview_says(host, promote_failed(&w.target.label, why));
+                }
+                redraw = true;
+            }
+            Some(Err(TryRecvError::Empty)) | None => {}
+        }
+        redraw | self.bring_after_attach(host)
+    }
+
+    /// The bring that waited for this window to become a session goes once
+    /// the window shows the session and its link is connected. Returns
+    /// whether it went (or was dropped with a sentence).
+    fn bring_after_attach(&mut self, host: &mut dyn Host) -> bool {
+        let became = self
+            .reach
+            .bring
+            .waiting
+            .as_ref()
+            .is_some_and(|w| w.report.is_none());
+        let connected = self.session.as_ref().is_some_and(|s| {
+            s.end.is_none() && matches!(s.info.state, ConnectionState::Connected { .. })
+        });
+        if !(became && connected) {
+            return false;
+        }
+        let Some(w) = self.reach.bring.waiting.take() else {
+            return false;
+        };
+        match self.bring_refusal(&w.target) {
+            Some(why) => self.overview_says(host, why.to_owned()),
+            None => self.bring_send(host, w.target, false),
+        }
+        true
+    }
+
+    /// The daemon's answer to a move the overview sent (`MovedIn`).
+    /// Returns `false` for a call that is not the overview's (another part
+    /// of the window sent it).
+    pub(super) fn overview_moved_in(
+        &mut self,
+        host: &mut dyn Host,
+        call: u32,
+        outcome: MoveOutcome,
+    ) -> bool {
+        let Some(at) = self.reach.bring.moves.iter().position(|(c, _)| *c == call) else {
+            return false;
+        };
+        let (_, b) = self.reach.bring.moves.remove(at);
+        match outcome {
+            MoveOutcome::Done {
+                session,
+                tabs,
+                panes,
+                source_ended,
+                ..
+            } => {
+                self.close_overview(host);
+                let tab = tabs.first().copied().filter(|_| tabs.len() == 1);
+                let last = tab.filter(|_| b.single_tab).map(|tab| LastBring {
+                    daemon: b.daemon.clone(),
+                    into: session,
+                    tab,
+                    panes,
+                    source: b.session,
+                    source_name: b.session_name.clone(),
+                    source_ended,
+                    label: b.label.clone(),
+                });
+                let undo = last
+                    .as_ref()
+                    .is_some_and(|l| l.source_ended || alias_of(&l.daemon).is_ok());
+                if last.is_some() {
+                    self.reach.bring.last = last;
+                }
+                self.show_toast(host, brought(&b.label, undo), Instant::now());
+            }
+            MoveOutcome::NeedsConfirm(text) => {
+                self.overview_ask(host, &move_question(&text), OverviewAsk::Confirm(b));
+            }
+            MoveOutcome::Refused { text, .. } => {
+                self.overview_says(host, super::strip_controls(&text));
+            }
+        }
+        host.request_redraw();
+        true
+    }
+
+    /// This window's session was brought into `into_name` (`Merged`; the
+    /// session's end follows). When a window of this process shows that
+    /// session, this one closes quietly and is not brought back at the next
+    /// start; otherwise it says where the session went and offers to go
+    /// there.
+    pub(super) fn overview_merged(&mut self, host: &mut dyn Host, into_name: &str) -> bool {
+        let into = crate::notify::sanitize(into_name, super::overview_model::TITLE_CHARS);
+        let mine = self.overview_session();
+        // Its end is not a last shell that exited: the window stays to
+        // say where the session went.
+        if let Some(s) = self.session.as_mut() {
+            s.auto = false;
+        }
+        let me = self.id;
+        let shown = mine
+            .as_ref()
+            .is_some_and(|k| self.process.with_windows(|b| b.shows(me, &k.daemon, &into)));
+        if shown {
+            self.record_closed();
+            self.detach_session();
+            host.close(None);
+            return true;
+        }
+        self.show_banner(merged_text(&into), BannerKind::Warning);
+        let q = ConfirmRequest {
+            title: "Go to the session it joined?".into(),
+            detail: merged_text(&into),
+            accept: "Go There".into(),
+            destructive: false,
+        };
+        self.overview_ask(host, &q, OverviewAsk::GoThere { into });
+        host.request_redraw();
+        true
+    }
+
+    /// "Go there" after a merge: a window for the session that took this
+    /// one's tabs, on the same daemon; this window closes.
+    fn go_there(&mut self, host: &mut dyn Host, into: String) {
+        let t = self
+            .session
+            .as_ref()
+            .and_then(|s| s.target.clone())
+            .unwrap_or_default();
+        let w = SessionWindow {
+            host: t.host,
+            paired: t.paired,
+            via: t.via,
+            of: t.of,
+            session: Some(into),
+            ..SessionWindow::default()
+        };
+        host.request_window(WindowRequest {
+            session: Some(w),
+            ..WindowRequest::default()
+        });
+        self.record_closed();
+        host.close(None);
+    }
+
+    /// Another client asked the daemon to bring this window to the front
+    /// (`RaiseAsked`): the tab and pane it names (this process's ids) are
+    /// shown, and the window comes forward with the asking window's
+    /// activation token.
+    pub(super) fn overview_raise_asked(
+        &mut self,
+        host: &mut dyn Host,
+        token: Option<ActivationToken>,
+        focus: Option<(TabId, PaneId)>,
+    ) -> bool {
+        self.close_overview(host);
+        if let Some((tab, pane)) = focus
+            && self.model.index_of(tab).is_some()
+        {
+            let now = Instant::now();
+            let in_tab = self.model.index_of_pane(pane) == self.model.index_of(tab);
+            if self.session.is_some() {
+                self.session_intent(Intent::GotoTab { tab: wt(tab) }, now);
+                if in_tab {
+                    self.session_intent(Intent::FocusPane { pane: wp(pane) }, now);
+                }
+            } else {
+                self.select_tab_id(host, tab);
+                if in_tab {
+                    self.focus_pane(host, pane);
+                }
+            }
+        }
+        host.present_window(token.as_ref().map(|t| t.0.as_str()));
+        host.request_redraw();
+        true
+    }
+
+    /// The window's link has attached (or attached again): the daemon
+    /// learns which window of this process shows it and that it may be
+    /// raised; the note it was opened with shows once; a bring that waited
+    /// for the window to become a session goes.
+    pub(super) fn overview_attached(&mut self, host: &mut dyn Host, now: Instant) {
+        let window = self.id.0;
+        let note = match self.session.as_mut() {
+            Some(s) => {
+                // Another account's daemon is told nothing of this
+                // process; an older one cannot be told.
+                let _ = s.link.client_place(window, true);
+                s.target.as_mut().and_then(|t| t.note.take())
+            }
+            None => None,
+        };
+        if let Some(n) = note.as_deref().and_then(crate::launch::clean_note) {
+            self.show_toast(host, n, now);
+        }
+        self.bring_after_attach(host);
+    }
+
+    // ------------------------------------------------------- end, rename
+
+    /// Delete on a row: the session ends, or the pane, tab or window
+    /// closes, each after its question, in the window that shows it.
+    fn overview_end(&mut self, host: &mut dyn Host, st: &mut OverviewState, r: RowRef) {
+        match r {
+            RowRef::Session {
+                daemon,
+                id,
+                name,
+                open_here,
+                programs,
+                running,
+                ..
+            } => {
+                let q = end_question(&name, programs, running);
+                match open_here {
+                    Some(w) if w == self.id => self.overview_ask(host, &q, OverviewAsk::EndOwn),
+                    Some(w) => {
+                        self.ask_other(host, st, w, FocusAsk::Close(CloseAsk::Session));
+                    }
+                    None if alias_of(&daemon).is_ok() => {
+                        self.overview_ask(host, &q, OverviewAsk::EndById { daemon, id, name });
+                    }
+                    None => self.overview_says(host, END_ELSEWHERE.to_owned()),
+                }
+            }
+            RowRef::SessionTab {
+                pane, open_here, ..
+            } => match (open_here, pane) {
+                (Some(w), Some(p)) => self.close_in(host, st, w, CloseAsk::SessionTab(p)),
+                (Some(_), None) => self.overview_says(host, PANE_GONE.to_owned()),
+                (None, _) => self.overview_says(host, END_NOT_SHOWN.to_owned()),
+            },
+            RowRef::SessionPane {
+                pane, open_here, ..
+            } => match open_here {
+                Some(w) => self.close_in(host, st, w, CloseAsk::SessionPane(pane)),
+                None => self.overview_says(host, END_NOT_SHOWN.to_owned()),
+            },
+            RowRef::LocalPane { window, tab, pane } => {
+                let c = if tab.is_some() {
+                    CloseAsk::LocalPane(pane)
+                } else {
+                    CloseAsk::LocalParked(pane)
+                };
+                self.close_in(host, st, window, c);
+            }
+            RowRef::LocalTab { window, tab } => {
+                self.close_in(host, st, window, CloseAsk::LocalTab(tab));
+            }
+            RowRef::LocalWindow { window } => self.close_in(host, st, window, CloseAsk::Window),
+        }
+    }
+
+    /// Closes `c` in window `window` (this one, or another of this
+    /// process, which comes forward to ask).
+    fn close_in(
+        &mut self,
+        host: &mut dyn Host,
+        st: &mut OverviewState,
+        window: crate::layout::WindowId,
+        c: CloseAsk,
+    ) {
+        if window == self.id {
+            if let Some(why) = self.close_asked(host, c) {
+                self.overview_says(host, why);
+            }
+        } else {
+            self.ask_other(host, st, window, FocusAsk::Close(c));
+        }
+    }
+
+    /// Asks another window of this process to do `ask` and come forward;
+    /// the overview closes.
+    fn ask_other(
+        &mut self,
+        host: &mut dyn Host,
+        st: &mut OverviewState,
+        window: crate::layout::WindowId,
+        ask: FocusAsk,
+    ) {
+        let token = host.grant_activation();
+        if self
+            .process
+            .with_windows(|b| b.ask_focus(window, ask, token))
+        {
+            st.closed = true;
+        } else {
+            self.overview_says(host, "That window has closed.".to_owned());
+        }
+    }
+
+    /// F2 on a row: the existing rename prompt, in the window that shows
+    /// what is renamed; a session no window here shows is renamed through
+    /// its daemon.
+    fn overview_rename(&mut self, host: &mut dyn Host, st: &mut OverviewState, r: RowRef) {
+        match r {
+            RowRef::Session {
+                daemon,
+                id,
+                name,
+                open_here,
+                ..
+            } => match open_here {
+                Some(w) if w == self.id => self.open_window_name_prompt(host),
+                Some(w) => self.ask_other(host, st, w, FocusAsk::Rename(RenameAsk::Window)),
+                None if alias_of(&daemon).is_ok() => {
+                    self.open_session_rename(
+                        host,
+                        SessionRename {
+                            daemon,
+                            id,
+                            old: name,
+                        },
+                    );
+                }
+                None => self.overview_says(host, RENAME_ELSEWHERE.to_owned()),
+            },
+            RowRef::SessionTab {
+                pane, open_here, ..
+            } => match (open_here, pane) {
+                (Some(w), Some(p)) => self.rename_in(host, st, w, RenameAsk::SessionTab(p)),
+                (Some(_), None) => self.overview_says(host, PANE_GONE.to_owned()),
+                (None, _) => self.overview_says(host, RENAME_NOT_SHOWN.to_owned()),
+            },
+            RowRef::LocalTab { window, tab } => {
+                self.rename_in(host, st, window, RenameAsk::LocalTab(tab));
+            }
+            RowRef::LocalWindow { window } => {
+                self.rename_in(host, st, window, RenameAsk::Window);
+            }
+            // The model names a pane's tab instead.
+            RowRef::LocalPane { .. } | RowRef::SessionPane { .. } => {}
+        }
+    }
+
+    /// Renames `r` in window `window` (this one, or another of this
+    /// process, which comes forward with its prompt).
+    fn rename_in(
+        &mut self,
+        host: &mut dyn Host,
+        st: &mut OverviewState,
+        window: crate::layout::WindowId,
+        r: RenameAsk,
+    ) {
+        if window == self.id {
+            if let Some(why) = self.rename_asked(host, r) {
+                self.overview_says(host, why);
+            }
+        } else {
+            self.ask_other(host, st, window, FocusAsk::Rename(r));
+        }
+    }
+
+    /// The name prompt for a session no window of this process shows.
+    fn open_session_rename(&mut self, host: &mut dyn Host, r: SessionRename) {
+        self.close_palette(host, false);
+        self.palette = Some(super::PaletteState {
+            palette: Palette::text_prompt(TextPrompt::WindowName { session: true }, &r.old),
+            previewing: false,
+        });
+        self.preedit = None;
+        self.reach.bring.rename = Some(r);
+        host.request_redraw();
+    }
+
+    /// The window's own name prompt opens: a rename the overview's prompt
+    /// was for is over.
+    pub(super) fn overview_rename_dropped(&mut self) {
+        self.reach.bring.rename = None;
+    }
+
+    /// The name prompt was answered: when it was the overview's for a
+    /// session no window here shows, that session is renamed through its
+    /// daemon and `true` is returned.
+    pub(super) fn overview_rename_answered(&mut self, host: &mut dyn Host, text: &str) -> bool {
+        let Some(r) = self.reach.bring.rename.take() else {
+            return false;
+        };
+        let new = text.trim().to_owned();
+        if new.is_empty() || new == r.old {
+            return true;
+        }
+        if !super::promote::valid_name(&new) {
+            self.overview_says(
+                host,
+                "A session name is 1 to 64 letters, digits, '.', '_' or '-'.".to_owned(),
+            );
+            return true;
+        }
+        let Ok(alias) = alias_of(&r.daemon) else {
+            self.overview_says(host, RENAME_ELSEWHERE.to_owned());
+            return true;
+        };
+        let (id, old) = (r.id, r.old);
+        let spawned = self.spawn_job("overview-rename", move |c| {
+            let result = c.rename_session(alias.as_deref(), id, &new);
+            Job::Renamed { old, new, result }
+        });
+        if !spawned {
+            self.overview_says(host, crate::session::OVERVIEW_UNAVAILABLE.to_owned() + ".");
+        }
+        true
+    }
+
+    /// Runs `f` with the session connector on a thread of its own; its
+    /// answer is taken on a later wake ([`bring_wake`](Self::bring_wake)).
+    /// `false`: no connector, or no thread.
+    fn spawn_job(
+        &mut self,
+        name: &str,
+        f: impl FnOnce(&dyn SessionConnector) -> Job + Send + 'static,
+    ) -> bool {
+        let Some(c) = connector() else {
+            return false;
+        };
+        let (tx, rx) = std::sync::mpsc::channel();
+        let waker = self.pane().waker().clone();
+        let spawned = std::thread::Builder::new()
+            .name(name.into())
+            .spawn(move || {
+                let _ = tx.send(f(&*c));
+                waker.wake();
+            });
+        if spawned.is_ok() {
+            self.reach.bring.jobs.push(rx);
+        }
+        spawned.is_ok()
+    }
+
+    /// What a call on a thread came to, said.
+    fn job_done(&mut self, host: &mut dyn Host, job: Job) {
+        let now = Instant::now();
+        match job {
+            Job::Ended {
+                name,
+                result: Ok(()),
+            } => self.show_toast(host, format!("Ended session '{name}'."), now),
+            Job::Ended {
+                name,
+                result: Err(why),
+            } => self.overview_says(
+                host,
+                format!(
+                    "Session '{name}' could not be ended: {}",
+                    sentence_lower(&why)
+                ),
+            ),
+            Job::Renamed {
+                old,
+                new,
+                result: Ok(()),
+            } => self.show_toast(host, format!("Renamed '{old}' to '{new}'."), now),
+            Job::Renamed {
+                old,
+                result: Err(why),
+                ..
+            } => self.overview_says(
+                host,
+                format!(
+                    "Session '{old}' could not be renamed: {}",
+                    sentence_lower(&why)
+                ),
+            ),
+            Job::Undone {
+                last,
+                result: Ok(MoveOutcome::Done { .. }),
+            } => self.show_toast(
+                host,
+                format!("Put '{}' back into '{}'.", last.label, last.source_name),
+                now,
+            ),
+            Job::Undone {
+                last,
+                result: Ok(MoveOutcome::NeedsConfirm(text)),
+            } => self.overview_ask(host, &move_question(&text), OverviewAsk::UndoConfirm(last)),
+            Job::Undone {
+                result: Ok(MoveOutcome::Refused { text, .. }),
+                ..
+            } => self.overview_says(host, super::strip_controls(&text)),
+            Job::Undone {
+                last,
+                result: Err(why),
+            } => self.overview_says(
+                host,
+                format!(
+                    "'{}' could not be put back: {}",
+                    last.label,
+                    sentence_lower(&why)
+                ),
+            ),
+        }
+    }
+
+    /// Puts the last tab brought here back: into the session it came from
+    /// when that still runs, else out into a session of its own (named
+    /// after the old one, as a tab moved to a new window is) with a window
+    /// for it.
+    fn overview_undo(&mut self, host: &mut dyn Host, confirmed: bool, last: LastBring) {
+        self.reach.bring.last = None;
+        if last.source_ended {
+            let tab = last.panes.iter().find_map(|p| self.local_tab_of(*p));
+            let broke = match (self.session.as_ref(), tab) {
+                (Some(s), Some(t)) if self.model.len() > 1 => {
+                    s.link.break_tab(t, &last.source_name)
+                }
+                _ => false,
+            };
+            if !broke {
+                self.overview_says(host, format!("'{}' could not be put back.", last.label));
+            }
+            return;
+        }
+        let Ok(alias) = alias_of(&last.daemon) else {
+            self.overview_says(host, UNDO_ELSEWHERE.to_owned());
+            return;
+        };
+        let what = MoveWhat::Tab {
+            session: last.into,
+            tab: last.tab,
+        };
+        let label = last.label.clone();
+        let spawned = self.spawn_job("overview-undo", move |c| {
+            let result = c.move_in(alias.as_deref(), last.source, what, confirmed);
+            Job::Undone { last, result }
+        });
+        if !spawned {
+            self.overview_says(host, format!("'{label}' could not be put back."));
+        }
+    }
+
+    /// The person answered a question the overview asked; `false` for one
+    /// it did not ask.
+    pub(super) fn overview_prompt_answered(
+        &mut self,
+        host: &mut dyn Host,
+        id: PromptId,
+        yes: bool,
+    ) -> bool {
+        let Some(at) = self.reach.bring.asks.iter().position(|(p, _)| *p == id) else {
+            return false;
+        };
+        let (_, ask) = self.reach.bring.asks.remove(at);
+        if !yes {
+            return true;
+        }
+        match ask {
+            OverviewAsk::Promote(b) => self.bring_promote(host, b),
+            OverviewAsk::Confirm(b) => match self.bring_refusal(&b) {
+                Some(why) => self.overview_says(host, why.to_owned()),
+                None => self.bring_send(host, b, true),
+            },
+            OverviewAsk::UndoConfirm(last) => self.overview_undo(host, true, last),
+            OverviewAsk::EndOwn => self.kill_session(),
+            OverviewAsk::EndById { daemon, id, name } => {
+                let Ok(alias) = alias_of(&daemon) else {
+                    self.overview_says(host, END_ELSEWHERE.to_owned());
+                    return true;
+                };
+                let shown = name.clone();
+                let spawned = self.spawn_job("overview-end", move |c| Job::Ended {
+                    result: c.end_session(alias.as_deref(), id),
+                    name,
+                });
+                if !spawned {
+                    self.overview_says(host, format!("Session '{shown}' could not be ended."));
+                }
+            }
+            OverviewAsk::GoThere { into } => self.go_there(host, into),
+        }
+        host.request_redraw();
+        true
+    }
+
+    // ------------------------------------------------------------- menu
+
+    /// The right-click menu of row `index`: each item greyed with its
+    /// reason when it cannot be done.
+    fn overview_menu(
+        &mut self,
+        host: &mut dyn Host,
+        st: &mut OverviewState,
+        index: usize,
+        at: (f64, f64),
+    ) {
+        let go = st.model.row_go(index);
+        let bring = st.model.row_bring(index);
+        let reference = st.model.row_ref(index);
+        if go.is_none() && bring.is_none() && reference.is_none() {
+            return;
+        }
+        let go_why = go.is_none().then_some(NO_GO);
+        let bring_why = match &bring {
+            Some(b) => self.bring_refusal(b),
+            None => Some(super::overview_model::BRING_NOT_LISTED),
+        };
+        let rename_why = match &reference {
+            None => Some(NO_GO),
+            Some(RowRef::Session {
+                daemon, open_here, ..
+            }) if open_here.is_none() && alias_of(daemon).is_err() => Some(RENAME_ELSEWHERE),
+            Some(RowRef::SessionTab {
+                open_here: None, ..
+            }) => Some(RENAME_NOT_SHOWN),
+            Some(RowRef::SessionPane {
+                open_here: None,
+                tab: Some(_),
+                ..
+            }) => Some(RENAME_NOT_SHOWN),
+            Some(r) => super::overview_model::rename_target(r.clone()).err(),
+        };
+        let detach_why = match &reference {
+            Some(RowRef::Session { open_here, .. }) if *open_here == Some(self.id) => None,
+            _ => Some(DETACH_ONLY_HERE),
+        };
+        let end_why = match &reference {
+            None => Some(NO_GO),
+            Some(RowRef::Session {
+                daemon, open_here, ..
+            }) if open_here.is_none() && alias_of(daemon).is_err() => Some(END_ELSEWHERE),
+            Some(
+                RowRef::SessionTab {
+                    open_here: None, ..
+                }
+                | RowRef::SessionPane {
+                    open_here: None, ..
+                },
+            ) => Some(END_NOT_SHOWN),
+            Some(_) => None,
+        };
+        let undo = match (&reference, &self.reach.bring.last) {
+            (Some(RowRef::SessionTab { session, tab, .. }), Some(l))
+                if *session == l.into && *tab == l.tab =>
+            {
+                Some(l.source_ended)
+            }
+            _ => None,
+        };
+        st.menu_serial += 1;
+        let serial = st.menu_serial;
+        let mut items = Vec::new();
+        let mut tips = Vec::new();
+        let mut add = |label: &str, id: &str, why: Option<&str>| {
+            if let Ok(action) = ActionRef::parse(&format!("{id}:{serial}")) {
+                items.push(MenuItem::Action {
+                    label: label.to_owned(),
+                    action,
+                    chord: None,
+                    enabled: why.is_none(),
+                });
+                tips.push(why.map(str::to_owned));
+            }
+        };
+        add("Go There", MENU_GO, go_why);
+        add("Bring Here", MENU_BRING, bring_why);
+        add("Rename\u{2026}", MENU_RENAME, rename_why);
+        add("Detach", MENU_DETACH, detach_why);
+        if let Some(ended) = undo {
+            let label = if ended {
+                "Move Back to a Window of Its Own"
+            } else {
+                "Put It Back"
+            };
+            add(label, MENU_UNDO, None);
+        }
+        items.push(MenuItem::Separator);
+        tips.push(None);
+        let mut add = |label: &str, id: &str, why: Option<&str>| {
+            if let Ok(action) = ActionRef::parse(&format!("{id}:{serial}")) {
+                items.push(MenuItem::Action {
+                    label: label.to_owned(),
+                    action,
+                    chord: None,
+                    enabled: why.is_none(),
+                });
+                tips.push(why.map(str::to_owned));
+            }
+        };
+        add("End\u{2026}", MENU_END, end_why);
+        st.menu = Some(MenuFor {
+            serial,
+            go,
+            bring,
+            reference,
+        });
+        host.show_menu_tipped(&items, &tips, at.0, at.1);
+    }
+
+    /// A native menu entry was chosen: `true` when it was one of the
+    /// overview's menu (also one shown before the overview closed, which
+    /// then does nothing).
+    pub(super) fn overview_menu_chosen(&mut self, host: &mut dyn Host, action: &ActionRef) -> bool {
+        let id = action.id();
+        if ![
+            MENU_GO,
+            MENU_BRING,
+            MENU_RENAME,
+            MENU_DETACH,
+            MENU_END,
+            MENU_UNDO,
+        ]
+        .contains(&id)
+        {
+            return false;
+        }
+        let serial: Option<u64> = action.arg().and_then(|a| a.parse().ok());
+        let id = id.to_owned();
+        self.with_overview(host, |w, host, st| {
+            let Some(m) = st.menu.take() else {
+                return;
+            };
+            if Some(m.serial) != serial {
+                return;
+            }
+            match id.as_str() {
+                MENU_GO => {
+                    if let Some(g) = m.go {
+                        let raise = matches!(g, Target::RaiseElsewhere { .. });
+                        let mut effects = vec![OverviewEffect::Go(g)];
+                        if !raise {
+                            effects.push(OverviewEffect::Close);
+                        }
+                        w.overview_effects(host, st, effects);
+                    }
+                }
+                MENU_BRING => {
+                    if let Some(b) = m.bring {
+                        w.overview_bring(host, b);
+                    }
+                }
+                MENU_RENAME => {
+                    if let Some(r) = m.reference {
+                        match super::overview_model::rename_target(r) {
+                            Ok(r) => w.overview_rename(host, st, r),
+                            Err(why) => w.overview_says(host, why.to_owned()),
+                        }
+                    }
+                }
+                MENU_DETACH => {
+                    st.closed = true;
+                    if let Ok(a) = ActionRef::parse("session_detach")
+                        && let Err(e) = w.perform(host, &a)
+                    {
+                        w.overview_says(host, e.to_string());
+                    }
+                }
+                MENU_END => {
+                    if let Some(r) = m.reference {
+                        w.overview_end(host, st, r);
+                    }
+                }
+                MENU_UNDO => {
+                    if let Some(last) = w.reach.bring.last.clone() {
+                        st.closed = true;
+                        w.overview_undo(host, false, last);
+                    }
+                }
+                _ => {}
+            }
+        });
+        true
     }
 }
