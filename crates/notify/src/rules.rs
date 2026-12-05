@@ -1304,7 +1304,7 @@ impl RuleSet {
     }
 
     /// Sets the zone `tz = "local"` windows use (default: the system's,
-    /// [`Zone::local_shared`]); tests and the Windows shell inject one.
+    /// read on every system, [`Zone::local_shared`]); tests inject one.
     pub fn set_zone(&mut self, z: Arc<Zone>) {
         self.zone = Some(z);
     }
