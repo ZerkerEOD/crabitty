@@ -14,15 +14,42 @@
 //! tab and pane ids), so a refresh keeps the selection and what the person
 //! expanded. Every text that came from a terminal or over the wire is
 //! cleaned of control and bidirectional characters, made one line and cut.
+//!
+//! Which rows are open when nobody chose follows `[overview] expand`; what
+//! the person opened or closed is kept in an [`OpenMemory`] that the
+//! window keeps for the life of the process. Who shows each session comes
+//! from the daemon's list of views ([`Overview::shown_arrived`]): a view
+//! of this process is told by its process tag, and a window of another
+//! process that can be raised becomes the target of Enter.
 
 use std::collections::HashMap;
 
-use crabitty_session_proto::ids::{PaneId as WirePane, SessionId, TabId as WireTab};
-use crabitty_session_proto::msg::SessionInfo;
+use crabitty_config::model::{OverviewEnter, OverviewExpand};
+use crabitty_session_proto::ids::{ClientId, PaneId as WirePane, SessionId, TabId as WireTab};
+use crabitty_session_proto::move_in::MoveWhat;
+use crabitty_session_proto::msg::{ClientKind, SessionInfo};
 use crabitty_session_proto::overview::{TreePane, TreeSession, TreeTab};
+use crabitty_session_proto::shown::{PROCESS_TAG_LEN, ShownSession, ShownView};
 
 use crate::layout::{PaneId, TabId, WindowId};
 use crate::session::{OverviewTarget, OverviewTree};
+
+/// The action the row "End all sessions…" runs.
+pub const END_ALL_ACTION: &str = "session_end_all";
+
+/// The title of the row that ends every session of this computer.
+pub const END_ALL_TITLE: &str = "End all sessions\u{2026}";
+
+/// What a row of this process's windows says when it is to be brought
+/// into a window: only what a daemon lists can move.
+pub const BRING_NOT_LISTED: &str =
+    "Only sessions, tabs and panes listed under a daemon can be brought into a window.";
+
+/// What a parked pane's row says to F2: it has no tab to rename.
+pub const NOTHING_TO_RENAME: &str = "A parked pane has no tab to rename.";
+
+/// Most open-or-closed choices kept ([`OpenMemory`]).
+pub const OPEN_MEMORY_MAX: usize = 512;
 
 /// The notice under a daemon that answered with its session list only (no
 /// feature `OVERVIEW`).
@@ -146,10 +173,13 @@ pub enum NodeKind {
     Prompt(PromptKind),
     /// One sentence under a daemon.
     Notice(String),
+    /// The row that ends every session of this computer's daemon (it runs
+    /// [`END_ALL_ACTION`]).
+    EndAll,
 }
 
 /// A short word after a row's title.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Badge {
     /// A parked pane.
     Parked,
@@ -163,21 +193,201 @@ pub enum Badge {
     Tmux,
     /// A dormant session (saved before the daemon restarted).
     Saved,
+    /// The window the overview is open in shows this session.
+    ThisWindow,
+    /// Another window of this process shows this session.
+    OtherWindow,
+    /// Clients other than this process's windows show this session: how
+    /// many, and their kinds (each once).
+    Elsewhere {
+        /// How many.
+        n: u32,
+        /// Their kinds, in the order the daemon listed them.
+        kinds: Vec<ClientKind>,
+    },
+    /// Nobody shows this session.
+    Detached,
+}
+
+/// A kind of client in plain words, for a badge.
+fn kind_word(k: ClientKind) -> &'static str {
+    match k {
+        ClientKind::Gui => "window",
+        ClientKind::Tui => "terminal client",
+        ClientKind::Mobile => "phone",
+        ClientKind::Ctl => "program",
+        ClientKind::Test => "test client",
+    }
 }
 
 impl Badge {
-    /// The word shown.
+    /// The words shown.
     #[must_use]
-    pub fn text(self) -> &'static str {
+    pub fn text(&self) -> String {
         match self {
-            Self::Parked => "parked",
-            Self::Running => "running",
-            Self::Ended => "ended",
-            Self::ReadOnly => "read-only",
-            Self::Tmux => "tmux",
-            Self::Saved => "saved",
+            Self::Parked => "parked".into(),
+            Self::Running => "running".into(),
+            Self::Ended => "ended".into(),
+            Self::ReadOnly => "read-only".into(),
+            Self::Tmux => "tmux".into(),
+            Self::Saved => "saved".into(),
+            Self::ThisWindow => "this window".into(),
+            Self::OtherWindow => "another window".into(),
+            Self::Elsewhere { n, kinds } => {
+                let words: Vec<&str> = kinds.iter().map(|k| kind_word(*k)).collect();
+                let clients = if *n == 1 { "client" } else { "clients" };
+                if words.is_empty() {
+                    format!("open in {n} other {clients}")
+                } else {
+                    format!("open in {n} other {clients}: {}", words.join(", "))
+                }
+            }
+            Self::Detached => "detached".into(),
         }
     }
+}
+
+/// The person's own open and closed rows, by node id, oldest first; at
+/// most [`OPEN_MEMORY_MAX`], the oldest going first. The window keeps one
+/// for the life of the process, so that the overview opens as the person
+/// left it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct OpenMemory {
+    entries: Vec<(NodeId, bool)>,
+}
+
+impl OpenMemory {
+    /// The choice for `id`, if the person made one.
+    #[must_use]
+    pub fn get(&self, id: &NodeId) -> Option<bool> {
+        self.entries.iter().find(|(n, _)| n == id).map(|(_, o)| *o)
+    }
+
+    /// Keeps the choice for `id` as the newest one.
+    pub fn set(&mut self, id: NodeId, open: bool) {
+        self.entries.retain(|(n, _)| *n != id);
+        self.entries.push((id, open));
+        if self.entries.len() > OPEN_MEMORY_MAX {
+            let over = self.entries.len() - OPEN_MEMORY_MAX;
+            self.entries.drain(..over);
+        }
+    }
+
+    /// How many choices are kept.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    /// Whether none is.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+}
+
+/// What a row is, for the keys that act on it (Delete, F2, the menu).
+/// Ids of a daemon's sessions, tabs and panes are the daemon's.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RowRef {
+    /// A pane of a window of this process; `tab` is `None` for a parked
+    /// pane.
+    LocalPane {
+        /// The window.
+        window: WindowId,
+        /// Its tab.
+        tab: Option<TabId>,
+        /// The pane.
+        pane: PaneId,
+    },
+    /// A tab of a window of this process.
+    LocalTab {
+        /// The window.
+        window: WindowId,
+        /// The tab.
+        tab: TabId,
+    },
+    /// A window of this process.
+    LocalWindow {
+        /// The window.
+        window: WindowId,
+    },
+    /// A daemon's session.
+    Session {
+        /// The daemon.
+        daemon: OverviewTarget,
+        /// The session.
+        id: SessionId,
+        /// Its name (cleaned).
+        name: String,
+        /// The window of this process that shows it.
+        open_here: Option<WindowId>,
+        /// How many of its panes run a program other than their shell;
+        /// `None` when the daemon sent its list only.
+        programs: Option<u32>,
+        /// A program runs in it (from the list).
+        running: bool,
+        /// Saved and not running.
+        dormant: bool,
+        /// An adopted tmux session.
+        tmux: bool,
+    },
+    /// A tab of a daemon's session.
+    SessionTab {
+        /// The daemon.
+        daemon: OverviewTarget,
+        /// The session.
+        session: SessionId,
+        /// The session's name (cleaned).
+        name: String,
+        /// The tab.
+        tab: WireTab,
+        /// Its focused pane (to find the tab in a window that shows it).
+        pane: Option<WirePane>,
+        /// The window of this process that shows the session.
+        open_here: Option<WindowId>,
+    },
+    /// A pane of a daemon's session; `tab` is `None` for a parked pane.
+    SessionPane {
+        /// The daemon.
+        daemon: OverviewTarget,
+        /// The session.
+        session: SessionId,
+        /// The session's name (cleaned).
+        name: String,
+        /// Its tab.
+        tab: Option<WireTab>,
+        /// The pane.
+        pane: WirePane,
+        /// The window of this process that shows the session.
+        open_here: Option<WindowId>,
+    },
+}
+
+/// What "bring here" moves: a session, a tab or a pane of a daemon, with
+/// what the window needs to say about it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BringTarget {
+    /// The daemon.
+    pub daemon: OverviewTarget,
+    /// The session it is in now (the daemon's id).
+    pub session: SessionId,
+    /// That session's name (cleaned).
+    pub session_name: String,
+    /// What moves, as the daemon names it (a pane goes beside the focused
+    /// pane, along the longer side).
+    pub what: MoveWhat,
+    /// What the window calls it in its sentences: the session's, the
+    /// tab's or the pane's title.
+    pub label: String,
+    /// One tab moves: it can be put back.
+    pub single_tab: bool,
+    /// The session is saved and not running.
+    pub dormant: bool,
+    /// The session is an adopted tmux session.
+    pub tmux: bool,
+    /// The window of this process that shows the session.
+    pub open_here: Option<WindowId>,
 }
 
 /// Which pane a session window should focus once it shows the session.
@@ -232,7 +442,152 @@ pub enum Target {
         session: String,
         /// What to focus; `None`: as the session is.
         focus: Option<SessionFocus>,
+        /// What the new window says once it shows the session: where else
+        /// the session is open ("Also open in: …").
+        note: Option<String>,
     },
+    /// A session a window of another process of this application shows
+    /// and can bring to the front: the daemon asks it to; when it cannot,
+    /// `open` is done instead.
+    RaiseElsewhere {
+        /// The daemon.
+        daemon: OverviewTarget,
+        /// The session.
+        session: SessionId,
+        /// The view to raise.
+        client: ClientId,
+        /// The tab and pane to show (the daemon's ids).
+        focus: Option<(WireTab, WirePane)>,
+        /// What to do when the window cannot be raised (an
+        /// [`Target::OpenSession`]).
+        open: Box<Target>,
+    },
+}
+
+/// The phrase for `n` clients of kind `k` in "Also open in: …"; `host` is
+/// where the daemon runs, in words.
+fn note_phrase(k: ClientKind, n: usize, host: &str) -> String {
+    match (k, n) {
+        (ClientKind::Tui, 1) => format!("the terminal client on {host}"),
+        (ClientKind::Tui, n) => format!("{n} terminal clients on {host}"),
+        (ClientKind::Mobile, 1) => "a phone".into(),
+        (ClientKind::Mobile, n) => format!("{n} phones"),
+        (ClientKind::Gui, 1) => "another window".into(),
+        (ClientKind::Gui, n) => format!("{n} other windows"),
+        (ClientKind::Ctl, 1) => "a program".into(),
+        (ClientKind::Ctl, n) => format!("{n} programs"),
+        (ClientKind::Test, 1) => "another client".into(),
+        (ClientKind::Test, n) => format!("{n} other clients"),
+    }
+}
+
+/// Where a daemon runs, in words for a sentence.
+fn host_words(d: &OverviewTarget) -> String {
+    match d {
+        OverviewTarget::Local | OverviewTarget::Account(_) => "this computer".into(),
+        OverviewTarget::Ssh(a) => clean(a, TITLE_CHARS),
+        OverviewTarget::Paired { name, .. } => clean(name, TITLE_CHARS),
+    }
+}
+
+/// "Also open in: …" for the views `others` (connected views of other
+/// clients), or `None` when there are none.
+#[must_use]
+pub fn also_open_note(daemon: &OverviewTarget, others: &[&ShownView]) -> Option<String> {
+    if others.is_empty() {
+        return None;
+    }
+    let host = host_words(daemon);
+    let mut kinds: Vec<(ClientKind, usize)> = Vec::new();
+    for v in others {
+        match kinds.iter_mut().find(|(k, _)| *k == v.kind) {
+            Some((_, n)) => *n += 1,
+            None => kinds.push((v.kind, 1)),
+        }
+    }
+    let parts: Vec<String> = kinds
+        .iter()
+        .map(|(k, n)| note_phrase(*k, *n, &host))
+        .collect();
+    Some(format!("Also open in: {}.", parts.join(", ")))
+}
+
+/// What F2 renames for a row: the row itself, or a pane's tab; a parked
+/// pane has nothing to rename.
+///
+/// # Errors
+/// [`NOTHING_TO_RENAME`] for a parked pane.
+pub fn rename_target(r: RowRef) -> Result<RowRef, &'static str> {
+    Ok(match r {
+        RowRef::LocalPane {
+            window,
+            tab: Some(tab),
+            ..
+        } => RowRef::LocalTab { window, tab },
+        RowRef::LocalPane { tab: None, .. } | RowRef::SessionPane { tab: None, .. } => {
+            return Err(NOTHING_TO_RENAME);
+        }
+        RowRef::SessionPane {
+            daemon,
+            session,
+            name,
+            tab: Some(tab),
+            pane,
+            open_here,
+        } => RowRef::SessionTab {
+            daemon,
+            session,
+            name,
+            tab,
+            pane: Some(pane),
+            open_here,
+        },
+        other => other,
+    })
+}
+
+/// The two hint lines at the bottom of the overview. `enter`: what Enter
+/// does; `mac`: a Mac keyboard (whose Backspace is labelled Delete).
+#[must_use]
+pub fn hint_lines(enter: OverviewEnter, mac: bool) -> [String; 2] {
+    let (enter_does, shift_does) = match enter {
+        OverviewEnter::Window => ("go there", "bring here"),
+        OverviewEnter::Here => ("bring here", "go there"),
+    };
+    let del = if mac { "\u{2318}\u{232b}" } else { "Del" };
+    [
+        format!(
+            "Enter: {enter_does} \u{b7} Shift+Enter: {shift_does} \u{b7} {del}: end \u{b7} F2: rename"
+        ),
+        "\u{2190}/\u{2192}: fold \u{b7} type to filter \u{b7} ?: all keys \u{b7} Esc: close".into(),
+    ]
+}
+
+/// Every key of the overview, one line each, for its key sheet (`?`).
+#[must_use]
+pub fn key_sheet(enter: OverviewEnter, mac: bool) -> Vec<String> {
+    let go = "go to where it is shown, or open it in a window of its own";
+    let bring = "bring it into this window";
+    let (enter_does, shift_does) = match enter {
+        OverviewEnter::Window => (go, bring),
+        OverviewEnter::Here => (bring, go),
+    };
+    let del = if mac { "Command+Backspace" } else { "Delete" };
+    vec![
+        format!("Enter: {enter_does}"),
+        format!("Shift+Enter: {shift_does}"),
+        "Space (with an empty filter): bring it into this window".into(),
+        format!("{del}: end the session, or close the pane, tab or window"),
+        "F2: rename the session or the tab".into(),
+        "Right-click: a menu of what can be done with the row".into(),
+        "Up, Down, Page Up, Page Down, Home, End: move".into(),
+        "Right or Tab: open the row, then go to its first row".into(),
+        "Left: close the row, then go to the row above it".into(),
+        "Typing: filter the rows; Backspace takes a letter away".into(),
+        "Ctrl+R: ask every host again".into(),
+        "?: show or hide this list".into(),
+        "Esc: hide this list, clear the filter, then close".into(),
+    ]
 }
 
 /// One node of the tree.
@@ -260,6 +615,10 @@ pub struct Node {
     /// The preview's sentence when it shows nothing.
     no_preview: Option<&'static str>,
     header: Vec<String>,
+    /// What "bring here" moves for this row.
+    bring: Option<BringTarget>,
+    /// What the row is, for Delete, F2 and the menu.
+    reference: Option<RowRef>,
 }
 
 /// One visible row, in display order.
@@ -311,9 +670,15 @@ pub enum OverviewKey {
     Right,
     /// As [`OverviewKey::Right`].
     Tab,
-    /// Go.
+    /// Go (or bring here, with `[overview] enter = "here"`).
     Enter,
-    /// Clear the filter, else close.
+    /// Shift+Enter: bring here (or go, with `enter = "here"`).
+    Bring,
+    /// Delete: end the row's session, or close its pane, tab or window.
+    Delete,
+    /// F2: rename the row's session or tab.
+    Rename,
+    /// Hide the key sheet, else clear the filter, else close.
     Esc,
     /// Ask every connected daemon again.
     Refresh,
@@ -338,8 +703,21 @@ pub enum OverviewEffect {
     /// Open this text prompt.
     Prompt(PromptKind),
     /// Go there (the overview closes too: [`OverviewEffect::Close`]
-    /// follows).
+    /// follows, except for [`Target::RaiseElsewhere`], which waits for the
+    /// daemon's answer).
     Go(Target),
+    /// Bring this into the window the overview is open in.
+    Bring(BringTarget),
+    /// End this row's session, or close its pane, tab or window, after
+    /// the question that goes with it.
+    End(RowRef),
+    /// Rename this session, tab or window (a pane's row names its tab).
+    Rename(RowRef),
+    /// Run this action of the window once the overview has closed
+    /// ([`OverviewEffect::Close`] follows).
+    Action(&'static str),
+    /// Say this sentence; nothing else happens.
+    Refuse(&'static str),
 }
 
 /// A preview that arrived: the caller holds the terminal.
@@ -429,6 +807,9 @@ struct Daemon {
     connected: bool,
     asking: bool,
     data: Data,
+    /// Who shows its sessions, as it last said; `None` from a daemon that
+    /// does not say (an older one), or before it said.
+    shown: Option<Vec<ShownSession>>,
 }
 
 /// The overview's model.
@@ -441,7 +822,16 @@ pub struct Overview {
     windows: Vec<LocalWindow>,
     daemons: Vec<Daemon>,
     /// The person's own expansions and collapses.
-    open: HashMap<NodeId, bool>,
+    open: OpenMemory,
+    /// Which rows are open when the person did not choose.
+    expand: OverviewExpand,
+    /// What Enter does.
+    enter: OverviewEnter,
+    /// This process's tag: views of a session that carry it are this
+    /// process's own windows.
+    process: [u8; PROCESS_TAG_LEN],
+    /// The key sheet shows.
+    help: bool,
     filter: String,
     selected: Option<NodeId>,
     /// Where the selection was last seen: the row taken when it is gone.
@@ -529,7 +919,64 @@ fn node(id: String, kind: NodeKind, title: String) -> Node {
         shows: None,
         no_preview: None,
         header: Vec::new(),
+        bring: None,
+        reference: None,
     }
+}
+
+/// What a session's row knows of where it is shown.
+#[derive(Clone, Copy)]
+struct Seen<'a> {
+    /// The window of this process that shows it, and whether its
+    /// attachment is read-only.
+    open: Option<(WindowId, bool)>,
+    /// Every view the daemon listed for it; `None` when the daemon does
+    /// not say.
+    views: Option<&'a [ShownView]>,
+}
+
+impl<'a> Seen<'a> {
+    /// The connected views of clients other than this process's windows.
+    fn others(&self, process: &[u8; PROCESS_TAG_LEN]) -> Vec<&'a ShownView> {
+        self.views
+            .unwrap_or_default()
+            .iter()
+            .filter(|v| v.connected && v.process.as_ref() != Some(process))
+            .collect()
+    }
+
+    /// A window of another process of this application that can be
+    /// brought to the front.
+    fn raisable(&self, process: &[u8; PROCESS_TAG_LEN]) -> Option<&'a ShownView> {
+        self.others(process)
+            .into_iter()
+            .find(|v| v.raise && v.kind == ClientKind::Gui && v.process.is_some())
+    }
+}
+
+/// The views daemon `d` listed for session `id`: none when it listed
+/// none for it; `None` when the daemon does not say.
+fn views_of(d: &Daemon, id: SessionId) -> Option<&[ShownView]> {
+    let shown = d.shown.as_ref()?;
+    Some(
+        shown
+            .iter()
+            .find(|s| s.session == id)
+            .map_or(&[][..], |s| s.views.as_slice()),
+    )
+}
+
+/// How many panes of a tree session run a program other than their
+/// shell.
+fn programs_of(s: &TreeSession) -> u32 {
+    let n = s
+        .tabs
+        .iter()
+        .flat_map(|t| t.panes.iter())
+        .chain(s.parked.iter())
+        .filter(|p| p.running == Some(true) && !p.exited)
+        .count();
+    u32::try_from(n).unwrap_or(u32::MAX)
 }
 
 /// Counts nodes while the tree is built ([`MAX_NODES`]).
@@ -563,8 +1010,13 @@ impl Overview {
                 connected: false,
                 asking: false,
                 data: Data::None,
+                shown: None,
             }],
-            open: HashMap::new(),
+            open: OpenMemory::default(),
+            expand: OverviewExpand::default(),
+            enter: OverviewEnter::default(),
+            process: crate::session::process_tag(),
+            help: false,
             filter: String::new(),
             selected: None,
             selected_at: 0,
@@ -576,6 +1028,89 @@ impl Overview {
         };
         o.rebuild();
         o
+    }
+
+    /// `[overview] expand` and `enter`: which rows are open when the person
+    /// did not choose, and what Enter does.
+    pub fn configure(&mut self, expand: OverviewExpand, enter: OverviewEnter) {
+        self.expand = expand;
+        self.enter = enter;
+        self.rebuild();
+    }
+
+    /// What Enter does.
+    #[must_use]
+    pub fn enter_does(&self) -> OverviewEnter {
+        self.enter
+    }
+
+    /// The tag views of this process carry ([`crate::session::process_tag`]
+    /// unless a test says otherwise).
+    pub fn set_process(&mut self, tag: [u8; PROCESS_TAG_LEN]) {
+        self.process = tag;
+        self.rebuild();
+    }
+
+    /// The person's choices from an earlier opening.
+    pub fn set_memory(&mut self, memory: OpenMemory) {
+        self.open = memory;
+        self.rebuild();
+    }
+
+    /// The person's choices, to keep for the next opening.
+    #[must_use]
+    pub fn memory(&self) -> &OpenMemory {
+        &self.open
+    }
+
+    /// Whether the key sheet shows.
+    #[must_use]
+    pub fn help_open(&self) -> bool {
+        self.help
+    }
+
+    /// Shows or hides the key sheet.
+    pub fn toggle_help(&mut self) -> Vec<OverviewEffect> {
+        self.help = !self.help;
+        vec![OverviewEffect::Redraw]
+    }
+
+    /// Where Enter's "go there" goes for row `index`.
+    #[must_use]
+    pub fn row_go(&self, index: usize) -> Option<Target> {
+        self.row_node(index)?.go.clone()
+    }
+
+    /// What "bring here" moves for row `index`.
+    #[must_use]
+    pub fn row_bring(&self, index: usize) -> Option<BringTarget> {
+        self.row_node(index)?.bring.clone()
+    }
+
+    /// What row `index` is, for Delete, F2 and the menu.
+    #[must_use]
+    pub fn row_ref(&self, index: usize) -> Option<RowRef> {
+        self.row_node(index)?.reference.clone()
+    }
+
+    fn row_node(&self, index: usize) -> Option<&Node> {
+        let id = &self.rows.get(index)?.id;
+        Self::find(&self.roots, id)
+    }
+
+    /// Who shows the sessions of `which`, as the daemon said right after
+    /// its tree (feature `SHOWN`).
+    pub fn shown_arrived(
+        &mut self,
+        which: &OverviewTarget,
+        sessions: Vec<ShownSession>,
+    ) -> Vec<OverviewEffect> {
+        let Some(d) = self.daemons.iter_mut().find(|d| &d.which == which) else {
+            return Vec::new();
+        };
+        d.shown = Some(sessions);
+        self.rebuild();
+        self.after_change()
     }
 
     /// The overview opened: the local daemon is connected and asked.
@@ -674,7 +1209,7 @@ impl Overview {
     pub fn add_and_open(&mut self, which: OverviewTarget) -> Vec<OverviewEffect> {
         self.ensure(&which);
         let id = NodeId(daemon_key(&which));
-        self.open.insert(id.clone(), true);
+        self.open.set(id.clone(), true);
         let mut out = Vec::new();
         if !self.daemon(&which).is_some_and(|d| d.connected) {
             out.extend(self.connect(&which));
@@ -702,7 +1237,11 @@ impl Overview {
                 sessions,
                 truncated,
             }) => Data::Tree(sessions, truncated),
-            Ok(OverviewTree::Flat(list)) => Data::Flat(list),
+            Ok(OverviewTree::Flat(list)) => {
+                // A daemon without the overview says nothing of views.
+                d.shown = None;
+                Data::Flat(list)
+            }
             Err(why) => Data::Failed(clean(&why, SENTENCE_CHARS)),
         };
         self.rebuild();
@@ -762,6 +1301,10 @@ impl Overview {
     /// A key.
     pub fn key(&mut self, k: OverviewKey) -> Vec<OverviewEffect> {
         match k {
+            // Space and `?` act while the filter is empty; once something
+            // is typed they are part of the filter.
+            OverviewKey::Char(' ') if self.filter.is_empty() => self.bring(),
+            OverviewKey::Char('?') if self.filter.is_empty() => self.toggle_help(),
             OverviewKey::Char(c) => {
                 if c.is_control() || self.filter.chars().count() >= FILTER_CHARS {
                     return Vec::new();
@@ -769,6 +1312,12 @@ impl Overview {
                 self.filter.push(c);
                 self.filter_changed()
             }
+            OverviewKey::Bring => match self.enter {
+                OverviewEnter::Window => self.bring(),
+                OverviewEnter::Here => self.enter(),
+            },
+            OverviewKey::Delete => self.delete(),
+            OverviewKey::Rename => self.rename(),
             OverviewKey::Backspace => {
                 if self.filter.pop().is_none() {
                     return Vec::new();
@@ -783,7 +1332,15 @@ impl Overview {
             OverviewKey::End => self.move_to(self.rows.len().saturating_sub(1)),
             OverviewKey::Left => self.left(),
             OverviewKey::Right | OverviewKey::Tab => self.right(),
-            OverviewKey::Enter => self.enter(),
+            OverviewKey::Enter => match self.enter {
+                OverviewEnter::Window => self.enter(),
+                // Rows that have nothing to bring do what Enter does.
+                OverviewEnter::Here if self.selected_node().is_some_and(|n| n.bring.is_some()) => {
+                    self.bring()
+                }
+                OverviewEnter::Here => self.enter(),
+            },
+            OverviewKey::Esc if self.help => self.toggle_help(),
             OverviewKey::Esc => {
                 if self.filter.is_empty() {
                     vec![OverviewEffect::Close]
@@ -851,7 +1408,7 @@ impl Overview {
         let r = &self.rows[i];
         if self.filter.is_empty() && r.expandable && r.expanded {
             let id = r.id.clone();
-            self.open.insert(id, false);
+            self.open.set(id, false);
             self.rebuild();
             return self.after_change();
         }
@@ -888,7 +1445,7 @@ impl Overview {
         {
             out.extend(self.connect(which));
         }
-        self.open.insert(r.id.clone(), true);
+        self.open.set(r.id.clone(), true);
         self.rebuild();
         out.extend(self.after_change());
         out
@@ -902,18 +1459,68 @@ impl Overview {
         if let NodeKind::Prompt(p) = r.kind {
             return vec![OverviewEffect::Prompt(p)];
         }
+        if r.kind == NodeKind::EndAll {
+            return vec![
+                OverviewEffect::Action(END_ALL_ACTION),
+                OverviewEffect::Close,
+            ];
+        }
         if let Some(go) = self.selected_node().and_then(|n| n.go.clone()) {
+            // A raise waits for the daemon's answer before the overview
+            // closes.
+            if matches!(go, Target::RaiseElsewhere { .. }) {
+                return vec![OverviewEffect::Go(go)];
+            }
             return vec![OverviewEffect::Go(go), OverviewEffect::Close];
         }
         if !r.expandable {
             return Vec::new();
         }
         if r.expanded && self.filter.is_empty() {
-            self.open.insert(r.id.clone(), false);
+            self.open.set(r.id.clone(), false);
             self.rebuild();
             self.after_change()
         } else {
             self.expand(&r)
+        }
+    }
+
+    /// Bring here: the selected row's session, tab or pane; a row of this
+    /// process's windows says that only a daemon's rows move; any other
+    /// row does nothing.
+    fn bring(&mut self) -> Vec<OverviewEffect> {
+        let Some(n) = self.selected_node() else {
+            return Vec::new();
+        };
+        if let Some(b) = &n.bring {
+            return vec![OverviewEffect::Bring(b.clone())];
+        }
+        match n.reference {
+            Some(
+                RowRef::LocalPane { .. } | RowRef::LocalTab { .. } | RowRef::LocalWindow { .. },
+            ) => vec![OverviewEffect::Refuse(BRING_NOT_LISTED)],
+            _ => Vec::new(),
+        }
+    }
+
+    /// Delete: the selected row's session ends, or its pane, tab or window
+    /// closes (each after its question).
+    fn delete(&mut self) -> Vec<OverviewEffect> {
+        self.selected_node()
+            .and_then(|n| n.reference.clone())
+            .map(|r| vec![OverviewEffect::End(r)])
+            .unwrap_or_default()
+    }
+
+    /// F2: the selected row's session, tab or window is renamed; a pane's
+    /// row renames its tab.
+    fn rename(&mut self) -> Vec<OverviewEffect> {
+        let Some(r) = self.selected_node().and_then(|n| n.reference.clone()) else {
+            return Vec::new();
+        };
+        match rename_target(r) {
+            Ok(named) => vec![OverviewEffect::Rename(named)],
+            Err(why) => vec![OverviewEffect::Refuse(why)],
         }
     }
 
@@ -1051,10 +1658,19 @@ impl Overview {
     // ----------------------------------------------------------- build
 
     fn is_open(&self, id: &str, default: bool) -> bool {
-        self.open
-            .get(&NodeId(id.to_owned()))
-            .copied()
-            .unwrap_or(default)
+        self.open.get(&NodeId(id.to_owned())).unwrap_or(default)
+    }
+
+    /// Whether tabs and groups of parked panes are open when the person
+    /// did not choose: closed only with `expand = "sessions"`.
+    fn tabs_open(&self) -> bool {
+        self.expand != OverviewExpand::Sessions
+    }
+
+    /// Whether sessions are open when the person did not choose: closed
+    /// only with `expand = "none"`.
+    fn sessions_open(&self) -> bool {
+        self.expand != OverviewExpand::None
     }
 
     fn rebuild(&mut self) {
@@ -1148,6 +1764,11 @@ impl Overview {
             pane: p.id,
         });
         x.header = vec![title, folder, program];
+        x.reference = Some(RowRef::LocalPane {
+            window: w.id,
+            tab: if parked { None } else { tab },
+            pane: p.id,
+        });
         x.go = match (parked, tab) {
             (true, _) => Some(Target::RestoreParkedLocal {
                 window: w.id,
@@ -1192,6 +1813,7 @@ impl Overview {
         if w.session.as_ref().is_some_and(|s| s.read_only) {
             x.badges.push(Badge::ReadOnly);
         }
+        x.reference = Some(RowRef::LocalWindow { window: w.id });
         let mut n = 0;
         let mut active: Option<(Target, Option<PaneSource>, Vec<String>)> = None;
         for (i, t) in w.tabs.iter().enumerate() {
@@ -1207,12 +1829,16 @@ impl Overview {
                 },
             );
             tab.expandable = !t.panes.is_empty();
-            tab.expanded = self.is_open(&tid, true);
+            tab.expanded = self.is_open(&tid, self.tabs_open());
             tab.detail = format!(
                 "{} pane{}",
                 t.panes.len(),
                 if t.panes.len() == 1 { "" } else { "s" }
             );
+            tab.reference = Some(RowRef::LocalTab {
+                window: w.id,
+                tab: t.id,
+            });
             let focus = t.focused.or(t.panes.first().map(|p| p.id));
             for p in &t.panes {
                 n += 1;
@@ -1240,7 +1866,7 @@ impl Overview {
             let pid = format!("{wid}/parked");
             let mut g = node(pid.clone(), NodeKind::Parked, "Parked".to_owned());
             g.expandable = true;
-            g.expanded = self.is_open(&pid, true);
+            g.expanded = self.is_open(&pid, self.tabs_open());
             g.detail = format!(
                 "{} pane{}",
                 w.parked.len(),
@@ -1297,9 +1923,11 @@ impl Overview {
         );
         x.detail = detail;
         x.expandable = true;
+        // Another host is reached only when the person opens it.
         x.expanded = self.is_open(&base, d.which == OverviewTarget::Local);
         let _ = budget.take(1);
         let mut notices: Vec<&str> = Vec::new();
+        let mut running = 0usize;
         match &d.data {
             Data::None if d.asking => notices.push(CONNECTING),
             Data::None => {}
@@ -1313,9 +1941,13 @@ impl Overview {
                         notices.push(TRUNCATED);
                         break;
                     }
-                    let open = self.open_here(&d.which, s, merged);
-                    let mut n = self.session_node(&base, &d.which, s, open);
+                    let seen = Seen {
+                        open: self.open_here(&d.which, s, merged),
+                        views: None,
+                    };
+                    let mut n = self.session_node(&base, &d.which, s, seen, None);
                     n.no_preview = Some(NO_PREVIEW_OLDER);
+                    running += usize::from(!s.dormant);
                     x.children.push(n);
                 }
                 if x.children.is_empty() {
@@ -1337,8 +1969,12 @@ impl Overview {
                         }
                         break;
                     }
-                    let open = self.open_here(&d.which, &s.info, merged);
-                    x.children.push(self.tree_session(&base, &d.which, s, open));
+                    let seen = Seen {
+                        open: self.open_here(&d.which, &s.info, merged),
+                        views: views_of(d, s.info.id),
+                    };
+                    running += usize::from(!s.info.dormant);
+                    x.children.push(self.tree_session(&base, &d.which, s, seen));
                 }
                 if x.children.is_empty() && !*truncated {
                     notices.push(NO_SESSIONS);
@@ -1352,6 +1988,16 @@ impl Overview {
             .collect();
         kids.append(&mut x.children);
         x.children = kids;
+        // This computer's sessions can all be ended from their last row.
+        if d.which == OverviewTarget::Local && running > 0 {
+            let mut end = node(
+                format!("{base}/end-all"),
+                NodeKind::EndAll,
+                END_ALL_TITLE.into(),
+            );
+            end.detail = "Ends every session of this computer's daemon".into();
+            x.children.push(end);
+        }
         x
     }
 
@@ -1375,8 +2021,9 @@ impl Overview {
         });
     }
 
-    /// The window of this process that shows session `s` of `which`, and
-    /// marks it merged.
+    /// The window of this process that shows session `s` of `which` (the
+    /// window the overview is open in first), and marks every such window
+    /// merged.
     fn open_here(
         &self,
         which: &OverviewTarget,
@@ -1391,7 +2038,7 @@ impl Overview {
                 && k.name == name
             {
                 merged.insert(w.id, ());
-                if first.is_none() {
+                if first.is_none() || Some(w.id) == self.here {
                     first = Some((w.id, k.read_only));
                 }
             }
@@ -1399,13 +2046,51 @@ impl Overview {
         first
     }
 
+    /// Where Enter goes for a session's row or one of its panes: the
+    /// window of this process that shows it; else a window of another
+    /// process that can be raised; else a new window, which says where
+    /// else the session is open.
+    fn go_for(
+        &self,
+        which: &OverviewTarget,
+        s: &SessionInfo,
+        seen: Seen<'_>,
+        focus: Option<SessionFocus>,
+    ) -> Target {
+        if let Some((window, _)) = seen.open {
+            return Target::FocusSessionWindow { window, focus };
+        }
+        let others = seen.others(&self.process);
+        let open = Target::OpenSession {
+            daemon: which.clone(),
+            session: clean(&s.name, TITLE_CHARS),
+            focus,
+            note: also_open_note(which, &others),
+        };
+        match seen.raisable(&self.process) {
+            Some(v) => Target::RaiseElsewhere {
+                daemon: which.clone(),
+                session: s.id,
+                client: v.client,
+                focus: match focus {
+                    Some(SessionFocus::Pane { tab, pane }) => Some((tab, pane)),
+                    _ => None,
+                },
+                open: Box::new(open),
+            },
+            None => open,
+        }
+    }
+
     fn session_node(
         &self,
         base: &str,
         which: &OverviewTarget,
         s: &SessionInfo,
-        open: Option<(WindowId, bool)>,
+        seen: Seen<'_>,
+        programs: Option<u32>,
     ) -> Node {
+        let open = seen.open;
         let name = clean(&s.name, TITLE_CHARS);
         let sid = format!("{base}/s{}", s.id.0);
         let mut x = node(
@@ -1424,7 +2109,7 @@ impl Overview {
                 name.clone()
             },
         );
-        x.expanded = self.is_open(&sid, false);
+        x.expanded = self.is_open(&sid, self.sessions_open());
         let idle = if s.running {
             None
         } else {
@@ -1438,6 +2123,33 @@ impl Overview {
         x.detail = join(&detail);
         if s.running {
             x.badges.push(Badge::Running);
+        }
+        // Where it is shown: this window, another window of this process,
+        // other clients (when the daemon says), or nowhere.
+        match open {
+            Some((w, _)) if Some(w) == self.here => x.badges.push(Badge::ThisWindow),
+            Some(_) => x.badges.push(Badge::OtherWindow),
+            None => {}
+        }
+        let others = seen.others(&self.process);
+        if !others.is_empty() {
+            let mut kinds = Vec::new();
+            for v in &others {
+                if !kinds.contains(&v.kind) {
+                    kinds.push(v.kind);
+                }
+            }
+            x.badges.push(Badge::Elsewhere {
+                n: u32::try_from(others.len()).unwrap_or(u32::MAX),
+                kinds,
+            });
+        }
+        let nobody = match seen.views {
+            Some(v) => !v.iter().any(|v| v.connected),
+            None => s.clients == 0,
+        };
+        if open.is_none() && nobody && !s.dormant {
+            x.badges.push(Badge::Detached);
         }
         if open.is_some_and(|o| o.1) {
             x.badges.push(Badge::ReadOnly);
@@ -1456,16 +2168,27 @@ impl Overview {
             idle.unwrap_or_default(),
             clients_text(s.clients),
         ];
-        x.go = Some(match open {
-            Some((window, _)) => Target::FocusSessionWindow {
-                window,
-                focus: None,
-            },
-            None => Target::OpenSession {
-                daemon: which.clone(),
-                session: name,
-                focus: None,
-            },
+        x.go = Some(self.go_for(which, s, seen, None));
+        x.reference = Some(RowRef::Session {
+            daemon: which.clone(),
+            id: s.id,
+            name: name.clone(),
+            open_here: open.map(|o| o.0),
+            programs,
+            running: s.running,
+            dormant: s.dormant,
+            tmux: s.tmux,
+        });
+        x.bring = Some(BringTarget {
+            daemon: which.clone(),
+            session: s.id,
+            session_name: name.clone(),
+            what: MoveWhat::Session(s.id),
+            label: x.title.clone(),
+            single_tab: false,
+            dormant: s.dormant,
+            tmux: s.tmux,
+            open_here: open.map(|o| o.0),
         });
         x
     }
@@ -1476,12 +2199,13 @@ impl Overview {
         sid: &str,
         which: &OverviewTarget,
         s: &TreeSession,
-        open: Option<(WindowId, bool)>,
+        seen: Seen<'_>,
         p: &TreePane,
         n: usize,
         tab: Option<WireTab>,
         session_header: &[String],
     ) -> Node {
+        let open = seen.open;
         let title = [p.title.as_str(), p.program.as_str()]
             .into_iter()
             .map(|t| clean(t, TITLE_CHARS))
@@ -1524,20 +2248,38 @@ impl Overview {
         } else {
             x.shows = Some(source);
         }
-        let mut header = vec![title, folder, program];
+        let mut header = vec![title.clone(), folder, program];
         header.extend(session_header.iter().skip(3).cloned());
         x.header = header;
         let focus = Some(match tab {
             Some(tab) => SessionFocus::Pane { tab, pane: p.pane },
             None => SessionFocus::Parked(p.pane),
         });
-        x.go = Some(match open {
-            Some((window, _)) => Target::FocusSessionWindow { window, focus },
-            None => Target::OpenSession {
-                daemon: which.clone(),
-                session: clean(&s.info.name, TITLE_CHARS),
-                focus,
+        x.go = Some(self.go_for(which, &s.info, seen, focus));
+        let name = clean(&s.info.name, TITLE_CHARS);
+        x.reference = Some(RowRef::SessionPane {
+            daemon: which.clone(),
+            session: s.info.id,
+            name: name.clone(),
+            tab,
+            pane: p.pane,
+            open_here: open.map(|o| o.0),
+        });
+        x.bring = Some(BringTarget {
+            daemon: which.clone(),
+            session: s.info.id,
+            session_name: name,
+            what: MoveWhat::Pane {
+                session: s.info.id,
+                pane: p.pane,
+                beside: None,
+                axis: None,
             },
+            label: title,
+            single_tab: false,
+            dormant: s.info.dormant,
+            tmux: s.info.tmux,
+            open_here: open.map(|o| o.0),
         });
         x
     }
@@ -1547,16 +2289,16 @@ impl Overview {
         base: &str,
         which: &OverviewTarget,
         s: &TreeSession,
-        open: Option<(WindowId, bool)>,
+        seen: Seen<'_>,
     ) -> Node {
-        let mut x = self.session_node(base, which, &s.info, open);
+        let mut x = self.session_node(base, which, &s.info, seen, Some(programs_of(s)));
         let sid = x.id.0.clone();
         x.expandable = !s.tabs.is_empty() || !s.parked.is_empty();
         let header = x.header.clone();
         let mut n = 0;
         let mut active = None;
         for (i, t) in s.tabs.iter().enumerate() {
-            let tab = self.remote_tab(&sid, which, s, open, t, i, &mut n, &header);
+            let tab = self.remote_tab(&sid, which, s, seen, t, i, &mut n, &header);
             if t.active || active.is_none() {
                 active = Some((tab.shows.clone(), tab.header.clone(), tab.no_preview));
             }
@@ -1571,7 +2313,7 @@ impl Overview {
             let pid = format!("{sid}/parked");
             let mut g = node(pid.clone(), NodeKind::Parked, "Parked".to_owned());
             g.expandable = true;
-            g.expanded = self.is_open(&pid, true);
+            g.expanded = self.is_open(&pid, self.tabs_open());
             g.detail = format!(
                 "{} pane{}",
                 s.parked.len(),
@@ -1580,7 +2322,7 @@ impl Overview {
             for p in &s.parked {
                 n += 1;
                 g.children
-                    .push(self.remote_pane(&sid, which, s, open, p, n, None, &header));
+                    .push(self.remote_pane(&sid, which, s, seen, p, n, None, &header));
             }
             x.children.push(g);
         }
@@ -1593,7 +2335,7 @@ impl Overview {
         sid: &str,
         which: &OverviewTarget,
         s: &TreeSession,
-        open: Option<(WindowId, bool)>,
+        seen: Seen<'_>,
         t: &TreeTab,
         i: usize,
         n: &mut usize,
@@ -1614,7 +2356,7 @@ impl Overview {
         // A tab without a name of its own shows its focused pane's title.
         let mut tab = node(tid.clone(), NodeKind::Tab, String::new());
         tab.expandable = !t.panes.is_empty();
-        tab.expanded = self.is_open(&tid, true);
+        tab.expanded = self.is_open(&tid, self.tabs_open());
         tab.detail = format!(
             "{} pane{}",
             t.panes.len(),
@@ -1623,7 +2365,7 @@ impl Overview {
         let mut focus_title = None;
         for p in &t.panes {
             *n += 1;
-            let pn = self.remote_pane(sid, which, s, open, p, *n, Some(t.tab), header);
+            let pn = self.remote_pane(sid, which, s, seen, p, *n, Some(t.tab), header);
             if Some(p.pane) == focus {
                 tab.go = pn.go.clone();
                 tab.shows = pn.shows.clone();
@@ -1636,6 +2378,29 @@ impl Overview {
         tab.title = name
             .or(focus_title)
             .unwrap_or_else(|| format!("Tab {}", i + 1));
+        let session_name = clean(&s.info.name, TITLE_CHARS);
+        tab.reference = Some(RowRef::SessionTab {
+            daemon: which.clone(),
+            session: s.info.id,
+            name: session_name.clone(),
+            tab: t.tab,
+            pane: focus,
+            open_here: seen.open.map(|o| o.0),
+        });
+        tab.bring = Some(BringTarget {
+            daemon: which.clone(),
+            session: s.info.id,
+            session_name,
+            what: MoveWhat::Tab {
+                session: s.info.id,
+                tab: t.tab,
+            },
+            label: tab.title.clone(),
+            single_tab: true,
+            dormant: s.info.dormant,
+            tmux: s.info.tmux,
+            open_here: seen.open.map(|o| o.0),
+        });
         tab
     }
 
