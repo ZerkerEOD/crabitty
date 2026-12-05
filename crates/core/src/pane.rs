@@ -49,6 +49,8 @@ use crate::layout::PaneId;
 use crate::plugins::{OutputSink, RecordSink};
 use crate::{CoreError, Waker};
 
+#[cfg(test)]
+mod echo_tests;
 pub mod gated;
 
 /// Bytes read and parsed per lock (renderer spec section 4.2).
