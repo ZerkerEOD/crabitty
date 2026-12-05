@@ -34,11 +34,13 @@ use std::time::{Duration, Instant};
 use crabitty_core::Waker;
 use crabitty_session_proto::ids::{Instance, PaneId, SessionId};
 use crabitty_session_proto::intent::Launch;
+use crabitty_session_proto::move_in::{MoveInto, MoveOutcome, MoveWhat};
 use crabitty_session_proto::msg::{
     Area, AttachParams, ClientKind, ControlMsg, SessionInfo, SessionTarget,
 };
 use crabitty_session_proto::overview::TreeSession;
 use crabitty_session_proto::sharing::{ListApplied, ShareSocket};
+use crabitty_session_proto::shown::ShownSession;
 use crabitty_session_proto::{Message, features, text};
 use crabitty_session_transport::{Transport, TransportError};
 
@@ -143,7 +145,10 @@ pub(crate) const fn bye_words(reason: crabitty_session_proto::msg::ByeReason) ->
 /// What a client offers the service of another account (a dialer with
 /// [`Dialer::guest_of`], root's included): the features that service
 /// offers a guest, without images, whatever the caller asked for. The
-/// hello check refuses a service that grants more than was offered.
+/// hello check refuses a service that grants more than was offered. Who
+/// shows a session and the figures of the machine are offered (that
+/// service strips what is the owner's own from them); bring here
+/// (`MOVE_IN`) never is: a session never moves between accounts.
 pub const FOREIGN_OFFER: u64 = features::ZSTD
     | features::SCREEN_MODE
     | features::INPUT_ACKS
@@ -153,7 +158,9 @@ pub const FOREIGN_OFFER: u64 = features::ZSTD
     | features::CONTROL
     | features::OVERVIEW
     | features::AUTOMATION
-    | features::ROSTER;
+    | features::ROSTER
+    | features::SHOWN
+    | features::HOST_STATS;
 
 /// What a client says in its hello (spec 6.3).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -228,6 +235,48 @@ impl std::fmt::Debug for Peeked {
 
 /// Why [`Connection::peek`] cannot ask a daemon without the overview.
 pub const NO_PREVIEW: &str = "the session daemon is older and shows no preview";
+
+/// Why [`Connection::move_in`] does not ask a daemon without `MOVE_IN`.
+pub const NO_MOVE_IN: &str =
+    "the session daemon is older and cannot move tabs or panes between sessions";
+
+/// Why [`Connection::raise_view`] does not ask a daemon without `SHOWN`.
+pub const NO_SHOWN: &str =
+    "the session daemon is older and cannot bring another client's window forward";
+
+/// How long [`Connection::tree_and_shown`] waits for the `SessionShown`
+/// a daemon with `SHOWN` sends right after the tree (it is written in the
+/// same step, so it is normally there already).
+pub const SHOWN_WAIT: Duration = Duration::from_secs(1);
+
+/// A move's or break's outcome with its texts cleaned of control and
+/// bidirectional characters and cut to their limits: the daemon is
+/// untrusted input.
+#[must_use]
+pub fn clean_move_outcome(o: MoveOutcome) -> MoveOutcome {
+    match o {
+        MoveOutcome::Done {
+            session,
+            name,
+            tabs,
+            panes,
+            source_ended,
+        } => MoveOutcome::Done {
+            session,
+            name: text::sanitize(&name, text::NAME_MAX),
+            tabs,
+            panes,
+            source_ended,
+        },
+        MoveOutcome::NeedsConfirm(t) => {
+            MoveOutcome::NeedsConfirm(text::sanitize(&t, text::MESSAGE_MAX))
+        }
+        MoveOutcome::Refused { code, text: t } => MoveOutcome::Refused {
+            code,
+            text: text::sanitize(&t, text::MESSAGE_MAX),
+        },
+    }
+}
 
 /// A control-only request of spec 6.4 (a [`ControlMsg`] request variant).
 pub type ControlRequest = ControlMsg;
@@ -371,6 +420,11 @@ pub struct Connection {
     pump: Option<phase7::Pump>,
     /// The call number of the last `PanePeek`.
     peek_call: u32,
+    /// The call number of the last `MoveIn` or `RaiseView`.
+    call: u32,
+    /// The last `SessionShown` that arrived while another reply was
+    /// awaited (feature `SHOWN`), for [`Connection::tree_and_shown`].
+    shown: Option<Vec<ShownSession>>,
 }
 
 impl std::fmt::Debug for Connection {
@@ -425,6 +479,8 @@ impl Connection {
             notices: Vec::new(),
             pump: None,
             peek_call: 0,
+            call: 0,
+            shown: None,
         })
     }
 
@@ -601,6 +657,248 @@ impl Connection {
         }
     }
 
+    /// The next call number of a `MoveIn` or `RaiseView` (never 0).
+    fn next_call(&mut self) -> u32 {
+        self.call = self.call.wrapping_add(1).max(1);
+        self.call
+    }
+
+    /// [`Connection::tree`], and from a daemon with `SHOWN` the views of
+    /// the sessions it sends right after the tree (`SessionShown`), waited
+    /// for at most [`SHOWN_WAIT`]. `None` for the views from a daemon
+    /// without the feature, with the flat list of a daemon without the
+    /// overview, and when they did not come in time (the connection stays
+    /// usable; a late list is not taken for the next tree's).
+    ///
+    /// # Errors
+    /// As [`Connection::tree`].
+    pub fn tree_and_shown(
+        &mut self,
+        dormant: bool,
+    ) -> Result<(TreeAnswer, Option<Vec<ShownSession>>), ClientError> {
+        self.shown = None;
+        let tree = self.tree(dormant)?;
+        if !matches!(tree, TreeAnswer::Tree(..)) || self.server.features & features::SHOWN == 0 {
+            return Ok((tree, None));
+        }
+        if let Some(s) = self.shown.take() {
+            return Ok((tree, Some(s)));
+        }
+        let deadline = Instant::now() + SHOWN_WAIT.min(self.opts.timing.request);
+        let shown =
+            match self.await_reply(|m| matches!(m, ControlMsg::SessionShown { .. }), deadline) {
+                Ok(ControlMsg::SessionShown { sessions }) => Some(sessions),
+                Ok(_) | Err(ClientError::Timeout) => None,
+                Err(e) => return Err(e),
+            };
+        Ok((tree, shown))
+    }
+
+    /// Brings a session, a tab or a pane of this daemon into the session
+    /// `into` names (`MoveIn`, feature `MOVE_IN`): on a connection that is
+    /// not attached, `MoveInto::Session` (the command line's form; the
+    /// daemon asks for the right to manage). Ids are the daemon's. The
+    /// outcome's texts are cleaned. The late answer of an earlier call that
+    /// timed out here is skipped.
+    ///
+    /// # Errors
+    /// [`ClientError::Unsupported`] with [`NO_MOVE_IN`] from a daemon
+    /// without the feature (nothing is sent; a peer from another account
+    /// never has it); what [`Connection::control`] returns otherwise.
+    pub fn move_in(
+        &mut self,
+        into: MoveInto,
+        what: MoveWhat,
+        select: bool,
+        confirmed: bool,
+    ) -> Result<MoveOutcome, ClientError> {
+        if self.unpaired {
+            return Err(ClientError::Unsupported(phase6::UNPAIRED));
+        }
+        if self.server.features & features::MOVE_IN == 0 {
+            return Err(ClientError::Unsupported(NO_MOVE_IN));
+        }
+        let call = self.next_call();
+        let m = ControlMsg::MoveIn {
+            call,
+            into,
+            what,
+            select,
+            confirmed,
+        };
+        crabitty_session_proto::check_message(
+            &Message::Control(m.clone()),
+            self.wire.decoder.limits(),
+        )
+        .map_err(ClientError::Protocol)?;
+        let expect: fn(&ControlMsg) -> bool = |m| matches!(m, ControlMsg::MovedIn { .. });
+        let deadline = Instant::now() + self.opts.timing.request;
+        let mut answer = self.exchange(m, expect, deadline)?;
+        while matches!(answer, ControlMsg::MovedIn { call: got, .. } if got != call) {
+            answer = self.await_reply(expect, deadline)?;
+        }
+        match answer {
+            ControlMsg::MovedIn { outcome, .. } => Ok(clean_move_outcome(outcome)),
+            _ => Err(ClientError::Protocol(
+                crabitty_session_proto::ProtoError::Malformed("reply"),
+            )),
+        }
+    }
+
+    /// Asks the daemon to bring the window of `client` that shows
+    /// `session` to the front (`RaiseView`, feature `SHOWN`), with the
+    /// asking window's activation token (left out unless it is 1 to 256
+    /// bytes of printable ASCII) and the tab and pane to show. `true`: the
+    /// daemon passed it on; `false`: it did not (no such client, or one
+    /// that cannot be raised). The late answer of an earlier call that
+    /// timed out here is skipped.
+    ///
+    /// # Errors
+    /// [`ClientError::Unsupported`] with [`NO_SHOWN`] from a daemon
+    /// without the feature (nothing is sent); what
+    /// [`Connection::control`] returns otherwise.
+    pub fn raise_view(
+        &mut self,
+        session: SessionId,
+        client: crabitty_session_proto::ids::ClientId,
+        token: Option<String>,
+        focus: Option<(crabitty_session_proto::ids::TabId, PaneId)>,
+    ) -> Result<bool, ClientError> {
+        if self.unpaired {
+            return Err(ClientError::Unsupported(phase6::UNPAIRED));
+        }
+        if self.server.features & features::SHOWN == 0 {
+            return Err(ClientError::Unsupported(NO_SHOWN));
+        }
+        let call = self.next_call();
+        let m = ControlMsg::RaiseView {
+            call,
+            session,
+            client,
+            token: token.filter(|t| crabitty_session_proto::shown::activation_token_ok(t)),
+            focus,
+        };
+        crabitty_session_proto::check_message(
+            &Message::Control(m.clone()),
+            self.wire.decoder.limits(),
+        )
+        .map_err(ClientError::Protocol)?;
+        let expect: fn(&ControlMsg) -> bool = |m| matches!(m, ControlMsg::RaiseDone { .. });
+        let deadline = Instant::now() + self.opts.timing.request;
+        let mut answer = self.exchange(m, expect, deadline)?;
+        while matches!(answer, ControlMsg::RaiseDone { call: got, .. } if got != call) {
+            answer = self.await_reply(expect, deadline)?;
+        }
+        match answer {
+            ControlMsg::RaiseDone { sent, .. } => Ok(sent),
+            _ => Err(ClientError::Protocol(
+                crabitty_session_proto::ProtoError::Malformed("reply"),
+            )),
+        }
+    }
+
+    /// Ends every running session of this daemon that this connection may
+    /// end: the daemon's list (dormant sessions are not running and are
+    /// left), `KillSession` for each by its id, in the list's order, then
+    /// the list again. A session the daemon refuses is reported with its
+    /// reason (cleaned); one that had ended already counts as ended; a
+    /// session that is in the second list and not the first appeared
+    /// meanwhile and is left running. A failure that is not the daemon's
+    /// answer (the connection lost, no answer in time) stops the pass: the
+    /// sessions not asked about yet are reported as refused with it, and
+    /// nothing is listed again. No new message: works with every daemon.
+    ///
+    /// # Errors
+    /// The first list failed (what [`Connection::list`] returns).
+    pub fn end_all(&mut self) -> Result<crabitty_core::session::EndAll, ClientError> {
+        use crabitty_session_proto::msg::ErrorCode;
+        let before = self.list(false)?;
+        let known: std::collections::BTreeSet<SessionId> = before.iter().map(|s| s.id).collect();
+        let mut out = crabitty_core::session::EndAll::default();
+        let mut stopped: Option<String> = None;
+        for s in before {
+            if let Some(why) = &stopped {
+                out.refused.push((s, why.clone()));
+                continue;
+            }
+            match self.control(ControlMsg::KillSession {
+                target: SessionTarget::Id(s.id),
+            }) {
+                Ok(_)
+                | Err(ClientError::Daemon {
+                    code: ErrorCode::NotFound,
+                    ..
+                }) => out.ended.push(s),
+                Err(ClientError::Daemon { message, .. }) => out.refused.push((s, message)),
+                Err(e) => {
+                    let why = text::sanitize(&e.to_string(), text::MESSAGE_MAX);
+                    out.refused.push((s, why.clone()));
+                    stopped = Some(why);
+                }
+            }
+        }
+        if stopped.is_none()
+            && let Ok(after) = self.list(false)
+        {
+            out.appeared = after
+                .into_iter()
+                .filter(|s| !known.contains(&s.id))
+                .collect();
+        }
+        Ok(out)
+    }
+
+    /// Every running session of this daemon with the programs that run in
+    /// it and, from a daemon with `SHOWN`, who shows it: the tree
+    /// ([`Connection::tree_and_shown`]), or from a daemon without the
+    /// overview its list (no programs). Dormant sessions are left out.
+    /// Blocks for at most the request timer for the tree and
+    /// [`SHOWN_WAIT`] for the views.
+    ///
+    /// # Errors
+    /// As [`Connection::tree`].
+    pub fn summaries(
+        &mut self,
+    ) -> Result<Vec<crabitty_core::session::SessionSummary>, ClientError> {
+        use crabitty_core::session::SessionSummary;
+        let (tree, shown) = self.tree_and_shown(false)?;
+        Ok(match tree {
+            TreeAnswer::Tree(sessions, _) => sessions
+                .into_iter()
+                .filter(|s| !s.info.dormant)
+                .map(|s| {
+                    let mut programs: Vec<String> = Vec::new();
+                    let panes = s.tabs.iter().flat_map(|t| t.panes.iter()).chain(&s.parked);
+                    for p in panes {
+                        if p.running == Some(true)
+                            && !p.exited
+                            && !p.program.is_empty()
+                            && !programs.contains(&p.program)
+                        {
+                            programs.push(p.program.clone());
+                        }
+                    }
+                    let views = shown.as_ref().map(|all| {
+                        all.iter()
+                            .find(|v| v.session == s.info.id)
+                            .map(|v| v.views.clone())
+                            .unwrap_or_default()
+                    });
+                    SessionSummary {
+                        info: s.info,
+                        programs,
+                        views,
+                    }
+                })
+                .collect(),
+            TreeAnswer::Flat(list) => list
+                .into_iter()
+                .filter(|s| !s.dormant)
+                .map(SessionSummary::from_info)
+                .collect(),
+        })
+    }
+
     /// `SharingStatusRequest` (feature `SHARING`; admin only): the shared
     /// socket's state and the other accounts attached through it, each
     /// named by the system's own identifier. A daemon that negotiated
@@ -747,6 +1045,12 @@ impl Connection {
             }
             if expect(&m) {
                 return Ok(m);
+            }
+            // Who shows the sessions follows a tree: kept for the caller
+            // that asks (`tree_and_shown`), never an error.
+            if let ControlMsg::SessionShown { sessions } = m {
+                self.shown = Some(sessions);
+                continue;
             }
             if is_reply(&m) {
                 let e = crabitty_session_proto::ProtoError::Malformed("a reply of another request");
@@ -1118,4 +1422,53 @@ pub struct NoPrediction;
 impl EchoPredictor for NoPrediction {
     fn sent(&mut self, _: u32, _: &[u8]) {}
     fn acknowledged(&mut self, _: u32) {}
+}
+
+#[cfg(test)]
+mod offer_tests {
+    use super::*;
+
+    /// Broken, this shows bring here offered to another account's daemon
+    /// (a session would move between accounts), or who shows a session
+    /// and the machine's figures not offered there (a guest's window
+    /// would call that daemon older than it is).
+    #[test]
+    fn another_account_is_offered_the_views_and_figures_but_never_a_move() {
+        assert_eq!(FOREIGN_OFFER & features::MOVE_IN, 0);
+        assert_eq!(
+            FOREIGN_OFFER & (features::SHOWN | features::HOST_STATS),
+            features::SHOWN | features::HOST_STATS
+        );
+        // An own client offers all three.
+        let own = HelloOptions::new(ClientKind::Gui, "0").features;
+        let all = features::MOVE_IN | features::SHOWN | features::HOST_STATS;
+        assert_eq!(own & all, all);
+    }
+
+    /// Broken, this shows a daemon's sentence passed to a window with its
+    /// escape sequences, or a name over the name limit.
+    #[test]
+    fn a_move_s_texts_are_cleaned() {
+        let o = clean_move_outcome(MoveOutcome::Done {
+            session: SessionId(1),
+            name: format!("a\x1b{}", "n".repeat(100)),
+            tabs: Vec::new(),
+            panes: Vec::new(),
+            source_ended: false,
+        });
+        let MoveOutcome::Done { name, .. } = o else {
+            panic!("not done");
+        };
+        assert!(!name.contains('\x1b') && name.len() <= text::NAME_MAX);
+        assert_eq!(
+            clean_move_outcome(MoveOutcome::Refused {
+                code: crabitty_session_proto::msg::ErrorCode::Forbidden,
+                text: "no\u{202E}".into(),
+            }),
+            MoveOutcome::Refused {
+                code: crabitty_session_proto::msg::ErrorCode::Forbidden,
+                text: "no".into(),
+            }
+        );
+    }
 }

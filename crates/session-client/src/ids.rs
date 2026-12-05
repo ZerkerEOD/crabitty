@@ -26,6 +26,12 @@ impl IdMap {
         self.panes.get(&w.0).copied()
     }
 
+    /// This process's id of a wire tab already seen.
+    #[must_use]
+    pub fn known_tab(&self, w: wire::TabId) -> Option<TabId> {
+        self.tabs.get(&w.0).copied()
+    }
+
     /// The wire id of a pane of this process, if it belongs to the session.
     #[must_use]
     pub fn wire_pane_of(&self, p: PaneId) -> Option<wire::PaneId> {

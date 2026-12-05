@@ -24,9 +24,9 @@ use crabitty_core::session::controls::{
     KICK_CLOSED, KICK_LOST, KICK_NO_CONTROL, KICK_RECONNECTING, KICK_TOO_MANY,
 };
 use crabitty_core::session::{
-    BrokenTab, ChannelCloseCause, ChannelId, ClientAnswer, ConnectionState, ControlMember,
-    IntentId, KickOutcome, LayoutView, Presence, RosterMember, SessionInfoView, SessionLink,
-    SessionUpdate, ViewMode,
+    BrokenTab, CallRefused, ChannelCloseCause, ChannelId, ClientAnswer, ConnectionState,
+    ControlMember, IntentId, KickOutcome, LayoutView, Presence, RosterMember, SessionInfoView,
+    SessionLink, SessionUpdate, StatsSpec, ViewMode,
 };
 use crabitty_core::session_layout::{LayoutError, RevisionGate, SessionLayout};
 use crabitty_core::window_registry::recorder::DEBOUNCE;
@@ -37,6 +37,7 @@ use crabitty_session_proto::ids::Instance as WireInstance;
 use crabitty_session_proto::ids::{ClientId, Instance, PaneId, SessionId};
 use crabitty_session_proto::intent::{Intent, IntentOutcome, SizePolicy};
 use crabitty_session_proto::layout::LayoutDoc;
+use crabitty_session_proto::move_in::{MoveInto, MoveOutcome, MoveWhat};
 use crabitty_session_proto::msg::{
     AttachParams, BulkMsg, ByeReason, ChannelCloseReason, ControlMsg, ErrorCode, InputMsg,
     PaneHeader, PluginMsg, Presence as WirePresence, RefuseReason, Resume, ResumePane, Role,
@@ -73,6 +74,33 @@ const MAX_PENDING_BREAKS: usize = 4;
 /// with what was known.
 pub const FOLDERS_WAIT: Duration = Duration::from_millis(300);
 
+/// `MoveIn` and `BreakPane` requests waiting for their answer; more are
+/// answered locally as refused (our choice).
+const MAX_PENDING_MOVES: usize = 4;
+
+/// Why a move or a break was not sent: the connection is being restored.
+const MOVE_RECONNECTING: &str =
+    "The connection to the session daemon is being restored. Try again in a moment.";
+/// Why a move or a break got no answer: the connection was lost after it
+/// was sent.
+const MOVE_LOST: &str = "The connection to the session daemon was lost before it answered, so \
+                         the move may or may not have been made.";
+/// Why a move or a break got no answer: the link closed after it was
+/// sent, or before it could be sent.
+const MOVE_CLOSED: &str = "The session link closed before the daemon answered.";
+/// Why a move or a break was not sent: too many wait for their answer.
+const MOVE_TOO_MANY: &str =
+    "Too many moves are waiting for the session daemon. Try again in a moment.";
+/// Why a break was not sent: the pane is not in the session.
+const MOVE_NO_PANE: &str = "The pane is not in this session.";
+/// Why a move was not sent: the pane to put it beside is not in the
+/// session.
+const MOVE_NO_BESIDE: &str = "The pane to put it beside is not in this session.";
+/// Why a move or a break was not sent after a reconnect to a daemon
+/// without the feature.
+const MOVE_OLDER: &str =
+    "The session daemon is older and cannot move tabs or panes between sessions.";
+
 /// Why a `BreakTab` was not sent: the connection is being restored.
 const BREAK_RECONNECTING: &str = "the connection to the session daemon is being restored";
 /// Why a `BreakTab` got no answer: the connection was lost.
@@ -95,6 +123,9 @@ enum Ask {
     Folders,
     /// `ListSessions` for this session's id and time of making.
     Made,
+    /// `MoveIn` or `BreakPane` with this call number (answered `MovedIn`
+    /// with it, or `Error` in order).
+    Move(u32),
 }
 
 /// What the window asked for.
@@ -128,6 +159,23 @@ enum Cmd {
     List,
     Kick(u64),
     BreakTab(CoreTabId, Option<String>),
+    MoveIn {
+        call: u32,
+        what: MoveWhat,
+        select: bool,
+        confirmed: bool,
+    },
+    BreakPane {
+        call: u32,
+        pane: CorePaneId,
+        name: Option<String>,
+        free_name: bool,
+    },
+    Place {
+        window: u64,
+        raise: bool,
+    },
+    Stats(Option<StatsSpec>),
     Folders,
     Made,
     Detach,
@@ -185,6 +233,8 @@ struct Shared {
     waker: Arc<dyn Waker>,
     next_intent: AtomicU64,
     next_chan: AtomicU32,
+    /// The number of the next `MoveIn` or `BreakPane` (never 0).
+    next_call: AtomicU32,
     max_channels: usize,
     folders: Mutex<Folders>,
     folders_answered: Condvar,
@@ -198,13 +248,44 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 impl Shared {
-    fn cmd(&self, c: Cmd) {
-        if lock(&self.st).closed {
-            return;
+    /// Queues `c` for the worker; `false` when the link is closed and `c`
+    /// was dropped. The closed flag is read and the command queued under
+    /// one lock, so a command queued here is always seen by the worker's
+    /// last look at the queue (which answers calls it can no longer send).
+    fn cmd(&self, c: Cmd) -> bool {
+        let st = lock(&self.st);
+        if st.closed {
+            return false;
         }
         lock(&self.cmds).push_back(c);
+        drop(st);
         // A full channel already holds a wake-up for the worker.
         let _ = self.tx.try_send(Ev::Wake);
+        true
+    }
+
+    /// The next call number of a move or a break.
+    fn call(&self) -> u32 {
+        loop {
+            let n = self.next_call.fetch_add(1, Ordering::Relaxed);
+            if n != 0 {
+                return n;
+            }
+        }
+    }
+
+    /// Whether a call that needs `bit` may be asked now: the link is open,
+    /// the daemon negotiated the bit, and (`own`) the session is not
+    /// another account's.
+    fn may_call(&self, bit: u64, own: bool) -> Result<(), CallRefused> {
+        let st = lock(&self.st);
+        if st.closed {
+            Err(CallRefused::NotConnected)
+        } else if st.features & bit == 0 || (own && st.guest_of.is_some()) {
+            Err(CallRefused::Unsupported)
+        } else {
+            Ok(())
+        }
     }
 
     fn update(&self, u: SessionUpdate) {
@@ -503,6 +584,7 @@ impl AttachedSession {
             waker,
             next_intent: AtomicU64::new(1),
             next_chan: AtomicU32::new(1),
+            next_call: AtomicU32::new(1),
             max_channels: limits.channels,
             folders: Mutex::new(Folders::default()),
             folders_answered: Condvar::new(),
@@ -542,6 +624,8 @@ impl AttachedSession {
             done: false,
             snapshot_strikes: 0,
             screen_mode: false,
+            place: None,
+            stats_spec: None,
         };
         link.attached(s.attached, false)?;
         shared.state(ConnectionState::Connected { screen_mode: false });
@@ -562,6 +646,14 @@ impl AttachedSession {
     #[must_use]
     pub fn refused(&self) -> Option<RefuseReason> {
         lock(&self.shared.st).refused
+    }
+
+    /// The feature bits the current connection negotiated (each
+    /// reconnect's hello replaces them): what the window and the terminal
+    /// client tell an older daemon from (`MOVE_IN`, `SHOWN`, `HOST_STATS`).
+    #[must_use]
+    pub fn features(&self) -> u64 {
+        lock(&self.shared.st).features
     }
 
     /// The current connection's admin flag and role ceiling, as its
@@ -744,8 +836,8 @@ impl SessionLink for AttachedSession {
         if lock(&self.shared.st).closed {
             return false;
         }
-        self.shared.cmd(Cmd::Kick(control));
-        true
+        // A link that closed meanwhile dropped it: no answer follows.
+        self.shared.cmd(Cmd::Kick(control))
     }
 
     fn list_sessions(&self) {
@@ -765,8 +857,79 @@ impl SessionLink for AttachedSession {
         }
         // A stem outside the name rule gives the daemon's own name.
         let name = Some(format!("{stem}-1")).filter(|n| text::is_session_name(n));
-        self.shared.cmd(Cmd::BreakTab(tab, name));
-        true
+        // A link that closed meanwhile dropped it: no answer follows.
+        self.shared.cmd(Cmd::BreakTab(tab, name))
+    }
+
+    fn features(&self) -> u64 {
+        AttachedSession::features(self)
+    }
+
+    /// Who may move what is the daemon's to decide: a read-only
+    /// attachment's request is sent and refused there.
+    fn move_in(&self, what: MoveWhat, select: bool, confirmed: bool) -> Result<u32, CallRefused> {
+        self.shared.may_call(features::MOVE_IN, true)?;
+        let call = self.shared.call();
+        if self.shared.cmd(Cmd::MoveIn {
+            call,
+            what,
+            select,
+            confirmed,
+        }) {
+            Ok(call)
+        } else {
+            Err(CallRefused::NotConnected)
+        }
+    }
+
+    fn break_pane(
+        &self,
+        pane: CorePaneId,
+        name: Option<&str>,
+        free_name: bool,
+    ) -> Result<u32, CallRefused> {
+        self.shared.may_call(features::MOVE_IN, true)?;
+        let call = self.shared.call();
+        // A name outside the name rule gives the daemon's own name.
+        let name = name.filter(|n| text::is_session_name(n)).map(str::to_owned);
+        if self.shared.cmd(Cmd::BreakPane {
+            call,
+            pane,
+            name,
+            free_name,
+        }) {
+            Ok(call)
+        } else {
+            Err(CallRefused::NotConnected)
+        }
+    }
+
+    /// Kept for every reconnect even when this daemon does not have the
+    /// feature; never on another account's session.
+    fn client_place(&self, window: u64, raise: bool) -> Result<(), CallRefused> {
+        let r = self.shared.may_call(features::SHOWN, true);
+        let guest = lock(&self.shared.st).guest_of.is_some();
+        if guest {
+            return Err(CallRefused::Unsupported);
+        }
+        if r == Err(CallRefused::NotConnected) || !self.shared.cmd(Cmd::Place { window, raise }) {
+            return Err(CallRefused::NotConnected);
+        }
+        r
+    }
+
+    /// Kept for every reconnect even when this daemon does not have the
+    /// feature. Another account's daemon is sent no disk and no command.
+    fn stats_subscribe(&self, spec: StatsSpec) -> Result<(), CallRefused> {
+        let r = self.shared.may_call(features::HOST_STATS, false);
+        if r == Err(CallRefused::NotConnected) || !self.shared.cmd(Cmd::Stats(Some(spec))) {
+            return Err(CallRefused::NotConnected);
+        }
+        r
+    }
+
+    fn stats_unsubscribe(&self) {
+        self.shared.cmd(Cmd::Stats(None));
     }
 
     /// Asks the service's list once, at the first call after an attach
@@ -979,6 +1142,13 @@ struct Link {
     /// Snapshots refused for size since the last accepted one.
     snapshot_strikes: u32,
     screen_mode: bool,
+    /// The window and raise flag of `ClientPlace` (feature `SHOWN`), said
+    /// again after every reconnect.
+    place: Option<(u64, bool)>,
+    /// The subscription to the machine's figures (feature `HOST_STATS`),
+    /// as cleaned and sent, made again after every reconnect; its disks
+    /// name the places of a sample's disks.
+    stats_spec: Option<StatsSpec>,
 }
 
 impl Link {
@@ -1008,7 +1178,9 @@ impl Link {
                 self.timers(Instant::now());
             }
         }
-        lock(&self.shared.cmds).clear();
+        // The link is closed: nothing more is queued (`Shared::cmd`), and
+        // a call still queued is answered rather than lost.
+        self.drain_cmds();
     }
 
     fn next_deadline(&self, now: Instant) -> Instant {
@@ -1150,6 +1322,7 @@ impl Link {
                     tab,
                     result: Err(BREAK_CLOSED.into()),
                 }),
+                Ask::Move(call) => self.move_refused(call, ErrorCode::Failed, MOVE_CLOSED),
                 Ask::List | Ask::Folders | Ask::Made => {}
             }
         }
@@ -1373,6 +1546,75 @@ impl Link {
                             }),
                         });
                     }
+                }
+                // The answer to a move or a break of this window, by its
+                // call number: one that names no call waiting is dropped
+                // (counted).
+                C::MovedIn { call, outcome } => {
+                    match self.asks.iter().position(|a| *a == Ask::Move(call)) {
+                        Some(i) => {
+                            self.asks.remove(i);
+                            self.shared.update(SessionUpdate::MovedIn {
+                                call,
+                                outcome: crate::clean_move_outcome(outcome),
+                            });
+                        }
+                        None => self.stats(|s| s.unknown_dropped += 1),
+                    }
+                }
+                // The attached session went into another one; `Bye` follows.
+                C::SessionMerged {
+                    session,
+                    into,
+                    into_name,
+                } => {
+                    if session == self.session {
+                        self.shared.update(SessionUpdate::Merged {
+                            into,
+                            into_name: text::sanitize(&into_name, text::NAME_MAX),
+                        });
+                    } else {
+                        self.stats(|s| s.unknown_dropped += 1);
+                    }
+                }
+                // Another client asks for this window: only of this session,
+                // only when the window said it can be raised; the token is
+                // the desktop's and must look like one, and the focus is
+                // mapped to this process's ids (or left out).
+                C::RaiseAsked {
+                    session,
+                    token,
+                    focus,
+                } => {
+                    if session == self.session && self.place.is_some_and(|(_, raise)| raise) {
+                        let token = token
+                            .filter(|t| crabitty_session_proto::shown::activation_token_ok(t))
+                            .map(crabitty_core::session::ActivationToken);
+                        let focus = focus.and_then(|(t, p)| {
+                            let ids = lock(&self.ids);
+                            Some((ids.known_tab(t)?, ids.known_pane(p)?))
+                        });
+                        self.shared
+                            .update(SessionUpdate::RaiseAsked { token, focus });
+                    } else {
+                        self.stats(|s| s.unknown_dropped += 1);
+                    }
+                }
+                // A sample of the machine's figures, while subscribed.
+                C::HostStats(sample) => match &self.stats_spec {
+                    Some(spec) => {
+                        let figures =
+                            crabitty_core::session::figures::host_figures(&sample, &spec.disks);
+                        self.shared
+                            .update(SessionUpdate::HostStats(Box::new(figures)));
+                    }
+                    None => self.stats(|s| s.unknown_dropped += 1),
+                },
+                // Who shows the sessions follows a tree this link does not
+                // ask for, and a raise's answer goes to the overview's
+                // connection: neither is this link's business.
+                C::SessionShown { .. } | C::RaiseDone { .. } => {
+                    self.stats(|s| s.unknown_dropped += 1);
                 }
                 // The answer to this link's request for its panes' folders:
                 // only its own session's are kept.
@@ -1698,6 +1940,10 @@ impl Link {
                         tab,
                         result: Err(message),
                     });
+                    return;
+                }
+                Some(Ask::Move(call)) => {
+                    self.move_refused(call, code, &message);
                     return;
                 }
                 Some(Ask::Folders) => {
@@ -2213,6 +2459,7 @@ impl Link {
             let c = lock(&self.shared.cmds).pop_front();
             let Some(c) = c else { return };
             if self.done {
+                self.unsent(c);
                 continue;
             }
             self.command(c);
@@ -2221,6 +2468,100 @@ impl Link {
 
     fn live(&self) -> bool {
         matches!(self.phase, Phase::Live) && self.wire.is_some()
+    }
+
+    /// A command the closed link can no longer carry out: a call that
+    /// promised an answer gets one that says so; the rest are dropped.
+    fn unsent(&self, c: Cmd) {
+        match c {
+            Cmd::MoveIn { call, .. } | Cmd::BreakPane { call, .. } => {
+                self.move_refused(call, ErrorCode::Failed, MOVE_CLOSED)
+            }
+            Cmd::BreakTab(tab, _) => self.shared.update(SessionUpdate::TabBroken {
+                tab,
+                result: Err(BREAK_CLOSED.into()),
+            }),
+            Cmd::Kick(control) => self.shared.update(SessionUpdate::ControlKicked {
+                control,
+                outcome: KickOutcome::Failed(KICK_CLOSED.into()),
+            }),
+            _ => {}
+        }
+    }
+
+    /// The answer to the move or break `call` that the daemon never saw.
+    fn move_refused(&self, call: u32, code: ErrorCode, text: &str) {
+        self.shared.update(SessionUpdate::MovedIn {
+            call,
+            outcome: MoveOutcome::Refused {
+                code,
+                text: text.to_owned(),
+            },
+        });
+    }
+
+    /// Sends a move or a break (`m`, numbered `call`), or answers it here
+    /// when it cannot be sent: the connection is being restored, the
+    /// daemon of a reconnect lacks the feature, too many wait, or it is
+    /// over a limit.
+    fn send_move(&mut self, call: u32, m: ControlMsg) {
+        let waiting = self
+            .asks
+            .iter()
+            .filter(|a| matches!(a, Ask::Move(_)))
+            .count();
+        let refused = if !self.live() {
+            Some((ErrorCode::Failed, MOVE_RECONNECTING.to_owned()))
+        } else if self.server.features & features::MOVE_IN == 0 {
+            Some((ErrorCode::Unsupported, MOVE_OLDER.to_owned()))
+        } else if waiting >= MAX_PENDING_MOVES {
+            Some((ErrorCode::Limited, MOVE_TOO_MANY.to_owned()))
+        } else {
+            let m = Message::Control(m);
+            match crabitty_session_proto::check_message(&m, &self.limits) {
+                Ok(()) => {
+                    self.asks.push_back(Ask::Move(call));
+                    self.send(m);
+                    None
+                }
+                Err(e) => Some((ErrorCode::Invalid, e.to_string())),
+            }
+        };
+        if let Some((code, text)) = refused {
+            self.move_refused(call, code, &text);
+        }
+    }
+
+    /// Says where this attachment is shown (`ClientPlace`), when the
+    /// window said it, the connection is up, the daemon has `SHOWN` and
+    /// the session is this account's own.
+    fn send_place(&mut self) {
+        let Some((window, raise)) = self.place else {
+            return;
+        };
+        if self.live()
+            && self.server.features & features::SHOWN != 0
+            && self.shared.stats().guest_of.is_none()
+        {
+            self.control(ControlMsg::ClientPlace {
+                process: crabitty_core::session::process_tag(),
+                window,
+                raise,
+            });
+        }
+    }
+
+    /// Subscribes to the machine's figures as the window asked, when the
+    /// connection is up and the daemon has `HOST_STATS`.
+    fn send_stats(&mut self) {
+        let guest = self.shared.stats().guest_of.is_some();
+        let Some(spec) = &self.stats_spec else {
+            return;
+        };
+        if self.live() && self.server.features & features::HOST_STATS != 0 {
+            let m = spec.request(guest);
+            self.control(m);
+        }
     }
 
     #[allow(clippy::too_many_lines)] // one arm per command
@@ -2488,6 +2829,81 @@ impl Link {
                     }),
                 }
             }
+            Cmd::MoveIn {
+                call,
+                what,
+                select,
+                confirmed,
+            } => {
+                // `beside` is this process's id of a pane of this session.
+                let what = match what {
+                    MoveWhat::Pane {
+                        session,
+                        pane,
+                        beside: Some(b),
+                        axis,
+                    } => match lock(&self.ids).wire_pane_of(CorePaneId(b.0)) {
+                        Some(w) => MoveWhat::Pane {
+                            session,
+                            pane,
+                            beside: Some(w),
+                            axis,
+                        },
+                        None => {
+                            self.move_refused(call, ErrorCode::NotFound, MOVE_NO_BESIDE);
+                            return;
+                        }
+                    },
+                    w => w,
+                };
+                self.send_move(
+                    call,
+                    ControlMsg::MoveIn {
+                        call,
+                        into: MoveInto::Attached,
+                        what,
+                        select,
+                        confirmed,
+                    },
+                );
+            }
+            Cmd::BreakPane {
+                call,
+                pane,
+                name,
+                free_name,
+            } => {
+                let Some(w) = lock(&self.ids).wire_pane_of(pane) else {
+                    self.move_refused(call, ErrorCode::NotFound, MOVE_NO_PANE);
+                    return;
+                };
+                self.send_move(
+                    call,
+                    ControlMsg::BreakPane {
+                        call,
+                        pane: w,
+                        name,
+                        free_name,
+                    },
+                );
+            }
+            Cmd::Place { window, raise } => {
+                self.place = Some((window, raise));
+                self.send_place();
+            }
+            Cmd::Stats(Some(spec)) => {
+                let guest = self.shared.stats().guest_of.is_some();
+                self.stats_spec = Some(spec.cleaned(guest));
+                self.send_stats();
+            }
+            Cmd::Stats(None) => {
+                if self.stats_spec.take().is_some()
+                    && self.live()
+                    && self.server.features & features::HOST_STATS != 0
+                {
+                    self.control(ControlMsg::StatsUnsubscribe);
+                }
+            }
             Cmd::Made => {
                 let local = self
                     .wire
@@ -2618,6 +3034,7 @@ impl Link {
                     tab,
                     result: Err(BREAK_LOST.into()),
                 }),
+                Ask::Move(call) => self.move_refused(call, ErrorCode::Failed, MOVE_LOST),
                 Ask::List => {}
                 Ask::Made => self.shared.stats().made_asked = false,
                 Ask::Folders => self.shared.folders_done(None),
@@ -2822,6 +3239,10 @@ impl Link {
         self.screen_mode = false;
         self.shared
             .state(ConnectionState::Connected { screen_mode: false });
+        // What this connection said of itself and asked for goes again on
+        // the new one.
+        self.send_place();
+        self.send_stats();
         if let Some(e) = &self.opts.events {
             e.restored(u64::try_from(lost_at.elapsed().as_millis()).unwrap_or(u64::MAX));
         }
