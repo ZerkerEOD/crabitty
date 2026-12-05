@@ -644,6 +644,61 @@ struct Shared {
     /// Plugin output taps (lines, recording): one atomic load per chunk
     /// while nobody listens.
     tap: Arc<crate::tap::Tap>,
+    /// The echo of typed keys the pane expects ([`crate::echo`]), and the
+    /// output its reader has read so far.
+    echo: Mutex<EchoState>,
+    /// The writer told the ledger of a write at least once: from then on
+    /// every chunk is shown to the ledger, so that its positions follow
+    /// the whole stream. Never set on a pane whose writer marks nothing
+    /// (Windows, a pane over another source).
+    echo_used: AtomicBool,
+}
+
+/// [`Shared::echo`].
+#[derive(Debug, Default)]
+struct EchoState {
+    ledger: crate::echo::EchoLedger,
+    /// Bytes of output the reader has read (the start of the stream is
+    /// 0; the prelude is not part of it).
+    read: u64,
+}
+
+impl Shared {
+    /// Whether the writer should read the terminal's echo settings and the
+    /// output position around its writes ([`crate::echo::EchoLedger::wanted`]):
+    /// never while no recording and no capture is on.
+    fn echo_wanted(&self) -> bool {
+        let taps = self.tap.records_or_captures();
+        taps && lock(&self.echo).ledger.wanted(taps)
+    }
+
+    /// The reader read `n` more bytes of output.
+    fn echo_read(&self, n: usize) {
+        let mut e = lock(&self.echo);
+        e.read += n as u64;
+        e.ledger.read(n);
+    }
+
+    /// The bytes read so far ([`EchoState::read`]): the first half of a
+    /// write's anchor, read before the bytes waiting to be read.
+    fn echo_read_so_far(&self) -> u64 {
+        lock(&self.echo).read
+    }
+
+    /// The writer wrote `bytes` ([`crate::echo::EchoLedger::written`]).
+    fn echo_written(
+        &self,
+        bytes: &[u8],
+        before: Option<crabitty_pty::EchoModes>,
+        after: Option<crabitty_pty::EchoModes>,
+        anchor: u64,
+    ) {
+        let now = std::time::Instant::now();
+        lock(&self.echo)
+            .ledger
+            .written(bytes, before, after, anchor, now);
+        self.echo_used.store(true, Ordering::Release);
+    }
 }
 
 /// Feeds bytes from a source into a pane's engine: the IO path shared by
@@ -668,9 +723,38 @@ pub struct PaneInput {
     /// Parsing panicked: the pane reported [`PaneEvent::Failed`] and
     /// discards further output.
     failed: bool,
+    /// What leaving the echo of typed keys out of the taps needs between
+    /// chunks.
+    echo: EchoCut,
     /// Tests: a chunk containing this byte panics under the terminal lock.
     #[cfg(test)]
     panic_on: Option<u8>,
+}
+
+/// [`PaneInput::echo`]: the output position and the prompt-mark phase at
+/// the next chunk, the byte ranges of the chunk being fed that are echo,
+/// and reused buffers.
+#[derive(Debug, Default)]
+struct EchoCut {
+    /// The output position of the next chunk of the program's output (the
+    /// reader's count of the same bytes: [`EchoState::read`]).
+    pos: u64,
+    /// Where the prompt marks said the stream was at the next chunk.
+    phase: crate::echo::Phase,
+    /// The prompt marks of the chunk being fed, in order.
+    marks: Vec<crate::echo::PromptMark>,
+    /// The ranges of the chunk being fed to leave out (in order, without
+    /// overlaps, inside the chunk).
+    holes: Vec<std::ops::Range<usize>>,
+    /// The chunk without its holes, for the capture.
+    kept: Vec<u8>,
+    /// The bytes being fed are the prelude, not the program's output.
+    prelude: bool,
+    /// When the reader read the bytes being fed (`None`: now).
+    read_at: Option<std::time::Instant>,
+    /// Tests: the holes of the next chunk, in place of the ledger's.
+    #[cfg(test)]
+    injected: Option<Vec<std::ops::Range<usize>>>,
 }
 
 impl std::fmt::Debug for PaneInput {
@@ -717,9 +801,6 @@ impl PaneInput {
 
     fn feed_chunk(&mut self, chunk: &[u8]) {
         let tapped = self.shared.tap.active();
-        if tapped {
-            self.shared.tap.record(chunk);
-        }
         let (lines, capture) = {
             let mut t = lock(&self.terminal);
             // Read under this lock hold: capture switched on in between
@@ -764,8 +845,27 @@ impl PaneInput {
             });
             (lines, capture)
         };
+        // The terminal's echo of typed keys in this chunk, left out of the
+        // recording and the capture (`crate::echo`); the engine, the record
+        // ring, the lines and session clients have the chunk whole.
+        self.echo_holes(chunk);
+        if tapped {
+            // After the terminal lock: a recording sink may take it.
+            self.shared.tap.record_parts(chunk, &self.echo.holes);
+        }
         self.shared.tap.deliver(&lines);
         if let Some((c, size, overflow, last_ground, ground)) = capture {
+            let holes = &self.echo.holes;
+            let (bytes, last_ground) = if holes.is_empty() {
+                (chunk, last_ground)
+            } else {
+                echo_cut::keep(chunk, holes, &mut self.echo.kept);
+                echo_cut::shift_marks(&mut self.marks, holes);
+                (
+                    &self.echo.kept[..],
+                    last_ground.map(|o| echo_cut::shift(o, holes)),
+                )
+            };
             let k = crate::capture::Chunk {
                 size,
                 marks: &self.marks,
@@ -773,7 +873,7 @@ impl PaneInput {
                 last_ground,
                 ground,
             };
-            c.feed(chunk, &k);
+            c.feed(bytes, &k);
         }
         self.images.dispatch();
         // Set after parsing, so a frame that sees the flag shows output.
@@ -794,6 +894,61 @@ impl PaneInput {
         }
     }
 
+    /// Fills `self.echo.holes` with the ranges of `chunk` (just parsed;
+    /// its events are in `event_buf`) that are the terminal's echo of
+    /// typed keys, and moves the output position and the prompt-mark
+    /// phase past it. Asks the ledger only on a pane whose writer told it
+    /// of a write; the prelude is not output and is never cut.
+    fn echo_holes(&mut self, chunk: &[u8]) {
+        let e = &mut self.echo;
+        e.holes.clear();
+        if e.prelude {
+            return;
+        }
+        let pos = e.pos;
+        e.pos += chunk.len() as u64;
+        let phase = e.phase;
+        e.marks.clear();
+        for ev in &self.event_buf {
+            if let crabitty_vt_core::Event::PromptMark { kind, .. } = ev {
+                e.marks.push(echo_cut::prompt_mark(*kind));
+            }
+        }
+        e.phase = echo_cut::phase_after(phase, &e.marks);
+        #[cfg(test)]
+        if let Some(h) = e.injected.take() {
+            e.holes = h;
+            echo_cut::clean(&mut e.holes, chunk.len());
+            return;
+        }
+        if !self.shared.echo_used.load(Ordering::Acquire) {
+            return;
+        }
+        let now = e.read_at.unwrap_or_else(std::time::Instant::now);
+        lock(&self.shared.echo)
+            .ledger
+            .holes(chunk, pos, phase, &e.marks, now, &mut e.holes);
+        // The ledger promises ordered ranges inside the chunk; the
+        // recording and the capture leave out the same bytes either way.
+        echo_cut::clean(&mut e.holes, chunk.len());
+    }
+
+    /// [`feed`](Self::feed) of bytes the reader read at `at` (the ledger
+    /// judges how long an echo took from then, not from when the parser
+    /// got to them).
+    pub(crate) fn feed_read_at(&mut self, bytes: &[u8], at: std::time::Instant) {
+        self.echo.read_at = Some(at);
+        self.feed(bytes);
+        self.echo.read_at = None;
+    }
+
+    /// Tests: the next chunk leaves out `holes` from the recording and the
+    /// capture, as if the ledger had named them.
+    #[cfg(test)]
+    pub(crate) fn inject_echo_holes(&mut self, holes: Vec<std::ops::Range<usize>>) {
+        self.echo.injected = Some(holes);
+    }
+
     /// Feeds output that is not the program's, before the program's own
     /// (a resurrected pane's saved scrollback, remote-sessions spec 5.10;
     /// [`crate::restore::styled_rows`]): parsed and, on a streamed pane,
@@ -804,7 +959,9 @@ impl PaneInput {
     pub fn feed_prelude(&mut self, bytes: &[u8]) {
         let had = self.shared.had_output.load(Ordering::Acquire);
         let seen = std::mem::replace(&mut self.seen_output, true);
+        self.echo.prelude = true;
         self.feed(bytes);
+        self.echo.prelude = false;
         self.seen_output = seen;
         self.shared.had_output.store(had, Ordering::Release);
     }
@@ -872,6 +1029,86 @@ fn panic_message(payload: &(dyn std::any::Any + Send)) -> String {
         .unwrap_or("unknown");
     let clean: String = what.chars().filter(|c| !c.is_control()).take(256).collect();
     format!("the pane's parser failed: {clean}")
+}
+
+/// Leaving byte ranges (the terminal's echo of typed keys,
+/// [`crate::echo`]) out of a chunk for the capture, and following the
+/// prompt marks for the ledger.
+pub(crate) mod echo_cut {
+    use std::ops::Range;
+
+    use crabitty_vt_core::grid::PromptKind;
+
+    use crate::capture::CaptureMark;
+    use crate::echo::{Phase, PromptMark};
+
+    /// Keeps only the ranges that are in order, do not overlap, are not
+    /// empty and lie inside a chunk of `len` bytes (the rule
+    /// [`Tap::record_parts`](crate::tap::Tap::record_parts) applies), so
+    /// that the recording and the capture leave out the same bytes.
+    pub(crate) fn clean(holes: &mut Vec<Range<usize>>, len: usize) {
+        let mut at = 0;
+        holes.retain(|h| {
+            let ok = h.start >= at && h.start < h.end && h.end <= len;
+            if ok {
+                at = h.end;
+            }
+            ok
+        });
+    }
+
+    /// `chunk` without `holes` (as [`clean`] leaves them) into `out`.
+    pub(crate) fn keep(chunk: &[u8], holes: &[Range<usize>], out: &mut Vec<u8>) {
+        out.clear();
+        let mut at = 0;
+        for h in holes {
+            out.extend_from_slice(&chunk[at..h.start]);
+            at = h.end;
+        }
+        out.extend_from_slice(&chunk[at..]);
+    }
+
+    /// Where offset `o` of the chunk lands once `holes` are left out: `o`
+    /// less the bytes of the holes before it. An offset inside a hole
+    /// lands where the hole was.
+    pub(crate) fn shift(o: usize, holes: &[Range<usize>]) -> usize {
+        let gone: usize = holes.iter().map(|h| o.min(h.end) - o.min(h.start)).sum();
+        o - gone
+    }
+
+    /// The offsets of the engine's capture marks moved as [`shift`] moves
+    /// them.
+    pub(crate) fn shift_marks(marks: &mut [CaptureMark], holes: &[Range<usize>]) {
+        for m in marks {
+            match m {
+                CaptureMark::Prompt { before, after, .. }
+                | CaptureMark::Screen { before, after, .. } => {
+                    *before = before.map(|o| shift(o, holes));
+                    *after = shift(*after, holes);
+                }
+            }
+        }
+    }
+
+    /// The ledger's name of an OSC 133 mark.
+    pub(crate) fn prompt_mark(kind: PromptKind) -> PromptMark {
+        match kind {
+            PromptKind::PromptStart => PromptMark::PromptStart,
+            PromptKind::CommandStart => PromptMark::CommandStart,
+            PromptKind::OutputStart => PromptMark::OutputStart,
+            PromptKind::CommandEnd => PromptMark::CommandEnd,
+        }
+    }
+
+    /// Where the stream is after `marks`, from `phase`.
+    pub(crate) fn phase_after(phase: Phase, marks: &[PromptMark]) -> Phase {
+        marks.last().map_or(phase, |m| match m {
+            PromptMark::PromptStart => Phase::Prompt,
+            PromptMark::CommandStart => Phase::CommandLine,
+            PromptMark::OutputStart => Phase::Output,
+            PromptMark::CommandEnd => Phase::Ended,
+        })
+    }
 }
 
 /// The source of [`Pane::message`]: no program; input and replies are
@@ -1207,6 +1444,7 @@ impl Pane {
             images,
             stream: stream.clone(),
             failed: false,
+            echo: EchoCut::default(),
             #[cfg(test)]
             panic_on: None,
         };

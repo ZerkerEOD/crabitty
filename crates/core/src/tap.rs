@@ -15,13 +15,17 @@
 //!   screen (full-screen programs) produces no lines. After the lock is
 //!   released the lines go to the sink, which must not block (a full sink
 //!   drops and counts: [`BoundedOutput`](crate::plugins::BoundedOutput)).
-//! - **recording**: the chunk's raw bytes, before parsing, with their
-//!   running offset; output only, never input.
+//! - **recording**: the chunk's raw bytes with their running offset;
+//!   output only, never input. Handed over after the chunk was parsed and
+//!   the terminal lock released, without the terminal's echo of typed keys
+//!   (`crate::echo`, [`Tap::record_parts`]).
 //! - **capture** (`crate::capture`, plugins spec 26): the chunk's raw bytes
 //!   to the pane's [`PaneCapture`], after parsing, with what the engine
 //!   recorded for the chunk (marks and screen switches with their offsets,
 //!   its ground state at the end); the handle is read under the chunk's
-//!   terminal lock hold, so a chunk is followed wholly or not at all.
+//!   terminal lock hold, so a chunk is followed wholly or not at all. The
+//!   echo of typed keys is left out of these bytes too, and the offsets
+//!   are moved to match.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -99,6 +103,13 @@ impl Tap {
         self.lines_on.load(Ordering::Acquire)
             || self.record_on.load(Ordering::Acquire)
             || self.capture_on.load(Ordering::Acquire)
+    }
+
+    /// Whether a recording or a capture is on: the taps that the echo of
+    /// typed keys is kept out of (`crate::echo`). Line delivery reads the
+    /// screen and is not one of them.
+    pub(crate) fn records_or_captures(&self) -> bool {
+        self.record_on.load(Ordering::Acquire) || self.capture_on.load(Ordering::Acquire)
     }
 
     /// Starts (with a hub) or stops capture of this pane's output. The
@@ -294,7 +305,6 @@ impl Tap {
     /// recorded, and the running offset counts kept bytes only. With no
     /// holes this is [`Tap::record`]. `holes` are in order, do not
     /// overlap and lie inside `bytes`; a range that does not is ignored.
-    #[allow(dead_code)] // r6: E3 calls this from the pane
     pub(crate) fn record_parts(&self, bytes: &[u8], holes: &[std::ops::Range<usize>]) {
         if holes.is_empty() {
             self.record(bytes);
