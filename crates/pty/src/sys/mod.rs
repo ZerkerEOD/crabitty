@@ -2,7 +2,9 @@
 //! upgrade's process watches, gated I/O and descriptor passing), `facts.rs` (Unix:
 //! the system calls behind `crate::process`), `peer.rs` (Unix: who is at
 //! the other end of a socket), `windows.rs` and `winproc.rs` (Windows: the
-//! facts of a pane's processes and its job), `hosted.rs` (Windows: a pane
+//! facts of a pane's processes and its job), `winlist.rs` (Windows: the
+//! process list of `crate::proclist` and the account of a process),
+//! `hosted.rs` (Windows: a pane
 //! kept by a pane host process and handed between processes), `winpipe.rs`
 //! (Windows: the pane host's named pipes and moving a pane's handles into
 //! another process), `wingate.rs` (Windows: the pausable overlapped reads
@@ -59,6 +61,11 @@ mod wintree;
 
 #[cfg(windows)]
 pub(crate) mod winproc;
+
+// Windows: the process list of `crate::proclist` (every process, a
+// parent that is not younger than its child, the account of a process).
+#[cfg(windows)]
+pub(crate) mod winlist;
 
 // Windows: a pane kept by a pane host process, the host's named pipes and
 // the pausable (gated) reads and writes of a pane's pipes.
