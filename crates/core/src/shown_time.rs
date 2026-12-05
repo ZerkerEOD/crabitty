@@ -23,8 +23,9 @@ const LAST_YEAR: i64 = 9999;
 pub struct ShownZone(Option<Arc<Zone>>);
 
 impl ShownZone {
-    /// The machine's own zone, read once for the process; UTC, named,
-    /// when it cannot be read (and on Windows, which offers no zone file).
+    /// The machine's own zone, read once for the process (on Windows from
+    /// the system's time-zone settings, with daylight time); UTC, named,
+    /// when it cannot be read.
     #[must_use]
     pub fn machine() -> Self {
         Self(Zone::try_local_shared())
@@ -138,5 +139,43 @@ mod tests {
         // Leap days.
         assert_eq!(utc.text(951_782_400).unwrap(), "2000-02-29 00:00");
         assert_eq!(utc.text(4_107_542_400).unwrap(), "2100-03-01 00:00");
+    }
+
+    /// Broken, every time a person reads on Windows (the programs that
+    /// control a session, tokens, trusted layout files, plugin grants)
+    /// would be shown in UTC with "UTC" after it instead of local time.
+    #[cfg(windows)]
+    #[test]
+    fn windows_shows_the_machine_zone() {
+        assert_ne!(ShownZone::machine(), ShownZone::unread());
+        let shown = ShownZone::machine().text(NOV_27_1405_UTC).unwrap();
+        assert!(!shown.ends_with(" UTC"), "{shown}");
+    }
+
+    /// A Windows zone (as the system describes it) is shown with its
+    /// daylight time, without a name. Broken, a summer time on Windows
+    /// would be an hour off.
+    #[test]
+    fn a_windows_zone_is_shown_in_and_out_of_daylight_time() {
+        use crabitty_civil_time::{WindowsDate, WindowsZone};
+        let change = |month, week, hour| WindowsDate {
+            month,
+            day: week,
+            hour,
+            ..WindowsDate::default()
+        };
+        let berlin = ShownZone::of(
+            Zone::from_windows(&WindowsZone {
+                bias: -60,
+                standard_bias: 0,
+                daylight_bias: -60,
+                standard_date: change(10, 5, 3),
+                daylight_date: change(3, 5, 2),
+                dynamic_daylight_time_disabled: false,
+            })
+            .unwrap(),
+        );
+        assert_eq!(berlin.text(NOV_27_1405_UTC).unwrap(), "2026-11-27 15:05");
+        assert_eq!(berlin.text(1_782_569_100).unwrap(), "2026-06-27 16:05");
     }
 }

@@ -1,6 +1,6 @@
 [package]
 name = "crabitty-civil-time"
-description = "Civil time without a time-zone crate: dates of the proleptic Gregorian calendar, RFC 3339, and the UTC offset of a fixed offset, a POSIX TZ string or a TZif file. Lifted out of the notify crate so that the core and the launcher can show a person local time without linking it; no dependencies."
+description = "Civil time without a time-zone crate: dates of the proleptic Gregorian calendar, RFC 3339, and the UTC offset of a fixed offset, a POSIX TZ string, a TZif file or a Windows zone (the machine's own read on Windows too). Lifted out of the notify crate so that the core and the launcher can show a person local time without linking it; no dependencies."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

@@ -161,9 +161,12 @@ impl LocalTime {
                 .and_then(|b| crabitty_notify::Zone::from_tzif(&b));
             Self { zone }
         }
+        // Windows: the system's time-zone settings, with daylight time.
         #[cfg(not(unix))]
         {
-            Self { zone: None }
+            Self {
+                zone: crabitty_notify::Zone::try_local(),
+            }
         }
     }
 

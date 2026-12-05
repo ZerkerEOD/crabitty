@@ -1,0 +1,50 @@
+[package]
+name = "crabitty-hoststat"
+description = "Figures of a machine (processor use, load, memory and swap, free disk space, battery, uptime) for the status bar, and the runner of the bar's command items. Links no window code and no daemon code: the daemon, the window and the terminal client all use it."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+# Own crate rather than `sysinfo` (no battery, a large graph, and not the
+# narrow FFI the workspace keeps; the `pty` crate's habit). All FFI is in
+# src/sys/{linux,macos,windows}.rs, the only modules that may use `unsafe`;
+# every block there carries a `// SAFETY:` argument. Every dependency
+# below is already in the lock file.
+
+# `fs`: `statvfs` for free disk space; `process`: the command runner's
+# process group (`kill_process_group`, `waitid` without reaping); `param`:
+# the page size on macOS; `event`: `poll` on the command's output.
+[target.'cfg(unix)'.dependencies]
+rustix = { workspace = true, features = ["event", "fs", "param", "process", "std"] }
+
+# Mach host statistics, `sysctl` and `getloadavg` (macOS), and Core
+# Foundation for IOKit's power sources (the battery). libc 0.2.191 and
+# core-foundation 0.10.1 (MIT OR Apache-2.0) are already in the graph
+# through the pty and keychain crates.
+[target.'cfg(target_os = "macos")'.dependencies]
+libc = "0.2.191"
+core-foundation = "0.10.1"
+
+# `GetSystemTimes`, `GlobalMemoryStatusEx`, `GetTickCount64`,
+# `GetDiskFreeSpaceExW`, `GetSystemPowerStatus`, and for the command runner
+# a job object (`Win32_System_JobObjects`) and the resume of a process
+# created suspended (`Win32_System_Diagnostics_ToolHelp`,
+# `Win32_System_Threading`). Features of the windows-sys release the
+# workspace already uses.
+[target.'cfg(windows)'.dependencies]
+windows-sys = { workspace = true, features = [
+  "Win32_Foundation",
+  "Win32_Security",
+  "Win32_Storage_FileSystem",
+  "Win32_System_Diagnostics_ToolHelp",
+  "Win32_System_JobObjects",
+  "Win32_System_Power",
+  "Win32_System_SystemInformation",
+  "Win32_System_Threading",
+] }
+
+[lints]
+workspace = true

@@ -698,6 +698,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "crabitty-hoststat"
+version = "0.0.0"
+dependencies = [
+ "core-foundation",
+ "libc",
+ "rustix",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "crabitty-image"
 version = "0.0.0"
 dependencies = [
