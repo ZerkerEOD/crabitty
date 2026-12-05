@@ -26,7 +26,14 @@
 //! An endpoint named by the socket variable (tests, overrides) never uses
 //! launchd, as on Linux, and neither does a starter whose values cannot be
 //! written into a property list (a value that is not UTF-8 or holds a
-//! control character).
+//! control character). Neither does root: it has no login session of its
+//! own, and its daemon starts detached (`setsid`).
+//!
+//! Both property lists set `AbandonProcessGroup`: when the job's main
+//! process ends (after a live upgrade handed everything to its successor),
+//! launchd leaves the rest of its process group alone. The successor and
+//! the panes' programs leave that group with `setsid` anyway; the key
+//! covers the moment before.
 //!
 //! The calls (`launchctl(1)`, the subcommands of macOS 10.10 and later):
 //! `bootstrap <domain> <file>` loads the job, `kickstart <domain>/<label>`
@@ -167,15 +174,17 @@ fn home_default_endpoint(home: &Path, host: &[u8]) -> Option<PathBuf> {
 }
 
 /// The plan for the endpoint `path` with the starter's environment `env`,
-/// the machine's name `host` and `exists` for files.
+/// the machine's name `host`, `exists` for files and the starter's `uid`
+/// (root: the detached spawn).
 pub(crate) fn plan(
     path: &Path,
     env: &dyn Fn(&str) -> Option<OsString>,
     host: &[u8],
     exists: &dyn Fn(&Path) -> bool,
+    uid: u32,
 ) -> AgentPlan {
     let set = |k: &str| env(k).is_some_and(|v| !v.is_empty());
-    if set(&crate::Endpoint::env_var()) {
+    if uid == 0 || set(&crate::Endpoint::env_var()) {
         return AgentPlan::Spawn;
     }
     let home = env("HOME")
@@ -239,8 +248,9 @@ pub(crate) fn job_environment(
 }
 
 /// The property list of a job of its own: `label`, `<session_binary>
-/// daemon --foreground` from `/`, not started at load and not restarted,
-/// with `env`. `None` when a value cannot be written into it.
+/// daemon --foreground` from `/`, not started at load, not restarted, its
+/// process group left alone when it ends, with `env`. `None` when a value
+/// cannot be written into it.
 pub(crate) fn job_plist(
     label: &str,
     session_binary: &Path,
@@ -271,6 +281,8 @@ pub(crate) fn job_plist(
          \t<false/>\n\
          \t<key>KeepAlive</key>\n\
          \t<false/>\n\
+         \t<key>AbandonProcessGroup</key>\n\
+         \t<true/>\n\
          \t<key>ProcessType</key>\n\
          \t<string>Interactive</string>\n\
          \t<key>WorkingDirectory</key>\n\
@@ -363,7 +375,7 @@ pub(super) fn start<T>(
     ))
     .is_some();
     let mut run = |c: &Call| run_call(c, debug);
-    match plan(path, &env, &host, &|p| p.is_file()) {
+    match plan(path, &env, &host, &|p| p.is_file(), uid) {
         AgentPlan::Spawn => None,
         AgentPlan::Installed(file) => {
             start_order(&domains, &file, &agent_label(), false, &mut run, up)
@@ -493,18 +505,18 @@ mod tests {
         };
         let installed = |p: &Path| p == agent;
         assert_eq!(
-            plan(&default, &base, host, &installed),
+            plan(&default, &base, host, &installed, 501),
             AgentPlan::Installed(agent.clone())
         );
         // Installed for the machine: found there.
         let system = Path::new("/Library/LaunchAgents").join(agent_file_name());
         assert_eq!(
-            plan(&default, &base, host, &|p: &Path| p == system),
+            plan(&default, &base, host, &|p: &Path| p == system, 501),
             AgentPlan::Installed(system.clone())
         );
         // Not installed: a job of its own.
         assert_eq!(
-            plan(&default, &base, host, &|_| false),
+            plan(&default, &base, host, &|_| false, 501),
             AgentPlan::Transient
         );
         // A folder variable: the agent would bind elsewhere.
@@ -523,7 +535,7 @@ mod tests {
                 }
             };
             assert_eq!(
-                plan(&default, &with, host, &installed),
+                plan(&default, &with, host, &installed, 501),
                 AgentPlan::Transient
             );
         }
@@ -536,12 +548,12 @@ mod tests {
             }
         };
         assert_eq!(
-            plan(&default, &with_config, host, &installed),
+            plan(&default, &with_config, host, &installed, 501),
             AgentPlan::Transient
         );
         // Another endpoint (another machine's name): never the agent.
         assert_eq!(
-            plan(&default, &base, b"other", &installed),
+            plan(&default, &base, b"other", &installed, 501),
             AgentPlan::Transient
         );
         // The socket variable: never launchd, as on Linux.
@@ -554,9 +566,14 @@ mod tests {
             }
         };
         assert_eq!(
-            plan(&default, &with_socket, host, &installed),
+            plan(&default, &with_socket, host, &installed, 501),
             AgentPlan::Spawn
         );
+        // Root has no login session of its own: its daemon starts
+        // detached, never as a job, installed agent or not.
+        // Broken, this shows root's daemon handed to launchd.
+        assert_eq!(plan(&default, &base, host, &installed, 0), AgentPlan::Spawn);
+        assert_eq!(plan(&default, &base, host, &|_| false, 0), AgentPlan::Spawn);
         // An empty variable counts as unset.
         let empty = |k: &str| {
             if k == "XDG_RUNTIME_DIR" || k == socket {
@@ -566,7 +583,7 @@ mod tests {
             }
         };
         assert_eq!(
-            plan(&default, &empty, host, &installed),
+            plan(&default, &empty, host, &installed, 501),
             AgentPlan::Installed(agent)
         );
     }
@@ -621,9 +638,10 @@ mod tests {
         ));
         assert!(text.contains("<key>RunAtLoad</key>\n\t<false/>"));
         assert!(text.contains("<key>KeepAlive</key>\n\t<false/>"));
+        assert!(text.contains("<key>AbandonProcessGroup</key>\n\t<true/>"));
         assert!(text.contains("<string>/Users/a&amp;b &lt;c&gt;</string>"));
         assert!(!text.contains("a&b"));
-        assert_eq!(text.matches("<key>").count(), 9);
+        assert_eq!(text.matches("<key>").count(), 10);
         // A value XML cannot hold: no property list, so no launchd start.
         let bad = vec![(OsString::from("HOME"), OsString::from("/a\x1b[31m"))];
         assert_eq!(job_plist("l", Path::new("/x"), &bad), None);
