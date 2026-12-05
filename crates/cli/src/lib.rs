@@ -29,6 +29,7 @@ use crabitty_core::LaunchOptions;
 use crabitty_core::launch::{ImportTheme, SessionCommand};
 use crabitty_ipc::{IpcError, OpenRequest, OsBytes, Request, Response};
 
+pub mod helper;
 mod layout;
 
 #[cfg(not(unix))]
@@ -178,11 +179,15 @@ pub fn session_gui_args(options: &LaunchOptions) -> Vec<std::ffi::OsString> {
 /// else on Windows in the installer's folder of this version
 /// (`crabitty_config::dirs::helper_candidates`). Windows adds `.exe`.
 pub fn session_binary_near(launcher: &Path) -> Option<PathBuf> {
-    let name = format!(
-        "{}{}",
-        crabitty_brand::SESSION_BINARY_NAME,
-        std::env::consts::EXE_SUFFIX
-    );
+    helper_program_near(launcher, crabitty_brand::SESSION_BINARY_NAME)
+}
+
+/// The helper program `name` (without the platform's suffix) of the
+/// executable `launcher`, in the folders
+/// `crabitty_config::dirs::helper_candidates` gives, in their order: the
+/// first that holds the file. Windows adds `.exe`.
+pub fn helper_program_near(launcher: &Path, name: &str) -> Option<PathBuf> {
+    let name = format!("{name}{}", std::env::consts::EXE_SUFFIX);
     let dir = launcher.parent()?;
     crabitty_config::dirs::helper_candidates(
         dir,
@@ -550,6 +555,15 @@ pub struct ImportedTheme {
 /// `--force`. Runs in this process, never in an instance. Exit 0 when every
 /// theme was written, 1 otherwise.
 pub fn import_theme(args: &ImportTheme) -> ExitCode {
+    import_theme_as(
+        args,
+        &format!("{}: +import-theme", crabitty_brand::BINARY_NAME),
+    )
+}
+
+/// [`import_theme`], with `who` before an error (the helper program says
+/// its own name and words).
+pub fn import_theme_as(args: &ImportTheme, who: &str) -> ExitCode {
     let sources = crabitty_config::Sources::platform_default(None);
     let mut out = std::io::stdout().lock();
     match import_theme_into(args, &sources) {
@@ -563,7 +577,7 @@ pub fn import_theme(args: &ImportTheme) -> ExitCode {
             ExitCode::SUCCESS
         }
         Err(e) => {
-            eprintln!("{}: +import-theme: {e}", crabitty_brand::BINARY_NAME);
+            eprintln!("{who}: {e}");
             ExitCode::FAILURE
         }
     }
@@ -644,25 +658,11 @@ pub fn print_terminfo() -> ExitCode {
 }
 
 /// The plugin helper executable (`docs/specs/plugins.md` 9.6), looked up
-/// like the GTK host: next to this executable, else in
-/// `<prefix>/lib/<DIR_NAME>/`. Windows adds `.exe`.
+/// like the session executable ([`helper_program_near`]): next to this
+/// executable, else in `<prefix>/lib/<DIR_NAME>/`, else on Windows in the
+/// installer's folder of this version. Windows adds `.exe`.
 pub fn plugin_tool_near(launcher: &Path) -> Option<PathBuf> {
-    let name = format!(
-        "{}{}",
-        crabitty_brand::PLUGIN_TOOL_BINARY_NAME,
-        std::env::consts::EXE_SUFFIX
-    );
-    let dir = launcher.parent()?;
-    let next = dir.join(&name);
-    if next.is_file() {
-        return Some(next);
-    }
-    let lib = dir
-        .parent()?
-        .join("lib")
-        .join(crabitty_brand::DIR_NAME)
-        .join(&name);
-    lib.is_file().then_some(lib)
+    helper_program_near(launcher, crabitty_brand::PLUGIN_TOOL_BINARY_NAME)
 }
 
 /// `+plugin ARGS...`: runs the plugin helper with the arguments (Unix:

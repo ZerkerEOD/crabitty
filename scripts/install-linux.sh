@@ -2,6 +2,9 @@
 # Installs (or removes) a per-user or packaged Linux copy (docs/user/install.md):
 #
 #   <prefix>/bin/<BINARY_NAME>                       the launcher
+#   <prefix>/bin/<HELPER_BINARY_NAME>                the helper commands
+#                                                    (plugins, audit log
+#                                                    checks, themes, terminfo)
 #   <prefix>/lib/<DIR_NAME>/<GUI_BINARY_NAME>        the GTK host
 #   <prefix>/lib/<DIR_NAME>/<SESSION_BINARY_NAME>    the session executable
 #   <prefix>/lib/<DIR_NAME>/<PLUGIN_TOOL_BINARY_NAME>
@@ -48,10 +51,11 @@ binary="$(brand BINARY_NAME)"
 gui="$(brand GUI_BINARY_NAME)"
 session="$(brand SESSION_BINARY_NAME)"
 tool="$(brand PLUGIN_TOOL_BINARY_NAME)"
+helper="$(brand HELPER_BINARY_NAME)"
 app_id="$(brand APP_ID)"
 dir="$(brand DIR_NAME)"
 term="$(brand TERM_NAME)"
-for v in binary gui session tool app_id dir term; do
+for v in binary gui session tool helper app_id dir term; do
     if [[ -z "${!v}" ]]; then
         echo "cannot read $v from crates/brand/src/lib.rs" >&2
         exit 1
@@ -110,7 +114,8 @@ sized_icon() {
 
 # The release binaries, each package built on its own so that features do
 # not unify across them (`just session-guards`: the launcher links
-# session-proto without its codec, the session executable no GTK).
+# session-proto without its codec, the session executable no GTK). The
+# launcher's package also builds the helper program.
 build() {
     local p
     for p in "$binary" "$gui" "$session" "$binary-plugin-tool" \
@@ -146,13 +151,14 @@ install_all() {
     local target="${CARGO_TARGET_DIR:-$root/target}"
     local bin_dir="${BIN_DIR:-$target/release}"
     local f
-    for f in "$binary" "$gui" "$session" "$tool"; do
+    for f in "$binary" "$helper" "$gui" "$session" "$tool"; do
         if [[ ! -x "$bin_dir/$f" ]]; then
             echo "$bin_dir/$f is missing: build first (or unset NO_BUILD)" >&2
             exit 1
         fi
     done
     install -Dm755 "$bin_dir/$binary" "$d/bin/$binary"
+    install -Dm755 "$bin_dir/$helper" "$d/bin/$helper"
     for f in "$gui" "$session" "$tool"; do
         install -Dm755 "$bin_dir/$f" "$lib/$f"
     done
@@ -193,12 +199,12 @@ install_all() {
         echo "tic not found: terminfo entry not installed ($term falls back to xterm-256color)" >&2
     fi
     refresh_caches
-    echo "installed to $d (launcher $d/bin/$binary)"
+    echo "installed to $d (launcher $d/bin/$binary, helper commands $d/bin/$helper)"
     echo "the session unit is installed but not enabled: systemctl --user enable $unit_name"
 }
 
 uninstall_all() {
-    rm -f "$d/bin/$binary" "$desktop" "$metainfo" "$icon" "$stale_icon" "$symbolic"
+    rm -f "$d/bin/$binary" "$d/bin/$helper" "$desktop" "$metainfo" "$icon" "$stale_icon" "$symbolic"
     local s x
     for s in "${icon_sizes[@]}"; do
         for x in "${icon_scales[@]}"; do

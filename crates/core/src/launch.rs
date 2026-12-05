@@ -339,10 +339,12 @@ pub fn usage() -> String {
          \x20      {0} +terminfo\n\
          \x20      {0} +plugin COMMAND [ARGS...]  ({0} +plugin help)\n\
          \x20      {0} --version | --help\n\
+         \x20      ({3} --help lists the helper commands: plugins, audit log checks, themes, terminfo)\n\
          {1}{2}",
         crabitty_brand::BINARY_NAME,
         session_usage(),
-        tmux_table()
+        tmux_table(),
+        crabitty_brand::HELPER_BINARY_NAME
     )
 }
 
