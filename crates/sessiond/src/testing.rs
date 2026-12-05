@@ -473,6 +473,7 @@ impl TestDaemon {
             control,
             owner: "alex".into(),
             root: o.as_root,
+            status_commands: startup.config.sessiond.status_command.clone(),
             socket: socket.clone(),
             info: DaemonInfo {
                 epoch: crate::actor::random_epoch(),

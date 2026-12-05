@@ -1298,6 +1298,7 @@ dependencies = [
  "crabitty-core",
  "crabitty-crypto",
  "crabitty-grant",
+ "crabitty-hoststat",
  "crabitty-image",
  "crabitty-keychain",
  "crabitty-notify",

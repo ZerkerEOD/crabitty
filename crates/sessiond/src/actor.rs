@@ -61,6 +61,8 @@ mod facts;
 mod folders;
 mod idle;
 mod manage;
+// Bring here (feature MOVE_IN).
+mod movein;
 mod overview;
 mod phase6;
 mod relay_glue;
@@ -72,6 +74,10 @@ mod running;
 mod screen_watch;
 pub(crate) mod services;
 mod sharing;
+// Who shows a session (feature SHOWN).
+mod shown;
+// Figures of the session's machine (feature HOST_STATS).
+mod stats;
 mod whereami;
 // A window that is a session from its first frame (feature CLIENT_ENV).
 mod winproto;
@@ -214,6 +220,9 @@ pub struct ActorConfig {
     /// The service runs as root: tmux adoption and relay requests are
     /// refused.
     pub root: bool,
+    /// `[sessiond.status_command]`: the commands a status bar of a session
+    /// may name, from this machine's own configuration.
+    pub status_commands: BTreeMap<String, crabitty_config::status_bar::StatusCommandDef>,
 }
 
 /// One attached connection's input route (spec 3.3: the reader checks
@@ -552,6 +561,13 @@ pub(crate) struct Actor {
     win: winproto::WinProto,
     /// The screens connections follow (`ScreenWatch`).
     sw: screen_watch::Watches,
+    /// A move is ending the session it emptied (the exit reason).
+    merging: bool,
+    /// Where each client said it is shown (`shown`).
+    shown: shown::Shown,
+    /// The subscriptions to the machine's figures and their sampler
+    /// thread (`stats`).
+    stats: stats::Stats,
 }
 
 /// See `Actor::adopt_hold`.
@@ -608,6 +624,7 @@ impl Actor {
         factory: Box<dyn PaneFactory>,
         wake: Arc<WakeQueue>,
     ) -> Self {
+        let stats = stats::Stats::new(cfg.status_commands.clone());
         Self {
             h,
             cfg,
@@ -649,6 +666,9 @@ impl Actor {
             manage: manage::Manage::default(),
             win: winproto::WinProto::default(),
             sw: screen_watch::Watches::default(),
+            merging: false,
+            shown: shown::Shown::default(),
+            stats,
         }
     }
 
@@ -764,6 +784,7 @@ impl Actor {
             ActorMsg::ConfigReloaded => self.config_reloaded(),
             ActorMsg::ControlSettings(s) => self.control_settings(s),
             ActorMsg::TokenStore(d) => self.token_store_done(d),
+            ActorMsg::StatusCommands(t) => self.stats_commands(t),
             ActorMsg::Sharing(u) => self.share_update(u),
             ActorMsg::GuestRefused(conn, kind) => self.share_refusal(conn, kind),
             ActorMsg::Tmux(sid, e) => self.tmux_event(sid, e),
@@ -837,6 +858,10 @@ impl Actor {
             #[cfg(test)]
             ActorMsg::TestPasses(reply) => {
                 let _ = reply.send(self.test_passes);
+            }
+            #[cfg(test)]
+            ActorMsg::TestStats(reply) => {
+                let _ = reply.send(self.stats_counts());
             }
         }
     }
@@ -1020,6 +1045,7 @@ impl Actor {
         self.control_conn_closed(conn);
         self.win_conn_closed(conn);
         self.screen_watch_conn_closed(conn);
+        self.stats_unsubscribe(conn);
         lock(&self.h.0.conns).remove(&conn);
         let Some(id) = self.attached.remove(&conn) else {
             return;
@@ -1674,29 +1700,41 @@ impl Actor {
                 name,
                 free_name,
             } => self.break_tab(conn, tab, name, free_name),
-            // r7: daemon fills this. Until then a move or a break is
-            // refused in its answer, a raise is not sent, and a place or a
-            // subscription is taken without effect (no sample is sent).
-            ControlMsg::MoveIn { call, .. } | ControlMsg::BreakPane { call, .. } => {
-                self.send(
-                    conn,
-                    ControlMsg::MovedIn {
-                        call,
-                        outcome: crabitty_session_proto::move_in::MoveOutcome::Refused {
-                            code: ErrorCode::Unsupported,
-                            text: "The session daemon cannot move tabs or panes between \
-                                   sessions yet."
-                                .to_owned(),
-                        },
-                    },
-                );
-            }
-            ControlMsg::RaiseView { call, .. } => {
-                self.send(conn, ControlMsg::RaiseDone { call, sent: false });
-            }
-            ControlMsg::ClientPlace { .. }
-            | ControlMsg::StatsSubscribe { .. }
-            | ControlMsg::StatsUnsubscribe => {}
+            ControlMsg::BreakPane {
+                call,
+                pane,
+                name,
+                free_name,
+            } => self.break_pane(conn, call, pane, name, free_name),
+            // Bring here (`movein.rs`).
+            ControlMsg::MoveIn {
+                call,
+                into,
+                what,
+                select,
+                confirmed,
+            } => self.move_in(conn, call, into, what, select, confirmed),
+            // Who shows a session (`shown.rs`).
+            ControlMsg::ClientPlace {
+                process,
+                window,
+                raise,
+            } => self.client_place(conn, process, window, raise),
+            ControlMsg::RaiseView {
+                call,
+                session,
+                client,
+                token,
+                focus,
+            } => self.raise_view(conn, call, session, client, token, focus),
+            // The figures of the machine (`stats.rs`).
+            ControlMsg::StatsSubscribe {
+                every_ms,
+                what,
+                disks,
+                commands,
+            } => self.stats_subscribe(conn, every_ms, what, disks, commands),
+            ControlMsg::StatsUnsubscribe => self.stats_unsubscribe(conn),
             // Stream-lane requests are WP-STREAM's; they never need the
             // actor.
             ControlMsg::Ack { .. }
@@ -2019,6 +2057,7 @@ impl Actor {
         }
         let why = match reason {
             ByeReason::ServerExit | ByeReason::Upgrade => Why::ServerExit,
+            _ if self.merging => Why::Merged,
             _ if self.killing => Why::Killed,
             _ => Why::Exited,
         };
@@ -4556,6 +4595,10 @@ pub fn watch_config(
                 p.reconfigure(crate::plugins::config_of(&config));
             }
             if let Some(h) = late.get() {
+                // The machine's status bar commands apply to the next run.
+                h.post(ActorMsg::StatusCommands(
+                    config.sessiond.status_command.clone(),
+                ));
                 h.post(ActorMsg::ConfigReloaded);
             }
         }
@@ -5402,6 +5445,7 @@ pub fn actor_config(
         control: crate::control::ControlSettings::from_config(&c.sessiond.control),
         owner: roster::owner_label(),
         root: crate::root::is_root(),
+        status_commands: c.sessiond.status_command.clone(),
         socket: o.endpoint.path.clone(),
         info: DaemonInfo {
             epoch,

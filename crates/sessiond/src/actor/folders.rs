@@ -159,6 +159,20 @@ impl Folders {
         self.saved.insert(sid, folders);
     }
 
+    /// `pane` moved from the session `old` to `new`: its saved folder goes
+    /// with it, so that the new session's next save compares it with what
+    /// it was.
+    pub(super) fn pane_moved(&mut self, old: SessionId, new: SessionId, pane: PaneId) {
+        let Some(list) = self.saved.get_mut(&old) else {
+            return;
+        };
+        let Some(i) = list.iter().position(|(p, _)| *p == pane) else {
+            return;
+        };
+        let entry = list.remove(i);
+        self.saved.entry(new).or_default().push(entry);
+    }
+
     /// The session ended.
     pub(super) fn forget(&mut self, sid: SessionId) {
         self.reported.cancel(sid);
