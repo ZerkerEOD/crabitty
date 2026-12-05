@@ -403,6 +403,10 @@ pub struct App {
     bringing: Option<(MoveSource, String)>,
     /// Ending every session.
     end_all: EndAll,
+    /// The home folder a pane's folder is shown under as `~`: this
+    /// machine's, for a session of this machine's daemon reached directly;
+    /// none for a session over SSH or of another account.
+    home: Option<String>,
 }
 
 /// One step of the client's output: what to write to the outer terminal.
@@ -421,6 +425,9 @@ impl App {
         let prefix = PrefixMachine::new(cfg.bindings.clone());
         let info = link.info();
         let mut bar = Bar::new(cfg.bar.clone(), Zone::try_local_shared());
+        let home = (info.alias.is_none() && link.guest_of().is_none())
+            .then(status::home_folder)
+            .flatten();
         // Only a line that is shown asks for figures or runs commands; a
         // read-only attachment and another account's session run none.
         if cfg.status != StatusPosition::Off {
@@ -482,6 +489,7 @@ impl App {
             bar,
             bringing: None,
             end_all: EndAll::Idle,
+            home,
         }
     }
 
@@ -2486,8 +2494,16 @@ impl App {
                 connection: Some(self.info.state.clone()),
             },
             prefix: self.prefix.armed().then(|| self.cfg.prefix_label.clone()),
-            // The client is told no pane's folder.
-            folder: None,
+            // The folder the focused pane's program last reported (OSC 7),
+            // as its mirror holds it; none when it never reported one.
+            folder: focused
+                .and_then(|p| self.panes.get(&p))
+                .and_then(|p| {
+                    lock(p.terminal())
+                        .working_directory()
+                        .map(|w| w.path.clone())
+                })
+                .map(|path| status::folder_text(&path, self.home.as_deref())),
             program: focused
                 .and_then(|p| self.facts.get(&p))
                 .map(|f| f.program.clone())

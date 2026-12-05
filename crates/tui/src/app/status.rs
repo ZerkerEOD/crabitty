@@ -89,6 +89,33 @@ pub fn build(
     )
 }
 
+/// A pane's folder as the line shows it: under `home` (this account's home
+/// folder on the session's machine, when the client knows it) as `~`. The
+/// model cleans and cuts it.
+#[must_use]
+pub fn folder_text(path: &str, home: Option<&str>) -> String {
+    let home = home
+        .map(|h| h.trim_end_matches(['/', '\\']))
+        .filter(|h| !h.is_empty());
+    let Some(h) = home else {
+        return path.to_owned();
+    };
+    if path.trim_end_matches(['/', '\\']) == h {
+        return "~".to_owned();
+    }
+    match path.strip_prefix(h) {
+        Some(rest) if rest.starts_with(['/', '\\']) => format!("~{rest}"),
+        _ => path.to_owned(),
+    }
+}
+
+/// This account's home folder on this machine, if the system says it.
+#[must_use]
+pub fn home_folder() -> Option<String> {
+    let var = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
+    std::env::var(var).ok().filter(|h| !h.is_empty())
+}
+
 /// A banner over the status line (prompts, messages, lost transport).
 #[must_use]
 pub fn banner(row: u16, text: &str, highlight: bool) -> StatusLine {
@@ -272,6 +299,18 @@ mod tests {
         i.figures = BarFigures::OlderDaemon;
         let (s, _) = build(&spec, &i, 0, 400);
         assert!(texts(&s.right).contains(&NO_FIGURE));
+    }
+
+    /// Broken, this shows the home folder written out instead of `~`, a
+    /// folder that only starts like the home folder shortened, or a folder
+    /// changed when no home is known.
+    #[test]
+    fn folders_under_home_are_shown_with_a_tilde() {
+        assert_eq!(folder_text("/home/u", Some("/home/u")), "~");
+        assert_eq!(folder_text("/home/u/src/x", Some("/home/u/")), "~/src/x");
+        assert_eq!(folder_text("/home/user2", Some("/home/u")), "/home/user2");
+        assert_eq!(folder_text("/srv/a", Some("/home/u")), "/srv/a");
+        assert_eq!(folder_text("/home/u/src", None), "/home/u/src");
     }
 
     /// Broken, this shows tab hits reaching past the line on a narrow
