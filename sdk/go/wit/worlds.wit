@@ -203,3 +203,13 @@ world service-ext4 {
     include service-ext3;
     include plugin-ext4;
 }
+
+/// API 1.5 for service-tier plugins: `service-ext4` plus folder listings
+/// with times (`fs2`) and running programs by name (`processes`). Both
+/// are gated by a capability. Components have no 1.5 world: neither
+/// interface is open to them.
+world service-ext5 {
+    include service-ext4;
+    import fs2;
+    import processes;
+}

@@ -110,6 +110,16 @@ API 1.4 for service-tier plugins: `service-ext3` plus everything
 - Imports (the host provides): [`types`](types.md), [`net-connect`](net-connect.md), [`fs`](fs.md), [`process`](process.md), [`log`](log.md), [`terminal`](terminal.md), [`profiles`](profiles.md), [`events`](events.md), [`ui`](ui.md), [`palette`](palette.md), [`storage`](storage.md), [`files`](files.md), [`secrets`](secrets.md), [`net`](net.md), [`clipboard`](clipboard.md), [`timers`](timers.md), [`settings`](settings.md), [`events2`](events2.md), [`hooks`](hooks.md), [`channels`](channels.md), [`sessions`](sessions.md), [`terminal2`](terminal2.md), [`windows`](windows.md), [`sessions2`](sessions2.md), [`views`](views.md), [`capture`](capture.md), [`channels3`](channels3.md), [`sessions3`](sessions3.md)
 - Exports (the plugin provides): [`guest`](guest.md), [`links`](links.md), [`events2-guest`](events2-guest.md), [`hooks-guest`](hooks-guest.md), [`channels-guest`](channels-guest.md), [`notify-channel`](notify-channel.md), [`terminal2-guest`](terminal2-guest.md), [`windows-guest`](windows-guest.md), [`views-guest`](views-guest.md), [`capture-guest`](capture-guest.md)
 
+## World `service-ext5`
+
+API 1.5 for service-tier plugins: `service-ext4` plus folder listings
+with times (`fs2`) and running programs by name (`processes`). Both
+are gated by a capability. Components have no 1.5 world: neither
+interface is open to them.
+
+- Imports (the host provides): [`types`](types.md), [`fs2`](fs2.md), [`processes`](processes.md), [`net-connect`](net-connect.md), [`fs`](fs.md), [`process`](process.md), [`log`](log.md), [`terminal`](terminal.md), [`profiles`](profiles.md), [`events`](events.md), [`ui`](ui.md), [`palette`](palette.md), [`storage`](storage.md), [`files`](files.md), [`secrets`](secrets.md), [`net`](net.md), [`clipboard`](clipboard.md), [`timers`](timers.md), [`settings`](settings.md), [`events2`](events2.md), [`hooks`](hooks.md), [`channels`](channels.md), [`sessions`](sessions.md), [`terminal2`](terminal2.md), [`windows`](windows.md), [`sessions2`](sessions2.md), [`views`](views.md), [`capture`](capture.md), [`channels3`](channels3.md), [`sessions3`](sessions3.md)
+- Exports (the plugin provides): [`guest`](guest.md), [`links`](links.md), [`events2-guest`](events2-guest.md), [`hooks-guest`](hooks-guest.md), [`channels-guest`](channels-guest.md), [`notify-channel`](notify-channel.md), [`terminal2-guest`](terminal2-guest.md), [`windows-guest`](windows-guest.md), [`views-guest`](views-guest.md), [`capture-guest`](capture-guest.md)
+
 ## Interfaces
 
 | Interface | Summary |
@@ -130,6 +140,8 @@ API 1.4 for service-tier plugins: `service-ext3` plus everything
 | [`fs`](fs.md) | Brokered filesystem access for service-tier plugins (ADR 0114, spec 8.3). The host checks the path against the manifest's `fs.read:` / `fs.write:` globs and opens the file itself; the plugin receives an open descriptor (passed out of band over the RPC channel). |
 | [`process`](process.md) | Brokered process spawning for service-tier plugins (ADR 0114: the host spawns, never the plugin). |
 | [`net-connect`](net-connect.md) | Brokered TCP connections for service-tier plugins (API 1.1; ADR 0114's Phase 5 amendment; remote-sessions spec 14.2): the host resolves the name, checks the grant, connects and passes the connected socket to the plugin, which runs its own protocol (and TLS) over it. |
+| [`fs2`](fs2.md) | Folder listings with times for service-tier plugins (API 1.5). |
+| [`processes`](processes.md) | Running programs by name for service-tier plugins (API 1.5). |
 | [`storage`](storage.md) | Per-plugin storage under the plugin's own data directory (spec 6.7). |
 | [`files`](files.md) | Files the user chose in a file dialog (`ui.choose-file`). |
 | [`secrets`](secrets.md) | Secrets in the OS keychain (Secret Service on Linux, Credential Manager on Windows), scoped to this plugin: names are stored under the plugin's id and one plugin can never read another's (spec 6.8). |

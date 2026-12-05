@@ -129,6 +129,15 @@ pub enum Capability {
     /// `terminal.capture` (API 1.3, high risk): the output of every command
     /// in every pane the host runs. Bundled plugins only.
     TerminalCapture,
+    /// `processes.list:<names>` (API 1.5, service tier, high risk): the
+    /// running programs of the host's account whose program matches one of
+    /// these names: process id, parent, start time, working folder and the
+    /// parent chain. Never their arguments or environment.
+    ProcessesList {
+        /// Program names (`claude`, `codex`), as `process.spawn` writes
+        /// them.
+        names: Vec<String>,
+    },
 }
 
 /// How dangerous a capability is (shown at install; drives prompts).
@@ -251,6 +260,9 @@ impl Capability {
             "process.spawn" => Ok(Self::ProcessSpawn {
                 programs: names(scope)?,
             }),
+            "processes.list" => Ok(Self::ProcessesList {
+                names: names(scope)?,
+            }),
             "events.read" => {
                 let patterns = list(scope)?;
                 if let Some(p) = patterns.iter().find(|p| !crate::bus::valid_pattern(p)) {
@@ -318,12 +330,14 @@ impl Capability {
             Self::SessionsCreate => "sessions.create",
             Self::UiView => "ui.view",
             Self::TerminalCapture => "terminal.capture",
+            Self::ProcessesList { .. } => "processes.list",
         }
     }
 
     /// Its risk class (spec 7.1 table; remote-sessions spec 16.2 for the
     /// API 1.1 capabilities; window-restore spec 5.3 for API 1.2; low for
-    /// `ui.view` and high for `terminal.capture` in API 1.3).
+    /// `ui.view` and high for `terminal.capture` in API 1.3; high for
+    /// `processes.list` in API 1.5: it tells what a person runs and where).
     pub fn risk(&self) -> Risk {
         match self {
             Self::UiNotify
@@ -361,7 +375,8 @@ impl Capability {
             | Self::TerminalProcesses
             | Self::NetConnect { .. }
             | Self::PluginsCapabilityLog
-            | Self::TerminalCapture => Risk::High,
+            | Self::TerminalCapture
+            | Self::ProcessesList { .. } => Risk::High,
         }
     }
 
@@ -375,6 +390,7 @@ impl Capability {
                 | Self::ProcessSpawn { .. }
                 | Self::AgentSock
                 | Self::NetConnect { .. }
+                | Self::ProcessesList { .. }
         )
     }
 
@@ -413,6 +429,15 @@ impl Capability {
                 .iter()
                 .filter_map(|t| parse_target(t))
                 .any(|(h, p)| p == port && h.eq_ignore_ascii_case(host)),
+            _ => false,
+        }
+    }
+
+    /// For `processes.list`: whether this grant names the program `name`
+    /// (exactly). False for every other capability.
+    pub fn admits_process(&self, name: &str) -> bool {
+        match self {
+            Self::ProcessesList { names } => names.iter().any(|n| n == name),
             _ => false,
         }
     }
@@ -516,6 +541,7 @@ impl fmt::Display for Capability {
             | Self::FsRead { globs: v }
             | Self::FsWrite { globs: v }
             | Self::ProcessSpawn { programs: v }
+            | Self::ProcessesList { names: v }
             | Self::EventsRead { patterns: v }
             | Self::NetConnect { targets: v } => v.clone(),
             _ => Vec::new(),
@@ -843,6 +869,64 @@ mod tests {
             "ui.view",
         ] {
             assert!(!Capability::parse(s).unwrap().bundled_only(), "{s}");
+        }
+    }
+
+    /// Broken, a manifest could ask for running programs without naming
+    /// them, with a path or a wildcard, a component could hold the grant,
+    /// a signed or unsigned plugin would get it without its own tick box,
+    /// or one name would admit another.
+    #[test]
+    fn processes_list_names_programs_and_is_for_services() {
+        use TrustLevel as T;
+        let cap = Capability::parse("processes.list:claude,codex").unwrap();
+        assert_eq!(cap.to_string(), "processes.list:claude,codex");
+        assert_eq!(cap.name(), "processes.list");
+        assert_eq!(cap.risk(), Risk::High);
+        assert!(cap.service_only());
+        assert!(!cap.bundled_only());
+        assert!(!cap.has_indicator(), "a list, not a pane's content");
+        for s in [
+            "processes.list",
+            "processes.list:",
+            "processes.list:../bin/claude",
+            "processes.list:/usr/bin/claude",
+            "processes.list:cla ude",
+            "processes.list:*",
+            "processes.list:.hidden",
+            "processes.list:a,,b",
+            "process.list:claude",
+        ] {
+            assert!(Capability::parse(s).is_err(), "{s:?}");
+        }
+        assert!(cap.admits_process("claude"));
+        assert!(cap.admits_process("codex"));
+        assert!(!cap.admits_process("claude-helper"));
+        assert!(!cap.admits_process("Claude"));
+        assert!(!cap.admits_process(""));
+        assert!(
+            !Capability::parse("process.spawn:claude")
+                .unwrap()
+                .admits_process("claude")
+        );
+        assert_eq!(
+            cap.grant(T::Bundled, PluginKind::Service),
+            GrantMode::Declared
+        );
+        assert_eq!(
+            cap.grant(T::Trusted, PluginKind::Service),
+            GrantMode::Individual
+        );
+        assert_eq!(
+            cap.grant(T::Signed, PluginKind::Service),
+            GrantMode::Individual
+        );
+        assert_eq!(
+            cap.grant(T::Unsigned, PluginKind::Service),
+            GrantMode::Individual
+        );
+        for trust in [T::Bundled, T::Trusted, T::Signed, T::Unsigned] {
+            assert_eq!(cap.grant(trust, PluginKind::Component), GrantMode::Never);
         }
     }
 
