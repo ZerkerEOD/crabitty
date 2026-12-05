@@ -94,6 +94,8 @@ pub(super) const ECHO: &str = "trap 'echo hung-up > hup' HUP; stty raw -echo; ec
 /// As [`ECHO`], but `cat` runs as a job of its own in the foreground of
 /// the terminal, as a program started at a shell's prompt does: the
 /// window counts it as running.
+// Used by the close tests, which run on Linux.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub(super) const BUSY: &str =
     "trap 'echo hung-up > hup' HUP; set -m; stty raw -echo; echo ready; cat; exit 0";
 
