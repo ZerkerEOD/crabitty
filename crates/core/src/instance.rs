@@ -1764,6 +1764,46 @@ mod tests {
         assert_eq!(session_target(&odd, Some(launch)), guest);
     }
 
+    // Broken, this would show the IPC accepting a note longer (or shorter)
+    // than a session window keeps: the two crates hold the number apart.
+    #[test]
+    fn the_ipc_note_cap_is_the_windows_note_cap() {
+        assert_eq!(crabitty_ipc::MAX_NOTE_BYTES, crate::launch::NOTE_MAX);
+    }
+
+    // Broken, this would show the note of a session window that another
+    // launch asked for lost on its way into the window request, or
+    // reaching the window with control or direction characters in it.
+    #[test]
+    fn a_session_request_from_another_launch_keeps_its_note_cleaned() {
+        let o = crabitty_ipc::OpenSessionWindow {
+            session: Some("work".into()),
+            read_only: true,
+            note: Some("  Also open in:\na phone.\u{1b}[2J\u{202e}\u{7} ".into()),
+            ..crabitty_ipc::OpenSessionWindow::default()
+        };
+        let r = session_request(&o);
+        let w = r.session.expect("a session window");
+        assert_eq!(w.note.as_deref(), Some("Also open in: a phone.[2J"));
+        assert_eq!(w.session.as_deref(), Some("work"));
+        assert!(w.read_only && !w.new);
+        // Nothing left once cleaned, or no note at all: none.
+        for note in [Some(" \u{1b}\u{7}\t ".to_owned()), None] {
+            let o = crabitty_ipc::OpenSessionWindow {
+                note,
+                ..crabitty_ipc::OpenSessionWindow::default()
+            };
+            assert_eq!(session_request(&o).session.unwrap().note, None);
+        }
+        // The longest note the IPC lets through stays whole.
+        let most = "n".repeat(crabitty_ipc::MAX_NOTE_BYTES);
+        let o = crabitty_ipc::OpenSessionWindow {
+            note: Some(most.clone()),
+            ..crabitty_ipc::OpenSessionWindow::default()
+        };
+        assert_eq!(session_request(&o).session.unwrap().note, Some(most));
+    }
+
     #[test]
     fn most_recently_focused_window() {
         let mut i = Instance::new();
@@ -2407,7 +2447,10 @@ pub(crate) fn askpass_answer(id: u64, answer: Option<String>) {
 }
 
 /// The window request of an `OpenSession` from another launch (IPC
-/// version 2; spec 8.3: `attach --window`, `new --window`).
+/// version 2; spec 8.3: `attach --window`, `new --window`), or of an
+/// `OpenSessionNoted` (version 5), whose note the new window shows once:
+/// the IPC checked only its length, so it is cleaned here
+/// ([`crate::launch::clean_note`]) as the GUI's command line cleans it.
 pub fn session_request(o: &crabitty_ipc::OpenSessionWindow) -> WindowRequest {
     WindowRequest {
         profile: o.profile.clone(),
@@ -2422,6 +2465,7 @@ pub fn session_request(o: &crabitty_ipc::OpenSessionWindow) -> WindowRequest {
             tmux: o.tmux,
             read_only: o.read_only,
             independent: o.independent,
+            note: o.note.as_deref().and_then(crate::launch::clean_note),
             ..crate::launch::SessionWindow::default()
         }),
     }

@@ -77,6 +77,21 @@
 //! [`LAYOUT_REPLY_TIMEOUT`] for it and the client
 //! [`LAYOUT_RESPONSE_TIMEOUT`].
 //!
+//! **Version 5** (a note for a new session window) is version 4 plus one
+//! request kind, appended in the same way: [`Request::OpenSessionNoted`]
+//! holds the frozen [`OpenSessionRequest`] unchanged and, beside it, the
+//! one sentence the new window shows once when it opens (at most
+//! [`MAX_NOTE_BYTES`] bytes). The server queues it exactly as an
+//! `OpenSession`, the note in [`OpenSessionWindow::note`]; it checks the
+//! note's length and nothing else, and the instance cleans the text before
+//! a window shows it. No answer is added. The client offers
+//! `[1, 2, 3, 4, 5]`. A version-4 client is still answered: under version 4
+//! the server decodes the frozen version-4 request enum, in which the new
+//! kind does not exist. A client that gets version 2, 3 or 4 does not give
+//! up: it sends the plain `OpenSession` without the note
+//! ([`Request::for_version`]), so the window opens and only the note is
+//! lost, as it was before version 5.
+//!
 //! **Roles.**
 //! - Client: [`connect`] (the launcher; on Windows also the single
 //!   executable before any window exists).
@@ -94,6 +109,7 @@
 
 #![deny(unsafe_code)]
 
+use std::borrow::Cow;
 use std::ffi::{OsStr, OsString};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -124,7 +140,7 @@ pub use server::{
 pub const MAGIC: [u8; 8] = *b"CRBTIPC\0";
 
 /// The newest protocol version this build speaks.
-pub const PROTOCOL_VERSION: u16 = 4;
+pub const PROTOCOL_VERSION: u16 = 5;
 
 /// The oldest protocol version this build still answers (frozen format).
 pub const MIN_PROTOCOL_VERSION: u16 = 1;
@@ -136,6 +152,12 @@ pub const MAX_HOST_BYTES: usize = 255;
 /// Largest session name in [`OpenSessionRequest`], in bytes (64 bytes of
 /// a name, or `tmux:` and a name; a tmux session name is at most 64).
 pub const MAX_SESSION_NAME_BYTES: usize = 69;
+
+/// Largest note in a [`Request::OpenSessionNoted`], in bytes of UTF-8.
+/// The same number as the longest note a session window keeps
+/// (`crabitty_core::launch::NOTE_MAX`; this crate does not depend on the
+/// core, so a test in the core checks that the two are equal).
+pub const MAX_NOTE_BYTES: usize = 512;
 
 /// Largest window name in [`Request::Promote`] and [`WindowInfo`], in
 /// bytes (the session name rule: `[A-Za-z0-9._-]`, 1 to 64).
@@ -305,6 +327,19 @@ pub enum Request {
         /// list of its own.
         with_commands: bool,
     },
+    /// Version 5: open a session window, as [`Request::OpenSession`] does,
+    /// and show `note` in it once when it opens. Answered as an
+    /// `OpenSession` is. A client that gets version 2, 3 or 4 sends the
+    /// plain `OpenSession` instead ([`Request::for_version`]).
+    OpenSessionNoted {
+        /// The session window, exactly as [`Request::OpenSession`] carries
+        /// it.
+        open: OpenSessionRequest,
+        /// One sentence for the new window, at most [`MAX_NOTE_BYTES`]
+        /// bytes. Untrusted text: the instance cleans it before a window
+        /// shows it.
+        note: Option<String>,
+    },
 }
 
 /// One plain window of the instance (version 3).
@@ -320,6 +355,74 @@ pub struct WindowInfo {
     /// Its title, as programs set it: untrusted text, at most
     /// [`MAX_TITLE_BYTES`].
     pub title: String,
+}
+
+/// The version-4 request enum, frozen: what a server decodes when version
+/// 4 was negotiated (the same encoding as the first eight kinds of
+/// [`Request`]).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+enum RequestV4 {
+    Open(OpenRequest),
+    Activate {
+        activation_token: Option<String>,
+    },
+    OpenSession(OpenSessionRequest),
+    Windows,
+    Promote {
+        window: Option<String>,
+        keep_open: bool,
+        name: Option<String>,
+        nested: bool,
+    },
+    Inside,
+    LayoutApply {
+        path: OsBytes,
+        file_hash: [u8; 32],
+        user: bool,
+    },
+    LayoutSave {
+        window: Option<String>,
+        with_commands: bool,
+    },
+}
+
+impl From<RequestV4> for Request {
+    fn from(r: RequestV4) -> Self {
+        match r {
+            RequestV4::Open(o) => Self::Open(o),
+            RequestV4::Activate { activation_token } => Self::Activate { activation_token },
+            RequestV4::OpenSession(o) => Self::OpenSession(o),
+            RequestV4::Windows => Self::Windows,
+            RequestV4::Promote {
+                window,
+                keep_open,
+                name,
+                nested,
+            } => Self::Promote {
+                window,
+                keep_open,
+                name,
+                nested,
+            },
+            RequestV4::Inside => Self::Inside,
+            RequestV4::LayoutApply {
+                path,
+                file_hash,
+                user,
+            } => Self::LayoutApply {
+                path,
+                file_hash,
+                user,
+            },
+            RequestV4::LayoutSave {
+                window,
+                with_commands,
+            } => Self::LayoutSave {
+                window,
+                with_commands,
+            },
+        }
+    }
 }
 
 /// The version-3 request enum, frozen: what a server decodes when version
@@ -605,6 +708,7 @@ pub(crate) fn read_request(r: &mut impl Read, version: u16) -> Result<Request, I
         1 => read_frame::<RequestV1>(r).map(Request::from),
         2 => read_frame::<RequestV2>(r).map(Request::from),
         3 => read_frame::<RequestV3>(r).map(Request::from),
+        4 => read_frame::<RequestV4>(r).map(Request::from),
         _ => read_frame::<Request>(r),
     }
 }
@@ -683,6 +787,12 @@ impl Request {
         match self {
             Self::Open(o) => o.check(),
             Self::OpenSession(o) => o.check(),
+            Self::OpenSessionNoted { open, note } => {
+                if note.as_ref().is_some_and(|n| n.len() > MAX_NOTE_BYTES) {
+                    return Err(IpcError::Protocol("request over a size cap".into()));
+                }
+                open.check()
+            }
             Self::Activate { .. } | Self::Windows | Self::Inside => Ok(()),
             Self::Promote { window, name, .. } => {
                 let over = |s: &Option<String>| {
@@ -730,6 +840,29 @@ impl Request {
             Self::OpenSession(_) => 2,
             Self::Windows | Self::Promote { .. } | Self::Inside => 3,
             Self::LayoutApply { .. } | Self::LayoutSave { .. } => 4,
+            Self::OpenSessionNoted { .. } => 5,
+        }
+    }
+
+    /// What a client sends when the server chose `version`: this request
+    /// when that version has its kind ([`Request::min_version`]); under
+    /// versions 2 to 4 a [`Request::OpenSessionNoted`] becomes the plain
+    /// [`Request::OpenSession`] without its note (the window opens, the
+    /// note is lost, as before version 5); `None` when the version cannot
+    /// carry the request at all.
+    #[must_use]
+    pub fn for_version(&self, version: u16) -> Option<Cow<'_, Self>> {
+        if !(MIN_PROTOCOL_VERSION..=PROTOCOL_VERSION).contains(&version) {
+            return None;
+        }
+        if version >= self.min_version() {
+            return Some(Cow::Borrowed(self));
+        }
+        match self {
+            Self::OpenSessionNoted { open, .. } if version >= 2 => {
+                Some(Cow::Owned(Self::OpenSession(open.clone())))
+            }
+            _ => None,
         }
     }
 }
@@ -992,7 +1125,9 @@ impl Listener {
 /// Errors: [`IpcError::NoInstance`] when nothing listens (become the
 /// instance); [`IpcError::Unsupported`] without single-instance support;
 /// anything else means "start a separate process" (print one warning). A
-/// request newer than the version the server chose
+/// request newer than the version the server chose is sent as
+/// [`Request::for_version`] makes it (a session window's note is left out
+/// for a server older than version 5); one that version cannot carry
 /// ([`Request::min_version`]) is [`IpcError::Incompatible`] without being
 /// sent.
 /// Windows: before sending the request, verifies that the pipe's server
@@ -1014,22 +1149,24 @@ pub fn connect_at(
     conn.set_deadline(start + HELLO_TIMEOUT);
     let exchange = (|| {
         write_frame(&mut conn, &ClientHello::current(app_version))?;
-        match read_frame::<ServerHello>(&mut conn)? {
+        let sent = match read_frame::<ServerHello>(&mut conn)? {
             ServerHello::Accept {
                 version,
                 app_version: v,
                 pid,
-            } if (request.min_version()..=PROTOCOL_VERSION).contains(&version)
-                && v == app_version =>
-            {
+            } if v == app_version => {
+                let Some(sent) = request.for_version(version) else {
+                    return Err(IpcError::Incompatible);
+                };
                 conn.server_accepted(pid)?;
+                sent
             }
             ServerHello::Accept { .. } | ServerHello::Incompatible => {
                 return Err(IpcError::Incompatible);
             }
-        }
-        conn.set_deadline(Instant::now() + request.response_timeout());
-        write_frame(&mut conn, request)?;
+        };
+        conn.set_deadline(Instant::now() + sent.response_timeout());
+        write_frame(&mut conn, &*sent)?;
         let response: Response = read_frame(&mut conn)?;
         response.check()?;
         Ok(response)
@@ -1464,18 +1601,205 @@ mod tests {
         assert_eq!(read_frame::<Response>(&mut buf.as_slice()).unwrap(), cut);
     }
 
+    // Broken, this would show the client not offering version 5, or the
+    // server choosing a version it does not speak.
     #[test]
     fn negotiation_picks_the_highest_common_version() {
-        assert_eq!(ClientHello::current("x").versions, [1, 2, 3, 4]);
+        assert_eq!(ClientHello::current("x").versions, [1, 2, 3, 4, 5]);
         assert_eq!(negotiate(&[1]), Some(1));
         assert_eq!(negotiate(&[1, 2]), Some(2));
         assert_eq!(negotiate(&[2, 1, 7]), Some(2));
         assert_eq!(negotiate(&[1, 2, 3]), Some(3));
         assert_eq!(negotiate(&[3, 4]), Some(4));
-        assert_eq!(negotiate(&[4, 5]), Some(4));
-        assert_eq!(negotiate(&[5, 6]), None);
+        assert_eq!(negotiate(&[1, 2, 3, 4]), Some(4));
+        assert_eq!(negotiate(&[4, 5]), Some(5));
+        assert_eq!(negotiate(&[5, 6]), Some(5));
+        assert_eq!(negotiate(&[6, 7]), None);
         assert_eq!(negotiate(&[0]), None);
         assert_eq!(negotiate(&[]), None);
+    }
+
+    fn noted(note: Option<&str>) -> Request {
+        Request::OpenSessionNoted {
+            open: OpenSessionRequest {
+                session: Some("work".into()),
+                ..OpenSessionRequest::default()
+            },
+            note: note.map(str::to_owned),
+        }
+    }
+
+    // Broken, this would show a kind of version 4 or older encoded
+    // differently once version 5 exists (old servers and clients could no
+    // longer read it), or the new kind decoding under an older version.
+    #[test]
+    fn version_5_keeps_the_older_encodings() {
+        let older = [
+            (
+                Request::Open(OpenRequest {
+                    command: vec![OsBytes(b"htop".to_vec())],
+                    ..OpenRequest::default()
+                }),
+                RequestV4::Open(OpenRequest {
+                    command: vec![OsBytes(b"htop".to_vec())],
+                    ..OpenRequest::default()
+                }),
+            ),
+            (
+                Request::Activate {
+                    activation_token: Some("t".into()),
+                },
+                RequestV4::Activate {
+                    activation_token: Some("t".into()),
+                },
+            ),
+            (
+                Request::OpenSession(OpenSessionRequest {
+                    session: Some("work".into()),
+                    ..OpenSessionRequest::default()
+                }),
+                RequestV4::OpenSession(OpenSessionRequest {
+                    session: Some("work".into()),
+                    ..OpenSessionRequest::default()
+                }),
+            ),
+            (Request::Windows, RequestV4::Windows),
+            (
+                promote(),
+                RequestV4::Promote {
+                    window: Some("default-1".into()),
+                    keep_open: true,
+                    name: Some("work".into()),
+                    nested: false,
+                },
+            ),
+            (Request::Inside, RequestV4::Inside),
+            (
+                layout_apply(),
+                RequestV4::LayoutApply {
+                    path: OsBytes(b"/home/u/dev.toml".to_vec()),
+                    file_hash: [7; 32],
+                    user: true,
+                },
+            ),
+            (
+                layout_save(),
+                RequestV4::LayoutSave {
+                    window: Some("default-1".into()),
+                    with_commands: true,
+                },
+            ),
+        ];
+        for (new, old) in older {
+            assert_eq!(
+                postcard::to_stdvec(&new).unwrap(),
+                postcard::to_stdvec(&old).unwrap()
+            );
+            let mut buf = Vec::new();
+            write_frame(&mut buf, &new).unwrap();
+            assert_eq!(read_request(&mut buf.as_slice(), 4).unwrap(), new);
+            assert_eq!(read_request(&mut buf.as_slice(), 5).unwrap(), new);
+        }
+        // The noted kind exists only in version 5.
+        for r in [noted(Some("Also open in: a phone.")), noted(None)] {
+            let mut buf = Vec::new();
+            write_frame(&mut buf, &r).unwrap();
+            for older in 1..=4 {
+                assert!(
+                    read_request(&mut buf.as_slice(), older).is_err(),
+                    "{r:?} under version {older}"
+                );
+            }
+            assert_eq!(read_request(&mut buf.as_slice(), 5).unwrap(), r);
+            assert_eq!(r.min_version(), 5);
+            assert!(r.check().is_ok());
+            assert_eq!(r.response_timeout(), RESPONSE_TIMEOUT);
+        }
+        // Appended: the ninth kind, the frozen session request inside it
+        // byte for byte, then the note.
+        assert_eq!(
+            postcard::to_stdvec(&noted(Some("hi"))).unwrap(),
+            [&[8, 0, 1, 4][..], b"work", &[0; 8], &[1, 2], b"hi"].concat()
+        );
+        assert_eq!(
+            postcard::to_stdvec(&noted(None)).unwrap(),
+            [&[8, 0, 1, 4][..], b"work", &[0; 8], &[0]].concat()
+        );
+        let Request::OpenSessionNoted { open, .. } = noted(None) else {
+            unreachable!()
+        };
+        let plain = postcard::to_stdvec(&Request::OpenSession(open)).unwrap();
+        assert_eq!(plain[0], 2, "the third kind");
+        assert_eq!(
+            plain[1..],
+            postcard::to_stdvec(&noted(None)).unwrap()[1..plain.len()]
+        );
+        // No answer was added: the newest still encodes as before.
+        assert_eq!(
+            postcard::to_stdvec(&Response::LayoutSaved(LayoutSaved::NoWindow)).unwrap(),
+            [6, 1]
+        );
+    }
+
+    // Broken, this would show a client giving up on (or sending a request
+    // it cannot decode to) a server of version 2 to 4, when the window
+    // could open there without its note.
+    #[test]
+    fn an_older_server_gets_the_session_window_without_the_note() {
+        let r = noted(Some("Also open in: a phone."));
+        assert!(matches!(r.for_version(5), Some(Cow::Borrowed(b)) if *b == r));
+        let plain = Request::OpenSession(OpenSessionRequest {
+            session: Some("work".into()),
+            ..OpenSessionRequest::default()
+        });
+        for v in 2..=4 {
+            assert_eq!(r.for_version(v).as_deref(), Some(&plain), "version {v}");
+        }
+        // Version 1 has no session window at all; no version past ours.
+        assert!(r.for_version(1).is_none());
+        assert!(r.for_version(PROTOCOL_VERSION + 1).is_none());
+        assert!(r.for_version(0).is_none());
+        // Every other kind: itself from its own version on, else nothing.
+        for k in [
+            Request::Open(OpenRequest::default()),
+            plain.clone(),
+            Request::Inside,
+            layout_save(),
+        ] {
+            for v in MIN_PROTOCOL_VERSION..=PROTOCOL_VERSION {
+                let got = k.for_version(v);
+                if v >= k.min_version() {
+                    assert_eq!(got.as_deref(), Some(&k), "{k:?} under {v}");
+                } else {
+                    assert!(got.is_none(), "{k:?} under {v}");
+                }
+            }
+        }
+    }
+
+    // Broken, this would show a client sending (or a server believing) a
+    // note longer than a window keeps, or a session request over a cap
+    // passing because it carries a note.
+    #[test]
+    fn a_note_over_the_cap_is_refused() {
+        let most = "n".repeat(MAX_NOTE_BYTES);
+        assert!(noted(Some(&most)).check().is_ok());
+        let over = "n".repeat(MAX_NOTE_BYTES + 1);
+        assert!(matches!(
+            noted(Some(&over)).check(),
+            Err(IpcError::Protocol(_))
+        ));
+        // Two-byte characters: the cap counts bytes, not characters.
+        let wide = "\u{e9}".repeat(MAX_NOTE_BYTES / 2 + 1);
+        assert!(noted(Some(&wide)).check().is_err());
+        let bad_open = Request::OpenSessionNoted {
+            open: OpenSessionRequest {
+                host: Some("h".repeat(MAX_HOST_BYTES + 1)),
+                ..OpenSessionRequest::default()
+            },
+            note: Some("fine".into()),
+        };
+        assert!(bad_open.check().is_err());
     }
 
     #[test]

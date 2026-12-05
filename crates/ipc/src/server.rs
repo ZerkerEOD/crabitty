@@ -37,6 +37,10 @@
 //! window of the layout has opened, so its connection waits up to
 //! [`LAYOUT_REPLY_TIMEOUT`]; at most [`MAX_LAYOUT_APPLIES`] such waits run
 //! at once. The request names a file; nothing here opens it.
+//!
+//! Version 5: an `OpenSessionNoted` goes to the session queue as an
+//! `OpenSession` does, its note in [`OpenSessionWindow::note`] (checked for
+//! its length only; the UI thread cleans it before a window shows it).
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -674,10 +678,11 @@ mod tests {
                         i.reply(Response::Done);
                     }
                     while let Some(i) = server.try_next_session() {
-                        seen2
-                            .lock()
-                            .unwrap()
-                            .push(format!("session {:?}", i.request.session));
+                        let line = match &i.request.note {
+                            None => format!("session {:?}", i.request.session),
+                            Some(n) => format!("session {:?} note {n:?}", i.request.session),
+                        };
+                        seen2.lock().unwrap().push(line);
                         i.reply(Response::Done);
                     }
                     while let Some(i) = server.try_next_windows() {
@@ -1213,7 +1218,7 @@ mod tests {
                 let (mut c, _) = listener.accept().unwrap();
                 c.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
                 let hello: ClientHello = read_frame(&mut c).unwrap();
-                assert_eq!(hello.versions, [1, 2, 3, 4]);
+                assert_eq!(hello.versions, [1, 2, 3, 4, 5]);
                 write_frame(
                     &mut c,
                     &ServerHello::Accept {
@@ -1482,7 +1487,7 @@ mod tests {
                 let (mut c, _) = listener.accept().unwrap();
                 c.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
                 let hello: ClientHello = read_frame(&mut c).unwrap();
-                assert_eq!(hello.versions, [1, 2, 3, 4]);
+                assert_eq!(hello.versions, [1, 2, 3, 4, 5]);
                 write_frame(
                     &mut c,
                     &ServerHello::Accept {
@@ -1586,5 +1591,182 @@ mod tests {
             matches!(&got[1], Request::Activate { activation_token: Some(t) } if t == "nothing read"),
             "the OpenSession was never sent: {got:?}"
         );
+    }
+
+    fn noted(note: Option<&str>) -> Request {
+        let Request::OpenSession(open) = session_request() else {
+            unreachable!()
+        };
+        Request::OpenSessionNoted {
+            open,
+            note: note.map(str::to_owned),
+        }
+    }
+
+    /// Broken, this would show the note of a session window opened by a
+    /// second launch dropped on the way to the UI thread (the fault this
+    /// version mends), or a version-5 request without a note answered
+    /// differently from a plain one.
+    #[test]
+    fn version_5_carries_the_note_to_the_session_queue() {
+        let (_d, ep) = runtime("v5");
+        let ui = Ui::start(&ep, sessions());
+        assert_eq!(
+            connect_at(&ep, &noted(Some("Also open in: a phone.")), APP).unwrap(),
+            Response::Done
+        );
+        assert_eq!(connect_at(&ep, &noted(None), APP).unwrap(), Response::Done);
+        // Control characters travel as they are: the instance cleans them
+        // before a window shows the note.
+        assert_eq!(
+            connect_at(&ep, &noted(Some("a\u{1b}[2J\nb")), APP).unwrap(),
+            Response::Done
+        );
+        assert_eq!(
+            ui.seen(),
+            [
+                r#"session Some("work") note "Also open in: a phone.""#,
+                r#"session Some("work")"#,
+                r#"session Some("work") note "a\u{1b}[2J\nb""#,
+            ]
+        );
+        // A shell that does not serve sessions answers it as it answers an
+        // `OpenSession`.
+        drop(ui);
+        let (_d2, ep2) = runtime("v5nosess");
+        let ui = Ui::start(&ep2, ServeOptions::default());
+        assert_eq!(
+            connect_at(&ep2, &noted(Some("x")), APP).unwrap(),
+            Response::Failed(NO_SESSIONS.into())
+        );
+        assert!(ui.seen().is_empty());
+    }
+
+    /// Broken, this would show a note longer than a window keeps sent by
+    /// this client, or believed by the server from a client that sends it
+    /// all the same.
+    #[test]
+    fn a_note_over_the_cap_is_refused_on_both_sides() {
+        let (_d, ep) = runtime("v5long");
+        let ui = Ui::start(&ep, sessions());
+        let over = "n".repeat(crate::MAX_NOTE_BYTES + 1);
+        // The client refuses to send it.
+        assert!(matches!(
+            connect_at(&ep, &noted(Some(&over)), APP),
+            Err(IpcError::Protocol(_))
+        ));
+        // Sent all the same, the server refuses it with a reason.
+        let (hello, response) = raw(&ep, vec![5], &frame(&noted(Some(&over))));
+        assert!(
+            matches!(hello, ServerHello::Accept { version: 5, .. }),
+            "{hello:?}"
+        );
+        assert_eq!(
+            response,
+            Some(Response::Failed(
+                "the note for the new window is too long".into()
+            ))
+        );
+        // A noted request whose session part is hostile: refused too.
+        let Request::OpenSessionNoted { mut open, note } = noted(Some("fine")) else {
+            unreachable!()
+        };
+        open.host = Some("-oProxyCommand=x".into());
+        let (_, response) = raw(
+            &ep,
+            vec![5],
+            &frame(&Request::OpenSessionNoted { open, note }),
+        );
+        assert!(
+            matches!(response, Some(Response::Failed(_))),
+            "{response:?}"
+        );
+        // The longest note passes.
+        let most = "n".repeat(crate::MAX_NOTE_BYTES);
+        assert_eq!(
+            connect_at(&ep, &noted(Some(&most)), APP).unwrap(),
+            Response::Done
+        );
+        assert_eq!(ui.seen().len(), 1, "{:?}", ui.seen());
+    }
+
+    /// Broken, this would show a version-4 client no longer served by this
+    /// build, or the new kind decoding under version 4.
+    #[test]
+    fn version_4_clients_are_still_answered() {
+        let (_d, ep) = runtime("v4client");
+        let ui = Ui::start(&ep, layouts());
+        let (hello, response) = raw(&ep, vec![1, 2, 3, 4], &frame(&session_request()));
+        assert!(
+            matches!(hello, ServerHello::Accept { version: 4, .. }),
+            "{hello:?}"
+        );
+        assert_eq!(response, Some(Response::Done));
+        let (hello, response) = raw(&ep, vec![1, 2, 3, 4], &frame(&save(None)));
+        assert!(matches!(hello, ServerHello::Accept { version: 4, .. }));
+        assert!(
+            matches!(response, Some(Response::LayoutSaved(_))),
+            "{response:?}"
+        );
+        // A noted request sent all the same under version 4: it does not
+        // decode, the connection closes unanswered, the UI sees nothing.
+        let before = ui.seen().len();
+        let t = Instant::now();
+        let (_, response) = raw(&ep, vec![1, 2, 3, 4], &frame(&noted(Some("x"))));
+        assert_eq!(response, None);
+        assert!(t.elapsed() < Duration::from_secs(1), "{:?}", t.elapsed());
+        assert_eq!(ui.seen().len(), before, "{:?}", ui.seen());
+    }
+
+    /// Broken, this would show a launch with a note failing against (or
+    /// sending what cannot be read to) an instance of protocol version 2
+    /// to 4, when the window could open there without the note. Version 1
+    /// has no session window: there the client gives up without sending.
+    #[test]
+    fn an_older_server_opens_the_window_without_the_note() {
+        let (_d, ep) = runtime("v4srv");
+        std::fs::DirBuilder::new()
+            .mode(0o700)
+            .create(ep.parent().unwrap())
+            .unwrap();
+        let listener = std::os::unix::net::UnixListener::bind(&ep).unwrap();
+        let versions = [4u16, 3, 2, 1];
+        let server = std::thread::spawn(move || {
+            let mut read = Vec::new();
+            for version in versions {
+                let (mut c, _) = listener.accept().unwrap();
+                c.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+                let hello: ClientHello = read_frame(&mut c).unwrap();
+                assert_eq!(hello.versions, [1, 2, 3, 4, 5]);
+                write_frame(
+                    &mut c,
+                    &ServerHello::Accept {
+                        version,
+                        app_version: APP.into(),
+                        pid: std::process::id(),
+                    },
+                )
+                .unwrap();
+                let r = read_request(&mut c, version).ok();
+                if r.is_some() {
+                    write_frame(&mut c, &Response::Done).unwrap();
+                }
+                read.push(r);
+            }
+            read
+        });
+        for _ in 0..3 {
+            assert_eq!(
+                connect_at(&ep, &noted(Some("Also open in: a phone.")), APP).unwrap(),
+                Response::Done
+            );
+        }
+        assert!(matches!(
+            connect_at(&ep, &noted(Some("Also open in: a phone.")), APP),
+            Err(IpcError::Incompatible)
+        ));
+        let read = server.join().unwrap();
+        let plain = Some(session_request());
+        assert_eq!(read, [plain.clone(), plain.clone(), plain, None]);
     }
 }

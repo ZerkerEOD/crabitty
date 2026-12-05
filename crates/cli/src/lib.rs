@@ -76,7 +76,7 @@ pub fn open_request(options: &LaunchOptions) -> Request {
         };
     }
     if let Some(w) = &options.session {
-        return Request::OpenSession(open_session_request(w, options));
+        return open_session_request(w, options);
     }
     let cwd = match &options.working_directory {
         Some(d) => std::path::absolute(d).ok(),
@@ -95,15 +95,20 @@ pub fn open_request(options: &LaunchOptions) -> Request {
     })
 }
 
-/// The version-2 `OpenSession` request for a session window (remote-sessions
-/// spec 8.3). A new session's first pane takes `--profile`, the directory
+/// The request for a session window (remote-sessions spec 8.3): the
+/// version-2 `OpenSession`, or with a note for the new window
+/// (`--session-note`) the version-5 `OpenSessionNoted` that carries the
+/// same request and the note, cleaned and cut to the cap. An instance
+/// older than version 5 is sent the plain `OpenSession` instead
+/// (`crabitty_ipc::Request::for_version`): the window opens without the
+/// note. A new session's first pane takes `--profile`, the directory
 /// (made absolute for the local daemon; as written for a remote host,
 /// whose shell resolves it) and `-e`; nothing else of the launch and never
 /// the environment travels.
 pub fn open_session_request(
     w: &crabitty_core::launch::SessionWindow,
     options: &LaunchOptions,
-) -> crabitty_ipc::OpenSessionRequest {
+) -> Request {
     let new = w.new;
     let cwd = options.working_directory.as_ref().filter(|_| new).map(|d| {
         if w.host.is_none() {
@@ -112,7 +117,7 @@ pub fn open_session_request(
             d.clone()
         }
     });
-    crabitty_ipc::OpenSessionRequest {
+    let open = crabitty_ipc::OpenSessionRequest {
         host: w.host.clone(),
         session: w.session.clone(),
         new,
@@ -131,6 +136,20 @@ pub fn open_session_request(
             Vec::new()
         },
         activation_token: crabitty_ipc::activation_token_from_env(),
+    };
+    // Cleaned as the GUI's command line cleans it, so the instance gets
+    // what a separate process would have shown; `clean_note` keeps it
+    // within NOTE_MAX, the IPC cap.
+    let note = w
+        .note
+        .as_deref()
+        .and_then(crabitty_core::launch::clean_note);
+    match note {
+        Some(note) => Request::OpenSessionNoted {
+            open,
+            note: Some(note),
+        },
+        None => Request::OpenSession(open),
     }
 }
 
@@ -899,6 +918,43 @@ mod tests {
         // Not --window: no window options.
         assert!(session_window_options(&session_cmd(&["attach"])).is_none());
         assert!(session_window_options(&session_cmd(&["ls"])).is_none());
+    }
+
+    // Broken, this would show the note of a session window dropped from
+    // the request a second launch sends to the running instance (it only
+    // reached a window that a separate process opened), sent uncleaned,
+    // or sent longer than the instance accepts.
+    #[test]
+    fn a_session_window_note_travels_in_the_noted_request() {
+        let cmd = session_cmd(&["attach", "--window", "-t", "work"]);
+        let mut o = session_window_options(&cmd).unwrap();
+        let set = |o: &mut LaunchOptions, note: Option<&str>| {
+            o.session.as_mut().unwrap().note = note.map(str::to_owned);
+        };
+        set(&mut o, Some("  Also open in:\ta phone.\u{1b}[2J "));
+        let Request::OpenSessionNoted { open, note } = open_request(&o) else {
+            panic!("a noted session request");
+        };
+        assert_eq!(note.as_deref(), Some("Also open in: a phone.[2J"));
+        assert_eq!(open.session.as_deref(), Some("work"));
+        // The session part is the request a launch without a note sends.
+        set(&mut o, None);
+        let Request::OpenSession(plain) = open_request(&o) else {
+            panic!("a plain session request");
+        };
+        assert_eq!(open, plain);
+        // A note that cleans to nothing: the plain request.
+        set(&mut o, Some(" \u{7}\n "));
+        assert!(matches!(open_request(&o), Request::OpenSession(_)));
+        // A long note is cut to what the instance accepts.
+        let long = "\u{e9}".repeat(crabitty_core::launch::NOTE_MAX);
+        set(&mut o, Some(&long));
+        let r = open_request(&o);
+        let Request::OpenSessionNoted { note: Some(n), .. } = &r else {
+            panic!("a noted session request: {r:?}");
+        };
+        assert!(n.len() <= crabitty_ipc::MAX_NOTE_BYTES, "{}", n.len());
+        assert!(r.check().is_ok());
     }
 
     #[test]
