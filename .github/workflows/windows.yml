@@ -1,16 +1,24 @@
 name: windows
 # The whole workspace on Windows, on GitHub's `windows-2022` runners: lint,
 # every test, the tests that print what they observed about the terminal
-# backend, the window and the graphics adapter, the service plugins' box,
-# shell integration, and the release program's first window. A test that
-# passes here has run on that runner's Windows, under its account, and says
-# nothing about other versions of Windows or about a person's own setup.
+# backend, the pane host, the window and the graphics adapter, the service
+# plugins' box, shell integration, and the release program's first window.
+# A test that passes here has run on that runner's Windows, under its
+# account, and says nothing about other versions of Windows or about a
+# person's own setup.
 #
 # The steps of the `windows` job of ci.yml, which runs on pull requests to
-# main, and two more: the background session service driven by its
-# commands, and a window of its own as a session. This file runs them on
-# demand and on pushes to `windows/**` branches, each step with a time
-# limit of its own, with a cache of the build. No secret is used.
+# main, and more: the pane host's probes first (the cheapest answers about
+# the newest code), the echo of keys typed ahead, live upgrade, a window
+# becoming a session, the in-terminal client, the start-at-login entry, the
+# background session service driven by its commands, and a window of its
+# own as a session. Every test step runs whatever failed before it, each
+# with a time limit of its own, and keeps its output in a log; the last
+# step adds up every `test result` line of those logs and names every
+# failed test. Another job makes ordinary accounts on the runner and runs
+# the sharing and administrator checks between them. This file runs on
+# demand and on pushes to `windows/**` branches, with a cache of the build.
+# No secret is used.
 on:
   workflow_dispatch:
   push:
@@ -26,7 +34,12 @@ env:
 jobs:
   windows:
     runs-on: windows-2022
-    timeout-minutes: 240
+    timeout-minutes: 330
+    # Git's bash, `-eo pipefail`: a test command piped into its log keeps
+    # its own exit code. The steps written for PowerShell say so.
+    defaults:
+      run:
+        shell: bash
     steps:
       # Pinned by commit; the comment names the release.
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
@@ -42,6 +55,7 @@ jobs:
           cargo -V
           cmd /c ver
           Get-ComputerInfo -Property OsName, OsVersion, OsBuildNumber | Format-List
+          New-Item -ItemType Directory -Force test-logs | Out-Null
       # The registry and the build folder, keyed on the lock file and the
       # toolchain; a miss starts from the newest earlier cache. Saved at the
       # end of the job (the last step).
@@ -55,55 +69,154 @@ jobs:
           key: windows-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}-${{ github.sha }}
           restore-keys: |
             windows-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}-
+      # ---- The pane host first: the program that keeps each pane's
+      # pseudoconsole. The pty crate's tests look for it in target\debug
+      # (`cargo test -p crabitty-pty` alone does not build it).
+      - name: build the pane host program
+        timeout-minutes: 30
+        run: cargo build --all-features -p crabitty-pane-host 2>&1 | tee test-logs/00-build-pane-host.log
+      # Every later step runs even when an earlier one failed (`!cancelled()`),
+      # so one run reports every failure; the job still fails if any step did.
+      # These tests print what they observed on lines starting with
+      # OBSERVED, and SKIPPED where something is missing; --nocapture keeps
+      # those lines in the log of passing tests too. One test at a time, so
+      # the last line before a hang names the test that hung.
+      - name: panes kept by the pane host (observations in the log)
+        if: ${{ !cancelled() }}
+        timeout-minutes: 25
+        run: >-
+          cargo test --all-features --no-fail-fast -p crabitty-pty --test windows_hosted
+          -- --nocapture --test-threads=1
+          2>&1 | tee test-logs/01-pane-host.log
+      # Keys typed ahead of a read without echo, a hidden prompt, and a read
+      # with echo, through a pane kept by the pane host.
+      - name: echo of keys typed ahead in a console (observations in the log)
+        if: ${{ !cancelled() }}
+        timeout-minutes: 15
+        run: >-
+          cargo test --all-features --no-fail-fast -p crabitty-pty --test windows_echo
+          -- --nocapture --test-threads=1
+          2>&1 | tee test-logs/02-echo.log
+      # Every program of the workspace (the session executable, the
+      # launcher, the console program, the pane host with the workspace's
+      # features) before the tests that start them: the window's hand-over
+      # copies the pane host beside its test, the upgrade test runs the
+      # session executable with the pane host beside it.
+      - name: build every program of the workspace
+        if: ${{ !cancelled() }}
+        timeout-minutes: 60
+        run: cargo build --workspace --all-features --bins 2>&1 | tee test-logs/00-build-workspace.log
+      - name: the rest of the pty crate, the window and graphics tests (observations in the log)
+        if: ${{ !cancelled() }}
+        timeout-minutes: 30
+        run: |
+          rc=0
+          cargo test --all-features --no-fail-fast -p crabitty-pty --lib --test windows -- --nocapture 2>&1 | tee test-logs/03-pty.log || rc=$?
+          cargo test --all-features --no-fail-fast -p crabitty-shell-windows -p crabitty-render-wgpu -- --nocapture 2>&1 | tee test-logs/04-window-graphics.log || rc=$?
+          exit $rc
+      # A plain window whose pane runs cmd becomes a session of a real
+      # daemon in place, with keys typed during and after the transfer.
+      - name: a window becomes a session (observations in the log)
+        if: ${{ !cancelled() }}
+        timeout-minutes: 20
+        run: >-
+          cargo test --all-features --no-fail-fast -p crabitty-gui --test handover
+          -- a_window_whose_pane_runs_cmd_becomes_a_session_on_windows --nocapture
+          2>&1 | tee test-logs/05-window-handover.log
+      # A live upgrade of a private daemon: a successor killed half way
+      # leaves the old daemon serving; a full upgrade keeps the program.
+      - name: live upgrade (observations in the log)
+        if: ${{ !cancelled() }}
+        timeout-minutes: 20
+        run: >-
+          cargo test --all-features --no-fail-fast -p crabitty-session --test windows_upgrade
+          -- --nocapture
+          2>&1 | tee test-logs/06-upgrade.log
+      # The in-terminal client inside a pseudoconsole: raw mode, keys,
+      # resize, the console restored, also after the client is killed.
+      - name: the in-terminal client in a console (observations in the log)
+        if: ${{ !cancelled() }}
+        timeout-minutes: 15
+        run: >-
+          cargo test --all-features --no-fail-fast -p crabitty-tui --test windows_console
+          -- --nocapture --test-threads=1
+          2>&1 | tee test-logs/07-console-client.log
+      # The runner account's real Run key, under a test value of its own
+      # that the test removes again.
+      - name: the start-at-login entry in the real Run key (observations in the log)
+        if: ${{ !cancelled() }}
+        timeout-minutes: 10
+        run: >-
+          cargo test --all-features --no-fail-fast -p crabitty-session-transport --lib
+          -- the_real_run_key --nocapture
+          2>&1 | tee test-logs/08-run-key.log
+      # ---- The whole workspace.
       # The only real Windows build of the crates that link aws-lc-rs: the
       # type check from Linux replaces that crate's build script.
       - name: lint the workspace
+        if: ${{ !cancelled() }}
         timeout-minutes: 90
-        run: cargo clippy --workspace --all-targets --all-features --keep-going -- -D warnings
-      # Every later step runs even when an earlier one failed (`!cancelled()`),
-      # so one run reports every failure; the job still fails if any step did.
+        run: >-
+          cargo clippy --workspace --all-targets --all-features --keep-going -- -D warnings
+          2>&1 | tee test-logs/00-lint.log
       # The service plugin tests start the small test service program as the
       # plugin.
       - name: build the test service program
         if: ${{ !cancelled() }}
         timeout-minutes: 45
-        run: cargo build --all-features -p crabitty-plugin-rpc --bin plugin-rpc-test-service
+        run: >-
+          cargo build --all-features -p crabitty-plugin-rpc --bin plugin-rpc-test-service
+          2>&1 | tee test-logs/00-build-test-service.log
+      # The tests run in steps of their own (above and below, where their
+      # observations are printed) are left out here.
       - name: tests of the workspace
         if: ${{ !cancelled() }}
         timeout-minutes: 90
-        # The test that drives a background session service has a step of
-        # its own below, where its observations are printed.
-        run: cargo test --workspace --all-features --no-fail-fast --exclude crabitty-pty --exclude crabitty-shell-windows --exclude crabitty-render-wgpu -- --skip a_program_drives_sessions_on_windows
-      # These tests print what they observed (the Windows build, the terminal
-      # backend, the graphics adapter) on lines starting with OBSERVED, and
-      # SKIPPED where the session has no desktop or no adapter; --nocapture
-      # keeps those lines in the log of passing tests too.
-      - name: terminal backend, window and graphics tests (observations in the log)
-        if: ${{ !cancelled() }}
-        timeout-minutes: 30
-        run: cargo test --all-features --no-fail-fast -p crabitty-pty -p crabitty-shell-windows -p crabitty-render-wgpu -- --nocapture
+        run: >-
+          cargo test --workspace --all-features --no-fail-fast
+          --exclude crabitty-pty --exclude crabitty-shell-windows --exclude crabitty-render-wgpu
+          --
+          --skip a_program_drives_sessions_on_windows
+          --skip a_window_whose_pane_runs_cmd_becomes_a_session_on_windows
+          --skip an_upgrade_keeps_the_program_and_a_dead_successor_leaves_the_old_daemon_serving
+          --skip raw_mode_keys_resize_and_restore_inside_a_pseudoconsole
+          --skip the_guardian_restores_the_console_after_the_client_is_killed
+          --skip the_real_run_key_takes_a_test_value_and_gives_it_back
+          2>&1 | tee test-logs/10-workspace.log
       - name: service plugin tests (observations in the log)
         if: ${{ !cancelled() }}
         timeout-minutes: 20
-        run: cargo test --all-features --no-fail-fast -p crabitty-plugin-host --test service_windows -- --nocapture --test-threads=1
+        run: >-
+          cargo test --all-features --no-fail-fast -p crabitty-plugin-host --test service_windows
+          -- --nocapture --test-threads=1
+          2>&1 | tee test-logs/11-plugin-service.log
       - name: shell integration and profile detection (observations in the log)
         if: ${{ !cancelled() }}
         timeout-minutes: 20
-        run: cargo test --all-features --no-fail-fast -p crabitty-core --test windows_shells -- --nocapture --test-threads=1
+        run: >-
+          cargo test --all-features --no-fail-fast -p crabitty-core --test windows_shells
+          -- --nocapture --test-threads=1
+          2>&1 | tee test-logs/12-shells.log
       - name: the named pipe between threads (observations in the log)
         if: ${{ !cancelled() }}
         timeout-minutes: 20
-        run: cargo test --all-features --no-fail-fast -p crabitty-ipc --test pipe -- --nocapture
+        run: >-
+          cargo test --all-features --no-fail-fast -p crabitty-ipc --test pipe -- --nocapture
+          2>&1 | tee test-logs/13-pipe.log
       # A program that drives sessions, against a private background
       # session service started on demand: each step prints OBSERVED.
       - name: the background session service and its commands (observations in the log)
         if: ${{ !cancelled() }}
         timeout-minutes: 20
-        run: cargo test --all-features --no-fail-fast -p crabitty-session --test windows_service -- --nocapture
+        run: >-
+          cargo test --all-features --no-fail-fast -p crabitty-session --test windows_service -- --nocapture
+          2>&1 | tee test-logs/14-service.log
       - name: fuzz seeds and regressions replay
         if: ${{ !cancelled() }}
         timeout-minutes: 30
-        run: cargo test --manifest-path crates/vt-core/fuzz/harness/Cargo.toml
+        run: >-
+          cargo test --manifest-path crates/vt-core/fuzz/harness/Cargo.toml
+          2>&1 | tee test-logs/15-fuzz-replay.log
       # The release program: --version must reach a redirected standard
       # output, and on a desktop session a window must reach its first
       # content and exit by itself. Every run is bounded; a hang is ended
@@ -240,6 +353,86 @@ jobs:
           path: out
           retention-days: 3
           if-no-files-found: warn
+      # Every `test result` line of the logs above added up, the failed
+      # tests by name, the test programs that never told their result, and
+      # the packages that did not compile; also on the run's summary page.
+      - name: summary of every test step
+        if: ${{ always() }}
+        timeout-minutes: 5
+        run: |
+          logs=test-logs
+          esc=$(printf '\033')
+          report=$(mktemp)
+          tp=0; tf=0; ti=0
+          failed=""; unfinished=""; slow=""; broken=""
+          {
+            echo "| step | passed | failed | ignored | OBSERVED lines | skip lines |"
+            echo "|---|---:|---:|---:|---:|---:|"
+          } >"$report"
+          for log in "$logs"/*.log; do
+            [ -f "$log" ] || continue
+            step=$(basename "$log" .log)
+            clean=$(sed "s/${esc}\[[0-9;]*[A-Za-z]//g" "$log" | tr -d '\r')
+            read -r p f g <<<"$(printf '%s\n' "$clean" | awk '
+              /test result:/ {
+                for (i = 1; i < NF; i++) {
+                  if ($(i + 1) ~ /^passed;?$/) p += $i
+                  if ($(i + 1) ~ /^failed;?$/) f += $i
+                  if ($(i + 1) ~ /^ignored;?$/) g += $i
+                }
+              }
+              END { printf "%d %d %d\n", p, f, g }')"
+            tp=$((tp + p)); tf=$((tf + f)); ti=$((ti + g))
+            seen=$(printf '%s\n' "$clean" | grep -c 'OBSERVED' || true)
+            skips=$(printf '%s\n' "$clean" | grep -cE 'SKIPPED|^skipping:|^skipped:' || true)
+            echo "| $step | $p | $f | $g | $seen | $skips |" >>"$report"
+            # The names under the last `failures:` list before each
+            # `test result: FAILED`, with the test target they belong to.
+            names=$(printf '%s\n' "$clean" | awk -v step="$step" '
+              /^ *Running / { target = ($2 == "unittests") ? $3 : $2 }
+              /^ *Doc-tests / { target = "doc " $2 }
+              /^failures:$/ { n = 0; next }
+              /^    [^ ]+$/ { buf[n++] = $1; next }
+              /^test result: FAILED/ { for (i = 0; i < n; i++) print step ": " target ": " buf[i]; n = 0; next }
+              /^test result:/ { n = 0 }')
+            [ -n "$names" ] && failed="$failed$names"$'\n'
+            # A test target that started and never told its result: the
+            # step's time limit ended it, or it crashed.
+            last=$(printf '%s\n' "$clean" | awk '
+              /^ *(Running|Doc-tests) / { pending = $0 }
+              /^test result:/ { pending = "" }
+              END { if (pending != "") print pending }')
+            [ -n "$last" ] && unfinished="$unfinished$step: $(echo "$last" | sed 's/^ *//')"$'\n'
+            long=$(printf '%s\n' "$clean" | grep -E 'has been running for over [0-9]+ seconds' | sed "s/^/$step: /" || true)
+            [ -n "$long" ] && slow="$slow$long"$'\n'
+            nc=$(printf '%s\n' "$clean" | grep -oE 'could not compile `[^`]+`' | sort -u | sed "s/^/$step: /" || true)
+            [ -n "$nc" ] && broken="$broken$nc"$'\n'
+          done
+          {
+            echo
+            echo "Total: $tp passed, $tf failed, $ti ignored (every \`test result\` line of the logs above)."
+            echo
+            echo "Failed tests:"
+            if [ -n "$failed" ]; then printf '%s' "$failed" | sed 's/^/- /'; else echo "- none"; fi
+            echo
+            echo "Test programs that started and never told their result (time limit or crash):"
+            if [ -n "$unfinished" ]; then printf '%s' "$unfinished" | sed 's/^/- /'; else echo "- none"; fi
+            echo
+            echo "Tests that ran for over a minute:"
+            if [ -n "$slow" ]; then printf '%s' "$slow" | sed 's/^/- /'; else echo "- none"; fi
+            echo
+            echo "Packages that did not compile:"
+            if [ -n "$broken" ]; then printf '%s' "$broken" | sed 's/^/- /'; else echo "- none"; fi
+          } >>"$report"
+          cat "$report"
+          if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then cat "$report" >>"$GITHUB_STEP_SUMMARY"; fi
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: ${{ always() }}
+        with:
+          name: windows-test-logs
+          path: test-logs
+          retention-days: 7
+          if-no-files-found: warn
       - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         # Last, so the tests' builds are kept too, also when a test failed.
         if: ${{ !cancelled() && steps.cache.outputs.cache-hit != 'true' }}
@@ -249,3 +442,44 @@ jobs:
             ~/.cargo/registry/cache
             target
           key: windows-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}-${{ github.sha }}
+  # Sharing between real accounts and the administrator's reach. The runner
+  # is the built-in Administrator, always elevated, so its own daemon shares
+  # nothing: three ordinary accounts made by the job play the owner, the
+  # listed guest and an account on no list, and the runner plays the
+  # administrator. Random passwords made at run time and printed nowhere;
+  # the accounts and their profiles are removed in a step that always runs.
+  two-accounts:
+    runs-on: windows-2022
+    timeout-minutes: 120
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: pinned toolchain
+        run: |
+          rustup toolchain install
+          rustc -vV
+      # The main job's build cache, read only (that job saves it).
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            target
+          key: windows-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}-${{ github.sha }}
+          restore-keys: |
+            windows-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}-
+      - name: build the session executable and the pane host
+        timeout-minutes: 60
+        run: cargo build --all-features -p crabitty-session -p crabitty-pane-host --bins
+      - name: sharing and the administrator between real accounts (observations in the log)
+        if: ${{ !cancelled() }}
+        timeout-minutes: 30
+        run: ./scripts/windows/two-accounts.ps1 -Bin target\debug
+      - name: remove the accounts and what they left
+        if: ${{ always() }}
+        timeout-minutes: 10
+        run: ./scripts/windows/two-accounts.ps1 -Remove
