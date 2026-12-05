@@ -4,15 +4,24 @@
 //!
 //! A second uid cannot be had without privilege, so every test here is
 //! `#[ignore]` and does nothing unless `<ENV_PREFIX>_TEST_ACCOUNTS` names
-//! three accounts, `owner,guest1,guest2`. It is meant for a throwaway
-//! container in which it runs as root: the job script
-//! (`scripts/two-accounts.sh`) makes the accounts, builds as the owner and
-//! runs this binary. As root, the binary starts the daemon as the owner and
-//! every client as a guest with `setpriv`. Its last part is root's own: the
-//! command-line client run as root, and this binary reaching the owner's
-//! sessions as root; and [`a_root_service_ignores_a_guests_folders`] runs
-//! root's own service. The shared socket is under the container's real
-//! `/tmp`.
+//! three accounts, `owner,guest1,guest2`, and the binary runs as root on a
+//! machine made for it. On Linux that is a throwaway container: the job
+//! script (`scripts/two-accounts.sh`) makes the accounts, builds as the
+//! owner and runs this binary, which starts the daemon as the owner and
+//! every client as a guest with `setpriv`. On macOS it is a CI runner
+//! (`CI`, `GITHUB_ACTIONS` and `RUNNER_OS` say so): the job script
+//! (`scripts/two-accounts-macos.sh`) makes the accounts with `dscl`, copies
+//! the built programs to a folder every account can read and runs this
+//! binary through `sudo`; each account's process is started with
+//! `sudo -n -u NAME -H -- env -i VAR=... PROGRAM` ([`Run::run_as`]). Its
+//! last part is root's own: the command-line client run as root, and this
+//! binary reaching the owner's sessions as root; and
+//! [`a_root_service_ignores_a_guests_folders`] runs root's own service.
+//! The shared socket is under the machine's real `/tmp`.
+//!
+//! On macOS every account's process gets only `HOME`, `USER`, `LOGNAME`
+//! and `PATH`: the daemon then uses the default folders, the only ones
+//! root looks in for another account's daemon there.
 //!
 //! What runs as a guest is either the command-line client or this same
 //! binary again, as the guest, with `<ENV_PREFIX>_TEST_ACCOUNTS_STEP`
@@ -27,7 +36,10 @@
 //! the admin operations and new sessions; taking the access away, and
 //! lowering it, disconnect within a second; twenty guest connections that
 //! never say hello do not keep the owner out; the rosters name each other;
-//! root lists every account's sessions, attaches to the owner's as a guest
+//! root lists every account's sessions (a link named like a run folder in
+//! the owner's state folder, to a socket another account serves, is never
+//! connected to), types into the owner's session and reads its screen with
+//! `send --of` and `capture --of`, attaches to the owner's as a guest
 //! named root and types, is shown to the owner and refused what is the
 //! owner's alone, while a third account is still refused on the private
 //! socket and root on the shared one; the access log holds what happened
@@ -36,11 +48,14 @@
 //! One more test runs root's own service: the service and its client,
 //! started in a guest's environment, use root's folders and never read the
 //! guest's config.
+//!
+//! Broken, these show a guest reaching what the allow list does not give
+//! it, root not finding or not reaching another account's daemon, or root
+//! connecting to a socket because of where it was found.
 
-// Linux only: the guests run through `setpriv`, and the accounts are made
-// by the job script in a throwaway Linux container. Sharing is built on
-// macOS too; there no test runs it between two real accounts yet.
-#![cfg(target_os = "linux")]
+// Linux (in a container, through `setpriv`) and macOS (on a CI runner,
+// through `sudo`); the accounts are made by the job scripts.
+#![cfg(any(target_os = "linux", target_os = "macos"))]
 
 use std::collections::BTreeMap;
 use std::io::{BufRead as _, BufReader};
@@ -67,9 +82,11 @@ fn var(suffix: &str) -> String {
     format!("{}_TEST_ACCOUNTS{suffix}", crabitty_brand::ENV_PREFIX)
 }
 
-/// Whether this process runs in a container: one of the marks a container
-/// runtime leaves (the job script looks for the same ones).
-fn in_container() -> bool {
+/// Whether this process runs where accounts may be made and changed: on
+/// Linux a container (one of the marks a container runtime leaves; the job
+/// script looks for the same ones).
+#[cfg(target_os = "linux")]
+fn on_build_machine() -> bool {
     Path::new("/.dockerenv").is_file()
         || Path::new("/run/.containerenv").is_file()
         || std::fs::read_to_string("/proc/1/cgroup").is_ok_and(|c| {
@@ -77,6 +94,42 @@ fn in_container() -> bool {
                 .iter()
                 .any(|w| c.contains(w))
         })
+}
+
+/// Whether this process runs where accounts may be made and changed: on
+/// macOS a GitHub Actions runner (the job script checks the same three
+/// variables and passes them on).
+#[cfg(target_os = "macos")]
+fn on_build_machine() -> bool {
+    let is = |k: &str, v: &str| std::env::var(k).is_ok_and(|x| x == v);
+    is("CI", "true") && is("GITHUB_ACTIONS", "true") && is("RUNNER_OS", "macOS")
+}
+
+/// What the run is called where it refuses to run.
+#[cfg(target_os = "linux")]
+const NOT_HERE: &str = "runs as root in a container only (it changes uid)";
+#[cfg(target_os = "macos")]
+const NOT_HERE: &str = "runs as root on a CI runner only (it changes uid)";
+
+/// Root's home folder.
+fn root_home() -> PathBuf {
+    #[cfg(target_os = "linux")]
+    {
+        PathBuf::from("/root")
+    }
+    #[cfg(target_os = "macos")]
+    {
+        crabitty_pty::process::account_home(0).unwrap_or_else(|| PathBuf::from("/var/root"))
+    }
+}
+
+/// How a process of another account is started on macOS: through
+/// `sudo` (the default), or by this process setting the uid and gid
+/// itself before the program starts (`<ENV_PREFIX>_TEST_ACCOUNTS_RUN_AS`
+/// set to `setuid`), should `sudo` not work on the runner.
+#[cfg(target_os = "macos")]
+fn through_sudo() -> bool {
+    std::env::var(var("_RUN_AS")).as_deref() != Ok("setuid")
 }
 
 /// One account of the run.
@@ -90,6 +143,7 @@ struct Account {
 
 impl Account {
     /// From `/etc/passwd` (the job makes the accounts there).
+    #[cfg(target_os = "linux")]
     fn lookup(name: &str) -> Option<Self> {
         let passwd = std::fs::read_to_string("/etc/passwd").ok()?;
         let f: Vec<&str> = passwd
@@ -104,8 +158,37 @@ impl Account {
         })
     }
 
+    /// From the account database (the job makes the accounts with
+    /// `dscl`; `/etc/passwd` does not hold them): the ids through `id`, the
+    /// home through `getpwuid_r`.
+    #[cfg(target_os = "macos")]
+    fn lookup(name: &str) -> Option<Self> {
+        let id = |flag: &str| -> Option<u32> {
+            let o = Command::new("/usr/bin/id")
+                .args([flag, name])
+                .env_clear()
+                .stdin(Stdio::null())
+                .stderr(Stdio::null())
+                .output()
+                .ok()?;
+            if !o.status.success() {
+                return None;
+            }
+            String::from_utf8_lossy(&o.stdout).trim().parse().ok()
+        };
+        let uid = id("-u")?;
+        let gid = id("-g")?;
+        Some(Self {
+            name: name.to_owned(),
+            uid,
+            gid,
+            home: crabitty_pty::process::account_home(uid)?,
+        })
+    }
+
     /// The private folders of this account for the run: config, data,
     /// state, cache under its home, and a runtime folder of its own.
+    #[cfg(target_os = "linux")]
     fn env(&self, run: &Path) -> Vec<(String, String)> {
         let h = self.home.display().to_string();
         vec![
@@ -121,6 +204,19 @@ impl Account {
                 "XDG_RUNTIME_DIR".into(),
                 run.join(self.uid.to_string()).display().to_string(),
             ),
+        ]
+    }
+
+    /// The environment of this account's processes on macOS: no folder
+    /// variable, so its daemon uses the default folders under its home
+    /// (where root looks for it).
+    #[cfg(target_os = "macos")]
+    fn env(&self, _run: &Path) -> Vec<(String, String)> {
+        vec![
+            ("HOME".into(), self.home.display().to_string()),
+            ("USER".into(), self.name.clone()),
+            ("LOGNAME".into(), self.name.clone()),
+            ("PATH".into(), "/usr/local/bin:/usr/bin:/bin".into()),
         ]
     }
 
@@ -145,8 +241,8 @@ struct Run {
 
 impl Run {
     /// `None` (and a line saying why) unless the variable names three
-    /// accounts that exist, this process is root, `setpriv` is there and
-    /// the programs are built.
+    /// accounts that exist, this process is root on a machine made for the
+    /// run, the tool that changes uid is there and the programs are built.
     fn get(test: &str) -> Option<Self> {
         let Ok(list) = std::env::var(var("")) else {
             skip(test, &format!("{} is not set", var("")));
@@ -164,17 +260,24 @@ impl Run {
             return None;
         };
         if crabitty_sessiond::hardening::current_euid() != Some(0) {
-            skip(test, "runs as root in a container only (it changes uid)");
+            skip(test, NOT_HERE);
             return None;
         }
-        // It writes under the real /tmp and /run and into the accounts' home
-        // folders: never on a host, whoever asks.
-        if !in_container() {
-            skip(test, "this does not look like a container");
+        // It writes under the real /tmp and the runtime folders and into
+        // the accounts' home folders: never on a person's machine, whoever
+        // asks.
+        if !on_build_machine() {
+            skip(test, NOT_HERE);
             return None;
         }
+        #[cfg(target_os = "linux")]
         if !Path::new("/usr/bin/setpriv").is_file() && !Path::new("/bin/setpriv").is_file() {
             skip(test, "setpriv is not installed");
+            return None;
+        }
+        #[cfg(target_os = "macos")]
+        if through_sudo() && !Path::new("/usr/bin/sudo").is_file() {
+            skip(test, "sudo is not installed");
             return None;
         }
         let (Some(cli), Some(session)) = (
@@ -188,7 +291,13 @@ impl Run {
             return None;
         };
         use std::os::unix::fs::PermissionsExt as _;
+        #[cfg(target_os = "linux")]
         let run = PathBuf::from(format!("/run/{}-two-accounts", crabitty_brand::DIR_NAME));
+        #[cfg(target_os = "macos")]
+        let run = PathBuf::from(format!(
+            "/private/var/run/{}-two-accounts",
+            crabitty_brand::DIR_NAME
+        ));
         for a in [&owner, &guest1, &guest2] {
             let d = run.join(a.uid.to_string());
             std::fs::create_dir_all(&d).expect("runtime folder");
@@ -196,6 +305,16 @@ impl Run {
             std::fs::set_permissions(&d, std::fs::Permissions::from_mode(0o700)).expect("chmod");
         }
         std::fs::set_permissions(&run, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+        println!(
+            "OBSERVED: accounts {} (uid {}, home {}), {} (uid {}), {} (uid {})",
+            owner.name,
+            owner.uid,
+            owner.home.display(),
+            guest1.name,
+            guest1.uid,
+            guest2.name,
+            guest2.uid
+        );
         Some(Self {
             owner,
             guest1,
@@ -206,21 +325,77 @@ impl Run {
         })
     }
 
-    /// `program args…` as `a`, with its own folders and nothing else of
-    /// this process's environment.
-    fn command(&self, a: &Account, program: &Path, args: &[&str]) -> Command {
-        let mut c = Command::new("setpriv");
-        c.arg(format!("--reuid={}", a.uid))
-            .arg(format!("--regid={}", a.gid))
-            .arg("--clear-groups")
-            .arg("--")
-            .arg(program)
-            .args(args)
-            .env_clear()
-            .envs(a.env(&self.run))
-            .current_dir(&a.home)
-            .stdin(Stdio::null());
+    /// `program args…` as `a`, with its own folders, the variables `extra`
+    /// and nothing else of this process's environment. Linux: `setpriv`
+    /// with the account's uid and gid and no other group. macOS: `sudo -n
+    /// -u NAME -H -- env -i VAR=... program args…` (`sudo` drops the
+    /// variables it is given, so they go on `env`'s command line), or with
+    /// `<ENV_PREFIX>_TEST_ACCOUNTS_RUN_AS=setuid` the uid and gid set by
+    /// this process before the program starts.
+    fn run_as(
+        &self,
+        a: &Account,
+        program: &Path,
+        args: &[&str],
+        extra: &[(String, String)],
+    ) -> Command {
+        let mut env = a.env(&self.run);
+        env.extend(extra.iter().cloned());
+        #[cfg(target_os = "linux")]
+        let mut c = {
+            let mut c = Command::new("setpriv");
+            c.arg(format!("--reuid={}", a.uid))
+                .arg(format!("--regid={}", a.gid))
+                .arg("--clear-groups")
+                .arg("--")
+                .arg(program)
+                .args(args)
+                .env_clear()
+                .envs(env);
+            c
+        };
+        #[cfg(target_os = "macos")]
+        let mut c = if through_sudo() {
+            let mut c = Command::new("/usr/bin/sudo");
+            c.args(["-n", "-u", &a.name, "-H", "--", "/usr/bin/env", "-i"])
+                .args(env.iter().map(|(k, v)| format!("{k}={v}")))
+                .arg(program)
+                .args(args)
+                .env_clear();
+            c
+        } else {
+            use std::os::unix::process::CommandExt as _;
+            let mut c = Command::new(program);
+            // As root, setting the uid also drops every other group.
+            c.args(args).env_clear().envs(env).uid(a.uid).gid(a.gid);
+            c
+        };
+        c.current_dir(&a.home).stdin(Stdio::null());
         c
+    }
+
+    /// `program args…` as `a` (see [`Run::run_as`]).
+    fn command(&self, a: &Account, program: &Path, args: &[&str]) -> Command {
+        self.run_as(a, program, args, &[])
+    }
+
+    /// The private socket of `a`'s daemon. Linux: in the runtime folder of
+    /// the run. macOS: the one the daemon binds with the default folders of
+    /// `a`'s home (where root looks).
+    fn private_socket(&self, a: &Account) -> PathBuf {
+        #[cfg(target_os = "linux")]
+        {
+            self.run
+                .join(a.uid.to_string())
+                .join(crabitty_brand::DIR_NAME)
+                .join("sessiond.sock")
+        }
+        #[cfg(target_os = "macos")]
+        {
+            crabitty_session_client::root::default_places(&a.home)
+                .map(|(_, sock)| sock)
+                .expect("the default socket of the account's home")
+        }
     }
 
     /// The command-line client as root (this process), with root's own
@@ -229,8 +404,8 @@ impl Run {
         Command::new(&self.cli)
             .args(args)
             .env_clear()
+            .env("HOME", root_home())
             .envs([
-                ("HOME", "/root"),
                 ("USER", "root"),
                 ("LOGNAME", "root"),
                 ("PATH", "/usr/local/bin:/usr/bin:/bin"),
@@ -256,11 +431,8 @@ impl Run {
             .stderr(Stdio::inherit())
             .spawn()
             .expect("the daemon starts");
-        let sock = self
-            .run
-            .join(self.owner.uid.to_string())
-            .join(crabitty_brand::DIR_NAME)
-            .join("sessiond.sock");
+        let sock = self.private_socket(&self.owner);
+        println!("OBSERVED: the owner's daemon socket {}", sock.display());
         let until = Instant::now() + T;
         while !sock.exists() {
             assert!(
@@ -277,7 +449,15 @@ impl Run {
     /// can be read as they come.
     fn step(&self, a: &Account, step: &str) -> Child {
         let me = std::env::current_exe().expect("this binary");
-        let mut c = self.command(
+        let extra = [
+            (var("_STEP"), step.to_owned()),
+            (var("_OWNER"), self.owner.uid.to_string()),
+            (
+                var("_OWNER_SOCK"),
+                self.private_socket(&self.owner).display().to_string(),
+            ),
+        ];
+        let mut c = self.run_as(
             a,
             &me,
             &[
@@ -287,13 +467,55 @@ impl Run {
                 "--nocapture",
                 "--test-threads=1",
             ],
+            &extra,
         );
-        c.env(var("_STEP"), step)
-            .env(var("_OWNER"), self.owner.uid.to_string())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::inherit());
+        c.stdout(Stdio::piped()).stderr(Stdio::inherit());
         c.spawn().expect("a guest step starts")
     }
+}
+
+/// Ends a step or daemon started by [`Run::run_as`]. On macOS through
+/// `sudo`, a SIGKILL would end `sudo` alone and leave the program running,
+/// so the program and `sudo` (which passes it on) get SIGTERM first, and
+/// up to five seconds to end.
+fn stop(child: &mut Child) {
+    #[cfg(target_os = "macos")]
+    {
+        let pid = child.id().to_string();
+        let _ = Command::new("/usr/bin/pkill")
+            .args(["-TERM", "-P", &pid])
+            .stdin(Stdio::null())
+            .status();
+        let _ = Command::new("/bin/kill")
+            .args(["-TERM", &pid])
+            .stdin(Stdio::null())
+            .status();
+        let until = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < until {
+            if matches!(child.try_wait(), Ok(Some(_))) {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
+/// Every result line a step still prints until it ends, as `(key, value)`.
+fn rest(child: &mut Child) -> Vec<(String, String)> {
+    let Some(out) = child.stdout.as_mut() else {
+        return Vec::new();
+    };
+    BufReader::new(out)
+        .lines()
+        .map_while(Result::ok)
+        .filter_map(|l| {
+            let rest = l.strip_prefix(MARK)?;
+            let (k, v) = rest.split_once(' ').unwrap_or((rest, ""));
+            Some((k.to_owned(), v.to_owned()))
+        })
+        .collect()
 }
 
 /// Reads a step's result lines until one equals `want`.
@@ -329,13 +551,20 @@ fn text(o: &Output) -> String {
 /// The one test that drives the whole run, in order (the steps share one
 /// daemon and one `/tmp`).
 #[test]
-#[ignore = "needs three real accounts and root in a container (scripts/two-accounts.sh)"]
+#[ignore = "needs three real accounts and root on a build machine (scripts/two-accounts.sh, scripts/two-accounts-macos.sh)"]
 fn sharing_between_real_accounts() {
     let Some(r) = Run::get("sharing_between_real_accounts") else {
         return;
     };
     let (o, g1, g2) = (&r.owner, &r.guest1, &r.guest2);
-    let share_dir = PathBuf::from(format!("/tmp/{}-share-{}", crabitty_brand::DIR_NAME, o.uid));
+    let share_dir = crabitty_session_transport::share::dir_for(
+        &crabitty_session_transport::share::base(),
+        o.uid,
+    );
+    println!(
+        "OBSERVED: the owner's shared folder {}",
+        share_dir.display()
+    );
 
     // A folder made first by another account: sharing fails, the daemon
     // runs on, and the guest never uses what that account serves there.
@@ -358,8 +587,7 @@ fn sharing_between_real_accounts() {
     assert!(text(&out).contains("cannot reach"), "{}", text(&out));
     let out = r.cli(o, &["ls"]);
     assert!(ok(&out), "the daemon runs on: {}", text(&out));
-    let _ = squat.kill();
-    let _ = squat.wait();
+    stop(&mut squat);
     std::fs::remove_dir_all(&share_dir).expect("the squatted folder goes");
 
     // The list changes (read-write for one session, then read-only), so the
@@ -401,8 +629,7 @@ fn sharing_between_real_accounts() {
         !Path::new(&format!("/tmp/two-accounts-ro-{}", g1.uid)).exists(),
         "a read-only account's keys reached the shell"
     );
-    let _ = s.kill();
-    let _ = s.wait();
+    stop(&mut s);
 
     // 3. A listed read-write account.
     let out = r.cli(o, &["access", "allow", &g1.name, "--rw", "--yes"]);
@@ -490,12 +717,33 @@ fn sharing_between_real_accounts() {
     let out = r.cli(o, &["ls"]);
     assert!(ok(&out), "the owner is kept out: {}", text(&out));
     for mut h in holders {
-        let _ = h.kill();
-        let _ = h.wait();
+        stop(&mut h);
     }
 
     // 12. Root. It lists every account's sessions, the owner's among them;
-    // nobody else may ask for that.
+    // nobody else may ask for that. Meanwhile a link named like a run
+    // folder in the owner's state folder points at a folder where the
+    // third account serves a socket of the daemon's name: root never
+    // connects there (on macOS root lists the run folders there; on Linux
+    // the socket is in the kernel's list, under another owner).
+    let mut plant = r.step(g2, "plant");
+    let planted = wait_line(&mut plant, "serving")
+        .remove("serving")
+        .map(PathBuf::from)
+        .expect("the planted folder");
+    let link = crabitty_session_client::root::default_places(&o.home)
+        .map(|(state, _)| state.join("run-x"));
+    if let Some(link) = &link {
+        std::os::unix::fs::symlink(&planted, link).expect("the planted link");
+        std::os::unix::fs::lchown(link, Some(o.uid), Some(o.gid)).expect("lchown");
+        println!(
+            "OBSERVED: planted {} -> {}",
+            link.display(),
+            planted.display()
+        );
+    } else {
+        println!("OBSERVED: no default state folder for the owner; no link planted");
+    }
     let out = r.root_cli(&["ls", "--users"]);
     assert!(ok(&out), "{}", text(&out));
     let listed = text(&out);
@@ -513,9 +761,54 @@ fn sharing_between_real_accounts() {
         "{}",
         text(&out)
     );
+    println!("OBSERVED: root's ls --users --json: {}", text(&out).trim());
+    stop(&mut plant);
+    let after = rest(&mut plant);
+    if let Some(link) = &link {
+        let _ = std::fs::remove_file(link);
+    }
+    let _ = std::fs::remove_dir_all(&planted);
+    assert!(
+        !after.iter().any(|(k, _)| k == "accepted"),
+        "root connected to the planted socket: {after:?}"
+    );
     let out = r.cli(g1, &["ls", "--users"]);
     assert_eq!(out.status.code(), Some(1), "{}", text(&out));
     assert!(text(&out).contains("only as root"), "{}", text(&out));
+    // Root types into the owner's session and reads its screen with the
+    // commands an automation program uses; what it typed runs as the
+    // owner.
+    let sent = PathBuf::from(format!("/tmp/two-accounts-sent-{}", o.uid));
+    let typed = format!("touch {}", sent.display());
+    let out = r.root_cli(&[
+        "send", "--of", &o.name, "-t", "work", "--enter", "--", &typed,
+    ]);
+    println!("OBSERVED: root's send --of: exit {:?}", out.status.code());
+    assert!(ok(&out), "send --of: {}", text(&out));
+    let until = Instant::now() + T;
+    while !sent.exists() {
+        assert!(Instant::now() < until, "what root sent did not run");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    {
+        use std::os::unix::fs::MetadataExt as _;
+        assert_eq!(
+            std::fs::metadata(&sent).expect("marker").uid(),
+            o.uid,
+            "what root sent ran as the owner"
+        );
+    }
+    let out = r.root_cli(&["capture", "--of", &o.name, "-t", "work"]);
+    println!(
+        "OBSERVED: root's capture --of: exit {:?}",
+        out.status.code()
+    );
+    assert!(ok(&out), "capture --of: {}", text(&out));
+    assert!(
+        text(&out).contains("two-accounts-sent"),
+        "the screen root read: {}",
+        text(&out)
+    );
     // It reaches the owner's private socket as a guest named root: no
     // admin, read-write, refused what is the owner's alone; it types, and
     // what it typed runs as the owner.
@@ -640,7 +933,7 @@ fn sharing_between_real_accounts() {
 /// account is needed: the test kit's device peer stands for it (the same
 /// check as the daemon's own tests, here so the run lists every item).
 #[test]
-#[ignore = "part of the two-account run (scripts/two-accounts.sh)"]
+#[ignore = "part of the two-account run (scripts/two-accounts.sh, scripts/two-accounts-macos.sh)"]
 fn a_paired_read_write_device_is_not_an_admin() {
     if Run::get("a_paired_read_write_device_is_not_an_admin").is_none() {
         return;
@@ -713,7 +1006,7 @@ impl crabitty_core::Waker for NoWake {
 /// folders, says which variables it ignored, and makes nothing in the
 /// guest's home. A root client in the same environment finds it.
 #[test]
-#[ignore = "needs three real accounts and root in a container (scripts/two-accounts.sh)"]
+#[ignore = "needs three real accounts and root on a build machine (scripts/two-accounts.sh, scripts/two-accounts-macos.sh)"]
 fn a_root_service_ignores_a_guests_folders() {
     use std::os::unix::fs::MetadataExt as _;
     let Some(r) = Run::get("a_root_service_ignores_a_guests_folders") else {
@@ -821,6 +1114,11 @@ fn a_root_service_ignores_a_guests_folders() {
         );
     }
     let _ = std::fs::remove_file(&hostile);
+}
+
+/// The owner's private socket, as the run gave it to a step.
+fn owner_socket() -> PathBuf {
+    PathBuf::from(std::env::var_os(var("_OWNER_SOCK")).expect("the owner's socket"))
 }
 
 fn say(k: &str, v: &str) {
@@ -1088,11 +1386,8 @@ fn guest_step() {
         }
         // As the owner, on the private socket: whom the roster names.
         "roster" => {
-            let runtime = std::env::var_os("XDG_RUNTIME_DIR").expect("a runtime folder");
             let ep = crabitty_session_transport::Endpoint {
-                path: PathBuf::from(runtime)
-                    .join(crabitty_brand::DIR_NAME)
-                    .join("sessiond.sock"),
+                path: owner_socket(),
             };
             let t = crabitty_session_transport::connect_local(
                 &ep,
@@ -1121,10 +1416,7 @@ fn guest_step() {
         // Another account at the owner's private socket: closed before a
         // hello, whatever root may do there.
         "private" => {
-            let path = PathBuf::from(format!("/run/{}-two-accounts", crabitty_brand::DIR_NAME))
-                .join(owner.to_string())
-                .join(crabitty_brand::DIR_NAME)
-                .join("sessiond.sock");
+            let path = owner_socket();
             match std::os::unix::net::UnixStream::connect(&path) {
                 Err(_) => say("refused", "connect"),
                 Ok(st) => {
@@ -1136,6 +1428,22 @@ fn guest_step() {
                     );
                     say("refused", "hello");
                 }
+            }
+        }
+        // Serves a socket of the daemon's name in a folder of this account's
+        // own, and says when anything connects.
+        "plant" => {
+            let dir = PathBuf::from(format!("/tmp/two-accounts-plant-{me}"));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir(&dir).expect("the planted folder");
+            let l = std::os::unix::net::UnixListener::bind(
+                dir.join(crabitty_session_client::root::socket_file_name()),
+            )
+            .expect("bind");
+            say("serving", &dir.display().to_string());
+            for s in l.incoming() {
+                say("accepted", "");
+                drop(s);
             }
         }
         // Ten connections that never say hello.
