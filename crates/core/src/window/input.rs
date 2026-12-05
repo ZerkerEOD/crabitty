@@ -5,6 +5,8 @@
 
 use std::time::{Duration, Instant};
 
+use crabitty_config::edit::Edit;
+use crabitty_config::model::RightClick;
 use crabitty_config::{Action, ActionRef};
 use crabitty_render::{CellHit, SurfaceSize};
 use crabitty_vt_core::grid::RowId;
@@ -36,6 +38,100 @@ fn menu(label: &str, action: &str) -> MenuItem {
         enabled: true,
     }
 }
+
+/// What the window keeps about the right button while a program in a
+/// pane reports the mouse (`mouse.right_click`).
+#[derive(Clone, Debug, Default)]
+pub(super) struct RightButton {
+    /// The last right press went to the program of this pane: its release
+    /// goes there too, wherever the pointer is and whatever is held then.
+    to_program: Option<PaneId>,
+    /// The right press the window kept from the program to open its menu;
+    /// the menu's "Send Right-Click to the Program" sends it after all.
+    kept: Option<KeptClick>,
+    /// The question about right-clicks was asked in this window in this
+    /// run (it is asked at most once per window and run).
+    asked: bool,
+    /// The bar that asks it, while it shows.
+    question: Option<PromptId>,
+    /// macOS: a Control+click is taken as a right-click until its release.
+    control_click: bool,
+}
+
+/// A right press kept from the program, and where it was.
+#[derive(Clone, Copy, Debug)]
+struct KeptClick {
+    pane: PaneId,
+    input: MouseInput,
+    hit: CellHit,
+}
+
+/// Whether a right press in a pane whose program reports the mouse opens
+/// the window's menu (`true`) or goes to the program (`false`). Holding
+/// Shift does the other one. `ask` opens the menu until the person
+/// chooses.
+pub(super) fn right_press_opens_menu(setting: RightClick, shift: bool) -> bool {
+    match setting {
+        RightClick::Menu | RightClick::Ask => !shift,
+        RightClick::Program => shift,
+    }
+}
+
+/// macOS takes Control with a click of the main button as a right-click.
+/// With `mac`, a left press with Control held becomes a right press
+/// without Control, and the left release that ends it a right release
+/// (`active` remembers which press it was). A press over a link with its
+/// modifier held (`over_link`) stays a left press: it opens the link.
+/// Everything else, and every event elsewhere, is unchanged.
+pub(super) fn control_click_as_right(
+    mut m: MouseInput,
+    active: &mut bool,
+    mac: bool,
+    over_link: bool,
+) -> MouseInput {
+    let without_control = |mods: Modifiers| Modifiers(mods.0 & !Modifiers::CTRL.0);
+    match m.kind {
+        MouseInputKind::Press(MouseButton::Left)
+            if mac && !over_link && m.mods.contains(Modifiers::CTRL) =>
+        {
+            *active = true;
+            m.kind = MouseInputKind::Press(MouseButton::Right);
+            m.mods = without_control(m.mods);
+        }
+        MouseInputKind::Release(MouseButton::Left) if *active => {
+            *active = false;
+            m.kind = MouseInputKind::Release(MouseButton::Right);
+            m.mods = without_control(m.mods);
+        }
+        _ => {}
+    }
+    m
+}
+
+/// The bar's lines: the question, then where the choice can be changed.
+fn right_click_question() -> Vec<String> {
+    vec![
+        "This program asked for the mouse. What should a right-click do while a program has \
+         the mouse?"
+            .to_owned(),
+        "You can change this at any time in Settings, under Mouse.".to_owned(),
+    ]
+}
+
+/// The bar's buttons, in the order [`TerminalWindow::offer_answered`]
+/// reads them.
+fn right_click_buttons() -> Vec<String> {
+    vec![
+        format!("Open {}'s menu", crabitty_brand::PRODUCT_NAME),
+        "Give it to the program".to_owned(),
+        "Not now".to_owned(),
+    ]
+}
+
+/// Said in a banner instead when the shell cannot show the bar.
+const RIGHT_CLICK_NOTE: &str = "This program asked for the mouse, so a right-click opens this \
+     menu and Shift+right-click gives the click to the program. You can change this at any \
+     time in Settings, under Mouse.";
 
 impl TerminalWindow {
     /// Handles one input event: key bindings first, then IME, selection,
@@ -463,6 +559,26 @@ impl TerminalWindow {
 
     fn mouse(&mut self, host: &mut dyn Host, m: MouseInput) {
         self.mouse.pos = (m.x, m.y);
+        let over_link = self.link.hover.link().is_some()
+            && crate::links::modifier_held(self.config.links.modifier, m.mods, true);
+        let m = control_click_as_right(
+            m,
+            &mut self.mouse.right.control_click,
+            cfg!(target_os = "macos"),
+            over_link,
+        );
+        // The release of a right press the program got goes to the same
+        // program, wherever the pointer is now (strip, tray, another pane).
+        if let MouseInputKind::Release(MouseButton::Right) = m.kind
+            && let Some(p) = self.mouse.right.to_program
+        {
+            if self.pane_state(p).is_some() {
+                self.pane_mouse(host, p, m);
+            } else {
+                self.mouse.right.to_program = None;
+            }
+            return;
+        }
         if (self.strip_height_now() > 0 || self.mouse.tab_drag.is_some())
             && self.strip_mouse(host, &m)
         {
@@ -549,9 +665,16 @@ impl TerminalWindow {
         if target != focused {
             match m.kind {
                 // A click to focus is not passed to the program (our
-                // choice, spec section 3.2).
+                // choice, spec section 3.2). A right-click focuses the
+                // pane and opens the menu, as it would in a pane that had
+                // the focus; where it would go to the program it only
+                // focuses.
                 MouseInputKind::Press(b) => {
                     self.focus_pane(host, target);
+                    if b == MouseButton::Right && self.right_press_menu_in(target, m.mods) {
+                        self.pane_mouse(host, target, m);
+                        return;
+                    }
                     self.mouse.swallow = Some(b);
                     return;
                 }
@@ -693,6 +816,8 @@ impl TerminalWindow {
                         ChromeHit::Caption(CaptionButton::Close) => {
                             self.request_close(host, CloseTarget::Window)
                         }
+                        // The window's label opens its own menu.
+                        ChromeHit::Status(0) => host.show_menu(&self.chip_menu(), m.x, m.y),
                         ChromeHit::Status(i) => {
                             if !self.sharing_clicked(host, i, m.x, m.y)
                                 && !self.controls_clicked(host, i)
@@ -741,7 +866,7 @@ impl TerminalWindow {
     }
 
     /// A menu item that shows the chord bound to its action, if any.
-    fn keyed(&self, label: &str, action: &str, enabled: bool) -> MenuItem {
+    pub(super) fn keyed(&self, label: &str, action: &str, enabled: bool) -> MenuItem {
         let action = ActionRef::parse(action).unwrap_or_else(|_| ActionRef::none());
         MenuItem::Action {
             label: label.into(),
@@ -796,11 +921,22 @@ impl TerminalWindow {
     }
 
     /// The pane context menu (spec section 14.5; search and links join
-    /// through their packages), with parking and, in a session window,
-    /// detaching. Items that cannot run here are greyed out.
+    /// through their packages): while the pane's program has the mouse,
+    /// the right-click kept back from it first; then the clipboard, the
+    /// panes, the sessions, the plugins' items, and the overview,
+    /// settings, help and about. Items that cannot run here are greyed
+    /// out.
     pub(super) fn context_menu(&self, id: PaneId) -> Vec<MenuItem> {
         let has_selection = self.selection_text_of(id).is_some();
-        let mut items = vec![
+        let mut items = Vec::new();
+        if self.tracking(id).0 != MouseTracking::Off {
+            let kept = self.mouse.right.kept.is_some_and(|k| k.pane == id);
+            items.extend([
+                self.keyed("Send Right-Click to the Program", "send_right_click", kept),
+                MenuItem::Separator,
+            ]);
+        }
+        items.extend([
             self.keyed("Copy", "copy", has_selection),
             self.keyed("Paste", "paste", true),
             self.keyed("Select All", "select_all", true),
@@ -816,9 +952,24 @@ impl TerminalWindow {
                 "restore_parked",
                 self.can_restore(),
             ),
-        ];
+            MenuItem::Separator,
+        ]);
+        // A session window's pane leaves as a session of its own when it
+        // may write; a plain window's pane goes to the daemon when this
+        // window could.
+        let detach_pane = match &self.session {
+            Some(s) => s.info.role != crate::session::Role::ReadOnly,
+            None => self.handover_possible(),
+        };
+        items.push(self.keyed("Detach Pane", "detach_pane", detach_pane));
         if self.is_session() {
             items.push(self.keyed("Detach Session", "session_detach", true));
+        }
+        // Whether the daemon runs is not known without asking it (which a
+        // menu cannot wait for): the item shows wherever sessions can
+        // exist, and the action says when there are none.
+        if self.is_session() || crate::instance::session_connector().is_some() {
+            items.push(self.keyed("End All Sessions\u{2026}", "session_end_all", true));
         }
         let plugins = self.plugin_menu_items(crate::plugins::MenuPlace::Context);
         if !plugins.is_empty() {
@@ -827,7 +978,9 @@ impl TerminalWindow {
         }
         items.extend([
             MenuItem::Separator,
+            self.keyed("Overview\u{2026}", "open_overview", true),
             self.keyed("Settings", "open_settings", true),
+            self.keyed("Help\u{2026}", "open_help", true),
             self.keyed("About", "show_about", true),
         ]);
         items
@@ -875,6 +1028,9 @@ impl TerminalWindow {
         }
         let shift = m.mods.contains(Modifiers::SHIFT);
         let (tracking, _, _, _) = self.tracking(id);
+        if self.right_button(host, id, m, hit, tracking) {
+            return;
+        }
         if tracking != MouseTracking::Off && !shift && self.mouse.selecting.is_none() {
             self.report_mouse(id, m, hit);
             return;
@@ -936,6 +1092,173 @@ impl TerminalWindow {
             }
             _ => {}
         }
+    }
+
+    /// Whether a right press in `pane` with `mods` held opens the window's
+    /// menu: always where the pane's program does not report the mouse,
+    /// otherwise as `mouse.right_click` says.
+    fn right_press_menu_in(&self, pane: PaneId, mods: Modifiers) -> bool {
+        self.tracking(pane).0 == MouseTracking::Off
+            || right_press_opens_menu(
+                self.config.mouse.right_click,
+                mods.contains(Modifiers::SHIFT),
+            )
+    }
+
+    /// The right button in a pane whose program reports the mouse
+    /// (`mouse.right_click`); returns whether it took the event. A press
+    /// either opens the menu, kept back from the program, or goes to the
+    /// program; its release follows it. With `ask`, the first plain
+    /// right-click of the window also asks which to keep. Other buttons,
+    /// the wheel and motion are not its.
+    fn right_button(
+        &mut self,
+        host: &mut dyn Host,
+        id: PaneId,
+        m: MouseInput,
+        hit: CellHit,
+        tracking: MouseTracking,
+    ) -> bool {
+        if let MouseInputKind::Press(b) = m.kind
+            && b != MouseButton::Right
+        {
+            self.mouse.right.kept = None;
+        }
+        // Shift only chooses where the click goes: the program gets a
+        // plain right-click.
+        let plain = MouseInput {
+            mods: Modifiers(m.mods.0 & !Modifiers::SHIFT.0),
+            ..m
+        };
+        match m.kind {
+            MouseInputKind::Press(MouseButton::Right)
+                if tracking != MouseTracking::Off && self.mouse.selecting.is_none() =>
+            {
+                let setting = self.config.mouse.right_click;
+                let shift = m.mods.contains(Modifiers::SHIFT);
+                if right_press_opens_menu(setting, shift) {
+                    self.mouse.right.to_program = None;
+                    self.mouse.right.kept = Some(KeptClick {
+                        pane: id,
+                        input: m,
+                        hit,
+                    });
+                    // Its release is not the program's either.
+                    self.mouse.swallow = Some(MouseButton::Right);
+                    if setting == RightClick::Ask && !shift {
+                        self.ask_right_click(host);
+                    }
+                    host.show_menu(&self.context_menu(id), m.x, m.y);
+                } else {
+                    self.mouse.right.to_program = Some(id);
+                    self.mouse.right.kept = None;
+                    if self.mouse.swallow == Some(MouseButton::Right) {
+                        self.mouse.swallow = None;
+                    }
+                    self.report_mouse(id, plain, hit);
+                }
+                true
+            }
+            MouseInputKind::Release(MouseButton::Right)
+                if self.mouse.right.to_program.is_some() =>
+            {
+                self.mouse.right.to_program = None;
+                self.report_mouse(id, plain, hit);
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// The question about right-clicks, once per window and run: in a bar
+    /// over the terminal where the shell has one, else said in a banner.
+    fn ask_right_click(&mut self, host: &mut dyn Host) {
+        if self.mouse.right.asked {
+            return;
+        }
+        self.mouse.right.asked = true;
+        let id = PromptId(self.next_token);
+        self.next_token += 1;
+        if host.show_offer(id, &right_click_question(), &right_click_buttons()) {
+            self.mouse.right.question = Some(id);
+        } else {
+            self.show_banner(RIGHT_CLICK_NOTE.to_owned(), BannerKind::Warning);
+            host.request_redraw();
+        }
+    }
+
+    /// The shell's answer to a bar shown with [`Host::show_offer`]: the
+    /// index of the button pressed, or `None` when the bar went without
+    /// one. For the question about right-clicks, the first button keeps
+    /// the menu and the second gives right-clicks to the program: the
+    /// choice is written to the config file and is in force at once (in
+    /// the other windows when they read the file again). Any other way
+    /// leaves `ask`.
+    pub fn offer_answered(&mut self, host: &mut dyn Host, id: PromptId, button: Option<usize>) {
+        if self.mouse.right.question != Some(id) {
+            return;
+        }
+        self.mouse.right.question = None;
+        let (value, setting) = match button {
+            Some(0) => ("menu", RightClick::Menu),
+            Some(1) => ("program", RightClick::Program),
+            _ => return,
+        };
+        let saved = self
+            .process
+            .config()
+            .sources()
+            .and_then(|s| s.user)
+            .ok_or_else(|| "the config file location is not known".to_owned())
+            .and_then(|path| {
+                crate::instance::apply_edits_to(&path, &[Edit::set("mouse.right_click", value)])
+                    .map_err(|e| e.to_string())
+            });
+        // This window follows at once; the others with the reload.
+        self.config.mouse.right_click = setting;
+        match saved {
+            Ok(()) => {
+                if !self.process.config().watching() {
+                    let _ = self.reload_now(host);
+                }
+            }
+            Err(e) => {
+                self.show_banner(
+                    format!("Cannot save the choice: {e}. It applies to this window for now."),
+                    BannerKind::Warning,
+                );
+                host.request_redraw();
+            }
+        }
+    }
+
+    /// Sends the right-click the window kept back for its menu to the
+    /// program after all: its press and its release, without Shift.
+    pub(super) fn send_kept_right_click(&mut self) -> Result<(), crate::action::ActionError> {
+        use crate::action::ActionError;
+        let Some(k) = self.mouse.right.kept.take() else {
+            return Err(ActionError::Unavailable(
+                "no right-click is waiting for the program",
+            ));
+        };
+        if self.pane_state(k.pane).is_none() || self.tracking(k.pane).0 == MouseTracking::Off {
+            return Err(ActionError::Unavailable(
+                "the program no longer uses the mouse",
+            ));
+        }
+        let mods = Modifiers(k.input.mods.0 & !Modifiers::SHIFT.0);
+        let press = MouseInput {
+            kind: MouseInputKind::Press(MouseButton::Right),
+            mods,
+            ..k.input
+        };
+        let release = MouseInput {
+            kind: MouseInputKind::Release(MouseButton::Right),
+            ..press
+        };
+        self.report_mouse(k.pane, press, k.hit);
+        self.report_mouse(k.pane, release, k.hit);
+        Ok(())
     }
 
     /// Moves the selection head to `hit`.
@@ -1274,3 +1597,7 @@ impl TerminalWindow {
         self.request_read(host, pane, kind, ReadPurpose::Osc52(req));
     }
 }
+
+#[cfg(test)]
+#[path = "right_click_tests.rs"]
+mod right_click_tests;

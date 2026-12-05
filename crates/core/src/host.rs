@@ -551,6 +551,21 @@ pub trait Host {
         let _ = suggested;
         self.choose_plugin_file(plugin, prompt, save, title)
     }
+
+    /// Shows a bar over the window's terminal that asks something, drawn
+    /// as the shell draws its other offers (the windows of an earlier run,
+    /// a project's layout file): `lines` of plain text, the first one the
+    /// title, and up to three `buttons`. The bar never takes the keyboard.
+    /// The shell takes the bar away when a button is pressed or the window
+    /// closes, and answers through
+    /// [`TerminalWindow::offer_answered`](crate::TerminalWindow::offer_answered)
+    /// with the index of the button pressed, or `None` when the bar went
+    /// without one. Returns whether a bar shows; the default shows none
+    /// and the window says what it would have asked in a banner instead.
+    fn show_offer(&mut self, id: PromptId, lines: &[String], buttons: &[String]) -> bool {
+        let _ = (id, lines, buttons);
+        false
+    }
 }
 
 /// A yes/no question for [`Host::confirm`].

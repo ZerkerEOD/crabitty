@@ -269,3 +269,130 @@ fn initial_surface_includes_the_strip_at_four_scales() {
         }
     }
 }
+
+/// The window's label in the strip (a session window's chip, a plain
+/// window's name): placed first, capped at its own width, narrower
+/// rather than hidden, its name cut in the middle.
+mod label {
+    use crate::chrome::{
+        CaptionMode, ChromeModel, StatusChrome, StatusWidth, StripLayout, TabChrome, chip_label,
+        metrics, px,
+    };
+    use crate::layout::TabId;
+    use crate::plugins::Tone;
+
+    /// Seven pixels a character.
+    fn measure(s: &str) -> u32 {
+        s.chars().count() as u32 * 7
+    }
+
+    fn chip(text: &str, priority: i16) -> StatusChrome {
+        let name = text.split(" @ ").next().unwrap_or(text).chars().count();
+        StatusChrome {
+            text: text.into(),
+            tone: Tone::Accent,
+            icon: None,
+            right: false,
+            priority,
+            clickable: true,
+            width: StatusWidth::Chip { name },
+        }
+    }
+
+    fn plugin(text: &str, priority: i16) -> StatusChrome {
+        StatusChrome {
+            text: text.into(),
+            tone: Tone::Normal,
+            icon: None,
+            right: true,
+            priority,
+            clickable: true,
+            width: StatusWidth::Plugin,
+        }
+    }
+
+    fn strip(status: Vec<StatusChrome>) -> ChromeModel {
+        let tab = |id| TabChrome {
+            id: TabId(id),
+            title: "sh".into(),
+            bell: false,
+            activity: false,
+            progress: None,
+            panes: 1,
+            zoomed: false,
+            view: false,
+        };
+        ChromeModel {
+            tabs: vec![tab(1), tab(2)],
+            visible: true,
+            caption: CaptionMode::System,
+            focused: true,
+            status,
+            ..ChromeModel::default()
+        }
+    }
+
+    /// Paddings and the space around a clickable segment, at scale 1.
+    fn extras() -> u32 {
+        2 * px(metrics::STATUS_PADDING, 1.0) + 2 * (px(metrics::STATUS_GAP, 1.0) / 2)
+    }
+
+    const LONG: &str = "a-session-with-a-rather-long-name-made-by-a-script-somewhere @ box \u{b7} \
+                        connected";
+
+    /// Broken, the label would vanish from a short strip (as plugin
+    /// segments do), or a plugin of higher priority would push it out.
+    #[test]
+    fn the_label_is_never_dropped() {
+        // 300 px: after the room of two tabs and the buttons, 120 are left.
+        let m = strip(vec![chip(LONG, i16::MIN), plugin("rec", 10)]);
+        let l = StripLayout::compute(&m, 300, 1.0, &measure);
+        assert_eq!(l.status.len(), 1, "{:?}", l.status);
+        assert_eq!(l.status[0].0, 0);
+        assert_eq!(l.status[0].1[2], 120, "it takes what is left");
+        // No budget at all: it keeps its minimum.
+        let l = StripLayout::compute(&m, 100, 1.0, &measure);
+        assert_eq!(l.status.len(), 1);
+        let floor = extras() + measure(&"0".repeat(metrics::CHIP_MIN_CHARS));
+        assert_eq!(l.status[0].1[2], floor);
+        assert_eq!(l.status_labels.len(), l.status.len());
+    }
+
+    /// Broken, the chip would be capped at a plugin segment's width (its
+    /// state cut off), or a plugin segment would grow to the chip's.
+    #[test]
+    fn the_label_has_its_own_cap() {
+        let long_plugin = "x".repeat(80);
+        let m = strip(vec![chip(LONG, i16::MAX), plugin(&long_plugin, 0)]);
+        for scale in [1.0f32, 2.0] {
+            let l = StripLayout::compute(&m, (2000.0 * scale) as u32, scale, &|s: &str| {
+                (measure(s) as f32 * scale) as u32
+            });
+            let width = |i: usize| l.status.iter().find(|(k, _)| *k == i).unwrap().1[2];
+            assert_eq!(width(0), px(metrics::CHIP_MAX_WIDTH, scale));
+            assert_eq!(width(1), px(metrics::STATUS_MAX_WIDTH, scale));
+            // A plugin's text is drawn as it sent it; the renderer cuts it.
+            assert_eq!(l.status_labels[1], long_plugin);
+        }
+    }
+
+    /// Broken, the label would be cut at its end, so the host and the
+    /// state (" · connected") would be the first to go.
+    #[test]
+    fn the_name_is_cut_in_the_middle() {
+        let m = strip(vec![chip(LONG, i16::MAX)]);
+        let l = StripLayout::compute(&m, 2000, 1.0, &measure);
+        let label = &l.status_labels[0];
+        assert!(label.ends_with(" @ box \u{b7} connected"), "{label}");
+        assert!(label.starts_with("a-sess"), "{label}");
+        assert!(label.contains('\u{2026}'), "{label}");
+        assert!(measure(label) <= l.status[0].1[2] - extras(), "{label}");
+        // Text that fits is left alone.
+        assert_eq!(chip_label("work @ box", 4, 1000, &measure), "work @ box");
+        // When even the rest does not fit, the name is only the mark.
+        assert_eq!(
+            chip_label("work @ box \u{b7} connected", 4, 14, &measure),
+            "\u{2026} @ box \u{b7} connected"
+        );
+    }
+}

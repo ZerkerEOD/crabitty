@@ -42,6 +42,12 @@
 //! is bare text. The pointer over a segment shows the tooltip its plugin
 //! sent, if any.
 //!
+//! The window's own label (a session window's chip, a plain window's
+//! name; [`StatusWidth::Chip`]) is not a plugin segment: it is placed
+//! first, may be up to [`metrics::CHIP_MAX_WIDTH`] wide, and gets
+//! narrower instead of being hidden, its name cut in the middle so the
+//! host and the state after it stay readable.
+//!
 //! **The indicator** (plugins spec 2.5, 7.2): while a plugin uses
 //! `scrollback.read`, `terminal.commands`, `terminal.record` or `pty.write`
 //! (a bundled plugin using one its manifest declares does not light it;
@@ -154,6 +160,29 @@ pub struct StatusChrome {
     pub priority: i16,
     /// Has an action (hover feedback).
     pub clickable: bool,
+    /// How wide it may get and how it gives way.
+    pub width: StatusWidth,
+}
+
+/// How wide a status segment may get and what happens to it when the strip
+/// is short.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum StatusWidth {
+    /// A plugin's segment or one of the window's marks: at most
+    /// [`metrics::STATUS_MAX_WIDTH`], and hidden whole, by priority, when
+    /// the room runs out.
+    #[default]
+    Plugin,
+    /// The window's own label (a session window's chip, a plain window's
+    /// name): at most [`metrics::CHIP_MAX_WIDTH`], placed before every
+    /// other segment, and made narrower rather than hidden. Its text starts
+    /// with a name of `name` characters; when the label has to be cut, the
+    /// name is cut in its middle so that what follows it (the host and the
+    /// state) stays readable.
+    Chip {
+        /// Characters of the name at the start of the text.
+        name: usize,
+    },
 }
 
 /// What the strip shows.
@@ -225,6 +254,10 @@ pub struct StripLayout {
     pub buttons: Vec<(CaptionButton, Rect)>,
     /// Shown status segments: index into [`ChromeModel::status`], box.
     pub status: Vec<(usize, Rect)>,
+    /// The text each shown status segment draws (same order as
+    /// [`status`](Self::status)): a chip's text already cut to its room,
+    /// a plugin's text as it sent it (the renderer cuts it at its end).
+    pub status_labels: Vec<String>,
     /// The indicator's box, when it shows.
     pub indicator: Option<Rect>,
     /// Height of the resize band at the top of a drawn caption, physical
@@ -279,6 +312,12 @@ pub mod metrics {
     pub const STATUS_PADDING: u16 = 8;
     /// Widest status segment.
     pub const STATUS_MAX_WIDTH: u16 = 180;
+    /// Widest window label ([`super::StatusWidth::Chip`]): room for a
+    /// session name, its host and its state in the default font.
+    pub const CHIP_MAX_WIDTH: u16 = 320;
+    /// Characters of the chrome font a window label keeps at the least
+    /// when the strip is short, besides its paddings.
+    pub const CHIP_MIN_CHARS: usize = 4;
     /// Space a clickable status segment keeps around its background, split
     /// between its two sides, so two of them side by side read as two
     /// buttons.
@@ -364,17 +403,50 @@ fn segment_margin(s: &StatusChrome, scale: f32) -> u32 {
     }
 }
 
-/// A status segment's width: padding, its icon, its text, the space
-/// around a clickable one's background, capped.
-fn segment_width(s: &StatusChrome, scale: f32, text_width: &dyn Fn(&str) -> u32) -> u32 {
+/// Everything in a status segment but its text: paddings, its icon and
+/// the space around a clickable one's background.
+fn segment_extras(s: &StatusChrome, scale: f32) -> u32 {
     let pad = px(metrics::STATUS_PADDING, scale);
     let icon = if s.icon.is_some() {
         px(metrics::ICON, scale) + pad / 2
     } else {
         0
     };
-    (2 * pad + 2 * segment_margin(s, scale) + icon + text_width(&s.text))
-        .min(px(metrics::STATUS_MAX_WIDTH, scale))
+    2 * pad + 2 * segment_margin(s, scale) + icon
+}
+
+/// A status segment's width: padding, its icon, its text, the space
+/// around a clickable one's background, capped by its kind's limit.
+fn segment_width(s: &StatusChrome, scale: f32, text_width: &dyn Fn(&str) -> u32) -> u32 {
+    let cap = match s.width {
+        StatusWidth::Plugin => metrics::STATUS_MAX_WIDTH,
+        StatusWidth::Chip { .. } => metrics::CHIP_MAX_WIDTH,
+    };
+    (segment_extras(s, scale) + text_width(&s.text)).min(px(cap, scale))
+}
+
+/// The narrowest a window label gets: its extras and
+/// [`metrics::CHIP_MIN_CHARS`] characters.
+fn chip_min_width(s: &StatusChrome, scale: f32, text_width: &dyn Fn(&str) -> u32) -> u32 {
+    segment_extras(s, scale) + text_width(&"0".repeat(metrics::CHIP_MIN_CHARS))
+}
+
+/// A window label's text cut to `room`: whole when it fits; otherwise the
+/// name (its first `name` characters) cut in the middle with `…`, and the
+/// rest (host and state) kept whole. When even the rest does not fit, the
+/// name is only `…` and the renderer cuts the end.
+pub fn chip_label(text: &str, name: usize, room: u32, text_width: &dyn Fn(&str) -> u32) -> String {
+    if text_width(text) <= room {
+        return text.to_owned();
+    }
+    let split = text.char_indices().nth(name).map_or(text.len(), |(i, _)| i);
+    let (head, tail) = text.split_at(split);
+    let left = room.saturating_sub(text_width(tail));
+    let cut = elide_middle(head, left, text_width);
+    if cut.is_empty() && !head.is_empty() {
+        return format!("\u{2026}{tail}");
+    }
+    format!("{cut}{tail}")
 }
 
 /// The indicator's width for `label`.
@@ -451,15 +523,31 @@ impl StripLayout {
         let budget = right
             .saturating_sub(drag + new_w + menu_w + tab_reserve)
             .min(width * 2 / 5);
-        let widths: Vec<u32> = model
+        let mut widths: Vec<u32> = model
             .status
             .iter()
             .map(|s| segment_width(s, scale, text_width))
             .collect();
-        let mut order: Vec<usize> = (0..model.status.len()).collect();
-        order.sort_by(|a, b| model.status[*b].priority.cmp(&model.status[*a].priority));
         let mut shown = vec![false; model.status.len()];
         let mut used = 0u32;
+        // The window's label first: it shrinks to what is left of the
+        // budget (never below its minimum, never past the strip's free
+        // room) instead of being hidden.
+        for (i, s) in model.status.iter().enumerate() {
+            if let StatusWidth::Chip { .. } = s.width {
+                let floor = chip_min_width(s, scale, text_width);
+                let w = widths[i]
+                    .min(budget.saturating_sub(used).max(floor))
+                    .min(right.saturating_sub(used));
+                widths[i] = w;
+                used += w;
+                shown[i] = w > 0;
+            }
+        }
+        let mut order: Vec<usize> = (0..model.status.len())
+            .filter(|i| model.status[*i].width == StatusWidth::Plugin)
+            .collect();
+        order.sort_by(|a, b| model.status[*b].priority.cmp(&model.status[*a].priority));
         for i in order {
             if used + widths[i] <= budget {
                 used += widths[i];
@@ -467,11 +555,21 @@ impl StripLayout {
             }
         }
         let mut status = Vec::new();
+        let mut status_labels = Vec::new();
         let mut sx = right - used;
         for side in [false, true] {
             for (i, s) in model.status.iter().enumerate() {
                 if shown[i] && s.right == side {
                     status.push((i, [sx, top, widths[i], top_th]));
+                    status_labels.push(match s.width {
+                        StatusWidth::Plugin => s.text.clone(),
+                        StatusWidth::Chip { name } => chip_label(
+                            &s.text,
+                            name,
+                            widths[i].saturating_sub(segment_extras(s, scale)),
+                            text_width,
+                        ),
+                    });
                     sx += widths[i];
                 }
             }
@@ -531,6 +629,7 @@ impl StripLayout {
             profile_menu: [x + new_w, top, menu_w, th],
             buttons,
             status,
+            status_labels,
             indicator,
             resize_band,
         }
@@ -1162,10 +1261,11 @@ fn status_items(
         glass.map_or(colors.divider, |g| g.hairline),
     ));
     let pad = px(STATUS_PADDING, scale);
-    for (i, r) in &layout.status {
+    for (k, (i, r)) in layout.status.iter().enumerate() {
         let Some(s) = model.status.get(*i) else {
             continue;
         };
+        let text = layout.status_labels.get(k).unwrap_or(&s.text);
         let margin = segment_margin(s, scale);
         if s.clickable {
             let active = state.hover == Some(ChromeHit::Status(*i))
@@ -1230,7 +1330,7 @@ fn status_items(
             x += side + pad / 2;
         }
         out.push(ChromeItem::Text(ChromeText {
-            text: s.text.clone(),
+            text: text.clone(),
             rect: rectf([x, r[1], (r[0] + r[2]).saturating_sub(x + pad), r[3]]),
             color,
             align: TextAlign::Start,
@@ -1513,6 +1613,7 @@ mod tests {
             right,
             priority,
             clickable: true,
+            width: StatusWidth::Plugin,
         }
     }
 

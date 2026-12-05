@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 use crabitty_config::ActionRef;
 
 use super::{BannerKind, PaletteState, Pending, TerminalWindow};
-use crate::chrome::StatusChrome;
+use crate::chrome::{StatusChrome, StatusWidth};
 use crate::palette::Palette;
 use crate::plugin_ui::{self, PluginPrompt, StatusBoard};
 use crate::plugins::{Invocation, PluginSummary, StatusSegment, UiEvent};
@@ -102,9 +102,13 @@ impl TerminalWindow {
     }
 
     /// The tooltip of the status item at `index` of the strip's status
-    /// list: the text its plugin sent (sanitised and cut by the board),
-    /// `None` when it sent none.
+    /// list: for the first, the window's label, everything it may not
+    /// have room to show; otherwise the text its plugin sent (sanitised
+    /// and cut by the board), `None` when it sent none.
     pub(super) fn status_tooltip(&self, index: usize) -> Option<String> {
+        if index == 0 {
+            return Some(self.chip_tooltip());
+        }
         if let Some(t) = self.sharing_tooltip(index) {
             return Some(t);
         }
@@ -130,6 +134,7 @@ impl TerminalWindow {
                 right: s.right,
                 priority: s.priority,
                 clickable: s.action.is_some(),
+                width: StatusWidth::Plugin,
             })
             .collect()
     }

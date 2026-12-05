@@ -1301,6 +1301,25 @@ fn parking_block(items: &[crate::MenuItem]) -> Vec<String> {
         .collect()
 }
 
+/// The labels of the group that follows the one holding `label` (from the
+/// separator after it up to the next separator).
+fn group_after(items: &[crate::MenuItem], label: &str) -> Vec<String> {
+    let rows = menu_rows(items);
+    let at = rows
+        .iter()
+        .position(|r| r.as_ref().is_some_and(|(l, _, _)| l == label))
+        .unwrap_or_else(|| panic!("{label} in {rows:?}"));
+    let sep = at
+        + rows[at..]
+            .iter()
+            .position(Option::is_none)
+            .expect("a separator after the group");
+    rows[sep + 1..]
+        .iter()
+        .map_while(|r| r.as_ref().map(|(l, _, _)| l.clone()))
+        .collect()
+}
+
 /// The new-tab drop-down ends with the session pickers after a
 /// separator (greyed out when this build has no sessions) and the
 /// overview (always there: it lists this process's windows too).
@@ -1381,9 +1400,14 @@ fn a_local_windows_menus_offer_parking_and_sessions() {
 fn a_session_windows_menus_offer_parking_and_detaching() {
     let (mut w, mut host, link, _a, _b) = attached();
     let m = w.context_menu(w.focused_pane());
+    // Parking in its own group; detaching in the sessions group after it.
     assert_eq!(
         parking_block(&m),
-        ["Park Pane", "Restore Parked Pane\u{2026}", "Detach Session"]
+        ["Park Pane", "Restore Parked Pane\u{2026}"]
+    );
+    assert_eq!(
+        group_after(&m, "Restore Parked Pane\u{2026}"),
+        ["Detach Pane", "Detach Session", "End All Sessions\u{2026}"]
     );
     assert!(menu_row(&m, "Park Pane").unwrap().0);
     assert!(!menu_row(&m, "Restore Parked Pane\u{2026}").unwrap().0);
@@ -1438,6 +1462,10 @@ fn a_session_windows_menus_offer_parking_and_detaching() {
     assert!(!menu_row(&m, "Park Pane").unwrap().0);
     assert!(!menu_row(&m, "Restore Parked Pane\u{2026}").unwrap().0);
     assert!(menu_row(&m, "Detach Session").unwrap().0);
+    // Broken, a read-only window would offer to take a pane out of a
+    // session it may not change.
+    assert!(!menu_row(&m, "Detach Pane").unwrap().0);
+    assert!(menu_row(&m, "End All Sessions\u{2026}").unwrap().0);
 }
 
 // ------------------------------------------------------------ who is here
@@ -2228,4 +2256,165 @@ fn a_window_as_a_guest_opens_no_link() {
     let (mut w, mut host) = window(&link);
     w.act_on_link(&mut host, OpenDecision::Open("https://x.test/".into()));
     assert_eq!(host.opened, ["https://x.test/"]);
+}
+
+// ------------------------------------------------------------ the label
+
+/// Broken, what the strip cuts from the chip (its state, read-only,
+/// independent) would be readable nowhere, or the count of clients would
+/// be wrong.
+#[test]
+fn the_chips_tooltip_says_everything_whole() {
+    use crate::session::RosterWho::Device;
+    let (mut w, mut host, link, _, _) = attached();
+    assert_eq!(
+        w.status_tooltip(0).as_deref(),
+        Some("Session: work\nComputer: box\nState: connected")
+    );
+    roster(
+        &mut w,
+        &mut host,
+        &link,
+        vec![
+            me(Role::ReadWrite),
+            member(2, Device, "phone", Role::ReadWrite),
+        ],
+    );
+    let tip = w.status_tooltip(0).unwrap();
+    assert!(tip.ends_with("\n2 clients attached"), "{tip}");
+    roster(&mut w, &mut host, &link, vec![me(Role::ReadWrite)]);
+    let tip = w.status_tooltip(0).unwrap();
+    assert!(tip.ends_with("\n1 client attached"), "{tip}");
+    link.with(|s| {
+        s.info = Some(info(
+            Role::ReadOnly,
+            ViewMode::Independent,
+            ConnectionState::Connected { screen_mode: false },
+        ));
+    });
+    w.on_wake(&mut host, Instant::now());
+    let tip = w.status_tooltip(0).unwrap();
+    assert!(
+        tip.contains("\nRead-only: this window can watch but not type.\n"),
+        "{tip}"
+    );
+    assert!(
+        tip.contains("\nIndependent: this window chooses its own tab and pane.\n"),
+        "{tip}"
+    );
+    let chip = w.chrome_model().status[0].text.clone();
+    assert!(
+        chip.ends_with(" \u{b7} read-only \u{b7} independent"),
+        "{chip}"
+    );
+    // A plain window names itself and says what the name is for.
+    let plain = local_window(Config::default());
+    let tip = plain.status_tooltip(0).unwrap();
+    assert!(
+        tip.starts_with(&format!("Window: {}\n", plain.window_name())),
+        "{tip}"
+    );
+}
+
+/// Broken, the label's menu would offer what the daemon refuses (renaming
+/// or ending from a read-only or non-admin attachment), or a plain window
+/// would offer to become a session where it cannot.
+#[test]
+fn the_chips_menu_offers_what_this_attachment_may_do() {
+    let (mut w, mut host, link, _, _) = attached();
+    let rows = |w: &TerminalWindow| {
+        menu_rows(&w.chip_menu())
+            .into_iter()
+            .map(|r| r.map(|(l, e, _)| (l, e)))
+            .collect::<Vec<_>>()
+    };
+    let row = |l: &str, e: bool| Some((l.to_owned(), e));
+    assert_eq!(
+        rows(&w),
+        [
+            row("Rename Session\u{2026}", true),
+            row("Detach", true),
+            row("Overview\u{2026}", true),
+            None,
+            row("End Session\u{2026}", true),
+        ]
+    );
+    link.with(|s| s.no_admin = true);
+    w.on_wake(&mut host, Instant::now());
+    assert_eq!(
+        rows(&w),
+        [
+            row("Rename Session\u{2026}", false),
+            row("Detach", true),
+            row("Overview\u{2026}", true),
+            None,
+            row("End Session\u{2026}", false),
+        ]
+    );
+    link.with(|s| {
+        s.no_admin = false;
+        s.info = Some(info(
+            Role::ReadOnly,
+            ViewMode::Follow,
+            ConnectionState::Connected { screen_mode: false },
+        ));
+    });
+    w.on_wake(&mut host, Instant::now());
+    assert_eq!(rows(&w)[0], row("Rename Session\u{2026}", false));
+    assert_eq!(rows(&w)[4], row("End Session\u{2026}", false));
+    let plain = local_window(Config::default());
+    assert_eq!(
+        rows(&plain),
+        [
+            row("Rename Window\u{2026}", true),
+            row("Make This Window a Session", plain.handover_possible()),
+            row("Overview\u{2026}", true),
+        ]
+    );
+}
+
+/// Broken, a click on the chip would do nothing (as before), or the
+/// label would not be the window's own kind of item; the sharing pill
+/// keeps its index.
+#[test]
+fn a_click_on_the_label_opens_its_menu() {
+    use crate::chrome::{ChromeHit, StatusWidth};
+    use crate::input::{MouseInput, MouseInputKind};
+    use crabitty_vt_core::input::{Modifiers, MouseButton};
+    let (mut w, mut host, _link, _, _) = attached();
+    let model = w.chrome_model();
+    assert!(model.status[0].clickable);
+    assert_eq!(model.status[0].width, StatusWidth::Chip { name: 4 });
+    let plain = local_window(Config::default());
+    let first = plain.chrome_model().status[0].clone();
+    assert!(first.clickable);
+    assert_eq!(
+        first.width,
+        StatusWidth::Chip {
+            name: plain.window_name().chars().count()
+        }
+    );
+    let strip = w.strip_layout();
+    let (_, r) = *strip.status.iter().find(|(i, _)| *i == 0).unwrap();
+    let (x, y) = (
+        f64::from(r[0]) + f64::from(r[2]) / 2.0,
+        f64::from(r[1]) + f64::from(r[3]) / 2.0,
+    );
+    assert_eq!(w.chrome_hit(x, y), ChromeHit::Status(0));
+    for kind in [
+        MouseInputKind::Press(MouseButton::Left),
+        MouseInputKind::Release(MouseButton::Left),
+    ] {
+        w.handle_input(
+            &mut host,
+            crate::InputEvent::Mouse(MouseInput {
+                kind,
+                x,
+                y,
+                mods: Modifiers::NONE,
+                clicks: 1,
+            }),
+        );
+    }
+    assert_eq!(host.menus.last(), Some(&w.chip_menu()));
 }

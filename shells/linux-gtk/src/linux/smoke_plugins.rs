@@ -615,8 +615,8 @@ pub(crate) async fn plugins_scenario(shell: Rc<Shell>, plan: Plan, lines: Lines)
         ];
     });
     refresh(&shell);
-    // The window's own name is in the status area too (first, and the
-    // first to give way): the plugins' segments are the rest.
+    // The window's own name is in the status area too (first, and never
+    // hidden): the plugins' segments are the rest.
     let segments = |t: &TerminalWindow| {
         let name = t.window_name().to_owned();
         t.chrome_model()
@@ -643,7 +643,7 @@ pub(crate) async fn plugins_scenario(shell: Rc<Shell>, plan: Plan, lines: Lines)
             t.strip_layout()
                 .status
                 .iter()
-                .find(|(i, _)| model.status[*i].clickable)
+                .find(|(i, _)| *i > 0 && model.status[*i].clickable)
                 .map(|(_, r)| *r)
         })
         .flatten();

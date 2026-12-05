@@ -391,6 +391,7 @@ impl TerminalWindow {
             ("detach_tab", _) => self.show_warning(host, NOT_AVAILABLE_YET.into()),
             // r7: HP fills this
             ("open_help", _) => self.show_warning(host, NOT_AVAILABLE_YET.into()),
+            ("send_right_click", _) => self.send_kept_right_click()?,
             ("session_kill" | "session_follow", _) => {
                 return Err(ActionError::Unavailable("this window shows no session"));
             }

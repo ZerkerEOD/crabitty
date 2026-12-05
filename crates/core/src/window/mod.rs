@@ -275,6 +275,8 @@ struct MouseState {
     swallow: Option<MouseButton>,
     /// The pointer position, physical pixels.
     pos: (f64, f64),
+    /// The right button while a program reports the mouse (`input`).
+    right: input::RightButton,
 }
 
 /// Prompt timing from OSC 133 marks (spec section 7.1).
