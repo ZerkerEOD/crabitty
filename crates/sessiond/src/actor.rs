@@ -4554,8 +4554,9 @@ pub fn watch_config(
 /// The shared socket's service for the daemon (Linux and macOS): the base
 /// is `/tmp` (macOS: `/private/tmp`) unless `<ENV_PREFIX>_SHARE_BASE`
 /// names another (tests), the owner is this process's uid, names are
-/// looked up on this machine. Elsewhere `None`, and a list in the
-/// configuration is said to be ignored.
+/// looked up on this machine. On Windows the shared pipe of this
+/// process's account. Elsewhere `None`, and a list in the configuration is
+/// said to be ignored.
 #[must_use]
 pub fn share_port(
     config: &crabitty_config::Config,
@@ -4576,7 +4577,22 @@ pub fn share_port(
             crate::sharing::system_resolver(),
         )))
     }
-    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    // Windows: the shared pipe; never for an elevated window's own daemon,
+    // whose sessions are not shared, as root's are not.
+    #[cfg(windows)]
+    {
+        let _ = config;
+        let own = crabitty_session_transport::share::own_token().ok()?;
+        if own.admin && own.integrity >= crabitty_session_transport::Integrity::High {
+            return None;
+        }
+        Some(Arc::new(crate::sharing::PipeShareService::new(
+            own.sid,
+            Arc::clone(server),
+            crate::sharing::system_resolver(),
+        )))
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
     {
         let _ = server;
         if !config.sharing.accounts.is_empty() {

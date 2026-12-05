@@ -2133,7 +2133,7 @@ pub fn spawn(
     let slot = if peer_now.kind == PeerKind::Shared {
         match &cfg.guests {
             Some(g) => g
-                .enter(peer_now.uid.unwrap_or(u32::MAX))
+                .enter_id(crate::sharing::guest_key(&peer_now))
                 .map(|g| Some(HelloSlot::Guest(g))),
             None => Some(None),
         }

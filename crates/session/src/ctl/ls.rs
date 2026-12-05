@@ -367,9 +367,8 @@ fn sessions_json(o: &mut String, sessions: &[SessionInfo], panes: Option<&Positi
     }
 }
 
-/// What one account's service said to root's `ls --users`. Only Linux
-/// looks for other accounts' services: elsewhere nothing outside the tests
-/// builds the states of a service that was reached.
+/// What one account's service said to root's `ls --users` (on Windows,
+/// an elevated administrator's or SYSTEM's).
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub(crate) enum UserState {
@@ -381,13 +380,17 @@ pub(crate) enum UserState {
     Failed,
 }
 
-/// One account in root's `ls --users`, named from its verified uid.
+/// One account in root's `ls --users`, named from its verified uid (on
+/// Windows its verified security identifier).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct UserSessions {
-    /// The account's name (cleaned), else `#UID`.
+    /// The account's name (cleaned), else `#UID` (on Windows the SID).
     pub(crate) user: String,
-    /// Its uid.
+    /// Its uid (unused on Windows).
     pub(crate) uid: u32,
+    /// Windows: its security identifier; the JSON then has `"uid": null`
+    /// and `"sid"`.
+    pub(crate) sid: Option<String>,
     /// What its service said.
     pub(crate) state: UserState,
 }
@@ -421,7 +424,16 @@ pub(crate) fn users_json(users: &[UserSessions]) -> String {
             UserState::Older => ("older", &[]),
             UserState::Failed => ("failed", &[]),
         };
-        let _ = write!(o, ",\"uid\":{},\"state\":\"{state}\",\"sessions\":[", u.uid);
+        match &u.sid {
+            None => {
+                let _ = write!(o, ",\"uid\":{}", u.uid);
+            }
+            Some(sid) => {
+                o.push_str(",\"uid\":null,\"sid\":");
+                json_string(&mut o, &sanitize(sid, NAME_MAX * 4));
+            }
+        }
+        let _ = write!(o, ",\"state\":\"{state}\",\"sessions\":[");
         sessions_json(&mut o, list, None);
         o.push_str("]}");
     }
@@ -746,29 +758,57 @@ mod tests {
             UserSessions {
                 user: "root".into(),
                 uid: 0,
+                sid: None,
                 state: UserState::Answered(vec![info(1, "admin")]),
             },
             UserSessions {
                 user: "alex".into(),
                 uid: 1000,
+                sid: None,
                 state: UserState::Answered(vec![info(2, "work"), b]),
             },
             UserSessions {
                 user: "dana\u{1b}[2J".into(),
                 uid: 1001,
+                sid: None,
                 state: UserState::Older,
             },
             UserSessions {
                 user: "#1002".into(),
                 uid: 1002,
+                sid: None,
                 state: UserState::Failed,
             },
             UserSessions {
                 user: "kim".into(),
                 uid: 1003,
+                sid: None,
                 state: UserState::Answered(Vec::new()),
             },
         ]
+    }
+
+    /// Broken, this shows a Windows account in `ls --users --json` given a
+    /// made-up uid, its security identifier left out, or the Linux and
+    /// macOS form changed.
+    #[test]
+    fn a_windows_account_is_listed_by_its_sid() {
+        let users = vec![UserSessions {
+            user: "PC1\\dana".into(),
+            uid: 0,
+            sid: Some("S-1-5-21-1-2-3-1001".into()),
+            state: UserState::Failed,
+        }];
+        let j = users_json(&users);
+        assert!(
+            j.contains(
+                r#"{"user":"PC1\\dana","uid":null,"sid":"S-1-5-21-1-2-3-1001","state":"failed""#
+            ),
+            "{j}"
+        );
+        assert!(!users_json(&users()).contains("\"sid\""));
+        let v: serde_json::Value = serde_json::from_str(j.trim()).unwrap();
+        assert!(v["users"][0]["uid"].is_null());
     }
 
     #[test]

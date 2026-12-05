@@ -54,6 +54,7 @@ fn entry(
     ResolvedAccount {
         user: user.into(),
         uid,
+        id: uid.map(crabitty_config::sharing::AccountId::Uid),
         role,
         sessions: sessions.map(|s| s.iter().map(|n| (*n).to_owned()).collect()),
         state: if uid.is_some() {

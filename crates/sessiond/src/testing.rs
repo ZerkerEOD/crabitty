@@ -862,6 +862,7 @@ impl TestDaemon {
             g.0.push(crabitty_config::sharing::ResolvedAccount {
                 user: "guest".into(),
                 uid: Some(uid),
+                id: Some(crabitty_config::sharing::AccountId::Uid(uid)),
                 role: match ceiling {
                     Role::ReadOnly => crabitty_config::sharing::ShareRole::ReadOnly,
                     Role::ReadWrite => crabitty_config::sharing::ShareRole::ReadWrite,

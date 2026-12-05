@@ -1489,6 +1489,7 @@ fn list(td: &TestDaemon, c: &TestConn, entry: Option<(ShareRole, Option<&[&str]>
         .map(|(role, sessions)| ResolvedAccount {
             user: "dana".into(),
             uid: Some(DANA),
+            id: Some(crabitty_config::sharing::AccountId::Uid(DANA)),
             role,
             sessions: sessions.map(|s| s.iter().map(|n| (*n).to_owned()).collect()),
             state: AccountState::Active,
@@ -1885,6 +1886,7 @@ fn the_list_changes_before_a_later_write_of_the_account_is_looked_at() {
             resolved: vec![ResolvedAccount {
                 user: "dana".into(),
                 uid: Some(DANA),
+                id: Some(crabitty_config::sharing::AccountId::Uid(DANA)),
                 role: ShareRole::ReadOnly,
                 sessions: None,
                 state: AccountState::Active,

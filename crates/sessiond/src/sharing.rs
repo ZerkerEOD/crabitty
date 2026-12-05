@@ -21,6 +21,15 @@
 //! private socket as a guest of its own ([`root_entry`]): every guard below
 //! applies to it as to one account.
 //!
+//! Windows has a shared pipe instead of the shared socket. The table is
+//! keyed by the account as the system names it ([`AccountId`]: a uid, or
+//! a security identifier), the pipe's access list is built from the
+//! table's identifiers and rebuilt with it, and the accept path compares
+//! the SID of the client's token (read through impersonation) against the
+//! table, at medium integrity or above ([`admit_id`]). An elevated
+//! administrator and SYSTEM come in on the private pipe as root does on
+//! Linux, under root's key (`#0`, [`crabitty_config::sharing::is_root_id`]).
+//!
 //! Guests have counters of their own ([`GuestSlots`] for connections in
 //! their hello, the actor's for connected ones, [`AcceptRate`] for the
 //! accept thread), so they can never use up the owner's.
@@ -30,7 +39,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
-use crabitty_config::sharing::{ResolvedAccount, ShareRole, SharedAccount};
+use crabitty_config::sharing::{AccountId, ResolvedAccount, ShareRole, SharedAccount, is_root_id};
 use crabitty_session_proto::msg::Role;
 use crabitty_session_transport::{PeerInfo, PeerKind, Scope};
 
@@ -75,13 +84,13 @@ pub struct AdmitEntry {
     pub scope: Scope,
 }
 
-/// The uids the daemon admits now, and what each may do. Only entries
-/// that count ([`crabitty_config::sharing::AccountState::Active`]) are
-/// here, so a name that does not resolve, a duplicate, the owner's own
+/// The accounts the daemon admits now, and what each may do. Only
+/// entries that count ([`crabitty_config::sharing::AccountState::Active`])
+/// are here, so a name that does not resolve, a duplicate, the owner's own
 /// account, root and an entry whose lookup failed admit nobody.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct AdmitTable {
-    entries: HashMap<u32, AdmitEntry>,
+    entries: HashMap<AccountId, AdmitEntry>,
 }
 
 /// The entry of root, which comes in on the private socket as a guest of
@@ -112,12 +121,14 @@ impl AdmitTable {
     pub fn from_resolved(list: &[ResolvedAccount]) -> Self {
         let mut entries = HashMap::new();
         for r in list {
-            let Some(uid) = r.uid.filter(|_| r.state.is_active()) else {
+            let id = r.id.clone().or_else(|| r.uid.map(AccountId::Uid));
+            let Some(id) = id.filter(|_| r.state.is_active()) else {
                 continue;
             };
-            // `resolve_list` marks a second entry of a uid a duplicate;
-            // the first one wins here as well whatever it was given.
-            entries.entry(uid).or_insert_with(|| AdmitEntry {
+            // `resolve_list` marks a second entry of an account a
+            // duplicate; the first one wins here as well whatever it was
+            // given.
+            entries.entry(id).or_insert_with(|| AdmitEntry {
                 user: r.user.clone(),
                 role: role_of(r.role),
                 scope: match &r.sessions {
@@ -132,7 +143,13 @@ impl AdmitTable {
     /// The entry of `uid`.
     #[must_use]
     pub fn get(&self, uid: u32) -> Option<&AdmitEntry> {
-        self.entries.get(&uid)
+        self.entries.get(&AccountId::Uid(uid))
+    }
+
+    /// The entry of the account `id`.
+    #[must_use]
+    pub fn get_id(&self, id: &AccountId) -> Option<&AdmitEntry> {
+        self.entries.get(id)
     }
 
     /// No account is admitted.
@@ -141,12 +158,33 @@ impl AdmitTable {
         self.entries.is_empty()
     }
 
-    /// The admitted uids, in order.
+    /// The admitted uids, in order (the accounts named by a uid).
     #[must_use]
     pub fn uids(&self) -> Vec<u32> {
-        let mut v: Vec<u32> = self.entries.keys().copied().collect();
+        let mut v: Vec<u32> = self.entries.keys().filter_map(AccountId::uid).collect();
         v.sort_unstable();
         v
+    }
+
+    /// The admitted accounts, in order.
+    #[must_use]
+    pub fn ids(&self) -> Vec<AccountId> {
+        let mut v: Vec<AccountId> = self.entries.keys().cloned().collect();
+        v.sort_unstable();
+        v
+    }
+
+    /// The security identifiers of the admitted accounts, in order: what
+    /// the shared pipe's access list admits on Windows.
+    #[must_use]
+    pub fn sids(&self) -> Vec<String> {
+        self.ids()
+            .into_iter()
+            .filter_map(|id| match id {
+                AccountId::Sid(s) => Some(s),
+                AccountId::Uid(_) => None,
+            })
+            .collect()
     }
 }
 
@@ -159,8 +197,61 @@ pub enum Admit {
     Root,
     /// Not in the table.
     Unlisted,
+    /// Windows: a token below medium integrity (a sandboxed process).
+    LowIntegrity,
     /// Listed: the peer it becomes.
     Guest(PeerInfo),
+}
+
+/// Whether the client of the shared pipe whose token names `id` at
+/// `integrity` comes in (Windows): the owner's own account, SYSTEM, an
+/// account the table does not hold and a token below medium integrity are
+/// closed; a listed account becomes a peer from another account, never an
+/// admin, with its entry's role and sessions.
+#[must_use]
+pub fn admit_id(
+    id: &AccountId,
+    integrity: crabitty_session_transport::Integrity,
+    pid: Option<u32>,
+    owner: &AccountId,
+    table: &AdmitTable,
+) -> Admit {
+    if id == owner {
+        return Admit::Owner;
+    }
+    if is_root_id(id) {
+        return Admit::Root;
+    }
+    if !crabitty_session_transport::shared_integrity_ok(integrity) {
+        return Admit::LowIntegrity;
+    }
+    match table.get_id(id) {
+        None => Admit::Unlisted,
+        Some(e) => Admit::Guest(PeerInfo {
+            kind: PeerKind::Shared,
+            admin: false,
+            pid,
+            uid: id.uid(),
+            bridge_addr: None,
+            device: None,
+            role_ceiling: e.role,
+            scope: e.scope.clone(),
+            account: Some(e.user.clone()),
+            account_id: Some(id.clone()),
+            integrity: Some(integrity),
+        }),
+    }
+}
+
+/// The key under which a guest's connections are counted: its account as
+/// the system names it (root, and on Windows an elevated administrator or
+/// SYSTEM, under `#0`), else its uid, else one key for every peer without
+/// either.
+#[must_use]
+pub fn guest_key(peer: &PeerInfo) -> AccountId {
+    peer.account_id
+        .clone()
+        .unwrap_or(AccountId::Uid(peer.uid.unwrap_or(u32::MAX)))
 }
 
 /// Whether the peer `uid` comes in, from numbers only.
@@ -252,18 +343,19 @@ pub fn describe_entry(e: &AdmitEntry) -> String {
 /// gained access (`share_allow`) or lost some (`share_deny`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ListChange {
-    /// The uid gained an entry, a role or sessions: the entry as it is now.
+    /// The account gained an entry, a role or sessions: the entry as it
+    /// is now.
     Allow {
-        /// The entry's uid.
-        uid: u32,
+        /// The entry's account.
+        id: AccountId,
         /// [`describe_entry`] of the entry now.
         detail: String,
     },
-    /// The uid lost its entry, a role or sessions: what changed (the
+    /// The account lost its entry, a role or sessions: what changed (the
     /// actor adds how many connections it closed).
     Deny {
-        /// The uid it had.
-        uid: u32,
+        /// The account it had.
+        id: AccountId,
         /// What changed.
         what: String,
     },
@@ -280,19 +372,23 @@ fn covers(a: &Scope, b: &Scope) -> bool {
 
 /// Why the account of `old` (an entry that counted) no longer counts,
 /// from the list as resolved now.
-fn why_gone(old: &AdmitEntry, old_uid: u32, now: &[ResolvedAccount]) -> String {
+fn why_gone(old: &AdmitEntry, old_id: &AccountId, now: &[ResolvedAccount]) -> String {
     use crabitty_config::sharing::AccountState as S;
     let Some(r) = now.iter().find(|r| r.user == old.user) else {
         return format!("{} removed from the list", old.user);
     };
-    match (r.state, r.uid) {
+    let id = r.id.clone().or_else(|| r.uid.map(AccountId::Uid));
+    match (r.state, id) {
         (S::NoSuchAccount, _) => format!("{} no longer resolves to an account", old.user),
         (S::LookupFailed, _) => format!("{} could not be looked up", old.user),
         (S::Root, _) => format!("{} now resolves to root", old.user),
         (S::OwnAccount, _) => format!("{} now resolves to this account", old.user),
         (S::Duplicate, _) => format!("{} is now named by an earlier entry", old.user),
-        (S::Active, Some(u)) if u != old_uid => {
+        (S::Active, Some(AccountId::Uid(u))) if AccountId::Uid(u) != *old_id => {
             format!("{} now resolves to uid {u}", old.user)
+        }
+        (S::Active, Some(AccountId::Sid(s))) if AccountId::Sid(s.clone()) != *old_id => {
+            format!("{} now resolves to {s}", old.user)
         }
         (S::Active, _) => format!("{} removed from the list", old.user),
     }
@@ -310,19 +406,19 @@ pub fn list_changes(
     new: &AdmitTable,
     now: &[ResolvedAccount],
 ) -> Vec<ListChange> {
-    let mut uids = old.uids();
-    uids.extend(new.uids());
-    uids.sort_unstable();
-    uids.dedup();
+    let mut ids = old.ids();
+    ids.extend(new.ids());
+    ids.sort_unstable();
+    ids.dedup();
     let mut out = Vec::new();
-    for uid in uids {
-        match (old.get(uid), new.get(uid)) {
+    for id in ids {
+        match (old.get_id(&id), new.get_id(&id)) {
             (Some(o), None) => out.push(ListChange::Deny {
-                uid,
-                what: why_gone(o, uid, now),
+                what: why_gone(o, &id, now),
+                id,
             }),
             (None, Some(n)) => out.push(ListChange::Allow {
-                uid,
+                id,
                 detail: describe_entry(n),
             }),
             (Some(o), Some(n)) => {
@@ -332,7 +428,7 @@ pub fn list_changes(
                 let narrowed = !covers(&n.scope, &o.scope);
                 if raised || widened {
                     out.push(ListChange::Allow {
-                        uid,
+                        id: id.clone(),
                         detail: describe_entry(n),
                     });
                 }
@@ -355,7 +451,7 @@ pub fn list_changes(
                         });
                     }
                     out.push(ListChange::Deny {
-                        uid,
+                        id: id.clone(),
                         what: format!("{} {}", n.user, what.join(", ")),
                     });
                 }
@@ -664,7 +760,7 @@ pub struct GuestSlots {
 #[derive(Debug, Default)]
 struct GuestCount {
     total: usize,
-    per: HashMap<u32, usize>,
+    per: HashMap<AccountId, usize>,
 }
 
 impl Default for GuestSlots {
@@ -687,16 +783,23 @@ impl GuestSlots {
     /// Takes a slot for `uid`, or `None` when either limit is reached.
     #[must_use]
     pub fn enter(&self, uid: u32) -> Option<GuestGuard> {
+        self.enter_id(AccountId::Uid(uid))
+    }
+
+    /// Takes a slot for the account `id` ([`guest_key`]), or `None` when
+    /// either limit is reached.
+    #[must_use]
+    pub fn enter_id(&self, id: AccountId) -> Option<GuestGuard> {
         let mut c = lock(&self.inner);
-        let mine = c.per.get(&uid).copied().unwrap_or(0);
+        let mine = c.per.get(&id).copied().unwrap_or(0);
         if c.total >= self.total || mine >= self.per_uid {
             return None;
         }
         c.total += 1;
-        c.per.insert(uid, mine + 1);
+        c.per.insert(id.clone(), mine + 1);
         Some(GuestGuard {
             inner: Arc::clone(&self.inner),
-            uid,
+            id,
         })
     }
 
@@ -711,17 +814,17 @@ impl GuestSlots {
 #[derive(Debug)]
 pub struct GuestGuard {
     inner: Arc<Mutex<GuestCount>>,
-    uid: u32,
+    id: AccountId,
 }
 
 impl Drop for GuestGuard {
     fn drop(&mut self) {
         let mut c = lock(&self.inner);
         c.total = c.total.saturating_sub(1);
-        if let Some(n) = c.per.get_mut(&self.uid) {
+        if let Some(n) = c.per.get_mut(&self.id) {
             *n = n.saturating_sub(1);
             if *n == 0 {
-                c.per.remove(&self.uid);
+                c.per.remove(&self.id);
             }
         }
     }
@@ -774,11 +877,27 @@ pub type Resolver = Arc<dyn Fn(&[SharedAccount]) -> Vec<ResolvedAccount> + Send 
 /// uid.
 #[must_use]
 pub fn system_resolver() -> Resolver {
-    Arc::new(|accounts: &[SharedAccount]| {
-        let own = crate::hardening::current_euid().unwrap_or(u32::MAX);
-        let lookup = crabitty_config::sharing::Lookup::system();
-        crabitty_config::sharing::resolve_list(accounts, own, &mut |u| lookup.resolve(u))
-    })
+    #[cfg(windows)]
+    {
+        // The system's account lookup, for this process's account.
+        Arc::new(|accounts: &[SharedAccount]| {
+            use crabitty_config::sharing::AccountIds as _;
+            let own = crabitty_session_transport::share::own_token()
+                .map_or_else(|_| AccountId::Sid(String::new()), |t| AccountId::Sid(t.sid));
+            let lookup = crabitty_session_transport::share::WindowsAccounts;
+            crabitty_config::sharing::resolve_list_ids(accounts, &own, &mut |u| {
+                lookup.resolve_id(u)
+            })
+        })
+    }
+    #[cfg(not(windows))]
+    {
+        Arc::new(|accounts: &[SharedAccount]| {
+            let own = crate::hardening::current_euid().unwrap_or(u32::MAX);
+            let lookup = crabitty_config::sharing::Lookup::system();
+            crabitty_config::sharing::resolve_list(accounts, own, &mut |u| lookup.resolve(u))
+        })
+    }
 }
 
 /// What happened to one connection of the shared socket
@@ -1017,6 +1136,201 @@ fn accept_loop(
     }
 }
 
+// ======================================================= the service (Windows)
+
+/// The accept path of the shared pipe (Windows): the decision on an
+/// identified client and the hand-over to the connection layer.
+#[cfg(windows)]
+#[derive(Clone)]
+pub struct PipeAcceptor {
+    /// The owner's account (this process's SID).
+    pub owner: AccountId,
+    /// The table in force.
+    pub table: Arc<std::sync::RwLock<Arc<AdmitTable>>>,
+    /// The connection layer.
+    pub server: Arc<dyn crate::actor::ConnServer>,
+    /// Connections closed because their account is not listed.
+    pub unlisted: Arc<AtomicU64>,
+}
+
+#[cfg(windows)]
+impl PipeAcceptor {
+    /// Decides on one identified client: only a listed account at medium
+    /// integrity or above is handed to the connection layer; everyone else
+    /// is closed with nothing more read and nothing written.
+    pub fn handle(
+        &self,
+        h: &crate::actor::ActorHandle,
+        guest: crabitty_session_transport::share::PipeGuest,
+    ) -> Accepted {
+        let table = Arc::clone(&self.table.read().unwrap_or_else(PoisonError::into_inner));
+        let id = AccountId::Sid(guest.sid.clone());
+        match admit_id(&id, guest.integrity, guest.pid, &self.owner, &table) {
+            Admit::Guest(_) if h.stopping() => {
+                guest.close();
+                Accepted::Stopping
+            }
+            Admit::Guest(peer) => {
+                let conn = h.next_conn_id();
+                self.server
+                    .serve(conn, guest.into_transport(peer), h.clone());
+                Accepted::Served(conn)
+            }
+            other => {
+                if other == Admit::Unlisted {
+                    self.unlisted.fetch_add(1, Ordering::Relaxed);
+                }
+                guest.close();
+                Accepted::Closed(other)
+            }
+        }
+    }
+}
+
+/// The shared pipe's service (Windows): makes the pipe when the actor asks,
+/// runs its accept thread, sets its access list from every new table, and
+/// closes it again.
+#[cfg(windows)]
+pub struct PipeShareService {
+    acceptor: PipeAcceptor,
+    resolver: Resolver,
+    running: Mutex<Option<PipeRunning>>,
+}
+
+#[cfg(windows)]
+struct PipeRunning {
+    path: String,
+    stopper: crabitty_session_transport::share::SharedPipeStopper,
+    access: crabitty_session_transport::share::GuestAccess,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+#[cfg(windows)]
+impl std::fmt::Debug for PipeShareService {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PipeShareService")
+            .field("owner", &self.acceptor.owner)
+            .finish_non_exhaustive()
+    }
+}
+
+#[cfg(windows)]
+impl PipeShareService {
+    /// A service for the owner `owner_sid`, the connection layer `server`
+    /// and the lookup `resolver`. Nothing is made until the actor asks.
+    #[must_use]
+    pub fn new(
+        owner_sid: String,
+        server: Arc<dyn crate::actor::ConnServer>,
+        resolver: Resolver,
+    ) -> Self {
+        Self {
+            acceptor: PipeAcceptor {
+                owner: AccountId::Sid(owner_sid),
+                table: Arc::default(),
+                server,
+                unlisted: Arc::default(),
+            },
+            resolver,
+            running: Mutex::new(None),
+        }
+    }
+
+    fn owner_sid(&self) -> &str {
+        match &self.acceptor.owner {
+            AccountId::Sid(s) => s.as_str(),
+            AccountId::Uid(_) => "",
+        }
+    }
+
+    fn table_sids(&self) -> Vec<String> {
+        self.acceptor
+            .table
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .sids()
+    }
+}
+
+#[cfg(windows)]
+impl SharePort for PipeShareService {
+    fn resolve(&self, accounts: &[SharedAccount]) -> Vec<ResolvedAccount> {
+        (self.resolver)(accounts)
+    }
+
+    fn set_table(&self, table: Arc<AdmitTable>) {
+        let sids = table.sids();
+        *self
+            .acceptor
+            .table
+            .write()
+            .unwrap_or_else(PoisonError::into_inner) = table;
+        // The system's access list follows the table: an account taken off
+        // the list can no longer open the pipe at all.
+        if let Some(r) = lock(&self.running).as_ref() {
+            r.access.set_guests(&sids);
+        }
+    }
+
+    fn open(&self, h: &crate::actor::ActorHandle) -> Result<String, String> {
+        let mut running = lock(&self.running);
+        if let Some(r) = running.as_ref() {
+            return Ok(r.path.clone());
+        }
+        let owner = self.owner_sid().to_owned();
+        let mut pipe =
+            crabitty_session_transport::share::SharedPipe::create(&owner, &self.table_sids())
+                .map_err(|e| e.0)?;
+        let path = pipe.path().display().to_string();
+        let stopper = pipe.stopper();
+        let access = pipe.access(&owner);
+        let acceptor = self.acceptor.clone();
+        let h = h.clone();
+        let thread = std::thread::Builder::new()
+            .name("sessiond-share-accept".into())
+            .spawn(move || {
+                let mut rate = AcceptRate::new(ACCEPTS_PER_SEC, ACCEPT_BURST, Instant::now());
+                loop {
+                    while let Err(wait) = rate.take(Instant::now()) {
+                        std::thread::sleep(wait);
+                    }
+                    match pipe.accept() {
+                        Ok(Some(guest)) => {
+                            let _ = acceptor.handle(&h, guest);
+                        }
+                        Ok(None) => return,
+                        Err(_) => std::thread::sleep(Duration::from_millis(10)),
+                    }
+                }
+            })
+            .map_err(|e| format!("the shared pipe cannot be served: {e}"))?;
+        *running = Some(PipeRunning {
+            path: path.clone(),
+            stopper,
+            access,
+            thread: Some(thread),
+        });
+        Ok(path)
+    }
+
+    fn close(&self) {
+        let taken = lock(&self.running).take();
+        if let Some(mut r) = taken {
+            r.stopper.stop();
+            if let Some(t) = r.thread.take() {
+                let _ = t.join();
+            }
+        }
+    }
+}
+
+#[cfg(windows)]
+impl Drop for PipeShareService {
+    fn drop(&mut self) {
+        self.close();
+    }
+}
+
 // ================================================================ tests
 
 #[cfg(test)]
@@ -1028,6 +1342,7 @@ mod tests {
         ResolvedAccount {
             user: user.into(),
             uid,
+            id: uid.map(AccountId::Uid),
             role: ShareRole::ReadOnly,
             sessions: None,
             state,
@@ -1097,14 +1412,14 @@ mod tests {
         assert_eq!(
             list_changes(&none, &table(&one), &one),
             [ListChange::Allow {
-                uid: 1001,
+                id: AccountId::Uid(1001),
                 detail: "dana read-only all".into()
             }]
         );
         assert_eq!(
             list_changes(&table(&one), &none, &[]),
             [ListChange::Deny {
-                uid: 1001,
+                id: AccountId::Uid(1001),
                 what: "dana removed from the list".into()
             }]
         );
@@ -1113,7 +1428,7 @@ mod tests {
         assert_eq!(
             list_changes(&table(&one), &table(&gone), &gone),
             [ListChange::Deny {
-                uid: 1001,
+                id: AccountId::Uid(1001),
                 what: "dana no longer resolves to an account".into()
             }]
         );
@@ -1122,11 +1437,11 @@ mod tests {
             list_changes(&table(&one), &table(&moved), &moved),
             [
                 ListChange::Deny {
-                    uid: 1001,
+                    id: AccountId::Uid(1001),
                     what: "dana now resolves to uid 1005".into()
                 },
                 ListChange::Allow {
-                    uid: 1005,
+                    id: AccountId::Uid(1005),
                     detail: "dana read-only all".into()
                 },
             ]
@@ -1137,11 +1452,11 @@ mod tests {
             list_changes(&table(&one), &table(&both), &both),
             [
                 ListChange::Allow {
-                    uid: 1001,
+                    id: AccountId::Uid(1001),
                     detail: "dana read-write sessions build".into()
                 },
                 ListChange::Deny {
-                    uid: 1001,
+                    id: AccountId::Uid(1001),
                     what: "dana every session to some".into()
                 },
             ]
@@ -1152,7 +1467,7 @@ mod tests {
         assert_eq!(
             list_changes(&table(&wide), &table(&narrow), &narrow),
             [ListChange::Deny {
-                uid: 1001,
+                id: AccountId::Uid(1001),
                 what: "dana role read-write to read-only, lost sessions deploy".into()
             }]
         );
@@ -1160,7 +1475,7 @@ mod tests {
         assert_eq!(
             list_changes(&table(&narrow), &table(&wide), &wide),
             [ListChange::Allow {
-                uid: 1001,
+                id: AccountId::Uid(1001),
                 detail: "dana read-write sessions build,deploy".into()
             }]
         );
@@ -1302,6 +1617,55 @@ mod tests {
         let held: Vec<_> = (0..4u32).flat_map(|u| [d.enter(u), d.enter(u)]).collect();
         assert!(held.iter().all(Option::is_some));
         assert!(d.enter(9).is_none(), "{GUEST_PENDING} in all");
+    }
+
+    /// Broken, this shows a client of the shared pipe let in that is the
+    /// owner, SYSTEM, unlisted or sandboxed, or a listed one made an admin
+    /// or given more than its entry.
+    #[test]
+    fn the_shared_pipe_admits_by_the_tokens_sid_alone() {
+        use crabitty_session_transport::Integrity;
+        let sid = |n: u32| AccountId::Sid(format!("S-1-5-21-9-{n}"));
+        let mut dana = resolved("dana", None, AccountState::Active);
+        dana.id = Some(sid(1002));
+        dana.role = ShareRole::ReadWrite;
+        dana.sessions = Some(vec!["build".into()]);
+        let t = AdmitTable::from_resolved(&[dana]);
+        assert_eq!(t.sids(), vec!["S-1-5-21-9-1002".to_owned()]);
+        assert!(t.uids().is_empty());
+        let owner = sid(1001);
+        let m = Integrity::Medium;
+        assert_eq!(admit_id(&owner, m, None, &owner, &t), Admit::Owner);
+        let system = AccountId::Sid("S-1-5-18".into());
+        assert_eq!(
+            admit_id(&system, Integrity::System, None, &owner, &t),
+            Admit::Root
+        );
+        assert_eq!(admit_id(&sid(1003), m, None, &owner, &t), Admit::Unlisted);
+        assert_eq!(
+            admit_id(&sid(1002), Integrity::Low, None, &owner, &t),
+            Admit::LowIntegrity
+        );
+        let Admit::Guest(p) = admit_id(&sid(1002), Integrity::High, Some(9), &owner, &t) else {
+            panic!("listed");
+        };
+        assert_eq!(p.kind, PeerKind::Shared);
+        assert!(!p.admin);
+        assert_eq!(p.uid, None);
+        assert_eq!(p.account_id, Some(sid(1002)));
+        assert_eq!(p.integrity, Some(Integrity::High));
+        assert_eq!(p.role_ceiling, Role::ReadWrite);
+        assert_eq!(p.scope, Scope::Sessions(vec!["build".into()]));
+        assert_eq!(guest_key(&p), sid(1002));
+        // A uid entry is not a SID's, and the other way round.
+        assert!(t.get(1002).is_none());
+        let root = PeerInfo::root_guest_named(None, "SYSTEM".into());
+        assert_eq!(guest_key(&root), AccountId::Uid(0));
+        // The pending slots count each account apart.
+        let slots = GuestSlots::new(8, 1);
+        let _a = slots.enter_id(sid(1002)).unwrap();
+        assert!(slots.enter_id(sid(1002)).is_none());
+        assert!(slots.enter_id(sid(1003)).is_some());
     }
 
     #[test]

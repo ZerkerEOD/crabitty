@@ -30,7 +30,8 @@ use std::process::ExitCode;
 
 use crabitty_config::edit::{self, Edit, EditError, FileStamp};
 use crabitty_config::sharing::{
-    self, AccountState, Lookup, ROOT_REFUSED, ResolvedAccount, ShareRole, SharedAccount,
+    self, AccountId, AccountIds, AccountState, Lookup, ROOT_REFUSED, ResolvedAccount, ShareRole,
+    SharedAccount,
 };
 use crabitty_config::{LOCAL_FILE_NAME, Layer, Severity};
 use crabitty_core::launch::exit_code;
@@ -162,6 +163,39 @@ pub(crate) struct Env<'a> {
     /// Whether this account's user manager stays after logout
     /// ([`Lookup::lingering`]); `None` when that cannot be told.
     pub lingering: &'a dyn Fn(u32) -> Option<bool>,
+    /// Windows: how account names become security identifiers, and this
+    /// account's own; `None` elsewhere (then [`Env::lookup`] and
+    /// [`Env::own_uid`] are used).
+    pub windows: Option<(&'a dyn AccountIds, AccountId)>,
+}
+
+/// This account as the system names it.
+fn own_id(env: &Env<'_>) -> Option<AccountId> {
+    match &env.windows {
+        Some((_, own)) => Some(own.clone()),
+        None => env.own_uid.map(AccountId::Uid),
+    }
+}
+
+/// The account `user` names on this system.
+fn resolve_id(env: &Env<'_>, user: &str) -> std::io::Result<Option<AccountId>> {
+    match &env.windows {
+        Some((ids, _)) => ids.resolve_id(user),
+        None => env.lookup.resolve(user).map(|u| u.map(AccountId::Uid)),
+    }
+}
+
+/// The name to show for `id`.
+fn name_of_id(env: &Env<'_>, id: &AccountId) -> Option<String> {
+    match &env.windows {
+        Some((ids, _)) => ids.name_of_id(id),
+        None => id.uid().and_then(|u| env.lookup.name_of(u)),
+    }
+}
+
+/// `list` with each entry's account and state, for the owner `own`.
+fn resolved(env: &Env<'_>, own: &AccountId, list: &[SharedAccount]) -> Vec<ResolvedAccount> {
+    sharing::resolve_list_ids(list, own, &mut |u| resolve_id(env, u))
 }
 
 pub(crate) fn main(args: &[OsString]) -> ExitCode {
@@ -173,6 +207,14 @@ pub(crate) fn main(args: &[OsString]) -> ExitCode {
     let lookup = Lookup::system();
     let linger_lookup = lookup.clone();
     let lingering = move |uid: u32| linger_lookup.lingering(uid);
+    #[cfg(windows)]
+    let win_ids = crabitty_session_transport::share::WindowsAccounts;
+    #[cfg(windows)]
+    let windows = crabitty_session_transport::share::own_token()
+        .ok()
+        .map(|t| (&win_ids as &dyn AccountIds, AccountId::Sid(t.sid)));
+    #[cfg(not(windows))]
+    let windows = None;
     let env = Env {
         files: Files {
             system: sources.system.clone(),
@@ -183,6 +225,7 @@ pub(crate) fn main(args: &[OsString]) -> ExitCode {
         own_uid: sharing::own_uid(),
         os: std::env::consts::OS,
         lingering: &lingering,
+        windows,
     };
     common::with_console(|con| run(&op, json, &env, &common::Live, con))
 }
@@ -200,7 +243,7 @@ pub(crate) fn run(
     if let Some(m) = sharing::platform_refusal(env.os) {
         return fail(con, exit_code::FAILURE, &m);
     }
-    let Some(own_uid) = env.own_uid else {
+    let Some(own) = own_id(env) else {
         return fail(
             con,
             exit_code::FAILURE,
@@ -208,14 +251,14 @@ pub(crate) fn run(
         );
     };
     match op {
-        Op::Ls => ls(env, own_uid, json, c, con),
+        Op::Ls => ls(env, &own, json, c, con),
         Op::Allow {
             user,
             role,
             sessions,
             yes,
-        } => allow(env, own_uid, json, c, con, user, *role, sessions, *yes),
-        Op::Deny { user, sessions } => deny(env, own_uid, json, c, con, user, sessions),
+        } => allow(env, &own, json, c, con, user, *role, sessions, *yes),
+        Op::Deny { user, sessions } => deny(env, &own, json, c, con, user, sessions),
     }
 }
 
@@ -440,10 +483,17 @@ impl SharingStatus {
             .into_iter()
             .map(|a| clean(&a.session))
             .collect();
-        Some(if list.is_empty() {
-            "root is connected and attached to no session.".to_owned()
+        // On Windows root's place is held by an elevated administrator or
+        // SYSTEM.
+        let who = if cfg!(windows) {
+            "An administrator or SYSTEM"
         } else {
-            format!("root is attached to: {}.", names(&list))
+            "root"
+        };
+        Some(if list.is_empty() {
+            format!("{who} is connected and attached to no session.")
+        } else {
+            format!("{who} is attached to: {}.", names(&list))
         })
     }
 
@@ -622,13 +672,23 @@ fn state_text(state: AccountState) -> &'static str {
     }
 }
 
-fn account_json(user: &str, uid: Option<u32>, e: &SharedAccount) -> serde_json::Value {
-    serde_json::json!({
+fn account_json(user: &str, id: Option<&AccountId>, e: &SharedAccount) -> serde_json::Value {
+    let mut v = serde_json::json!({
         "user": user,
-        "uid": uid,
+        "uid": id.and_then(AccountId::uid),
         "role": role_word(e.role),
         "sessions": e.sessions,
-    })
+    });
+    with_sid(&mut v, id);
+    v
+}
+
+/// Adds `"sid"` to an account object when its account is named by a
+/// security identifier (Windows); the Linux and macOS form is unchanged.
+fn with_sid(v: &mut serde_json::Value, id: Option<&AccountId>) {
+    if let Some(AccountId::Sid(sid)) = id {
+        v["sid"] = serde_json::Value::String(sid.clone());
+    }
 }
 
 fn print_json(con: &mut Console<'_>, v: &serde_json::Value) {
@@ -655,7 +715,7 @@ fn read_answer(con: &mut Console<'_>) -> String {
 #[allow(clippy::too_many_arguments)]
 fn allow(
     env: &Env<'_>,
-    own_uid: u32,
+    own: &AccountId,
     json: bool,
     c: &dyn Connect,
     con: &mut Console<'_>,
@@ -665,7 +725,7 @@ fn allow(
     yes: bool,
 ) -> u8 {
     // Root's own sessions are never shared.
-    if own_uid == 0 {
+    if sharing::is_root_id(own) {
         return fail(con, exit_code::FAILURE, ROOT_OWNER_REFUSED);
     }
     let place = match locate(&env.files) {
@@ -680,8 +740,19 @@ fn allow(
     };
     // USER must be an account of this machine (5.2), and not one that
     // cannot be listed.
-    let uid = match env.lookup.resolve(user) {
-        Ok(Some(uid)) => uid,
+    let uid = match resolve_id(env, user) {
+        Ok(Some(id)) => id,
+        Ok(None) if env.windows.is_some() => {
+            return fail(
+                con,
+                exit_code::FAILURE,
+                &format!(
+                    "no account named {user} on this machine; for an account the system \
+                     cannot look up, give its security identifier: `{} access allow S-1-5-21-…`",
+                    crabitty_brand::BINARY_NAME
+                ),
+            );
+        }
         Ok(None) => {
             return fail(
                 con,
@@ -704,10 +775,15 @@ fn allow(
             );
         }
     };
-    if uid == 0 {
-        return fail(con, exit_code::FAILURE, ROOT_REFUSED);
+    if sharing::is_root_id(&uid) {
+        let said = if matches!(uid, AccountId::Sid(_)) {
+            sharing::SYSTEM_REFUSED
+        } else {
+            ROOT_REFUSED
+        };
+        return fail(con, exit_code::FAILURE, said);
     }
-    if uid == own_uid {
+    if uid == *own {
         return fail(
             con,
             exit_code::FAILURE,
@@ -716,7 +792,7 @@ fn allow(
     }
     let at = place.list.iter().position(|e| e.user == user);
     if at.is_none()
-        && let Some(other) = same_account(env, own_uid, &place.list, uid)
+        && let Some(other) = same_account(env, own, &place.list, &uid)
     {
         return fail(
             con,
@@ -825,7 +901,7 @@ fn allow(
             &serde_json::json!({
                 "v": 1,
                 "changed": changed,
-                "account": account_json(user, Some(uid), &new),
+                "account": account_json(user, Some(&uid), &new),
             }),
         );
         return exit_code::SUCCESS;
@@ -835,7 +911,7 @@ fn allow(
     let live = if changed {
         settle(c, &|s| {
             matches!(s.socket, SocketState::Failed(_))
-                || s.connections.iter().any(|(u, _)| *u == uid)
+                || s.connections.iter().any(|(u, _)| Some(*u) == uid.uid())
         })
     } else {
         settle(c, &|_| true)
@@ -849,16 +925,16 @@ fn allow(
     }
     let _ = writeln!(out, "{}", can(&new, if changed { "now " } else { "" }));
     let _ = writeln!(out, "That includes earlier output still in the scrollback.");
-    let owner = env
-        .lookup
-        .name_of(own_uid)
-        .unwrap_or_else(|| format!("'#{own_uid}'"));
+    let owner = name_of_id(env, own).unwrap_or_else(|| match own {
+        AccountId::Uid(n) => format!("'#{n}'"),
+        AccountId::Sid(s) => s.clone(),
+    });
     let _ = writeln!(
         out,
         "{user} attaches with: {} attach --of {owner}",
         crabitty_brand::BINARY_NAME
     );
-    if (env.lingering)(own_uid) == Some(false) {
+    if own.uid().and_then(|u| (env.lingering)(u)) == Some(false) {
         let _ = writeln!(
             out,
             "Sharing stops when you log out of this machine. `loginctl enable-linger` keeps \
@@ -879,19 +955,29 @@ fn allow(
     exit_code::SUCCESS
 }
 
-/// The `user` of an entry other than by that name that resolves to `uid`.
-fn same_account(env: &Env<'_>, own_uid: u32, list: &[SharedAccount], uid: u32) -> Option<String> {
-    sharing::resolve_list(list, own_uid, &mut |u| env.lookup.resolve(u))
+/// The `user` of an entry other than by that name that resolves to `id`.
+fn same_account(
+    env: &Env<'_>,
+    own: &AccountId,
+    list: &[SharedAccount],
+    id: &AccountId,
+) -> Option<String> {
+    resolved(env, own, list)
         .into_iter()
-        .find(|r| r.uid == Some(uid))
+        .find(|r| r.id.as_ref() == Some(id))
         .map(|r| r.user)
 }
 
-/// The `user` of the entry of `list` that admits the account `uid`.
-fn still_admitted(env: &Env<'_>, own_uid: u32, list: &[SharedAccount], uid: u32) -> Option<String> {
-    sharing::resolve_list(list, own_uid, &mut |u| env.lookup.resolve(u))
+/// The `user` of the entry of `list` that admits the account `id`.
+fn still_admitted(
+    env: &Env<'_>,
+    own: &AccountId,
+    list: &[SharedAccount],
+    id: &AccountId,
+) -> Option<String> {
+    resolved(env, own, list)
         .into_iter()
-        .find(|r| r.uid == Some(uid) && r.state.is_active())
+        .find(|r| r.id.as_ref() == Some(id) && r.state.is_active())
         .map(|r| r.user)
 }
 
@@ -899,7 +985,7 @@ fn still_admitted(env: &Env<'_>, own_uid: u32, list: &[SharedAccount], uid: u32)
 
 fn deny(
     env: &Env<'_>,
-    own_uid: u32,
+    own: &AccountId,
     json: bool,
     c: &dyn Connect,
     con: &mut Console<'_>,
@@ -922,8 +1008,8 @@ fn deny(
     let nothing = |con: &mut Console<'_>, account: Option<&SharedAccount>, text: &str| -> u8 {
         if json {
             let a = account.map_or(serde_json::Value::Null, |a| {
-                let uid = env.lookup.resolve(&a.user).ok().flatten();
-                account_json(&a.user, uid, a)
+                let id = resolve_id(env, &a.user).ok().flatten();
+                account_json(&a.user, id.as_ref(), a)
             });
             print_json(
                 con,
@@ -937,8 +1023,8 @@ fn deny(
     let Some(at) = place.list.iter().position(|e| e.user == user) else {
         // Not under that name; the same account under another name is
         // not quietly left in place.
-        if let Ok(Some(uid)) = env.lookup.resolve(user)
-            && let Some(other) = same_account(env, own_uid, &place.list, uid)
+        if let Ok(Some(id)) = resolve_id(env, user)
+            && let Some(other) = same_account(env, own, &place.list, &id)
         {
             return fail(
                 con,
@@ -956,7 +1042,9 @@ fn deny(
     let old = place.list[at].clone();
     // The daemon's count before the change, to say how many connections
     // it closed.
-    let uid = env.lookup.resolve(user).ok().flatten();
+    let id = resolve_id(env, user).ok().flatten();
+    // The daemon reports connections by uid (none on Windows yet).
+    let uid = id.as_ref().and_then(AccountId::uid);
     let before = uid.and_then(|_| settle(c, &|_| true));
     let mut list = place.list.clone();
     let mut kept: Option<SharedAccount> = None;
@@ -1025,18 +1113,15 @@ fn deny(
     // there and counts from now on, so the account is not said to have
     // lost its access.
     let also = if kept.is_none() {
-        env.lookup
-            .resolve(user)
-            .ok()
-            .flatten()
-            .and_then(|uid| still_admitted(env, own_uid, &list, uid))
+        id.as_ref()
+            .and_then(|id| still_admitted(env, own, &list, id))
     } else {
         None
     };
     if json {
         let a = kept.as_ref().map_or(serde_json::Value::Null, |a| {
-            let uid = env.lookup.resolve(&a.user).ok().flatten();
-            account_json(&a.user, uid, a)
+            let id = resolve_id(env, &a.user).ok().flatten();
+            account_json(&a.user, id.as_ref(), a)
         });
         let mut v = serde_json::json!({"v": 1, "changed": true, "account": a});
         if let Some(other) = &also {
@@ -1106,7 +1191,7 @@ fn deny(
 
 // ============================================================ ls
 
-fn ls(env: &Env<'_>, own_uid: u32, json: bool, c: &dyn Connect, con: &mut Console<'_>) -> u8 {
+fn ls(env: &Env<'_>, own: &AccountId, json: bool, c: &dyn Connect, con: &mut Console<'_>) -> u8 {
     let place = match locate(&env.files) {
         Ok(p) => p,
         Err(b) => {
@@ -1118,7 +1203,7 @@ fn ls(env: &Env<'_>, own_uid: u32, json: bool, c: &dyn Connect, con: &mut Consol
             return fail(con, exit_code::FAILURE, &format!("{}{detail}", b.text()));
         }
     };
-    let resolved = sharing::resolve_list(&place.list, own_uid, &mut |u| env.lookup.resolve(u));
+    let resolved = resolved(env, own, &place.list);
     let live = probe(c);
     let status = match &live {
         Live::Known(s) => Some(s),
@@ -1153,14 +1238,16 @@ fn ls(env: &Env<'_>, own_uid: u32, json: bool, c: &dyn Connect, con: &mut Consol
                         })
                         .collect::<Vec<_>>()
                 });
-                serde_json::json!({
+                let mut v = serde_json::json!({
                     "user": r.user,
                     "uid": r.uid,
                     "role": role_word(r.role),
                     "sessions": r.sessions,
                     "state": r.state.as_str(),
                     "attached": attached,
-                })
+                });
+                with_sid(&mut v, r.id.as_ref());
+                v
             })
             .collect();
         print_json(
@@ -1223,7 +1310,12 @@ fn ls(env: &Env<'_>, own_uid: u32, json: bool, c: &dyn Connect, con: &mut Consol
                 SocketState::Off => "off".into(),
                 SocketState::Failed(r) => format!("not working: {}", common::clean(r)),
             };
-            let _ = writeln!(out, "Shared socket: {line}");
+            let what = if cfg!(windows) {
+                "Shared pipe"
+            } else {
+                "Shared socket"
+            };
+            let _ = writeln!(out, "{what}: {line}");
         }
     }
     exit_code::SUCCESS
@@ -1362,6 +1454,7 @@ toor:x:0:0::/root:/bin/sh
                 own_uid: Some(1000),
                 os: "linux",
                 lingering: &linger,
+                windows: None,
             };
             io.run(|con| run(&op, json, &env, c, con))
         }
@@ -1468,7 +1561,8 @@ toor:x:0:0::/root:/bin/sh
     fn other_platforms_answer_and_write_nothing() {
         assert_eq!(sharing::platform_refusal("linux"), None);
         assert_eq!(sharing::platform_refusal("macos"), None);
-        for (os, name) in [("windows", "Windows"), ("freebsd", "FreeBSD")] {
+        assert_eq!(sharing::platform_refusal("windows"), None);
+        for (os, name) in [("freebsd", "FreeBSD"), ("ios", "iOS")] {
             assert_eq!(
                 sharing::platform_refusal(os).unwrap(),
                 format!("Sharing sessions with other accounts is not available on {name} yet.")
@@ -1482,14 +1576,15 @@ toor:x:0:0::/root:/bin/sh
                 files: f.files.clone(),
                 lookup: f.lookup.clone(),
                 own_uid: Some(1000),
-                os: "windows",
+                os: "freebsd",
                 lingering: &linger,
+                windows: None,
             };
             let mut io = Io::new("");
             let c = no_daemon();
             assert_eq!(io.run(|con| run(&op, json, &env, &c, con)), 1);
             assert!(
-                io.err().contains("not available on Windows yet"),
+                io.err().contains("not available on FreeBSD yet"),
                 "{}",
                 io.err()
             );
@@ -1509,6 +1604,7 @@ toor:x:0:0::/root:/bin/sh
             own_uid: Some(0),
             os: "linux",
             lingering: &linger,
+            windows: None,
         };
         let mut io = Io::new("");
         let c = no_daemon();
@@ -1551,6 +1647,89 @@ toor:x:0:0::/root:/bin/sh
             Fixture::users(f.local()),
             ["dana:read-only", "#1002:read-only:build,deploy"]
         );
+    }
+
+    /// Windows' lookup, standing in: `dana` and `sam` are accounts named by
+    /// a security identifier, `me` is this account.
+    struct WinIds;
+
+    const ME_SID: &str = "S-1-5-21-9-1001";
+
+    impl AccountIds for WinIds {
+        fn resolve_id(&self, user: &str) -> std::io::Result<Option<AccountId>> {
+            Ok(match user {
+                "dana" => Some(AccountId::Sid("S-1-5-21-9-1002".into())),
+                "sam" => Some(AccountId::Sid("S-1-5-21-9-1002".into())),
+                "me" => Some(AccountId::Sid(ME_SID.into())),
+                "SYSTEM" => Some(AccountId::Sid("S-1-5-18".into())),
+                _ => None,
+            })
+        }
+
+        fn name_of_id(&self, id: &AccountId) -> Option<String> {
+            (*id == AccountId::Sid(ME_SID.into())).then(|| "PC1\\alex".to_owned())
+        }
+    }
+
+    /// Broken, this shows the commands refused on Windows, an account
+    /// there given a made-up uid or written without its security
+    /// identifier in the JSON, the owner's own account or a second name of
+    /// a listed account let onto the list, or the attach line naming the
+    /// owner wrongly.
+    #[test]
+    fn on_windows_accounts_are_named_by_their_sid() {
+        let f = Fixture::new();
+        let ids = WinIds;
+        let go = |args: &[&str]| {
+            let (op, json) = parse(&words(args)).expect("parses");
+            let linger = |_: u32| -> Option<bool> { Some(false) };
+            let env = Env {
+                files: f.files.clone(),
+                lookup: f.lookup.clone(),
+                own_uid: None,
+                os: "windows",
+                lingering: &linger,
+                windows: Some((&ids as &dyn AccountIds, AccountId::Sid(ME_SID.into()))),
+            };
+            let mut io = Io::new("");
+            let c = no_daemon();
+            let code = io.run(|con| run(&op, json, &env, &c, con));
+            (code, io.out(), io.err())
+        };
+        let (code, out, _) = go(&["allow", "dana", "--json"]);
+        assert_eq!(code, 0);
+        let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(
+            v["account"],
+            serde_json::json!({"user": "dana", "uid": null, "sid": "S-1-5-21-9-1002",
+                "role": "read-only", "sessions": null})
+        );
+        assert_eq!(Fixture::users(f.local()), ["dana:read-only"]);
+        // The same account under another name, the owner, SYSTEM.
+        let (code, _, err) = go(&["allow", "sam"]);
+        assert_eq!(code, 1);
+        assert!(err.contains("already on the list as dana"), "{err}");
+        let (code, _, err) = go(&["allow", "me"]);
+        assert_eq!(code, 1);
+        assert!(err.contains("is your own account"), "{err}");
+        assert_eq!(Fixture::users(f.local()), ["dana:read-only"]);
+        // Text: the attach line names the owner from its SID; nothing
+        // about lingering, which Windows does not have.
+        let (code, out, _) = go(&["allow", "dana", "-t", "x"]);
+        assert_eq!(code, 0);
+        assert!(out.contains("attach --of PC1\\alex"), "{out}");
+        assert!(!out.contains("loginctl"), "{out}");
+        // `ls --json` carries the SID, and no uid.
+        let (code, out, _) = go(&["ls", "--json"]);
+        assert_eq!(code, 0);
+        let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(v["accounts"][0]["sid"], "S-1-5-21-9-1002");
+        assert!(v["accounts"][0]["uid"].is_null());
+        assert_eq!(v["accounts"][0]["state"], "active");
+        // `deny` takes it away again.
+        let (code, out, _) = go(&["deny", "dana"]);
+        assert_eq!(code, 0, "{out}");
+        assert!(Fixture::users(f.local()).is_empty());
     }
 
     #[test]

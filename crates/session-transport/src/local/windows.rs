@@ -1,7 +1,16 @@
 //! Windows: the per-user named pipe (spec 4.1, 4.2 item 4, 20), built on
-//! `crabitty_ipc::endpoint` (first instance, remote clients rejected, a
-//! protected DACL for the user's SID, SID and integrity checks on both
-//! sides, the long-lived reader and writer). No `unsafe` here.
+//! `crabitty_ipc::endpoint` (first instance, remote clients rejected, the
+//! long-lived reader and writer). No `unsafe` here.
+//!
+//! The daemon's side ([`SysListener`]) binds an
+//! [`ipc::SessionPipe`] whose access list names the owner explicitly and
+//! gives every right to the user's SID and the guest rights to elevated
+//! administrators and SYSTEM; each client is identified from its token
+//! after its first byte and judged by [`crate::classify_private`]. The
+//! owner's own client keeps the check it always had: the pipe's server
+//! process runs as this user at this integrity level. An elevated window
+//! has a pipe and a daemon of its own (`…-admin`, [`crate::pipe_name`]);
+//! no daemon runs as SYSTEM ([`crate::system_service_refusal`]).
 //!
 //! Type-checked only (`just check-windows`); run by Windows CI and the
 //! owner's checklist. There is no start lock: two starters may both spawn
@@ -21,7 +30,8 @@ use windows_sys::Win32::System::Threading::{
 
 use super::{Halves, START_WAIT};
 use crate::{
-    Autostart, Endpoint, PeerInfo, PeerKind, ShutdownHandle, Started, Transport, TransportError,
+    AccountId, Autostart, Endpoint, Integrity, PeerInfo, PeerKind, PipePeer, ShutdownHandle,
+    Started, TokenFacts, Transport, TransportError,
 };
 
 /// How long one connect waits while every pipe instance is busy.
@@ -30,14 +40,25 @@ const BUSY_WAIT: Duration = Duration::from_secs(2);
 const PIPE_PREFIX: &str = r"\\.\pipe\";
 
 pub(crate) fn for_user(_dirs: &AppDirs) -> Result<Endpoint, TransportError> {
-    let sid = ipc::user_sid()?;
+    let t = facts(&ipc::our_token()?);
     Ok(Endpoint {
-        path: PathBuf::from(format!(
-            r"{PIPE_PREFIX}{}-{}-{sid}",
-            crabitty_brand::DIR_NAME,
-            crabitty_brand::SESSION_SOCKET_NAME
-        )),
+        path: crate::pipe_name(&t.sid, elevated(&t)),
     })
+}
+
+/// A token's facts as the classification reads them.
+pub(crate) fn facts(t: &ipc::PeerToken) -> TokenFacts {
+    TokenFacts {
+        sid: t.sid.clone(),
+        integrity: Integrity::from_rid(t.integrity),
+        admin: t.admin,
+    }
+}
+
+/// An elevated window (Administrators enabled at high integrity), which
+/// has a daemon of its own; SYSTEM runs none.
+fn elevated(t: &TokenFacts) -> bool {
+    t.admin && t.integrity >= Integrity::High && t.sid != ipc::SYSTEM_SID
 }
 
 pub(crate) fn check_override(path: PathBuf) -> Result<PathBuf, TransportError> {
@@ -52,7 +73,7 @@ pub(crate) fn check_override(path: PathBuf) -> Result<PathBuf, TransportError> {
     }
 }
 
-fn map(e: IpcError) -> TransportError {
+pub(crate) fn map(e: IpcError) -> TransportError {
     match e {
         IpcError::NoInstance => TransportError::NotRunning,
         IpcError::InstanceRunning => TransportError::Io(io::Error::new(
@@ -71,7 +92,9 @@ fn map(e: IpcError) -> TransportError {
 
 #[derive(Debug)]
 pub(crate) struct SysListener {
-    inner: ipc::PipeListener,
+    inner: ipc::SessionPipe,
+    /// This daemon's own token.
+    own: TokenFacts,
 }
 
 #[derive(Debug)]
@@ -85,8 +108,21 @@ impl SysStopper {
 
 impl SysListener {
     pub(crate) fn bind(path: &Path) -> Result<Self, TransportError> {
+        if let Some(m) = crate::system_service_refusal() {
+            return Err(TransportError::Io(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                m,
+            )));
+        }
+        let own = facts(&ipc::our_token()?);
+        let sddl = ipc::private_pipe_sddl(&own.sid).ok_or_else(|| {
+            TransportError::Io(io::Error::other(
+                "this account's identifier is not readable",
+            ))
+        })?;
         Ok(Self {
-            inner: ipc::PipeListener::bind(path).map_err(map)?,
+            inner: ipc::SessionPipe::bind(path, &sddl).map_err(map)?,
+            own,
         })
     }
 
@@ -103,22 +139,48 @@ impl SysListener {
     }
 
     pub(crate) fn accept(&mut self) -> Result<Box<dyn Transport>, TransportError> {
-        match self.inner.accept()? {
-            Some((conn, pid)) => Ok(Box::new(PipeTransport {
-                conn,
-                peer: PeerInfo::admin(PeerKind::Local, pid, None),
-            })),
-            None => Err(TransportError::Io(io::Error::new(
-                io::ErrorKind::ConnectionAborted,
-                "the listener was stopped",
-            ))),
+        loop {
+            let Some((conn, token, pid)) = self.inner.accept()? else {
+                return Err(TransportError::Io(io::Error::new(
+                    io::ErrorKind::ConnectionAborted,
+                    "the listener was stopped",
+                )));
+            };
+            if let Some(peer) = private_peer(&self.own, &token, pid) {
+                return Ok(Box::new(PipeTransport { conn, peer }));
+            }
+            // Refused: closed with nothing more read.
+            conn.shutdown();
         }
     }
 }
 
-struct PipeTransport {
-    conn: ipc::PipeConn,
-    peer: PeerInfo,
+/// Who an identified client of the private pipe is, or `None` for a
+/// client that is refused ([`crate::classify_private`]).
+fn private_peer(own: &TokenFacts, token: &ipc::PeerToken, pid: Option<u32>) -> Option<PeerInfo> {
+    let peer = facts(token);
+    let kind = crate::classify_private(own, &peer);
+    let info = match kind {
+        PipePeer::Owner => PeerInfo {
+            account_id: Some(AccountId::Sid(own.sid.clone())),
+            ..PeerInfo::admin(PeerKind::Local, pid, None)
+        },
+        PipePeer::Administrator | PipePeer::System => PeerInfo::root_guest_named(
+            pid,
+            crate::root_guest_label(&kind, token.name.as_deref(), &token.sid),
+        ),
+        PipePeer::Refused(_) => return None,
+    };
+    Some(PeerInfo {
+        integrity: Some(peer.integrity),
+        ..info
+    })
+}
+
+/// A connection on a session pipe (either side).
+pub(crate) struct PipeTransport {
+    pub(crate) conn: ipc::PipeConn,
+    pub(crate) peer: PeerInfo,
 }
 
 impl Read for PipeTransport {
@@ -217,6 +279,13 @@ pub(crate) fn connect_halves(path: &Path, start: &Autostart) -> Result<Halves, T
 /// last when the job forbids breaking away), then wait for the pipe.
 fn autostart(path: &Path, session_binary: &Path) -> Result<ipc::PipeConn, TransportError> {
     use std::os::windows::process::CommandExt as _;
+    // SYSTEM runs no daemon: refused before anything is started.
+    if let Some(m) = crate::system_service_refusal() {
+        return Err(TransportError::Io(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            m,
+        )));
+    }
     if !session_binary.is_absolute() {
         return Err(TransportError::Io(io::Error::new(
             io::ErrorKind::InvalidInput,

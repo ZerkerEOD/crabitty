@@ -23,6 +23,14 @@
 //! socket, and the account's service lets it in as a guest named root.
 //! Everything else here holds for it as for any other account.
 //!
+//! On Windows the account is named by its security identifier: the name
+//! (`name`, `DOMAIN\name`, `name@domain` or a SID) is resolved by the
+//! system's account lookup once, the owner's shared pipe is computed from
+//! that SID alone, and after the connect the pipe's owner must be that SID
+//! before anything is sent (`session_transport::share::connect_shared_sid`).
+//! An elevated administrator or SYSTEM reaches the account's private pipe
+//! instead (`crate::root_windows`), as root does on Linux.
+//!
 //! A connection made here also keeps the session's programs away from
 //! this account's clipboard: the mirrors' engines refuse OSC 52 writes
 //! and reads ([`Connection::set_engine_config`] enforces it for a guest
@@ -78,6 +86,38 @@ pub fn owner_uid(name: &str, lookup: &Lookup) -> Result<u32, String> {
     }
 }
 
+/// The security identifier of the account `name` on Windows, through
+/// `ids` (the system's account lookup). The name's form is checked first,
+/// so a name that is not one is never looked up; only a user's account
+/// resolves.
+///
+/// # Errors
+/// The name is SYSTEM's, by its form or by the SID the lookup gives; the
+/// name is not an account's form; no account has it; the lookup failed.
+pub fn owner_sid(
+    name: &str,
+    ids: &dyn crabitty_config::sharing::AccountIds,
+) -> Result<String, String> {
+    use crabitty_config::sharing::{
+        AccountId, AccountRef, SYSTEM_GUEST_REFUSED, account_ref_for, is_root_id,
+    };
+    let system = match account_ref_for(name, true)? {
+        AccountRef::Sid(s) => AccountId::parse(s).is_some_and(|id| is_root_id(&id)),
+        AccountRef::Name(n) => n.eq_ignore_ascii_case("SYSTEM"),
+        AccountRef::Qualified(q) => q.eq_ignore_ascii_case("NT AUTHORITY\\SYSTEM"),
+        AccountRef::Uid(_) => false,
+    };
+    if system {
+        return Err(SYSTEM_GUEST_REFUSED.into());
+    }
+    match ids.resolve_id(name) {
+        Ok(Some(id)) if is_root_id(&id) => Err(SYSTEM_GUEST_REFUSED.into()),
+        Ok(Some(AccountId::Sid(sid))) => Ok(sid),
+        Ok(Some(AccountId::Uid(_)) | None) => Err(format!("no account named {name}")),
+        Err(_) => Err(format!("{name} could not be looked up")),
+    }
+}
+
 /// How a [`GuestDialer`] reaches the socket: the transport's
 /// `connect_shared`, or a test's stand-in.
 pub type Reach =
@@ -92,6 +132,9 @@ pub struct GuestDialer {
     base: PathBuf,
     reach: Reach,
     as_root: bool,
+    /// Windows: the account's security identifier (the uid is then
+    /// `u32::MAX`, never a decision input).
+    sid: Option<String>,
 }
 
 /// How root reaches an account (Linux and macOS; elsewhere sharing is
@@ -101,7 +144,7 @@ fn root_reach() -> Reach {
     Arc::new(|_, uid| crate::root::reach(uid))
 }
 
-#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+#[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
 fn root_reach() -> Reach {
     Arc::new(|_, _| {
         Err(TransportError::Unsupported(
@@ -130,6 +173,9 @@ impl GuestDialer {
     /// The sentence to show: sharing is not built on this system, or the
     /// name is not an account's ([`owner_uid`]).
     pub fn new(owner: &str, base: PathBuf, lookup: &Lookup) -> Result<Self, String> {
+        #[cfg(windows)]
+        let as_root = crate::root_windows::as_root();
+        #[cfg(not(windows))]
         let as_root = crabitty_config::sharing::own_euid() == Some(0);
         Self::new_as(owner, base, lookup, as_root)
     }
@@ -147,18 +193,47 @@ impl GuestDialer {
         if let Some(m) = crabitty_config::sharing::platform_refusal(std::env::consts::OS) {
             return Err(m);
         }
-        let uid = owner_uid(owner, lookup)?;
-        Ok(Self {
-            owner: owner.to_owned(),
-            uid,
-            base,
-            reach: if as_root {
-                root_reach()
+        #[cfg(windows)]
+        {
+            let _ = lookup;
+            let sid = owner_sid(owner, &crabitty_session_transport::share::WindowsAccounts)?;
+            let to = sid.clone();
+            let reach: Reach = if as_root {
+                Arc::new(move |_, _| crate::root_windows::reach(&to))
             } else {
-                Arc::new(crabitty_session_transport::share::connect_shared)
-            },
-            as_root,
-        })
+                Arc::new(move |_, _| crabitty_session_transport::share::connect_shared_sid(&to))
+            };
+            Ok(Self {
+                owner: owner.to_owned(),
+                uid: u32::MAX,
+                base,
+                reach,
+                as_root,
+                sid: Some(sid),
+            })
+        }
+        #[cfg(not(windows))]
+        {
+            let uid = owner_uid(owner, lookup)?;
+            Ok(Self {
+                owner: owner.to_owned(),
+                uid,
+                base,
+                reach: if as_root {
+                    root_reach()
+                } else {
+                    Arc::new(crabitty_session_transport::share::connect_shared)
+                },
+                as_root,
+                sid: None,
+            })
+        }
+    }
+
+    /// Windows: the account's security identifier, resolved once.
+    #[must_use]
+    pub fn sid(&self) -> Option<&str> {
+        self.sid.as_deref()
     }
 
     /// The same dialer reaching the socket through `reach` (tests: a
@@ -215,6 +290,68 @@ pub fn connect(
     let owner = d.owner.clone();
     let say: fn(&str) -> String = if d.as_root { root_refusal } else { refusal };
     Connection::dial(d, hello, timing).map_err(|_| say(&owner))
+}
+
+#[cfg(test)]
+mod sid_tests {
+    use std::io;
+
+    use crabitty_config::sharing::{AccountId, AccountIds, SYSTEM_GUEST_REFUSED};
+
+    /// A stand-in for the system's lookup.
+    struct Ids;
+
+    impl AccountIds for Ids {
+        fn resolve_id(&self, user: &str) -> io::Result<Option<AccountId>> {
+            match user {
+                "dana" | "PC1\\dana" => Ok(Some(AccountId::Sid("S-1-5-21-9-1002".into()))),
+                "LocalSystem" => Ok(Some(AccountId::Sid("S-1-5-18".into()))),
+                "slow" => Err(io::Error::new(io::ErrorKind::TimedOut, "slow")),
+                "S-1-5-21-9-1003" => Ok(Some(AccountId::Sid("S-1-5-21-9-1003".into()))),
+                _ => Ok(None),
+            }
+        }
+
+        fn name_of_id(&self, _: &AccountId) -> Option<String> {
+            None
+        }
+    }
+
+    /// Broken, this shows a Windows account resolved to the wrong SID,
+    /// SYSTEM reached by a name or a SID, a malformed name looked up, or a
+    /// failed lookup taken for "no such account".
+    #[test]
+    fn a_windows_account_is_named_by_its_sid() {
+        assert_eq!(
+            super::owner_sid("dana", &Ids).as_deref(),
+            Ok("S-1-5-21-9-1002")
+        );
+        assert_eq!(
+            super::owner_sid("PC1\\dana", &Ids).as_deref(),
+            Ok("S-1-5-21-9-1002")
+        );
+        assert_eq!(
+            super::owner_sid("S-1-5-21-9-1003", &Ids).as_deref(),
+            Ok("S-1-5-21-9-1003")
+        );
+        for system in ["SYSTEM", "NT AUTHORITY\\SYSTEM", "S-1-5-18", "LocalSystem"] {
+            assert_eq!(
+                super::owner_sid(system, &Ids),
+                Err(SYSTEM_GUEST_REFUSED.to_owned()),
+                "{system}"
+            );
+        }
+        assert_eq!(
+            super::owner_sid("kim", &Ids),
+            Err("no account named kim".into())
+        );
+        assert_eq!(
+            super::owner_sid("slow", &Ids),
+            Err("slow could not be looked up".into())
+        );
+        assert!(super::owner_sid("#1001", &Ids).is_err());
+        assert!(super::owner_sid("a\\b\\c", &Ids).is_err());
+    }
 }
 
 #[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
