@@ -551,7 +551,15 @@ pub fn client_may_send(m: &Message) -> bool {
             | ControlMsg::ClientEnv { .. }
             | ControlMsg::NewSessionLayout { .. }
             | ControlMsg::NewSessionLayout2 { .. }
-            | ControlMsg::BreakTab { .. } => true,
+            | ControlMsg::BreakTab { .. }
+            // r7: daemon fills this. Bring here, who shows a session and
+            // the machine's figures; the actor answers them until then.
+            | ControlMsg::MoveIn { .. }
+            | ControlMsg::BreakPane { .. }
+            | ControlMsg::ClientPlace { .. }
+            | ControlMsg::RaiseView { .. }
+            | ControlMsg::StatsSubscribe { .. }
+            | ControlMsg::StatsUnsubscribe => true,
             // Phase 6 requests (supporter-services spec 6.4); the actor
             // applies their transport and role rules (`actor::phase6`).
             ControlMsg::PairRequest { .. }
@@ -635,7 +643,13 @@ pub fn client_may_send(m: &Message) -> bool {
             | ControlMsg::PaneInputDone { .. }
             | ControlMsg::ScreenFrame { .. }
             | ControlMsg::ScreenGone { .. }
-            | ControlMsg::SessionBuilt { .. } => false,
+            | ControlMsg::SessionBuilt { .. }
+            | ControlMsg::MovedIn { .. }
+            | ControlMsg::SessionMerged { .. }
+            | ControlMsg::SessionShown { .. }
+            | ControlMsg::RaiseDone { .. }
+            | ControlMsg::RaiseAsked { .. }
+            | ControlMsg::HostStats(_) => false,
             ControlMsg::Paired { .. }
             | ControlMsg::Invitation { .. }
             | ControlMsg::Proof { .. }
@@ -826,7 +840,15 @@ pub fn guest_may_send_control(c: &ControlMsg) -> bool {
         | ControlMsg::TokenList
         | ControlMsg::TokenRevoke { .. }
         // Who else the owner shares with: the owner's to know.
-        | ControlMsg::SharingStatusRequest => false,
+        | ControlMsg::SharingStatusRequest
+        // r7: daemon fills this: bring here, who shows a session and the
+        // machine's figures (a guest is not granted their bits until then).
+        | ControlMsg::MoveIn { .. }
+        | ControlMsg::BreakPane { .. }
+        | ControlMsg::ClientPlace { .. }
+        | ControlMsg::RaiseView { .. }
+        | ControlMsg::StatsSubscribe { .. }
+        | ControlMsg::StatsUnsubscribe => false,
         // Devices, services and sync.
         ControlMsg::PairRequest { .. }
         | ControlMsg::InviteCreate { .. }
@@ -946,7 +968,13 @@ pub fn guest_may_send_control(c: &ControlMsg) -> bool {
         | ControlMsg::GrantNeedsReply { .. }
         | ControlMsg::SyncStatusReply(_)
         | ControlMsg::JoinWrap { .. }
-        | ControlMsg::ManagedApplied { .. } => false,
+        | ControlMsg::ManagedApplied { .. }
+        | ControlMsg::MovedIn { .. }
+        | ControlMsg::SessionMerged { .. }
+        | ControlMsg::SessionShown { .. }
+        | ControlMsg::RaiseDone { .. }
+        | ControlMsg::RaiseAsked { .. }
+        | ControlMsg::HostStats(_) => false,
     }
 }
 
@@ -1045,6 +1073,12 @@ pub fn control_may_send_control(c: &ControlMsg) -> bool {
         | ControlMsg::NewSessionLayout { .. }
         | ControlMsg::NewSessionLayout2 { .. }
         | ControlMsg::BreakTab { .. }
+        | ControlMsg::MoveIn { .. }
+        | ControlMsg::BreakPane { .. }
+        | ControlMsg::ClientPlace { .. }
+        | ControlMsg::RaiseView { .. }
+        | ControlMsg::StatsSubscribe { .. }
+        | ControlMsg::StatsUnsubscribe
         // A token cannot make, list or end a token.
         | ControlMsg::TokenMint { .. }
         | ControlMsg::TokenList
@@ -1167,7 +1201,13 @@ pub fn control_may_send_control(c: &ControlMsg) -> bool {
         | ControlMsg::GrantNeedsReply { .. }
         | ControlMsg::SyncStatusReply(_)
         | ControlMsg::JoinWrap { .. }
-        | ControlMsg::ManagedApplied { .. } => false,
+        | ControlMsg::ManagedApplied { .. }
+        | ControlMsg::MovedIn { .. }
+        | ControlMsg::SessionMerged { .. }
+        | ControlMsg::SessionShown { .. }
+        | ControlMsg::RaiseDone { .. }
+        | ControlMsg::RaiseAsked { .. }
+        | ControlMsg::HostStats(_) => false,
     }
 }
 
@@ -1304,7 +1344,13 @@ pub fn guest_may_receive(m: &Message) -> bool {
             | ControlMsg::ForgetDone { .. }
             // The answer to a window's session requests, which a guest
             // may not make.
-            | ControlMsg::SessionBuilt { .. } => false,
+            | ControlMsg::SessionBuilt { .. }
+            | ControlMsg::MovedIn { .. }
+            | ControlMsg::SessionMerged { .. }
+            | ControlMsg::SessionShown { .. }
+            | ControlMsg::RaiseDone { .. }
+            | ControlMsg::RaiseAsked { .. }
+            | ControlMsg::HostStats(_) => false,
             // Devices, services and sync: answers and pushes.
             ControlMsg::PairedVia { .. }
             | ControlMsg::PairViaCheck { .. }
@@ -1442,7 +1488,15 @@ pub fn guest_may_receive(m: &Message) -> bool {
             | ControlMsg::BrokerLinkStatus
             | ControlMsg::JoinMint { .. }
             | ControlMsg::DeviceLeave
-            | ControlMsg::NotifyEpochAck { .. } => false,
+            | ControlMsg::NotifyEpochAck { .. }
+            // r7: daemon fills this: bring here, who shows a session and
+            // the machine's figures are not granted to a guest until then.
+            | ControlMsg::MoveIn { .. }
+            | ControlMsg::BreakPane { .. }
+            | ControlMsg::ClientPlace { .. }
+            | ControlMsg::RaiseView { .. }
+            | ControlMsg::StatsSubscribe { .. }
+            | ControlMsg::StatsUnsubscribe => false,
         },
         // The daemon sends no input.
         Message::Input(InputMsg::Input { .. }) => false,

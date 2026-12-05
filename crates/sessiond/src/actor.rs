@@ -1674,6 +1674,29 @@ impl Actor {
                 name,
                 free_name,
             } => self.break_tab(conn, tab, name, free_name),
+            // r7: daemon fills this. Until then a move or a break is
+            // refused in its answer, a raise is not sent, and a place or a
+            // subscription is taken without effect (no sample is sent).
+            ControlMsg::MoveIn { call, .. } | ControlMsg::BreakPane { call, .. } => {
+                self.send(
+                    conn,
+                    ControlMsg::MovedIn {
+                        call,
+                        outcome: crabitty_session_proto::move_in::MoveOutcome::Refused {
+                            code: ErrorCode::Unsupported,
+                            text: "The session daemon cannot move tabs or panes between \
+                                   sessions yet."
+                                .to_owned(),
+                        },
+                    },
+                );
+            }
+            ControlMsg::RaiseView { call, .. } => {
+                self.send(conn, ControlMsg::RaiseDone { call, sent: false });
+            }
+            ControlMsg::ClientPlace { .. }
+            | ControlMsg::StatsSubscribe { .. }
+            | ControlMsg::StatsUnsubscribe => {}
             // Stream-lane requests are WP-STREAM's; they never need the
             // actor.
             ControlMsg::Ack { .. }
