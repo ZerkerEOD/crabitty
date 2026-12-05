@@ -743,14 +743,17 @@ pub(crate) mod common {
 
     /// The features a Phase 6 command offers: compression, the three
     /// Phase 6 bits (6.4), events (`pair` waits for `device.paired`, 15)
-    /// and sharing (`access` reads the state of the shared socket). A wrapper refuses, sending nothing, a request whose bit the
+    /// and sharing (`access` reads the state of the shared socket, with
+    /// each account named by the system's own identifier where the daemon
+    /// can). A wrapper refuses, sending nothing, a request whose bit the
     /// daemon did not grant.
     pub(crate) const FEATURES: u64 = features::ZSTD
         | features::DEVICES
         | features::SERVICES
         | features::SYNC
         | features::EVENTS
-        | features::SHARING;
+        | features::SHARING
+        | features::ACCOUNT_IDS;
 
     /// Largest secret file read.
     const SECRET_FILE_MAX: u64 = 64 << 10;
@@ -828,7 +831,7 @@ pub(crate) mod common {
     /// daemon reports them.
     pub(crate) type ShareState = (
         crabitty_session_proto::sharing::ShareSocket,
-        Vec<crabitty_session_proto::sharing::ShareAccount>,
+        Vec<crabitty_session_proto::sharing::ShareAccountById>,
     );
 
     impl Daemon for Connection {

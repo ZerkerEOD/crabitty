@@ -264,12 +264,12 @@ pub mod features {
     /// `SharingStatus`). Never offered to a peer from another account.
     pub const SHARING: u64 = 1 << 24;
     /// The sharing bit where this build has the shared socket (Linux and
-    /// macOS), nothing elsewhere.
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    /// macOS) or the shared pipe (Windows), nothing elsewhere.
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
     pub const SHARE: u64 = SHARING;
     /// The sharing bit where this build has the shared socket (Linux and
-    /// macOS), nothing elsewhere.
-    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    /// macOS) or the shared pipe (Windows), nothing elsewhere.
+    #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
     pub const SHARE: u64 = 0;
     /// Who is attached to a session (`Roster`): the daemon tells every
     /// client of a session, peers from other accounts included, which
@@ -299,16 +299,18 @@ pub mod features {
     #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     pub const WHERE_AM_I_OFFERED: u64 = 0;
     /// Accounts named by the system's own identifier (a uid, or a Windows
-    /// security identifier) in the sharing status, beside the uid the
-    /// earlier kinds carry. Declared; no build offers it yet
-    /// ([`crate::sharing::ACCOUNT_IDS_OFFERED`]).
+    /// security identifier) in the sharing status: with [`SHARING`] it
+    /// allows `SharingStatus2`, which the daemon sends in place of
+    /// `SharingStatus` to a client that negotiated both. Offered on every
+    /// system ([`crate::sharing::ACCOUNT_IDS_OFFERED`]); never offered to a
+    /// peer from another account.
     pub const ACCOUNT_IDS: u64 = 1 << 27;
     /// What this build offers in its hello: every version-1 bit, the
     /// Phase 6 bits, the Phase 7 bits, command records, the control calls,
     /// the overview, the commands of programs that drive sessions, the
-    /// window's session requests, on Linux and macOS the which-pane
-    /// question, sharing and the roster, and on Linux, macOS and Windows
-    /// window hand-over.
+    /// window's session requests, accounts by the system's own identifier,
+    /// on Linux and macOS the which-pane question and the roster, and on
+    /// Linux, macOS and Windows window hand-over and sharing.
     /// `ZSTD` is
     /// offered again since the linked ruzstd is 0.9.1, which fixes
     /// RUSTSEC-2026-0344 (a decompression bomb); decompression is bounded

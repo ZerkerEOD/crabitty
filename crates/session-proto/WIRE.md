@@ -328,9 +328,14 @@ unknown kind, as any other), and 0xFA to 0xFF are kept for the control
 calls; until they are given a kind they are unknown kinds.
 The kinds 0xD4 and 0xD5 (`SharingStatusRequest` and its answer
 `SharingStatus`) belong to sharing with other accounts of the same machine
-and need `SHARING` (bit 24). The kind 0xD3 (`Roster`) tells every client
-of a session who is attached to it and needs `ROSTER` (bit 25). 0xD6 to
-0xDF are kept for sharing; until a kind is given one of them it is unknown.
+and need `SHARING` (bit 24). The kind 0xD6 (`SharingStatus2`) is the same
+answer with each account named by the system's own identifier, a uid or a
+Windows security identifier, and needs `SHARING` and `ACCOUNT_IDS` (bit
+27): the daemon answers `SharingStatusRequest` with it, in place of
+`SharingStatus`, on a connection that negotiated both bits. The kind 0xD3
+(`Roster`) tells every client of a session who is attached to it and needs
+`ROSTER` (bit 25). 0xD7 to 0xDF are kept for sharing; until a kind is given
+one of them it is unknown.
 
 | Kind | Message | Cap | Body fields (in order) |
 |---|---|---|---|
@@ -416,6 +421,7 @@ of a session who is attached to it and needs `ROSTER` (bit 25). 0xD6 to
 | 0xD3 | `Roster` | C | `session: SessionId`, `entries: Vec<RosterEntry>` (≤ 24; every attachment of the session, the receiver's own included; the whole body stays under 4096 bytes) (`ROSTER`) |
 | 0xD4 | `SharingStatusRequest` | C | — (`SHARING`) |
 | 0xD5 | `SharingStatus` | C | `socket: ShareSocket`, `accounts: Vec<ShareAccount>` (≤ 32; the accounts the daemon admits now) (`SHARING`) |
+| 0xD6 | `SharingStatus2` | C | `socket: ShareSocket`, `accounts: Vec<ShareAccountById>` (≤ 32; the accounts the daemon admits now, root first while it is connected) (`SHARING`, `ACCOUNT_IDS`) |
 | 0xE0 | `CommandsRequest` | C | `call: u32`, `pane: PaneId`, `after: u64` (only records with a larger id; 0 for all), `max: u16` (1 to 128; another value is answered `CallError`, it does not close) (`COMMANDS`) |
 | 0xE1 | `CommandsReply` | L | `call: u32`, `pane: PaneId`, `instance: Instance`, `marks: MarkLevel`, `at_prompt: bool`, `running: Option<u64>`, `oldest: u64`, `newest: u64` (both 0 when the pane keeps no record), `records: Vec<CommandRec>` (≤ 128, oldest first; `command` and `cwd` ≤ 4096 bytes each and ≤ 65 536 bytes over the whole reply) (`COMMANDS`) |
 | 0xE2 | `CallError` | C | `call: u32`, `name: Refusal`, `message: String` (≤ 256) (`COMMANDS`) |
@@ -544,8 +550,9 @@ daemon enforces it from `PeerInfo`, the codec is direction-blind):
 | `ScreenFrame` | daemon | — |
 | `ScreenGone` | daemon | — |
 | `ScreenUnwatch` | the watching client | — |
-| `SharingStatusRequest` | admin; never a peer from another account, which is not granted the bit, and never a control connection | `SharingStatus`, or `Error{Forbidden}` for a peer that is no admin |
+| `SharingStatusRequest` | admin; never a peer from another account, which is not granted the bit, and never a control connection | `SharingStatus2` when `ACCOUNT_IDS` was negotiated too, else `SharingStatus`; or `Error{Forbidden}` for a peer that is no admin |
 | `SharingStatus` | daemon | — |
+| `SharingStatus2` | daemon | — |
 | `Roster` | daemon, to every attached client of the session that was granted `ROSTER`, peers from other accounts included; never to a control connection; at most one a second to each client and none while nothing in it changed | — |
 | `NewSessionLayout` | a client that may write (as `NewSession`); never a peer from another account, which is not granted the bit, and never a control connection | `SessionBuilt`, or `Error` with `Forbidden`, `Invalid` (the document, a launch count other than the document's pane count, a name), `Exists` (the name is taken and `free_name` is not set, or no free name was found), `Limit` or `Failed` |
 | `SessionBuilt` | daemon, to the connection that asked, once | — |
@@ -857,6 +864,8 @@ accounts of the same machine attach through a second socket. What the
 daemon reports about it to the owner:
 - `ShareSocket`: 0 `Off` (no account is admitted, so there is no socket), 1 `Listening(path: String)` (≤ 1024), 2 `Failed(reason: String)` (≤ 256; the socket could not be made and nothing else was tried)
 - `ShareAccount`: `uid: u32`, `connections: u16` (its connections past their hello, attached or not), `attached: Vec<ShareAttachment>` (≤ 16)
+- `ShareAccountById`: `id: ShareAccountId`, `connections: u16`, `attached: Vec<ShareAttachment>` (≤ 16), as `ShareAccount`
+- `ShareAccountId`: 0 `Uid(u32)` (root, which no list holds, is `Uid(0)` on every system: on Windows an elevated administrator or SYSTEM), 1 `Sid(String)` (≤ 192; `S-` and then digits and dashes only, else the message is malformed)
 - `ShareAttachment`: `session: String` (≤ 64; a session name), `role: Role`, `pid: Option<u32>` (the connecting process as the kernel reported it; shown, never decided on), `since_ms: u64`
 
 **Who is attached** (feature `ROSTER`). Every client of a session learns
@@ -1132,7 +1141,7 @@ rows ≤ `history_rows` (2000); over either the page is refused.
 | 12 | `SYNC` (Phase 6) |
 | 13 | `CHANNELS_UNATTACHED` (Phase 7: `ChannelOpen` before or without an attachment; mobile spec 18.1) |
 | 14 | `EPOCH_ACK` (Phase 7: the client answers `NotifyEpoch` with `NotifyEpochAck`; the daemon repeats an unacknowledged epoch's announcement on such connections; supporter-services 10.2) |
-| 15 | `PROMOTE` (window hand-over: the daemon has the local endpoint through which a window of the same user hands its running panes over; allows `WhereAmI`, `Here` and `Nowhere`) |
+| 15 | `PROMOTE` (window hand-over: the daemon has the local endpoint through which a window of the same user hands its running panes over; allows `WhereAmI`, `Here` and `Nowhere`; offered on Linux, macOS and Windows) |
 | 16 | `COMMANDS` (command records: allows `CommandsRequest`, `CommandsReply` and `CallError`; a client granted it also receives the events `shell.prompt`, `shell.command_started` and `shell.command_ended` when its event filter names them or `shell.*`) |
 | 17 | `CONTROL` (the control calls: allows `ControlOpen`, `ControlOpened`, `PaneSend`, `PaneSent`, `PaneCapture`, `PaneCaptured`, `PaneRead`, `PaneRows`, `PaneWait`, `PaneWaited`, `PaneRun`, `PaneRan`, `CallCancel`, `ControlNotice`, `ControlKick`, `TokenMint`, `TokenMinted`, `TokenList`, `TokenListed` and `TokenRevoke`, and `CallError` as their answer; a daemon whose owner turned the control calls off does not grant it.) |
 | 18 | `OVERVIEW` (the overview: allows `TreeRequest`, `SessionTree`, `PanePeek` and `PanePeeked`; granted to peers from other accounts too) |
@@ -1140,15 +1149,16 @@ rows ≤ `history_rows` (2000); over either the page is refused.
 | 20 | `CLIENT_ENV` (a window as a session: allows `ClientEnv`, `NewSessionLayout`, `SessionBuilt` and `BreakTab`; never granted to a peer from another account) |
 | 21 | `PASTE` (one large paste: allows `PanePaste`; granted to peers from other accounts too, whose control attachment decides whether they may write) |
 | 22 | `PRELUDE` (a restored window as a session with what each pane shows first: allows `NewSessionLayout2`; never granted to a peer from another account) |
-| 24 | `SHARING` (sharing with other accounts: allows `SharingStatusRequest` and `SharingStatus`; never granted to a peer from another account) |
+| 24 | `SHARING` (sharing with other accounts: allows `SharingStatusRequest` and `SharingStatus`, and with bit 27 `SharingStatus2`; never granted to a peer from another account) |
 | 25 | `ROSTER` (who is attached: allows `Roster`; granted to peers from other accounts too) |
 | 26 | `WHERE_AM_I` (the which-pane question without window hand-over: allows `WhereAmI`, `Here` and `Nowhere`, as `PROMOTE` does) |
-| 27 | `ACCOUNT_IDS` (accounts named by the system's own identifier, a uid or a Windows security identifier, in the sharing status; declared, offered by no build yet, and it allows no kind yet) |
+| 27 | `ACCOUNT_IDS` (accounts named by the system's own identifier, a uid or a Windows security identifier, in the sharing status: with bit 24 it allows `SharingStatus2`; never granted to a peer from another account) |
 
 `features::ALL_V1` stays bits 0 to 9. This build offers bits 0 to 14,
-bits 16 to 22 on every platform, bit 15 on Linux only, where the
-hand-over endpoint exists, and bits 24, 25 and 26 on Linux and macOS, where
-the shared socket exists and a process's ancestry is read
+bits 16 to 22 and bit 27 on every platform, bit 15 and bit 24 on Linux,
+macOS and Windows, where the hand-over endpoint and the shared socket (on
+Windows the shared pipe) exist, and bits 25 and 26 on Linux and macOS,
+where a process's ancestry is read and the roster is built
 (`features::OFFERED`). Bit 14 allows `NotifyEpochAck`. Bit 13 adds no kind: a connection granted it may send
 `ChannelOpen` (lane 4) with no attachment, and the daemon gives it a
 channel-only client slot (mobile spec 18.1).

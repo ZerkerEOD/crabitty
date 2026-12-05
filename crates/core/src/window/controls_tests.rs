@@ -72,7 +72,9 @@ fn the_mark_shows_while_programs_control_the_session() {
     // The list the attach brings: an empty one, then one program.
     controls(&mut w, &mut host, &link, Vec::new());
     assert_eq!(status_texts(&w), before);
+    assert!(!w.shows_controls_mark());
     controls(&mut w, &mut host, &link, vec![program(5, "agent")]);
+    assert!(w.shows_controls_mark());
     let mark = w.chrome_model().status[1].clone();
     assert_eq!(mark.text, "controlled by a program");
     assert_eq!(mark.tone, Tone::Accent);
@@ -91,6 +93,7 @@ fn the_mark_shows_while_programs_control_the_session() {
     assert!(tip.contains("calls itself \"deploy\""));
     controls(&mut w, &mut host, &link, Vec::new());
     assert_eq!(status_texts(&w), before);
+    assert!(!w.shows_controls_mark());
 }
 
 #[test]

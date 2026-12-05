@@ -116,6 +116,10 @@ pub struct WindowFacts {
     pub key_window: bool,
     /// The window's number in the system's window list.
     pub number: isize,
+    /// Frames the window drew with something visible changed, so far.
+    pub frames: u64,
+    /// The strip shows the mark that programs control the session.
+    pub control_mark: bool,
 }
 
 /// Every window. Call on the main thread ([`on_main`]).
@@ -126,6 +130,7 @@ pub fn windows() -> Vec<WindowFacts> {
             let key_window = sys::is_key(&c.window);
             let number = sys::window_number(&c.window);
             window::with_shell(c.key, |s| {
+                let frames = s.frames_drawn();
                 let t = s.terminal()?;
                 let tabs = t.tabs();
                 let panes = tabs.iter().map(|tab| t.tab_panes(*tab).len()).sum();
@@ -174,6 +179,8 @@ pub fn windows() -> Vec<WindowFacts> {
                     window_name: t.window_name().to_owned(),
                     key_window,
                     number,
+                    frames,
+                    control_mark: t.shows_controls_mark(),
                 })
             })
             .flatten()

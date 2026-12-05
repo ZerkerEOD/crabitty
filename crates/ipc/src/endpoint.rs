@@ -478,6 +478,22 @@ mod windows {
             self.server_pid
         }
 
+        /// Client side: a watch on the end of the verified server process.
+        /// Opened while this connection is up, so the server's id still
+        /// names the process that answered (an id is given to another
+        /// process only after the first one ended and its last handle
+        /// closed; from here on the watch holds one).
+        ///
+        /// # Errors
+        /// No verified server id (a server-side connection), or the process
+        /// cannot be opened with the right to wait on it.
+        pub fn watch_server(&self) -> io::Result<ProcessExit> {
+            let pid = self
+                .server_pid
+                .ok_or_else(|| io::Error::from(io::ErrorKind::NotFound))?;
+            Ok(ProcessExit(sys::open_exit_watch(pid)?))
+        }
+
         /// A writer for another thread.
         #[must_use]
         pub fn writer(&self) -> PipeWriter {
@@ -496,6 +512,21 @@ mod windows {
         #[must_use]
         pub fn shutdown_handle(&self) -> PipeShutdown {
             PipeShutdown(Arc::clone(&self.shared))
+        }
+    }
+
+    /// A watch on one process's end ([`PipeConn::watch_server`]): a handle
+    /// of the process with no right but to wait on it.
+    #[derive(Debug)]
+    pub struct ProcessExit(OwnedHandle);
+
+    impl ProcessExit {
+        /// Waits at most `wait` for the process to end; whether it has.
+        ///
+        /// # Errors
+        /// The wait itself failed (the watch then tells nothing).
+        pub fn wait(&self, wait: Duration) -> io::Result<bool> {
+            sys::wait_exit(&self.0, wait)
         }
     }
 

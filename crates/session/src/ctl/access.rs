@@ -22,7 +22,10 @@
 //! What the session daemon does with the list (who is attached, the
 //! shared socket) comes from [`sharing_status`]: `ls` shows it, `allow`
 //! says when the socket is not working, `deny` how many connections the
-//! daemon closed. A daemon that does not report it is said to be one.
+//! daemon closed. A daemon that does not report it is said to be one. A
+//! daemon that names accounts by the system's own identifier (a uid, or a
+//! Windows security identifier) is asked that way; an older one names
+//! them by uid only, so accounts that have no uid are not reported by it.
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -451,35 +454,40 @@ pub(crate) struct Attachment {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct SharingStatus {
     pub socket: SocketState,
-    /// The attachments of each uid; a uid that is not here has none.
-    pub attached: Vec<(u32, Vec<Attachment>)>,
-    /// The connections of each uid, attached or not.
-    pub connections: Vec<(u32, u16)>,
+    /// The attachments of each account; an account that is not here has
+    /// none.
+    pub attached: Vec<(AccountId, Vec<Attachment>)>,
+    /// The connections of each account, attached or not.
+    pub connections: Vec<(AccountId, u16)>,
 }
 
+/// The key under which the daemon reports root (on Windows an elevated
+/// administrator or SYSTEM), which no list holds.
+const ROOT: AccountId = AccountId::Uid(0);
+
 impl SharingStatus {
-    fn of(&self, uid: Option<u32>) -> Vec<Attachment> {
-        uid.and_then(|u| self.attached.iter().find(|(x, _)| *x == u))
+    fn of(&self, id: Option<&AccountId>) -> Vec<Attachment> {
+        id.and_then(|u| self.attached.iter().find(|(x, _)| x == u))
             .map(|(_, a)| a.clone())
             .unwrap_or_default()
     }
 
-    /// The connections of `uid`.
-    fn connections_of(&self, uid: u32) -> u16 {
+    /// The connections of `id`.
+    fn connections_of(&self, id: &AccountId) -> u16 {
         self.connections
             .iter()
-            .find(|(x, _)| *x == uid)
+            .find(|(x, _)| x == id)
             .map_or(0, |(_, n)| *n)
     }
 
     /// What `ls` says about root, which no list holds and no setting keeps
     /// out: where it is attached while it is connected, else nothing.
     fn root_line(&self) -> Option<String> {
-        if self.connections_of(0) == 0 {
+        if self.connections_of(&ROOT) == 0 {
             return None;
         }
         let list: Vec<String> = self
-            .of(Some(0))
+            .of(Some(&ROOT))
             .into_iter()
             .map(|a| clean(&a.session))
             .collect();
@@ -499,12 +507,12 @@ impl SharingStatus {
 
     /// `root` in `ls --json`: `null` unless root is connected.
     fn root_json(&self) -> serde_json::Value {
-        let n = self.connections_of(0);
+        let n = self.connections_of(&ROOT);
         if n == 0 {
             return serde_json::Value::Null;
         }
         let attached: Vec<serde_json::Value> = self
-            .of(Some(0))
+            .of(Some(&ROOT))
             .iter()
             .map(|a| {
                 serde_json::json!({
@@ -520,10 +528,16 @@ impl SharingStatus {
 }
 
 /// The daemon's sharing state over the private socket; `None` when the
-/// daemon does not report it (an older daemon, or one that refused).
+/// daemon does not report it (an older daemon, or one that refused). An
+/// account the daemon names by a security identifier that is not one is
+/// left out.
 pub(crate) fn sharing_status(d: &mut dyn Daemon) -> Option<SharingStatus> {
-    use crabitty_session_proto::sharing::ShareSocket;
+    use crabitty_session_proto::sharing::{ShareAccountId, ShareSocket};
     let (socket, accounts) = d.sharing_status().ok()?;
+    let id = |i: &ShareAccountId| match i {
+        ShareAccountId::Uid(n) => Some(AccountId::Uid(*n)),
+        ShareAccountId::Sid(s) => AccountId::parse(s).filter(|a| matches!(a, AccountId::Sid(_))),
+    };
     let socket = match socket {
         ShareSocket::Off => SocketState::Off,
         ShareSocket::Listening { path } => SocketState::Listening(path),
@@ -537,7 +551,7 @@ pub(crate) fn sharing_status(d: &mut dyn Daemon) -> Option<SharingStatus> {
         socket,
         attached: accounts
             .iter()
-            .map(|a| {
+            .filter_map(|a| {
                 let list = a
                     .attached
                     .iter()
@@ -548,10 +562,13 @@ pub(crate) fn sharing_status(d: &mut dyn Daemon) -> Option<SharingStatus> {
                         since_ms: x.since_ms,
                     })
                     .collect();
-                (a.uid, list)
+                Some((id(&a.id)?, list))
             })
             .collect(),
-        connections: accounts.iter().map(|a| (a.uid, a.connections)).collect(),
+        connections: accounts
+            .iter()
+            .filter_map(|a| Some((id(&a.id)?, a.connections)))
+            .collect(),
     })
 }
 
@@ -911,7 +928,7 @@ fn allow(
     let live = if changed {
         settle(c, &|s| {
             matches!(s.socket, SocketState::Failed(_))
-                || s.connections.iter().any(|(u, _)| Some(*u) == uid.uid())
+                || s.connections.iter().any(|(u, _)| *u == uid)
         })
     } else {
         settle(c, &|_| true)
@@ -1043,9 +1060,7 @@ fn deny(
     // The daemon's count before the change, to say how many connections
     // it closed.
     let id = resolve_id(env, user).ok().flatten();
-    // The daemon reports connections by uid (none on Windows yet).
-    let uid = id.as_ref().and_then(AccountId::uid);
-    let before = uid.and_then(|_| settle(c, &|_| true));
+    let before = id.as_ref().and_then(|_| settle(c, &|_| true));
     let mut list = place.list.clone();
     let mut kept: Option<SharedAccount> = None;
     let mut missing: Vec<String> = Vec::new();
@@ -1147,16 +1162,13 @@ fn deny(
     }
     // Until the daemon has closed what it must (or after a while): its
     // count after.
-    let closed = match (uid, &before) {
-        (Some(uid), Some(b)) => {
+    let closed = match (&id, &before) {
+        (Some(id), Some(b)) => {
             let gone = |s: &SharingStatus| match &kept {
-                None => s.connections_of(uid) == 0,
-                Some(_) => s
-                    .of(Some(uid))
-                    .iter()
-                    .all(|a| !removed.contains(&a.session)),
+                None => s.connections_of(id) == 0,
+                Some(_) => s.of(Some(id)).iter().all(|a| !removed.contains(&a.session)),
             };
-            settle(c, &gone).map(|a| b.connections_of(uid).saturating_sub(a.connections_of(uid)))
+            settle(c, &gone).map(|a| b.connections_of(id).saturating_sub(a.connections_of(id)))
         }
         _ => None,
     };
@@ -1226,7 +1238,7 @@ fn ls(env: &Env<'_>, own: &AccountId, json: bool, c: &dyn Connect, con: &mut Con
             .iter()
             .map(|r| {
                 let attached = status.map(|s| {
-                    s.of(r.uid)
+                    s.of(r.id.as_ref())
                         .iter()
                         .map(|a| {
                             serde_json::json!({
@@ -1332,7 +1344,7 @@ fn table(out: &mut dyn std::io::Write, rows: &[ResolvedAccount], status: Option<
     for r in rows {
         let state = match (r.state, status) {
             (AccountState::Active, Some(s)) => {
-                let a = s.of(r.uid);
+                let a = s.of(r.id.as_ref());
                 if a.is_empty() {
                     "not attached".to_owned()
                 } else {
@@ -1360,7 +1372,9 @@ mod tests {
     use super::super::pair::common::testing::{Fake, FakeConnect, Io, words};
     use super::*;
     use crabitty_session_proto::msg::Role;
-    use crabitty_session_proto::sharing::{ShareAccount, ShareAttachment, ShareSocket};
+    use crabitty_session_proto::sharing::{
+        ShareAccountById, ShareAccountId, ShareAttachment, ShareSocket,
+    };
 
     const PASSWD: &str = "\
 root:x:0:0::/root:/bin/sh
@@ -1730,6 +1744,98 @@ toor:x:0:0::/root:/bin/sh
         let (code, out, _) = go(&["deny", "dana"]);
         assert_eq!(code, 0, "{out}");
         assert!(Fixture::users(f.local()).is_empty());
+    }
+
+    /// Broken, `ls` on Windows would say "not attached" for an account the
+    /// daemon names by its security identifier, `deny` would not say how
+    /// many of its connections were closed, and `allow` would wait its
+    /// whole settle time for an account it never finds in the report.
+    #[test]
+    fn on_windows_who_is_attached_is_known_for_an_account_named_by_its_sid() {
+        const DANA: &str = "S-1-5-21-9-1002";
+        let f = Fixture::new();
+        let ids = WinIds;
+        let by_sid = |connections: u16, sessions: &[&str]| -> ShareState {
+            (
+                ShareSocket::Listening {
+                    path: r"\\.\pipe\x-share-S-1-5-21-9-1001".into(),
+                },
+                vec![ShareAccountById {
+                    id: ShareAccountId::Sid(DANA.into()),
+                    connections,
+                    attached: sessions
+                        .iter()
+                        .map(|s| ShareAttachment {
+                            session: (*s).into(),
+                            role: Role::ReadOnly,
+                            pid: Some(4242),
+                            since_ms: 7,
+                        })
+                        .collect(),
+                }],
+            )
+        };
+        let go = |args: &[&str], c: &FakeConnect| {
+            let (op, json) = parse(&words(args)).expect("parses");
+            let linger = |_: u32| -> Option<bool> { None };
+            let env = Env {
+                files: f.files.clone(),
+                lookup: f.lookup.clone(),
+                own_uid: None,
+                os: "windows",
+                lingering: &linger,
+                windows: Some((&ids as &dyn AccountIds, AccountId::Sid(ME_SID.into()))),
+            };
+            let mut io = Io::new("");
+            let code = io.run(|con| run(&op, json, &env, c, con));
+            (code, io.out(), io.err())
+        };
+        // `allow`: the first report already holds the account, so the
+        // command does not wait for more (one report is asked for).
+        let c = reporting(vec![by_sid(0, &[]), by_sid(0, &[])]);
+        let (code, out, _) = go(&["allow", "dana"], &c);
+        assert_eq!(code, 0, "{out}");
+        let asked = c
+            .fake
+            .log
+            .borrow()
+            .iter()
+            .filter(|l| *l == "sharing_status")
+            .count();
+        assert_eq!(asked, 1, "allow asked again for an account it had");
+        // `ls`: where the account is attached, in the text and the JSON.
+        let c = reporting(vec![by_sid(1, &["build"])]);
+        let (code, out, _) = go(&["ls"], &c);
+        assert_eq!(code, 0);
+        assert!(out.contains("attached: build"), "{out}");
+        let (code, out, _) = go(&["ls", "--json"], &c);
+        assert_eq!(code, 0);
+        let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(v["accounts"][0]["sid"], DANA);
+        assert_eq!(v["accounts"][0]["attached"][0]["session"], "build");
+        assert!(v["root"].is_null());
+        // `deny`: how many of its connections the daemon closed.
+        let c = reporting(vec![
+            by_sid(2, &["a", "b"]),
+            by_sid(2, &["a", "b"]),
+            (ShareSocket::Off, Vec::new()),
+        ]);
+        let (code, out, _) = go(&["deny", "dana"], &c);
+        assert_eq!(code, 0, "{out}");
+        assert_eq!(out, "dana no longer has access. 2 connections closed.\n");
+        // An identifier that is not one is left out, never shown.
+        let bad = Fake::default();
+        bad.sharing.borrow_mut().push_back((
+            ShareSocket::Off,
+            vec![ShareAccountById {
+                id: ShareAccountId::Sid("dana".into()),
+                connections: 1,
+                attached: Vec::new(),
+            }],
+        ));
+        let mut d: Box<dyn Daemon> = Box::new(bad);
+        let got = sharing_status(&mut *d).expect("a report");
+        assert!(got.connections.is_empty(), "{got:?}");
     }
 
     #[test]
@@ -2229,8 +2335,8 @@ toor:x:0:0::/root:/bin/sh
     fn report(socket: ShareSocket, accounts: &[(u32, u16, &[&str])]) -> ShareState {
         let accounts = accounts
             .iter()
-            .map(|(uid, connections, sessions)| ShareAccount {
-                uid: *uid,
+            .map(|(uid, connections, sessions)| ShareAccountById {
+                id: ShareAccountId::Uid(*uid),
                 connections: *connections,
                 attached: sessions
                     .iter()
@@ -2272,9 +2378,12 @@ toor:x:0:0::/root:/bin/sh
             panic!("a report");
         };
         assert_eq!(got.socket, SocketState::Listening("/tmp/x/s".into()));
-        assert_eq!(got.connections, vec![(1001, 2), (1002, 0)]);
         assert_eq!(
-            got.of(Some(1001)),
+            got.connections,
+            vec![(AccountId::Uid(1001), 2), (AccountId::Uid(1002), 0)]
+        );
+        assert_eq!(
+            got.of(Some(&AccountId::Uid(1001))),
             vec![Attachment {
                 session: "build".into(),
                 role: ShareRole::ReadOnly,
@@ -2282,12 +2391,12 @@ toor:x:0:0::/root:/bin/sh
                 since_ms: 7,
             }]
         );
-        assert!(got.of(Some(1002)).is_empty());
+        assert!(got.of(Some(&AccountId::Uid(1002))).is_empty());
         // A report is shown when there is one.
         let s = SharingStatus {
             socket: SocketState::Listening("/tmp/x/s".into()),
             attached: vec![(
-                1001,
+                AccountId::Uid(1001),
                 vec![Attachment {
                     session: "build".into(),
                     role: ShareRole::ReadOnly,
@@ -2295,7 +2404,7 @@ toor:x:0:0::/root:/bin/sh
                     since_ms: 1,
                 }],
             )],
-            connections: vec![(1001, 1)],
+            connections: vec![(AccountId::Uid(1001), 1)],
         };
         let rows = sharing::resolve_list(
             &[

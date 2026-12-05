@@ -95,6 +95,7 @@
           "user": { "type": "string", "description": "The account's name from the account database for the uid its service runs as, sanitised; #UID when it has none." },
           "uid": { "type": ["integer", "null"], "minimum": 0, "description": "The uid; null on Windows, where the account is named by sid." },
           "sid": { "type": "string", "description": "Windows only: the account's security identifier, from the owner of its daemon's pipe." },
+          "elevated": { "type": "boolean", "description": "Windows only: true for an administrator's elevated daemon (the daemon of a window run as administrator, apart from that account's ordinary one; its user ends in (administrator)), false for an account's ordinary daemon." },
           "state": { "type": "string", "pattern": "^(answered|older|failed)$", "description": "answered: the service listed its live sessions; older: it closed the connection unread, a version that does not admit root; failed: anything else after the connection was made." },
           "sessions": { "type": "array", "description": "The account's live sessions, each in the form of an item of the top-level sessions list; empty unless state is answered." }
         }

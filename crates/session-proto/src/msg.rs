@@ -31,7 +31,7 @@ use crate::ids::{
 use crate::intent::{Intent, IntentOutcome, Launch, SizePolicy};
 use crate::layout::{LayoutDoc, PaneMetaDoc};
 use crate::overview::TreeSession;
-use crate::sharing::{RosterEntry, ShareAccount, ShareSocket};
+use crate::sharing::{RosterEntry, ShareAccount, ShareAccountById, ShareSocket};
 use crate::token::TokenValue;
 
 // ------------------------------------------------------------------ shared
@@ -2111,12 +2111,24 @@ pub enum ControlMsg {
     /// only; never on a connection from another account. Answered
     /// `SharingStatus`.
     SharingStatusRequest,
-    /// The answer to `SharingStatusRequest` (feature `SHARING`).
+    /// The answer to `SharingStatusRequest` (feature `SHARING`) to a
+    /// client that did not negotiate `ACCOUNT_IDS`: accounts by uid only.
     SharingStatus {
         /// The shared socket.
         socket: ShareSocket,
         /// The accounts the daemon admits now, at most 32.
         accounts: Vec<ShareAccount>,
+    },
+    /// The answer to `SharingStatusRequest` to a client that negotiated
+    /// `SHARING` and `ACCOUNT_IDS`: as `SharingStatus`, with each account
+    /// named by the system's own identifier (a uid, or a Windows security
+    /// identifier), so accounts that have no uid are reported too.
+    SharingStatus2 {
+        /// The shared socket (or pipe).
+        socket: ShareSocket,
+        /// The accounts the daemon admits now, root first while it is
+        /// connected, at most 32.
+        accounts: Vec<ShareAccountById>,
     },
     /// Daemon → every attached client of a session that negotiated
     /// `ROSTER`, peers from other accounts included: who is attached to
@@ -2746,6 +2758,7 @@ impl Message {
                 ControlMsg::SharingStatusRequest | ControlMsg::SharingStatus { .. } => {
                     features::SHARING
                 }
+                ControlMsg::SharingStatus2 { .. } => features::SHARING | features::ACCOUNT_IDS,
                 ControlMsg::Roster { .. } => features::ROSTER,
                 ControlMsg::TreeRequest { .. }
                 | ControlMsg::SessionTree { .. }

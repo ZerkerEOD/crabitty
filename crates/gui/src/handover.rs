@@ -66,6 +66,13 @@ pub const QUERY_WAIT: Duration = Duration::from_secs(5);
 /// How long the window waits for the daemon's last words after a failed
 /// send.
 const LAST_WORDS_WAIT: Duration = Duration::from_secs(1);
+/// Windows, when no watch on the daemon's process could be had: how long
+/// after the first unanswered question the daemon is taken as gone (so the
+/// window's programs were not moved, and its panes resume). Twice the
+/// daemon's own wait for a step: a daemon that still runs has given up on
+/// the transfer by then.
+#[cfg(windows)]
+const UNWATCHED_BOUND: Duration = Duration::from_secs(2 * STEP_WAIT.as_secs());
 
 /// The frames of the endpoint as this side reads and writes them: `len:
 /// u32` little-endian, then one [`Msg`](wire::Msg) in postcard with
@@ -600,6 +607,9 @@ struct Line {
     writer: std::cell::RefCell<crabitty_ipc::endpoint::PipeWriter>,
     bodies: std::sync::mpsc::Receiver<io::Result<Zeroizing<Vec<u8>>>>,
     end: crabitty_ipc::endpoint::PipeShutdown,
+    /// A watch on the end of the process that answered, when it could be
+    /// opened (taken by the channel at its connect).
+    daemon: Option<crabitty_ipc::endpoint::ProcessExit>,
 }
 
 #[cfg(windows)]
@@ -626,6 +636,9 @@ impl Line {
             },
         )?;
         let pid = conn.server_pid().unwrap_or(0);
+        // While the connection is up the server's id names the process
+        // that answered; the watch is opened now, before that can change.
+        let daemon = conn.watch_server().ok();
         let writer = conn.writer();
         let end = conn.shutdown_handle();
         let (tx, bodies) = std::sync::mpsc::channel();
@@ -640,6 +653,7 @@ impl Line {
             writer: std::cell::RefCell::new(writer),
             bodies,
             end,
+            daemon,
         };
         line.hello(wait)?;
         Ok((line, pid))
@@ -754,10 +768,17 @@ struct Channel {
     /// The connection the hand-over runs on. `None` after the daemon
     /// refused (it closes then) and after the window gave up.
     line: Option<Line>,
-    /// The daemon's process as it was at the last connect (Unix; Windows
-    /// keeps no watch, see [`HandoverChannel::daemon_exited`]).
+    /// The daemon's process as it was at the last connect.
     #[cfg(unix)]
     daemon: Option<crabitty_pty::handover::ProcWatch>,
+    /// Windows: the daemon's process as it was at the last connect, when a
+    /// handle to wait on could be had.
+    #[cfg(windows)]
+    daemon: Option<crabitty_ipc::endpoint::ProcessExit>,
+    /// Windows, without a watch: when the first question went unanswered
+    /// ([`UNWATCHED_BOUND`] counts from there).
+    #[cfg(windows)]
+    unwatched_since: Option<Instant>,
     /// The daemon could not read `ReserveFree` (it is older): names are
     /// asked for as they are.
     names_as_asked: bool,
@@ -768,19 +789,22 @@ impl Channel {
         let mut ch = Self {
             path,
             line: None,
-            #[cfg(unix)]
             daemon: None,
+            #[cfg(windows)]
+            unwatched_since: None,
             names_as_asked: false,
         };
         ch.reconnect()?;
         Ok(ch)
     }
 
-    /// A new connection, and (Unix) a watch on the process that answered
-    /// it.
+    /// A new connection, and a watch on the process that answered it.
+    /// Unix: no transfer starts without one. Windows: the watch is kept
+    /// when it could be opened; without it [`UNWATCHED_BOUND`] decides.
     fn reconnect(&mut self) -> Result<(), HandoverError> {
         self.line = None;
-        let (line, pid) = Line::open(&self.path, STEP_WAIT)?;
+        #[cfg_attr(unix, allow(unused_mut))]
+        let (mut line, pid) = Line::open(&self.path, STEP_WAIT)?;
         #[cfg(unix)]
         {
             let watch = crabitty_pty::handover::watch_process(pid, None)
@@ -788,7 +812,11 @@ impl Channel {
             self.daemon = Some(watch);
         }
         #[cfg(windows)]
-        let _ = pid;
+        {
+            let _ = pid;
+            self.daemon = line.daemon.take();
+            self.unwatched_since = None;
+        }
         self.line = Some(line);
         Ok(())
     }
@@ -995,16 +1023,24 @@ impl HandoverChannel for Channel {
         }
     }
 
-    /// Unix: the watch on the daemon's process. Windows: this side holds
-    /// nothing that tells when the daemon's process ends, so it never says
-    /// that it did; the window goes on asking, its panes paused, until
-    /// the daemon (or one that took its place) answers.
+    /// Windows: the wait on the daemon's process handle. Where none could
+    /// be had (or a wait on it failed), the daemon is taken as gone once
+    /// [`UNWATCHED_BOUND`] has passed since the first unanswered question,
+    /// so the window's panes do not stay paused for good.
     #[cfg(windows)]
     fn daemon_exited(&mut self, wait: Duration) -> bool {
+        if let Some(watch) = &self.daemon {
+            match watch.wait(wait) {
+                Ok(gone) => return gone,
+                Err(_) => self.daemon = None,
+            }
+        }
+        let since = *self.unwatched_since.get_or_insert_with(Instant::now);
         std::thread::sleep(wait);
-        false
+        since.elapsed() >= UNWATCHED_BOUND
     }
 
+    /// Unix: the watch on the daemon's process.
     #[cfg(unix)]
     fn daemon_exited(&mut self, wait: Duration) -> bool {
         let Some(fd) = &self.daemon else {

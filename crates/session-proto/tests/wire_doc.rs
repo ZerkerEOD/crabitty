@@ -91,6 +91,7 @@ fn the_kind_tables_match_the_codec() {
         }
         if lane == Lane::Control && k >= 0x70 {
             let bit = match m.required_feature() {
+                x if x == features::SHARING | features::ACCOUNT_IDS => "(`SHARING`, `ACCOUNT_IDS`)",
                 features::DEVICES => "(`DEVICES`)",
                 features::SERVICES => "(`SERVICES`)",
                 features::SYNC => "(`SYNC`)",

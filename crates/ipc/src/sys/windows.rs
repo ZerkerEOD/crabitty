@@ -98,7 +98,7 @@ use windows_sys::Win32::Foundation::{
     ERROR_ACCESS_DENIED, ERROR_BROKEN_PIPE, ERROR_FILE_NOT_FOUND, ERROR_INSUFFICIENT_BUFFER,
     ERROR_IO_PENDING, ERROR_NO_DATA, ERROR_PIPE_BUSY, ERROR_PIPE_CONNECTED, GENERIC_READ,
     GENERIC_WRITE, HANDLE, HANDLE_FLAG_INHERIT, HLOCAL, INVALID_HANDLE_VALUE, LocalFree,
-    SetHandleInformation, WAIT_OBJECT_0,
+    SetHandleInformation, WAIT_OBJECT_0, WAIT_TIMEOUT,
 };
 use windows_sys::Win32::Security::Authorization::{
     ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
@@ -121,8 +121,8 @@ use windows_sys::Win32::System::Pipes::{
 use windows_sys::Win32::System::RemoteDesktop::ProcessIdToSessionId;
 use windows_sys::Win32::System::Threading::{
     CreateEventW, GetCurrentProcess, GetCurrentProcessId, OpenProcess, OpenProcessToken,
-    PROCESS_QUERY_LIMITED_INFORMATION, ResetEvent, SetEvent, WaitForMultipleObjects,
-    WaitForSingleObject,
+    PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, ResetEvent, SetEvent,
+    WaitForMultipleObjects, WaitForSingleObject,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::AllowSetForegroundWindow;
 
@@ -255,6 +255,33 @@ fn pid_identity(pid: u32) -> io::Result<Identity> {
     let h = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
     let h = owned(h).ok_or_else(io::Error::last_os_error)?;
     process_identity(raw(&h))
+}
+
+/// A handle of process `pid` with the right to wait on it and no other
+/// ("Process Security and Access Rights": `SYNCHRONIZE`, "required to
+/// wait for the process to terminate using the wait functions").
+pub(crate) fn open_exit_watch(pid: u32) -> io::Result<OwnedHandle> {
+    if pid == 0 {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    // SAFETY: OpenProcess with plain values; the result is checked and
+    // owned by `owned`.
+    let h = unsafe { OpenProcess(PROCESS_SYNCHRONIZE, 0, pid) };
+    owned(h).ok_or_else(io::Error::last_os_error)
+}
+
+/// Waits at most `wait` for the process of `h` to end ("WaitForSingleObject":
+/// a process object is signalled when the process terminates): `Ok(true)`
+/// when it has, `Ok(false)` when the wait ran out.
+pub(crate) fn wait_exit(h: &OwnedHandle, wait: Duration) -> io::Result<bool> {
+    // SAFETY: `h` is an open process handle with SYNCHRONIZE access that
+    // stays open for the call (borrowed); the wait is bounded by `millis`,
+    // which never passes INFINITE.
+    match unsafe { WaitForSingleObject(raw(h), millis(wait)) } {
+        WAIT_OBJECT_0 => Ok(true),
+        WAIT_TIMEOUT => Ok(false),
+        _ => Err(io::Error::last_os_error()),
+    }
 }
 
 fn session_id() -> io::Result<u32> {
@@ -787,6 +814,25 @@ mod tests {
             pipe_sddl("S-1-5-21-1-2-3-1001"),
             "D:P(A;;GA;;;S-1-5-21-1-2-3-1001)"
         );
+    }
+
+    /// Broken, a window that handed its panes to the daemon would never
+    /// learn that the daemon died (an ended process read as running) and
+    /// its panes would stay paused, or it would take a running daemon as
+    /// gone and read its panes beside it.
+    #[test]
+    fn the_exit_watch_tells_a_running_process_from_an_ended_one() {
+        assert!(open_exit_watch(0).is_err());
+        let me = open_exit_watch(std::process::id()).unwrap();
+        assert!(!wait_exit(&me, Duration::from_millis(10)).unwrap());
+        let mut child = std::process::Command::new("cmd")
+            .args(["/C", "exit", "0"])
+            .spawn()
+            .unwrap();
+        // The child's handle in `child` keeps its id from being reused.
+        let watch = open_exit_watch(child.id()).unwrap();
+        assert!(wait_exit(&watch, Duration::from_secs(30)).unwrap());
+        let _ = child.wait();
     }
 
     #[test]

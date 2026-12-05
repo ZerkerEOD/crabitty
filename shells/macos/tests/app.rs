@@ -28,7 +28,10 @@
 //!   --screen` reads it back; the shell carries the session and pane
 //!   variables and no window variable; New Tab and Split from the window
 //!   appear in `positions`; `new-tab` and `split` from the command line
-//!   appear in the window; closing the idle window ends its session.
+//!   appear in the window; a program that waits on the session from
+//!   outside shows the mark that programs control it, the window draws
+//!   while it shows, and the mark goes when the program has gone; closing
+//!   the idle window ends its session.
 //! - `fallback`: no service runs and the window cannot start one; the window opens as an ordinary window with the notice and a
 //!   working shell whose first pane carries the window variable.
 //! - `promote`: with new windows not kept running, the first window is an
@@ -280,6 +283,7 @@ mod mac {
         say("send_shown", shown);
         let (code, out, err) = cli(&["capture", "-t", &target, "--screen", "--json", "--styled"]);
         say("capture", format!("exit={code} {out} {err}"));
+        control_mark(&target);
 
         // New Tab and Split from the window: Command+T and Command+D
         // through the menu bar.
@@ -355,6 +359,63 @@ mod mac {
         let k = a.key;
         testing::on_main(move || testing::close_window(k));
         let _ = wait(Duration::from_secs(10), || windows().is_empty());
+    }
+
+    /// The mark that programs control the session, drawn. A program from
+    /// outside holds a control attachment on the window's session for as
+    /// long as it waits for text that never comes (`capture` holds one
+    /// only for the moment it reads); the strip must show the mark within
+    /// a bound, more frames must have been drawn than before the program
+    /// came (the mark needs a redraw; a blinking cursor also draws, so this
+    /// shows a window that draws, not this one frame alone), and the mark
+    /// must go once the program has gone. What this shows when it is
+    /// broken: the window never learns of the program (no mark), learns
+    /// but does not redraw (the frame count stands still), or keeps the
+    /// mark after the program left.
+    fn control_mark(target: &str) {
+        let Some(bin) = std::env::var_os("SMOKE_CLI") else {
+            say("control_mark", "no SMOKE_CLI");
+            return;
+        };
+        let before = first().map_or(0, |w| w.frames);
+        let waiter = Command::new(bin)
+            .args([
+                "wait",
+                "-t",
+                target,
+                "--text",
+                "a-line-this-test-never-prints",
+                "--timeout",
+                "60s",
+            ])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn();
+        let mut waiter = match waiter {
+            Ok(c) => c,
+            Err(e) => {
+                say("control_mark", format!("not started: {e}"));
+                return;
+            }
+        };
+        let marked = wait(Duration::from_secs(15), || {
+            first().is_some_and(|w| w.control_mark)
+        });
+        let redrawn = marked
+            && wait(Duration::from_secs(5), || {
+                first().is_some_and(|w| w.control_mark && w.frames > before)
+            });
+        say("control_mark", marked);
+        say(
+            "control_mark_frames",
+            format!("{redrawn} {before} {}", first().map_or(0, |w| w.frames)),
+        );
+        let _ = waiter.kill();
+        let _ = waiter.wait();
+        let gone = wait(Duration::from_secs(15), || {
+            first().is_some_and(|w| !w.control_mark)
+        });
+        say("control_mark_gone", gone);
     }
 
     /// A window of two tabs, recorded; then the process ends as a crash
@@ -776,6 +837,21 @@ mod mac {
                 "capture --json --styled --screen reads it back",
                 cap_json["v"].as_u64() == Some(1) && cap.contains("sent-42"),
                 cap,
+            );
+            checks.check(
+                "a program in control shows the mark in the strip",
+                get(&lines, "control_mark") == "true",
+                get(&lines, "control_mark"),
+            );
+            checks.check(
+                "the window drew frames since the program came, and shows the mark",
+                get(&lines, "control_mark_frames").starts_with("true "),
+                get(&lines, "control_mark_frames"),
+            );
+            checks.check(
+                "the mark goes when the program has gone",
+                get(&lines, "control_mark_gone") == "true",
+                get(&lines, "control_mark_gone"),
             );
             let count = |key: &str, field: &str| {
                 the_session(&json(get(&lines, key)))

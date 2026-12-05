@@ -602,42 +602,47 @@ impl Connection {
     }
 
     /// `SharingStatusRequest` (feature `SHARING`; admin only): the shared
-    /// socket's state and the other accounts attached through it. Paths,
-    /// reasons and session names are sanitised.
+    /// socket's state and the other accounts attached through it, each
+    /// named by the system's own identifier. A daemon that negotiated
+    /// `ACCOUNT_IDS` answers `SharingStatus2`; an older one `SharingStatus`,
+    /// whose accounts are taken by uid. Paths, reasons and session names
+    /// are sanitised; a security identifier is in its text form (the
+    /// codec refused any other).
     pub fn sharing_status(
         &mut self,
     ) -> Result<
         (
             ShareSocket,
-            Vec<crabitty_session_proto::sharing::ShareAccount>,
+            Vec<crabitty_session_proto::sharing::ShareAccountById>,
         ),
         ClientError,
     > {
-        match self.control(ControlMsg::SharingStatusRequest)? {
-            ControlMsg::SharingStatus {
-                socket,
-                mut accounts,
-            } => {
-                let socket = match socket {
-                    ShareSocket::Off => ShareSocket::Off,
-                    ShareSocket::Listening { path } => ShareSocket::Listening {
-                        path: text::sanitize(&path, 1024),
-                    },
-                    ShareSocket::Failed { reason } => ShareSocket::Failed {
-                        reason: text::sanitize(&reason, 256),
-                    },
-                };
-                for a in &mut accounts {
-                    for x in &mut a.attached {
-                        x.session = text::sanitize(&x.session, text::NAME_MAX);
-                    }
-                }
-                Ok((socket, accounts))
+        let (socket, mut accounts) = match self.control(ControlMsg::SharingStatusRequest)? {
+            ControlMsg::SharingStatus2 { socket, accounts } => (socket, accounts),
+            ControlMsg::SharingStatus { socket, accounts } => {
+                (socket, accounts.into_iter().map(Into::into).collect())
             }
-            _ => Err(ClientError::Protocol(
-                crabitty_session_proto::ProtoError::Malformed("reply"),
-            )),
+            _ => {
+                return Err(ClientError::Protocol(
+                    crabitty_session_proto::ProtoError::Malformed("reply"),
+                ));
+            }
+        };
+        let socket = match socket {
+            ShareSocket::Off => ShareSocket::Off,
+            ShareSocket::Listening { path } => ShareSocket::Listening {
+                path: text::sanitize(&path, 1024),
+            },
+            ShareSocket::Failed { reason } => ShareSocket::Failed {
+                reason: text::sanitize(&reason, 256),
+            },
+        };
+        for a in &mut accounts {
+            for x in &mut a.attached {
+                x.session = text::sanitize(&x.session, text::NAME_MAX);
+            }
         }
+        Ok((socket, accounts))
     }
 
     /// A request of spec 6.4 that has one reply, and its reply: the
@@ -947,7 +952,7 @@ pub(crate) fn reply_of(c: &ControlMsg) -> Option<fn(&ControlMsg) -> bool> {
         C::VerifyLog => |m| matches!(m, C::LogVerdict(_)),
         C::TmuxPane { .. } => |m| matches!(m, C::TmuxPaneIs { .. }),
         C::WhereAmI => |m| matches!(m, C::Here { .. } | C::Nowhere),
-        C::SharingStatusRequest => |m| matches!(m, C::SharingStatus { .. }),
+        C::SharingStatusRequest => |m| matches!(m, C::SharingStatus { .. } | C::SharingStatus2 { .. }),
         C::TreeRequest { .. } => |m| matches!(m, C::SessionTree { .. }),
         C::PanePeek { .. } => |m| matches!(m, C::PanePeeked { .. }),
         // Programs that drive sessions (feature AUTOMATION). The calls
@@ -1040,6 +1045,7 @@ fn is_reply(m: &ControlMsg) -> bool {
             | C::Here { .. }
             | C::Nowhere
             | C::SharingStatus { .. }
+            | C::SharingStatus2 { .. }
             | C::SessionTree { .. }
             | C::PanePeeked { .. }
             | C::ManageDone { .. }

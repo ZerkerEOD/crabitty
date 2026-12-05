@@ -9,10 +9,12 @@
 //! is not be tricked:
 //!
 //! 1. Where: the names of the pipes of this machine (`\\.\pipe\*`), which
-//!    every account can list and every account chooses ([`pipe_sid`] is a
-//!    bounded parser of hostile text). Only names of the daemon's exact
-//!    form `<DIR_NAME>-sessiond-<SID>` count, each SID once, at most
-//!    [`ACCOUNTS_MAX`] ([`accounts_from`]); a name is only a candidate.
+//!    every account can list and every account chooses ([`pipe_sid`] and
+//!    [`pipe_daemon`] are bounded parsers of hostile text). Only names of
+//!    the daemon's exact forms count: `<DIR_NAME>-sessiond-<SID>`, an
+//!    account's ordinary daemon, and `<DIR_NAME>-sessiond-<SID>-admin`, an
+//!    administrator's elevated one; each daemon once, at most
+//!    [`ACCOUNTS_MAX`] ([`daemons_from`]); a name is only a candidate.
 //! 2. Each one through `session_transport::share::connect_account_sid`:
 //!    opened with the guest rights only, and the pipe's owner must be the
 //!    SID in its name before a byte is written. Changing an object's owner
@@ -38,11 +40,11 @@ pub const ACCOUNTS_MAX: usize = 1024;
 /// How long one account's daemon has for its hello in `ls --users`.
 pub const LIST_HELLO: Duration = Duration::from_secs(3);
 
-/// The SID in `name` when it is the name of an account's private pipe as
-/// a daemon makes it (`<DIR_NAME>-sessiond-<SID>`, the SID in canonical
-/// form, nothing after it: an elevated window's `…-admin` pipe is not
-/// listed), else `None`. `name` is hostile text: it is bounded and must
-/// read back exactly.
+/// The SID in `name` when it is the name of an account's ordinary private
+/// pipe as a daemon makes it (`<DIR_NAME>-sessiond-<SID>`, the SID in
+/// canonical form, nothing after it; an elevated window's `…-admin` pipe
+/// is [`pipe_daemon`]'s), else `None`. `name` is hostile text: it is
+/// bounded and must read back exactly.
 #[must_use]
 pub fn pipe_sid(name: &str) -> Option<String> {
     if name.len() > NAME_MAX {
@@ -60,6 +62,37 @@ pub fn pipe_sid(name: &str) -> Option<String> {
     }
 }
 
+/// One daemon found by its pipe's name: the account's SID, and whether it
+/// is that account's elevated daemon (an administrator's window run as
+/// administrator has a daemon of its own, apart from the ordinary one).
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct PipeDaemon {
+    /// The account's SID, as the pipe's name gives it (checked against the
+    /// pipe's owner before anything is written).
+    pub sid: String,
+    /// The `…-admin` pipe of an elevated window's daemon.
+    pub elevated: bool,
+}
+
+/// The daemon `name` names: an account's ordinary private pipe
+/// ([`pipe_sid`]), or the same name with the elevated suffix
+/// ([`crabitty_session_transport::ADMIN_SUFFIX`]) and nothing after it.
+/// `None` for anything else.
+#[must_use]
+pub fn pipe_daemon(name: &str) -> Option<PipeDaemon> {
+    if let Some(sid) = pipe_sid(name) {
+        return Some(PipeDaemon {
+            sid,
+            elevated: false,
+        });
+    }
+    let base = name.strip_suffix(crabitty_session_transport::ADMIN_SUFFIX)?;
+    pipe_sid(base).map(|sid| PipeDaemon {
+        sid,
+        elevated: true,
+    })
+}
+
 /// The accounts to ask, from the pipe names of this machine: every SID
 /// [`pipe_sid`] finds, once each, in order, SYSTEM's left out (SYSTEM runs
 /// no daemon), at most [`ACCOUNTS_MAX`].
@@ -69,6 +102,23 @@ pub fn accounts_from(names: &[String]) -> Vec<String> {
         .iter()
         .filter_map(|n| pipe_sid(n.as_str()))
         .filter(|s| s != SYSTEM_SID)
+        .collect();
+    out.sort_unstable();
+    out.dedup();
+    out.truncate(ACCOUNTS_MAX);
+    out
+}
+
+/// The daemons to ask, from the pipe names of this machine: every daemon
+/// [`pipe_daemon`] finds, once each, in order of SID with an account's
+/// ordinary daemon before its elevated one, SYSTEM's left out, at most
+/// [`ACCOUNTS_MAX`].
+#[must_use]
+pub fn daemons_from(names: &[String]) -> Vec<PipeDaemon> {
+    let mut out: Vec<PipeDaemon> = names
+        .iter()
+        .filter_map(|n| pipe_daemon(n.as_str()))
+        .filter(|d| d.sid != SYSTEM_SID)
         .collect();
     out.sort_unstable();
     out.dedup();
@@ -144,13 +194,29 @@ pub fn reach(sid: &str) -> Result<Box<dyn Transport>, TransportError> {
     )
 }
 
-/// The accounts whose daemon's pipe is on this machine ([`accounts_from`]
-/// on the system's list of pipes); empty when it cannot be read.
+/// Reaches the elevated daemon of the account `sid` (its `…-admin` pipe)
+/// as an elevated administrator or SYSTEM, with the same checks as
+/// [`reach`]. Such a daemon admits elevated administrators and SYSTEM as
+/// an account's ordinary daemon does.
+///
+/// # Errors
+/// As [`reach`].
+#[cfg(windows)]
+pub fn reach_elevated(sid: &str) -> Result<Box<dyn Transport>, TransportError> {
+    crabitty_session_transport::share::connect_account_sid(
+        &crabitty_session_transport::pipe_name(sid, true),
+        sid,
+    )
+}
+
+/// The daemons whose pipe is on this machine, ordinary and elevated
+/// ([`daemons_from`] on the system's list of pipes); empty when it cannot
+/// be read.
 #[cfg(windows)]
 #[must_use]
-pub fn survey() -> Vec<String> {
+pub fn survey() -> Vec<PipeDaemon> {
     crabitty_session_transport::share::list_pipes()
-        .map(|names| accounts_from(&names))
+        .map(|names| daemons_from(&names))
         .unwrap_or_default()
 }
 
@@ -218,6 +284,73 @@ mod tests {
             .map(|i| name(&format!("S-1-5-21-1-2-3-{i}")))
             .collect();
         assert_eq!(accounts_from(&many).len(), ACCOUNTS_MAX);
+    }
+
+    /// Broken, this shows an administrator's elevated daemon missed or
+    /// taken for that account's ordinary one, a name with anything after
+    /// the elevated suffix (or a doubled suffix) taken for a daemon, or an
+    /// ordinary daemon taken for an elevated one.
+    #[test]
+    fn an_elevated_daemons_pipe_is_found_and_told_from_the_ordinary_one() {
+        let sid = "S-1-5-21-1-2-3-1001";
+        let admin = crabitty_session_transport::ADMIN_SUFFIX;
+        assert_eq!(
+            pipe_daemon(&name(sid)),
+            Some(PipeDaemon {
+                sid: sid.into(),
+                elevated: false
+            })
+        );
+        assert_eq!(
+            pipe_daemon(&name(&format!("{sid}{admin}"))),
+            Some(PipeDaemon {
+                sid: sid.into(),
+                elevated: true
+            })
+        );
+        for bad in [
+            name(&format!("{sid}{admin}{admin}")),
+            name(&format!("{sid}{admin} ")),
+            name(&format!("{sid}{admin}x")),
+            name(&format!("{sid}-ADMIN")),
+            name(&format!("s-1-5-21-1-2-3-1001{admin}")),
+            name(admin),
+            name(&format!("S-1-5{}{admin}", "-1".repeat(200))),
+            format!("{}-share-{sid}{admin}", crabitty_brand::DIR_NAME),
+        ] {
+            assert_eq!(pipe_daemon(&bad), None, "{bad:?}");
+        }
+        // Each daemon once, ordinary before elevated, SYSTEM's left out,
+        // bounded.
+        let names = vec![
+            name(&format!("{sid}{admin}")),
+            name("S-1-5-21-1-2-3-1002"),
+            name(sid),
+            name(&format!("{sid}{admin}")),
+            name(&format!("S-1-5-18{admin}")),
+            "InitShutdown".to_owned(),
+        ];
+        assert_eq!(
+            daemons_from(&names),
+            vec![
+                PipeDaemon {
+                    sid: sid.into(),
+                    elevated: false
+                },
+                PipeDaemon {
+                    sid: sid.into(),
+                    elevated: true
+                },
+                PipeDaemon {
+                    sid: "S-1-5-21-1-2-3-1002".into(),
+                    elevated: false
+                },
+            ]
+        );
+        let many: Vec<String> = (0..(ACCOUNTS_MAX as u32 + 50))
+            .map(|i| name(&format!("S-1-5-21-1-2-3-{i}{admin}")))
+            .collect();
+        assert_eq!(daemons_from(&many).len(), ACCOUNTS_MAX);
     }
 
     /// Broken, this shows a daemon that is not there reported as one that

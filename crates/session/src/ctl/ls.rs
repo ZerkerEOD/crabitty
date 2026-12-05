@@ -391,6 +391,9 @@ pub(crate) struct UserSessions {
     /// Windows: its security identifier; the JSON then has `"uid": null`
     /// and `"sid"`.
     pub(crate) sid: Option<String>,
+    /// Windows: an administrator's elevated daemon (its own, apart from
+    /// that account's ordinary one); the JSON then says `"elevated"`.
+    pub(crate) elevated: bool,
     /// What its service said.
     pub(crate) state: UserState,
 }
@@ -433,7 +436,11 @@ pub(crate) fn users_json(users: &[UserSessions]) -> String {
                 json_string(&mut o, &sanitize(sid, NAME_MAX * 4));
             }
         }
-        let _ = write!(o, ",\"state\":\"{state}\",\"sessions\":[");
+        let _ = write!(o, ",\"state\":\"{state}\"");
+        if u.sid.is_some() {
+            let _ = write!(o, ",\"elevated\":{}", u.elevated);
+        }
+        o.push_str(",\"sessions\":[");
         sessions_json(&mut o, list, None);
         o.push_str("]}");
     }
@@ -759,30 +766,35 @@ mod tests {
                 user: "root".into(),
                 uid: 0,
                 sid: None,
+                elevated: false,
                 state: UserState::Answered(vec![info(1, "admin")]),
             },
             UserSessions {
                 user: "alex".into(),
                 uid: 1000,
                 sid: None,
+                elevated: false,
                 state: UserState::Answered(vec![info(2, "work"), b]),
             },
             UserSessions {
                 user: "dana\u{1b}[2J".into(),
                 uid: 1001,
                 sid: None,
+                elevated: false,
                 state: UserState::Older,
             },
             UserSessions {
                 user: "#1002".into(),
                 uid: 1002,
                 sid: None,
+                elevated: false,
                 state: UserState::Failed,
             },
             UserSessions {
                 user: "kim".into(),
                 uid: 1003,
                 sid: None,
+                elevated: false,
                 state: UserState::Answered(Vec::new()),
             },
         ]
@@ -797,6 +809,7 @@ mod tests {
             user: "PC1\\dana".into(),
             uid: 0,
             sid: Some("S-1-5-21-1-2-3-1001".into()),
+            elevated: false,
             state: UserState::Failed,
         }];
         let j = users_json(&windows);
@@ -809,6 +822,36 @@ mod tests {
         assert!(!users_json(&users()).contains("\"sid\""));
         let v: serde_json::Value = serde_json::from_str(j.trim()).unwrap();
         assert!(v["users"][0]["uid"].is_null());
+        assert_eq!(v["users"][0]["elevated"], false);
+    }
+
+    /// Broken, this shows another administrator's elevated daemon not told
+    /// from that account's ordinary one in `ls --users --json` (the key
+    /// missing or wrong), or the key added to the Linux and macOS form.
+    #[test]
+    fn an_elevated_daemon_is_marked_in_the_users_json() {
+        let rows = vec![
+            UserSessions {
+                user: "PC1\\dana".into(),
+                uid: 0,
+                sid: Some("S-1-5-21-1-2-3-1001".into()),
+                elevated: false,
+                state: UserState::Answered(Vec::new()),
+            },
+            UserSessions {
+                user: "PC1\\dana (administrator)".into(),
+                uid: 0,
+                sid: Some("S-1-5-21-1-2-3-1001".into()),
+                elevated: true,
+                state: UserState::Answered(Vec::new()),
+            },
+        ];
+        let v: serde_json::Value = serde_json::from_str(users_json(&rows).trim()).unwrap();
+        assert_eq!(v["users"][0]["elevated"], false);
+        assert_eq!(v["users"][1]["elevated"], true);
+        assert_eq!(v["users"][1]["user"], "PC1\\dana (administrator)");
+        assert!(SCHEMA.contains("\"elevated\""), "the schema lacks elevated");
+        assert!(!users_json(&users()).contains("\"elevated\""));
     }
 
     #[test]

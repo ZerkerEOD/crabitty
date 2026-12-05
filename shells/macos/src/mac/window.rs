@@ -382,6 +382,9 @@ pub(crate) struct Shell {
     exit_after: Option<ExitAfter>,
     first_frame: bool,
     first_content: bool,
+    /// Frames drawn with something visible changed (read by the
+    /// end-to-end test's hooks).
+    frames: u64,
     drew_after_close_request: bool,
     closing: bool,
     reported_error: bool,
@@ -477,6 +480,7 @@ impl Shell {
             exit_after,
             first_frame: false,
             first_content: false,
+            frames: 0,
             drew_after_close_request: false,
             closing: false,
             reported_error: false,
@@ -651,6 +655,11 @@ impl Shell {
         self.with_terminal(|t, h| t.surface_changed(h, surface));
     }
 
+    /// Frames drawn so far with something visible changed.
+    pub(crate) fn frames_drawn(&self) -> u64 {
+        self.frames
+    }
+
     fn draw(&mut self) -> Option<Duration> {
         let (Some(t), Some(backend)) = (self.terminal.as_mut(), self.backend.as_mut()) else {
             return None;
@@ -661,6 +670,9 @@ impl Shell {
         let mut retry = None;
         match t.render(backend, WgpuTarget::Surface, Instant::now()) {
             Ok(report) => {
+                if report.drew {
+                    self.frames = self.frames.wrapping_add(1);
+                }
                 if let Some(at) = report.wake_at {
                     after(at, self.key, schedule_draw);
                 }
