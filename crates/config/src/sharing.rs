@@ -1415,9 +1415,14 @@ mod account_id_tests {
             assert!(account_ref_for(bad, true).is_err(), "{bad:?}");
         }
         // The Linux and macOS rule is unchanged by them.
-        for unix_only in ["PC1\\dana", "dana@corp", "S-1-5-18", "Dana Smith"] {
+        for unix_only in ["PC1\\dana", "dana@corp", "Dana Smith"] {
             assert!(account_ref_for(unix_only, false).is_err(), "{unix_only:?}");
         }
+        // Letters, digits and `-`: an account name there, not an identifier.
+        assert_eq!(
+            account_ref_for("S-1-5-18", false),
+            Ok(AccountRef::Name("S-1-5-18"))
+        );
         assert_eq!(account_ref_for("#1001", false), Ok(AccountRef::Uid(1001)));
         // SYSTEM by any of its forms.
         for system in ["SYSTEM", "system", "NT AUTHORITY\\SYSTEM", "S-1-5-18"] {

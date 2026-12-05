@@ -147,6 +147,11 @@ fn every_key_of_the_spec_block_is_a_setting_with_the_default_value() {
         if s.path.starts_with("sessiond.limits.screen_watch.") {
             continue;
         }
+        // The switch that starts the daemon at login, added later
+        // (`at_login` in the session transport crate tests it).
+        if s.path == "sessiond.start_at_login" {
+            continue;
+        }
         if phase5 && !example {
             assert!(
                 leaves.iter().any(|l| l == s.path),

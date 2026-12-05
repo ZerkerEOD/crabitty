@@ -35,11 +35,33 @@ param(
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version 3
 if ($Log -ne '') { Start-Transcript -LiteralPath $Log -Force | Out-Null }
+
+# Started as another account (Start-Process -Credential), this process has
+# the environment of the account that started it (a run showed the other
+# account's temporary folder here, which this one may not write). The
+# folders of this account are asked from the system and put in their
+# variables, for this script and for every program it starts.
+$Me = [Security.Principal.WindowsIdentity]::GetCurrent().Name.Split('\')[-1]
+if ($env:USERNAME -ne $Me) {
+    $env:USERNAME = $Me
+    $env:USERPROFILE = [Environment]::GetFolderPath('UserProfile')
+    $env:APPDATA = [Environment]::GetFolderPath('ApplicationData')
+    $env:LOCALAPPDATA = [Environment]::GetFolderPath('LocalApplicationData')
+    $env:HOMEDRIVE = Split-Path -Qualifier $env:USERPROFILE
+    $env:HOMEPATH = Split-Path -NoQualifier $env:USERPROFILE
+    $env:TEMP = Join-Path $env:LOCALAPPDATA 'Temp'
+    $env:TMP = $env:TEMP
+    New-Item -ItemType Directory -Force -Path $env:TEMP | Out-Null
+    Write-Host "OBSERVED: the environment was another account's; now USERPROFILE $env:USERPROFILE, TEMP $env:TEMP"
+}
 if ($Folder -ne '') { $Folder = (Resolve-Path -LiteralPath $Folder).Path }
 
 # Names from the brand crate; a test of crates/winres keeps them in step.
 $ProductName = 'Crabitty'
 $AppId = 'io.zerkersec.Crabitty'
+# The name of the start-at-login value: the application id and the daemon's
+# name, as `sessiond --at-login on` writes it.
+$RunName = "$AppId.sessiond"
 $Binary = 'crabitty'
 $HelperBinary = 'crab'
 $SessionBinary = 'crabitty-session'
@@ -178,8 +200,8 @@ function Test-Removed([string]$what) {
     if (Test-OnUserPath $InstallDir) { Fail "${what}: the install folder is still on the account's PATH" }
     else { Observe "${what}: PATH entry gone" }
     if (Test-Path -LiteralPath $Shortcut) { Fail "${what}: the Start menu entry is still there" }
-    $run = Get-ItemProperty -LiteralPath $RunKey -Name $AppId -ErrorAction SilentlyContinue
-    if ($run) { Fail "${what}: the start-at-login entry is still there: $($run.$AppId)" }
+    $run = Get-ItemProperty -LiteralPath $RunKey -Name $RunName -ErrorAction SilentlyContinue
+    if ($run) { Fail "${what}: the start-at-login entry is still there: $($run.$RunName)" }
     else { Observe "${what}: start-at-login entry gone" }
     $left = @(Get-Process -Name $SessionBinary, $PaneHostBinary -ErrorAction SilentlyContinue | Where-Object {
             $_.Path -and $_.Path.StartsWith($InstallDir, [StringComparison]::OrdinalIgnoreCase)
@@ -250,8 +272,8 @@ function Invoke-MsiCycle {
 
     $r = Invoke-Bounded $console @('sessiond', '--at-login', 'on') 30 'at-login-on'
     Observe "sessiond --at-login on: exit $($r.Code) $($r.Out) $($r.Err)"
-    $run = Get-ItemProperty -LiteralPath $RunKey -Name $AppId -ErrorAction SilentlyContinue
-    if ($run) { Observe "start-at-login entry: $($run.$AppId)" } else { Fail 'sessiond --at-login on left no start-at-login entry' }
+    $run = Get-ItemProperty -LiteralPath $RunKey -Name $RunName -ErrorAction SilentlyContinue
+    if ($run) { Observe "start-at-login entry: $($run.$RunName)" } else { Fail 'sessiond --at-login on left no start-at-login entry' }
 
     $code = Invoke-Msiexec @('/x', "`"$Msi`"") 'uninstall'
     if ($code -ne 0 -and $code -ne 3010) { Fail "the uninstall failed (exit $code)" }

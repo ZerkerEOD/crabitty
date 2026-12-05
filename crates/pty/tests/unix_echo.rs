@@ -90,8 +90,8 @@ fn the_master_reports_the_flags_the_program_sets() {
 
 /// Linux: `FIONREAD` on the master counts output the program wrote and
 /// nobody read, and the count falls to 0 once it is read. macOS: no
-/// count (a run showed its `FIONREAD` on a master answers 0 while output
-/// waits). Broken, the stream position of typed input would be guessed
+/// count (two runs showed its `FIONREAD` on a master answers 0 while
+/// output waits). Broken, the stream position of typed input would be guessed
 /// wrongly and program output could be taken for an echo.
 #[test]
 fn unread_output_is_counted_where_the_system_tells_it() {
@@ -131,9 +131,13 @@ fn unread_output_is_counted_where_the_system_tells_it() {
         assert_eq!(&buf[..n], b"0123456789");
         assert_eq!(writer.unread_output(), Some(0));
     }
+    // The echo of the line that ends the program is read too: on macOS a
+    // program does not end while output it caused waits unread (a run
+    // showed the exit held back until the echo was read).
+    let out = Collector::start(reader);
     send(&mut writer, b"\n");
     let mut child = pty.child;
     assert!(child.wait().unwrap().success());
-    drop(reader);
+    drop(out);
     drop(pty.control);
 }

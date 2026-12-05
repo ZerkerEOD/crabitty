@@ -413,8 +413,18 @@ impl Channel {
 
     /// Bounds every later receive (`None`: wait for ever).
     pub fn set_deadline(&self, d: Option<std::time::Duration>) -> io::Result<()> {
-        self.sock.set_read_timeout(d)?;
-        self.sock.set_write_timeout(d)
+        let set = self
+            .sock
+            .set_read_timeout(d)
+            .and_then(|()| self.sock.set_write_timeout(d));
+        match set {
+            // macOS refuses to set a time limit on a socket whose peer has
+            // closed ("Invalid argument", 22). Nothing waits on such a
+            // socket: the next receive answers the end of the stream and
+            // the next send fails, which is what the caller is told then.
+            Err(e) if cfg!(target_os = "macos") && e.raw_os_error() == Some(22) => Ok(()),
+            other => other,
+        }
     }
 
     /// Sends `m` with `fds` (which must be [`Msg::fds`] many).

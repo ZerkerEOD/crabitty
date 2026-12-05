@@ -92,8 +92,11 @@ use crate::hostwire::{self, Handles, HostMsg, MAX_FRAME};
 pub const OUTPUT_RIGHTS: u32 = FILE_READ_DATA | FILE_READ_ATTRIBUTES | SYNCHRONIZE;
 /// The rights of a duplicated write end of a pane's input: write, and what
 /// waiting needs. Never `FILE_APPEND_DATA`, which on a pipe is the right
-/// to create another instance of it.
-pub const INPUT_RIGHTS: u32 = FILE_WRITE_DATA | FILE_READ_ATTRIBUTES | SYNCHRONIZE;
+/// to create another instance of it. Not `FILE_READ_ATTRIBUTES` either:
+/// the end we hold was made outbound, which gives it the rights of
+/// `GENERIC_WRITE` and so not that one, and a duplicate cannot have a
+/// right its source lacks (a run showed "Access is denied" here).
+pub const INPUT_RIGHTS: u32 = FILE_WRITE_DATA | SYNCHRONIZE;
 /// The rights of a duplicated handle of a pane's program: wait for it,
 /// read its exit code and process facts, end it.
 pub const PROCESS_RIGHTS: u32 =
@@ -733,10 +736,12 @@ pub fn connect(
 pub fn duplicate_into(peer_pid: u32, items: &[(BorrowedHandle<'_>, u32)]) -> io::Result<Vec<u64>> {
     // SAFETY: plain call with a process id; the handle is checked by
     // `owned`.
-    let target = owned(unsafe { OpenProcess(PROCESS_DUP_HANDLE, 0, peer_pid) })
-        .ok_or_else(io::Error::last_os_error)?;
+    let target = owned(unsafe { OpenProcess(PROCESS_DUP_HANDLE, 0, peer_pid) }).ok_or_else(|| {
+        let e = io::Error::last_os_error();
+        io::Error::new(e.kind(), format!("opening the receiving process: {e}"))
+    })?;
     let mut made: Vec<HANDLE> = Vec::with_capacity(items.len());
-    for (h, rights) in items {
+    for (n, (h, rights)) in items.iter().enumerate() {
         let mut out: HANDLE = std::ptr::null_mut();
         // SAFETY: the source is an open handle of this process (borrowed
         // for the call); `target` has PROCESS_DUP_HANDLE; `out` is a valid
@@ -771,7 +776,10 @@ pub fn duplicate_into(peer_pid: u32, items: &[(BorrowedHandle<'_>, u32)]) -> io:
                     )
                 };
             }
-            return Err(e);
+            return Err(io::Error::new(
+                e.kind(),
+                format!("handle {} of {} with rights {rights:#x}: {e}", n + 1, items.len()),
+            ));
         }
         made.push(out);
     }
@@ -881,5 +889,7 @@ mod tests {
         assert_eq!(INPUT_RIGHTS & FILE_APPEND_DATA, 0);
         assert_eq!(OUTPUT_RIGHTS & FILE_WRITE_DATA, 0);
         assert_eq!(INPUT_RIGHTS & FILE_READ_DATA, 0);
+        // An outbound end does not have it, so it cannot be asked for.
+        assert_eq!(INPUT_RIGHTS & FILE_READ_ATTRIBUTES, 0);
     }
 }

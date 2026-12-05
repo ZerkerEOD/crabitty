@@ -332,8 +332,13 @@ pub fn private_root() -> std::io::Result<PathBuf> {
     static N: AtomicUsize = AtomicUsize::new(0);
     let mut b = [0u8; 4];
     getrandom::getrandom(&mut b).map_err(|e| std::io::Error::other(e.to_string()))?;
-    // Short: a socket address holds at most 107 bytes.
-    let base = if cfg!(unix) {
+    // Short: a socket address holds at most 107 bytes (103 on macOS).
+    // macOS: `/tmp` is a link to `/private/tmp`, and a daemon started as
+    // root refuses a folder reached through a link, so for root the
+    // folder is named by its real path there.
+    let base = if cfg!(target_os = "macos") && crate::hardening::current_euid() == Some(0) {
+        PathBuf::from("/private/tmp")
+    } else if cfg!(unix) {
         PathBuf::from("/tmp")
     } else {
         std::env::temp_dir()

@@ -188,8 +188,10 @@ The echo is not left out, and so can be recorded, when:
 - the program runs on Windows: the system does not mark which output is echo, so keys a program
   reads with echo on stay in recordings there.
 
-A very long paste into a program that prints it straight back can lose a few characters of the
-program's copy in what is stored. `[plugins] hide_typed_echo = false` turns this off. A plugin
+A long paste into a program that prints the same text straight back, as `cat` does, can lose a
+few characters of the program's copy in what is stored, or keep a few of the echo: where the
+terminal breaks its echo off inside a line and the program's copy follows, the two are the same
+characters and nothing tells them apart. `[plugins] hide_typed_echo = false` turns this off. A plugin
 cannot switch it off for itself. This is written for Linux and macOS but has not yet been run.
 
 ### Pieces of a secret on the screen

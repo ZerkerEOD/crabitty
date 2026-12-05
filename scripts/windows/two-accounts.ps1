@@ -142,7 +142,7 @@ foreach ($n in $Names) {
     $rng.GetBytes($bytes)
     $pw = 'Sh4!' + -join ($bytes | ForEach-Object { $alphabet[$_ % $alphabet.Length] })
     $out = (net user $n $pw /add 2>&1 | Out-String)
-    if ($LASTEXITCODE -ne 0) { Skip-All "the account $n could not be made (net user exit $LASTEXITCODE: $(Short $out))" }
+    if ($LASTEXITCODE -ne 0) { Skip-All "the account $n could not be made (net user exit ${LASTEXITCODE}: $(Short $out))" }
     $secure = ConvertTo-SecureString $pw -AsPlainText -Force
     $pw = $null
     $dir = Join-Path $Root $n

@@ -84,12 +84,19 @@ impl CaptureSink for NoReady {}
 /// its output-start mark arrives, and every data byte is kept here.
 struct Captured {
     cap: Arc<PaneCapture>,
+    /// Every data byte: of commands and of output outside any command.
     data: Vec<u8>,
+    /// The data bytes of commands alone (bound at their output-start mark).
+    commands: Vec<u8>,
     next: u64,
     slices: u64,
 }
 
 impl Captured {
+    /// Output outside any command gets ids above this; commands count up
+    /// from 1.
+    const FIRST_SLICE: u64 = 1_000_000;
+
     fn on(pane: &Pane) -> Self {
         let hub = CaptureHub::new(CaptureOptions::default(), Arc::new(NoReady));
         let cap = pane
@@ -98,8 +105,9 @@ impl Captured {
         Self {
             cap,
             data: Vec::new(),
+            commands: Vec::new(),
             next: 0,
-            slices: 1_000_000,
+            slices: Self::FIRST_SLICE,
         }
     }
 
@@ -126,8 +134,11 @@ impl Captured {
             *slices
         });
         for e in taken.events {
-            if let CaptureEvent::Data { bytes, .. } = e {
+            if let CaptureEvent::Data { capture, bytes, .. } = e {
                 self.data.extend_from_slice(&bytes);
+                if capture <= Self::FIRST_SLICE {
+                    self.commands.extend_from_slice(&bytes);
+                }
             }
         }
     }
@@ -168,12 +179,28 @@ fn ring_data(pane: &Pane) -> Vec<u8> {
 }
 
 #[track_caller]
-fn until(what: &str, mut done: impl FnMut() -> bool) {
+fn until(what: &str, done: impl FnMut() -> bool) {
+    until_or(what, done, String::new);
+}
+
+/// [`until`], and on a timeout what `seen` says is added to the message
+/// (what the test had by then; never a secret that must stay out of logs).
+#[track_caller]
+fn until_or(what: &str, mut done: impl FnMut() -> bool, seen: impl Fn() -> String) {
     let deadline = Instant::now() + Duration::from_secs(30);
     while !done() {
-        assert!(Instant::now() < deadline, "timed out waiting for {what}");
+        assert!(
+            Instant::now() < deadline,
+            "timed out waiting for {what}{}",
+            seen()
+        );
         std::thread::sleep(Duration::from_millis(5));
     }
+}
+
+/// The last `n` bytes of `bytes`, shown.
+fn tail(bytes: &[u8], n: usize) -> String {
+    shown(&bytes[bytes.len().saturating_sub(n)..])
 }
 
 // ------------------------------------------------------------ pure parts
@@ -221,8 +248,9 @@ fn a_chunk_without_its_holes_and_offsets_moved_to_match() {
     let mut out = Vec::new();
     keep(chunk, &holes, &mut out);
     assert_eq!(out, b"234789abcd");
-    keep(chunk, &[], &mut out);
-    assert_eq!(out, chunk);
+    let mut whole = Vec::new();
+    keep(chunk, &[], &mut whole);
+    assert_eq!(whole, chunk);
     // Before every hole, at a hole's start, inside, at its end, between,
     // at the end of the chunk.
     for (o, want) in [
@@ -407,7 +435,14 @@ fn holes_leave_the_recording_and_the_capture_and_nothing_else() {
     want.extend_from_slice(b"\x1b]133;A\x07$ ");
     assert_eq!(shown(&tape.get()), shown(&want));
     assert_eq!(*lock(&tape.gaps), 0);
-    assert_eq!(shown(&cap.data), shown(b"out\r\n"));
+    // The command's stored output is cut at its marks and has lost the
+    // same bytes; what came before the command (the prompt and the command
+    // line, stored as output outside any command) is whole.
+    assert_eq!(shown(&cap.commands), shown(b"out\r\n"));
+    assert_eq!(
+        shown(&cap.data),
+        shown(b"\x1b]133;A\x07$ \x1b]133;B\x07ls\r\nout\r\n")
+    );
     // The screen and the ring keep the echo.
     assert!(screen(&pane).contains("SECRET"), "{}", screen(&pane));
     let ring = ring_data(&pane);
@@ -452,6 +487,13 @@ mod real {
     /// A private home and private XDG folders for a test's program: a test
     /// must never read or write the real ones.
     struct Home(PathBuf);
+
+    /// Every script waits for its gate file before it does anything: the
+    /// test puts the recording and the capture on the pane first, then
+    /// makes the file, so that they get the program's output from its
+    /// first byte (a run showed a program's first line written before the
+    /// recording was on).
+    const GATE: &str = "while [ ! -e \"$GO\" ]; do sleep 0.02; done; ";
 
     impl Home {
         fn new() -> Self {
@@ -502,18 +544,45 @@ mod real {
         }
 
         /// `/bin/sh -c script` on a streamed pane (its record ring is the
-        /// whole stream).
-        fn sh(&self, script: &str) -> Pane {
-            self.spawn("/bin/sh", &["-c", script], &[])
+        /// whole stream) with a recording on it from the script's first
+        /// byte.
+        fn sh(&self, script: &str) -> (Pane, Arc<Tape>) {
+            self.sh_with(script, &[])
         }
 
-        fn spawn(&self, program: &str, args: &[&str], extra: &[(&str, &str)]) -> Pane {
-            Pane::spawn_streamed(
-                self.options(program, args, extra),
+        /// [`Home::sh`] with more variables.
+        fn sh_with(&self, script: &str, extra: &[(&str, &str)]) -> (Pane, Arc<Tape>) {
+            let (pane, gate) = self.held(script, extra);
+            let tape = Tape::on(&pane);
+            std::fs::write(gate, b"").expect("the gate file");
+            (pane, tape)
+        }
+
+        /// [`Home::sh`] with a capture on the pane too.
+        fn sh_captured(&self, script: &str) -> (Pane, Arc<Tape>, Captured) {
+            let (pane, gate) = self.held(script, &[]);
+            let tape = Tape::on(&pane);
+            let cap = Captured::on(&pane);
+            std::fs::write(gate, b"").expect("the gate file");
+            (pane, tape, cap)
+        }
+
+        /// The pane of `script`, which waits until the file named is made.
+        fn held(&self, script: &str, extra: &[(&str, &str)]) -> (Pane, PathBuf) {
+            static NEXT: AtomicU32 = AtomicU32::new(0);
+            let gate = self
+                .0
+                .join(format!("go-{}", NEXT.fetch_add(1, Ordering::SeqCst)));
+            let go = gate.to_string_lossy().into_owned();
+            let mut vars = vec![("GO", go.as_str())];
+            vars.extend_from_slice(extra);
+            let pane = Pane::spawn_streamed(
+                self.options("/bin/sh", &["-c", &format!("{GATE}{script}")], &vars),
                 Arc::new(Quietly),
                 RingConfig::default(),
             )
-            .expect("spawn")
+            .expect("spawn");
+            (pane, gate)
         }
     }
 
@@ -579,9 +648,7 @@ mod real {
         for wave in 0..5 {
             let mut runs: Vec<Ahead> = (0..10)
                 .map(|_| {
-                    let pane = home.sh(script);
-                    let tape = Tape::on(&pane);
-                    let cap = Captured::on(&pane);
+                    let (pane, tape, cap) = home.sh_captured(script);
                     Ahead { pane, tape, cap }
                 })
                 .collect();
@@ -640,8 +707,7 @@ mod real {
     fn the_echo_of_lines_typed_into_cat_is_left_out_and_cats_output_kept() {
         let _hide = hide_on();
         let home = Home::new();
-        let pane = home.sh("printf ready; exec cat");
-        let tape = Tape::on(&pane);
+        let (pane, tape) = home.sh("printf ready; exec cat");
         until("cat", || tape.get().ends_with(b"ready"));
         pane.write(b"hello\n".to_vec());
         until("the echo and cat's line on the screen", || {
@@ -674,8 +740,7 @@ mod real {
     fn a_program_that_shows_keys_itself_is_recorded_as_it_wrote() {
         let _hide = hide_on();
         let home = Home::new();
-        let pane = home.sh("stty raw -echo; printf ready; exec cat");
-        let tape = Tape::on(&pane);
+        let (pane, tape) = home.sh("stty raw -echo; printf ready; exec cat");
         until("cat", || tape.get().ends_with(b"ready"));
         pane.write(b"abc\r".to_vec());
         pane.write(b"defg".to_vec());
@@ -686,8 +751,7 @@ mod real {
             println!("skipped: vim is not installed, the editor half did not run");
             return;
         }
-        let pane = home.spawn("/bin/sh", &["-c", "exec vim -u NONE -N -n"], &[]);
-        let tape = Tape::on(&pane);
+        let (pane, tape) = home.sh("exec vim -u NONE -N -n");
         until("vim to draw", || tape.get().len() > 100);
         std::thread::sleep(Duration::from_millis(300));
         pane.write(b"ihello there\x1b".to_vec());
@@ -708,15 +772,18 @@ mod real {
         let _hide = hide_on();
         let home = Home::new();
         if installed("bash") {
-            let pane = home.spawn(
-                "/bin/sh",
-                &["-c", "exec bash --norc --noprofile -i"],
-                &[("PS1", "\x1b]133;A\x07$ \x1b]133;B\x07")],
+            // The prompt travels under another name: where `sh` is bash,
+            // a script's shell drops `PS1` from what it passes on (two
+            // runs showed bash's own prompt here).
+            let (pane, tape) = home.sh_with(
+                "exec env \"PS1=$PROMPT\" bash --norc --noprofile -i",
+                &[("PROMPT", "\x1b]133;A\x07$ \x1b]133;B\x07")],
             );
-            let tape = Tape::on(&pane);
-            until("the prompt", || {
-                find(&tape.get(), b"\x1b]133;B\x07").is_some()
-            });
+            until_or(
+                "the prompt",
+                || find(&tape.get(), b"\x1b]133;B\x07").is_some(),
+                || format!("; the recording: {}", tail(&tape.get(), 400)),
+            );
             pane.write(b"echo hi-$((40+2))\r".to_vec());
             // The next prompt: the line editor has the terminal again (echo
             // off) before it draws it.
@@ -731,12 +798,11 @@ mod real {
             println!("skipped: bash is not installed, the line-editor half did not run");
         }
 
-        let pane = home.sh(
+        let (pane, tape) = home.sh(
             "printf '\\033]133;A\\007$ \\033]133;B\\007'; read line; sleep 0.3; \
              printf '\\033]133;C\\007'; printf 'got=%s\\n' \"$line\"; \
              printf '\\033]133;D;0\\007'; sleep 10",
         );
-        let tape = Tape::on(&pane);
         until("the prompt", || {
             find(&tape.get(), b"\x1b]133;B\x07").is_some()
         });
@@ -760,10 +826,9 @@ mod real {
     fn the_echo_of_keys_read_in_raw_mode_with_echo_on_is_left_out() {
         let _hide = hide_on();
         let home = Home::new();
-        let pane = home.sh(
+        let (pane, tape) = home.sh(
             "stty -icanon echo; printf ready; dd bs=1 count=3 2>/dev/null; printf done; sleep 10",
         );
-        let tape = Tape::on(&pane);
         until("dd", || tape.get().ends_with(b"ready"));
         pane.write(b"xyz".to_vec());
         until("dd to end", || tape.get().ends_with(b"done"));
@@ -786,8 +851,7 @@ mod real {
         let _back = Back;
         crate::echo::set_hidden(false);
         let home = Home::new();
-        let pane = home.sh("printf ready; exec cat");
-        let tape = Tape::on(&pane);
+        let (pane, tape) = home.sh("printf ready; exec cat");
         until("cat", || tape.get().ends_with(b"ready"));
         pane.write(b"hello\n".to_vec());
         until("cat's line", || count(&tape.get(), b"hello\r\n") == 2);
@@ -795,39 +859,133 @@ mod real {
         pane.terminate();
     }
 
-    /// Case 7. A paste of 10 KiB into `cat`: the terminal takes it in
-    /// pieces as cat reads lines, so echo and cat's output interleave.
-    /// Broken, this shows part of the paste's echo recorded (a line
-    /// twice) or cat's output cut (a line missing).
-    #[test]
-    fn the_echo_of_a_long_paste_is_left_out() {
-        let _hide = hide_on();
-        let home = Home::new();
-        let pane = home.sh("printf ready; exec cat");
-        let tape = Tape::on(&pane);
-        until("cat", || tape.get().ends_with(b"ready"));
-        let lines: Vec<Vec<u8>> = (0..103)
+    /// 103 lines of 99 bytes: a paste of 10 KiB and a little more. Lower
+    /// case letters in no pattern after each line's number, so that no
+    /// stretch of one line reads like a stretch of another.
+    fn paste_lines() -> Vec<Vec<u8>> {
+        let mut x: u32 = 0x2545_f491;
+        (0..103)
             .map(|i| {
                 let mut l = format!("paste-{i:04}-").into_bytes();
-                l.resize(99, b'p');
+                while l.len() < 99 {
+                    x = x.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+                    l.push(b'a' + ((x >> 16) % 26) as u8);
+                }
                 l
             })
-            .collect();
+            .collect()
+    }
+
+    fn pasted(lines: &[Vec<u8>]) -> Vec<u8> {
         let mut paste = Vec::new();
-        for l in &lines {
+        for l in lines {
             paste.extend_from_slice(l);
             paste.push(b'\n');
         }
         assert!(paste.len() >= 10 * 1024);
-        pane.write(paste);
-        let last = [&lines[102][..], b"\r\n"].concat();
-        until("cat's last line", || find(&tape.get(), &last).is_some());
+        paste
+    }
+
+    /// Case 7. A paste of 10 KiB into a program that answers every line
+    /// with a line of its own: the terminal takes the paste in pieces as
+    /// the program reads lines, so the echo is broken off in the middle of
+    /// lines and the program's answers fall in between. Broken, this shows
+    /// part of the paste's echo recorded, or an answer cut. (A line's end
+    /// may be taken from an answer instead of from the echo beside it; the
+    /// bytes are the same, so the check counts them and compares the rest.)
+    #[test]
+    fn the_echo_of_a_long_paste_is_left_out() {
+        let _hide = hide_on();
+        let home = Home::new();
+        // The answers share no character with the paste.
+        let (pane, tape) = home.sh("printf READY; while read line; do echo ANSWERED; done");
+        until("the program", || tape.get().ends_with(b"READY"));
+        let lines = paste_lines();
+        pane.write(pasted(&lines));
+        let seen = || {
+            let (matched, abandoned) = pane.echo_counters();
+            format!(
+                "; echo: matched {matched} abandoned {abandoned}; the recording ends: {}; \
+                 the stream ends: {}",
+                tail(&tape.get(), 300),
+                tail(&ring_data(&pane), 300)
+            )
+        };
+        // An answer comes after its line's echo: with the last answer
+        // recorded, all of the echo went by.
+        until_or(
+            "every answer",
+            || count(&tape.get(), b"ANSWERED") == lines.len(),
+            seen,
+        );
+        // The stream itself holds the echo of every line, once (answers
+        // may stand anywhere in it: they are upper case, the paste is not).
+        let echoed: Vec<u8> = ring_data(&pane)
+            .into_iter()
+            .filter(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || *b == b'-')
+            .collect();
+        assert_eq!(shown(&echoed), shown(&lines.concat()), "the stream's echo");
         let t = tape.get();
-        for (i, l) in lines.iter().enumerate() {
-            assert_eq!(count(&t, l), 1, "line {i}: {}", shown(&t));
+        let text: Vec<u8> = t
+            .iter()
+            .copied()
+            .filter(|b| !matches!(b, b'\r' | b'\n'))
+            .collect();
+        let mut want = b"READY".to_vec();
+        for _ in &lines {
+            want.extend_from_slice(b"ANSWERED");
         }
+        assert_eq!(
+            shown(&text),
+            shown(&want),
+            "the whole recording: {}",
+            shown(&t)
+        );
+        assert_eq!(count(&t, b"\n"), lines.len(), "{}", shown(&t));
         let (matched, abandoned) = pane.echo_counters();
         println!("echo: a long paste: matched {matched} abandoned {abandoned}");
+        pane.terminate();
+    }
+
+    /// Case 8, an observation and no verdict. The same paste into `cat`,
+    /// which prints every line back: the echo and the program's output are
+    /// the same bytes, and where the terminal breaks the echo off inside a
+    /// line and `cat`'s line follows, nothing in the stream tells which is
+    /// which. Two runs (Linux and macOS) showed the recording losing or
+    /// keeping a few bytes at such places. The test prints how many lines
+    /// came through whole and fails only if the paste did not arrive.
+    #[test]
+    fn a_paste_a_program_prints_back_is_observed() {
+        let _hide = hide_on();
+        let home = Home::new();
+        let (pane, tape) = home.sh("printf ready; exec cat");
+        until("cat", || tape.get().ends_with(b"ready"));
+        let lines = paste_lines();
+        pane.write(pasted(&lines));
+        // Every line twice, each time with its line end: the echo and
+        // cat's own.
+        let all = 5 + 2 * lines.len() * 101;
+        until_or(
+            "the whole paste and all of cat's lines in the stream",
+            || ring_data(&pane).len() >= all,
+            || format!("; the stream holds {} of {all} bytes", ring_data(&pane).len()),
+        );
+        // What was read last is recorded a moment after it is in the ring.
+        std::thread::sleep(Duration::from_millis(500));
+        let (t, ring) = (tape.get(), ring_data(&pane));
+        let whole = lines.iter().filter(|l| count(&t, l) == 1).count();
+        let twice = lines.iter().filter(|l| count(&t, l) > 1).count();
+        let (matched, abandoned) = pane.echo_counters();
+        println!(
+            "OBSERVED: a paste printed back: {whole} of {} lines once and whole in the recording, \
+             {twice} more than once; the recording holds {} bytes of the stream's {} (cat wrote {}); \
+             echo: matched {matched} abandoned {abandoned}",
+            lines.len(),
+            t.len(),
+            ring.len(),
+            5 + lines.len() * 101
+        );
+        assert!(t.len() <= ring.len());
         pane.terminate();
     }
 }

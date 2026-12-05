@@ -806,7 +806,14 @@ impl Channel {
         let (mut line, pid) = Line::open(&self.path, STEP_WAIT)?;
         #[cfg(unix)]
         {
-            let watch = crabitty_pty::handover::watch_process(pid, None)
+            // macOS names a process by its id and its start time: the
+            // start time is read from the process that answered (elsewhere
+            // the watch itself names it, and the facts are not read).
+            let started = crabitty_pty::process::facts(pid)
+                .ok()
+                .flatten()
+                .map(|f| f.started_us);
+            let watch = crabitty_pty::handover::watch_process(pid, started)
                 .map_err(|_| HandoverError::Channel(NO_WATCH.into()))?;
             self.daemon = Some(watch);
         }

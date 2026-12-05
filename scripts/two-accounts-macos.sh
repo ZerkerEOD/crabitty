@@ -155,7 +155,12 @@ limit=600
 run_test() { # test name
     echo "== $1"
     (
-        sleep "$limit"
+        # Ended by the lines after the test: the wait is given up and the
+        # sleep ended, and nothing more is said.
+        trap 'kill "$sleeper" 2>/dev/null; exit 0' TERM
+        sleep "$limit" &
+        sleeper=$!
+        wait "$sleeper"
         echo "OBSERVED: $1 still ran after $limit s; ended"
         sudo -n pkill -9 -f "$bindir/two_accounts"
     ) &
@@ -168,7 +173,6 @@ run_test() { # test name
         ${TWO_ACCOUNTS_RUN_AS:+"${prefix}_TEST_ACCOUNTS_RUN_AS=$TWO_ACCOUNTS_RUN_AS"} \
         "$bindir/two_accounts" --ignored --exact --test-threads=1 --nocapture "$1"
     code=$?
-    pkill -P "$watchdog" 2>/dev/null
     kill "$watchdog" 2>/dev/null
     wait "$watchdog" 2>/dev/null
     # What the test started as the accounts and did not end.

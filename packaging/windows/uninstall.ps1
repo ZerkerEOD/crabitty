@@ -47,7 +47,8 @@ function Invoke-Quietly([string[]]$arguments) {
 Invoke-Quietly @('sessiond', '--at-login', 'off')
 Invoke-Quietly @('sessiond', '--stop', '-y')
 # The start-at-login entry by name, in case the command above could not run.
-Remove-ItemProperty -LiteralPath 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run' -Name $AppId -ErrorAction SilentlyContinue
+Remove-ItemProperty -LiteralPath 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run' -Name "$AppId.sessiond" -ErrorAction SilentlyContinue
+Remove-ItemProperty -LiteralPath 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run' -Name "$AppId.sessiond" -ErrorAction SilentlyContinue
 
 $envKey = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('Environment', $true)
 try {

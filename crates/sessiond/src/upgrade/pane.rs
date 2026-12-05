@@ -351,14 +351,25 @@ pub fn restore_engine(
 }
 
 /// Starts a pane's program: on Windows kept by a pane host when the host
-/// program is there (so the pane can be handed over), else in this process;
-/// elsewhere as `crabitty_pty::spawn`.
+/// program is there and starts the pane (so the pane can be handed over),
+/// else in this process; elsewhere as `crabitty_pty::spawn`. A pane host
+/// that is there but fails must not keep a session from starting: the
+/// pane is started here then, the daemon's log says why, and that pane
+/// does not outlive this daemon. A failed hosted start leaves nothing
+/// running: the host ends its program when it ends.
 fn spawn_pty(o: &crabitty_pty::SpawnOptions) -> Result<crabitty_pty::Pty, crabitty_pty::PtyError> {
     #[cfg(windows)]
     {
         match crabitty_pty::hosted::spawn_hosted(o) {
             Err(crabitty_pty::PtyError::Unsupported(_)) => crabitty_pty::spawn(o),
-            other => other,
+            Err(e) => {
+                eprintln!(
+                    "{}: the pane host did not start a pane ({e}); the pane runs in the daemon and ends with it",
+                    crabitty_brand::SESSION_BINARY_NAME
+                );
+                crabitty_pty::spawn(o)
+            }
+            ok => ok,
         }
     }
     #[cfg(not(windows))]

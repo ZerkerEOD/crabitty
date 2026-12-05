@@ -1258,7 +1258,7 @@ pub const LAYOUT: &[(&str, &str, &str)] = &[
     (
         "plugins.hide_typed_echo",
         "plugins",
-        "Keep typed keys out of recordings",
+        "Hide typed keys in recordings",
     ),
     // Key bindings.
     ("keybinds", "keybinds", "Key bindings"),
@@ -2155,9 +2155,9 @@ mod tests {
             .filter(|p| !p.starts_with("sessiond.listen.") && *p != "notify.accept_managed")
             .collect();
         // 51 keys of Phase 5, the five later ones for programs that
-        // control a session and the two limits of programs that follow
-        // screens.
-        assert_eq!(phase5.len(), 58, "{phase5:?}");
+        // control a session, the two limits of programs that follow
+        // screens and the switch that starts the daemon at login.
+        assert_eq!(phase5.len(), 59, "{phase5:?}");
         for path in phase5 {
             let row = m.row(path).unwrap_or_else(|| panic!("{path}: no row"));
             let page = pages

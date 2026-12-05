@@ -502,6 +502,15 @@ fn stop(child: &mut Child) {
     let _ = child.wait();
 }
 
+/// What a step's result line says after its mark. The mark is not always
+/// first on its line: the test harness of the step prints `test guest_step
+/// ... ` without a line end before the step runs, so the step's first
+/// result follows it on the same line (a run showed the first result never
+/// seen).
+fn marked(line: &str) -> Option<&str> {
+    line.find(MARK).map(|at| &line[at + MARK.len()..])
+}
+
 /// Every result line a step still prints until it ends, as `(key, value)`.
 fn rest(child: &mut Child) -> Vec<(String, String)> {
     let Some(out) = child.stdout.as_mut() else {
@@ -511,7 +520,7 @@ fn rest(child: &mut Child) -> Vec<(String, String)> {
         .lines()
         .map_while(Result::ok)
         .filter_map(|l| {
-            let rest = l.strip_prefix(MARK)?;
+            let rest = marked(&l)?;
             let (k, v) = rest.split_once(' ').unwrap_or((rest, ""));
             Some((k.to_owned(), v.to_owned()))
         })
@@ -524,7 +533,7 @@ fn wait_line(child: &mut Child, want: &str) -> BTreeMap<String, String> {
     let mut seen = BTreeMap::new();
     for line in BufReader::new(out).lines() {
         let Ok(line) = line else { break };
-        let Some(rest) = line.strip_prefix(MARK) else {
+        let Some(rest) = marked(&line) else {
             continue;
         };
         let (k, v) = rest.split_once(' ').unwrap_or((rest, ""));
