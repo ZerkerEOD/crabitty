@@ -20,7 +20,9 @@
 //!    it ([`value`]; the ADR 0114 spike outcome: the encoding, not the wRPC
 //!    crates). [`remote`] adds the API 1.1 shapes (remote sessions);
 //!    [`views`] and [`capture`] add those of API 1.3 (views in a tab,
-//!    capture of command output, channels to a host).
+//!    capture of command output, channels to a host), [`place`] that of
+//!    API 1.4 and [`procs`] those of API 1.5 (folders listed with times,
+//!    running programs by name).
 //!
 //! [`conn`] carries frames over the inherited channel, [`client`] is the
 //! plugin side. `WIRE.md` next to this crate's manifest is the normative
@@ -41,6 +43,7 @@ pub mod conn;
 #[doc(hidden)]
 pub mod fuzz;
 pub mod place;
+pub mod procs;
 pub mod remote;
 mod sys;
 #[cfg(feature = "test-service")]

@@ -434,6 +434,31 @@ the host does not have, and `error.unsupported` for a pane of a session window w
 service the window does not know yet. In the session service every pane is `session` with the
 service's own ids and `this-service`.
 
+### 5.8 Functions of API 1.5 (folders with times, running programs)
+
+The world `service-ext5` (`crates/plugin-api/wit/worlds.wit`): everything of 5.7 plus the
+interfaces `fs2` and `processes` of `service.wit`. Same envelope, same encoding; nothing in
+sections 2 to 4 changes and `protocol` stays 1 (section 8). The Rust shapes, and the two calls on
+`PluginConn`, are `plugin_rpc::procs`. No fixtures are pinned for them yet.
+
+| Name | Called by | Arguments | Result |
+|---|---|---|---|
+| `fs2.list-dir-timed` | plugin | `path: string` | `result<list<dir-entry>, error>` |
+| `processes.list-running` | plugin | `names: list<string>` | `result<list<process-info>, error>` |
+
+Types:
+
+| Type | Layout |
+|---|---|
+| `dir-entry` | `name: string`, `is-folder: bool`, `size: u64`, `modified-ms: u64` |
+| `process-info` | `pid: u32`, `parent: u32`, `started: u64`, `cwd: option<string>`, `name: string`, `ancestors: list<u32>` |
+
+`fs2.list-dir-timed` follows the rules of `fs.list-dir` (the grant `fs.read:<dir>/<pattern>`, at
+most 4096 entries) and sorts by modification time, newest first, before it cuts the list.
+`processes.list-running` needs the grant `processes.list:<name>,...` covering every name asked for
+(`denied` otherwise; an empty list asks for every declared name), answers `limited` beyond 4 calls
+a second, and returns at most 256 processes and 256 KiB.
+
 ## 6. Worked examples
 
 `Hello{protocol 1, api "1.0.0-draft.1", granted ["fs.read:~/.ssh/config",
@@ -478,7 +503,7 @@ byte string; its first comment line says what it encodes. `tests/golden.rs`
 checks the Rust encoder and decoder against them. Files: `control-*` (every
 control message), `frame-*` (whole frames), `request-*` and `response-*`
 (call payloads; the API 1.1 ones are listed in 5.5, the API 1.3 ones in 5.6, the API 1.4
-ones in 5.7),
+ones in 5.7; API 1.5 has none yet),
 `value-integers`.
 
 ## 8. Versioning
