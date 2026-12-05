@@ -322,11 +322,9 @@ mod mac {
         );
         shot("live", a.number);
 
-        // New Window from the menu bar (Command+N) is a session too. A
-        // window that nothing drove from outside, closed while nothing
-        // runs, ends its session without a question. (The first window was
-        // driven by the command line above, as a program that drives
-        // sessions does.)
+        // New Window from the menu bar (Command+N) is a session too. With
+        // the stored Close, closing it while nothing runs ends its session
+        // without a question.
         testing::on_main(|| testing::command_key(0x2D, "n", false));
         let c_ready = wait(Duration::from_secs(60), || {
             windows()
@@ -758,6 +756,18 @@ mod mac {
         // variable is not used: on macOS the service refuses a socket folder
         // below `/tmp`, which is a link there.)
         let root = Root::new("live");
+        // Closing a session window asks by default; an alert is modal and
+        // nothing here answers it. The stored Close ends a window's session
+        // without a question, idle or not, which is what this run checks.
+        {
+            let config_dir = root.dir.join("config").join(crabitty_brand::DIR_NAME);
+            std::fs::create_dir_all(&config_dir).expect("config folder");
+            std::fs::write(
+                config_dir.join("config.toml"),
+                "[sessions]\non_close = \"close\"\n",
+            )
+            .expect("config");
+        }
         let service_env: Vec<(String, String)> = Vec::new();
         let log = std::fs::File::create(root.dir.join("service.log")).expect("log");
         let mut service = root
@@ -912,7 +922,7 @@ mod mac {
                     .any(|s| s["name"].as_str() == Some(c_name.as_str()))
             });
             checks.check(
-                "closing the idle window ends its session without a question",
+                "with the stored Close, closing the idle window ends its session without a question",
                 get(&lines, "idle_close_asks") == "false"
                     && get(&lines, "idle_window_closed") == "true"
                     && !still
@@ -936,7 +946,10 @@ mod mac {
         std::fs::create_dir_all(&config_dir).expect("config folder");
         std::fs::write(
             config_dir.join("config.toml"),
-            "[restore]\nafter_crash = \"restore\"\n",
+            // A session window asks before it closes by default; an alert
+            // is modal and nothing here answers it: the stored Detach lets
+            // go of the sessions as closing did before it asked.
+            "[restore]\nafter_crash = \"restore\"\n\n[sessions]\non_close = \"detach\"\n",
         )
         .expect("config");
         let (service, up) = start_service(&root, &bins);
@@ -976,7 +989,9 @@ mod mac {
         std::fs::create_dir_all(&config_dir).expect("config folder");
         std::fs::write(
             config_dir.join("config.toml"),
-            "[sessiond]\ndefault_persistent = false\n",
+            // The stored Detach: closing the session's window lets go of it
+            // without an alert that nothing here would answer.
+            "[sessiond]\ndefault_persistent = false\n\n[sessions]\non_close = \"detach\"\n",
         )
         .expect("config");
         let (service, up) = start_service(&root, &bins);

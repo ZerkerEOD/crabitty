@@ -328,8 +328,11 @@ fn attaching_a_missing_session_is_shown_as_a_refusal() {
     });
 }
 
+/// Closing a session window asks whether or not something runs in it.
+/// Broken, the window would let go of an idle session without a word, and
+/// the person would not learn that it keeps running.
 #[test]
-fn closing_a_session_window_asks_only_while_something_runs_or_it_is_not_known() {
+fn closing_a_session_window_asks_whether_or_not_something_runs() {
     let td = TestDaemon::scripted().expect("test daemon");
     let mut gui = Gui::open(&td, new_session("quiet"));
     gui.host.close_dialog = true;
@@ -365,13 +368,23 @@ fn closing_a_session_window_asks_only_while_something_runs_or_it_is_not_known() 
     assert!(!gui.window.close_requested(&mut gui.host));
     assert_eq!(gui.host.asked.len(), 2);
     cancel(&mut gui);
-    // It ended: the window detaches without a question, and the session
+    // It ended: the window still asks; Detach lets go, and the session
     // and its program stay.
     td.scripts().set_program_running(p, Some(false));
     td.scripts().output(p, b"$ ");
     gui.until("the idle shell", |w| fact(w) == Some(false));
-    assert!(gui.window.close_requested(&mut gui.host));
-    assert_eq!(gui.host.asked.len(), 2, "no question");
+    assert!(!gui.window.close_requested(&mut gui.host));
+    assert_eq!(gui.host.asked.len(), 3, "asked again");
+    let id = *gui.host.asked.last().expect("a question");
+    gui.window.answer_close(
+        &mut gui.host,
+        id,
+        CloseAnswer {
+            choice: CloseChoice::Detach,
+            remember: false,
+            name: None,
+        },
+    );
     let c = Connector::new(&Config::default()).with_endpoint(td.endpoint());
     eventually("the session lives on without clients", || {
         c.list(None)
