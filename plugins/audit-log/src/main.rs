@@ -4,12 +4,16 @@
 //! - Started by the plugin host through the sandbox launcher (the RPC
 //!   channel named by `<ENV_PREFIX>_RPC_FD` or `<ENV_PREFIX>_RPC_HANDLES`),
 //!   it is the service: the working directory is its data directory.
-//! - `audit-log verify <dir|export> [--pubkey HEX|--pubkey-file FILE]
-//!   [--anchor SEQ:HASH] [--require-signed]` checks a log offline (FORMAT.md
+//! - `audit-log verify <dir|export>... [--pubkey HEX|--pubkey-file FILE]
+//!   [--anchor SEQ:HASH] [--require-signed]` checks logs offline (FORMAT.md
 //!   section 5): an export, one chain's folder, or a data folder with every
 //!   chain in it and the links between them (the anchor applies to the
-//!   main chain). It prints one result per chain and exits 0 when all
-//!   verify, 1 at a break (a fork included), 2 on a usage or read error.
+//!   main chain). It prints one result per chain, after a line naming the
+//!   folder or file when several are given, and exits 0 when all verify, 1
+//!   at a break (a fork included), 2 on a usage or read error. A key and
+//!   an anchor belong to one log: with them only one folder or file is
+//!   taken. The helper program's `audit verify` runs this command on the
+//!   window's and the daemon's data folders.
 //! - `audit-log scan-recordings <folder|file>… [--pattern REGEX]…` reads
 //!   recordings (`.cast` files; a folder's own and those of its
 //!   `recordings` folder) and runs today's redaction rules, plus the
@@ -27,7 +31,7 @@ use crabitty_plugin_audit_log::service::Service;
 use crabitty_plugin_audit_log::verify::{self, Options};
 use crabitty_plugin_rpc::client::{Incoming, PluginConn, env_var};
 
-const USAGE: &str = "usage: audit-log verify <data-dir|log-dir|export-file> [--pubkey HEX | --pubkey-file FILE] [--anchor SEQ:HASH] [--require-signed]\n       audit-log scan-recordings <folder|file>... [--pattern REGEX]...";
+const USAGE: &str = "usage: audit-log verify <data-dir|log-dir|export-file>... [--pubkey HEX | --pubkey-file FILE] [--anchor SEQ:HASH] [--require-signed]\n       audit-log scan-recordings <folder|file>... [--pattern REGEX]...";
 
 /// A name from the disk, printable on a terminal.
 fn shown(p: &std::path::Path) -> String {
@@ -160,7 +164,14 @@ fn scan_cli(args: &[String]) -> ExitCode {
 }
 
 fn verify_cli(args: &[String]) -> ExitCode {
-    let mut path = None;
+    ExitCode::from(verify_code(args))
+}
+
+/// [`verify_cli`]'s exit status: 0 when every log verifies, 1 at a break,
+/// 2 on a usage or read error (before a break: a log that could not be
+/// read is not known to be whole).
+fn verify_code(args: &[String]) -> u8 {
+    let mut paths = Vec::new();
     let mut opts = Options::default();
     let mut it = args.iter();
     while let Some(a) = it.next() {
@@ -168,7 +179,7 @@ fn verify_cli(args: &[String]) -> ExitCode {
             "--pubkey" | "--pubkey-file" => {
                 let Some(v) = it.next() else {
                     eprintln!("{USAGE}");
-                    return ExitCode::from(2);
+                    return 2;
                 };
                 let text = if a == "--pubkey" {
                     v.clone()
@@ -181,7 +192,7 @@ fn verify_cli(args: &[String]) -> ExitCode {
                             .to_owned(),
                         Err(e) => {
                             eprintln!("{v}: {e}");
-                            return ExitCode::from(2);
+                            return 2;
                         }
                     }
                 };
@@ -189,7 +200,7 @@ fn verify_cli(args: &[String]) -> ExitCode {
                     Some(k) => opts.expected_key = Some(k),
                     None => {
                         eprintln!("the public key must be 64 lower-case hex digits");
-                        return ExitCode::from(2);
+                        return 2;
                     }
                 }
             }
@@ -197,34 +208,50 @@ fn verify_cli(args: &[String]) -> ExitCode {
                 Some(x) => opts.anchor = Some(x),
                 None => {
                     eprintln!("the anchor is <seq>:<64 hex digits>");
-                    return ExitCode::from(2);
+                    return 2;
                 }
             },
             "--require-signed" => opts.require_signed = true,
-            p if path.is_none() && !p.starts_with("--") => path = Some(p.to_owned()),
+            p if !p.starts_with("--") => paths.push(p.to_owned()),
             _ => {
                 eprintln!("{USAGE}");
-                return ExitCode::from(2);
+                return 2;
             }
         }
     }
-    let Some(path) = path else {
+    if paths.is_empty() {
         eprintln!("{USAGE}");
-        return ExitCode::from(2);
-    };
-    match verify::verify_path(std::path::Path::new(&path), &opts) {
-        Ok(r) => {
-            print!("{r}");
-            if r.ok() {
-                ExitCode::SUCCESS
-            } else {
-                ExitCode::from(1)
+        return 2;
+    }
+    if paths.len() > 1 && (opts.expected_key.is_some() || opts.anchor.is_some()) {
+        eprintln!(
+            "--pubkey, --pubkey-file and --anchor belong to one log: give one folder or file with them"
+        );
+        return 2;
+    }
+    let several = paths.len() > 1;
+    let (mut broken, mut failed) = (false, false);
+    for path in &paths {
+        if several {
+            println!("{}:", shown(std::path::Path::new(path)));
+        }
+        match verify::verify_path(std::path::Path::new(path), &opts) {
+            Ok(r) => {
+                print!("{r}");
+                broken |= !r.ok();
+            }
+            Err(e) => {
+                eprintln!("{path}: {e}");
+                failed = true;
             }
         }
-        Err(e) => {
-            eprintln!("{path}: {e}");
-            ExitCode::from(2)
-        }
+    }
+    if failed {
+        2
+    } else if broken {
+        1
+    } else {
+        0
     }
 }
 
@@ -288,4 +315,34 @@ fn main() -> ExitCode {
     }
     eprintln!("{USAGE}\n(without arguments it is a service plugin the host starts)");
     ExitCode::from(2)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::verify_code;
+
+    fn words(w: &[&str]) -> Vec<String> {
+        w.iter().map(|s| (*s).to_owned()).collect()
+    }
+
+    // Broken, this would show `verify` taking a key or an anchor for two
+    // logs at once, or reporting a folder it could not read as whole.
+    #[test]
+    fn verify_takes_several_folders_but_a_key_for_one() {
+        let missing =
+            std::env::temp_dir().join(format!("audit-verify-none-{}", std::process::id()));
+        let a = missing.join("a").display().to_string();
+        let b = missing.join("b").display().to_string();
+        // Two folders that cannot be read: a read error, not a pass.
+        assert_eq!(verify_code(&words(&["--require-signed", &a, &b])), 2);
+        // A key with two logs is refused before anything is read.
+        let key = "00".repeat(32);
+        assert_eq!(verify_code(&words(&["--pubkey", &key, &a, &b])), 2);
+        assert_eq!(
+            verify_code(&words(&["--anchor", &format!("1:{key}"), &a, &b])),
+            2
+        );
+        // No folder: a usage error.
+        assert_eq!(verify_code(&words(&["--require-signed"])), 2);
+    }
 }
