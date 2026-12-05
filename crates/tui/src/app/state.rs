@@ -1450,6 +1450,10 @@ impl App {
                     None => self.say("no program controls this session now", now),
                 }
             }
+            // r7: T fills this
+            Action::BringHere | Action::EndAllSessions | Action::DetachPane => {
+                self.say("not available yet", now);
+            }
             Action::Unavailable(id) => {
                 self.say(format!("{id} is not available in the terminal client"), now);
             }

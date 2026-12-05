@@ -516,6 +516,90 @@ fn example_config_mentions_every_key() {
     }
 }
 
+/// The run of comment lines that starts at each line equal to one of
+/// `headers` (a commented table header such as `# [[status_bar.command]]`),
+/// uncommented while its lines are TOML (a header, or a key and a value).
+fn uncomment_runs(text: &str, headers: &[&str]) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut in_run = false;
+    for line in text.lines() {
+        if headers.contains(&line) {
+            in_run = true;
+        }
+        let toml = line
+            .strip_prefix("# ")
+            .filter(|rest| rest.starts_with('[') || rest.contains(" = "));
+        match toml {
+            Some(rest) if in_run => out.push_str(rest),
+            _ => {
+                in_run = false;
+                out.push_str(line);
+            }
+        }
+        out.push('\n');
+    }
+    out
+}
+
+/// The commented examples of the status bar's commands and the daemon's
+/// command table are real: uncommented, they load without a word and pass
+/// the checks. Broken, this shows an example that a person who copies it
+/// gets an error for.
+#[test]
+fn the_commented_command_examples_load_when_uncommented() {
+    let text = uncomment_runs(
+        EXAMPLE,
+        &[
+            "# [[status_bar.command]]",
+            "# [sessiond.status_command.builds]",
+        ],
+    );
+    assert_ne!(text, EXAMPLE, "nothing was uncommented");
+    let l = parse_str(&text, Layer::User).unwrap_or_else(|r| panic!("{:#?}", r.diagnostics));
+    assert!(l.warnings.is_empty(), "{:#?}", l.warnings);
+    let c = l.config;
+    let names: Vec<&str> = c
+        .status_bar
+        .command
+        .iter()
+        .map(|c| c.name.as_str())
+        .collect();
+    assert_eq!(names, ["branch", "users", "builds"]);
+    assert!(c.sessiond.status_command.contains_key("builds"));
+    assert_eq!(crabitty_config::validate(&c), Ok(()));
+    // The rest is still the default.
+    let mut want = Config::default();
+    want.status_bar.command = c.status_bar.command.clone();
+    want.sessiond.status_command = c.sessiond.status_command.clone();
+    assert_eq!(c, want);
+}
+
+/// Every commented key line of the new tables, uncommented on its own,
+/// loads to the default. Broken, this shows a commented line whose value
+/// is not the default it claims to be.
+#[test]
+fn the_commented_empty_tables_are_the_defaults() {
+    for (line, header) in [
+        ("# command = []", "[status_bar]"),
+        ("# status_command = {}", "[sessiond]"),
+    ] {
+        assert!(EXAMPLE.contains(line), "{line}");
+        let text = EXAMPLE.replacen(line, &line[2..], 1);
+        let l = parse_str(&text, Layer::User)
+            .unwrap_or_else(|r| panic!("{line} in {header}: {:#?}", r.diagnostics));
+        assert_eq!(l.config, Config::default(), "{line}");
+    }
+}
+
+/// The text the program writes when a person opens a configuration file
+/// that does not exist yet is this example. Broken, this shows the two
+/// drifting apart.
+#[test]
+fn the_shipped_example_is_this_file() {
+    assert_eq!(crabitty_config::EXAMPLE_CONFIG, EXAMPLE);
+    assert!(crabitty_config::EXAMPLE_CONFIG.contains("\n[keybinds]\n"));
+}
+
 // ---- files and layers ----
 
 fn sources(system: Option<PathBuf>, user: Option<PathBuf>, overrides: &[&str]) -> Sources {

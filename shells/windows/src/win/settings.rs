@@ -277,6 +277,12 @@ impl Settings {
                     Vec::new(),
                     t.clone(),
                 ),
+                // `row_view` never gives it; drawn as the text field of a
+                // list until this shell has the list control.
+                Control::Ordered { items, .. } => {
+                    let t = items.join(", ");
+                    (ui::child(hwnd, Kind::Edit, id, &t, [0; 4]), Vec::new(), t)
+                }
                 Control::ReadOnly(t) => (
                     ui::child(hwnd, Kind::ReadOnly, 0, t, [0; 4]),
                     Vec::new(),

@@ -891,13 +891,15 @@ impl Inner {
                 d.upcast()
             }
             (Widget::Theme, _) => self.theme_control(r),
-            (Widget::Text, _) | (Widget::TextList, _) => {
+            // An ordered list is typed as a comma-separated list until this
+            // shell draws the list control.
+            (Widget::Text | Widget::TextList | Widget::OrderedList { .. }, _) => {
                 let e = gtk4::Entry::new();
                 e.set_width_chars(24);
                 if let Some(v) = &r.current {
                     e.set_text(&value_text(v));
                 }
-                let list = r.widget == Widget::TextList;
+                let list = matches!(r.widget, Widget::TextList | Widget::OrderedList { .. });
                 let kind = r.kind.clone();
                 e.connect_activate(move |e| {
                     let t = e.text().to_string();

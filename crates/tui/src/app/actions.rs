@@ -88,6 +88,14 @@ pub enum Action {
     /// `session_programs`: the programs that control the session, with
     /// the disconnect key where the client may manage the session.
     SessionPrograms,
+    /// `bring_here`: a session, tab or pane of the same daemon into this
+    /// session (asks for its name).
+    BringHere,
+    /// `session_end_all`: every session the client may end, after a
+    /// question.
+    EndAllSessions,
+    /// `detach_pane`: the focused pane into a session of its own.
+    DetachPane,
     /// `paste`, `copy` and others that have no meaning in the terminal
     /// client: a message, nothing else.
     Unavailable(String),
@@ -169,6 +177,9 @@ pub fn parse(action: &str) -> Option<Action> {
         "redraw" => Action::Redraw,
         "key_help" => Action::KeyHelp,
         "session_programs" => Action::SessionPrograms,
+        "bring_here" => Action::BringHere,
+        "session_end_all" => Action::EndAllSessions,
+        "detach_pane" => Action::DetachPane,
         other if crabitty_config::BUILTIN_ACTION_IDS.contains(&other) => {
             Action::Unavailable(other.to_owned())
         }
@@ -211,6 +222,9 @@ pub const PALETTE_IDS: &[&str] = &[
     "redraw",
     "key_help",
     "session_programs",
+    "bring_here",
+    "detach_pane",
+    "session_end_all",
 ];
 
 /// Palette entries matching `query`: every character of the query in order
@@ -304,7 +318,10 @@ mod tests {
         let m = palette_matches("spr");
         assert_eq!(m.first(), Some(&"split_right"));
         assert!(palette_matches("zzz").is_empty());
-        assert_eq!(palette_matches("detach"), vec!["detach"]);
+        // The exact id first, then the longer ones it starts.
+        assert_eq!(palette_matches("detach"), vec!["detach", "detach_pane"]);
+        assert_eq!(palette_matches("bring").first(), Some(&"bring_here"));
+        assert_eq!(palette_matches("end all").first(), Some(&"session_end_all"));
         for id in PALETTE_IDS {
             assert!(parse(id).is_some(), "{id}");
         }

@@ -112,6 +112,24 @@ const TOKENS: &[&str] = &[
     "default_rights",
     "\"write\"",
     "\"read_screen\"",
+    // The status bar, its commands, the overview and the right-click rule.
+    "[status_bar]",
+    "[status_bar.format]",
+    "[[status_bar.command]]",
+    "[sessiond.status_command.w]",
+    "[overview]",
+    "right_click",
+    "left",
+    "argv",
+    "on",
+    "shell",
+    "\"session\"",
+    "\"disk:/\"",
+    "\"cmd:w\"",
+    "\"text:x\"",
+    "\"plugin:com.example.tool\"",
+    "\"%H:%M\"",
+    "\"{percent}\"",
 ];
 
 fn check_bytes(bytes: &[u8]) {

@@ -153,6 +153,20 @@ pub const SESSION_DETACH_CHORD: &str = "ctrl+shift+x";
 /// the action stays in the palette and the new-tab menu.
 pub const OVERVIEW_CHORD: &str = "ctrl+shift+space";
 
+/// Default chord of `open_help` (the help window with the key sheet), as
+/// most programs have it. Not on macOS, where the Help menu of the menu
+/// bar holds it ([`HELP_CHORDS`]). A program that uses F1 itself (htop,
+/// Midnight Commander) gets it only when the binding is removed.
+pub const HELP_CHORD: &str = "f1";
+
+/// The default chords of `open_help` on this system: [`HELP_CHORD`], and
+/// none on macOS.
+pub const HELP_CHORDS: &[&str] = if cfg!(target_os = "macos") {
+    &[]
+} else {
+    &[HELP_CHORD]
+};
+
 /// Every built-in action. Ids are the `[keybinds]` values; the Phase 2
 /// ids keep their meaning. A test checks this list against
 /// `crabitty_config::BUILTIN_ACTION_IDS` (the validator's list).
@@ -563,6 +577,24 @@ pub const BUILTIN_ACTIONS: &[ActionSpec] = &[
         K::None,
         &[OVERVIEW_CHORD],
     ),
+    // Every session of this computer's daemon the person may end, and
+    // every window of this program, after two questions. No default
+    // chord: a key that ends everything is the person's to choose.
+    a(
+        "session_end_all",
+        "End All Sessions\u{2026}",
+        C::Window,
+        K::None,
+        &[],
+    ),
+    // The focused pane into a session of its own that keeps running; in a
+    // plain window it is handed to the local daemon.
+    a("detach_pane", "Detach Pane", C::Pane, K::None, &[]),
+    // The active tab into a session of its own, without a new window.
+    a("detach_tab", "Detach Tab", C::Tab, K::None, &[]),
+    // The help window: the key sheet made from the keymap, and short
+    // pages shipped in the program.
+    a("open_help", "Help\u{2026}", C::App, K::None, HELP_CHORDS),
 ];
 
 /// The spec of a built-in id.
@@ -1219,8 +1251,8 @@ mod tests {
             let bound: Vec<_> = all.iter().filter(|(d, _)| *d == c).collect();
             assert_eq!(bound.len(), 1, "{chord}");
             assert_eq!(bound[0].1.as_str(), id);
-            // Ctrl+Shift and a letter: nothing a program sees as its own
-            // with the legacy encoding.
+            // Ctrl+Shift and a letter, or Space for the overview: nothing
+            // a program sees as its own with the legacy encoding.
             assert_eq!(
                 c.mods,
                 crabitty_vt_core::input::Modifiers(
@@ -1229,6 +1261,148 @@ mod tests {
                 ),
                 "{chord}"
             );
+        }
+    }
+
+    /// Broken, this shows one of the actions for ending every session,
+    /// detaching a pane or a tab, or help missing from the registry,
+    /// titled with an internal name, given a key nobody chose, or F1
+    /// taken by another action (or kept on macOS, where the Help menu has
+    /// it).
+    #[test]
+    fn the_new_actions_and_their_keys() {
+        for (id, title, category) in [
+            (
+                "session_end_all",
+                "End All Sessions\u{2026}",
+                Category::Window,
+            ),
+            ("detach_pane", "Detach Pane", Category::Pane),
+            ("detach_tab", "Detach Tab", Category::Tab),
+            ("open_help", "Help\u{2026}", Category::App),
+        ] {
+            let spec = builtin(id).unwrap_or_else(|| panic!("{id}"));
+            assert_eq!(spec.title, title, "{id}");
+            assert_eq!(spec.category, category, "{id}");
+            assert_eq!(spec.arg, ArgKind::None, "{id}");
+            let want: &[&str] = if id == "open_help" { HELP_CHORDS } else { &[] };
+            assert_eq!(spec.default_chords, want, "{id}");
+            assert!(
+                ActionRegistry::builtin_entries()
+                    .iter()
+                    .any(|e| e.action.as_str() == id && e.title == title),
+                "{id} is not in the palette"
+            );
+        }
+        assert_eq!(HELP_CHORDS.is_empty(), cfg!(target_os = "macos"));
+        let f1 = crate::keybind::Chord::parse(HELP_CHORD).unwrap();
+        let all = crate::keybind::default_bindings();
+        let bound: Vec<&str> = all
+            .iter()
+            .filter(|(c, _)| *c == f1)
+            .map(|(_, a)| a.as_str())
+            .collect();
+        if cfg!(target_os = "macos") {
+            assert!(bound.is_empty(), "{bound:?}");
+        } else {
+            assert_eq!(bound, ["open_help"]);
+        }
+    }
+
+    /// The `[keybinds]` section of the shipped example, with the binding
+    /// lines it holds commented out, in table order.
+    fn example_keybinds() -> (Vec<(String, String)>, &'static str) {
+        let ex = crabitty_config::EXAMPLE_CONFIG;
+        let head = "\n[keybinds]\n";
+        let start = ex.find(head).expect("the example has a [keybinds] section") + head.len();
+        let section = &ex[start..];
+        assert!(
+            !section.lines().any(|l| l.starts_with('[')),
+            "[keybinds] is the example's last section"
+        );
+        let lines = section
+            .lines()
+            .filter_map(|l| l.strip_prefix("# \""))
+            .filter_map(|rest| rest.split_once("\" = \""))
+            .map(|(chord, action)| (chord.to_owned(), action.trim_end_matches('"').to_owned()))
+            .collect();
+        (lines, section)
+    }
+
+    /// The default bindings everywhere but macOS, in table order.
+    fn documented_defaults() -> Vec<(String, String)> {
+        let mut out = Vec::new();
+        for spec in BUILTIN_ACTIONS {
+            let chords: &[&str] = if spec.id == "open_help" {
+                &[HELP_CHORD]
+            } else {
+                spec.default_chords
+            };
+            for c in chords {
+                out.push(((*c).to_owned(), spec.id.to_owned()));
+            }
+        }
+        out
+    }
+
+    /// The example lists every default binding, in table order, and names
+    /// every other action. Broken, this shows the reference a person gets
+    /// from "Open Config File" gone stale: a binding changed in the table
+    /// and not in the file, a new action missing from it.
+    #[test]
+    fn the_example_lists_every_default_binding() {
+        let (lines, section) = example_keybinds();
+        assert_eq!(lines, documented_defaults());
+        let words: BTreeSet<&str> = section
+            .split(|c: char| !(c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_'))
+            .filter(|w| !w.is_empty())
+            .collect();
+        for id in crabitty_config::BUILTIN_ACTION_IDS {
+            if *id != "none" {
+                assert!(
+                    words.contains(id),
+                    "{id} is not named in the example's [keybinds]"
+                );
+            }
+        }
+    }
+
+    /// Uncommented, the example's bindings load and give exactly the
+    /// default key map. Broken, this shows a line a person uncomments
+    /// failing to load, or meaning something else than the default.
+    #[test]
+    fn the_example_bindings_load_when_uncommented() {
+        let (lines, section) = example_keybinds();
+        let ex = crabitty_config::EXAMPLE_CONFIG;
+        let before = &ex[..ex.len() - section.len()];
+        let uncommented: String = section
+            .lines()
+            .map(|l| match l.strip_prefix("# \"") {
+                Some(rest) if rest.contains("\" = \"") => format!("\"{rest}\n"),
+                _ => format!("{l}\n"),
+            })
+            .collect();
+        let loaded = crabitty_config::parse_str(
+            &format!("{before}{uncommented}"),
+            crabitty_config::Layer::User,
+        )
+        .unwrap_or_else(|r| panic!("{:#?}", r.diagnostics));
+        assert!(loaded.warnings.is_empty(), "{:#?}", loaded.warnings);
+        assert_eq!(loaded.config.keybinds.len(), lines.len());
+        let (map, errors) = crate::keybind::Keymap::build(&loaded.config.keybinds);
+        assert!(errors.is_empty(), "{errors:?}");
+        let want: Vec<(crate::keybind::Chord, ActionRef)> = documented_defaults()
+            .iter()
+            .map(|(c, a)| {
+                (
+                    crate::keybind::Chord::parse(c).unwrap(),
+                    ActionRef::parse(a).unwrap(),
+                )
+            })
+            .collect();
+        assert_eq!(map.bindings().len(), want.len());
+        for w in &want {
+            assert!(map.bindings().contains(w), "{w:?}");
         }
     }
 }

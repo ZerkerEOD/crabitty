@@ -88,6 +88,9 @@ pub(super) fn home_dir() -> Option<PathBuf> {
 
 use crate::profile::is_wsl;
 
+/// What an action that has no behaviour yet shows.
+const NOT_AVAILABLE_YET: &str = "Not available yet.";
+
 impl TerminalWindow {
     /// Runs an action by id (key bindings, the palette, native menus;
     /// spec section 6). The registry checks the id and parses the argument
@@ -380,6 +383,14 @@ impl TerminalWindow {
             }
             ("session_end_idle", _) => self.end_idle_sessions_action(host),
             ("open_overview", _) => self.toggle_overview(host),
+            // r7: CL fills this
+            ("session_end_all", _) => self.show_warning(host, NOT_AVAILABLE_YET.into()),
+            // r7: CL fills this
+            ("detach_pane", _) => self.show_warning(host, NOT_AVAILABLE_YET.into()),
+            // r7: CL fills this
+            ("detach_tab", _) => self.show_warning(host, NOT_AVAILABLE_YET.into()),
+            // r7: HP fills this
+            ("open_help", _) => self.show_warning(host, NOT_AVAILABLE_YET.into()),
             ("session_kill" | "session_follow", _) => {
                 return Err(ActionError::Unavailable("this window shows no session"));
             }

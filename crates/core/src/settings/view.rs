@@ -6,7 +6,10 @@
 //! from it and lay them out themselves.
 //!
 //! Choices (spec 23): string lists are typed as one line with entries
-//! separated by commas; the key-binding and profile editors and the
+//! separated by commas, and so are ordered lists in a shell that does not
+//! draw [`Control::Ordered`] yet ([`row_view`] gives every shell that
+//! text field; [`row_view_ordered`] gives the list); the key-binding and
+//! profile editors and the
 //! environment map are shown read-only with "Open config file" (the
 //! palette and the file edit them); a `theme = { dark, light }` table is
 //! shown read-only the same way.
@@ -34,6 +37,17 @@ pub enum Control {
     Edit(String),
     /// Text that cannot be edited here.
     ReadOnly(String),
+    /// An ordered list ([`Widget::OrderedList`]): the items in force and
+    /// the values that may be added. Add, remove, up and down are
+    /// [`OrderedOp`](super::OrderedOp)s, written with
+    /// [`SettingRow::ordered_edit`]. Only [`row_view_ordered`] gives it.
+    Ordered {
+        /// The items, in order.
+        items: Vec<String>,
+        /// What may be added; an option such as `disk:PATH` takes an
+        /// argument in place of its capitals.
+        options: Vec<String>,
+    },
     /// A row without an editor in this version (key bindings, profiles,
     /// `shell.env`, `theme = { dark, light }`, `version`): an "Open config
     /// file" button; the help text says why.
@@ -158,7 +172,7 @@ pub fn parse_input(kind: &ValueKind, text: &str) -> Result<Option<Value>, String
                 Err("enter a colour as #rrggbb".into())
             }
         }
-        ValueKind::StringList | ValueKind::FontFamilies => {
+        ValueKind::StringList | ValueKind::FontFamilies | ValueKind::OrderedList { .. } => {
             let items: Vec<Value> = t
                 .split(',')
                 .map(str::trim)
@@ -216,7 +230,28 @@ pub fn parse_input(kind: &ValueKind, text: &str) -> Result<Option<Value>, String
     }
 }
 
-/// The view of `row`; `themes` lists the theme names for the picker.
+/// The view of `row` for a shell that draws [`Control::Ordered`]: an
+/// ordered-list row gets the list and its options; every other row is as
+/// [`row_view`] gives it.
+pub fn row_view_ordered(row: &SettingRow, themes: &[String]) -> RowView {
+    let mut view = row_view(row, themes);
+    // Only where `row_view` gives the editable text field: a read-only
+    // row stays read-only.
+    let edited = matches!(view.control, Control::Edit(_));
+    if let Widget::OrderedList { options } = &row.widget
+        && edited
+    {
+        view.control = Control::Ordered {
+            items: row.ordered_items(),
+            options: options.clone(),
+        };
+    }
+    view
+}
+
+/// The view of `row`; `themes` lists the theme names for the picker. An
+/// ordered list is the comma-separated text field of the other string
+/// lists here, so that a shell without the list control keeps working.
 pub fn row_view(row: &SettingRow, themes: &[String]) -> RowView {
     let current = row.current.as_ref();
     let reason = row.read_only_reason();
@@ -422,6 +457,125 @@ mod tests {
         assert!(parse_input(&cl, "#000000,#111111,#222222").is_err());
         assert_eq!(format_value(Some(&Value::Float(1.0))), "1.0");
         assert_eq!(format_value(Some(&Value::Float(0.5))), "0.5");
+    }
+
+    #[test]
+    fn ordered_lists() {
+        // Broken, this shows the status bar's lists losing their order
+        // control, a shell without it losing its text field, or an
+        // operation writing something else than the list it shows.
+        use super::super::{
+            ORDERED_ALREADY_THERE, ORDERED_NO_SUCH_ITEM, ORDERED_NOT_AN_OPTION, OrderedOp,
+            ordered_accepts, ordered_apply,
+        };
+        let model = SettingsModel::build(&Config::default());
+        let row = model.row("status_bar.right").expect("the row");
+        let Widget::OrderedList { options } = &row.widget else {
+            panic!("{:?}", row.widget);
+        };
+        assert!(options.iter().any(|o| o == "disk:PATH"));
+        assert_eq!(
+            row.ordered_items(),
+            ["mode", "tray", "jobs", "marks", "prefix"]
+        );
+        // The shared fall-back: a text field with commas, read back as
+        // the same list.
+        let plain = row_view(row, &[]);
+        assert_eq!(
+            plain.control,
+            Control::Edit("mode, tray, jobs, marks, prefix".into())
+        );
+        assert_eq!(
+            parse_input(&row.kind, "mode, tray, jobs, marks, prefix").unwrap(),
+            row.current
+        );
+        // The list for a shell that draws it.
+        let drawn = row_view_ordered(row, &[]);
+        assert_eq!(
+            drawn.control,
+            Control::Ordered {
+                items: row.ordered_items(),
+                options: options.clone(),
+            }
+        );
+        // Another row is the same in both views.
+        let other = model.row("font.size").unwrap();
+        assert_eq!(row_view_ordered(other, &[]), row_view(other, &[]));
+
+        let items = |v: &[&str]| v.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+        let list = items(&["a", "b", "c"]);
+        let opts = items(&["a", "b", "c", "d", "disk:PATH"]);
+        let apply = |op: OrderedOp| ordered_apply(&list, &opts, &op);
+        assert_eq!(
+            apply(OrderedOp::Add("d".into())),
+            Ok(items(&["a", "b", "c", "d"]))
+        );
+        assert_eq!(
+            apply(OrderedOp::Add("disk:/home".into())),
+            Ok(items(&["a", "b", "c", "disk:/home"]))
+        );
+        assert_eq!(
+            apply(OrderedOp::Add("disk:".into())),
+            Err(ORDERED_NOT_AN_OPTION)
+        );
+        assert_eq!(
+            apply(OrderedOp::Add("e".into())),
+            Err(ORDERED_NOT_AN_OPTION)
+        );
+        assert_eq!(
+            apply(OrderedOp::Add("b".into())),
+            Err(ORDERED_ALREADY_THERE)
+        );
+        assert_eq!(apply(OrderedOp::Remove(1)), Ok(items(&["a", "c"])));
+        assert_eq!(apply(OrderedOp::Remove(3)), Err(ORDERED_NO_SUCH_ITEM));
+        assert_eq!(apply(OrderedOp::Up(2)), Ok(items(&["a", "c", "b"])));
+        assert_eq!(apply(OrderedOp::Up(0)), Ok(list.clone()));
+        assert_eq!(apply(OrderedOp::Down(0)), Ok(items(&["b", "a", "c"])));
+        assert_eq!(apply(OrderedOp::Down(2)), Ok(list.clone()));
+        assert_eq!(apply(OrderedOp::Down(3)), Err(ORDERED_NO_SUCH_ITEM));
+        assert!(ordered_accepts(&opts, "disk:C:\\"));
+        assert!(!ordered_accepts(&opts, "disk"));
+
+        // The edit an operation makes loads as that list.
+        let file = "font.size = 12\n";
+        for (op, want) in [
+            (
+                OrderedOp::Add("time".into()),
+                vec!["mode", "tray", "jobs", "marks", "prefix", "time"],
+            ),
+            (
+                OrderedOp::Remove(0),
+                vec!["tray", "jobs", "marks", "prefix"],
+            ),
+            (
+                OrderedOp::Up(4),
+                vec!["mode", "tray", "jobs", "prefix", "marks"],
+            ),
+            (
+                OrderedOp::Down(0),
+                vec!["tray", "mode", "jobs", "marks", "prefix"],
+            ),
+            (
+                OrderedOp::Add("disk:/".into()),
+                vec!["mode", "tray", "jobs", "marks", "prefix", "disk:/"],
+            ),
+        ] {
+            let edit = row.ordered_edit(&op).expect("an edit");
+            let out = crabitty_config::edit::apply_edits(file, &[edit])
+                .unwrap_or_else(|e| panic!("{op:?}: {e}"));
+            let c = crabitty_config::parse_str(&out, crabitty_config::Layer::User)
+                .unwrap_or_else(|r| panic!("{op:?}: {:?}", r.diagnostics))
+                .config;
+            let got: Vec<String> = c.status_bar.right.iter().map(ToString::to_string).collect();
+            assert_eq!(got, want, "{op:?}");
+        }
+        // A row of another kind has no ordered edit.
+        assert!(other.ordered_edit(&OrderedOp::Remove(0)).is_err());
+        // An argument the file refuses is refused by the editor.
+        let edit = row
+            .ordered_edit(&OrderedOp::Add("plugin:x".into()))
+            .unwrap();
+        assert!(crabitty_config::edit::apply_edits(file, &[edit]).is_err());
     }
 
     #[test]

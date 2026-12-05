@@ -49,12 +49,15 @@ pub const SNAPSHOT_MAGIC: [u8; 8] = *b"CRBTCF01";
 /// `windows`. 20: `[layouts]`. 21: `[sessiond.limits.screen_watch]`. 22:
 /// `sessions.on_idle_close`. 23: `sessiond.default_persistent` defaults to
 /// true (a snapshot holds defaults too). 24: `window.option_as_meta`. 25:
-/// `plugins.hide_typed_echo` and `sessiond.start_at_login`.
+/// `plugins.hide_typed_echo` and `sessiond.start_at_login`. 26:
+/// `[overview]`, `[status_bar]`, `mouse.right_click` and
+/// `sessiond.status_command`, and `sessions.on_idle_close` defaults to
+/// ask (a snapshot holds defaults too).
 /// Version 5 and 6 snapshots are migrated (the `v5` and `v6` modules: the
-/// new keys take their defaults); a version 7 to 24 snapshot is not
+/// new keys take their defaults); a version 7 to 25 snapshot is not
 /// migrated and is simply not used (the header also names the build, so it
 /// only ever served starts of the same build).
-pub const SNAPSHOT_VERSION: u32 = 25;
+pub const SNAPSHOT_VERSION: u32 = 26;
 
 /// Snapshots larger than this are not decoded.
 const MAX_SNAPSHOT_BYTES: usize = 4 << 20;
@@ -186,8 +189,10 @@ impl Sources {
 
 /// The snapshot form of version 5 (before Phase 5), decoded and migrated:
 /// the new keys take their defaults. Only `Config`, `Colors` and `Profile`
-/// changed shape; every other section is the same type. Postcard is not
-/// self-describing, so these mirror the version 5 field order exactly.
+/// changed shape then; every other section is the same type, except those
+/// that changed later and have a frozen form of their own (`Mouse25` and
+/// the others below). Postcard is not self-describing, so these mirror the
+/// version 5 field order exactly.
 mod v5 {
     use std::collections::BTreeMap;
 
@@ -212,7 +217,7 @@ mod v5 {
         shell: m::Shell,
         scrollback: super::Scrollback7,
         clipboard: m::Clipboard,
-        mouse: m::Mouse,
+        mouse: super::Mouse25,
         selection: m::Selection,
         tabs: super::Tabs8,
         splits: m::Splits,
@@ -334,7 +339,7 @@ mod v5 {
                 shell: c.shell,
                 scrollback: c.scrollback.into(),
                 clipboard: c.clipboard,
-                mouse: c.mouse,
+                mouse: c.mouse.into(),
                 selection: c.selection,
                 tabs: c.tabs.into(),
                 splits: c.splits,
@@ -347,6 +352,8 @@ mod v5 {
                 jobs: c.jobs,
                 restore: m::Restore::default(),
                 layouts: m::Layouts::default(),
+                overview: m::Overview::default(),
+                status_bar: m::StatusBar::default(),
                 plugins: c.plugins.into(),
                 plugin: c.plugin,
                 keybinds: c.keybinds,
@@ -368,8 +375,9 @@ mod v5 {
 
 /// The snapshot form of version 6 (Phase 5, before the Phase 6 keys),
 /// decoded and migrated: the new keys take their defaults. Only `Config`,
-/// `Sessiond` (`listen`, and later `control` and two limits) and `Notify`
-/// (`accept_managed`) changed shape. Postcard is not self-describing, so
+/// `Sessiond` (`listen`, and later `control`, two limits and
+/// `status_command`), `Notify` (`accept_managed`) and, later, `Mouse`
+/// (`right_click`) changed shape. Postcard is not self-describing, so
 /// these mirror the version 6 field order exactly.
 mod v6 {
     use std::collections::BTreeMap;
@@ -397,7 +405,7 @@ mod v6 {
         shell: m::Shell,
         scrollback: super::Scrollback7,
         clipboard: m::Clipboard,
-        mouse: m::Mouse,
+        mouse: super::Mouse25,
         selection: m::Selection,
         tabs: super::Tabs8,
         splits: m::Splits,
@@ -458,6 +466,7 @@ mod v6 {
                 host_tags: s.host_tags,
                 plugins: s.plugins,
                 start_at_login: false,
+                status_command: BTreeMap::new(),
                 limits: s.limits.into(),
                 control: m::SessiondControl::default(),
                 listen: m::SessiondListen::default(),
@@ -494,7 +503,7 @@ mod v6 {
                 shell: c.shell,
                 scrollback: c.scrollback.into(),
                 clipboard: c.clipboard,
-                mouse: c.mouse,
+                mouse: c.mouse.into(),
                 selection: c.selection,
                 tabs: c.tabs.into(),
                 splits: c.splits,
@@ -507,6 +516,8 @@ mod v6 {
                 jobs: c.jobs,
                 restore: m::Restore::default(),
                 layouts: m::Layouts::default(),
+                overview: m::Overview::default(),
+                status_bar: m::StatusBar::default(),
                 plugins: c.plugins.into(),
                 plugin: c.plugin,
                 keybinds: c.keybinds,
@@ -522,6 +533,23 @@ mod v6 {
                 sync: m::SettingsSync::default(),
                 sharing: m::Sharing::default(),
             }
+        }
+    }
+}
+
+/// `[mouse]` up to snapshot version 25: without `right_click`.
+#[derive(Deserialize)]
+struct Mouse25 {
+    hide_while_typing: bool,
+    scroll_lines: u16,
+}
+
+impl From<Mouse25> for crate::model::Mouse {
+    fn from(m: Mouse25) -> Self {
+        Self {
+            hide_while_typing: m.hide_while_typing,
+            scroll_lines: m.scroll_lines,
+            ..Self::default()
         }
     }
 }

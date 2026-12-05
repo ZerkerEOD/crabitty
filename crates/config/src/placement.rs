@@ -39,6 +39,11 @@ pub const HOST_ONLY: &[&str] = &[
     // The accounts of this machine that may attach to its sessions: synced,
     // the list would admit the same account names on every other device.
     "sharing",
+    // Commands a status bar runs: synced, each would run on every device.
+    "status_bar.command",
+    // The daemon's own list of commands a bar may run on this host; under
+    // `sessiond` already, named so that the rule stays when that changes.
+    "sessiond.status_command",
 ];
 
 /// The keys a managed document may set (spec 12: `[notify]`'s rule,
@@ -212,6 +217,9 @@ mod tests {
             "restore.max_windows",
             "sharing",
             "sharing.accounts",
+            "status_bar.command",
+            "sessiond.status_command",
+            "sessiond.status_command.weather",
         ] {
             assert!(is_host_only(p), "{p}");
         }
@@ -228,6 +236,14 @@ mod tests {
             "restores.windows",
             "sharings",
             "sharing_accounts",
+            // The bar itself travels; only its commands stay.
+            "status_bar",
+            "status_bar.show",
+            "status_bar.left",
+            "status_bar.format.time",
+            "status_bar.commands",
+            "overview.expand",
+            "mouse.right_click",
         ] {
             assert!(is_synced(p), "{p}");
         }
