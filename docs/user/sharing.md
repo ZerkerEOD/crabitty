@@ -189,7 +189,7 @@ Root on this machine can reach your sessions without being on your list, and no 
 out: root can read every file and every terminal of the machine in any case, so the product
 shows you when it is there instead. As root, `crabitty attach --of YOURNAME` attaches to your
 sessions through your own private socket, never through the shared one, and only after it has
-checked that the socket belongs to you. It never starts your background session service.
+checked that the socket belongs to you. It never starts your session daemon.
 
 Root can do what an account on your list with `--rw` and every session can do: watch, type, open
 and close tabs and panes, and use `crabitty send`, `run` and `crabitty mcp` with `--of`. It cannot
@@ -200,8 +200,7 @@ You see root as you see any other account: `[shared rw: root]` in a terminal's s
 goes, and "root is attached to: build." in `crabitty access ls`. Its attaches and detaches are in
 your access log under the name root.
 
-As root, `crabitty ls --users` lists the live sessions of every account whose background session
-service answers, with a USER column. A service of an older version does not let root in, and
+As root, `crabitty ls --users` lists the live sessions of every account whose session daemon answers, with a USER column. A service of an older version does not let root in, and
 `ls --users` says so for that account. The session window does not open another account's
 sessions while it runs as root: use `crabitty attach --of ACCOUNT` in a terminal.
 

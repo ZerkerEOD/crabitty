@@ -167,7 +167,7 @@ after the window has appeared, and no look holds the window up: if a folder does
   session.
 
 A window that is a session only because new windows are kept running counts as an ordinary
-window here. The folder of its first pane is the one the background session service tells, and a
+window here. The folder of its first pane is the one the session daemon tells, and a
 shell that reports its folder brings the bar as it does in an ordinary window.
 
 It never appears in a window that was restored, opened by a layout or a plugin, moved out of

@@ -8,8 +8,8 @@ long-running tools. Such programs often drive tmux today. Everything below is do
 
 What this page says was checked in the code, and the examples are the commands of the test
 `crates/session/tests/driving_sessions.rs`, which runs them in that order against a real
-background session service. That test runs on Linux and on macOS (Apple silicon). On Windows the
-test `crates/session/tests/windows_service.rs` runs the same steps against a real service with
+session daemon. That test runs on Linux and on macOS (Apple silicon). On Windows the
+test `crates/session/tests/windows_service.rs` runs the same steps against a real daemon with
 `cmd` and PowerShell in place of the script; what differs on Windows is said where it occurs, and
 [macOS](macos.md) lists what differs there.
 
@@ -27,24 +27,24 @@ prints one line, answered from a table built into the command, without connectin
 | `v` | integer | always 1 |
 | `version` | string | the version of this command line |
 | `build` | string | the commit it was built from (with `-dirty` when the source had changes), what a distribution build set, or `unknown` |
-| `features` | array of strings | what works with a background session service of the same build: `target.exact`, `target.id`, `target.bare_id`, `kill.pane`, `kill.grace`, `new.json`, `new.size`, `new.on_exit`, `new_tab`, `split`, `forget`, `ls.pane_facts`, `ls.tab_name`, `capture.styled`, `capture.history`, `send.keys`, `send.paste_large`, `stream` |
+| `features` | array of strings | what works with a session daemon of the same build: `target.exact`, `target.id`, `target.bare_id`, `kill.pane`, `kill.grace`, `new.json`, `new.size`, `new.on_exit`, `new_tab`, `split`, `forget`, `ls.pane_facts`, `ls.tab_name`, `capture.styled`, `capture.history`, `send.keys`, `send.paste_large`, `stream` |
 
-`features` tells what the command line can do. Whether the service that runs now can do it is
-what `crabitty ls --json --panes` says in `"service":{"automation":true}`. A service of an older
+`features` tells what the command line can do. Whether the daemon that runs now can do it is
+what `crabitty ls --json --panes` says in `"service":{"automation":true}`. A daemon of an older
 version answers `false` there, lists the panes' positions and ids only, and refuses every other
 command of this page with exit status 5 and a sentence that says it is older than the command;
-nothing changes before that refusal. Restarting the service (see [the daemon](daemon.md)) after
+nothing changes before that refusal. Restarting the daemon (see [the daemon](daemon.md)) after
 an upgrade gives the newer one.
 
-## What starts the service
+## What starts the daemon
 
-`crabitty new` starts the background session service when it is not running; so do `attach`,
+`crabitty new` starts the daemon when it is not running; so do `attach`,
 `resurrect` and `sessiond --start` ([the daemon](daemon.md#starting-it) has the whole list and
 how it is started). `features` never connects. `ls`, `capture`, `send`, `stream`, `kill`,
 `resize-policy` and the other reading commands never start it: they exit with status 4, and with
 `--json` `capture`, `send` and `stream` print the error object with the name `not_running`. A
 program can therefore poll with `ls` without starting anything, and its first `new` starts the
-service.
+daemon.
 
 ## Targets
 
@@ -61,7 +61,7 @@ service.
 | `%ID` | a pane by its id, in whichever session has it |
 | `SESSION:%ID` | that pane, only if it is in that session |
 
-Ids come from the `--json` answers and from `ls --json --panes`, and are the service's own: every
+Ids come from the `--json` answers and from `ls --json --panes`, and are the daemon's own: every
 command finds a `%ID` or `@ID` given alone in whichever of the sessions it may reach has it, as
 tmux finds `%12` (feature `target.bare_id`). An id no session has is "not found", exit status 3.
 Quote `$` from your shell when you name a session by id. A position can name another
@@ -83,7 +83,7 @@ and `CRABITTY_PANE` (the pane's id) in their environment, and their children inh
 | `new-session -d -P -F '#{pane_id}' -s NAME -c DIR -x 220 -y 60 -- PROGRAM…`, then `set-option remain-on-exit on` | `crabitty new -d --json -s NAME --size 220x60 --on-exit hold -c DIR -- PROGRAM…` | one call; `--on-exit` holds every later tab and split too |
 | `new-window -d -P -F '#{pane_id}' -t =NAME: -n TITLE -c DIR -- PROGRAM…` | `crabitty new-tab -t =NAME -d --title TITLE -c DIR --json -- PROGRAM…` | `tab_name` in `ls --json --panes` gives the name back |
 | `split-window -h -d -c DIR -- PROGRAM…` | `crabitty split -t %ID -h -d --json -c DIR -- PROGRAM…` | |
-| `list-panes -a -F '…'` | `crabitty ls --json --panes` | one request; the service's own pane facts |
+| `list-panes -a -F '…'` | `crabitty ls --json --panes` | one request; the daemon's own pane facts |
 | `display-message -p -t %ID '#{window_name}'` | `tab_name` of the pane's position in `crabitty ls --json --panes` | the name `new-tab --title` gave; `null` for a tab without one |
 | `send-keys -t %ID -l -- TEXT` | `crabitty send -t %ID --json TEXT` | |
 | `set-buffer` and `paste-buffer -p -t %ID` | `crabitty send -t %ID --json --paste -- TEXT`, or the text on standard input with `-` | one paste of up to 1 MiB, bracketed when the program asked for it |
@@ -95,7 +95,7 @@ and `CRABITTY_PANE` (the pane's id) in their environment, and their children inh
 | `resize-window -t %ID -x COLS -y ROWS` | `crabitty resize-policy -t =NAME fixed:COLSxROWS` | the whole session, every tab; the size follows a moment later |
 | `kill-window -t %ID` | `crabitty kill -t @TAB -y --json`, or `-t %ID` for one pane | the last pane of a tab takes the tab with it |
 | `kill-session -t =NAME` | `crabitty kill -t =NAME -y --json` | add `--grace 2s` to end what ignores the hang-up |
-| `list-sessions` to see whether a server runs | `crabitty ls --json` | exit status 4 when the service is not running |
+| `list-sessions` to see whether a server runs | `crabitty ls --json` | exit status 4 when the daemon is not running |
 | a capture every 250 ms | `crabitty stream --json -t %ID …` | one process for many panes; see "Following panes cheaply" |
 | `tmux new-session -s NAME -c DIR -- PROGRAM` in a terminal | `crabitty new -s NAME -c DIR -- PROGRAM` | attaches in that terminal (not covered by the test) |
 | `tmux new-window -c DIR -- PROGRAM` inside a pane | `crabitty new-tab --json -c DIR -- PROGRAM` inside a pane | |
@@ -112,10 +112,10 @@ and `CRABITTY_PANE` (the pane's id) in their environment, and their children inh
 - **A paste's line ends.** tmux's `paste-buffer` turns each line feed into a carriage return
   unless told not to. `send --paste` keeps line feeds inside a bracketed paste; without bracketed
   paste each line feed is sent as a carriage return, as a typed Enter.
-- **Copy mode.** The service has no copy mode, so there is nothing like `#{pane_in_mode}`: a
+- **Copy mode.** The daemon has no copy mode, so there is nothing like `#{pane_in_mode}`: a
   capture always reads the live screen.
 - **Environment per session.** `new` has no `-e NAME=VALUE`. A pane gets the environment of the
-  service and the session's own variables.
+  daemon and the session's own variables.
 - **Size of a text.** Typed text (without `--paste`) is at most 65504 bytes in one `send`
   (`send -` reads at most 64 KiB of standard input). A paste is up to 1 MiB (1 048 576 bytes),
   and `send --paste -` reads that much of standard input: tmux's buffers have no such limit. A
@@ -134,7 +134,7 @@ reader ignores keys it does not know. Each answer is described by a JSON schema 
 crabitty new -d --json -s agent-1 --size 220x60 --on-exit hold -c DIR -- PROGRAM ARGS…
 ```
 
-Options: `-s NAME` (without it the service picks a free name), `-c DIR`, `--size COLSxROWS`
+Options: `-s NAME` (without it the daemon picks a free name), `-c DIR`, `--size COLSxROWS`
 (each 1 to 4096), `--on-exit hold|close|hold-on-error`, `-- PROGRAM ARGS…` (at most 256 words of
 at most 4096 bytes each; without it the configured shell). `--json`, `--size` and `--on-exit`
 need `-d`.
@@ -266,15 +266,15 @@ bracketed paste and filtered as a person's paste is (control characters other th
 return and line feed are removed). `--enter` adds a carriage return. Put `--` before a text that
 starts with `-`. The answer is `{"v":1,"pane":…,"written":…}`, the bytes handed to the program.
 
-A paste of more than 65504 bytes, up to 1 MiB, goes to the service as one large paste
+A paste of more than 65504 bytes, up to 1 MiB, goes to the daemon as one large paste
 (feature `send.paste_large`) and arrives in the program as one paste: one pair of brackets when
 it asked for bracketed paste, every byte, and nothing typed by anyone else inside it, because
-the service hands the pane the whole paste as one write; what others type lands before or
+the daemon hands the pane the whole paste as one write; what others type lands before or
 after it. It counts as one write of the budget and leaves one record in the access log with
 its size. A program that reads slowly takes it at its own pace: the pane's writer passes the
 paste on as the program reads, and keystrokes of an attached window wait while more than 1 MiB
 is queued for the pane. Over 1 MiB, the command refuses with exit status 2 before anything is
-sent. Against a background session service without the large paste, a paste over 65504 bytes is
+sent. Against a session daemon without the large paste, a paste over 65504 bytes is
 refused with exit status 2 and the sentence that names that limit.
 
 ```sh
@@ -285,7 +285,7 @@ crabitty send -t %12 --paste --json - < big.log
 `Down`, `Left`, `Right`, `Home`, `End`, `PPage` or `PageUp`, `NPage` or `PageDown`, `IC` or
 `Insert`, `DC` or `Delete`, `F1` to `F12`, or one character, each after any of `C-`, `M-` and
 `S-`. At most 256 keys in one call; a name it does not know is a usage error (exit status 2) and
-nothing is typed. The service encodes each key for the pane's keyboard modes at that moment
+nothing is typed. The daemon encodes each key for the pane's keyboard modes at that moment
 (application cursor keys, modifyOtherKeys, the kitty keyboard protocol). The answer adds `keys`,
 each with its `name` and `lossy`: `true` when the program's mode cannot tell the key from the
 same key with fewer modifiers. Without a keyboard protocol, Shift+Enter is a plain carriage
@@ -354,7 +354,7 @@ crabitty resize-policy -t =agent-1 fixed:100x30
 
 Sets the session's size and keeps it, whoever attaches. It prints nothing and exits with status 0
 once the session's policy changed (`policy` in `ls --json` says `fixed:100x30` at once); the
-session and its panes take the new size a moment later, because the service gathers resizes for
+session and its panes take the new size a moment later, because the daemon gathers resizes for
 50 ms. Wait for `cols` and `rows` in `ls --json` when the size matters.
 
 ## Exit statuses and the error object
@@ -365,8 +365,8 @@ session and its panes take the new size a moment later, because the service gath
 | 1 | failed, or a close without `-y` and without a terminal | `failed`, `pane_exited`, … | yes |
 | 2 | usage: a bad option, key name or target | `usage`, `invalid`, `too_large` | yes |
 | 3 | no such session, tab or pane | `not_found` | yes |
-| 4 | the background session service is not running | `not_running` | yes |
-| 5 | the service is older than the command | `version`, `unsupported` | no: from the code only |
+| 4 | the daemon is not running | `not_running` | yes |
+| 5 | the daemon is older than the command | `version`, `unsupported` | no: from the code only |
 | 6 | the connection failed | `transport` | no: from the code only |
 | 7 | refused: no right, or a limit | `forbidden`, `limit`, `limited`, … | yes (`limit`) |
 | 8 | timed out | `timeout` | no: from the code only |
@@ -421,26 +421,26 @@ so a program that runs one command per call starts afresh with each.
 
 A limit past which a new program or stream would go is refused with exit status 7 and the
 name `limit`; nothing already connected is ended. The `[sessiond.limits]` settings take effect
-after the service restarts.
+after the daemon restarts.
 
 ## What a close does to the programs
 
-Without `--grace`, closing a pane hangs it up: the service sends `SIGHUP` and then `SIGCONT` to
+Without `--grace`, closing a pane hangs it up: the daemon sends `SIGHUP` and then `SIGCONT` to
 the process group of the pane's program, and the same to the terminal's foreground process group
 when that is another one, then closes the terminal. A program that ignores the hang-up keeps
 running. With `--grace DUR` (`500ms`, `5s`, `2m` or a number of seconds; at most 5 minutes) the
-service waits up to that long for the pane's processes to end and then sends `SIGKILL` to every
+daemon waits up to that long for the pane's processes to end and then sends `SIGKILL` to every
 process group still in the pane's terminal session. A process that started a session of its own
 (`setsid`, a program that turns itself into a background service) is never touched. The answer
 comes when the processes are gone or the grace is over; the command waits for it the grace plus
 30 seconds, and at least 60 seconds, then exits with status 8. On Windows closing a pane closes
 its console, which ends the programs attached to it; the pane's program and every process it
-starts run in a job object of the pane, and with `--grace` the service ends every process still
+starts run in a job object of the pane, and with `--grace` the daemon ends every process still
 in that job when the grace is over. A process started outside the pane is never touched.
 
 ## Logging out and restarting
 
-When the service stops (at logout without lingering, `SIGTERM`, a restart), its sessions become
+When the daemon stops (at logout without lingering, `SIGTERM`, a restart), its sessions become
 dormant: `ls --json` no longer lists them, `ls --json --all` lists them with `"dormant":true`.
 `resurrect -t NAME`, or attaching, brings one back with fresh shells in the same tabs and splits.
 It keeps its session id, and its tabs and panes keep their ids, so `$ID`, `@ID` and `%ID` name the
@@ -461,7 +461,7 @@ Instead:
 - run `ls --json --panes` every few seconds to see new panes, ended programs and process ids;
 - run `capture` only when a stream is not available.
 
-## Against an older service
+## Against an older daemon
 
 Check `service.automation` in `ls --json --panes`. When it is `false`, `capture` without
 `--styled` and `--history`, `send` without `--key`, `ls`, `new -d` without `--json`, `--size` and

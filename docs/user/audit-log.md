@@ -3,7 +3,7 @@
 The audit log (a plugin that comes with Crabitty) keeps a signed record of every command your panes
 run, with what each command printed. Its **History** tab lets you find a command across every
 pane, see one pane's commands in order with their output, and read one command's details. It
-reads the same way the log of your background session service, and the log of another computer
+reads the same way the log of your session daemon, and the log of another computer
 you reach over ssh.
 
 ## Opening it
@@ -36,7 +36,7 @@ anywhere in the line:
 | `elevated` | commands that ran as root or another account, or asked to (sudo and the like) |
 | `running` | commands still running |
 | `out:error` | commands whose stored output contains `error` (slower: the line at the bottom says "Still searching…" while it reads) |
-| `on:here`, `on:service`, `on:proxmox` | only this window's log, the session service's, or that computer's |
+| `on:here`, `on:service`, `on:proxmox` | only this window's log, the daemon's, or that computer's |
 | `since:30m`, `since:2h`, `since:3d`, `since:2026-11-28` | commands started after that (minutes, hours or days ago, or the start of that day, local time) |
 | `before:…` | the same, before that time |
 
@@ -91,32 +91,31 @@ Press the number in front of an action:
 
 ## Your sessions and other computers
 
-Panes of session windows are recorded by the audit log of the background session service, not by
+Panes of session windows are recorded by the audit log of the daemon, not by
 the window's. The History tab reads that log too: its panes and commands are listed with the
-others, marked **session service**.
+others, marked **session daemon**.
 
-In a session window, **Audit Log: Open the Record List** lists the session service's records
-with the window's own, in one list by time, the service's marked **session service**: the
+In a session window, **Audit Log: Open the Record List** lists the daemon's records
+with the window's own, in one list by time, the daemon's marked **session daemon**: the
 commands of session panes, the start and stop of their recordings, and everything else that log
-holds. While they load, the first line says "Loading the background session service's
+holds. While they load, the first line says "Loading the session daemon's
 records…" and the window's own records are listed already; when they cannot be read, the first
-line says "The background session service's records are not shown." with the reason under it.
+line says "The session daemon's records are not shown." with the reason under it.
 The filter applies to both logs; a pane number is a pane of either log, and each row says which
-log it is from. **Details** on a service row asks the service for the record and says whether it
-checks out against the service's audit key. **Verify** checks the window's log, then shows the
-service's own check of its log. **Export…** and **Export with output…** write the window's log,
-then the service's log after a line that marks it as the session service's; the service's
-stored output is not in the file. The notice says when the service's records could not be read
+log it is from. **Details** on a daemon row asks the daemon for the record and says whether it
+checks out against the daemon's audit key. **Verify** checks the window's log, then shows the
+daemon's own check of its log. **Export…** and **Export with output…** write the window's log,
+then the daemon's log after a line that marks it as the daemon's; the daemon's
+stored output is not in the file. The notice says when the daemon's records could not be read
 (the file then holds the window's log only), and when its oldest records did not fit in 64 MiB.
 `audit-log verify` checks both parts of such a file. Other computers' logs are not in the
 record list: read them in the History tab.
 
-**Audit Log: Record This Pane (on/off)** works in a session window too. The background session
-service records the pane's output, in its own log and its own recordings folder, with the same
+**Audit Log: Record This Pane (on/off)** works in a session window too. The session daemon records the pane's output, in its own log and its own recordings folder, with the same
 rules as in an ordinary window: secrets the rules recognise are hidden before anything is
 written, input is never recorded, a recording keeps nothing past its size limit, and it ends
-when the pane closes or when the session service stops. A recording goes on while no window
-shows the pane. The status item of a session window counts the panes the session service
+when the pane closes or when the daemon stops. A recording goes on while no window
+shows the pane. The status item of a session window counts the panes the daemon
 records for that window, also those switched on from another window. It
 cannot be switched from a window that shows a session of another computer or of another account,
 from a window attached read-only, or for a pane that mirrors a tmux session; the message says
@@ -126,9 +125,9 @@ To read the audit log of another computer you reach over ssh, run **Audit Log: R
 Computer's Log…** from the palette, or open **Read another computer's audit log…** in the tab
 and press Enter, then 1. Type the computer's SSH alias, as your ssh configuration names it. Its
 panes and commands are then listed with yours, marked with its name. This works when Crabitty is
-installed on that computer: what you read is the log of its session service, so it holds only
-what ran in sessions of the session service there, not what ran in its other terminals. Reading
-may start that session service, which stops again by itself when idle, and leaves a record of
+installed on that computer: what you read is the log of its session daemon, so it holds only
+what ran in sessions of the daemon there, not what ran in its other terminals. Reading
+may start that session daemon, which stops again by itself when idle, and leaves a record of
 your reading in that computer's log.
 
 The first time you read a computer's log, its audit key is remembered. If that key changes later,
@@ -138,7 +137,7 @@ on disk: what you read from another computer stays in memory while the tab is op
 computers you added is not kept either: add them again after a restart.
 
 When a computer cannot be read, its line says why, for example "proxmox has no Crabitty session
-service, so it keeps no audit log." or "Only an administrator connection can read the audit log
+daemon, so it keeps no audit log." or "Only an administrator connection can read the audit log
 of proxmox." Its details offer **Stop reading this computer**.
 
 ## What redaction hides, and what it cannot
@@ -207,8 +206,7 @@ folders. On Linux, after `just install-user`:
     ~/.local/share/crabitty/plugins/io.zerkersec.audit-log/data@sessiond
 ```
 
-The first folder holds what your windows recorded, the second what the background session
-service recorded. The program reads every recording there, checks it with today's rules, and
+The first folder holds what your windows recorded, the second what the daemon recorded. The program reads every recording there, checks it with today's rules, and
 prints the file and line numbers where it finds text that a rule matches and that is not hidden,
 with the rule's name. It never prints that text, and it changes nothing. Add `--pattern` before
 each of your own redaction patterns to check those too. What you do with a recording it names is
@@ -221,7 +219,7 @@ verifies without them.
   were stored, after redaction. Redaction is best effort; a secret its rules do not recognise is
   stored and shown.
 - A plain `ssh` in a pane records nothing on the other computer. Only sessions of the session
-  service there are recorded.
+  daemon there are recorded.
 - A pane of another computer that is still running shows its output only when the command ends,
   and a remote log is read again when you search or open a pane ten seconds or more after the
   last time.

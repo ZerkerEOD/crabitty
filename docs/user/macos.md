@@ -12,7 +12,7 @@ The app is built by the project's macOS workflow and kept as a download of
 that run (`Crabitty-macos-arm64-unsigned.zip`). Unzip it and move the app to
 your Applications folder if you like. The app holds four programs in
 `Contents/MacOS`: the launcher (what opens when you open the app), the window
-app, the background session service, and the plugin tool.
+app, the session daemon, and the plugin tool.
 
 ### The first open: the app is not signed
 
@@ -33,16 +33,16 @@ you downloaded from the project's own workflow run.
 
 ## Every window is a session
 
-As on Linux, every window you open keeps its programs in the background
-session service, from its first frame: another terminal, a script, or a
+As on Linux, every window you open keeps its programs in the session
+daemon, from its first frame: another terminal, a script, or a
 program that drives sessions finds it with `ls --json --panes`, reads it with
 `capture`, types into it with `send`, adds tabs and splits with `new-tab` and
 `split`, and closes it. See [Sessions in the GUI](sessions-gui.md) and
 [Driving sessions from a program](driving-sessions.md).
 
-- The first window starts the background session service when it is not
+- The first window starts the daemon when it is not
   running (it runs on after the last window closes).
-- When the service cannot be started or reached, the window opens as an
+- When the daemon cannot be started or reached, the window opens as an
   ordinary window with a notice that says why, and its shell works as usual.
 - The shell of a session window carries the session and pane variables; the
   first shell of an ordinary window carries the window variable.
@@ -55,7 +55,7 @@ program that drives sessions finds it with `ls --json --panes`, reads it with
   opens a window of the running app, and `layout save`, `layout apply` and
   the other commands that need the running app reach it. macOS has no
   runtime folder (`XDG_RUNTIME_DIR`), so the app's socket for this, like
-  the background session service's, is in a folder of its own under the
+  the daemon's, is in a folder of its own under the
   state folder (`~/.local/state`), as on a Linux system without one.
 
 ## Keys
@@ -177,10 +177,10 @@ program that drives sessions finds it with `ls --json --panes`, reads it with
 Compared with the Linux app, the macOS window app does not have yet:
 
 - turning an ordinary window into a session (`promote`);
-- replacing the running background session service with a newly installed
+- replacing the running session daemon with a newly installed
   one while its sessions keep running (`sessiond --upgrade`): on macOS the
-  service is replaced when it next starts;
+  daemon is replaced when it next starts;
 - root reaching the sessions of other accounts (`ls --users`), and a
-  service of root's own;
-- a login item that starts the background session service when you log in;
+  daemon of root's own;
+- a login item that starts the daemon when you log in;
 - a signed and notarised app.

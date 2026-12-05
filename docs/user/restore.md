@@ -431,6 +431,6 @@ When the files are removed:
 A file that cannot be read, is damaged or is not private is skipped without a message and
 removed.
 
-Session windows do not use this setting: their text is kept by the session daemon when
+Session windows do not use this setting: their text is kept by the daemon when
 `sessiond.persist_scrollback` is on ("Save scrollback to disk" in the settings window). On Windows
 nothing is kept.

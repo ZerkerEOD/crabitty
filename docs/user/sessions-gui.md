@@ -93,9 +93,9 @@ type reaches them while the overview is open.
 The tree lists:
 
 - "Windows here": this application's windows, their tabs and panes, and their parked panes.
-- "Sessions on this computer": the background session service's sessions, with their tabs,
+- "Sessions on this computer": the daemon's sessions, with their tabs,
   panes and parked panes. A session that is open in a window here is listed once, here, and
-  marked as open. The service is never started just to show the overview: when it is not
+  marked as open. The daemon is never started just to show the overview: when it is not
   running, the overview says so.
 - Hosts you reach over SSH, paired hosts and other accounts' sessions. They stay collapsed and
   are contacted only when you expand them, because SSH may ask for a password. A host whose
@@ -136,7 +136,7 @@ than the space shows its top-left part; a smaller one is centred. In a window sm
 columns by 12 lines the preview is left out. The header above the preview says the pane's
 title, folder, program, size, how long the session has been idle and how many clients it has.
 When there is nothing to show, a sentence says why (for example "No preview: this host's
-service is older.").
+daemon is older.").
 
 ## Closing a window
 
@@ -346,7 +346,7 @@ replaces into the tray.
 
 ## When every window is a session
 
-A new window is a session of the background session service from its first frame: you can detach
+A new window is a session of the daemon from its first frame: you can detach
 it, list it with `crabitty ls` and drive it from a program, as any session. This is the setting
 "Keep new windows running" in Settings, `[sessiond] default_persistent`, which is on unless you
 turn it off. Such a window behaves like an ordinary window wherever you did not ask for a
@@ -357,28 +357,27 @@ session:
   window started with `--config`, `-o` or a one-off command (`crabitty -e htop`, a launcher
   entry's command) stays an ordinary window. A new tab is always a tab of the window it opens
   in, and `instance.open = "tab"` still opens tabs. The session is named after the profile and
-  the first free number (`session-1`, `work-2`); the service picks the number, so windows that
+  the first free number (`session-1`, `work-2`); the daemon picks the number, so windows that
   open at the same moment never ask for the same name.
 - **Restored windows and layout files.** A restored window, and a window of a layout file, comes
   back as one session with all its tabs and splits. Above each prompt a restored window shows
   what an ordinary restored window shows: its kept text (`restore.persist_scrollback`, see
   [Restoring windows](restore.md#kept-text)) and lines such as that a command was not started
   again or that a folder is gone. The kept text of all the panes of one window together is cut
-  to its newest 768 KiB, the oldest lines of the longest panes first. If the background session
-  service that runs is older and cannot show kept text, a window with kept text comes back as
+  to its newest 768 KiB, the oldest lines of the longest panes first. If the daemon that runs is older and cannot show kept text, a window with kept text comes back as
   an ordinary window instead, so that its text is not lost. A window
   that was a session the last time attaches to that session again while it still runs, and only
-  to that very session: if another session has taken its name since (after the background
-  session service was restarted, for example), the window comes back as a new session and the
+  to that very session: if another session has taken its name since (after the session
+  daemon was restarted, for example), the window comes back as a new session and the
   other session is left alone.
 - **Project layouts.** The bar that offers a project's layout file appears in such a window as
   it does in an ordinary window (see [layout files](layouts.md)), but not in a session you asked
   for.
 - **Its programs' environment.** The panes get the window's whole environment, as an ordinary
   window's shells do (see [the session daemon](daemon.md#how-it-is-started)).
-- **When the service is not there.** If the session cannot be made (the service does not start,
+- **When the daemon is not there.** If the session cannot be made (the daemon does not start,
   refuses, or is older than this window), the window becomes an ordinary window with its shell
-  running, and a notice says why in plain words (for example that the service could not be
+  running, and a notice says why in plain words (for example that the daemon could not be
   started, or that a folder it uses is not safe) and that closing the window ends its programs. A session you asked for by name instead shows why it is not connected, and stays a
   session window.
 - **When its last shell exits**, the window does what `shell.on_exit` says, as an ordinary
@@ -398,15 +397,15 @@ session:
 
   It is never ended this way, only left running, when you named it, renamed it, detached it
   yourself or attached to it by name, when another window, device or account is attached to it,
-  or when a program controls it. When something runs, or when the service has not said yet
+  or when a program controls it. When something runs, or when the daemon has not said yet
   whether something runs, `sessions.on_close` decides as for any session window. With
   `on_close = "ask"` and `tabs.confirm_close = "always"` the question still comes.
 - **Saving a layout.** A layout file saved from such a window holds what one saved from an
   ordinary window holds: with `--with-commands`, the program a layout started in a pane, and a
   comment with the program running in a pane's shell (see [layout files](layouts.md)).
 - **Its audit log.** "Record This Pane" works, and the status item counts the panes the
-  background session service records for the window, also those switched on from another
-  window. The record list and an export hold the service's records with the window's own (see
+  session daemon records for the window, also those switched on from another
+  window. The record list and an export hold the daemon's records with the window's own (see
   [the audit log](audit-log.md#your-sessions-and-other-computers)).
 - **Moving a tab out.** "Move Tab to New Window" in any session window makes the tab a session of
   its own, with its programs still running, and opens a window on it. The new session is named

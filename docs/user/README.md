@@ -49,7 +49,7 @@ and identifier are.
 
 [The audit log's history](audit-log.md) describes the History tab: finding a command across every
 pane, a pane's commands in order with their output, a command's details, the words of the search
-line, and reading the log of your session service and of another computer over ssh.
+line, and reading the log of your session daemon and of another computer over ssh.
 
 [Layout files](layouts.md) describes the format of a file that lists windows, tabs, panes and
 the programs in them, and the `layout` commands: `layout apply` opens the windows of a file,
