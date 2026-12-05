@@ -34,8 +34,8 @@ use crabitty_core::layout::WindowId;
 use crabitty_core::window_registry::WindowState;
 use crabitty_core::window_restore::NEXT_WINDOW_WAIT;
 use crabitty_ipc::{
-    ApplyLayout, IncomingLayout, LayoutOutcome, LayoutReport, LayoutRequest, MAX_LAYOUT_WINDOWS,
-    Replier, Response, SaveLayout,
+    ApplyLayout, IncomingLayout, LayoutReport, LayoutRequest, MAX_LAYOUT_WINDOWS, Replier,
+    Response, SaveLayout,
 };
 
 use super::app::App;
