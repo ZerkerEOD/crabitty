@@ -537,6 +537,7 @@ dependencies = [
  "crabitty-core",
  "crabitty-ipc",
  "crabitty-privilege",
+ "crabitty-pty",
  "crabitty-shell-windows",
  "crabitty-theme",
  "crabitty-winres",
