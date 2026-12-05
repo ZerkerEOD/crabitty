@@ -121,14 +121,17 @@ jobs:
         run: ./scripts/windows/sign.ps1 -Folder out/stage -Report out/report/signing.txt
       - name: build the installer
         run: ./scripts/windows/build-msi.ps1 -Stage out/stage -BuildId ${{ steps.ids.outputs.build_id }} -MsiVersion ${{ steps.ids.outputs.msi_version }} -Out out/pkg/crabitty-${{ steps.ids.outputs.build_id }}-windows-x64.msi
-      # Windows Installer's own checks (ICE). Observations only: a finding is
-      # printed, not a failure of the run.
-      - name: installer checks (observations in the log)
-        continue-on-error: true
+      # Windows Installer's own checks (ICE). Its warnings are printed (a
+      # per-user package always has ICE91 for every file, and ICE69 for the
+      # Start menu entry, which needs a component of its own); an error
+      # fails the run.
+      - name: installer checks
         run: |
           $msi = Get-ChildItem out/pkg/*.msi | Select-Object -First 1
           wix msi validate $msi.FullName 2>&1 | ForEach-Object { Write-Host "OBSERVED: validate: $_" }
-          Write-Host "OBSERVED: validate exit $LASTEXITCODE"
+          $code = $LASTEXITCODE
+          Write-Host "OBSERVED: validate exit $code"
+          if ($code -ne 0) { throw "the installer's own checks found an error (exit $code)" }
       # The zip signs its install scripts itself (and skips the programs
       # signed above).
       - name: build the zip
@@ -294,15 +297,14 @@ jobs:
           ./scripts/windows/as-ordinary-account.ps1 -Share $share -Script (Join-Path $share 'package-check.ps1') -Arguments '-Part', 'zip-cycle', '-Zip', (Join-Path $share 'package.zip')
 
   # Desktop Windows (Windows 11 on Arm; the x64 programs run there under
-  # emulation): whether an ordinary account may install, update and remove
-  # the per-user installer without administrator rights. If this runner
-  # cannot be used by the repository, this job does not run and the
-  # question stays open.
+  # emulation): an ordinary account installs, updates and removes the
+  # per-user installer without administrator rights. A failure here fails
+  # the run: a run once ended green with this job red, and a file left by
+  # the uninstall went unseen.
   test-desktop:
     needs: build
     runs-on: windows-11-arm
     timeout-minutes: 60
-    continue-on-error: true
     defaults:
       run:
         shell: pwsh

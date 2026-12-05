@@ -201,14 +201,40 @@ function Test-Installed([string]$what, [string]$older = '') {
     return $id
 }
 
-function Test-Removed([string]$what) {
-    if (Test-Path -LiteralPath $InstallDir) {
-        $left = @(Get-ChildItem -LiteralPath $InstallDir -Recurse -File | ForEach-Object { $_.FullName })
-        if ($left.Count -gt 0) { Fail "${what}: files left: $($left -join ', ')" }
-        else { Observe "${what}: the install folder is left, empty" }
-    } else {
-        Observe "${what}: the install folder is gone"
+function Get-LeftFiles {
+    if (-not (Test-Path -LiteralPath $InstallDir)) { return @() }
+    return @(Get-ChildItem -LiteralPath $InstallDir -Recurse -File -ErrorAction SilentlyContinue | ForEach-Object { $_.FullName })
+}
+
+function Test-Removed([string]$what, [string]$log = '') {
+    # A file that was deleted while another program still had it open (a
+    # scanner, or the system's own cache of a program that has just ended)
+    # stays listed until that program lets go; a run on desktop Windows
+    # showed the launcher still listed right after the uninstall. So what
+    # is left is looked at for up to 30 seconds, and what the installer's
+    # log says about it is printed. Whatever is still there then, a file or
+    # the folder itself, is a failure.
+    $left = Get-LeftFiles
+    if ($left.Count -gt 0) {
+        Observe "${what}: still listed at once: $($left -join ', ')"
+        if ($log -ne '' -and (Test-Path -LiteralPath $log)) {
+            $names = @($left | ForEach-Object { [IO.Path]::GetFileName($_) } | Sort-Object -Unique)
+            $lines = @(Get-Content -LiteralPath $log | Where-Object {
+                    $line = $_
+                    ($line -match 'in use|1903|reboot|Reboot|RestartManager') -or (@($names | Where-Object { $line -like "*$_*" }).Count -gt 0)
+                } | Select-Object -First 30)
+            foreach ($l in $lines) { Observe "${what}: log: $($l.Trim())" }
+        }
+        $t = [Diagnostics.Stopwatch]::StartNew()
+        while ($left.Count -gt 0 -and $t.Elapsed.TotalSeconds -lt 30) {
+            Start-Sleep -Milliseconds 500
+            $left = Get-LeftFiles
+        }
+        Observe "${what}: after $([int]$t.Elapsed.TotalMilliseconds) ms: $($left.Count) files listed"
     }
+    if ($left.Count -gt 0) { Fail "${what}: files left: $($left -join ', ')" }
+    elseif (Test-Path -LiteralPath $InstallDir) { Fail "${what}: the install folder is left (empty): $InstallDir" }
+    else { Observe "${what}: the install folder is gone" }
     if (Test-OnUserPath $InstallDir) { Fail "${what}: the install folder is still on the account's PATH" }
     else { Observe "${what}: PATH entry gone" }
     if (Test-Path -LiteralPath $Shortcut) { Fail "${what}: the Start menu entry is still there" }
@@ -330,7 +356,7 @@ function Invoke-MsiCycle {
 
     $code = Invoke-Msiexec @('/x', "`"$Msi`"") 'uninstall'
     if ($code -ne 0 -and $code -ne 3010) { Fail "the uninstall failed (exit $code)" }
-    Test-Removed 'after the uninstall'
+    Test-Removed 'after the uninstall' (Join-Path $Work 'uninstall.log')
     $aumid = Test-Path -LiteralPath "HKCU:\Software\Classes\AppUserModelId\$AppId"
     Observe "after the uninstall: application id key present $aumid"
 }
