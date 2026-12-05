@@ -238,6 +238,70 @@ impl fmt::Display for Target {
     }
 }
 
+// ------------------------------------------------------------ move sources
+
+/// What a move takes, as `join`, `move-tab`, `move-pane`, `detach-pane`
+/// and the terminal client's bring-here prompt name it: a whole session,
+/// one tab or one pane. Written in the target grammar ([`parse_target`]);
+/// what it names decides which it is.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum MoveSource {
+    /// `NAME`, `=NAME` or `$ID`: the session (as written).
+    Session(String),
+    /// `NAME:N`, `NAME:@ID`, `@ID` or `:N` (this command's own session):
+    /// a tab. Its `pane` is `None` and its `tab` is set.
+    Tab(Target),
+    /// `%ID`, `NAME:%ID`, `NAME:N.P` or `@ID.P`: a pane. Its `pane` is
+    /// set.
+    Pane(Target),
+}
+
+/// What a move source may be, for a usage error.
+pub const MOVE_FORMS: &str = "a session is NAME, =NAME or $ID; a tab is SESSION:N (its position \
+     from 1), SESSION:@ID or @ID; a pane is %ID, SESSION:%ID or SESSION:TAB.PANE";
+
+/// Parses a move source (see [`MoveSource`]); the error names `flag` (the
+/// option or the placeholder the text was given for).
+pub fn parse_move_source(flag: &str, s: &str) -> Result<MoveSource, String> {
+    let bad = || format!("{flag} {s:?}: {MOVE_FORMS}");
+    let t = parse_target(s).map_err(|_| bad())?;
+    match (&t.session, t.tab, t.pane) {
+        (_, _, Some(_)) => Ok(MoveSource::Pane(t)),
+        (_, Some(_), None) => Ok(MoveSource::Tab(t)),
+        (Some(session), None, None) => Ok(MoveSource::Session(session.clone())),
+        (None, None, None) => Err(bad()),
+    }
+}
+
+impl MoveSource {
+    /// The source as a target: a session alone names its active tab (and
+    /// that tab's focused pane), as every target does.
+    #[must_use]
+    pub fn target(&self) -> Target {
+        match self {
+            Self::Session(s) => Target {
+                session: Some(s.clone()),
+                tab: None,
+                pane: None,
+            },
+            Self::Tab(t) | Self::Pane(t) => t.clone(),
+        }
+    }
+}
+
+/// Whether `t` leaves its session to the place a command runs in: no
+/// session is written and it is not a tab or pane id alone (`@ID`,
+/// `@ID.P`, `%ID`, which name their tab or pane in whichever session has
+/// it). Such a target names nothing on another host.
+#[must_use]
+pub fn needs_own_session(t: &Target) -> bool {
+    t.session.is_none()
+        && !matches!(
+            (t.tab, t.pane),
+            (Some(TabSel::Id(_)), _) | (None, Some(PaneSel::Id(_)))
+        )
+}
+
 // --------------------------------------------------------- read cursors
 
 /// A read cursor as text: `INSTANCE.EPOCH.ROW`, three decimals.
@@ -2267,5 +2331,76 @@ mod tests {
         for s in ["1.2.3", "0.0.0", "bad"] {
             fuzz::ctl_cursor(s.as_bytes());
         }
+    }
+
+    // Broken, this would show a move naming the wrong thing: a session
+    // read as a tab (a whole session moved when one tab was meant), a tab
+    // read as a pane, or a form the terminal client's prompt offers
+    // (NAME, NAME:N, @ID, %ID) refused.
+    #[test]
+    fn a_move_source_is_a_session_a_tab_or_a_pane() {
+        use PaneSel as P;
+        use TabSel as T;
+        let src = |s: &str| parse_move_source("-s", s);
+        assert_eq!(src("work"), Ok(MoveSource::Session("work".into())));
+        assert_eq!(src("=work"), Ok(MoveSource::Session("=work".into())));
+        assert_eq!(src("$7"), Ok(MoveSource::Session("$7".into())));
+        assert_eq!(
+            src("work:2"),
+            Ok(MoveSource::Tab(t(Some("work"), Some(T::Position(2)), None)))
+        );
+        assert_eq!(
+            src("work:@31"),
+            Ok(MoveSource::Tab(t(Some("work"), Some(T::Id(31)), None)))
+        );
+        assert_eq!(
+            src("@31"),
+            Ok(MoveSource::Tab(t(None, Some(T::Id(31)), None)))
+        );
+        assert_eq!(
+            src(":2"),
+            Ok(MoveSource::Tab(t(None, Some(T::Position(2)), None)))
+        );
+        assert_eq!(
+            src("%12"),
+            Ok(MoveSource::Pane(t(None, None, Some(P::Id(12)))))
+        );
+        assert_eq!(
+            src("work:%12"),
+            Ok(MoveSource::Pane(t(Some("work"), None, Some(P::Id(12)))))
+        );
+        assert_eq!(
+            src("work:2.1"),
+            Ok(MoveSource::Pane(t(
+                Some("work"),
+                Some(T::Position(2)),
+                Some(P::Position(1))
+            )))
+        );
+        assert_eq!(
+            src("@31.2"),
+            Ok(MoveSource::Pane(t(
+                None,
+                Some(T::Id(31)),
+                Some(P::Position(2))
+            )))
+        );
+        // A session alone names its active tab as a target.
+        assert_eq!(
+            MoveSource::Session("work".into()).target(),
+            t(Some("work"), None, None)
+        );
+        for bad in [
+            "", "a b", "work:0", "%x", "@", "work:", ":", "$x", "work:1.0",
+        ] {
+            let e = src(bad).unwrap_err();
+            assert!(e.starts_with(&format!("-s {bad:?}: ")), "{bad:?}: {e}");
+            assert!(e.contains("a tab is SESSION:N"), "{e}");
+        }
+        // Only a position without a session leaves the session to the
+        // place the command runs in; ids name theirs anywhere.
+        let own = |s: &str| needs_own_session(&parse_target(s).unwrap());
+        assert!(own(":2") && own(":1.2"));
+        assert!(!own("%3") && !own(":%3") && !own("@4") && !own("@4.1") && !own("w:1"));
     }
 }
