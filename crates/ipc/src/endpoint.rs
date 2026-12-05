@@ -273,6 +273,15 @@ mod windows {
             })
         }
 
+        /// Binds the pipe `name` as a further instance, not the first: the
+        /// pipe may still be served by another process of this account (a
+        /// session daemon that hands over to its successor).
+        pub fn bind_next(name: &Path, sddl: &str) -> Result<Self, IpcError> {
+            Ok(Self {
+                sys: sys::win_account::SessionListener::bind_next(name, sddl)?,
+            })
+        }
+
         /// The next identified client: the connection, who it is, and its
         /// process id (shown, never a decision input). `Ok(None)` once
         /// stopped.

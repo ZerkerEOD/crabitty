@@ -108,6 +108,27 @@ impl SysStopper {
 
 impl SysListener {
     pub(crate) fn bind(path: &Path) -> Result<Self, TransportError> {
+        let (own, sddl) = Self::own_and_access()?;
+        Ok(Self {
+            inner: ipc::SessionPipe::bind(path, &sddl).map_err(map)?,
+            own,
+        })
+    }
+
+    /// A further instance of a pipe another process of ours may serve
+    /// (`windows_handoff::bind_next`), with the same access list and the
+    /// same judging of each client as [`SysListener::bind`].
+    pub(crate) fn bind_next(path: &Path) -> Result<Self, TransportError> {
+        let (own, sddl) = Self::own_and_access()?;
+        Ok(Self {
+            inner: ipc::SessionPipe::bind_next(path, &sddl).map_err(map)?,
+            own,
+        })
+    }
+
+    /// This daemon's own token and the private pipe's access list; refused
+    /// for an account that runs no daemon.
+    fn own_and_access() -> Result<(TokenFacts, String), TransportError> {
         if let Some(m) = crate::system_service_refusal() {
             return Err(TransportError::Io(io::Error::new(
                 io::ErrorKind::PermissionDenied,
@@ -120,18 +141,7 @@ impl SysListener {
                 "this account's identifier is not readable",
             ))
         })?;
-        Ok(Self {
-            inner: ipc::SessionPipe::bind(path, &sddl).map_err(map)?,
-            own,
-        })
-    }
-
-    /// A further instance of a pipe another process of ours may serve
-    /// (`windows_handoff::bind_next`).
-    pub(crate) fn bind_next(path: &Path) -> Result<Self, TransportError> {
-        Ok(Self {
-            inner: ipc::PipeListener::bind_next(path).map_err(map)?,
-        })
+        Ok((own, sddl))
     }
 
     pub(crate) fn stopper(&self) -> SysStopper {

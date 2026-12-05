@@ -634,9 +634,31 @@ mod win {
                     _ => IpcError::Io(e),
                 }
             })?;
+            Self::serving(first, name, sd, sddl)
+        }
+
+        /// [`SessionListener::bind`] without `FILE_FLAG_FIRST_PIPE_INSTANCE`:
+        /// a further instance of a pipe of this name, which another process
+        /// of this account may still serve (a daemon that hands over to its
+        /// successor keeps its instance until the successor has one, so the
+        /// name never lapses). The system lets only an account with the
+        /// pipe's create-instance right do this: the owner.
+        pub(crate) fn bind_next(path: &Path, sddl: &str) -> Result<Self, IpcError> {
+            let sd = Descriptor::new(sddl)?;
+            let name = wide(path.as_os_str());
+            let next = create_instance_with(&name, &sd, false, WRITE_DAC)?;
+            Self::serving(next, name, sd, sddl)
+        }
+
+        fn serving(
+            listening: OwnedHandle,
+            name: Vec<u16>,
+            sd: Descriptor,
+            sddl: &str,
+        ) -> Result<Self, IpcError> {
             let (tx, rx) = mpsc::channel();
             Ok(Self {
-                listening: Some(first),
+                listening: Some(listening),
                 name,
                 sd,
                 sddl: sddl.to_owned(),

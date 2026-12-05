@@ -168,7 +168,6 @@ pub(crate) const USERS_NOT_ELEVATED: &str = "ls: --users lists every account's s
 pub(crate) fn users_refusal(os: &str) -> Option<String> {
     let name = match os {
         "linux" | "macos" | "windows" => return None,
-        "windows" => "Windows",
         other => other,
     };
     Some(format!(

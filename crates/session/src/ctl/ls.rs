@@ -793,13 +793,13 @@ mod tests {
     /// macOS form changed.
     #[test]
     fn a_windows_account_is_listed_by_its_sid() {
-        let users = vec![UserSessions {
+        let windows = vec![UserSessions {
             user: "PC1\\dana".into(),
             uid: 0,
             sid: Some("S-1-5-21-1-2-3-1001".into()),
             state: UserState::Failed,
         }];
-        let j = users_json(&users);
+        let j = users_json(&windows);
         assert!(
             j.contains(
                 r#"{"user":"PC1\\dana","uid":null,"sid":"S-1-5-21-1-2-3-1001","state":"failed""#
