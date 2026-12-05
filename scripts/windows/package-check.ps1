@@ -286,8 +286,14 @@ function Invoke-MsiCycle {
     }
     foreach ($l in $actionLines) { Observe "update log: $l" }
     if ($before.Listed) {
+        # The log names the action more than once: the removal of the
+        # previous version inside the update skips it (its condition is
+        # false there; a run showed that line beside the one that did the
+        # action), and the new version's own sequence does it. What must
+        # be there is the line that does it and its ending with value 1.
         if ($actionLines.Count -eq 0) { Fail 'the update log does not mention the action that hands the daemon over' }
-        elseif (@($actionLines | Where-Object { $_ -like '*Skipping action: UpgradeDaemon*' }).Count -gt 0) { Fail 'the update skipped the action that hands the daemon over' }
+        elseif (@($actionLines | Where-Object { $_ -like '*Doing action: UpgradeDaemon*' }).Count -eq 0) { Fail 'the update did not do the action that hands the daemon over' }
+        elseif (@($actionLines | Where-Object { $_ -like '*Action ended*UpgradeDaemon. Return value 1.*' }).Count -eq 0) { Fail 'the action that hands the daemon over did not end with value 1' }
     }
 
     if ($before.Listed) {

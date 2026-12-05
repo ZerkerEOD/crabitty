@@ -432,9 +432,14 @@ fn a_new_epoch_announced_on_the_push_link_reaches_the_phone() {
     let p = until_some("the rule's push", SLOW, || {
         recorded(&s.relay, &token, is_payload).into_iter().next()
     });
-    assert!(
-        phone_has_epoch(&phone, &host, daemon_epoch(s.td(), &phone)),
-        "the phone holds K_notify of the daemon's current epoch"
+    // The phone takes the announcement on its own thread: the push having
+    // reached the relay does not say that the phone has derived the key
+    // yet (a run showed it missing at the first look, once), so it is
+    // waited for, as in the roll-over test above.
+    until(
+        "the phone holds K_notify of the daemon's current epoch",
+        T,
+        || phone_has_epoch(&phone, &host, daemon_epoch(s.td(), &phone)),
     );
     assert!(
         matches!(open(&phone, p), PushOpen::Notification { .. }),

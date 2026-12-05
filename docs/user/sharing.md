@@ -43,9 +43,9 @@ identifier of the same form: `crabitty access allow` asks Windows what the ident
 refuses it when Windows says it is a group or another kind of account that is not one person's.
 An entry like that written into the file by hand is not used, and `crabitty access ls` and the
 access log say so. An identifier Windows cannot look up at the moment (an account of a domain
-that cannot be reached, for example) is taken as before, as one person's account. Whether the
-refusal works on a real machine is shown by the project's Windows test with the machine's own
-group "None"; it has not been tried with a domain. Names do not depend on case on Windows:
+that cannot be reached, for example) is taken as before, as one person's account. On a Windows
+build machine the machine's own group "None" was refused this way; it has not been tried with a
+domain. Names do not depend on case on Windows:
 `Dana` and `dana` are the same entry.
 Root cannot be listed: root can reach
 every session on the machine without a list (see [Root](#root)), so listing it would suggest a

@@ -200,8 +200,8 @@ characters at a time, each piece once the echo of the piece before it has been r
 system has no reason to drop echo. A paste does not arrive noticeably later: the terminal echoes
 each piece as the program takes it, and the next piece follows as soon as the screen has read
 that echo. If the echo of a piece has not come after a fifth of a second (a program whose echo
-does not look as expected), the rest of that paste is written at once, as before. This pacing has
-not run on a Mac yet.
+does not look as expected), the rest of that paste is written at once, as before. On a macOS
+build machine this held for every piece of a 10 KiB paste, and none of its echo was dropped.
 
 The terminal may echo a long paste a few characters at a time, with the program's own output in
 between and even inside a line; the echo is followed through those pieces. Where a line's end
