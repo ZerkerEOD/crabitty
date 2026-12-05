@@ -128,6 +128,8 @@ pub(crate) enum AppEvent {
     /// The question of an application that quits was answered: every
     /// window closes with this choice.
     QuitAll(Option<crabitty_core::CloseChoice>),
+    /// Close all ended the sessions: every window closes as it says.
+    CloseAllForEndAll,
     /// `Host::plugin_window_call`: (plugin, token, call).
     PluginCall(String, u64, WindowCall),
     /// A window moved or changed size; `true` once the move is over (not
@@ -508,6 +510,13 @@ impl App {
             AppEvent::ClosePanel(plugin, panel) => self.close_panel(&plugin, &panel),
             AppEvent::Quit(from) => self.quit(from),
             AppEvent::QuitAll(choice) => self.quit_all(choice),
+            AppEvent::CloseAllForEndAll => {
+                let windows: Vec<_> = self.windows.iter().map(|(_, w)| w.clone()).collect();
+                for w in windows {
+                    let hwnd = w.hwnd;
+                    w.with(|s, d| s.close_for_end_all(hwnd, d));
+                }
+            }
         }
     }
 

@@ -138,6 +138,8 @@ pub(crate) enum Deferred {
     /// Ask what closing the window does with its programs
     /// (`Host::ask_close`).
     AskClose(PromptId, ClosePrompt),
+    /// The confirmation of Close all (`Host::ask_close_all`).
+    AskCloseAll(PromptId, crabitty_core::CloseAllPrompt),
     /// Ask the one question of an application that quits.
     AskQuit(QuitPlan),
     /// Ask whether an untrusted project layout file opens: token, title,
@@ -290,6 +292,23 @@ impl Host for WinHost<'_> {
 
     fn ask_close(&mut self, id: PromptId, prompt: &ClosePrompt) -> bool {
         self.deferred.push(Deferred::AskClose(id, prompt.clone()));
+        true
+    }
+
+    /// A task dialog cannot be given new labels while it is open: the core
+    /// waits a moment for a question's list before it asks.
+    fn updates_open_dialogs(&self) -> bool {
+        false
+    }
+
+    fn ask_close_all(&mut self, id: PromptId, prompt: &crabitty_core::CloseAllPrompt) -> bool {
+        self.deferred
+            .push(Deferred::AskCloseAll(id, prompt.clone()));
+        true
+    }
+
+    fn close_all_windows(&mut self) -> bool {
+        self.link.send(AppEvent::CloseAllForEndAll);
         true
     }
 
@@ -835,6 +854,13 @@ impl Shell {
         choice: Option<CloseChoice>,
     ) {
         self.with_terminal(hwnd, deferred, |t, h| t.quit_close(h, choice));
+        self.check_close(hwnd, deferred);
+        sys::invalidate(hwnd);
+    }
+
+    /// This window's part of Close all, after the sessions were ended.
+    pub(crate) fn close_for_end_all(&mut self, hwnd: HWND, deferred: &mut Vec<Deferred>) {
+        self.with_terminal(hwnd, deferred, |t, h| t.close_for_end_all(h));
         self.check_close(hwnd, deferred);
         sys::invalidate(hwnd);
     }
@@ -1816,6 +1842,12 @@ impl Shell {
                     t.answer_close(h, id, answer);
                 });
             }
+            Deferred::AskCloseAll(id, prompt) => {
+                let yes = sys::dialogs::ask_close_all(hwnd, crabitty_brand::PRODUCT_NAME, &prompt);
+                Self::with_state(state, hwnd, &mut more, |t, h| {
+                    t.answer_close_all(h, id, yes);
+                });
+            }
             Deferred::AskQuit(plan) => {
                 // `Some(choice)`: every window closes with it.
                 let choice = match plan {
@@ -1823,17 +1855,27 @@ impl Shell {
                     QuitPlan::Ask(prompt) => {
                         let answer =
                             sys::dialogs::ask_close(hwnd, crabitty_brand::PRODUCT_NAME, &prompt);
-                        // A ticked box stores the answer first; when that
-                        // fails nothing closes and this window says why.
-                        let stored = answer.choice == CloseChoice::Cancel
-                            || !answer.remember
-                            || state.try_borrow_mut().ok().and_then(|mut s| {
-                                s.with_terminal(hwnd, &mut more, |t, h| {
-                                    t.remember_close(h, answer.choice)
-                                })
-                            }) == Some(true);
-                        (answer.choice != CloseChoice::Cancel && stored)
-                            .then_some(Some(answer.choice))
+                        if answer.choice == CloseChoice::CloseAll {
+                            // Its own confirmation, from this window;
+                            // nothing closes before that.
+                            Self::with_state(state, hwnd, &mut more, |t, h| {
+                                t.end_all_sessions(h);
+                            });
+                            None
+                        } else {
+                            // A ticked box stores the answer first; when
+                            // that fails nothing closes and this window
+                            // says why.
+                            let stored = answer.choice == CloseChoice::Cancel
+                                || !answer.remember
+                                || state.try_borrow_mut().ok().and_then(|mut s| {
+                                    s.with_terminal(hwnd, &mut more, |t, h| {
+                                        t.remember_close(h, answer.choice)
+                                    })
+                                }) == Some(true);
+                            (answer.choice != CloseChoice::Cancel && stored)
+                                .then_some(Some(answer.choice))
+                        }
                     }
                     QuitPlan::Confirm(req) => sys::dialogs::confirm(
                         hwnd,

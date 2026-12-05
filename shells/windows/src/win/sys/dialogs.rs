@@ -15,12 +15,13 @@
 
 use std::path::PathBuf;
 
-use windows::Win32::Foundation::{HWND, POINT};
+use windows::Win32::Foundation::{HWND, LPARAM, POINT, WPARAM};
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance, CoTaskMemFree};
 use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
 use windows::Win32::UI::Controls::{
-    TASKDIALOG_BUTTON, TASKDIALOG_FLAGS, TASKDIALOGCONFIG, TDCBF_CANCEL_BUTTON,
-    TDF_ALLOW_DIALOG_CANCELLATION, TDF_POSITION_RELATIVE_TO_WINDOW,
+    TASKDIALOG_BUTTON, TASKDIALOG_FLAGS, TASKDIALOG_NOTIFICATIONS, TASKDIALOGCONFIG,
+    TDCBF_CANCEL_BUTTON, TDF_ALLOW_DIALOG_CANCELLATION, TDF_EXPANDED_BY_DEFAULT,
+    TDF_POSITION_RELATIVE_TO_WINDOW, TDF_USE_COMMAND_LINKS,
 };
 use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
 use windows::Win32::UI::Shell::{FileOpenDialog, IFileOpenDialog, SIGDN_FILESYSPATH};
@@ -31,7 +32,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows::core::{BOOL, HRESULT, PCWSTR, s};
 
-use crabitty_core::{CloseAnswer, CloseChoice, ClosePrompt};
+use crabitty_core::{CloseAllPrompt, CloseAnswer, CloseChoice, ClosePrompt};
 
 use super::wide;
 use crate::menu::{Entry, PopupMenu};
@@ -170,10 +171,20 @@ pub(crate) fn confirm(hwnd: HWND, title: &str, heading: &str, detail: &str, acce
 const DETACH_ID: i32 = 1001;
 /// Command id of the button that ends the programs.
 const CLOSE_ID: i32 = 1002;
+/// Command id of the button that ends every session.
+const CLOSE_ALL_ID: i32 = 1003;
 
-/// The question before a window closes: keep its programs running
-/// (the default button), end them, or cancel (Escape and the close button
-/// cancel), with a tick box that keeps the answer. What it says is the
+/// The text over a question's list of other sessions, folded open.
+const OTHERS_LABEL: &str = "Other sessions";
+
+/// The question before a window, a tab or a pane closes: keep its
+/// programs running (the default button), end them, end every session
+/// (Close all, a third command link when the question has one), or cancel
+/// (Escape and the close button cancel), with a tick box that keeps the
+/// answer. The list of other sessions is the expanded information, the
+/// text on the difference the footer, the reason there is no Detach the
+/// first line of the content. A question with a session name asks for the
+/// name in a small dialog of its own after Detach. What it says is the
 /// core's. The `MessageBoxW` fallback has no tick box: Yes keeps the
 /// programs, No ends them.
 pub(crate) fn ask_close(hwnd: HWND, title: &str, prompt: &ClosePrompt) -> CloseAnswer {
@@ -182,27 +193,32 @@ pub(crate) fn ask_close(hwnd: HWND, title: &str, prompt: &ClosePrompt) -> CloseA
         remember: false,
         name: None,
     };
+    let detach_offered = prompt.no_detach.is_none();
     let Some(f) = task_dialog_entry() else {
-        let text = format!(
-            "{}\n\n{}\n\nYes: {}. No: {}.",
-            prompt.title, prompt.detail, prompt.detach, prompt.close
-        );
-        let (t, x) = (wide(title), wide(&text));
-        // SAFETY: NUL-terminated buffers alive for the call; modal loop.
-        let r = unsafe {
-            MessageBoxW(
-                Some(hwnd),
-                PCWSTR(x.as_ptr()),
-                PCWSTR(t.as_ptr()),
-                MB_YESNOCANCEL | MB_ICONWARNING,
+        let text = if detach_offered {
+            format!(
+                "{}\n\n{}\n\nYes: {}. No: {}.",
+                prompt.title, prompt.detail, prompt.detach, prompt.close
+            )
+        } else {
+            format!(
+                "{}\n\n{}\n\nYes: {}.",
+                prompt.title, prompt.detail, prompt.close
             )
         };
-        let choice = if r == IDYES {
-            CloseChoice::Detach
-        } else if r == IDNO {
-            CloseChoice::Close
+        let (t, x) = (wide(title), wide(&text));
+        let style = if detach_offered {
+            MB_YESNOCANCEL | MB_ICONWARNING
         } else {
-            CloseChoice::Cancel
+            MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2
+        };
+        // SAFETY: NUL-terminated buffers alive for the call; modal loop.
+        let r = unsafe { MessageBoxW(Some(hwnd), PCWSTR(x.as_ptr()), PCWSTR(t.as_ptr()), style) };
+        let choice = match (r, detach_offered) {
+            (r, true) if r == IDYES => CloseChoice::Detach,
+            (r, true) if r == IDNO => CloseChoice::Close,
+            (r, false) if r == IDYES => CloseChoice::Close,
+            _ => CloseChoice::Cancel,
         };
         return CloseAnswer {
             choice,
@@ -210,37 +226,74 @@ pub(crate) fn ask_close(hwnd: HWND, title: &str, prompt: &ClosePrompt) -> CloseA
             name: None,
         };
     };
-    let (t, h, d) = (wide(title), wide(&prompt.title), wide(&prompt.detail));
+    let content = match &prompt.no_detach {
+        Some(why) => format!("{why}\n\n{}", prompt.detail),
+        None => prompt.detail.clone(),
+    };
+    let (t, h, d) = (wide(title), wide(&prompt.title), wide(&content));
     let (detach, close, tick) = (
         wide(&prompt.detach),
         wide(&prompt.close),
         wide(&prompt.remember),
     );
-    let buttons = [
-        TASKDIALOG_BUTTON {
+    let all = wide(prompt.close_all.as_deref().unwrap_or_default());
+    let others = prompt.others.as_ref().map(|l| wide(&l.text()));
+    let others_label = wide(OTHERS_LABEL);
+    let footer = wide(&format!(
+        "{} {}",
+        prompt.difference_label, prompt.difference
+    ));
+    let mut buttons = Vec::new();
+    if detach_offered {
+        buttons.push(TASKDIALOG_BUTTON {
             nButtonID: DETACH_ID,
             pszButtonText: PCWSTR(detach.as_ptr()),
-        },
-        TASKDIALOG_BUTTON {
-            nButtonID: CLOSE_ID,
-            pszButtonText: PCWSTR(close.as_ptr()),
-        },
-    ];
+        });
+    }
+    buttons.push(TASKDIALOG_BUTTON {
+        nButtonID: CLOSE_ID,
+        pszButtonText: PCWSTR(close.as_ptr()),
+    });
+    if prompt.close_all.is_some() {
+        buttons.push(TASKDIALOG_BUTTON {
+            nButtonID: CLOSE_ALL_ID,
+            pszButtonText: PCWSTR(all.as_ptr()),
+        });
+    }
+    let mut flags = TDF_ALLOW_DIALOG_CANCELLATION.0
+        | TDF_POSITION_RELATIVE_TO_WINDOW.0
+        | TDF_USE_COMMAND_LINKS.0;
+    if others.is_some() {
+        flags |= TDF_EXPANDED_BY_DEFAULT.0;
+    }
     let config = TASKDIALOGCONFIG {
         cbSize: size_of::<TASKDIALOGCONFIG>() as u32,
         hwndParent: hwnd,
-        dwFlags: TASKDIALOG_FLAGS(
-            TDF_ALLOW_DIALOG_CANCELLATION.0 | TDF_POSITION_RELATIVE_TO_WINDOW.0,
-        ),
+        dwFlags: TASKDIALOG_FLAGS(flags),
         dwCommonButtons: TDCBF_CANCEL_BUTTON,
         pszWindowTitle: PCWSTR(t.as_ptr()),
         pszMainInstruction: PCWSTR(h.as_ptr()),
         pszContent: PCWSTR(d.as_ptr()),
         cButtons: buttons.len() as u32,
         pButtons: buttons.as_ptr(),
-        // Keeping the programs is the choice that loses nothing.
-        nDefaultButton: DETACH_ID,
-        pszVerificationText: PCWSTR(tick.as_ptr()),
+        // Keeping the programs is the choice that loses nothing; without
+        // it, Cancel.
+        nDefaultButton: if detach_offered { DETACH_ID } else { 2 },
+        pszVerificationText: if prompt.remember.is_empty() {
+            PCWSTR::null()
+        } else {
+            PCWSTR(tick.as_ptr())
+        },
+        pszExpandedInformation: others
+            .as_ref()
+            .map_or(PCWSTR::null(), |o| PCWSTR(o.as_ptr())),
+        pszExpandedControlText: PCWSTR(others_label.as_ptr()),
+        pszCollapsedControlText: PCWSTR(others_label.as_ptr()),
+        pszFooter: if prompt.difference.is_empty() {
+            PCWSTR::null()
+        } else {
+            PCWSTR(footer.as_ptr())
+        },
         ..Default::default()
     };
     let (mut pressed, mut ticked) = (0i32, BOOL(0));
@@ -253,13 +306,314 @@ pub(crate) fn ask_close(hwnd: HWND, title: &str, prompt: &ClosePrompt) -> CloseA
     let choice = match pressed {
         DETACH_ID => CloseChoice::Detach,
         CLOSE_ID => CloseChoice::Close,
+        CLOSE_ALL_ID => CloseChoice::CloseAll,
         _ => return cancelled,
+    };
+    // The session's name, in a dialog of its own (a task dialog has no
+    // text field).
+    let name = match (&prompt.name, choice) {
+        (Some(n), CloseChoice::Detach) => match ask_name(hwnd, title, prompt, n) {
+            Some(n) => Some(n),
+            None => return cancelled,
+        },
+        _ => None,
     };
     CloseAnswer {
         choice,
-        remember: ticked.as_bool(),
-        name: None,
+        // Close all is never stored.
+        remember: ticked.as_bool() && matches!(choice, CloseChoice::Detach | CloseChoice::Close),
+        name,
     }
+}
+
+/// The ids of the controls of the name dialog.
+const NAME_EDIT: i32 = 100;
+const NAME_RULE_ID: i32 = 101;
+
+/// What the name dialog starts with and what it returns.
+struct NameState {
+    start: Vec<u16>,
+    out: std::cell::RefCell<Option<String>>,
+}
+
+/// Appends the UTF-16 of `s` and its terminating NUL.
+fn push_text(v: &mut Vec<u16>, s: &str) {
+    v.extend(s.encode_utf16());
+    v.push(0);
+}
+
+/// Pads `v` to a DWORD boundary (the template starts on one).
+fn align_dword(v: &mut Vec<u16>) {
+    if v.len() % 2 == 1 {
+        v.push(0);
+    }
+}
+
+/// One control of an in-memory dialog template (`DLGITEMTEMPLATE`, then
+/// the class atom, the text and no creation data).
+fn push_item(v: &mut Vec<u16>, style: u32, rect: [i16; 4], id: u16, atom: u16, text: &str) {
+    align_dword(v);
+    v.extend([(style & 0xFFFF) as u16, (style >> 16) as u16, 0, 0]);
+    v.extend(rect.map(|n| n as u16));
+    v.push(id);
+    v.extend([0xFFFF, atom]);
+    push_text(v, text);
+    v.push(0);
+}
+
+/// The in-memory template of the name dialog (Microsoft Learn,
+/// "DLGTEMPLATE" and "DLGITEMTEMPLATE": a header, no menu, the default
+/// class, a title, the font, then each control on a DWORD boundary).
+fn name_template(title: &str, label: &str, rule: &str) -> Vec<u32> {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        BS_DEFPUSHBUTTON, BS_PUSHBUTTON, DS_CENTER, DS_MODALFRAME, DS_SETFONT, ES_AUTOHSCROLL,
+        WS_BORDER, WS_CAPTION, WS_CHILD, WS_POPUP, WS_SYSMENU, WS_TABSTOP, WS_VISIBLE,
+    };
+    const BUTTON: u16 = 0x0080;
+    const EDIT: u16 = 0x0081;
+    const STATIC: u16 = 0x0082;
+    let style =
+        (DS_SETFONT | DS_MODALFRAME | DS_CENTER) as u32 | WS_POPUP.0 | WS_CAPTION.0 | WS_SYSMENU.0;
+    let child = WS_CHILD.0 | WS_VISIBLE.0;
+    let mut v: Vec<u16> = Vec::new();
+    v.extend([(style & 0xFFFF) as u16, (style >> 16) as u16, 0, 0]);
+    v.push(5);
+    v.extend([0u16, 0, 230, 76]);
+    v.extend([0, 0]);
+    push_text(&mut v, title);
+    v.push(9);
+    push_text(&mut v, "Segoe UI");
+    push_item(&mut v, child, [7, 7, 216, 9], 0xFFFF, STATIC, label);
+    push_item(
+        &mut v,
+        child | WS_TABSTOP.0 | WS_BORDER.0 | ES_AUTOHSCROLL as u32,
+        [7, 18, 216, 13],
+        NAME_EDIT as u16,
+        EDIT,
+        "",
+    );
+    // The rule starts hidden: it shows while the name breaks it.
+    push_item(
+        &mut v,
+        WS_CHILD.0,
+        [7, 35, 216, 18],
+        NAME_RULE_ID as u16,
+        STATIC,
+        rule,
+    );
+    push_item(
+        &mut v,
+        child | WS_TABSTOP.0 | BS_DEFPUSHBUTTON as u32,
+        [119, 56, 50, 14],
+        1,
+        BUTTON,
+        "OK",
+    );
+    push_item(
+        &mut v,
+        child | WS_TABSTOP.0 | BS_PUSHBUTTON as u32,
+        [173, 56, 50, 14],
+        2,
+        BUTTON,
+        "Cancel",
+    );
+    align_dword(&mut v);
+    v.chunks(2)
+        .map(|c| u32::from(c[0]) | (u32::from(c.get(1).copied().unwrap_or(0)) << 16))
+        .collect()
+}
+
+/// The name field's text.
+fn name_text(dlg: HWND) -> String {
+    use windows::Win32::UI::WindowsAndMessaging::GetDlgItemTextW;
+    let mut buf = [0u16; 256];
+    // SAFETY: a dialog of this thread; the buffer's length is passed.
+    let n = unsafe { GetDlgItemTextW(dlg, NAME_EDIT, &mut buf) } as usize;
+    String::from_utf16_lossy(&buf[..n.min(buf.len())])
+}
+
+/// OK is enabled only for a valid name; the rule shows otherwise.
+fn name_validate(dlg: HWND) {
+    use windows::Win32::UI::Input::KeyboardAndMouse::EnableWindow;
+    use windows::Win32::UI::WindowsAndMessaging::{GetDlgItem, SW_HIDE, SW_SHOW, ShowWindow};
+    let ok = ClosePrompt::name_ok(name_text(dlg).trim());
+    // SAFETY: controls of a dialog of this thread; scalar arguments.
+    unsafe {
+        if let Ok(b) = GetDlgItem(Some(dlg), 1) {
+            let _ = EnableWindow(b, ok);
+        }
+        if let Ok(r) = GetDlgItem(Some(dlg), NAME_RULE_ID) {
+            let _ = ShowWindow(r, if ok { SW_HIDE } else { SW_SHOW });
+        }
+    }
+}
+
+/// The name dialog's procedure: the starting name, the rule while the
+/// name breaks it, OK with a valid name, Cancel.
+unsafe extern "system" fn name_proc(dlg: HWND, msg: u32, w: WPARAM, l: LPARAM) -> isize {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        EN_CHANGE, EndDialog, GWLP_USERDATA, GetWindowLongPtrW, SetDlgItemTextW, SetWindowLongPtrW,
+        WM_COMMAND, WM_INITDIALOG,
+    };
+    match msg {
+        WM_INITDIALOG => {
+            // SAFETY: `l` is the `NameState` that `ask_name` passed; it
+            // outlives the modal loop. Kept in the dialog's user data.
+            unsafe {
+                SetWindowLongPtrW(dlg, GWLP_USERDATA, l.0);
+                let st = &*(l.0 as *const NameState);
+                let _ = SetDlgItemTextW(dlg, NAME_EDIT, PCWSTR(st.start.as_ptr()));
+            }
+            name_validate(dlg);
+            1
+        }
+        WM_COMMAND => {
+            let id = (w.0 & 0xFFFF) as i32;
+            let code = ((w.0 >> 16) & 0xFFFF) as u32;
+            if id == NAME_EDIT && code == EN_CHANGE {
+                name_validate(dlg);
+                return 1;
+            }
+            if id == 1 {
+                let text = name_text(dlg).trim().to_owned();
+                if !ClosePrompt::name_ok(&text) {
+                    return 1;
+                }
+                // SAFETY: the user data is the `NameState` set at
+                // WM_INITDIALOG, alive for the modal loop.
+                unsafe {
+                    let st = GetWindowLongPtrW(dlg, GWLP_USERDATA) as *const NameState;
+                    if let Some(st) = st.as_ref() {
+                        *st.out.borrow_mut() = Some(text);
+                    }
+                    let _ = EndDialog(dlg, 1);
+                }
+                return 1;
+            }
+            if id == 2 {
+                // SAFETY: a dialog of this thread.
+                let _ = unsafe { EndDialog(dlg, 0) };
+                return 1;
+            }
+            0
+        }
+        _ => 0,
+    }
+}
+
+/// Asks for the session's name, starting with `start`: OK only with a
+/// name that keeps the rule (which shows while it does not). `None` when
+/// cancelled or when the dialog could not be shown.
+fn ask_name(hwnd: HWND, title: &str, prompt: &ClosePrompt, start: &str) -> Option<String> {
+    use windows::Win32::Foundation::HINSTANCE;
+    use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+    use windows::Win32::UI::WindowsAndMessaging::{DLGTEMPLATE, DialogBoxIndirectParamW};
+    let template = name_template(title, &prompt.name_label, &prompt.name_rule);
+    let mut start_w: Vec<u16> = start.encode_utf16().collect();
+    start_w.push(0);
+    let state = NameState {
+        start: start_w,
+        out: std::cell::RefCell::new(None),
+    };
+    // SAFETY: the template is DWORD-aligned (a `u32` buffer) and laid out
+    // as the documentation says; it and `state` outlive the modal loop;
+    // the procedure has the documented signature.
+    let r = unsafe {
+        let module = GetModuleHandleW(PCWSTR::null()).ok();
+        DialogBoxIndirectParamW(
+            module.map(|m| HINSTANCE(m.0)),
+            template.as_ptr().cast::<DLGTEMPLATE>(),
+            Some(hwnd),
+            Some(name_proc),
+            LPARAM(std::ptr::from_ref(&state) as isize),
+        )
+    };
+    if r == 1 { state.out.into_inner() } else { None }
+}
+
+/// What the callback of the confirmation of Close all needs.
+struct AllState {
+    prompt: CloseAllPrompt,
+}
+
+/// The confirmation of Close all's callback: the button that ends
+/// everything starts disabled and follows the tick box.
+unsafe extern "system" fn all_proc(
+    dlg: HWND,
+    msg: TASKDIALOG_NOTIFICATIONS,
+    w: WPARAM,
+    _l: LPARAM,
+    data: isize,
+) -> HRESULT {
+    use windows::Win32::UI::Controls::{TDM_ENABLE_BUTTON, TDN_CREATED, TDN_VERIFICATION_CLICKED};
+    use windows::Win32::UI::WindowsAndMessaging::SendMessageW;
+    // SAFETY: `data` is the `AllState` that `ask_close_all` passed; it
+    // outlives the modal loop.
+    let st = unsafe { &*(data as *const AllState) };
+    let enable = match msg {
+        TDN_CREATED => Some(st.prompt.may_accept(false)),
+        TDN_VERIFICATION_CLICKED => Some(st.prompt.may_accept(w.0 != 0)),
+        _ => None,
+    };
+    if let Some(on) = enable {
+        // SAFETY: a message to the task dialog of this thread; scalar
+        // parameters as documented for TDM_ENABLE_BUTTON.
+        unsafe {
+            SendMessageW(
+                dlg,
+                TDM_ENABLE_BUTTON.0 as u32,
+                Some(WPARAM(CLOSE_ALL_ID as usize)),
+                Some(LPARAM(isize::from(on))),
+            );
+        }
+    }
+    HRESULT(0)
+}
+
+/// The confirmation of Close all: what ends and what is kept, a tick box
+/// that must be set before the button that ends everything can be
+/// pressed, Cancel as the default (also Escape and the close button).
+/// `true` only when the person ended everything. Without the task dialog
+/// (an unmanifested test program) nothing is asked and nothing ends.
+pub(crate) fn ask_close_all(hwnd: HWND, title: &str, prompt: &CloseAllPrompt) -> bool {
+    let Some(f) = task_dialog_entry() else {
+        return false;
+    };
+    let (t, h, d) = (wide(title), wide(&prompt.title), wide(&prompt.body()));
+    let (accept, tick) = (wide(&prompt.accept), wide(&prompt.tick));
+    let buttons = [TASKDIALOG_BUTTON {
+        nButtonID: CLOSE_ALL_ID,
+        pszButtonText: PCWSTR(accept.as_ptr()),
+    }];
+    let state = AllState {
+        prompt: prompt.clone(),
+    };
+    let config = TASKDIALOGCONFIG {
+        cbSize: size_of::<TASKDIALOGCONFIG>() as u32,
+        hwndParent: hwnd,
+        dwFlags: TASKDIALOG_FLAGS(
+            TDF_ALLOW_DIALOG_CANCELLATION.0 | TDF_POSITION_RELATIVE_TO_WINDOW.0,
+        ),
+        dwCommonButtons: TDCBF_CANCEL_BUTTON,
+        pszWindowTitle: PCWSTR(t.as_ptr()),
+        pszMainInstruction: PCWSTR(h.as_ptr()),
+        pszContent: PCWSTR(d.as_ptr()),
+        cButtons: buttons.len() as u32,
+        pButtons: buttons.as_ptr(),
+        // IDCANCEL: the safe choice is the default.
+        nDefaultButton: 2,
+        pszVerificationText: PCWSTR(tick.as_ptr()),
+        pfCallback: Some(all_proc),
+        lpCallbackData: std::ptr::from_ref(&state) as isize,
+        ..Default::default()
+    };
+    let (mut pressed, mut ticked) = (0i32, BOOL(0));
+    // SAFETY: `config`, every string and button it points to, and the
+    // callback's state outlive the call; out-pointers are valid or null as
+    // documented. Modal loop.
+    let hr = unsafe { f(&config, &mut pressed, std::ptr::null_mut(), &mut ticked) };
+    // The button is disabled without the tick; this is the second guard.
+    hr.is_ok() && pressed == CLOSE_ALL_ID && prompt.may_accept(ticked.as_bool())
 }
 
 /// The file picker (`IFileOpenDialog`) for a colour scheme (spec 9.4).
