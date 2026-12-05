@@ -132,6 +132,11 @@ pub struct Sessiond {
     pub plugins: bool,
     /// Start the session daemon when you log in.
     pub start_at_login: bool,
+    /// Commands that the status bars of this computer's sessions may run
+    /// here, by name, at most 8. Only a name listed here runs, with the
+    /// program and arguments given here, never one sent by a device.
+    /// Guests never run one.
+    pub status_command: BTreeMap<String, crate::status_bar::StatusCommandDef>,
     /// Daemon-wide limits; each has a hard maximum. Applies after the
     /// daemon restarts.
     pub limits: SessiondLimits,
@@ -156,6 +161,7 @@ impl Default for Sessiond {
             host_tags: Vec::new(),
             plugins: true,
             start_at_login: false,
+            status_command: BTreeMap::new(),
             limits: SessiondLimits::default(),
             control: SessiondControl::default(),
             listen: crate::services::SessiondListen::default(),
@@ -360,8 +366,9 @@ pub struct Client {
     /// The key you press before a command key, such as "ctrl+b", or "none"
     /// for no prefix. Press it twice to send it to the program.
     pub prefix: String,
-    /// Where the status line appears. When hidden, important notices still
-    /// appear.
+    /// Where the status line appears. It shows the items of the status
+    /// bar's left, middle and right lists. When hidden, important notices
+    /// still appear.
     pub status: StatusPosition,
     /// Let your key bindings work without the prefix key when the outer
     /// terminal reports keys precisely (Kitty keyboard protocol).
@@ -464,7 +471,9 @@ impl Default for ClientCaps {
 /// `[client.prefix_keys]` besides
 /// [`BUILTIN_ACTION_IDS`](crate::BUILTIN_ACTION_IDS) and namespaced plugin
 /// ids. Spec 9.4 names the actions; these ids are our choice where it
-/// gives none.
+/// gives none. An action the window has too keeps the window's id (the
+/// client also runs `detach_pane` and `session_end_all`), so it is not
+/// listed here.
 pub const CLIENT_ACTION_IDS: &[&str] = &[
     "detach",
     "rename_session",
@@ -476,6 +485,9 @@ pub const CLIENT_ACTION_IDS: &[&str] = &[
     "monitor_silence",
     "open_as_window",
     "session_programs",
+    // Brings a session, a tab or a pane of the same daemon into this
+    // session (a prompt for its name).
+    "bring_here",
 ];
 
 /// The built-in prefix keys (spec 9.4), which `[client.prefix_keys]` is
@@ -526,6 +538,8 @@ pub const DEFAULT_PREFIX_KEYS: &[(&str, &str)] = &[
     ("s", "session_picker"),
     ("w", "open_as_window"),
     ("P", "session_programs"),
+    // Free: `b` parks a pane; one-character keys are case-sensitive.
+    ("B", "bring_here"),
     (":", "open_palette"),
     ("r", "redraw"),
     ("?", "key_help"),

@@ -22,6 +22,11 @@
 //! [`sharing`]. The `Local` layer
 //! (`local.toml`, never synced) sits between the user file and profiles.
 //!
+//! The status bar's table and the daemon's table of status commands are
+//! in [`status_bar`]. [`EXAMPLE_CONFIG`] is the commented reference the
+//! program writes when a person opens a configuration file that does not
+//! exist yet.
+//!
 //! Layout files are not configuration but live beside it: [`layout`]
 //! reads, checks and writes them, and [`layout_trust`] records which
 //! files from outside the user's own layouts folder were trusted.
@@ -49,6 +54,7 @@ pub mod remote;
 mod scope;
 pub mod services;
 pub mod sharing;
+pub mod status_bar;
 pub mod units;
 mod validate;
 mod watch;
@@ -66,6 +72,13 @@ pub use model::{Action, Config, SCHEMA_VERSION};
 pub use scope::{ApplyScope, SETTINGS, Setting, scope_of};
 pub use validate::validate;
 pub use watch::{DEBOUNCE, ReloadEvent, WatchError, Watcher};
+
+/// The commented reference configuration (`example-config.toml` next to
+/// this crate's manifest): every key with its default and one line on what
+/// it does, and a `[keybinds]` section listing every default key binding,
+/// commented out. Loaded as it is, it gives [`Config::default`]; a test in
+/// the core crate checks its key bindings against the defaults there.
+pub const EXAMPLE_CONFIG: &str = include_str!("../example-config.toml");
 
 /// The JSON Schema of [`Config`], generated from the Rust types (spec 5.4).
 /// It is committed as `docs/config/config-v1.schema.json`; a test fails

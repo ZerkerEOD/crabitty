@@ -97,6 +97,18 @@ pub(crate) enum Kind {
     /// `sharing.accounts`: an array of account tables
     /// ([`SharedAccount`](crate::sharing::SharedAccount)).
     SharedAccounts,
+    /// `status_bar.left`, `center` and `right`: an array of item names
+    /// ([`BarItem`](crate::status_bar::BarItem)).
+    BarItems,
+    /// `status_bar.separator` and the keys of `[status_bar.format]`: a
+    /// string checked by [`string_error`](crate::status_bar::string_error).
+    BarText,
+    /// `status_bar.command`: an array of command tables
+    /// ([`BarCommand`](crate::status_bar::BarCommand)).
+    BarCommands,
+    /// `sessiond.status_command`: command names to tables
+    /// ([`StatusCommandDef`](crate::status_bar::StatusCommandDef)).
+    StatusCommands,
 }
 
 impl Kind {
@@ -135,6 +147,14 @@ impl Kind {
                 "an array of tables like { user = \"dana\", role = \"read-only\" }".into()
             }
             Self::Monitor => "a table like { activity = true, silence = 300 }".into(),
+            Self::BarItems => "an array of status bar items like [\"session\", \"time\"]".into(),
+            Self::BarText => "a string".into(),
+            Self::BarCommands => {
+                "an array of tables like { name = \"w\", argv = [\"date\"] }".into()
+            }
+            Self::StatusCommands => {
+                "a table of command tables like { w = { argv = [\"date\"] } }".into()
+            }
         }
     }
 }
@@ -303,6 +323,7 @@ pub(crate) const KINDS: &[(&str, Kind)] = &[
     ("clipboard.confirm_multiline_paste", Bool),
     ("mouse.hide_while_typing", Bool),
     ("mouse.scroll_lines", Int { min: 1, max: 100 }),
+    ("mouse.right_click", Kind::Enum(&["ask", "menu", "program"])),
     ("selection.word_separators", Str),
     ("tabs.show", Kind::Enum(&["auto", "always", "never"])),
     (
@@ -377,6 +398,24 @@ pub(crate) const KINDS: &[(&str, Kind)] = &[
     ("restore.max_windows", Int { min: 1, max: 64 }),
     ("restore.persist_scrollback", Bool),
     ("layouts.offer_project", Bool),
+    // The overview and the status bar.
+    ("overview.expand", Kind::Enum(&["all", "sessions", "none"])),
+    ("overview.enter", Kind::Enum(&["window", "here"])),
+    ("status_bar.show", Kind::Enum(&["off", "top", "bottom"])),
+    ("status_bar.left", Kind::BarItems),
+    ("status_bar.center", Kind::BarItems),
+    ("status_bar.right", Kind::BarItems),
+    ("status_bar.interval", secs(1, 60)),
+    ("status_bar.separator", Kind::BarText),
+    ("status_bar.format.time", Kind::BarText),
+    ("status_bar.format.date", Kind::BarText),
+    ("status_bar.format.cpu", Kind::BarText),
+    ("status_bar.format.load", Kind::BarText),
+    ("status_bar.format.memory", Kind::BarText),
+    ("status_bar.format.disk", Kind::BarText),
+    ("status_bar.format.battery", Kind::BarText),
+    ("status_bar.format.uptime", Kind::BarText),
+    ("status_bar.command", Kind::BarCommands),
     ("plugins.enabled", Bool),
     ("plugins.allow_untrusted", Bool),
     ("plugins.disabled", StrList),
@@ -434,6 +473,7 @@ pub(crate) const KINDS: &[(&str, Kind)] = &[
     ("sessiond.host_tags", Kind::HostTags),
     ("sessiond.plugins", Bool),
     ("sessiond.start_at_login", Bool),
+    ("sessiond.status_command", Kind::StatusCommands),
     ("sessiond.limits.sessions", Int { min: 1, max: 1024 }),
     (
         "sessiond.limits.panes_per_session",
@@ -773,6 +813,34 @@ mod tests {
                 }
                 Kind::Enum(names) => {
                     assert_eq!(enum_values(root, n), *names, "{path}");
+                }
+                Kind::BarItems => {
+                    use crate::status_bar::{ITEM_NAMES, MAX_BAR_ITEMS};
+                    assert_eq!(n["maxItems"].as_u64(), Some(MAX_BAR_ITEMS as u64), "{path}");
+                    let item = resolve(root, &n["items"]);
+                    let names: Vec<&str> = item["x-status-bar-items"]
+                        .as_array()
+                        .expect("x-status-bar-items")
+                        .iter()
+                        .filter_map(Value::as_str)
+                        .collect();
+                    assert_eq!(names, ITEM_NAMES, "{path}");
+                }
+                Kind::BarCommands => {
+                    use crate::status_bar::MAX_BAR_COMMANDS;
+                    assert_eq!(
+                        n["maxItems"].as_u64(),
+                        Some(MAX_BAR_COMMANDS as u64),
+                        "{path}"
+                    );
+                    let entry = resolve(root, &n["items"]);
+                    assert_eq!(entry["additionalProperties"].as_bool(), Some(false));
+                    assert_eq!(entry["required"][0].as_str(), Some("name"), "{path}");
+                }
+                Kind::StatusCommands => {
+                    let entry = resolve(root, &n["additionalProperties"]);
+                    assert_eq!(entry["additionalProperties"].as_bool(), Some(false));
+                    assert_eq!(entry["required"][0].as_str(), Some("argv"), "{path}");
                 }
                 Keybinds => {
                     let value = resolve(root, &n["additionalProperties"]);

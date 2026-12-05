@@ -18,12 +18,28 @@ fn parsed(text: &str) -> Config {
         .config
 }
 
+/// Closing a session window asks unless an answer is kept, also when
+/// nothing runs in it. Broken, this shows the old default, which ended an
+/// idle kept session without a word, or a file without the key reading
+/// as anything but "ask".
 #[test]
-fn the_default_ends_the_session() {
-    assert_eq!(Config::default().sessions.on_idle_close, OnIdleClose::End);
-    assert_eq!(parsed("").sessions.on_idle_close, OnIdleClose::End);
+fn the_default_asks() {
+    assert_eq!(Config::default().sessions.on_idle_close, OnIdleClose::Ask);
+    assert_eq!(parsed("").sessions.on_idle_close, OnIdleClose::Ask);
     assert_eq!(
         parsed("[sessions]\non_close = \"detach\"\n")
+            .sessions
+            .on_idle_close,
+        OnIdleClose::Ask
+    );
+}
+
+/// A file that says "end" keeps its meaning after the default changed.
+/// Broken, this shows an existing choice lost.
+#[test]
+fn a_file_that_chose_end_keeps_it() {
+    assert_eq!(
+        parsed("[sessions]\non_idle_close = \"end\"\n")
             .sessions
             .on_idle_close,
         OnIdleClose::End

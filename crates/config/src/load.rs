@@ -753,7 +753,9 @@ fn finish(
         Ok(mut config) => {
             // Rules across keys, checked on the merged result because the
             // keys may come from different layers.
-            if let Some(message) = crate::remote::relay_deadline_error(&config.relay) {
+            if let Some(message) = crate::remote::relay_deadline_error(&config.relay)
+                .or_else(|| crate::status_bar::cross_error(&config.status_bar))
+            {
                 diags.insert(
                     0,
                     Diagnostic {

@@ -1,0 +1,24 @@
+[status_bar]
+show = "bottom"
+left = ["session", "host", "disk:/", "text:on call"]
+center = ["tabs"]
+right = ["cmd:w", "cmd:b", "plugin:com.example.tool", "time", "marks", "prefix"]
+interval = "5s"
+separator = " | "
+[status_bar.format]
+time = "%H:%M:%S"
+cpu = "{percent}%"
+[[status_bar.command]]
+name = "w"
+argv = ["date", "+%H"]
+timeout = "3s"
+[[status_bar.command]]
+name = "b"
+on = "session"
+[sessiond.status_command.b]
+argv = ["/bin/true"]
+[overview]
+expand = "sessions"
+enter = "here"
+[mouse]
+right_click = "menu"

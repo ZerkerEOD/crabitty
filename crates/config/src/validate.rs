@@ -564,6 +564,16 @@ fn check(
         (Kind::SharedAccounts, DeValue::Array(items)) => {
             shared_accounts(text, path, v, items, sink)
         }
+        (Kind::BarItems, DeValue::Array(items)) => bar_items(text, path, v, items, sink),
+        (Kind::BarText, DeValue::String(s)) => checked_string(
+            text,
+            path,
+            v,
+            crate::status_bar::string_error(path, s),
+            sink,
+        ),
+        (Kind::BarCommands, DeValue::Array(items)) => bar_commands(text, path, v, items, sink),
+        (Kind::StatusCommands, DeValue::Table(t)) => status_commands(text, path, v, t, sink),
         _ => {
             mismatch(text, path, kind, v, sink);
             None
@@ -992,6 +1002,194 @@ fn shared_accounts(
         out.push(toml::Value::Table(e));
     }
     ok.then_some(toml::Value::Array(out))
+}
+
+// ------------------------------------------------------------ status bar
+
+/// `status_bar.left`, `center` and `right`: item names, each parsed
+/// ([`BarItem::parse`](crate::status_bar::BarItem::parse), whose error
+/// names the item and lists the known ones), at most
+/// [`MAX_BAR_ITEMS`](crate::status_bar::MAX_BAR_ITEMS), and at most
+/// [`MAX_DISK_ITEMS`](crate::status_bar::MAX_DISK_ITEMS) disks. The disks
+/// of the three lists together are counted when the layers are merged.
+fn bar_items(
+    text: &str,
+    path: &str,
+    v: &Spanned<DeValue<'_>>,
+    items: &toml::de::DeArray<'_>,
+    sink: &mut Sink<'_>,
+) -> Option<toml::Value> {
+    use crate::status_bar::{BarItem, MAX_BAR_ITEMS, item_list_error};
+    if items.len() > MAX_BAR_ITEMS {
+        sink.error(
+            text,
+            at(v),
+            format!(
+                "`{path}` has {} items; at most {MAX_BAR_ITEMS} are allowed",
+                items.len()
+            ),
+        );
+        return None;
+    }
+    let mut out = Vec::with_capacity(items.len());
+    let mut parsed = Vec::with_capacity(items.len());
+    let mut ok = true;
+    for item in items.iter() {
+        match item.get_ref() {
+            DeValue::String(s) => match BarItem::parse(s) {
+                Ok(i) => {
+                    parsed.push(i);
+                    out.push(toml::Value::String(s.to_string()));
+                }
+                Err(e) => {
+                    sink.error(text, at(item), format!("`{path}`: {e}"));
+                    ok = false;
+                }
+            },
+            _ => {
+                mismatch(text, path, Kind::Str, item, sink);
+                ok = false;
+            }
+        }
+    }
+    if ok && let Some(e) = item_list_error(&parsed) {
+        sink.error(text, at(v), format!("`{path}`: {e}"));
+        return None;
+    }
+    ok.then_some(toml::Value::Array(out))
+}
+
+/// One table of `status_bar.command` or `sessiond.status_command` as plain
+/// TOML within the raw bounds, deserialised into `T`; the error is
+/// reported at `v` with `entry` in front.
+fn typed_table<T: serde::de::DeserializeOwned>(
+    text: &str,
+    entry: &str,
+    v: &Spanned<DeValue<'_>>,
+    sink: &mut Sink<'_>,
+) -> Option<(toml::Table, T)> {
+    let DeValue::Table(t) = v.get_ref() else {
+        sink.error(
+            text,
+            at(v),
+            format!("{entry} must be a table, found {}", type_name(v.get_ref())),
+        );
+        return None;
+    };
+    let mut nodes = 0;
+    let table = match raw_table(t, 1, &mut nodes) {
+        Ok(table) => table,
+        Err((offset, e)) => {
+            sink.error(text, Located::Offset(offset), format!("{entry}: {e}"));
+            return None;
+        }
+    };
+    match <T as serde::Deserialize>::deserialize(toml::Value::Table(table.clone())) {
+        Ok(typed) => Some((table, typed)),
+        Err(e) => {
+            sink.error(text, at(v), format!("{entry}: {}", clip(&e.to_string())));
+            None
+        }
+    }
+}
+
+/// `status_bar.command`: an array of at most
+/// [`MAX_BAR_COMMANDS`](crate::status_bar::MAX_BAR_COMMANDS) command
+/// tables, each checked by
+/// [`command_error`](crate::status_bar::command_error), with names used
+/// once. An unknown key in an entry is an error: a misspelt `shell` or
+/// `on` must not fall back to its default.
+fn bar_commands(
+    text: &str,
+    path: &str,
+    v: &Spanned<DeValue<'_>>,
+    items: &toml::de::DeArray<'_>,
+    sink: &mut Sink<'_>,
+) -> Option<toml::Value> {
+    use crate::status_bar::{BarCommand, MAX_BAR_COMMANDS, command_error};
+    if items.len() > MAX_BAR_COMMANDS {
+        sink.error(
+            text,
+            at(v),
+            format!(
+                "`{path}` has {} entries; at most {MAX_BAR_COMMANDS} are allowed",
+                items.len()
+            ),
+        );
+        return None;
+    }
+    let mut out = Vec::with_capacity(items.len());
+    let mut names: Vec<String> = Vec::with_capacity(items.len());
+    let mut ok = true;
+    for (i, item) in items.iter().enumerate() {
+        let entry = format!("`{path}` entry {}", i + 1);
+        let Some((table, cmd)) = typed_table::<BarCommand>(text, &entry, item, sink) else {
+            ok = false;
+            continue;
+        };
+        if let Some(e) = command_error(&cmd) {
+            sink.error(text, at(item), format!("{entry}: {e}"));
+            ok = false;
+        } else if names.contains(&cmd.name) {
+            sink.error(
+                text,
+                at(item),
+                format!("{entry}: the name \"{}\" is used twice", cmd.name),
+            );
+            ok = false;
+        } else {
+            names.push(cmd.name);
+            out.push(toml::Value::Table(table));
+        }
+    }
+    ok.then_some(toml::Value::Array(out))
+}
+
+/// `sessiond.status_command`: at most
+/// [`MAX_STATUS_COMMANDS`](crate::status_bar::MAX_STATUS_COMMANDS) tables
+/// named by command name, each checked by
+/// [`status_command_error`](crate::status_bar::status_command_error).
+fn status_commands(
+    text: &str,
+    path: &str,
+    v: &Spanned<DeValue<'_>>,
+    table: &DeTable<'_>,
+    sink: &mut Sink<'_>,
+) -> Option<toml::Value> {
+    use crate::status_bar::{MAX_STATUS_COMMANDS, StatusCommandDef, status_command_error};
+    if table.len() > MAX_STATUS_COMMANDS {
+        sink.error(
+            text,
+            at(v),
+            format!(
+                "`{path}` has {} commands; at most {MAX_STATUS_COMMANDS} are allowed",
+                table.len()
+            ),
+        );
+        return None;
+    }
+    let mut out = toml::Table::new();
+    let mut ok = true;
+    for (name, value) in table {
+        let n: &str = name.get_ref();
+        let entry = format!("`{path}.{}`", clip(&n.escape_debug().to_string()));
+        if let Some(e) = crate::status_bar::command_name_error(n) {
+            sink.error(text, at(name), format!("{entry}: {e}"));
+            ok = false;
+            continue;
+        }
+        let Some((t, def)) = typed_table::<StatusCommandDef>(text, &entry, value, sink) else {
+            ok = false;
+            continue;
+        };
+        if let Some(e) = status_command_error(n, &def) {
+            sink.error(text, at(value), format!("{entry}: {e}"));
+            ok = false;
+        } else {
+            out.insert(n.to_owned(), toml::Value::Table(t));
+        }
+    }
+    ok.then_some(toml::Value::Table(out))
 }
 
 /// A problem in a raw table: its byte offset and message.
@@ -1515,7 +1713,8 @@ pub fn validate(config: &Config) -> Result<(), String> {
     }
     crate::remote::validate(c)?;
     crate::services::validate(c)?;
-    crate::sharing::validate(c)
+    crate::sharing::validate(c)?;
+    crate::status_bar::validate(c)
 }
 
 #[cfg(test)]
@@ -1549,6 +1748,13 @@ mod tests {
             }),
             Box::new(|c| {
                 c.keybinds.insert(String::new(), crate::Action::Copy.into());
+            }),
+            Box::new(|c| c.status_bar.separator = "\u{1b}".into()),
+            Box::new(|c| c.status_bar.format.cpu = "{nope}".into()),
+            Box::new(|c| {
+                c.status_bar
+                    .right
+                    .push(crate::status_bar::BarItem::Cmd("missing".into()));
             }),
         ];
         for (i, f) in cases.iter().enumerate() {

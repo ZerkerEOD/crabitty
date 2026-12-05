@@ -40,15 +40,8 @@ theme = "crab-crimson"
 # The profile new tabs and windows use; unset uses [shell]. (new-surface)
 # default_profile = "work"
 
-# Key chords to actions (live). Merged over the built-in bindings; the
-# action "none" removes a built-in binding. Modifiers: ctrl, shift, alt,
-# super. An action may take an argument after a colon, for example
-# "new_tab:work" or "goto_tab:3". Every action is listed in the command
-# palette (ctrl+shift+p). Phase 2 actions: none, copy, paste,
-# paste_selection, increase_font_size, decrease_font_size, reset_font_size,
-# scroll_line_up, scroll_line_down, scroll_page_up, scroll_page_down,
-# scroll_to_top, scroll_to_bottom.
-# keybinds = { "ctrl+shift+c" = "copy", "ctrl+alt+1" = "new_tab:work" }
+# Key chords to actions (live): the [keybinds] section at the end of this
+# file lists every built-in binding.
 
 # [profile] tables, one per profile (new-surface). Every key is optional
 # and overrides only itself: title, hidden, program, args, login,
@@ -206,6 +199,12 @@ confirm_multiline_paste = true
 hide_while_typing = true
 # Lines per wheel notch, 1 to 100. (live)
 scroll_lines = 3
+# A right-click while a program in the pane uses the mouse (editors, coding
+# assistants): "ask" opens the menu and asks once which you want, keeping
+# the answer here; "menu" opens the menu; "program" passes the click on.
+# Shift+right-click does the other one. Where no program uses the mouse a
+# right-click opens the menu. (live)
+right_click = "ask"
 
 [selection]
 # Characters that end a word for double-click selection, besides white
@@ -345,6 +344,77 @@ persist_scrollback = false
 # program it starts first. Not on Windows. (live)
 offer_project = true
 
+[overview]
+# The overview of windows, sessions, tabs and panes (open_overview).
+# Rows open when it opens: "all" (every session and tab), "sessions" (each
+# session shows its tabs) or "none". Rows you open or close stay so while
+# the program runs. (live)
+expand = "all"
+# Enter on a row: "window" goes to the window where it is open, or opens a
+# window for it; "here" brings it into the window the overview came from.
+# Shift+Enter does the other one. (live)
+enter = "window"
+
+[status_bar]
+# The window's status bar: "off", "top" (under the tab bar) or "bottom".
+# The terminal client keeps its line where client.status puts it. (live)
+show = "off"
+# Items on each side, in order, at most 16 a side: session, host, tabs,
+# time, date, cpu, load, memory, battery, uptime, folder, program, plugins,
+# tray, jobs, marks, prefix, mode; disk:PATH (the free space of the disk
+# that holds PATH, at most 4 in all), plugin:ID (one plugin's item),
+# cmd:NAME (a command below) and text:TEXT (words of your own). Figures are
+# those of the computer the session runs on; the time is yours. The
+# terminal client always shows its marks and the prefix. (live)
+left = ["session", "host"]
+center = ["tabs"]
+right = ["mode", "tray", "jobs", "marks", "prefix"]
+# How often the figures are brought up to date, "1s" to "60s". (live)
+interval = "2s"
+# What goes between two items, at most 16 characters. (live)
+separator = " "
+# Commands whose first line of output a cmd:NAME item shows, at most 8;
+# never synced. Each has a name (1 to 32 of a-z, 0-9, _ and -), and argv,
+# run without a shell, or command with shell = true (sh -c, or cmd /C on
+# Windows); interval, "1s" to "24h" (default "10s"); timeout, "100ms" to
+# "10s" (default "2s"). Standard input is empty, the first line is kept up
+# to 256 bytes, and one run is in flight at a time. With on = "session"
+# only the name is sent: the session's computer runs its own
+# [sessiond.status_command] of that name, and nothing else. (live)
+# command = []
+# [[status_bar.command]]
+# name = "branch"
+# argv = ["git", "-C", "/home/me/src", "branch", "--show-current"]
+# interval = "30s"
+# timeout = "3s"
+# [[status_bar.command]]
+# name = "users"
+# command = "who | wc -l"
+# shell = true
+# [[status_bar.command]]
+# name = "builds"
+# on = "session"
+
+[status_bar.format]
+# How each figure is written. (all live)
+# %H hours, %M minutes, %S seconds, %I hours from 1 to 12, %p AM or PM.
+time = "%H:%M"
+# %a and %A the day's name, %d and %e the day, %b and %B the month's name,
+# %m the month, %y and %Y the year, %j the day of the year, %% a %.
+date = "%a %d %b"
+# {percent}: the share of the processor in use.
+cpu = "cpu {percent}%"
+# {1m}, {5m}, {15m}: the load averages; Windows has none and shows a dash.
+load = "load {1m}"
+# {used}, {free}, {total}: amounts; {percent}: the share in use.
+memory = "mem {percent}%"
+# {path}: the folder; {free}, {used}, {total}: amounts; {percent}: in use.
+disk = "{path} {free}"
+# {percent}: the charge; {state}: whether it is charging.
+battery = "bat {percent}%"
+# {uptime}: the time since the computer started, such as 3d 4h.
+uptime = "up {uptime}"
+
 [plugins]
 # Load plugins at all; false runs no plugin code, bundled ones included.
 # (live)
@@ -404,26 +474,27 @@ reattach_banner = true
 # read_only = false
 
 [sessions]
-# What closing a window does with its programs: "ask" (choose when a
-# program or a parked task runs; otherwise an ordinary window closes and
-# its shells end, and a session window detaches), "detach" (keep them
-# running in a session you can attach to again; such a session is named
-# after the active pane's folder) or
-# "close" (end them; closing a session window ends its session). "detach"
-# and "close" act without asking, and only when something runs; with
-# nothing running a window closes as with "ask". Where a
-# window cannot be detached, as on Windows, closing it ends its programs
-# and tabs.confirm_close decides whether it asks first. Closing a tab or a
-# pane is not affected. (live)
+# What closing a window does with its programs. "ask": a session window
+# always asks, Detach (keep the session running to attach again), Close (end
+# it) or Close all (end every session and window, after a second
+# question); an ordinary window asks only when a program or a parked task
+# runs, and otherwise closes and its shells end. "detach" and "close" are
+# the answers "Do not ask again" keeps: either one applies to every close
+# of a session window, without asking, whether something runs or not. An
+# ordinary window that cannot be handed to the session daemon ends its
+# programs, and tabs.confirm_close decides whether it asks first. Closing
+# a tab or a pane is not affected. (live)
 on_close = "ask"
 # What closing a window does with its session when nothing runs in it and
 # the window is a session only because new windows are kept running
-# (sessiond.default_persistent): "end" (end the session, as closing an
-# ordinary window ends its shells), "keep" (leave it running in the
-# background) or "ask". A session you named, renamed, detached yourself or
-# attached to by name, and one another window or program is attached to,
-# is never ended this way. When something runs, on_close decides. (live)
-on_idle_close = "end"
+# (sessiond.default_persistent): "ask" (as on_close asks), "end" (end the
+# session without asking, as closing an ordinary window ends its shells)
+# or "keep" (leave it running in the background). It applies only while
+# on_close is "ask": an answer kept there applies to every close. A session
+# you named, renamed, detached yourself or attached to by name, and one
+# another window or program is attached to, is never ended this way.
+# (live)
+on_idle_close = "ask"
 
 [sessiond]
 # The session daemon, read by the daemon on its own host.
@@ -456,6 +527,15 @@ host_tags = []
 plugins = true
 # Start the session daemon when you log in. (live)
 start_at_login = false
+# Commands the status bars of this computer's sessions may run here, by
+# name, at most 8: argv (run without a shell) and a timeout up to "10s"
+# (default "2s"). Only a name listed here runs, never a program sent by a
+# device, and never for a guest. A bar asks for one with a
+# [[status_bar.command]] entry that has on = "session". (live)
+# status_command = {}
+# [sessiond.status_command.builds]
+# argv = ["/home/me/bin/build-status", "--short"]
+# timeout = "3s"
 
 [sessiond.limits]
 # Daemon-wide limits, each with a hard maximum. A new item past a limit is
@@ -512,7 +592,8 @@ allow_public_bind = ""
 # The prefix key: a chord, or "none" to turn it off. Pressing it twice
 # sends it to the program. (live)
 prefix = "ctrl+b"
-# Status line: "top", "bottom" or "off". (live)
+# Status line: "top", "bottom" or "off"; it shows the items of the
+# [status_bar] lists. (live)
 status = "bottom"
 # [keybinds] chords also work without the prefix when the outer terminal
 # speaks the Kitty keyboard protocol. (live)
@@ -531,7 +612,9 @@ desktop_notifications = false
 # x close_pane, & close_tab, , rename_tab, $ rename_session, b park_pane,
 # j toggle_tray, J restore_parked, M monitor_activity, S monitor_silence,
 # g job_foreground, [ copy_mode, / search, s session_picker,
-# w open_as_window, : open_palette, r redraw, ? key_help.
+# w open_as_window, P session_programs, B bring_here (a session, tab or
+# pane of the same daemon into this session), : open_palette, r redraw,
+# ? key_help. Also: detach_pane, session_end_all.
 # prefix_keys = { "y" = "detach" }
 
 [client.caps]
@@ -622,7 +705,8 @@ tunnel = ""
 [sync]
 # Encrypted settings sync on this device, off by default: this file
 # without the host's own tables ([sessiond], [relay], [services], [sync],
-# [broker], [session.host], [sharing]), themes, and files plugins declare.
+# [broker], [session.host], [sharing], [[status_bar.command]]), themes, and
+# files plugins declare.
 # local.toml is never synced. (live)
 enabled = false
 # How often to look for changes from other devices, "1m" to "24h". (live)
@@ -646,3 +730,65 @@ interval = "10m"
 #   { user = "sam", role = "read-write", sessions = ["build", "deploy"] },
 # ]
 accounts = []
+
+# ---------------------------------------------------------------- keys
+# Every built-in key binding, commented out: this is what the program does
+# without this section. Uncomment a line to keep it as it is, change its
+# action, or write "none" to remove the binding; add lines of your own.
+# Modifiers: ctrl, shift, alt, super (Command on macOS). An action may take
+# an argument after a colon, such as "new_tab:work" or "goto_tab:3". Every
+# action is also in the command palette. (live)
+[keybinds]
+# "ctrl+shift+c" = "copy"
+# "ctrl+insert" = "copy"
+# "ctrl+shift+v" = "paste"
+# "shift+insert" = "paste_selection"
+# "ctrl+plus" = "increase_font_size"
+# "ctrl+minus" = "decrease_font_size"
+# "ctrl+0" = "reset_font_size"
+# "shift+page_up" = "scroll_page_up"
+# "shift+page_down" = "scroll_page_down"
+# "shift+home" = "scroll_to_top"
+# "shift+end" = "scroll_to_bottom"
+# "ctrl+shift+t" = "new_tab"
+# "ctrl+tab" = "next_tab"
+# "ctrl+page_down" = "next_tab"
+# "ctrl+shift+tab" = "previous_tab"
+# "ctrl+page_up" = "previous_tab"
+# "ctrl+shift+page_up" = "move_tab_left"
+# "ctrl+shift+page_down" = "move_tab_right"
+# "ctrl+shift+d" = "split_right"
+# "ctrl+shift+e" = "split_down"
+# "ctrl+shift+w" = "close_pane"
+# "ctrl+shift+]" = "next_pane"
+# "ctrl+shift+[" = "previous_pane"
+# "ctrl+shift+z" = "toggle_zoom"
+# "ctrl+shift+n" = "new_window"
+# "f11" = "toggle_fullscreen"
+# "ctrl+shift+f" = "search"
+# "ctrl+shift+up" = "scroll_to_previous_prompt"
+# "ctrl+shift+down" = "scroll_to_next_prompt"
+# "ctrl+shift+p" = "open_palette"
+# "ctrl+," = "open_settings"
+# "ctrl+shift+b" = "park_pane"
+# "ctrl+shift+j" = "restore_parked"
+# "ctrl+shift+y" = "toggle_tray"
+# "ctrl+shift+x" = "session_detach"
+# "ctrl+shift+space" = "open_overview"
+# Not on macOS, where the Help menu has it:
+# "f1" = "open_help"
+#
+# Actions without a default key, to bind as you wish:
+#   scroll_line_up, scroll_line_down, close_tab, goto_tab (goto_tab:3 or
+#   goto_tab:last), rename_tab, duplicate_tab, close_other_tabs,
+#   move_tab_to_new_window, focus_pane and resize_pane (with :left,
+#   :right, :up or :down), equalize_panes, close_window, restore_windows,
+#   search_next, search_previous, select_command_output,
+#   copy_command_output, select_all, clear_scrollback, open_config_file,
+#   reload_config, set_theme (set_theme:NAME), choose_theme, opacity_up,
+#   opacity_down, import_theme, install_terminfo, show_about, quit,
+#   pair_device, pair_host, manage_devices, manage_services, manage_sync,
+#   restore_parked_split, restore_parked_here, restore_parked_tab,
+#   dismiss_parked, job_foreground, job_background, session_promote,
+#   rename_window, session_kill, session_end_idle, session_follow,
+#   session_end_all, detach_pane, detach_tab.

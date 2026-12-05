@@ -84,7 +84,11 @@
         "session_kill",
         "session_end_idle",
         "session_follow",
-        "open_overview"
+        "open_overview",
+        "session_end_all",
+        "detach_pane",
+        "detach_tab",
+        "open_help"
       ]
     },
     "Backdrop": {
@@ -113,6 +117,152 @@
         {
           "const": "none",
           "description": "No system backdrop.",
+          "type": "string"
+        }
+      ]
+    },
+    "BarCommand": {
+      "additionalProperties": false,
+      "description": "One `[[status_bar.command]]` entry.",
+      "properties": {
+        "argv": {
+          "default": [],
+          "description": "The program and its arguments, run without a shell. Leave it out\nwhen `command` is set, and with `on = \"session\"`.",
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 64,
+          "type": "array"
+        },
+        "command": {
+          "default": null,
+          "description": "A command line for the shell (`sh -c`, on Windows `cmd /C`); needs\n`shell = true`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "interval": {
+          "$ref": "#/$defs/Duration",
+          "default": "10s",
+          "description": "How often the command runs, from \"1s\" to \"24h\"."
+        },
+        "name": {
+          "description": "The name a `cmd:NAME` item uses: 1 to 32 of a-z, 0-9, `_` and `-`.",
+          "type": "string"
+        },
+        "on": {
+          "$ref": "#/$defs/CommandPlace",
+          "default": "here",
+          "description": "Where it runs: `\"here\"`, this computer, or `\"session\"`, the computer\nthe session runs on, which runs it only when its own configuration\ndefines a command of this name in `[sessiond.status_command]`."
+        },
+        "shell": {
+          "default": false,
+          "description": "Run `command` through the shell.",
+          "type": "boolean"
+        },
+        "timeout": {
+          "$ref": "#/$defs/Duration",
+          "default": "2s",
+          "description": "How long one run may take before it is stopped, from \"100ms\" to\n\"10s\"."
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "type": "object"
+    },
+    "BarFormats": {
+      "description": "`[status_bar.format]`: how each figure is written.",
+      "properties": {
+        "battery": {
+          "default": "bat {percent}%",
+          "description": "How the battery is written; {percent} is its charge and {state} says\nwhether it is charging.",
+          "type": "string"
+        },
+        "cpu": {
+          "default": "cpu {percent}%",
+          "description": "How the processor figure is written; {percent} is the share in use.",
+          "type": "string"
+        },
+        "date": {
+          "default": "%a %d %b",
+          "description": "How the date is written: %a and %A the name of the day, %d and %e\nthe day, %b and %B the name of the month, %m the month, %y and %Y\nthe year, %j the day of the year.",
+          "type": "string"
+        },
+        "disk": {
+          "default": "{path} {free}",
+          "description": "How the figure of a disk is written; {path} is its folder, {free},\n{used} and {total} are amounts and {percent} is the share in use.",
+          "type": "string"
+        },
+        "load": {
+          "default": "load {1m}",
+          "description": "How the load average is written; {1m}, {5m} and {15m} are the\naverages over one, five and fifteen minutes. Windows has no load\naverage, so the item shows a dash there.",
+          "type": "string"
+        },
+        "memory": {
+          "default": "mem {percent}%",
+          "description": "How the memory figure is written; {used}, {free} and {total} are\namounts and {percent} is the share in use.",
+          "type": "string"
+        },
+        "time": {
+          "default": "%H:%M",
+          "description": "How the time is written: %H hours, %M minutes, %S seconds, %I hours\nfrom 1 to 12 and %p AM or PM. The time is your computer's own.",
+          "type": "string"
+        },
+        "uptime": {
+          "default": "up {uptime}",
+          "description": "How the time since the computer started is written; {uptime} is\nthat time, such as 3d 4h.",
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
+    "BarItem": {
+      "description": "A status bar item: one of `x-status-bar-items`; `disk:PATH`, `plugin:ID`, `cmd:NAME` and `text:TEXT` take their argument after the colon.",
+      "maxLength": 4104,
+      "type": "string",
+      "x-status-bar-items": [
+        "session",
+        "host",
+        "tabs",
+        "time",
+        "date",
+        "cpu",
+        "load",
+        "memory",
+        "disk:PATH",
+        "battery",
+        "folder",
+        "program",
+        "uptime",
+        "plugins",
+        "plugin:ID",
+        "cmd:NAME",
+        "tray",
+        "jobs",
+        "marks",
+        "prefix",
+        "mode",
+        "text:TEXT"
+      ]
+    },
+    "BarShow": {
+      "description": "`status_bar.show`.",
+      "oneOf": [
+        {
+          "const": "off",
+          "description": "No status bar.",
+          "type": "string"
+        },
+        {
+          "const": "top",
+          "description": "Under the tab bar.",
+          "type": "string"
+        },
+        {
+          "const": "bottom",
+          "description": "At the bottom of the window.",
           "type": "string"
         }
       ]
@@ -224,7 +374,7 @@
         "status": {
           "$ref": "#/$defs/StatusPosition",
           "default": "bottom",
-          "description": "Where the status line appears. When hidden, important notices still\nappear."
+          "description": "Where the status line appears. It shows the items of the status\nbar's left, middle and right lists. When hidden, important notices\nstill appear."
         }
       },
       "type": "object"
@@ -313,7 +463,11 @@
         "session_kill",
         "session_end_idle",
         "session_follow",
-        "open_overview"
+        "open_overview",
+        "session_end_all",
+        "detach_pane",
+        "detach_tab",
+        "open_help"
       ],
       "x-client-actions": [
         "detach",
@@ -325,7 +479,8 @@
         "monitor_activity",
         "monitor_silence",
         "open_as_window",
-        "session_programs"
+        "session_programs",
+        "bring_here"
       ]
     },
     "ClientCaps": {
@@ -622,6 +777,21 @@
         }
       },
       "type": "object"
+    },
+    "CommandPlace": {
+      "description": "A command's `on`.",
+      "oneOf": [
+        {
+          "const": "here",
+          "description": "This computer.",
+          "type": "string"
+        },
+        {
+          "const": "session",
+          "description": "The computer the session runs on, from its own list of commands.",
+          "type": "string"
+        }
+      ]
     },
     "ConfirmClose": {
       "description": "When closing asks first.",
@@ -969,6 +1139,11 @@
           "description": "Hide the mouse pointer while you type.",
           "type": "boolean"
         },
+        "right_click": {
+          "$ref": "#/$defs/RightClick",
+          "default": "ask",
+          "description": "What a right-click does while a program in the pane uses the mouse,\nas editors and coding assistants do. \"ask\" opens the menu and asks\nonce which you want, then keeps your answer here; \"menu\" always\nopens the menu; \"program\" passes the click to the program. Holding\nShift while you right-click does the other one. Where no program\nuses the mouse, a right-click always opens the menu."
+        },
         "scroll_lines": {
           "default": 3,
           "description": "How many lines one step of the mouse wheel scrolls, from 1 to 100.",
@@ -1122,17 +1297,17 @@
       "oneOf": [
         {
           "const": "ask",
-          "description": "Ask when something runs: detach, close or cancel.",
+          "description": "Ask: detach, close, close all or cancel. A session window always\nasks; an ordinary window asks when something runs.",
           "type": "string"
         },
         {
           "const": "detach",
-          "description": "Keep the programs running in a session, without asking, when\nsomething runs.",
+          "description": "Keep the programs running in a session, without asking.",
           "type": "string"
         },
         {
           "const": "close",
-          "description": "End the programs, without asking, when something runs.",
+          "description": "End the programs, without asking.",
           "type": "string"
         }
       ]
@@ -1172,7 +1347,7 @@
         },
         {
           "const": "ask",
-          "description": "Ask: detach, close or cancel.",
+          "description": "Ask: detach, close, close all or cancel.",
           "type": "string"
         }
       ]
@@ -1233,6 +1408,57 @@
         {
           "const": "deny",
           "description": "Ignored.",
+          "type": "string"
+        }
+      ]
+    },
+    "Overview": {
+      "description": "`[overview]`: the overview of windows, sessions, tabs and panes.",
+      "properties": {
+        "enter": {
+          "$ref": "#/$defs/OverviewEnter",
+          "default": "window",
+          "description": "What Enter does on a session, tab or pane of the overview: \"window\"\ngoes to the window where it is open, or opens a window for it;\n\"here\" brings it into the window you opened the overview from.\nShift and Enter does the other one."
+        },
+        "expand": {
+          "$ref": "#/$defs/OverviewExpand",
+          "default": "all",
+          "description": "Which rows of the overview are open when it opens: \"all\" opens\nevery session and tab to show their panes; \"sessions\" opens each\nsession to show its tabs; \"none\" shows each session closed. Rows\nyou open or close stay that way while the program runs."
+        }
+      },
+      "type": "object"
+    },
+    "OverviewEnter": {
+      "description": "`overview.enter`.",
+      "oneOf": [
+        {
+          "const": "window",
+          "description": "Go to the window where it is open, or open a window for it.",
+          "type": "string"
+        },
+        {
+          "const": "here",
+          "description": "Bring it into the current window.",
+          "type": "string"
+        }
+      ]
+    },
+    "OverviewExpand": {
+      "description": "`overview.expand`.",
+      "oneOf": [
+        {
+          "const": "all",
+          "description": "Every session and tab open.",
+          "type": "string"
+        },
+        {
+          "const": "sessions",
+          "description": "Sessions open to show their tabs; tabs closed.",
+          "type": "string"
+        },
+        {
+          "const": "none",
+          "description": "Every session closed.",
           "type": "string"
         }
       ]
@@ -1712,6 +1938,26 @@
         }
       ]
     },
+    "RightClick": {
+      "description": "`mouse.right_click`: what a right-click does while a program in the\npane uses the mouse.",
+      "oneOf": [
+        {
+          "const": "ask",
+          "description": "Open the menu and ask once which to keep.",
+          "type": "string"
+        },
+        {
+          "const": "menu",
+          "description": "Open the menu.",
+          "type": "string"
+        },
+        {
+          "const": "program",
+          "description": "Pass the click to the program.",
+          "type": "string"
+        }
+      ]
+    },
     "ScreenWatchLimits": {
       "description": "`[sessiond.limits.screen_watch]`: the connections that follow the\nscreens of panes as they change (`stream`). Counted apart from the\nprograms that control a session.",
       "properties": {
@@ -1988,6 +2234,14 @@
           "default": false,
           "description": "Start the session daemon when you log in.",
           "type": "boolean"
+        },
+        "status_command": {
+          "additionalProperties": {
+            "$ref": "#/$defs/StatusCommandDef"
+          },
+          "default": {},
+          "description": "Commands that the status bars of this computer's sessions may run\nhere, by name, at most 8. Only a name listed here runs, with the\nprogram and arguments given here, never one sent by a device.\nGuests never run one.",
+          "type": "object"
         }
       },
       "type": "object"
@@ -2146,12 +2400,12 @@
         "on_close": {
           "$ref": "#/$defs/OnClose",
           "default": "ask",
-          "description": "What happens to a window's programs when you close the window.\n\"ask\" lets you choose when a program or a parked task is running;\nwith nothing running an ordinary window closes and its shells end,\nand a session window detaches. \"detach\" keeps them running in a\nsession that you can attach to again; an ordinary window where\nnothing runs closes and its shells end, as with \"ask\". \"close\" ends\nthem, and closing a session window ends its session; a session\nwindow where nothing runs detaches, as with \"ask\". Neither asks.\nWhere a window cannot be detached, as on Windows, closing it ends\nits programs. Closing a tab or a pane is not affected."
+          "description": "What happens to a window's programs when you close the window.\n\"ask\" asks each time you close a session window: Detach keeps its\nsession running so that you can attach to it again, Close ends it,\nand Close all ends every session and window after a second\nquestion. An ordinary window asks only when a program or a parked\ntask runs; otherwise it closes and its shells end. \"detach\" and\n\"close\" are the answers kept by \"Do not ask again\": either one then\napplies to every close of a session window, whether something runs\nor not, without asking. An ordinary window where nothing runs\ncloses and its shells end. Where an ordinary window cannot be\nhanded to the session daemon, closing it ends its programs.\nClosing a tab or a pane is not affected."
         },
         "on_idle_close": {
           "$ref": "#/$defs/OnIdleClose",
-          "default": "end",
-          "description": "What closing a window does with its session when nothing runs in\nit and the window is a session only because new windows are kept\nrunning (\"Keep new windows running\"). \"end\" ends the session, as\nclosing an ordinary window ends its shells; \"keep\" leaves it\nrunning in the background; \"ask\" lets you choose. A session you\nnamed, renamed, detached yourself or attached to by name, and a\nsession another window or program is attached to, is never ended\nthis way: closing the window only leaves it. When something runs,\non_close decides."
+          "default": "ask",
+          "description": "What closing a window does with its session when nothing runs in\nit and the window is a session only because new windows are kept\nrunning (\"Keep new windows running\"). \"ask\" asks, as closing any\nsession window does; \"end\" ends the session without asking, as\nclosing an ordinary window ends its shells; \"keep\" leaves it\nrunning in the background. This applies only while \"When a window\ncloses\" asks: an answer kept there applies to every close. A\nsession you named, renamed, detached yourself or attached to by\nname, and a session another window or program is attached to, is\nnever ended this way: closing the window only leaves it."
         }
       },
       "type": "object"
@@ -2351,6 +2605,112 @@
           "description": "The directory a new split pane starts in. When the current pane's\ndirectory is not known, the profile's start directory is used."
         }
       },
+      "type": "object"
+    },
+    "StatusBar": {
+      "description": "`[status_bar]`: the window's status bar and the items of the terminal\nclient's status line.",
+      "properties": {
+        "center": {
+          "default": [
+            "tabs"
+          ],
+          "description": "Items in the middle of the bar, in order, from the same names as\nthe left side. At most 16.",
+          "items": {
+            "$ref": "#/$defs/BarItem"
+          },
+          "maxItems": 16,
+          "type": "array"
+        },
+        "command": {
+          "default": [],
+          "description": "Your own commands whose first line of output a cmd:NAME item shows,\nat most 8.",
+          "items": {
+            "$ref": "#/$defs/BarCommand"
+          },
+          "maxItems": 8,
+          "type": "array"
+        },
+        "format": {
+          "$ref": "#/$defs/BarFormats",
+          "default": {
+            "battery": "bat {percent}%",
+            "cpu": "cpu {percent}%",
+            "date": "%a %d %b",
+            "disk": "{path} {free}",
+            "load": "load {1m}",
+            "memory": "mem {percent}%",
+            "time": "%H:%M",
+            "uptime": "up {uptime}"
+          },
+          "description": "How each figure is written."
+        },
+        "interval": {
+          "$ref": "#/$defs/Duration",
+          "default": "2s",
+          "description": "How often the figures of the bar are brought up to date, from \"1s\"\nto \"60s\"."
+        },
+        "left": {
+          "default": [
+            "session",
+            "host"
+          ],
+          "description": "Items on the left of the bar, in order: session, host, tabs, time,\ndate, cpu, load, memory, battery, uptime, folder, program, plugins,\ntray, jobs, marks, prefix and mode, or disk:PATH for the free space\nof a disk, plugin:ID for one plugin's item, cmd:NAME for one of your\ncommands and text:TEXT for words of your own. At most 16.",
+          "items": {
+            "$ref": "#/$defs/BarItem"
+          },
+          "maxItems": 16,
+          "type": "array"
+        },
+        "right": {
+          "default": [
+            "mode",
+            "tray",
+            "jobs",
+            "marks",
+            "prefix"
+          ],
+          "description": "Items on the right of the bar, in order, from the same names as the\nleft side. The terminal client always shows its marks and the\nprefix, even when this list leaves them out. At most 16.",
+          "items": {
+            "$ref": "#/$defs/BarItem"
+          },
+          "maxItems": 16,
+          "type": "array"
+        },
+        "separator": {
+          "default": " ",
+          "description": "What goes between two items, up to 16 characters.",
+          "type": "string"
+        },
+        "show": {
+          "$ref": "#/$defs/BarShow",
+          "default": "off",
+          "description": "Where the window shows the status bar: hidden, at the top under the\ntab bar, or at the bottom. The terminal client keeps its own line,\nplaced by its status line setting."
+        }
+      },
+      "type": "object"
+    },
+    "StatusCommandDef": {
+      "additionalProperties": false,
+      "description": "One `[sessiond.status_command.NAME]` table: a command the daemon runs\nfor a status bar that names it. Read on the daemon's own host only.",
+      "properties": {
+        "argv": {
+          "description": "The program and its arguments, run without a shell.",
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 64,
+          "minItems": 1,
+          "type": "array"
+        },
+        "timeout": {
+          "$ref": "#/$defs/Duration",
+          "default": "2s",
+          "description": "How long one run may take before it is stopped, from \"100ms\" to\n\"10s\"."
+        }
+      },
+      "required": [
+        "argv"
+      ],
       "type": "object"
     },
     "StatusPosition": {
@@ -2732,6 +3092,7 @@
       "$ref": "#/$defs/Mouse",
       "default": {
         "hide_while_typing": true,
+        "right_click": "ask",
         "scroll_lines": 3
       },
       "description": "Mouse."
@@ -2759,6 +3120,14 @@
         "trigger": []
       },
       "description": "Events and notification rules."
+    },
+    "overview": {
+      "$ref": "#/$defs/Overview",
+      "default": {
+        "enter": "window",
+        "expand": "all"
+      },
+      "description": "The overview of windows, sessions, tabs and panes."
     },
     "parking": {
       "$ref": "#/$defs/Parking",
@@ -2919,7 +3288,8 @@
         "plugins": true,
         "resurrect": "shells",
         "size_policy": "smallest",
-        "start_at_login": false
+        "start_at_login": false,
+        "status_command": {}
       },
       "description": "The session daemon on this host."
     },
@@ -2927,7 +3297,7 @@
       "$ref": "#/$defs/Sessions",
       "default": {
         "on_close": "ask",
-        "on_idle_close": "end"
+        "on_idle_close": "ask"
       },
       "description": "What closing a window does with its programs."
     },
@@ -2967,6 +3337,40 @@
         "working_directory": "inherit"
       },
       "description": "Splits."
+    },
+    "status_bar": {
+      "$ref": "#/$defs/StatusBar",
+      "default": {
+        "center": [
+          "tabs"
+        ],
+        "command": [],
+        "format": {
+          "battery": "bat {percent}%",
+          "cpu": "cpu {percent}%",
+          "date": "%a %d %b",
+          "disk": "{path} {free}",
+          "load": "load {1m}",
+          "memory": "mem {percent}%",
+          "time": "%H:%M",
+          "uptime": "up {uptime}"
+        },
+        "interval": "2s",
+        "left": [
+          "session",
+          "host"
+        ],
+        "right": [
+          "mode",
+          "tray",
+          "jobs",
+          "marks",
+          "prefix"
+        ],
+        "separator": " ",
+        "show": "off"
+      },
+      "description": "The status bar of the window and the items of the terminal\nclient's status line."
     },
     "sync": {
       "$ref": "#/$defs/SettingsSync",

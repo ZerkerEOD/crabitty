@@ -104,6 +104,11 @@ pub const BUILTIN_ACTION_IDS: &[&str] = &[
     "session_follow",
     // The overview (docs/specs/remote-sessions.md 32).
     "open_overview",
+    // Ending every session, detaching one pane or one tab, and help.
+    "session_end_all",
+    "detach_pane",
+    "detach_tab",
+    "open_help",
 ];
 
 /// Why a string is not an action reference.

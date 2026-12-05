@@ -12,7 +12,9 @@ fn fuzz_dir() -> PathBuf {
 }
 
 /// The hand-written seeds: the example configuration, the Phase 5 and 6
-/// tables, the sharing list, hostile shapes and managed documents.
+/// tables, the sharing list, the status bar with its commands, the
+/// overview and the right-click rule, hostile shapes and managed
+/// documents.
 fn seeds() -> Vec<(&'static str, Vec<u8>)> {
     vec![
         ("empty.toml", Vec::new()),
@@ -47,6 +49,14 @@ fn seeds() -> Vec<(&'static str, Vec<u8>)> {
         (
             "sharing.toml",
             b"[[sharing.accounts]]\nuser = \"dana\"\n[[sharing.accounts]]\nuser = \"#1001\"\nrole = \"read-write\"\nsessions = [\"build\", \"a.b_c-1\"]\n[[sharing.accounts]]\nuser = \"root\"\nrole = \"read_write\"\nsessions = []\nextra = 1\n".to_vec(),
+        ),
+        (
+            "status-bar.toml",
+            b"[status_bar]\nshow = \"bottom\"\nleft = [\"session\", \"host\", \"disk:/\", \"text:on call\"]\ncenter = [\"tabs\"]\nright = [\"cmd:w\", \"cmd:b\", \"plugin:com.example.tool\", \"time\", \"marks\", \"prefix\"]\ninterval = \"5s\"\nseparator = \" | \"\n[status_bar.format]\ntime = \"%H:%M:%S\"\ncpu = \"{percent}%\"\n[[status_bar.command]]\nname = \"w\"\nargv = [\"date\", \"+%H\"]\ntimeout = \"3s\"\n[[status_bar.command]]\nname = \"b\"\non = \"session\"\n[sessiond.status_command.b]\nargv = [\"/bin/true\"]\n[overview]\nexpand = \"sessions\"\nenter = \"here\"\n[mouse]\nright_click = \"menu\"\n".to_vec(),
+        ),
+        (
+            "status-bar-hostile.toml",
+            b"[status_bar]\nleft = [\"clock\", \"disk:\", \"disk:/a\", \"disk:/b\", \"disk:/c\", \"disk:/d\", \"disk:/e\", \"text:\\u001b[31m\"]\nseparator = \"\\t\"\n[status_bar.format]\ntime = \"%Q\"\nmemory = \"{used\"\n[[status_bar.command]]\nname = \"A b\"\ncommand = \"rm -rf /\"\n[[status_bar.command]]\nname = \"s\"\non = \"session\"\nargv = [\"x\"]\ntimeout = \"99s\"\n[sessiond.status_command.\"../x\"]\nargv = []\nshell = true\n[overview]\nexpand = 1\n".to_vec(),
         ),
         ("deep.toml", format!("x = {}{}", "[".repeat(64), "]".repeat(64)).into_bytes()),
         ("bom.toml", b"\xef\xbb\xbfsync.enabled = true\n".to_vec()),

@@ -24,7 +24,10 @@
 //! `[sync]` (the types live in [`crate::services`]) and
 //! `notify.accept_managed`. Window restore adds `[restore]`. Session
 //! sharing adds `[sharing]` (the types live in [`crate::sharing`]). A
-//! project's layout file adds `[layouts]`.
+//! project's layout file adds `[layouts]`. The overview adds `[overview]`,
+//! the status bar `[status_bar]` (the types live in
+//! [`crate::status_bar`]) and `sessiond.status_command`, and the mouse
+//! `mouse.right_click`.
 
 use std::collections::BTreeMap;
 
@@ -38,6 +41,9 @@ pub use crate::remote::{
 };
 pub use crate::services::{Broker, PublicBind, Services, SessiondListen, SettingsSync};
 pub use crate::sharing::{ShareRole, SharedAccount, Sharing};
+pub use crate::status_bar::{
+    BarCommand, BarFormats, BarItem, BarShow, CommandPlace, StatusBar, StatusCommandDef,
+};
 pub use crate::units::{ByteSize, Cap, Duration, LineLimit, MemoryLimit};
 use crate::{ActionRef, ColorValue};
 
@@ -105,6 +111,11 @@ pub struct Config {
     pub restore: Restore,
     /// Layout files of projects.
     pub layouts: Layouts,
+    /// The overview of windows, sessions, tabs and panes.
+    pub overview: Overview,
+    /// The status bar of the window and the items of the terminal
+    /// client's status line.
+    pub status_bar: StatusBar,
     /// Plugins (`docs/specs/plugins.md` section 9.3).
     pub plugins: Plugins,
     /// Each plugin's settings, `[plugin."<plugin id>"]`: the keys its
@@ -167,6 +178,8 @@ impl Default for Config {
             jobs: Jobs::default(),
             restore: Restore::default(),
             layouts: Layouts::default(),
+            overview: Overview::default(),
+            status_bar: StatusBar::default(),
             plugins: Plugins::default(),
             plugin: BTreeMap::new(),
             keybinds: BTreeMap::new(),
@@ -648,6 +661,13 @@ pub struct Mouse {
     /// How many lines one step of the mouse wheel scrolls, from 1 to 100.
     #[schemars(range(min = 1, max = 100))]
     pub scroll_lines: u16,
+    /// What a right-click does while a program in the pane uses the mouse,
+    /// as editors and coding assistants do. "ask" opens the menu and asks
+    /// once which you want, then keeps your answer here; "menu" always
+    /// opens the menu; "program" passes the click to the program. Holding
+    /// Shift while you right-click does the other one. Where no program
+    /// uses the mouse, a right-click always opens the menu.
+    pub right_click: RightClick,
 }
 
 impl Default for Mouse {
@@ -655,8 +675,23 @@ impl Default for Mouse {
         Self {
             hide_while_typing: true,
             scroll_lines: 3,
+            right_click: RightClick::Ask,
         }
     }
+}
+
+/// `mouse.right_click`: what a right-click does while a program in the
+/// pane uses the mouse.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum RightClick {
+    /// Open the menu and ask once which to keep.
+    #[default]
+    Ask,
+    /// Open the menu.
+    Menu,
+    /// Pass the click to the program.
+    Program,
 }
 
 /// The Phase 2 key actions. Phase 3 names actions by [`ActionRef`]; this
@@ -1022,13 +1057,13 @@ impl Default for Tabs {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum OnClose {
-    /// Ask when something runs: detach, close or cancel.
+    /// Ask: detach, close, close all or cancel. A session window always
+    /// asks; an ordinary window asks when something runs.
     #[default]
     Ask,
-    /// Keep the programs running in a session, without asking, when
-    /// something runs.
+    /// Keep the programs running in a session, without asking.
     Detach,
-    /// End the programs, without asking, when something runs.
+    /// End the programs, without asking.
     Close,
 }
 
@@ -1039,11 +1074,11 @@ pub enum OnClose {
 #[serde(rename_all = "snake_case")]
 pub enum OnIdleClose {
     /// End the session, as closing an ordinary window ends its shells.
-    #[default]
     End,
     /// Keep the session running in the background.
     Keep,
-    /// Ask: detach, close or cancel.
+    /// Ask: detach, close, close all or cancel.
+    #[default]
     Ask,
 }
 
@@ -1052,25 +1087,28 @@ pub enum OnIdleClose {
 #[serde(default)]
 pub struct Sessions {
     /// What happens to a window's programs when you close the window.
-    /// "ask" lets you choose when a program or a parked task is running;
-    /// with nothing running an ordinary window closes and its shells end,
-    /// and a session window detaches. "detach" keeps them running in a
-    /// session that you can attach to again; an ordinary window where
-    /// nothing runs closes and its shells end, as with "ask". "close" ends
-    /// them, and closing a session window ends its session; a session
-    /// window where nothing runs detaches, as with "ask". Neither asks.
-    /// Where a window cannot be detached, as on Windows, closing it ends
-    /// its programs. Closing a tab or a pane is not affected.
+    /// "ask" asks each time you close a session window: Detach keeps its
+    /// session running so that you can attach to it again, Close ends it,
+    /// and Close all ends every session and window after a second
+    /// question. An ordinary window asks only when a program or a parked
+    /// task runs; otherwise it closes and its shells end. "detach" and
+    /// "close" are the answers kept by "Do not ask again": either one then
+    /// applies to every close of a session window, whether something runs
+    /// or not, without asking. An ordinary window where nothing runs
+    /// closes and its shells end. Where an ordinary window cannot be
+    /// handed to the session daemon, closing it ends its programs.
+    /// Closing a tab or a pane is not affected.
     pub on_close: OnClose,
     /// What closing a window does with its session when nothing runs in
     /// it and the window is a session only because new windows are kept
-    /// running ("Keep new windows running"). "end" ends the session, as
+    /// running ("Keep new windows running"). "ask" asks, as closing any
+    /// session window does; "end" ends the session without asking, as
     /// closing an ordinary window ends its shells; "keep" leaves it
-    /// running in the background; "ask" lets you choose. A session you
-    /// named, renamed, detached yourself or attached to by name, and a
-    /// session another window or program is attached to, is never ended
-    /// this way: closing the window only leaves it. When something runs,
-    /// on_close decides.
+    /// running in the background. This applies only while "When a window
+    /// closes" asks: an answer kept there applies to every close. A
+    /// session you named, renamed, detached yourself or attached to by
+    /// name, and a session another window or program is attached to, is
+    /// never ended this way: closing the window only leaves it.
     pub on_idle_close: OnIdleClose,
 }
 
@@ -1270,6 +1308,46 @@ impl Default for Layouts {
             offer_project: true,
         }
     }
+}
+
+/// `[overview]`: the overview of windows, sessions, tabs and panes.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+pub struct Overview {
+    /// Which rows of the overview are open when it opens: "all" opens
+    /// every session and tab to show their panes; "sessions" opens each
+    /// session to show its tabs; "none" shows each session closed. Rows
+    /// you open or close stay that way while the program runs.
+    pub expand: OverviewExpand,
+    /// What Enter does on a session, tab or pane of the overview: "window"
+    /// goes to the window where it is open, or opens a window for it;
+    /// "here" brings it into the window you opened the overview from.
+    /// Shift and Enter does the other one.
+    pub enter: OverviewEnter,
+}
+
+/// `overview.expand`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum OverviewExpand {
+    /// Every session and tab open.
+    #[default]
+    All,
+    /// Sessions open to show their tabs; tabs closed.
+    Sessions,
+    /// Every session closed.
+    None,
+}
+
+/// `overview.enter`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum OverviewEnter {
+    /// Go to the window where it is open, or open a window for it.
+    #[default]
+    Window,
+    /// Bring it into the current window.
+    Here,
 }
 
 /// `restore.after_crash` and `restore.after_quit`.

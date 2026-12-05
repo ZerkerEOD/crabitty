@@ -1,0 +1,19 @@
+[status_bar]
+left = ["clock", "disk:", "disk:/a", "disk:/b", "disk:/c", "disk:/d", "disk:/e", "text:\u001b[31m"]
+separator = "\t"
+[status_bar.format]
+time = "%Q"
+memory = "{used"
+[[status_bar.command]]
+name = "A b"
+command = "rm -rf /"
+[[status_bar.command]]
+name = "s"
+on = "session"
+argv = ["x"]
+timeout = "99s"
+[sessiond.status_command."../x"]
+argv = []
+shell = true
+[overview]
+expand = 1
