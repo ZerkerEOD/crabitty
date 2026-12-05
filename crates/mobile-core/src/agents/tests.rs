@@ -106,6 +106,7 @@ fn view(key: &str, updated_ms: u64) -> SessionView {
         updated_ms,
         permissions: 0,
         entries: 0,
+        ..SessionView::default()
     }
 }
 

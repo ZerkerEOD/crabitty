@@ -7,12 +7,24 @@ kind = "component"
 # The GUI side of io.zerkersec.agents (remote-sessions spec 17.1): it talks
 # to the daemon plugin over the `agents` channel of each attached session.
 hosts = ["gui"]
-description = "Agent sessions (Claude Code, Codex) in your session daemons: what they do, their transcripts, and their permission requests answered from here."
+description = "See the coding agents (Claude Code, Codex) that are running and where they run, go to them, and pick up one that has stopped. Their transcripts, and their permission requests answered from here."
 publisher = "Crabitty"
 license = "Apache-2.0"
 priority = "idle"
 activation = ["onStartupFinished"]
-capabilities = ["terminal.info", "ui.status", "ui.panel", "ui.prompt", "ui.notify"]
+# pane.open:claude,codex starts or resumes an agent (`claude --resume <id>`,
+# `codex resume <id>`) in a new tab, split or window of the window you are
+# looking at; windows.manage opens a session in a window when the agent you
+# chose runs in a session that no window shows.
+capabilities = [
+  "terminal.info",
+  "ui.status",
+  "ui.panel",
+  "ui.prompt",
+  "ui.notify",
+  "pane.open:claude,codex",
+  "windows.manage",
+]
 
 [entry]
 component = "agents-ui.wasm"
@@ -59,12 +71,12 @@ title = "Agents: Demo"
 
 [[status]]
 id = "waiting"
-title = "Agent sessions and those waiting for you"
+title = "Running agents and those waiting for you"
 side = "right"
 
 [[panels]]
 id = "sessions"
-title = "Agent Sessions"
+title = "Agents"
 
 [[panels]]
 id = "transcript"
@@ -73,3 +85,15 @@ title = "Agent Transcript"
 [[panels]]
 id = "install"
 title = "Agent Hooks"
+
+[[settings]]
+key = "open_in"
+type = "choice"
+default = "\"tab\""
+choices = [
+  { value = "tab", label = "A new tab" },
+  { value = "split", label = "A split beside the focused pane" },
+  { value = "window", label = "A new window" },
+]
+title = "Where a resumed or started agent opens"
+description = "Resuming a stopped agent, or starting Claude Code or Codex here, opens it in the window you are looking at: in a new tab, a split beside the focused pane, or a new window."

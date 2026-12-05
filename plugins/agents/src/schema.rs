@@ -37,10 +37,13 @@ pub const MAX_SESSIONS: usize = 256;
 pub const MAX_PROMPT: usize = 16 << 10;
 
 /// Which agent program.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize,
+)]
 #[serde(rename_all = "snake_case")]
 pub enum Agent {
     /// Claude Code.
+    #[default]
     Claude,
     /// Codex CLI.
     Codex,
@@ -55,9 +58,16 @@ impl Agent {
         }
     }
 
-    /// From a hook or program name.
+    /// From a hook or program name. A program name may carry the
+    /// endings Windows gives programs and command scripts (`claude.exe`,
+    /// `codex.cmd`, `claude.bat`), in any case.
     pub fn from_name(s: &str) -> Option<Self> {
-        match s {
+        let lower = s.to_ascii_lowercase();
+        let base = [".exe", ".cmd", ".bat"]
+            .iter()
+            .find_map(|e| lower.strip_suffix(e))
+            .unwrap_or(&lower);
+        match base {
             "claude" => Some(Self::Claude),
             "codex" => Some(Self::Codex),
             _ => None,
@@ -151,10 +161,11 @@ impl Outcome {
 }
 
 /// What an agent session is doing (spec 17.4).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum State {
     /// Seen (file or process), nothing reported yet.
+    #[default]
     Unknown,
     /// Started; no prompt yet.
     Started,
@@ -186,7 +197,11 @@ impl State {
 }
 
 /// One agent session as clients see it.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+///
+/// The fields after `entries` were added later in schema 1: an older
+/// plugin leaves them out (they read as `false` and `none`), an older
+/// client ignores them.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SessionView {
     /// Stable key (`<agent>:<session id>`).
     pub key: String,
@@ -220,6 +235,34 @@ pub struct SessionView {
     pub permissions: u32,
     /// Transcript entries known.
     pub entries: u64,
+    /// A program runs this agent now: in a session pane (`pane` is set)
+    /// or outside the daemon's panes (`outside`). Clients list running
+    /// agents first and never resume one.
+    #[serde(default)]
+    pub running: bool,
+    /// Running in a program the daemon's panes do not hold (another
+    /// terminal, tmux outside the daemon): shown with its `pid`,
+    /// transcript read-only, never resumed while it runs.
+    #[serde(default)]
+    pub outside: bool,
+    /// The process id of the running agent, when known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pid: Option<u32>,
+    /// The name of the daemon session of `session` (sanitised).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_name: Option<String>,
+    /// The tab of `pane` in its session, counted from 1.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tab: Option<u32>,
+    /// The transcript is known (false for a running program whose
+    /// transcript could not be told apart from another's).
+    #[serde(default)]
+    pub transcript: bool,
+    /// Not running, but an agent whose transcript is not known runs in
+    /// the same folder: this may be that agent's transcript, so it is not
+    /// resumed.
+    #[serde(default)]
+    pub may_run: bool,
 }
 
 /// A message from a client.

@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 
 use crabitty_plugin_rpc::remote as rr;
 
-use crate::host::{FsError, Host, Level};
+use crate::host::{DirEntry, FsError, Host, Level, ProcessInfo};
 use crate::schema::ServerMsg;
 
 /// The fake.
@@ -48,6 +48,17 @@ pub struct FakeHost {
     pub timers: u64,
     /// File reads (counts brokered opens).
     pub reads: u64,
+    /// Paths read, in order (each `read_from`).
+    pub read_paths: Vec<String>,
+    /// Bytes `read_from` returned in all.
+    pub read_bytes: u64,
+    /// `processes.list-running`: `None` answers "unsupported" (an older
+    /// host), so the plugin falls back to the panes' foreground names.
+    pub procs: Option<Vec<ProcessInfo>>,
+    /// `sessions.pane-info2`'s process id per pane.
+    pub pane_pids: BTreeMap<u64, u32>,
+    /// `processes.list-running` calls.
+    pub proc_calls: u64,
 }
 
 impl FakeHost {
@@ -58,6 +69,27 @@ impl FakeHost {
             now: 1_800_000_000_000,
             ..Self::default()
         }
+    }
+
+    /// Sets a file's modification time (ms since the epoch), so tests
+    /// order transcripts by time without waiting.
+    pub fn touch(&self, path: &str, ms: u64) {
+        let p = self.resolve(path).expect("a path under the fake home");
+        let f = std::fs::OpenOptions::new()
+            .write(true)
+            .open(&p)
+            .expect("the file exists");
+        f.set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_millis(ms))
+            .expect("set the time");
+    }
+
+    /// Writes a file under the fake home (folders made) with a
+    /// modification time.
+    pub fn write_file(&self, path: &str, contents: &[u8], ms: u64) {
+        let p = self.resolve(path).expect("a path under the fake home");
+        std::fs::create_dir_all(p.parent().expect("a parent")).expect("folders");
+        std::fs::write(&p, contents).expect("write");
+        self.touch(path, ms);
     }
 
     /// The messages sent on `chan`, taken.
@@ -162,6 +194,7 @@ impl Host for FakeHost {
         max: usize,
     ) -> Result<(Vec<u8>, u64), FsError> {
         self.reads += 1;
+        self.read_paths.push(path.to_owned());
         let p = self.resolve(path)?;
         let mut f = std::fs::File::open(&p).map_err(|e| io(&e))?;
         let size = f.metadata().map_err(|e| io(&e))?.len();
@@ -173,6 +206,7 @@ impl Host for FakeHost {
         f.take(max as u64)
             .read_to_end(&mut buf)
             .map_err(|e| io(&e))?;
+        self.read_bytes += buf.len() as u64;
         Ok((buf, size))
     }
     fn read_all(&mut self, path: &str, max: usize) -> Result<Option<Vec<u8>>, FsError> {
@@ -197,6 +231,38 @@ impl Host for FakeHost {
         let p = self.resolve(path)?;
         let m = std::fs::metadata(&p).map_err(|e| io(&e))?;
         Ok((m.len(), mtime(&p), m.is_dir()))
+    }
+    fn list_dir_timed(&mut self, path: &str) -> Result<Vec<DirEntry>, FsError> {
+        let p = self.resolve(path)?;
+        let mut v: Vec<DirEntry> = std::fs::read_dir(&p)
+            .map_err(|e| io(&e))?
+            .filter_map(|e| {
+                let e = e.ok()?;
+                let name = e.file_name().into_string().ok()?;
+                let m = e.metadata().ok()?;
+                Some(DirEntry {
+                    name,
+                    is_folder: m.is_dir(),
+                    size: m.len(),
+                    modified_ms: mtime(&e.path()),
+                })
+            })
+            .collect();
+        v.sort_by(|a, b| {
+            b.modified_ms
+                .cmp(&a.modified_ms)
+                .then_with(|| a.name.cmp(&b.name))
+        });
+        Ok(v)
+    }
+    fn processes(&mut self) -> Result<Vec<ProcessInfo>, String> {
+        self.proc_calls += 1;
+        self.procs
+            .clone()
+            .ok_or_else(|| "the list of processes is not available".to_owned())
+    }
+    fn pane_pid(&mut self, pane: u64) -> Option<u32> {
+        self.pane_pids.get(&pane).copied()
     }
     fn replace_if(&mut self, path: &str, contents: &[u8], expected: &str) -> Result<bool, String> {
         let p = self.resolve(path).map_err(|e| format!("{e:?}"))?;

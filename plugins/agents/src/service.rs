@@ -17,6 +17,7 @@ use crate::broker::{Admit, Answered, Broker, Outcome};
 use crate::hook::{self, Event};
 use crate::host::{FsError, Host, Level};
 use crate::install;
+use crate::live::{self, Candidate, Claim, Running, StartUnit};
 use crate::registry::{self, Bound, Registry, Tail};
 use crate::sanitize;
 use crate::schema::{
@@ -27,16 +28,33 @@ use crate::transcript::Format;
 /// The timer's period (spec 17.3: transcripts of watched sessions every
 /// 500 ms).
 pub const TICK_MS: u32 = 500;
-/// Unwatched transcripts are polled this often (spec 17.3).
+/// Unwatched transcripts are polled this often (spec 17.3). Only a
+/// watched transcript is read at all; the constant stays for watchers
+/// whose tick was missed.
 pub const IDLE_POLL_MS: u64 = 5_000;
 /// The process scan's period (spec 17.2).
 pub const SCAN_MS: u64 = 5_000;
-/// The file scan's period while a client is connected (our choice).
+/// The file scan's period while a client is connected or an agent runs
+/// (our choice); a new agent program starts one at once.
 pub const FILES_MS: u64 = 60_000;
-/// Files modified longer ago than this are not listed (our choice).
-pub const RECENT_MS: u64 = 24 * 3600 * 1000;
-/// Sessions found through files at most (our choice).
-pub const MAX_FILE_SESSIONS: usize = 32;
+/// Project folders of Claude Code looked at per file scan at most, the
+/// most recently changed first.
+pub const MAX_FOLDERS: usize = 512;
+/// Transcripts looked at per folder at most, newest first.
+pub const PER_FOLDER: usize = 32;
+/// Codex day folders looked at per file scan at most, newest first.
+pub const CODEX_DAYS: usize = 31;
+/// Transcript heads read per scan at most (each at most [`PEEK_BYTES`]).
+pub const MAX_PEEKS: usize = 64;
+/// Bytes of a transcript's head read to learn its session id and folder.
+pub const PEEK_BYTES: usize = 64 << 10;
+/// Files remembered by the index at most.
+pub const MAX_FILES: usize = 4096;
+/// A pane a verified hook call came from this recently stays the agent's
+/// even when the process list does not show the agent there (the list
+/// was taken a moment before the program started, or the hook came from
+/// a helper of the agent's): hooks are the exact source.
+pub const HOOK_GRACE_MS: u64 = 10_000;
 /// Entries sent when a client subscribes without `from`.
 pub const SUBSCRIBE_TAIL: usize = 200;
 /// Entry text sent over the channel at most (the ring keeps 64 KiB).
@@ -44,8 +62,6 @@ pub const SEND_TEXT: usize = 24 << 10;
 /// Transcript messages sent per request at most (the channel's credit is
 /// 256 KiB; the client asks again with `from`).
 pub const MAX_BURST: usize = 3;
-/// `fs.stat` calls per file scan at most.
-const MAX_STATS: usize = 512;
 /// Permission ids of the demo request start here (never a broker id).
 const DEMO_PERMISSION: u64 = 1 << 40;
 
@@ -60,6 +76,11 @@ pub struct Settings {
     pub launcher: String,
     /// Demo mode at start.
     pub demo: bool,
+    /// Agents that no longer run are listed while their transcript
+    /// changed within this many hours (0: none are listed).
+    pub recent_hours: u64,
+    /// Agents that no longer run are listed at most this many.
+    pub recent_max: usize,
 }
 
 impl Default for Settings {
@@ -69,7 +90,17 @@ impl Default for Settings {
             workspaces: Vec::new(),
             launcher: crabitty_brand::BINARY_NAME.to_owned(),
             demo: false,
+            recent_hours: 24,
+            recent_max: 20,
         }
+    }
+}
+
+impl Settings {
+    /// The oldest transcript time listed as recent (`None`: the group is
+    /// off).
+    pub fn recent_cutoff(&self, now_ms: u64) -> Option<u64> {
+        (self.recent_hours > 0).then(|| now_ms.saturating_sub(self.recent_hours * 3_600_000))
     }
 }
 
@@ -91,13 +122,21 @@ impl Settings {
                     s.workspaces = a
                         .iter()
                         .filter_map(toml::Value::as_str)
-                        .filter(|g| g.starts_with('/') && !g.split('/').any(|c| c == ".."))
+                        .filter(|g| {
+                            absolute(g).is_some() && !g.split(['/', '\\']).any(|c| c == "..")
+                        })
                         .take(64)
                         .map(str::to_owned)
                         .collect();
                 }
                 ("launcher", toml::Value::String(l)) if !l.is_empty() => s.launcher = l.clone(),
                 ("demo", toml::Value::Boolean(b)) => s.demo = *b,
+                ("recent_hours", toml::Value::Integer(n)) if (0..=8760).contains(n) => {
+                    s.recent_hours = *n as u64;
+                }
+                ("recent_max", toml::Value::Integer(n)) if (1..=200).contains(n) => {
+                    s.recent_max = *n as usize;
+                }
                 _ => {}
             }
         }
@@ -105,15 +144,60 @@ impl Settings {
     }
 }
 
-/// Whether `dir` lies within (or is) a directory matching `glob`
-/// (absolute; `*` matches within one component).
+/// How a path is absolute: from `/` (Linux, macOS) or from a drive
+/// (`C:\` or `C:/`, Windows).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Root {
+    /// `/...`.
+    Slash,
+    /// `X:\...` or `X:/...`.
+    Drive,
+}
+
+/// Whether `p` is absolute, and how.
+pub fn absolute(p: &str) -> Option<Root> {
+    let b = p.as_bytes();
+    if p.starts_with('/') {
+        Some(Root::Slash)
+    } else if b.len() > 2
+        && b[0].is_ascii_alphabetic()
+        && b[1] == b':'
+        && matches!(b[2], b'/' | b'\\')
+    {
+        Some(Root::Drive)
+    } else {
+        None
+    }
+}
+
+/// Whether `dir` lies within (or is) a folder matching `glob` (absolute;
+/// `*` matches within one component). Drive paths compare without regard
+/// to case and to `/` against `\`.
 pub fn within(glob: &str, dir: &str) -> bool {
-    let g: Vec<&str> = glob.split('/').filter(|c| !c.is_empty()).collect();
-    let d: Vec<&str> = dir.split('/').filter(|c| !c.is_empty()).collect();
-    if !glob.starts_with('/') || !dir.starts_with('/') || d.len() < g.len() {
+    let (Some(gr), Some(dr)) = (absolute(glob), absolute(dir)) else {
+        return false;
+    };
+    if gr != dr {
         return false;
     }
-    if d.iter().any(|c| *c == "." || *c == "..") {
+    let fold = |c: &str| {
+        if gr == Root::Drive {
+            c.to_lowercase()
+        } else {
+            c.to_owned()
+        }
+    };
+    let g: Vec<String> = glob
+        .split(['/', '\\'])
+        .filter(|c| !c.is_empty())
+        .map(fold)
+        .collect();
+    let d: Vec<String> = dir
+        .split(['/', '\\'])
+        .filter(|c| !c.is_empty())
+        .map(fold)
+        .collect();
+    if d.len() < g.len() || d.iter().any(|c| c == "." || c == "..") {
         return false;
     }
     g.iter().zip(&d).all(|(g, d)| wildcard(g, d))
@@ -188,6 +272,51 @@ pub struct Service {
     active: bool,
     /// Messages for channels opened in the current call, sent at the next.
     fresh: std::cell::RefCell<BTreeMap<u64, Vec<Vec<u8>>>>,
+    /// Transcript files found, by path.
+    files: BTreeMap<String, FileRec>,
+    /// Running programs: identity to (start time, first seen in ms).
+    seen: BTreeMap<u64, (u64, u64)>,
+    /// The transcript each program had at the last scan (identity, start
+    /// time): two agents never swap.
+    ties: BTreeMap<u64, (u64, String)>,
+    /// The program's pid of each pane (a pane's program never changes).
+    pane_pids: BTreeMap<u64, u32>,
+    /// The running programs of the last scan (their lower start bounds,
+    /// by agent and folder), for the file scan's cut-off.
+    running: Vec<(Running, u64)>,
+    /// Programs whose transcript is not known: agent, folder (none: not
+    /// known) and the earliest they can have started (ms).
+    unknown: Vec<(Agent, Option<String>, u64)>,
+    /// The unit of the host's start times.
+    start_unit: StartUnit,
+    /// The host gave no process list (logged once).
+    no_procs_logged: bool,
+}
+
+/// A transcript file the plugin found.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FileRec {
+    /// Which agent wrote it.
+    pub agent: Agent,
+    /// The session id (from its name, else its records).
+    pub id: Option<String>,
+    /// The folder its records name.
+    pub cwd: Option<String>,
+    /// Last write (ms).
+    pub mtime: u64,
+    /// Size when its head was read (0: not read yet).
+    pub peeked_size: u64,
+}
+
+/// What one scan found running for one registry key.
+#[derive(Clone, Debug)]
+struct Run {
+    agent: Agent,
+    pane: Option<u64>,
+    pid: Option<u32>,
+    cwd: Option<String>,
+    path: Option<String>,
+    file_ms: Option<u64>,
 }
 
 fn now(h: &mut dyn Host) -> u64 {
@@ -216,7 +345,25 @@ impl Service {
             demo_perm: None,
             active: false,
             fresh: std::cell::RefCell::new(BTreeMap::new()),
+            files: BTreeMap::new(),
+            seen: BTreeMap::new(),
+            ties: BTreeMap::new(),
+            pane_pids: BTreeMap::new(),
+            running: Vec::new(),
+            unknown: Vec::new(),
+            start_unit: StartUnit::HERE,
+            no_procs_logged: false,
         }
+    }
+
+    /// Reads start times as `unit` (tests of another system's rules).
+    pub fn set_start_unit(&mut self, unit: StartUnit) {
+        self.start_unit = unit;
+    }
+
+    /// The transcript files found (tests).
+    pub fn files(&self) -> &BTreeMap<String, FileRec> {
+        &self.files
     }
 
     /// The registry (tests).
@@ -333,16 +480,23 @@ impl Service {
                 Event::PermissionRequest => s.state,
                 Event::Other(_) => s.state,
             };
-        }
-        if let Some((pane, session)) = pane_session {
             if e.event == Event::SessionEnd {
-                if let Some(s) = self.reg.sessions.get_mut(&key) {
-                    s.pane = None;
-                    s.session = None;
-                    s.bound = Bound::None;
-                }
+                // The agent session ended (its program may go on with a
+                // new one): not running, and the scan does not tie a
+                // program to this transcript again unless it is written
+                // after.
+                s.ended_ms = Some(t);
+                s.stop();
             } else {
-                self.reg.bind(&key, pane, session, Bound::Hook);
+                s.ended_ms = None;
+            }
+        }
+        if let Some((pane, session)) = pane_session
+            && e.event != Event::SessionEnd
+        {
+            self.reg.bind(&key, pane, session, Bound::Hook);
+            if let Some(s) = self.reg.sessions.get_mut(&key) {
+                s.hook_ms = Some(t);
             }
         }
         let title = self.reg.sessions[&key].display_title();
@@ -492,6 +646,9 @@ impl Service {
     }
 
     fn status_changed(&self, h: &mut dyn Host, key: &str) {
+        if !self.listed().iter().any(|s| s.key == key) {
+            return;
+        }
         let Some(v) = self.view(key) else { return };
         let m = ServerMsg::Status { session: v };
         let chans: Vec<u64> = self.clients.keys().copied().collect();
@@ -500,15 +657,30 @@ impl Service {
         }
     }
 
+    /// The agents listed: every running one (and the demo's), then those
+    /// that no longer run, newest first, within the recent setting's hours
+    /// and count.
+    fn listed(&self) -> Vec<&registry::AgentSession> {
+        let ordered = self.reg.ordered();
+        let (mut out, rest): (Vec<_>, Vec<_>) =
+            ordered.into_iter().partition(|s| s.running() || s.demo);
+        let recent = if self.settings.recent_hours == 0 {
+            0
+        } else {
+            self.settings.recent_max
+        };
+        out.extend(
+            rest.into_iter()
+                .filter(|s| !registry::is_placeholder(&s.session_id))
+                .take(recent),
+        );
+        out
+    }
+
     fn sessions_msg(&self) -> ServerMsg {
         let mut sessions = Vec::new();
         let mut size = 64;
-        for s in self
-            .reg
-            .ordered()
-            .into_iter()
-            .take(crate::schema::MAX_SESSIONS)
-        {
+        for s in self.listed().into_iter().take(crate::schema::MAX_SESSIONS) {
             let Some(v) = self.view(&s.key) else { continue };
             let n = serde_json::to_vec(&v).map_or(0, |b| b.len()) + 1;
             if size + n > MAX_MESSAGE - 1024 {
@@ -886,14 +1058,19 @@ impl Service {
         }
     }
 
+    /// A start asked over the channel. The person's own window never
+    /// asks this: it opens the agent itself (`terminal.open`, the GUI
+    /// part), so a start reaches here only from a client watching the
+    /// daemon from elsewhere (a phone, another computer), and the
+    /// `workspaces` setting is its rule: an empty list refuses every one.
     fn spawn(&mut self, h: &mut dyn Host, chan: u64, agent: Agent, session: u64, cwd: &str) {
-        if !sanitize::valid_agent_path(cwd) || !cwd.starts_with('/') {
+        if !sanitize::valid_agent_path(cwd) || absolute(cwd).is_none() {
             self.result(
                 h,
                 chan,
                 "spawn",
                 false,
-                "the directory must be an absolute path",
+                "The folder must be an absolute path.",
             );
             return;
         }
@@ -903,7 +1080,7 @@ impl Service {
                 chan,
                 "spawn",
                 false,
-                "the directory is not within the plugin's `workspaces` setting",
+                "The folder is not within the plugin's workspaces setting, so an agent cannot be started there from another device.",
             );
             return;
         }
@@ -1057,12 +1234,20 @@ impl Service {
         }
         if t.saturating_sub(self.last_scan_ms) >= SCAN_MS {
             self.last_scan_ms = t;
-            self.scan_panes(h, t);
+            self.scan_live(h, t);
         }
-        if !self.clients.is_empty() {
+        if !self.clients.is_empty() || !self.running.is_empty() {
             self.scan_files(h, t);
         }
-        let keys: Vec<String> = self.reg.sessions.keys().cloned().collect();
+        // Only a watched transcript is read (an agent nobody watches
+        // shows its row from the file's head and time).
+        let keys: Vec<String> = self
+            .reg
+            .sessions
+            .keys()
+            .filter(|k| self.watched(k))
+            .cloned()
+            .collect();
         for k in keys {
             self.poll_one(h, &k, t);
         }
@@ -1072,9 +1257,13 @@ impl Service {
         self.clients.values().any(|c| c.watching.contains(key))
     }
 
-    /// Reads what was appended to one session's transcript, when due.
+    /// Reads what was appended to one session's transcript, when due and
+    /// only while a client watches it.
     fn poll_one(&mut self, h: &mut dyn Host, key: &str, t: u64) {
         let watched = self.watched(key);
+        if !watched {
+            return;
+        }
         let Some(s) = self.reg.sessions.get_mut(key) else {
             return;
         };
@@ -1156,7 +1345,8 @@ impl Service {
             s.cwd = meta.cwd;
         }
         if let Some(from) = first {
-            s.updated_ms = s.updated_ms.max(t);
+            // `updated_ms` stays the file's own time (the file scan and
+            // the hooks set it): reading a transcript is not a change.
             let chans: Vec<u64> = self
                 .clients
                 .iter()
@@ -1170,110 +1360,578 @@ impl Service {
         }
     }
 
-    /// The process scan (spec 17.2 item 2).
-    fn scan_panes(&mut self, h: &mut dyn Host, t: u64) {
-        let panes = h.panes();
-        let sessions = h.sessions();
-        let session_of = |p: u64| sessions.iter().find(|s| s.panes.contains(&p)).map(|s| s.id);
-        let mut running: BTreeMap<u64, Agent> = BTreeMap::new();
-        for p in &panes {
-            if let Some(a) = p.foreground.as_deref().and_then(Agent::from_name) {
-                running.insert(p.id, a);
+    // ---------------------------------------------------------- scans
+
+    /// The running agent programs: the host's process list placed in
+    /// panes by their parents, or (a host without the list) the panes'
+    /// foreground programs. The flag says whether pids and start times are
+    /// real.
+    fn running_now(&mut self, h: &mut dyn Host, panes: &[rr::PaneInfo]) -> (Vec<Running>, bool) {
+        match h.processes() {
+            Ok(list) => {
+                self.pane_pids
+                    .retain(|p, _| panes.iter().any(|x| x.id == *p));
+                for p in panes {
+                    if !self.pane_pids.contains_key(&p.id)
+                        && let Some(pid) = h.pane_pid(p.id)
+                    {
+                        self.pane_pids.insert(p.id, pid);
+                    }
+                }
+                let mut r = live::agents_of(&list);
+                let pairs: Vec<(u64, u32)> = self.pane_pids.iter().map(|(a, b)| (*a, *b)).collect();
+                live::place(&mut r, &pairs);
+                (r, true)
+            }
+            Err(why) => {
+                if !self.no_procs_logged {
+                    self.no_procs_logged = true;
+                    h.log(
+                        Level::Info,
+                        &format!(
+                            "no process list ({}): agents are found by the panes' foreground programs only",
+                            sanitize::line(&why, 160)
+                        ),
+                    );
+                }
+                let r = panes
+                    .iter()
+                    .filter_map(|p| {
+                        let agent = p.foreground.as_deref().and_then(Agent::from_name)?;
+                        Some(Running {
+                            agent,
+                            pid: 0,
+                            started: 0,
+                            cwd: p.cwd.clone().filter(|c| sanitize::valid_agent_path(c)),
+                            ancestors: Vec::new(),
+                            pane: Some(p.id),
+                        })
+                    })
+                    .collect();
+                (r, false)
             }
         }
-        // Bindings whose pane no longer runs that agent end (placeholders
-        // go).
+    }
+
+    /// A transcript must have been written at or after this to be a
+    /// running program's (ms): its start where the system tells it as a
+    /// time, else when the plugin first saw it (later than its start, so
+    /// an older transcript is never taken). Without a process list
+    /// nothing is known: 0.
+    fn bound(&self, r: &Running, ident: u64, exact: bool) -> u64 {
+        if !exact {
+            return 0;
+        }
+        match self.start_unit.epoch_ms(r.started) {
+            Some(ms) => ms.saturating_sub(live::START_SLACK_MS),
+            None => self.seen.get(&ident).map_or(u64::MAX, |(_, first)| *first),
+        }
+    }
+
+    /// The earliest a program can have started (ms): its start where the
+    /// system tells it as a time, else 0.
+    fn earliest(&self, r: &Running, exact: bool) -> u64 {
+        if !exact {
+            return 0;
+        }
+        self.start_unit
+            .epoch_ms(r.started)
+            .map_or(0, |ms| ms.saturating_sub(live::START_SLACK_MS))
+    }
+
+    fn listed_views(&self) -> Vec<SessionView> {
+        self.listed()
+            .iter()
+            .filter_map(|s| self.view(&s.key))
+            .collect()
+    }
+
+    /// The process scan (spec 17.2 item 2): which agents run, where, and
+    /// with which transcript.
+    fn scan_live(&mut self, h: &mut dyn Host, t: u64) {
+        let before = self.listed_views();
+        let panes = h.panes();
+        let sessions = h.sessions();
+        // The session, its name and the tab (from 1) of each pane.
+        let mut place: BTreeMap<u64, (u64, String, u32)> = BTreeMap::new();
+        for s in &sessions {
+            let mut tabs: Vec<u64> = Vec::new();
+            for p in &s.panes {
+                let Some(info) = panes.iter().find(|x| x.id == *p) else {
+                    continue;
+                };
+                if !tabs.contains(&info.tab) {
+                    tabs.push(info.tab);
+                }
+                let n = tabs
+                    .iter()
+                    .position(|x| *x == info.tab)
+                    .map_or(1, |i| i + 1);
+                place.insert(
+                    *p,
+                    (s.id, s.name.clone(), u32::try_from(n).unwrap_or(u32::MAX)),
+                );
+            }
+        }
+        let (running, exact) = self.running_now(h, &panes);
+        let idents: Vec<u64> = running.iter().map(|r| ident(r, exact)).collect();
+        // When each program was first seen.
+        self.seen.retain(|k, (st, _)| {
+            running
+                .iter()
+                .zip(&idents)
+                .any(|(r, i)| i == k && r.started == *st)
+        });
+        let mut fresh = false;
+        for (r, i) in running.iter().zip(&idents) {
+            if !self.seen.contains_key(i) {
+                self.seen.insert(*i, (r.started, t));
+                fresh = true;
+            }
+        }
+        if fresh {
+            // A new program: its transcript is looked for at once.
+            self.last_files_ms = None;
+        }
+        let mut runs: BTreeMap<String, Run> = BTreeMap::new();
+        let mut claimed = vec![false; running.len()];
+        // 1. Hooks win: a pane a verified hook bound keeps its agent while
+        // that agent's program runs in it.
+        let hooked: Vec<(String, Agent, u64, bool)> = self
+            .reg
+            .sessions
+            .values()
+            .filter(|s| s.bound == Bound::Hook && !s.demo)
+            .filter_map(|s| {
+                let recent = s
+                    .hook_ms
+                    .is_some_and(|h| t.saturating_sub(h) < HOOK_GRACE_MS);
+                Some((s.key.clone(), s.agent, s.pane?, recent))
+            })
+            .collect();
+        for (key, agent, pane, recent) in hooked {
+            let found = running
+                .iter()
+                .enumerate()
+                .position(|(i, r)| !claimed[i] && r.agent == agent && r.pane == Some(pane));
+            if found.is_none() && recent {
+                runs.insert(
+                    key,
+                    Run {
+                        agent,
+                        pane: Some(pane),
+                        pid: None,
+                        cwd: None,
+                        path: None,
+                        file_ms: None,
+                    },
+                );
+                continue;
+            }
+            if let Some(i) = found {
+                claimed[i] = true;
+                let r = &running[i];
+                runs.insert(
+                    key,
+                    Run {
+                        agent,
+                        pane: Some(pane),
+                        pid: exact.then_some(r.pid),
+                        cwd: r.cwd.clone(),
+                        path: None,
+                        file_ms: None,
+                    },
+                );
+            }
+        }
+        // 2. The project folder of each Claude Code program is looked at
+        // now (one listing): a new conversation is found within a scan.
+        // (The folder's name is only where to look: the transcript's own
+        // `cwd` decides.)
+        let mut peeks = 0;
+        for (i, r) in running.iter().enumerate() {
+            if claimed[i] || r.agent != Agent::Claude {
+                continue;
+            }
+            let Some(cwd) = &r.cwd else { continue };
+            let dir = registry::claude_project_dir(&live::clean_folder(cwd));
+            if dir.is_empty() || dir.len() > 255 {
+                continue;
+            }
+            let from = self.bound(r, idents[i], exact).min(t);
+            self.index_folder(
+                h,
+                Agent::Claude,
+                &format!("~/.claude/projects/{dir}"),
+                from,
+                &mut peeks,
+            );
+        }
+        // A Codex program without its rollout yet: the two newest day
+        // folders now (the file scan looks further back once a minute).
+        let codex_from = running
+            .iter()
+            .enumerate()
+            .filter(|(i, r)| {
+                !claimed[*i]
+                    && r.agent == Agent::Codex
+                    && !self
+                        .ties
+                        .get(&idents[*i])
+                        .is_some_and(|(st, _)| *st == r.started)
+            })
+            .map(|(i, r)| self.bound(r, idents[i], exact).min(t))
+            .min();
+        if let Some(from) = codex_from {
+            for day in codex_days(h).into_iter().take(2) {
+                self.index_folder(h, Agent::Codex, &day, from, &mut peeks);
+            }
+        }
+        // 3. The transcripts whose folder is known.
+        let cands = self.candidates(&runs);
+        // 4. Each agent and folder: its programs and its transcripts.
+        let mut groups: BTreeMap<(Agent, String), Vec<usize>> = BTreeMap::new();
+        for (i, r) in running.iter().enumerate() {
+            if claimed[i] {
+                continue;
+            }
+            if let Some(c) = &r.cwd {
+                groups
+                    .entry((r.agent, live::folder_key(c)))
+                    .or_default()
+                    .push(i);
+            }
+        }
+        let mut pairs: BTreeMap<u64, String> = BTreeMap::new();
+        for ((agent, folder), members) in &groups {
+            let claims: Vec<Claim> = members
+                .iter()
+                .map(|i| {
+                    let r = &running[*i];
+                    Claim {
+                        id: idents[*i],
+                        bound_ms: self.bound(r, idents[*i], exact),
+                        sticky: self
+                            .ties
+                            .get(&idents[*i])
+                            .filter(|(st, _)| *st == r.started)
+                            .map(|(_, k)| k.clone()),
+                    }
+                })
+                .collect();
+            let group: Vec<Candidate> = cands
+                .iter()
+                .filter(|c| c.agent == *agent && live::folder_key(&c.cwd) == *folder)
+                .map(|c| Candidate {
+                    key: c.key.clone(),
+                    mtime: c.mtime,
+                })
+                .collect();
+            pairs.extend(live::pair(&claims, &group));
+        }
+        // 5. Each program's row: its transcript's, else a placeholder
+        // ("transcript not known").
+        let mut ties = BTreeMap::new();
+        let mut unknown: Vec<(Agent, Option<String>, u64)> = Vec::new();
+        for (i, r) in running.iter().enumerate() {
+            if claimed[i] {
+                continue;
+            }
+            let id = idents[i];
+            let (key, path, file_ms) = match pairs.get(&id) {
+                Some(k) => {
+                    ties.insert(id, (r.started, k.clone()));
+                    let c = cands.iter().find(|c| &c.key == k);
+                    (
+                        k.clone(),
+                        c.and_then(|c| c.path.clone()),
+                        c.map(|c| c.mtime),
+                    )
+                }
+                None => {
+                    unknown.push((
+                        r.agent,
+                        r.cwd.as_deref().map(live::folder_key),
+                        self.earliest(r, exact),
+                    ));
+                    let id = match r.pane {
+                        Some(p) => format!("pane-{p}"),
+                        None => format!("pid-{}", r.pid),
+                    };
+                    (registry::key(r.agent, &id), None, None)
+                }
+            };
+            runs.insert(
+                key,
+                Run {
+                    agent: r.agent,
+                    pane: r.pane,
+                    pid: exact.then_some(r.pid),
+                    cwd: r.cwd.clone(),
+                    path,
+                    file_ms,
+                },
+            );
+        }
+        self.ties = ties;
+        self.running = running
+            .iter()
+            .zip(&idents)
+            .map(|(r, i)| (r.clone(), self.bound(r, *i, exact)))
+            .collect();
+        // 6. What no longer runs stops at once; placeholders go.
         let stale: Vec<String> = self
             .reg
             .sessions
             .values()
-            .filter(|s| match s.pane {
-                Some(p) => {
-                    !panes.iter().any(|x| x.id == p)
-                        || (s.bound == Bound::Scan && running.get(&p) != Some(&s.agent))
-                }
-                None => false,
-            })
+            .filter(|s| !s.demo && s.running() && !runs.contains_key(&s.key))
             .map(|s| s.key.clone())
             .collect();
-        let mut changed = false;
         for k in stale {
-            changed = true;
-            if k.split_once(':')
-                .is_some_and(|(_, id)| id.starts_with("pane-"))
-            {
-                self.reg.sessions.remove(&k);
-            } else if let Some(s) = self.reg.sessions.get_mut(&k) {
-                s.pane = None;
-                s.session = None;
-                s.bound = Bound::None;
+            if let Some(s) = self.reg.sessions.get_mut(&k) {
+                s.stop();
             }
         }
-        for (pane, agent) in running {
-            if self.reg.by_pane(pane).is_some_and(|s| s.agent == agent) {
-                continue;
-            }
-            let info = panes.iter().find(|p| p.id == pane);
-            let cwd = info
-                .and_then(|p| p.cwd.clone())
-                .filter(|c| sanitize::valid_agent_path(c));
-            let found = match (agent, &cwd) {
-                (Agent::Claude, Some(c)) => self.newest_claude(h, &registry::claude_project_dir(c)),
-                _ => None,
-            };
-            let (id, path) = match found {
-                Some((id, path)) => (id, Some(path)),
-                None => (format!("pane-{pane}"), None),
-            };
-            let s = self.reg.entry(agent, &id, t);
-            if s.cwd.is_none() {
-                s.cwd = cwd;
-            }
-            if let Some(p) = path
-                && s.tail.is_none()
+        self.reg
+            .sessions
+            .retain(|k, s| !registry::is_placeholder(&s.session_id) || runs.contains_key(k));
+        for (key, run) in runs {
+            let id = key.split_once(':').map_or(key.as_str(), |x| x.1).to_owned();
+            let s = self.reg.entry(run.agent, &id, run.file_ms.unwrap_or(t));
+            if s.tail.is_none()
+                && let Some(p) = run.path
             {
-                s.tail = Some(Tail::new(p, Format::Claude));
+                s.tail = Some(Tail::new(p, format_of(run.agent)));
             }
-            if s.state == State::Unknown || s.state == State::Ended {
+            if s.cwd.is_none() {
+                s.cwd = run.cwd.as_deref().map(live::clean_folder);
+            }
+            if let Some(ms) = run.file_ms {
+                s.updated_ms = s.updated_ms.max(ms);
+            }
+            if matches!(s.state, State::Unknown | State::Ended) {
                 s.state = State::Started;
             }
-            s.updated_ms = t;
-            let key = s.key.clone();
-            self.reg.bind(&key, pane, session_of(pane), Bound::Scan);
-            changed = true;
+            s.pid = run.pid;
+            s.may_run = false;
+            match run.pane {
+                Some(p) => {
+                    s.pane = Some(p);
+                    s.outside = None;
+                    if s.bound != Bound::Hook {
+                        s.bound = Bound::Scan;
+                    }
+                    let pl = place.get(&p);
+                    s.session = pl.map(|x| x.0).or(s.session);
+                    s.session_name = pl.map(|x| x.1.clone());
+                    s.tab = pl.map(|x| x.2);
+                }
+                None => {
+                    s.pane = None;
+                    s.session = None;
+                    s.bound = Bound::None;
+                    s.outside = Some(run.pid.unwrap_or(0));
+                    s.session_name = None;
+                    s.tab = None;
+                }
+            }
         }
-        if changed {
+        self.unknown = unknown;
+        self.mirror_files(t);
+        self.expire(t);
+        if self.listed_views() != before {
             self.broadcast_sessions(h);
         }
     }
 
-    /// The newest transcript of a Claude Code project directory.
-    fn newest_claude(&mut self, h: &mut dyn Host, dir: &str) -> Option<(String, String)> {
-        if dir.is_empty() || dir.len() > 255 {
-            return None;
-        }
-        let base = format!("~/.claude/projects/{dir}");
-        let names = h.list_dir(&base).ok()?;
-        let mut best: Option<(u64, String, String)> = None;
-        for n in names.iter().rev().take(64) {
-            let Some(id) = n
-                .strip_suffix(".jsonl")
-                .filter(|i| sanitize::valid_session_id(i))
-            else {
+    /// Transcripts with a known folder that a program may own: the files
+    /// found and the rows that hooks named, without those a hook already
+    /// placed and those a hook ended (unless written since).
+    fn candidates(&self, claimed: &BTreeMap<String, Run>) -> Vec<Cand> {
+        let mut out: Vec<Cand> = Vec::new();
+        let mut push = |c: Cand| {
+            if !out.iter().any(|o| o.key == c.key) {
+                out.push(c);
+            }
+        };
+        for (path, f) in &self.files {
+            let (Some(id), Some(cwd)) = (&f.id, &f.cwd) else {
                 continue;
             };
-            let p = format!("{base}/{n}");
-            if let Ok((_, mtime, false)) = h.stat(&p)
-                && best.as_ref().is_none_or(|b| mtime > b.0)
-            {
-                best = Some((mtime, id.to_owned(), p));
-            }
+            push(Cand {
+                agent: f.agent,
+                key: registry::key(f.agent, id),
+                cwd: cwd.clone(),
+                mtime: f.mtime,
+                path: Some(path.clone()),
+            });
         }
-        best.map(|(_, id, p)| (id, p))
+        for s in self.reg.sessions.values() {
+            if s.demo || registry::is_placeholder(&s.session_id) {
+                continue;
+            }
+            let Some(cwd) = &s.cwd else { continue };
+            push(Cand {
+                agent: s.agent,
+                key: s.key.clone(),
+                cwd: cwd.clone(),
+                mtime: s.updated_ms,
+                path: s.tail.as_ref().map(|t| t.path.clone()),
+            });
+        }
+        out.retain(|c| {
+            !claimed.contains_key(&c.key)
+                && !self.reg.sessions.get(&c.key).is_some_and(|s| {
+                    (s.bound == Bound::Hook && s.pane.is_some())
+                        || s.ended_ms.is_some_and(|e| c.mtime <= e)
+                })
+        });
+        out
     }
 
-    /// The file scan (spec 17.2 item 3): recent transcripts, shown
-    /// read-only unless a pane is bound later.
+    /// A row that no longer runs may still be the transcript of a program
+    /// whose transcript is not known (same agent and folder, written after
+    /// that program can have started; a program whose folder is not known
+    /// may be in any folder): it is marked, and never resumed.
+    fn mark_may_run(&mut self) {
+        let unknown = &self.unknown;
+        for s in self.reg.sessions.values_mut() {
+            if s.running() || s.demo {
+                s.may_run = false;
+                continue;
+            }
+            s.may_run = unknown.iter().any(|(a, f, earliest)| {
+                *a == s.agent
+                    && s.updated_ms >= *earliest
+                    && match f {
+                        Some(f) => s.cwd.as_deref().is_some_and(|c| live::folder_key(c) == *f),
+                        None => true,
+                    }
+            });
+        }
+    }
+
+    /// Recent transcripts become rows (they can be resumed unless marked
+    /// by [`Self::mark_may_run`]).
+    fn mirror_files(&mut self, t: u64) {
+        self.mirror_recent(t);
+        self.mark_may_run();
+    }
+
+    fn mirror_recent(&mut self, t: u64) {
+        let Some(cut) = self.settings.recent_cutoff(t) else {
+            return;
+        };
+        let mut recs: Vec<(String, FileRec)> = self
+            .files
+            .iter()
+            .filter(|(_, f)| f.mtime >= cut && f.id.is_some())
+            .map(|(p, f)| (p.clone(), f.clone()))
+            .collect();
+        recs.sort_by_key(|(_, f)| std::cmp::Reverse(f.mtime));
+        for (path, f) in recs.into_iter().take(self.settings.recent_max + 32) {
+            let Some(id) = f.id.clone() else { continue };
+            let s = self.reg.entry(f.agent, &id, f.mtime);
+            if s.tail.is_none() {
+                s.tail = Some(Tail::new(path, format_of(f.agent)));
+            }
+            if s.cwd.is_none() {
+                s.cwd.clone_from(&f.cwd);
+            }
+            s.updated_ms = s.updated_ms.max(f.mtime);
+            s.peeked = true;
+        }
+    }
+
+    /// Rows that no longer run and whose transcript is older than the
+    /// recent cut-off leave the list (one being watched stays until it is
+    /// let go); the file index forgets what no scan needs.
+    fn expire(&mut self, t: u64) {
+        let cut = self.settings.recent_cutoff(t);
+        let watched: BTreeSet<String> = self
+            .clients
+            .values()
+            .flat_map(|c| c.watching.iter().cloned())
+            .collect();
+        self.reg.sessions.retain(|k, s| {
+            s.demo || s.running() || watched.contains(k) || cut.is_some_and(|c| s.updated_ms >= c)
+        });
+        let keep = self
+            .running
+            .iter()
+            .map(|(_, b)| *b)
+            .chain(cut)
+            .min()
+            .unwrap_or(t);
+        self.files.retain(|_, f| f.mtime >= keep);
+        while self.files.len() > MAX_FILES {
+            let oldest = self
+                .files
+                .iter()
+                .min_by_key(|(_, f)| f.mtime)
+                .map(|(p, _)| p.clone());
+            match oldest {
+                Some(p) => {
+                    self.files.remove(&p);
+                }
+                None => break,
+            }
+        }
+    }
+
+    /// The newest transcripts of one folder (newest first, at most
+    /// [`PER_FOLDER`], none older than `from`); a new one's head is read
+    /// for its folder (at most [`MAX_PEEKS`] per scan).
+    fn index_folder(
+        &mut self,
+        h: &mut dyn Host,
+        agent: Agent,
+        base: &str,
+        from: u64,
+        peeks: &mut usize,
+    ) {
+        let Ok(entries) = h.list_dir_timed(base) else {
+            return;
+        };
+        for e in entries
+            .iter()
+            .filter(|e| !e.is_folder && safe_name(&e.name))
+            .take_while(|e| e.modified_ms >= from)
+            .take(PER_FOLDER)
+        {
+            let id = match agent {
+                Agent::Claude => e
+                    .name
+                    .strip_suffix(".jsonl")
+                    .filter(|i| sanitize::valid_session_id(i))
+                    .map(str::to_owned),
+                Agent::Codex => registry::codex_id_from_name(&e.name),
+            };
+            let Some(id) = id else { continue };
+            let path = format!("{base}/{}", e.name);
+            let rec = self.files.entry(path.clone()).or_insert(FileRec {
+                agent,
+                id: Some(id),
+                cwd: None,
+                mtime: e.modified_ms,
+                peeked_size: 0,
+            });
+            rec.mtime = e.modified_ms;
+            if rec.cwd.is_none() && e.size > rec.peeked_size && *peeks < MAX_PEEKS {
+                *peeks += 1;
+                let meta = peek(h, &path, agent);
+                if let Some(rec) = self.files.get_mut(&path) {
+                    rec.peeked_size = e.size.max(1);
+                    rec.cwd = meta.cwd;
+                }
+            }
+        }
+    }
+
+    /// The file scan (spec 17.2 item 3): transcripts newest first in every
+    /// Claude Code project folder and in Codex's newest day folders, back
+    /// to the recent cut-off or the oldest running program's start,
+    /// whichever is older. Nothing is looked for when neither applies.
     fn scan_files(&mut self, h: &mut dyn Host, t: u64) {
         if self
             .last_files_ms
@@ -1282,99 +1940,34 @@ impl Service {
             return;
         }
         self.last_files_ms = Some(t);
-        let mut found: Vec<(u64, Agent, String, String)> = Vec::new();
-        let mut stats = 0;
-        let safe = |n: &str| {
-            !n.is_empty()
-                && n.len() <= 255
-                && !n.starts_with('.')
-                && !n.contains(['/', '\\'])
-                && !n
-                    .chars()
-                    .any(|c| sanitize::is_hidden(c) || c == '\n' || c == '\t')
-        };
-        // Claude Code: every project directory, its .jsonl files.
-        if let Ok(dirs) = h.list_dir("~/.claude/projects") {
-            for d in dirs.iter().filter(|d| safe(d)).take(256) {
-                let base = format!("~/.claude/projects/{d}");
-                let Ok(names) = h.list_dir(&base) else {
-                    continue;
-                };
-                for n in names.iter().filter(|n| safe(n)).rev().take(64) {
-                    let Some(id) = n
-                        .strip_suffix(".jsonl")
-                        .filter(|i| sanitize::valid_session_id(i))
-                    else {
-                        continue;
-                    };
-                    if stats >= MAX_STATS {
-                        break;
-                    }
-                    stats += 1;
-                    let p = format!("{base}/{n}");
-                    if let Ok((_, mtime, false)) = h.stat(&p)
-                        && t.saturating_sub(mtime) <= RECENT_MS
-                    {
-                        found.push((mtime, Agent::Claude, id.to_owned(), p));
-                    }
-                }
+        let before = self.listed_views();
+        let recent = self.settings.recent_cutoff(t);
+        let from = self.running.iter().map(|(_, b)| *b).chain(recent).min();
+        let Some(from) = from else { return };
+        let mut peeks = 0;
+        if let Ok(dirs) = h.list_dir_timed("~/.claude/projects") {
+            let dirs: Vec<String> = dirs
+                .into_iter()
+                .filter(|d| d.is_folder && safe_name(&d.name))
+                .take(MAX_FOLDERS)
+                .map(|d| d.name)
+                .collect();
+            for d in dirs {
+                self.index_folder(
+                    h,
+                    Agent::Claude,
+                    &format!("~/.claude/projects/{d}"),
+                    from,
+                    &mut peeks,
+                );
             }
         }
-        // Codex: the newest year, month and the two newest days.
-        let newest = |h: &mut dyn Host, base: &str, n: usize| -> Vec<String> {
-            h.list_dir(base)
-                .map(|v| {
-                    v.into_iter()
-                        .filter(|x| safe(x) && x.bytes().all(|b| b.is_ascii_digit()))
-                        .rev()
-                        .take(n)
-                        .map(|x| format!("{base}/{x}"))
-                        .collect()
-                })
-                .unwrap_or_default()
-        };
-        for y in newest(h, "~/.codex/sessions", 1) {
-            for m in newest(h, &y, 1) {
-                for d in newest(h, &m, 2) {
-                    let Ok(names) = h.list_dir(&d) else { continue };
-                    for n in names.iter().filter(|n| safe(n)).rev().take(64) {
-                        let Some(id) = registry::codex_id_from_name(n) else {
-                            continue;
-                        };
-                        if stats >= MAX_STATS {
-                            break;
-                        }
-                        stats += 1;
-                        let p = format!("{d}/{n}");
-                        if let Ok((_, mtime, false)) = h.stat(&p)
-                            && t.saturating_sub(mtime) <= RECENT_MS
-                        {
-                            found.push((mtime, Agent::Codex, id, p));
-                        }
-                    }
-                }
-            }
+        for day in codex_days(h) {
+            self.index_folder(h, Agent::Codex, &day, from, &mut peeks);
         }
-        found.sort_by_key(|a| std::cmp::Reverse(a.0));
-        let mut changed = false;
-        for (mtime, agent, id, path) in found.into_iter().take(MAX_FILE_SESSIONS) {
-            let new = !self.reg.sessions.contains_key(&registry::key(agent, &id));
-            let s = self.reg.entry(agent, &id, mtime);
-            if s.tail.is_none() {
-                s.tail = Some(Tail::new(
-                    path,
-                    match agent {
-                        Agent::Claude => Format::Claude,
-                        Agent::Codex => Format::Codex,
-                    },
-                ));
-            }
-            if new {
-                s.updated_ms = mtime;
-                changed = true;
-            }
-        }
-        if changed {
+        self.mirror_files(t);
+        self.expire(t);
+        if self.listed_views() != before {
             self.broadcast_sessions(h);
         }
     }
@@ -1429,6 +2022,107 @@ impl Service {
     }
 }
 
+/// A transcript a running program may own.
+#[derive(Clone, Debug)]
+struct Cand {
+    agent: Agent,
+    key: String,
+    cwd: String,
+    mtime: u64,
+    path: Option<String>,
+}
+
+/// A program's identity in a scan: its pid, or (without a process list)
+/// its pane's id above every pid.
+fn ident(r: &Running, exact: bool) -> u64 {
+    if exact {
+        u64::from(r.pid)
+    } else {
+        (1 << 40) | r.pane.unwrap_or(0)
+    }
+}
+
+fn format_of(agent: Agent) -> Format {
+    match agent {
+        Agent::Claude => Format::Claude,
+        Agent::Codex => Format::Codex,
+    }
+}
+
+/// A folder or file name the scan follows: no path, no hidden or control
+/// characters, not hidden.
+fn safe_name(n: &str) -> bool {
+    !n.is_empty()
+        && n.len() <= 255
+        && !n.starts_with('.')
+        && !n.contains(['/', '\\'])
+        && !n
+            .chars()
+            .any(|c| sanitize::is_hidden(c) || c == '\n' || c == '\t')
+}
+
+/// The numbered sub-folders of `base` (years, months, days), highest
+/// first.
+fn numbered(h: &mut dyn Host, base: &str) -> Vec<String> {
+    let Ok(v) = h.list_dir_timed(base) else {
+        return Vec::new();
+    };
+    let mut names: Vec<String> = v
+        .into_iter()
+        .filter(|e| {
+            e.is_folder
+                && !e.name.is_empty()
+                && e.name.len() <= 4
+                && e.name.bytes().all(|b| b.is_ascii_digit())
+        })
+        .map(|e| e.name)
+        .collect();
+    names.sort_by(|a, b| b.cmp(a));
+    names.into_iter().map(|n| format!("{base}/{n}")).collect()
+}
+
+/// Codex's newest day folders (`~/.codex/sessions/YYYY/MM/DD`), at most
+/// [`CODEX_DAYS`].
+fn codex_days(h: &mut dyn Host) -> Vec<String> {
+    let mut out = Vec::new();
+    for y in numbered(h, "~/.codex/sessions").into_iter().take(3) {
+        for m in numbered(h, &y) {
+            for d in numbered(h, &m) {
+                out.push(d);
+                if out.len() >= CODEX_DAYS {
+                    return out;
+                }
+            }
+        }
+    }
+    out
+}
+
+/// What a transcript's head says (session id, folder): one read of at
+/// most [`PEEK_BYTES`], the file let go at once.
+fn peek(h: &mut dyn Host, path: &str, agent: Agent) -> crate::transcript::Meta {
+    let mut meta = crate::transcript::Meta::default();
+    let read = h.read_from(path, 0, PEEK_BYTES);
+    h.forget(path);
+    let Ok((bytes, _)) = read else {
+        return meta;
+    };
+    let mut lines = crate::transcript::Lines::default();
+    for l in lines.push(&bytes) {
+        let (_, m) = format_of(agent).parse(&l);
+        if meta.session_id.is_none() {
+            meta.session_id = m.session_id;
+        }
+        if meta.cwd.is_none() {
+            meta.cwd = m.cwd;
+        }
+        if meta.cwd.is_some() && meta.session_id.is_some() {
+            break;
+        }
+    }
+    meta
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1475,6 +2169,40 @@ mod tests {
             .expect("the workspaces setting");
         let text = ws["description"].as_str().unwrap();
         assert!(text.contains("`~` is not expanded"), "{text}");
+    }
+
+    /// Broken, the recent group's settings would be ignored, or a value
+    /// out of range taken.
+    #[test]
+    fn recent_settings() {
+        let s = Settings::parse(&[
+            ("recent_hours".into(), "0".into()),
+            ("recent_max".into(), "5".into()),
+        ]);
+        assert_eq!((s.recent_hours, s.recent_max), (0, 5));
+        assert_eq!(s.recent_cutoff(10_000_000), None);
+        let s = Settings::parse(&[
+            ("recent_hours".into(), "-1".into()),
+            ("recent_max".into(), "0".into()),
+        ]);
+        assert_eq!((s.recent_hours, s.recent_max), (24, 20));
+        assert_eq!(s.recent_cutoff(100 * 3_600_000), Some(76 * 3_600_000));
+    }
+
+    /// Broken, a Windows folder could never be a workspace (or would match
+    /// one on another drive, or only in the same case).
+    #[test]
+    fn drive_paths_are_absolute() {
+        let s = Settings::parse(&[(
+            "workspaces".into(),
+            r#"['C:\Users\u\work', 'D:/x/..', 'C:relative']"#.into(),
+        )]);
+        assert_eq!(s.workspaces, vec![r"C:\Users\u\work".to_owned()]);
+        assert!(within(r"C:\Users\u\work", r"c:\users\U\work\proj"));
+        assert!(within(r"C:\Users\*\work", "C:/Users/u/work"));
+        assert!(!within(r"C:\Users\u\work", r"D:\Users\u\work"));
+        assert!(!within(r"C:\w", "/w"));
+        assert!(!within("/w", r"C:\w"));
     }
 
     #[test]

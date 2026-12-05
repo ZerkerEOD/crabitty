@@ -13,6 +13,7 @@ use crabitty_plugin_rpc::api::{
 };
 use crabitty_plugin_rpc::call::Response;
 use crabitty_plugin_rpc::client::PluginConn;
+pub use crabitty_plugin_rpc::procs::{DirEntry, ProcessInfo};
 use crabitty_plugin_rpc::remote::{self as rr, names as rn};
 use crabitty_plugin_rpc::value::{Bytes, Value, Writer};
 
@@ -83,6 +84,16 @@ pub trait Host {
     fn list_dir(&mut self, path: &str) -> Result<Vec<String>, FsError>;
     /// `fs.stat`: (size, modified ms, is directory).
     fn stat(&mut self, path: &str) -> Result<(u64, u64, bool), FsError>;
+    /// `fs2.list-dir-timed` (API 1.5): the entries with their kind, size
+    /// and time, newest first.
+    fn list_dir_timed(&mut self, path: &str) -> Result<Vec<DirEntry>, FsError>;
+    /// `processes.list-running` (API 1.5) for every declared name (`claude`,
+    /// `codex`). `Err` when the host cannot tell (an older host, a system
+    /// without the list, the rate limit): the text says why.
+    fn processes(&mut self) -> Result<Vec<ProcessInfo>, String>;
+    /// The process id of a pane's program (`sessions.pane-info2`; needs
+    /// `terminal.processes`).
+    fn pane_pid(&mut self, pane: u64) -> Option<u32>;
     /// `fs.replace-if`.
     fn replace_if(&mut self, path: &str, contents: &[u8], expected: &str) -> Result<bool, String>;
     /// Forgets cached file handles under `path` (the transcript is no
@@ -363,6 +374,19 @@ impl Host for RpcHost {
             Ok(Err(e)) => Err(fs_error(&e)),
             Err(e) => Err(FsError::Other(e.to_string())),
         }
+    }
+
+    fn list_dir_timed(&mut self, path: &str) -> Result<Vec<DirEntry>, FsError> {
+        self.conn.list_dir_timed(path).map_err(|e| fs_error(&e))
+    }
+
+    fn processes(&mut self) -> Result<Vec<ProcessInfo>, String> {
+        self.conn.list_processes(&[]).map_err(|e| e.to_string())
+    }
+
+    fn pane_pid(&mut self, pane: u64) -> Option<u32> {
+        let (b, _) = self.raw(rn::SESSIONS_PANE_INFO2, &(pane,).to_bytes())?;
+        rr::PaneInfo2Result::from_bytes(&b).ok()?.ok()?.pid
     }
 
     fn replace_if(&mut self, path: &str, contents: &[u8], expected: &str) -> Result<bool, String> {

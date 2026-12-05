@@ -9,6 +9,8 @@
 //! - [`schema`]: the `agents` channel (shared with `plugins/agents-ui`).
 //! - [`json`], [`install`]: the reviewed hook installation.
 //! - [`registry`], [`demo`]: the agent sessions known, scripted ones.
+//! - [`live`]: which agent programs run, where, and which transcript is
+//!   whose.
 //! - [`host`], [`service`]: the service RPC and the behaviour.
 //!
 //! The facts about the agents' formats that could not be checked are
@@ -28,6 +30,7 @@ pub mod hook;
 pub mod host;
 pub mod install;
 pub mod json;
+pub mod live;
 pub mod registry;
 pub mod sanitize;
 pub mod schema;

@@ -8,7 +8,7 @@ kind = "service"
 # its own; the GUI part is io.zerkersec.agents-ui, over the `agents` channel.
 hosts = ["daemon"]
 part_of = "io.zerkersec.agents-ui"
-description = "Sees and steers coding-agent sessions (Claude Code, Codex) running in session panes: status, transcripts, permission requests answered from a watching client."
+description = "Shows the coding agents (Claude Code, Codex) that are running, where they run, and the ones that stopped recently: status, transcripts, permission requests answered from a watching client."
 publisher = "Crabitty"
 license = "Apache-2.0"
 activation = ["onHook:claude", "onHook:codex", "onChannel:agents", "onSession"]
@@ -21,6 +21,10 @@ activation = ["onHook:claude", "onHook:codex", "onChannel:agents", "onSession"]
 # terminal.commands and scrollback.read let it see a pane's commands and
 # read its rows; a write that repeats text it (or any program) was just
 # shown is held for a person by the session daemon (see the README).
+# processes.list:claude,codex tells which agents run now (process id, start
+# time, folder and parents of your own `claude` and `codex` programs, never
+# their arguments): an agent is listed as running only while its program
+# runs, in a pane or in another terminal.
 capabilities = [
   "terminal.info",
   "terminal.processes",
@@ -31,6 +35,7 @@ capabilities = [
   "fs.read:~/.claude/projects/*,~/.claude/projects/*/*.jsonl,~/.codex/sessions/*,~/.codex/sessions/*/*,~/.codex/sessions/*/*/*,~/.codex/sessions/*/*/*/rollout-*.jsonl,~/.claude/settings.json,~/.codex/config.toml",
   "fs.write:~/.claude/settings.json,~/.codex/config.toml",
   "events.emit",
+  "processes.list:claude,codex",
 ]
 
 [entry]
@@ -69,8 +74,8 @@ description = "How long a permission request waits for an answer from a watching
 key = "workspaces"
 type = "string_list"
 default = "[]"
-title = "Directories agents may be started in"
-description = "Absolute directory globs (`*` within one path component). `~` is not expanded: write the home directory in full. Starting an agent from a client is refused outside them; empty refuses every start."
+title = "Folders agents may be started in from another device"
+description = "Absolute folder globs (`*` within one path component), such as /home/you/work/* or C:\\Users\\you\\work\\*. `~` is not expanded: write the home folder in full. A start asked from another device (a phone, another computer watching this daemon) is refused outside them, and an empty list refuses every such start. Starting or resuming an agent in your own window is never limited by this list."
 
 [[settings]]
 key = "launcher"
@@ -78,6 +83,24 @@ type = "string"
 default = "\"\""
 title = "Launcher path for installed hooks"
 description = "The absolute path of the launcher the agents' hooks run. Empty: the launcher's name, found through PATH by the agent."
+
+[[settings]]
+key = "recent_hours"
+type = "integer"
+default = "24"
+min = 0
+max = 8760
+title = "Show stopped agents from the last hours"
+description = "Agents that are no longer running are listed under Recent while their transcript changed within this many hours, so you can resume them. 0 hides the Recent group."
+
+[[settings]]
+key = "recent_max"
+type = "integer"
+default = "20"
+min = 1
+max = 200
+title = "Most stopped agents shown"
+description = "How many agents that are no longer running the Recent group lists at most, newest first."
 
 [[settings]]
 key = "demo"

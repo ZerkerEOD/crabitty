@@ -1,8 +1,14 @@
-//! What the GUI shows (remote-sessions spec 17.1): agent sessions of every
-//! connected daemon, their transcripts, held permission requests and the
-//! hook installation's diff, as plain data built from the `agents`
-//! channel's messages. No host calls here, so all of it is tested
-//! natively.
+//! What the GUI shows (remote-sessions spec 17.1): the coding agents of
+//! every connected daemon in one list of two groups (Running, then Recent,
+//! which starts folded), their transcripts, held permission requests and
+//! the hook installation's diff, as plain data built from the `agents`
+//! channel's messages; and what selecting a row does (go to the agent's
+//! pane, show its transcript, resume it). No host calls here, so all of it
+//! is tested natively.
+//!
+//! A window attached to several sessions of one daemon opens one channel
+//! per session, and each sends the same agents: rows are merged by agent
+//! and session id, so every agent is listed once.
 //!
 //! Everything a daemon sends is untrusted (another host's plugin wrote
 //! it): messages are size-checked by the schema, every string shown is
@@ -57,8 +63,12 @@ pub struct Diff {
 /// One connected daemon (one channel).
 #[derive(Clone, Debug, Default)]
 pub struct Remote {
-    /// The daemon session the channel was opened in.
+    /// The session the channel was opened in (this window's id of it).
     pub session: u64,
+    /// The host the session runs on, as this window names it (rows that
+    /// only one daemon can tell apart, such as a pane's placeholder, are
+    /// merged only within one host).
+    pub host: String,
     /// The channel is read-only for us (our client is read-only).
     pub read_only: bool,
     /// The daemon's plugin is in demo mode.
@@ -110,6 +120,171 @@ pub struct Model {
     pub remotes: BTreeMap<u64, Remote>,
     /// The transcript shown: (channel, agent session).
     pub shown: Option<(u64, String)>,
+    /// The Recent group is unfolded.
+    pub recent_open: bool,
+}
+
+/// One agent as the list shows it: the newest view any channel sent, and
+/// every channel (and so every session of this window) that sent it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Listed {
+    /// The channel whose view is shown.
+    pub chan: u64,
+    /// This window's ids of the sessions whose channels sent it.
+    pub sessions: Vec<u64>,
+    /// The view.
+    pub view: SessionView,
+}
+
+/// The row that unfolds or folds the Recent group.
+pub const RECENT_ROW: &str = "recent";
+/// The row shown in Running when no agent runs.
+pub const NONE_ROW: &str = "none";
+/// The Running group's heading.
+pub const RUNNING_GROUP: &str = "Running";
+/// What the Running group says when no agent runs.
+pub const NOTHING_RUNS: &str = "No agent is running. Recent agents appear below.";
+
+/// Where a started or resumed agent opens (the `open_in` setting).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum OpenIn {
+    /// A new tab of the window you are looking at.
+    #[default]
+    Tab,
+    /// A split beside the focused pane.
+    Split,
+    /// A new window.
+    Window,
+}
+
+impl OpenIn {
+    /// From the setting's value (anything else: a tab).
+    pub fn parse(s: &str) -> Self {
+        match s {
+            "split" => Self::Split,
+            "window" => Self::Window,
+            _ => Self::Tab,
+        }
+    }
+}
+
+/// A program to start in the person's own window: never through a shell,
+/// in `cwd`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Launch {
+    /// The program and its arguments.
+    pub argv: Vec<String>,
+    /// The folder it starts in (absolute).
+    pub cwd: String,
+}
+
+/// What selecting a row does.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Choice {
+    /// Go to the agent's pane: the daemon's ids of its session and pane,
+    /// this window's sessions that reach that daemon, and the session's
+    /// name (to open it in a window when it is not open here).
+    Focus {
+        /// The channel of the row.
+        chan: u64,
+        /// The agent session's key.
+        key: String,
+        /// This window's ids of the sessions that reach the daemon.
+        sessions: Vec<u64>,
+        /// The daemon's id of the session.
+        session: u64,
+        /// The daemon's id of the pane.
+        pane: u64,
+        /// The session's name.
+        name: Option<String>,
+    },
+    /// Show the transcript (read-only when `note` says why).
+    Transcript {
+        /// The channel.
+        chan: u64,
+        /// The agent session's key.
+        key: String,
+        /// A sentence above the transcript.
+        note: Option<String>,
+    },
+    /// Resume the agent in its folder.
+    Resume(Launch),
+    /// Nothing can be done; tell the person why.
+    Refuse(String),
+    /// Fold or unfold Recent.
+    ToggleRecent,
+    /// Nothing.
+    Nothing,
+}
+
+/// Why a stopped agent's transcript is not resumed when another agent with
+/// an unknown transcript runs in its folder.
+pub const MAY_RUN: &str = "An agent whose transcript is not known is running in this folder, and this may be its transcript. It is not resumed while that agent runs.";
+
+/// What the window says when the folder of a resumed agent is gone.
+pub fn folder_gone(path: &str) -> String {
+    format!(
+        "The folder this agent worked in no longer exists: {}",
+        sanitize::line(path, 512)
+    )
+}
+
+/// The note above the transcript of an agent running in another terminal.
+pub fn outside_note(pid: Option<u32>) -> String {
+    match pid {
+        Some(p) => format!(
+            "This agent is running in another terminal (pid {p}). It cannot be resumed here while it runs."
+        ),
+        None => {
+            "This agent is running in another terminal. It cannot be resumed here while it runs."
+                .to_owned()
+        }
+    }
+}
+
+/// The command that resumes an agent session: `claude --resume <id>` or
+/// `codex resume <id>` (both checked against the programs' own help and
+/// documentation). `None` for an id that is not a plain session id.
+pub fn resume_argv(agent: Agent, session_id: &str) -> Option<Vec<String>> {
+    if session_id.is_empty()
+        || session_id.len() > 128
+        || !session_id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+        || session_id.starts_with("pane-")
+        || session_id.starts_with("pid-")
+    {
+        return None;
+    }
+    Some(match agent {
+        Agent::Claude => vec!["claude".into(), "--resume".into(), session_id.into()],
+        Agent::Codex => vec!["codex".into(), "resume".into(), session_id.into()],
+    })
+}
+
+/// Whether a path is absolute on Linux, macOS or Windows (`/...`, `C:\...`,
+/// `C:/...`).
+pub fn absolute(p: &str) -> bool {
+    let b = p.as_bytes();
+    p.starts_with('/')
+        || (b.len() > 2
+            && b[0].is_ascii_alphabetic()
+            && b[1] == b':'
+            && matches!(b[2], b'/' | b'\\'))
+}
+
+/// A new agent in the focused pane's folder, started by the person in
+/// their own window: `claude` or `codex`, no other check. (The daemon's
+/// `workspaces` setting is the rule only for a start asked from another
+/// device over the channel; the window never asks the daemon.)
+pub fn start(agent: Agent, cwd: Option<&str>) -> Result<Launch, String> {
+    let cwd = cwd.filter(|c| absolute(c)).ok_or(
+        "The focused pane does not report its folder, so the agent cannot be started there.",
+    )?;
+    Ok(Launch {
+        argv: vec![agent.name().to_owned()],
+        cwd: cwd.to_owned(),
+    })
 }
 
 /// A row of the list panel.
@@ -121,7 +296,7 @@ pub struct RowView {
     pub title: String,
     /// Detail line.
     pub detail: String,
-    /// Group heading (the daemon session).
+    /// Group heading (Running, or Recent with its count).
     pub group: String,
     /// Badges.
     pub badges: Vec<String>,
@@ -133,7 +308,14 @@ fn clean_view(mut v: SessionView) -> SessionView {
     v.key = sanitize::line(&v.key, 160);
     v.session_id = sanitize::line(&v.session_id, 128);
     v.title = sanitize::line(&v.title, 96);
-    v.cwd = v.cwd.map(|c| sanitize::line(&c, 256));
+    // The folder is used to resume in: kept exactly (spaces and all), and
+    // dropped when it holds a line break or is over the length an agent's
+    // path may have.
+    v.cwd = v
+        .cwd
+        .map(|c| sanitize::text(&c, 4096))
+        .filter(|c| !c.contains(['\n', '\t']) && !c.ends_with(sanitize::ELLIPSIS));
+    v.session_name = v.session_name.map(|n| sanitize::line(&n, 64));
     v
 }
 
@@ -145,19 +327,19 @@ fn waiting(s: &SessionView) -> bool {
         )
 }
 
-/// `HH:MM:SS` (UTC) of a time in ms.
-pub fn clock(ms: u64) -> String {
-    let s = (ms / 1000) % 86_400;
-    format!("{:02}:{:02}:{:02}", s / 3600, (s / 60) % 60, s % 60)
-}
-
 impl Model {
     /// A channel to a daemon session opened.
     pub fn connect(&mut self, chan: u64, session: u64) {
+        self.connect_on(chan, session, "");
+    }
+
+    /// A channel to a session on `host` opened.
+    pub fn connect_on(&mut self, chan: u64, session: u64, host: &str) {
         self.remotes.insert(
             chan,
             Remote {
                 session,
+                host: sanitize::line(host, 128),
                 ..Remote::default()
             },
         );
@@ -306,19 +488,65 @@ impl Model {
         }
     }
 
-    /// The status segment: `None` without agent sessions; the flag asks for
-    /// the warning tone.
+    /// Every agent once, running ones first (newest first), then the
+    /// rest (newest first). An agent several channels sent is merged: the
+    /// newest view wins, and it runs if any channel says it runs.
+    pub fn listed(&self) -> Vec<Listed> {
+        let mut out: Vec<Listed> = Vec::new();
+        for (chan, r) in &self.remotes {
+            for v in &r.sessions {
+                // A placeholder names a pane or a process of one daemon:
+                // merged only within one host.
+                let same = |l: &Listed| {
+                    l.view.key == v.key
+                        && (v.transcript
+                            || self.remotes.get(&l.chan).map(|x| x.host.as_str())
+                                == Some(r.host.as_str()))
+                };
+                match out.iter_mut().find(|l| same(l)) {
+                    Some(l) => {
+                        if !l.sessions.contains(&r.session) {
+                            l.sessions.push(r.session);
+                        }
+                        // A running view is never replaced by one that
+                        // says the agent stopped: it runs if any daemon
+                        // says so.
+                        let newer = v.running == l.view.running && v.updated_ms > l.view.updated_ms;
+                        if (v.running && !l.view.running) || newer {
+                            l.view = v.clone();
+                            l.chan = *chan;
+                        }
+                    }
+                    None => out.push(Listed {
+                        chan: *chan,
+                        sessions: vec![r.session],
+                        view: v.clone(),
+                    }),
+                }
+            }
+        }
+        out.sort_by(|a, b| {
+            b.view
+                .running
+                .cmp(&a.view.running)
+                .then(b.view.updated_ms.cmp(&a.view.updated_ms))
+                .then(a.view.key.cmp(&b.view.key))
+        });
+        out
+    }
+
+    /// The status segment: running agents only; `None` when none runs.
+    /// The flag asks for the warning tone.
     pub fn status(&self) -> Option<(String, bool)> {
-        let all: Vec<&SessionView> = self
-            .remotes
-            .values()
-            .flat_map(|r| r.sessions.iter())
-            .filter(|s| s.state != State::Ended)
+        let all: Vec<Listed> = self
+            .listed()
+            .into_iter()
+            .filter(|l| l.view.running && l.view.state != State::Ended)
             .collect();
         if all.is_empty() {
             return None;
         }
-        let w = all.iter().filter(|s| waiting(s)).count();
+        let w = all.iter().filter(|l| waiting(&l.view)).count();
         Some(if w > 0 {
             (
                 format!("{w} agent{} waiting", if w == 1 { "" } else { "s" }),
@@ -336,37 +564,184 @@ impl Model {
         })
     }
 
-    /// The list panel's rows.
+    /// The list panel's rows: Running (or the sentence that none runs),
+    /// then Recent with its count, folded unless opened.
     pub fn rows(&self) -> Vec<RowView> {
+        let listed = self.listed();
+        let (running, recent): (Vec<&Listed>, Vec<&Listed>) =
+            listed.iter().partition(|l| l.view.running);
         let mut out = Vec::new();
-        for (chan, r) in &self.remotes {
-            for s in &r.sessions {
-                let mut badges = vec![s.agent.name().to_owned()];
-                if s.permissions > 0 {
-                    badges.push("permission".into());
+        if running.is_empty() {
+            out.push(RowView {
+                id: NONE_ROW.into(),
+                title: NOTHING_RUNS.into(),
+                detail: String::new(),
+                group: RUNNING_GROUP.into(),
+                badges: Vec::new(),
+                attention: false,
+            });
+        }
+        for l in running {
+            out.push(self.row(l, RUNNING_GROUP));
+        }
+        if !recent.is_empty() {
+            let group = format!("Recent ({})", recent.len());
+            out.push(RowView {
+                id: RECENT_ROW.into(),
+                title: if self.recent_open {
+                    "Hide the recent agents".into()
+                } else {
+                    format!(
+                        "Show {} recent agent{}",
+                        recent.len(),
+                        if recent.len() == 1 { "" } else { "s" }
+                    )
+                },
+                detail: String::new(),
+                group: group.clone(),
+                badges: Vec::new(),
+                attention: false,
+            });
+            if self.recent_open {
+                for l in recent {
+                    out.push(self.row(l, &group));
                 }
-                if s.read_only {
-                    badges.push("read-only".into());
-                }
-                if s.demo {
-                    badges.push("demo".into());
-                }
-                let mut detail = s.state.label().to_owned();
-                if let Some(c) = &s.cwd {
-                    detail.push_str(" \u{b7} ");
-                    detail.push_str(c);
-                }
-                out.push(RowView {
-                    id: format!("{chan}/{}", s.key),
-                    title: s.title.clone(),
-                    detail,
-                    group: format!("Session {}", r.session),
-                    badges,
-                    attention: waiting(s),
-                });
             }
         }
         out
+    }
+
+    fn row(&self, l: &Listed, group: &str) -> RowView {
+        let s = &l.view;
+        let mut badges = vec![s.agent.name().to_owned()];
+        if s.permissions > 0 {
+            badges.push("permission".into());
+        }
+        if s.running && s.outside {
+            badges.push("outside".into());
+        }
+        if s.demo {
+            badges.push("demo".into());
+        }
+        let mut parts: Vec<String> = Vec::new();
+        if s.demo {
+            parts.push(s.state.label().to_owned());
+        } else if s.running && s.outside {
+            parts.push(match s.pid {
+                Some(p) => format!("Running outside {}, pid {p}", crabitty_brand::PRODUCT_NAME),
+                None => format!("Running outside {}", crabitty_brand::PRODUCT_NAME),
+            });
+        } else if s.running {
+            parts.push(match (&s.session_name, s.tab) {
+                (Some(n), Some(t)) => format!("Running in session {n}, tab {t}"),
+                (Some(n), None) => format!("Running in session {n}"),
+                _ => "Running in a session pane".into(),
+            });
+            if s.state != State::Unknown && s.state != State::Started {
+                parts.push(s.state.label().to_owned());
+            }
+        } else if s.may_run {
+            parts.push("Not running here; an agent runs in this folder".into());
+        } else {
+            parts.push("Not running".into());
+        }
+        if s.running && !s.transcript && !s.demo {
+            parts.push("transcript not known".into());
+        }
+        if let Some(c) = &s.cwd {
+            parts.push(c.clone());
+        }
+        RowView {
+            id: format!("{}/{}", l.chan, s.key),
+            title: s.title.clone(),
+            detail: parts.join(" \u{b7} "),
+            group: group.to_owned(),
+            badges,
+            attention: s.running && waiting(s),
+        }
+    }
+
+    /// What selecting a row does (Enter or a click; "Open"):
+    /// - an agent running in a session pane: go to that pane;
+    /// - running in another terminal: its transcript, read-only, with a
+    ///   sentence that it cannot be resumed while it runs;
+    /// - not running: resume it in the folder its transcript records,
+    ///   unless an agent of unknown transcript runs in that folder, the
+    ///   folder or the session id is not known, or the same agent runs
+    ///   anywhere (then the running one is the answer).
+    pub fn choose(&self, row: &str) -> Choice {
+        match row {
+            RECENT_ROW => return Choice::ToggleRecent,
+            NONE_ROW => return Choice::Nothing,
+            _ => {}
+        }
+        let Some((chan, key)) = Self::parse_row(row) else {
+            return Choice::Nothing;
+        };
+        let listed = self.listed();
+        let Some(l) = listed
+            .iter()
+            .find(|l| l.chan == chan && l.view.key == key)
+            .or_else(|| listed.iter().find(|l| l.view.key == key))
+        else {
+            return Choice::Nothing;
+        };
+        let s = &l.view;
+        let transcript = |note: Option<String>| Choice::Transcript {
+            chan: l.chan,
+            key: s.key.clone(),
+            note,
+        };
+        if s.demo {
+            return transcript(None);
+        }
+        if s.running {
+            if s.outside {
+                return transcript(Some(outside_note(s.pid)));
+            }
+            return match (s.session, s.pane) {
+                (Some(session), Some(pane)) => Choice::Focus {
+                    chan: l.chan,
+                    key: s.key.clone(),
+                    sessions: l.sessions.clone(),
+                    session,
+                    pane,
+                    name: s.session_name.clone(),
+                },
+                _ => transcript(None),
+            };
+        }
+        if s.may_run {
+            return transcript(Some(MAY_RUN.into()));
+        }
+        let Some(argv) = resume_argv(s.agent, &s.session_id).filter(|_| s.transcript) else {
+            return transcript(None);
+        };
+        let Some(cwd) = s.cwd.as_deref().filter(|c| absolute(c)) else {
+            return Choice::Refuse(
+                "The folder this agent worked in is not known, so it cannot be resumed.".into(),
+            );
+        };
+        Choice::Resume(Launch {
+            argv,
+            cwd: cwd.to_owned(),
+        })
+    }
+
+    /// "Show Transcript" on a row: the transcript, whatever the agent does.
+    pub fn transcript_of(&self, row: &str) -> Option<Choice> {
+        let (chan, key) = Self::parse_row(row)?;
+        let listed = self.listed();
+        let l = listed
+            .iter()
+            .find(|l| l.chan == chan && l.view.key == key)
+            .or_else(|| listed.iter().find(|l| l.view.key == key))?;
+        let note = (l.view.running && l.view.outside).then(|| outside_note(l.view.pid));
+        Some(Choice::Transcript {
+            chan: l.chan,
+            key: l.view.key.clone(),
+            note,
+        })
     }
 
     /// Splits a row id.
@@ -404,8 +779,9 @@ impl Model {
                 (Role::Tool, _) => "tool".into(),
                 (Role::System, _) => "note".into(),
             };
-            let time = e.time_ms.map(clock).unwrap_or_default();
-            text.push_str(&format!("{time:>8}  {who}\n"));
+            // No time: the component cannot tell the local time zone, and
+            // a person reads times in local time, never UTC.
+            text.push_str(&format!("{who}\n"));
             for l in e.text.lines() {
                 text.push_str("    ");
                 text.push_str(l);
@@ -498,6 +874,9 @@ impl Model {
             updated_ms: now_ms,
             permissions: perms,
             entries: 3,
+            running: true,
+            transcript: true,
+            ..SessionView::default()
         };
         let e = |seq, role, kind, text: &str, tool: Option<&str>| Entry {
             seq,
@@ -596,6 +975,11 @@ mod tests {
             updated_ms: 1,
             permissions: perms,
             entries: 0,
+            running: true,
+            transcript: true,
+            session_name: Some("work".into()),
+            tab: Some(2),
+            ..SessionView::default()
         }
     }
 
@@ -769,7 +1153,11 @@ mod tests {
         let (title, text) = m.transcript(1, "claude:a");
         assert_eq!(title, "Claude Code: proj");
         assert_eq!(text.matches("line ").count(), 2);
-        assert!(text.starts_with("01:02:03  you\n    line 0\n    second\n"));
+        // Broken, a time in UTC would be shown to a person.
+        assert!(
+            text.starts_with("you\n    line 0\n    second\n"),
+            "{text:?}"
+        );
         m.shown = Some((1, "claude:a".into()));
         let (chan, b) = m.prompt("run\u{1b} it").unwrap();
         assert_eq!(chan, 1);
@@ -796,6 +1184,309 @@ mod tests {
         assert_eq!(
             Model::parse_row(&m.rows()[0].id),
             Some((0, "claude:demo-claude".into()))
+        );
+    }
+
+    fn stopped(key: &str, updated_ms: u64) -> SessionView {
+        let mut v = sv(key, State::Ended, 0);
+        v.running = false;
+        v.pane = None;
+        v.session = None;
+        v.in_pane = false;
+        v.read_only = true;
+        v.session_name = None;
+        v.tab = None;
+        v.session_id = key.split_once(':').unwrap().1.into();
+        v.cwd = Some("/home/u/proj  two".into());
+        v.updated_ms = updated_ms;
+        v
+    }
+
+    /// Broken, a window attached to three sessions of one daemon would
+    /// list every agent three times (the owner's report), or a pane's
+    /// placeholder of one computer would be merged with another's.
+    #[test]
+    fn every_agent_is_listed_once_however_many_sessions_are_attached() {
+        let mut m = Model::default();
+        for (chan, session) in [(1, 10), (2, 11), (3, 12)] {
+            m.connect_on(chan, session, "laptop");
+            m.apply(
+                chan,
+                ServerMsg::Sessions {
+                    sessions: vec![sv("claude:a", State::Working, 0), stopped("claude:b", 5)],
+                },
+            );
+        }
+        let l = m.listed();
+        assert_eq!(l.len(), 2, "{l:?}");
+        assert_eq!(l[0].sessions, vec![10, 11, 12]);
+        m.recent_open = true;
+        let rows = m.rows();
+        assert_eq!(
+            rows.iter().filter(|r| r.id.ends_with("/claude:a")).count(),
+            1
+        );
+        assert_eq!(
+            rows.iter().filter(|r| r.id.ends_with("/claude:b")).count(),
+            1
+        );
+        // Placeholders (no transcript) are merged within one host only.
+        let mut p = sv("claude:pane-7", State::Started, 0);
+        p.transcript = false;
+        m.connect_on(4, 20, "other-box");
+        m.apply(1, ServerMsg::Status { session: p.clone() });
+        m.apply(2, ServerMsg::Status { session: p.clone() });
+        m.apply(4, ServerMsg::Status { session: p });
+        let n = m
+            .listed()
+            .iter()
+            .filter(|l| l.view.key == "claude:pane-7")
+            .count();
+        assert_eq!(n, 2);
+    }
+
+    /// Broken, stopped agents would be counted in the status segment or
+    /// listed among the running ones, Recent would start unfolded or
+    /// without its count, or the empty Running group would say nothing.
+    #[test]
+    fn running_first_recent_folded_with_its_count() {
+        let mut m = Model::default();
+        m.connect(1, 1);
+        m.apply(
+            1,
+            ServerMsg::Sessions {
+                sessions: vec![stopped("claude:b", 5), stopped("codex:c", 9)],
+            },
+        );
+        assert_eq!(m.status(), None, "nothing runs");
+        let rows = m.rows();
+        assert_eq!(rows[0].id, NONE_ROW);
+        assert_eq!(rows[0].title, NOTHING_RUNS);
+        assert_eq!(rows[1].id, RECENT_ROW);
+        assert_eq!(rows[1].group, "Recent (2)");
+        assert_eq!(rows[1].title, "Show 2 recent agents");
+        assert_eq!(rows.len(), 2, "folded");
+        assert_eq!(m.choose(RECENT_ROW), Choice::ToggleRecent);
+        m.recent_open = true;
+        let rows = m.rows();
+        assert_eq!(rows.len(), 4);
+        assert!(rows[2].id.ends_with("codex:c"), "newest first: {rows:?}");
+        assert!(rows[2].detail.starts_with("Not running"));
+        m.apply(
+            1,
+            ServerMsg::Status {
+                session: sv("claude:a", State::Waiting, 0),
+            },
+        );
+        assert_eq!(m.status(), Some(("1 agent waiting".into(), true)));
+        let rows = m.rows();
+        assert_eq!(rows[0].group, RUNNING_GROUP);
+        assert_eq!(
+            rows[0].detail,
+            "Running in session work, tab 2 \u{b7} waiting for input \u{b7} /w"
+        );
+    }
+
+    /// Broken, selecting a running agent would resume it a second time, an
+    /// agent in another terminal would be offered for resuming, or a
+    /// stopped one would start in the wrong folder or with the wrong
+    /// command.
+    #[test]
+    fn the_three_kinds_of_row_and_what_selecting_them_does() {
+        let mut m = Model::default();
+        m.connect(1, 10);
+        m.connect(2, 11);
+        let mut out = sv("codex:o", State::Working, 0);
+        out.agent = Agent::Codex;
+        out.session_id = "o".into();
+        out.outside = true;
+        out.pane = None;
+        out.session = None;
+        out.pid = Some(4242);
+        let mut win = stopped("claude:0b8c7c2e-3f1a-4c55-9d7e-1a2b3c4d5e6f", 3);
+        win.cwd = Some(r"C:\Users\u\proj".into());
+        m.apply(
+            1,
+            ServerMsg::Sessions {
+                sessions: vec![
+                    sv("claude:a", State::Working, 0),
+                    out,
+                    stopped("claude:0199a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b", 5),
+                    win,
+                ],
+            },
+        );
+        m.apply(
+            2,
+            ServerMsg::Sessions {
+                sessions: vec![sv("claude:a", State::Working, 0)],
+            },
+        );
+        // In a pane: go there.
+        assert_eq!(
+            m.choose("1/claude:a"),
+            Choice::Focus {
+                chan: 1,
+                key: "claude:a".into(),
+                sessions: vec![10, 11],
+                session: 1,
+                pane: 1,
+                name: Some("work".into()),
+            }
+        );
+        // Outside: the transcript, with the sentence; never a resume.
+        assert_eq!(
+            m.choose("1/codex:o"),
+            Choice::Transcript {
+                chan: 1,
+                key: "codex:o".into(),
+                note: Some(
+                    "This agent is running in another terminal (pid 4242). It cannot be resumed here while it runs."
+                        .into()
+                ),
+            }
+        );
+        // Stopped: resumed in the folder its transcript records, exactly.
+        assert_eq!(
+            m.choose("1/claude:0199a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b"),
+            Choice::Resume(Launch {
+                argv: vec![
+                    "claude".into(),
+                    "--resume".into(),
+                    "0199a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b".into()
+                ],
+                cwd: "/home/u/proj  two".into(),
+            })
+        );
+        assert_eq!(
+            m.choose("1/claude:0b8c7c2e-3f1a-4c55-9d7e-1a2b3c4d5e6f"),
+            Choice::Resume(Launch {
+                argv: vec![
+                    "claude".into(),
+                    "--resume".into(),
+                    "0b8c7c2e-3f1a-4c55-9d7e-1a2b3c4d5e6f".into()
+                ],
+                cwd: r"C:\Users\u\proj".into(),
+            })
+        );
+        assert_eq!(
+            resume_argv(Agent::Codex, "0199a1b2"),
+            Some(vec!["codex".into(), "resume".into(), "0199a1b2".into()])
+        );
+        assert_eq!(resume_argv(Agent::Claude, "pid-12"), None);
+        assert_eq!(resume_argv(Agent::Claude, "--x y"), None);
+        // "Show Transcript" is there for a running agent too.
+        assert!(matches!(
+            m.transcript_of("1/claude:a"),
+            Some(Choice::Transcript { note: None, .. })
+        ));
+    }
+
+    /// Broken, an agent that runs (here, as another daemon says) would be
+    /// resumed again, a transcript that may be a running agent's would be
+    /// resumed, or one without a folder would start somewhere else.
+    #[test]
+    fn a_live_id_or_an_unknown_folder_is_never_resumed() {
+        let mut m = Model::default();
+        m.connect(1, 10);
+        m.connect(2, 11);
+        let key = "claude:0199a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b";
+        m.apply(
+            1,
+            ServerMsg::Sessions {
+                sessions: vec![stopped(key, 9)],
+            },
+        );
+        let mut live = sv(key, State::Working, 0);
+        live.updated_ms = 1;
+        m.apply(
+            2,
+            ServerMsg::Sessions {
+                sessions: vec![live],
+            },
+        );
+        assert!(
+            matches!(m.choose(&format!("1/{key}")), Choice::Focus { pane: 1, .. }),
+            "{:?}",
+            m.choose(&format!("1/{key}"))
+        );
+        let mut m = Model::default();
+        m.connect(1, 10);
+        let mut maybe = stopped(key, 9);
+        maybe.may_run = true;
+        m.apply(
+            1,
+            ServerMsg::Sessions {
+                sessions: vec![maybe],
+            },
+        );
+        assert_eq!(
+            m.choose(&format!("1/{key}")),
+            Choice::Transcript {
+                chan: 1,
+                key: key.into(),
+                note: Some(MAY_RUN.into())
+            }
+        );
+        let mut nowhere = stopped(key, 9);
+        nowhere.cwd = None;
+        nowhere.may_run = false;
+        m.apply(
+            1,
+            ServerMsg::Sessions {
+                sessions: vec![nowhere],
+            },
+        );
+        assert!(matches!(m.choose(&format!("1/{key}")), Choice::Refuse(_)));
+        assert_eq!(
+            folder_gone("/gone/x"),
+            "The folder this agent worked in no longer exists: /gone/x"
+        );
+    }
+
+    /// Broken, "Start Claude Code Here" in the person's own window would be
+    /// refused for want of a `workspaces` entry (the daemon's rule for
+    /// another device), or would start without a folder.
+    #[test]
+    fn a_start_in_the_own_window_needs_only_a_folder() {
+        assert_eq!(
+            start(Agent::Claude, Some("/anywhere/at/all")),
+            Ok(Launch {
+                argv: vec!["claude".into()],
+                cwd: "/anywhere/at/all".into()
+            })
+        );
+        assert_eq!(
+            start(Agent::Codex, Some(r"D:\work")).map(|l| l.argv),
+            Ok(vec!["codex".to_owned()])
+        );
+        assert!(start(Agent::Claude, None).is_err());
+        assert!(start(Agent::Claude, Some("relative")).is_err());
+        assert_eq!(OpenIn::parse("split"), OpenIn::Split);
+        assert_eq!(OpenIn::parse("window"), OpenIn::Window);
+        assert_eq!(OpenIn::parse("tab"), OpenIn::Tab);
+        assert_eq!(OpenIn::parse("junk"), OpenIn::Tab);
+    }
+
+    /// Broken, a folder with two spaces in a row would be resumed in
+    /// another folder, or a hostile folder with a line break kept.
+    #[test]
+    fn folders_are_kept_exactly_or_dropped() {
+        let mut m = Model::default();
+        m.connect(1, 1);
+        let mut v = stopped("claude:a1", 1);
+        v.cwd = Some("/a\nb".into());
+        m.apply(1, ServerMsg::Status { session: v });
+        assert_eq!(m.session(1, "claude:a1").unwrap().cwd, None);
+        m.apply(
+            1,
+            ServerMsg::Status {
+                session: stopped("claude:a2", 1),
+            },
+        );
+        assert_eq!(
+            m.session(1, "claude:a2").unwrap().cwd.as_deref(),
+            Some("/home/u/proj  two")
         );
     }
 }
