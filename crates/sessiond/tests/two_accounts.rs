@@ -622,28 +622,43 @@ fn sharing_between_real_accounts() {
     stop(&mut squat);
     std::fs::remove_dir_all(&share_dir).expect("the squatted folder goes");
 
-    // The list changes (read-write for one session, then read-only), so the
-    // socket is made now that the name is free.
+    // The list changes (read-write for one session, then read-only, then
+    // empty, then one session again), so the socket is made now that the
+    // name is free. The daemon reads its file a moment after each change,
+    // and two changes it reads as one leave no record of the first: each
+    // is waited for where `access ls` shows it (the state of the shared
+    // socket), or given the time of one reading where nothing shows it.
+    let socket_says = |want: &str| {
+        let until = Instant::now() + T;
+        loop {
+            let out = r.cli(o, &["access", "ls"]);
+            if text(&out).contains(want) {
+                return;
+            }
+            assert!(
+                Instant::now() < until,
+                "access ls never said {want:?}: {}",
+                text(&out)
+            );
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    };
     let out = r.cli(
         o,
         &["access", "allow", &g1.name, "--rw", "--yes", "-t", "work"],
     );
     assert!(ok(&out), "{}", text(&out));
+    socket_says("Shared socket: listening");
     let out = r.cli(o, &["access", "allow", &g1.name, "--ro"]);
     assert!(ok(&out), "{}", text(&out));
+    std::thread::sleep(Duration::from_secs(1));
     let out = r.cli(o, &["access", "deny", &g1.name]);
     assert!(ok(&out), "{}", text(&out));
+    socket_says("Shared socket: off");
     let out = r.cli(o, &["access", "allow", &g1.name, "-t", "work"]);
     assert!(ok(&out), "{}", text(&out));
-    assert!(!text(&out).contains("not working"), "{}", text(&out));
-    // The command may answer before the daemon has read every change of
-    // the four (an earlier entry still in force satisfies it), so the
-    // socket is waited for.
-    let until = Instant::now() + T;
-    while !share_dir.join("s").exists() {
-        assert!(Instant::now() < until, "no shared socket");
-        std::thread::sleep(Duration::from_millis(50));
-    }
+    socket_says("Shared socket: listening");
+    assert!(share_dir.join("s").exists(), "the shared socket");
 
     // 1. An account that is not listed.
     let out = r.cli(g2, &["ls", "--of", &o.name]);

@@ -919,13 +919,11 @@ mod real {
             || count(&tape.get(), b"ANSWERED") == lines.len(),
             seen,
         );
-        // The stream itself holds the echo of every line, once (answers
-        // may stand anywhere in it: they are upper case, the paste is not).
-        let echoed: Vec<u8> = ring_data(&pane)
-            .into_iter()
-            .filter(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || *b == b'-')
-            .collect();
-        assert_eq!(shown(&echoed), shown(&lines.concat()), "the stream's echo");
+        // The stream itself need not hold all of the echo: a run on macOS
+        // showed the system dropping part of a large paste's echo when
+        // output is not read as fast as it comes. What the recording must
+        // hold is the same either way: the program's answers and nothing
+        // of the paste.
         let t = tape.get();
         let text: Vec<u8> = t
             .iter()

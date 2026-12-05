@@ -571,11 +571,15 @@ impl Win {
             if f(self) {
                 return;
             }
-            assert!(
-                Instant::now() < end,
-                "timed out waiting for {what}; banner: {:?}",
-                self.window.banner()
-            );
+            if Instant::now() >= end {
+                // What the focused pane shows, so that a wait for text
+                // that never came says what came instead.
+                let shown = self.text(self.window.focused_pane());
+                panic!(
+                    "timed out waiting for {what}; banner: {:?}; the focused pane shows: {shown:?}",
+                    self.window.banner()
+                );
+            }
             std::thread::sleep(Duration::from_millis(5));
         }
     }

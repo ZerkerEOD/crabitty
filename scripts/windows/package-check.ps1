@@ -39,23 +39,14 @@ $PSNativeCommandUseErrorActionPreference = $false
 Set-StrictMode -Version 3
 if ($Log -ne '') { Start-Transcript -LiteralPath $Log -Force | Out-Null }
 
-# Started as another account (Start-Process -Credential), this process has
-# the environment of the account that started it (a run showed the other
-# account's temporary folder here, which this one may not write). The
-# folders of this account are asked from the system and put in their
-# variables, for this script and for every program it starts.
-$Me = [Security.Principal.WindowsIdentity]::GetCurrent().Name.Split('\')[-1]
+# Which account this is and where its folders are: started as another
+# account, the script must find that account's own folders in its
+# environment (the script that starts it sees to that).
+$Me = [Security.Principal.WindowsIdentity]::GetCurrent().Name.Split([char]92)[-1]
+Write-Host "OBSERVED: running as $Me; USERNAME $env:USERNAME, USERPROFILE $env:USERPROFILE, LOCALAPPDATA $env:LOCALAPPDATA, TEMP $env:TEMP"
 if ($env:USERNAME -ne $Me) {
-    $env:USERNAME = $Me
-    $env:USERPROFILE = [Environment]::GetFolderPath('UserProfile')
-    $env:APPDATA = [Environment]::GetFolderPath('ApplicationData')
-    $env:LOCALAPPDATA = [Environment]::GetFolderPath('LocalApplicationData')
-    $env:HOMEDRIVE = Split-Path -Qualifier $env:USERPROFILE
-    $env:HOMEPATH = Split-Path -NoQualifier $env:USERPROFILE
-    $env:TEMP = Join-Path $env:LOCALAPPDATA 'Temp'
-    $env:TMP = $env:TEMP
-    New-Item -ItemType Directory -Force -Path $env:TEMP | Out-Null
-    Write-Host "OBSERVED: the environment was another account's; now USERPROFILE $env:USERPROFILE, TEMP $env:TEMP"
+    Write-Host "::error::the environment is another account's ($env:USERNAME, not $Me): nothing below would test this account"
+    exit 1
 }
 if ($Folder -ne '') { $Folder = (Resolve-Path -LiteralPath $Folder).Path }
 

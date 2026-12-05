@@ -288,7 +288,12 @@ impl Root {
 
     /// Waits until the counter is above `than`; the value seen.
     fn counter_above(&self, pane: u64, than: u64) -> Option<u64> {
-        let end = Instant::now() + WAIT;
+        self.counter_above_within(pane, than, WAIT)
+    }
+
+    /// [`Root::counter_above`] with its own time limit.
+    fn counter_above_within(&self, pane: u64, than: u64, limit: Duration) -> Option<u64> {
+        let end = Instant::now() + limit;
         loop {
             match self.counter(pane) {
                 Some(n) if n > than => return Some(n),
@@ -371,7 +376,12 @@ fn an_upgrade_keeps_the_program_and_a_dead_successor_leaves_the_old_daemon_servi
     let Some(pane) = pane else {
         panic!("no session: {:?}\nlog: {}", root.failed, root.log());
     };
-    let first = root.counter_above(pane, 0).unwrap_or(0);
+    // The first start of PowerShell on a machine can take longer than every
+    // later step (a run showed the first tick only after more than half a
+    // minute, and five ticks a second from then on).
+    let first = root
+        .counter_above_within(pane, 0, Duration::from_secs(180))
+        .unwrap_or(0);
     let pid = root.pane_pid(pane).unwrap_or(0);
     root.step(
         "the counter runs",

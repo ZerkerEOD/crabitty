@@ -368,6 +368,21 @@ impl TerminalWindow {
         let folder =
             self.inherited_cwd(crabitty_config::model::NewWorkingDirectory::Inherit, false);
         let home = super::actions::home_dir();
+        // The home folder under another spelling is still the home folder:
+        // a program reports the real path, and the home may be reached
+        // through a link (on macOS `/var` is one into `/private`).
+        let home = match (&folder, home) {
+            (Some(f), Some(h))
+                if !h.components().eq(f.components())
+                    && std::fs::canonicalize(f)
+                        .ok()
+                        .zip(std::fs::canonicalize(&h).ok())
+                        .is_some_and(|(a, b)| a == b) =>
+            {
+                Some(f.clone())
+            }
+            (_, h) => h,
+        };
         match folder.and_then(|f| folder_name(&f, home.as_deref())) {
             Some(name) => free_name(&name, own),
             None => own.to_owned(),

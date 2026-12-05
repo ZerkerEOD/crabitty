@@ -267,14 +267,23 @@ fn a_released_control_never_signals() {
 }
 
 /// A pipe whose ends are close-on-exec, so a program another test starts
-/// meanwhile does not inherit them (macOS has no `pipe2`: the flags follow
-/// the `pipe` at once).
+/// meanwhile does not inherit them. Linux makes it so in one call. macOS
+/// has no `pipe2`: the flags follow the `pipe` at once, and a program
+/// started in between could still inherit an end (a run on Linux, made
+/// this way then, showed a write end kept open by another test's program).
 fn cloexec_pipe() -> (OwnedFd, OwnedFd) {
-    let (r, w) = rustix::pipe::pipe().unwrap();
-    for fd in [&r, &w] {
-        rustix::io::fcntl_setfd(fd, rustix::io::FdFlags::CLOEXEC).unwrap();
+    #[cfg(target_os = "linux")]
+    {
+        rustix::pipe::pipe_with(rustix::pipe::PipeFlags::CLOEXEC).unwrap()
     }
-    (r, w)
+    #[cfg(not(target_os = "linux"))]
+    {
+        let (r, w) = rustix::pipe::pipe().unwrap();
+        for fd in [&r, &w] {
+            rustix::io::fcntl_setfd(fd, rustix::io::FdFlags::CLOEXEC).unwrap();
+        }
+        (r, w)
+    }
 }
 
 /// Whether every copy of a pipe's write end is closed: a read of the

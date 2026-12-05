@@ -48,12 +48,25 @@ try {
     icacls $Share /grant "${Name}:(OI)(CI)M" | Out-Null
 
     $secure = ConvertTo-SecureString $password -AsPlainText -Force
-    $cred = New-Object System.Management.Automation.PSCredential("$env:COMPUTERNAME\$Name", $secure)
     $pwsh = (Get-Command pwsh -ErrorAction Stop).Source
     $all = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $Script) + $Arguments + @('-Log', $log)
-    $p = Start-Process -FilePath $pwsh -ArgumentList $all -Credential $cred -LoadUserProfile `
-        -WorkingDirectory $Share -PassThru
-    $null = $p.Handle
+    # Started with the account's own environment: the start information's
+    # environment is never read here (reading it fills it with this
+    # process's), so the system builds the one of the account's profile
+    # (its USERPROFILE, APPDATA, LOCALAPPDATA, TEMP). Start-Process
+    # -Credential hands the new process this process's environment
+    # instead (two runs showed the script working in the runner's folders).
+    $psi = New-Object System.Diagnostics.ProcessStartInfo
+    $psi.FileName = $pwsh
+    foreach ($a in $all) { $psi.ArgumentList.Add($a) }
+    $psi.UseShellExecute = $false
+    $psi.CreateNoWindow = $true
+    $psi.UserName = $Name
+    $psi.Domain = $env:COMPUTERNAME
+    $psi.Password = $secure
+    $psi.LoadUserProfile = $true
+    $psi.WorkingDirectory = $Share
+    $p = [System.Diagnostics.Process]::Start($psi)
     if ($p.WaitForExit($Minutes * 60 * 1000)) {
         $p.WaitForExit()
         $code = $p.ExitCode
