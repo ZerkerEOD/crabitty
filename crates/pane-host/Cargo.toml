@@ -18,8 +18,8 @@ path = "src/main.rs"
 crabitty-brand = { version = "0.0.0", path = "../brand" }
 crabitty-pty = { version = "0.0.0", path = "../pty" }
 
-# The Windows resource script (icon, version information) for a build
-# script to come; nothing uses it yet.
+# build.rs embeds the Windows resources (manifest, icon, version
+# information) through crabitty-winres; nothing happens for other targets.
 [build-dependencies]
 crabitty-winres = { version = "0.0.0", path = "../winres" }
 

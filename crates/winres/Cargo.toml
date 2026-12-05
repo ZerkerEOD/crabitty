@@ -8,7 +8,12 @@ license.workspace = true
 repository.workspace = true
 publish.workspace = true
 
+# Used only as a build-dependency. embed-resource 3.0.12 (MIT) compiles the
+# script with the Windows resource compiler; it was already in the
+# workspace for the launcher's manifest. The brand crate gives the names.
 [dependencies]
+crabitty-brand = { version = "0.0.0", path = "../brand" }
+embed-resource = "3.0.12"
 
 [lints]
 workspace = true

@@ -33,5 +33,10 @@ crabitty-plugin-testkit = { version = "0.0.0", path = "../../crates/plugin-testk
 crabitty-core = { version = "0.0.0", path = "../../crates/core" }
 crabitty-plugin-package = { version = "0.0.0", path = "../../crates/plugin-package" }
 
+# build.rs embeds the Windows resources (manifest, icon, version
+# information) through crabitty-winres; nothing happens for other targets.
+[build-dependencies]
+crabitty-winres = { version = "0.0.0", path = "../../crates/winres" }
+
 [lints]
 workspace = true
