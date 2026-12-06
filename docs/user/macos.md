@@ -85,6 +85,15 @@ program that drives sessions finds it with `ls --json --panes`, reads it with
   Command+= and Command+Minus change the text size, Control+Command+F
   fills the screen, Command+Q quits. A Command key the menu bar does not use
   reaches the program as Super.
+- The menu bar's shortcuts follow your key bindings ([Keys](keys.md)): change
+  or remove one in Settings or in `[keybinds]`, and the menu shows the new key
+  once the configuration is read again. A key bound to `"none"` leaves its menu
+  item without a shortcut, and the key goes to the terminal. Hide, Hide Others
+  and Minimise keep their keys.
+- The Help menu holds "Crabitty Help", which opens the help window (F1 on
+  Linux and Windows).
+- The window's title-bar buttons are the system's own, and the system gives
+  them no tooltips.
 - Option works as it does everywhere on macOS: it types the other characters
   of your keyboard layout (Option+E then E types é, Option+F types ƒ). When
   Option types nothing (Option with an arrow key, for example), the program

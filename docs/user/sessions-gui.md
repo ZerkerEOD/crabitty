@@ -180,11 +180,29 @@ Enter on:
 - a session that a window of another Crabitty program shows (another instance, started with
   its own `--config`, for example): the daemon asks that window to come forward with that tab
   and pane, and the overview says "Asked the other window to come forward." When no such window
-  can be raised within a few seconds, a new window opens here instead;
+  can be raised within a few seconds, a new window opens here instead (see below for when a
+  window asked to come forward may stay behind);
 - a session that no window here shows: it opens in a new session window, which focuses that
   pane (or restores that parked pane) once the session has arrived. When the session is also
   open somewhere else, the new window says where, for example "Also open in: the terminal
   client on this computer, a phone."
+
+A window that is asked to come forward (another window of this application, or another
+Crabitty program's) is given the right to take the focus from the window you pressed Enter in.
+Whether it really comes to the front is the system's decision:
+
+- **Wayland**: the compositor decides, and may refuse when that right is old or was not given
+  for your last key press or click. A compositor without the activation protocol never lets the
+  window come forward.
+- **X11**: the window manager may refuse when you typed in another program in the meantime.
+- **macOS 14 and newer**: refused unless the asking window was Crabitty's and no other app was
+  used in between; the Dock icon then bounces. macOS 13 and older does not refuse.
+- **Windows**: refused unless your last key press or click went to the asking window; the
+  window's taskbar button then flashes until you choose it.
+
+A greyed entry of a row's menu gives its reason: on Linux when you point at the entry, on macOS
+as the entry's tooltip, and on Windows in a tooltip beside the pointer while the entry is
+highlighted.
 
 Delete and F2 work in the window that shows the row: another window here comes forward and asks
 there. Ending a session from its row asks "End session 'NAME'?" and says how many programs run in
@@ -487,8 +505,13 @@ right_click = "ask"   # "ask", "menu" or "program"
 | `menu` | opens the menu | goes to the program |
 | `program` | goes to the program | opens the menu |
 
-With `ask`, the first right-click in such a program, once in each window while the application
-runs, also tells you what a right-click does and that you can change it in Settings. Shift is
+With `ask`, the first right-click in such a program opens the menu and also shows a bar over the
+terminal: "This program asked for the mouse. What should a right-click do while a program has the
+mouse?", with the buttons "Open Crabitty's menu", "Give it to the program" and "Not now". The
+first two keep your answer in `mouse.right_click` (`menu` or `program`) and every window follows
+it; with "Not now" the question comes again in another window, or after the application starts
+again. To change the answer later, use Settings, Clipboard and mouse, "Right-click in mouse
+programs". This is the same on Linux, macOS and Windows. Shift is
 not passed on to the program, and the press and the release of one click always go to the same
 place. While you drag a selection, the mouse is the window's.
 

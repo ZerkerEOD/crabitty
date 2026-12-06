@@ -24,8 +24,8 @@ helper commands: `crab`](crab.md) describes the second.
 | [The relay](relay.md) | Being alerted when a host goes silent: enrol, watch, what an alert means |
 | [tmux](tmux.md) | Adopting tmux sessions, and what is refused |
 | [The agents plugin](agents.md) | Claude Code and Codex: the running and recent agents, going to one, resuming one, what it reads, hooks, permissions |
-| [The status bar](status-bar.md) | The line of items the in-terminal client shows: every item, formats, the computer's figures, commands of your own |
-| [Keys](keys.md) | Binding keys to actions in the window and in the in-terminal client |
+| [The status bar](status-bar.md) | The bar of items in the window and the in-terminal client's status line: every item, formats, the computer's figures, commands of your own |
+| [Keys](keys.md) | The help window and its key sheet, the tab bar's tooltips, changing keys in Settings or in the file, for the window and the in-terminal client |
 | [Security notes](security.md) | Read-only attachments, shared hosts, the access log |
 
 Phase 6 adds devices and network services:

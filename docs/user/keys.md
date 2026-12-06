@@ -3,7 +3,66 @@
 Every action of the window has a name (`new_tab`, `split_right`, `open_overview`, …) and is in
 the command palette (`Ctrl+Shift+P`) under its title. A key binding ties a key to an action. The
 window's keys are in the `[keybinds]` section of the configuration file; the in-terminal client's
-keys after the prefix are in `[client.prefix_keys]`.
+keys after the prefix are in `[client.prefix_keys]`. You can change both in Settings, on the
+Key bindings page, or in the file.
+
+## Help and the key sheet
+
+"Help…" (`open_help`; `F1`, and on a Mac "Crabitty Help" in the Help menu instead; also in a
+pane's right-click menu) opens the help window. Its first part, Keys, lists every action that
+has a key, grouped, with the keys in force now, and the overview's keys and what the mouse does;
+type in its filter to find an action or a key. The other parts are short pages on sessions and
+closing, the overview, the agents plugin, the mouse, the status bar, key bindings and running
+without a display. After you change a key, the list is up to date the next time the help window
+comes to the front. On Windows, Escape does not close the help window while its filter has the
+keyboard: use its Close button.
+
+Holding the pointer over the buttons of the tab bar names them, with their key where one is
+bound: "New tab (Ctrl+Shift+T)", "New tab with a profile", "Close tab", "Minimise", "Maximise"
+or "Restore", and "Close window". On a Mac the title bar's buttons are the system's own, and the
+system gives them no tooltips.
+
+## Changing keys in Settings
+
+The Key bindings page has two lists: "Keys in the window", and "Keys after the prefix key in the
+terminal client". Each action is a row with its keys; a key you set is marked "(yours)", a
+built-in one "(default)". The filter above the lists ("Search actions and keys") finds actions
+by name and by key; on a Mac it applies when you press Return.
+
+- **Add a key** waits for the next key you press in the settings window and gives it to the
+  action. Escape stops the waiting, so to bind Escape itself, write it in **Type it** (on macOS
+  and Windows "Type it…"): a key written as in the file, such as `escape` or `ctrl+shift+t`, or
+  in the terminal client's list one character such as `d` or `%`.
+- Each key has a button of its own, such as "Ctrl+Shift+T (default) ×", that removes it.
+  **Reset** gives the action its built-in keys back.
+- **Reset all**, under each list, removes every key you set in that list after a question:
+  "Remove every key you set for the window and go back to the default keys?", or the same for
+  the keys after the prefix.
+- When the key already runs another action, a question titled "Key bindings" asks whether to use
+  it for this action instead ("Ctrl+Shift+D runs Split Right now. Use it for … instead?"), with
+  Replace and Cancel.
+
+Some keys are refused, with a sentence that says why:
+
+- A key that types a character (a letter, a digit or a sign, alone or with Shift) cannot run an
+  action: hold Ctrl or another modifier with it.
+- Keys the system keeps for itself, such as `Alt+Tab`, are refused, and the sentence names the
+  system.
+- On a Mac, Option with a letter, a digit or a sign types a character, so it cannot run an
+  action.
+- In the terminal client's list, the prefix key cannot be bound after itself: pressed twice, it
+  goes to the program.
+
+Two ways of writing the same key, such as `ctrl+plus` and `ctrl+shift+=`, are one key on a US
+keyboard layout, so a key set the one way takes the action from the other. On other layouts two
+such spellings are not seen as the same key.
+
+Every change is written to your configuration file at once and every window follows it. On a
+Mac the menu bar's shortcuts follow too (see [macOS](macos.md#keys)).
+
+Opening the configuration file (`open_config_file`) when you have none yet makes one in which every setting is
+written out with its built-in value as a comment, so it changes nothing yet. To use a setting,
+remove the `#` at the start of its line and of the `[section]` line above it.
 
 ## The window's keys
 
