@@ -156,7 +156,9 @@ mod tests {
         let (a, b) = UnixStream::pair().unwrap();
         b.shutdown(Shutdown::Write).unwrap();
         shut_stream(&a);
-        b.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        // No read time limit is set on `b` here: with both its sides shut
+        // macOS refuses to set one.
+        assert!(stream_readable(b.as_fd(), Some(Duration::from_secs(5))).unwrap());
         let mut one = [0u8; 1];
         assert_eq!(read_stream(&b, &mut one).unwrap(), 0);
         // Again: nothing to report.
@@ -174,11 +176,11 @@ mod tests {
                     for _ in 0..TRIES {
                         let (a, b) = UnixStream::pair().unwrap();
                         let w = a.try_clone().unwrap();
+                        b.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
                         let t = std::thread::spawn(move || {
                             (&w).write_all(b"goodbye").unwrap();
                             shut_stream(&w);
                         });
-                        b.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
                         let mut got = Vec::new();
                         let mut buf = [0u8; 16];
                         loop {

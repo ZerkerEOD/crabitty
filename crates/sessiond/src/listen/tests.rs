@@ -123,7 +123,9 @@ fn a_paired_device_is_served_with_its_peer_and_exporter() {
     let mut b = [0u8; 4];
     c.read_exact(&mut b).unwrap();
     assert_eq!(&b, b"back");
-    assert_eq!(rig.listen.live_connections(), 1);
+    // Waited for: the handshake keeps an entry of its own for the
+    // connection until it has handed it on, a moment after the sink has it.
+    assert!(wait_until(T, || rig.listen.live_connections() == 1));
     drop(s);
     assert!(wait_until(T, || rig.listen.live_connections() == 0));
 }
