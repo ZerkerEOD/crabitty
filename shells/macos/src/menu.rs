@@ -274,11 +274,12 @@ mod tests {
 
     /// The menu bar with the Mac's default menu keys written out as
     /// `[keybinds]` lines (so that the tests read the same on every
-    /// system), and `lines` in place of a default with the same key.
+    /// system), and `lines` in place of a default with the same key or the
+    /// same action.
     fn menu_with(lines: &[(&str, &str)]) -> Vec<Menu> {
         let mut text = String::from("[keybinds]\n");
         for (chord, id) in MACOS_MENU_CHORDS {
-            if !lines.iter().any(|(c, _)| c == chord) {
+            if !lines.iter().any(|(c, a)| c == chord || a == id) {
                 text.push_str(&format!("\"{chord}\" = \"{id}\"\n"));
             }
         }
