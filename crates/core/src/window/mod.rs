@@ -17,7 +17,10 @@
 //! (`perform`, tabs, splits, closing), `events` (wakes, pane events,
 //! config reloads), `overlays` (palette and search bars), `toast` (short
 //! confirmations over the content), `services` (notifications, links,
-//! themes, targeted font fallback, moving tabs between windows).
+//! themes, targeted font fallback, moving tabs between windows),
+//! `status_bar` (the bar of `[status_bar]`: what it shows, its figures and
+//! commands, its clicks). The window's bands (strip, bar, panes, tray) come
+//! from one place, [`Bands`].
 
 mod actions;
 mod applied;
@@ -64,6 +67,9 @@ pub mod session_picker;
 #[cfg(test)]
 mod session_tests;
 mod sessions_ui;
+mod status_bar;
+#[cfg(test)]
+mod status_bar_tests;
 #[cfg(test)]
 mod strip_tests;
 #[cfg(test)]
@@ -646,6 +652,79 @@ pub struct TerminalWindow {
     /// the link or the connector said it (`auto`): the notice says it in
     /// plain words, this keeps the words for logs and tests.
     fell_back_why: Option<String>,
+    /// The status bar (`[status_bar]`): its spec, where its figures and
+    /// command lines come from, and the line last drawn (`status_bar`).
+    bar: status_bar::BarState,
+}
+
+/// The window's horizontal bands, physical pixel heights, top to bottom:
+/// the tab strip, a status bar at the top, the panes (what is left), the
+/// tray of parked panes and a status bar at the bottom. Every part of the
+/// window that needs the panes' area or one of the bands asks one of
+/// these, so a band added or taken away moves everything else with it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Bands {
+    /// The tab strip (0 when hidden).
+    pub(crate) strip: u32,
+    /// A status bar under the strip (0 unless `[status_bar] show = "top"`).
+    pub(crate) bar_top: u32,
+    /// A status bar along the bottom edge (0 unless `show = "bottom"`).
+    pub(crate) bar_bottom: u32,
+    /// The tray band, above a bottom bar (0 when hidden).
+    pub(crate) tray: u32,
+}
+
+impl Bands {
+    /// Where the panes' area starts.
+    pub(crate) fn top(&self) -> u32 {
+        self.strip + self.bar_top
+    }
+
+    /// The panes' area of a `width` × `height` surface.
+    pub(crate) fn content(&self, width: u32, height: u32) -> Rect {
+        let top = self.top();
+        [
+            0,
+            top,
+            width,
+            height.saturating_sub(top + self.tray + self.bar_bottom),
+        ]
+    }
+
+    /// The area between the strip and top bar above and the bottom bar
+    /// below, the tray's band included: what the overview fills.
+    pub(crate) fn between_bars(&self, width: u32, height: u32) -> Rect {
+        let top = self.top();
+        [0, top, width, height.saturating_sub(top + self.bar_bottom)]
+    }
+
+    /// The status bar's box, when it shows.
+    pub(crate) fn bar(&self, width: u32, height: u32) -> Option<Rect> {
+        if self.bar_top > 0 {
+            Some([0, self.strip, width, self.bar_top])
+        } else if self.bar_bottom > 0 {
+            Some([
+                0,
+                height.saturating_sub(self.bar_bottom),
+                width,
+                self.bar_bottom,
+            ])
+        } else {
+            None
+        }
+    }
+
+    /// The tray's band, when it shows: right above a bottom bar.
+    pub(crate) fn tray_band(&self, width: u32, height: u32) -> Option<Rect> {
+        (self.tray > 0).then(|| {
+            [
+                0,
+                height.saturating_sub(self.bar_bottom + self.tray),
+                width,
+                self.tray,
+            ]
+        })
+    }
 }
 
 impl std::fmt::Debug for TerminalWindow {
@@ -750,6 +829,7 @@ impl TerminalWindow {
         let (keymap, warnings, _) =
             Keymap::build_with_plugins(&config.keybinds, &registry, &[], false);
         renderer.set_highlight_colors(apply::highlight_colors(&config));
+        let bar = status_bar::BarState::new(&config.status_bar);
         let mut w = Self {
             #[cfg(any(target_os = "linux", target_os = "macos", windows))]
             promote: None,
@@ -822,6 +902,7 @@ impl TerminalWindow {
             overview: None,
             reported_folders: Vec::new(),
             fell_back_why: None,
+            bar,
             config,
         };
         let title_setting = w.config.tabs.title.clone();
@@ -1367,7 +1448,11 @@ impl TerminalWindow {
                 // A session window's chip first (remote-sessions 10.1).
                 let mut s = self.session_status();
                 s.extend(self.status_chrome());
-                s
+                // What the status bar shows instead leaves the strip.
+                match self.strip_status_kept() {
+                    Some(kept) => kept.iter().filter_map(|i| s.get(*i).cloned()).collect(),
+                    None => s,
+                }
             },
             indicator: self.plugin_ui.indicator.clone(),
         }
@@ -1387,6 +1472,7 @@ impl TerminalWindow {
                 .map(crate::chrome::tab_tooltip),
             ChromeHit::Status(i) => self.status_tooltip(i),
             ChromeHit::Indicator => self.indicator_tooltip(),
+            ChromeHit::Bar(i) => self.bar_tooltip(i),
             _ => None,
         }
     }
@@ -1403,11 +1489,22 @@ impl TerminalWindow {
     /// What is at a surface point (physical pixels): Win32 maps it to
     /// `WM_NCHITTEST` codes, GTK starts moves and resizes from presses on
     /// [`ChromeHit::Drag`] and the edges (spec section 4.5).
+    ///
+    /// The status bar is asked first ([`ChromeHit::Bar`]). A
+    /// [`ChromeHit::Status`] is always an index into the whole status list
+    /// (the window's label, its marks, then the plugins' segments), also
+    /// while the bar has taken some of them out of the strip.
     pub fn chrome_hit(&self, x: f64, y: f64) -> ChromeHit {
+        if let Some(hit) = self.bar_hit(x, y) {
+            return hit;
+        }
         if self.strip_height_now() == 0 {
             return ChromeHit::Client;
         }
-        self.strip_layout().hit(x, y)
+        match self.strip_layout().hit(x, y) {
+            ChromeHit::Status(i) => ChromeHit::Status(self.status_index_of_strip(i)),
+            hit => hit,
+        }
     }
 
     /// Whether we draw the caption (Windows always; GTK where the
@@ -1520,9 +1617,11 @@ impl TerminalWindow {
         use crabitty_config::model::TabBarMode;
         let caption = self.caption == CaptionMode::Drawn && !self.fullscreen;
         // A session window always shows its strip: the chip names the
-        // session and its connection (remote-sessions 10.1).
+        // session and its connection (remote-sessions 10.1). When the
+        // status bar carries the label, `tabs.show` decides as for any
+        // window.
         caption
-            || self.session.is_some()
+            || (self.session.is_some() && !self.label_in_bar())
             || match self.config.tabs.show {
                 TabBarMode::Auto => tabs > 1,
                 TabBarMode::Always => true,
@@ -1532,7 +1631,7 @@ impl TerminalWindow {
 
     fn strip_height_for(&self, tabs: usize) -> u32 {
         let g = self.renderer.geometry();
-        let show = if self.session.is_some() {
+        let show = if self.session.is_some() && !self.label_in_bar() {
             crabitty_config::model::TabBarMode::Always
         } else {
             self.config.tabs.show
@@ -1545,22 +1644,68 @@ impl TerminalWindow {
         self.strip_height_for(self.model.len() + self.views.len())
     }
 
-    /// One tab of one pane, no strip and no tray band: the Phase 2 single
-    /// view.
+    /// The bands with `tabs` tabs (and views) and `tasks` parked tasks.
+    pub(crate) fn bands_for(&self, tabs: usize, tasks: usize) -> Bands {
+        self.bands_with(self.strip_height_for(tabs), self.tray_height_for(tasks))
+    }
+
+    /// The bands now.
+    pub(crate) fn bands(&self) -> Bands {
+        self.bands_for(self.model.len() + self.views.len(), self.tray.len())
+    }
+
+    /// The bands with a strip of `strip` and a tray of `tray` pixels, and
+    /// the status bar where `[status_bar] show` puts it.
+    pub(crate) fn bands_with(&self, strip: u32, tray: u32) -> Bands {
+        let bar = self.bar_height_with(strip);
+        let top = self.config.status_bar.show == crabitty_config::status_bar::BarShow::Top;
+        Bands {
+            strip,
+            bar_top: if top { bar } else { 0 },
+            bar_bottom: if top { 0 } else { bar },
+            tray,
+        }
+    }
+
+    /// The status bar's height below a strip of `strip` pixels: 0 while it
+    /// is off; never so tall that nothing is left of the surface.
+    pub(crate) fn bar_height_with(&self, strip: u32) -> u32 {
+        let g = self.renderer.geometry();
+        crate::chrome::bar_height(self.config.status_bar.show, g.surface.scale.0)
+            .min(g.surface.height.saturating_sub(strip + 1))
+    }
+
+    /// The status bar's height now.
+    pub(crate) fn bar_height_now(&self) -> u32 {
+        self.bar_height_with(self.strip_height_now())
+    }
+
+    /// The strip or the status bar shows: pointer events go through the
+    /// strip's handler first.
+    pub(crate) fn strip_or_bar(&self) -> bool {
+        self.strip_height_now() > 0 || self.bar_height_now() > 0
+    }
+
+    /// One tab of one pane, no strip, no status bar and no tray band: the
+    /// Phase 2 single view.
     fn single_view(&self) -> bool {
         self.model.len() == 1
             && self.model.tabs()[0].tree().is_single()
             && self.strip_height_now() == 0
+            && self.bar_height_now() == 0
             && self.tray_height_now() == 0
             && self.views.active().is_none()
     }
 
-    /// Tells the shell when the strip appeared, vanished or changed
-    /// height; the window title and taskbar progress follow the tab.
+    /// Tells the shell when the strip or the status bar appeared, vanished
+    /// or changed height; the window title and taskbar progress follow the
+    /// tab.
     fn chrome_update(&mut self, host: &mut dyn Host) {
         let h = self.strip_height_now();
-        if h != self.strip_height {
+        let bar = self.bar_height_now();
+        if h != self.strip_height || bar != self.bar.height {
             self.strip_height = h;
+            self.bar.height = bar;
             host.chrome_changed();
         }
         self.update_title(host);
@@ -1598,17 +1743,11 @@ impl TerminalWindow {
         self.model.index_of_pane(id)
     }
 
-    /// The area below the strip and above the tray band, physical pixels.
+    /// The area below the strip and a top status bar and above the tray
+    /// band and a bottom status bar, physical pixels.
     fn content_bounds(&self) -> Rect {
         let g = self.renderer.geometry();
-        let h = self.strip_height_now();
-        let band = self.tray_height_now();
-        [
-            0,
-            h,
-            g.surface.width,
-            g.surface.height.saturating_sub(h + band),
-        ]
+        self.bands().content(g.surface.width, g.surface.height)
     }
 
     fn layout_params(&self) -> LayoutParams {
@@ -1866,9 +2005,18 @@ impl TerminalWindow {
         target: B::Target<'_>,
         now: Instant,
     ) -> Result<RenderReport, BackendError> {
+        // The status bar's line for this frame, and when it must be drawn
+        // again (`status_bar`): only a window that is drawn asks for that.
+        let (bar_changed, bar_wake) = self.bar_frame(now);
         // The overview fills the window instead of the panes (`overview`).
         if self.overview.is_some() {
-            return self.render_overview(backend, target, now);
+            let mut report = self.render_overview(backend, target, now)?;
+            report.drew |= bar_changed;
+            report.wake_at = match (report.wake_at, bar_wake) {
+                (Some(a), Some(b)) => Some(a.min(b)),
+                (a, b) => a.or(b),
+            };
+            return Ok(report);
         }
         self.sync_grid();
         let pty_wake = self.flush_pty_sizes(now);
@@ -1959,12 +2107,12 @@ impl TerminalWindow {
         } else {
             outcome.wake_at
         };
-        let wake_at = [pty_wake, toast_wake]
+        let wake_at = [pty_wake, toast_wake, bar_wake]
             .into_iter()
             .flatten()
             .fold(wake_at, |at, w| Some(at.map_or(w, |a| a.min(w))));
         Ok(RenderReport {
-            drew: outcome.changed | std::mem::take(&mut self.toast_changed),
+            drew: outcome.changed | std::mem::take(&mut self.toast_changed) | bar_changed,
             first_content,
             wake_at,
         })
@@ -2144,23 +2292,31 @@ impl TerminalWindow {
         let mut chrome = self.session_chrome();
         chrome.extend(self.chrome_items(&layout));
         chrome.extend(self.tray_chrome(now));
+        chrome.extend(self.bar_items());
         (had_output, total, views, chrome)
+    }
+
+    /// The strip's items, with the pointer's state in the strip's own
+    /// numbering of its status items (the status bar may have taken some).
+    pub(super) fn strip_chrome(&self) -> Vec<ChromeItem> {
+        let colors = self.chrome_colors();
+        let scale = self.renderer.geometry().surface.scale.0;
+        let model = self.chrome_model();
+        let strip = self.strip_layout();
+        crate::chrome::strip_items(
+            &model,
+            &strip,
+            &colors,
+            &self.strip_state(),
+            scale,
+            self.transparent_strip,
+        )
     }
 
     /// Strip, divider and focus-border items for the frame.
     fn chrome_items(&self, layout: &Layout) -> Vec<ChromeItem> {
         let colors = self.chrome_colors();
-        let scale = self.renderer.geometry().surface.scale.0;
-        let model = self.chrome_model();
-        let strip = self.strip_layout();
-        let mut items = crate::chrome::strip_items(
-            &model,
-            &strip,
-            &colors,
-            &self.chrome_state,
-            scale,
-            self.transparent_strip,
-        );
+        let mut items = self.strip_chrome();
         for (_, r) in &layout.dividers {
             items.push(crate::chrome::solid(*r, colors.divider));
         }
@@ -2251,6 +2407,9 @@ impl TerminalWindow {
     /// Terminates every pane (window closing) and writes the startup trace
     /// if it is still pending.
     pub fn shutdown(&mut self) {
+        // The bar's figures stop first: the subscription ends while the
+        // link still carries it, the local sampler loses this window.
+        self.bar_stop();
         // A session window detaches; its session lives on (spec 10.1).
         self.detach_session();
         self.record_closed();

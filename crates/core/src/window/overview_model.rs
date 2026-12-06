@@ -850,7 +850,7 @@ fn clean(s: &str, max: usize) -> String {
 }
 
 /// `path` with this account's home folder shown as `~`.
-fn tilde(path: &str, home: Option<&str>) -> String {
+pub(super) fn tilde(path: &str, home: Option<&str>) -> String {
     let home = home
         .map(|h| h.trim_end_matches('/'))
         .filter(|h| !h.is_empty());

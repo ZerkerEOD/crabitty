@@ -63,6 +63,11 @@
 //! When the strip is hidden the window draws the same label floating in
 //! the top-right corner, last in the overlay layer
 //! ([`floating_indicator`]).
+//!
+//! **The status bar** (`[status_bar] show`): one row of
+//! [`metrics::BAR_HEIGHT`] under the strip or along the window's bottom
+//! edge, with the line [`crate::status_bar::render`] makes for it laid out
+//! by [`BarLayout`] and drawn by [`bar_items`] in the strip's colours.
 
 use crabitty_config::model::Colors;
 use crabitty_render::{ChromeIcon, ChromeItem, ChromeText, RectKind, TextAlign};
@@ -231,6 +236,10 @@ pub enum ChromeHit {
     Status(usize),
     /// The high-risk capability indicator.
     Indicator,
+    /// A segment of the status bar (`[status_bar]`), by its place in
+    /// [`BarLine::segments`](crate::status_bar::BarLine::segments). The
+    /// bar's free room is [`ChromeHit::Client`].
+    Bar(usize),
 }
 
 /// Strip geometry for one window, in physical pixels.
@@ -337,6 +346,22 @@ pub mod metrics {
     /// cap height of the default 11 pt text, as Windows 11 draws its
     /// 10 px caption glyphs (our choice). Strokes are one logical pixel.
     pub const ICON: u16 = 10;
+    /// Height of the status bar (`[status_bar] show`), one line of the
+    /// chrome font with a little room above and below it.
+    pub const BAR_HEIGHT: u16 = 22;
+    /// Space between the status bar's ends and its first and last
+    /// segment.
+    pub const BAR_PADDING: u16 = 8;
+}
+
+/// Height of the status bar in physical pixels: [`metrics::BAR_HEIGHT`]
+/// while `show` puts it at the top or the bottom, 0 when it is off. The
+/// bar stays in full screen.
+pub fn bar_height(show: crabitty_config::status_bar::BarShow, scale: f32) -> u32 {
+    match show {
+        crabitty_config::status_bar::BarShow::Off => 0,
+        _ => px(metrics::BAR_HEIGHT, scale),
+    }
 }
 
 /// Height of the strip in physical pixels for a window of `tabs` tabs:
@@ -1493,6 +1518,168 @@ pub fn floating_indicator(
     let mut out = Vec::new();
     indicator_items(&mut out, r, label, scale);
     (r, out)
+}
+
+// --------------------------------------------------------- status bar
+
+/// Where the status bar's segments are, physical pixels. The bar's line
+/// ([`crate::status_bar::render`]) is laid out from `origin`, one
+/// [`metrics::BAR_PADDING`] in from the left end, across `width`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct BarLayout {
+    /// The whole bar.
+    pub bar: Rect,
+    /// Where the line's `x` 0 is on the surface.
+    pub origin: u32,
+    /// The width the line was rendered for.
+    pub width: u32,
+    /// The bar sits at the top (under the strip): its edge towards the
+    /// panes is its bottom one. Otherwise it is the window's last row.
+    pub top: bool,
+    /// Each segment's box, in the order of
+    /// [`BarLine::segments`](crate::status_bar::BarLine::segments).
+    pub segments: Vec<Rect>,
+}
+
+impl BarLayout {
+    /// The width a line gets in a bar `bar_width` physical pixels wide.
+    pub fn line_width(bar_width: u32, scale: f32) -> u32 {
+        bar_width.saturating_sub(2 * px(metrics::BAR_PADDING, scale))
+    }
+
+    /// The boxes of `line`'s segments in `bar`.
+    pub fn compute(bar: Rect, top: bool, line: &crate::status_bar::BarLine, scale: f32) -> Self {
+        let origin = bar[0] + px(metrics::BAR_PADDING, scale).min(bar[2] / 2);
+        let width = Self::line_width(bar[2], scale);
+        let segments = line
+            .segments()
+            .map(|s| {
+                let x = origin.saturating_add(s.x.min(width));
+                let w = s.width.min(width.saturating_sub(s.x.min(width)));
+                [x, bar[1], w, bar[3]]
+            })
+            .collect();
+        Self {
+            bar,
+            origin,
+            width,
+            top,
+            segments,
+        }
+    }
+
+    /// What is at `(x, y)`: `None` outside the bar, [`ChromeHit::Bar`] on a
+    /// segment, [`ChromeHit::Client`] on the bar's free room.
+    pub fn hit(&self, x: f64, y: f64) -> Option<ChromeHit> {
+        if self.bar[3] == 0 || !inside(self.bar, x, y) {
+            return None;
+        }
+        Some(
+            self.segments
+                .iter()
+                .position(|r| r[2] > 0 && inside(*r, x, y))
+                .map_or(ChromeHit::Client, ChromeHit::Bar),
+        )
+    }
+}
+
+/// The status bar as chrome items: its background as the strip's (left out
+/// while the strip is see-through; tinted glass on a glass window, with a
+/// line along the edge towards the panes), a faint rounded background under
+/// a segment that does something while the pointer is over it or presses
+/// it, the separator between two segments of a group, and each segment's
+/// text in its tone's colour (the selected tab, the session and the marks
+/// bright and bold). An unfocused window draws the text at 60% alpha, as
+/// the strip.
+pub fn bar_items(
+    line: &crate::status_bar::BarLine,
+    layout: &BarLayout,
+    colors: &ChromeColors,
+    state: &ChromeState,
+    scale: f32,
+    focused: bool,
+    transparent_bar: bool,
+) -> Vec<ChromeItem> {
+    use crate::status_bar::BarHit;
+    let mut out = Vec::new();
+    let [x, y, w, h] = layout.bar;
+    if h == 0 || w == 0 {
+        return out;
+    }
+    let alpha = if focused { 1.0 } else { 0.6 };
+    let glass = colors.glass.as_ref();
+    let line_px = px(1, scale).max(1).min(h);
+    match glass {
+        Some(g) => {
+            out.push(solid(layout.bar, g.strip));
+            let edge = if layout.top { y + h - line_px } else { y };
+            out.push(solid([x, edge, w, line_px], g.hairline));
+        }
+        None if !transparent_bar => out.push(solid(layout.bar, colors.bar)),
+        None => {}
+    }
+    let separator_color = dim(colors.inactive_fg, alpha);
+    // The separators: between two shown segments of the same group.
+    if !line.separator.trim().is_empty() {
+        for group in [&line.left, &line.center, &line.right] {
+            let shown: Vec<&crate::status_bar::BarSegment> =
+                group.iter().filter(|s| s.width > 0).collect();
+            for pair in shown.windows(2) {
+                let from = layout.origin + pair[0].x + pair[0].width;
+                let to = layout.origin + pair[1].x;
+                if to > from {
+                    out.push(ChromeItem::Text(ChromeText {
+                        text: line.separator.clone(),
+                        rect: rectf([from, y, to - from, h]),
+                        color: separator_color,
+                        align: TextAlign::Center,
+                        bold: false,
+                    }));
+                }
+            }
+        }
+    }
+    for (i, (seg, r)) in line.segments().zip(&layout.segments).enumerate() {
+        if r[2] == 0 || seg.text.is_empty() {
+            continue;
+        }
+        let active = seg.hit != BarHit::Nothing
+            && (state.hover == Some(ChromeHit::Bar(i)) || state.pressed == Some(ChromeHit::Bar(i)));
+        if active {
+            // The background reaches a little past the text on each side.
+            let reach = px(metrics::STATUS_GAP, scale) / 2;
+            let inset = px(metrics::INDICATOR_INSET, scale).min(h / 4) / 2;
+            let pill = [
+                r[0].saturating_sub(reach).max(x),
+                y + inset,
+                r[2] + 2 * reach,
+                h.saturating_sub(2 * inset),
+            ];
+            rounded(
+                &mut out,
+                pill,
+                px(metrics::STATUS_RADIUS, scale),
+                glass.map_or(colors.chip_hover, |g| g.chip_hover),
+            );
+        }
+        let color = dim(
+            match seg.tone {
+                Tone::Normal => colors.inactive_fg,
+                Tone::Accent => colors.active_fg,
+                Tone::Warning => colors.warning,
+                Tone::Error => colors.error,
+            },
+            alpha,
+        );
+        out.push(ChromeItem::Text(ChromeText {
+            text: seg.text.clone(),
+            rect: rectf(*r),
+            color,
+            align: TextAlign::Start,
+            bold: seg.tone == Tone::Accent,
+        }));
+    }
+    out
 }
 
 /// The fewest cells of text a toast is drawn with: three characters and

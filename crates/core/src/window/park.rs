@@ -125,12 +125,9 @@ impl TerminalWindow {
 
     /// The band's layout, when it shows.
     pub fn tray_layout(&self) -> Option<TrayLayout> {
-        let h = self.tray_height_now();
-        if h == 0 {
-            return None;
-        }
         let g = self.renderer.geometry();
-        let band = [0, g.surface.height.saturating_sub(h), g.surface.width, h];
+        // Right above a bottom status bar.
+        let band = self.bands().tray_band(g.surface.width, g.surface.height)?;
         Some(TrayLayout::compute(
             &self.tray_view(Instant::now()),
             band,
@@ -167,7 +164,12 @@ impl TerminalWindow {
         }
         let g = self.renderer.geometry();
         let cell = u32::from(g.cell_height).max(1);
-        let total = g.surface.height.saturating_sub(self.strip_height_now());
+        // What the strip and the status bar leave.
+        let strip = self.strip_height_now();
+        let total = g
+            .surface
+            .height
+            .saturating_sub(strip + self.bar_height_with(strip));
         if self.tray.expanded && self.config.parking.preview {
             let h = self.tray_band(true);
             if total >= h + ROOM_EXPANDED * cell {
@@ -385,14 +387,12 @@ impl TerminalWindow {
         // The replacement's size: the parked pane's rectangle once the
         // band shows.
         let g = self.renderer.geometry();
-        let strip = self.strip_height_now();
-        let band = self.tray_height_for(self.tray.len() + 1);
-        let bounds = [
-            0,
-            strip,
-            g.surface.width,
-            g.surface.height.saturating_sub(strip + band),
-        ];
+        let bounds = self
+            .bands_with(
+                self.strip_height_now(),
+                self.tray_height_for(self.tray.len() + 1),
+            )
+            .content(g.surface.width, g.surface.height);
         let rect = self
             .model
             .active_tab()
@@ -641,14 +641,8 @@ impl TerminalWindow {
     /// The content area with `tasks` parked tasks.
     fn content_bounds_for(&self, tasks: usize) -> Rect {
         let g = self.renderer.geometry();
-        let strip = self.strip_height_now();
-        let band = self.tray_height_for(tasks);
-        [
-            0,
-            strip,
-            g.surface.width,
-            g.surface.height.saturating_sub(strip + band),
-        ]
+        self.bands_with(self.strip_height_now(), self.tray_height_for(tasks))
+            .content(g.surface.width, g.surface.height)
     }
 
     /// `parked` takes the place of `place`, the selected tab's focused

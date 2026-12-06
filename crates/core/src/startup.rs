@@ -207,8 +207,9 @@ impl Startup {
 
     /// The initial surface size of a window whose caption is `caption`:
     /// [`surface_size`](Self::surface_size) plus the strip when it shows
-    /// from the start (a drawn caption, or `tabs.show = "always"`), so the
-    /// panes get the configured grid below it (daily-driver spec 4.2).
+    /// from the start (a drawn caption, or `tabs.show = "always"`) and the
+    /// status bar while `[status_bar] show` is not off, so the panes get
+    /// the configured grid between them (daily-driver spec 4.2).
     /// Both shells size their first window with it.
     pub fn surface_size_for(
         &self,
@@ -218,7 +219,8 @@ impl Startup {
     ) -> (u32, u32) {
         let (w, h) = self.surface_size(fonts, scale);
         let strip = crate::chrome::strip_height(self.config.tabs.show, caption, false, 1, scale.0);
-        (w, h + strip)
+        let bar = crate::chrome::bar_height(self.config.status_bar.show, scale.0);
+        (w, h + strip + bar)
     }
 
     /// The initial surface size of a window that comes back with `tabs`
@@ -248,7 +250,8 @@ impl Startup {
             tabs.max(1),
             scale.0,
         );
-        (w, h + strip)
+        let bar = crate::chrome::bar_height(self.config.status_bar.show, scale.0);
+        (w, h + strip + bar)
     }
 
     /// Spawns the pane (marks `pty_spawned`). Call it as early as possible,

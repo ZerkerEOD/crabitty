@@ -332,13 +332,10 @@ impl TerminalWindow {
     /// rectangle in its tab, below the strip `layout`'s tabs need.
     fn sizes_in(&self, layout: &SessionLayout) -> HashMap<PaneId, WinSize> {
         let g = self.renderer.geometry();
-        let strip = self.strip_height_for(layout.tabs().len());
-        let bounds: Rect = [
-            0,
-            strip,
-            g.surface.width,
-            g.surface.height.saturating_sub(strip),
-        ];
+        // Nothing is parked in a rebuilt window: no tray band.
+        let bounds: Rect = self
+            .bands_with(self.strip_height_for(layout.tabs().len()), 0)
+            .content(g.surface.width, g.surface.height);
         let params = self.layout_params();
         let size_of = |rect: Rect| {
             let grid = self.geometry_in(rect);

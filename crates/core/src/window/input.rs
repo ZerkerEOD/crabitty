@@ -579,9 +579,7 @@ impl TerminalWindow {
             }
             return;
         }
-        if (self.strip_height_now() > 0 || self.mouse.tab_drag.is_some())
-            && self.strip_mouse(host, &m)
-        {
+        if (self.strip_or_bar() || self.mouse.tab_drag.is_some()) && self.strip_mouse(host, &m) {
             return;
         }
         if self.mouse.selecting.is_none()
@@ -827,6 +825,7 @@ impl TerminalWindow {
                         }
                         // The plugin page lists who uses what (spec 7.2).
                         ChromeHit::Indicator => host.open_settings(),
+                        ChromeHit::Bar(i) => self.bar_clicked(host, i, m.x, m.y),
                         _ => {}
                     }
                 }
