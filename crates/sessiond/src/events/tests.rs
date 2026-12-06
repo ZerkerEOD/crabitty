@@ -1063,6 +1063,16 @@ host = "smtp.example.org"
 "#,
         None,
     );
+    // The sentence is in the event log from the first start, not only
+    // after a reload.
+    let log = std::fs::read_to_string(dir.0.join("sessiond/events.log")).unwrap();
+    assert!(
+        log.contains(&format!(
+            "config: [notify] mail: {}",
+            crabitty_notify::REMOVED_EMAIL
+        )),
+        "{log}"
+    );
     assert_eq!(
         ev.test_channel("push").unwrap_err(),
         super::channels::PUSH_UNAVAILABLE

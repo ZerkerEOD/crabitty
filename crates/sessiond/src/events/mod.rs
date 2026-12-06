@@ -266,9 +266,22 @@ impl Events {
         )));
         let (rules, diags) = load_rules(&cfg.notify);
         if !diags.is_empty() {
-            log.lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .note("rules", &format!("{} problems in [notify]", diags.len()));
+            let mut l = log
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            l.note("rules", &format!("{} problems in [notify]", diags.len()));
+            // Each problem in words, as a reload prints them: a channel
+            // left out (such as one of the removed kind `email`) says why
+            // from the first start, not only after the file changes.
+            for d in &diags {
+                let line = format!(
+                    "config: [notify] {}: {}",
+                    d.item.as_deref().unwrap_or("-"),
+                    d.message
+                );
+                l.note("rules", &line);
+                eprintln!("{}: {line}", crabitty_brand::SESSION_BINARY_NAME);
+            }
         }
         let work = Work::new(outbox);
         let facts = FactStore::new();
