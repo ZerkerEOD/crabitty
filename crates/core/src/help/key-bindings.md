@@ -11,5 +11,8 @@ Changes go to the `[keybinds]` table of your configuration file, where `"none"` 
   and Minimise. Option with a letter types a character there, so it cannot run an action.
 
 `action:open_help` opens this window: F1 everywhere except macOS, where the Help menu holds it.
+While a full-screen program such as an editor or a file manager fills the pane, F1 pressed alone
+goes to that program, which has a use of its own for it; "Help…" in the menu still opens this
+window.
 In the terminal client you press the prefix key, Ctrl+B unless you chose another, then a second
 key; the prefix key and ? list them. They are in `[client.prefix_keys]` and on the same page.

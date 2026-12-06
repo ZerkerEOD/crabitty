@@ -50,7 +50,12 @@ pub(crate) fn created(pid: u32) -> Option<u64> {
 /// running, or the parent id names a process younger than `pid`; `None`
 /// when `pid` is not in the snapshot.
 pub(crate) fn parent_of(pid: u32) -> Option<u32> {
-    let table = super::winproc::table()?;
+    let mut table = super::winproc::table()?;
+    if !table.iter().any(|r| r.pid == pid) {
+        // The kept snapshot may be older than the process (a hook program
+        // that started a moment ago): one new snapshot settles it.
+        table = super::winproc::table_now()?;
+    }
     let parent = table.iter().find(|r| r.pid == pid)?.parent;
     if parent == 0 || parent == pid || !table.iter().any(|r| r.pid == parent) {
         return Some(0);

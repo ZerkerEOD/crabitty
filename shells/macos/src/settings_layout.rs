@@ -365,7 +365,7 @@ mod tests {
         assert_eq!(r[1].below[3], 0.0);
         assert!(total >= r[1].help[1] + r[1].help[3]);
         let w = below_width(600.0);
-        let (b, h) = key_block(w, &[vec![120.0, 120.0, 120.0, 120.0], vec![]]);
+        let (b, h) = key_block(w, &[vec![200.0, 200.0, 200.0, 200.0], vec![]]);
         assert_eq!(b.rows.len(), 2);
         assert!(b.filter[0] + b.filter[2] <= b.reset_all[0]);
         assert!(b.open_file[0] + b.open_file[2] <= w + 0.5);
@@ -377,7 +377,7 @@ mod tests {
                 assert!(k[1] > row.title[1]);
             }
         }
-        // Four keys of 120 points do not fit one line of this list.
+        // Four keys of 200 points do not fit one line of this list.
         let lines: std::collections::BTreeSet<u64> =
             b.rows[0].keys.iter().map(|k| k[1] as u64).collect();
         assert!(lines.len() > 1);

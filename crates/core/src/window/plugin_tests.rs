@@ -349,6 +349,16 @@ fn status_items_and_the_indicator_have_tooltips() {
     let (mut w, fake) = window();
     let mut host = Rec::default();
     w.set_caption_mode(&mut host, CaptionMode::Drawn);
+    // Wide enough for the window's label, both items and the indicator:
+    // in a narrow strip the plugins' items give way to the label.
+    w.surface_changed(
+        &mut host,
+        SurfaceSize {
+            width: 1400,
+            height: 400,
+            scale: Scale(1.0),
+        },
+    );
     let mut with = segment("SSH 3", Some("dev.example.audit.open"));
     with.item = "hosts".into();
     with.tooltip = Some(format!("Three hosts\u{202E}\nsaved{}", "x".repeat(400)));

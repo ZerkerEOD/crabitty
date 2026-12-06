@@ -17,6 +17,11 @@ without a display. After you change a key, the list is up to date the next time 
 comes to the front. On Windows, Escape does not close the help window while its filter has the
 keyboard: use its Close button.
 
+While a full-screen program fills the pane (one that uses the terminal's alternate screen, such
+as an editor, a file manager or a process viewer), `F1` pressed alone goes to that program, which
+has a use of its own for it. "Help…" in the menus and in the command palette opens the help
+window from anywhere, and so does a key with a modifier that you bind to `open_help`.
+
 Holding the pointer over the buttons of the tab bar names them, with their key where one is
 bound: "New tab (Ctrl+Shift+T)", "New tab with a profile", "Close tab", "Minimise", "Maximise"
 or "Restore", and "Close window". On a Mac the title bar's buttons are the system's own, and the

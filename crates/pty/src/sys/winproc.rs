@@ -182,6 +182,14 @@ pub(crate) fn table() -> Option<Arc<Vec<Row>>> {
     Some(rows)
 }
 
+/// A snapshot taken now, kept as the last one: for a process that the
+/// kept snapshot does not hold because it started after it was taken.
+pub(crate) fn table_now() -> Option<Arc<Vec<Row>>> {
+    let rows = Arc::new(snapshot()?);
+    *lock(&TABLE) = Some((Instant::now(), Arc::clone(&rows)));
+    Some(rows)
+}
+
 /// When process `pid` was created (100 ns since 1601), if the system says.
 pub(crate) fn created(pid: u32) -> Option<u64> {
     let h = open(pid, PROCESS_QUERY_LIMITED_INFORMATION)?;

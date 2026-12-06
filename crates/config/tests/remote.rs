@@ -152,6 +152,11 @@ fn every_key_of_the_spec_block_is_a_setting_with_the_default_value() {
         if s.path == "sessiond.start_at_login" {
             continue;
         }
+        // The commands this computer runs for the status bars of its
+        // sessions, added later (`tests/status_bar.rs`).
+        if s.path == "sessiond.status_command" || s.path.starts_with("sessiond.status_command.") {
+            continue;
+        }
         if phase5 && !example {
             assert!(
                 leaves.iter().any(|l| l == s.path),

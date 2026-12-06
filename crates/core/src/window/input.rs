@@ -11,7 +11,8 @@ use crabitty_config::{Action, ActionRef};
 use crabitty_render::{CellHit, SurfaceSize};
 use crabitty_vt_core::grid::RowId;
 use crabitty_vt_core::input::{
-    KeyEventKind, Modifiers, MouseButton, MouseEncoding, MouseEvent, MouseEventKind, MouseTracking,
+    KeyEvent, KeyEventKind, Modifiers, MouseButton, MouseEncoding, MouseEvent, MouseEventKind,
+    MouseTracking,
 };
 
 use super::{AUTOSCROLL_INTERVAL, AUTOSCROLL_MAX_LINES, strip_controls};
@@ -243,7 +244,10 @@ impl TerminalWindow {
             }
             return;
         }
-        if pressed && let Some(action) = self.keymap.lookup(&ev) {
+        if pressed
+            && let Some(action) = self.keymap.lookup(&ev)
+            && !self.help_key_is_the_programs(&action, &ev, target == KeyTarget::Pane, id)
+        {
             match self.perform(host, &action) {
                 Ok(()) => {
                     self.consumed_keys.insert(ev.key);
@@ -508,6 +512,24 @@ impl TerminalWindow {
             self.ime_area = Some(rect);
             host.set_ime_cursor_area(rect);
         }
+    }
+
+    /// The key of "Help…" pressed without a modifier while a full-screen
+    /// program has the pane (one on the alternate screen: an editor, a file
+    /// manager, a process viewer). Such programs use F1 themselves, so the
+    /// key is theirs and goes to them. The help window still opens from the
+    /// menus and the palette, and from a key with a modifier.
+    fn help_key_is_the_programs(
+        &self,
+        action: &ActionRef,
+        ev: &KeyEvent,
+        in_pane: bool,
+        id: PaneId,
+    ) -> bool {
+        in_pane
+            && action.id() == "open_help"
+            && ev.mods.0 & crate::keybind::BINDING_MODS == 0
+            && self.tracking(id).2
     }
 
     fn tracking(&self, id: PaneId) -> (MouseTracking, MouseEncoding, bool, bool) {

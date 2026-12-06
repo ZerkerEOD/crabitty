@@ -302,7 +302,10 @@ pub(crate) async fn park_scenario(shell: Rc<Shell>, plan: Plan, lines: Lines) {
     sleep(300).await;
     clear_events(&shell);
     shell.window.close();
-    let asked = wait(patient(3), || has_event(&shell, "confirm")).await;
+    // The window's own question (Detach, Close, Close all), also where
+    // nothing can be detached.
+    let asked = wait(patient(3), || has_event(&shell, "ask_close")).await;
+    wait(patient(3), || !dialogs(&shell).is_empty()).await;
     let mut texts = Vec::new();
     for d in dialogs(&shell) {
         labels(d.upcast_ref(), &mut texts);

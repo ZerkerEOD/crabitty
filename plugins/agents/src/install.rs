@@ -325,6 +325,34 @@ pub fn plan_claude(
     finish(path, &before, after, note)
 }
 
+/// `s` as a TOML basic string, in double quotes: a backslash, a double
+/// quote and every control character escaped (TOML 1.0, "String"), so a
+/// Windows path keeps its backslashes and no word can end the string or
+/// the line. Written here, not with the `toml` crate's writer, which this
+/// plugin does not build.
+fn toml_string(s: &str) -> String {
+    use std::fmt::Write as _;
+    let mut out = String::with_capacity(s.len() + 2);
+    out.push('"');
+    for c in s.chars() {
+        match c {
+            '\\' => out.push_str("\\\\"),
+            '"' => out.push_str("\\\""),
+            '\u{8}' => out.push_str("\\b"),
+            '\t' => out.push_str("\\t"),
+            '\n' => out.push_str("\\n"),
+            '\u{c}' => out.push_str("\\f"),
+            '\r' => out.push_str("\\r"),
+            c if c.is_control() => {
+                let _ = write!(out, "\\u{:04X}", c as u32);
+            }
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
 /// The top-level `notify` assignment of a TOML document: the byte range
 /// of its lines.
 fn find_notify(text: &str) -> Option<(usize, usize)> {
@@ -412,7 +440,7 @@ pub fn plan_codex(current: Option<&[u8]>, launcher: &str, plugin: &str, remove: 
         "notify = [{}]\n",
         words
             .iter()
-            .map(|w| toml::Value::String(w.clone()).to_string())
+            .map(|w| toml_string(w.as_str()))
             .collect::<Vec<_>>()
             .join(", ")
     );
@@ -593,6 +621,31 @@ mod tests {
         // And it is known as this plugin's again.
         let again = plan_codex(Some(after.as_bytes()), l, ID, true);
         assert!(again.new.is_some(), "{}", again.note);
+    }
+
+    // Broken, a word with a quote, a backslash or a control character
+    // would end the string or the line of the person's Codex config, or
+    // come back as another word.
+    #[test]
+    fn a_toml_string_reads_back_as_the_same_word() {
+        for word in [
+            "plain",
+            r"C:\Users\dana\app.exe",
+            "say \"hi\"",
+            "two\nlines\r\n",
+            "tab\there",
+            "bell\u{7}, escape\u{1b}, delete\u{7f}, c1\u{85}",
+            "\u{8}\u{c}",
+            "] # not a comment",
+            "ünïcödé 日本",
+            "",
+        ] {
+            let line = format!("w = {}\n", toml_string(word));
+            assert_eq!(line.lines().count(), 1, "{line:?}");
+            let doc: toml::Table =
+                toml::from_str(&line).unwrap_or_else(|e| panic!("{line:?}: {e}"));
+            assert_eq!(doc["w"].as_str(), Some(word), "{line:?}");
+        }
     }
 
     #[test]

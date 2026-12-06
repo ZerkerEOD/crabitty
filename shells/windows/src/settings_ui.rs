@@ -375,7 +375,8 @@ mod tests {
         assert_eq!(r[1].below[3], 0);
         assert!(total >= r[1].help[1] + r[1].help[3]);
         let w = below_width(600, 1.0);
-        let (b, h) = key_block(w, 16, &[vec![120, 120, 120, 120], vec![]], 1.0);
+        // Four keys of 200 pixels do not fit one line of this list.
+        let (b, h) = key_block(w, 16, &[vec![200, 200, 200, 200], vec![]], 1.0);
         assert_eq!(b.rows.len(), 2);
         assert!(b.filter[0] + b.filter[2] <= b.reset_all[0]);
         assert!(b.open_file[0] + b.open_file[2] <= w);

@@ -546,7 +546,8 @@ pub(crate) async fn daily_scenario(shell: Rc<Shell>, plan: Plan, frames: Frames,
     let panes_before = shell.with_term(|t, _| t.pane_ids().len()).unwrap_or(0);
     clear_events(&shell);
     keys(&shell, &plan, "ctrl+shift+w", Key::Char('w'), ctrl_shift()).await;
-    let asked = wait(patient(3), || has_event(&shell, "confirm")).await;
+    // A pane with a program running asks Detach or Close.
+    let asked = wait(patient(3), || has_event(&shell, "ask_close")).await;
     let cancelled = answer_dialog(&shell, "Cancel").await;
     let kept = shell.with_term(|t, _| t.pane_ids().len()).unwrap_or(0) == panes_before;
     focus(x11.clone()).await;
@@ -554,7 +555,7 @@ pub(crate) async fn daily_scenario(shell: Rc<Shell>, plan: Plan, frames: Frames,
     let asked_again = wait(patient(3), || {
         events(&shell)
             .iter()
-            .filter(|e| e.starts_with("confirm"))
+            .filter(|e| e.starts_with("ask_close"))
             .count()
             >= 2
     })

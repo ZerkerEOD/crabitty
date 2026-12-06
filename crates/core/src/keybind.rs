@@ -33,7 +33,7 @@ use crabitty_vt_core::input::{Key, KeyEvent, KeyEventKind, KeypadKey, Modifiers,
 use crate::action::{ActionError, ActionRegistry, BUILTIN_ACTIONS};
 
 /// The modifier bits bindings consider.
-const BINDING_MODS: u8 =
+pub(crate) const BINDING_MODS: u8 =
     Modifiers::CTRL.0 | Modifiers::SHIFT.0 | Modifiers::ALT.0 | Modifiers::SUPER.0;
 
 /// The named keys of the config syntax. Where a key has two names, the

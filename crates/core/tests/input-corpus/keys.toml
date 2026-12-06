@@ -82,10 +82,18 @@ name = "editing keypad"
 events = [{ chord = "insert" }, { chord = "delete" }, { chord = "page_up" }, { chord = "page_down" }, { chord = "home" }, { chord = "end" }]
 expect = "\u001b[2~\u001b[3~\u001b[5~\u001b[6~\u001b[H\u001b[F"
 
+# F1 is the default key of "Help…". A full-screen program (one on the
+# alternate screen) uses F1 itself, so there the key goes to the program.
 [[case]]
-name = "function keys"
+name = "function keys in a full-screen program"
+setup = "\u001b[?1049h"
 events = [{ chord = "f1" }, { chord = "f4" }, { chord = "f5" }, { chord = "f12" }]
 expect = "\u001bOP\u001bOS\u001b[15~\u001b[24~"
+
+[[case]]
+name = "function keys at a prompt: F1 opens the help window and is not sent"
+events = [{ chord = "f1" }, { chord = "f4" }, { chord = "f5" }, { chord = "f12" }]
+expect = "\u001bOS\u001b[15~\u001b[24~"
 
 [[case]]
 name = "modified function keys"

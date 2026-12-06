@@ -883,7 +883,9 @@ impl Service {
                     c.watching.insert(agent_session.clone());
                 }
                 let t = now(h);
-                self.poll_one(h, &agent_session, t);
+                // What this read finds reaches this channel with the
+                // transcript sent below, not a second time from the read.
+                self.poll_one_but(h, &agent_session, t, Some(chan));
                 if let Some(v) = self.view(&agent_session) {
                     self.send(h, chan, &ServerMsg::Status { session: v });
                 }
@@ -1260,6 +1262,13 @@ impl Service {
     /// Reads what was appended to one session's transcript, when due and
     /// only while a client watches it.
     fn poll_one(&mut self, h: &mut dyn Host, key: &str, t: u64) {
+        self.poll_one_but(h, key, t, None);
+    }
+
+    /// [`poll_one`](Self::poll_one), without sending what was read to the
+    /// channel `skip`: a channel that subscribes right now gets the
+    /// transcript's end from its subscription, once.
+    fn poll_one_but(&mut self, h: &mut dyn Host, key: &str, t: u64, skip: Option<u64>) {
         let watched = self.watched(key);
         if !watched {
             return;
@@ -1350,7 +1359,7 @@ impl Service {
             let chans: Vec<u64> = self
                 .clients
                 .iter()
-                .filter(|(_, c)| c.watching.contains(key))
+                .filter(|(k, c)| c.watching.contains(key) && Some(**k) != skip)
                 .map(|(k, _)| *k)
                 .collect();
             for c in chans {

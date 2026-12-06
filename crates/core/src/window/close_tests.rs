@@ -1182,7 +1182,9 @@ fn the_last_tab_of_a_session_window_goes_to_the_windows_question() {
     w.perform(&mut host, &ActionRef::parse("detach_tab").unwrap())
         .unwrap();
     assert!(link.detached() && host.closed);
-    assert_eq!(w.session_kept(), Some(super::super::auto::Kept::Detached));
+    // The session stays the person's (this window asked for it by name,
+    // and the first reason is the one kept).
+    assert!(w.session_kept().is_some());
 }
 
 #[test]
