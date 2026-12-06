@@ -29,6 +29,10 @@ pub(crate) mod dialogs;
 pub(crate) mod nc;
 pub(crate) mod place;
 pub(crate) mod shell;
+/// Win32 calls only the tests make: the ComCtl32 6 activation context,
+/// the watchdog, pumping and reading controls back.
+#[cfg(test)]
+pub(crate) mod testing;
 pub(crate) mod toast;
 pub(crate) mod ui;
 
@@ -337,7 +341,18 @@ impl<H: WindowProc> Window<H> {
 /// `GetMessageW`/`TranslateMessage`/`DispatchMessageW` until `WM_QUIT`;
 /// returns its exit code. `translate` decides which messages go through
 /// `TranslateMessage` (the shell translates keys itself, section 9.1).
+#[cfg(test)]
 pub(crate) fn message_loop(translate: impl Fn(&MSG) -> bool) -> i32 {
+    message_loop_filtered(|_| false, translate)
+}
+
+/// [`message_loop`], where `take` sees each message first and keeps the
+/// ones it returns `true` for from being translated and dispatched (the
+/// help window's Escape, which goes to the control that has the keyboard).
+pub(crate) fn message_loop_filtered(
+    take: impl Fn(&MSG) -> bool,
+    translate: impl Fn(&MSG) -> bool,
+) -> i32 {
     let mut msg = MSG::default();
     loop {
         // SAFETY: `msg` is a valid out-buffer; a null HWND filter receives
@@ -347,6 +362,9 @@ pub(crate) fn message_loop(translate: impl Fn(&MSG) -> bool) -> i32 {
             0 => return msg.wParam.0 as i32,
             -1 => return 1,
             _ => {}
+        }
+        if take(&msg) {
+            continue;
         }
         if translate(&msg) {
             // SAFETY: `msg` was filled by GetMessageW.
@@ -409,6 +427,33 @@ pub(crate) fn nc_drag(hwnd: HWND, code: u32) {
 pub(crate) fn is_window(hwnd: HWND) -> bool {
     // SAFETY: IsWindow validates any handle value.
     unsafe { windows::Win32::UI::WindowsAndMessaging::IsWindow(Some(hwnd)) }.as_bool()
+}
+
+/// Whether `hwnd` is a child window (`WS_CHILD`): a control of the
+/// settings, help or plugin windows, never a terminal window. A null or
+/// stale handle is not one.
+pub(crate) fn is_child(hwnd: HWND) -> bool {
+    use windows::Win32::UI::WindowsAndMessaging::{GWL_STYLE, WS_CHILD};
+    if hwnd.is_invalid() {
+        return false;
+    }
+    // SAFETY: GetWindowLongPtrW validates the handle (0 for a bad one) and
+    // reads no memory of ours.
+    let style = unsafe { GetWindowLongPtrW(hwnd, GWL_STYLE) } as u32;
+    style & WS_CHILD.0 != 0
+}
+
+/// The top-level window `hwnd` belongs to (`GetAncestor` with
+/// `GA_ROOT`); `hwnd` itself for a top-level window, `None` for a null or
+/// stale handle.
+pub(crate) fn root_of(hwnd: HWND) -> Option<HWND> {
+    use windows::Win32::UI::WindowsAndMessaging::{GA_ROOT, GetAncestor};
+    if hwnd.is_invalid() {
+        return None;
+    }
+    // SAFETY: GetAncestor validates the handle (null for a bad one).
+    let root = unsafe { GetAncestor(hwnd, GA_ROOT) };
+    (!root.is_invalid()).then_some(root)
 }
 
 /// The handle for a raw value stored by [`hwnd_raw`].

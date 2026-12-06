@@ -79,6 +79,8 @@ pub(crate) mod sys;
 pub(crate) mod window;
 
 #[cfg(test)]
+mod dialog_tests;
+#[cfg(test)]
 mod place_tests;
 #[cfg(test)]
 mod tests;
@@ -105,15 +107,18 @@ fn class_name() -> String {
     format!("{}.Terminal", crabitty_brand::APP_ID)
 }
 
-/// Which messages go through `TranslateMessage`: only keys the IME owns
-/// (`VK_PROCESSKEY`) and `VK_PACKET` characters. Everything else is
-/// translated by the shell with `ToUnicodeEx` (spec 9.1), so dead-key state
-/// is consumed exactly once.
+/// Which messages go through `TranslateMessage`: keys the IME owns
+/// (`VK_PROCESSKEY`), `VK_PACKET` characters, and every key for a child
+/// control (the fields of the settings, help and plugin windows, which
+/// type only from the `WM_CHAR` it makes). A terminal window's keys are
+/// translated by the shell with `ToUnicodeEx` (spec 9.1), so dead-key
+/// state is consumed exactly once.
 pub(crate) fn needs_translate(msg: &MSG) -> bool {
     matches!(
         msg.message,
         WM_KEYDOWN | WM_KEYUP | WM_SYSKEYDOWN | WM_SYSKEYUP
-    ) && matches!((msg.wParam.0 & 0xFFFF) as u16, vk::PROCESSKEY | vk::PACKET)
+    ) && (matches!((msg.wParam.0 & 0xFFFF) as u16, vk::PROCESSKEY | vk::PACKET)
+        || sys::is_child(msg.hwnd))
 }
 
 /// Reports a start-up failure. A release build has no console (GUI
@@ -327,7 +332,7 @@ pub(crate) fn run_with_instance(
         app.with(|a, _| layouts::start(a, layout, id));
     }
     sys::show(hwnd);
-    let code = sys::message_loop(needs_translate);
+    let code = sys::message_loop_filtered(help::take_key, needs_translate);
     drop(win);
     sys::destroy(app_hwnd);
     drop(app);

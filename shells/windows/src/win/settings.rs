@@ -23,6 +23,11 @@
 //! list has its items with "Up", "Down" and "Remove", and an "Add" choice
 //! with a field for the part after a colon (greyed for an item without
 //! one).
+//!
+//! The questions of the key lists ("Type it…", "Reset all", the question
+//! when a key is taken) run after the state's borrow is released ([`Op`]):
+//! during their modal loop the window's own messages, the posted rebuild
+//! among them, reach it as usual.
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -70,7 +75,7 @@ pub(crate) struct Input {
 }
 
 const ID_SEARCH: u16 = 10;
-const ID_PAGES: u16 = 11;
+pub(crate) const ID_PAGES: u16 = 11;
 const ID_OPEN: u16 = 12;
 const ID_STATUS: u16 = 13;
 const ID_INSTALL: u16 = 14;
@@ -189,6 +194,16 @@ enum Extra {
     /// The choice of what to add changed: the field shows or hides.
     AddChoice(&'static str),
     Add(&'static str),
+}
+
+/// A question asked after the state's borrow is released.
+pub(crate) enum Op {
+    /// "Type it…" for row `at` of `list`, with the field's label.
+    TypeIt(KeyList, usize, String),
+    /// "Reset all" of a key list.
+    ResetAll(KeyList),
+    /// The key is taken: replace it? (`list`: the list recorded for.)
+    Ask(Option<KeyList>, String),
 }
 
 /// The window state.
@@ -507,6 +522,10 @@ impl Settings {
 
     /// Creates the controls of the rows shown (page or search).
     fn rebuild(&mut self, hwnd: HWND) {
+        // A rebuild now serves any one that was asked for; a later ask
+        // posts again (a posted rebuild that a modal loop of another
+        // window dropped must not stop every later one).
+        self.rebuild_posted = false;
         self.clear_rows();
         let page = self
             .pages
@@ -1045,7 +1064,7 @@ impl Settings {
         }
     }
 
-    fn command(&mut self, hwnd: HWND, id: u16, code: u16, ctl: HWND) {
+    fn command(&mut self, hwnd: HWND, id: u16, code: u16, ctl: HWND, deferred: &mut Vec<Op>) {
         match (id, code) {
             (ID_SEARCH, EN_CHANGE) => {
                 self.query = ui::text(ctl);
@@ -1069,7 +1088,7 @@ impl Settings {
             (ID_INSTALL, BN_CLICKED) => self.install_from_file(hwnd),
             (id, code) if id >= ID_EXTRA => {
                 if let Some(what) = self.extra.get(&id).cloned() {
-                    self.extra_command(hwnd, what, code, ctl);
+                    self.extra_command(hwnd, what, code, ctl, deferred);
                 }
             }
             (id, code) if id >= ID_ROWS => {
@@ -1133,7 +1152,14 @@ impl Settings {
 
 impl Settings {
     /// A control of a key list or an ordered list was used.
-    fn extra_command(&mut self, hwnd: HWND, what: Extra, code: u16, ctl: HWND) {
+    fn extra_command(
+        &mut self,
+        hwnd: HWND,
+        what: Extra,
+        code: u16,
+        ctl: HWND,
+        deferred: &mut Vec<Op>,
+    ) {
         match what {
             Extra::Filter(list) => {
                 if code == EN_CHANGE {
@@ -1173,16 +1199,7 @@ impl Settings {
                     .map(|r| r.title.clone())
                     .unwrap_or_default();
                 let label = format!("{title}: {}", keys_words::TYPE_IT_PLACEHOLDER);
-                let Some(text) =
-                    sys::dialogs::ask_text(hwnd, keys_words::TYPE_IT_LABEL, &label, "")
-                else {
-                    return;
-                };
-                let step = match self.keys.as_ref() {
-                    Some(m) => self.recorder.typed(m, at, &text),
-                    None => return,
-                };
-                self.key_step(hwnd, Some(list), step);
+                deferred.push(Op::TypeIt(list, at, label));
             }
             Extra::Remove(list, action, press) => {
                 let edits = self
@@ -1200,25 +1217,7 @@ impl Settings {
                     .unwrap_or_default();
                 self.apply_all(edits);
             }
-            Extra::ResetAll(list) => {
-                let yes = sys::dialogs::confirm(
-                    hwnd,
-                    editor::KEYS_QUESTION_TITLE,
-                    keys_words::RESET_ALL_LABEL,
-                    editor::reset_all_question(list),
-                    keys_words::RESET_ALL_LABEL,
-                );
-                if yes {
-                    self.recorder.cancel();
-                    let edits = self
-                        .keys
-                        .as_ref()
-                        .map(|m| m.reset_all(list))
-                        .unwrap_or_default();
-                    self.apply_all(edits);
-                    self.rebuild_later(hwnd);
-                }
-            }
+            Extra::ResetAll(list) => deferred.push(Op::ResetAll(list)),
             Extra::Ordered(path, op) => self.write_ordered(path, &op),
             Extra::Add(path) => {
                 let Some((pick, field, choices)) = self.adds.get(path).cloned() else {
@@ -1276,7 +1275,7 @@ impl Settings {
 
     /// A key message while "Add a key" records: to the recorder, and no
     /// further.
-    fn recorded_key(&mut self, hwnd: HWND, wparam: WPARAM, lparam: LPARAM) {
+    fn recorded_key(&mut self, hwnd: HWND, wparam: WPARAM, lparam: LPARAM, deferred: &mut Vec<Op>) {
         let events = super::window::translate_key_message(&mut self.key_translator, wparam, lparam);
         for k in events {
             let Some(m) = self.keys.as_ref() else { return };
@@ -1286,7 +1285,7 @@ impl Settings {
                 .and_then(|i| m.row_at(i))
                 .map(|r| r.list);
             let step = self.recorder.key(m, &k.event);
-            self.key_step(hwnd, list, step);
+            self.key_step(hwnd, list, step, deferred);
             if !self.recorder.recording() {
                 return;
             }
@@ -1295,7 +1294,7 @@ impl Settings {
 
     /// Does what the recorder said; `list` is the list of the action it
     /// was recording for.
-    fn key_step(&mut self, hwnd: HWND, list: Option<KeyList>, step: Step) {
+    fn key_step(&mut self, hwnd: HWND, list: Option<KeyList>, step: Step, deferred: &mut Vec<Op>) {
         match step {
             Step::Ignored | Step::Wait => {}
             Step::Note(text) => {
@@ -1308,23 +1307,7 @@ impl Settings {
                 self.key_note = None;
                 self.rebuild_later(hwnd);
             }
-            Step::Ask(question) => {
-                let replace = sys::dialogs::confirm(
-                    hwnd,
-                    editor::KEYS_QUESTION_TITLE,
-                    editor::KEYS_QUESTION_TITLE,
-                    &question,
-                    editor::REPLACE_LABEL,
-                );
-                let next = match self.keys.as_ref() {
-                    Some(m) => self.recorder.answer(m, replace),
-                    None => {
-                        self.recorder.cancel();
-                        Step::Stopped
-                    }
-                };
-                self.key_step(hwnd, list, next);
-            }
+            Step::Ask(question) => deferred.push(Op::Ask(list, question)),
             Step::Write(edits) => {
                 self.key_note = None;
                 self.apply_all(edits);
@@ -1440,7 +1423,7 @@ fn below_height(below: &Below, width: i32, line: i32, avg: i32, pad: i32, scale:
 }
 
 impl WindowProc for Settings {
-    type Deferred = ();
+    type Deferred = Op;
 
     fn message(
         &mut self,
@@ -1448,7 +1431,7 @@ impl WindowProc for Settings {
         msg: u32,
         wparam: WPARAM,
         lparam: LPARAM,
-        _deferred: &mut Vec<()>,
+        deferred: &mut Vec<Op>,
     ) -> Option<LRESULT> {
         match msg {
             WM_SIZE => {
@@ -1485,7 +1468,7 @@ impl WindowProc for Settings {
             }
             // "Add a key": the window has the keyboard while it records.
             WM_KEYDOWN | WM_SYSKEYDOWN if self.recorder.recording() => {
-                self.recorded_key(hwnd, wparam, lparam);
+                self.recorded_key(hwnd, wparam, lparam, deferred);
                 Some(LRESULT(0))
             }
             WM_KEYUP | WM_SYSKEYUP if self.recorder.recording() => {
@@ -1498,7 +1481,7 @@ impl WindowProc for Settings {
                 let code = ((wparam.0 >> 16) & 0xFFFF) as u16;
                 let ctl = sys::hwnd_from_raw(lparam.0);
                 if !ctl.is_invalid() {
-                    self.command(hwnd, id, code, ctl);
+                    self.command(hwnd, id, code, ctl, deferred);
                 }
                 Some(LRESULT(0))
             }
@@ -1510,5 +1493,192 @@ impl WindowProc for Settings {
         }
     }
 
-    fn run_deferred(_state: &RefCell<Self>, _hwnd: HWND, _op: ()) {}
+    /// The key lists' questions, with the state not borrowed while they
+    /// are open; what the answer starts may ask the next one.
+    fn run_deferred(state: &RefCell<Self>, hwnd: HWND, op: Op) {
+        let mut queue = vec![op];
+        while let Some(op) = queue.pop() {
+            match op {
+                Op::TypeIt(list, at, label) => {
+                    let Some(text) =
+                        sys::dialogs::ask_text(hwnd, keys_words::TYPE_IT_LABEL, &label, "")
+                    else {
+                        continue;
+                    };
+                    let Ok(mut s) = state.try_borrow_mut() else {
+                        continue;
+                    };
+                    let s = &mut *s;
+                    let Some(m) = s.keys.as_ref() else { continue };
+                    let step = s.recorder.typed(m, at, &text);
+                    s.key_step(hwnd, Some(list), step, &mut queue);
+                }
+                Op::ResetAll(list) => {
+                    let yes = sys::dialogs::confirm(
+                        hwnd,
+                        editor::KEYS_QUESTION_TITLE,
+                        keys_words::RESET_ALL_LABEL,
+                        editor::reset_all_question(list),
+                        keys_words::RESET_ALL_LABEL,
+                    );
+                    let Ok(mut s) = state.try_borrow_mut() else {
+                        continue;
+                    };
+                    if yes {
+                        s.recorder.cancel();
+                        let edits = s
+                            .keys
+                            .as_ref()
+                            .map(|m| m.reset_all(list))
+                            .unwrap_or_default();
+                        s.apply_all(edits);
+                        s.rebuild_later(hwnd);
+                    }
+                }
+                Op::Ask(list, question) => {
+                    let replace = sys::dialogs::confirm(
+                        hwnd,
+                        editor::KEYS_QUESTION_TITLE,
+                        editor::KEYS_QUESTION_TITLE,
+                        &question,
+                        editor::REPLACE_LABEL,
+                    );
+                    let Ok(mut s) = state.try_borrow_mut() else {
+                        continue;
+                    };
+                    let s = &mut *s;
+                    let next = match s.keys.as_ref() {
+                        Some(m) => s.recorder.answer(m, replace),
+                        None => {
+                            s.recorder.cancel();
+                            Step::Stopped
+                        }
+                    };
+                    s.key_step(hwnd, list, next, &mut queue);
+                }
+            }
+        }
+    }
+}
+
+/// What the tests read back from a settings window and the ids they press.
+#[cfg(test)]
+impl Settings {
+    /// The index of page `id` in the page list.
+    pub(crate) fn page_of(&self, id: &str) -> Option<usize> {
+        self.pages.iter().position(|(p, _)| *p == id)
+    }
+
+    /// The page list box.
+    pub(crate) fn page_list(&self) -> Option<HWND> {
+        self.page_list
+    }
+
+    /// The status line's text.
+    pub(crate) fn status_text(&self) -> String {
+        self.status.map(ui::text).unwrap_or_default()
+    }
+
+    /// Whether "Add a key" records.
+    pub(crate) fn recording(&self) -> bool {
+        self.recorder.recording()
+    }
+
+    /// The id of the key list's control doing `what` ("record", "type",
+    /// "reset") for `action` of the window's list.
+    pub(crate) fn key_control(&self, what: &str, action: &str) -> Option<u16> {
+        self.extra.iter().find_map(|(id, x)| {
+            let hit = match (what, x) {
+                ("record", Extra::Record(KeyList::Window, a))
+                | ("type", Extra::Type(KeyList::Window, a))
+                | ("reset", Extra::Reset(KeyList::Window, a)) => a == action,
+                _ => false,
+            };
+            hit.then_some(*id)
+        })
+    }
+
+    /// The texts shown for `action` of the window's key list: its title,
+    /// its three buttons and its keys (or "No key"), as read back.
+    pub(crate) fn key_row_texts(&self, action: &str) -> Vec<String> {
+        let Some(title) = self
+            .keys
+            .as_ref()
+            .and_then(|m| m.find(KeyList::Window, action).and_then(|i| m.row_at(i)))
+            .map(|r| r.title.clone())
+        else {
+            return Vec::new();
+        };
+        for r in &self.rows {
+            if let Below::Keys {
+                list: KeyList::Window,
+                rows,
+                ..
+            } = &r.below
+            {
+                for k in rows {
+                    if k.title.map(ui::text).as_deref() == Some(title.as_str()) {
+                        let mut out = vec![title.clone()];
+                        out.extend(k.buttons.iter().flatten().map(|b| ui::text(*b)));
+                        out.extend(k.keys.iter().filter_map(|(b, _)| b.map(ui::text)));
+                        return out;
+                    }
+                }
+            }
+        }
+        Vec::new()
+    }
+
+    /// The number of actions the window's key list shows.
+    pub(crate) fn key_rows_shown(&self) -> usize {
+        self.rows
+            .iter()
+            .map(|r| match &r.below {
+                Below::Keys {
+                    list: KeyList::Window,
+                    rows,
+                    ..
+                } => rows.len(),
+                _ => 0,
+            })
+            .sum()
+    }
+
+    /// The ordered list `path` as shown: each item's text with whether
+    /// "Up", "Down" and "Remove" take input, and the id of each button.
+    pub(crate) fn ordered_rows(&self, path: &str) -> Vec<(String, [bool; 3], [u16; 3])> {
+        let mut ids: Vec<(u16, OrderedOp)> = self
+            .extra
+            .iter()
+            .filter_map(|(id, x)| match x {
+                Extra::Ordered(p, op) if *p == path => Some((*id, op.clone())),
+                _ => None,
+            })
+            .collect();
+        ids.sort_by_key(|(id, _)| *id);
+        let Some(r) = self.rows.iter().find(|r| r.path == path) else {
+            return Vec::new();
+        };
+        let Below::Ordered { items, .. } = &r.below else {
+            return Vec::new();
+        };
+        items
+            .iter()
+            .enumerate()
+            .map(|(i, cs)| {
+                let text = cs[0].map(ui::text).unwrap_or_default();
+                let on = [cs[1], cs[2], cs[3]].map(|b| b.is_some_and(ui::enabled));
+                let mut found = [0u16; 3];
+                for (id, op) in &ids {
+                    match op {
+                        OrderedOp::Up(n) if *n == i => found[0] = *id,
+                        OrderedOp::Down(n) if *n == i => found[1] = *id,
+                        OrderedOp::Remove(n) if *n == i => found[2] = *id,
+                        _ => {}
+                    }
+                }
+                (text, on, found)
+            })
+            .collect()
+    }
 }

@@ -126,6 +126,10 @@ windows = { workspace = true, features = [
 crabitty-text = { version = "0.0.0", path = "../../crates/text", features = ["test-fonts"] }
 crabitty-pty = { version = "0.0.0", path = "../../crates/pty" }
 crabitty-vt-core = { version = "0.0.0", path = "../../crates/vt-core" }
+# The tests' ComCtl32 6 activation context (src/win/sys/testing.rs:
+# CreateActCtxW, ActivateActCtx), so the task dialogs open in the test
+# binary, which has no manifest.
+windows = { workspace = true, features = ["Win32_System_ApplicationInstallationAndServicing"] }
 
 [lints]
 workspace = true
