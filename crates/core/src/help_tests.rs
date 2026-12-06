@@ -10,12 +10,13 @@ use crate::action::{ActionRegistry, BUILTIN_ACTIONS};
 use crate::keybind::{MACOS_MENU_CHORDS, System};
 
 fn config_with(keybinds: &[(&str, &str)]) -> Config {
-    let mut c = Config::default();
-    c.keybinds = keybinds
-        .iter()
-        .map(|(k, a)| ((*k).to_owned(), ActionRef::parse(a).expect("action")))
-        .collect::<BTreeMap<_, _>>();
-    c
+    Config {
+        keybinds: keybinds
+            .iter()
+            .map(|(k, a)| ((*k).to_owned(), ActionRef::parse(a).expect("action")))
+            .collect::<BTreeMap<_, _>>(),
+        ..Config::default()
+    }
 }
 
 fn label(chord: &str) -> String {
@@ -196,8 +197,13 @@ fn the_fixed_rows_come_from_the_overview_and_the_setting() {
         assert_eq!(l.keys, [keys.to_owned()], "{s}");
     }
     let mouse = |right_click: RightClick| {
-        let mut c = Config::default();
-        c.mouse.right_click = right_click;
+        let c = Config {
+            mouse: crabitty_config::model::Mouse {
+                right_click,
+                ..Default::default()
+            },
+            ..Config::default()
+        };
         HelpModel::from_config(&c)
             .sections()
             .iter()

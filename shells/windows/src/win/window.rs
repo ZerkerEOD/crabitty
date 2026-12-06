@@ -494,8 +494,7 @@ impl Host for WinHost<'_> {
     /// The process's one help window (`win::help`), from the process's
     /// own turn of the loop.
     fn open_help(&mut self, page: Option<&str>) -> bool {
-        self.link
-            .send(AppEvent::OpenHelp(page.map(str::to_owned)));
+        self.link.send(AppEvent::OpenHelp(page.map(str::to_owned)));
         true
     }
 }
