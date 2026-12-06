@@ -520,7 +520,7 @@ fn a_drag_that_began_in_a_pane_ends_over_the_bar() {
     let mut w = plain(bar_config(BarShow::Top, &["session"], &[]));
     let mut host = TestHost::default();
     let (_, x, y) = segment_of(&w, &BarHit::Session);
-    let mut send = |w: &mut TerminalWindow, host: &mut TestHost, kind, x, y| {
+    let send = |w: &mut TerminalWindow, host: &mut TestHost, kind, x: f64, y: f64| {
         w.handle_input(
             host,
             crate::InputEvent::Mouse(MouseInput {
