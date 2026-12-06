@@ -178,6 +178,21 @@ fn ring_data(pane: &Pane) -> Vec<u8> {
     .collect()
 }
 
+/// The length of every data record of a streamed pane's ring, in order:
+/// the pieces the output was read in, for a failure's message.
+#[cfg(unix)]
+fn ring_cuts(pane: &Pane) -> Vec<usize> {
+    let s = pane.stream().expect("a streamed pane");
+    split(
+        &s.read_from(0, usize::MAX)
+            .expect("the ring still holds it all"),
+    )
+    .into_iter()
+    .filter(|r| r.1 == TAG_DATA)
+    .map(|r| r.2.len())
+    .collect()
+}
+
 #[track_caller]
 fn until(what: &str, done: impl FnMut() -> bool) {
     until_or(what, done, String::new);
@@ -1004,9 +1019,16 @@ mod real {
         };
         // An answer comes after its line's echo: with the last answer
         // recorded, all of the echo went by.
+        // The terminal writes an answer's text and its line end as two
+        // pieces, so the last answer's letters can be read before its line
+        // end (a run showed the recording taken there, one line end
+        // short): the wait is for that line end too.
         until_or(
             "every answer",
-            || count(&upper(&tape.get()), b"ANSWERED") == lines.len(),
+            || {
+                let t = tape.get();
+                count(&upper(&t), b"ANSWERED") == lines.len() && t.ends_with(b"\n")
+            },
             seen,
         );
         let t = tape.get();
@@ -1056,10 +1078,19 @@ mod real {
             assert_eq!(
                 shown(&text),
                 shown(&want),
-                "the whole recording: {}",
-                shown(&t)
+                "the whole recording: {}\nthe stream: {}\nread in pieces of: {:?}",
+                shown(&t),
+                shown(&ring),
+                ring_cuts(&pane)
             );
-            assert_eq!(count(&t, b"\n"), lines.len(), "{}", shown(&t));
+            assert_eq!(
+                count(&t, b"\n"),
+                lines.len(),
+                "the recording: {}\nthe stream: {}\nread in pieces of: {:?}",
+                shown(&t),
+                shown(&ring),
+                ring_cuts(&pane)
+            );
         } else {
             assert_eq!(
                 shown(&upper(&t)),

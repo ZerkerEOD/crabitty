@@ -201,9 +201,12 @@ function Test-Installed([string]$what, [string]$older = '') {
     return $id
 }
 
+# The files still listed under the install folder. A function's result is
+# unrolled, so one that finds nothing gives nothing: callers wrap the call
+# in @( ) to count it.
 function Get-LeftFiles {
-    if (-not (Test-Path -LiteralPath $InstallDir)) { return @() }
-    return @(Get-ChildItem -LiteralPath $InstallDir -Recurse -File -ErrorAction SilentlyContinue | ForEach-Object { $_.FullName })
+    if (-not (Test-Path -LiteralPath $InstallDir)) { return }
+    Get-ChildItem -LiteralPath $InstallDir -Recurse -File -ErrorAction SilentlyContinue | ForEach-Object { $_.FullName }
 }
 
 function Test-Removed([string]$what, [string]$log = '') {
@@ -214,7 +217,7 @@ function Test-Removed([string]$what, [string]$log = '') {
     # is left is looked at for up to 30 seconds, and what the installer's
     # log says about it is printed. Whatever is still there then, a file or
     # the folder itself, is a failure.
-    $left = Get-LeftFiles
+    $left = @(Get-LeftFiles)
     if ($left.Count -gt 0) {
         Observe "${what}: still listed at once: $($left -join ', ')"
         if ($log -ne '' -and (Test-Path -LiteralPath $log)) {
@@ -228,7 +231,7 @@ function Test-Removed([string]$what, [string]$log = '') {
         $t = [Diagnostics.Stopwatch]::StartNew()
         while ($left.Count -gt 0 -and $t.Elapsed.TotalSeconds -lt 30) {
             Start-Sleep -Milliseconds 500
-            $left = Get-LeftFiles
+            $left = @(Get-LeftFiles)
         }
         Observe "${what}: after $([int]$t.Elapsed.TotalMilliseconds) ms: $($left.Count) files listed"
     }
