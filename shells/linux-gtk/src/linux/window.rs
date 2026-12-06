@@ -155,6 +155,12 @@ pub(crate) struct Shell {
     closing: Cell<bool>,
     /// The open native menu.
     pub(crate) popover: RefCell<Option<gtk4::PopoverMenu>>,
+    /// The rows of greyed menu items with a reason (`show_menu_tipped`):
+    /// children of `popover`, taken out when the next menu opens.
+    menu_tips: RefCell<Vec<gtk4::Widget>>,
+    /// The bar of a question the core asked through `Host::show_offer`,
+    /// with the question's id.
+    offer: RefCell<Option<(PromptId, super::offer_bar::OfferBar)>>,
     /// Translucency and blur as applied (`window.style`, `window.opacity`,
     /// `window.blur`).
     applied: Cell<Option<appearance::Applied>>,
@@ -271,6 +277,8 @@ impl Shell {
             last_press: RefCell::new(None),
             closing: Cell::new(false),
             popover: RefCell::new(None),
+            menu_tips: RefCell::new(Vec::new()),
+            offer: RefCell::new(None),
             applied: Cell::new(None),
             events: RefCell::new(Vec::new()),
             deferred: RefCell::new(Vec::new()),
@@ -1170,6 +1178,9 @@ impl Shell {
             if let Some(p) = s.popover.borrow_mut().take() {
                 p.unparent();
             }
+            if let Some((_, bar)) = s.offer.borrow_mut().take() {
+                bar.dismiss();
+            }
             if let Some(app) = s.app() {
                 app.window_closed(&s);
             }
@@ -1337,8 +1348,21 @@ impl Shell {
 
     /// Shows a popover menu at a surface point (spec 4.4: `GtkPopoverMenu`).
     fn popup_menu(self: &Rc<Self>, items: &[MenuItem], x: f64, y: f64) {
+        self.popup_menu_tipped(items, &[], x, y);
+    }
+
+    /// [`popup_menu`](Self::popup_menu) where a greyed item with a reason
+    /// in `tips` is a row of its own that shows the reason as its tooltip
+    /// (a menu item of GTK's has no tooltip).
+    fn popup_menu_tipped(
+        self: &Rc<Self>,
+        items: &[MenuItem],
+        tips: &[Option<String>],
+        x: f64,
+        y: f64,
+    ) {
         let weak = Rc::downgrade(self);
-        let (model, group) = menu::build(items, move |action| {
+        let (model, group, rows) = menu::build_tipped(items, tips, move |action| {
             if let Some(s) = weak.upgrade() {
                 // From a fresh turn: the popover is closing.
                 glib::idle_add_local_once(move || s.menu_chosen(action));
@@ -1351,7 +1375,18 @@ impl Shell {
             super::window_style::ensure_for(&app);
         }
         pop.popdown();
+        for old in self.menu_tips.borrow_mut().drain(..) {
+            pop.remove_child(&old);
+        }
+        // The model names the rows' places: it is set before they are
+        // added.
         pop.set_menu_model(Some(&model));
+        for row in rows {
+            let w = menu::tipped_row(&row);
+            if pop.add_child(&w, &row.id) {
+                self.menu_tips.borrow_mut().push(w);
+            }
+        }
         pop.insert_action_group(menu::GROUP, Some(&group));
         let (lx, ly) = self.logical(x, y);
         pop.set_pointing_to(Some(&gdk::Rectangle::new(lx, ly, 1, 1)));
@@ -1372,10 +1407,52 @@ impl Shell {
         if let Some(p) = self.popover.borrow_mut().take() {
             p.unparent();
         }
+        if let Some((_, bar)) = self.offer.borrow_mut().take() {
+            bar.dismiss();
+        }
         if let Some(app) = self.app() {
             app.window_closed(self);
         }
         self.window.destroy();
+    }
+
+    /// Shows the bar of the core's question `id` (`Host::show_offer`). A
+    /// bar of an earlier question goes, answered with no button.
+    fn show_offer(self: &Rc<Self>, id: PromptId, lines: &[String], buttons: &[String]) {
+        let Some(app) = self.app() else {
+            self.with_state(|st, host| st.term.offer_answered(host, id, None));
+            return;
+        };
+        if let Some((old, bar)) = self.offer.borrow_mut().take() {
+            bar.dismiss();
+            if old != id {
+                self.with_state(|st, host| st.term.offer_answered(host, old, None));
+            }
+        }
+        let acts: Vec<(&str, super::offer_bar::Act)> = buttons
+            .iter()
+            .enumerate()
+            .map(|(i, text)| {
+                let act: super::offer_bar::Act = Rc::new(move |_app, shell| {
+                    let Some(shell) = shell else { return };
+                    let ours = shell
+                        .offer
+                        .borrow()
+                        .as_ref()
+                        .is_some_and(|(shown, _)| *shown == id);
+                    if !ours {
+                        return;
+                    }
+                    if let Some((_, bar)) = shell.offer.borrow_mut().take() {
+                        bar.dismiss();
+                    }
+                    shell.with_state(|st, host| st.term.offer_answered(host, id, Some(i)));
+                });
+                (text.as_str(), act)
+            })
+            .collect();
+        let bar = super::offer_bar::OfferBar::show(&app, self, lines, acts);
+        *self.offer.borrow_mut() = Some((id, bar));
     }
 
     /// Closes the window from a fresh main-loop turn.
@@ -1911,6 +1988,17 @@ impl Host for HostRef<'_> {
         glib::idle_add_local_once(move || s.popup_menu(&items, x, y));
     }
 
+    /// The same, a greyed item with a reason drawn as a row of ours that
+    /// shows the reason as its tooltip (`menu::tipped_row`).
+    fn show_menu_tipped(&mut self, items: &[MenuItem], tips: &[Option<String>], x: f64, y: f64) {
+        self.shell.record(|| {
+            let shown: Vec<&str> = tips.iter().flatten().map(String::as_str).collect();
+            format!("show_menu_tipped {}", shown.join("|"))
+        });
+        let (s, items, tips) = (self.shell.clone(), items.to_vec(), tips.to_vec());
+        glib::idle_add_local_once(move || s.popup_menu_tipped(&items, &tips, x, y));
+    }
+
     fn open_settings(&mut self) {
         self.shell.record(|| "open_settings".into());
         let s = self.shell.clone();
@@ -1973,6 +2061,46 @@ impl Host for HostRef<'_> {
         self.shell.record(|| "present_window".into());
         let (s, token) = (self.shell.clone(), activation_token.map(str::to_owned));
         glib::idle_add_local_once(move || s.present_with(token.as_deref()));
+    }
+
+    /// A token from the display's launch context, asked for now, while
+    /// the person's key press or click in this window is the latest one:
+    /// on Wayland an `xdg_activation_v1` token for this surface and that
+    /// input, on X11 a startup id ending in `_TIME` and the time of that
+    /// input. The other window shows itself with it
+    /// ([`present_with`](Shell::present_with)). `None` when the display
+    /// gives none (a compositor without the activation protocol).
+    fn grant_activation(&mut self) -> Option<String> {
+        self.shell.record(|| "grant_activation".into());
+        let display = WidgetExt::display(&self.shell.window);
+        let context = display.app_launch_context();
+        // GLib before 2.82 wants an application for the id; the program
+        // itself is the one to name (nothing is started with it).
+        let info = gio::AppInfo::create_from_commandline(
+            crabitty_brand::BINARY_NAME,
+            Some(crabitty_brand::PRODUCT_NAME),
+            gio::AppInfoCreateFlags::NONE,
+        )
+        .ok();
+        let id = context.startup_notify_id(info.as_ref(), &[])?;
+        let id = id.to_string();
+        // Only what a token may hold travels to another process.
+        (!id.is_empty() && id.len() <= 256 && id.bytes().all(|b| b.is_ascii_graphic()))
+            .then_some(id)
+    }
+
+    /// The bar over the terminal (`offer_bar`), from a fresh main-loop
+    /// turn; a button answers through `offer_answered` and takes the bar
+    /// away.
+    fn show_offer(&mut self, id: PromptId, lines: &[String], buttons: &[String]) -> bool {
+        if self.shell.app().is_none() || buttons.is_empty() {
+            return false;
+        }
+        self.shell
+            .record(|| format!("show_offer {}", buttons.join("|")));
+        let (s, lines, buttons) = (self.shell.clone(), lines.to_vec(), buttons.to_vec());
+        glib::idle_add_local_once(move || s.show_offer(id, &lines, &buttons));
+        true
     }
 
     fn request_window(&mut self, request: WindowRequest) {

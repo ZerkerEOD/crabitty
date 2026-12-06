@@ -13,11 +13,17 @@
 //!   and "Reset", which removes the key from the user file.
 //! - Controls: switch (bool), spin button (numbers in the schema's
 //!   range), drop-down (enums; the theme list), entry (strings; string
-//!   lists as comma-separated text), colour button (`#rrggbb`). Key
-//!   bindings, profiles, `shell.env`, a `{ dark, light }` theme and the
-//!   file's version have no editor here in this version: the row says why
-//!   (`SettingRow::read_only_reason`) and has a working "Open config file"
-//!   button (spec 12.3 lists them as editable: not done yet).
+//!   lists as comma-separated text), colour button (`#rrggbb`), the
+//!   ordered lists of the status bar (each item with up, down and remove,
+//!   and an "Add" choice with a field for the part after a colon), and the
+//!   two key-binding lists (the window's and the terminal client's): each
+//!   action with its keys, the person's own marked, "Add a key" (the next
+//!   key pressed in this window, caught before any control sees it; Escape
+//!   stops), "Type it", a remove button per key, "Reset", and "Reset all"
+//!   after a question. Profiles, `shell.env`, a `{ dark, light }` theme
+//!   and the file's version have no editor here in this version: the row
+//!   says why (`SettingRow::read_only_reason`) and has a working "Open
+//!   config file" button.
 //! - Writes go through the lossless editor (`crabitty_config::edit`):
 //!   comments and formatting stay, the file is replaced atomically and
 //!   refused when it changed since it was read (then read again and
@@ -28,17 +34,24 @@
 //!   cards ([`Settings::plugins_maybe_changed`]).
 
 use std::cell::{Cell, RefCell};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::rc::{Rc, Weak};
 use std::time::Duration;
 
 use crabitty_config::edit::{Edit, Value};
-use crabitty_core::settings::{SettingRow, SettingsModel, ValueKind, ValueSource, Widget};
+use crabitty_core::input::KeyEvent;
+use crabitty_core::settings::editor::{self, KeyRecorder, Step};
+use crabitty_core::settings::keys::{self as keys_words, KeyList, KeysModel};
+use crabitty_core::settings::{
+    OrderedOp, SettingRow, SettingsModel, ValueKind, ValueSource, Widget,
+};
 use gtk4::prelude::*;
 use gtk4::{gdk, glib};
 
 use super::app::App;
+use super::input::{self, RawKey};
+use super::keys::KeyTracker;
 use super::plugins_page;
 use super::window::Shell;
 use super::window_style;
@@ -107,6 +120,20 @@ pub(crate) fn hex(c: &gdk::RGBA) -> String {
     format!("#{:02x}{:02x}{:02x}", b(c.red()), b(c.green()), b(c.blue()))
 }
 
+/// An ordered list's buttons.
+const ORDERED_UP: &str = "Up";
+const ORDERED_DOWN: &str = "Down";
+const ORDERED_REMOVE: &str = "Remove";
+const ORDERED_ADD: &str = "Add";
+
+/// The settings key of a key list.
+fn list_path(list: KeyList) -> &'static str {
+    match list {
+        KeyList::Window => "keybinds",
+        KeyList::Client => "client.prefix_keys",
+    }
+}
+
 /// The settings window.
 pub(crate) struct Settings {
     pub(crate) window: gtk4::Window,
@@ -144,6 +171,18 @@ struct Inner {
     /// Page and search changes made by the window itself: their handlers
     /// do not rebuild.
     quiet: Cell<bool>,
+    /// The key-binding lists' model (`None` before the configuration is
+    /// known), built again with the settings model.
+    keys: RefCell<Option<KeysModel>>,
+    /// "Add a key" in progress, or its question.
+    recorder: RefCell<KeyRecorder>,
+    /// Modifiers held, for the keys the recorder is given.
+    key_tracker: RefCell<KeyTracker>,
+    /// Each key list's filter text, kept across rebuilds.
+    key_filters: RefCell<HashMap<&'static str, String>>,
+    /// A sentence under a key list (a key that cannot be used), until the
+    /// next recording.
+    key_note: RefCell<Option<(KeyList, String)>>,
 }
 
 impl Settings {
@@ -232,8 +271,31 @@ impl Settings {
             plugin_paths: RefCell::new(Vec::new()),
             rebuild_waiting: Cell::new(false),
             quiet: Cell::new(false),
+            keys: RefCell::new(None),
+            recorder: RefCell::new(KeyRecorder::new()),
+            key_tracker: RefCell::new(KeyTracker::default()),
+            key_filters: RefCell::new(HashMap::new()),
+            key_note: RefCell::new(None),
         });
         inner.reload_model();
+        // "Add a key": while it records, every key pressed in this window
+        // goes to the recorder first, before the focused control.
+        let key_ctl = gtk4::EventControllerKey::new();
+        key_ctl.set_propagation_phase(gtk4::PropagationPhase::Capture);
+        let weak = Rc::downgrade(&inner);
+        key_ctl.connect_key_pressed(move |ctl, _, _, _| {
+            let Some(inner) = weak.upgrade() else {
+                return glib::Propagation::Proceed;
+            };
+            inner.key_event(ctl, false)
+        });
+        let weak = Rc::downgrade(&inner);
+        key_ctl.connect_key_released(move |ctl, _, _, _| {
+            if let Some(inner) = weak.upgrade() {
+                let _ = inner.key_event(ctl, true);
+            }
+        });
+        window.add_controller(key_ctl);
         inner.fill_pages();
         let weak = Rc::downgrade(&inner);
         inner.pages.connect_row_selected(move |_, row| {
@@ -276,7 +338,11 @@ impl Settings {
             inner.pages.select_row(Some(&first));
         }
         let weak_app = Rc::downgrade(app);
+        let weak = Rc::downgrade(&inner);
         window.connect_close_request(move |_| {
+            if let Some(inner) = weak.upgrade() {
+                inner.recorder.borrow_mut().cancel();
+            }
             if let Some(a) = weak_app.upgrade() {
                 a.settings.borrow_mut().take();
             }
@@ -350,6 +416,17 @@ impl Settings {
     /// The status line (last write error, if any).
     pub(crate) fn status(&self) -> String {
         self.inner.status.text().to_string()
+    }
+
+    /// Whether "Add a key" is recording (tests).
+    pub(crate) fn recording(&self) -> bool {
+        self.inner.recorder.borrow().recording()
+    }
+
+    /// A key as the recorder gets it after GDK's event is translated
+    /// (tests: no display delivers keys to a window it did not focus).
+    pub(crate) fn recorded_key(&self, ev: &KeyEvent) {
+        self.inner.recorded_key(ev);
     }
 
     pub(crate) fn destroy(&self) {
@@ -445,6 +522,7 @@ impl Inner {
         let instance = app.instance.borrow();
         *self.model.borrow_mut() = instance.settings_model();
         *self.path.borrow_mut() = instance.user_config_path();
+        *self.keys.borrow_mut() = KeysModel::for_process(instance.process_state());
     }
 
     fn fill_pages(&self) {
@@ -471,6 +549,10 @@ impl Inner {
     /// or a reload, the scroll place and the focused control stay (open
     /// sections always do); a change of page or search starts at the top.
     fn fill_rows(self: &Rc<Self>, keep: bool) {
+        if !keep {
+            self.recorder.borrow_mut().cancel();
+            self.key_note.borrow_mut().take();
+        }
         let adjustment = self.main.vadjustment();
         let place = adjustment.value();
         let focused = if keep { self.focused_key() } else { None };
@@ -799,7 +881,12 @@ impl Inner {
         let control = self.control_for(r);
         control.set_widget_name("control");
         control.set_valign(gtk4::Align::Center);
-        row.append(&control);
+        // A key list or an ordered list takes the row's width, below its
+        // title and help.
+        let wide = Self::wide(r);
+        if !wide {
+            row.append(&control);
+        }
         let reset = gtk4::Button::with_label("Reset");
         reset.add_css_class("flat");
         reset.set_valign(gtk4::Align::Center);
@@ -812,8 +899,43 @@ impl Inner {
                 inner.write(vec![edit.clone()]);
             }
         });
-        row.append(&reset);
-        row.upcast()
+        // A key list has "Reset" per action and "Reset all" instead.
+        if !(wide && r.widget == Widget::Keybinds) {
+            row.append(&reset);
+        }
+        if !wide {
+            return row.upcast();
+        }
+        row.set_widget_name("");
+        row.remove_css_class(window_style::CARD_CLASS);
+        row.remove_css_class(window_style::PADDED_CLASS);
+        let outer = gtk4::Box::new(gtk4::Orientation::Vertical, 10);
+        outer.set_widget_name(r.path);
+        outer.add_css_class(window_style::CARD_CLASS);
+        outer.add_css_class(window_style::PADDED_CLASS);
+        control.set_hexpand(true);
+        outer.append(&row);
+        outer.append(&control);
+        outer.upcast()
+    }
+
+    /// Whether `r` gets a control as wide as the row: a key list, or an
+    /// ordered list this window edits.
+    fn wide(r: &SettingRow) -> bool {
+        match &r.widget {
+            Widget::Keybinds => KeyList::of_path(r.path).is_some(),
+            Widget::OrderedList { .. } => Self::orders(r),
+            _ => false,
+        }
+    }
+
+    /// Whether the ordered list `r` is edited here (a value the command
+    /// line sets, or a read-only row, is shown as text).
+    fn orders(r: &SettingRow) -> bool {
+        matches!(r.widget, Widget::OrderedList { .. })
+            && r.editable
+            && r.read_only_reason().is_none()
+            && r.source != ValueSource::CommandLine
     }
 
     /// The control for a row, wired to write its key.
@@ -822,6 +944,17 @@ impl Inner {
         // dark and light pair: its row always has the button.
         if r.widget == Widget::Theme {
             return self.theme_control(r);
+        }
+        if r.widget == Widget::Keybinds
+            && let Some(list) = KeyList::of_path(r.path)
+            && self.keys.borrow().is_some()
+        {
+            return self.keys_control(list);
+        }
+        if let Widget::OrderedList { options } = &r.widget
+            && Self::orders(r)
+        {
+            return self.ordered_control(r, options);
         }
         if let Some(reason) = r.read_only_reason() {
             return self.open_config_control(reason);
@@ -996,6 +1129,508 @@ impl Inner {
         });
         line.append(&choose);
         line.upcast()
+    }
+
+    // ------------------------------------------------------ key lists
+
+    /// The key list `list`: its heading, the filter and "Reset all", a
+    /// line for what the recorder says, and the actions with their keys.
+    fn keys_control(self: &Rc<Self>, list: KeyList) -> gtk4::Widget {
+        let col = gtk4::Box::new(gtk4::Orientation::Vertical, 8);
+        let heading = gtk4::Label::new(Some(editor::list_heading(list)));
+        heading.set_xalign(0.0);
+        heading.set_wrap(true);
+        heading.add_css_class("heading");
+        col.append(&heading);
+        let top = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+        let filter = gtk4::SearchEntry::new();
+        filter.set_widget_name("keys-filter");
+        filter.set_placeholder_text(Some(keys_words::FILTER_PLACEHOLDER));
+        filter.set_hexpand(true);
+        let path = list_path(list);
+        if let Some(text) = self.key_filters.borrow().get(path) {
+            filter.set_text(text);
+        }
+        top.append(&filter);
+        let reset_all = gtk4::Button::with_label(keys_words::RESET_ALL_LABEL);
+        reset_all.set_widget_name("keys-reset-all");
+        let weak = Rc::downgrade(self);
+        reset_all.connect_clicked(move |b| {
+            if let Some(inner) = weak.upgrade() {
+                inner.ask_reset_all(b, list);
+            }
+        });
+        top.append(&reset_all);
+        top.append(&self.open_config_control(""));
+        col.append(&top);
+        let note = gtk4::Label::new(None);
+        note.set_widget_name("keys-note");
+        note.set_xalign(0.0);
+        note.set_wrap(true);
+        note.add_css_class("dim-label");
+        let text = self.note_for(list);
+        note.set_visible(!text.is_empty());
+        note.set_text(&text);
+        col.append(&note);
+        let rows = gtk4::Box::new(gtk4::Orientation::Vertical, 2);
+        rows.set_widget_name("keys-rows");
+        self.fill_key_rows(&rows, list);
+        col.append(&rows);
+        let (weak, rows_w) = (Rc::downgrade(self), rows.downgrade());
+        filter.connect_search_changed(move |f| {
+            let (Some(inner), Some(rows)) = (weak.upgrade(), rows_w.upgrade()) else {
+                return;
+            };
+            inner
+                .key_filters
+                .borrow_mut()
+                .insert(list_path(list), f.text().to_string());
+            inner.fill_key_rows(&rows, list);
+        });
+        col.upcast()
+    }
+
+    /// What the line under list `list` says: the recording hint while one
+    /// of its actions records, else the last note about it.
+    fn note_for(&self, list: KeyList) -> String {
+        let keys = self.keys.borrow();
+        let recorder = self.recorder.borrow();
+        let recording_here = recorder.recording()
+            && recorder
+                .row()
+                .and_then(|i| keys.as_ref()?.row_at(i))
+                .is_some_and(|r| r.list == list);
+        if recording_here {
+            return keys_words::RECORDING_HINT.to_owned();
+        }
+        match &*self.key_note.borrow() {
+            Some((l, text)) if *l == list => text.clone(),
+            _ => String::new(),
+        }
+    }
+
+    /// The actions of `list` that the filter keeps, as rows of `into`.
+    fn fill_key_rows(self: &Rc<Self>, into: &gtk4::Box, list: KeyList) {
+        while let Some(c) = into.first_child() {
+            into.remove(&c);
+        }
+        let keys = self.keys.borrow();
+        let Some(model) = keys.as_ref() else {
+            return;
+        };
+        let filter = self
+            .key_filters
+            .borrow()
+            .get(list_path(list))
+            .cloned()
+            .unwrap_or_default();
+        let shown = model.filter(&filter);
+        let recording = {
+            let r = self.recorder.borrow();
+            r.recording().then(|| r.row()).flatten()
+        };
+        for i in model.rows_of(list) {
+            if !shown.contains(&i) {
+                continue;
+            }
+            let Some(row) = model.row_at(i) else { continue };
+            into.append(&self.key_row(row, recording == Some(i)));
+        }
+    }
+
+    /// One action: its title, its keys (each with a remove button), "Add
+    /// a key", "Type it" and "Reset".
+    fn key_row(
+        self: &Rc<Self>,
+        row: &crabitty_core::settings::keys::KeyRow,
+        recording: bool,
+    ) -> gtk4::Widget {
+        let (list, action) = (row.list, row.action.clone());
+        let line = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+        line.set_widget_name(&format!("keys:{action}"));
+        let title = gtk4::Label::new(Some(&row.title));
+        title.set_xalign(0.0);
+        title.set_hexpand(true);
+        title.set_wrap(true);
+        title.set_max_width_chars(28);
+        line.append(&title);
+        let chips = gtk4::Box::new(gtk4::Orientation::Horizontal, 6);
+        if row.keys.is_empty() {
+            let none = gtk4::Label::new(Some(editor::NO_KEY));
+            none.add_css_class("dim-label");
+            chips.append(&none);
+        }
+        for k in &row.keys {
+            let chip = gtk4::Box::new(gtk4::Orientation::Horizontal, 2);
+            chip.set_widget_name(&format!("key:{}", k.config));
+            let key = gtk4::Label::new(Some(&k.label));
+            chip.append(&key);
+            let mark = gtk4::Label::new(Some(if k.default {
+                keys_words::DEFAULT_MARK
+            } else {
+                keys_words::YOURS_MARK
+            }));
+            mark.add_css_class("dim-label");
+            mark.add_css_class("caption");
+            chip.append(&mark);
+            let remove = gtk4::Button::with_label("\u{d7}");
+            remove.set_widget_name("key-remove");
+            remove.add_css_class("flat");
+            remove.set_tooltip_text(Some(&format!("{} {}", keys_words::REMOVE_LABEL, k.label)));
+            let (weak, action, press) = (Rc::downgrade(self), action.clone(), k.press);
+            remove.connect_clicked(move |_| {
+                let Some(inner) = weak.upgrade() else { return };
+                let edits = inner.keys.borrow().as_ref().and_then(|m| {
+                    let i = m.find(list, &action)?;
+                    Some(m.unbind(i, press))
+                });
+                inner.key_step_later(Step::Write(edits.unwrap_or_default()));
+            });
+            chip.append(&remove);
+            chips.append(&chip);
+        }
+        line.append(&chips);
+        let record = gtk4::Button::with_label(if recording {
+            keys_words::RECORDING_HINT
+        } else {
+            keys_words::RECORD_LABEL
+        });
+        record.set_widget_name("key-record");
+        if recording {
+            record.add_css_class("suggested-action");
+        }
+        let (weak, a) = (Rc::downgrade(self), action.clone());
+        record.connect_clicked(move |_| {
+            let Some(inner) = weak.upgrade() else { return };
+            let at = inner.keys.borrow().as_ref().and_then(|m| m.find(list, &a));
+            let Some(at) = at else { return };
+            {
+                let mut r = inner.recorder.borrow_mut();
+                if r.recording() && r.row() == Some(at) {
+                    r.cancel();
+                } else {
+                    r.start(at);
+                }
+            }
+            inner.key_note.borrow_mut().take();
+            inner.key_tracker.borrow_mut().clear();
+            // From a fresh turn: the rebuild removes this button.
+            let weak = Rc::downgrade(&inner);
+            glib::idle_add_local_once(move || {
+                if let Some(inner) = weak.upgrade() {
+                    inner.fill_rows(true);
+                }
+            });
+        });
+        line.append(&record);
+        let typed = gtk4::MenuButton::new();
+        typed.set_label(keys_words::TYPE_IT_LABEL);
+        typed.set_widget_name("key-type");
+        let entry = gtk4::Entry::new();
+        entry.set_placeholder_text(Some(keys_words::TYPE_IT_PLACEHOLDER));
+        entry.set_width_chars(22);
+        let pop = gtk4::Popover::new();
+        pop.set_child(Some(&entry));
+        typed.set_popover(Some(&pop));
+        let (weak, a, pop_w) = (Rc::downgrade(self), action.clone(), pop.downgrade());
+        entry.connect_activate(move |e| {
+            let Some(inner) = weak.upgrade() else { return };
+            let text = e.text().to_string();
+            if let Some(p) = pop_w.upgrade() {
+                p.popdown();
+            }
+            let step = {
+                let keys = inner.keys.borrow();
+                let Some(m) = keys.as_ref() else { return };
+                let Some(at) = m.find(list, &a) else { return };
+                inner.recorder.borrow_mut().typed(m, at, &text)
+            };
+            inner.key_step_later(step);
+        });
+        line.append(&typed);
+        let reset = gtk4::Button::with_label(keys_words::RESET_LABEL);
+        reset.set_widget_name("key-reset");
+        reset.set_sensitive(row.changed);
+        let (weak, a) = (Rc::downgrade(self), action);
+        reset.connect_clicked(move |_| {
+            let Some(inner) = weak.upgrade() else { return };
+            let edits = inner.keys.borrow().as_ref().and_then(|m| {
+                let i = m.find(list, &a)?;
+                Some(m.reset(i))
+            });
+            inner.key_step_later(Step::Write(edits.unwrap_or_default()));
+        });
+        line.append(&reset);
+        line.upcast()
+    }
+
+    /// A key event of this window: while the recorder records or asks, it
+    /// goes there and no further.
+    fn key_event(
+        self: &Rc<Self>,
+        ctl: &gtk4::EventControllerKey,
+        release: bool,
+    ) -> glib::Propagation {
+        let busy = {
+            let r = self.recorder.borrow();
+            r.recording() || r.asking()
+        };
+        if !busy {
+            return glib::Propagation::Proceed;
+        }
+        let raw = ctl
+            .current_event()
+            .and_then(|e| e.downcast_ref::<gdk::KeyEvent>().map(RawKey::from_event));
+        let Some(raw) = raw else {
+            return glib::Propagation::Stop;
+        };
+        let display = WidgetExt::display(&self.rows);
+        let key = input::translate_key(
+            &display,
+            &mut self.key_tracker.borrow_mut(),
+            raw,
+            release,
+            None,
+        );
+        if let Some(k) = key {
+            self.recorded_key(&k.event);
+        }
+        glib::Propagation::Stop
+    }
+
+    /// A translated key while "Add a key" records.
+    fn recorded_key(self: &Rc<Self>, ev: &KeyEvent) {
+        let step = {
+            let keys = self.keys.borrow();
+            let Some(m) = keys.as_ref() else { return };
+            self.recorder.borrow_mut().key(m, ev)
+        };
+        self.key_step(step);
+    }
+
+    /// [`key_step`](Self::key_step) from a fresh main-loop turn (from a
+    /// control's handler: the list is built again).
+    fn key_step_later(self: &Rc<Self>, step: Step) {
+        let weak = Rc::downgrade(self);
+        glib::idle_add_local_once(move || {
+            if let Some(inner) = weak.upgrade() {
+                inner.key_step(step);
+            }
+        });
+    }
+
+    /// Does what the recorder said.
+    fn key_step(self: &Rc<Self>, step: Step) {
+        let list = {
+            let keys = self.keys.borrow();
+            self.recorder
+                .borrow()
+                .row()
+                .and_then(|i| keys.as_ref()?.row_at(i).map(|r| r.list))
+        };
+        match step {
+            Step::Ignored | Step::Wait => {}
+            Step::Note(text) => {
+                if let Some(list) = list {
+                    *self.key_note.borrow_mut() = Some((list, text.to_owned()));
+                }
+                self.fill_rows(true);
+            }
+            Step::Stopped => {
+                self.key_note.borrow_mut().take();
+                self.fill_rows(true);
+            }
+            Step::Ask(question) => self.ask_replace(&question),
+            Step::Write(edits) => {
+                self.key_note.borrow_mut().take();
+                if !edits.is_empty() {
+                    self.write(edits);
+                }
+                self.fill_rows(true);
+            }
+            Step::Refused(why) => {
+                // The row is no longer the recorder's: the note goes under
+                // the list of the last action asked about.
+                let list = list.or_else(|| self.last_key_list());
+                if let Some(list) = list {
+                    *self.key_note.borrow_mut() = Some((list, why.to_owned()));
+                }
+                self.fill_rows(true);
+            }
+        }
+    }
+
+    /// The list shown on the page, for a note that lost its row.
+    fn last_key_list(&self) -> Option<KeyList> {
+        let model = self.model.borrow();
+        let page = self.page.borrow();
+        model
+            .rows
+            .iter()
+            .filter(|r| r.page == *page)
+            .find_map(|r| KeyList::of_path(r.path))
+    }
+
+    /// "KEY runs OTHER now. Use it for THIS instead?" with Cancel and
+    /// Replace; the answer goes to the recorder.
+    fn ask_replace(self: &Rc<Self>, question: &str) {
+        let Some(window) = self.rows.root().and_downcast::<gtk4::Window>() else {
+            let step = self.answer_replace(false);
+            self.key_step(step);
+            return;
+        };
+        let dialog = gtk4::AlertDialog::builder()
+            .modal(true)
+            .message(editor::KEYS_QUESTION_TITLE)
+            .detail(question)
+            .buttons([editor::CANCEL_LABEL, editor::REPLACE_LABEL])
+            .cancel_button(0)
+            .default_button(1)
+            .build();
+        let weak = Rc::downgrade(self);
+        dialog.choose(Some(&window), None::<&gtk4::gio::Cancellable>, move |res| {
+            if let Some(inner) = weak.upgrade() {
+                let step = inner.answer_replace(matches!(res, Ok(1)));
+                inner.key_step(step);
+            }
+        });
+    }
+
+    fn answer_replace(&self, replace: bool) -> Step {
+        let keys = self.keys.borrow();
+        match keys.as_ref() {
+            Some(m) => self.recorder.borrow_mut().answer(m, replace),
+            None => {
+                self.recorder.borrow_mut().cancel();
+                Step::Stopped
+            }
+        }
+    }
+
+    /// "Reset all" of `list`, after a yes.
+    fn ask_reset_all(self: &Rc<Self>, from: &gtk4::Button, list: KeyList) {
+        let Some(window) = from.root().and_downcast::<gtk4::Window>() else {
+            return;
+        };
+        let dialog = gtk4::AlertDialog::builder()
+            .modal(true)
+            .message(editor::KEYS_QUESTION_TITLE)
+            .detail(editor::reset_all_question(list))
+            .buttons([editor::CANCEL_LABEL, keys_words::RESET_ALL_LABEL])
+            .cancel_button(0)
+            .default_button(0)
+            .build();
+        let weak = Rc::downgrade(self);
+        dialog.choose(Some(&window), None::<&gtk4::gio::Cancellable>, move |res| {
+            let Some(inner) = weak.upgrade() else { return };
+            if !matches!(res, Ok(1)) {
+                return;
+            }
+            let edits = inner
+                .keys
+                .borrow()
+                .as_ref()
+                .map(|m| m.reset_all(list))
+                .unwrap_or_default();
+            inner.recorder.borrow_mut().cancel();
+            inner.key_step(Step::Write(edits));
+        });
+    }
+
+    // -------------------------------------------------- ordered lists
+
+    /// An ordered list: its items in order, each with "Up", "Down" and
+    /// "Remove", then the items that may be added, a field for the part
+    /// after the colon where the chosen item has one, and "Add".
+    fn ordered_control(self: &Rc<Self>, r: &SettingRow, options: &[String]) -> gtk4::Widget {
+        let col = gtk4::Box::new(gtk4::Orientation::Vertical, 4);
+        let items = r.ordered_items();
+        let path = r.path;
+        let last = items.len().saturating_sub(1);
+        for (i, item) in items.iter().enumerate() {
+            let line = gtk4::Box::new(gtk4::Orientation::Horizontal, 6);
+            line.set_widget_name(&format!("item:{i}"));
+            let label = gtk4::Label::new(Some(item));
+            label.set_xalign(0.0);
+            label.set_hexpand(true);
+            line.append(&label);
+            for (text, name, op, enabled) in [
+                (ORDERED_UP, "item-up", OrderedOp::Up(i), i > 0),
+                (ORDERED_DOWN, "item-down", OrderedOp::Down(i), i < last),
+                (ORDERED_REMOVE, "item-remove", OrderedOp::Remove(i), true),
+            ] {
+                let b = gtk4::Button::with_label(text);
+                b.set_widget_name(name);
+                b.add_css_class("flat");
+                b.set_sensitive(enabled);
+                let weak = Rc::downgrade(self);
+                b.connect_clicked(move |_| {
+                    if let Some(inner) = weak.upgrade() {
+                        inner.ordered_later(path, op.clone());
+                    }
+                });
+                line.append(&b);
+            }
+            col.append(&line);
+        }
+        let choices = editor::add_choices(&items, options);
+        if choices.is_empty() {
+            return col.upcast();
+        }
+        let add_line = gtk4::Box::new(gtk4::Orientation::Horizontal, 6);
+        let labels: Vec<&str> = choices.iter().map(|c| c.label.as_str()).collect();
+        let pick = gtk4::DropDown::from_strings(&labels);
+        pick.set_widget_name("item-add-choice");
+        add_line.append(&pick);
+        let arg = gtk4::Entry::new();
+        arg.set_widget_name("item-add-field");
+        arg.set_hexpand(true);
+        let show_field = {
+            let (arg, choices) = (arg.clone(), choices.clone());
+            move |i: u32| {
+                let field = choices.get(i as usize).and_then(|c| c.field);
+                arg.set_visible(field.is_some());
+                arg.set_placeholder_text(field);
+            }
+        };
+        show_field(pick.selected());
+        pick.connect_selected_notify(move |p| show_field(p.selected()));
+        add_line.append(&arg);
+        let add = gtk4::Button::with_label(ORDERED_ADD);
+        add.set_widget_name("item-add");
+        let (weak, pick_w, arg_w) = (Rc::downgrade(self), pick.downgrade(), arg.downgrade());
+        add.connect_clicked(move |_| {
+            let (Some(inner), Some(pick), Some(arg)) =
+                (weak.upgrade(), pick_w.upgrade(), arg_w.upgrade())
+            else {
+                return;
+            };
+            let Some(choice) = choices.get(pick.selected() as usize) else {
+                return;
+            };
+            match editor::add_value(choice, &arg.text()) {
+                Ok(v) => inner.ordered_later(path, OrderedOp::Add(v)),
+                Err(why) => inner.status.set_text(&why),
+            }
+        });
+        add_line.append(&add);
+        col.append(&add_line);
+        col.upcast()
+    }
+
+    /// Applies `op` to the ordered list `path` and writes it, from a fresh
+    /// main-loop turn (the rows are built again after the write).
+    fn ordered_later(self: &Rc<Self>, path: &'static str, op: OrderedOp) {
+        let weak = Rc::downgrade(self);
+        glib::idle_add_local_once(move || {
+            let Some(inner) = weak.upgrade() else { return };
+            let edit = inner.model.borrow().row(path).map(|r| r.ordered_edit(&op));
+            match edit {
+                Some(Ok(e)) => inner.write(vec![e]),
+                Some(Err(why)) => inner.status.set_text(why),
+                None => {}
+            }
+        });
     }
 
     /// Writes edits to the user file.

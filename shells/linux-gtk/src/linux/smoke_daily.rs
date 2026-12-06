@@ -784,11 +784,121 @@ pub(crate) async fn daily_scenario(shell: Rc<Shell>, plan: Plan, frames: Frames,
         clear_events(&shell);
         let env = read_only("shell", "shell.env");
         let opened = wait(patient(2), || has_event(&shell, "open_file")).await;
-        let keybinds = read_only("keybinds", "keybinds");
         say(
             &lines,
             "settings_read_only",
-            format!("env: {env} opened={opened}; keybinds: {keybinds}"),
+            format!("env: {env} opened={opened}"),
+        );
+        // The key list: "Add a key" on Copy records the next key pressed,
+        // which is written to [keybinds] at once. The key is handed to the
+        // recorder as GDK's event becomes it: a test display gives a key
+        // only to the window that has the focus.
+        let config_text = || {
+            plan.config
+                .as_ref()
+                .and_then(|p| std::fs::read_to_string(p).ok())
+                .unwrap_or_default()
+        };
+        let record = settings_ui(&|s| {
+            s.select_page("keybinds");
+            let button = s
+                .row("keybinds")
+                .and_then(|r| super::super::settings_ui::find_named(&r, "keys:copy"))
+                .and_then(|r| super::super::settings_ui::find_named(&r, "key-record"))
+                .and_then(|b| b.downcast::<gtk4::Button>().ok());
+            match button {
+                Some(b) => {
+                    b.emit_clicked();
+                    "clicked".into()
+                }
+                None => "no-button".into(),
+            }
+        });
+        let recording = wait(patient(3), || {
+            app.settings
+                .borrow()
+                .as_ref()
+                .is_some_and(|s| s.recording())
+        })
+        .await;
+        let chord = crabitty_core::input::KeyEvent {
+            key: Key::Named(NamedKey::F(9)),
+            mods: Modifiers(Modifiers::CTRL.0 | Modifiers::ALT.0 | Modifiers::SHIFT.0),
+            kind: crabitty_core::input::KeyEventKind::Press,
+            shifted: None,
+            base_layout: None,
+            text: String::new(),
+        };
+        if let Some(s) = app.settings.borrow().as_ref() {
+            s.recorded_key(&chord);
+        }
+        let saved = wait(patient(5), || {
+            let t = config_text();
+            t.contains("ctrl+alt+shift+f9") && t.contains("\"copy\"")
+        })
+        .await;
+        let stopped = app
+            .settings
+            .borrow()
+            .as_ref()
+            .is_some_and(|s| !s.recording());
+        say(
+            &lines,
+            "settings_key_recorded",
+            format!("{record} recording={recording} saved={saved} stopped={stopped}"),
+        );
+        // The status bar's left list: "Remove" on its first item, then
+        // "Add" with "cpu" chosen; each writes [status_bar] at once.
+        let ordered_button = |name: &'static str| {
+            settings_ui(&|s| {
+                s.select_page("status_bar");
+                let b = s
+                    .row("status_bar.left")
+                    .and_then(|r| super::super::settings_ui::find_named(&r, name))
+                    .and_then(|b| b.downcast::<gtk4::Button>().ok());
+                match b {
+                    Some(b) => {
+                        b.emit_clicked();
+                        "clicked".into()
+                    }
+                    None => "no-button".into(),
+                }
+            })
+        };
+        let removed = ordered_button("item-remove");
+        let removed_saved = wait(patient(5), || config_text().contains("left = [\"host\"]")).await;
+        // The rows are built again after the reload: the choice is made
+        // in the new ones.
+        sleep(500).await;
+        let chosen = settings_ui(&|s| {
+            s.select_page("status_bar");
+            let pick = s
+                .row("status_bar.left")
+                .and_then(|r| super::super::settings_ui::find_named(&r, "item-add-choice"))
+                .and_then(|d| d.downcast::<gtk4::DropDown>().ok());
+            let Some(pick) = pick else {
+                return "no-choice".into();
+            };
+            let list = pick.model().and_downcast::<gtk4::StringList>();
+            let at = list
+                .and_then(|l| (0..l.n_items()).find(|i| l.string(*i).as_deref() == Some("cpu")));
+            match at {
+                Some(i) => {
+                    pick.set_selected(i);
+                    "chosen".into()
+                }
+                None => "no-cpu".into(),
+            }
+        });
+        let added = ordered_button("item-add");
+        let added_saved = wait(patient(5), || {
+            config_text().contains("left = [\"host\", \"cpu\"]")
+        })
+        .await;
+        say(
+            &lines,
+            "settings_ordered",
+            format!("{removed} saved={removed_saved} {chosen} {added} saved={added_saved}"),
         );
         // The row's button opens the theme chooser, which saves the theme
         // to the file and drops the session's.

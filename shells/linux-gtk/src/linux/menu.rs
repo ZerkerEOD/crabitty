@@ -26,14 +26,31 @@ pub(crate) struct Entry {
     pub action: ActionRef,
     pub accel: Option<String>,
     pub enabled: bool,
+    /// Why a greyed entry cannot be chosen (`Host::show_menu_tipped`).
+    /// Such an entry is drawn as a row of ours ([`tipped_row`]), because a
+    /// menu item of GTK's has no tooltip.
+    pub tip: Option<TippedRow>,
+}
+
+/// A greyed entry with its reason: a custom child of the popover, placed
+/// where the model's item names `id`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct TippedRow {
+    /// The custom child's id in the model.
+    pub id: String,
+    /// The label, shown literally.
+    pub label: String,
+    /// The reason, as the row's tooltip.
+    pub tip: String,
 }
 
 /// Groups entries into sections, dropping leading, trailing and repeated
-/// separators.
-pub(crate) fn sections(items: &[MenuItem]) -> Vec<Vec<Entry>> {
+/// separators. `tips[i]` is the reason of the `i`-th item of `items`
+/// (separators counted), used only when that item is greyed.
+pub(crate) fn sections(items: &[MenuItem], tips: &[Option<String>]) -> Vec<Vec<Entry>> {
     let mut out: Vec<Vec<Entry>> = vec![Vec::new()];
     let mut n = 0;
-    for item in items {
+    for (i, item) in items.iter().enumerate() {
         match item {
             MenuItem::Separator => {
                 if out.last().is_some_and(|s| !s.is_empty()) {
@@ -46,12 +63,23 @@ pub(crate) fn sections(items: &[MenuItem]) -> Vec<Vec<Entry>> {
                 chord,
                 enabled,
             } => {
+                let tip = tips
+                    .get(i)
+                    .and_then(Option::as_deref)
+                    .map(str::trim)
+                    .filter(|t| !*enabled && !t.is_empty())
+                    .map(|t| TippedRow {
+                        id: format!("tip-{n}"),
+                        label: label.chars().filter(|c| !c.is_control()).collect(),
+                        tip: t.chars().filter(|c| !c.is_control()).collect(),
+                    });
                 out.last_mut().expect("one section").push(Entry {
                     name: format!("item-{n}"),
                     label: mnemonic_safe(label),
                     action: action.clone(),
                     accel: chord.as_deref().and_then(accel_of),
                     enabled: *enabled,
+                    tip,
                 });
                 n += 1;
             }
@@ -59,6 +87,22 @@ pub(crate) fn sections(items: &[MenuItem]) -> Vec<Vec<Entry>> {
     }
     out.retain(|s| !s.is_empty());
     out
+}
+
+/// The row of a greyed entry with its reason: the label, dimmed like a
+/// greyed item, with the reason as its tooltip.
+pub(crate) fn tipped_row(row: &TippedRow) -> gtk4::Widget {
+    use gtk4::prelude::*;
+    let label = gtk4::Label::new(Some(&row.label));
+    label.set_xalign(0.0);
+    label.set_hexpand(true);
+    label.set_margin_start(12);
+    label.set_margin_end(12);
+    label.set_margin_top(6);
+    label.set_margin_bottom(6);
+    label.add_css_class("dim-label");
+    label.set_tooltip_text(Some(&row.tip));
+    label.upcast()
 }
 
 /// A label shown literally (no mnemonic, no control characters).
@@ -122,18 +166,28 @@ pub(crate) fn accel_of(chord: &str) -> Option<String> {
     Some(out)
 }
 
-/// The menu model and its action group. `activate` runs with the chosen
-/// entry's action.
-pub(crate) fn build(
+/// The menu model, its action group and the rows of greyed entries with
+/// a reason (added by the caller as the popover's custom children).
+/// `activate` runs with the chosen entry's action.
+pub(crate) fn build_tipped(
     items: &[MenuItem],
+    tips: &[Option<String>],
     activate: impl Fn(ActionRef) + Clone + 'static,
-) -> (gio::Menu, gio::SimpleActionGroup) {
+) -> (gio::Menu, gio::SimpleActionGroup, Vec<TippedRow>) {
     use gtk4::prelude::*;
     let menu = gio::Menu::new();
     let group = gio::SimpleActionGroup::new();
-    for section in sections(items) {
+    let mut rows = Vec::new();
+    for section in sections(items, tips) {
         let sub = gio::Menu::new();
         for e in section {
+            if let Some(row) = e.tip {
+                let item = gio::MenuItem::new(None, None);
+                item.set_attribute_value("custom", Some(&row.id.to_variant()));
+                sub.append_item(&item);
+                rows.push(row);
+                continue;
+            }
             let item = gio::MenuItem::new(Some(&e.label), Some(&format!("{GROUP}.{}", e.name)));
             if let Some(accel) = e
                 .accel
@@ -152,7 +206,7 @@ pub(crate) fn build(
         }
         menu.append_section(None, &sub);
     }
-    (menu, group)
+    (menu, group, rows)
 }
 
 #[cfg(test)]
@@ -179,7 +233,7 @@ mod tests {
             act("Split_Right", "split_right", true),
             MenuItem::Separator,
         ];
-        let s = sections(&items);
+        let s = sections(&items, &[]);
         assert_eq!(s.len(), 2);
         assert_eq!(s[0].len(), 2);
         assert_eq!(s[0][0].name, "item-0");
@@ -187,7 +241,35 @@ mod tests {
         assert_eq!(s[1][0].name, "item-2");
         assert_eq!(s[1][0].label, "Split__Right");
         assert_eq!(s[1][0].action.id(), "split_right");
-        assert!(sections(&[MenuItem::Separator]).is_empty());
+        assert!(sections(&[MenuItem::Separator], &[]).is_empty());
+    }
+
+    // Broken, this shows a greyed item's reason lost (no row of ours for
+    // it), or an enabled item drawn as a row that cannot be chosen.
+    #[test]
+    fn a_greyed_item_with_a_reason_becomes_a_row_with_a_tooltip() {
+        let items = [
+            act("Bring Here", "copy", false),
+            MenuItem::Separator,
+            act("Paste", "paste", true),
+            act("Rename", "split_right", false),
+        ];
+        let tips = [
+            Some("The session is on another computer.".to_owned()),
+            None,
+            Some("not used: the item can be chosen".to_owned()),
+            None,
+        ];
+        let s = sections(&items, &tips);
+        let row = s[0][0].tip.as_ref().expect("a row");
+        assert_eq!(row.label, "Bring Here");
+        assert_eq!(row.tip, "The session is on another computer.");
+        assert_eq!(row.id, "tip-0");
+        assert!(s[1][0].tip.is_none(), "an enabled item keeps its action");
+        assert!(
+            s[1][1].tip.is_none(),
+            "a greyed item without a reason stays an item"
+        );
     }
 
     #[test]
