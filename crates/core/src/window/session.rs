@@ -1493,9 +1493,9 @@ impl TerminalWindow {
             SessionUpdate::RaiseAsked { token, focus } => {
                 self.overview_raise_asked(host, token, focus)
             }
-            // r7: BW fills this (the status bar's figures). Until then the
-            // window subscribes to none.
-            SessionUpdate::HostStats(_) => false,
+            // The status bar's figures (`status_bar`); the bar redraws when
+            // its text changed.
+            SessionUpdate::HostStats(f) => self.bar_host_stats(*f),
         }
     }
 

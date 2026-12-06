@@ -780,14 +780,12 @@ impl TerminalWindow {
     /// shows for one more tab).
     pub(super) fn new_tab_size(&self) -> WinSize {
         let g = self.renderer.geometry();
-        let h = self.strip_height_for(self.model.len() + 1);
-        let band = self.tray_height_now();
-        let rect = [
-            0,
-            h,
-            g.surface.width,
-            g.surface.height.saturating_sub(h + band),
-        ];
+        let rect = self
+            .bands_with(
+                self.strip_height_for(self.model.len() + 1),
+                self.tray_height_now(),
+            )
+            .content(g.surface.width, g.surface.height);
         let grid = self.geometry_in(rect);
         WinSize {
             cols: grid.grid.cols,

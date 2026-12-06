@@ -201,6 +201,7 @@ impl TerminalWindow {
             }
         }
         redraw |= self.autoscroll_step(host, now);
+        redraw |= self.bar_wake(now);
         if self.focused {
             // The IME candidate window follows the real cursor cell (spec
             // 9.3), also before a pre-edit starts.
@@ -957,6 +958,7 @@ impl TerminalWindow {
                     }
                     self.sync_grid();
                 }
+                self.bar_reloaded(host, &old);
                 // `window.toasts` is live: turned off, the one showing goes.
                 if !self.config.window.toasts {
                     self.clear_toast();

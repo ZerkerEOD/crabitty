@@ -45,8 +45,8 @@ pub(crate) mod ht {
 
 /// The hit-test code for what the core says is at a client point.
 ///
-/// Tabs, the new-tab button and the profile drop-down are ours
-/// (`HTCLIENT`, so the core receives the mouse as client input); the empty
+/// Tabs, the new-tab button, the profile drop-down and the status bar are
+/// ours (`HTCLIENT`, so the core receives the mouse as client input); the empty
 /// strip is the caption (move, double-click maximises, right click opens
 /// the system menu: all from `DefWindowProc`); the three window buttons are
 /// their `HT*` codes so Windows 11 shows the snap flyout over maximise.
@@ -58,7 +58,8 @@ pub(crate) fn hit_code(hit: ChromeHit) -> u32 {
         | ChromeHit::NewTab
         | ChromeHit::ProfileMenu
         | ChromeHit::Status(_)
-        | ChromeHit::Indicator => ht::CLIENT,
+        | ChromeHit::Indicator
+        | ChromeHit::Bar(_) => ht::CLIENT,
         ChromeHit::Drag => ht::CAPTION,
         ChromeHit::Caption(CaptionButton::Minimize) => ht::MINBUTTON,
         ChromeHit::Caption(CaptionButton::Maximize) => ht::MAXBUTTON,
@@ -100,7 +101,9 @@ pub(crate) fn nc_hit(
         return default;
     }
     let hit = core();
-    if hit == ChromeHit::Client && band > 0 && y >= 0 && y < band {
+    // A status bar at the top of a window without a strip is the client's,
+    // except in the band, which resizes as without the bar.
+    if matches!(hit, ChromeHit::Client | ChromeHit::Bar(_)) && band > 0 && y >= 0 && y < band {
         // The core's strip did not claim the band (it is hidden).
         return if x < band {
             ht::TOPLEFT
@@ -331,6 +334,27 @@ mod tests {
         // Maximised: no band.
         assert_eq!(
             nc_hit(ht::CLIENT, 400, 0, 800, 0, || ChromeHit::Client),
+            ht::CLIENT
+        );
+    }
+
+    /// Broken, a click on the status bar would move the window (a caption
+    /// code) instead of reaching the core, or a bar at the top of a window
+    /// without a strip would take away its top resize border.
+    #[test]
+    fn the_status_bar_is_client_area_below_the_resize_band() {
+        assert_eq!(hit_code(ChromeHit::Bar(0)), ht::CLIENT);
+        assert_eq!(
+            nc_hit(ht::CLIENT, 400, 10, 800, 4, || ChromeHit::Bar(2)),
+            ht::CLIENT
+        );
+        assert_eq!(
+            nc_hit(ht::CLIENT, 400, 2, 800, 4, || ChromeHit::Bar(2)),
+            ht::TOP
+        );
+        // Maximised or full screen: the whole bar is the client's.
+        assert_eq!(
+            nc_hit(ht::CLIENT, 400, 0, 800, 0, || ChromeHit::Bar(0)),
             ht::CLIENT
         );
     }

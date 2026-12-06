@@ -1532,9 +1532,7 @@ impl TerminalWindow {
     fn overview_mouse(&mut self, host: &mut dyn Host, m: &MouseInput) {
         self.mouse.pos = (m.x, m.y);
         // The strip (and a drawn caption) works as without the overview.
-        if (self.strip_height_now() > 0 || self.mouse.tab_drag.is_some())
-            && self.strip_mouse(host, m)
-        {
+        if (self.strip_or_bar() || self.mouse.tab_drag.is_some()) && self.strip_mouse(host, m) {
             return;
         }
         if self.pointer != PointerShape::Default {
@@ -1613,13 +1611,7 @@ impl TerminalWindow {
     /// The overview's parts for the window's size and font.
     fn overview_frame(&self) -> Frame {
         let g = self.renderer.geometry();
-        let strip = self.strip_height_now();
-        let area = [
-            0,
-            strip,
-            g.surface.width,
-            g.surface.height.saturating_sub(strip),
-        ];
+        let area = self.bands().between_bars(g.surface.width, g.surface.height);
         let cw = u32::from(g.cell_width.max(1));
         let ch = u32::from(g.cell_height.max(1));
         let cols = (area[2] / cw).max(1);
@@ -1752,19 +1744,10 @@ impl TerminalWindow {
         }
         let mut chrome = Vec::new();
         if self.strip_height_now() > 0 {
-            let colors = self.chrome_colors();
-            let scale = self.renderer.geometry().surface.scale.0;
-            let model = self.chrome_model();
-            let strip = self.strip_layout();
-            chrome.extend(crate::chrome::strip_items(
-                &model,
-                &strip,
-                &colors,
-                &self.chrome_state,
-                scale,
-                self.transparent_strip,
-            ));
+            chrome.extend(self.strip_chrome());
         }
+        // The status bar stays, live; the overview is between the bands.
+        chrome.extend(self.bar_items());
         chrome.extend(self.overview_items(&st, &f, !views.is_empty()));
         let mut overlay = self.toast_items();
         if let Some(p) = &self.palette {
