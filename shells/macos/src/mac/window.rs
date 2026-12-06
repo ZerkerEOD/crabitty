@@ -381,6 +381,14 @@ impl Host for MacHost<'_> {
     ) -> bool {
         super::plugin_windows::call(plugin, token, call)
     }
+
+    /// The process's one help window (`mac::help`), from a fresh turn of
+    /// the main queue.
+    fn open_help(&mut self, page: Option<&str>) -> bool {
+        let page = page.map(str::to_owned);
+        super::controls::defer(move || super::help::open(page.as_deref()));
+        true
+    }
 }
 
 /// The window's state.
