@@ -7,7 +7,7 @@ use crabitty_core::MenuItem;
 use objc2::rc::{Allocated, Retained};
 use objc2::runtime::{AnyObject, Sel};
 use objc2::{MainThreadMarker, class, msg_send, sel};
-use objc2_foundation::NSPoint;
+use objc2_foundation::{NSPoint, NSString};
 
 use super::sys::ns_string;
 use crate::menu::{Command, Entry, Menu};
@@ -189,6 +189,35 @@ pub(crate) fn pop_up(
             }
         }
     }
+    // Under a test: the built menu is recorded and closed again when the
+    // test asked for that (`mac::scripted`). Nothing of this happens in the
+    // app.
+    let watch = super::testing::active().then(|| {
+        let (items, enabled): (Vec<String>, Vec<bool>) = shown_items(&menu).into_iter().unzip();
+        let (index, close) = super::scripted::menu_opened(items, enabled);
+        let timer = close.map(|shot| {
+            let menu = menu.clone();
+            let started = std::time::Instant::now();
+            super::sys::repeat_in_modal_loops(move || {
+                if shot
+                    && !super::scripted::shot_released()
+                    && started.elapsed() < super::scripted::SHOT_WAIT
+                {
+                    return true;
+                }
+                // SAFETY: NSMenu.h `-cancelTracking` takes nothing and
+                // ends the menu's tracking loop with nothing chosen.
+                unsafe {
+                    let _: () = msg_send![&*menu, cancelTracking];
+                }
+                // From a timer, not an event: the menu's loop looks again
+                // once an event arrives.
+                super::sys::wake_loops();
+                false
+            })
+        });
+        (index, timer)
+    });
     // SAFETY: NSMenu.h `-popUpMenuPositioningItem:atLocation:inView:` takes
     // an item (nil), NSPoint in the view's coordinates and the view, and
     // returns BOOL after the menu closes.
@@ -199,5 +228,69 @@ pub(crate) fn pop_up(
             atLocation: NSPoint::new(x, y),
             inView: view
         ];
+    }
+    if let Some((index, timer)) = watch {
+        if let Some(t) = timer {
+            super::sys::stop_timer(&t);
+        }
+        super::scripted::menu_closed(index);
+    }
+}
+
+/// The items of a built menu as it holds them: each title ("-" for a
+/// separator) and whether it can be chosen.
+pub(crate) fn shown_items(menu: &AnyObject) -> Vec<(String, bool)> {
+    // SAFETY: NSMenu.h `numberOfItems` is NSInteger and `-itemAtIndex:`
+    // returns the NSMenuItem; NSMenuItem.h `separatorItem` (getter
+    // `isSeparatorItem`) and `enabled` (getter `isEnabled`) are BOOL and
+    // `title` an NSString.
+    unsafe {
+        let n: isize = msg_send![menu, numberOfItems];
+        (0..n.max(0))
+            .map(|i| {
+                let item: Retained<AnyObject> = msg_send![menu, itemAtIndex: i];
+                let sep: bool = msg_send![&*item, isSeparatorItem];
+                let enabled: bool = msg_send![&*item, isEnabled];
+                if sep {
+                    ("-".to_owned(), false)
+                } else {
+                    let t: Retained<NSString> = msg_send![&*item, title];
+                    (t.to_string(), enabled)
+                }
+            })
+            .collect()
+    }
+}
+
+/// The menu bar as AppKit holds it now: each menu's title and the titles
+/// of its items (`shown_items`).
+pub(crate) fn shown_bar() -> Vec<(String, Vec<String>)> {
+    // SAFETY: NSApplication.h `mainMenu` is a nullable NSMenu; NSMenuItem.h
+    // `submenu` a nullable NSMenu and `title` an NSString; NSMenu as in
+    // `shown_items`.
+    unsafe {
+        let bar: Option<Retained<AnyObject>> = msg_send![&*super::sys::app(), mainMenu];
+        let Some(bar) = bar else {
+            return Vec::new();
+        };
+        let n: isize = msg_send![&*bar, numberOfItems];
+        (0..n.max(0))
+            .map(|i| {
+                let top: Retained<AnyObject> = msg_send![&*bar, itemAtIndex: i];
+                let sub: Option<Retained<AnyObject>> = msg_send![&*top, submenu];
+                let title = match &sub {
+                    Some(m) => {
+                        let t: Retained<NSString> = msg_send![&**m, title];
+                        t.to_string()
+                    }
+                    None => String::new(),
+                };
+                let items = sub
+                    .as_deref()
+                    .map(|m| shown_items(m).into_iter().map(|(t, _)| t).collect())
+                    .unwrap_or_default();
+                (title, items)
+            })
+            .collect()
     }
 }

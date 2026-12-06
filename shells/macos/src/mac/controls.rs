@@ -461,6 +461,88 @@ pub(crate) fn subviews(view: &AnyObject) -> Vec<Retained<AnyObject>> {
     }
 }
 
+/// A button's title.
+pub(crate) fn title(button: &AnyObject) -> String {
+    // SAFETY: NSButton.h `title` is an NSString property.
+    let t: Retained<NSString> = unsafe { msg_send![button, title] };
+    t.to_string()
+}
+
+/// Makes `control` send its action to its target, as it does when a
+/// person uses it (tests: the filter fields).
+pub(crate) fn send_action(control: &AnyObject) {
+    // SAFETY: NSControl.h: `action` is a SEL (NULL for none), `target` a
+    // weak `id`, and `-sendAction:to:` takes both and returns BOOL.
+    unsafe {
+        let action: Option<objc2::runtime::Sel> = msg_send![control, action];
+        let target: Option<Retained<AnyObject>> = msg_send![control, target];
+        if let Some(action) = action {
+            let _: bool = msg_send![control, sendAction: action, to: target.as_deref()];
+        }
+    }
+}
+
+/// Clicks a button as a person does (`performClick:`: it shows pressed
+/// and sends its action).
+pub(crate) fn click(button: &AnyObject) {
+    // SAFETY: NSControl.h `-performClick:` takes a sender (nil).
+    unsafe {
+        let _: () = msg_send![button, performClick: Option::<&AnyObject>::None];
+    }
+}
+
+/// Whether `view` is a button (a check box and a pop-up menu are ones).
+fn is_button(view: &AnyObject) -> bool {
+    // SAFETY: NSObject `-isKindOfClass:` takes a class and returns BOOL.
+    unsafe { msg_send![view, isKindOfClass: class!(NSButton)] }
+}
+
+/// What the controls under `view` show, depth first in the order they
+/// were added (tests): a button as its title in brackets, a label or a
+/// text field as its text; empty ones are left out.
+pub(crate) fn texts_in(view: &AnyObject) -> Vec<String> {
+    let mut out = Vec::new();
+    for v in subviews(view) {
+        if is_button(&v) {
+            out.push(format!("[{}]", title(&v)));
+        } else if is_text_field(&v) {
+            let t = text(&v);
+            if !t.is_empty() {
+                out.push(t);
+            }
+        } else {
+            out.extend(texts_in(&v));
+        }
+    }
+    out
+}
+
+/// The `nth` button (from 0) under `view` titled `title`, depth first
+/// in the order they were added (tests).
+pub(crate) fn button_in(
+    view: &AnyObject,
+    title_is: &str,
+    nth: usize,
+) -> Option<Retained<AnyObject>> {
+    fn walk(view: &AnyObject, want: &str, left: &mut usize) -> Option<Retained<AnyObject>> {
+        for v in subviews(view) {
+            if is_button(&v) {
+                if title(&v) == want {
+                    if *left == 0 {
+                        return Some(v);
+                    }
+                    *left -= 1;
+                }
+            } else if let Some(b) = walk(&v, want, left) {
+                return Some(b);
+            }
+        }
+        None
+    }
+    let mut left = nth;
+    walk(view, title_is, &mut left)
+}
+
 // ---------------------------------------------------------------- screens
 
 /// One screen: its number, its name and its visible frame (points,

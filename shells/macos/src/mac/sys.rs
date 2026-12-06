@@ -11,8 +11,11 @@
 //! `id` is `AnyObject`). Every function here runs on the main thread: the
 //! callers hold a `MainThreadMarker` or are called by AppKit there.
 
+use std::cell::Cell;
 use std::ffi::c_void;
+use std::time::Instant;
 
+use block2::RcBlock;
 use objc2::rc::{Allocated, Retained};
 use objc2::runtime::{AnyClass, AnyObject, Sel};
 use objc2::{MainThreadMarker, class, msg_send, sel};
@@ -21,10 +24,14 @@ use objc2_foundation::{NSAttributedString, NSPoint, NSRect, NSSize, NSString};
 use crate::dialog::AlertSpec;
 
 // Linking AppKit makes its classes known to the runtime; `NSBeep` is its
-// one C function used here.
+// one C function used here, and the two run loop modes its only constants.
 #[link(name = "AppKit", kind = "framework")]
 unsafe extern "C" {
     fn NSBeep();
+    /// The run loop mode of a modal window's loop (`runModal`).
+    static NSModalPanelRunLoopMode: &'static NSString;
+    /// The run loop mode of a menu's or a control's tracking loop.
+    static NSEventTrackingRunLoopMode: &'static NSString;
 }
 
 /// `NSWindowStyleMask`: titled, closable, miniaturizable, resizable.
@@ -119,15 +126,26 @@ pub(crate) fn run(app: &AnyObject) {
 
 /// Ends [`run`]: `stop:` and an event so that the loop notices.
 pub(crate) fn stop(app: &AnyObject) {
-    // SAFETY: NSApplication.h `-stop:` takes the sender (nil is allowed);
-    // NSEvent.h `+otherEventWithType:location:modifierFlags:timestamp:
-    // windowNumber:context:subtype:data1:data2:` takes NSEventType
-    // (NSUInteger), NSPoint, NSEventModifierFlags (NSUInteger),
-    // NSTimeInterval (double), NSInteger, an NSGraphicsContext (nil),
-    // short, NSInteger, NSInteger and returns an autoreleased event;
-    // `-postEvent:atStart:` takes the event and BOOL.
+    // SAFETY: NSApplication.h `-stop:` takes the sender (nil is allowed).
     unsafe {
         let _: () = msg_send![app, stop: Option::<&AnyObject>::None];
+    }
+    post_wake(app);
+}
+
+/// Posts an event of no meaning at the front of the application's queue:
+/// a loop that was told to stop from outside an event (`stop:`,
+/// `stopModalWithCode:` from a timer) looks at that only once an event
+/// arrives. AppKit dispatches it to nobody.
+fn post_wake(app: &AnyObject) {
+    // SAFETY: NSEvent.h `+otherEventWithType:location:modifierFlags:
+    // timestamp:windowNumber:context:subtype:data1:data2:` takes
+    // NSEventType (NSUInteger), NSPoint, NSEventModifierFlags
+    // (NSUInteger), NSTimeInterval (double), NSInteger, an
+    // NSGraphicsContext (nil), short, NSInteger, NSInteger and returns an
+    // autoreleased event; NSApplication.h `-postEvent:atStart:` takes the
+    // event and BOOL.
+    unsafe {
         let event: Option<Retained<AnyObject>> = msg_send![
             class!(NSEvent),
             otherEventWithType: EVENT_APPLICATION_DEFINED,
@@ -649,7 +667,9 @@ pub(crate) fn run_alert(_mtm: MainThreadMarker, spec: &AlertSpec) -> AlertAnswer
     // on); `accessoryView` an NSView. NSTextField.h
     // `+textFieldWithString:` takes an NSString. NSView `setFrame:` takes
     // NSRect. `-runModal` returns NSModalResponse (NSInteger). NSControl
-    // `stringValue` is an NSString.
+    // `stringValue` is an NSString and NSTextField.h `placeholderString` a
+    // nullable NSString. NSAlert.h `window` is the alert's NSWindow, whose
+    // `initialFirstResponder` (NSWindow.h) is an NSView.
     unsafe {
         let alloc: Allocated<AnyObject> = msg_send![class!(NSAlert), alloc];
         let alert: Retained<AnyObject> = msg_send![alloc, init];
@@ -679,9 +699,55 @@ pub(crate) fn run_alert(_mtm: MainThreadMarker, spec: &AlertSpec) -> AlertAnswer
             ];
             let _: () = msg_send![&*f, setPlaceholderString: &*ns_string(label)];
             let _: () = msg_send![&*alert, setAccessoryView: &*f];
+            // The name can be typed at once, without a click in the field
+            // first.
+            let window: Retained<AnyObject> = msg_send![&*alert, window];
+            let _: () = msg_send![&*window, setInitialFirstResponder: &*f];
             field = Some(f);
         }
+        // Under a test: the alert is recorded and a scripted answer, when
+        // the test set one, is given from inside the modal loop. Nothing of
+        // this happens in the app.
+        let watch = super::testing::active().then(|| {
+            let message: Retained<NSString> = msg_send![&*alert, messageText];
+            let informative: Retained<NSString> = msg_send![&*alert, informativeText];
+            let (index, answer) = super::scripted::alert_opened(super::scripted::AlertShown {
+                message: message.to_string(),
+                informative: informative.to_string(),
+                tick: spec.tick.as_ref().map(|_| {
+                    let b: Retained<AnyObject> = msg_send![&*alert, suppressionButton];
+                    let t: Retained<NSString> = msg_send![&*b, title];
+                    t.to_string()
+                }),
+                field: field.as_ref().map(|f| {
+                    let t: Retained<NSString> = msg_send![&**f, stringValue];
+                    t.to_string()
+                }),
+                field_label: field.as_ref().map(|f| {
+                    let t: Option<Retained<NSString>> = msg_send![&**f, placeholderString];
+                    t.map(|t| t.to_string()).unwrap_or_default()
+                }),
+                ..Default::default()
+            });
+            let (alert, field) = (alert.clone(), field.clone());
+            let started = Instant::now();
+            let seen = Cell::new(false);
+            let timer = repeat_in_modal_loops(move || {
+                alert_tick(
+                    &alert,
+                    field.as_deref(),
+                    index,
+                    answer.as_ref(),
+                    started,
+                    &seen,
+                )
+            });
+            (index, timer)
+        });
         let response: isize = msg_send![&*alert, runModal];
+        if let Some((_, timer)) = &watch {
+            stop_timer(timer);
+        }
         let ticked = if spec.tick.is_some() {
             let b: Retained<AnyObject> = msg_send![&*alert, suppressionButton];
             let state: isize = msg_send![&*b, state];
@@ -693,11 +759,165 @@ pub(crate) fn run_alert(_mtm: MainThreadMarker, spec: &AlertSpec) -> AlertAnswer
             let s: Retained<NSString> = msg_send![&*f, stringValue];
             s.to_string()
         });
+        if let Some((index, _)) = watch {
+            let typed = field.clone();
+            super::scripted::alert_update(index, |a| {
+                a.response = Some(response);
+                a.ticked = ticked;
+                a.typed = typed;
+            });
+        }
         AlertAnswer {
             response,
             ticked,
             field,
         }
+    }
+}
+
+/// One turn of the timer a test's alert runs (see `mac::scripted`): the
+/// first time the alert is on screen its buttons are read back; then a
+/// scripted answer, when there is one, sets the tick box and the field and
+/// clicks its button. Returns whether the timer goes on.
+fn alert_tick(
+    alert: &AnyObject,
+    field: Option<&AnyObject>,
+    index: usize,
+    answer: Option<&super::scripted::Scripted>,
+    started: Instant,
+    seen: &Cell<bool>,
+) -> bool {
+    // SAFETY: NSAlert.h: `window` is the alert's NSWindow and `buttons` an
+    // NSArray of the NSButtons added, in order; NSWindow.h `windowNumber`
+    // is NSInteger (0 or less before it is on screen); NSArray `count`
+    // NSUInteger and `-objectAtIndex:` an object; NSButton.h `title` and
+    // `keyEquivalent` are NSStrings and `hasDestructiveAction` (macOS 11)
+    // BOOL, guarded by `respondsToSelector:`; `state` NSInteger (1 = on);
+    // NSControl `stringValue` NSString; NSButton `-performClick:` takes
+    // a sender (nil) and sends the button's action as a click does, which
+    // for an alert's button ends `runModal` with the button's tag
+    // (`NSAlertFirstButtonReturn` and on). NSApplication.h
+    // `-stopModalWithCode:` takes NSModalResponse.
+    unsafe {
+        let window: Retained<AnyObject> = msg_send![alert, window];
+        let buttons: Retained<AnyObject> = msg_send![alert, buttons];
+        let count: usize = msg_send![&*buttons, count];
+        if !seen.get() {
+            let number: isize = msg_send![&*window, windowNumber];
+            if number <= 0 && started.elapsed() < super::scripted::SHOWN_WAIT {
+                return true;
+            }
+            let mut titles = Vec::with_capacity(count);
+            let mut keys = Vec::with_capacity(count);
+            let mut destructive = Vec::with_capacity(count);
+            for i in 0..count {
+                let b: Retained<AnyObject> = msg_send![&*buttons, objectAtIndex: i];
+                let t: Retained<NSString> = msg_send![&*b, title];
+                let k: Retained<NSString> = msg_send![&*b, keyEquivalent];
+                let can: bool = msg_send![&*b, respondsToSelector: sel!(hasDestructiveAction)];
+                let mut d = false;
+                if can {
+                    d = msg_send![&*b, hasDestructiveAction];
+                }
+                titles.push(t.to_string());
+                keys.push(k.to_string());
+                destructive.push(d);
+            }
+            super::scripted::alert_update(index, |a| {
+                a.number = number;
+                a.buttons = titles;
+                a.keys = keys;
+                a.destructive = destructive;
+            });
+            seen.set(true);
+        }
+        let Some(answer) = answer else {
+            return false;
+        };
+        if answer.shot
+            && !super::scripted::shot_released()
+            && started.elapsed() < super::scripted::SHOT_WAIT
+        {
+            return true;
+        }
+        if answer.tick {
+            let shows: bool = msg_send![alert, showsSuppressionButton];
+            if shows {
+                let b: Retained<AnyObject> = msg_send![alert, suppressionButton];
+                let _: () = msg_send![&*b, setState: 1isize];
+            }
+        }
+        if let (Some(f), Some(text)) = (field, &answer.field) {
+            let _: () = msg_send![f, setStringValue: &*ns_string(text)];
+        }
+        if answer.press < count {
+            let b: Retained<AnyObject> = msg_send![&*buttons, objectAtIndex: answer.press];
+            let _: () = msg_send![&*b, performClick: Option::<&AnyObject>::None];
+        } else {
+            // No such button: the alert ends as Cancel would, so that the
+            // test goes on and says what it saw.
+            let _: () = msg_send![&*app(), stopModalWithCode: 0isize];
+        }
+        // The click came from a timer, not an event: the modal loop sees
+        // that it was told to stop once the next event arrives.
+        post_wake(&app());
+        false
+    }
+}
+
+/// [`post_wake`] for the application (a menu closed from a timer).
+pub(crate) fn wake_loops() {
+    post_wake(&app());
+}
+
+/// Calls `tick` on the main thread about ten times a second until it
+/// returns `false` or the timer is stopped ([`stop_timer`]): also while a
+/// modal alert or a menu runs its own loop, whose run loop modes the timer
+/// is in. Only a test's alerts and menus use it (`mac::scripted`).
+pub(crate) fn repeat_in_modal_loops(tick: impl Fn() -> bool + 'static) -> Retained<AnyObject> {
+    let block = RcBlock::new(move |timer: *mut AnyObject| {
+        if tick() {
+            return;
+        }
+        // SAFETY: NSTimer.h `-invalidate` takes nothing; `timer` is the
+        // live timer that calls the block (nil is never passed).
+        unsafe {
+            if let Some(t) = timer.as_ref() {
+                let _: () = msg_send![t, invalidate];
+            }
+        }
+    });
+    // SAFETY: NSTimer.h `+timerWithTimeInterval:repeats:block:` (macOS
+    // 10.12) takes NSTimeInterval, BOOL and a block `void (^)(NSTimer *)`,
+    // which it copies, and returns an autoreleased timer not yet scheduled;
+    // NSRunLoop.h `+mainRunLoop` returns the main thread's run loop and
+    // `-addTimer:forMode:` takes the timer and an NSRunLoopMode (NSString),
+    // also for more than one mode. The three modes are NSString constants
+    // of Foundation and AppKit.
+    unsafe {
+        let timer: Retained<AnyObject> = msg_send![
+            class!(NSTimer),
+            timerWithTimeInterval: 0.1f64,
+            repeats: true,
+            block: &*block
+        ];
+        let run_loop: Retained<AnyObject> = msg_send![class!(NSRunLoop), mainRunLoop];
+        for mode in [
+            objc2_foundation::NSRunLoopCommonModes,
+            NSModalPanelRunLoopMode,
+            NSEventTrackingRunLoopMode,
+        ] {
+            let _: () = msg_send![&*run_loop, addTimer: &*timer, forMode: mode];
+        }
+        timer
+    }
+}
+
+/// Stops a timer of [`repeat_in_modal_loops`] (again is harmless).
+pub(crate) fn stop_timer(timer: &AnyObject) {
+    // SAFETY: NSTimer.h `-invalidate` takes nothing.
+    unsafe {
+        let _: () = msg_send![timer, invalidate];
     }
 }
 

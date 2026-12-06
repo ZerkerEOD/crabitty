@@ -163,6 +163,43 @@ pub(crate) fn shown_paths() -> Vec<String> {
     .unwrap_or_default()
 }
 
+/// The settings window, once it was built (tests).
+pub(crate) fn window() -> Option<Retained<AnyObject>> {
+    with(|s| s.window.clone())
+}
+
+/// Shows page `id` as a click on its button does (tests); `false` when
+/// there is no such page.
+pub(crate) fn choose_page_named(id: &str) -> bool {
+    let button = with(|s| {
+        let i = s.pages.iter().position(|p| p.id == id)?;
+        s.page_buttons.get(i).cloned()
+    })
+    .flatten();
+    match button {
+        Some(b) => {
+            controls::click(&b);
+            true
+        }
+        None => false,
+    }
+}
+
+/// What the page's controls show, in order (tests; see
+/// `controls::texts_in`), and the line at the bottom.
+pub(crate) fn shown_texts() -> (Vec<String>, String) {
+    with(|s| (controls::texts_in(&s.doc), controls::text(&s.status))).unwrap_or_default()
+}
+
+/// Clicks the `nth` button (from 0) of the page titled `title` (tests).
+pub(crate) fn click_titled(title: &str, nth: usize) -> bool {
+    let Some(b) = with(|s| controls::button_in(&s.doc, title, nth)).flatten() else {
+        return false;
+    };
+    controls::click(&b);
+    true
+}
+
 /// A configuration reload: an open window shows the new values.
 pub(crate) fn config_reloaded() {
     let open = with(|s| controls::is_visible(&s.window)).unwrap_or(false);
@@ -306,6 +343,8 @@ fn choose_page(i: usize) {
         }
         s.search.clone()
     });
+    // The recording ended with the page: its key monitor goes too.
+    stop_monitor();
     if let Some(f) = search {
         controls::set_text(&f, "");
     }

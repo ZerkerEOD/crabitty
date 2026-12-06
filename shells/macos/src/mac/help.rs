@@ -36,8 +36,11 @@ struct Help {
     part_tags: Vec<isize>,
     scroll: Retained<AnyObject>,
     doc: Retained<AnyObject>,
+    close: Retained<AnyObject>,
     model: HelpModel,
     state: HelpWindow,
+    /// The lines of the key sheet drawn last: what, and the keys.
+    drawn: Vec<(String, String)>,
 }
 
 thread_local! {
@@ -132,8 +135,10 @@ fn build(mtm: MainThreadMarker, model: HelpModel) {
             part_tags: Vec::new(),
             scroll,
             doc,
+            close,
             model,
             state: HelpWindow::default(),
+            drawn: Vec::new(),
         });
     });
     part_buttons(mtm);
@@ -278,6 +283,14 @@ fn fill() {
     }) else {
         return;
     };
+    let drawn: Vec<(String, String)> = pieces
+        .iter()
+        .filter_map(|p| match p {
+            Piece::Keys(what, keys) => Some((what.clone(), keys.clone())),
+            _ => None,
+        })
+        .collect();
+    with(|h| h.drawn = drawn);
     controls::clear(&doc);
     let (width, height) = controls::scroll_content_size(&scroll);
     let inner = (width - 2.0 * metrics::MARGIN).max(80.0);
@@ -320,4 +333,40 @@ fn fill() {
         controls::rect(0.0, 0.0, width, (y + metrics::MARGIN).max(height)),
     );
     controls::scroll_to_top(&scroll);
+}
+
+/// What the help window shows (tests): whether it is on screen, the
+/// titles its part buttons show, the name of the part shown, the lines of
+/// the key sheet drawn last (what, and the keys), the filter field's text
+/// and the window's number. `None` before it was first opened.
+pub(crate) fn facts() -> Option<super::testing_windows::HelpFacts> {
+    with(|h| super::testing_windows::HelpFacts {
+        open: controls::is_visible(&h.window),
+        parts: h.part_buttons.iter().map(|b| controls::title(b)).collect(),
+        part: h.state.part_name(&h.model).to_owned(),
+        key_lines: h.drawn.clone(),
+        filter: controls::text(&h.filter),
+        number: sys::window_number(&h.window),
+    })
+}
+
+/// The help window, once it was built (tests).
+pub(crate) fn window() -> Option<Retained<AnyObject>> {
+    with(|h| h.window.clone())
+}
+
+/// Types `text` into the filter field (tests): the field's text is set and
+/// it sends its action, as it does while a person types.
+pub(crate) fn type_filter(text: &str) {
+    if let Some(f) = with(|h| h.filter.clone()) {
+        controls::set_text(&f, text);
+        controls::send_action(&f);
+    }
+}
+
+/// Clicks the Close button (tests).
+pub(crate) fn click_close() {
+    if let Some(b) = with(|h| h.close.clone()) {
+        controls::click(&b);
+    }
 }

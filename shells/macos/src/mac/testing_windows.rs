@@ -2,7 +2,7 @@
 //! (`tests/windows.rs`) reads and drives. The app never calls any of it.
 //! Every function runs on the main thread (`testing::on_main`).
 
-use super::{look, place, project, restore, settings, sys, themes, window};
+use super::{help, look, place, project, restore, settings, sys, themes, window};
 
 /// Opens the settings window as Settings… does.
 pub fn open_settings() {
@@ -74,4 +74,90 @@ pub fn restore_question() -> Vec<String> {
 /// The text of the project layout bars on screen.
 pub fn project_bar() -> Vec<String> {
     project::bar_text()
+}
+
+/// What the help window shows ([`help_facts`]).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct HelpFacts {
+    /// The window is on screen.
+    pub open: bool,
+    /// The titles of its part buttons, in order.
+    pub parts: Vec<String>,
+    /// The name of the part shown.
+    pub part: String,
+    /// The lines of the key sheet drawn last: what, and the keys.
+    pub key_lines: Vec<(String, String)>,
+    /// The filter field's text.
+    pub filter: String,
+    /// The window's number (for a picture).
+    pub number: isize,
+}
+
+/// Opens the help window as `open_help` does, at part `page` (the key
+/// sheet without one).
+pub fn open_help(page: Option<&str>) {
+    help::open(page);
+}
+
+/// What the help window shows; `None` before it was first opened.
+pub fn help_facts() -> Option<HelpFacts> {
+    help::facts()
+}
+
+/// Types `text` into the help window's filter field.
+pub fn help_type_filter(text: &str) {
+    help::type_filter(text);
+}
+
+/// Presses Escape in the help window (made the key window first), through
+/// the application as the keyboard does.
+pub fn help_press_escape() {
+    if let Some(w) = help::window() {
+        super::testing::press_in(&w, 0x35, "\u{1b}", 0);
+    }
+}
+
+/// Clicks the help window's Close button.
+pub fn help_click_close() {
+    help::click_close();
+}
+
+/// Shows settings page `id` (as `crabitty_core::settings::PAGES` names
+/// it) as a click on its button does; `false` without such a page or
+/// before the window was opened.
+pub fn settings_page(id: &str) -> bool {
+    settings::choose_page_named(id)
+}
+
+/// What the settings page's controls show, in order (a button as its
+/// title in brackets, a label or a field as its text), and the line at
+/// the bottom of the window.
+pub fn settings_texts() -> (Vec<String>, String) {
+    settings::shown_texts()
+}
+
+/// Clicks the `nth` button (from 0) of the settings page titled `title`;
+/// `false` without one.
+pub fn settings_click(title: &str, nth: usize) -> bool {
+    settings::click_titled(title, nth)
+}
+
+/// The settings window's number (for a picture), 0 before it was built.
+pub fn settings_number() -> isize {
+    settings::window().map_or(0, |w| sys::window_number(&w))
+}
+
+/// Posts a key press (`code`, `chars`, `flags` as for
+/// `testing::press`) to the settings window, as the keyboard does: it
+/// reaches the window's key monitor once this call returned.
+pub fn settings_post_key(code: u16, chars: &str, flags: u64) {
+    if let Some(w) = settings::window() {
+        super::testing::post_in(&w, code, chars, flags);
+    }
+}
+
+/// The menu bar as AppKit holds it: each menu's title and its items'
+/// titles ("-" for a separator).
+pub fn menu_bar() -> Vec<(String, Vec<String>)> {
+    super::menu::shown_bar()
 }

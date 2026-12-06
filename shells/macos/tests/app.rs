@@ -38,6 +38,19 @@
 //!   ordinary one; `promote -t <its name>` from the command line makes it
 //!   a session of the service, its shell keeps its process id, and keys
 //!   typed through AppKit still reach the shell.
+//! - `ask`: nothing stored, so closing a session window asks. The real
+//!   alert opens and answers itself with a scripted answer set before it
+//!   opens (`pages_testing::script_alert`); what it showed is read back
+//!   from the alert. Cancel keeps the window, Close ends its session,
+//!   Detach lets go of it (the session stays in `ls`); Close all from the
+//!   action asks its own confirmation, whose end button pressed without
+//!   the tick asks again with the sentence to tick first, and Cancel ends
+//!   nothing; Close all from the question's third answer, confirmed with
+//!   the tick, ends every session of the service and closes every window.
+//! - `ask_plain`: an ordinary window where a program runs asks with a
+//!   name field; a name that breaks the rule asks again with the rule,
+//!   and Detach with a good name hands the programs to a session of that
+//!   name.
 
 #[cfg(not(target_os = "macos"))]
 fn main() {
@@ -56,6 +69,7 @@ mod mac {
     use std::time::{Duration, Instant};
 
     use crabitty_brand::{BINARY_NAME, ENV_PREFIX, SESSION_BINARY_NAME};
+    use crabitty_shell_macos::pages_testing::{self as pt, AlertShown, Scripted};
     use crabitty_shell_macos::testing::{self, WindowFacts};
     use serde_json::Value;
 
@@ -89,6 +103,14 @@ mod mac {
         crabitty_gui::connector::set_transport_events(Some(events));
         let step = step.to_owned();
         say("step", &step);
+        // A step that never ends (an alert or a menu holding the main
+        // thread, which nothing answers) ends the child with what it said
+        // so far.
+        std::thread::spawn(|| {
+            std::thread::sleep(Duration::from_secs(600));
+            say("watchdog", "the steps did not end within ten minutes");
+            std::process::exit(3);
+        });
         // The promote step is asked from the command line, through the
         // single-instance endpoint the app serves.
         let run = if step == "promote" {
@@ -105,6 +127,8 @@ mod mac {
                     "seed" => seed(),
                     "restored" => restored(),
                     "promote" => promote(),
+                    "ask" => ask(),
+                    "ask_plain" => ask_plain(),
                     other => say("unknown_step", other),
                 }
                 say("exiting", "");
@@ -559,6 +583,323 @@ mod mac {
         let _ = wait(Duration::from_secs(10), || windows().is_empty());
     }
 
+    // -------------------------------------------------------- questions
+
+    /// The name of a key equivalent as AppKit gave it to a button.
+    fn key_name(k: &str) -> &str {
+        match k {
+            "\r" => "Return",
+            "\u{1b}" => "Escape",
+            "" => "none",
+            other => other,
+        }
+    }
+
+    /// Says what alert `a` showed and how it was answered, under `name_*`.
+    fn say_alert(name: &str, a: Option<&AlertShown>) {
+        let Some(a) = a else {
+            say(&format!("{name}_buttons"), "no alert");
+            return;
+        };
+        say(&format!("{name}_buttons"), a.buttons.join("|"));
+        say(
+            &format!("{name}_keys"),
+            a.keys
+                .iter()
+                .map(|k| key_name(k))
+                .collect::<Vec<_>>()
+                .join("|"),
+        );
+        say(
+            &format!("{name}_destructive"),
+            a.destructive
+                .iter()
+                .map(bool::to_string)
+                .collect::<Vec<_>>()
+                .join("|"),
+        );
+        say(&format!("{name}_message"), &a.message);
+        say(&format!("{name}_informative"), &a.informative);
+        say(&format!("{name}_tick"), a.tick.as_deref().unwrap_or("none"));
+        say(
+            &format!("{name}_field"),
+            match (&a.field, &a.field_label) {
+                (Some(t), Some(l)) => format!("{t}|{l}"),
+                (Some(t), None) => t.clone(),
+                _ => "none".to_owned(),
+            },
+        );
+        say(
+            &format!("{name}_answer"),
+            format!(
+                "response={} ticked={} typed={} scripted={}",
+                a.response
+                    .map_or_else(|| "none".to_owned(), |r| r.to_string()),
+                a.ticked,
+                a.typed.as_deref().unwrap_or("none"),
+                a.scripted
+            ),
+        );
+    }
+
+    /// Waits until alert `n` (from 0, in the order alerts opened) is on
+    /// screen; with `picture`, takes it under that name. Lets the scripted
+    /// answer go on either way. Only the scripted answers' own lock is
+    /// read here: the main thread is held while the alert is open.
+    fn alert_on_screen(n: usize, picture: Option<&str>) -> bool {
+        let seen = wait(Duration::from_secs(30), || {
+            pt::alerts_shown().get(n).is_some_and(|a| a.number > 0)
+        });
+        if seen
+            && let Some(name) = picture
+            && let Some(a) = pt::alerts_shown().get(n)
+        {
+            shot(name, a.number);
+        }
+        pt::shot_taken();
+        seen
+    }
+
+    /// Waits until alert `n` was answered; what it showed.
+    fn alert_answered(n: usize) -> Option<AlertShown> {
+        wait(Duration::from_secs(40), || {
+            pt::alerts_shown()
+                .get(n)
+                .is_some_and(|a| a.response.is_some())
+        });
+        pt::alerts_shown().get(n).cloned()
+    }
+
+    fn answer(press: usize, tick: bool, shot: bool) -> Scripted {
+        Scripted {
+            press,
+            tick,
+            field: None,
+            shot,
+        }
+    }
+
+    /// The test's configuration file as it reads now.
+    fn config_text() -> String {
+        std::env::var_os("XDG_CONFIG_HOME")
+            .map(PathBuf::from)
+            .map(|d| d.join(crabitty_brand::DIR_NAME).join("config.toml"))
+            .and_then(|p| std::fs::read_to_string(p).ok())
+            .unwrap_or_else(|| "none".to_owned())
+    }
+
+    /// A new window from the menu bar (Command+N), once it is a session
+    /// laid out at its prompt.
+    fn new_session_window(known: &[u64]) -> Option<WindowFacts> {
+        testing::on_main(|| testing::command_key(0x2D, "n", false));
+        wait(Duration::from_secs(60), || {
+            windows()
+                .iter()
+                .any(|w| !known.contains(&w.key) && w.laid_out && at_prompt(w))
+        });
+        windows().into_iter().find(|w| !known.contains(&w.key))
+    }
+
+    /// The names of the sessions `ls` lists, sorted, or why it failed.
+    fn session_names() -> String {
+        match ls() {
+            Some(j) => {
+                let mut n: Vec<String> = j["sessions"]
+                    .as_array()
+                    .map(|a| {
+                        a.iter()
+                            .filter_map(|s| s["name"].as_str().map(str::to_owned))
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                n.sort();
+                format!("[{}]", n.join(","))
+            }
+            None => "ls failed".to_owned(),
+        }
+    }
+
+    /// The close question of a session window, each answer once, and Close
+    /// all from the action and from the question.
+    fn ask() {
+        let ready = wait(Duration::from_secs(60), || {
+            first().is_some_and(|w| w.laid_out && at_prompt(&w))
+        });
+        let Some(a) = first() else {
+            say("ask_window_a", "none");
+            return;
+        };
+        say("ask_ready", ready);
+        say("ask_window_a", describe(&a));
+        if !ready {
+            return;
+        }
+        let Some(b) = new_session_window(&[a.key]) else {
+            say("ask_window_b", "none");
+            return;
+        };
+        say("ask_window_b", describe(&b));
+        let _ = ls_until(|j| session(j, &b.name).is_some());
+        std::thread::sleep(Duration::from_millis(500));
+
+        // Cancel, with "Do not ask again" ticked (Cancel never stores it):
+        // the window stays and its session runs.
+        let n = pt::alerts_shown().len();
+        pt::script_alert(answer(3, true, true));
+        let key = b.key;
+        testing::later(move || testing::close_window(key));
+        say("cancel_seen", alert_on_screen(n, Some("close-question")));
+        say_alert("cancel", alert_answered(n).as_ref());
+        std::thread::sleep(Duration::from_secs(1));
+        say(
+            "cancel_kept",
+            format!(
+                "{} {}",
+                windows().iter().any(|w| w.key == key),
+                session_names()
+            ),
+        );
+
+        // Close: the window closes and its session ends.
+        let n = pt::alerts_shown().len();
+        pt::script_alert(answer(1, false, false));
+        testing::later(move || testing::close_window(key));
+        say("close_seen", alert_on_screen(n, None));
+        say_alert("close", alert_answered(n).as_ref());
+        let gone = wait(Duration::from_secs(20), || {
+            windows().iter().all(|w| w.key != key)
+        });
+        let after = ls_until(|j| session(j, &b.name).is_none());
+        say(
+            "close_result",
+            format!("{gone} {}", session(&json_of(&after), &b.name).is_none()),
+        );
+        say("close_ls", session_names());
+
+        // Detach: the window closes and its session stays.
+        let Some(c) = new_session_window(&[a.key]) else {
+            say("ask_window_c", "none");
+            return;
+        };
+        say("ask_window_c", describe(&c));
+        let _ = ls_until(|j| session(j, &c.name).is_some());
+        std::thread::sleep(Duration::from_millis(500));
+        let n = pt::alerts_shown().len();
+        pt::script_alert(answer(0, false, false));
+        let key = c.key;
+        testing::later(move || testing::close_window(key));
+        say("detach_seen", alert_on_screen(n, None));
+        say_alert("detach", alert_answered(n).as_ref());
+        let gone = wait(Duration::from_secs(20), || {
+            windows().iter().all(|w| w.key != key)
+        });
+        std::thread::sleep(Duration::from_secs(1));
+        let kept = ls().is_some_and(|j| session(&j, &c.name).is_some());
+        say("detach_result", format!("{gone} {kept}"));
+        say("detach_name", &c.name);
+        say("detach_ls", session_names());
+
+        // A second window, so that Close all has two windows to close.
+        let Some(d) = new_session_window(&[a.key]) else {
+            say("ask_window_d", "none");
+            return;
+        };
+        say("ask_window_d", describe(&d));
+        let _ = ls_until(|j| session(j, &d.name).is_some());
+
+        // Close all from the action: the end button without the tick asks
+        // again with the sentence to tick first; Cancel ends nothing.
+        let n = pt::alerts_shown().len();
+        pt::script_alert(answer(1, false, true));
+        pt::script_alert(answer(0, false, false));
+        let key = a.key;
+        testing::later(move || pt::perform(key, "session_end_all"));
+        say("all_action_seen", alert_on_screen(n, Some("close-all")));
+        say_alert("all_action_first", alert_answered(n).as_ref());
+        say_alert("all_action_again", alert_answered(n + 1).as_ref());
+        std::thread::sleep(Duration::from_secs(2));
+        say(
+            "all_action_kept",
+            format!("{} {}", windows().len(), session_names()),
+        );
+        say("all_action_waiting", pt::alerts_waiting());
+
+        // Close all from the question's third answer (with "Do not ask
+        // again" ticked: Close all is never stored), its confirmation
+        // pressed once without the tick and then with it: every session
+        // ends and every window closes.
+        let n = pt::alerts_shown().len();
+        pt::script_alert(answer(2, true, false));
+        pt::script_alert(answer(1, false, false));
+        pt::script_alert(answer(1, true, false));
+        testing::later(move || testing::close_window(key));
+        say("all_question_seen", alert_on_screen(n, None));
+        say_alert("all_question", alert_answered(n).as_ref());
+        say_alert("all_confirm_untick", alert_answered(n + 1).as_ref());
+        say_alert("all_confirm_tick", alert_answered(n + 2).as_ref());
+        let closed = wait(Duration::from_secs(40), || windows().is_empty());
+        say(
+            "all_windows_closed",
+            format!("{closed} {}", windows().len()),
+        );
+        let ended = ls_until(|j| j["sessions"].as_array().is_some_and(Vec::is_empty));
+        say("all_ls", &ended);
+        say("ask_config", config_text());
+        say("ask_alerts", pt::alerts_shown().len());
+    }
+
+    /// The close question of an ordinary window where a program runs: the
+    /// name field, a name that breaks the rule, Detach with a good name.
+    fn ask_plain() {
+        let ready = wait(Duration::from_secs(60), || {
+            first().is_some_and(|w| !w.session && at_prompt(&w))
+        });
+        let Some(a) = first() else {
+            say("plain_window", "none");
+            return;
+        };
+        say("plain_ready", ready);
+        say("plain_window", describe(&a));
+        if !ready {
+            return;
+        }
+        testing::on_main(|| testing::type_line("sleep 600"));
+        std::thread::sleep(Duration::from_secs(2));
+        let n = pt::alerts_shown().len();
+        pt::script_alert(Scripted {
+            press: 0,
+            tick: false,
+            field: Some("bad name".to_owned()),
+            shot: true,
+        });
+        pt::script_alert(Scripted {
+            press: 0,
+            tick: false,
+            field: Some("kept-by-test".to_owned()),
+            shot: false,
+        });
+        let key = a.key;
+        testing::later(move || testing::close_window(key));
+        say(
+            "plain_seen",
+            alert_on_screen(n, Some("close-question-plain")),
+        );
+        say_alert("plain_first", alert_answered(n).as_ref());
+        say_alert("plain_again", alert_answered(n + 1).as_ref());
+        let gone = wait(Duration::from_secs(30), || windows().is_empty());
+        let listed = ls_until(|j| {
+            positions(j, "kept-by-test")
+                .iter()
+                .any(|p| p["pid"].as_u64().is_some())
+        });
+        say("plain_closed", gone);
+        say("plain_ls", &listed);
+    }
+
+    fn json_of(s: &str) -> Value {
+        serde_json::from_str(s).unwrap_or(Value::Null)
+    }
+
     // ----------------------------------------------------------- parent
 
     struct Bins {
@@ -738,6 +1079,225 @@ mod mac {
             .args(["-TERM", &service.id().to_string()])
             .status();
         let _ = service.wait();
+    }
+
+    fn write_config(root: &Root, text: &str) {
+        let config_dir = root.dir.join("config").join(crabitty_brand::DIR_NAME);
+        std::fs::create_dir_all(&config_dir).expect("config folder");
+        std::fs::write(config_dir.join("config.toml"), text).expect("config");
+    }
+
+    /// The value of `name=` in a line of `describe`.
+    fn name_in(described: &str) -> String {
+        described
+            .split_whitespace()
+            .find_map(|w| w.strip_prefix("name="))
+            .unwrap_or("")
+            .to_owned()
+    }
+
+    /// The sentence the confirmation of Close all adds when its button
+    /// was pressed without the tick.
+    const TICK_FIRST: &str = "Tick the box first to end every session.";
+
+    fn ask_checks(checks: &mut Checks, lines: &[(String, String)]) {
+        let g = |k: &str| get(lines, k);
+        let a_name = name_in(g("ask_window_a"));
+        let b_name = name_in(g("ask_window_b"));
+        let c_name = name_in(g("ask_window_c"));
+        let d_name = name_in(g("ask_window_d"));
+        checks.check(
+            "the scenario's windows are sessions",
+            g("ask_ready") == "true"
+                && [&a_name, &b_name, &c_name, &d_name]
+                    .iter()
+                    .all(|n| !n.is_empty()),
+            &format!(
+                "a={} b={} c={} d={}",
+                g("ask_window_a"),
+                g("ask_window_b"),
+                g("ask_window_c"),
+                g("ask_window_d")
+            ),
+        );
+        checks.check(
+            "closing a session window with nothing stored asks: Detach, Close, Close all, Cancel",
+            g("cancel_seen") == "true" && g("cancel_buttons") == "Detach|Close|Close all|Cancel",
+            &format!("seen={} buttons={}", g("cancel_seen"), g("cancel_buttons")),
+        );
+        checks.check(
+            "Detach answers Return, Cancel answers Escape, Close is the destructive button",
+            g("cancel_keys") == "Return|none|none|Escape"
+                && g("cancel_destructive") == "false|true|false|false",
+            &format!(
+                "keys={} destructive={}",
+                g("cancel_keys"),
+                g("cancel_destructive")
+            ),
+        );
+        checks.check(
+            "the question lists the other sessions and has the tick box",
+            g("cancel_informative").contains(&a_name)
+                && !g("cancel_informative").contains("Looking for other sessions")
+                && g("cancel_tick") == "Do not ask again"
+                && g("cancel_field") == "none",
+            &format!(
+                "a={a_name} tick={} field={} text={}",
+                g("cancel_tick"),
+                g("cancel_field"),
+                g("cancel_informative")
+            ),
+        );
+        checks.check(
+            "Cancel keeps the window and its session",
+            g("cancel_answer").starts_with("response=1003 ticked=true")
+                && g("cancel_kept").starts_with("true ")
+                && g("cancel_kept").contains(&b_name),
+            &format!("{} / {}", g("cancel_answer"), g("cancel_kept")),
+        );
+        checks.check(
+            "Close closes the window and ends its session",
+            g("close_seen") == "true"
+                && g("close_answer").starts_with("response=1001 ")
+                && g("close_result") == "true true",
+            &format!(
+                "{} / {} / ls {}",
+                g("close_answer"),
+                g("close_result"),
+                g("close_ls")
+            ),
+        );
+        checks.check(
+            "Detach closes the window and its session stays in ls",
+            g("detach_seen") == "true"
+                && g("detach_answer").starts_with("response=1000 ")
+                && g("detach_result") == "true true",
+            &format!(
+                "{} / {} / ls {}",
+                g("detach_answer"),
+                g("detach_result"),
+                g("detach_ls")
+            ),
+        );
+        let end_button = g("all_action_first_buttons")
+            .split('|')
+            .nth(1)
+            .unwrap_or("")
+            .to_owned();
+        checks.check(
+            "Close all from the action asks its own confirmation: Cancel first and the default, the end button destructive and counted, a tick box",
+            g("all_action_seen") == "true"
+                && g("all_action_first_buttons").starts_with("Cancel|")
+                && end_button.chars().any(|c| c.is_ascii_digit())
+                && g("all_action_first_keys").starts_with("Return|")
+                && g("all_action_first_destructive") == "false|true"
+                && g("all_action_first_tick").starts_with("I understand"),
+            &format!(
+                "seen={} buttons={} keys={} destructive={} tick={}",
+                g("all_action_seen"),
+                g("all_action_first_buttons"),
+                g("all_action_first_keys"),
+                g("all_action_first_destructive"),
+                g("all_action_first_tick")
+            ),
+        );
+        checks.check(
+            "its end button pressed without the tick asks again with the sentence to tick first",
+            g("all_action_first_answer").starts_with("response=1001 ticked=false")
+                && !g("all_action_first_informative").contains(TICK_FIRST)
+                && g("all_action_again_informative").ends_with(TICK_FIRST),
+            &format!(
+                "{} / {}",
+                g("all_action_first_answer"),
+                g("all_action_again_informative")
+            ),
+        );
+        let kept = g("all_action_kept");
+        checks.check(
+            "Cancel of the confirmation ends nothing",
+            g("all_action_again_answer").starts_with("response=1000 ")
+                && kept.starts_with("2 ")
+                && [&a_name, &c_name, &d_name]
+                    .iter()
+                    .all(|n| kept.contains(n.as_str())),
+            &format!("{} / {kept}", g("all_action_again_answer")),
+        );
+        let all_ls = json(g("all_ls"));
+        checks.check(
+            "Close all from the question's third answer, confirmed with the tick, ends every session and closes every window",
+            g("all_question_seen") == "true"
+                && g("all_question_answer").starts_with("response=1002 ")
+                && g("all_confirm_untick_answer").starts_with("response=1001 ticked=false")
+                && g("all_confirm_tick_informative").ends_with(TICK_FIRST)
+                && g("all_confirm_tick_answer").starts_with("response=1001 ticked=true")
+                && g("all_windows_closed").starts_with("true")
+                && all_ls["sessions"].as_array().is_some_and(Vec::is_empty),
+            &format!(
+                "question={} untick={} tick={} windows={} ls={}",
+                g("all_question_answer"),
+                g("all_confirm_untick_answer"),
+                g("all_confirm_tick_answer"),
+                g("all_windows_closed"),
+                g("all_ls")
+            ),
+        );
+        checks.check(
+            "the tick stores neither Cancel nor Close all",
+            !g("ask_config").contains("on_close"),
+            g("ask_config"),
+        );
+    }
+
+    fn plain_checks(checks: &mut Checks, lines: &[(String, String)]) {
+        let g = |k: &str| get(lines, k);
+        let window = name_in(g("plain_window"));
+        checks.check(
+            "an ordinary window where a program runs asks with the name field",
+            g("plain_ready") == "true"
+                && g("plain_seen") == "true"
+                && g("plain_first_buttons") == "Detach|Close|Close all|Cancel"
+                && g("plain_first_field").ends_with("|Session name")
+                && !g("plain_first_field").starts_with('|'),
+            &format!(
+                "window={window} seen={} buttons={} field={}",
+                g("plain_seen"),
+                g("plain_first_buttons"),
+                g("plain_first_field")
+            ),
+        );
+        let first = g("plain_first_informative");
+        let again = g("plain_again_informative");
+        checks.check(
+            "a name that breaks the rule asks again with the rule and the typed name",
+            g("plain_first_answer").starts_with("response=1000 ")
+                && g("plain_first_answer").contains("typed=bad name")
+                && g("plain_again_field").starts_with("bad name|")
+                && again.starts_with(first)
+                && again.len() > first.len(),
+            &format!(
+                "{} / field={} / {again}",
+                g("plain_first_answer"),
+                g("plain_again_field")
+            ),
+        );
+        let ls = json(g("plain_ls"));
+        let session = ls["sessions"].as_array().and_then(|a| {
+            a.iter()
+                .find(|s| s["name"].as_str() == Some("kept-by-test"))
+        });
+        checks.check(
+            "Detach with a good name hands the programs to a session of that name",
+            g("plain_again_answer").starts_with("response=1000 ")
+                && g("plain_again_answer").contains("typed=kept-by-test")
+                && g("plain_closed") == "true"
+                && session.is_some(),
+            &format!(
+                "{} / closed={} / ls={}",
+                g("plain_again_answer"),
+                g("plain_closed"),
+                g("plain_ls")
+            ),
+        );
     }
 
     fn parent() -> ExitCode {
@@ -1039,6 +1599,36 @@ mod mac {
             );
         } else {
             checks.check("the promote scenario's service answers", false, "");
+        }
+        stop_service(service);
+
+        // ---- ask: nothing stored, so closing a session window asks; each
+        // answer once, then Close all. The service stays when its last
+        // session ended, so that `ls` can say there is none.
+        let root = Root::new("ask");
+        write_config(&root, "[sessiond]\nexit_when_idle = \"0s\"\n");
+        let (service, up) = start_service(&root, &bins);
+        if up {
+            let lines = run_child(&root, "ask", &[], &bins.cli);
+            ask_checks(&mut checks, &lines);
+        } else {
+            checks.check("the ask scenario's service answers", false, "");
+        }
+        stop_service(service);
+
+        // ---- ask_plain: an ordinary window where a program runs asks with
+        // the name field.
+        let root = Root::new("askp");
+        write_config(
+            &root,
+            "[sessiond]\ndefault_persistent = false\nexit_when_idle = \"0s\"\n",
+        );
+        let (service, up) = start_service(&root, &bins);
+        if up {
+            let lines = run_child(&root, "ask_plain", &[], &bins.cli);
+            plain_checks(&mut checks, &lines);
+        } else {
+            checks.check("the ask_plain scenario's service answers", false, "");
         }
         stop_service(service);
 

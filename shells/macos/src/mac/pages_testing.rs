@@ -1,6 +1,9 @@
 //! What the end-to-end test of the pages, plugin windows, dialogs and
 //! notices (`tests/pages.rs`) drives. The app never calls any of it. Call
-//! every function on the main thread (`testing::on_main`).
+//! every function on the main thread (`testing::on_main`), except the
+//! scripted answers of alerts and menus and what they showed
+//! (`mac::scripted`, re-exported here), which any thread reaches, also
+//! while an alert holds the main thread.
 
 use std::sync::Mutex;
 
@@ -10,6 +13,11 @@ use crabitty_plugin_ui::{FirstUse, InstallConsent};
 
 use super::{form, notify, pages, plugin_dialogs, plugin_panel, plugins, plugins_page, window};
 use crate::form::Node;
+
+pub use super::scripted::{
+    AlertShown, MenuShown, SHOT_WAIT, Scripted, alerts_shown, alerts_waiting, menus_shown,
+    script_alert, script_menu_close, shot_taken,
+};
 
 /// Every form window: key, title, the ids of its controls.
 pub fn forms() -> Vec<(u64, String, Vec<String>)> {

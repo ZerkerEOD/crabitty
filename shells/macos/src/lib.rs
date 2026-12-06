@@ -65,8 +65,8 @@ mod mac;
 #[doc(hidden)]
 pub mod testing {
     pub use crate::mac::testing::{
-        WindowFacts, alert_open, close_window, command_key, finish, on_main, press, run,
-        run_serving, type_line, windows,
+        WindowFacts, alert_open, click, close_window, command_key, finish, label_point, later,
+        on_main, press, run, run_serving, surface, type_line, windows,
     };
 }
 
@@ -76,8 +76,10 @@ pub mod testing {
 #[doc(hidden)]
 pub mod testing_windows {
     pub use crate::mac::testing_windows::{
-        frame_of, look_of, move_window, open_settings, open_themes, project_bar, restore_question,
-        select_theme, settings_rows, theme_sample, themes_listed,
+        HelpFacts, frame_of, help_click_close, help_facts, help_press_escape, help_type_filter,
+        look_of, menu_bar, move_window, open_help, open_settings, open_themes, project_bar,
+        restore_question, select_theme, settings_click, settings_number, settings_page,
+        settings_post_key, settings_rows, settings_texts, theme_sample, themes_listed,
     };
 }
 

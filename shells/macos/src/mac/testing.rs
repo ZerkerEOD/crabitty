@@ -192,40 +192,217 @@ pub fn windows() -> Vec<WindowFacts> {
 const KEY_DOWN: usize = 10;
 const KEY_UP: usize = 11;
 
+/// A key event of type `ty` for window `number`.
+fn key_event(
+    ty: usize,
+    code: u16,
+    chars: &str,
+    flags: u64,
+    number: isize,
+) -> Option<Retained<AnyObject>> {
+    let s = NSString::from_str(chars);
+    // SAFETY: NSEvent.h `+keyEventWithType:location:modifierFlags:
+    // timestamp:windowNumber:context:characters:
+    // charactersIgnoringModifiers:isARepeat:keyCode:` takes NSEventType
+    // (NSUInteger), NSPoint, NSEventModifierFlags (NSUInteger),
+    // NSTimeInterval, NSInteger, an NSGraphicsContext (nil), two
+    // NSStrings, BOOL and unsigned short, and returns an autoreleased
+    // event or nil.
+    unsafe {
+        msg_send![
+            class!(NSEvent),
+            keyEventWithType: ty,
+            location: NSPoint::new(0.0, 0.0),
+            modifierFlags: flags as usize,
+            timestamp: 0.0f64,
+            windowNumber: number,
+            context: Option::<&AnyObject>::None,
+            characters: &*s,
+            charactersIgnoringModifiers: &*s,
+            isARepeat: false,
+            keyCode: code
+        ]
+    }
+}
+
 /// Sends a key press and release with `code` (a virtual key code),
 /// `chars` (what it types) and `flags` (modifier flags) to the
 /// application, as the keyboard would. Call on the main thread.
 pub fn press(code: u16, chars: &str, flags: u64) {
     let app = sys::app();
     let number = window::key_cell().map_or(0, |c| sys::window_number(&c.window));
-    let s = NSString::from_str(chars);
     for ty in [KEY_DOWN, KEY_UP] {
-        // SAFETY: NSEvent.h `+keyEventWithType:location:modifierFlags:
-        // timestamp:windowNumber:context:characters:
-        // charactersIgnoringModifiers:isARepeat:keyCode:` takes NSEventType
-        // (NSUInteger), NSPoint, NSEventModifierFlags (NSUInteger),
-        // NSTimeInterval, NSInteger, an NSGraphicsContext (nil), two
-        // NSStrings, BOOL and unsigned short, and returns an autoreleased
-        // event; NSApplication.h `-sendEvent:` takes it.
-        unsafe {
-            let e: Option<Retained<AnyObject>> = msg_send![
-                class!(NSEvent),
-                keyEventWithType: ty,
-                location: NSPoint::new(0.0, 0.0),
-                modifierFlags: flags as usize,
-                timestamp: 0.0f64,
-                windowNumber: number,
-                context: Option::<&AnyObject>::None,
-                characters: &*s,
-                charactersIgnoringModifiers: &*s,
-                isARepeat: false,
-                keyCode: code
-            ];
-            if let Some(e) = e {
+        if let Some(e) = key_event(ty, code, chars, flags, number) {
+            // SAFETY: NSApplication.h `-sendEvent:` takes an event.
+            unsafe {
                 let _: () = msg_send![&*app, sendEvent: &*e];
             }
         }
     }
+}
+
+/// [`press`] for `window` (any window of the app): the window is made the
+/// key window first, then the press and the release go through the
+/// application's `sendEvent:`, which tries the key equivalents of the
+/// window's buttons before the window's first responder. Call on the
+/// main thread.
+pub(crate) fn press_in(window: &AnyObject, code: u16, chars: &str, flags: u64) {
+    let app = sys::app();
+    sys::window_action(window, sel!(makeKeyAndOrderFront:));
+    let number = sys::window_number(window);
+    for ty in [KEY_DOWN, KEY_UP] {
+        if let Some(e) = key_event(ty, code, chars, flags, number) {
+            // SAFETY: NSApplication.h `-sendEvent:` takes an event.
+            unsafe {
+                let _: () = msg_send![&*app, sendEvent: &*e];
+            }
+        }
+    }
+}
+
+/// Posts a key press and release for `window` to the application's event
+/// queue (`postEvent:atStart:`), so that they arrive as the keyboard's
+/// do, through the event monitors, after the main queue's block that
+/// posts them returned. Call on the main thread.
+pub(crate) fn post_in(window: &AnyObject, code: u16, chars: &str, flags: u64) {
+    let app = sys::app();
+    sys::window_action(window, sel!(makeKeyAndOrderFront:));
+    let number = sys::window_number(window);
+    for ty in [KEY_DOWN, KEY_UP] {
+        if let Some(e) = key_event(ty, code, chars, flags, number) {
+            // SAFETY: NSApplication.h `-postEvent:atStart:` takes an event
+            // and BOOL.
+            unsafe {
+                let _: () = msg_send![&*app, postEvent: &*e, atStart: false];
+            }
+        }
+    }
+}
+
+/// Runs `f` on the main thread later and returns at once: for a step that
+/// opens an alert or a menu, which holds the main thread until it closes.
+pub fn later(f: impl FnOnce() + Send + 'static) {
+    DispatchQueue::main().exec_async(f);
+}
+
+/// `NSEventTypeLeftMouseDown`, `NSEventTypeLeftMouseUp`,
+/// `NSEventTypeRightMouseDown`, `NSEventTypeRightMouseUp`.
+const LEFT_DOWN: usize = 1;
+const LEFT_UP: usize = 2;
+const RIGHT_DOWN: usize = 3;
+const RIGHT_UP: usize = 4;
+
+/// Clicks the right button (else the left one) at (`x`, `y`) physical
+/// pixels of window `key`'s surface: a press and a release made as AppKit
+/// makes them, handed to the window's view as AppKit hands it a click
+/// (`rightMouseDown:` and so on). A menu the click opens runs its own loop
+/// before this returns. Returns the `buttonNumber` the press carried.
+/// Call on the main thread.
+pub fn click(key: u64, x: f64, y: f64, right: bool) -> Option<isize> {
+    let c = window::cell(key)?;
+    let scale = crate::geometry::scale(sys::backing_scale(&c.window));
+    let local = NSPoint::new(
+        crate::geometry::points(x, scale),
+        crate::geometry::points(y, scale),
+    );
+    let number = sys::window_number(&c.window);
+    let (down, up) = if right {
+        (RIGHT_DOWN, RIGHT_UP)
+    } else {
+        (LEFT_DOWN, LEFT_UP)
+    };
+    // SAFETY: NSView.h `-convertPoint:toView:` takes NSPoint and a view (nil:
+    // the window) and returns NSPoint. NSEvent.h `+mouseEventWithType:
+    // location:modifierFlags:timestamp:windowNumber:context:eventNumber:
+    // clickCount:pressure:` takes NSEventType (NSUInteger), NSPoint (in the
+    // window), NSEventModifierFlags (NSUInteger), NSTimeInterval,
+    // NSInteger, an NSGraphicsContext (nil), NSInteger, NSInteger and
+    // float, and returns an autoreleased event or nil; `buttonNumber` is
+    // NSInteger. NSResponder.h `-mouseDown:`, `-mouseUp:`,
+    // `-rightMouseDown:` and `-rightMouseUp:` take the event (the view
+    // defines all four).
+    unsafe {
+        let at: NSPoint =
+            msg_send![&*c.view, convertPoint: local, toView: Option::<&AnyObject>::None];
+        let make = |ty: usize, pressure: f32| -> Option<Retained<AnyObject>> {
+            msg_send![
+                class!(NSEvent),
+                mouseEventWithType: ty,
+                location: at,
+                modifierFlags: 0usize,
+                timestamp: 0.0f64,
+                windowNumber: number,
+                context: Option::<&AnyObject>::None,
+                eventNumber: 0isize,
+                clickCount: 1isize,
+                pressure: pressure
+            ]
+        };
+        let press = make(down, 1.0)?;
+        let release = make(up, 0.0)?;
+        let button: isize = msg_send![&*press, buttonNumber];
+        if right {
+            let _: () = msg_send![&*c.view, rightMouseDown: &*press];
+            let _: () = msg_send![&*c.view, rightMouseUp: &*release];
+        } else {
+            let _: () = msg_send![&*c.view, mouseDown: &*press];
+            let _: () = msg_send![&*c.view, mouseUp: &*release];
+        }
+        Some(button)
+    }
+}
+
+/// What window `key`'s surface holds (tests): its size in physical
+/// pixels, the rows of its grid, and whether a point of its top or its
+/// bottom 120 pixels is a segment of the status bar.
+pub fn surface(key: u64) -> Option<(u32, u32, u16, bool, bool)> {
+    window::with_shell(key, |s| {
+        let t = s.terminal()?;
+        let g = t.geometry();
+        let (w, h) = (g.surface.width, g.surface.height);
+        let bar_in = |from: u32, to: u32| {
+            (from..to).step_by(3).any(|y| {
+                (0..w).step_by(8).any(|x| {
+                    matches!(
+                        t.chrome_hit(f64::from(x), f64::from(y)),
+                        crabitty_core::chrome::ChromeHit::Bar(_)
+                    )
+                })
+            })
+        };
+        let top = bar_in(0, h.min(120));
+        let bottom = bar_in(h.saturating_sub(120), h);
+        Some((w, h, g.grid.rows, top, bottom))
+    })
+    .flatten()
+}
+
+/// The point of window `key`'s label (the strip's first status segment,
+/// whose click opens the label's menu), else of the status bar's first
+/// segment, in physical pixels, with where it was found ("strip" or
+/// "bar"). Only the top and the bottom 200 pixels are searched, where the
+/// strip and the bar are. Call on the main thread.
+pub fn label_point(key: u64) -> Option<(f64, f64, &'static str)> {
+    use crabitty_core::chrome::ChromeHit;
+    window::with_shell(key, |s| {
+        let t = s.terminal()?;
+        let g = t.geometry();
+        let (w, h) = (g.surface.width, g.surface.height);
+        let band = h.min(200);
+        let rows = (0..band).chain(h.saturating_sub(200).max(band)..h);
+        let find = |want: ChromeHit| {
+            rows.clone().step_by(2).find_map(|y| {
+                (0..w)
+                    .step_by(4)
+                    .find(|x| t.chrome_hit(f64::from(*x), f64::from(y)) == want)
+                    .map(|x| (f64::from(x) + 2.0, f64::from(y) + 1.0))
+            })
+        };
+        find(ChromeHit::Status(0))
+            .map(|(x, y)| (x, y, "strip"))
+            .or_else(|| find(ChromeHit::Bar(0)).map(|(x, y)| (x, y, "bar")))
+    })
+    .flatten()
 }
 
 /// The virtual key code of a lower-case letter, a digit or a space on an

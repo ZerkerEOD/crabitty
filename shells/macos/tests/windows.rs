@@ -1,8 +1,12 @@
 //! The window app's settings, appearance and window parts end to end on a
 //! Mac: the settings window and the theme chooser, glass, "Option as
 //! Meta", a window put back at its size and place with its kept text,
-//! layout files from the command line, and a project's layout file
-//! offered in a bar.
+//! layout files from the command line, a project's layout file offered in
+//! a bar, and (`parts`) the status bar in a window, the right-click menu
+//! and the label's menu read from the built menus, the menu bar, the help
+//! window with its key sheet and filter, and the key bindings and the
+//! status bar's lists in Settings, each edit read back from the
+//! configuration file.
 //!
 //! Built as `tests/app.rs` is: a test of its own `main` (AppKit needs the
 //! main thread), each step a child process of this executable with a
@@ -27,6 +31,7 @@ mod mac {
     use std::time::{Duration, Instant, SystemTime};
 
     use crabitty_brand::{BINARY_NAME, DIR_NAME, SESSION_BINARY_NAME};
+    use crabitty_shell_macos::pages_testing::{self as pt, Scripted};
     use crabitty_shell_macos::testing::{self, WindowFacts};
     use crabitty_shell_macos::testing_windows as tw;
 
@@ -71,6 +76,7 @@ mod mac {
                 "layouts" => layouts(),
                 "no_runtime" => no_runtime(),
                 "project" => project(),
+                "parts" => parts(),
                 other => say("unknown_step", other),
             }
             say("exiting", "");
@@ -406,6 +412,320 @@ mod mac {
         close_all();
     }
 
+    // ------------------------------------------------------------ parts
+
+    /// With `SMOKE_SHOTS` set: a picture of the whole screen there (a menu
+    /// is not a window of its own to take).
+    fn shot_screen(name: &str) {
+        let Some(dir) = std::env::var_os("SMOKE_SHOTS") else {
+            return;
+        };
+        let _ = std::fs::create_dir_all(&dir);
+        let path = Path::new(&dir).join(format!("{name}.png"));
+        let ok = Command::new("screencapture")
+            .arg("-x")
+            .arg(&path)
+            .status()
+            .is_ok_and(|s| s.success());
+        say(&format!("shot_{name}"), ok);
+    }
+
+    /// The test's configuration file.
+    fn config_path() -> Option<PathBuf> {
+        std::env::var_os("XDG_CONFIG_HOME")
+            .map(PathBuf::from)
+            .map(|d| d.join(DIR_NAME).join("config.toml"))
+    }
+
+    fn config_text() -> String {
+        config_path()
+            .and_then(|p| std::fs::read_to_string(p).ok())
+            .unwrap_or_default()
+    }
+
+    /// Writes the configuration file and has the window read it again.
+    fn reconfigure(key: u64, text: &str) {
+        if let Some(p) = config_path() {
+            let _ = std::fs::write(p, text);
+        }
+        testing::on_main(move || pt::perform(key, "reload_config"));
+    }
+
+    /// The surface of window `key`: (width, height, grid rows, a bar at
+    /// the top, a bar at the bottom).
+    fn surface(key: u64) -> Option<(u32, u32, u16, bool, bool)> {
+        testing::on_main(move || testing::surface(key))
+    }
+
+    fn surface_text(s: Option<(u32, u32, u16, bool, bool)>) -> String {
+        s.map_or_else(
+            || "none".to_owned(),
+            |(w, h, rows, top, bottom)| format!("{w} {h} {rows} {top} {bottom}"),
+        )
+    }
+
+    /// Opens a menu with `open` (on the main thread, later: the menu holds
+    /// it until it closes), waits for it, takes a picture, lets the
+    /// scripted close go on and waits until it closed; the menu read back.
+    fn menu_opened_by(name: &str, open: impl FnOnce() + Send + 'static) -> Option<pt::MenuShown> {
+        let n = pt::menus_shown().len();
+        pt::script_menu_close(true);
+        testing::later(open);
+        let seen = wait(Duration::from_secs(15), || pt::menus_shown().len() > n);
+        if seen {
+            std::thread::sleep(Duration::from_millis(300));
+            shot_screen(name);
+        }
+        pt::shot_taken();
+        let closed = wait(Duration::from_secs(20), || {
+            pt::menus_shown().get(n).is_some_and(|m| m.closed)
+        });
+        say(&format!("{name}_closed"), format!("{seen} {closed}"));
+        pt::menus_shown().get(n).cloned()
+    }
+
+    fn menu_text(m: Option<&pt::MenuShown>) -> String {
+        m.map_or_else(|| "none".to_owned(), |m| m.items.join("|"))
+    }
+
+    /// The parts of a window this program added last: the status bar, the
+    /// menus, the help window, the key bindings and the status bar's lists
+    /// in Settings.
+    fn parts() {
+        let Some(w) = ready() else {
+            say("parts", "no window");
+            return;
+        };
+        let key = w.key;
+
+        // ---- the status bar at the bottom (`[status_bar] show =
+        // "bottom"` in the configuration), then off, then on again.
+        let with_bar = surface(key);
+        say("bar_surface", surface_text(with_bar));
+        say("bar_window", format!("{} {}", w.rows.len(), w.session));
+        shot("status-bar", w.number);
+        let base = config_text();
+        let off = base.replace("show = \"bottom\"", "show = \"off\"");
+        reconfigure(key, &off);
+        let rows_with = with_bar.map_or(0, |s| s.2);
+        wait(Duration::from_secs(15), || {
+            surface(key).is_some_and(|s| s.2 > rows_with && !s.4)
+        });
+        say("nobar_surface", surface_text(surface(key)));
+        reconfigure(key, &base);
+        wait(Duration::from_secs(15), || {
+            surface(key).is_some_and(|s| s.2 == rows_with && s.4)
+        });
+        say("bar_again_surface", surface_text(surface(key)));
+
+        // ---- the right-click menu in the pane, read from the built menu.
+        let (cx, cy) = with_bar.map_or((200.0, 200.0), |s| {
+            (f64::from(s.0) / 2.0, f64::from(s.1) / 2.0)
+        });
+        let menu = menu_opened_by("context-menu", move || {
+            let b = testing::click(key, cx, cy, true);
+            say("context_button", format!("{b:?}"));
+        });
+        say("context_menu", menu_text(menu.as_ref()));
+
+        // ---- the label's menu: with two tabs the strip shows the label.
+        testing::on_main(|| testing::command_key(0x11, "t", false));
+        wait(Duration::from_secs(20), || {
+            first().is_some_and(|w| w.tabs == 2)
+        });
+        std::thread::sleep(Duration::from_millis(500));
+        let point = testing::on_main(move || testing::label_point(key));
+        say("label_point", format!("{point:?}"));
+        if let Some((x, y, _)) = point {
+            let menu = menu_opened_by("label-menu", move || {
+                let b = testing::click(key, x, y, false);
+                say("label_button", format!("{b:?}"));
+            });
+            say("label_menu", menu_text(menu.as_ref()));
+        }
+
+        // ---- the menu bar as AppKit holds it.
+        let bar = testing::on_main(tw::menu_bar);
+        say(
+            "menu_bar",
+            bar.iter()
+                .map(|(t, items)| format!("{t}: {}", items.join("|")))
+                .collect::<Vec<_>>()
+                .join(" / "),
+        );
+
+        // ---- the help window from the action, its filter, and Escape.
+        testing::on_main(move || pt::perform(key, "open_help"));
+        let open = wait(Duration::from_secs(15), || {
+            testing::on_main(tw::help_facts).is_some_and(|f| f.open && !f.key_lines.is_empty())
+        });
+        let facts = testing::on_main(tw::help_facts).unwrap_or_default();
+        say("help_open", open);
+        say("help_parts", facts.parts.join("|"));
+        say("help_part", &facts.part);
+        say("help_lines", facts.key_lines.len());
+        say(
+            "help_sample",
+            facts
+                .key_lines
+                .iter()
+                .take(6)
+                .map(|(what, keys)| format!("{what}={keys}"))
+                .collect::<Vec<_>>()
+                .join("|"),
+        );
+        shot("help", facts.number);
+        let all = facts.key_lines.len();
+        testing::on_main(|| tw::help_type_filter("tab"));
+        let narrowed = wait(Duration::from_secs(10), || {
+            testing::on_main(tw::help_facts)
+                .is_some_and(|f| !f.key_lines.is_empty() && f.key_lines.len() < all)
+        });
+        let facts = testing::on_main(tw::help_facts).unwrap_or_default();
+        say(
+            "help_filtered",
+            format!(
+                "{narrowed} {} of {all} filter={} {}",
+                facts.key_lines.len(),
+                facts.filter,
+                facts
+                    .key_lines
+                    .iter()
+                    .map(|(what, keys)| format!("{what}={keys}"))
+                    .collect::<Vec<_>>()
+                    .join("|")
+            ),
+        );
+        shot("help-filtered", facts.number);
+        testing::on_main(tw::help_press_escape);
+        let by_escape = wait(Duration::from_secs(3), || {
+            testing::on_main(tw::help_facts).is_some_and(|f| !f.open)
+        });
+        let by_button = !by_escape && {
+            testing::on_main(tw::help_click_close);
+            wait(Duration::from_secs(3), || {
+                testing::on_main(tw::help_facts).is_some_and(|f| !f.open)
+            })
+        };
+        say(
+            "help_closed",
+            if by_escape {
+                "escape"
+            } else if by_button {
+                "button"
+            } else {
+                "no"
+            },
+        );
+
+        // ---- Settings, key bindings: the list, "Add a key" and a recorded
+        // chord written to `[keybinds]`.
+        testing::on_main(tw::open_settings);
+        let open = wait(Duration::from_secs(15), || {
+            testing::on_main(tw::settings_rows).0
+        });
+        say("settings_open", open);
+        let page = testing::on_main(|| tw::settings_page("keybinds"));
+        let texts = || testing::on_main(tw::settings_texts);
+        let listed = wait(Duration::from_secs(10), || {
+            texts().0.iter().any(|t| t == "[Add a key]")
+        });
+        let (shown, _) = texts();
+        fn count(shown: &[String], t: &str) -> usize {
+            shown.iter().filter(|x| *x == t).count()
+        }
+        say(
+            "keys_page",
+            format!(
+                "{page} {listed} add={} type={} reset={} heading={} new_tab={}",
+                count(&shown, "[Add a key]"),
+                count(&shown, "[Type it\u{2026}]"),
+                count(&shown, "[Reset]"),
+                shown.iter().any(|t| t == "Keys in the window"),
+                shown.iter().any(|t| t == "New Tab")
+            ),
+        );
+        shot("settings-keys", testing::on_main(tw::settings_number));
+        let at = shown.iter().position(|t| t == "New Tab");
+        let nth = at.map(|i| count(&shown[..i], "[Add a key]"));
+        say("keys_row", format!("{at:?} {nth:?}"));
+        if let Some(nth) = nth {
+            let clicked = testing::on_main(move || tw::settings_click("Add a key", nth));
+            let recording = wait(Duration::from_secs(10), || {
+                texts()
+                    .0
+                    .iter()
+                    .any(|t| t == "[Press the keys, or Escape to stop.]")
+            });
+            say("keys_recording", format!("{clicked} {recording}"));
+            // Should the key be taken already, the question to take it is
+            // answered with its first button (take it).
+            let alerts = pt::alerts_shown().len();
+            pt::script_alert(Scripted {
+                press: 0,
+                tick: false,
+                field: None,
+                shot: false,
+            });
+            // Control+Shift+J (`kVK_ANSI_J` 0x26).
+            let flags = (1u64 << 18) | (1u64 << 17);
+            testing::on_main(move || tw::settings_post_key(0x26, "J", flags));
+            let written = wait(Duration::from_secs(15), || {
+                let c = config_text();
+                c.contains("[keybinds]") && c.contains("new_tab")
+            });
+            let shown_yours = wait(Duration::from_secs(10), || {
+                texts().0.iter().any(|t| t.contains("(yours)"))
+            });
+            let (after, line) = texts();
+            let row: Vec<String> = after
+                .iter()
+                .skip_while(|t| *t != "New Tab")
+                .take(8)
+                .cloned()
+                .collect();
+            say("keys_written", written);
+            say("keys_shown", format!("{shown_yours} {}", row.join("|")));
+            say("keys_line", line);
+            say(
+                "keys_question",
+                pt::alerts_shown().len().saturating_sub(alerts),
+            );
+            say("keys_config", config_text());
+        }
+
+        // ---- Settings, the status bar's lists: one item removed.
+        let page = testing::on_main(|| tw::settings_page("status_bar"));
+        let listed = wait(Duration::from_secs(10), || {
+            texts().0.iter().any(|t| t == "[Remove]")
+        });
+        let (shown, _) = texts();
+        let removes = count(&shown, "[Remove]");
+        say(
+            "bar_page",
+            format!(
+                "{page} {listed} remove={removes} up={} down={} add={} {}",
+                count(&shown, "[Up]"),
+                count(&shown, "[Down]"),
+                count(&shown, "[Add]"),
+                shown.join("|")
+            ),
+        );
+        shot("settings-status-bar", testing::on_main(tw::settings_number));
+        let before = config_text();
+        let clicked = testing::on_main(|| tw::settings_click("Remove", 0));
+        let written = wait(Duration::from_secs(15), || {
+            let c = config_text();
+            c != before && ["left", "center", "right"].iter().any(|k| c.contains(k))
+        });
+        let fewer = wait(Duration::from_secs(10), || {
+            count(&texts().0, "[Remove]") == removes.saturating_sub(1)
+        });
+        say("bar_removed", format!("{clicked} {written} {fewer}"));
+        say("bar_config", config_text());
+        close_all();
+    }
+
     // ----------------------------------------------------------- parent
 
     struct Bins {
@@ -500,8 +820,9 @@ mod mac {
         }
     }
 
-    /// The longest a child may run.
-    const CHILD_LIMIT: Duration = Duration::from_secs(150);
+    /// The longest a child may run (the `parts` step's waits together
+    /// stay well below it).
+    const CHILD_LIMIT: Duration = Duration::from_secs(240);
 
     fn run_child(root: &Root, step: &str, cli: &Path) -> Vec<(String, String)> {
         let exe = std::env::current_exe().expect("this test");
@@ -671,6 +992,135 @@ mod mac {
         s.split_whitespace()
             .filter_map(|v| v.parse().ok())
             .collect()
+    }
+
+    fn parts_checks(checks: &mut Checks, l: &[(String, String)]) {
+        let g = |k: &str| get(l, k);
+        let surf =
+            |k: &str| -> Vec<String> { g(k).split_whitespace().map(str::to_owned).collect() };
+        let (bar, nobar, again) = (
+            surf("bar_surface"),
+            surf("nobar_surface"),
+            surf("bar_again_surface"),
+        );
+        fn rows(v: &[String]) -> u32 {
+            v.get(2).and_then(|r| r.parse::<u32>().ok()).unwrap_or(0)
+        }
+        checks.check(
+            "with the status bar at the bottom the window lays out one band less, and gives it back when the bar goes",
+            bar.len() == 5
+                && bar[4] == "true"
+                && bar[3] == "false"
+                && rows(&bar) > 0
+                && nobar.get(4).map(String::as_str) == Some("false")
+                && rows(&nobar) > rows(&bar)
+                && again.get(4).map(String::as_str) == Some("true")
+                && rows(&again) == rows(&bar),
+            &format!(
+                "bar={} off={} again={}",
+                g("bar_surface"),
+                g("nobar_surface"),
+                g("bar_again_surface")
+            ),
+        );
+        let ctx = g("context_menu");
+        checks.check(
+            "the right-click menu holds Overview…, Help… and End All Sessions…",
+            [
+                "Overview\u{2026}",
+                "Help\u{2026}",
+                "End All Sessions\u{2026}",
+            ]
+            .iter()
+            .all(|t| ctx.split('|').any(|i| i == *t))
+                && g("context-menu_closed") == "true true",
+            &format!(
+                "button={} closed={} items={ctx}",
+                g("context_button"),
+                g("context-menu_closed")
+            ),
+        );
+        let label = g("label_menu");
+        checks.check(
+            "the label's menu holds Overview…",
+            label.split('|').any(|i| i == "Overview\u{2026}")
+                && g("label-menu_closed") == "true true",
+            &format!(
+                "point={} button={} closed={} items={label}",
+                g("label_point"),
+                g("label_button"),
+                g("label-menu_closed")
+            ),
+        );
+        checks.check(
+            "the menu bar has a Help menu with the help item",
+            g("menu_bar").contains("Help: ")
+                && g("menu_bar").contains(&format!("{} Help", crabitty_brand::PRODUCT_NAME)),
+            g("menu_bar"),
+        );
+        checks.check(
+            "open_help opens the help window with its parts and the key sheet from the key map",
+            g("help_open") == "true"
+                && g("help_parts").contains('|')
+                && g("help_lines").parse::<usize>().unwrap_or(0) > 10
+                && g("help_sample").contains('='),
+            &format!(
+                "open={} parts={} part={} lines={} sample={}",
+                g("help_open"),
+                g("help_parts"),
+                g("help_part"),
+                g("help_lines"),
+                g("help_sample")
+            ),
+        );
+        checks.check(
+            "typing in the help window's filter narrows the key sheet",
+            g("help_filtered").starts_with("true "),
+            g("help_filtered"),
+        );
+        checks.check(
+            "the help window closes with Escape or its Close button",
+            g("help_closed") == "escape" || g("help_closed") == "button",
+            g("help_closed"),
+        );
+        let keys = g("keys_page");
+        checks.check(
+            "Settings shows the key list with Add a key, Type it… and Reset per action",
+            keys.starts_with("true true ")
+                && !keys.contains("add=0 ")
+                && !keys.contains("type=0 ")
+                && !keys.contains("reset=0 ")
+                && keys.contains("heading=true")
+                && keys.contains("new_tab=true"),
+            keys,
+        );
+        checks.check(
+            "a chord recorded with Add a key is written to [keybinds] and shown in the list",
+            g("keys_recording") == "true true"
+                && g("keys_written") == "true"
+                && g("keys_shown").starts_with("true "),
+            &format!(
+                "row={} recording={} written={} shown={} line={} question={} config={}",
+                g("keys_row"),
+                g("keys_recording"),
+                g("keys_written"),
+                g("keys_shown"),
+                g("keys_line"),
+                g("keys_question"),
+                g("keys_config")
+            ),
+        );
+        let bar_page = g("bar_page");
+        checks.check(
+            "Settings shows the status bar's ordered lists with Up, Down and Remove",
+            bar_page.starts_with("true true ") && !bar_page.contains("remove=0 "),
+            bar_page,
+        );
+        checks.check(
+            "removing an item of the status bar's list is written to the configuration",
+            g("bar_removed") == "true true true",
+            &format!("{} config={}", g("bar_removed"), g("bar_config")),
+        );
     }
 
     fn parent() -> ExitCode {
@@ -888,6 +1338,17 @@ mod mac {
                 get(l, "project_bar") == "true" && get(l, "project_text").contains("layout.toml"),
                 get(l, "project_text"),
             );
+        }
+
+        let out = scenario(
+            &bins,
+            &mut checks,
+            "parts",
+            "[status_bar]\nshow = \"bottom\"\n",
+            &["parts"],
+        );
+        if let Some(l) = out.first() {
+            parts_checks(&mut checks, l);
         }
 
         if checks.failed.is_empty() {

@@ -9,6 +9,7 @@
 //! | `menu.rs` | the menu bar and context menus |
 //! | `sys.rs` | the AppKit, Foundation and CoreGraphics messages not part of a defined class |
 //! | `testing.rs` | what the end-to-end test of the app drives (never called by the app) |
+//! | `scripted.rs` | the answers a test sets for alerts and menus, and what they showed (nothing set in the app) |
 //! | `controls.rs` | the controls of the windows that are not terminals, and their one action target |
 //! | `look.rs` | glass and see-through terminal windows |
 //! | `meta.rs` | "Option as Meta" |
@@ -57,6 +58,7 @@ pub(crate) mod plugins;
 pub(crate) mod plugins_page;
 mod project;
 mod restore;
+pub(crate) mod scripted;
 mod settings;
 mod sys;
 pub(crate) mod testing;
