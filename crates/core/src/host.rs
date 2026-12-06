@@ -629,6 +629,19 @@ pub trait Host {
         let _ = (id, lines, buttons);
         false
     }
+
+    /// Opens the help window (`open_help`), built from
+    /// [`HelpModel::for_process`](crate::help::HelpModel::for_process), at
+    /// `page`: a part name of [`help::part_names`](crate::help::part_names)
+    /// (`keys`, `closing`, `overview`, ...); `None` shows the part it showed
+    /// last, the key sheet at first. One help window per process: when it
+    /// is open already, it comes forward at that part. Returns whether a
+    /// window shows; the default shows none, and the window says so in a
+    /// banner.
+    fn open_help(&mut self, page: Option<&str>) -> bool {
+        let _ = page;
+        false
+    }
 }
 
 /// A yes/no question for [`Host::confirm`].

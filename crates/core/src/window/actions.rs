@@ -88,8 +88,10 @@ pub(super) fn home_dir() -> Option<PathBuf> {
 
 use crate::profile::is_wsl;
 
-/// What an action that has no behaviour yet shows.
-const NOT_AVAILABLE_YET: &str = "Not available yet.";
+/// What `open_help` shows where the shell has no help window. The key
+/// bindings page of Settings and the command palette list the keys too.
+const NO_HELP_WINDOW: &str = "Help cannot open in this window. Settings and the command palette \
+     list every action with its keys.";
 
 impl TerminalWindow {
     /// Runs an action by id (key bindings, the palette, native menus;
@@ -407,8 +409,11 @@ impl TerminalWindow {
                 let id = self.active_tab();
                 self.detach_part(host, CloseTarget::Tab(id))?;
             }
-            // r7: HP fills this
-            ("open_help", _) => self.show_warning(host, NOT_AVAILABLE_YET.into()),
+            ("open_help", ActionArg::HelpPage(page)) => {
+                if !host.open_help(page.as_deref()) {
+                    self.show_warning(host, NO_HELP_WINDOW.into());
+                }
+            }
             ("send_right_click", _) => self.send_kept_right_click()?,
             ("session_kill" | "session_follow", _) => {
                 return Err(ActionError::Unavailable("this window shows no session"));

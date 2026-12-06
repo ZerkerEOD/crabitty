@@ -47,6 +47,10 @@ struct Rec {
     bells: u32,
     menus: Vec<Vec<MenuItem>>,
     closed: Option<Option<ExitStatus>>,
+    /// The parts `open_help` asked for, in order.
+    helps: Vec<Option<String>>,
+    /// This host has no help window.
+    no_help: bool,
 }
 
 impl Host for Rec {
@@ -78,6 +82,10 @@ impl Host for Rec {
     }
     fn view_tabs(&self) -> bool {
         true
+    }
+    fn open_help(&mut self, page: Option<&str>) -> bool {
+        self.helps.push(page.map(str::to_owned));
+        !self.no_help
     }
 }
 
@@ -990,6 +998,32 @@ fn split_and_park_do_nothing_on_a_view_tab() {
         })
         .collect();
     assert_eq!(labels, ["Copy", "Select All", "Find", "Close Tab"]);
+    t.w.shutdown();
+}
+
+/// Broken, this shows help not opening while a view tab is shown, its
+/// part name lost on the way to the shell, the view tab disturbed, or a
+/// shell without a help window leaving the person without a word.
+#[test]
+fn help_opens_at_its_part_while_a_view_tab_shows() {
+    let mut t = with_hits(1);
+    let tabs = t.w.tabs();
+    t.perform("open_help").expect("open_help");
+    t.perform("open_help:closing").expect("open_help:closing");
+    assert_eq!(t.host.helps, [None, Some("closing".to_owned())]);
+    assert_eq!(t.w.tabs(), tabs);
+    assert_eq!(t.w.chrome_model().active, 1);
+    let said = |t: &T| {
+        t.w.banner
+            .as_ref()
+            .is_some_and(|b| b.text.starts_with("Help cannot open"))
+    };
+    assert!(!said(&t));
+    assert!(t.perform("open_help:nowhere").is_err());
+    assert_eq!(t.host.helps.len(), 2);
+    t.host.no_help = true;
+    t.perform("open_help").expect("open_help");
+    assert!(said(&t));
     t.w.shutdown();
 }
 
