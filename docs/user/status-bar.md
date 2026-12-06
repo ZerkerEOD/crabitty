@@ -2,11 +2,41 @@
 
 The status bar is one line of short items: the session's name, its tabs, the time, how busy the
 computer is, the first line of a command of your own, and more. The `[status_bar]` section of the
-configuration says which items it shows, in what order and in what form. The in-terminal client
-(`crabitty attach` in a terminal, see [Sessions from a terminal](sessions-terminal.md)) draws it
-as its status line.
+configuration says which items it shows, in what order and in what form. A window can show it
+as a bar, and the in-terminal client (`crabitty attach` in a terminal, see [Sessions from a
+terminal](sessions-terminal.md)) draws it as its status line.
 
-## Showing it
+## Showing it in the window
+
+The bar is off in the window until you turn it on, on the Status bar page of Settings ("Show
+the status bar") or in the configuration file:
+
+```toml
+[status_bar]
+show = "bottom"     # "off" (the default), "top" (under the tab bar) or "bottom"
+```
+
+The window then has one row more for the bar, under the tab bar or along its bottom edge below
+the tray. The first window opens that much taller, so that its panes keep the size the
+configuration gives them. The bar stays in full screen. A change in Settings or in the file
+shows in every window at once.
+
+Some items move out of the tab bar into the status bar when a list holds them:
+
+- `session`: the session's name (a plain window's own name) leaves the tab bar. A session
+  window's tab bar then follows `tabs.show` like any other window's, so with one tab it may
+  hide.
+- `plugins` moves every plugin's item, and `plugin:ID` one plugin's item.
+
+The `shared` pill and the mark of programs that control the session stay in the tab bar; while
+the tab bar is hidden, the `marks` item says the same.
+
+In the bar, a click on the session opens the same menu as a click on its name in the tab bar, a
+click on a tab shows that tab, and a click on a plugin's item does what it does in the tab bar.
+Hold the pointer over an item to read what it holds: the session's details, the whole title of
+a cut tab, a plugin's own text, or a command's whole last output.
+
+## Showing it in the terminal
 
 In the in-terminal client the line is where `client.status` puts it (Settings, Attach from a
 terminal, "Status line"):
@@ -53,18 +83,19 @@ separator = " "     # what goes between two items, at most 16 characters
 | `program` | the program in the focused pane | `vim` |
 | `tray` | the parked panes | `tray 2 (1 running, 1 done)` |
 | `jobs` | the shell's background jobs | `jobs 1` |
-| `mode` | the client's mode | `COPY` |
-| `marks` | who else sees or drives the session, and the connection's state | `[shared: dana]`, `[control: 2]`, `read-only`, `reconnecting in 3s` |
+| `mode` | in the in-terminal client its mode; in the window only `SEARCH`, while the search field has the keyboard | `COPY` |
+| `marks` | who else sees or drives the session, and the connection's state | `[shared: dana]`, `[control: 2]`, `read-only`, `reconnecting in 3s`, `ended`, `detached` |
 | `prefix` | that the prefix key was pressed | `^B` |
 | `cmd:NAME` | the first line of the command NAME (see [Commands](#commands)) | `main` |
 | `text:TEXT` | words of your own, at most 64 characters | `text:prod` shows `prod` |
-| `plugins`, `plugin:ID` | the items plugins show; the in-terminal client shows nothing for them | |
+| `plugins`, `plugin:ID` | the items of every plugin, or of the plugin ID, as the window's tab bar shows them; the in-terminal client shows nothing for them | `2 agents waiting` |
 
 An item that has nothing to say (an empty tray, no jobs) takes no room. A figure that is not
 known shows `–`.
 
 The in-terminal client always shows its marks and the prefix: when your lists leave them out,
-they are added at the right end. Its middle list follows right after the left one.
+they are added at the right end. In the window the middle list is centred; in the in-terminal
+client it follows right after the left one.
 
 The `folder` item shows the folder that the focused pane's program last reported (a shell that
 reports its folder does so at every prompt), with your home folder written as `~` for a session
@@ -113,7 +144,10 @@ a name it does not know is refused when the file is read.
 
 The figures (`cpu`, `load`, `memory`, `disk:PATH`, `battery`, `uptime`) are those of the computer
 the session runs on: its daemon measures them, but only while a client asks for them, which it
-does only when one of your lists holds such an item. The time and the date are your own, in your
+does only when one of your lists holds such an item. A plain window, which is no session, shows
+the figures of the computer it runs on; all plain windows of the application read them together,
+and only while one of them shows a figure. They read at most four different `disk:` folders
+between them: a fifth shows `–`. The time and the date are your own, in your
 computer's time zone; when the zone cannot be read, the time is shown in UTC with ` UTC` after it.
 
 - The first processor figure comes one interval after the client attached.
@@ -123,7 +157,8 @@ computer's time zone; when the zone cannot be read, the time is shown in UTC wit
 - A session of another account shows its computer's figures, but never its disks or the output
   of its commands.
 - A daemon of an older version sends no figures: every figure shows `–`, never the figures of
-  the computer the client runs on in their place.
+  the computer the client runs on in their place. In the window, pointing at such a figure says
+  "This session's daemon is older and does not send its computer's figures."
 
 ## Commands
 
@@ -172,5 +207,6 @@ that is longer, and never for another account or for a read-only connection. A c
 table takes effect at once. A program on a device that drives the session can name a command, but
 never send one to run.
 
-The in-terminal client runs no commands, of either kind, on a read-only attachment or in another
-account's session.
+A window and the in-terminal client run no commands, of either kind, on a read-only attachment
+or in another account's session. In the window, pointing at a command's item shows its whole
+last output (up to 256 characters); a click on it does nothing.
