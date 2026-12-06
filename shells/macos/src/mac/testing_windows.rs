@@ -109,10 +109,12 @@ pub fn help_type_filter(text: &str) {
     help::type_filter(text);
 }
 
-/// Presses Escape in the help window (made the key window first), through
-/// the application as the keyboard does.
+/// Presses Escape in the help window (made the key window first, with the
+/// keyboard taken out of the filter field, where Escape is the field's
+/// own), through the application as the keyboard does.
 pub fn help_press_escape() {
     if let Some(w) = help::window() {
+        sys::clear_first_responder(&w);
         super::testing::press_in(&w, 0x35, "\u{1b}", 0);
     }
 }

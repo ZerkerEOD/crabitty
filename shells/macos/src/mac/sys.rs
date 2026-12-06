@@ -921,6 +921,16 @@ pub(crate) fn stop_timer(timer: &AnyObject) {
     }
 }
 
+/// Takes the keyboard from the control of `window` that has it: the
+/// window itself becomes the first responder (tests).
+pub(crate) fn clear_first_responder(window: &AnyObject) {
+    // SAFETY: NSWindow.h `-makeFirstResponder:` takes a nullable
+    // NSResponder (nil: the window itself) and returns BOOL.
+    unsafe {
+        let _: bool = msg_send![window, makeFirstResponder: Option::<&AnyObject>::None];
+    }
+}
+
 /// The view's tooltip (`toolTip`, an NSString property of NSView); `None`
 /// takes it away.
 pub(crate) fn set_tooltip(view: &AnyObject, text: Option<&str>) {

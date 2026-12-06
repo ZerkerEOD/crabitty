@@ -285,20 +285,22 @@ pub fn later(f: impl FnOnce() + Send + 'static) {
     DispatchQueue::main().exec_async(f);
 }
 
-/// `NSEventTypeLeftMouseDown`, `NSEventTypeLeftMouseUp`,
-/// `NSEventTypeRightMouseDown`, `NSEventTypeRightMouseUp`.
+/// `NSEventTypeLeftMouseDown`, `NSEventTypeLeftMouseUp`.
 const LEFT_DOWN: usize = 1;
 const LEFT_UP: usize = 2;
-const RIGHT_DOWN: usize = 3;
-const RIGHT_UP: usize = 4;
+/// `NSEventModifierFlagControl`.
+const CONTROL: usize = 1 << 18;
 
-/// Clicks the right button (else the left one) at (`x`, `y`) physical
-/// pixels of window `key`'s surface: a press and a release made as AppKit
-/// makes them, handed to the window's view as AppKit hands it a click
-/// (`rightMouseDown:` and so on). A menu the click opens runs its own loop
-/// before this returns. Returns the `buttonNumber` the press carried.
-/// Call on the main thread.
-pub fn click(key: u64, x: f64, y: f64, right: bool) -> Option<isize> {
+/// Clicks at (`x`, `y`) physical pixels of window `key`'s surface: a
+/// press and a release of the left button made as AppKit makes them,
+/// handed to the window's view as AppKit hands it a click (`mouseDown:`,
+/// `mouseUp:`). With `control` the Control key is held: the Mac's own
+/// right click, which opens the menu. (An event made here for the right
+/// button carries button number 0, the left one's: a run showed it, so
+/// the right button itself is not made here.) A menu the click opens runs
+/// its own loop before this returns. Returns the `buttonNumber` the press
+/// carried. Call on the main thread.
+pub fn click(key: u64, x: f64, y: f64, control: bool) -> Option<isize> {
     let c = window::cell(key)?;
     let scale = crate::geometry::scale(sys::backing_scale(&c.window));
     let local = NSPoint::new(
@@ -306,11 +308,7 @@ pub fn click(key: u64, x: f64, y: f64, right: bool) -> Option<isize> {
         crate::geometry::points(y, scale),
     );
     let number = sys::window_number(&c.window);
-    let (down, up) = if right {
-        (RIGHT_DOWN, RIGHT_UP)
-    } else {
-        (LEFT_DOWN, LEFT_UP)
-    };
+    let flags = if control { CONTROL } else { 0 };
     // SAFETY: NSView.h `-convertPoint:toView:` takes NSPoint and a view (nil:
     // the window) and returns NSPoint. NSEvent.h `+mouseEventWithType:
     // location:modifierFlags:timestamp:windowNumber:context:eventNumber:
@@ -318,9 +316,8 @@ pub fn click(key: u64, x: f64, y: f64, right: bool) -> Option<isize> {
     // window), NSEventModifierFlags (NSUInteger), NSTimeInterval,
     // NSInteger, an NSGraphicsContext (nil), NSInteger, NSInteger and
     // float, and returns an autoreleased event or nil; `buttonNumber` is
-    // NSInteger. NSResponder.h `-mouseDown:`, `-mouseUp:`,
-    // `-rightMouseDown:` and `-rightMouseUp:` take the event (the view
-    // defines all four).
+    // NSInteger. NSResponder.h `-mouseDown:` and `-mouseUp:` take the
+    // event (the view defines both).
     unsafe {
         let at: NSPoint =
             msg_send![&*c.view, convertPoint: local, toView: Option::<&AnyObject>::None];
@@ -329,7 +326,7 @@ pub fn click(key: u64, x: f64, y: f64, right: bool) -> Option<isize> {
                 class!(NSEvent),
                 mouseEventWithType: ty,
                 location: at,
-                modifierFlags: 0usize,
+                modifierFlags: flags,
                 timestamp: 0.0f64,
                 windowNumber: number,
                 context: Option::<&AnyObject>::None,
@@ -338,16 +335,11 @@ pub fn click(key: u64, x: f64, y: f64, right: bool) -> Option<isize> {
                 pressure: pressure
             ]
         };
-        let press = make(down, 1.0)?;
-        let release = make(up, 0.0)?;
+        let press = make(LEFT_DOWN, 1.0)?;
+        let release = make(LEFT_UP, 0.0)?;
         let button: isize = msg_send![&*press, buttonNumber];
-        if right {
-            let _: () = msg_send![&*c.view, rightMouseDown: &*press];
-            let _: () = msg_send![&*c.view, rightMouseUp: &*release];
-        } else {
-            let _: () = msg_send![&*c.view, mouseDown: &*press];
-            let _: () = msg_send![&*c.view, mouseUp: &*release];
-        }
+        let _: () = msg_send![&*c.view, mouseDown: &*press];
+        let _: () = msg_send![&*c.view, mouseUp: &*release];
         Some(button)
     }
 }

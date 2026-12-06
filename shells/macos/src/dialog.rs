@@ -6,7 +6,10 @@
 //! added; the first is the default (Return), a button titled "Cancel" is
 //! the one Escape presses (AppKit's own rule), and the alert answers 1000
 //! for the first button, 1001 for the second, 1002 for the third
-//! (`NSAlertFirstButtonReturn` and on).
+//! (`NSAlertFirstButtonReturn` and on). Where the first button is the
+//! one titled "Cancel", AppKit gives it Escape and no button Return (a
+//! run on a Mac showed it): Return then presses nothing, which is the
+//! safe side for the alerts that put Cancel first.
 
 use crabitty_core::{CloseAllPrompt, CloseAnswer, CloseChoice, ClosePrompt, ConfirmRequest};
 
@@ -141,9 +144,9 @@ pub(crate) fn close_answer(
 /// everything was pressed without the tick.
 pub(crate) const TICK_FIRST: &str = "Tick the box first to end every session.";
 
-/// The alert for the confirmation of Close all: Cancel first (the default,
-/// also Escape), the button that ends everything second and destructive,
-/// the tick box. `untick`: it was pressed without the tick, and the alert
+/// The alert for the confirmation of Close all: Cancel first (Escape
+/// presses it, and Return presses nothing), the button that ends
+/// everything second and destructive, the tick box. `untick`: it was pressed without the tick, and the alert
 /// says to tick first.
 pub(crate) fn close_all_alert(prompt: &CloseAllPrompt, untick: bool) -> AlertSpec {
     let mut informative = prompt.body();

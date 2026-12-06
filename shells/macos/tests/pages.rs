@@ -354,13 +354,32 @@ mod mac {
         });
         say("file_panel", format!("{shown} {sheet} {ended}"));
 
+        // The window shows a session, so closing it asks: the question is
+        // answered Close (its second button) by a scripted answer. Without
+        // one the alert held the main thread until the ten-minute limit
+        // ended the child, in every run since closing asks.
+        let before = pt::alerts_shown().len();
         for w in on_main(testing::windows) {
             let k = w.key;
-            on_main(move || testing::close_window(k));
+            pt::script_alert(pt::Scripted {
+                press: 1,
+                tick: false,
+                field: None,
+                shot: false,
+            });
+            testing::later(move || testing::close_window(k));
         }
-        let _ = wait(Duration::from_secs(10), || {
+        let closed = wait(Duration::from_secs(30), || {
             on_main(testing::windows).is_empty()
         });
+        say(
+            "windows_closed",
+            format!(
+                "{closed} questions={} unanswered={}",
+                pt::alerts_shown().len().saturating_sub(before),
+                pt::alerts_waiting()
+            ),
+        );
     }
 
     // ----------------------------------------------------------- parent
@@ -553,6 +572,17 @@ mod mac {
                 "an action that cannot run shows as the window's notice",
                 notice.starts_with("true") && notice.contains("from last time"),
                 notice,
+            );
+            check(
+                "the steps end: the window closes once its close question is answered, and no step ran into the time limit",
+                get(&lines, "windows_closed").starts_with("true ")
+                    && get(&lines, "watchdog").is_empty()
+                    && lines.iter().any(|(k, _)| k == "exiting"),
+                &format!(
+                    "closed={} watchdog={}",
+                    get(&lines, "windows_closed"),
+                    get(&lines, "watchdog")
+                ),
             );
         }
         let _ = Command::new("kill")

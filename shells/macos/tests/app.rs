@@ -1185,11 +1185,11 @@ mod mac {
             .unwrap_or("")
             .to_owned();
         checks.check(
-            "Close all from the action asks its own confirmation: Cancel first and the default, the end button destructive and counted, a tick box",
+            "Close all from the action asks its own confirmation: Cancel first and the only button a key presses (Escape), the end button destructive and counted, a tick box",
             g("all_action_seen") == "true"
                 && g("all_action_first_buttons").starts_with("Cancel|")
                 && end_button.chars().any(|c| c.is_ascii_digit())
-                && g("all_action_first_keys").starts_with("Return|")
+                && g("all_action_first_keys") == "Escape|none"
                 && g("all_action_first_destructive") == "false|true"
                 && g("all_action_first_tick").starts_with("I understand"),
             &format!(

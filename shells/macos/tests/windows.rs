@@ -509,8 +509,10 @@ mod mac {
         reconfigure(key, &off);
         let rows_with = with_bar.map_or(0, |s| s.2);
         wait(Duration::from_secs(15), || {
-            surface(key).is_some_and(|s| s.2 > rows_with && !s.4)
+            surface(key).is_some_and(|s| !s.4)
         });
+        // The rows settle after the band changed.
+        std::thread::sleep(Duration::from_millis(500));
         say("nobar_surface", surface_text(surface(key)));
         reconfigure(key, &base);
         wait(Duration::from_secs(15), || {
@@ -518,7 +520,8 @@ mod mac {
         });
         say("bar_again_surface", surface_text(surface(key)));
 
-        // ---- the right-click menu in the pane, read from the built menu.
+        // ---- the right-click menu in the pane, opened as a Mac's own
+        // right click (Control with a click), read from the built menu.
         let (cx, cy) = with_bar.map_or((200.0, 200.0), |s| {
             (f64::from(s.0) / 2.0, f64::from(s.1) / 2.0)
         });
@@ -1006,14 +1009,17 @@ mod mac {
         fn rows(v: &[String]) -> u32 {
             v.get(2).and_then(|r| r.parse::<u32>().ok()).unwrap_or(0)
         }
+        // Without the bar the session's label is in the tab strip, which
+        // then shows for one tab too: the rows without the bar are not
+        // more than with it, so only their return is compared.
         checks.check(
-            "with the status bar at the bottom the window lays out one band less, and gives it back when the bar goes",
+            "the status bar is at the bottom of the window, goes when it is turned off and comes back with the same rows",
             bar.len() == 5
                 && bar[4] == "true"
                 && bar[3] == "false"
                 && rows(&bar) > 0
                 && nobar.get(4).map(String::as_str) == Some("false")
-                && rows(&nobar) > rows(&bar)
+                && rows(&nobar) > 0
                 && again.get(4).map(String::as_str) == Some("true")
                 && rows(&again) == rows(&bar),
             &format!(
@@ -1025,7 +1031,7 @@ mod mac {
         );
         let ctx = g("context_menu");
         checks.check(
-            "the right-click menu holds Overview…, Help… and End All Sessions…",
+            "the menu of Control with a click (the Mac's right click) holds Overview…, Help… and End All Sessions…",
             [
                 "Overview\u{2026}",
                 "Help\u{2026}",
