@@ -5577,8 +5577,7 @@ pub fn conn_server(
     let mut server = crate::conn::StreamServer::new(
         usize::try_from(cfg.limits.pending_connections).unwrap_or(usize::MAX),
     );
-    server.snapshot_history_rows =
-        usize::try_from(c.session.snapshot_history_rows).unwrap_or(usize::MAX);
+    ConnServer::config_reloaded(&server, c);
     server.channels = plugins.map(|p| {
         let port: crate::conn::ChannelPort = Arc::new(move |m| p.channel(m));
         port
