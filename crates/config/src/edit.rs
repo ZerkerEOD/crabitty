@@ -698,7 +698,7 @@ pub(crate) fn fill_in_unchecked(text: &str, reference: &str) -> Option<String> {
     if let Some(first) = reference.head.first()
         && !map.has_line(first)
     {
-        let mut block: Vec<Out<'_>> = reference.head.iter().map(|l| Out::Text(*l)).collect();
+        let mut block: Vec<Out<'_>> = reference.head.iter().copied().map(Out::Text).collect();
         block.push(Out::Blank);
         inserts.push((0, block));
     }
@@ -762,11 +762,11 @@ pub(crate) fn fill_in_unchecked(text: &str, reference: &str) -> Option<String> {
             Place::Absent => {
                 appended.push(Out::Blank);
                 appended.push(Out::Text(table.header));
-                for line in &table.body {
+                for &line in &table.body {
                     if is_blank(line) {
                         appended.push(Out::Blank);
                     } else {
-                        appended.push(Out::Text(*line));
+                        appended.push(Out::Text(line));
                     }
                 }
             }
@@ -890,7 +890,7 @@ impl<'r> RefItem<'r> {
         if self.blank_before {
             block.push(Out::Blank);
         }
-        block.extend(self.lines.iter().map(|l| Out::Text(*l)));
+        block.extend(self.lines.iter().copied().map(Out::Text));
     }
 }
 
