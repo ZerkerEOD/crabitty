@@ -595,13 +595,18 @@ impl Instance {
     }
 }
 
-/// [`Instance::apply_setting`] for an explicit file.
+/// [`Instance::apply_setting`] for an explicit file. The program's own
+/// saves keep the file holding every setting and default key: a missing
+/// file starts as the reference config file of this system, and the saved
+/// file is filled in from it (`edit::write_user_file_filled`; no line of
+/// the person's is changed but the edited ones).
 pub fn apply_edits_to(path: &Path, edits: &[Edit]) -> Result<(), EditError> {
     use crabitty_config::edit;
+    let reference = crate::settings::reference::reference_text(crate::keybind::System::current());
     let mut retried = false;
     loop {
         let file = edit::read_config_file(path)?;
-        match edit::write_user_file(path, file.stamp, edits) {
+        match edit::write_user_file_filled(path, file.stamp, edits, &reference) {
             Ok(_) => return Ok(()),
             Err(EditError::Changed) if !retried => retried = true,
             Err(e) => return Err(e),

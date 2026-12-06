@@ -61,6 +61,7 @@ use crabitty_config::{ApplyScope, Config, SETTINGS, Sources};
 
 pub mod editor;
 pub mod keys;
+pub mod reference;
 pub mod view;
 
 /// The input control for one key.

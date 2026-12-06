@@ -943,30 +943,14 @@ pub fn fallback_text(row: &super::SettingRow) -> Option<String> {
     Some(KeysModel::from_config(&config).text(list))
 }
 
-/// The first line of the configuration file the program creates when a
-/// person opens one that does not exist yet ([`new_config_text`]).
-pub const NEW_CONFIG_FIRST_LINE: &str = "# Every line of this file is a comment, so it changes \
-     nothing yet. To use a setting, remove the # at the start of its line and of the [section] \
-     line above it.";
-
-/// The text of a new configuration file: [`NEW_CONFIG_FIRST_LINE`], a
-/// blank line, then the shipped example (`crabitty_config::EXAMPLE_CONFIG`:
-/// every key with its default and what it does, and every default key
-/// binding) with every line commented out. It loads as an empty file.
+/// The text a new config file starts with: the reference config file of
+/// this system ([`reference::reference_text`](super::reference::reference_text)),
+/// every setting and default key written out as a comment under real
+/// table headers. It loads as an empty file. "Open Config File" makes and
+/// fills in the file with
+/// [`reference::prepare_config_file`](super::reference::prepare_config_file).
 pub fn new_config_text() -> String {
-    let example = crabitty_config::EXAMPLE_CONFIG;
-    let mut out = String::with_capacity(example.len() + 4096);
-    out.push_str(NEW_CONFIG_FIRST_LINE);
-    out.push_str("\n\n");
-    for line in example.lines() {
-        let t = line.trim_start();
-        if !t.is_empty() && !t.starts_with('#') {
-            out.push_str("# ");
-        }
-        out.push_str(line);
-        out.push('\n');
-    }
-    out
+    super::reference::reference_text(crate::keybind::System::current())
 }
 
 #[cfg(test)]
