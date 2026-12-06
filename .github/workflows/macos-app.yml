@@ -111,7 +111,7 @@ jobs:
         if: ${{ !cancelled() }}
         timeout-minutes: 30
         run: |
-          cargo build --bins -p crabitty-plugin-audit-log -p crabitty-plugin-ssh-manager -p crabitty-plugin-notify-email -p crabitty-plugin-agents
+          cargo build --bins -p crabitty-plugin-audit-log -p crabitty-plugin-ssh-manager -p crabitty-plugin-agents
           scripts/stage-bundled-plugins.sh target/debug
       # The plugin host in the window, plugin panels, the consent dialogs,
       # the Plugins window, a management page, the file panel, a

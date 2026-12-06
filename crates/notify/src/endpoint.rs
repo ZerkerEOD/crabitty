@@ -9,9 +9,7 @@
 //!   string), parsed as an absolute `http(s)` URL with the bundled
 //!   channel plugin's own rules (`notify_channels::endpoint_host`; the
 //!   table in `plugins/notify-channels/tests/endpoint_hosts.json` runs
-//!   against both functions);
-//! - for the `email` kind, `host` and `port` (default 587, or 465 with
-//!   `tls = "implicit"`), checked with the e-mail plugin's rules.
+//!   against both functions).
 //!
 //! The grant is strict: one endpoint, the exact scheme, host and port;
 //! no wildcard, no user information; plain `http` and an address that is
@@ -24,10 +22,7 @@
 
 use std::net::{IpAddr, Ipv6Addr};
 
-use serde_json::{Map, Value};
-
-/// The channel kind of the bundled e-mail plugin.
-pub const EMAIL_KIND: &str = "email";
+use serde_json::Value;
 
 /// The option keys that carry an HTTP endpoint, in order.
 pub const URL_KEYS: [&str; 3] = ["server", "homeserver", "url"];
@@ -39,8 +34,6 @@ pub enum Transport {
     Https,
     /// `net.fetch` over plain HTTP.
     Http,
-    /// `net-connect.connect` (a socket; the plugin carries its own TLS).
-    Connect,
 }
 
 /// One configured endpoint.
@@ -57,7 +50,7 @@ pub struct Endpoint {
 impl Endpoint {
     /// The capability string that admits exactly this endpoint, in the
     /// manifest's grammar: `net:https://host:port/*` (every path of that
-    /// origin) or `net.connect:host:port`.
+    /// origin).
     pub fn capability(&self) -> String {
         let host = if self.host.contains(':') {
             format!("[{}]", self.host)
@@ -67,7 +60,6 @@ impl Endpoint {
         match self.transport {
             Transport::Https => format!("net:https://{host}:{}/*", self.port),
             Transport::Http => format!("net:http://{host}:{}/*", self.port),
-            Transport::Connect => format!("net.connect:{host}:{}", self.port),
         }
     }
 
@@ -110,13 +102,12 @@ pub fn channel_endpoint_host(kind: &str, options_json: &str) -> Option<String> {
     channel_endpoint(kind, options_json).map(|e| e.host)
 }
 
-/// The endpoint a channel's options name.
-pub fn channel_endpoint(kind: &str, options_json: &str) -> Option<Endpoint> {
+/// The endpoint a channel's options name. Every kind names it the same
+/// way, so the kind is not read; callers pass it so that a kind with
+/// rules of its own can be told apart without changing them.
+pub fn channel_endpoint(_kind: &str, options_json: &str) -> Option<Endpoint> {
     let v: Value = serde_json::from_str(options_json).ok()?;
     let o = v.as_object()?;
-    if kind == EMAIL_KIND {
-        return email_endpoint(o);
-    }
     let raw = URL_KEYS.iter().find_map(|k| match o.get(*k) {
         Some(Value::String(s)) if !s.is_empty() => Some(Some(s.as_str())),
         None | Some(Value::Null | Value::String(_)) => None,
@@ -208,54 +199,6 @@ fn parse_port(p: &str) -> Option<u16> {
         Ok(n) if n > 0 && p.bytes().all(|b| b.is_ascii_digit()) => Some(n),
         _ => None,
     }
-}
-
-/// The e-mail plugin's rules for `host`, `tls` and `port`
-/// (`notify_email::options::Config::parse`): a host name or IPv4 address,
-/// `starttls` (587) or `implicit` (465), a port 1 to 65535 as a number or
-/// a decimal string.
-fn email_endpoint(o: &Map<String, Value>) -> Option<Endpoint> {
-    let s = |k: &str| match o.get(k) {
-        None | Some(Value::Null) => Ok(None),
-        Some(Value::String(s)) if s.is_empty() => Ok(None),
-        Some(Value::String(s)) => Ok(Some(s.as_str())),
-        Some(_) => Err(()),
-    };
-    let host = s("host").ok()??.to_ascii_lowercase();
-    if !email_host(&host) {
-        return None;
-    }
-    let default_port = match s("tls").ok()? {
-        None | Some("starttls") => 587,
-        Some("implicit") => 465,
-        Some(_) => return None,
-    };
-    let port = match o.get("port") {
-        None | Some(Value::Null) => default_port,
-        Some(p) => p
-            .as_u64()
-            .or_else(|| p.as_str().and_then(|s| s.parse().ok()))
-            .and_then(|n| u16::try_from(n).ok())
-            .filter(|&n| n > 0)?,
-    };
-    Some(Endpoint {
-        transport: Transport::Connect,
-        host,
-        port,
-    })
-}
-
-/// `notify_email::options::valid_host` (a host name or IPv4 address).
-fn email_host(h: &str) -> bool {
-    !h.is_empty()
-        && h.len() <= 255
-        && h.split('.').all(|l| {
-            !l.is_empty()
-                && l.len() <= 63
-                && !l.starts_with('-')
-                && !l.ends_with('-')
-                && l.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
-        })
 }
 
 /// A plugin's failure message made safe for the event log and `notify

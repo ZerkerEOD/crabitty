@@ -986,25 +986,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "crabitty-plugin-notify-email"
-version = "0.0.0"
-dependencies = [
- "crabitty-brand",
- "crabitty-core",
- "crabitty-plugin-api",
- "crabitty-plugin-rpc",
- "crabitty-plugin-testkit",
- "crabitty-winres",
- "rcgen",
- "ring",
- "rustls",
- "serde_json",
- "sha2 0.11.1",
- "webpki-roots",
- "zeroize",
-]
-
-[[package]]
 name = "crabitty-plugin-package"
 version = "0.0.0"
 dependencies = [

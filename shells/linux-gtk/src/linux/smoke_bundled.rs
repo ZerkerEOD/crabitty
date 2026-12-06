@@ -43,11 +43,10 @@ pub(crate) const AUDIT: &str = "io.zerkersec.audit-log";
 /// Every bundled plugin `scripts/stage-bundled-plugins.sh` lays out: the
 /// settings page lists each, and each can be disabled (the agents service
 /// runs only in session daemons; the GUI lists it as such).
-pub(crate) const BUNDLED: [&str; 7] = [
+pub(crate) const BUNDLED: [&str; 6] = [
     SSH,
     AUDIT,
     "io.zerkersec.notify-channels",
-    "io.zerkersec.notify-email",
     "io.zerkersec.agents",
     "io.zerkersec.agents-ui",
     "io.zerkersec.layouts",

@@ -2089,7 +2089,7 @@ fn bundled_run(theme: &str, theme_name: &str) {
         );
     };
     let target = tool.parent().expect("target dir").to_path_buf();
-    for exe in ["ssh-manager", "audit-log", "notify-email", "agents"] {
+    for exe in ["ssh-manager", "audit-log", "agents"] {
         assert!(
             target.join(exe).is_file(),
             "the display tools are installed but {exe} is not built \

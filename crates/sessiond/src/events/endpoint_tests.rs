@@ -10,20 +10,13 @@ use crabitty_plugin_api::Capability;
 use crabitty_plugin_host::net::{Pattern, Url};
 use serde_json::Value;
 
-/// The table shared with the bundled plugins' tests.
-const TABLES: [&str; 2] = [
-    include_str!("../../../../plugins/notify-channels/tests/endpoint_hosts.json"),
-    include_str!("../../../../plugins/notify-email/tests/endpoint_hosts.json"),
-];
+/// The table shared with the bundled channel plugin's tests.
+const TABLE: &str = include_str!("../../../../plugins/notify-channels/tests/endpoint_hosts.json");
 
 #[test]
 fn the_shared_tables_agree() {
-    let mut cases: Vec<Value> = Vec::new();
-    for t in TABLES {
-        let more: Vec<Value> = serde_json::from_str(t).expect("the table parses");
-        assert!(more.len() >= 10);
-        cases.extend(more);
-    }
+    let cases: Vec<Value> = serde_json::from_str(TABLE).expect("the table parses");
+    assert!(cases.len() >= 10);
     for c in &cases {
         let kind = c["kind"].as_str().unwrap();
         let options = c["options"].to_string();
@@ -59,17 +52,28 @@ fn allow_private_host_only_when_set() {
         DeliveryEndpoint::for_channel("slack", "{}", true),
         DeliveryEndpoint::default()
     );
-    let mail = r#"{"host":"Mail.LAN","from":"a@b","to":"c@d"}"#;
-    assert_eq!(
-        DeliveryEndpoint::for_channel(EMAIL_KIND, mail, true)
-            .allow_private_host
-            .as_deref(),
-        Some("mail.lan")
-    );
-    assert_eq!(
-        DeliveryEndpoint::for_channel(EMAIL_KIND, mail, false).allow_private_host,
-        None
-    );
+}
+
+/// Email notifications were removed: options in the old `email` shape
+/// (`host`, `port`) name no endpoint and get no grant, so a leftover
+/// channel of that kind can reach nothing. If the old socket grant came
+/// back, this would show a `net.connect` grant for the mail host.
+#[test]
+fn the_removed_email_kind_gets_no_endpoint() {
+    for o in [
+        r#"{"host":"smtp.example.org"}"#,
+        r#"{"host":"smtp.example.org","port":2525,"tls":"implicit"}"#,
+        r#"{"host":"10.1.2.3","port":25}"#,
+    ] {
+        for private in [false, true] {
+            assert_eq!(
+                DeliveryEndpoint::for_channel("email", o, private),
+                DeliveryEndpoint::default(),
+                "{o}"
+            );
+        }
+        assert_eq!(channel_endpoint_host("email", o), None, "{o}");
+    }
 }
 
 #[test]
@@ -111,30 +115,6 @@ fn grants_name_exactly_one_endpoint() {
             true,
             "net:https://ntfy.lan:443/*",
         ),
-        (
-            EMAIL_KIND,
-            r#"{"host":"smtp.example.org"}"#,
-            false,
-            "net.connect:smtp.example.org:587",
-        ),
-        (
-            EMAIL_KIND,
-            r#"{"host":"smtp.example.org","tls":"implicit"}"#,
-            false,
-            "net.connect:smtp.example.org:465",
-        ),
-        (
-            EMAIL_KIND,
-            r#"{"host":"smtp.example.org","port":"2525"}"#,
-            false,
-            "net.connect:smtp.example.org:2525",
-        ),
-        (
-            EMAIL_KIND,
-            r#"{"host":"192.168.1.2","port":25}"#,
-            true,
-            "net.connect:192.168.1.2:25",
-        ),
     ];
     for (kind, o, private, want) in cases {
         let got = grant(kind, o, private);
@@ -162,21 +142,6 @@ fn a_net_grant_admits_its_origin_only() {
     assert!(!ok("https://push.example.org.evil:8443/"));
     // Not a literal pattern: special addresses stay refused.
     assert!(!p.names_host_literally());
-}
-
-#[test]
-fn a_connect_grant_admits_its_target_only() {
-    let g = grant(
-        EMAIL_KIND,
-        r#"{"host":"smtp.example.org","port":2525}"#,
-        false,
-    )
-    .unwrap();
-    let c = Capability::parse(&g).unwrap();
-    assert!(c.admits_connect("smtp.example.org", 2525));
-    assert!(c.admits_connect("SMTP.example.org", 2525));
-    assert!(!c.admits_connect("smtp.example.org", 25));
-    assert!(!c.admits_connect("example.org", 2525));
 }
 
 #[test]
@@ -209,16 +174,6 @@ fn refused_for_malformed_or_odd_input() {
         ("webhook", r#"{"url":"https://2130706433/"}"#),
         ("webhook", r#"{"url":"https://127.1/"}"#),
         ("webhook", r#"{"url":"https://0x7f.0.0.1/"}"#),
-        (EMAIL_KIND, "{}"),
-        (EMAIL_KIND, r#"{"host":"user@smtp.example.org"}"#),
-        (EMAIL_KIND, r#"{"host":"smtp.example.org:25"}"#),
-        (EMAIL_KIND, r#"{"host":"::1"}"#),
-        (EMAIL_KIND, r#"{"host":"smtp.example.org","port":0}"#),
-        (EMAIL_KIND, r#"{"host":"smtp.example.org","port":70000}"#),
-        (EMAIL_KIND, r#"{"host":"smtp.example.org","port":-25}"#),
-        (EMAIL_KIND, r#"{"host":"smtp.example.org","port":"25x"}"#),
-        (EMAIL_KIND, r#"{"host":"smtp.example.org","tls":"none"}"#),
-        (EMAIL_KIND, r#"{"host":"127.1"}"#),
     ] {
         for private in [false, true] {
             let d = DeliveryEndpoint::for_channel(kind, o, private);
@@ -237,9 +192,6 @@ fn private_hosts_need_allow_private() {
         ("webhook", r#"{"url":"https://169.254.169.254/latest"}"#),
         ("ntfy", r#"{"server":"https://localhost:2586"}"#),
         ("ntfy", r#"{"server":"http://ntfy.lan"}"#),
-        (EMAIL_KIND, r#"{"host":"127.0.0.1"}"#),
-        (EMAIL_KIND, r#"{"host":"localhost"}"#),
-        (EMAIL_KIND, r#"{"host":"10.1.2.3","port":25}"#),
     ] {
         assert_eq!(grant(kind, o, false), None, "{kind} {o}");
         assert!(grant(kind, o, true).is_some(), "{kind} {o}");

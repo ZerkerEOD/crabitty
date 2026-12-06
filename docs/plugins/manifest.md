@@ -259,8 +259,8 @@ Rules the host checks (a manifest that breaks one does not load):
   option with `choices` must have `type = "choice"`, and a `"choice"` option must list them.
   During each `deliver` call in the daemon, your plugin may also reach the channel's
   own endpoint, even when your `net:` capabilities do not list it: the origin of the first of
-  the options `server`, `homeserver`, `url` that is a non-empty `http(s)` URL (every path), or
-  for the kind `email` the options `host` and `port` (`net.connect`). Nothing else is added; a
+  the options `server`, `homeserver`, `url` that is a non-empty `http(s)` URL (every path).
+  Nothing else is added; a
   private address or plain `http` needs the channel's `allow_private`.
 - `onHook:`, `onChannel:` and `onNotifyKind:` must name a declared hook, served channel and
   channel kind; `onEvent:<pattern>` must be covered by one of your `events.read` capabilities. Hooks fail open on every error: a missing, late or failed answer is "no

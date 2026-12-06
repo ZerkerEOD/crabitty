@@ -37,8 +37,8 @@ fi
 # aws-lc-rs: the Phase 5 crates and the Phase 6 crates that use
 # crabitty-crypto, and the audit log plugin (its own sandboxed process: it
 # seals stored command output); never the QR encoder. In the workspace graph Cargo
-# unifies rustls's features, so every rustls user (notify-email and the
-# plugin registry with ring) shows an aws-lc-rs edge it does not have on
+# unifies rustls's features, so every rustls user (the plugin registry
+# with ring) shows an aws-lc-rs edge it does not have on
 # its own: each candidate's own graph decides.
 candidates=$(cargo tree --workspace -i aws-lc-rs -e normal --prefix none --format '{p}' --target all \
     | awk '{print $1}' | grep '^crabitty-' | sort -u)
@@ -53,13 +53,13 @@ for u in $users; do
         || { echo "aws-lc-rs reaches $u"; exit 1; }
 done
 # rustls is linked directly only by session-tls and broker-client (and the
-# sandboxed notify-email plugin with ring, as in Phase 5); the daemon, the
+# phone's networking crates); the daemon, the
 # session executable and pairing (for the broker ticket) reach it through
 # them (spec 3.5).
 direct=$(cargo tree --workspace -i rustls -e normal --depth 1 --prefix none --format '{p}' --target all \
     | awk '{print $1}' | grep '^crabitty-' | sort -u)
 for u in $direct; do
-    [[ "$u" =~ ^crabitty-(session-tls|broker-client|plugin-notify-email|mobile-net|mobile-core)$ ]] \
+    [[ "$u" =~ ^crabitty-(session-tls|broker-client|mobile-net|mobile-core)$ ]] \
         || { echo "$u links rustls directly"; exit 1; }
 done
 for p in crabitty-session-proto crabitty-session-transport crabitty-session-client \

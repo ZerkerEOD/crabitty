@@ -723,13 +723,12 @@ mod tests {
     }
 
     /// Every bundled manifest, as the install lays them out.
-    const BUNDLED: [&str; 7] = [
+    const BUNDLED: [&str; 6] = [
         include_str!("../../../plugins/agents/plugin.toml"),
         include_str!("../../../plugins/agents-ui/pkg/plugin.toml"),
         include_str!("../../../plugins/audit-log/plugin.toml"),
         include_str!("../../../plugins/layouts/plugin.toml"),
         include_str!("../../../plugins/notify-channels/plugin.toml"),
-        include_str!("../../../plugins/notify-email/plugin.toml"),
         include_str!("../../../plugins/ssh-manager/plugin.toml"),
     ];
 

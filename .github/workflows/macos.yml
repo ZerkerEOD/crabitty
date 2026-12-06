@@ -283,7 +283,7 @@ jobs:
           2>&1 | tee test-logs/22-end-to-end.log
       # Service plugins: the launcher's box (the system sandbox, a watcher
       # that ends a plugin whose service ended), the supervisor, and the
-      # four bundled service plugins. The tests start the workspace's own
+      # three bundled service plugins. The tests start the workspace's own
       # executables, so they are built first.
       - name: build the plugin tool, the test service and the bundled service plugins
         if: ${{ !cancelled() }}
@@ -293,7 +293,7 @@ jobs:
           -p crabitty-plugin-tool
           -p crabitty-plugin-rpc --features crabitty-plugin-rpc/test-service
           -p crabitty-plugin-audit-log -p crabitty-plugin-ssh-manager
-          -p crabitty-plugin-notify-email -p crabitty-plugin-agents
+          -p crabitty-plugin-agents
           2>&1 | tee test-logs/00-build-plugins.log
       - name: tests of the plugin channel and its descriptor passing
         if: ${{ !cancelled() }}
@@ -316,7 +316,7 @@ jobs:
         run: >-
           cargo test --no-fail-fast
           -p crabitty-plugin-audit-log -p crabitty-plugin-ssh-manager
-          -p crabitty-plugin-notify-email -p crabitty-plugin-agents
+          -p crabitty-plugin-agents
           2>&1 | tee test-logs/26-bundled-plugins.log
       # Every `test result` line of the logs above added up, the failed
       # tests by name, the test programs that never told their result, and

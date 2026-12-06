@@ -1,7 +1,7 @@
 name: macos-plugins
 # The service plugins on macOS alone: the facts of the system the plugin box
 # relies on, then the build and tests of the plugin channel, the box, the
-# supervisor and the four bundled service plugins. The same steps are in
+# supervisor and the three bundled service plugins. The same steps are in
 # macos.yml, which runs everything; this file runs only them, with a cache
 # of the build, so a change to the plugin box is tried on a Mac in minutes
 # rather than after a full cold build. No secret is used.
@@ -62,7 +62,7 @@ jobs:
           -p crabitty-plugin-tool
           -p crabitty-plugin-rpc --features crabitty-plugin-rpc/test-service
           -p crabitty-plugin-audit-log -p crabitty-plugin-ssh-manager
-          -p crabitty-plugin-notify-email -p crabitty-plugin-agents
+          -p crabitty-plugin-agents
       - name: tests of the plugin channel and its descriptor passing
         if: ${{ !cancelled() }}
         # A hung test ends its own step, not the job.
@@ -92,7 +92,7 @@ jobs:
         run: >-
           cargo test --no-fail-fast
           -p crabitty-plugin-audit-log -p crabitty-plugin-ssh-manager
-          -p crabitty-plugin-notify-email -p crabitty-plugin-agents
+          -p crabitty-plugin-agents
       - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         # Last, so the tests' builds are kept too, also when a test failed.
         if: ${{ !cancelled() && steps.cache.outputs.cache-hit != 'true' }}
