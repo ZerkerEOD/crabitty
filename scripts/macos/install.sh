@@ -24,6 +24,12 @@
 #   AGENTS_DIR  where the agent goes (default ~/Library/LaunchAgents)
 #   NO_BUILD=1  skip `cargo build`; take the binaries from BIN_DIR
 #   BIN_DIR     the built binaries (default <cargo target dir>/release)
+#   UPGRADE_DAEMON  after installing, when a session daemon of this account
+#               is running: 1 moves it to the installed program at once
+#               (`<launcher> sessiond --upgrade`, which keeps every session
+#               running), 0 only says how. Unset: the script asks when it
+#               runs in a terminal, and only says how otherwise. The script
+#               never stops the daemon or ends a session.
 set -euo pipefail
 root="$(cd "$(dirname "$0")/../.." && pwd)"
 action="${1:?usage: $0 install|uninstall}"
@@ -60,6 +66,49 @@ label="$app_id.$socket_name"
 agent_src="$root/packaging/launchd/$label.plist"
 agent="$agents/$label.plist"
 
+# put <source> <target>: the new file takes the name in one rename, so a
+# program that starts meanwhile never finds a half-written file, and a
+# running one keeps the file it runs.
+put() {
+    install -m 755 "$1" "$2.part"
+    mv -f "$2.part" "$2"
+}
+
+# After installing: a session daemon of this account that answers still
+# runs the program it was started with. Offers to move it to the installed
+# program (`sessiond --upgrade`: its sessions and their programs keep
+# running; when it cannot, it says why and goes on serving), as
+# UPGRADE_DAEMON says (see the top), and prints the result.
+offer_upgrade() {
+    local launcher="$prefix/bin/$binary"
+    [ -x "$launcher" ] || return 0
+    "$launcher" sessiond --status >/dev/null 2>&1 || return 0
+    echo "A session daemon is running for this account; it goes on running the program it was started with until it is updated."
+    local answer="${UPGRADE_DAEMON:-}"
+    if [ -z "$answer" ]; then
+        answer=0
+        if [ -t 0 ] && [ -t 1 ]; then
+            local reply=""
+            read -r -p "Update it now? Your sessions keep running. [y/N] " reply || reply=""
+            case "$reply" in
+            [yY]*) answer=1 ;;
+            esac
+        fi
+    fi
+    if [ "$answer" != 1 ]; then
+        echo "To update it without ending a session, run: $launcher sessiond --upgrade"
+        return 0
+    fi
+    local out
+    if out="$("$launcher" sessiond --upgrade 2>&1)"; then
+        [ -z "$out" ] || echo "$out"
+        echo "The session daemon was updated; your sessions kept running."
+    else
+        [ -z "$out" ] || echo "$out" >&2
+        echo "The session daemon was not updated and goes on serving your sessions." >&2
+    fi
+}
+
 install_all() {
     local target="${CARGO_TARGET_DIR:-$root/target}"
     local bin_dir="${BIN_DIR:-$target/release}"
@@ -77,10 +126,10 @@ install_all() {
         fi
     done
     mkdir -p "$prefix/bin" "$lib"
-    install -m 755 "$bin_dir/$binary" "$prefix/bin/$binary"
-    install -m 755 "$bin_dir/$helper" "$prefix/bin/$helper"
+    put "$bin_dir/$binary" "$prefix/bin/$binary"
+    put "$bin_dir/$helper" "$prefix/bin/$helper"
     for f in "$session" "$tool"; do
-        install -m 755 "$bin_dir/$f" "$lib/$f"
+        put "$bin_dir/$f" "$lib/$f"
     done
     # The agent, pointed at this prefix; launchd reads it at the next
     # login and never starts it then (RunAtLoad is false).
@@ -93,6 +142,7 @@ install_all() {
     fi
     echo "installed to $prefix (launcher $prefix/bin/$binary, helper commands $prefix/bin/$helper)"
     echo "the launchd agent $agent is installed; the first window or command that needs the session daemon starts it"
+    offer_upgrade
 }
 
 uninstall_all() {
