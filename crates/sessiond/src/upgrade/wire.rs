@@ -34,7 +34,7 @@
 
 use std::io;
 #[cfg(unix)]
-use std::io::{Read, Write};
+use std::io::Write;
 #[cfg(unix)]
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 
@@ -493,10 +493,12 @@ impl Channel {
     ) -> Result<usize, WireError> {
         if let Some(t) = until {
             let left = t.saturating_duration_since(std::time::Instant::now());
-            if left.is_zero() {
+            // Waited for here and not with the socket's read time limit:
+            // macOS refuses to set one once the peer has closed, and what
+            // the peer wrote before it closed is still to be read.
+            if left.is_zero() || !crabitty_pty::stream_readable(self.sock.as_fd(), Some(left))? {
                 return Err(WireError::Io(io::ErrorKind::TimedOut.into()));
             }
-            self.sock.set_read_timeout(Some(left))?;
         }
         let got = crabitty_pty::handover::recv_fds(&self.sock, buf, fds)?;
         if got == 0 {
@@ -512,7 +514,7 @@ impl Channel {
     /// that is gone is told apart from one that answered.
     pub fn closed(&self) -> bool {
         let mut b = [0u8; 1];
-        matches!((&self.sock).read(&mut b), Ok(0))
+        matches!(crabitty_pty::read_stream(&self.sock, &mut b), Ok(0))
     }
 }
 

@@ -12,7 +12,6 @@
 
 use std::fs::{self, DirBuilder, File, OpenOptions};
 use std::io::{self, Read, Write};
-use std::net::Shutdown;
 use std::os::unix::fs::{
     DirBuilderExt as _, FileTypeExt as _, MetadataExt as _, OpenOptionsExt as _,
     PermissionsExt as _,
@@ -288,9 +287,10 @@ fn session_peer(peer_uid: u32, pid: Option<u32>, own: u32) -> Option<PeerInfo> {
 
 /// A connection on the local socket (either side).
 pub(crate) struct LocalStream {
-    /// Shared with the shutdown handles: `shutdown(2)` with `SHUT_RDWR`
-    /// wakes a reader or writer blocked on this socket in another thread
-    /// (end of file, `EPIPE`), and works on every descriptor of it.
+    /// Shared with the shutdown handles: `shutdown(2)` of both sides
+    /// (`crabitty_pty::shut_stream`) wakes a reader or writer blocked on
+    /// this socket in another thread (end of file, `EPIPE`), and works on
+    /// every descriptor of it.
     stream: Arc<UnixStream>,
     peer: PeerInfo,
 }
@@ -306,7 +306,9 @@ impl LocalStream {
 
 impl Read for LocalStream {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        (&*self.stream).read(buf)
+        // Not a plain read: on macOS a thread asleep in one can miss the
+        // end the other side made with `shutdown`.
+        crabitty_pty::read_stream(&self.stream, buf)
     }
 }
 
@@ -326,14 +328,12 @@ impl Transport for LocalStream {
     }
 
     fn shutdown(&self) {
-        let _ = self.stream.shutdown(Shutdown::Both);
+        crabitty_pty::shut_stream(&self.stream);
     }
 
     fn shutdown_handle(&self) -> ShutdownHandle {
         let s = Arc::clone(&self.stream);
-        ShutdownHandle::new(move || {
-            let _ = s.shutdown(Shutdown::Both);
-        })
+        ShutdownHandle::new(move || crabitty_pty::shut_stream(&s))
     }
 
     fn peer(&self) -> &PeerInfo {
@@ -415,11 +415,9 @@ pub(crate) fn halves(stream: UnixStream) -> Result<Halves, TransportError> {
     let reader = stream.try_clone()?;
     let shut = stream.try_clone()?;
     Ok(Halves {
-        reader: Box::new(reader),
+        reader: Box::new(crabitty_pty::StreamReader(reader)),
         writer: Box::new(stream),
-        shutdown: ShutdownHandle::new(move || {
-            let _ = shut.shutdown(Shutdown::Both);
-        }),
+        shutdown: ShutdownHandle::new(move || crabitty_pty::shut_stream(&shut)),
     })
 }
 

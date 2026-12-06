@@ -30,6 +30,8 @@
 use std::io::Read;
 use std::io::{self, Write};
 #[cfg(unix)]
+use std::os::fd::AsFd as _;
+#[cfg(unix)]
 use std::os::unix::fs::{FileTypeExt, MetadataExt};
 #[cfg(unix)]
 use std::os::unix::net::UnixStream;
@@ -584,10 +586,14 @@ impl Line {
     fn fill(&self, mut buf: &mut [u8], until: Instant) -> io::Result<()> {
         while !buf.is_empty() {
             let left = until.saturating_duration_since(Instant::now());
-            if left.is_zero() {
+            // Waited for here and not with the socket's read time limit:
+            // macOS refuses to set one once the daemon has closed, and
+            // what it wrote before is still to be read. Waiting first is
+            // also what keeps a reader from missing the end there
+            // (`crabitty_pty::read_stream`).
+            if left.is_zero() || !crabitty_pty::stream_readable(self.sock.as_fd(), Some(left))? {
                 return Err(io::ErrorKind::TimedOut.into());
             }
-            self.sock.set_read_timeout(Some(left))?;
             match (&self.sock).read(buf) {
                 Ok(0) => return Err(io::ErrorKind::UnexpectedEof.into()),
                 Ok(n) => buf = &mut buf[n..],

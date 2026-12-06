@@ -44,7 +44,8 @@ struct Pipe {
 
 impl std::io::Read for Pipe {
     fn read(&mut self, b: &mut [u8]) -> std::io::Result<usize> {
-        self.s.read(b)
+        // As the local transport reads and shuts its socket.
+        crabitty_pty::read_stream(&self.s, b)
     }
 }
 
@@ -62,13 +63,11 @@ impl Transport for Pipe {
         Ok(Box::new(self.s.try_clone()?))
     }
     fn shutdown(&self) {
-        let _ = self.s.shutdown(std::net::Shutdown::Both);
+        crabitty_pty::shut_stream(&self.s);
     }
     fn shutdown_handle(&self) -> ShutdownHandle {
         let c = self.s.try_clone().expect("clone");
-        ShutdownHandle::new(move || {
-            let _ = c.shutdown(std::net::Shutdown::Both);
-        })
+        ShutdownHandle::new(move || crabitty_pty::shut_stream(&c))
     }
     fn peer(&self) -> &PeerInfo {
         &self.peer

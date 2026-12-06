@@ -3444,7 +3444,6 @@ mod tests {
     use crabitty_session_proto::{FLAG_ZSTD, compress_body};
     use crabitty_session_transport::PeerKind;
     use std::io::Read;
-    use std::net::Shutdown;
     use std::os::unix::net::UnixStream;
 
     const T: Duration = Duration::from_secs(5);
@@ -3456,7 +3455,8 @@ mod tests {
 
     impl Read for Pipe {
         fn read(&mut self, b: &mut [u8]) -> std::io::Result<usize> {
-            self.s.read(b)
+            // As the local transport reads and shuts its socket.
+            crabitty_pty::read_stream(&self.s, b)
         }
     }
 
@@ -3474,13 +3474,11 @@ mod tests {
             Ok(Box::new(self.s.try_clone()?))
         }
         fn shutdown(&self) {
-            let _ = self.s.shutdown(Shutdown::Both);
+            crabitty_pty::shut_stream(&self.s);
         }
         fn shutdown_handle(&self) -> ShutdownHandle {
             let c = self.s.try_clone().unwrap();
-            ShutdownHandle::new(move || {
-                let _ = c.shutdown(Shutdown::Both);
-            })
+            ShutdownHandle::new(move || crabitty_pty::shut_stream(&c))
         }
         fn peer(&self) -> &PeerInfo {
             &self.peer
@@ -3500,6 +3498,25 @@ mod tests {
             account: None,
             account_id: Some(crabitty_session_transport::AccountId::Uid(1000)),
             integrity: None,
+        }
+    }
+
+    /// Reads from the test's end of a socket pair, waiting at most `left`:
+    /// `None` when that ran out. The wait is a `poll` and no read time
+    /// limit of the socket: on macOS a thread asleep in `read` can miss the
+    /// end the other side made with `shutdown` (it then sleeps to its time
+    /// limit; `crabitty_pty::read_stream`), and the system refuses to set
+    /// a time limit once the other side has closed.
+    fn read_within(
+        mut s: &UnixStream,
+        buf: &mut [u8],
+        left: Duration,
+    ) -> Option<std::io::Result<usize>> {
+        use std::os::fd::AsFd as _;
+        match crabitty_pty::stream_readable(s.as_fd(), Some(left)) {
+            Ok(true) => Some(s.read(buf)),
+            Ok(false) => None,
+            Err(e) => Some(Err(e)),
         }
     }
 
@@ -3532,10 +3549,9 @@ mod tests {
                 if left.is_zero() {
                     return None;
                 }
-                self.s.set_read_timeout(Some(left)).unwrap();
-                match self.s.read(&mut buf) {
-                    Ok(0) | Err(_) => return None,
-                    Ok(n) => self.dec.push(&buf[..n]).unwrap(),
+                match read_within(&self.s, &mut buf, left) {
+                    None | Some(Ok(0) | Err(_)) => return None,
+                    Some(Ok(n)) => self.dec.push(&buf[..n]).unwrap(),
                 }
             }
         }
@@ -3563,19 +3579,14 @@ mod tests {
                 }
                 let left = end.saturating_duration_since(Instant::now());
                 assert!(!left.is_zero(), "connection still open: {out:?}");
-                // macOS refuses the option (EINVAL) on a socket the other
-                // side already shut down; a read then does not wait.
-                let _ = self.s.set_read_timeout(Some(left));
-                match self.s.read(&mut buf) {
-                    Ok(0) => return out,
-                    Err(e) if e.kind() == std::io::ErrorKind::ConnectionReset => return out,
-                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {}
-                    Err(e) => panic!("{e}"),
-                    Ok(n) => {
-                        if self.dec.push(&buf[..n]).is_err() {
-                            return out;
-                        }
-                    }
+                match read_within(&self.s, &mut buf, left) {
+                    None => {}
+                    Some(Ok(0)) => return out,
+                    Some(Err(e)) if e.kind() == std::io::ErrorKind::ConnectionReset => return out,
+                    Some(Err(e)) if e.kind() == std::io::ErrorKind::Interrupted => {}
+                    Some(Err(e)) => panic!("{e}"),
+                    Some(Ok(n)) if self.dec.push(&buf[..n]).is_err() => return out,
+                    Some(Ok(_)) => {}
                 }
             }
         }
@@ -4243,7 +4254,7 @@ mod tests {
         let first = rig_raw(move |c| c.pending = Some(s2), local_peer());
         assert_eq!(slots.used(), 1);
         // The second is refused at once with a reason.
-        let (a, mut b) = UnixStream::pair().unwrap();
+        let (a, b) = UnixStream::pair().unwrap();
         // Set before the refusal closes the other end: macOS refuses a
         // socket option with `EINVAL` once the peer has closed.
         b.set_read_timeout(Some(T)).unwrap();
@@ -4262,7 +4273,9 @@ mod tests {
             .is_err()
         );
         let mut buf = Vec::new();
-        b.read_to_end(&mut buf).unwrap();
+        crabitty_pty::StreamReader(&b)
+            .read_to_end(&mut buf)
+            .unwrap();
         let mut d = Decoder::new(Limits::default());
         d.push(&buf).unwrap();
         assert!(matches!(
@@ -4418,7 +4431,7 @@ mod tests {
                 g = cv.wait(g).unwrap_or_else(PoisonError::into_inner);
             }
             drop(g);
-            self.s.read(b)
+            crabitty_pty::read_stream(&self.s, b)
         }
     }
 
@@ -4452,13 +4465,11 @@ mod tests {
             )))
         }
         fn shutdown(&self) {
-            let _ = self.s.shutdown(Shutdown::Both);
+            crabitty_pty::shut_stream(&self.s);
         }
         fn shutdown_handle(&self) -> ShutdownHandle {
             let c = self.s.try_clone().unwrap();
-            ShutdownHandle::new(move || {
-                let _ = c.shutdown(Shutdown::Both);
-            })
+            ShutdownHandle::new(move || crabitty_pty::shut_stream(&c))
         }
         fn peer(&self) -> &PeerInfo {
             &self.peer
@@ -5735,12 +5746,11 @@ mod tests {
         'screen: loop {
             let left = end.saturating_duration_since(Instant::now());
             assert!(!left.is_zero(), "the first screen did not arrive");
-            c.s.set_read_timeout(Some(left)).unwrap();
-            match c.s.read(&mut buf) {
-                Ok(0) => panic!("end of file"),
-                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => continue,
-                Err(e) => panic!("{e}"),
-                Ok(n) => raw.extend_from_slice(&buf[..n]),
+            match read_within(&c.s, &mut buf, left) {
+                None => continue,
+                Some(Ok(0)) => panic!("end of file"),
+                Some(Err(e)) => panic!("{e}"),
+                Some(Ok(n)) => raw.extend_from_slice(&buf[..n]),
             }
             while raw.len() >= 8 {
                 let h = FrameHeader::parse(raw[..8].try_into().unwrap()).unwrap();
@@ -5790,12 +5800,11 @@ mod tests {
         while pages < PAGES || done_at.is_none() {
             let left = end.saturating_duration_since(Instant::now());
             assert!(!left.is_zero(), "{pages} pages, done {done_at:?}");
-            c.s.set_read_timeout(Some(left)).unwrap();
-            match c.s.read(&mut buf) {
-                Ok(0) => panic!("end of file"),
-                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => continue,
-                Err(e) => panic!("{e}"),
-                Ok(n) => raw.extend_from_slice(&buf[..n]),
+            match read_within(&c.s, &mut buf, left) {
+                None => continue,
+                Some(Ok(0)) => panic!("end of file"),
+                Some(Err(e)) => panic!("{e}"),
+                Some(Ok(n)) => raw.extend_from_slice(&buf[..n]),
             }
             while raw.len() >= 8 {
                 let h = FrameHeader::parse(raw[..8].try_into().unwrap()).unwrap();
