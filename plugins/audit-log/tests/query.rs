@@ -135,10 +135,27 @@ impl W {
         let _ = self.log.end_batch();
     }
 
-    fn running(&mut self, pane: u64, cmd: u64, line: &str) {
+    fn running(&mut self, pane: u64, cmd: u64, line: &str) -> body2::Begin {
         self.clock.advance(10);
         let b = self.begin(pane, cmd, line);
         self.log.append(&body2::begin(&b)).unwrap();
+        let _ = self.log.end_batch();
+        b
+    }
+
+    /// The end of a command that [`W::running`] began.
+    fn ends(&mut self, b: &body2::Begin, exit: i64) {
+        self.clock.advance(5);
+        let e = body2::End {
+            state: "finished".into(),
+            exit: Some(exit),
+            finished: self.at(),
+            duration_ms: Some(5),
+            ..Default::default()
+        };
+        self.log
+            .append(&body2::command(b, &e, &body2::OutRef::off()))
+            .unwrap();
         let _ = self.log.end_batch();
     }
 }
@@ -276,6 +293,41 @@ fn running_filter_lists_a_begin_without_an_end() {
     assert_eq!(lost.state.as_deref(), Some("lost"));
     // The begin that ended is not listed again beside its command.
     assert_eq!(e.search(&words("echo"), None, 100).unwrap().rows.len(), 1);
+}
+
+/// A search hit of a running command names the record of its start. When
+/// the command has ended by the time its timeline is asked (the person
+/// selects the hit a moment later), the page is the one around its
+/// finished record, not "This entry is not in the log."
+#[test]
+fn a_timeline_asked_at_a_running_command_that_ended_since_is_around_its_finished_record() {
+    let data = temp_dir("q-timeline-ended");
+    let mut w = W::new(&data, "log2", T0, RUN);
+    w.cmd(7, 1, "step 1", 0, None);
+    w.cmd(8, 1, "other 1", 0, None);
+    let b = w.running(7, 2, "make all");
+    let mut e = engine(&data);
+    let h = e.search(&words("make"), None, 100).unwrap();
+    assert_eq!(h.rows.len(), 1);
+    assert_eq!(h.rows[0].kind, RowKind::Running);
+    let id = h.rows[0].id.clone();
+    let commands = |t: &crabitty_plugin_audit_log::query::Timeline| -> Vec<String> {
+        t.rows.iter().filter_map(|r| r.command.clone()).collect()
+    };
+    let while_running = e.timeline(RUN, 7, &At::Row(id.clone()), 1, 1).unwrap();
+    assert_eq!(commands(&while_running), vec!["step 1", "make all"]);
+
+    w.ends(&b, 0);
+    w.cmd(7, 3, "step 3", 0, None);
+    let after = e.timeline(RUN, 7, &At::Row(id.clone()), 1, 1).unwrap();
+    assert_eq!(commands(&after), vec!["step 1", "make all", "step 3"]);
+    assert_eq!(after.rows[1].kind, RowKind::Command);
+    assert_ne!(after.rows[1].id, id, "the finished record has its own id");
+    // The start of another pane's command is not an entry of this pane.
+    let other = w.running(8, 2, "tail -f log");
+    let hit = e.search(&words("tail"), None, 100).unwrap().rows[0].id.clone();
+    w.ends(&other, 0);
+    assert!(e.timeline(RUN, 7, &At::Row(hit), 1, 1).is_err());
 }
 
 #[test]

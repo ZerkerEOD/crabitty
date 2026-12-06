@@ -424,6 +424,10 @@ impl Run {
     /// service, which the parent ends.
     fn leave(&self) {
         self.say("exiting", "");
+        self.close_windows();
+    }
+
+    fn close_windows(&self) {
         for s in self.app.shells() {
             s.with_term(|_, host| host.close(None));
         }
@@ -631,11 +635,14 @@ impl Run {
         }
         let unlocked = end().is_some_and(|b| b.is_sensitive());
         self.say("close_all_unlocked", unlocked);
+        // The scenario's last step: the pressed button closes every
+        // window, and the run ends with the last of them.
+        self.say("exiting", "");
         let _ = std::io::stdout().flush();
-        // A button that stayed locked ends nothing: the run ends here
-        // instead of waiting for windows that will not close.
+        // A button that stayed locked ends nothing: the windows are closed
+        // here instead of waiting for a close that will not come.
         if !unlocked || !press("close-all-question", "close-all-end") {
-            self.leave();
+            self.close_windows();
         }
     }
 

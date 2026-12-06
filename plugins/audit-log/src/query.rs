@@ -1604,6 +1604,14 @@ impl Engine {
         // gap rows.
         let mut cmds: Vec<(u64, IRow)> = Vec::new();
         let mut others: Vec<(u64, IRow)> = Vec::new();
+        // The row asked at, when it is the start of a command that has
+        // ended since its id was handed out (a search hit of a running
+        // command): the command's finished record stands for it.
+        let asked = match at {
+            At::Row(id) => RowId::parse(id).map(|r| (r.seg, r.line)),
+            _ => None,
+        };
+        let mut ended_since: Option<IRow> = None;
         let mut i = lo;
         let mut block = Vec::new();
         while i < hi {
@@ -1617,12 +1625,12 @@ impl Engine {
                 let idx = i + k as u64;
                 match r.kind() {
                     kind::COMMAND if same_run(r) && r.pane == pane => cmds.push((idx, *r)),
-                    kind::BEGIN
-                        if same_run(r)
-                            && r.pane == pane
-                            && (Self::running(ix, r) || r.has(flag::LOST)) =>
-                    {
-                        cmds.push((idx, *r));
+                    kind::BEGIN if same_run(r) && r.pane == pane => {
+                        if Self::running(ix, r) || r.has(flag::LOST) {
+                            cmds.push((idx, *r));
+                        } else if asked == Some(r.pos()) {
+                            ended_since = Some(*r);
+                        }
                     }
                     kind::SESSION if same_run(r) => others.push((idx, *r)),
                     kind::GAP => others.push((idx, *r)),
@@ -1652,6 +1660,11 @@ impl Engine {
                 }
                 all.iter()
                     .position(|(_, r)| r.pos() == (rid.seg, rid.line))
+                    .or_else(|| {
+                        let b = ended_since.filter(|b| b.cmd > 0)?;
+                        all.iter()
+                            .position(|(_, r)| r.kind() == kind::COMMAND && r.cmd == b.cmd)
+                    })
                     .ok_or(Fail::Q(QueryError::NoSuchRow))?
             }
             At::Time(t) => all.iter().rposition(|(_, r)| r.started <= *t).unwrap_or(0),

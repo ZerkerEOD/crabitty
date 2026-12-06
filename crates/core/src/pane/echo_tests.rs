@@ -634,10 +634,23 @@ mod real {
     /// (a chunk is in the ring before it is recorded) and holds `holding`.
     #[track_caller]
     fn recording_is_the_stream(pane: &Pane, tape: &Tape, holding: &[u8]) {
-        until("the recording to equal the stream", || {
-            let t = tape.get();
-            find(&t, holding).is_some() && ring_data(pane).ends_with(&t)
-        });
+        until_or(
+            "the recording to equal the stream",
+            || {
+                let t = tape.get();
+                find(&t, holding).is_some() && ring_data(pane).ends_with(&t)
+            },
+            || {
+                let t = tape.get();
+                format!(
+                    ": holds {:?}: {}; the recording ends {}; the stream ends {}",
+                    shown(holding),
+                    find(&t, holding).is_some(),
+                    tail(&t, 160),
+                    tail(&ring_data(pane), 160)
+                )
+            },
+        );
         assert_eq!(*lock(&tape.gaps), 0);
     }
 
@@ -774,9 +787,15 @@ mod real {
         until("the text on the screen", || {
             screen(&pane).contains("hello there")
         });
+        // Compared while the editor still runs with echo off. The keys
+        // that end it are another case: the editor turns echo back on as
+        // it leaves, and a write that falls in that instant is read with
+        // echo off before it and on after it, so what the editor drew of
+        // those keys may be taken for their echo (`echo.rs`, "One that
+        // may never come"); a loaded machine showed that here.
+        recording_is_the_stream(&pane, &tape, b"hello there");
         pane.write(b":q!\r".to_vec());
         until("vim to end", || saw_exit(&pane));
-        recording_is_the_stream(&pane, &tape, b"hello there");
     }
 
     /// Case 4. A shell with a line editor shows the command line itself
