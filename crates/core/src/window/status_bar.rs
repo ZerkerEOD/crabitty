@@ -107,10 +107,7 @@ fn expand_home(path: &str) -> PathBuf {
     if path == "~" {
         return PathBuf::from(home);
     }
-    match path
-        .strip_prefix("~/")
-        .or_else(|| path.strip_prefix("~\\"))
-    {
+    match path.strip_prefix("~/").or_else(|| path.strip_prefix("~\\")) {
         Some(rest) => PathBuf::from(home).join(rest),
         None => PathBuf::from(path),
     }
@@ -780,6 +777,15 @@ impl TerminalWindow {
     pub(super) fn bar_hit(&self, x: f64, y: f64) -> Option<ChromeHit> {
         if self.bar.spec.is_none() || self.mouse.selecting.is_some() || self.mouse.divider.is_some()
         {
+            return None;
+        }
+        // The pointer over the panes asks no line to be made.
+        let g = self.renderer.geometry();
+        let [rx, ry, rw, rh] = self
+            .bands()
+            .bar(g.surface.width, g.surface.height)?
+            .map(f64::from);
+        if x < rx || x >= rx + rw || y < ry || y >= ry + rh {
             return None;
         }
         let (layout, _) = self.bar_view()?;
