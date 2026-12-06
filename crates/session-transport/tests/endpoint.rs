@@ -337,29 +337,22 @@ fn hostile_peers_do_not_block_accept() {
     bad_preamble.write_all(&p).unwrap();
     drop(raw()); // connects and closes at once
     let mut good = never(&rt.endpoint).expect("good client");
-    // The client that closed at once: on Linux it is handed out and reads
-    // the end at once; on macOS the system no longer tells who it was
-    // (`LOCAL_PEERPID` answers `ENOTCONN` once the peer is gone), so the
-    // listener closes it unread and goes on with the next one.
-    let gone_is_handed_out = cfg!(target_os = "linux");
-    let count = if gone_is_handed_out { 5 } else { 4 };
+    // The client that closed at once is handed out and reads the end at
+    // once, on Linux and on macOS: its user id is still known (on macOS
+    // without a process id, which the system no longer tells of a peer
+    // that is gone; a lookup that needed the pid once made the listener
+    // close such a connection unread).
 
     // Accepted on a thread, so that a listener that stops handing out
     // connections fails the test instead of hanging it.
     let t = Instant::now();
     let (tx, rx) = std::sync::mpsc::channel();
-    std::thread::spawn(move || {
-        for _ in 0..count {
-            if tx.send(l.accept()).is_err() {
-                return;
-            }
-        }
-    });
+    std::thread::spawn(move || while tx.send(l.accept()).is_ok() {});
     let mut accepted: Vec<Box<dyn Transport>> = Vec::new();
-    for n in 0..count {
+    for n in 0..4 {
         match rx.recv_timeout(Duration::from_secs(10)) {
             Ok(t) => accepted.push(t.unwrap()),
-            Err(_) => panic!("only {n} of the {count} connections were accepted"),
+            Err(_) => panic!("only {n} of the first 4 connections were accepted"),
         }
     }
     assert!(t.elapsed() < Duration::from_secs(2), "{:?}", t.elapsed());
@@ -377,13 +370,18 @@ fn hostile_peers_do_not_block_accept() {
         None,
         "the daemon's reader closes it"
     );
-    if gone_is_handed_out {
-        let mut none = [0u8; 1];
-        assert_eq!(accepted[3].read(&mut none).unwrap(), 0);
-    }
     good.write_all(b"ok").unwrap();
     let mut ok = [0u8; 2];
-    accepted[count - 1].read_exact(&mut ok).unwrap();
+    assert_eq!(
+        accepted[3].read(&mut ok).unwrap(),
+        0,
+        "the client that closed at once reads the end"
+    );
+    let mut last = match rx.recv_timeout(Duration::from_secs(10)) {
+        Ok(t) => t.unwrap(),
+        Err(_) => panic!("the good client was not accepted after the gone one"),
+    };
+    last.read_exact(&mut ok).unwrap();
     assert_eq!(&ok, b"ok");
     drop((garbage, staller, bad_preamble));
 }

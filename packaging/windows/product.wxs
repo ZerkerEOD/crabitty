@@ -97,14 +97,17 @@
          daemon runs the command fails, which is ignored. The launcher is a
          window program, so no console opens. -->
     <CustomAction Id="UpgradeDaemon" FileRef="LauncherExe" ExeCommand="sessiond --upgrade" Execute="immediate" Return="ignore" />
-    <!-- Before a full uninstall removes the files: starting at login off,
-         then the daemon stopped. Not when an update removes the older
-         package. -->
+    <!-- At the start of a full uninstall, well before the files are
+         removed: starting at login off, then the daemon stopped. Not when an
+         update removes the older package. They run first so that the
+         launcher they start has long ended when its file is removed (a
+         program that has just ended can still be held open for a moment,
+         and a file removed then stays listed, and its folder with it). -->
     <CustomAction Id="AtLoginOff" FileRef="LauncherExe" ExeCommand="sessiond --at-login off" Execute="deferred" Impersonate="yes" Return="ignore" />
     <CustomAction Id="StopDaemon" FileRef="LauncherExe" ExeCommand="sessiond --stop -y" Execute="deferred" Impersonate="yes" Return="ignore" />
     <InstallExecuteSequence>
-      <Custom Action="AtLoginOff" Before="StopDaemon" Condition='REMOVE~="ALL" AND NOT UPGRADINGPRODUCTCODE' />
-      <Custom Action="StopDaemon" Before="RemoveFiles" Condition='REMOVE~="ALL" AND NOT UPGRADINGPRODUCTCODE' />
+      <Custom Action="AtLoginOff" After="InstallInitialize" Condition='REMOVE~="ALL" AND NOT UPGRADINGPRODUCTCODE' />
+      <Custom Action="StopDaemon" After="AtLoginOff" Condition='REMOVE~="ALL" AND NOT UPGRADINGPRODUCTCODE' />
       <Custom Action="UpgradeDaemon" After="InstallFinalize" Condition='WIX_UPGRADE_DETECTED AND NOT (REMOVE~="ALL")' />
     </InstallExecuteSequence>
   </Package>

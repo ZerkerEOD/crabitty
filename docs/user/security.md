@@ -68,9 +68,9 @@ The daemon records who did what: creating, attaching, detaching, resuming, killi
 sessions, moving tabs and panes from one session into another, stopping the daemon, relay
 enrolment and watches, and refused requests, with the
 client kind, role, transport, process id, user id and, over SSH, the client's address. On macOS
-the system cannot tell the process id of a program that has already exited (a short command
-that sent its request and closed), so such a record has none; the user id is always known, and
-it alone decides who may connect. For
+the system no longer tells the process id of a program that has already closed its connection or
+ended (a short command that sent its request and went), so such a record has none; the user id
+is still known, and it alone decides who may connect. For
 sharing with another account it also records each change of the list, the shared socket opening
 and closing, each attach and detach of another account with the reason it ended, each program
 of another account with the account's name, and refused attempts in a summary at most once a
