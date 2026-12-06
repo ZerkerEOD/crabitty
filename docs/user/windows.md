@@ -67,6 +67,12 @@ window from a console opens it apart from that console, which returns at once.
 Settings are in `%APPDATA%\crabitty\config.toml`. Data, state and caches are in
 `%LOCALAPPDATA%\crabitty`, in the folders `data`, `state` and `cache`.
 
+Times are shown in the computer's own time zone, with daylight saving time, as on Linux and
+macOS: the times of layout files in the `layout` commands, the list of programs that control a
+session, the audit log's pages, when a plugin was given a permission, when a token ends, the
+in-terminal client's list of programs, the status bar's clock, and the `time_window` conditions
+of notification rules with `tz = "local"`.
+
 ## Sessions and the daemon
 
 Windows has the same sessions as Linux and macOS: the session daemon keeps your panes' programs

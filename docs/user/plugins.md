@@ -53,7 +53,10 @@ Sections that open with a click (they stay open while you work on the page):
   "Asks the first time", "Allowed this session", "Refused this session". Hold the pointer over a
   permission to see its code (for example `scrollback.read`). **Revoke** is shown where you can take
   a permission back; the plugin restarts without it. A plugin that asks for nothing says "Needs no
-  permissions."
+  permissions." A plugin in the daemon may see which programs of certain names run under your
+  account, and in which folders: the line names them ("See which of these programs are running,
+  in which folders: claude, codex", in the Agents card) and adds "Only programs with these names,
+  and never what they were started with." It is a high-risk permission.
 - **Log**: the last lines the plugin wrote in this window. The log of a part in the session
   daemon is not shown here.
 - **About**: the plugin's identifier (each part's, for a plugin in two parts) and **Open plugin

@@ -65,7 +65,8 @@ secrets are kept only in the login keychain and are refused when it cannot be us
 ## The access log
 
 The daemon records who did what: creating, attaching, detaching, resuming, killing and renaming
-sessions, stopping the daemon, relay enrolment and watches, and refused requests, with the
+sessions, moving tabs and panes from one session into another, stopping the daemon, relay
+enrolment and watches, and refused requests, with the
 client kind, role, transport, process id, user id and, over SSH, the client's address. On macOS
 the system cannot tell the process id of a program that has already exited (a short command
 that sent its request and closed), so such a record has none; the user id is always known, and

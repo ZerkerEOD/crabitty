@@ -232,7 +232,8 @@ closed), `share_socket` (the shared socket was opened, removed, or could not be 
 `attach`, `detach` and `refused` with the transport `shared` for another account's
 connections, and `peek` when another account's overview shows the screen of one of your panes
 (the session, and the account and pane in the detail; at most one record a minute for each pane
-it looks at).
+it looks at). A session, a tab or a pane brought into another session is recorded as `moved`,
+with what moved and the session it came from.
 
 ## After a restart: dormant sessions
 
@@ -269,6 +270,11 @@ pending_connections = 16
 image_budget = "1GiB"
 event_rate = 100
 ```
+
+Commands that the status bars of this computer's sessions may run here are defined under
+`[sessiond.status_command.NAME]`; only a name defined there ever runs (see [The status
+bar](status-bar.md#commands)). The daemon measures the figures a status bar shows (processor,
+memory, disks, battery) only while a client asks for them.
 
 `image_budget` is the memory all decoded inline images of the daemon may use together, from
 `"16MiB"` to `"4GiB"` (default `"1GiB"`). No single pane may hold more, so a pane frees images
@@ -344,7 +350,8 @@ With no daemon running it exits 1 with `no running daemon accepts upgrades (…)
 ### Without a live upgrade
 
 Detach everything and run `crabitty kill-server` (sessions end), or stop the daemon with
-`SIGTERM` (sessions become dormant and come back with fresh shells).
+`SIGTERM` (sessions become dormant and come back with fresh shells). `crabitty kill --all` ends
+every session and leaves the daemon running.
 
 ## Windows
 

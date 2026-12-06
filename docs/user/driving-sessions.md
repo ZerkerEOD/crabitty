@@ -27,7 +27,7 @@ prints one line, answered from a table built into the command, without connectin
 | `v` | integer | always 1 |
 | `version` | string | the version of this command line |
 | `build` | string | the commit it was built from (with `-dirty` when the source had changes), what a distribution build set, or `unknown` |
-| `features` | array of strings | what works with a session daemon of the same build: `target.exact`, `target.id`, `target.bare_id`, `kill.pane`, `kill.grace`, `new.json`, `new.size`, `new.on_exit`, `new_tab`, `split`, `forget`, `ls.pane_facts`, `ls.tab_name`, `capture.styled`, `capture.history`, `send.keys`, `send.paste_large`, `stream` |
+| `features` | array of strings | what works with a session daemon of the same build: `target.exact`, `target.id`, `target.bare_id`, `kill.pane`, `kill.grace`, `new.json`, `new.size`, `new.on_exit`, `new_tab`, `split`, `forget`, `ls.pane_facts`, `ls.tab_name`, `capture.styled`, `capture.history`, `send.keys`, `send.paste_large`, `stream`, `kill.all`, `join`, `move_tab`, `move_pane`, `detach_pane` |
 
 `features` tells what the command line can do. Whether the daemon that runs now can do it is
 what `crabitty ls --json --panes` says in `"service":{"automation":true}`. A daemon of an older
@@ -95,6 +95,10 @@ and `CRABITTY_PANE` (the pane's id) in their environment, and their children inh
 | `resize-window -t %ID -x COLS -y ROWS` | `crabitty resize-policy -t =NAME fixed:COLSxROWS` | the whole session, every tab; the size follows a moment later |
 | `kill-window -t %ID` | `crabitty kill -t @TAB -y --json`, or `-t %ID` for one pane | the last pane of a tab takes the tab with it |
 | `kill-session -t =NAME` | `crabitty kill -t =NAME -y --json` | add `--grace 2s` to end what ignores the hang-up |
+| `kill-session` for every session | `crabitty kill --all -y --json` | one call; the daemon keeps running, while `kill-server` also stops it |
+| `join-pane -s %ID -t %DST` | `crabitty move-pane -s %ID -t =NAME:%DST -y --json` (or `join-pane`) | `-h` or `-v` as in tmux; the pane keeps its id |
+| `move-window -s SRC:N -t DST` | `crabitty move-tab -s SRC:N -t DST -y --json` | the tab keeps its id and goes after the last tab |
+| `break-pane -d -s %ID -n NAME` | `crabitty detach-pane -t %ID -n NAME --json` | the pane becomes a session of its own, not a window of the same session |
 | `list-sessions` to see whether a server runs | `crabitty ls --json` | exit status 4 when the daemon is not running |
 | a capture every 250 ms | `crabitty stream --json -t %ID …` | one process for many panes; see "Following panes cheaply" |
 | `tmux new-session -s NAME -c DIR -- PROGRAM` in a terminal | `crabitty new -s NAME -c DIR -- PROGRAM` | attaches in that terminal (not covered by the test) |
@@ -336,6 +340,38 @@ closes and the exit status is 1. The answer:
 | `pane` | integer or `null` | the pane closed; `null` for a tab or a session |
 | `session_ended` | boolean | the session ended with it |
 
+### Moving tabs and panes
+
+```sh
+crabitty join old -t =agent-1 -y --json
+crabitty move-tab -s @7 -t =agent-1 -y --json
+crabitty move-pane -s %13 -t =agent-1:%12 -h -y --json
+crabitty detach-pane -t %13 -n logs --json
+```
+
+`join` moves every tab of a session, `move-tab` one tab and `move-pane` one pane into another
+session of the same daemon; `detach-pane` makes one pane a session of its own. The programs keep
+running, and tabs and panes keep their ids, so ids a program kept stay good. Pass `-y`: some
+moves need a person's word (a whole session moving, a target shared with other accounts, a
+source that a window or client shows), and without a terminal and without `-y` the command
+refuses. A part of a target left out means the session or pane the command runs in, never the
+session used most recently. The answer of the three moves (`move-schema.json`):
+
+| Key | Type | |
+|---|---|---|
+| `moved` | string | `session` (join), `tab` or `pane` |
+| `session` | object | `id` and `name` of the session that holds what moved now |
+| `tabs` | array of integers | the tabs that moved, in their new order; for a pane, the tab it went into |
+| `panes` | array of integers | the panes that moved, shown ones first, then parked ones |
+| `source_ended` | boolean | the session they came from was left empty and went away (no program ended) |
+
+`detach-pane` answers `session` (`id`, `name`), `tab` and `pane` (`detach-pane-schema.json`).
+A session that went away raises `session.exited` with `data.reason` `merged`.
+
+`kill --all -y --json` ends every session and answers `ended` and `already_ended`, each a list
+of `id` and `name` (`kill-all-schema.json`). A refusal stops it with its exit status; the
+sessions before it have ended.
+
 ### `forget` and `resurrect`
 
 ```sh
@@ -392,9 +428,11 @@ own display.
 
 ## Who may do what
 
-- Starting sessions, `new-tab`, `split`, `kill`, `forget`, `resize-policy`: you, on this machine
+- Starting sessions, `new-tab`, `split`, `kill`, `forget`, `resize-policy`, and moving tabs and
+  panes (`join`, `move-tab`, `move-pane`, `detach-pane`): you, on this machine
   or over SSH, and a paired device with the admin role. Programs connected with a token, other
-  accounts and `crabitty mcp` are refused (exit status 7). Nobody is asked.
+  accounts and `crabitty mcp` are refused (exit status 7). Nobody is asked, except before the
+  moves that need a person's word (`-y` gives it).
 - Reading and typing (`capture`, `send`, `stream`): see [Sessions from a
   terminal](sessions-terminal.md#who-may-use-these-commands). `sessiond.control.default_rights`
   sets what a program without a token may do, `sessiond.control.enabled = false` refuses all of

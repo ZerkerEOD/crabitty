@@ -58,9 +58,12 @@ program that drives sessions finds it with `ls --json --panes`, reads it with
   ordinary window with a notice that says why, and its shell works as usual.
 - The shell of a session window carries the session and pane variables; the
   first shell of an ordinary window carries the window variable.
-- Closing a window where nothing runs ends its session without a question
-  (`sessions.on_idle_close`); closing one where a program runs asks as
-  `sessions.on_close` says.
+- Closing a session window asks Detach, Close or Close all, whether
+  something runs or not, unless an answer was kept with "Do not ask again"
+  (`sessions.on_close`, `sessions.on_idle_close`; see [Closing a
+  window](sessions-gui.md#closing-a-window)). The question lists your other
+  sessions once it has them: it waits up to two seconds for the list before
+  it opens.
 - An ordinary window can become a session without restarting anything in it
   ("Make This Window a Session", "Detach This Window", `crabitty promote`),
   as on Linux.
@@ -92,6 +95,8 @@ program that drives sessions finds it with `ls --json --panes`, reads it with
   settings. A key pressed with such an Option key never starts an accent
   and never types a character of the layout; the other Option key keeps
   doing that.
+- Control+click counts as a right-click. In the overview, Command+Backspace
+  ends the session or closes what the selected row names.
 - Dead keys and input methods (Japanese, Chinese, Korean and the rest) go
   through the macOS text system: the text being composed shows in the
   terminal until you choose it. This is written but has not been tried with
