@@ -1276,7 +1276,7 @@ pub struct Restore {
     /// shows it above the new prompt. The text of your terminals, which can
     /// include passwords and keys shown on screen, is written to disk
     /// unencrypted, readable by your account only. Session windows use
-    /// "Save scrollback to disk" instead. Nothing is kept on Windows.
+    /// "Save scrollback to disk" instead.
     pub persist_scrollback: bool,
 }
 
