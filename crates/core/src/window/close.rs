@@ -203,6 +203,9 @@ pub(super) struct Closing {
     detach_tried: bool,
     /// The session was told to end: the window closes when it has.
     ending: bool,
+    /// The program closes this window because nothing was done in it, and
+    /// waits until its new session is attached so that it can end it.
+    unused: bool,
     /// The questions that are open, by prompt id.
     asked: HashMap<PromptId, Asked>,
     /// The window's question waiting for its list.
@@ -1123,6 +1126,60 @@ impl TerminalWindow {
         host.request_redraw();
     }
 
+    /// Whether this window is on its way out without anything left to
+    /// ask: its session was told to end, or it waits to end the session
+    /// that came with it ([`close_unused`](Self::close_unused)). It closes
+    /// by itself.
+    #[must_use]
+    pub fn going_away(&self) -> bool {
+        self.closing.ending || self.closing.unused
+    }
+
+    /// The program itself closes this window because nothing was done in
+    /// it ([`untouched`](Self::untouched)): the first window of a start,
+    /// once the windows that were brought back or that a layout file opened
+    /// are up. Never a question. A session that came with the window, that
+    /// nobody else is attached to and that no program controls ends with
+    /// it, so no empty session stays behind; while that session is still
+    /// being attached, or has not sent its tabs yet, the window waits for
+    /// it and closes then. Any other
+    /// session is let go of and keeps running. A plain window's shell
+    /// ends.
+    pub fn close_unused(&mut self, host: &mut dyn Host) {
+        self.closing.unused = false;
+        if self.closing.ending {
+            return;
+        }
+        let Some(s) = self.session.as_ref() else {
+            self.close_now(host, CloseTarget::Window);
+            return;
+        };
+        let own = s.auto
+            && s.kept.is_none()
+            && s.held.is_none()
+            && s.end.is_none()
+            && s.guest_of().is_none()
+            && s.controls.is_empty()
+            && !s.roster.iter().any(|m| !m.me);
+        if own && !self.handover_holds() {
+            match s.info.state {
+                ConnectionState::Connected { .. } if !s.may_manage() => {}
+                // The session's first document names the tabs that end.
+                ConnectionState::Connected { .. } if s.rev > 0 => {
+                    self.end_session(host);
+                    return;
+                }
+                ConnectionState::Connected { .. } | ConnectionState::Connecting => {
+                    self.closing.unused = true;
+                    return;
+                }
+                _ => {}
+            }
+        }
+        self.detach_session();
+        host.close(None);
+    }
+
     /// After the session's updates were read: a window that waits for
     /// its session to end closes once the link says it is over; the lists
     /// of the open questions are taken in, a question that waited for its
@@ -1133,6 +1190,14 @@ impl TerminalWindow {
             self.detach_session();
             host.close(None);
             return;
+        }
+        if self.closing.unused {
+            // Something was done in it meanwhile: it stays.
+            if self.untouched() {
+                self.close_unused(host);
+                return;
+            }
+            self.closing.unused = false;
         }
         let now = Instant::now();
         self.others_wake(host, now);

@@ -897,6 +897,104 @@ fn keep_lets_go_of_an_idle_auto_session() {
     let_go(&mut w, &mut host, &link);
 }
 
+// ------------------------------------- the program closes an unused window
+
+#[test]
+fn an_unused_window_the_program_closes_ends_its_own_session_unasked() {
+    // Broken, the first window of a start would stay on screen with the
+    // close question once the windows that were brought back were up, or
+    // go and leave an empty session behind.
+    let (mut w, mut host, link) = idle(config());
+    w.close_unused(&mut host);
+    assert!(host.asked.is_empty() && host.confirms.is_empty());
+    assert!(told_to_end(&link));
+    assert!(!host.closed, "it closes once the session ended");
+    link.push(SessionUpdate::Ended { code: Some(0) });
+    w.on_wake(&mut host, Instant::now());
+    assert!(host.closed);
+}
+
+#[test]
+fn an_unused_window_on_a_session_asked_for_lets_go_of_it() {
+    // Broken, a session the person attached to by name would be ended
+    // because its window was the one a start closes again.
+    let (mut w, mut host, link) = shown(config(), &named_request(), Some(false));
+    w.close_unused(&mut host);
+    assert!(host.asked.is_empty());
+    assert!(host.closed && link.detached() && !told_to_end(&link));
+}
+
+#[test]
+fn an_unused_window_never_ends_a_session_someone_else_is_attached_to() {
+    let (mut w, mut host, link) = idle(config());
+    let other = RosterMember {
+        client: 2,
+        me: false,
+        label: "phone".into(),
+        who: RosterWho::Device,
+        ..me()
+    };
+    link.push(SessionUpdate::Roster(vec![me(), other]));
+    w.on_wake(&mut host, Instant::now());
+    w.close_unused(&mut host);
+    assert!(host.asked.is_empty());
+    assert!(host.closed && link.detached() && !told_to_end(&link));
+}
+
+#[test]
+fn an_unused_window_waits_for_its_session_to_be_attached_and_ends_it() {
+    // Broken, a window closed while its new session was still being
+    // attached would leave that session behind, empty.
+    let connecting = |link: &FakeLink, state: ConnectionState| {
+        link.with(|s| {
+            s.info = Some(super::super::session_tests::info(
+                Role::ReadWrite,
+                crate::session::ViewMode::Follow,
+                state,
+            ));
+        });
+    };
+    let link = FakeLink::default();
+    connecting(&link, ConnectionState::Connecting);
+    let (mut w, mut host, _) = window_for(config(), &link, &auto_request());
+    w.on_wake(&mut host, Instant::now());
+    assert!(w.untouched());
+    w.close_unused(&mut host);
+    assert!(!host.closed && !link.detached() && !told_to_end(&link));
+    // Attached, its tabs not known yet: it still waits.
+    connecting(&link, ConnectionState::Connected { screen_mode: false });
+    w.on_wake(&mut host, Instant::now());
+    assert!(!host.closed && !told_to_end(&link));
+    let (l, fx) = SessionLayout::start(
+        Launch {
+            profile: None,
+            cwd: None,
+            argv: None,
+        },
+        80,
+        24,
+    );
+    let Effect::Spawn { pane, .. } = fx else {
+        panic!("a spawn")
+    };
+    link.push(layout("session-1", l, 1, vec![fact(pane, Some(false))]));
+    w.on_wake(&mut host, Instant::now());
+    assert!(told_to_end(&link) && host.asked.is_empty());
+    link.push(SessionUpdate::Ended { code: Some(0) });
+    w.on_wake(&mut host, Instant::now());
+    assert!(host.closed);
+}
+
+#[test]
+fn an_unused_plain_window_closes_at_once() {
+    let mut c = Config::default();
+    c.window.padding = 0;
+    let mut w = local_window(c);
+    let mut host = TestHost::default();
+    w.close_unused(&mut host);
+    assert!(host.closed && host.asked.is_empty() && host.confirms.is_empty());
+}
+
 #[test]
 fn ask_asks_the_question_of_a_busy_window_with_its_two_answers() {
     let (mut w, mut host, link) = idle(on_idle(OnIdleClose::Ask));

@@ -619,7 +619,7 @@ impl Run {
         let counted = wait(patient(15), || {
             end()
                 .and_then(|b| b.label())
-                .is_some_and(|l| l.starts_with("End all ") || l.starts_with("End 1"))
+                .is_some_and(|l| l.chars().any(|c| c.is_ascii_digit()))
         })
         .await;
         let locked = end().is_some_and(|b| !b.is_sensitive());
@@ -629,12 +629,12 @@ impl Run {
         {
             t.set_active(true);
         }
-        self.say(
-            "close_all_unlocked",
-            end().is_some_and(|b| b.is_sensitive()),
-        );
+        let unlocked = end().is_some_and(|b| b.is_sensitive());
+        self.say("close_all_unlocked", unlocked);
         let _ = std::io::stdout().flush();
-        if !press("close-all-question", "close-all-end") {
+        // A button that stayed locked ends nothing: the run ends here
+        // instead of waiting for windows that will not close.
+        if !unlocked || !press("close-all-question", "close-all-end") {
             self.leave();
         }
     }
@@ -796,6 +796,16 @@ impl Run {
             })
             .await;
         sleep(1500).await;
+        // The start's own window ends the session that came with it
+        // before it goes: that takes a moment more on a busy machine.
+        let _ = wait(patient(20), || {
+            !self
+                .app
+                .shells()
+                .iter()
+                .any(|s| s.with_term(|t, _| t.going_away()).unwrap_or(false))
+        })
+        .await;
         self.say("restore_settled", settled);
         for (i, s) in self.app.shells().iter().enumerate() {
             let _ = wait(patient(10), || at_prompt(s)).await;

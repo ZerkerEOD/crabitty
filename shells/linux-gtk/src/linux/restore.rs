@@ -1056,7 +1056,7 @@ fn finish(app: &Rc<App>) {
         && let Some(s) = &spare
         && s.with_term(|t, _| t.untouched()) == Some(true)
     {
-        s.close_later();
+        s.close_unused_later();
         spare = None;
     }
     if let Some(text) = summary.text(crabitty_brand::BINARY_NAME)

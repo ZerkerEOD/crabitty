@@ -474,15 +474,28 @@ fn a_running_program_is_found_by_its_name_with_its_place() {
     std::fs::create_dir_all(&dir).unwrap();
     let name = format!("crabprobe-{me}");
     let (exe, args) = long_runner(&dir, &name);
-    let child = Child(
+    let start = || {
         std::process::Command::new(&exe)
             .args(&args)
             .current_dir(&dir)
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null())
             .spawn()
-            .expect("the copied program starts"),
-    );
+    };
+    // Another test of this process may start a program while the copy was
+    // still open for writing: its child holds that file until it has
+    // started, and the system refuses to run the copy meanwhile.
+    let mut started = start();
+    let limit = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while started
+        .as_ref()
+        .is_err_and(|e| e.kind() == std::io::ErrorKind::ExecutableFileBusy)
+        && std::time::Instant::now() < limit
+    {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        started = start();
+    }
+    let child = Child(started.expect("the copied program starts"));
     let pid = child.0.id();
     let found = wait_for(|| {
         find(&[name.as_str(), "no-such-program-here"])

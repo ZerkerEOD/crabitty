@@ -478,7 +478,7 @@ fn give(app: &mut App, answer: Answer, report: LayoutReport) {
                 && app.window_ids().len() > 1
                 && app.with_terminal(k, |t, _| t.untouched()) == Some(true)
             {
-                app.with_terminal(k, |_, h| h.close(None));
+                app.with_terminal(k, |t, h| t.close_unused(h));
             }
         }
     }

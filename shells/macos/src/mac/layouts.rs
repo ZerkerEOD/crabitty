@@ -495,7 +495,7 @@ fn give(answer: Answer, report: LayoutReport) {
                 .flatten()
                     == Some(true)
             {
-                window::with_shell(k, |s| s.with_terminal(|_, h| h.close(None)));
+                window::with_shell(k, |s| s.with_terminal(|t, h| t.close_unused(h)));
             }
         }
     }

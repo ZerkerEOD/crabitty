@@ -1457,6 +1457,21 @@ impl Shell {
     }
 
     /// Closes the window from a fresh main-loop turn.
+    /// Closes this window on the program's own account because nothing
+    /// was done in it, from a fresh main-loop turn: no question, and a
+    /// session that came with the window ends with it.
+    pub(crate) fn close_unused_later(self: &Rc<Self>) {
+        let weak = Rc::downgrade(self);
+        glib::idle_add_local_once(move || {
+            if let Some(s) = weak.upgrade()
+                && s.with_term(|t, host| t.close_unused(host)).is_none()
+            {
+                // The window was busy in a host call: once more, later.
+                s.close_unused_later();
+            }
+        });
+    }
+
     pub(crate) fn close_later(self: &Rc<Self>) {
         let weak = Rc::downgrade(self);
         glib::idle_add_local_once(move || {

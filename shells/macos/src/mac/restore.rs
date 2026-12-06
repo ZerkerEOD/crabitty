@@ -902,7 +902,7 @@ fn finish() {
             == Some(true)
     {
         window::with_shell(k, |s| {
-            s.with_terminal(|_, h| h.close(None));
+            s.with_terminal(|t, h| t.close_unused(h));
         });
         spare = None;
     }

@@ -866,7 +866,7 @@ fn finish(app: &mut App) {
         && let Some(k) = spare
         && app.with_terminal(k, |t, _| t.untouched()) == Some(true)
     {
-        app.with_terminal(k, |_, h| h.close(None));
+        app.with_terminal(k, |t, h| t.close_unused(h));
         spare = None;
     }
     if let Some(text) = summary.text(crabitty_brand::BINARY_NAME) {
