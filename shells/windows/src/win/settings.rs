@@ -923,7 +923,7 @@ impl Settings {
         // The key lists and ordered lists, laid out first for their
         // heights.
         let below_w = settings_ui::below_width(f.panel[2], scale);
-        let pad = (16.0 * scale).round() as i32;
+        let pad = (settings_ui::keys_metrics::KEY_PAD as f32 * scale).round() as i32;
         let blocks: Vec<Vec<(HWND, [i32; 4])>> = self
             .rows
             .iter()
