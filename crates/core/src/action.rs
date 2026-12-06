@@ -29,7 +29,7 @@ use std::borrow::Cow;
 
 use crabitty_config::ActionRef;
 
-use crate::keybind::Keymap;
+use crate::keybind::{Keymap, System};
 use crate::layout::Direction;
 use crate::palette::PaletteMode;
 
@@ -163,12 +163,32 @@ pub const OVERVIEW_CHORD: &str = "ctrl+shift+space";
 pub const HELP_CHORD: &str = "f1";
 
 /// The default chords of `open_help` on this system: [`HELP_CHORD`], and
-/// none on macOS.
-pub const HELP_CHORDS: &[&str] = if cfg!(target_os = "macos") {
-    &[]
-} else {
-    &[HELP_CHORD]
-};
+/// none on macOS ([`help_chords`] of [`System::current`]).
+pub const HELP_CHORDS: &[&str] = help_chords(System::current());
+
+/// The default chords of `open_help` on `system`: [`HELP_CHORD`], and none
+/// on macOS.
+pub const fn help_chords(system: System) -> &'static [&'static str] {
+    match system {
+        System::MacOs => &[],
+        System::Linux | System::Windows => &[HELP_CHORD],
+    }
+}
+
+impl ActionSpec {
+    /// The default chords of this action on `system`: its
+    /// [`default_chords`](Self::default_chords), which are this system's,
+    /// except for `open_help`, whose chords differ by system
+    /// ([`help_chords`]). The reference config file of another system is
+    /// written with these.
+    pub fn chords_on(&self, system: System) -> &'static [&'static str] {
+        if self.id == "open_help" {
+            help_chords(system)
+        } else {
+            self.default_chords
+        }
+    }
+}
 
 /// Every built-in action. Ids are the `[keybinds]` values; the Phase 2
 /// ids keep their meaning. A test checks this list against
@@ -1362,26 +1382,23 @@ mod tests {
         (lines, section)
     }
 
-    /// The default bindings everywhere but macOS, in table order.
+    /// The default bindings of Linux (and of Windows, the same), in table
+    /// order: what the shipped example lists.
     fn documented_defaults() -> Vec<(String, String)> {
         let mut out = Vec::new();
         for spec in BUILTIN_ACTIONS {
-            let chords: &[&str] = if spec.id == "open_help" {
-                &[HELP_CHORD]
-            } else {
-                spec.default_chords
-            };
-            for c in chords {
+            for c in spec.chords_on(System::Linux) {
                 out.push(((*c).to_owned(), spec.id.to_owned()));
             }
         }
         out
     }
 
-    /// The example lists every default binding, in table order, and names
-    /// every other action. Broken, this shows the reference a person gets
-    /// from "Open Config File" gone stale: a binding changed in the table
-    /// and not in the file, a new action missing from it.
+    /// The example lists every default binding of Linux, in table order,
+    /// and names every other action. Broken, this shows the shipped example
+    /// gone stale: a binding changed in the table and not in the file, a
+    /// new action missing from it. (The config file a person gets is
+    /// generated per system, `settings::reference`, and tested there.)
     #[test]
     fn the_example_lists_every_default_binding() {
         let (lines, section) = example_keybinds();
@@ -1436,7 +1453,7 @@ mod tests {
         // On macOS the menu bar's chords are defaults too.
         assert_eq!(
             map.bindings().len(),
-            want.len() + crate::keybind::MENU_CHORDS.len()
+            want.len() + crate::keybind::menu_chords(System::current()).len()
         );
         for w in &want {
             assert!(map.bindings().contains(w), "{w:?}");
