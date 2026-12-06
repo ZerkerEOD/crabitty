@@ -40,6 +40,8 @@ use super::{help, settings};
 use crate::caption::{self, ht};
 use crate::menu::{Entry, PopupMenu};
 
+/// The dialogs' window title, as the shell passes it.
+const TITLE: &str = crabitty_brand::PRODUCT_NAME;
 /// IDCANCEL, the task dialogs' Cancel.
 const CANCEL: i32 = 2;
 /// BN_CLICKED, LBN_SELCHANGE.
@@ -64,7 +66,8 @@ fn skip(what: &str, why: impl std::fmt::Display) {
 /// A fresh folder of the system's temporary directory for this test.
 fn scratch(tag: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!(
-        "crabitty-shell-dialogs-{tag}-{}",
+        "{}-shell-dialogs-{tag}-{}",
+        crabitty_brand::DIR_NAME,
         std::process::id()
     ));
     let _ = std::fs::remove_dir_all(&dir);
@@ -224,10 +227,12 @@ fn buttons_found(what: &str, s: &Shown) -> bool {
 fn session_prompt() -> ClosePrompt {
     ClosePrompt {
         title: "Close this window?".into(),
-        detail: "This window shows the session work. Detach leaves the session running. To \
-                 come back, run crabitty attach -t work, or choose Sessions\u{2026} in the \
-                 new-tab menu. Close ends the session and every program in it."
-            .into(),
+        detail: format!(
+            "This window shows the session work. Detach leaves the session running. To come \
+             back, run {} attach -t work, or choose Sessions\u{2026} in the new-tab menu. \
+             Close ends the session and every program in it.",
+            crabitty_brand::BINARY_NAME
+        ),
         detach: "Detach".into(),
         close: "Close".into(),
         close_all: Some("Close all".into()),
@@ -324,12 +329,12 @@ fn the_close_question_is_shown_and_answered() {
         button: CANCEL,
         ..Answer::default()
     });
-    let a = dialogs::ask_close(hwnd, "Crabitty", &prompt);
+    let a = dialogs::ask_close(hwnd, TITLE, &prompt);
     let s = one_shown("close question, Cancel");
     say("close question, Cancel: answer", format!("{a:?}"));
     assert_eq!(a.choice, CloseChoice::Cancel);
     assert!(!a.remember);
-    assert_eq!(s.window_title, "Crabitty");
+    assert_eq!(s.window_title, TITLE);
     assert_eq!(s.default_button, DETACH_ID, "Detach is the default");
     assert_eq!(
         s.expanded,
@@ -367,7 +372,7 @@ fn the_close_question_is_shown_and_answered() {
         tick: true,
         ..Answer::default()
     });
-    let a = dialogs::ask_close(hwnd, "Crabitty", &prompt);
+    let a = dialogs::ask_close(hwnd, TITLE, &prompt);
     one_shown("close question, Close ticked");
     say("close question, Close ticked: answer", format!("{a:?}"));
     assert_eq!(a.choice, CloseChoice::Close);
@@ -378,7 +383,7 @@ fn the_close_question_is_shown_and_answered() {
         button: DETACH_ID,
         ..Answer::default()
     });
-    let a = dialogs::ask_close(hwnd, "Crabitty", &prompt);
+    let a = dialogs::ask_close(hwnd, TITLE, &prompt);
     one_shown("close question, Detach");
     say("close question, Detach: answer", format!("{a:?}"));
     assert_eq!(a.choice, CloseChoice::Detach);
@@ -391,7 +396,7 @@ fn the_close_question_is_shown_and_answered() {
         tick: true,
         ..Answer::default()
     });
-    let a = dialogs::ask_close(hwnd, "Crabitty", &prompt);
+    let a = dialogs::ask_close(hwnd, TITLE, &prompt);
     one_shown("close question, Close all ticked");
     say("close question, Close all ticked: answer", format!("{a:?}"));
     assert_eq!(a.choice, CloseChoice::CloseAll);
@@ -410,7 +415,7 @@ fn the_close_question_is_shown_and_answered() {
         texts: vec!["bad name!".into(), "work-1".into()],
         ..Answer::default()
     });
-    let a = dialogs::ask_close(hwnd, "Crabitty", &plain);
+    let a = dialogs::ask_close(hwnd, TITLE, &plain);
     let mut shown = script::take_shown();
     assert_eq!(shown.len(), 2, "the question, then the name dialog");
     report("plain window, Detach", &shown[0]);
@@ -449,7 +454,7 @@ fn the_close_question_is_shown_and_answered() {
         button: CANCEL,
         ..Answer::default()
     });
-    let a = dialogs::ask_close(hwnd, "Crabitty", &plain);
+    let a = dialogs::ask_close(hwnd, TITLE, &plain);
     let shown = script::take_shown();
     say("plain window, name cancelled: answer", format!("{a:?}"));
     say("plain window, name cancelled: dialogs", shown.len());
@@ -461,7 +466,7 @@ fn the_close_question_is_shown_and_answered() {
         button: CLOSE_ID,
         ..Answer::default()
     });
-    let a = dialogs::ask_close(hwnd, "Crabitty", &no_detach_prompt());
+    let a = dialogs::ask_close(hwnd, TITLE, &no_detach_prompt());
     let s = one_shown("question without Detach");
     say("question without Detach: answer", format!("{a:?}"));
     assert_eq!(a.choice, CloseChoice::Close);
@@ -476,7 +481,7 @@ fn the_close_question_is_shown_and_answered() {
 
     // Nothing answers: the script cancels it (the program never queues
     // answers; this is the tests' way out before the watchdog's).
-    let a = dialogs::ask_close(hwnd, "Crabitty", &prompt);
+    let a = dialogs::ask_close(hwnd, TITLE, &prompt);
     let s = one_shown("close question, no answer");
     assert_eq!(s.pressed, None);
     assert_eq!(a.choice, CloseChoice::Cancel);
@@ -505,7 +510,7 @@ fn the_confirmation_of_close_all_needs_the_tick() {
         button: CANCEL,
         ..Answer::default()
     });
-    let yes = dialogs::ask_close_all(hwnd, "Crabitty", &prompt);
+    let yes = dialogs::ask_close_all(hwnd, TITLE, &prompt);
     let s = one_shown("close all, Cancel");
     assert!(!yes);
     assert_eq!(s.default_button, CANCEL, "Cancel is the default");
@@ -530,7 +535,7 @@ fn the_confirmation_of_close_all_needs_the_tick() {
         button: CLOSE_ALL_ID,
         ..Answer::default()
     });
-    let yes = dialogs::ask_close_all(hwnd, "Crabitty", &prompt);
+    let yes = dialogs::ask_close_all(hwnd, TITLE, &prompt);
     let s = one_shown("close all, end without the tick");
     say(
         "close all, end without the tick: the disabled button closed the dialog",
@@ -544,7 +549,7 @@ fn the_confirmation_of_close_all_needs_the_tick() {
         tick: true,
         ..Answer::default()
     });
-    let yes = dialogs::ask_close_all(hwnd, "Crabitty", &prompt);
+    let yes = dialogs::ask_close_all(hwnd, TITLE, &prompt);
     let s = one_shown("close all, ticked and ended");
     if read_back {
         assert!(
@@ -562,7 +567,7 @@ fn the_confirmation_of_close_all_needs_the_tick() {
         ..Answer::default()
     });
     let looking = close_all_prompt(None);
-    let yes = dialogs::ask_close_all(hwnd, "Crabitty", &looking);
+    let yes = dialogs::ask_close_all(hwnd, TITLE, &looking);
     let s = one_shown("close all, list not known");
     if read_back {
         assert!(
@@ -628,7 +633,7 @@ fn end_all_sessions_from_the_action_asks_and_closes_every_window() {
             format!("{:?}", prompt.count),
         );
         script::answer(answer);
-        let yes = dialogs::ask_close_all(hwnd, "Crabitty", &prompt);
+        let yes = dialogs::ask_close_all(hwnd, TITLE, &prompt);
         let s = one_shown(&format!("end all from the action, {step}"));
         assert_eq!(s.main, prompt.title);
         live.window.answer_close_all(&mut live.host, id, yes);
