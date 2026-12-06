@@ -93,8 +93,9 @@ pub(crate) enum Deferred {
     AskCloseAll(PromptId, CloseAllPrompt),
     /// The one question of an application that quits.
     AskQuit(QuitPlan),
-    /// A menu at a point of the view (physical pixels).
-    Menu(Vec<MenuItem>, f64, f64),
+    /// A menu at a point of the view (physical pixels), with the reason
+    /// of each greyed item that has one (`Host::show_menu_tipped`).
+    Menu(Vec<MenuItem>, Vec<Option<String>>, f64, f64),
     /// Minimise.
     Minimize,
     /// Zoom or unzoom.
@@ -278,9 +279,37 @@ impl Host for MacHost<'_> {
     }
 
     fn show_menu(&mut self, items: &[MenuItem], x: f64, y: f64) {
+        self.show_menu_tipped(items, &[], x, y);
+    }
+
+    /// The same menu; a greyed item's reason is its `NSMenuItem.toolTip`.
+    fn show_menu_tipped(&mut self, items: &[MenuItem], tips: &[Option<String>], x: f64, y: f64) {
         if !items.is_empty() {
-            self.deferred.push(Deferred::Menu(items.to_vec(), x, y));
+            self.deferred
+                .push(Deferred::Menu(items.to_vec(), tips.to_vec(), x, y));
         }
+    }
+
+    /// The bar over the terminal (`mac::offer`), from a fresh turn of the
+    /// main queue; a button answers through `offer_answered` and takes the
+    /// bar away.
+    fn show_offer(&mut self, id: PromptId, lines: &[String], buttons: &[String]) -> bool {
+        if buttons.is_empty() {
+            return false;
+        }
+        let (key, lines, buttons) = (self.key, lines.to_vec(), buttons.to_vec());
+        super::controls::defer(move || show_offer_bar(key, id, &lines, buttons));
+        true
+    }
+
+    /// Lets another process of this application take the focus: on macOS
+    /// 14 and newer this one yields its activation to our own bundle
+    /// identifier, right after the person's key press or click. There is
+    /// no token to pass on: the other process activates itself
+    /// (`present_window`).
+    fn grant_activation(&mut self) -> Option<String> {
+        sys::yield_activation();
+        None
     }
 
     fn show_about(&mut self) {
@@ -349,6 +378,9 @@ impl Host for MacHost<'_> {
         true
     }
 
+    /// The application is activated and the window ordered front
+    /// ([`sys::present`]); macOS has no token for it (the asking process
+    /// yielded its activation instead, `grant_activation`).
     fn present_window(&mut self, activation_token: Option<&str>) {
         let _ = activation_token;
         self.deferred.push(Deferred::Present);
@@ -1085,7 +1117,7 @@ fn run_deferred(c: &Rc<WinCell>, op: Deferred) {
             };
             app::send(AppEvent::QuitAnswered(choice));
         }
-        Deferred::Menu(items, x, y) => {
+        Deferred::Menu(items, tips, x, y) => {
             let scale = geometry::scale(sys::backing_scale(&c.window));
             let actions: Vec<ActionRef> = items
                 .iter()
@@ -1098,6 +1130,7 @@ fn run_deferred(c: &Rc<WinCell>, op: Deferred) {
             super::menu::pop_up(
                 mtm,
                 &items,
+                &tips,
                 &c.view,
                 geometry::points(x, scale),
                 geometry::points(y, scale),
@@ -1115,7 +1148,87 @@ fn run_deferred(c: &Rc<WinCell>, op: Deferred) {
         Deferred::OpenFile(p) => {
             let _ = sys::open_file(&p);
         }
-        Deferred::Present => sys::present(&c.window),
+        Deferred::Present => {
+            if !sys::present(&c.window) {
+                // macOS 14 and newer may grant the activation a moment
+                // later, or not at all: then the Dock icon bounces.
+                super::form::later(PRESENT_GRACE, || {
+                    if !sys::is_active() {
+                        sys::request_attention();
+                    }
+                });
+            }
+        }
+    }
+}
+
+/// How long the system has to grant a window's activation before the
+/// Dock icon asks for attention instead.
+const PRESENT_GRACE: Duration = Duration::from_millis(400);
+
+thread_local! {
+    /// The bars shown through `Host::show_offer`: the window's key, the
+    /// question's id, the bar.
+    static OFFERS: RefCell<Vec<(u64, PromptId, super::offer::Bar)>> =
+        const { RefCell::new(Vec::new()) };
+}
+
+/// Takes the bar of window `key` away, if it shows the question `id`
+/// (any question for `None`).
+fn take_offer(key: u64, id: Option<PromptId>) -> Option<(PromptId, super::offer::Bar)> {
+    OFFERS.with(|o| {
+        let mut o = o.borrow_mut();
+        let i = o
+            .iter()
+            .position(|(k, q, _)| *k == key && id.is_none_or(|id| *q == id))?;
+        let (_, q, bar) = o.remove(i);
+        Some((q, bar))
+    })
+}
+
+/// Shows the bar of question `id` over window `key`. A bar of an earlier
+/// question goes, answered with no button.
+fn show_offer_bar(key: u64, id: PromptId, lines: &[String], buttons: Vec<String>) {
+    if let Some((old, bar)) = take_offer(key, None) {
+        bar.dismiss();
+        if old != id {
+            with_shell(key, |s| {
+                s.with_terminal(|t, h| t.offer_answered(h, old, None))
+            });
+        }
+    }
+    let acts: Vec<(String, super::offer::Act)> = buttons
+        .into_iter()
+        .enumerate()
+        .map(|(i, text)| {
+            let act: super::offer::Act = Rc::new(move |shown: Option<u64>| {
+                let Some(k) = shown else { return };
+                let Some((_, bar)) = take_offer(k, Some(id)) else {
+                    return;
+                };
+                bar.dismiss();
+                with_shell(k, |s| {
+                    s.with_terminal(|t, h| t.offer_answered(h, id, Some(i)))
+                });
+            });
+            (text, act)
+        })
+        .collect();
+    match super::offer::Bar::show(key, lines, acts) {
+        Some(bar) => OFFERS.with(|o| o.borrow_mut().push((key, id, bar))),
+        None => {
+            with_shell(key, |s| {
+                s.with_terminal(|t, h| t.offer_answered(h, id, None))
+            });
+        }
+    }
+}
+
+/// Window `key` closed: its bar goes with it (the question goes
+/// unanswered with the window).
+pub(crate) fn offer_closed(key: u64) {
+    if let Some((_, bar)) = take_offer(key, None) {
+        bar.dismiss();
     }
 }
 

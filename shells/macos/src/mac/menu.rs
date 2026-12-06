@@ -89,7 +89,7 @@ pub(crate) fn menu_bar(
                             None,
                         ),
                     };
-                    let item = new_item(&i.title, Some(selector), i.key);
+                    let item = new_item(&i.title, Some(selector), &i.key);
                     // SAFETY: NSMenuItem.h: `keyEquivalentModifierMask` is
                     // NSEventModifierFlags (NSUInteger), `target` a weak
                     // `id` (the delegate lives for the process; nil sends
@@ -109,11 +109,15 @@ pub(crate) fn menu_bar(
         }
         // SAFETY: NSMenuItem.h `submenu` is an NSMenu property;
         // NSApplication.h `windowsMenu` an NSMenu property (AppKit lists
-        // the windows in it).
+        // the windows in it) and `helpMenu` an NSMenu property (AppKit
+        // adds its search field to it).
         unsafe {
             let _: () = msg_send![&*top, setSubmenu: &*sub];
             if m.windows {
                 let _: () = msg_send![app, setWindowsMenu: &*sub];
+            }
+            if m.help {
+                let _: () = msg_send![app, setHelpMenu: &*sub];
             }
         }
         add(&bar, &top);
@@ -122,11 +126,36 @@ pub(crate) fn menu_bar(
     bar
 }
 
+/// Builds the menu bar again from `keybinds` (the configuration's
+/// `[keybinds]`, as just read) and puts it in place, so that its shortcuts
+/// are those of the key map in force. Called after every reload of the
+/// configuration, from a fresh turn of the main queue (never while a menu
+/// is open: AppKit tracks menus in a loop of its own).
+pub(crate) fn rebuild(keybinds: &std::collections::BTreeMap<String, crabitty_config::ActionRef>) {
+    let Some(mtm) = MainThreadMarker::new() else {
+        return;
+    };
+    let Some(delegate) = super::app::delegate() else {
+        return;
+    };
+    let keymap = crabitty_core::keybind::Keymap::build(keybinds).0;
+    let app = super::sys::app();
+    let bar = menu_bar(mtm, &crate::menu::main_menu(&keymap), &delegate, &app);
+    super::sys::set_main_menu(&app, &bar);
+}
+
 /// Shows a context menu of `items` at (`x`, `y`) points of `view`; the
 /// chosen item's index comes back through the delegate's
 /// `runContextItem:` (see `window::context_item`). Runs a modal tracking
 /// loop.
-pub(crate) fn pop_up(_mtm: MainThreadMarker, items: &[MenuItem], view: &AnyObject, x: f64, y: f64) {
+pub(crate) fn pop_up(
+    _mtm: MainThreadMarker,
+    items: &[MenuItem],
+    tips: &[Option<String>],
+    view: &AnyObject,
+    x: f64,
+    y: f64,
+) {
     let menu = new_menu("");
     let delegate = super::app::delegate();
     // SAFETY: NSMenu.h `autoenablesItems` is BOOL.
@@ -134,16 +163,26 @@ pub(crate) fn pop_up(_mtm: MainThreadMarker, items: &[MenuItem], view: &AnyObjec
         let _: () = msg_send![&*menu, setAutoenablesItems: false];
     }
     let mut index = 0isize;
-    for i in items {
+    for (n, i) in items.iter().enumerate() {
         match i {
             MenuItem::Separator => add(&menu, &separator()),
             MenuItem::Action { label, enabled, .. } => {
                 let item = new_item(label, Some(sel!(runContextItem:)), "");
-                // SAFETY: as in `menu_bar`; `enabled` is BOOL.
+                // Why a greyed item cannot be chosen.
+                let tip = tips
+                    .get(n)
+                    .and_then(Option::as_deref)
+                    .filter(|t| !*enabled && !t.trim().is_empty())
+                    .map(ns_string);
+                // SAFETY: as in `menu_bar`; `enabled` is BOOL; NSMenuItem.h
+                // `toolTip` is a copied, nullable NSString property.
                 unsafe {
                     let _: () = msg_send![&*item, setTarget: delegate.as_deref()];
                     let _: () = msg_send![&*item, setTag: index];
                     let _: () = msg_send![&*item, setEnabled: *enabled];
+                    if let Some(t) = &tip {
+                        let _: () = msg_send![&*item, setToolTip: &**t];
+                    }
                 }
                 index += 1;
                 add(&menu, &item);

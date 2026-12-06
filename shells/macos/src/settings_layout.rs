@@ -109,6 +109,9 @@ pub(crate) struct RowRects {
     pub reset: Rect,
     /// The help text, below.
     pub help: Rect,
+    /// A key list or an ordered list, as wide as the row, below the help
+    /// (zero high for other rows).
+    pub below: Rect,
 }
 
 /// The width of a row's help text in a panel `width` wide.
@@ -119,7 +122,14 @@ pub(crate) fn help_width(width: f64) -> f64 {
 /// Lays out rows in a panel `width` wide; `help[i]` is the height row
 /// `i`'s help text needs at [`help_width`]. Returns each row's rectangles
 /// and the height of them all.
+#[cfg(test)]
 pub(crate) fn rows(width: f64, help: &[f64]) -> (Vec<RowRects>, f64) {
+    rows_with(width, help, &vec![0.0; help.len()])
+}
+
+/// [`rows`], where row `i` also has a part `below[i]` high under its help
+/// (a key list or an ordered list, [`below_width`] wide).
+pub(crate) fn rows_with(width: f64, help: &[f64], below: &[f64]) -> (Vec<RowRects>, f64) {
     use metrics::*;
     let inner = (width - 2.0 * MARGIN).max(0.0);
     let left_w = (inner * 0.45).floor();
@@ -127,19 +137,186 @@ pub(crate) fn rows(width: f64, help: &[f64]) -> (Vec<RowRects>, f64) {
     let control_w = (inner - left_w - MARGIN - RESET_WIDTH - MARGIN).max(60.0);
     let mut y = MARGIN;
     let mut out = Vec::with_capacity(help.len());
-    for &h in help {
+    for (i, &h) in help.iter().enumerate() {
         let head = (2.0 * LINE).max(CONTROL_HEIGHT);
         let help_h = h.max(0.0);
+        let below_h = below.get(i).copied().unwrap_or(0.0).max(0.0);
+        let below_y = y + head + 4.0 + help_h + if below_h > 0.0 { 8.0 } else { 0.0 };
         out.push(RowRects {
             title: [MARGIN, y, left_w, LINE],
             hint: [MARGIN, y + LINE, left_w, LINE],
             control: [right_x, y, control_w, CONTROL_HEIGHT],
             reset: [right_x + control_w + MARGIN, y, RESET_WIDTH, CONTROL_HEIGHT],
             help: [MARGIN, y + head + 4.0, inner, help_h],
+            below: [MARGIN, below_y, inner, below_h],
         });
-        y += head + 4.0 + help_h + ROW_GAP;
+        y = below_y + below_h + ROW_GAP;
     }
     (out, y)
+}
+
+/// The width of the part under a row's help in a panel `width` wide.
+pub(crate) fn below_width(width: f64) -> f64 {
+    (width - 2.0 * metrics::MARGIN).max(0.0)
+}
+
+/// Widths of a key list's parts, in points.
+pub(crate) mod keys_metrics {
+    /// "Add a key" (and the recording hint in its place).
+    pub(crate) const RECORD_WIDTH: f64 = 200.0;
+    /// "Type it…".
+    pub(crate) const TYPE_WIDTH: f64 = 90.0;
+    /// "Reset" and "Reset all".
+    pub(crate) const RESET_WIDTH: f64 = 90.0;
+    /// "Open File".
+    pub(crate) const OPEN_WIDTH: f64 = 100.0;
+    /// Space between the parts.
+    pub(crate) const GAP: f64 = 8.0;
+    /// Space between two actions.
+    pub(crate) const ROW_GAP: f64 = 8.0;
+}
+
+/// Where one action of a key list goes, inside the list.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct KeyRowRects {
+    /// The action's title.
+    pub title: Rect,
+    /// "Add a key", "Type it…", "Reset".
+    pub buttons: [Rect; 3],
+    /// Each key's button (it removes the key), on the lines below.
+    pub keys: Vec<Rect>,
+}
+
+/// Where a key list's parts go, inside the list.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct KeyBlock {
+    /// The list's heading.
+    pub heading: Rect,
+    /// The filter field.
+    pub filter: Rect,
+    /// "Reset all".
+    pub reset_all: Rect,
+    /// "Open File".
+    pub open_file: Rect,
+    /// The line that says what the recorder does.
+    pub note: Rect,
+    /// The actions.
+    pub rows: Vec<KeyRowRects>,
+}
+
+/// Lays out a key list `width` wide; `keys[i]` holds the widths of action
+/// `i`'s key buttons. Returns the parts and the list's height.
+pub(crate) fn key_block(width: f64, keys: &[Vec<f64>]) -> (KeyBlock, f64) {
+    use keys_metrics::*;
+    use metrics::{CONTROL_HEIGHT, LINE};
+    let w = width.max(0.0);
+    let line = CONTROL_HEIGHT + 4.0;
+    let mut y = 0.0;
+    let heading = [0.0, y, w, LINE];
+    y += LINE + 6.0;
+    let right = w - RESET_WIDTH - GAP - OPEN_WIDTH;
+    let filter = [0.0, y, (right - GAP).max(60.0), CONTROL_HEIGHT];
+    let reset_all = [right, y, RESET_WIDTH, CONTROL_HEIGHT];
+    let open_file = [right + RESET_WIDTH + GAP, y, OPEN_WIDTH, CONTROL_HEIGHT];
+    y += line;
+    let note = [0.0, y, w, LINE];
+    y += LINE + 6.0;
+    let buttons_w = RECORD_WIDTH + TYPE_WIDTH + RESET_WIDTH + 2.0 * GAP;
+    let title_w = (w - buttons_w - GAP).max(80.0);
+    let mut rows = Vec::with_capacity(keys.len());
+    for widths in keys {
+        let mut x = w - buttons_w;
+        let mut buttons = [[0.0; 4]; 3];
+        for (b, bw) in buttons
+            .iter_mut()
+            .zip([RECORD_WIDTH, TYPE_WIDTH, RESET_WIDTH])
+        {
+            *b = [x, y, bw, CONTROL_HEIGHT];
+            x += bw + GAP;
+        }
+        let title = [0.0, y, title_w, CONTROL_HEIGHT];
+        y += line;
+        // The keys flow on lines of their own, indented a little.
+        let indent = 16.0;
+        let mut kx = indent;
+        let mut placed = Vec::with_capacity(widths.len());
+        let mut used = false;
+        for &kw in widths {
+            let kw = kw.min(w - indent).max(40.0);
+            if kx + kw > w && kx > indent {
+                kx = indent;
+                y += line;
+            }
+            placed.push([kx, y, kw, CONTROL_HEIGHT]);
+            kx += kw + GAP;
+            used = true;
+        }
+        if used {
+            y += line;
+        }
+        rows.push(KeyRowRects {
+            title,
+            buttons,
+            keys: placed,
+        });
+        y += ROW_GAP;
+    }
+    (
+        KeyBlock {
+            heading,
+            filter,
+            reset_all,
+            open_file,
+            note,
+            rows,
+        },
+        y,
+    )
+}
+
+/// Where an ordered list's parts go, inside the list.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct OrderedBlock {
+    /// Each item: its text, "Up", "Down", "Remove".
+    pub items: Vec<[Rect; 4]>,
+    /// The choice of what to add, the field for the part after the colon
+    /// and "Add" (none when nothing can be added).
+    pub add: Option<[Rect; 3]>,
+}
+
+/// Lays out an ordered list of `items` items `width` wide. Returns the
+/// parts and the list's height.
+pub(crate) fn ordered_block(width: f64, items: usize, can_add: bool) -> (OrderedBlock, f64) {
+    use keys_metrics::GAP;
+    use metrics::CONTROL_HEIGHT;
+    let w = width.max(0.0);
+    let line = CONTROL_HEIGHT + 4.0;
+    let button = 80.0;
+    let text_w = (w - 3.0 * (button + GAP)).max(60.0);
+    let mut y = 0.0;
+    let mut out = Vec::with_capacity(items);
+    for _ in 0..items {
+        let x = text_w + GAP;
+        out.push([
+            [0.0, y, text_w, CONTROL_HEIGHT],
+            [x, y, button, CONTROL_HEIGHT],
+            [x + button + GAP, y, button, CONTROL_HEIGHT],
+            [x + 2.0 * (button + GAP), y, button, CONTROL_HEIGHT],
+        ]);
+        y += line;
+    }
+    let add = can_add.then(|| {
+        let choice_w = 160.0;
+        let field_w = (w - choice_w - button - 2.0 * GAP).max(60.0);
+        let r = [
+            [0.0, y, choice_w, CONTROL_HEIGHT],
+            [choice_w + GAP, y, field_w, CONTROL_HEIGHT],
+            [choice_w + GAP + field_w + GAP, y, button, CONTROL_HEIGHT],
+        ];
+        y += line;
+        r
+    });
+    (OrderedBlock { items: out, add }, y)
 }
 
 #[cfg(test)]
@@ -174,6 +351,45 @@ mod tests {
             assert!(x.help[1] >= x.control[1] + x.control[3]);
         }
         assert_eq!(help_width(600.0), 600.0 - 2.0 * metrics::MARGIN);
+    }
+
+    // Broken, this shows a key list or an ordered list drawn over the next
+    // row, a key button past the list's right edge, or the buttons of an
+    // action over its title.
+    #[test]
+    fn lists_below_a_row_take_their_room() {
+        let (r, total) = rows_with(600.0, &[18.0, 0.0], &[300.0, 0.0]);
+        assert!(r[0].below[1] >= r[0].help[1] + r[0].help[3]);
+        assert_eq!(r[0].below[3], 300.0);
+        assert!(r[1].title[1] >= r[0].below[1] + r[0].below[3]);
+        assert_eq!(r[1].below[3], 0.0);
+        assert!(total >= r[1].help[1] + r[1].help[3]);
+        let w = below_width(600.0);
+        let (b, h) = key_block(w, &[vec![120.0, 120.0, 120.0, 120.0], vec![]]);
+        assert_eq!(b.rows.len(), 2);
+        assert!(b.filter[0] + b.filter[2] <= b.reset_all[0]);
+        assert!(b.open_file[0] + b.open_file[2] <= w + 0.5);
+        for row in &b.rows {
+            assert!(row.title[0] + row.title[2] <= row.buttons[0][0]);
+            assert!(row.buttons[2][0] + row.buttons[2][2] <= w + 0.5);
+            for k in &row.keys {
+                assert!(k[0] + k[2] <= w + 0.5, "{k:?}");
+                assert!(k[1] > row.title[1]);
+            }
+        }
+        // Four keys of 120 points do not fit one line of this list.
+        let lines: std::collections::BTreeSet<u64> =
+            b.rows[0].keys.iter().map(|k| k[1] as u64).collect();
+        assert!(lines.len() > 1);
+        assert!(b.rows[1].title[1] > b.rows[0].keys[3][1]);
+        assert!(h >= b.rows[1].title[1] + b.rows[1].title[3]);
+        let (o, oh) = ordered_block(w, 3, true);
+        assert_eq!(o.items.len(), 3);
+        let add = o.add.expect("add");
+        assert!(add[0][1] > o.items[2][0][1]);
+        assert!(add[2][0] + add[2][2] <= w + 0.5);
+        assert!(oh >= add[0][1] + add[0][3]);
+        assert!(ordered_block(w, 0, false).0.add.is_none());
     }
 
     #[test]

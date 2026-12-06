@@ -139,7 +139,13 @@ pub(crate) fn run_with_instance(
     let delegate = view::AppDelegate::new(mtm);
     let delegate: Retained<AnyObject> = Retained::into_super(Retained::into_super(delegate));
     app::set_delegate(delegate.clone());
-    let bar = menu::menu_bar(mtm, &crate::menu::main_menu(), &delegate, &application);
+    let keymap = crabitty_core::keybind::Keymap::build(&startup.config.keybinds).0;
+    let bar = menu::menu_bar(
+        mtm,
+        &crate::menu::main_menu(&keymap),
+        &delegate,
+        &application,
+    );
     sys::launch(&application, &delegate, &bar);
     trace::mark("toolkit_init");
 

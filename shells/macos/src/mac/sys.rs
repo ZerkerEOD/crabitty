@@ -100,6 +100,14 @@ pub(crate) fn launch(app: &AnyObject, delegate: &AnyObject, menu: &AnyObject) {
     }
 }
 
+/// Replaces the application's main menu (the menu bar).
+pub(crate) fn set_main_menu(app: &AnyObject, menu: &AnyObject) {
+    // SAFETY: NSApplication.h `mainMenu` is an NSMenu property.
+    unsafe {
+        let _: () = msg_send![app, setMainMenu: menu];
+    }
+}
+
 /// Runs the application's event loop until [`stop`].
 pub(crate) fn run(app: &AnyObject) {
     // SAFETY: NSApplication.h: `-run` takes nothing and returns when
@@ -210,12 +218,60 @@ pub(crate) fn show(window: &AnyObject) {
     }
 }
 
-/// Brings the application and `window` to the front.
-pub(crate) fn present(window: &AnyObject) {
-    show(window);
-    // SAFETY: as in `launch`.
+/// Brings the application and `window` to the front: the application is
+/// activated first (macOS 14 and newer: `-activate`, which the system
+/// grants when the active application yielded to us or the person acted
+/// here; older systems: `-activateIgnoringOtherApps:`), then a minimised
+/// window comes back and the window is ordered front and made key.
+/// Returns whether the application is active right after: the system may
+/// refuse or grant activation a moment later.
+pub(crate) fn present(window: &AnyObject) -> bool {
+    let a = app();
+    // SAFETY: NSApplication.h: `-activate` (macOS 14) takes nothing;
+    // `-activateIgnoringOtherApps:` takes a BOOL; `respondsToSelector:`
+    // guards the newer one. NSWindow.h `-isMiniaturized` returns BOOL and
+    // `-deminiaturize:` takes a nullable sender.
     unsafe {
-        let _: () = msg_send![&*app(), activateIgnoringOtherApps: true];
+        let new: bool = msg_send![&*a, respondsToSelector: sel!(activate)];
+        if new {
+            let _: () = msg_send![&*a, activate];
+        } else {
+            let _: () = msg_send![&*a, activateIgnoringOtherApps: true];
+        }
+        let small: bool = msg_send![window, isMiniaturized];
+        if small {
+            let _: () = msg_send![window, deminiaturize: Option::<&AnyObject>::None];
+        }
+    }
+    show(window);
+    is_active()
+}
+
+/// Whether this application is the active one.
+pub(crate) fn is_active() -> bool {
+    // SAFETY: NSApplication.h `active` is a read-only BOOL property.
+    unsafe { msg_send![&*app(), isActive] }
+}
+
+/// Lets another process of this application take the focus from this one
+/// (macOS 14 and newer: `-yieldActivationToApplicationWithBundleIdentifier:`
+/// with our own bundle identifier); nothing on older systems. Called right
+/// after the person's key press or click in this process, before the other
+/// process is asked to come forward.
+pub(crate) fn yield_activation() {
+    let a = app();
+    let id = ns_string(crabitty_brand::APP_ID);
+    // SAFETY: NSApplication.h (macOS 14)
+    // `-yieldActivationToApplicationWithBundleIdentifier:` takes an
+    // NSString; `respondsToSelector:` guards older systems.
+    unsafe {
+        let ok: bool = msg_send![
+            &*a,
+            respondsToSelector: sel!(yieldActivationToApplicationWithBundleIdentifier:)
+        ];
+        if ok {
+            let _: () = msg_send![&*a, yieldActivationToApplicationWithBundleIdentifier: &*id];
+        }
     }
 }
 
