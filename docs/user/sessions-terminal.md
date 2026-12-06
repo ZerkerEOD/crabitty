@@ -15,6 +15,9 @@ is installed. Nothing else needs to run first: the session daemon starts on dema
 | attach to a session on another host | `crabitty attach -H HOST -t NAME` |
 | let another account of this machine attach | `crabitty access allow USER` ([Sharing](sharing.md)) |
 | attach to another account's session | `crabitty attach --of ACCOUNT -t NAME` |
+| move a session's tabs, a tab or a pane into another session (`join-pane`, `move-window`) | `crabitty join`, `crabitty move-tab`, `crabitty move-pane` ([Moving tabs and panes](#moving-tabs-and-panes-between-sessions)) |
+| make a pane a session of its own (`break-pane`) | `crabitty detach-pane` |
+| end every session but keep the daemon | `crabitty kill --all` |
 
 `crabitty --help` prints the same table.
 
@@ -29,6 +32,7 @@ crabitty attach -t work       # attach (an exact name or a unique prefix)
 crabitty attach               # attach the session attached most recently
 crabitty kill -t work         # end it (asks first; -y skips the question)
 crabitty kill --idle          # end every detached session where no program runs (asks once)
+crabitty kill --all           # end every session; the daemon keeps running (asks once)
 crabitty promote -t default-1 # make an open window a session (Linux)
 ```
 
@@ -38,11 +42,15 @@ crabitty promote -t default-1 # make an open window a session (Linux)
 | `attach` (`a`, `at`, `attach-session`) | `-t NAME`, `-H HOST`, `-r` read-only, `-d` detach the other clients, `--independent` (own view), `--window`, `--nested`, `--of ACCOUNT` (a session another account of this machine shares with you; not with `-H`, `-D` or `-d`) |
 | `ls` (`list-sessions`) | `-H HOST`, `--json`, `--all` or `-a` (also dormant sessions), `--of ACCOUNT` (the sessions ACCOUNT shares with you; not with `-H` or `--all`), `--users` (as root only: every account's live sessions, with a USER column; not with `-H`, `--of`, `--all` or `--panes`) |
 | `access` | `allow USER [--rw] [--ro] [-t NAME]… [--yes]`, `deny USER [-t NAME]…`, `ls`; each with `--json`: who else on this machine may attach to your sessions ([Sharing](sharing.md)) |
-| `kill` (`kill-session`) | `-t NAME` or `--idle` (see [Idle sessions](#idle-sessions)), `-H HOST`, `-y`; `-t` may also name a tab or a pane, with `--json` and `--grace DUR` (see [Changing sessions from a script](#changing-sessions-from-a-script)) |
+| `kill` (`kill-session`) | `-t NAME`, `--idle` (see [Idle sessions](#idle-sessions)) or `--all` (see [Ending every session](#ending-every-session)), `-H HOST`, `-y`; `-t` may also name a tab or a pane, with `--json` and `--grace DUR` (see [Changing sessions from a script](#changing-sessions-from-a-script)) |
 | `new-tab` (`new-window`) | `-t NAME`, `-c DIR`, `--title T`, `-d` not shown, `--json`, `-- PROGRAM ARGS…` |
 | `split` (`split-window`) | `-t PANE`, `-h` beside or `-v` below (the default), `-c DIR`, `-d` not shown, `--json`, `-- PROGRAM ARGS…` |
 | `forget` | `-t NAME`, `-y`, `--json`: removes a dormant session for good (also `kill --dormant -t NAME`) |
 | `kill-server` | `-H HOST`, `-y`: ends every session and stops the daemon |
+| `join` | `SRC`, `-t DST`, `-H HOST`, `-y`, `--json`: every tab of one session into another ([Moving tabs and panes](#moving-tabs-and-panes-between-sessions)) |
+| `move-tab` | `-s SRC[:TAB]`, `-t DST`, `-H HOST`, `-y`, `--json`: one tab into another session |
+| `move-pane` (`join-pane`) | `-s PANE`, `-t DST[:PANE]`, `-h` or `-v`, `-H HOST`, `-y`, `--json`: one pane into another session |
+| `detach-pane` | `-t PANE`, `-n NAME`, `-H HOST`, `--json`: one pane into a session of its own |
 | `rename` (`rename-session`) | `-t NAME NEW` |
 | `promote` | `-t WINDOW` an open window that is not a session yet (without it: the window this command runs in), `--name NEW` the session's name, `--close` close the window afterwards, `--all` every open window that is not a session yet, one after the other (neither `-t` nor `--name` with it) |
 | `detach` (`detach-client`) | inside a session pane: detaches the client showing it; `-s NAME` detaches every client of a session |
@@ -51,9 +59,9 @@ crabitty promote -t default-1 # make an open window a session (Linux)
 
 Session names are 1 to 64 characters of letters, digits, `.`, `_` and `-`.
 
-`kill`, `rename`, `detach -s`, `attach -d`, `resize-policy` and `kill-server` work for you on your
-own machine and over SSH, and from a paired device with the admin role. A read-write device and
-another account you share with are refused.
+`kill`, `rename`, `detach -s`, `attach -d`, `resize-policy`, `kill-server` and the commands that
+move tabs and panes work for you on your own machine and over SSH, and from a paired device with
+the admin role. A read-write device and another account you share with are refused.
 
 `crabitty ls --json` prints `{"v":1,"sessions":[…],"windows":[…]}`; the fields are described by
 `crates/session/src/ctl/ls-schema.json`. Every session has `"kind":"session"`. `windows` holds
@@ -95,6 +103,24 @@ host. If a session gains a client or starts a program between the list and your 
 daemon keeps it and the command prints why. Dormant sessions are not touched. A program in the
 background of a shell (started with `&`) does not count as running: `kill --idle` ends it with
 its session.
+
+### Ending every session
+
+`crabitty kill --all` ends every session of the daemon and leaves the daemon running;
+`kill-server` ends them too and then stops the daemon. Before anything ends, the command prints
+each session with what runs in it and whether a client is attached, and asks once ("End all 3
+sessions? [y/N]"). `-y` skips the question; without a terminal it refuses unless you pass `-y`.
+`-H HOST` ends the sessions of a host's daemon.
+
+When the command runs inside one of the sessions, that session ends last, since its end takes the
+command's own terminal away. A session that ended by itself while the command went through the
+list is reported as such. An adopted tmux session is let go: tmux keeps it, and only Crabitty's
+view of it ends. Saved sessions are not touched (`forget` removes those). With `--json` the
+command prints the sessions it ended and those that had already ended
+(`crates/session/src/ctl/kill-all-schema.json`).
+
+The window's "End All Sessions…" does the same for this computer's daemon after its own
+question, and closes every window ([Sessions in the GUI](sessions-gui.md#ending-every-session)).
 
 Every command prints its usage with `--help` or `-h` (`crabitty ls --help`,
 `crabitty devices -h`) and exits 0 without doing anything else. Words after `--` belong to the
@@ -445,6 +471,67 @@ beside the commands (`kill-schema.json`, `new-schema.json`, `new-tab-schema.json
 `{"v":1,"error":{"name":…,"message":…}}` with the same exit code. A session daemon
 older than the command answers none of these: they fail with exit 5 before anything changes.
 
+## Moving tabs and panes between sessions
+
+Four commands move what runs in one session into another session of the same daemon. No program
+stops: the panes keep their programs, their screens and their ids.
+
+```sh
+crabitty join build -t work            # every tab of build into work; build goes away
+crabitty move-tab -s build:2 -t work   # the second tab of build into work
+crabitty move-pane -s %12 -t work      # pane 12 into work, split beside its focused pane
+crabitty detach-pane -t %12 -n logs    # pane 12 out into a session of its own, named logs
+```
+
+| Command | Usage |
+|---|---|
+| `join` | `crabitty join SRC [-t DST] [-H HOST] [-y] [--json]` |
+| `move-tab` | `crabitty move-tab -s SRC[:TAB] -t DST [-H HOST] [-y] [--json]` |
+| `move-pane` (`join-pane`) | `crabitty move-pane -s PANE -t DST[:PANE] [-h \| -v] [-H HOST] [-y] [--json]` |
+| `detach-pane` | `crabitty detach-pane [-t PANE] [-n NAME] [-H HOST] [--json]` |
+
+- **`join`** adds every tab of the session `SRC` after the tabs of `DST`, with the parked panes
+  too. `SRC` is then empty and goes away.
+- **`move-tab`** moves one tab with all its panes. `-s build` takes the active tab of `build`,
+  `-s build:2` its second tab, and `-s @ID` the tab with that id, in whichever session has it.
+  The last tab of a session that has parked panes takes the whole session with it, as `join`
+  does.
+- **`move-pane`** moves one pane, shown or parked, and splits it beside the focused pane of
+  `DST`, or beside the pane `-t DST:PANE` names: `-h` puts it to the side, `-v` below, and with
+  neither it goes along the longer side. `join-pane` is the same command under tmux's name.
+- **`detach-pane`** makes the pane a session of its own with one tab and prints the new
+  session's name. `-n` names it; without `-n` the daemon chooses a name.
+
+Sessions and panes are named as in [the targets above](#driving-a-pane-from-a-script): `NAME`,
+`=NAME` or `$ID` for a session, `NAME:N`, `NAME:@ID` or `@ID` for a tab, `%ID`, `NAME:%ID` or
+`NAME:TAB.PANE` for a pane. A part you leave out means the session or the pane the command runs
+in: `join build` inside a pane of `work` brings `build` into `work`, and `detach-pane` alone takes
+the pane it runs in. It never means the session used most recently: outside a session's pane, a
+part left out is an error that names the option to give.
+
+**Questions.** The daemon asks for your word before some moves, and the question comes on the
+terminal; `-y` answers yes, and without a terminal the command refuses unless you pass `-y`. It
+asks when a whole session moves and goes away, when the session you move into is shared with
+other accounts and the one you take from is not (what moves becomes visible to them), and when
+the session you take from is open in a window or a client (what moves leaves it there).
+
+**Who may.** Only you, on this machine or over SSH (`-H HOST`), and a paired device with the admin
+role. A read-only connection and another account never move anything; `--of` is refused. Nothing
+of a tmux session moves, and nothing moves into one. A saved session must be started first. A
+daemon of an older version cannot move tabs or panes and says so; restart it to update it
+(exit code 5).
+
+**What the others see.** Windows and terminal clients of the session that went away are told
+where it went: a window says "This session was brought into 'work'." and offers to go there, and
+a terminal client leaves with "This session was brought into 'work'. To reach it: crabitty attach
+-t work". The daemon raises `session.exited` with the reason `merged` for it
+([Notifications](notifications.md)), and its access log records each move as `moved`.
+
+With `--json` the move commands print the session that holds what moved, the tabs and panes that
+moved and whether the source went away (`move-schema.json`); `detach-pane` prints the new
+session, its tab and the pane (`detach-pane-schema.json`). See [Driving sessions from a
+program](driving-sessions.md#moving-tabs-and-panes).
+
 ## Sessions on another host
 
 Add `-H HOST` to run the command against the daemon on another machine over SSH:
@@ -497,9 +584,13 @@ default. Press the prefix, then a key:
 | `s` | session picker |
 | `w` | open the session as a window (see below) |
 | `P` | the programs that control the session (see [Driving a pane from a script](#driving-a-pane-from-a-script)) |
+| `B` | bring a session, a tab or a pane of the same daemon into this session (see below) |
 | `:` | command palette |
 | `r` | redraw |
 | `?` | key help |
+
+The key help (the prefix, then `?`) lists these keys and, in a part of its own, the palette's
+actions that have no key.
 
 Press the prefix twice to send it to the program. Change the bindings in the configuration:
 
@@ -511,6 +602,39 @@ prefix = "ctrl+a"            # or "none" for no prefix
 "v" = "split_right"
 "x" = "none"                 # remove a default binding
 ```
+
+### Bringing tabs and panes here, detaching, ending everything
+
+The prefix and then `B` asks "Bring here (NAME, NAME:N or %ID):". Type a session's name to
+bring all its tabs into this session, `NAME:N` for its tab `N`, or a pane's `%ID` (as
+`crabitty ls --json --panes` lists it) for one pane, which is split beside the focused pane.
+When the daemon wants your word first (see [Moving tabs and panes](#moving-tabs-and-panes-between-sessions)),
+its sentence follows with "Bring it here? (y/n)". When this session is itself brought into
+another one, the client leaves and says where it went and how to reach it.
+
+Closing a pane (`x`) or a tab (`&`) in which a program runs asks, after the daemon's sentence on
+what runs there, "Detach or close? (d/c, Esc cancels)". `d` makes it a session of its own that
+keeps running, `c` closes it and ends what runs in it.
+
+Two actions have no key and run from the palette (the prefix, then `:`):
+
+- `detach_pane` makes the focused pane a session of its own. The new session is named after the
+  pane's program, and the status line says "Detached as 'NAME'."
+- `session_end_all` ends every session of the daemon. It lists them ("This ends 3 sessions:
+  build (cargo), notes, work. Type yes to end them:") and goes on only when you type the word
+  `yes`. The client then leaves and says which sessions ended, which did not and why, and which
+  were started meanwhile and left running.
+
+Bringing and ending everything are refused in a session of another account and in a tmux
+session; ending everything also on a read-only attachment. Give `detach_pane` or
+`session_end_all` a key under `[client.prefix_keys]` if you use them often.
+
+### The status line
+
+The line at the bottom (`client.status`: `top`, `bottom` or `off`) shows the session, the host,
+the tabs, the mode, the tray, jobs, its marks and the prefix. Its items, their order and the
+figures of the computer the session runs on come from the `[status_bar]` section of the
+configuration, which the client reads once, when it starts: see [The status bar](status-bar.md).
 
 ### Opening the session as a window
 

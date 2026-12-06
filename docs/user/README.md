@@ -13,17 +13,19 @@ helper commands: `crab`](crab.md) describes the second.
 
 | Page | What it covers |
 |---|---|
-| [Sessions from a terminal](sessions-terminal.md) | `new`, `attach`, `ls`, `kill`, detaching, the prefix keys, copy mode, mouse; reading and typing into panes from a script (`capture`, `send`, `run`, `wait`, `watch`, `commands`, `token`) |
+| [Sessions from a terminal](sessions-terminal.md) | `new`, `attach`, `ls`, `kill` (also `kill --all`), detaching, moving tabs and panes between sessions (`join`, `move-tab`, `move-pane`, `detach-pane`), the prefix keys, bringing here, copy mode, mouse; reading and typing into panes from a script (`capture`, `send`, `run`, `wait`, `watch`, `commands`, `token`) |
 | [Driving sessions from a program](driving-sessions.md) | For a program that starts, reads, types into and closes sessions: the commands with `--json`, every answer's keys, exit statuses, limits, and a table from the tmux commands such a program uses |
 | [AI tools over MCP](mcp.md) | `crabitty mcp`: letting an AI tool read panes and ask to type into them |
 | [Sharing with another account](sharing.md) | Letting a co-worker's account on the same machine watch or type in your sessions, what they type, who is attached, taking access away |
-| [Sessions in the GUI](sessions-gui.md) | Session windows, opening them (new-tab menu, palette, links), closing a window (Detach, Close, `sessions.on_close`), parking panes in the tray, persistent profiles, banners |
+| [Sessions in the GUI](sessions-gui.md) | Session windows, opening them (new-tab menu, palette, links), the overview and bringing a session, tab or pane here, closing a window (Detach, Close, Close all, `sessions.on_close`), detaching a pane or a tab, ending every session, right-clicks in programs that use the mouse, parking panes in the tray, persistent profiles, banners |
 | [The session daemon](daemon.md) | How it starts, starting it at login, the systemd user unit, where its files live, limits, live upgrade |
 | [Notifications](notifications.md) | Rules, channels, secrets, private endpoints, confirmations in the window |
 | [Themes](themes.md) | The bundled themes, choosing one, following the system, background opacity, text that is hard to read, your own themes |
 | [The relay](relay.md) | Being alerted when a host goes silent: enrol, watch, what an alert means |
 | [tmux](tmux.md) | Adopting tmux sessions, and what is refused |
-| [The agents plugin](agents.md) | Claude Code and Codex in session panes: what it reads, hooks, permissions |
+| [The agents plugin](agents.md) | Claude Code and Codex: the running and recent agents, going to one, resuming one, what it reads, hooks, permissions |
+| [The status bar](status-bar.md) | The line of items the in-terminal client shows: every item, formats, the computer's figures, commands of your own |
+| [Keys](keys.md) | Binding keys to actions in the window and in the in-terminal client |
 | [Security notes](security.md) | Read-only attachments, shared hosts, the access log |
 
 Phase 6 adds devices and network services:

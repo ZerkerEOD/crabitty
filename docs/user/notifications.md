@@ -62,6 +62,11 @@ Triggers on local panes in the GUI work whether plugins are on or off.
 
 Watch events live with `crabitty events tail` (`--json`, `--type PATTERN`, `-H HOST`).
 
+`session.exited` says in `data.reason` why a session went away: `exited` (its last program
+ended), `killed`, `server-exit` (the daemon stopped), or `merged` when all of it was brought into
+another session (`crabitty join`, the overview's "Bring here"). With `merged` no program ended,
+and the built-in rules do not notify about it.
+
 ### Prompts and commands of a shell
 
 Three event types follow the shell of a pane in a session: `shell.prompt` (the shell
@@ -164,6 +169,8 @@ about a second and a half, and it takes no clicks or keys: what is under it work
 - "Config reloaded" after "Reload Config" read your configuration without a problem.
 - "A program copied to the clipboard" when a program in the terminal put text on your clipboard
   (OSC 52) and `clipboard.osc52_write` allows it.
+- "Detached as 'NAME'. Find it in the overview." after a pane or a tab became a session of its
+  own, and "Brought 'NAME' here." after the overview brought something into the window.
 
 Selecting text with `clipboard.copy_on_select` shows no note, and problems are still shown in
 the banner at the top of the window. To turn the notes off, switch off "Show confirmations"

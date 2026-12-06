@@ -40,7 +40,9 @@ Session-window actions: "Detach This Window (Its Programs Keep Running)" (`sessi
 (`session_kill`, asks first) and "Follow or Unfollow the Session's View" (`session_follow`: with
 an independent view you look around without moving the others). In a session window, "Sessions:
 Attach…" also offers these, and "Size policy: smallest", "active" and "largest" for the session.
-Detaching closes the window and leaves the session running; attach again to get it back.
+Detaching closes the window and leaves the session running; attach again to get it back, or
+find it in the overview. "Detach Pane" and "Detach Tab" make one pane or one tab a session of its
+own, and "End All Sessions…" ends every session (see [Closing a window](#closing-a-window)).
 
 Each session in "Sessions…" says how long it has been idle ("idle for 3 hours": no typing, no
 output, no attach or detach), or "running" when a program other than the shell runs in one of
@@ -98,30 +100,71 @@ type reaches them while the overview is open.
 
 The tree lists:
 
-- "Windows here": this application's windows, their tabs and panes, and their parked panes.
-- "Sessions on this computer": the daemon's sessions, with their tabs,
-  panes and parked panes. A session that is open in a window here is listed once, here, and
-  marked as open. The daemon is never started just to show the overview: when it is not
-  running, the overview says so.
-- Hosts you reach over SSH, paired hosts and other accounts' sessions. They stay collapsed and
-  are contacted only when you expand them, because SSH may ask for a password. A host whose
-  sessions could not be listed says why and is not asked again until you press `Ctrl+R` or
-  expand it again.
+- "Windows here": this application's windows, their tabs and panes, and their parked panes. A
+  window that shows a session is listed under that session's daemon instead, once the
+  daemon's sessions are listed.
+- "Sessions on this computer": the daemon's sessions, with their tabs, panes and parked panes.
+  A session that a window shows is listed once, under its daemon, and the row says where it is
+  shown (see below). The daemon is never started just to show the overview: when it is not
+  running, the overview says so. The last row, "End all sessions…", ends every session of this
+  computer (see [Ending every session](#ending-every-session)); it is there only while a
+  session runs.
+- Hosts you reach over SSH, paired hosts and other accounts' sessions. They stay closed and are
+  contacted only when you open them, because SSH may ask for a password. A host whose sessions
+  could not be listed says why and is not asked again until you press `Ctrl+R` or open it
+  again.
 - "Another host…" asks for an SSH alias and adds that host. "Another account…" asks for an
   account that shares its sessions with you.
+
+When the overview opens, the rows of this computer's sessions are open as far as
+`overview.expand` says (Settings, Overview, "Rows open at first"): `all` (the default) shows
+every session with its tabs and their panes, `sessions` shows each session with its tabs only,
+and `none` shows the sessions alone.
+
+```toml
+[overview]
+expand = "all"       # "all", "sessions" or "none"
+enter = "window"     # what Enter does: "window" or "here" (see the keys below)
+```
+
+A row you open or close yourself stays that way the next time you open the overview, in any
+window, until the application quits.
+
+Each session row says where the session is shown, after its name:
+
+| Words | Meaning |
+|---|---|
+| this window | the window the overview is open in shows it |
+| another window | another window of this application shows it |
+| open in 2 other clients: window, terminal client | a window of another program, a terminal client, a phone or a program shows it |
+| detached | nothing shows it |
+
+Other words on a row keep their meaning: "running" (a program other than the shell runs),
+"parked", "ended", "read-only", "tmux" and "saved" (a session the daemon kept after a restart,
+which runs nowhere until it is started again).
 
 Keys:
 
 | Key | What it does |
 |---|---|
+| Enter | Goes to where the row is shown, or opens it in a window of its own (see below) |
+| Shift+Enter | Brings the row into this window (see [Bringing a session, tab or pane here](#bringing-a-session-tab-or-pane-here)) |
+| Space, while the filter is empty | Brings the row into this window, as Shift+Enter does |
+| Delete (on a Mac, Command+Backspace) | Ends the session, or closes the pane, tab or window, after the usual question |
+| F2 | Renames the session or the tab (a pane's row renames its tab) |
+| Right-click | A menu of what can be done with the row: Go There, Bring Here, Rename…, Detach, End…; what cannot be done is greyed out |
+| `?` | Shows or hides the list of every key ("Keys of the overview") |
 | Typing | Filters the tree; the windows, sessions and tabs around a match stay visible |
-| Up, Down, Page Up, Page Down, Home, End | Move the selection |
-| Left | Collapses the selected row, or goes to the row it belongs to |
-| Right, Tab | Expands the selected row, or goes into it |
-| Enter | Goes there (see below) |
-| Esc | Clears the filter; when it is empty, closes the overview |
 | Backspace | Removes the filter's last character |
+| Up, Down, Page Up, Page Down, Home, End | Move the selection |
+| Right, Tab | Opens the selected row, or goes to its first row |
+| Left | Closes the selected row, or goes to the row it belongs to |
 | `Ctrl+R` | Asks every listed host again |
+| Esc | Hides the list of keys, then clears the filter, then closes the overview |
+
+`overview.enter = "here"` swaps Enter and Shift+Enter: Enter brings the row here, Shift+Enter
+goes to it. Two lines at the bottom of the overview repeat the main keys, and they stay while a
+message is shown there.
 
 A click selects a row, a double click goes there, and the wheel scrolls the tree. While the
 overview is open the only other keys that work are the ones bound to `open_overview` (closes
@@ -132,10 +175,72 @@ Enter on:
 - a pane, tab or window of this window or another window here: that window comes to the front
   with that tab and pane in focus;
 - a parked pane: its window comes to the front and the pane is restored beside the focused one;
-- a session, tab or pane of a session that is open in a window here: that window comes to the
-  front and focuses the pane (a read-only window only moves its own view);
-- a session that is not open here: it opens in a new session window, which focuses that pane
-  (or restores that parked pane) once the session has arrived.
+- a session, tab or pane of a session that a window here shows: that window comes to the front
+  and focuses the pane (a read-only window only moves its own view);
+- a session that a window of another Crabitty program shows (another instance, started with
+  its own `--config`, for example): the daemon asks that window to come forward with that tab
+  and pane, and the overview says "Asked the other window to come forward." When no such window
+  can be raised within a few seconds, a new window opens here instead;
+- a session that no window here shows: it opens in a new session window, which focuses that
+  pane (or restores that parked pane) once the session has arrived. When the session is also
+  open somewhere else, the new window says where, for example "Also open in: the terminal
+  client on this computer, a phone."
+
+Delete and F2 work in the window that shows the row: another window here comes forward and asks
+there. Ending a session from its row asks "End session 'NAME'?" and says how many programs run in
+it. A session that no window here shows can be ended or renamed from the overview when it runs
+on this computer or on a host over SSH; one of a paired host or of another account only from a
+window that shows it. A tab or a pane can be closed or renamed only while a window here shows its
+session. The menu says why when an entry is greyed out.
+
+### Bringing a session, tab or pane here
+
+"Bring here" (Shift+Enter, Space, or Bring Here in the row's menu) moves what the row names
+into the session this window shows, without stopping any program in it:
+
+- a session: all of its tabs become tabs of this window's session, and the session it came from
+  goes away once it is empty;
+- a tab: that tab, with all its panes;
+- a pane: that pane, shown or parked, split beside the focused pane.
+
+The overview then says "Brought 'NAME' here. To put it back, right-click it in the overview."
+For a tab, the row's menu offers "Put It Back", which returns the tab to the session it came
+from, or "Move Back to a Window of Its Own" when that session went away meanwhile.
+
+An ordinary window is not a session yet, so it can take only sessions of this computer.
+Bringing something into it asks first: "This window becomes a session so that 'NAME' can join
+it." On Bring Here the window becomes a session of this computer's daemon (as "Make This Window
+a Session" does) and then takes what you brought.
+
+The daemon asks for your word, in a question titled "Bring here?", when:
+
+- a whole session moves ("All of 'build' moves into 'work' and 'build' goes away. No program is
+  ended."), also when the last tab of a session that has parked panes moves, which takes the
+  whole session with it;
+- the session you bring into is shared with other accounts and the one you take from is not:
+  what moves becomes visible to them;
+- the session you take from is open in a window or a client: what moves leaves it there.
+
+A window whose session was brought into another one says "This session was brought into
+'NAME'." and offers "Go There", which opens that session and closes this window. When another
+window here already shows that session, the window closes without a word.
+
+What can be brought:
+
+- Tabs and panes can only be brought into a session of the same daemon: a session of this
+  computer into a window of a session of this computer, a session of a host into a window of a
+  session of that host. A session of another account never moves, and nothing moves into a
+  window that shows another account's session.
+- Only the owner of the sessions, or a paired device with the admin role, may move them; a
+  read-only window cannot.
+- A saved session must be started first: press Enter on it.
+- Nothing of a tmux session moves, and nothing moves into one.
+- A daemon of an older version cannot move tabs or panes; restart it to update it.
+
+When a move cannot be made the overview says why in a sentence, for example "The connection to
+the session daemon is being restored. Try again in a moment." or "Too many moves are waiting
+for the session daemon. Try again in a moment." If the connection was lost before the daemon
+answered, the overview says that the move may or may not have been made: look at the tree again.
 
 The preview shows the pane's screen in its own colours at the window's font size. A pane larger
 than the space shows its top-left part; a smaller one is centred. In a window smaller than 60
@@ -146,71 +251,140 @@ daemon is older.").
 
 ## Closing a window
 
-Closing a whole window (its close button, "Close Window", or "Quit") asks one question, "Close
-this window?", when a program is running in it or a parked task is still running. A window with
-nothing but shells waiting at their prompts closes without a question: in an ordinary window
-the shells end; a session window detaches and the session keeps running. A session window also
-asks when the daemon has not told the window whether something runs (for example just
-after it attached), so it never decides on a guess. The question has three answers:
+Every way of closing a window (its close button, "Close Window", `Alt+F4`, the taskbar, closing
+its last tab or its last pane) is decided in one place, and when the window asks, it asks one
+question, "Close this window?", with three answers and Cancel:
 
-| Answer | An ordinary window | A session window |
+| Answer | A session window | An ordinary window |
 |---|---|---|
-| Detach (the default button) | its programs keep running in a new session with the name in the field, and the window closes | the session keeps running and the window closes |
-| Close | the programs end | the session ends, with every program in it |
+| Detach (the default button) | the session and its programs keep running in the background; the window closes | its programs keep running in a new session with the name in the field; the window closes |
+| Close | the session ends, with every program in it | the programs end |
+| Close all | every session and every window ends, after a second question (see [Ending every session](#ending-every-session)) | the same |
 | Cancel | nothing happens | nothing happens |
 
-The question says how to come back: run `crabitty attach -t NAME`, or choose "Sessions…" in the
-new-tab menu. For an ordinary window it also says when a program or a parked task is still
-running, and it shows the name of the new session in a field you can change before you choose
-Detach (Enter in the field is Detach). While the name has characters other than letters, digits,
-`.`, `_` and `-`, or is longer than 64 characters, Detach is greyed out and the rule shows. If a
-session of that name exists, a number is added to it. If the programs cannot be moved to a
-session, the window stays open and a banner says why.
+"What is the difference?" in the question unfolds a few sentences on the three answers. Under
+them the question lists your other sessions on this computer, one line each with what runs in
+it and where it is shown, for example "build: runs cargo, open in a terminal" or "notes: nothing
+is running, detached". The places it names are "open in a window here", "open in a window of
+another program", "open in a terminal", "open on a phone" and "another account is attached".
+When there is none it says "No other session is running." On Linux the question opens at once
+and the list follows a moment later; on macOS and Windows the question waits up to two seconds
+for the list and then opens, saying so when the list did not come in time.
 
-Tick "Do not ask again" to keep the answer. It is stored in `sessions.on_close`, which you can
-also set in Settings ("When a window closes") or in the config file:
+When does it ask?
+
+- **A session window always asks**, whether or not something runs in it, unless an answer was
+  kept with "Do not ask again" (or `sessions.on_idle_close` says otherwise, see below). The question says how to come back: run `crabitty attach -t
+  NAME`, or choose "Sessions…" in the new-tab menu, or find the session in the overview.
+- **A window that may not end its session** closes without a question and leaves the session
+  running: a read-only window, a window on another account's session, and a window whose
+  session is disconnected or has ended.
+- **An ordinary window asks when a program or a parked task is still running.** With nothing
+  but shells at their prompts it closes, and the shells end. It shows the name of the new
+  session in a field you can change before you choose Detach (Enter in the field is Detach).
+  While the name has characters other than letters, digits, `.`, `_` and `-`, or is longer than
+  64 characters, Detach is greyed out and the rule shows. If a session of that name exists, a
+  number is added to it. If the programs cannot be moved to a session, the window stays open and
+  a banner says why.
+- **When a window cannot be detached**, the question has no Detach and says why in one line in
+  its place: for example when the daemon is not available, or a pane does not run a local
+  program. Close and Close all remain.
+
+Tick "Do not ask again" to keep Detach or Close; Close all is never kept. The answer is stored in
+`sessions.on_close`, which you can also set in Settings (Sessions, "When a window closes") or in
+the config file:
 
 ```toml
 [sessions]
-on_close = "ask"      # "ask", "detach" or "close"
+on_close = "ask"         # "ask", "detach" or "close"
+on_idle_close = "ask"    # "ask", "end" or "keep"
 ```
 
-| Value | Closing a window |
-|---|---|
-| `ask` (default) | asks when a program or a parked task is running; otherwise an ordinary window closes and its shells end, and a session window detaches |
-| `detach` | keeps its programs running, without a question, when something is running; otherwise as `ask` without a question: an ordinary window closes and its shells end, and a session window detaches |
-| `close` | ends its programs, and the session of a session window, without a question, when something is running; otherwise as `ask` without a question: an ordinary window closes and its shells end, and a session window detaches and the session keeps running |
+A kept answer applies to every close of a session window from then on, whether something runs
+in it or not: `detach` lets the session run on, `close` ends it, and nothing is asked. For an
+ordinary window, `detach` hands its programs to the daemon when something runs and otherwise
+closes it (its shells end), and `close` ends its programs; neither asks. To be asked again, set
+`on_close` back to `ask`.
 
-An idle window is not asked about: closing an ordinary window where nothing is running ends its
-shells and what they showed without a question, with every value of `sessions.on_close`. To be
-asked every time, keep `ask` and set `tabs.confirm_close = "always"`; the question then comes
-even when nothing is running. With `detach` or `close` nothing is asked, whatever
-`tabs.confirm_close` says. In a session window a program that started a fraction of a second
-before you close may not be known yet; the window then detaches, and the program keeps running
-in the session. When the daemon cannot tell whether anything runs, `close` ends the session.
+| `sessions.on_close` | A session window | An ordinary window where something runs | An ordinary window with only shells at their prompts |
+|---|---|---|---|
+| `ask` (default) | asks | asks | closes, its shells end (asks first with `tabs.confirm_close = "always"`) |
+| `detach` | detaches without a question | detaches without a question | closes, its shells end |
+| `close` | ends the session without a question | ends the programs without a question | closes, its shells end |
 
-"Quit" (`quit`, no key by default) closes every window and asks once, about the windows where
-something is running. The other windows close as they would on their own, whatever you answer: an
-ordinary window where nothing is running ends its shells, and a window that shows a session
-detaches. The question says so. When nothing is running anywhere, nothing is asked.
+`sessions.on_idle_close` is for a window that is a session only because new windows are kept
+running (see [When every window is a session](#when-every-window-is-a-session)), and only
+while `on_close` is `ask`. In Settings it is "Closing an idle kept window".
 
-Where the programs cannot be kept, there is no Detach: the window asks "Close this window?"
-only when a program is still running (`tabs.confirm_close`), as before. That is the case when
-the daemon is not available, and for a window with a pane that is not a local program. A session window that is read-only, disconnected or already ended closes
-without a question and leaves the session alone.
+"Quit" (`quit`, no key by default) closes every window and asks one question for all of them,
+about the session windows and the ordinary windows where something runs. The other windows close
+as they would on their own, whatever you answer: an ordinary window where nothing is running
+ends its shells, and a window that may not end its session leaves it running. The question says
+so. When nothing is asked about, nothing is asked. Close all in that question opens the second
+question of [Ending every session](#ending-every-session).
 
-Closing a tab or a pane is not affected (`tabs.confirm_close`), and a window whose last shell
-exits closes without a question.
+A window whose last shell exits closes without a question.
 
-A window that is a session only because new windows are kept running follows
-`sessions.on_idle_close` when nothing runs in it; see
-[When every window is a session](#when-every-window-is-a-session).
+### Closing or detaching a tab or a pane
+
+Closing a tab or a pane in which a program runs asks "Close this tab?" or "Close this pane?",
+with Detach, Close and Cancel. Detach makes it a session of its own that keeps running in the
+background, without a window; Close ends what runs in it. The window then says "Detached as
+'NAME'. Find it in the overview." A tab or a pane with only a shell at its prompt closes without
+a question. `tabs.confirm_close` decides as before: `never` closes without asking, `always` asks
+every time. Closing the last tab or the last pane of a window asks the window's question
+instead, and `sessions.on_close` does not change what a tab or a pane asks.
+
+To detach without closing, use "Detach Pane" (`detach_pane`, also in the pane's right-click
+menu) or "Detach Tab" (`detach_tab`); neither has a key unless you give it one. Detaching the last
+pane or the last tab of a window detaches the window.
+
+- In a session window the pane or the tab leaves the session and becomes a session of its own on
+  the same daemon. The pane keeps its program and its screen.
+- In an ordinary window the pane or the tab is handed to this computer's daemon, as a window is
+  when it is detached.
+- The new session is named after the folder of the pane (`api` for a pane in `~/work/api`), by
+  the rule of [the session made from a window](#opening-a-session-window), with a number added
+  when the name is taken.
+
+When a pane or a tab cannot be detached, its question has no Detach and says why: a read-only
+window, a pane of another account's session, a window whose daemon is not connected, or a
+daemon of an older version ("The session daemon is older and cannot detach a pane. Restart it
+to update it.").
+
+A session's last tab cannot leave while panes of the session are parked: move the whole session
+instead (see [Bringing a session, tab or pane here](#bringing-a-session-tab-or-pane-here)).
+
+### Ending every session
+
+Close all in the close question, "End All Sessions…" (`session_end_all`) in the palette and in a
+pane's right-click menu, and the row "End all sessions…" at the end of "Sessions on this
+computer" in the overview all open the same second question, "End all sessions?". It never has a
+"Do not ask again", and its default button is Cancel. It lists:
+
+- what ends: every session of this computer's daemon, with what runs in it and where it is
+  shown, and every window of this application, with the sessions on other computers that those
+  windows show;
+- what is not touched, and why: "Sessions on other computers that no window here shows are not
+  touched." Another account's session that a window here shows is not ended, and neither is a
+  session a window here shows read-only; those windows only close.
+
+The button that ends everything ("End all 3 sessions") works only after you tick the box above
+it ("I understand that 3 sessions and what runs in them will end"). On macOS the button cannot
+be greyed out: pressed without the tick, the question comes back and says "Tick the box first
+to end every session." On yes the window says "Ending every session…", the sessions end, and
+every window of this application closes. When a session could not be ended, or one was started
+while the others were ending, one more question names it with the reason and asks whether to
+close every window all the same.
 
 ## What the window tells you
 
 A chip shows `<session> @ <host>` and the connection state (connected, reconnecting, connecting,
-ssh prompt, detached, ended, disconnected, plus `read-only` or `independent`). Banners explain
-changes:
+ssh prompt, detached, ended, disconnected, plus `read-only` or `independent`). A long name is
+cut in the chip: hold the pointer over it to read the whole name, the computer, the state and how
+many clients are attached. Click the chip for a menu: in a session window "Rename Session…",
+"Detach", "Overview…" and "End Session…"; in an ordinary window, which shows its own name there,
+"Rename Window…", "Make This Window a Session" and "Overview…". Banners explain changes:
 
 | Banner | Meaning |
 |---|---|
@@ -294,6 +468,33 @@ A coloured line marks every edge of the window beyond which the session goes on.
 these lines to look further in that direction: the part moves by half the window's width or
 height, and stays there until the cursor moves or the focus changes. Mouse clicks, selections and
 divider drags act on the cells you see. Panes that lie wholly outside the part are not drawn.
+
+## Right-click in a program that uses the mouse
+
+A right-click in a pane opens the window's menu. Some programs ask the terminal for the mouse
+(editors, file managers, coding assistants such as Claude Code); while such a program has it,
+`mouse.right_click` decides what a right-click does (Settings, Clipboard and mouse, "Right-click
+in mouse programs"):
+
+```toml
+[mouse]
+right_click = "ask"   # "ask", "menu" or "program"
+```
+
+| Value | A right-click | Shift+right-click |
+|---|---|---|
+| `ask` (default) | opens the menu | goes to the program |
+| `menu` | opens the menu | goes to the program |
+| `program` | goes to the program | opens the menu |
+
+With `ask`, the first right-click in such a program, once in each window while the application
+runs, also tells you what a right-click does and that you can change it in Settings. Shift is
+not passed on to the program, and the press and the release of one click always go to the same
+place. While you drag a selection, the mouse is the window's.
+
+When the menu opened but you meant the click for the program, "Send Right-Click to the Program",
+at the top of the menu, sends it the click the window kept. A right-click in a pane that does not
+have the focus focuses it and opens the menu. On macOS, Control+click counts as a right-click.
 
 ## Parking a pane
 
@@ -387,24 +588,26 @@ session:
   session window.
 - **When its last shell exits**, the window does what `shell.on_exit` says, as an ordinary
   window does: it closes, or holds and closes on a key.
-- **Closing it while nothing runs** follows `sessions.on_idle_close`:
+- **Closing it while nothing runs** asks the question of every session window, unless
+  `sessions.on_idle_close` says otherwise (Settings, Sessions, "Closing an idle kept window"):
 
   ```toml
   [sessions]
-  on_idle_close = "end"   # "end", "keep" or "ask"
+  on_idle_close = "ask"   # "ask", "end" or "keep"
   ```
 
   | Value | Closing such a window where nothing runs |
   |---|---|
-  | `end` (default) | ends the session, as closing an ordinary window ends its shells |
-  | `keep` | leaves the session running in the background |
-  | `ask` | asks the question of a window where something runs: Detach, Close or Cancel |
+  | `ask` (default) | asks: Detach, Close, Close all or Cancel |
+  | `end` | ends the session without a question, as closing an ordinary window ends its shells |
+  | `keep` | leaves the session running in the background without a question |
 
-  It is never ended this way, only left running, when you named it, renamed it, detached it
+  It applies only while `sessions.on_close` is `ask`: a kept Detach or Close applies to every
+  close. With `end` or `keep`, `tabs.confirm_close = "always"` still brings the question. The
+  window asks, whatever this setting says, when you named the session, renamed it, detached it
   yourself or attached to it by name, when another window, device or account is attached to it,
-  or when a program controls it. When something runs, or when the daemon has not said yet
-  whether something runs, `sessions.on_close` decides as for any session window. With
-  `on_close = "ask"` and `tabs.confirm_close = "always"` the question still comes.
+  when a program controls it, when something runs in it, and when the daemon has not said yet
+  whether something runs.
 - **Saving a layout.** A layout file saved from such a window holds what one saved from an
   ordinary window holds: with `--with-commands`, the program a layout started in a pane, and a
   comment with the program running in a pane's shell (see [layout files](layouts.md)).
@@ -414,8 +617,10 @@ session:
   [the audit log](audit-log.md#your-sessions-and-other-computers)).
 - **Moving a tab out.** "Move Tab to New Window" in any session window makes the tab a session of
   its own, with its programs still running, and opens a window on it. The new session is named
-  as a new window's is (`session-2`, the first free number). A tab cannot move from one
-  session window into another.
+  as a new window's is (`session-2`, the first free number). A session's last tab cannot be
+  moved out while panes of the session are parked: move the whole session instead. To move a
+  tab or a pane into another session window, use the overview's "Bring here" in that window
+  (see [Bringing a session, tab or pane here](#bringing-a-session-tab-or-pane-here)).
 
 **After an upgrade.** Windows that were open before you upgraded stay ordinary windows until you
 close them; `crabitty promote --all` makes every one of them a session now. New windows are
@@ -447,8 +652,8 @@ persistent = true
 `[sessiond] default_persistent`, on unless you turn it off, does the same for every profile (see
 [When every window is a session](#when-every-window-is-a-session)). The session is named after
 the profile and the first free number: `work-1`, `work-2`, … (`session-1` without a profile).
-A persistent profile's window is the session you asked for: closing it while nothing runs
-leaves it running, whatever `sessions.on_idle_close` says.
+A persistent profile's window is the session you asked for: closing it asks, as every session
+window does, whatever `sessions.on_idle_close` says.
 
 ## Read-only attachments
 
