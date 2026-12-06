@@ -32,6 +32,33 @@ const FALLBACK_RETRY: Duration = Duration::from_secs(1);
 /// opened: ").
 pub(super) const FOREIGN_LINK: &str = "it comes from another account's session";
 
+/// Makes the user's config file at `path` when there is none: its folder,
+/// then the file with every setting written out as a comment
+/// ([`new_config_text`](crate::settings::keys::new_config_text)), so that
+/// the person who opens it sees what can be set. A file that exists is
+/// left alone, also one that appears while this runs (`create_new` never
+/// truncates). Returns whether a file was made.
+pub(super) fn create_config_file(path: &Path) -> std::io::Result<bool> {
+    use std::io::Write;
+    if path.exists() {
+        return Ok(false);
+    }
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let mut f = match std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(path)
+    {
+        Ok(f) => f,
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => return Ok(false),
+        Err(e) => return Err(e),
+    };
+    f.write_all(crate::settings::keys::new_config_text().as_bytes())?;
+    Ok(true)
+}
+
 /// `new_tab:<profile>` entries for the visible profiles: user profiles,
 /// then the offered detected ones (spec 6.4, 8.4).
 pub(super) fn profile_entries(
@@ -95,6 +122,34 @@ impl DetachedTab {
 }
 
 impl TerminalWindow {
+    // ------------------------------------------------------ button tooltips
+
+    /// The tooltip of a button of the strip: the new-tab button, its
+    /// profile menu, a tab's close button and the drawn caption's three
+    /// buttons, in plain words with the key that does the same where one
+    /// is bound ("New tab (Ctrl+Shift+T)"). `None` for every other part.
+    pub(super) fn button_tooltip(&self, hit: crate::chrome::ChromeHit) -> Option<String> {
+        use crate::chrome::{CaptionButton, ChromeHit};
+        let (words, action) = match hit {
+            ChromeHit::NewTab => ("New tab", Some("new_tab")),
+            ChromeHit::ProfileMenu => ("New tab with a profile", None),
+            ChromeHit::TabClose(_) => ("Close tab", Some("close_tab")),
+            ChromeHit::Caption(CaptionButton::Minimize) => ("Minimise", None),
+            ChromeHit::Caption(CaptionButton::Maximize) if self.maximized => ("Restore", None),
+            ChromeHit::Caption(CaptionButton::Maximize) => ("Maximise", None),
+            ChromeHit::Caption(CaptionButton::Close) => ("Close window", Some("close_window")),
+            _ => return None,
+        };
+        let key = action
+            .and_then(|a| crabitty_config::ActionRef::parse(a).ok())
+            .and_then(|a| self.keymap.chord_for(&a))
+            .map(|c| c.label(crate::keybind::System::current()));
+        Some(match key {
+            Some(k) => format!("{words} ({k})"),
+            None => words.to_owned(),
+        })
+    }
+
     // ------------------------------------------------------ dynamic entries
 
     /// Profiles and themes into the registry (after the theme list, a
@@ -593,26 +648,14 @@ impl TerminalWindow {
         Ok(names)
     }
 
-    /// `open_config_file`: the user file (created with a comment when it
-    /// does not exist yet) in the system's handler.
+    /// `open_config_file`: the user file (made from the commented example
+    /// when it does not exist yet, [`create_config_file`]) in the system's
+    /// handler.
     pub(super) fn open_config_file(&mut self, host: &mut dyn Host) -> Result<(), ActionError> {
         let path: PathBuf = self.process.config().sources().and_then(|s| s.user).ok_or(
             ActionError::Unavailable("the config file location is not known"),
         )?;
-        if !path.exists() {
-            if let Some(dir) = path.parent() {
-                let _ = std::fs::create_dir_all(dir);
-            }
-            // `create_new`: never truncates a file that appeared meanwhile.
-            if let Ok(mut f) = std::fs::OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(&path)
-            {
-                use std::io::Write;
-                let _ = f.write_all(b"# Settings; see the example configuration for every key.\n");
-            }
-        }
+        let _ = create_config_file(&path);
         if !host.open_file(&path) {
             self.show_banner(
                 format!("Config file: {}", path.display()),
@@ -749,5 +792,141 @@ impl TerminalWindow {
             w.model.set_profile(id, profile);
         }
         w
+    }
+}
+
+#[cfg(test)]
+mod config_file_tests {
+    use super::create_config_file;
+    use crate::settings::keys::{NEW_CONFIG_FIRST_LINE, new_config_text};
+
+    /// A folder of this test's own under the system's temporary folder.
+    fn scratch(name: &str) -> std::path::PathBuf {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos());
+        std::env::temp_dir().join(format!("cfgfile-{name}-{}-{nanos}", std::process::id()))
+    }
+
+    // Broken, this shows a new config file holding the old one-line stub
+    // (or nothing) instead of every setting written out as comments, or a
+    // missing folder that is never made.
+    #[test]
+    fn a_missing_file_is_made_from_the_commented_example() {
+        let dir = scratch("missing");
+        let path = dir.join("nested").join("config.toml");
+        assert!(create_config_file(&path).expect("made"));
+        let text = std::fs::read_to_string(&path).expect("read");
+        assert_eq!(text, new_config_text());
+        assert!(text.starts_with(NEW_CONFIG_FIRST_LINE));
+        // Every line is a comment or empty: the new file changes nothing.
+        assert!(
+            text.lines()
+                .all(|l| l.trim().is_empty() || l.trim_start().starts_with('#')),
+            "{text}"
+        );
+        // The file loads as a configuration.
+        assert!(text.parse::<toml::Table>().is_ok());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // Broken, this shows the person's own file overwritten by the example
+    // when "open config file" runs again.
+    #[test]
+    fn a_file_that_exists_is_left_alone() {
+        let dir = scratch("exists");
+        std::fs::create_dir_all(&dir).expect("dir");
+        let path = dir.join("config.toml");
+        std::fs::write(&path, "[cursor]\nblink = false\n").expect("write");
+        assert!(!create_config_file(&path).expect("checked"));
+        assert_eq!(
+            std::fs::read_to_string(&path).expect("read"),
+            "[cursor]\nblink = false\n"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
+mod button_tooltip_tests {
+    use std::sync::Arc;
+
+    use crabitty_config::Config;
+    use crabitty_render::{Renderer, SurfaceSize};
+    use crabitty_text::{FontConfig, FontSystem, Hinting, Scale};
+
+    use super::TerminalWindow;
+    use crate::chrome::{CaptionButton, ChromeHit};
+    use crate::keybind::System;
+    use crate::{Pane, Waker};
+
+    struct NoWake;
+
+    impl Waker for NoWake {
+        fn wake(&self) {}
+    }
+
+    fn window(config: Config) -> TerminalWindow {
+        let fc = FontConfig {
+            families: vec!["TestMono".into()],
+            size_pt: 12.0,
+            hinting: Hinting::None,
+            ..FontConfig::default()
+        };
+        let fonts = FontSystem::new(
+            &fc,
+            Scale(1.0),
+            Some(&crabitty_text::test_fonts::mono_record()),
+        )
+        .expect("test font loads");
+        let surface = SurfaceSize {
+            width: 800,
+            height: 600,
+            scale: Scale(1.0),
+        };
+        let size = crabitty_vt_core::Size::new(80, 24);
+        let pane = Pane::message(
+            "",
+            "test",
+            crate::apply::engine_config(&config, size),
+            Arc::new(NoWake),
+        );
+        let renderer = Renderer::new(fonts, crate::apply::render_options(&config), surface);
+        let mut w = TerminalWindow::new(config, pane, renderer);
+        w.disable_discovery();
+        w
+    }
+
+    // Broken, this shows the strip's buttons without a tooltip, or the
+    // new-tab button's tooltip without the key that opens a tab.
+    #[test]
+    fn the_strip_buttons_say_what_they_do() {
+        let w = window(Config::default());
+        let key = w
+            .keymap
+            .chord_for(&crabitty_config::ActionRef::parse("new_tab").expect("id"))
+            .map(|c| c.label(System::current()));
+        let tip = w.chrome_tooltip(ChromeHit::NewTab).expect("new tab");
+        match key {
+            Some(k) => assert_eq!(tip, format!("New tab ({k})")),
+            None => assert_eq!(tip, "New tab"),
+        }
+        assert_eq!(
+            w.chrome_tooltip(ChromeHit::Caption(CaptionButton::Minimize))
+                .as_deref(),
+            Some("Minimise")
+        );
+        assert_eq!(
+            w.chrome_tooltip(ChromeHit::Caption(CaptionButton::Maximize))
+                .as_deref(),
+            Some("Maximise")
+        );
+        assert!(
+            w.chrome_tooltip(ChromeHit::Caption(CaptionButton::Close))
+                .is_some_and(|t| t.starts_with("Close window"))
+        );
+        assert!(w.chrome_tooltip(ChromeHit::ProfileMenu).is_some());
+        assert_eq!(w.chrome_tooltip(ChromeHit::Drag), None);
+        assert_eq!(w.chrome_tooltip(ChromeHit::Client), None);
     }
 }

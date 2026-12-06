@@ -30,6 +30,10 @@ pub(crate) struct PopupMenu {
     /// In order.
     pub entries: Vec<Entry>,
     actions: Vec<ActionRef>,
+    /// Why a greyed entry cannot be chosen, by command id less one
+    /// (`Host::show_menu_tipped`): shown as a tooltip while the entry is
+    /// highlighted (`WM_MENUSELECT`).
+    tips: Vec<Option<String>>,
 }
 
 /// A label as menu text: control characters removed (the label may hold
@@ -47,8 +51,14 @@ impl PopupMenu {
     /// Builds the menu. Leading, trailing and repeated separators are
     /// dropped.
     pub(crate) fn build(items: &[MenuItem]) -> Self {
+        Self::build_tipped(items, &[])
+    }
+
+    /// [`build`](Self::build), with `tips[i]` the reason item `i` (of
+    /// `items`, separators counted) is greyed; kept only for greyed items.
+    pub(crate) fn build_tipped(items: &[MenuItem], tips: &[Option<String>]) -> Self {
         let mut m = Self::default();
-        for item in items {
+        for (n, item) in items.iter().enumerate() {
             match item {
                 MenuItem::Action {
                     label,
@@ -57,6 +67,12 @@ impl PopupMenu {
                     enabled,
                 } => {
                     m.actions.push(action.clone());
+                    let tip = tips
+                        .get(n)
+                        .and_then(Option::as_deref)
+                        .map(|t| t.chars().filter(|c| !c.is_control()).collect::<String>())
+                        .filter(|t| !*enabled && !t.trim().is_empty());
+                    m.tips.push(tip);
                     let mut text = menu_text(label);
                     if let Some(c) = chord.as_deref().filter(|c| !c.is_empty()) {
                         text.push('\t');
@@ -87,6 +103,12 @@ impl PopupMenu {
         let i = usize::try_from(cmd).ok()?.checked_sub(1)?;
         self.actions.get(i)
     }
+
+    /// The reason the entry with command id `cmd` is greyed, if it has one.
+    pub(crate) fn tip_for(&self, cmd: u32) -> Option<&str> {
+        let i = usize::try_from(cmd).ok()?.checked_sub(1)?;
+        self.tips.get(i)?.as_deref()
+    }
 }
 
 /// The window (system) menu's About entry (spec 17), appended after a
@@ -114,6 +136,31 @@ pub(crate) fn system_command_action(wparam: usize) -> Option<ActionRef> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // Broken, this shows a greyed item's reason lost, given to an item
+    // that can be chosen, or given to the wrong command id when a
+    // separator comes before it.
+    #[test]
+    fn a_greyed_item_keeps_its_reason_by_command_id() {
+        let items = [
+            item("Copy", "copy", None, true),
+            MenuItem::Separator,
+            item("Bring Here", "paste", None, false),
+            item("Rename", "copy", None, false),
+        ];
+        let tips = [
+            Some("ignored: the item can be chosen".to_owned()),
+            None,
+            Some("The session is on another computer.".to_owned()),
+            None,
+        ];
+        let m = PopupMenu::build_tipped(&items, &tips);
+        assert_eq!(m.tip_for(1), None);
+        assert_eq!(m.tip_for(2), Some("The session is on another computer."));
+        assert_eq!(m.tip_for(3), None);
+        assert_eq!(m.tip_for(0), None);
+        assert_eq!(PopupMenu::build(&items).tip_for(2), None);
+    }
 
     fn item(label: &str, id: &str, chord: Option<&str>, enabled: bool) -> MenuItem {
         MenuItem::Action {

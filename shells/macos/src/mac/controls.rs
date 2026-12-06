@@ -311,6 +311,23 @@ pub(crate) fn set_tooltip(view: &AnyObject, text: &str) {
     }
 }
 
+/// Whether a control takes clicks and typing (greyed when not).
+pub(crate) fn set_enabled(control: &AnyObject, enabled: bool) {
+    // SAFETY: NSControl.h `enabled` is a BOOL property.
+    unsafe {
+        let _: () = msg_send![control, setEnabled: enabled];
+    }
+}
+
+/// The text a text field shows while it is empty.
+pub(crate) fn set_placeholder(field: &AnyObject, text: &str) {
+    // SAFETY: NSTextField.h `placeholderString` is a copied, nullable
+    // NSString property.
+    unsafe {
+        let _: () = msg_send![field, setPlaceholderString: &*ns_string(text)];
+    }
+}
+
 // ---------------------------------------------------------------- windows
 
 /// A new titled, closable, resizable window with `w` by `h` points of

@@ -12,8 +12,18 @@
 //!
 //! A key the menu takes never reaches the terminal; every other Command key
 //! reaches it as Super.
+//!
+//! The terminal's shortcuts come from the key map ([`Keymap::menu_chord`]):
+//! the defaults, or the person's own from `[keybinds]` (a binding to
+//! `none` leaves the item without one, and the key then reaches the
+//! terminal). The menu bar is built again whenever the configuration is
+//! read again, so a change shows at once. AppKit's own items (Hide, Hide
+//! Others, Minimise) keep the system's keys. The Help menu is AppKit's
+//! help menu, with its search field, and one item of ours that opens the
+//! help window.
 
 use crabitty_core::action::BUILTIN_ACTIONS;
+use crabitty_core::keybind::Keymap;
 
 use crate::keys::flag;
 
@@ -34,7 +44,7 @@ pub(crate) struct Item {
     /// What choosing it does.
     pub command: Command,
     /// The key equivalent (`NSMenuItem.keyEquivalent`), empty for none.
-    pub key: &'static str,
+    pub key: String,
     /// The modifiers of the key equivalent (`NSEventModifierFlags`).
     pub mods: u64,
 }
@@ -59,6 +69,9 @@ pub(crate) struct Menu {
     /// The Window menu (`NSApp.windowsMenu`): AppKit lists the windows in
     /// it.
     pub windows: bool,
+    /// The Help menu (`NSApp.helpMenu`): AppKit puts its search field in
+    /// it.
+    pub help: bool,
 }
 
 /// The palette title of action `id`.
@@ -67,15 +80,38 @@ pub(crate) fn action_title(id: &str) -> Option<&'static str> {
 }
 
 const CMD: u64 = flag::COMMAND;
-const SHIFT_CMD: u64 = flag::SHIFT | flag::COMMAND;
 const OPT_CMD: u64 = flag::OPTION | flag::COMMAND;
-const CTRL_CMD: u64 = flag::CONTROL | flag::COMMAND;
 
-fn action(id: &'static str, key: &'static str, mods: u64) -> Entry {
-    action_titled(id, action_title(id).unwrap_or(id), key, mods)
+/// The key equivalent of action `id` and its modifiers, from the key map:
+/// none when no chord with Command runs it, or none the menu can show.
+pub(crate) fn shortcut(keymap: &Keymap, id: &str) -> (String, u64) {
+    keymap
+        .menu_chord(id)
+        .and_then(|c| c.menu_key())
+        .map_or((String::new(), 0), |k| {
+            let mut mods = 0;
+            if k.command {
+                mods |= flag::COMMAND;
+            }
+            if k.shift {
+                mods |= flag::SHIFT;
+            }
+            if k.option {
+                mods |= flag::OPTION;
+            }
+            if k.control {
+                mods |= flag::CONTROL;
+            }
+            (k.key, mods)
+        })
 }
 
-fn action_titled(id: &'static str, title: &str, key: &'static str, mods: u64) -> Entry {
+fn action(keymap: &Keymap, id: &'static str) -> Entry {
+    action_titled(keymap, id, action_title(id).unwrap_or(id))
+}
+
+fn action_titled(keymap: &Keymap, id: &'static str, title: &str) -> Entry {
+    let (key, mods) = shortcut(keymap, id);
     Entry::Item(Item {
         title: title.to_owned(),
         command: Command::Action(id),
@@ -84,92 +120,99 @@ fn action_titled(id: &'static str, title: &str, key: &'static str, mods: u64) ->
     })
 }
 
-fn appkit(title: &str, selector: &'static str, key: &'static str, mods: u64) -> Entry {
+fn appkit(title: &str, selector: &'static str, key: &str, mods: u64) -> Entry {
     Entry::Item(Item {
         title: title.to_owned(),
         command: Command::AppKit(selector),
-        key,
+        key: key.to_owned(),
         mods,
     })
 }
 
-/// The menu bar.
-pub(crate) fn main_menu() -> Vec<Menu> {
+/// The title of the Help menu's item that opens the help window.
+pub(crate) fn help_title() -> String {
+    format!("{} Help", crabitty_brand::PRODUCT_NAME)
+}
+
+/// The menu bar, with the shortcuts of `keymap`.
+pub(crate) fn main_menu(keymap: &Keymap) -> Vec<Menu> {
     let product = crabitty_brand::PRODUCT_NAME;
     let menu = |title: &str, entries: Vec<Entry>| Menu {
         title: title.to_owned(),
         entries,
         windows: false,
+        help: false,
     };
+    let k = keymap;
     vec![
         menu(
             product,
             vec![
-                action_titled("show_about", &format!("About {product}"), "", 0),
+                action_titled(k, "show_about", &format!("About {product}")),
                 Entry::Separator,
-                action_titled("open_settings", "Settings\u{2026}", ",", CMD),
-                action("choose_theme", "", 0),
-                action("open_config_file", "", 0),
-                action("reload_config", "", 0),
+                action_titled(k, "open_settings", "Settings\u{2026}"),
+                action(k, "choose_theme"),
+                action(k, "open_config_file"),
+                action(k, "reload_config"),
                 appkit("Plugins\u{2026}", "showPlugins:", "", 0),
                 Entry::Separator,
                 appkit(&format!("Hide {product}"), "hide:", "h", CMD),
                 appkit("Hide Others", "hideOtherApplications:", "h", OPT_CMD),
                 appkit("Show All", "unhideAllApplications:", "", 0),
                 Entry::Separator,
-                action_titled("quit", &format!("Quit {product}"), "q", CMD),
+                action_titled(k, "quit", &format!("Quit {product}")),
             ],
         ),
         menu(
             "Shell",
             vec![
-                action("new_window", "n", CMD),
-                action("new_tab", "t", CMD),
+                action(k, "new_window"),
+                action(k, "new_tab"),
                 Entry::Separator,
-                action("split_right", "d", CMD),
-                action("split_down", "d", SHIFT_CMD),
+                action(k, "split_right"),
+                action(k, "split_down"),
                 Entry::Separator,
-                action("close_pane", "w", CMD),
-                action("close_tab", "", 0),
-                action("close_window", "w", SHIFT_CMD),
+                action(k, "close_pane"),
+                action(k, "close_tab"),
+                action(k, "close_window"),
                 Entry::Separator,
-                action("move_tab_to_new_window", "", 0),
-                action("rename_tab", "", 0),
+                action(k, "move_tab_to_new_window"),
+                action(k, "rename_tab"),
                 Entry::Separator,
-                action("pair_device", "", 0),
-                action("pair_host", "", 0),
-                action("manage_devices", "", 0),
-                action("manage_services", "", 0),
-                action("manage_sync", "", 0),
+                action(k, "pair_device"),
+                action(k, "pair_host"),
+                action(k, "manage_devices"),
+                action(k, "manage_services"),
+                action(k, "manage_sync"),
             ],
         ),
         menu(
             "Edit",
             vec![
-                action("copy", "c", CMD),
-                action("paste", "v", CMD),
-                action("select_all", "a", CMD),
+                action(k, "copy"),
+                action(k, "paste"),
+                action(k, "select_all"),
                 Entry::Separator,
-                action("search", "f", CMD),
-                action("search_next", "g", CMD),
-                action("search_previous", "g", SHIFT_CMD),
+                action(k, "search"),
+                action(k, "search_next"),
+                action(k, "search_previous"),
                 Entry::Separator,
-                action("clear_scrollback", "k", CMD),
+                action(k, "clear_scrollback"),
             ],
         ),
         menu(
             "View",
             vec![
-                action_titled("increase_font_size", "Bigger", "=", CMD),
-                action_titled("decrease_font_size", "Smaller", "-", CMD),
-                action_titled("reset_font_size", "Actual Size", "0", CMD),
+                action_titled(k, "increase_font_size", "Bigger"),
+                action_titled(k, "decrease_font_size", "Smaller"),
+                action_titled(k, "reset_font_size", "Actual Size"),
                 Entry::Separator,
-                action("toggle_zoom", "", 0),
-                action("equalize_panes", "", 0),
+                action(k, "toggle_zoom"),
+                action(k, "equalize_panes"),
                 Entry::Separator,
-                action("open_overview", "o", SHIFT_CMD),
-                action("open_palette", "p", SHIFT_CMD),
-                action("toggle_fullscreen", "f", CTRL_CMD),
+                action(k, "open_overview"),
+                action(k, "open_palette"),
+                action(k, "toggle_fullscreen"),
             ],
         ),
         Menu {
@@ -178,15 +221,22 @@ pub(crate) fn main_menu() -> Vec<Menu> {
                 appkit("Minimise", "performMiniaturize:", "m", CMD),
                 appkit("Zoom", "performZoom:", "", 0),
                 Entry::Separator,
-                action("next_tab", "}", CMD),
-                action("previous_tab", "{", CMD),
-                action("next_pane", "]", CMD),
-                action("previous_pane", "[", CMD),
+                action(k, "next_tab"),
+                action(k, "previous_tab"),
+                action(k, "next_pane"),
+                action(k, "previous_pane"),
                 Entry::Separator,
-                action("restore_windows", "", 0),
+                action(k, "restore_windows"),
                 appkit("Bring All to Front", "arrangeInFront:", "", 0),
             ],
             windows: true,
+            help: false,
+        },
+        Menu {
+            title: "Help".to_owned(),
+            entries: vec![action_titled(k, "open_help", &help_title())],
+            windows: false,
+            help: true,
         },
     ]
 }
@@ -220,6 +270,32 @@ pub(crate) fn items(menus: &[Menu]) -> impl Iterator<Item = &Item> {
 mod tests {
     use super::*;
     use crabitty_config::ActionRef;
+    use crabitty_core::keybind::MACOS_MENU_CHORDS;
+
+    /// The menu bar with the Mac's default menu keys written out as
+    /// `[keybinds]` lines (so that the tests read the same on every
+    /// system), and `lines` in place of a default with the same key or the
+    /// same action.
+    fn menu_with(lines: &[(&str, &str)]) -> Vec<Menu> {
+        let mut text = String::from("[keybinds]\n");
+        for (chord, id) in MACOS_MENU_CHORDS {
+            if !lines.iter().any(|(c, a)| c == chord || a == id) {
+                text.push_str(&format!("\"{chord}\" = \"{id}\"\n"));
+            }
+        }
+        for (chord, id) in lines {
+            text.push_str(&format!("\"{chord}\" = \"{id}\"\n"));
+        }
+        let config = crabitty_config::parse_str(&text, crabitty_config::Layer::User)
+            .unwrap_or_else(|r| panic!("{:#?}", r.diagnostics))
+            .config;
+        super::main_menu(&Keymap::build(&config.keybinds).0)
+    }
+
+    /// The menu bar with the default keys.
+    fn main_menu() -> Vec<Menu> {
+        menu_with(&[])
+    }
 
     #[test]
     fn every_action_exists_and_parses() {
@@ -252,7 +328,7 @@ mod tests {
             }
             assert!(i.mods & flag::COMMAND != 0, "{} has no Command", i.title);
             assert!(
-                seen.insert((i.key, i.mods)),
+                seen.insert((i.key.clone(), i.mods)),
                 "{} shares its shortcut",
                 i.title
             );
@@ -288,5 +364,45 @@ mod tests {
         for i in items(&menus) {
             assert!(!i.title.contains('_'), "{}", i.title);
         }
+    }
+
+    // Broken, this shows the menu bar keeping its built-in shortcut after
+    // the person moved it in [keybinds], or offering one they removed (the
+    // menu would then take the key before the terminal sees it).
+    #[test]
+    fn the_shortcuts_follow_the_key_map() {
+        let find = |menus: &[Menu], title: &str| {
+            items(menus)
+                .find(|i| i.title == title)
+                .cloned()
+                .unwrap_or_else(|| panic!("no item {title}"))
+        };
+        let menus = menu_with(&[("super+y", "new_tab")]);
+        let tab = find(&menus, "New Tab");
+        assert_eq!((tab.key.as_str(), tab.mods), ("y", CMD));
+        let menus = menu_with(&[("super+t", "none")]);
+        let tab = find(&menus, "New Tab");
+        assert_eq!(tab.key, "", "a removed key leaves the item without one");
+        // A shortcut with Shift and Option comes through whole.
+        let menus = menu_with(&[("shift+alt+super+k", "clear_scrollback")]);
+        let clear = find(&menus, "Clear Scrollback");
+        assert_eq!(clear.key, "k");
+        assert_eq!(clear.mods, flag::SHIFT | flag::OPTION | flag::COMMAND);
+        // AppKit's own items keep the system's keys.
+        assert_eq!(find(&menus, "Minimise").key, "m");
+    }
+
+    // Broken, this shows the Help menu missing (no search field from
+    // AppKit) or its item not opening the help window.
+    #[test]
+    fn the_help_menu_opens_the_help_window() {
+        let menus = main_menu();
+        let help: Vec<&Menu> = menus.iter().filter(|m| m.help).collect();
+        assert_eq!(help.len(), 1);
+        assert_eq!(help[0].title, "Help");
+        let item = items(&menus)
+            .find(|i| i.title == help_title())
+            .expect("the help item");
+        assert_eq!(item.command, Command::Action("open_help"));
     }
 }

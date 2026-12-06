@@ -383,6 +383,7 @@ impl App {
         if let Some(key) = self.key_of(id) {
             super::restore::window_closed(key);
             super::project::window_closed(key);
+            window::offer_closed(key);
         }
         self.ids.retain(|(w, _)| *w != id);
         self.mapping.retain(|w| *w != id);
@@ -423,6 +424,8 @@ impl App {
             super::controls::defer(move || {
                 super::restore::config_reloaded(&config);
                 super::project::config_reloaded(&config);
+                // The menu bar's shortcuts follow `[keybinds]` at once.
+                super::menu::rebuild(&config.keybinds);
             });
         }
         super::settings::config_reloaded();

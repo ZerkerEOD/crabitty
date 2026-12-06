@@ -840,7 +840,18 @@ fn check_daily(run: &Run, drawn: bool) {
     );
     assert_eq!(
         run.want("settings_read_only"),
-        "env: button=true sensitive=true reason=true opened=true; keybinds: button=true sensitive=true reason=true"
+        "env: button=true sensitive=true reason=true opened=true"
+    );
+    // Broken, these show the key list still read-only (no "Add a key"),
+    // a recorded key not reaching [keybinds], or the status bar's list
+    // still a text field that "Remove" and "Add" never write.
+    assert_eq!(
+        run.want("settings_key_recorded"),
+        "clicked recording=true saved=true stopped=true"
+    );
+    assert_eq!(
+        run.want("settings_ordered"),
+        "clicked saved=true chosen clicked saved=true"
     );
     assert_eq!(
         run.want("settings_theme"),

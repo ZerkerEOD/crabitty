@@ -531,6 +531,85 @@ fn ask_name(hwnd: HWND, title: &str, prompt: &ClosePrompt, start: &str) -> Optio
     if r == 1 { state.out.into_inner() } else { None }
 }
 
+/// What the text dialog starts with and what it returns.
+struct TextState {
+    start: Vec<u16>,
+    out: std::cell::RefCell<Option<String>>,
+}
+
+/// The text dialog's procedure: the starting text, OK and Cancel.
+unsafe extern "system" fn text_proc(dlg: HWND, msg: u32, w: WPARAM, l: LPARAM) -> isize {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        EndDialog, GWLP_USERDATA, GetWindowLongPtrW, SetDlgItemTextW, SetWindowLongPtrW,
+        WM_COMMAND, WM_INITDIALOG,
+    };
+    match msg {
+        WM_INITDIALOG => {
+            // SAFETY: `l` is the `TextState` that `ask_text` passed; it
+            // outlives the modal loop. Kept in the dialog's user data.
+            unsafe {
+                SetWindowLongPtrW(dlg, GWLP_USERDATA, l.0);
+                let st = &*(l.0 as *const TextState);
+                let _ = SetDlgItemTextW(dlg, NAME_EDIT, PCWSTR(st.start.as_ptr()));
+            }
+            1
+        }
+        WM_COMMAND => {
+            let id = (w.0 & 0xFFFF) as i32;
+            if id == 1 {
+                let text = name_text(dlg);
+                // SAFETY: the user data is the `TextState` set at
+                // WM_INITDIALOG, alive for the modal loop.
+                unsafe {
+                    let st = GetWindowLongPtrW(dlg, GWLP_USERDATA) as *const TextState;
+                    if let Some(st) = st.as_ref() {
+                        *st.out.borrow_mut() = Some(text);
+                    }
+                    let _ = EndDialog(dlg, 1);
+                }
+                return 1;
+            }
+            if id == 2 {
+                // SAFETY: a dialog of this thread.
+                let _ = unsafe { EndDialog(dlg, 0) };
+                return 1;
+            }
+            0
+        }
+        _ => 0,
+    }
+}
+
+/// Asks for one line of text under `label`, starting with `start`, in a
+/// small dialog of its own (the name dialog's form, without a rule).
+/// `None` when cancelled or when the dialog could not be shown.
+pub(crate) fn ask_text(hwnd: HWND, title: &str, label: &str, start: &str) -> Option<String> {
+    use windows::Win32::Foundation::HINSTANCE;
+    use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+    use windows::Win32::UI::WindowsAndMessaging::{DLGTEMPLATE, DialogBoxIndirectParamW};
+    let template = name_template(title, label, "");
+    let mut start_w: Vec<u16> = start.encode_utf16().collect();
+    start_w.push(0);
+    let state = TextState {
+        start: start_w,
+        out: std::cell::RefCell::new(None),
+    };
+    // SAFETY: as in `ask_name`: the template is DWORD-aligned and laid out
+    // as documented; it and `state` outlive the modal loop; the procedure
+    // has the documented signature.
+    let r = unsafe {
+        let module = GetModuleHandleW(PCWSTR::null()).ok();
+        DialogBoxIndirectParamW(
+            module.map(|m| HINSTANCE(m.0)),
+            template.as_ptr().cast::<DLGTEMPLATE>(),
+            Some(hwnd),
+            Some(text_proc),
+            LPARAM(std::ptr::from_ref(&state) as isize),
+        )
+    };
+    if r == 1 { state.out.into_inner() } else { None }
+}
+
 /// What the callback of the confirmation of Close all needs.
 struct AllState {
     prompt: CloseAllPrompt,

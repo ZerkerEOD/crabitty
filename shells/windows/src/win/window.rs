@@ -31,11 +31,11 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WM_CLOSE, WM_DEADCHAR, WM_DESTROY, WM_DPICHANGED, WM_ENTERSIZEMOVE, WM_ERASEBKGND,
     WM_EXITSIZEMOVE, WM_GETMINMAXINFO, WM_IME_COMPOSITION, WM_IME_ENDCOMPOSITION,
     WM_IME_SETCONTEXT, WM_IME_STARTCOMPOSITION, WM_KEYDOWN, WM_KEYUP, WM_KILLFOCUS, WM_LBUTTONDOWN,
-    WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEHWHEEL, WM_MOUSEMOVE, WM_MOUSEWHEEL,
-    WM_MOVE, WM_NCCALCSIZE, WM_NCHITTEST, WM_NCLBUTTONDBLCLK, WM_NCLBUTTONDOWN, WM_NCLBUTTONUP,
-    WM_NCMOUSEMOVE, WM_PAINT, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SETCURSOR, WM_SETFOCUS,
-    WM_SETTINGCHANGE, WM_SIZE, WM_SYSCHAR, WM_SYSCOMMAND, WM_SYSDEADCHAR, WM_SYSKEYDOWN,
-    WM_SYSKEYUP, WM_TIMER, WM_XBUTTONDOWN, WM_XBUTTONUP, WS_EX_APPWINDOW,
+    WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MENUSELECT, WM_MOUSEHWHEEL, WM_MOUSEMOVE,
+    WM_MOUSEWHEEL, WM_MOVE, WM_NCCALCSIZE, WM_NCHITTEST, WM_NCLBUTTONDBLCLK, WM_NCLBUTTONDOWN,
+    WM_NCLBUTTONUP, WM_NCMOUSEMOVE, WM_PAINT, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SETCURSOR,
+    WM_SETFOCUS, WM_SETTINGCHANGE, WM_SIZE, WM_SYSCHAR, WM_SYSCOMMAND, WM_SYSDEADCHAR,
+    WM_SYSKEYDOWN, WM_SYSKEYUP, WM_TIMER, WM_XBUTTONDOWN, WM_XBUTTONUP, WS_EX_APPWINDOW,
     WS_EX_NOREDIRECTIONBITMAP, WS_OVERLAPPEDWINDOW,
 };
 
@@ -382,6 +382,40 @@ impl Host for WinHost<'_> {
         }
     }
 
+    /// The same menu; while a greyed item with a reason is highlighted, the
+    /// reason shows as a tooltip beside the pointer (`WM_MENUSELECT`: a
+    /// menu of the system has no tooltips and this window no status line).
+    fn show_menu_tipped(&mut self, items: &[MenuItem], tips: &[Option<String>], x: f64, y: f64) {
+        let menu = PopupMenu::build_tipped(items, tips);
+        if !menu.entries.is_empty() {
+            self.deferred.push(Deferred::Menu(menu, x, y));
+        }
+    }
+
+    /// The bar over the terminal (`win::offer`), shown by the process; a
+    /// button answers through `offer_answered` and takes the bar away.
+    fn show_offer(&mut self, id: PromptId, lines: &[String], buttons: &[String]) -> bool {
+        if buttons.is_empty() {
+            return false;
+        }
+        self.link.send(AppEvent::ShowOffer(
+            sys::hwnd_raw(self.hwnd),
+            id,
+            lines.to_vec(),
+            buttons.to_vec(),
+        ));
+        true
+    }
+
+    /// Lets any process take the foreground with its next call
+    /// (`AllowSetForegroundWindow(ASFW_ANY)`), right after the person's
+    /// key press or click in this window. There is no token: the other
+    /// process brings its window forward itself (`present_window`).
+    fn grant_activation(&mut self) -> Option<String> {
+        let _ = sys::shell::allow_any_foreground();
+        None
+    }
+
     fn set_progress(&mut self, progress: Option<TabProgress>) {
         self.st.progress = shellexec::taskbar_progress(progress);
         // COM calls to the taskbar may pump messages: deferred.
@@ -470,7 +504,8 @@ impl Host for WinHost<'_> {
     }
 
     /// Restored if minimised, then brought to the front (the requesting
-    /// launch called `AllowSetForegroundWindow` for this process).
+    /// launch or window called `AllowSetForegroundWindow`); when Windows
+    /// refuses the foreground, the taskbar button flashes instead.
     fn present_window(&mut self, activation_token: Option<&str>) {
         let _ = activation_token;
         self.deferred.push(Deferred::Present);
@@ -528,6 +563,21 @@ impl Layout for WinLayout {
         // Bit 31 marks a dead key (MapVirtualKeyExW docs).
         char::from_u32(self.0.map_char(vkey) & 0x7FFF_FFFF).filter(|&c| c != '\0')
     }
+}
+
+/// One keystroke message (`WM_KEYDOWN`, `WM_SYSKEYDOWN` and their
+/// releases) of another window of ours as the core's key events, through
+/// `translator` and the keyboard layout in force: the settings window's
+/// "Add a key".
+pub(crate) fn translate_key_message(
+    translator: &mut KeyTranslator,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> Vec<crabitty_core::KeyInput> {
+    let vkey = (wparam.0 & 0xFFFF) as u16;
+    let flags = keys::decode_key_lparam(lparam.0);
+    let mut layout = WinLayout(Keyboard::current());
+    translator.translate(&mut layout, vkey, flags, key_states())
 }
 
 fn key_states() -> KeyStates {
@@ -665,6 +715,9 @@ pub(crate) struct Shell {
     taskbar_ready: bool,
     /// The strip's tooltip, made at its first use.
     tooltip: Option<sys::place::Tooltip>,
+    /// The popup menu being tracked, for the reasons of its greyed items
+    /// (`WM_MENUSELECT`).
+    menu_open: Option<PopupMenu>,
 }
 
 impl Shell {
@@ -686,6 +739,7 @@ impl Shell {
             taskbar_msg: sys::shell::taskbar_button_created_msg(),
             taskbar_ready: false,
             tooltip: None,
+            menu_open: None,
             terminal: None,
             gpu: None,
             host: HostState {
@@ -959,8 +1013,41 @@ impl Shell {
     fn caption_state(&mut self, hwnd: HWND, deferred: &mut Vec<Deferred>) {
         let (hover, pressed) = (self.tracker.hover, self.tracker.pressed);
         self.with_terminal(hwnd, deferred, |t, h| {
-            t.set_caption_buttons(h, hover, pressed)
+            t.set_caption_buttons(h, hover, pressed);
+            // The caption's buttons are non-client parts, which the core's
+            // own pointer path never sees: their tooltips are set here.
+            let tip =
+                hover.and_then(|b| t.chrome_tooltip(crabitty_core::chrome::ChromeHit::Caption(b)));
+            h.set_tooltip(tip.as_deref());
         });
+    }
+
+    /// `WM_MENUSELECT` while a popup menu of ours is tracked: the reason
+    /// of a highlighted greyed item, as a tooltip beside the pointer; none
+    /// for any other item, or when the menu closes.
+    fn menu_select(&mut self, hwnd: HWND, wparam: WPARAM, lparam: LPARAM) {
+        const CLOSED: u32 = 0xFFFF;
+        let item = (wparam.0 & 0xFFFF) as u32;
+        let flags = ((wparam.0 >> 16) & 0xFFFF) as u32;
+        let closed = flags == CLOSED && lparam.0 == 0;
+        let tip = if closed {
+            None
+        } else {
+            self.menu_open
+                .as_ref()
+                .and_then(|m| m.tip_for(item))
+                .map(str::to_owned)
+        };
+        if self.tooltip.is_none() && tip.is_some() {
+            self.tooltip = sys::place::Tooltip::new(hwnd);
+        }
+        let scale = geometry::scale_for_dpi(self.dpi).0;
+        let (x, y) = sys::place::cursor();
+        // Beside the pointer, off the menu's text.
+        let beside = (28.0 * scale).round() as i32;
+        if let Some(t) = self.tooltip.as_mut() {
+            t.set(tip.as_deref(), x + beside, y);
+        }
     }
 
     /// `WM_NCHITTEST`.
@@ -1483,6 +1570,10 @@ impl Shell {
                 ))
             }
             WM_NCHITTEST => Some(LRESULT(self.nc_hit_test(hwnd, msg, wparam, lparam) as isize)),
+            WM_MENUSELECT => {
+                self.menu_select(hwnd, wparam, lparam);
+                None
+            }
             WM_NCMOUSEMOVE | WM_NCLBUTTONDOWN | WM_NCLBUTTONDBLCLK | WM_NCLBUTTONUP => {
                 self.nc_mouse(hwnd, msg, wparam, deferred)
             }
@@ -1916,7 +2007,17 @@ impl Shell {
             }
             Deferred::Menu(menu, x, y) => {
                 let (sx, sy) = sys::nc::client_to_screen(hwnd, x as i32, y as i32);
+                if let Ok(mut s) = state.try_borrow_mut() {
+                    s.menu_open = Some(menu.clone());
+                }
                 let cmd = sys::dialogs::track_menu(hwnd, &menu, sx, sy);
+                if let Ok(mut s) = state.try_borrow_mut() {
+                    s.menu_open = None;
+                    if let Some(t) = s.tooltip.as_mut() {
+                        let (cx, cy) = sys::place::cursor();
+                        t.set(None, cx, cy);
+                    }
+                }
                 if let Some(action) = menu.action_for(cmd) {
                     Self::with_state(state, hwnd, &mut more, |t, h| t.menu_selected(h, action));
                 }
@@ -2000,7 +2101,7 @@ impl Shell {
                 });
             }
             Deferred::Present => {
-                sys::shell::foreground(hwnd);
+                sys::shell::foreground_or_flash(hwnd);
             }
             Deferred::Tooltip(text) => {
                 if let Ok(mut s) = state.try_borrow_mut() {
@@ -2028,6 +2129,74 @@ impl Shell {
         }
         for op in more {
             Self::run_op(state, hwnd, op);
+        }
+    }
+}
+
+thread_local! {
+    /// The bars of questions the core asked through `Host::show_offer`:
+    /// the window, the question's id, the bar's id (`win::offer`).
+    static QUESTIONS: RefCell<Vec<(WindowId, PromptId, u64)>> = const { RefCell::new(Vec::new()) };
+}
+
+/// `Host::show_offer` of the window with raw handle `from`, from the
+/// process's turn of the loop: the bar of question `prompt`. A bar of an
+/// earlier question of the window goes, answered with no button.
+pub(crate) fn question_offer(
+    app: &mut super::app::App,
+    from: isize,
+    prompt: PromptId,
+    lines: &[String],
+    buttons: Vec<String>,
+) {
+    let Some(owner) = app
+        .window_ids()
+        .into_iter()
+        .find(|id| app.hwnd_of(*id).is_some_and(|h| sys::hwnd_raw(h) == from))
+    else {
+        return;
+    };
+    let shown: Vec<(WindowId, PromptId, u64)> =
+        QUESTIONS.with(|q| std::mem::take(&mut *q.borrow_mut()));
+    let mut kept = Vec::with_capacity(shown.len());
+    for (w, p, bar) in shown {
+        if super::offer::owner(app, bar).is_none() {
+            // Gone with its window.
+            continue;
+        }
+        if w != owner {
+            kept.push((w, p, bar));
+            continue;
+        }
+        super::offer::dismiss(app, bar);
+        if p != prompt {
+            let _ = app.with_terminal(owner, |t, h| t.offer_answered(h, p, None));
+        }
+    }
+    QUESTIONS.with(|q| *q.borrow_mut() = kept);
+    let acts: Vec<(String, super::offer::Act)> = buttons
+        .into_iter()
+        .enumerate()
+        .map(|(i, text)| {
+            let act: super::offer::Act =
+                std::rc::Rc::new(move |app: &mut super::app::App, shown: Option<WindowId>| {
+                    let Some(w) = shown else { return };
+                    let bar = QUESTIONS.with(|q| {
+                        let mut q = q.borrow_mut();
+                        let at = q.iter().position(|(o, p, _)| *o == w && *p == prompt)?;
+                        Some(q.remove(at).2)
+                    });
+                    let Some(bar) = bar else { return };
+                    super::offer::dismiss(app, bar);
+                    let _ = app.with_terminal(w, |t, h| t.offer_answered(h, prompt, Some(i)));
+                });
+            (text, act)
+        })
+        .collect();
+    match super::offer::show(app, owner, lines, acts) {
+        Some(bar) => QUESTIONS.with(|q| q.borrow_mut().push((owner, prompt, bar))),
+        None => {
+            let _ = app.with_terminal(owner, |t, h| t.offer_answered(h, prompt, None));
         }
     }
 }

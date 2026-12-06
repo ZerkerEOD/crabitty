@@ -1460,8 +1460,9 @@ impl TerminalWindow {
 
     /// The tooltip for a strip part: a tab's full title (with its pane
     /// count in words), a status item's tooltip from its plugin, the
-    /// indicator's sentence naming each plugin and what it is doing;
-    /// nothing elsewhere.
+    /// indicator's sentence naming each plugin and what it is doing, a
+    /// status bar item's tooltip, and what a button of the strip does with
+    /// its key (`button_tooltip`); nothing elsewhere.
     pub fn chrome_tooltip(&self, hit: ChromeHit) -> Option<String> {
         match hit {
             ChromeHit::Tab(id) => self
@@ -1473,7 +1474,7 @@ impl TerminalWindow {
             ChromeHit::Status(i) => self.status_tooltip(i),
             ChromeHit::Indicator => self.indicator_tooltip(),
             ChromeHit::Bar(i) => self.bar_tooltip(i),
-            _ => None,
+            _ => self.button_tooltip(hit),
         }
     }
 
