@@ -532,10 +532,22 @@ fn a_drag_that_began_in_a_pane_ends_over_the_bar() {
             }),
         );
     };
-    send(&mut w, &mut host, MouseInputKind::Press(MouseButton::Left), 400.0, 300.0);
+    send(
+        &mut w,
+        &mut host,
+        MouseInputKind::Press(MouseButton::Left),
+        400.0,
+        300.0,
+    );
     assert!(w.mouse.selecting.is_some(), "the press starts a selection");
     send(&mut w, &mut host, MouseInputKind::Motion, x, y);
-    send(&mut w, &mut host, MouseInputKind::Release(MouseButton::Left), x, y);
+    send(
+        &mut w,
+        &mut host,
+        MouseInputKind::Release(MouseButton::Left),
+        x,
+        y,
+    );
     assert!(w.mouse.selecting.is_none(), "the release ends it");
     assert!(host.menus.is_empty(), "the bar's item was not clicked");
     w.shutdown();
