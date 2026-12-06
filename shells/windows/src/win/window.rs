@@ -490,6 +490,13 @@ impl Host for WinHost<'_> {
             self.deferred.push(Deferred::Tooltip(text));
         }
     }
+
+    /// The process's one help window (`win::help`), from the process's
+    /// own turn of the loop.
+    fn open_help(&mut self, page: Option<&str>) -> bool {
+        self.link.send(AppEvent::OpenHelp(page.map(str::to_owned)));
+        true
+    }
 }
 
 /// The keyboard layout through `ToUnicodeEx`.

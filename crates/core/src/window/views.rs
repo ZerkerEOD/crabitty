@@ -96,6 +96,7 @@ const WINDOW_ACTIONS: &[&str] = &[
     "new_window",
     "close_window",
     "session_end_all",
+    "open_help",
     "quit",
     "toggle_fullscreen",
     "open_palette",

@@ -2087,4 +2087,16 @@ impl Host for HostRef<'_> {
         });
         Ok(())
     }
+
+    /// The process's one help window (`help.rs`), from a fresh main-loop
+    /// turn.
+    fn open_help(&mut self, page: Option<&str>) -> bool {
+        let Some(app) = self.shell.app() else {
+            return false;
+        };
+        self.shell.record(|| format!("open_help {page:?}"));
+        let page = page.map(str::to_owned);
+        glib::idle_add_local_once(move || super::help::open(&app, page.as_deref()));
+        true
+    }
 }

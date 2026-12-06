@@ -14,6 +14,7 @@
 //! | `meta.rs` | "Option as Meta" |
 //! | `settings.rs` | the settings window |
 //! | `themes.rs` | the theme chooser |
+//! | `help.rs` | the help window: the key sheet and the short pages |
 //! | `offer.rs` | the bar that offers something over a terminal |
 //! | `place.rs` | a window's size and place: restored windows, the record |
 //! | `layouts.rs` | layout files: apply and save |
@@ -38,6 +39,7 @@ use objc2::runtime::AnyObject;
 mod app;
 mod controls;
 mod form;
+mod help;
 mod layouts;
 mod look;
 mod menu;
