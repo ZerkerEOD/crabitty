@@ -126,7 +126,7 @@ build() {
     local p
     for p in "$binary" "$gui" "$session" "$binary-plugin-tool" \
         "$binary-plugin-agents" "$binary-plugin-audit-log" \
-        "$binary-plugin-notify-email" "$binary-plugin-ssh-manager"; do
+        "$binary-plugin-ssh-manager"; do
         (cd "$root" && cargo build --release -p "$p")
     done
 }
