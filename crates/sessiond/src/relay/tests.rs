@@ -482,6 +482,13 @@ fn a_paired_watch_keeps_its_push_flag_across_a_reseal() {
     });
     assert!(pushes(&w.handle));
     assert!(!pushes(&phase5.handle));
+    // The relay has a watch before the daemon has written it down: the
+    // file is waited for (a run showed it read with one of the two).
+    wait_for(
+        "the state file names both re-sealed watches",
+        Duration::from_secs(5),
+        || file().matches("renamed").count() == 2,
+    );
     let text = file();
     assert_eq!(text.matches("\"push\": true").count(), 1, "{text}");
     assert_eq!(text.matches("renamed").count(), 2, "{text}");
