@@ -8,9 +8,11 @@
 //! the window is opened or activated, so a key changed in Settings shows
 //! changed. Typing in the filter field shows the key sheet narrowed.
 //! Escape closes the window while the keyboard is in the text or the
-//! list (the multi-line text sends the window `WM_CLOSE` on Escape, and
-//! the window takes the key itself); in the filter field, Escape does not.
-//! Type-checked from Linux only.
+//! list: a key goes to the control that has the keyboard, not to this
+//! window, so the message loop hands Escape here first ([`take_key`]);
+//! in the filter field, Escape does not close it. The window is
+//! destroyed after its state's borrow is released (a deferred step), so
+//! its `WM_DESTROY` runs and the state knows it is closed.
 
 use std::cell::RefCell;
 
@@ -18,8 +20,8 @@ use crabitty_core::help::{self, HelpModel, HelpWindow};
 use crabitty_core::instance::ProcessState;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::UI::WindowsAndMessaging::{
-    WINDOW_EX_STYLE, WM_ACTIVATE, WM_COMMAND, WM_DESTROY, WM_DPICHANGED, WM_KEYDOWN, WM_SIZE,
-    WS_OVERLAPPEDWINDOW,
+    MSG, WINDOW_EX_STYLE, WM_ACTIVATE, WM_CLOSE, WM_COMMAND, WM_DESTROY, WM_DPICHANGED, WM_KEYDOWN,
+    WM_SIZE, WS_OVERLAPPEDWINDOW,
 };
 
 use super::sys::ui::{self, Font, Kind};
@@ -29,7 +31,7 @@ use crate::{geometry, settings_ui};
 const ID_FILTER: u16 = 10;
 const ID_PARTS: u16 = 11;
 const ID_TEXT: u16 = 12;
-const ID_CLOSE: u16 = 13;
+pub(crate) const ID_CLOSE: u16 = 13;
 
 // Notification codes (Microsoft Learn: EN_CHANGE, LBN_SELCHANGE,
 // BN_CLICKED) and the Escape key (VK_ESCAPE).
@@ -37,6 +39,12 @@ const EN_CHANGE: u16 = 0x0300;
 const LBN_SELCHANGE: u16 = 1;
 const BN_CLICKED: u16 = 0;
 const VK_ESCAPE: usize = 0x1B;
+
+/// Work after the state's borrow is released.
+pub(crate) enum Op {
+    /// Destroy the window (its `WM_DESTROY` needs the state).
+    Destroy,
+}
 
 /// The window's state.
 pub(crate) struct Help {
@@ -221,7 +229,7 @@ impl Help {
         lines.join("\r\n")
     }
 
-    fn command(&mut self, hwnd: HWND, id: u16, code: u16, ctl: HWND) {
+    fn command(&mut self, hwnd: HWND, id: u16, code: u16, ctl: HWND, deferred: &mut Vec<Op>) {
         match (id, code) {
             (ID_FILTER, EN_CHANGE) => {
                 let text = ui::text(ctl);
@@ -240,14 +248,14 @@ impl Help {
                     self.layout(hwnd);
                 }
             }
-            (ID_CLOSE, BN_CLICKED) => sys::destroy(hwnd),
+            (ID_CLOSE, BN_CLICKED) => deferred.push(Op::Destroy),
             _ => {}
         }
     }
 }
 
 impl WindowProc for Help {
-    type Deferred = ();
+    type Deferred = Op;
 
     fn message(
         &mut self,
@@ -255,7 +263,7 @@ impl WindowProc for Help {
         msg: u32,
         wparam: WPARAM,
         lparam: LPARAM,
-        _deferred: &mut Vec<()>,
+        deferred: &mut Vec<Op>,
     ) -> Option<LRESULT> {
         match msg {
             WM_SIZE => {
@@ -288,7 +296,7 @@ impl WindowProc for Help {
                 None
             }
             WM_KEYDOWN if wparam.0 == VK_ESCAPE => {
-                sys::destroy(hwnd);
+                deferred.push(Op::Destroy);
                 Some(LRESULT(0))
             }
             WM_COMMAND => {
@@ -296,7 +304,7 @@ impl WindowProc for Help {
                 let code = ((wparam.0 >> 16) & 0xFFFF) as u16;
                 let ctl = sys::hwnd_from_raw(lparam.0);
                 if !ctl.is_invalid() {
-                    self.command(hwnd, id, code, ctl);
+                    self.command(hwnd, id, code, ctl, deferred);
                 }
                 Some(LRESULT(0))
             }
@@ -308,5 +316,64 @@ impl WindowProc for Help {
         }
     }
 
-    fn run_deferred(_state: &RefCell<Self>, _hwnd: HWND, _op: ()) {}
+    fn run_deferred(_state: &RefCell<Self>, hwnd: HWND, op: Op) {
+        match op {
+            Op::Destroy => sys::destroy(hwnd),
+        }
+    }
+}
+
+/// Escape pressed in the help window's text or list (the message loop's
+/// first look at every message, `sys::message_loop_filtered`): the window
+/// closes, and the key goes no further. Any other message, and Escape in
+/// the filter field or in another window, is left alone.
+pub(crate) fn take_key(msg: &MSG) -> bool {
+    if msg.message != WM_KEYDOWN || msg.wParam.0 != VK_ESCAPE {
+        return false;
+    }
+    let Some(w) = OPEN.with(|o| o.borrow().clone()) else {
+        return false;
+    };
+    if !sys::is_window(w.hwnd) || sys::root_of(msg.hwnd) != Some(w.hwnd) {
+        return false;
+    }
+    if w.with(|h, _| h.filter).flatten() == Some(msg.hwnd) {
+        return false;
+    }
+    sys::post_message(sys::hwnd_raw(w.hwnd), WM_CLOSE)
+}
+
+/// What the tests read back from the open help window.
+#[cfg(test)]
+pub(crate) struct Probe {
+    pub hwnd: HWND,
+    pub filter: Option<HWND>,
+    pub parts: Option<HWND>,
+    pub text: Option<HWND>,
+    pub close: Option<HWND>,
+    pub model: HelpModel,
+}
+
+/// The open help window's controls and model, for the tests.
+#[cfg(test)]
+pub(crate) fn probe() -> Option<Probe> {
+    let w = OPEN.with(|o| o.borrow().clone())?;
+    if !sys::is_window(w.hwnd) {
+        return None;
+    }
+    let hwnd = w.hwnd;
+    w.with(|h, _| Probe {
+        hwnd,
+        filter: h.filter,
+        parts: h.parts,
+        text: h.text,
+        close: h.close,
+        model: h.model.clone(),
+    })
+}
+
+/// Whether the help state says a window is open, for the tests.
+#[cfg(test)]
+pub(crate) fn state_open() -> bool {
+    STATE.with(|s| s.borrow().is_open())
 }

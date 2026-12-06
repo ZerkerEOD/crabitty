@@ -40,10 +40,22 @@ use crate::menu::{Entry, PopupMenu};
 /// Shows `menu` at a screen point and returns the chosen command id (0:
 /// dismissed).
 pub(crate) fn track_menu(hwnd: HWND, menu: &PopupMenu, x: i32, y: i32) -> u32 {
-    // SAFETY: a menu we create, fill and destroy here; strings are
-    // NUL-terminated and alive for each AppendMenuW (the menu copies them).
+    let Some(h) = popup(menu) else { return 0 };
+    // SAFETY: a menu made by `popup` and destroyed here; a window of this
+    // thread owns the modal loop.
     unsafe {
-        let Ok(h) = CreatePopupMenu() else { return 0 };
+        let r = TrackPopupMenuEx(h, (TPM_RETURNCMD | TPM_RIGHTBUTTON).0, x, y, hwnd, None);
+        let _ = DestroyMenu(h);
+        r.0 as u32
+    }
+}
+
+/// A popup menu holding `menu`'s entries; the caller destroys it.
+fn popup(menu: &PopupMenu) -> Option<windows::Win32::UI::WindowsAndMessaging::HMENU> {
+    // SAFETY: a menu we create and fill here; strings are NUL-terminated
+    // and alive for each AppendMenuW (the menu copies them).
+    unsafe {
+        let h = CreatePopupMenu().ok()?;
         for e in &menu.entries {
             match e {
                 Entry::Item { id, text, enabled } => {
@@ -59,10 +71,46 @@ pub(crate) fn track_menu(hwnd: HWND, menu: &PopupMenu, x: i32, y: i32) -> u32 {
                 }
             }
         }
-        let r = TrackPopupMenuEx(h, (TPM_RETURNCMD | TPM_RIGHTBUTTON).0, x, y, hwnd, None);
-        let _ = DestroyMenu(h);
-        r.0 as u32
+        Some(h)
     }
+}
+
+/// One entry of a built menu as Windows holds it: command id, text,
+/// greyed, separator.
+#[cfg(test)]
+pub(crate) type BuiltEntry = (u32, String, bool, bool);
+
+/// The menu `track_menu` would show for `menu`, read back from Windows
+/// (`GetMenuItemCount`, `GetMenuStringW`, `GetMenuState`), for the tests.
+#[cfg(test)]
+pub(crate) fn built_menu(menu: &PopupMenu) -> Vec<BuiltEntry> {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GetMenuItemCount, GetMenuItemID, GetMenuState, GetMenuStringW, MF_BYPOSITION,
+    };
+    let Some(h) = popup(menu) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    // SAFETY: the menu made above, read by position, then destroyed; the
+    // text buffer's length is passed.
+    unsafe {
+        let n = GetMenuItemCount(Some(h)).max(0) as u32;
+        for i in 0..n {
+            let state = GetMenuState(h, i, MF_BYPOSITION);
+            let mut buf = [0u16; 256];
+            let got = GetMenuStringW(h, i, Some(&mut buf), MF_BYPOSITION).max(0) as usize;
+            let text = String::from_utf16_lossy(&buf[..got.min(buf.len())]);
+            let id = GetMenuItemID(h, i as i32);
+            out.push((
+                id,
+                text,
+                state & MF_GRAYED.0 != 0,
+                state & MF_SEPARATOR.0 != 0,
+            ));
+        }
+        let _ = DestroyMenu(h);
+    }
+    out
 }
 
 /// The current cursor position on screen.
@@ -71,6 +119,27 @@ pub(crate) fn cursor_pos() -> (i32, i32) {
     // SAFETY: valid out-pointer.
     let _ = unsafe { windows::Win32::UI::WindowsAndMessaging::GetCursorPos(&mut p) };
     (p.x, p.y)
+}
+
+/// Flags the tests add to every task dialog: `TDN_TIMER` about every 200
+/// ms, from which the scripted answer is given (`script`). None in the
+/// program.
+#[cfg(test)]
+const SCRIPT_FLAGS: i32 = windows::Win32::UI::Controls::TDF_CALLBACK_TIMER.0;
+#[cfg(not(test))]
+const SCRIPT_FLAGS: i32 = 0;
+
+/// The callback of a task dialog that has none of its own: the tests'
+/// script; none in the program.
+fn plain_callback() -> windows::Win32::UI::Controls::PFTASKDIALOGCALLBACK {
+    #[cfg(test)]
+    {
+        Some(script::task_proc)
+    }
+    #[cfg(not(test))]
+    {
+        None
+    }
 }
 
 type TaskDialogIndirectFn =
@@ -112,7 +181,7 @@ pub(crate) fn prompt_kind() -> PromptKind {
 }
 
 /// Command id of the affirmative button.
-const ACCEPT_ID: i32 = 1000;
+pub(crate) const ACCEPT_ID: i32 = 1000;
 
 /// A yes/no question with a custom affirmative label; `true` only for an
 /// explicit "yes". Cancel is the default (Escape and the close button
@@ -141,7 +210,7 @@ pub(crate) fn confirm(hwnd: HWND, title: &str, heading: &str, detail: &str, acce
         cbSize: size_of::<TASKDIALOGCONFIG>() as u32,
         hwndParent: hwnd,
         dwFlags: TASKDIALOG_FLAGS(
-            TDF_ALLOW_DIALOG_CANCELLATION.0 | TDF_POSITION_RELATIVE_TO_WINDOW.0,
+            TDF_ALLOW_DIALOG_CANCELLATION.0 | TDF_POSITION_RELATIVE_TO_WINDOW.0 | SCRIPT_FLAGS,
         ),
         dwCommonButtons: TDCBF_CANCEL_BUTTON,
         pszWindowTitle: PCWSTR(t.as_ptr()),
@@ -151,8 +220,18 @@ pub(crate) fn confirm(hwnd: HWND, title: &str, heading: &str, detail: &str, acce
         pButtons: buttons.as_ptr(),
         // IDCANCEL: the safe choice is the default.
         nDefaultButton: 2,
+        pfCallback: plain_callback(),
         ..Default::default()
     };
+    #[cfg(test)]
+    script::begin(script::Shown {
+        kind: "confirm",
+        title: title.to_owned(),
+        main: heading.to_owned(),
+        content: detail.to_owned(),
+        default_button: 2,
+        ..script::Shown::default()
+    });
     let mut pressed = 0i32;
     // SAFETY: `config` and every string and button it points to outlive
     // the call; out-pointers are valid or null as documented. Modal loop.
@@ -168,11 +247,11 @@ pub(crate) fn confirm(hwnd: HWND, title: &str, heading: &str, detail: &str, acce
 }
 
 /// Command id of the button that keeps the programs running.
-const DETACH_ID: i32 = 1001;
+pub(crate) const DETACH_ID: i32 = 1001;
 /// Command id of the button that ends the programs.
-const CLOSE_ID: i32 = 1002;
+pub(crate) const CLOSE_ID: i32 = 1002;
 /// Command id of the button that ends every session.
-const CLOSE_ALL_ID: i32 = 1003;
+pub(crate) const CLOSE_ALL_ID: i32 = 1003;
 
 /// The text over a question's list of other sessions, folded open.
 const OTHERS_LABEL: &str = "Other sessions";
@@ -262,7 +341,8 @@ pub(crate) fn ask_close(hwnd: HWND, title: &str, prompt: &ClosePrompt) -> CloseA
     }
     let mut flags = TDF_ALLOW_DIALOG_CANCELLATION.0
         | TDF_POSITION_RELATIVE_TO_WINDOW.0
-        | TDF_USE_COMMAND_LINKS.0;
+        | TDF_USE_COMMAND_LINKS.0
+        | SCRIPT_FLAGS;
     if others.is_some() {
         flags |= TDF_EXPANDED_BY_DEFAULT.0;
     }
@@ -294,8 +374,25 @@ pub(crate) fn ask_close(hwnd: HWND, title: &str, prompt: &ClosePrompt) -> CloseA
         } else {
             PCWSTR(footer.as_ptr())
         },
+        pfCallback: plain_callback(),
         ..Default::default()
     };
+    #[cfg(test)]
+    script::begin(script::Shown {
+        kind: "close question",
+        title: title.to_owned(),
+        main: prompt.title.clone(),
+        content,
+        expanded: prompt.others.as_ref().map(|l| l.text()).unwrap_or_default(),
+        footer: if prompt.difference.is_empty() {
+            String::new()
+        } else {
+            format!("{} {}", prompt.difference_label, prompt.difference)
+        },
+        tick: prompt.remember.clone(),
+        default_button: if detach_offered { DETACH_ID } else { 2 },
+        ..script::Shown::default()
+    });
     let (mut pressed, mut ticked) = (0i32, BOOL(0));
     // SAFETY: `config` and every string and button it points to outlive
     // the call; out-pointers are valid or null as documented. Modal loop.
@@ -465,6 +562,13 @@ unsafe extern "system" fn name_proc(dlg: HWND, msg: u32, w: WPARAM, l: LPARAM) -
                 let _ = SetDlgItemTextW(dlg, NAME_EDIT, PCWSTR(st.start.as_ptr()));
             }
             name_validate(dlg);
+            #[cfg(test)]
+            script::text_begin(dlg, "name");
+            1
+        }
+        #[cfg(test)]
+        windows::Win32::UI::WindowsAndMessaging::WM_TIMER if w.0 == script::TEXT_TIMER => {
+            script::text_tick(dlg);
             1
         }
         WM_COMMAND => {
@@ -528,6 +632,8 @@ fn ask_name(hwnd: HWND, title: &str, prompt: &ClosePrompt, start: &str) -> Optio
             LPARAM(std::ptr::from_ref(&state) as isize),
         )
     };
+    #[cfg(test)]
+    script::text_end();
     if r == 1 { state.out.into_inner() } else { None }
 }
 
@@ -552,6 +658,13 @@ unsafe extern "system" fn text_proc(dlg: HWND, msg: u32, w: WPARAM, l: LPARAM) -
                 let st = &*(l.0 as *const TextState);
                 let _ = SetDlgItemTextW(dlg, NAME_EDIT, PCWSTR(st.start.as_ptr()));
             }
+            #[cfg(test)]
+            script::text_begin(dlg, "text");
+            1
+        }
+        #[cfg(test)]
+        windows::Win32::UI::WindowsAndMessaging::WM_TIMER if w.0 == script::TEXT_TIMER => {
+            script::text_tick(dlg);
             1
         }
         WM_COMMAND => {
@@ -607,6 +720,8 @@ pub(crate) fn ask_text(hwnd: HWND, title: &str, label: &str, start: &str) -> Opt
             LPARAM(std::ptr::from_ref(&state) as isize),
         )
     };
+    #[cfg(test)]
+    script::text_end();
     if r == 1 { state.out.into_inner() } else { None }
 }
 
@@ -646,6 +761,8 @@ unsafe extern "system" fn all_proc(
             );
         }
     }
+    #[cfg(test)]
+    script::task_note(dlg, msg, w);
     HRESULT(0)
 }
 
@@ -671,7 +788,7 @@ pub(crate) fn ask_close_all(hwnd: HWND, title: &str, prompt: &CloseAllPrompt) ->
         cbSize: size_of::<TASKDIALOGCONFIG>() as u32,
         hwndParent: hwnd,
         dwFlags: TASKDIALOG_FLAGS(
-            TDF_ALLOW_DIALOG_CANCELLATION.0 | TDF_POSITION_RELATIVE_TO_WINDOW.0,
+            TDF_ALLOW_DIALOG_CANCELLATION.0 | TDF_POSITION_RELATIVE_TO_WINDOW.0 | SCRIPT_FLAGS,
         ),
         dwCommonButtons: TDCBF_CANCEL_BUTTON,
         pszWindowTitle: PCWSTR(t.as_ptr()),
@@ -686,6 +803,16 @@ pub(crate) fn ask_close_all(hwnd: HWND, title: &str, prompt: &CloseAllPrompt) ->
         lpCallbackData: std::ptr::from_ref(&state) as isize,
         ..Default::default()
     };
+    #[cfg(test)]
+    script::begin(script::Shown {
+        kind: "close all",
+        title: title.to_owned(),
+        main: prompt.title.clone(),
+        content: prompt.body(),
+        tick: prompt.tick.clone(),
+        default_button: 2,
+        ..script::Shown::default()
+    });
     let (mut pressed, mut ticked) = (0i32, BOOL(0));
     // SAFETY: `config`, every string and button it points to, and the
     // callback's state outlive the call; out-pointers are valid or null as
@@ -793,5 +920,411 @@ pub(crate) fn choose_path(
         let s = p.to_string().ok();
         CoTaskMemFree(Some(p.0 as *const _));
         s.map(PathBuf::from)
+    }
+}
+
+/// Scripted answers to the modal dialogs above, for the tests only: a
+/// test queues answers on its own thread ([`answer`]), the dialog's own
+/// callback (a task dialog's `TDN_TIMER`, about every 200 ms with
+/// `TDF_CALLBACK_TIMER`) or a timer of its window (the name and text
+/// dialogs) records what the dialog shows and gives the answer with the
+/// system's own messages (`TDM_CLICK_VERIFICATION`, `TDM_CLICK_BUTTON`,
+/// the field's text and the dialog's `WM_COMMAND`), and the test reads
+/// what was shown afterwards ([`take_shown`]). A dialog with no answer
+/// queued is cancelled at its first tick; one still open some ticks after
+/// its scripted press is cancelled too, and says so.
+#[cfg(test)]
+pub(crate) mod script {
+    use std::cell::RefCell;
+    use std::collections::VecDeque;
+
+    use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
+    use windows::Win32::UI::Controls::{
+        TASKDIALOG_NOTIFICATIONS, TDM_CLICK_BUTTON, TDM_CLICK_VERIFICATION, TDN_CREATED,
+        TDN_DESTROYED, TDN_TIMER,
+    };
+    use windows::Win32::UI::WindowsAndMessaging::{
+        EnumChildWindows, GetClassNameW, GetDlgCtrlID, GetDlgItem, GetWindowTextLengthW,
+        GetWindowTextW, IsWindowVisible, SendMessageW, SetDlgItemTextW, SetTimer, WM_COMMAND,
+    };
+    use windows::core::{BOOL, HRESULT, PCWSTR};
+
+    use super::{NAME_EDIT, NAME_RULE_ID, wide};
+
+    /// The timer of the name and text dialogs that gives their answer.
+    pub(crate) const TEXT_TIMER: usize = 0x5C41;
+    /// Ticks after the scripted press before a dialog still open is
+    /// cancelled (about a second).
+    const GRACE_TICKS: u32 = 5;
+    /// IDCANCEL.
+    const CANCEL: i32 = 2;
+
+    /// One scripted answer.
+    #[derive(Clone, Debug, Default)]
+    pub(crate) struct Answer {
+        /// The button pressed: a task dialog's button id (Cancel is 2),
+        /// or 1 (OK) and 2 (Cancel) of the name and text dialogs.
+        pub button: i32,
+        /// A task dialog's tick box is clicked first.
+        pub tick: bool,
+        /// The texts typed into the field of a name or text dialog, one
+        /// after the other, before the press.
+        pub texts: Vec<String>,
+    }
+
+    /// A button as the open dialog had it.
+    #[derive(Clone, Debug, PartialEq, Eq)]
+    pub(crate) struct Button {
+        /// Its control id.
+        pub id: i32,
+        /// Its text.
+        pub text: String,
+        /// Whether it takes input.
+        pub enabled: bool,
+    }
+
+    /// What one dialog showed and what was done with it.
+    #[derive(Clone, Debug, Default)]
+    pub(crate) struct Shown {
+        /// "close question", "close all", "confirm", "name" or "text".
+        pub kind: &'static str,
+        /// The title asked for.
+        pub title: String,
+        /// The heading asked for.
+        pub main: String,
+        /// The text under the heading asked for.
+        pub content: String,
+        /// The text folded open (the other sessions).
+        pub expanded: String,
+        /// The footer.
+        pub footer: String,
+        /// The tick box's caption.
+        pub tick: String,
+        /// The default button's id.
+        pub default_button: i32,
+        /// The open dialog's window title, read back.
+        pub window_title: String,
+        /// Its buttons, read back before anything was pressed.
+        pub buttons: Vec<Button>,
+        /// Its buttons after the tick box was clicked (empty without).
+        pub after_tick: Vec<Button>,
+        /// A name or text dialog: its static texts, each with whether it
+        /// shows.
+        pub statics: Vec<(String, bool)>,
+        /// A name or text dialog: the field's text when it opened.
+        pub start: String,
+        /// A name or text dialog: each text typed, whether OK then took
+        /// input and whether the rule showed.
+        pub fields: Vec<(String, bool, bool)>,
+        /// The button the script pressed; `None`: no answer was queued
+        /// and the dialog was cancelled.
+        pub pressed: Option<i32>,
+        /// The dialog was still open after the scripted press and was
+        /// cancelled.
+        pub still_open: bool,
+    }
+
+    struct Active {
+        dlg: HWND,
+        shown: Shown,
+        answer: Option<Answer>,
+        ticks: u32,
+        pressed_at: Option<u32>,
+    }
+
+    thread_local! {
+        static ANSWERS: RefCell<VecDeque<Answer>> = const { RefCell::new(VecDeque::new()) };
+        static SHOWN: RefCell<Vec<Shown>> = const { RefCell::new(Vec::new()) };
+        static PENDING: RefCell<Option<Shown>> = const { RefCell::new(None) };
+        static ACTIVE: RefCell<Option<Active>> = const { RefCell::new(None) };
+    }
+
+    /// Queues the answer to the next dialog of this thread.
+    pub(crate) fn answer(a: Answer) {
+        ANSWERS.with(|q| q.borrow_mut().push_back(a));
+    }
+
+    /// What the dialogs of this thread showed, oldest first, since the
+    /// last call.
+    pub(crate) fn take_shown() -> Vec<Shown> {
+        SHOWN.with(|s| std::mem::take(&mut *s.borrow_mut()))
+    }
+
+    /// Answers queued and not used.
+    pub(crate) fn unused() -> usize {
+        ANSWERS.with(|q| q.borrow().len())
+    }
+
+    /// What the next task dialog was asked to show.
+    pub(super) fn begin(s: Shown) {
+        PENDING.with(|p| *p.borrow_mut() = Some(s));
+    }
+
+    fn text_of(h: HWND) -> String {
+        // SAFETY: a window of this thread; the buffer has room for the
+        // length and the terminator.
+        unsafe {
+            let n = GetWindowTextLengthW(h).max(0) as usize;
+            let mut buf = vec![0u16; n + 1];
+            let got = GetWindowTextW(h, &mut buf).max(0) as usize;
+            String::from_utf16_lossy(&buf[..got.min(n)])
+        }
+    }
+
+    fn class_of(h: HWND) -> String {
+        let mut buf = [0u16; 64];
+        // SAFETY: the buffer's length is passed.
+        let n = unsafe { GetClassNameW(h, &mut buf) }.max(0) as usize;
+        String::from_utf16_lossy(&buf[..n.min(buf.len())])
+    }
+
+    unsafe extern "system" fn collect(h: HWND, l: LPARAM) -> BOOL {
+        // SAFETY: `l` is the `Vec` that `descendants` passed, alive and
+        // not otherwise borrowed during EnumChildWindows.
+        let v = unsafe { &mut *(l.0 as *mut Vec<HWND>) };
+        v.push(h);
+        BOOL(1)
+    }
+
+    /// Every window inside `dlg`, at any depth.
+    fn descendants(dlg: HWND) -> Vec<HWND> {
+        let mut v: Vec<HWND> = Vec::new();
+        // SAFETY: the callback writes only into `v`, which outlives the
+        // synchronous enumeration.
+        let _ = unsafe {
+            EnumChildWindows(
+                Some(dlg),
+                Some(collect),
+                LPARAM(std::ptr::from_mut(&mut v) as isize),
+            )
+        };
+        v
+    }
+
+    fn enabled(h: HWND) -> bool {
+        super::super::ui::enabled(h)
+    }
+
+    fn visible(h: HWND) -> bool {
+        // SAFETY: a window handle; no memory is passed.
+        unsafe { IsWindowVisible(h) }.as_bool()
+    }
+
+    /// The buttons inside `dlg` (class `Button`, at any depth: a task
+    /// dialog hosts them under its own child windows).
+    fn buttons(dlg: HWND) -> Vec<Button> {
+        descendants(dlg)
+            .into_iter()
+            .filter(|h| class_of(*h).eq_ignore_ascii_case("Button"))
+            .map(|h| Button {
+                // SAFETY: a window handle; no memory is passed.
+                id: unsafe { GetDlgCtrlID(h) },
+                text: text_of(h),
+                enabled: enabled(h),
+            })
+            .collect()
+    }
+
+    fn send(dlg: HWND, msg: u32, w: usize, l: isize) {
+        // SAFETY: a message to a dialog of this thread with scalar
+        // parameters.
+        unsafe {
+            SendMessageW(dlg, msg, Some(WPARAM(w)), Some(LPARAM(l)));
+        }
+    }
+
+    fn finish(dlg: HWND) {
+        let done = ACTIVE.with(|a| {
+            let mut a = a.borrow_mut();
+            if a.as_ref().is_some_and(|x| x.dlg == dlg) {
+                a.take()
+            } else {
+                None
+            }
+        });
+        if let Some(a) = done {
+            SHOWN.with(|s| s.borrow_mut().push(a.shown));
+        }
+    }
+
+    /// What to do at this tick of the active dialog `dlg`.
+    enum Step {
+        Answer(Option<Answer>),
+        Cancel,
+    }
+
+    fn step(dlg: HWND) -> Option<Step> {
+        ACTIVE.with(|a| {
+            let mut a = a.borrow_mut();
+            let a = a.as_mut().filter(|a| a.dlg == dlg)?;
+            a.ticks += 1;
+            match a.pressed_at {
+                None => {
+                    a.pressed_at = Some(a.ticks);
+                    Some(Step::Answer(a.answer.clone()))
+                }
+                Some(at) if a.ticks >= at + GRACE_TICKS => {
+                    a.shown.still_open = true;
+                    a.pressed_at = Some(u32::MAX - GRACE_TICKS);
+                    Some(Step::Cancel)
+                }
+                Some(_) => None,
+            }
+        })
+    }
+
+    fn record(dlg: HWND, f: impl FnOnce(&mut Shown)) {
+        ACTIVE.with(|a| {
+            if let Some(a) = a.borrow_mut().as_mut().filter(|a| a.dlg == dlg) {
+                f(&mut a.shown);
+            }
+        });
+    }
+
+    /// The callback of a task dialog without one of its own.
+    pub(super) unsafe extern "system" fn task_proc(
+        dlg: HWND,
+        msg: TASKDIALOG_NOTIFICATIONS,
+        w: WPARAM,
+        _l: LPARAM,
+        _data: isize,
+    ) -> HRESULT {
+        task_note(dlg, msg, w);
+        HRESULT(0)
+    }
+
+    /// A task dialog's notification: created, a tick of its timer, gone.
+    pub(super) fn task_note(dlg: HWND, msg: TASKDIALOG_NOTIFICATIONS, _w: WPARAM) {
+        match msg {
+            TDN_CREATED => {
+                let shown = PENDING
+                    .with(|p| p.borrow_mut().take())
+                    .unwrap_or_else(|| Shown {
+                        kind: "task dialog",
+                        ..Shown::default()
+                    });
+                let answer = ANSWERS.with(|q| q.borrow_mut().pop_front());
+                ACTIVE.with(|a| {
+                    *a.borrow_mut() = Some(Active {
+                        dlg,
+                        shown,
+                        answer,
+                        ticks: 0,
+                        pressed_at: None,
+                    });
+                });
+            }
+            TDN_TIMER => match step(dlg) {
+                Some(Step::Answer(answer)) => {
+                    let before = buttons(dlg);
+                    let title = text_of(dlg);
+                    record(dlg, |s| {
+                        s.buttons = before;
+                        s.window_title = title;
+                    });
+                    let Some(a) = answer else {
+                        send(dlg, TDM_CLICK_BUTTON.0 as u32, CANCEL as usize, 0);
+                        return;
+                    };
+                    if a.tick {
+                        // wParam: checked; lParam: no focus change.
+                        send(dlg, TDM_CLICK_VERIFICATION.0 as u32, 1, 0);
+                        let after = buttons(dlg);
+                        record(dlg, |s| s.after_tick = after);
+                    }
+                    record(dlg, |s| s.pressed = Some(a.button));
+                    send(dlg, TDM_CLICK_BUTTON.0 as u32, a.button as usize, 0);
+                }
+                Some(Step::Cancel) => send(dlg, TDM_CLICK_BUTTON.0 as u32, CANCEL as usize, 0),
+                None => {}
+            },
+            TDN_DESTROYED => finish(dlg),
+            _ => {}
+        }
+    }
+
+    /// A name or text dialog opened: its answer is taken and its timer
+    /// started.
+    pub(super) fn text_begin(dlg: HWND, kind: &'static str) {
+        let answer = ANSWERS.with(|q| q.borrow_mut().pop_front());
+        ACTIVE.with(|a| {
+            *a.borrow_mut() = Some(Active {
+                dlg,
+                shown: Shown {
+                    kind,
+                    ..Shown::default()
+                },
+                answer,
+                ticks: 0,
+                pressed_at: None,
+            });
+        });
+        // SAFETY: a timer of a dialog of this thread; no callback (the
+        // dialog procedure gets WM_TIMER).
+        unsafe {
+            SetTimer(Some(dlg), TEXT_TIMER, 200, None);
+        }
+    }
+
+    fn item(dlg: HWND, id: i32) -> Option<HWND> {
+        // SAFETY: a dialog of this thread; GetDlgItem validates the id.
+        unsafe { GetDlgItem(Some(dlg), id) }.ok()
+    }
+
+    /// A tick of a name or text dialog's timer.
+    pub(super) fn text_tick(dlg: HWND) {
+        let press = |id: i32| {
+            let ctl = item(dlg, id).map_or(0, |h| h.0 as isize);
+            // BN_CLICKED is 0: wParam is the id alone.
+            send(dlg, WM_COMMAND, id as usize, ctl);
+        };
+        match step(dlg) {
+            Some(Step::Answer(answer)) => {
+                let statics: Vec<(String, bool)> = descendants(dlg)
+                    .into_iter()
+                    .filter(|h| class_of(*h).eq_ignore_ascii_case("Static"))
+                    .map(|h| (text_of(h), visible(h)))
+                    .collect();
+                let title = text_of(dlg);
+                let start = item(dlg, NAME_EDIT).map(text_of).unwrap_or_default();
+                let ok = item(dlg, 1).is_some_and(enabled);
+                record(dlg, |s| {
+                    s.statics = statics;
+                    s.window_title = title;
+                    s.start = start;
+                    s.buttons = vec![Button {
+                        id: 1,
+                        text: "OK".into(),
+                        enabled: ok,
+                    }];
+                });
+                let Some(a) = answer else {
+                    press(CANCEL);
+                    return;
+                };
+                for t in &a.texts {
+                    let w = wide(t);
+                    // SAFETY: a control of a dialog of this thread; the
+                    // text is NUL-terminated and alive for the call. The
+                    // edit sends EN_CHANGE, which validates at once.
+                    let _ = unsafe { SetDlgItemTextW(dlg, NAME_EDIT, PCWSTR(w.as_ptr())) };
+                    let ok = item(dlg, 1).is_some_and(enabled);
+                    let rule = item(dlg, NAME_RULE_ID).is_some_and(visible);
+                    record(dlg, |s| s.fields.push((t.clone(), ok, rule)));
+                }
+                record(dlg, |s| s.pressed = Some(a.button));
+                press(a.button);
+            }
+            Some(Step::Cancel) => press(CANCEL),
+            None => {}
+        }
+    }
+
+    /// A name or text dialog's call returned: what it showed is kept.
+    pub(super) fn text_end() {
+        let done = ACTIVE.with(|a| a.borrow_mut().take());
+        if let Some(a) = done {
+            SHOWN.with(|s| s.borrow_mut().push(a.shown));
+        }
     }
 }
