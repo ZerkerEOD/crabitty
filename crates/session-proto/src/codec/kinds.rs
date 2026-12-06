@@ -286,11 +286,14 @@ pub(crate) const CONTROL: &[(u8, &str, Cap)] = &[
     (0xC4, "RaiseView", Cap::Control),
     (0xC5, "RaiseDone", Cap::Control),
     (0xC6, "RaiseAsked", Cap::Control),
-    // Figures of the session's machine (feature HOST_STATS). 0xCA to 0xCF
-    // stay free.
+    // Figures of the session's machine (feature HOST_STATS).
     (0xC7, "StatsSubscribe", Cap::Control),
     (0xC8, "StatsUnsubscribe", Cap::Control),
     (0xC9, "HostStats", Cap::Control),
+    // Whether the daemon could read its config file (feature
+    // CONFIG_STATE). 0xCC to 0xCF stay free.
+    (0xCA, "ConfigWatch", Cap::Control),
+    (0xCB, "ConfigState", Cap::Control),
     // Window hand-over (feature PROMOTE): which pane the asker runs in.
     (0xD0, "WhereAmI", Cap::Control),
     (0xD1, "Here", Cap::Control),

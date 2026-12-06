@@ -345,12 +345,25 @@ first line of its last output without control or bidirectional formatting
 characters, at most 256 bytes. A peer from another account is sent no
 disk and no command.
 
+**Whether the daemon could read its config file** (feature
+`CONFIG_STATE`, bit 32). The kinds 0xCA and 0xCB need the bit; a peer
+without it is sent none and may send none. The `ServerHello` cannot carry
+this (a struct never changes within a major version), so a client asks with
+`ConfigWatch` after the hello, attached or not, and is answered
+`ConfigState` at once. From then on the daemon sends that connection
+`ConfigState` again whenever the state changes: a reload of the file it
+could not use (the file does not parse, or a daemon running as root refused
+a setting in it) sets a problem, and the next reload it uses clears it.
+While a problem is set the daemon keeps the settings it had. A daemon whose
+file could not be read when it started runs with the defaults and says so
+in the same way. A peer from another account is never granted the bit.
+
 **Phase 6 kinds** (`docs/specs/supporter-services.md` 6.4; additive, each
 behind its feature bit of section 10; no version-1 struct changes). Keys
 are 65-byte SEC1 points, signatures 64 bytes `r ‖ s` and tickets 106 bytes
 (supporter-services 8.4), each refused at any other length; names ≤ 64,
 URLs ≤ 2048, addresses and endpoints ≤ 255. Free control kinds, never to be
-reused by accident: 0xBE to 0xBF, 0xCA to 0xCF,
+reused by accident: 0xBE to 0xBF, 0xCC to 0xCF,
 0xD8 to 0xDF, 0xFA to 0xFF.
 The kinds 0x8D to 0x8F, 0xA7 to 0xAA and 0xB0 to 0xB1 were added at the J2
 integration pass (pairing through the local daemon, the sync commands and
@@ -482,6 +495,8 @@ one of them it is unknown.
 | 0xC7 | `StatsSubscribe` | C | `every_ms: u32` (clamped to 1000 to 60 000), `what: u32` (figure bits; others ignored), `disks: Vec<String>` (≤ 4, each 1 to 4096 bytes without NUL), `commands: Vec<String>` (≤ 8 names, each 1 to 32 of `A-Z a-z 0-9 _ -`) (`HOST_STATS`) |
 | 0xC8 | `StatsUnsubscribe` | C | — (`HOST_STATS`) |
 | 0xC9 | `HostStats` | C | `HostSample` (`HOST_STATS`) |
+| 0xCA | `ConfigWatch` | C | — (`CONFIG_STATE`) |
+| 0xCB | `ConfigState` | C | `problem: Option<String>` (≤ 4096; `None`: the daemon runs with what its config file says; otherwise one sentence for a person) (`CONFIG_STATE`) |
 | 0xD0 | `WhereAmI` | C | — (the daemon reads the asking process from the local connection, never from the message) (`PROMOTE`) |
 | 0xD1 | `Here` | C | `session: SessionId`, `pane: PaneId` (`PROMOTE`) |
 | 0xD2 | `Nowhere` | C | — (`PROMOTE`) |
@@ -639,6 +654,8 @@ daemon enforces it from `PeerInfo`, the codec is direction-blind):
 | `RaiseAsked` | daemon, to the client named in a `RaiseView` that said it can raise its window | none |
 | `StatsSubscribe`, `StatsUnsubscribe` | an attached client; never a control connection | `HostStats` at each period (none for `StatsUnsubscribe`) |
 | `HostStats` | daemon, to a subscribed connection | — |
+| `ConfigWatch` | a client of the owner's account, attached or not; never a peer from another account, which is not granted the bit, and never a control connection | `ConfigState` at once, then again whenever it changes, until the connection ends |
+| `ConfigState` | daemon, to a connection that sent `ConfigWatch` | — |
 
 "Admin" is a local or SSH peer or an admin device (supporter-services 4.3);
 a peer from another account (section 4.3) never is.
@@ -1255,9 +1272,10 @@ rows ≤ `history_rows` (2000); over either the page is refused.
 | 29 | `MOVE_IN` (bring here: allows `MoveIn`, `MovedIn`, `SessionMerged` and `BreakPane`; never granted to a peer from another account) |
 | 30 | `SHOWN` (who shows a session: allows `ClientPlace`, `SessionShown`, `RaiseView`, `RaiseDone` and `RaiseAsked`) |
 | 31 | `HOST_STATS` (figures of the session's machine: allows `StatsSubscribe`, `StatsUnsubscribe` and `HostStats`) |
+| 32 | `CONFIG_STATE` (whether the daemon could read its config file: allows `ConfigWatch` and `ConfigState`; never granted to a peer from another account) |
 
 `features::ALL_V1` stays bits 0 to 9. This build offers bits 0 to 14,
-bits 16 to 22 and bits 27 to 31 on every platform, bit 15 and bit 24 on Linux,
+bits 16 to 22 and bits 27 to 32 on every platform, bit 15 and bit 24 on Linux,
 macOS and Windows, where the hand-over endpoint and the shared socket (on
 Windows the shared pipe) exist, and bits 25 and 26 on Linux and macOS,
 where a process's ancestry is read and the roster is built

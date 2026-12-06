@@ -499,6 +499,7 @@ pub fn all() -> Vec<Message> {
     v.extend(move_in().into_iter().map(c));
     v.extend(shown().into_iter().map(c));
     v.extend(host_stats().into_iter().map(c));
+    v.extend(config_state().into_iter().map(c));
     v.extend([
         Message::Input(InputMsg::Input {
             pane: PaneId(1),
@@ -782,6 +783,18 @@ pub fn host_stats() -> Vec<ControlMsg> {
             uptime_s: Some(3600),
             commands: vec![("weather".into(), "sunny".into())],
         }),
+    ]
+}
+
+/// Whether the daemon could read its config file (feature
+/// `CONFIG_STATE`): one sample of each kind.
+pub fn config_state() -> Vec<ControlMsg> {
+    use ControlMsg as C;
+    vec![
+        C::ConfigWatch,
+        C::ConfigState {
+            problem: Some("The file does not parse.".into()),
+        },
     ]
 }
 

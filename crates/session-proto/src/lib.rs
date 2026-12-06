@@ -337,12 +337,19 @@ pub mod features {
     /// memory, disks, battery, time since start, and the first line of
     /// commands the daemon's own configuration names).
     pub const HOST_STATS: u64 = 1 << 31;
+    /// Whether the session daemon could read its config file
+    /// (`ConfigWatch`, answered `ConfigState`): a connection that asked is
+    /// sent `ConfigState` again whenever that changes, until it ends. The
+    /// greeting cannot carry it (a struct never changes within a major
+    /// version). Never offered to a peer from another account.
+    pub const CONFIG_STATE: u64 = 1 << 32;
     /// What this build offers in its hello: every version-1 bit, the
     /// Phase 6 bits, the Phase 7 bits, command records, the control calls,
     /// the overview, the commands of programs that drive sessions, the
     /// window's session requests, accounts by the system's own identifier,
     /// the list the daemon applied in the sharing status, bring here, who
-    /// shows a session, the figures of the session's machine, on Linux and
+    /// shows a session, the figures of the session's machine, whether the
+    /// daemon could read its config file, on Linux and
     /// macOS the which-pane question and the roster, and on
     /// Linux, macOS and Windows window hand-over and sharing.
     /// `ZSTD` is
@@ -368,7 +375,8 @@ pub mod features {
         | crate::sharing::SHARE_APPLIED_OFFERED
         | MOVE_IN
         | SHOWN
-        | HOST_STATS;
+        | HOST_STATS
+        | CONFIG_STATE;
 }
 
 /// The 8-byte frame header, little-endian (spec 6.2). Complete: parsing

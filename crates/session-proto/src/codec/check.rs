@@ -1011,6 +1011,10 @@ fn control(c: &ControlMsg, l: &Limits) -> Result<(), ProtoError> {
         }
         C::StatsUnsubscribe => Ok(()),
         C::HostStats(sample) => host_sample(sample),
+        // Whether the daemon could read its config file (feature
+        // CONFIG_STATE).
+        C::ConfigWatch => Ok(()),
+        C::ConfigState { problem } => opt("config problem", problem.as_ref(), MESSAGE_MAX),
     }
 }
 
