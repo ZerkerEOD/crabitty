@@ -889,7 +889,11 @@ impl TerminalWindow {
                 warnings,
             } => {
                 self.banner = None;
-                let old = std::mem::replace(&mut self.config, *config);
+                // The window shows the files' configuration with its
+                // profile's look laid over it, now as at its creation.
+                let shown = self.window_config_of(&config);
+                self.file_config = *config;
+                let old = std::mem::replace(&mut self.config, shown);
                 self.opacity_reloaded();
                 // The watcher diffs against its own snapshot, which may be
                 // older than ours (the cache verifier applies too), so the
@@ -901,6 +905,7 @@ impl TerminalWindow {
                     .filter(|c| c.scope == ApplyScope::Live)
                     .map(|c| c.section)
                     .collect();
+                let options_before = self.renderer.options().clone();
                 if live.contains(&Section::Font) {
                     self.apply_fonts(host);
                 }
@@ -913,12 +918,17 @@ impl TerminalWindow {
                         p.previewing = false;
                     }
                 }
-                if live.contains(&Section::Colors) || live.contains(&Section::Window) {
-                    self.renderer.set_options(self.render_options());
-                    self.renderer
-                        .set_highlight_colors(apply::highlight_colors(&self.config));
+                // Whatever the section: the options in force follow the
+                // configuration whenever they differ from what it gives
+                // (`cursor.shape` among them, and every option added to
+                // `RenderOptions` later).
+                let options = self.render_options();
+                if options != options_before || *self.renderer.options() != options {
+                    self.renderer.set_options(options);
                     self.sync_grid();
                 }
+                self.renderer
+                    .set_highlight_colors(apply::highlight_colors(&self.config));
                 if old.window.decorations != self.config.window.decorations {
                     host.set_decorations(
                         self.config.window.decorations == crabitty_config::model::Decorations::Auto,
@@ -934,10 +944,16 @@ impl TerminalWindow {
                 }
                 // `[plugins]` and `[plugin."<id>"]` reach the host live
                 // (plugins spec 4.8, 9.3): enable, disable, settings.
-                if live.contains(&Section::Plugins)
-                    && let Some(m) = self.process.plugins_reconfigure(&self.config)
-                {
-                    self.show_banner(m, BannerKind::Warning);
+                if live.contains(&Section::Plugins) {
+                    // The reload guard's probes take what the host would
+                    // be given (`reload_tests`).
+                    #[cfg(test)]
+                    let watched = super::reload_tests::plugins_watched(&self.config);
+                    #[cfg(not(test))]
+                    let watched = false;
+                    if !watched && let Some(m) = self.process.plugins_reconfigure(&self.config) {
+                        self.show_banner(m, BannerKind::Warning);
+                    }
                 }
                 self.plugin_core_event(crate::plugins::CoreEvent::ConfigReloaded);
                 // `[notify]` and `[notifications]` reach the local event
