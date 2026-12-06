@@ -69,7 +69,9 @@ pub use load::{
     parse_str, theme_colors,
 };
 pub use model::{Action, Config, SCHEMA_VERSION};
-pub use scope::{ApplyScope, SETTINGS, Setting, scope_of};
+pub use scope::{
+    ApplyScope, DaemonScope, Reader, SETTINGS, Setting, System, Systems, scope_of, setting,
+};
 pub use validate::validate;
 pub use watch::{DEBOUNCE, ReloadEvent, WatchError, Watcher};
 
