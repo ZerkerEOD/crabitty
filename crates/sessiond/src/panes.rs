@@ -684,6 +684,51 @@ pub trait PaneFactory: Send {
         let _ = profile;
         (false, 0)
     }
+
+    /// The daemon applied a reloaded configuration (the daemon's own
+    /// reload; nothing a client sends): panes started from now on, the
+    /// profiles and [`engine`](Self::engine) follow it, except what only a
+    /// restart changes ([`keep_restart_keys`]). Panes already running keep
+    /// what they started with. Default: nothing (scripted panes).
+    fn reconfigure(&mut self, config: &crabitty_config::Config) {
+        let _ = config;
+    }
+
+    /// Whether the configuration the factory started with came from the
+    /// files (`false`: they could not be read and it runs with the
+    /// defaults). Default: `true`.
+    fn config_ok(&self) -> bool {
+        true
+    }
+}
+
+/// `new` with the keys that only a restart of the daemon changes taken
+/// from `start`: `[sessiond.limits]` (the image budget that caps a pane's
+/// engine among them), `sessiond.resurrect` and `tmux.path`. What the
+/// pane factories run with after a reload.
+#[must_use]
+pub fn keep_restart_keys(
+    new: &crabitty_config::Config,
+    start: &crabitty_config::Config,
+) -> crabitty_config::Config {
+    let mut c = new.clone();
+    c.sessiond.limits = start.sessiond.limits.clone();
+    c.sessiond.resurrect = start.sessiond.resurrect;
+    c.tmux.path = start.tmux.path.clone();
+    c
+}
+
+/// What a new pane is started with ([`ConfigFactory::prepare`]): the
+/// command, its size, the engine, and what the pane says of its start.
+pub struct Prepared {
+    /// The program, its arguments and environment.
+    pub command: crabitty_pty::Command,
+    /// The PTY size.
+    pub size: WinSize,
+    /// The engine configuration.
+    pub engine: crabitty_vt_core::Config,
+    /// The profile, integration and program facts.
+    pub launch: PaneLaunch,
 }
 
 /// A daemon pane's engine configuration: the user's (`core::apply`), with
@@ -918,6 +963,43 @@ impl ConfigFactory {
             ..LaunchOptions::default()
         }
     }
+
+    /// What a new pane of `r` is started with, from the configuration in
+    /// force (the last reload's, [`PaneFactory::reconfigure`]): its
+    /// profile's configuration, the command with shell integration and the
+    /// session's variables, and the engine. Both of the daemon's factories
+    /// start their new panes from it.
+    #[must_use]
+    pub fn prepare(&self, r: &SpawnRequest) -> Prepared {
+        let launch = Self::launch_options(r);
+        let (profile, config, warning) = self.startup.launch_config(&launch);
+        let mut pc = self.command(&config, &launch, r.env.as_deref());
+        crabitty_core::env::add_session_env(&mut pc.command, &r.session_env, r.pane.0);
+        let program = PaneLaunch::program_name(&pc.command.program);
+        let size = r.win_size();
+        let engine =
+            daemon_engine_config(&config, crabitty_vt_core::Size::new(size.cols, size.rows));
+        Prepared {
+            command: pc.command,
+            size,
+            engine,
+            launch: PaneLaunch {
+                profile,
+                integrated: pc.integrated,
+                integration_error: pc.error.map(|e| e.to_string()),
+                warning,
+                program,
+                jobs_token: pc.jobs_token,
+            },
+        }
+    }
+
+    /// The configuration in force (the start's, or the last reload's with
+    /// the start's [`keep_restart_keys`]).
+    #[must_use]
+    pub fn config(&self) -> &crabitty_config::Config {
+        &self.startup.config
+    }
 }
 
 impl PaneFactory for ConfigFactory {
@@ -930,35 +1012,28 @@ impl PaneFactory for ConfigFactory {
     }
 
     fn spawn(&mut self, r: &SpawnRequest, waker: Arc<dyn Waker>) -> Result<Pane, String> {
-        let launch = Self::launch_options(r);
-        let (profile, config, warning) = self.startup.launch_config(&launch);
-        let mut pc = self.command(&config, &launch, r.env.as_deref());
-        crabitty_core::env::add_session_env(&mut pc.command, &r.session_env, r.pane.0);
-        let program = PaneLaunch::program_name(&pc.command.program);
-        let size = r.win_size();
-        let engine =
-            daemon_engine_config(&config, crabitty_vt_core::Size::new(size.cols, size.rows));
-        let ring = r.ring;
+        let p = self.prepare(r);
         let mut pane = Pane::spawn_streamed_with_prelude(
             PaneOptions {
-                command: pc.command,
-                size,
-                engine,
+                command: p.command,
+                size: p.size,
+                engine: p.engine,
             },
             waker,
-            ring,
+            r.ring,
             &r.prelude,
         )
         .map_err(|e| e.to_string())?;
-        pane.set_launch(PaneLaunch {
-            profile,
-            integrated: pc.integrated,
-            integration_error: pc.error.map(|e| e.to_string()),
-            warning,
-            program,
-            jobs_token: pc.jobs_token,
-        });
+        pane.set_launch(p.launch);
         Ok(pane)
+    }
+
+    fn reconfigure(&mut self, config: &crabitty_config::Config) {
+        self.startup.config = keep_restart_keys(config, &self.startup.config);
+    }
+
+    fn config_ok(&self) -> bool {
+        self.startup.load_ok
     }
 
     fn engine(&self, profile: Option<&str>, size: (u16, u16)) -> crabitty_vt_core::Config {

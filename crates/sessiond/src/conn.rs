@@ -101,11 +101,14 @@ pub struct ServerInfo {
 }
 
 impl ServerInfo {
-    /// This build's values for everything but the per-daemon fields.
+    /// This build's values for everything but the per-daemon fields: its
+    /// version is the build stamp ([`crabitty_brand::VERSION_TEXT`]), by
+    /// which a window tells a daemon an install left running from the
+    /// program installed since.
     #[must_use]
     pub fn new(daemon_epoch: u64, host_label: String, limits: LimitSummary) -> Self {
         Self {
-            app_version: env!("CARGO_PKG_VERSION").to_owned(),
+            app_version: crabitty_brand::VERSION_TEXT.to_owned(),
             daemon_epoch,
             host_label,
             daemon_key_id: None,
@@ -559,7 +562,11 @@ pub fn client_may_send(m: &Message) -> bool {
             | ControlMsg::ClientPlace { .. }
             | ControlMsg::RaiseView { .. }
             | ControlMsg::StatsSubscribe { .. }
-            | ControlMsg::StatsUnsubscribe => true,
+            | ControlMsg::StatsUnsubscribe
+            // Whether the daemon could read its config file (the actor
+            // refuses a peer from another account and a control
+            // connection).
+            | ControlMsg::ConfigWatch => true,
             // Phase 6 requests (supporter-services spec 6.4); the actor
             // applies their transport and role rules (`actor::phase6`).
             ControlMsg::PairRequest { .. }
@@ -649,7 +656,8 @@ pub fn client_may_send(m: &Message) -> bool {
             | ControlMsg::SessionShown { .. }
             | ControlMsg::RaiseDone { .. }
             | ControlMsg::RaiseAsked { .. }
-            | ControlMsg::HostStats(_) => false,
+            | ControlMsg::HostStats(_)
+            | ControlMsg::ConfigState { .. } => false,
             ControlMsg::Paired { .. }
             | ControlMsg::Invitation { .. }
             | ControlMsg::Proof { .. }
@@ -858,7 +866,10 @@ pub fn guest_may_send_control(c: &ControlMsg) -> bool {
         // (the owner's windows are the owner's to raise).
         | ControlMsg::MoveIn { .. }
         | ControlMsg::BreakPane { .. }
-        | ControlMsg::RaiseView { .. } => false,
+        | ControlMsg::RaiseView { .. }
+        // Whether the owner's config file could be read: the owner's to
+        // know (a guest is never offered the bit).
+        | ControlMsg::ConfigWatch => false,
         // Devices, services and sync.
         ControlMsg::PairRequest { .. }
         | ControlMsg::InviteCreate { .. }
@@ -984,7 +995,8 @@ pub fn guest_may_send_control(c: &ControlMsg) -> bool {
         | ControlMsg::SessionShown { .. }
         | ControlMsg::RaiseDone { .. }
         | ControlMsg::RaiseAsked { .. }
-        | ControlMsg::HostStats(_) => false,
+        | ControlMsg::HostStats(_)
+        | ControlMsg::ConfigState { .. } => false,
     }
 }
 
@@ -1089,6 +1101,9 @@ pub fn control_may_send_control(c: &ControlMsg) -> bool {
         | ControlMsg::RaiseView { .. }
         | ControlMsg::StatsSubscribe { .. }
         | ControlMsg::StatsUnsubscribe
+        // Whether the daemon could read its config file: a window's
+        // question, never a control attachment's.
+        | ControlMsg::ConfigWatch
         // A token cannot make, list or end a token.
         | ControlMsg::TokenMint { .. }
         | ControlMsg::TokenList
@@ -1217,7 +1232,8 @@ pub fn control_may_send_control(c: &ControlMsg) -> bool {
         | ControlMsg::SessionShown { .. }
         | ControlMsg::RaiseDone { .. }
         | ControlMsg::RaiseAsked { .. }
-        | ControlMsg::HostStats(_) => false,
+        | ControlMsg::HostStats(_)
+        | ControlMsg::ConfigState { .. } => false,
     }
 }
 
@@ -1509,7 +1525,10 @@ pub fn guest_may_receive(m: &Message) -> bool {
             | ControlMsg::ClientPlace { .. }
             | ControlMsg::RaiseView { .. }
             | ControlMsg::StatsSubscribe { .. }
-            | ControlMsg::StatsUnsubscribe => false,
+            | ControlMsg::StatsUnsubscribe
+            // Whether the owner's config file could be read.
+            | ControlMsg::ConfigWatch
+            | ControlMsg::ConfigState { .. } => false,
         },
         // The daemon sends no input.
         Message::Input(InputMsg::Input { .. }) => false,
@@ -2117,8 +2136,11 @@ impl ActorPort for crate::actor::ActorHandle {
 pub struct StreamServer {
     /// Caps (6.9, 6.13).
     pub limits: Limits,
-    /// History rows in a byte-mode snapshot.
-    pub snapshot_history_rows: usize,
+    /// History rows in a byte-mode snapshot
+    /// (`session.snapshot_history_rows`): read when a connection starts,
+    /// so a reload ([`crate::actor::ConnServer::config_reloaded`]) reaches
+    /// the connections made after it.
+    pub snapshot_history_rows: Arc<AtomicUsize>,
     /// Plugin channels (`None`: refused).
     pub channels: Option<ChannelPort>,
     /// Log lines.
@@ -2147,7 +2169,7 @@ impl StreamServer {
     pub fn new(pending: usize) -> Self {
         Self {
             limits: Limits::default(),
-            snapshot_history_rows: 1000,
+            snapshot_history_rows: Arc::new(AtomicUsize::new(1000)),
             channels: None,
             log: Arc::new(|line: &str| eprintln!("{line}")),
             pending: PendingSlots::new(pending),
@@ -2169,12 +2191,12 @@ impl StreamServer {
 
 impl crate::actor::ConnServer for StreamServer {
     fn serve(&self, conn: ConnId, t: Box<dyn Transport>, h: crate::actor::ActorHandle) {
-        let mut server = Self::server_info(h.info());
+        let mut server = Self::server_info(&h.info());
         server.features = h.offered(server.features);
         let cfg = ConnConfig {
             limits: self.limits.clone(),
             server,
-            snapshot_history_rows: self.snapshot_history_rows,
+            snapshot_history_rows: self.snapshot_history_rows.load(Ordering::Acquire),
             channels: self.channels.clone(),
             log: self.log.clone(),
             pending: Some(self.pending.clone()),
@@ -2188,6 +2210,13 @@ impl crate::actor::ConnServer for StreamServer {
         if let Err(e) = spawn(conn, t, cfg) {
             (self.log)(&format!("connection {}: not served: {e}", conn.0));
         }
+    }
+
+    fn config_reloaded(&self, config: &crabitty_config::Config) {
+        self.snapshot_history_rows.store(
+            usize::try_from(config.session.snapshot_history_rows).unwrap_or(usize::MAX),
+            Ordering::Release,
+        );
     }
 }
 
@@ -5311,6 +5340,8 @@ mod tests {
         assert_eq!(got & features::SHOWN, features::SHOWN);
         assert_eq!(got & features::HOST_STATS, features::HOST_STATS);
         assert_eq!(GUEST_FEATURES & features::MOVE_IN, 0);
+        // Whether the owner's config file could be read is the owner's.
+        assert_eq!(GUEST_FEATURES & features::CONFIG_STATE, 0);
         // The overview of the sessions it was given too.
         assert_eq!(got & features::OVERVIEW, features::OVERVIEW);
         assert!(!admin);

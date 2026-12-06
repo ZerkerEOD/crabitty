@@ -615,13 +615,103 @@ impl Actor {
         h.set_lines(LineTap::Events, wants.then(|| events.line_sink()));
     }
 
-    /// The configuration was reloaded (the bus has its new `[notify]`):
-    /// every pane's trigger tap is checked again (spec 13.3).
-    pub(super) fn config_reloaded(&mut self) {
+    /// The configuration was reloaded (the bus has its new `[notify]`),
+    /// in one turn: new panes and the profiles follow it (the factory),
+    /// the actor's own settings that may change while it runs
+    /// (`ActorConfig::reloadable_from`; the idle count starts again, a
+    /// newly named tmux session is adopted), the layout files' scrollback
+    /// and the age of dormant sessions, what a new connection is given,
+    /// and the colours running panes tell their programs. Every pane's
+    /// trigger tap is checked again (spec 13.3), and a problem with the
+    /// file is over. Nothing here comes from a client: the daemon read its
+    /// own file.
+    pub(super) fn config_reloaded(&mut self, config: &crabitty_config::Config) {
+        self.factory.reconfigure(config);
+        let changed = self.cfg.reloadable_from(config);
+        if changed.output_ring {
+            self.h.set_output_ring(self.cfg.limits.output_ring);
+        }
+        if changed.idle {
+            // Counted from the change: a daemon idle for an hour with a new
+            // limit of a minute gets its minute.
+            self.idle_since = None;
+            self.idle(std::time::Instant::now());
+        }
+        if changed.adopt {
+            self.adopt_configured();
+        }
+        if let Some(f) = &self.ports.files {
+            f.set_persist_scrollback(config.sessiond.persist_scrollback);
+        }
+        self.dormant_days = config.sessiond.dormant_days;
+        self.expire_dormant(std::time::Instant::now());
+        self.server.config_reloaded(config);
+        self.recolour_panes();
         let panes: Vec<PaneId> = self.panes.keys().copied().collect();
         for p in panes {
             self.sync_line_tap(p);
         }
+        self.set_config_problem(None);
+    }
+
+    /// The default colours of every running pane follow the configuration
+    /// in force (its profile's), so a program that asks (OSC 4, 10, 11,
+    /// 12) is told the new ones. Only the defaults: a colour a program set
+    /// itself stays. The windows draw with their own colours; nothing is
+    /// recorded in the panes' streams.
+    fn recolour_panes(&self) {
+        for (p, st) in &self.panes {
+            let Some(h) = self.h.panes().get(*p) else {
+                continue;
+            };
+            let colors = self
+                .factory
+                .engine(st.launch.profile.as_deref(), h.size())
+                .colors;
+            h.pane().lock().set_default_colors(colors);
+        }
+    }
+
+    /// Sets why the configuration in force is not the file's (`None`: it
+    /// is) and tells every connection that asked, when it changed.
+    pub(super) fn set_config_problem(&mut self, problem: Option<String>) {
+        if self.config_problem == problem {
+            return;
+        }
+        if let Some(p) = &problem {
+            eprintln!("{}: {p}", crabitty_brand::SESSION_BINARY_NAME);
+        }
+        self.config_problem = problem;
+        for conn in self.config_watch.clone() {
+            let problem = self.config_problem.clone();
+            self.send(conn, ControlMsg::ConfigState { problem });
+        }
+    }
+
+    /// Forgets the dormant sessions older than `sessiond.dormant_days`
+    /// (their files go), once a day and at every reload.
+    pub(super) fn expire_dormant(&mut self, now: std::time::Instant) {
+        self.last_expiry = now;
+        let at = now_ms();
+        let days = self.dormant_days;
+        let gone: Vec<SessionId> = self
+            .dormant
+            .values()
+            .filter(|d| d.expired(at, days))
+            .map(DormantSession::id)
+            .collect();
+        for id in gone {
+            self.dormant.remove(&id);
+            if let Some(p) = &self.ports.persist {
+                p.session_ended(id);
+            }
+        }
+    }
+
+    /// When the dormant sessions are next looked at for their age (none
+    /// without any).
+    pub(super) fn expiry_deadline(&self) -> Option<std::time::Instant> {
+        (!self.dormant.is_empty()).then(|| self.last_expiry + super::DORMANT_EXPIRY_INTERVAL)
     }
 
     /// A session's facts the services keep changed (its name): the bus

@@ -139,7 +139,6 @@ impl Drop for Adopted {
 /// over (the core's `gated::start`); panes taken over (by session and pane
 /// id) from [`Adoptions`].
 pub struct UpgradeFactory {
-    startup: crabitty_core::Startup,
     inner: crate::panes::ConfigFactory,
     registry: Arc<Registry>,
     adopted: Arc<Mutex<HashMap<(SessionId, PaneId), Adopted>>>,
@@ -160,41 +159,31 @@ impl UpgradeFactory {
         adopted: Adoptions,
     ) -> Self {
         Self {
-            inner: crate::panes::ConfigFactory::new(startup.clone()),
-            startup,
+            inner: crate::panes::ConfigFactory::new(startup),
             registry,
             adopted,
             exited: Mutex::new(std::collections::HashSet::new()),
         }
     }
 
+    /// What a new pane of `r` is started with: as
+    /// `panes::ConfigFactory::spawn`, from the configuration in force (the
+    /// last reload's).
+    #[must_use]
+    pub fn prepare(&self, r: &SpawnRequest) -> crate::panes::Prepared {
+        self.inner.prepare(r)
+    }
+
     fn spawn_new(&self, r: &SpawnRequest, waker: Arc<dyn Waker>) -> Result<Pane, String> {
-        // As `panes::ConfigFactory::spawn`.
-        let launch = crabitty_core::LaunchOptions {
-            profile: r.launch.profile.clone(),
-            working_directory: r.cwd.clone(),
-            command: r
-                .launch
-                .argv
-                .clone()
-                .unwrap_or_default()
-                .into_iter()
-                .map(std::ffi::OsString::from)
-                .collect(),
-            ..crabitty_core::LaunchOptions::default()
-        };
-        let (profile, config, warning) = self.startup.launch_config(&launch);
-        let mut pc = self.inner.command(&config, &launch, r.env.as_deref());
-        crabitty_core::env::add_session_env(&mut pc.command, &r.session_env, r.pane.0);
-        let program = PaneLaunch::program_name(&pc.command.program);
-        let size = r.win_size();
-        let mut engine = crate::panes::daemon_engine_config(
-            &config,
-            crabitty_vt_core::Size::new(size.cols, size.rows),
-        );
+        let crate::panes::Prepared {
+            command,
+            size,
+            mut engine,
+            launch,
+        } = self.inner.prepare(r);
         engine.role = EngineRole::Owner;
         let options = PaneOptions {
-            command: pc.command,
+            command,
             size,
             engine,
         };
@@ -222,14 +211,7 @@ impl UpgradeFactory {
             live.not_movable();
         }
         self.registry.insert(r.pane, &live);
-        pane.set_launch(PaneLaunch {
-            profile,
-            integrated: pc.integrated,
-            integration_error: pc.error.map(|e| e.to_string()),
-            warning,
-            program,
-            jobs_token: pc.jobs_token,
-        });
+        pane.set_launch(launch);
         Ok(pane)
     }
 
@@ -316,6 +298,14 @@ impl PaneFactory for UpgradeFactory {
 
     fn monitor(&self, profile: Option<&str>) -> (bool, u32) {
         self.inner.monitor(profile)
+    }
+
+    fn reconfigure(&mut self, config: &crabitty_config::Config) {
+        self.inner.reconfigure(config);
+    }
+
+    fn config_ok(&self) -> bool {
+        self.inner.config_ok()
     }
 }
 

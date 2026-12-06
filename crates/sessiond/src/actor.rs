@@ -114,6 +114,103 @@ pub const CLIPBOARD_READ_TIMEOUT: Duration = Duration::from_secs(30);
 /// stopping the daemon).
 pub const FORBIDDEN_ADMIN: &str = "only the owner or an admin device can do this";
 
+/// What a window is told (`ConfigState`) after a reload whose file does not
+/// parse.
+pub const CONFIG_UNREADABLE: &str =
+    "The session daemon could not read your config file; it keeps the settings it had.";
+
+/// What a window is told after a reload that a daemon running as root
+/// refused (a setting it does not allow).
+pub const CONFIG_REFUSED_AS_ROOT: &str = "The session daemon runs as root and does not allow a setting in your config file; it keeps the settings it had.";
+
+/// What a window is told when the daemon could not read the file when it
+/// started.
+pub const CONFIG_UNREADABLE_AT_START: &str = "The session daemon could not read your config file when it started; it runs with the default settings.";
+
+/// When a change of a setting the daemon reads takes effect in a running
+/// daemon ([`DAEMON_KEYS`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Follows {
+    /// At the reload, for what runs (within the limits each entry of
+    /// [`DAEMON_KEYS`] notes).
+    AtOnce,
+    /// For panes started after the reload.
+    NewPanes,
+    /// When the daemon starts again.
+    Restart,
+}
+
+/// Every setting the daemon's own start and reload read ([`actor_config`],
+/// [`ActorConfig::reloadable_from`], the pane factories, the connection
+/// server, the layout files), with when a changed value takes effect. One
+/// list, so the settings table can be compared with it. The services that
+/// reload on their own in [`watch_config`] (relay, broker, listener,
+/// notifications, sync, sharing, plugins) are not here.
+///
+/// Within `AtOnce`: the colours reach running panes (their defaults; a
+/// colour a program set itself stays); `sessiond.size_policy` is the
+/// policy of sessions made after the reload; `session.snapshot_history_rows`
+/// applies to connections made after it; `tmux.adopt` adopts the tmux
+/// sessions it names that are not adopted yet (one taken out stays
+/// adopted); `tmux.pause_after` applies to adoptions started after it;
+/// `sessiond.dormant_days` forgets at once the dormant sessions older than
+/// the new value. `sessiond.host_label` and `sessiond.host_tags` are
+/// copied by the event bus, the relay agent, the plugin host and the
+/// device registry when they start, so they wait for a restart.
+pub const DAEMON_KEYS: &[(&str, Follows)] = &[
+    ("theme", Follows::AtOnce),
+    ("colors.foreground", Follows::AtOnce),
+    ("colors.background", Follows::AtOnce),
+    ("colors.cursor", Follows::AtOnce),
+    ("colors.palette", Follows::AtOnce),
+    ("shell.on_exit", Follows::AtOnce),
+    ("sessiond.size_policy", Follows::AtOnce),
+    ("sessiond.exit_when_idle", Follows::AtOnce),
+    ("sessiond.persist_scrollback", Follows::AtOnce),
+    ("sessiond.dormant_days", Follows::AtOnce),
+    ("tmux.adopt", Follows::AtOnce),
+    ("tmux.pause_after", Follows::AtOnce),
+    ("session.snapshot_history_rows", Follows::AtOnce),
+    ("sessiond.control.enabled", Follows::AtOnce),
+    ("sessiond.control.default_rights", Follows::AtOnce),
+    ("sessiond.control.log_text", Follows::AtOnce),
+    ("sessiond.status_command", Follows::AtOnce),
+    ("shell.program", Follows::NewPanes),
+    ("shell.args", Follows::NewPanes),
+    ("shell.login", Follows::NewPanes),
+    ("shell.working_directory", Follows::NewPanes),
+    ("shell.env", Follows::NewPanes),
+    ("shell.term", Follows::NewPanes),
+    ("scrollback.lines", Follows::NewPanes),
+    ("scrollback.max_memory", Follows::NewPanes),
+    ("shell_integration.enabled", Follows::NewPanes),
+    ("jobs.enabled", Follows::NewPanes),
+    ("profile", Follows::NewPanes),
+    ("default_profile", Follows::NewPanes),
+    ("sessiond.output_ring", Follows::NewPanes),
+    ("sessiond.limits.sessions", Follows::Restart),
+    ("sessiond.limits.panes_per_session", Follows::Restart),
+    ("sessiond.limits.panes", Follows::Restart),
+    ("sessiond.limits.tabs_per_session", Follows::Restart),
+    ("sessiond.limits.clients_per_session", Follows::Restart),
+    ("sessiond.limits.clients", Follows::Restart),
+    ("sessiond.limits.pending_connections", Follows::Restart),
+    ("sessiond.limits.image_budget", Follows::Restart),
+    ("sessiond.limits.event_rate", Follows::Restart),
+    ("sessiond.limits.control_per_session", Follows::Restart),
+    ("sessiond.limits.control", Follows::Restart),
+    ("sessiond.limits.screen_watch.connections", Follows::Restart),
+    ("sessiond.limits.screen_watch.panes", Follows::Restart),
+    ("sessiond.resurrect", Follows::Restart),
+    ("sessiond.host_label", Follows::Restart),
+    ("sessiond.host_tags", Follows::Restart),
+    ("tmux.path", Follows::Restart),
+];
+
+/// How often the daemon forgets the dormant sessions older than
+/// `sessiond.dormant_days` while it runs (and at every reload).
+pub const DORMANT_EXPIRY_INTERVAL: Duration = Duration::from_secs(24 * 60 * 60);
+
 /// The other wave-2 packages' services, as the actor calls them. Each is
 /// optional: a daemon without one behaves as if the service had nothing
 /// to do (tests, and this package before integration).
@@ -225,6 +322,51 @@ pub struct ActorConfig {
     pub status_commands: BTreeMap<String, crabitty_config::status_bar::StatusCommandDef>,
 }
 
+/// What [`ActorConfig::reloadable_from`] changed that the actor acts on
+/// at once.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Reloaded {
+    /// `sessiond.exit_when_idle`: the idle count starts again.
+    pub idle: bool,
+    /// `tmux.adopt`: the sessions it names are adopted.
+    pub adopt: bool,
+    /// `sessiond.output_ring`: the greeting's limit summary says it.
+    pub output_ring: bool,
+}
+
+impl ActorConfig {
+    /// Takes from a reloaded configuration what may change while the
+    /// daemon runs: the size policy of new sessions, the idle exit,
+    /// `shell.on_exit`, the output ring of new panes, `tmux.adopt` and
+    /// `tmux.pause_after`. Everything else stays as the daemon started:
+    /// the other limits, `sessiond.resurrect`, `tmux.path`, the host label
+    /// ([`DAEMON_KEYS`]); the control settings and status commands have
+    /// their own messages. Says what changed that needs more than the
+    /// value.
+    pub fn reloadable_from(&mut self, c: &crabitty_config::Config) -> Reloaded {
+        let exit_when_idle =
+            (!c.sessiond.exit_when_idle.is_zero()).then(|| c.sessiond.exit_when_idle.as_std());
+        let output_ring =
+            DaemonLimits::from_config(&c.sessiond.limits, c.sessiond.output_ring.as_bytes())
+                .output_ring;
+        // `tmux.path` is resolved at the start only; nothing is looked up
+        // here (no search path given).
+        let tmux = crate::tmux::adopt::TmuxSettings::from_config(&c.tmux, None);
+        let changed = Reloaded {
+            idle: exit_when_idle != self.exit_when_idle,
+            adopt: tmux.adopt != self.tmux.adopt,
+            output_ring: output_ring != self.limits.output_ring,
+        };
+        self.policy = sizing::configured_policy(c.sessiond.size_policy);
+        self.exit_when_idle = exit_when_idle;
+        self.on_exit = c.shell.on_exit;
+        self.limits.output_ring = output_ring;
+        self.tmux.adopt = tmux.adopt;
+        self.tmux.pause_after_s = tmux.pause_after_s;
+        changed
+    }
+}
+
 /// One attached connection's input route (spec 3.3: the reader checks
 /// role and pane against it without asking the actor).
 #[derive(Debug)]
@@ -295,7 +437,9 @@ pub enum InputRefusal {
 
 struct Shared {
     tx: Sender<ActorMsg>,
-    info: DaemonInfo,
+    /// What the greeting says; the actor updates the limit summary's
+    /// output ring at a reload.
+    info: RwLock<DaemonInfo>,
     conns: Mutex<HashMap<ConnId, ConnInfo>>,
     panes: Arc<PaneTable>,
     routes: RwLock<HashMap<ConnId, Arc<Route>>>,
@@ -346,10 +490,24 @@ impl ActorHandle {
         lock(&self.0.exporters).remove(&conn);
     }
 
-    /// What the daemon says in `ServerHello`.
+    /// What the daemon says in `ServerHello` now.
     #[must_use]
-    pub fn info(&self) -> &DaemonInfo {
-        &self.0.info
+    pub fn info(&self) -> DaemonInfo {
+        self.0
+            .info
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    }
+
+    /// The greeting's limit summary says a reloaded `sessiond.output_ring`.
+    fn set_output_ring(&self, bytes: u64) {
+        self.0
+            .info
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .limits
+            .output_ring = bytes;
     }
 
     /// The feature bits a new connection is offered: the build's, less
@@ -568,6 +726,21 @@ pub(crate) struct Actor {
     /// The subscriptions to the machine's figures and their sampler
     /// thread (`stats`).
     stats: stats::Stats,
+    /// The connection server, told of a reload (what it reads when a
+    /// connection starts).
+    server: Arc<dyn ConnServer>,
+    /// Why the configuration in force is not the file's (a reload that
+    /// could not be used, or a start with the defaults); `None` when it
+    /// is. Told to the connections in `config_watch`.
+    config_problem: Option<String>,
+    /// The connections that asked to be told `config_problem`
+    /// (`ConfigWatch`).
+    config_watch: BTreeSet<ConnId>,
+    /// `sessiond.dormant_days` in force: the start's (from the layout
+    /// files), then each reload's. `u32::MAX` without the files.
+    dormant_days: u32,
+    /// When the dormant sessions were last looked at for their age.
+    last_expiry: Instant,
 }
 
 /// See `Actor::adopt_hold`.
@@ -623,8 +796,11 @@ impl Actor {
         ports: Ports,
         factory: Box<dyn PaneFactory>,
         wake: Arc<WakeQueue>,
+        server: Arc<dyn ConnServer>,
     ) -> Self {
         let stats = stats::Stats::new(cfg.status_commands.clone());
+        let dormant_days = ports.files.as_ref().map_or(u32::MAX, |f| f.dormant_days());
+        let config_problem = (!factory.config_ok()).then(|| CONFIG_UNREADABLE_AT_START.to_owned());
         Self {
             h,
             cfg,
@@ -669,6 +845,11 @@ impl Actor {
             merging: false,
             shown: shown::Shown::default(),
             stats,
+            server,
+            config_problem,
+            config_watch: BTreeSet::new(),
+            dormant_days,
+            last_expiry: Instant::now(),
         }
     }
 
@@ -741,6 +922,7 @@ impl Actor {
         d.extend(self.elevation_deadline());
         d.extend(self.manage_deadline());
         d.extend(self.screen_watch_deadline());
+        d.extend(self.expiry_deadline());
         if let (Some(after), Some(since)) = (self.cfg.exit_when_idle, self.idle_since) {
             d.push(since + after);
         }
@@ -781,7 +963,8 @@ impl Actor {
                 }
             }
             ActorMsg::Plugin(m) => self.plugin_msg(m),
-            ActorMsg::ConfigReloaded => self.config_reloaded(),
+            ActorMsg::ConfigReloaded(config) => self.config_reloaded(&config),
+            ActorMsg::ConfigRefused(problem) => self.set_config_problem(Some(problem)),
             ActorMsg::ControlSettings(s) => self.control_settings(s),
             ActorMsg::TokenStore(d) => self.token_store_done(d),
             ActorMsg::StatusCommands(t) => self.stats_commands(t),
@@ -863,6 +1046,8 @@ impl Actor {
             ActorMsg::TestStats(reply) => {
                 let _ = reply.send(self.stats_counts());
             }
+            #[cfg(test)]
+            ActorMsg::TestProbe(p) => (p.0)(self),
         }
     }
 
@@ -1046,6 +1231,7 @@ impl Actor {
         self.win_conn_closed(conn);
         self.screen_watch_conn_closed(conn);
         self.stats_unsubscribe(conn);
+        self.config_watch.remove(&conn);
         lock(&self.h.0.conns).remove(&conn);
         let Some(id) = self.attached.remove(&conn) else {
             return;
@@ -1735,6 +1921,13 @@ impl Actor {
                 commands,
             } => self.stats_subscribe(conn, every_ms, what, disks, commands),
             ControlMsg::StatsUnsubscribe => self.stats_unsubscribe(conn),
+            // Whether the daemon could read its config file (a guest and a
+            // control connection never get here).
+            ControlMsg::ConfigWatch => {
+                self.config_watch.insert(conn);
+                let problem = self.config_problem.clone();
+                self.send(conn, ControlMsg::ConfigState { problem });
+            }
             // Stream-lane requests are WP-STREAM's; they never need the
             // actor.
             ControlMsg::Ack { .. }
@@ -3869,6 +4062,9 @@ impl Actor {
             self.save_scrollback();
         }
         self.folder_timers(now);
+        if self.expiry_deadline().is_some_and(|d| now >= d) {
+            self.expire_dormant(now);
+        }
         self.idle(now);
     }
 
@@ -3951,6 +4147,12 @@ pub trait ConnServer: Send + Sync {
         t: Box<dyn crabitty_session_transport::Transport>,
         h: ActorHandle,
     );
+
+    /// The daemon applied a reloaded configuration: what the server reads
+    /// when a connection starts follows it. Default: nothing.
+    fn config_reloaded(&self, config: &crabitty_config::Config) {
+        let _ = config;
+    }
 }
 
 /// How long a stopping daemon waits for its connections' threads to end
@@ -4064,7 +4266,7 @@ pub fn start(
     let table = Arc::new(PaneTable::default());
     let shared = Arc::new(Shared {
         tx: tx.clone(),
-        info: cfg.info.clone(),
+        info: RwLock::new(cfg.info.clone()),
         conns: Mutex::new(HashMap::new()),
         panes: Arc::clone(&table),
         routes: RwLock::new(HashMap::new()),
@@ -4092,11 +4294,12 @@ pub fn start(
     )?;
     let actor_handle = handle.clone();
     let actor_wake = Arc::clone(&wake);
+    let actor_server = Arc::clone(&server);
     let actor = std::thread::Builder::new()
         .name("sessiond-actor".into())
         .spawn(move || {
             let panes = Arc::clone(actor_handle.panes());
-            let mut a = Actor::new(actor_handle, cfg, ports, factory, actor_wake);
+            let mut a = Actor::new(actor_handle, cfg, ports, factory, actor_wake, actor_server);
             a.start_services();
             match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| a.run(&rx))) {
                 Ok(r) => r,
@@ -4481,12 +4684,16 @@ const RELOAD_SYNC: Duration = Duration::from_secs(2);
 /// Hot reload (owner spec 5.4, remote-sessions spec 13.2): watches the
 /// configuration files; on every valid change the bus reloads `[notify]`
 /// and `[notifications]` (rules with invalid entries keep the previous
-/// set; the problems are logged), then the actor re-checks the trigger
-/// taps ([`ActorMsg::ConfigReloaded`]). The relay agent takes `[relay]`
+/// set; the problems are logged), then the actor takes the configuration
+/// ([`ActorMsg::ConfigReloaded`]: its own settings, new panes, the
+/// colours of running panes, the trigger taps; [`DAEMON_KEYS`] says what
+/// waits for a restart). The relay agent takes `[relay]`
 /// (`RelayPort::reconfigure`); the plugin host takes `[plugins]` and
 /// `[plugin."<id>"]` (`DaemonPlugins::reconfigure`). Runs on the watcher's
-/// thread, so the actor never waits for the bus. Other keys take effect
-/// for new daemons only.
+/// thread, so the actor never waits for the bus. A change the daemon
+/// cannot use (the files do not parse, or as root a refused setting) keeps
+/// everything as it was and is told to the windows that asked
+/// ([`ActorMsg::ConfigRefused`]).
 /// `None` (logged) when the files cannot be watched.
 #[allow(clippy::too_many_arguments)] // the services a reload reaches, one each
 pub fn watch_config(
@@ -4520,6 +4727,9 @@ pub fn watch_config(
                 if !no.is_empty() {
                     for line in no {
                         eprintln!("{name}: config (not reloaded): {line}");
+                    }
+                    if let Some(h) = late.get() {
+                        h.post(ActorMsg::ConfigRefused(CONFIG_REFUSED_AS_ROOT.into()));
                     }
                     return;
                 }
@@ -4599,12 +4809,15 @@ pub fn watch_config(
                 h.post(ActorMsg::StatusCommands(
                     config.sessiond.status_command.clone(),
                 ));
-                h.post(ActorMsg::ConfigReloaded);
+                h.post(ActorMsg::ConfigReloaded(config));
             }
         }
         crabitty_config::ReloadEvent::Rejected { diagnostics } => {
             for d in &diagnostics {
                 eprintln!("{name}: config (not reloaded): {d}");
+            }
+            if let Some(h) = late.get() {
+                h.post(ActorMsg::ConfigRefused(CONFIG_UNREADABLE.into()));
             }
         }
     });
@@ -5449,7 +5662,9 @@ pub fn actor_config(
         socket: o.endpoint.path.clone(),
         info: DaemonInfo {
             epoch,
-            app_version: env!("CARGO_PKG_VERSION").into(),
+            // The build stamp, by which a window tells a daemon an install
+            // left running from the program installed since.
+            app_version: crabitty_brand::VERSION_TEXT.into(),
             host_label: text::sanitize(&label, 255),
             key_id: None,
             limits: limits.summary(),
@@ -5539,6 +5754,11 @@ pub(crate) fn device_revoked_event(
         now_ms,
     )
 }
+
+// What a reload of the configuration changes in a running daemon.
+#[cfg(test)]
+#[path = "reload_tests.rs"]
+mod reload_tests;
 
 #[cfg(test)]
 mod tests {
