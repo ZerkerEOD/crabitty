@@ -110,6 +110,15 @@ struct RowCtl {
     below: Below,
 }
 
+/// One action of a key list: its title, its three buttons ("Add a key",
+/// "Type it…", "Reset"), and its keys' buttons (or the "No key" text)
+/// with their text's length in characters.
+struct KeyRowCtl {
+    title: Option<HWND>,
+    buttons: [Option<HWND>; 3],
+    keys: Vec<(Option<HWND>, usize)>,
+}
+
 /// The controls of a key list or an ordered list under a row's help.
 #[derive(Default)]
 enum Below {
@@ -122,9 +131,8 @@ enum Below {
         reset_all: Option<HWND>,
         open_file: Option<HWND>,
         note: Option<HWND>,
-        /// Per action: its title, its three buttons, and its keys' buttons
-        /// (or the "No key" text) with their text's length in characters.
-        rows: Vec<(Option<HWND>, [Option<HWND>; 3], Vec<(Option<HWND>, usize)>)>,
+        /// The actions.
+        rows: Vec<KeyRowCtl>,
     },
     Ordered {
         items: Vec<[Option<HWND>; 4]>,
@@ -148,10 +156,10 @@ impl Below {
                 ..
             } => {
                 out.extend([*heading, *filter, *reset_all, *open_file, *note]);
-                for (title, buttons, keys) in rows {
-                    out.push(*title);
-                    out.extend(buttons.iter().copied());
-                    out.extend(keys.iter().map(|(k, _)| *k));
+                for r in rows {
+                    out.push(r.title);
+                    out.extend(r.buttons.iter().copied());
+                    out.extend(r.keys.iter().map(|(k, _)| *k));
                 }
             }
             Self::Ordered { items, add } => {
@@ -434,7 +442,11 @@ impl Settings {
                 let b = ui::child(hwnd, Kind::Button, id, &text, [0; 4]);
                 keys.push((b, text.chars().count()));
             }
-            rows.push((title, [record, typed, reset], keys));
+            rows.push(KeyRowCtl {
+                title,
+                buttons: [record, typed, reset],
+                keys,
+            });
         }
         Below::Keys {
             list,
@@ -1365,7 +1377,12 @@ fn below_places(
         } => {
             let widths: Vec<Vec<i32>> = rows
                 .iter()
-                .map(|(_, _, keys)| keys.iter().map(|(_, n)| key_width(*n, avg, pad)).collect())
+                .map(|r| {
+                    r.keys
+                        .iter()
+                        .map(|(_, n)| key_width(*n, avg, pad))
+                        .collect()
+                })
                 .collect();
             let (b, _) = settings_ui::key_block(width, line, &widths, scale);
             put(heading, b.heading);
@@ -1373,12 +1390,12 @@ fn below_places(
             put(reset_all, b.reset_all);
             put(open_file, b.open_file);
             put(note, b.note);
-            for ((title, buttons, keys), rr) in rows.iter().zip(&b.rows) {
-                put(title, rr.title);
-                for (c, r) in buttons.iter().zip(rr.buttons) {
+            for (row, rr) in rows.iter().zip(&b.rows) {
+                put(&row.title, rr.title);
+                for (c, r) in row.buttons.iter().zip(rr.buttons) {
                     put(c, r);
                 }
-                for ((c, _), r) in keys.iter().zip(&rr.keys) {
+                for ((c, _), r) in row.keys.iter().zip(&rr.keys) {
                     put(c, *r);
                 }
             }
@@ -1407,7 +1424,12 @@ fn below_height(below: &Below, width: i32, line: i32, avg: i32, pad: i32, scale:
         Below::Keys { rows, .. } => {
             let widths: Vec<Vec<i32>> = rows
                 .iter()
-                .map(|(_, _, keys)| keys.iter().map(|(_, n)| key_width(*n, avg, pad)).collect())
+                .map(|r| {
+                    r.keys
+                        .iter()
+                        .map(|(_, n)| key_width(*n, avg, pad))
+                        .collect()
+                })
                 .collect();
             settings_ui::key_block(width, line, &widths, scale).1
         }

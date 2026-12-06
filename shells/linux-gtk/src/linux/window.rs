@@ -1376,7 +1376,7 @@ impl Shell {
         }
         pop.popdown();
         for old in self.menu_tips.borrow_mut().drain(..) {
-            pop.remove_child(&old);
+            let _ = pop.remove_child(&old);
         }
         // The model names the rows' places: it is set before they are
         // added.
@@ -1433,21 +1433,22 @@ impl Shell {
             .iter()
             .enumerate()
             .map(|(i, text)| {
-                let act: super::offer_bar::Act = Rc::new(move |_app, shell| {
-                    let Some(shell) = shell else { return };
-                    let ours = shell
-                        .offer
-                        .borrow()
-                        .as_ref()
-                        .is_some_and(|(shown, _)| *shown == id);
-                    if !ours {
-                        return;
-                    }
-                    if let Some((_, bar)) = shell.offer.borrow_mut().take() {
-                        bar.dismiss();
-                    }
-                    shell.with_state(|st, host| st.term.offer_answered(host, id, Some(i)));
-                });
+                let act: super::offer_bar::Act =
+                    Rc::new(move |_app: &Rc<App>, shell: Option<Rc<Shell>>| {
+                        let Some(shell) = shell else { return };
+                        let ours = shell
+                            .offer
+                            .borrow()
+                            .as_ref()
+                            .is_some_and(|(shown, _)| *shown == id);
+                        if !ours {
+                            return;
+                        }
+                        if let Some((_, bar)) = shell.offer.borrow_mut().take() {
+                            bar.dismiss();
+                        }
+                        shell.with_state(|st, host| st.term.offer_answered(host, id, Some(i)));
+                    });
                 (text.as_str(), act)
             })
             .collect();
