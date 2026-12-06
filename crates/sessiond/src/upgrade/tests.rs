@@ -577,6 +577,116 @@ fn a_take_over_keeps_the_shells_and_the_clients_resume() {
     r.finish();
 }
 
+/// Device and inode of the file at `p` (not followed).
+fn file_id(p: &Path) -> (u64, u64) {
+    use std::os::unix::fs::MetadataExt as _;
+    let m = std::fs::symlink_metadata(p).unwrap();
+    (m.dev(), m.ino())
+}
+
+/// What an install does to the program: a fresh copy of `built` written
+/// beside `program` and renamed over it (a new file, the old one's name
+/// removed), as package managers and the install scripts do.
+fn install_copy(built: &Path, program: &Path) {
+    use std::os::unix::fs::PermissionsExt as _;
+    let part = program.with_extension("part");
+    std::fs::copy(built, &part).unwrap();
+    std::fs::set_permissions(&part, std::fs::Permissions::from_mode(0o700)).unwrap();
+    std::fs::rename(&part, program).unwrap();
+}
+
+/// The file process `pid` reported it runs (`binary::own_executable` in a
+/// debug build writes `<pid> <device> <inode>` to the file
+/// `<P>_TEST_UPGRADE_EXE` names, at each daemon's start).
+fn reported_file(r: &Root, pid: u32) -> Option<(u64, u64)> {
+    let text = std::fs::read_to_string(r.dir.join("exe")).ok()?;
+    text.lines().rev().find_map(|l| {
+        let mut w = l.split_whitespace().map(str::parse::<u64>);
+        match (w.next(), w.next(), w.next()) {
+            (Some(Ok(p)), Some(Ok(dev)), Some(Ok(ino))) if p == u64::from(pid) => Some((dev, ino)),
+            _ => None,
+        }
+    })
+}
+
+/// The case the update notice is for: the daemon was started from its
+/// program file, an install then replaced that file (a new file renamed
+/// over the name) while the daemon kept running, and an upgrade is asked.
+/// The new daemon must run the installed file (Linux: the file it runs,
+/// by device and inode; macOS: the file at the path it was started by,
+/// which the old daemon checked again after the hello), and the session's
+/// shell must survive with its process id. Broken, this shows the upgrade
+/// refused because the old file's name is gone, the new daemon running
+/// the old file, or the shell lost. Linux and macOS (Windows: the
+/// requester starts the installed program itself, `win.rs`).
+#[test]
+fn an_upgrade_after_an_install_runs_the_installed_program_and_keeps_the_shell() {
+    let Some(built) = binary() else { return };
+    let mut r = Root::new(built.clone());
+    // The daemon's own copy of the program, in a folder of the root, by
+    // its real path (`/tmp` is a link on macOS, which the check refuses).
+    let folder = r.dir.canonicalize().unwrap().join("bin");
+    private(&folder);
+    let program = folder.join(crabitty_brand::SESSION_BINARY_NAME);
+    install_copy(&built, &program);
+    let me = rustix::process::geteuid().as_raw();
+    if let Err(e) = super::binary::verify(&program, me, &super::binary::record_start(&program)) {
+        eprintln!("skipped: the private root is not a trusted place for a program here: {e}");
+        return;
+    }
+    r.bin = program.clone();
+    r.extra_env.push((
+        format!("{}_TEST_UPGRADE_EXE", crabitty_brand::ENV_PREFIX),
+        r.dir.join("exe").display().to_string(),
+    ));
+    r.start();
+    let old_pid = r.holder().expect("the old daemon holds the endpoint");
+    let before = file_id(&program);
+    let Some(started_with) = reported_file(&r, old_pid) else {
+        eprintln!("skipped: the daemon reports no program file (release build)");
+        return;
+    };
+    assert_eq!(started_with, before, "the old daemon runs the private copy");
+    let mut c = Client::attach(&r, true);
+    let pid = shell_pid(&mut c, "pid");
+    c.type_("echo before-$((20+1))\n");
+    c.wait_text("before-21");
+
+    // The install, while the daemon runs.
+    install_copy(&built, &program);
+    let after = file_id(&program);
+    assert_ne!(after, before, "the install made a new file");
+
+    let answer = r
+        .upgrade()
+        .unwrap_or_else(|e| panic!("upgrade after an install: {e}\nlog: {}", r.log()));
+    let new_pid = new_daemon_pid(&answer);
+    assert_ne!(new_pid, old_pid);
+    waited_old(&mut r);
+    assert_eq!(
+        r.holder(),
+        Some(new_pid),
+        "the new daemon holds the endpoint"
+    );
+    eventually("the new daemon reports its program file", || {
+        reported_file(&r, new_pid).is_some()
+    });
+    assert_eq!(
+        reported_file(&r, new_pid),
+        Some(after),
+        "the new daemon runs the installed file, not the one it replaced\nlog: {}",
+        r.log()
+    );
+
+    c.wait("the client resumed", Client::connected);
+    assert!(alive(pid), "the shell runs");
+    assert_eq!(shell_pid(&mut c, "again"), pid, "the same shell");
+    c.type_("echo after-$((6*7))\n");
+    c.wait_text("after-42");
+    drop(c);
+    r.finish();
+}
+
 /// Spec 4.4: an engine of another conformance revision (the old daemon
 /// reports one, debug builds) is restored in display mode, then parsing
 /// resumes: the screen survives and new output is parsed.
