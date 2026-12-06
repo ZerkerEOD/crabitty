@@ -851,6 +851,14 @@ fn check_daily(run: &Run, drawn: bool) {
     assert!(about.contains(crabitty_brand::CREDIT_LINE), "{about}");
     assert!(about.contains(env!("CARGO_PKG_VERSION")), "{about}");
     assert_eq!(run.want("about_picture"), "true built_with_asset=true");
+    // F1's action opens the one help window at the key sheet; asked again
+    // with a page it comes forward there, still one window; the filter
+    // narrows the key sheet.
+    assert_eq!(
+        run.want("help"),
+        "opened=true part=keys lines=true filtered=true again=true part=closing windows=1 \
+         closed=true"
+    );
     if drawn {
         run.frame_ok("caption");
         let c = run.want("caption");

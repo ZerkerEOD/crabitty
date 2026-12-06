@@ -18,6 +18,7 @@
 //! | `plugin_dialogs.rs` | the plugin file chooser and the install and first-use consent dialogs |
 //! | `plugins_page.rs` | installed plugins on the settings window's Plugins page |
 //! | `about.rs` | the About window |
+//! | `help.rs` | the help window: the key sheet and the short pages |
 //! | `close_dialog.rs` | the question before a window closes: Detach, Close, Cancel and a tick box |
 //! | `window_style.rs` | one style sheet for the settings window, plugin panels, dialogs, About and menus: theme colours, solid or glass |
 //! | `theme_chooser.rs` | the theme chooser window: the list, the sample, dark and light |
@@ -44,6 +45,7 @@ mod appearance;
 mod bridge;
 mod chrome;
 mod close_dialog;
+mod help;
 mod ime;
 mod input;
 mod kept_text;

@@ -999,6 +999,37 @@ pub(crate) async fn daily_scenario(shell: Rc<Shell>, plan: Plan, frames: Frames,
     }
     say(&lines, "about", format!("{about} {text:?}"));
 
+    // ---- Help: one window, opened again at a page, the key sheet filtered
+    {
+        use super::super::help;
+        shell.menu_chosen(ActionRef::parse("open_help").expect("action id"));
+        let opened = wait(patient(5), || help::facts().is_some_and(|f| f.2 == 1)).await;
+        let first = help::facts();
+        help::set_filter("help");
+        let filtered = help::facts().map(|f| f.1);
+        shell.menu_chosen(ActionRef::parse("open_help:closing").expect("action id"));
+        let again = wait(patient(5), || {
+            help::facts().is_some_and(|f| f.0 == "closing")
+        })
+        .await;
+        let second = help::facts();
+        help::close();
+        let gone = wait(patient(5), || help::facts().is_none()).await;
+        say(
+            &lines,
+            "help",
+            format!(
+                "opened={opened} part={} lines={} filtered={} again={again} part={} windows={} \
+                 closed={gone}",
+                first.as_ref().map_or("-", |f| f.0.as_str()),
+                first.as_ref().is_some_and(|f| f.1 > 10),
+                filtered.is_some_and(|n| n >= 1 && first.as_ref().is_some_and(|f| n < f.1)),
+                second.as_ref().map_or("-", |f| f.0.as_str()),
+                second.as_ref().map_or(0, |f| f.2),
+            ),
+        );
+    }
+
     // ---- drawn caption: buttons and a drag
     if shell.caption_mode() == CaptionMode::Drawn {
         settle(&shell, Duration::from_millis(300), Duration::from_secs(2)).await;
