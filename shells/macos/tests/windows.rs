@@ -1059,6 +1059,18 @@ mod mac {
             g("menu_bar"),
         );
         checks.check(
+            "the menu bar's Shell menu holds the detach items and End All Sessions…",
+            [
+                "Detach Pane",
+                "Detach Tab",
+                "Detach This Window",
+                "End All Sessions\u{2026}",
+            ]
+            .iter()
+            .all(|t| g("menu_bar").contains(t)),
+            g("menu_bar"),
+        );
+        checks.check(
             "open_help opens the help window with its parts and the key sheet from the key map",
             g("help_open") == "true"
                 && g("help_parts").contains('|')
