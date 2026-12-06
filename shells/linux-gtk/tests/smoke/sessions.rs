@@ -798,6 +798,19 @@ fn sessions_restore_under_xvfb() {
     c.has(&run, "restored_0", &format!("name={own} "));
     c.has(&run, "restored_0", "tabs=2 panes=3");
     c.check(run.line("restored_1").is_none(), "one window came back");
+    // The start's own window went, and the session that came with it
+    // ended with it instead of staying behind, empty.
+    let listed = json(&run, "ls_restored");
+    let stray: Vec<String> = sessions(&listed)
+        .iter()
+        .filter_map(|s| s["name"].as_str())
+        .filter(|n| n.starts_with("session-") && *n != own)
+        .map(str::to_owned)
+        .collect();
+    c.check(
+        stray.is_empty(),
+        format!("the start's own window left no session behind: {stray:?}"),
+    );
 
     // ---- the same record, its session gone
     c.at("restore own, gone");
