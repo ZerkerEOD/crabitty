@@ -62,6 +62,8 @@ pub mod echo;
 pub mod elevation;
 pub mod env;
 mod error;
+// The help window's key sheet and short pages.
+pub mod help;
 mod host;
 mod images;
 pub mod input;

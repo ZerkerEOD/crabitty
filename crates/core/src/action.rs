@@ -77,6 +77,9 @@ pub enum ArgKind {
     Parked,
     /// A shell job number, optional (background-tasks spec 7.2).
     Job,
+    /// A part of the help window, optional: `keys` or a page's name
+    /// (`help::part_names`).
+    HelpPage,
 }
 
 /// Static description of one built-in action.
@@ -594,7 +597,13 @@ pub const BUILTIN_ACTIONS: &[ActionSpec] = &[
     a("detach_tab", "Detach Tab", C::Tab, K::None, &[]),
     // The help window: the key sheet made from the keymap, and short
     // pages shipped in the program.
-    a("open_help", "Help\u{2026}", C::App, K::None, HELP_CHORDS),
+    a(
+        "open_help",
+        "Help\u{2026}",
+        C::App,
+        K::HelpPage,
+        HELP_CHORDS,
+    ),
     // While a program in the pane uses the mouse, the right-click the
     // window kept to open its menu goes to the program after all.
     a(
@@ -739,6 +748,8 @@ pub enum ActionArg {
     Parked(crate::park::TaskSelector),
     /// [`ArgKind::Job`]: `None` = the only eligible job, else the picker.
     Job(Option<u16>),
+    /// [`ArgKind::HelpPage`]: `None` = where the window was, or the keys.
+    HelpPage(Option<String>),
     /// A registered namespaced (plugin) action, with its raw argument.
     Plugin(Option<String>),
 }
@@ -920,6 +931,14 @@ impl ActionRegistry {
                     .map(|n| ActionArg::Job(Some(n)))
                     .ok_or_else(|| bad("expected a job number from 1 to 9999")),
             },
+            ArgKind::HelpPage => match arg {
+                None => Ok(ActionArg::HelpPage(None)),
+                Some(p) if crate::help::is_part(p) => Ok(ActionArg::HelpPage(Some(p.to_owned()))),
+                Some(_) => Err(bad(&format!(
+                    "expected {}",
+                    crate::help::part_names().join(", ")
+                ))),
+            },
         }
     }
 
@@ -942,7 +961,7 @@ impl ActionRegistry {
             };
             match spec.arg {
                 _ if spec.id == "none" => {}
-                ArgKind::None | ArgKind::Profile | ArgKind::PaletteMode => {
+                ArgKind::None | ArgKind::Profile | ArgKind::PaletteMode | ArgKind::HelpPage => {
                     push(spec.id, Cow::Borrowed(spec.title));
                 }
                 ArgKind::Direction => {
@@ -1293,7 +1312,12 @@ mod tests {
             let spec = builtin(id).unwrap_or_else(|| panic!("{id}"));
             assert_eq!(spec.title, title, "{id}");
             assert_eq!(spec.category, category, "{id}");
-            assert_eq!(spec.arg, ArgKind::None, "{id}");
+            let arg = if id == "open_help" {
+                ArgKind::HelpPage
+            } else {
+                ArgKind::None
+            };
+            assert_eq!(spec.arg, arg, "{id}");
             let want: &[&str] = if id == "open_help" { HELP_CHORDS } else { &[] };
             assert_eq!(spec.default_chords, want, "{id}");
             assert!(
