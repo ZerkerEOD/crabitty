@@ -325,7 +325,8 @@ fn a_timeline_asked_at_a_running_command_that_ended_since_is_around_its_finished
     assert_ne!(after.rows[1].id, id, "the finished record has its own id");
     // The start of another pane's command is not an entry of this pane.
     let other = w.running(8, 2, "tail -f log");
-    let hit = e.search(&words("tail"), None, 100).unwrap().rows[0].id.clone();
+    let hits = e.search(&words("tail"), None, 100).unwrap();
+    let hit = hits.rows[0].id.clone();
     w.ends(&other, 0);
     assert!(e.timeline(RUN, 7, &At::Row(hit), 1, 1).is_err());
 }

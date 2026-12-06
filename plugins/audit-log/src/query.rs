@@ -1607,9 +1607,10 @@ impl Engine {
         // The row asked at, when it is the start of a command that has
         // ended since its id was handed out (a search hit of a running
         // command): the command's finished record stands for it.
-        let asked = match at {
-            At::Row(id) => RowId::parse(id).map(|r| (r.seg, r.line)),
-            _ => None,
+        let asked = if let At::Row(id) = at {
+            RowId::parse(id).map(|r| (r.seg, r.line))
+        } else {
+            None
         };
         let mut ended_since: Option<IRow> = None;
         let mut i = lo;
