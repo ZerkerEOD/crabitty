@@ -73,7 +73,11 @@ interface terminal {
         /// Explicit program and arguments. Never run through a shell. Only
         /// executables on the manifest's `pane.open:<names>` list.
         argv: option<list<string>>,
-        /// Starting directory (absolute); the profile's or the inherited one otherwise.
+        /// Starting folder, an absolute path. When it is given, the pane starts
+        /// there or does not open: a path that is not a folder that exists fails
+        /// the call with `invalid`. In a session window whose panes run on
+        /// another computer, that computer checks it. Without it: the profile's
+        /// folder, or the inherited one.
         cwd: option<string>,
         placement: placement,
         /// Target window; the most recently focused one otherwise.

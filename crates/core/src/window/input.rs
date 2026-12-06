@@ -114,7 +114,7 @@ fn right_click_question() -> Vec<String> {
         "This program asked for the mouse. What should a right-click do while a program has \
          the mouse?"
             .to_owned(),
-        "You can change this at any time in Settings, under Mouse.".to_owned(),
+        "You can change this at any time in Settings, under Clipboard and mouse.".to_owned(),
     ]
 }
 
@@ -131,7 +131,7 @@ fn right_click_buttons() -> Vec<String> {
 /// Said in a banner instead when the shell cannot show the bar.
 const RIGHT_CLICK_NOTE: &str = "This program asked for the mouse, so a right-click opens this \
      menu and Shift+right-click gives the click to the program. You can change this at any \
-     time in Settings, under Mouse.";
+     time in Settings, under Clipboard and mouse.";
 
 impl TerminalWindow {
     /// Handles one input event: key bindings first, then IME, selection,
