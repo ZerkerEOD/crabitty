@@ -481,14 +481,16 @@ fn a_read_only_guest_watches_inside_its_scope_only() {
     watch(
         &guest,
         1,
-        &[(shared, p), (private, q), (shared, PaneId(9999))],
+        &[(shared, p), (private, q), (shared, PaneId(u64::MAX))],
         0,
         50,
     );
     // Outside the scope and a pane that does not exist read the same,
     // and are told at once, before the first frame.
     assert_eq!(gone(&guest, q), ScreenEnd::Forbidden);
-    assert_eq!(gone(&guest, PaneId(9999)), ScreenEnd::Forbidden);
+    // (The last number: ids are counted up for the whole process, and a
+    // small fixed one can be a real pane's.)
+    assert_eq!(gone(&guest, PaneId(u64::MAX)), ScreenEnd::Forbidden);
     let (seq, _) = frame(&guest, p);
     assert_eq!(seq, 1);
     // A pane of a session named with another session's id: the same.

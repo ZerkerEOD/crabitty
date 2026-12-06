@@ -896,6 +896,15 @@ fn allow(
                 ),
             );
         }
+        // The system knows the name and says it is no person's account
+        // (Windows: a group given by its name).
+        Err(e) if e.kind() == std::io::ErrorKind::Unsupported => {
+            return fail(
+                con,
+                exit_code::FAILURE,
+                &sharing::not_a_person_refused(user),
+            );
+        }
         Err(e) => {
             return fail(
                 con,
@@ -3425,9 +3434,19 @@ toor:x:0:0::/root:/bin/sh
     struct GroupIds;
 
     const GROUP_SID: &str = "S-1-5-21-9-513";
+    /// A group's name.
+    const GROUP_NAME: &str = "staff";
 
     impl AccountIds for GroupIds {
         fn resolve_id(&self, user: &str) -> std::io::Result<Option<AccountId>> {
+            // A group given by its name: the system knows the name and
+            // says it is no person's account.
+            if user == GROUP_NAME {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::Unsupported,
+                    "a group's name",
+                ));
+            }
             Ok(match user {
                 "dana" => Some(AccountId::Sid("S-1-5-21-9-1002".into())),
                 other => AccountId::parse(other),
@@ -3472,9 +3491,19 @@ toor:x:0:0::/root:/bin/sh
         let said = sharing::not_a_person_refused(GROUP_SID);
         assert!(err.contains(&said), "{err}");
         assert!(!f.local().exists(), "nothing is written");
-        // A list written by hand that holds it: the entry does not count.
+        // The same for a group given by its name: not "no account named".
+        let (code, out, err) = go(&["allow", GROUP_NAME]);
+        assert_eq!(code, 1, "{out}");
+        assert!(
+            err.contains(&sharing::not_a_person_refused(GROUP_NAME)),
+            "{err}"
+        );
+        assert!(!err.contains("no account named"), "{err}");
+        assert!(!f.local().exists(), "nothing is written");
+        // A list written by hand that holds them: the entries do not count.
         let list = format!(
-            "[sharing]\naccounts = [{{ user = \"{GROUP_SID}\" }}, {{ user = \"dana\" }}]\n"
+            "[sharing]\naccounts = [{{ user = \"{GROUP_SID}\" }}, {{ user = \"dana\" }}, \
+             {{ user = \"{GROUP_NAME}\" }}]\n"
         );
         std::fs::write(f.local(), list).unwrap();
         let (code, out, _) = go(&["ls"]);
@@ -3487,6 +3516,7 @@ toor:x:0:0::/root:/bin/sh
         let v: serde_json::Value = serde_json::from_str(&out).unwrap();
         assert_eq!(v["accounts"][0]["state"], "not-a-person");
         assert_eq!(v["accounts"][1]["state"], "active");
+        assert_eq!(v["accounts"][2]["state"], "not-a-person");
         // A person's account is still let on.
         let (code, _, err) = go(&["deny", "dana"]);
         assert_eq!(code, 0, "{err}");

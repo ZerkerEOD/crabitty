@@ -890,7 +890,10 @@ mod session {
             }),
         );
         assert_eq!(access.pane_place(f.pane), Some(PanePlace::Unknown));
-        assert_eq!(access.pane_place(PaneId(9_999)), None);
+        // A pane nobody has: ids are counted up for the whole process, so
+        // a fixed small number can be this very pane's (a run showed 9999
+        // given to it); the last number never is.
+        assert_eq!(access.pane_place(PaneId(u64::MAX)), None);
         f.w.set_plugin_session(None);
         f.wake();
         assert_eq!(access.pane_place(f.pane), Some(PanePlace::Here));

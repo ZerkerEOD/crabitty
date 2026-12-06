@@ -1058,7 +1058,11 @@ pub fn resolve_list(
 /// system's account lookup on Windows.
 pub trait AccountIds {
     /// The account `user` names, or `None` when no source knows it. An
-    /// error is "not known now", as for [`Lookup::resolve`].
+    /// error is "not known now", as for [`Lookup::resolve`], except one of
+    /// the kind [`io::ErrorKind::Unsupported`]: the system knows the name,
+    /// and it is not one person's account (on Windows a group or another
+    /// kind given by its name, which has no identifier of a person's
+    /// form to hand back).
     fn resolve_id(&self, user: &str) -> io::Result<Option<AccountId>>;
     /// The name to show for `id`, when the system knows one.
     fn name_of_id(&self, id: &AccountId) -> Option<String>;
@@ -1114,6 +1118,10 @@ pub fn resolve_list_checked(
         .iter()
         .map(|a| {
             let (id, state) = match resolve(&a.user) {
+                // The name is known and is no person's account.
+                Err(e) if e.kind() == io::ErrorKind::Unsupported => {
+                    (None, AccountState::NotAPerson)
+                }
                 Err(_) => (None, AccountState::LookupFailed),
                 Ok(None) => (None, AccountState::NoSuchAccount),
                 Ok(Some(id)) if is_root_id(&id) => (Some(id), AccountState::Root),
@@ -1697,6 +1705,31 @@ mod account_id_tests {
         });
         assert_eq!(by_uid, by_id);
         assert_eq!(by_uid[0].id, Some(AccountId::Uid(1001)));
+    }
+
+    /// Broken, an entry that names a group (Windows: the lookup says the
+    /// name is known and is no person's account) is shown as an account
+    /// that could not be looked up, or counts.
+    #[test]
+    fn a_name_the_system_says_is_no_person_does_not_count() {
+        let e = |u: &str| SharedAccount {
+            user: u.into(),
+            role: ShareRole::ReadOnly,
+            sessions: None,
+        };
+        let list = [e("staff"), e("dana")];
+        let own = AccountId::Uid(1000);
+        let mut resolve = |user: &str| match user {
+            "staff" => Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "a group, not one person's account",
+            )),
+            _ => Ok(Some(AccountId::Uid(1001))),
+        };
+        let got = resolve_list_checked(&list, &own, &mut resolve, &mut |_| None);
+        assert_eq!(got[0].state, AccountState::NotAPerson);
+        assert_eq!(got[0].id, None);
+        assert_eq!(got[1].state, AccountState::Active);
     }
 
     /// Broken, this shows a group's security identifier, which has the
