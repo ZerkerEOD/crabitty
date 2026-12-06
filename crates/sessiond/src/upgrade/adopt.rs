@@ -150,7 +150,7 @@ fn closer(ch: &Channel) -> Option<Closer> {
 
 #[cfg(unix)]
 fn close(c: &Closer) {
-    let _ = c.shutdown(std::net::Shutdown::Both);
+    crabitty_pty::shut_stream(c);
 }
 
 #[cfg(windows)]

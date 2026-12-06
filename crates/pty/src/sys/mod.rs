@@ -42,6 +42,9 @@ pub(crate) mod facts;
 #[cfg(unix)]
 pub(crate) mod peer;
 
+#[cfg(unix)]
+pub(crate) mod stream;
+
 // Safe, platform-neutral helpers for the Windows backend; also compiled for
 // tests everywhere so the quoting and environment rules are checked on
 // Linux too.

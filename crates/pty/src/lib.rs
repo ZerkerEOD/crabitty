@@ -63,6 +63,10 @@ pub mod winprocess {
 // function every endpoint of the workspace asks.
 #[cfg(unix)]
 pub use sys::peer::{PeerCred, peer_cred};
+// Reading and ending a Unix stream socket so that its end is always seen
+// (macOS loses a sleeping reader's wake-up now and then; see the module).
+#[cfg(unix)]
+pub use sys::stream::{StreamReader, await_stream, read_stream, shut_stream, stream_readable};
 // Every inherited descriptor from a number up close-on-exec (the macOS
 // launcher of service plugins, before it executes the plugin).
 #[cfg(unix)]

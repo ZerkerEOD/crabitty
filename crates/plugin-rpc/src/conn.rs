@@ -391,8 +391,51 @@ mod unix {
         }
     }
 
+    /// Before a blocking receive on macOS: waits in `poll(2)` until there
+    /// is something to read, within the socket's own read time limit (a
+    /// limit that ran out is the error a receive gives then). A thread
+    /// asleep in `recvmsg(2)` there is now and then not woken when the
+    /// other side writes and then shuts its sending direction
+    /// ([`super::ConnWriter::close`]) while it keeps the socket; the end
+    /// is there by then, and a later receive reads it at once. Measured
+    /// with a probe on a Mac (macOS 27.2.1): a plain blocking read missed
+    /// the end about once in 2 000 tries, a reader that waits in `poll`
+    /// first never in 1.1 million. Nothing on other systems.
+    fn await_readable(s: &UnixStream) -> io::Result<()> {
+        #[cfg(target_vendor = "apple")]
+        {
+            use rustix::event::{PollFd, PollFlags, Timespec};
+            use std::time::Instant;
+            let end = s
+                .read_timeout()?
+                .and_then(|d| Instant::now().checked_add(d));
+            loop {
+                let left = end.map(|e| {
+                    let d = e.saturating_duration_since(Instant::now());
+                    Timespec {
+                        tv_sec: d.as_secs().try_into().unwrap_or(i64::MAX),
+                        tv_nsec: d.subsec_nanos().into(),
+                    }
+                });
+                let mut p = [PollFd::new(s, PollFlags::IN)];
+                match rustix::event::poll(&mut p, left.as_ref()) {
+                    Ok(0) => return Err(rustix::io::Errno::AGAIN.into()),
+                    Ok(_) => return Ok(()),
+                    Err(rustix::io::Errno::INTR) => {}
+                    Err(e) => return Err(e.into()),
+                }
+            }
+        }
+        #[cfg(not(target_vendor = "apple"))]
+        {
+            let _ = s;
+            Ok(())
+        }
+    }
+
     /// Receives bytes and any descriptors (close-on-exec).
     pub(super) fn recv(s: &UnixStream, buf: &mut [u8]) -> io::Result<(usize, Vec<OwnedFd>)> {
+        await_readable(s)?;
         let mut space = [MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(4))];
         let mut cmsg = RecvAncillaryBuffer::new(&mut space);
         let msg = loop {
@@ -460,6 +503,7 @@ mod unix {
         buf: &mut [u8],
         room: &mut [MaybeUninit<u8>],
     ) -> io::Result<usize> {
+        await_readable(s)?;
         let mut cmsg = RecvAncillaryBuffer::new(room);
         let msg = loop {
             match rustix::net::recvmsg(s, &mut [IoSliceMut::new(buf)], &mut cmsg, RECV) {

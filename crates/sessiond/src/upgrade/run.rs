@@ -556,8 +556,10 @@ pub fn request(path: &Path, wait: Duration) -> Result<String, String> {
     }
     let mut req = REQUEST_MAGIC.to_vec();
     req.extend_from_slice(&wire::VERSION.to_le_bytes());
-    c.write_all(&req).map_err(|e| e.to_string())?;
+    // The time limit before the request: macOS refuses to set one once the
+    // peer has closed, and a daemon that refuses answers and closes at once.
     c.set_read_timeout(Some(wait)).map_err(|e| e.to_string())?;
+    c.write_all(&req).map_err(|e| e.to_string())?;
     let mut b = Vec::new();
     c.take(1 + wire::MAX_TEXT as u64)
         .read_to_end(&mut b)

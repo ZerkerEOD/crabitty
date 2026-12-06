@@ -1313,6 +1313,8 @@ pub fn recv_fds(sock: &UnixStream, buf: &mut [u8], fds: &mut Vec<OwnedFd>) -> io
     const RECV: RecvFlags = RecvFlags::CMSG_CLOEXEC;
     #[cfg(target_vendor = "apple")]
     const RECV: RecvFlags = RecvFlags::empty();
+    // macOS: a thread asleep in `recvmsg` can miss the other side's end.
+    super::stream::await_stream(sock)?;
     let mut space = [MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(ROOM))];
     let mut control = RecvAncillaryBuffer::new(&mut space);
     let msg = loop {
