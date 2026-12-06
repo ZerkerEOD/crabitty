@@ -168,6 +168,15 @@ fn send(hwnd: HWND, msg: u32, w: usize, l: isize) -> isize {
     unsafe { SendMessageW(hwnd, msg, Some(WPARAM(w)), Some(LPARAM(l))) }.0
 }
 
+/// Puts an edit's caret after its last character (no selection), as
+/// after typing; used when a rebuilt field gets the keyboard back.
+pub(crate) fn set_caret_end(hwnd: HWND) {
+    /// `EM_SETSEL` (Microsoft Learn): start and end of the selection.
+    const EM_SETSEL: u32 = 0x00B1;
+    let n = text(hwnd).encode_utf16().count();
+    send(hwnd, EM_SETSEL, n, n as isize);
+}
+
 /// Sets the font of a control (redraws).
 pub(crate) fn set_font(hwnd: HWND, font: HFONT) {
     send(hwnd, WM_SETFONT, font.0 as usize, 1);

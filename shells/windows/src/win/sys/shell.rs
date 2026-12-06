@@ -20,6 +20,7 @@ use windows::Win32::UI::Shell::{
     TaskbarList,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
+    ASFW_ANY, AllowSetForegroundWindow, FLASHW_TIMERNOFG, FLASHW_TRAY, FLASHWINFO, FlashWindowEx,
     IsIconic, RegisterWindowMessageW, SW_RESTORE, SW_SHOWNORMAL, SetForegroundWindow, ShowWindow,
 };
 use windows::core::{HSTRING, PCWSTR};
@@ -260,4 +261,34 @@ pub(crate) fn foreground(hwnd: HWND) -> bool {
         }
         SetForegroundWindow(hwnd).as_bool()
     }
+}
+
+/// [`foreground`], and when Windows refuses the window the foreground,
+/// its taskbar button flashes until the window comes to the front.
+/// Returns whether the window came forward.
+pub(crate) fn foreground_or_flash(hwnd: HWND) -> bool {
+    if foreground(hwnd) {
+        return true;
+    }
+    let info = FLASHWINFO {
+        cbSize: size_of::<FLASHWINFO>() as u32,
+        hwnd,
+        dwFlags: FLASHW_TRAY | FLASHW_TIMERNOFG,
+        uCount: 0,
+        dwTimeout: 0,
+    };
+    // SAFETY: a FLASHWINFO with cbSize set, alive for the call, naming a
+    // live window of this thread.
+    let _ = unsafe { FlashWindowEx(&info) };
+    false
+}
+
+/// Lets any process take the foreground with the next call it makes
+/// (Microsoft Learn, "AllowSetForegroundWindow": only a process that may
+/// set the foreground itself, as after the person's own input, can pass
+/// that right on). Called right after a key press or click in our window,
+/// before another window is asked to come forward.
+pub(crate) fn allow_any_foreground() -> bool {
+    // SAFETY: a scalar argument.
+    unsafe { AllowSetForegroundWindow(ASFW_ANY) }.is_ok()
 }

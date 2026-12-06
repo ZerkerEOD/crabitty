@@ -145,6 +145,9 @@ pub(crate) enum AppEvent {
     TrustAnswered(u64, bool),
     /// `Host::restore_windows`.
     RestoreWindows,
+    /// `Host::show_offer`, from the window (raw handle): the question's
+    /// id, its lines and its buttons.
+    ShowOffer(isize, crabitty_core::PromptId, Vec<String>, Vec<String>),
 }
 
 /// The windows' handle on the process.
@@ -499,6 +502,9 @@ impl App {
             }
             AppEvent::TrustAnswered(token, yes) => project::trust_answered(self, token, yes),
             AppEvent::RestoreWindows => restore::requested(self),
+            AppEvent::ShowOffer(from, id, lines, buttons) => {
+                window::question_offer(self, from, id, &lines, buttons);
+            }
             AppEvent::Detached(tab) => {
                 let _ = self.new_window(None, Some(tab));
             }

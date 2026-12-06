@@ -13,17 +13,31 @@
 //! **Revoke** (through the process's `PluginAdmin`; the plugin is
 //! reloaded with the smaller set). Type-checked from Linux only (the owner's Phase 4 Windows
 //! checklist).
+//!
+//! The two key-binding lists and the status bar's ordered lists are drawn
+//! under their row's help. A key list has a filter, "Reset all" after a
+//! question, and per action its keys (a key's button removes it), "Add a
+//! key", "Type it…" (a small dialog with a field) and "Reset". While "Add
+//! a key" records, the window itself has the keyboard, so its key
+//! messages come here and go to the recorder; Escape stops it. An ordered
+//! list has its items with "Up", "Down" and "Remove", and an "Add" choice
+//! with a field for the part after a colon (greyed for an item without
+//! one).
 
 use std::cell::RefCell;
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::rc::Rc;
 
 use crabitty_config::edit::Edit;
-use crabitty_core::settings::{SettingsModel, ValueKind};
+use crabitty_core::settings::editor::{self, AddChoice, KeyRecorder, Step};
+use crabitty_core::settings::keys::{self as keys_words, KeyList, KeysModel, KeysView, Press};
+use crabitty_core::settings::{OrderedOp, SettingsModel, ValueKind};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::Graphics::Gdi::HFONT;
 use windows::Win32::UI::WindowsAndMessaging::{
-    WM_COMMAND, WM_DESTROY, WM_DPICHANGED, WM_MOUSEWHEEL, WM_SIZE, WS_OVERLAPPEDWINDOW,
+    WM_COMMAND, WM_DESTROY, WM_DPICHANGED, WM_KEYDOWN, WM_KEYUP, WM_MOUSEWHEEL, WM_SIZE,
+    WM_SYSKEYDOWN, WM_SYSKEYUP, WS_OVERLAPPEDWINDOW,
 };
 
 use super::sys::ui::{self, Font, Kind};
@@ -61,6 +75,15 @@ const ID_OPEN: u16 = 12;
 const ID_STATUS: u16 = 13;
 const ID_INSTALL: u16 = 14;
 const ID_ROWS: u16 = 1000;
+/// The first id of the key lists' and ordered lists' controls.
+const ID_EXTRA: u16 = 30000;
+/// Posted to the window to build its rows again (`rebuild_later`).
+const WM_REBUILD: u32 = windows::Win32::UI::WindowsAndMessaging::WM_APP + 0x31;
+/// An ordered list's buttons.
+const ORDERED_UP: &str = "Up";
+const ORDERED_DOWN: &str = "Down";
+const ORDERED_REMOVE: &str = "Remove";
+const ORDERED_ADD: &str = "Add";
 
 // Notification codes (Microsoft Learn: EN_CHANGE, EN_KILLFOCUS,
 // LBN_SELCHANGE, CBN_SELCHANGE, BN_CLICKED).
@@ -83,6 +106,81 @@ struct RowCtl {
     help_lines: Vec<String>,
     /// A Plugins-page row (plugin or grant), not a settings key.
     plugin: Option<PluginRowKind>,
+    /// A key list or an ordered list under the help.
+    below: Below,
+}
+
+/// The controls of a key list or an ordered list under a row's help.
+#[derive(Default)]
+enum Below {
+    #[default]
+    None,
+    Keys {
+        list: KeyList,
+        heading: Option<HWND>,
+        filter: Option<HWND>,
+        reset_all: Option<HWND>,
+        open_file: Option<HWND>,
+        note: Option<HWND>,
+        /// Per action: its title, its three buttons, and its keys' buttons
+        /// (or the "No key" text) with their text's length in characters.
+        rows: Vec<(Option<HWND>, [Option<HWND>; 3], Vec<(Option<HWND>, usize)>)>,
+    },
+    Ordered {
+        items: Vec<[Option<HWND>; 4]>,
+        add: Option<[Option<HWND>; 3]>,
+    },
+}
+
+impl Below {
+    /// Every control, for destroying and fonts.
+    fn controls(&self) -> Vec<HWND> {
+        let mut out = Vec::new();
+        match self {
+            Self::None => {}
+            Self::Keys {
+                heading,
+                filter,
+                reset_all,
+                open_file,
+                note,
+                rows,
+                ..
+            } => {
+                out.extend([*heading, *filter, *reset_all, *open_file, *note]);
+                for (title, buttons, keys) in rows {
+                    out.push(*title);
+                    out.extend(buttons.iter().copied());
+                    out.extend(keys.iter().map(|(k, _)| *k));
+                }
+            }
+            Self::Ordered { items, add } => {
+                for i in items {
+                    out.extend(i.iter().copied());
+                }
+                if let Some(a) = add {
+                    out.extend(a.iter().copied());
+                }
+            }
+        }
+        out.into_iter().flatten().collect()
+    }
+}
+
+/// What a control of a key list or an ordered list does.
+#[derive(Clone, Debug)]
+enum Extra {
+    Record(KeyList, String),
+    Type(KeyList, String),
+    Remove(KeyList, String, Press),
+    Reset(KeyList, String),
+    ResetAll(KeyList),
+    Filter(KeyList),
+    OpenFile,
+    Ordered(&'static str, OrderedOp),
+    /// The choice of what to add changed: the field shows or hides.
+    AddChoice(&'static str),
+    Add(&'static str),
 }
 
 /// The window state.
@@ -106,6 +204,22 @@ pub(crate) struct Settings {
     rows: Vec<RowCtl>,
     scroll: i32,
     content: i32,
+    /// The key lists' model (`None` before the configuration is known).
+    keys: Option<KeysModel>,
+    /// "Add a key" in progress, or its question.
+    recorder: KeyRecorder,
+    /// Translates the window's key messages while "Add a key" records.
+    key_translator: crate::keys::KeyTranslator,
+    /// Each key list's filter text.
+    key_filters: HashMap<KeyList, String>,
+    /// A sentence under a key list, until the next recording.
+    key_note: Option<(KeyList, String)>,
+    /// What each key list's and ordered list's control does, by id.
+    extra: HashMap<u16, Extra>,
+    /// Each ordered list's choice, field and what the choice offers.
+    adds: HashMap<&'static str, (HWND, HWND, Vec<AddChoice>)>,
+    /// The filter that had the keyboard before a rebuild.
+    refocus: Option<KeyList>,
 }
 
 /// Registers the window class.
@@ -151,6 +265,14 @@ pub(crate) fn open(class: &WindowClass<Settings>, input: Input) -> Option<Window
         rows: Vec::new(),
         scroll: 0,
         content: 0,
+        keys: None,
+        recorder: KeyRecorder::new(),
+        key_translator: crate::keys::KeyTranslator::default(),
+        key_filters: HashMap::new(),
+        key_note: None,
+        extra: HashMap::new(),
+        adds: HashMap::new(),
+        refocus: None,
     };
     let title = format!("{} Settings", crabitty_brand::PRODUCT_NAME);
     let win = class
@@ -221,10 +343,151 @@ impl Settings {
             for h in [r.title, r.hint, r.control, r.reset, r.help]
                 .into_iter()
                 .flatten()
+                .chain(r.below.controls())
             {
                 ui::destroy(h);
             }
         }
+        self.extra.clear();
+        self.adds.clear();
+    }
+
+    /// A new id for a control of a key list or an ordered list, doing
+    /// `what`.
+    fn extra_id(&mut self, what: Extra) -> u16 {
+        let id = ID_EXTRA.saturating_add(u16::try_from(self.extra.len()).unwrap_or(u16::MAX));
+        self.extra.insert(id, what);
+        id
+    }
+
+    /// The controls of key list `kv` (placed by `layout`).
+    fn key_list(&mut self, hwnd: HWND, kv: &KeysView) -> Below {
+        let list = kv.list;
+        let m = &kv.model;
+        let filter_text = self.key_filters.get(&list).cloned().unwrap_or_default();
+        let heading = ui::child(hwnd, Kind::Label, 0, editor::list_heading(list), [0; 4]);
+        let id = self.extra_id(Extra::Filter(list));
+        let filter = ui::child(hwnd, Kind::Edit, id, &filter_text, [0; 4]);
+        let id = self.extra_id(Extra::ResetAll(list));
+        let reset_all = ui::child(hwnd, Kind::Button, id, keys_words::RESET_ALL_LABEL, [0; 4]);
+        let id = self.extra_id(Extra::OpenFile);
+        let open_file = ui::child(hwnd, Kind::Button, id, "Open config file", [0; 4]);
+        let recording = self
+            .recorder
+            .recording()
+            .then(|| self.recorder.row())
+            .flatten();
+        let recording_here = recording
+            .and_then(|i| m.row_at(i))
+            .is_some_and(|r| r.list == list);
+        let note_text = if recording_here {
+            keys_words::RECORDING_HINT.to_owned()
+        } else {
+            match &self.key_note {
+                Some((l, t)) if *l == list => t.clone(),
+                _ => String::new(),
+            }
+        };
+        let note = ui::child(hwnd, Kind::Label, 0, &note_text, [0; 4]);
+        let hits = m.filter(&filter_text);
+        let mut rows = Vec::new();
+        for i in kv.rows().into_iter().filter(|i| hits.contains(i)) {
+            let Some(row) = m.row_at(i) else { continue };
+            let title = ui::child(hwnd, Kind::Label, 0, &row.title, [0; 4]);
+            let record_text = if recording == Some(i) {
+                keys_words::RECORDING_HINT
+            } else {
+                keys_words::RECORD_LABEL
+            };
+            let id = self.extra_id(Extra::Record(list, row.action.clone()));
+            let record = ui::child(hwnd, Kind::Button, id, record_text, [0; 4]);
+            let id = self.extra_id(Extra::Type(list, row.action.clone()));
+            let typed = ui::child(
+                hwnd,
+                Kind::Button,
+                id,
+                &format!("{}\u{2026}", keys_words::TYPE_IT_LABEL),
+                [0; 4],
+            );
+            let id = self.extra_id(Extra::Reset(list, row.action.clone()));
+            let reset = ui::child(hwnd, Kind::Button, id, keys_words::RESET_LABEL, [0; 4]);
+            if let Some(b) = reset {
+                ui::enable(b, row.changed);
+            }
+            let mut keys = Vec::new();
+            if row.keys.is_empty() {
+                let none = ui::child(hwnd, Kind::Label, 0, editor::NO_KEY, [0; 4]);
+                keys.push((none, editor::NO_KEY.chars().count()));
+            }
+            for k in &row.keys {
+                let mark = if k.default {
+                    keys_words::DEFAULT_MARK
+                } else {
+                    keys_words::YOURS_MARK
+                };
+                // The button removes the key: it says so with its cross.
+                let text = format!("{} ({mark}) \u{d7}", k.label);
+                let id = self.extra_id(Extra::Remove(list, row.action.clone(), k.press));
+                let b = ui::child(hwnd, Kind::Button, id, &text, [0; 4]);
+                keys.push((b, text.chars().count()));
+            }
+            rows.push((title, [record, typed, reset], keys));
+        }
+        Below::Keys {
+            list,
+            heading,
+            filter,
+            reset_all,
+            open_file,
+            note,
+            rows,
+        }
+    }
+
+    /// The controls of the ordered list `path` (placed by `layout`).
+    fn ordered_list(
+        &mut self,
+        hwnd: HWND,
+        path: &'static str,
+        items: &[String],
+        options: &[String],
+    ) -> Below {
+        let last = items.len().saturating_sub(1);
+        let mut rows = Vec::with_capacity(items.len());
+        for (i, item) in items.iter().enumerate() {
+            let label = ui::child(hwnd, Kind::Label, 0, item, [0; 4]);
+            let mut buttons = [None; 3];
+            for (slot, (text, op, enabled)) in buttons.iter_mut().zip([
+                (ORDERED_UP, OrderedOp::Up(i), i > 0),
+                (ORDERED_DOWN, OrderedOp::Down(i), i < last),
+                (ORDERED_REMOVE, OrderedOp::Remove(i), true),
+            ]) {
+                let id = self.extra_id(Extra::Ordered(path, op));
+                *slot = ui::child(hwnd, Kind::Button, id, text, [0; 4]);
+                if let Some(b) = *slot {
+                    ui::enable(b, enabled);
+                }
+            }
+            rows.push([label, buttons[0], buttons[1], buttons[2]]);
+        }
+        let choices = editor::add_choices(items, options);
+        let add = (!choices.is_empty()).then(|| {
+            let id = self.extra_id(Extra::AddChoice(path));
+            let pick = ui::child(hwnd, Kind::Combo, id, "", [0; 4]);
+            let labels: Vec<String> = choices.iter().map(|c| c.label.clone()).collect();
+            if let Some(p) = pick {
+                ui::combo_fill(p, &labels, Some(0));
+            }
+            let field = ui::child(hwnd, Kind::Edit, 0, "", [0; 4]);
+            let id = self.extra_id(Extra::Add(path));
+            let button = ui::child(hwnd, Kind::Button, id, ORDERED_ADD, [0; 4]);
+            if let (Some(p), Some(f)) = (pick, field) {
+                self.adds.insert(path, (p, f, choices.clone()));
+            }
+            [pick, field, button]
+        });
+        self.show_add_field(path);
+        Below::Ordered { items: rows, add }
     }
 
     /// Creates the controls of the rows shown (page or search).
@@ -246,12 +509,23 @@ impl Settings {
             self.plugin_rows(hwnd, font, bold);
         }
         let first = self.rows.len();
+        self.keys = KeysModel::for_process(&self.process);
         for (i, row) in rows.iter().enumerate() {
             let i = first + i;
-            let view = settings_ui::row_view(row, &self.themes);
+            let view = match &self.keys {
+                Some(k) => settings_ui::row_view_keys(row, k, &self.themes),
+                None => settings_ui::row_view_ordered(row, &self.themes),
+            };
             let id = ID_ROWS + (i as u16) * 2;
             let title = ui::child(hwnd, Kind::Label, 0, &view.title, [0; 4]);
             let hint = ui::child(hwnd, Kind::Label, 0, &view.hint, [0; 4]);
+            let below = match &view.control {
+                Control::Keys(kv) => self.key_list(hwnd, kv),
+                Control::Ordered { items, options } => {
+                    self.ordered_list(hwnd, row.path, items, options)
+                }
+                _ => Below::None,
+            };
             let (control, options, text) = match &view.control {
                 Control::Toggle(on) => {
                     let h = ui::child(hwnd, Kind::Check, id, "", [0; 4]);
@@ -277,27 +551,15 @@ impl Settings {
                     Vec::new(),
                     t.clone(),
                 ),
-                // `row_view` never gives it; drawn as the text field of a
-                // list until this shell has the list control.
-                Control::Ordered { items, .. } => {
-                    let t = items.join(", ");
-                    (ui::child(hwnd, Kind::Edit, id, &t, [0; 4]), Vec::new(), t)
-                }
+                // Drawn under the help (`ordered_list`): no control here.
+                Control::Ordered { .. } => (None, Vec::new(), String::new()),
                 Control::ReadOnly(t) => (
                     ui::child(hwnd, Kind::ReadOnly, 0, t, [0; 4]),
                     Vec::new(),
                     t.clone(),
                 ),
-                // `row_view` never gives it; shown as text until this
-                // shell has the key list.
-                Control::Keys(keys) => {
-                    let t = keys.text();
-                    (
-                        ui::child(hwnd, Kind::ReadOnly, 0, &t, [0; 4]),
-                        Vec::new(),
-                        t,
-                    )
-                }
+                // Drawn under the help (`key_list`): no control here.
+                Control::Keys(_) => (None, Vec::new(), String::new()),
                 // No editor here: the button opens the file (the help
                 // text says why).
                 Control::OpenConfig => (
@@ -313,13 +575,26 @@ impl Settings {
             let help = (!view.help.is_empty())
                 .then(|| ui::child(hwnd, Kind::Label, 0, "", [0; 4]))
                 .flatten();
-            for h in [hint, control, reset, help].into_iter().flatten() {
+            for h in [hint, control, reset, help]
+                .into_iter()
+                .flatten()
+                .chain(below.controls())
+            {
                 if let Some(f) = font {
                     ui::set_font(h, f);
                 }
             }
             if let (Some(t), Some(b)) = (title, bold) {
                 ui::set_font(t, b);
+            }
+            if let (
+                Below::Keys {
+                    heading: Some(h), ..
+                },
+                Some(b),
+            ) = (&below, bold)
+            {
+                ui::set_font(*h, b);
             }
             self.rows.push(RowCtl {
                 path: row.path,
@@ -333,10 +608,38 @@ impl Settings {
                 help,
                 help_lines: vec![view.help.clone()],
                 plugin: None,
+                below,
             });
         }
-        self.scroll = 0;
+        // The place stays across a rebuild after a change (layout keeps it
+        // in range); a new page or search starts at the top.
         self.layout(hwnd);
+        self.after_rebuild(hwnd);
+    }
+
+    /// Gives the keyboard back after a rebuild: to the window itself while
+    /// "Add a key" records (its key messages come here), else to the
+    /// filter that had it.
+    fn after_rebuild(&mut self, hwnd: HWND) {
+        if self.recorder.recording() {
+            ui::focus(hwnd);
+            return;
+        }
+        let Some(list) = self.refocus.take() else {
+            return;
+        };
+        let field = self.rows.iter().find_map(|r| match &r.below {
+            Below::Keys {
+                list: l,
+                filter: Some(f),
+                ..
+            } if *l == list => Some(*f),
+            _ => None,
+        });
+        if let Some(f) = field {
+            ui::focus(f);
+            ui::set_caret_end(f);
+        }
     }
 
     /// The installed plugins' rows at the top of the Plugins page.
@@ -388,6 +691,7 @@ impl Settings {
             help: None,
             help_lines: Vec::new(),
             plugin: None,
+            below: Below::None,
         });
         for row in plugin_view::plugin_rows(&entries) {
             let id = ID_ROWS + (self.rows.len() as u16) * 2;
@@ -439,6 +743,7 @@ impl Settings {
                 help,
                 help_lines: vec![row.help.clone()],
                 plugin: Some(row.kind.clone()),
+                below: Below::None,
             });
         }
     }
@@ -600,7 +905,21 @@ impl Settings {
             }
             counts.push(lines.len());
         }
-        let (rects, total) = settings_ui::rows(f.panel[2], line, &counts, scale);
+        // The key lists and ordered lists, laid out first for their
+        // heights.
+        let below_w = settings_ui::below_width(f.panel[2], scale);
+        let pad = (16.0 * scale).round() as i32;
+        let blocks: Vec<Vec<(HWND, [i32; 4])>> = self
+            .rows
+            .iter()
+            .map(|r| below_places(&r.below, below_w, line, avg, pad, scale))
+            .collect();
+        let heights: Vec<i32> = self
+            .rows
+            .iter()
+            .map(|r| below_height(&r.below, below_w, line, avg, pad, scale))
+            .collect();
+        let (rects, total) = settings_ui::rows_with(f.panel[2], line, &counts, &heights, scale);
         self.content = total;
         self.scroll = self.scroll.clamp(0, (total - f.panel[3]).max(0));
         let (px, py, pb) = (
@@ -608,14 +927,23 @@ impl Settings {
             f.panel[1] - self.scroll,
             f.panel[1] + f.panel[3],
         );
-        for (r, rr) in self.rows.iter().zip(rects) {
+        for ((r, rr), block) in self.rows.iter().zip(rects).zip(blocks) {
+            let inner = block.into_iter().map(|(c, b)| {
+                (
+                    Some(c),
+                    [b[0] + rr.below[0], b[1] + rr.below[1], b[2], b[3]],
+                )
+            });
             for (c, mut rect) in [
                 (r.title, rr.title),
                 (r.hint, rr.hint),
                 (r.control, rr.control),
                 (r.reset, rr.reset),
                 (r.help, rr.help),
-            ] {
+            ]
+            .into_iter()
+            .chain(inner)
+            {
                 let Some(c) = c else { continue };
                 rect[0] += px;
                 rect[1] += py;
@@ -662,17 +990,39 @@ impl Settings {
         }
     }
 
-    /// "Open config file": creates the user file when missing and opens
-    /// it with its default application.
+    /// Writes `edits` to the user file at once (as [`apply`](Self::apply)
+    /// does one); nothing to write changes nothing.
+    fn apply_all(&mut self, edits: Vec<Edit>) {
+        if edits.is_empty() {
+            return;
+        }
+        let Some(path) = self.user_config.clone() else {
+            self.status("The config file location is not known");
+            return;
+        };
+        match crabitty_core::instance::apply_edits_to(&path, &edits) {
+            Ok(()) => self.status("Saved"),
+            Err(err) => self.status(&err.to_string()),
+        }
+    }
+
+    /// "Open config file": creates the user file when missing (every
+    /// setting written out as a comment) and opens it with its default
+    /// application.
     fn open_config(&self, hwnd: HWND) {
         match self.user_config.clone() {
             Some(p) if shellexec::open_file_allowed(&p) => {
                 if !p.exists() {
                     let _ = std::fs::create_dir_all(p.parent().unwrap_or(&p));
-                    let _ = std::fs::OpenOptions::new()
+                    if let Ok(mut f) = std::fs::OpenOptions::new()
                         .write(true)
                         .create_new(true)
-                        .open(&p);
+                        .open(&p)
+                    {
+                        use std::io::Write;
+                        let text = crabitty_core::settings::keys::new_config_text();
+                        let _ = f.write_all(text.as_bytes());
+                    }
                 }
                 let _ = sys::shell::open_file(hwnd, &p);
             }
@@ -684,11 +1034,15 @@ impl Settings {
         match (id, code) {
             (ID_SEARCH, EN_CHANGE) => {
                 self.query = ui::text(ctl);
+                self.scroll = 0;
                 self.rebuild(hwnd);
             }
             (ID_PAGES, LBN_SELCHANGE) => {
                 if let Some(i) = ui::list_selected(ctl) {
                     self.page = i;
+                    self.scroll = 0;
+                    self.recorder.cancel();
+                    self.key_note = None;
                     self.query.clear();
                     if let Some(s) = self.search {
                         ui::set_text(s, "");
@@ -698,6 +1052,11 @@ impl Settings {
             }
             (ID_OPEN, BN_CLICKED) => self.open_config(hwnd),
             (ID_INSTALL, BN_CLICKED) => self.install_from_file(hwnd),
+            (id, code) if id >= ID_EXTRA => {
+                if let Some(what) = self.extra.get(&id).cloned() {
+                    self.extra_command(hwnd, what, code, ctl);
+                }
+            }
             (id, code) if id >= ID_ROWS => {
                 let i = usize::from((id - ID_ROWS) / 2);
                 let reset = (id - ID_ROWS) % 2 == 1;
@@ -757,6 +1116,300 @@ impl Settings {
     }
 }
 
+impl Settings {
+    /// A control of a key list or an ordered list was used.
+    fn extra_command(&mut self, hwnd: HWND, what: Extra, code: u16, ctl: HWND) {
+        match what {
+            Extra::Filter(list) => {
+                if code == EN_CHANGE {
+                    self.key_filters.insert(list, ui::text(ctl));
+                    self.refocus = Some(list);
+                    self.rebuild_later(hwnd);
+                }
+            }
+            Extra::AddChoice(path) => {
+                if code == CBN_SELCHANGE {
+                    self.show_add_field(path);
+                }
+            }
+            _ if code != BN_CLICKED => {}
+            Extra::OpenFile => self.open_config(hwnd),
+            Extra::Record(list, action) => {
+                let Some(at) = self.key_row(list, &action) else {
+                    return;
+                };
+                self.key_note = None;
+                if self.recorder.recording() && self.recorder.row() == Some(at) {
+                    self.recorder.cancel();
+                } else {
+                    self.recorder.start(at);
+                    self.key_translator.reset();
+                }
+                self.rebuild_later(hwnd);
+            }
+            Extra::Type(list, action) => {
+                let Some(at) = self.key_row(list, &action) else {
+                    return;
+                };
+                let title = self
+                    .keys
+                    .as_ref()
+                    .and_then(|m| m.row_at(at))
+                    .map(|r| r.title.clone())
+                    .unwrap_or_default();
+                let label = format!("{title}: {}", keys_words::TYPE_IT_PLACEHOLDER);
+                let Some(text) =
+                    sys::dialogs::ask_text(hwnd, keys_words::TYPE_IT_LABEL, &label, "")
+                else {
+                    return;
+                };
+                let step = match self.keys.as_ref() {
+                    Some(m) => self.recorder.typed(m, at, &text),
+                    None => return,
+                };
+                self.key_step(hwnd, Some(list), step);
+            }
+            Extra::Remove(list, action, press) => {
+                let edits = self
+                    .keys
+                    .as_ref()
+                    .and_then(|m| Some(m.unbind(m.find(list, &action)?, press)))
+                    .unwrap_or_default();
+                self.apply_all(edits);
+            }
+            Extra::Reset(list, action) => {
+                let edits = self
+                    .keys
+                    .as_ref()
+                    .and_then(|m| Some(m.reset(m.find(list, &action)?)))
+                    .unwrap_or_default();
+                self.apply_all(edits);
+            }
+            Extra::ResetAll(list) => {
+                let yes = sys::dialogs::confirm(
+                    hwnd,
+                    editor::KEYS_QUESTION_TITLE,
+                    keys_words::RESET_ALL_LABEL,
+                    editor::reset_all_question(list),
+                    keys_words::RESET_ALL_LABEL,
+                );
+                if yes {
+                    self.recorder.cancel();
+                    let edits = self
+                        .keys
+                        .as_ref()
+                        .map(|m| m.reset_all(list))
+                        .unwrap_or_default();
+                    self.apply_all(edits);
+                    self.rebuild_later(hwnd);
+                }
+            }
+            Extra::Ordered(path, op) => self.write_ordered(path, &op),
+            Extra::Add(path) => {
+                let Some((pick, field, choices)) = self.adds.get(path).cloned() else {
+                    return;
+                };
+                let Some(choice) = ui::combo_selected(pick).and_then(|i| choices.get(i)) else {
+                    return;
+                };
+                match editor::add_value(choice, &ui::text(field)) {
+                    Ok(v) => self.write_ordered(path, &OrderedOp::Add(v)),
+                    Err(why) => self.status(&why),
+                }
+            }
+        }
+    }
+
+    /// Shows the field for the part after the colon when the chosen item
+    /// of ordered list `path` has one, with what it asks for.
+    fn show_add_field(&self, path: &'static str) {
+        let Some((pick, field, choices)) = self.adds.get(path) else {
+            return;
+        };
+        let what = ui::combo_selected(*pick)
+            .and_then(|i| choices.get(i))
+            .and_then(|c| c.field);
+        ui::enable(*field, what.is_some());
+        ui::set_text(*field, "");
+    }
+
+    /// Builds the rows again from a later turn of the loop: a control
+    /// whose notification is being handled must not be destroyed under
+    /// it.
+    fn rebuild_later(&self, hwnd: HWND) {
+        let _ = sys::post_message(sys::hwnd_raw(hwnd), WM_REBUILD);
+    }
+
+    /// The row of `action` in `list` of the model in force.
+    fn key_row(&self, list: KeyList, action: &str) -> Option<usize> {
+        self.keys.as_ref()?.find(list, action)
+    }
+
+    /// Writes `op` on the ordered list `path`.
+    fn write_ordered(&mut self, path: &str, op: &OrderedOp) {
+        let edit = self.model.row(path).map(|r| r.ordered_edit(op));
+        match edit {
+            Some(Ok(e)) => self.apply_all(vec![e]),
+            Some(Err(why)) => self.status(why),
+            None => {}
+        }
+    }
+
+    /// A key message while "Add a key" records: to the recorder, and no
+    /// further.
+    fn recorded_key(&mut self, hwnd: HWND, wparam: WPARAM, lparam: LPARAM) {
+        let events = super::window::translate_key_message(&mut self.key_translator, wparam, lparam);
+        for k in events {
+            let Some(m) = self.keys.as_ref() else { return };
+            let list = self
+                .recorder
+                .row()
+                .and_then(|i| m.row_at(i))
+                .map(|r| r.list);
+            let step = self.recorder.key(m, &k.event);
+            self.key_step(hwnd, list, step);
+            if !self.recorder.recording() {
+                return;
+            }
+        }
+    }
+
+    /// Does what the recorder said; `list` is the list of the action it
+    /// was recording for.
+    fn key_step(&mut self, hwnd: HWND, list: Option<KeyList>, step: Step) {
+        match step {
+            Step::Ignored | Step::Wait => {}
+            Step::Note(text) => {
+                if let Some(list) = list {
+                    self.key_note = Some((list, text.to_owned()));
+                }
+                self.rebuild_later(hwnd);
+            }
+            Step::Stopped => {
+                self.key_note = None;
+                self.rebuild_later(hwnd);
+            }
+            Step::Ask(question) => {
+                let replace = sys::dialogs::confirm(
+                    hwnd,
+                    editor::KEYS_QUESTION_TITLE,
+                    editor::KEYS_QUESTION_TITLE,
+                    &question,
+                    editor::REPLACE_LABEL,
+                );
+                let next = match self.keys.as_ref() {
+                    Some(m) => self.recorder.answer(m, replace),
+                    None => {
+                        self.recorder.cancel();
+                        Step::Stopped
+                    }
+                };
+                self.key_step(hwnd, list, next);
+            }
+            Step::Write(edits) => {
+                self.key_note = None;
+                self.apply_all(edits);
+                self.rebuild_later(hwnd);
+            }
+            Step::Refused(why) => {
+                if let Some(list) = list {
+                    self.key_note = Some((list, why.to_owned()));
+                }
+                self.rebuild_later(hwnd);
+            }
+        }
+    }
+}
+
+/// The text width of a key button of `chars` characters, with room
+/// around it.
+fn key_width(chars: usize, avg: i32, pad: i32) -> i32 {
+    i32::try_from(chars)
+        .unwrap_or(i32::MAX / 2)
+        .saturating_mul(avg.max(1))
+        .saturating_add(pad)
+}
+
+/// Where the controls of `below` go, inside its part of the row.
+fn below_places(
+    below: &Below,
+    width: i32,
+    line: i32,
+    avg: i32,
+    pad: i32,
+    scale: f32,
+) -> Vec<(HWND, [i32; 4])> {
+    let mut out = Vec::new();
+    let mut put = |c: &Option<HWND>, r: [i32; 4]| {
+        if let Some(c) = c {
+            out.push((*c, r));
+        }
+    };
+    match below {
+        Below::None => {}
+        Below::Keys {
+            heading,
+            filter,
+            reset_all,
+            open_file,
+            note,
+            rows,
+            ..
+        } => {
+            let widths: Vec<Vec<i32>> = rows
+                .iter()
+                .map(|(_, _, keys)| keys.iter().map(|(_, n)| key_width(*n, avg, pad)).collect())
+                .collect();
+            let (b, _) = settings_ui::key_block(width, line, &widths, scale);
+            put(heading, b.heading);
+            put(filter, b.filter);
+            put(reset_all, b.reset_all);
+            put(open_file, b.open_file);
+            put(note, b.note);
+            for ((title, buttons, keys), rr) in rows.iter().zip(&b.rows) {
+                put(title, rr.title);
+                for (c, r) in buttons.iter().zip(rr.buttons) {
+                    put(c, r);
+                }
+                for ((c, _), r) in keys.iter().zip(&rr.keys) {
+                    put(c, *r);
+                }
+            }
+        }
+        Below::Ordered { items, add } => {
+            let (b, _) = settings_ui::ordered_block(width, items.len(), add.is_some(), scale);
+            for (cs, rs) in items.iter().zip(&b.items) {
+                for (c, r) in cs.iter().zip(rs) {
+                    put(c, *r);
+                }
+            }
+            if let (Some(cs), Some(rs)) = (add, b.add) {
+                for (c, r) in cs.iter().zip(rs) {
+                    put(c, r);
+                }
+            }
+        }
+    }
+    out
+}
+
+/// The height of `below`'s part of the row.
+fn below_height(below: &Below, width: i32, line: i32, avg: i32, pad: i32, scale: f32) -> i32 {
+    match below {
+        Below::None => 0,
+        Below::Keys { rows, .. } => {
+            let widths: Vec<Vec<i32>> = rows
+                .iter()
+                .map(|(_, _, keys)| keys.iter().map(|(_, n)| key_width(*n, avg, pad)).collect())
+                .collect();
+            settings_ui::key_block(width, line, &widths, scale).1
+        }
+        Below::Ordered { items, add } => {
+            settings_ui::ordered_block(width, items.len(), add.is_some(), scale).1
+        }
+    }
+}
+
 impl WindowProc for Settings {
     type Deferred = ();
 
@@ -794,6 +1447,20 @@ impl WindowProc for Settings {
                 let step = (48.0 * self.scale()) as i32;
                 self.scroll -= i32::from(delta.signum()) * step;
                 self.layout(hwnd);
+                Some(LRESULT(0))
+            }
+            WM_REBUILD => {
+                self.rebuild(hwnd);
+                Some(LRESULT(0))
+            }
+            // "Add a key": the window has the keyboard while it records.
+            WM_KEYDOWN | WM_SYSKEYDOWN if self.recorder.recording() => {
+                self.recorded_key(hwnd, wparam, lparam);
+                Some(LRESULT(0))
+            }
+            WM_KEYUP | WM_SYSKEYUP if self.recorder.recording() => {
+                let _ =
+                    super::window::translate_key_message(&mut self.key_translator, wparam, lparam);
                 Some(LRESULT(0))
             }
             WM_COMMAND => {
