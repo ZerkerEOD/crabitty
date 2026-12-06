@@ -867,6 +867,13 @@ mod tests {
         // Only the registry and the token hold the ended program now.
         drop(a);
         drop(a_handle);
+        // The job lists a process a moment longer than the process's own
+        // handle says it runs (a run showed the list not yet empty right
+        // after the wait): the list is given that moment.
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while !t.groups().unwrap().is_empty() && std::time::Instant::now() < until {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
         assert!(t.groups().unwrap().is_empty());
         assert!(
             token(a_pid).unwrap().is_none(),

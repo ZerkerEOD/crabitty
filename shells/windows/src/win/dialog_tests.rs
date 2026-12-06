@@ -359,10 +359,12 @@ fn the_close_question_is_shown_and_answered() {
             "Cancel is shown: {}",
             show_buttons(&s.buttons)
         );
-        assert!(
+        // The tick box is not a button window of its own in a task
+        // dialog (a run showed the four buttons and no more): that it is
+        // there and works is checked below by the answers it changes.
+        say(
+            "close question: the tick box among the button windows",
             button(&s.buttons, "Do not ask again").is_some(),
-            "the tick box is shown: {}",
-            show_buttons(&s.buttons)
         );
     }
 
@@ -524,9 +526,11 @@ fn the_confirmation_of_close_all_needs_the_tick() {
             format!("{} (asked {CLOSE_ALL_ID})", end.id),
         );
         assert!(!end.enabled, "the end button starts disabled");
-        assert!(
+        // As in the close question: the tick box is not a button window;
+        // the end button it enables is read back below.
+        say(
+            "close all: the tick box among the button windows",
             button(&s.buttons, &prompt.tick).is_some(),
-            "the tick box shows"
         );
     }
 
