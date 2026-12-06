@@ -701,3 +701,51 @@ fn terminfo_parses() {
     ));
     assert!(terminfo_help().contains(crabitty_brand::TERM_NAME));
 }
+
+// Broken, this would show `config reference` printing another system's
+// file than the one asked for (or not this system's without `--system`),
+// taking a system or a word it does not know, or not answering its help.
+#[test]
+fn config_reference_parses() {
+    use crabitty_core::settings::reference::reference_text;
+    assert_eq!(
+        plan_of(&["config", "reference"]),
+        Plan::Print(reference_text(System::current()))
+    );
+    for (word, system) in SYSTEM_WORDS {
+        let want = Plan::Print(reference_text(*system));
+        assert_eq!(plan_of(&["config", "reference", "--system", *word]), want);
+        let joined = format!("--system={word}");
+        assert_eq!(plan_of(&["config", "reference", joined.as_str()]), want);
+    }
+    let Plan::Print(mac) = plan_of(&["config", "reference", "--system", "macos"]) else {
+        panic!("not printed");
+    };
+    assert!(mac.contains("# \"super+t\" = \"new_tab\"\n"));
+    for bad in [
+        &["config", "reference", "--system"][..],
+        &["config", "reference", "--system", "beos"],
+        &["config", "reference", "--system", "Linux"],
+        &["config", "reference", "x"],
+        &["config", "reference", "--bogus"],
+    ] {
+        assert!(
+            matches!(plan_of(bad), Plan::Fail(_, EXIT_USAGE)),
+            "{bad:?} is taken"
+        );
+    }
+    assert!(matches!(plan_of(&["config", "show"]), Plan::Refused(_)));
+    let help = Plan::Print(config_help());
+    for args in [
+        &["config"][..],
+        &["config", "help"],
+        &["config", "--help"],
+        &["config", "reference", "--help"],
+        &["config", "reference", "--system", "linux", "-h"],
+        &["help", "config"],
+    ] {
+        assert_eq!(plan_of(args), help, "{args:?}");
+    }
+    assert!(config_help().contains(&format!("{} config reference", me())));
+    assert!(config_help().lines().all(|l| l.chars().count() <= 100));
+}
