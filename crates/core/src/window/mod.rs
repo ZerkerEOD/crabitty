@@ -60,6 +60,8 @@ pub mod reach;
 mod registry;
 #[cfg(all(test, target_os = "linux"))]
 mod registry_tests;
+#[cfg(test)]
+mod reload_tests;
 mod restored;
 mod services;
 mod session;
@@ -543,7 +545,14 @@ pub struct TerminalWindow {
     model: model::Model,
     panes: HashMap<PaneId, PaneState>,
     renderer: Renderer,
+    /// What the window shows: `file_config` with its profile's look
+    /// ([`config`](TerminalWindow::config)).
     config: Config,
+    /// The configuration of the files, as the last load gave it.
+    file_config: Config,
+    /// The profile of the window's first pane, whose font and opacity the
+    /// window takes (`profile::window_config`).
+    window_profile: Option<String>,
     keymap: Keymap,
     preedit: Option<Preedit>,
     focused: bool,
@@ -777,6 +786,37 @@ impl TerminalWindow {
         }
         self.model.set_profile(id, launch.profile.clone());
         self.report_launch(&launch);
+        self.take_profile_look(launch.profile);
+    }
+
+    /// The window takes the look of `profile`, its first pane's: its
+    /// configuration becomes [`profile::window_config`](crate::profile::window_config)
+    /// of the files' one, and the fonts and the renderer's options follow
+    /// at once (the window was made with the files' look). Reloads keep it
+    /// (`config_reloaded`).
+    fn take_profile_look(&mut self, profile: Option<String>) {
+        self.window_profile = profile;
+        let config = self.window_config_of(&self.file_config);
+        if config == self.config {
+            return;
+        }
+        let fonts_changed = config.font != self.config.font;
+        self.config = config;
+        if fonts_changed {
+            let fc = apply::font_config(&self.config, self.font_size);
+            match self.renderer.fonts_mut().set_config(&fc) {
+                Ok(_) => {
+                    let surface = self.renderer.geometry().surface;
+                    self.renderer.relayout(surface);
+                }
+                Err(e) => self.show_banner(e.to_string(), BannerKind::Warning),
+            }
+        }
+        let options = self.render_options();
+        if *self.renderer.options() != options {
+            self.renderer.set_options(options);
+        }
+        self.sync_grid();
     }
 
     /// Shows a pane start's problems: a warning always, an integration
@@ -903,6 +943,8 @@ impl TerminalWindow {
             reported_folders: Vec::new(),
             fell_back_why: None,
             bar,
+            file_config: config.clone(),
+            window_profile: None,
             config,
         };
         let title_setting = w.config.tabs.title.clone();
@@ -1114,9 +1156,60 @@ impl TerminalWindow {
             .unwrap_or_else(|| self.renderer.geometry())
     }
 
-    /// The configuration in force for this window.
+    /// The configuration in force for this window: the configuration of
+    /// the files with the look of the profile its first pane runs laid
+    /// over it ([`profile::window_config`](crate::profile::window_config):
+    /// the font and the background opacity). What the window draws and
+    /// what a shell shows it with (see-through, blur) come from here.
     pub fn config(&self) -> &Config {
         &self.config
+    }
+
+    /// The configuration as the files (and the command line) give it,
+    /// without this window's profile look: what a new window or a tab that
+    /// leaves this window starts from.
+    pub fn file_config(&self) -> &Config {
+        &self.file_config
+    }
+
+    /// The profile whose look the window takes (its first pane's), if any.
+    pub fn window_profile(&self) -> Option<&str> {
+        self.window_profile.as_deref()
+    }
+
+    /// The configuration of the files, `file`, as this window shows it
+    /// (its profile's look laid over it).
+    fn window_config_of(&self, file: &Config) -> Config {
+        crate::profile::window_config(file, self.window_profile.as_deref())
+    }
+
+    /// The edit that saves background opacity `value`: the window's
+    /// profile's `opacity` when that profile sets one (it is what the
+    /// window shows), else `window.opacity`.
+    pub(super) fn opacity_edit(&self, value: f64) -> crabitty_config::edit::Edit {
+        use crabitty_config::edit::Edit;
+        match self.window_profile.as_deref() {
+            Some(name)
+                if !name.starts_with(crate::profile::DETECTED_PREFIX)
+                    && self
+                        .file_config
+                        .profile
+                        .get(name)
+                        .is_some_and(|p| p.opacity.is_some()) =>
+            {
+                Edit::set_in(&["profile", name, "opacity"], value)
+            }
+            _ => Edit::set("window.opacity", value),
+        }
+    }
+
+    /// The cursor shape pane `id` draws while its program has not chosen
+    /// one, when its profile names one (`None`: the window's
+    /// `cursor.shape`). Looked up in the configuration on each use, so a
+    /// reload that changes the profile shows at the next frame.
+    fn pane_cursor_shape(&self, id: PaneId) -> Option<crabitty_vt_core::term::CursorShape> {
+        let profile = self.panes.get(&id)?.profile.as_deref();
+        apply::pane_cursor_shape(&self.config, profile)
     }
 
     /// Whether `window.decorations` asks for a title bar and frame (the
@@ -2197,6 +2290,8 @@ impl TerminalWindow {
     /// The Phase 2 capture of the one pane filling the surface.
     fn capture_single(&mut self, now: Instant) -> (bool, CaptureOutcome) {
         let id = self.focused_pane();
+        let shape = self.pane_cursor_shape(id);
+        self.renderer.set_view_cursor_shape(ViewKey::PRIMARY, shape);
         let st = &self.panes[&id];
         // Output parsed before this capture is in this frame.
         let had_output = st.pane.had_output();
@@ -2233,6 +2328,8 @@ impl TerminalWindow {
         let mut views = Vec::with_capacity(layout.panes.len());
         for (id, rect) in &layout.panes {
             let viewport = self.viewport(*rect);
+            let shape = self.pane_cursor_shape(*id);
+            self.renderer.set_view_cursor_shape(ViewKey(id.0), shape);
             let Some(st) = self.panes.get(id).or_else(|| self.views.state(*id)) else {
                 continue;
             };
