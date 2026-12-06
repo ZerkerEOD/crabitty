@@ -612,6 +612,73 @@ fn configured_cursor_shape_yields_to_decscusr() {
     );
 }
 
+/// The cursor drawn in the frame `r` makes of `t`: "block", "bar" or
+/// "underline" (the default colours' white cursor).
+fn drawn_cursor(r: &mut Renderer<FakeFonts>, t: &mut Terminal) -> &'static str {
+    r.capture(t, &view(), Instant::now());
+    let cell = r.geometry().cell_rect(0, 0).map(|v| v as f32);
+    let p = r.prepare_frame(CAPS);
+    let f = p.frame();
+    let white = |v: &[crate::RectInstance]| {
+        v.iter()
+            .find(|b| b.color == [0xe5, 0xe5, 0xe5, 255])
+            .map(|b| b.rect)
+    };
+    match (white(f.passes[0].below), white(f.passes[0].above)) {
+        (Some(b), None) if b == cell => "block",
+        (None, Some(a)) if a[2] < cell[2] => "bar",
+        (None, Some(_)) => "underline",
+        other => panic!("cursor {other:?}"),
+    }
+}
+
+/// Broken, this shows a renderer that keeps the cursor shape it was
+/// made with after new options are set (a changed `cursor.shape` that
+/// never reaches an open window), or `options` that do not say what is
+/// in force.
+#[test]
+fn new_options_change_the_cursor_of_a_view_already_drawn() {
+    let mut t = term(10, 3, b"");
+    let mut r = renderer_for(&t, 1.0, RenderOptions::default());
+    assert_eq!(drawn_cursor(&mut r, &mut t), "block");
+    let bar = RenderOptions {
+        cursor_shape: CursorShape::Bar,
+        ..RenderOptions::default()
+    };
+    r.set_options(bar.clone());
+    assert_eq!(*r.options(), bar);
+    assert_eq!(drawn_cursor(&mut r, &mut t), "bar");
+}
+
+/// Broken, this shows a pane whose profile names a cursor shape drawn
+/// with the window's shape instead, a shape that stays after the pane's
+/// profile is gone, or a pane's shape winning over the one its program
+/// chose.
+#[test]
+fn a_view_draws_its_own_cursor_shape_until_its_program_chooses_one() {
+    let mut t = term(10, 3, b"");
+    let mut r = renderer_for(&t, 1.0, RenderOptions::default());
+    let key = crate::ViewKey::PRIMARY;
+    assert_eq!(r.view_cursor_shape(key), CursorShape::Block);
+    r.set_view_cursor_shape(key, Some(CursorShape::Underline));
+    assert_eq!(r.view_cursor_shape(key), CursorShape::Underline);
+    assert_eq!(drawn_cursor(&mut r, &mut t), "underline");
+    // Another view keeps the options' shape.
+    assert_eq!(r.view_cursor_shape(crate::ViewKey(7)), CursorShape::Block);
+    // The program's own choice wins, and DECSCUSR 0 gives it back.
+    t.advance(b"\x1b[6 q");
+    assert_eq!(drawn_cursor(&mut r, &mut t), "bar");
+    t.advance(b"\x1b[0 q");
+    assert_eq!(drawn_cursor(&mut r, &mut t), "underline");
+    // No shape of its own: the options' shape again.
+    r.set_view_cursor_shape(key, None);
+    assert_eq!(drawn_cursor(&mut r, &mut t), "block");
+    // A view dropped forgets its shape.
+    r.set_view_cursor_shape(key, Some(CursorShape::Bar));
+    r.retain_keys(&[]);
+    assert_eq!(r.view_cursor_shape(key), CursorShape::Block);
+}
+
 #[test]
 fn cursor_geometry_at_fractional_scales() {
     for scale in SCALES {

@@ -193,6 +193,9 @@ pub struct Renderer<F: GlyphSource = FontSystem> {
     geometry: GridGeometry,
     // Captured state, per view, in first-capture order.
     views: Vec<(ViewKey, ViewSlot)>,
+    /// Views that draw another shape than `options.cursor_shape` while
+    /// their program has not chosen one (a pane's profile).
+    view_cursor: Vec<(ViewKey, CursorShape)>,
     need: Vec<bool>,
     // Prepare state.
     row_cache: RowCache,
@@ -231,6 +234,7 @@ impl<F: GlyphSource> Renderer<F> {
             highlight_colors: HighlightColors::default(),
             geometry,
             views: Vec::new(),
+            view_cursor: Vec::new(),
             need: Vec::new(),
             row_cache: RowCache::default(),
             glyph_cache: GlyphCache::default(),
@@ -282,6 +286,13 @@ impl<F: GlyphSource> Renderer<F> {
         self.relayout(self.geometry.surface)
     }
 
+    /// The options in force (the last [`set_options`](Self::set_options),
+    /// else those of [`new`](Self::new)). A caller compares them with the
+    /// options a new configuration gives to know whether to set them.
+    pub fn options(&self) -> &RenderOptions {
+        &self.options
+    }
+
     /// Applies the search highlight colours (live apply scope). Every view
     /// is captured again on its next capture.
     pub fn set_highlight_colors(&mut self, colors: HighlightColors) {
@@ -289,6 +300,38 @@ impl<F: GlyphSource> Renderer<F> {
             self.highlight_colors = colors;
             self.recapture_all();
         }
+    }
+
+    /// The search highlight colours in force.
+    pub fn highlight_colors(&self) -> HighlightColors {
+        self.highlight_colors
+    }
+
+    /// The cursor shape view `key` draws while its program has not chosen
+    /// one: `shape`, or with `None` the options' `cursor_shape` (a pane
+    /// whose profile names no shape). Takes effect at the view's next
+    /// capture. A view dropped by [`retain_views`](Self::retain_views)
+    /// forgets its shape, so the caller sets it before each capture.
+    pub fn set_view_cursor_shape(&mut self, key: ViewKey, shape: Option<CursorShape>) {
+        let at = self.view_cursor.iter().position(|(k, _)| *k == key);
+        match (at, shape) {
+            (Some(i), Some(s)) => self.view_cursor[i].1 = s,
+            (Some(i), None) => {
+                self.view_cursor.swap_remove(i);
+            }
+            (None, Some(s)) => self.view_cursor.push((key, s)),
+            (None, None) => {}
+        }
+    }
+
+    /// The cursor shape view `key` draws while its program has not chosen
+    /// one ([`set_view_cursor_shape`](Self::set_view_cursor_shape), else
+    /// the options' `cursor_shape`).
+    pub fn view_cursor_shape(&self, key: ViewKey) -> CursorShape {
+        self.view_cursor
+            .iter()
+            .find(|(k, _)| *k == key)
+            .map_or(self.options.cursor_shape, |(_, s)| *s)
     }
 
     fn recapture_all(&mut self) {
@@ -343,6 +386,7 @@ impl<F: GlyphSource> Renderer<F> {
                 self.views.len() - 1
             }
         };
+        let default_shape = self.view_cursor_shape(key);
         let slot = &mut self.views[i].1;
         if let SyncDecision::Hold { until } = slot.sync.decide(term.synchronized_output(), now) {
             return CaptureOutcome {
@@ -383,7 +427,7 @@ impl<F: GlyphSource> Renderer<F> {
             shape: if tc.shape_chosen {
                 tc.shape
             } else {
-                options.cursor_shape
+                default_shape
             },
             visible: tc.visible,
         };
@@ -1459,6 +1503,7 @@ impl<F: GlyphSource> Renderer<F> {
     /// Drops the state of every view whose key is not in `keys`.
     pub(crate) fn retain_keys(&mut self, keys: &[ViewKey]) {
         self.views.retain(|(k, _)| keys.contains(k));
+        self.view_cursor.retain(|(k, _)| keys.contains(k));
     }
 
     #[cfg(test)]
