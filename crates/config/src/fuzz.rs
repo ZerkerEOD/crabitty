@@ -260,3 +260,169 @@ fn random_overrides_never_panic() {
         }
     }
 }
+
+// ------------------------------------------------------------ fill-in
+
+/// The reference the fill-in properties use: the shipped example run
+/// through [`commented_out`](crate::edit::commented_out), as close to the
+/// real one (which the core crate builds, with each system's key list) as
+/// this crate can make.
+fn fill_in_reference() -> String {
+    crate::edit::commented_out(EXAMPLE)
+}
+
+/// The fill-in properties: filling in twice is filling in once; every byte
+/// of the file is still there, in order; the file loads to the same
+/// configuration with the same warnings (or is refused with the same
+/// errors) before and after.
+fn check_fill_in(text: &str, reference: &str) {
+    let once = crate::edit::fill_in(text, reference);
+    assert_eq!(
+        crate::edit::fill_in(&once, reference),
+        once,
+        "a second fill-in changed {text:?}"
+    );
+    let mut rest = once.bytes();
+    assert!(
+        text.bytes().all(|b| rest.any(|c| c == b)),
+        "a byte of {text:?} is gone"
+    );
+    assert!(
+        crate::edit::loads_alike(text, &once),
+        "{text:?} loads differently once filled in"
+    );
+}
+
+/// Broken, this shows fill-in panicking on, changing the meaning of, or
+/// losing bytes of a file of random TOML fragments.
+#[test]
+fn fill_in_keeps_random_token_soup() {
+    let reference = fill_in_reference();
+    let mut rng = Rng(0x0f11_1e0f);
+    for _ in 0..500 {
+        let mut s = String::new();
+        for _ in 0..rng.below(30) {
+            s.push_str(TOKENS[rng.below(TOKENS.len())]);
+        }
+        check_fill_in(&s, &reference);
+    }
+}
+
+/// Broken, this shows fill-in going wrong on a damaged copy of a full
+/// config file.
+#[test]
+fn fill_in_keeps_a_mutated_example() {
+    let reference = fill_in_reference();
+    let mut rng = Rng(0x00f1_11ed);
+    for _ in 0..60 {
+        let mut b = EXAMPLE.as_bytes().to_vec();
+        for _ in 0..1 + rng.below(6) {
+            let i = rng.below(b.len());
+            match rng.below(3) {
+                0 => b[i] = b"#[]=\"\n "[rng.below(7)],
+                1 => {
+                    b.remove(i);
+                }
+                _ => b.insert(i, TOKENS[rng.below(TOKENS.len())].as_bytes()[0]),
+            }
+        }
+        if let Ok(text) = std::str::from_utf8(&b) {
+            check_fill_in(text, &reference);
+        }
+    }
+}
+
+/// The example's tables, each with its real key lines: the keys before
+/// the first table under `None`.
+fn example_sections() -> Vec<(Option<&'static str>, Vec<&'static str>)> {
+    let mut out: Vec<(Option<&str>, Vec<&str>)> = vec![(None, Vec::new())];
+    for line in EXAMPLE.lines() {
+        let t = line.trim();
+        if t.is_empty() || t.starts_with('#') {
+            continue;
+        }
+        if t.starts_with('[') {
+            out.push((Some(line), Vec::new()));
+        } else if let Some((_, lines)) = out.last_mut() {
+            lines.push(line);
+        }
+    }
+    out
+}
+
+/// Broken, this shows fill-in refusing (by its last check) a file a
+/// person could have written: a part of the example's tables and keys,
+/// some keys kept as comments, comments of their own, a header left
+/// commented, other line endings, no final newline or a byte order mark.
+/// Such a file must be filled in by construction, never left as it is
+/// because the result would load differently.
+#[test]
+fn fill_in_fills_files_people_write() {
+    let reference = fill_in_reference();
+    let sections = example_sections();
+    let mut rng = Rng(0x5e77_1495);
+    for _ in 0..200 {
+        let mut lines: Vec<String> = Vec::new();
+        for (header, keys) in &sections {
+            if rng.below(2) == 0 {
+                continue;
+            }
+            if rng.below(8) == 0 {
+                lines.push("# my own note".into());
+            }
+            if let Some(h) = header {
+                if rng.below(10) == 0 {
+                    lines.push(format!("# {h}"));
+                    continue;
+                }
+                lines.push((*h).to_owned());
+            }
+            for k in keys {
+                match rng.below(5) {
+                    0 | 1 => {}
+                    2 => lines.push(format!("# {k}")),
+                    _ => lines.push((*k).to_owned()),
+                }
+            }
+            if rng.below(3) == 0 {
+                lines.push(String::new());
+            }
+        }
+        let nl = if rng.below(5) == 0 { "\r\n" } else { "\n" };
+        let mut text = lines.join(nl);
+        if rng.below(5) != 0 && !text.is_empty() {
+            text.push_str(nl);
+        }
+        if rng.below(10) == 0 {
+            text.insert(0, '\u{feff}');
+        }
+        check_fill_in(&text, &reference);
+        assert_eq!(
+            crate::edit::fill_in_unchecked(&text, &reference).as_deref(),
+            Some(crate::edit::fill_in(&text, &reference).as_str()),
+            "refused by the last check: {text:?}"
+        );
+        let filled = crate::edit::fill_in(&text, &reference);
+        assert!(filled.contains("\n[keybinds]"), "{filled}");
+    }
+}
+
+/// Broken, this shows fill-in panicking on, or going wrong with, a
+/// reference of random fragments (a damaged or hostile one): it must
+/// still keep every byte of the file, be idempotent and never change what
+/// the file means.
+#[test]
+fn fill_in_survives_any_reference() {
+    let mut rng = Rng(0x00ef_e2e1);
+    for _ in 0..1_000 {
+        let mut text = String::new();
+        let mut reference = String::new();
+        for _ in 0..rng.below(20) {
+            text.push_str(TOKENS[rng.below(TOKENS.len())]);
+        }
+        for _ in 0..rng.below(40) {
+            reference.push_str(TOKENS[rng.below(TOKENS.len())]);
+        }
+        check_fill_in(&text, &reference);
+    }
+}

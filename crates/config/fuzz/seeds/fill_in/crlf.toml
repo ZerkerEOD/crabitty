@@ -1,0 +1,5 @@
+[window]
+style = "glass"
+
+[keybinds]
+"ctrl+shift+c" = "paste"

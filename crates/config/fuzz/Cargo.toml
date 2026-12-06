@@ -8,12 +8,14 @@
 # declares its own workspace below, so the root `cargo` commands, `cargo
 # deny` and `just ci` never see libFuzzer. The target bodies are
 # `tests/fuzz_body/mod.rs`, `tests/layout_fuzz_body/mod.rs`,
-# `tests/trust_fuzz_body/mod.rs` and `tests/account_fuzz_body/mod.rs`,
-# which the stable tests `crates/config/tests/config_fuzz_replay.rs`,
+# `tests/trust_fuzz_body/mod.rs`, `tests/account_fuzz_body/mod.rs` and
+# `tests/fill_in_fuzz_body/mod.rs`, which the stable tests
+# `crates/config/tests/config_fuzz_replay.rs` (also for `fill_in`),
 # `layout_fuzz_replay.rs`, `trust_fuzz_replay.rs` and
 # `account_fuzz_replay.rs` also run over seeds/ and regressions/ in every
 # CI run; see README.md. The account entries of `[sharing]` (and of
-# `--of ACCOUNT`) are untrusted text as well.
+# `--of ACCOUNT`) are untrusted text as well, and so is the config file
+# that fill-in adds the reference's missing lines to.
 
 [package]
 name = "crabitty-config-fuzz"
@@ -61,6 +63,13 @@ bench = false
 [[bin]]
 name = "account_forms"
 path = "fuzz_targets/account_forms.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fill_in"
+path = "fuzz_targets/fill_in.rs"
 test = false
 doc = false
 bench = false

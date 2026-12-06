@@ -1,0 +1,7 @@
+# Every line of this file is a comment, so it changes nothing yet.
+
+# version = 1
+# [font]
+# size = 11.0
+# [keybinds]
+# "ctrl+shift+c" = "copy"
