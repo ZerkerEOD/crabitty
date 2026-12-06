@@ -512,6 +512,35 @@ fn the_label_in_the_bar_keeps_its_tooltip_and_menu() {
     w.shutdown();
 }
 
+/// Broken, this shows a selection that never ends when the button is let
+/// go over the bar: the bar takes the release, the pane keeps selecting,
+/// and the bar's item acts on a click that began in a pane.
+#[test]
+fn a_drag_that_began_in_a_pane_ends_over_the_bar() {
+    let mut w = plain(bar_config(BarShow::Top, &["session"], &[]));
+    let mut host = TestHost::default();
+    let (_, x, y) = segment_of(&w, &BarHit::Session);
+    let mut send = |w: &mut TerminalWindow, host: &mut TestHost, kind, x, y| {
+        w.handle_input(
+            host,
+            crate::InputEvent::Mouse(MouseInput {
+                kind,
+                x,
+                y,
+                mods: Modifiers::NONE,
+                clicks: 1,
+            }),
+        );
+    };
+    send(&mut w, &mut host, MouseInputKind::Press(MouseButton::Left), 400.0, 300.0);
+    assert!(w.mouse.selecting.is_some(), "the press starts a selection");
+    send(&mut w, &mut host, MouseInputKind::Motion, x, y);
+    send(&mut w, &mut host, MouseInputKind::Release(MouseButton::Left), x, y);
+    assert!(w.mouse.selecting.is_none(), "the release ends it");
+    assert!(host.menus.is_empty(), "the bar's item was not clicked");
+    w.shutdown();
+}
+
 /// Broken, this shows a click on a tab in the bar not selecting it.
 #[test]
 fn a_tab_in_the_bar_selects_its_tab() {

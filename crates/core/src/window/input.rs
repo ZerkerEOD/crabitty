@@ -579,7 +579,14 @@ impl TerminalWindow {
             }
             return;
         }
-        if (self.strip_or_bar() || self.mouse.tab_drag.is_some()) && self.strip_mouse(host, &m) {
+        // A selection or a divider drag that began in a pane keeps every
+        // mouse event until its release, wherever the pointer is by then:
+        // a release over the strip or the bar must still end the drag.
+        let pane_drag = self.mouse.selecting.is_some() || self.mouse.divider.is_some();
+        if !pane_drag
+            && (self.strip_or_bar() || self.mouse.tab_drag.is_some())
+            && self.strip_mouse(host, &m)
+        {
             return;
         }
         if self.mouse.selecting.is_none()
