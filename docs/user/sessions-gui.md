@@ -191,7 +191,7 @@ there. Ending a session from its row asks "End session 'NAME'?" and says how man
 it. A session that no window here shows can be ended or renamed from the overview when it runs
 on this computer or on a host over SSH; one of a paired host or of another account only from a
 window that shows it. A tab or a pane can be closed or renamed only while a window here shows its
-session. The menu says why when an entry is greyed out.
+session.
 
 ### Bringing a session, tab or pane here
 
