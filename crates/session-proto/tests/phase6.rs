@@ -993,6 +993,21 @@ fn the_cap_table_covers_every_phase6_kind_with_a_variable_field() {
         "PanePaste",
         // A restored window's first lines: in `tests/window_session.rs`.
         "NewSessionLayout2",
+        // Moving into a session, who shows a session and where, raising a
+        // view, and the figures of the daemon's computer: fixed bodies, or
+        // caps checked in `tests/move_shown_stats.rs`.
+        "MoveIn",
+        "MovedIn",
+        "SessionMerged",
+        "BreakPane",
+        "ClientPlace",
+        "SessionShown",
+        "RaiseView",
+        "RaiseDone",
+        "RaiseAsked",
+        "StatsSubscribe",
+        "StatsUnsubscribe",
+        "HostStats",
     ];
     for (lane, k, name) in kind_table() {
         if lane != Lane::Control || k < 0x70 {
