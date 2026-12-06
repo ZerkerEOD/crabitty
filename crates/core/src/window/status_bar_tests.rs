@@ -650,6 +650,43 @@ fn the_daemons_sample_reaches_the_bar() {
     w.shutdown();
 }
 
+/// Broken, this shows a daemon putting a line under a name the window
+/// never asked it for: over the line of a command this computer runs, or
+/// under names without end.
+#[test]
+fn the_daemon_fills_only_the_commands_it_was_asked_for() {
+    let mut c = bar_config(BarShow::Bottom, &["cmd:far", "cmd:near"], &[]);
+    c.status_bar.command = vec![
+        BarCommand {
+            on: CommandPlace::Session,
+            argv: Vec::new(),
+            ..here("far")
+        },
+        // Names nothing to run, so no run of it answers during the test.
+        BarCommand {
+            argv: Vec::new(),
+            ..here("near")
+        },
+    ];
+    let (mut w, mut host, link) = stats_window(c);
+    w.set_bar_command_line("near", "mine");
+    link.inner
+        .push(SessionUpdate::HostStats(Box::new(HostFigures {
+            at_ms: 1,
+            sample: Sample::default(),
+            commands: vec![
+                ("far".into(), "theirs".into()),
+                ("near".into(), "not theirs to set".into()),
+                ("other".into(), "never asked".into()),
+            ],
+        })));
+    w.on_wake(&mut host, Instant::now());
+    assert_eq!(w.bar_command_line("far"), Some("theirs"));
+    assert_eq!(w.bar_command_line("near"), Some("mine"));
+    assert_eq!(w.bar_command_line("other"), None);
+    w.shutdown();
+}
+
 /// Broken, this shows an older daemon's window falling back to this
 /// computer's figures or to nothing said, instead of `–` with the reason.
 #[test]

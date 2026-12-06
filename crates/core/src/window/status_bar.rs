@@ -837,14 +837,23 @@ impl TerminalWindow {
     /// A sample from the session's daemon. Whether to redraw is decided
     /// when the line is made again (`bar_wake`).
     pub(super) fn bar_host_stats(&mut self, f: HostFigures) -> bool {
-        if !matches!(self.bar.feed, Feed::Session { asked: Some(_), .. }) {
+        let Feed::Session {
+            asked: Some(asked), ..
+        } = &self.bar.feed
+        else {
             // Not asked for (any more): dropped.
             return false;
-        }
+        };
+        // Only the commands this window asked the session's computer for:
+        // a daemon names no item of its own choosing and never replaces
+        // the line of a command this computer runs.
+        let lines: Vec<(String, String)> = f
+            .commands
+            .into_iter()
+            .filter(|(name, _)| asked.commands.contains(name))
+            .collect();
         self.bar.set_figures(BarFigures::Sample(f.sample));
-        for (name, line) in f.commands {
-            self.bar.commands.insert(name, line);
-        }
+        self.bar.commands.extend(lines);
         false
     }
 
@@ -1143,6 +1152,12 @@ impl TerminalWindow {
     #[cfg(test)]
     pub(super) fn set_bar_command_line(&mut self, name: &str, line: &str) {
         self.bar.commands.insert(name.to_owned(), line.to_owned());
+    }
+
+    /// A command's last line as the bar holds it (tests).
+    #[cfg(test)]
+    pub(super) fn bar_command_line(&self, name: &str) -> Option<&str> {
+        self.bar.commands.get(name).map(String::as_str)
     }
 
     /// The bar's figures now (tests).

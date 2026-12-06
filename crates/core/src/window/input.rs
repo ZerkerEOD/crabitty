@@ -1506,8 +1506,10 @@ impl TerminalWindow {
         self.sync_grid();
         self.ime_area = None;
         let h = self.strip_height_now();
-        if h != self.strip_height {
+        let bar = self.bar_height_now();
+        if h != self.strip_height || bar != self.bar.height {
             self.strip_height = h;
+            self.bar.height = bar;
             host.chrome_changed();
         }
         host.request_redraw();
