@@ -235,11 +235,24 @@ pub fn engine_config(config: &Config, size: Size) -> crabitty_vt_core::Config {
 /// `cursor.shape` in vt-core's terms: the renderer draws it while the
 /// program has not chosen a shape (`CursorView::shape_chosen`; spec 7.2).
 pub fn cursor_shape(config: &Config) -> VtCursorShape {
-    match config.cursor.shape {
+    vt_cursor_shape(config.cursor.shape)
+}
+
+/// A configured cursor shape (`cursor.shape`, a profile's `cursor_shape`)
+/// in vt-core's terms.
+pub fn vt_cursor_shape(shape: CursorShape) -> VtCursorShape {
+    match shape {
         CursorShape::Block => VtCursorShape::Block,
         CursorShape::Bar => VtCursorShape::Bar,
         CursorShape::Underline => VtCursorShape::Underline,
     }
+}
+
+/// The cursor shape a pane of `profile` draws while its program has not
+/// chosen one, when the profile names one ([`crate::profile::cursor_shape_of`]);
+/// `None` leaves the window's `cursor.shape`.
+pub fn pane_cursor_shape(config: &Config, profile: Option<&str>) -> Option<VtCursorShape> {
+    crate::profile::cursor_shape_of(config, profile).map(vt_cursor_shape)
 }
 
 #[cfg(test)]

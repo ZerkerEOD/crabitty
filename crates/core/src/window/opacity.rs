@@ -1,6 +1,8 @@
 //! The opacity actions, "More Opaque" and "More Transparent": one step of
 //! the background opacity per run, saved as `window.opacity` in the user
-//! config file so that every window follows and the next start keeps it.
+//! config file so that every window follows and the next start keeps it
+//! (the profile's `opacity` instead in a window whose profile sets one:
+//! that is what the window shows).
 //!
 //! A step starts from the opacity the window is drawn with: under glass
 //! that is the glass default while the setting is 1. The file is written
@@ -10,8 +12,6 @@
 //! limit, where nothing is written.
 
 use std::time::{Duration, Instant};
-
-use crabitty_config::edit::Edit;
 
 use super::{BannerKind, TerminalWindow};
 use crate::action::ActionError;
@@ -48,7 +48,7 @@ impl TerminalWindow {
             let path = self.process.config().sources().and_then(|s| s.user).ok_or(
                 ActionError::Unavailable("the config file location is not known"),
             )?;
-            let edit = Edit::set("window.opacity", f64::from(percent) / 100.0);
+            let edit = self.opacity_edit(f64::from(percent) / 100.0);
             if let Err(e) = crate::instance::apply_edits_to(&path, &[edit]) {
                 self.show_banner(
                     format!("Cannot save the background opacity: {e}"),

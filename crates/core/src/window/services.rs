@@ -729,7 +729,7 @@ impl TerminalWindow {
             tab,
             panes,
             title,
-            config: self.config.clone(),
+            config: self.file_config.clone(),
         }));
         self.mouse.selecting = None;
         self.link = super::LinkState::default();

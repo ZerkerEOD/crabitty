@@ -657,6 +657,46 @@ pub fn pane_config(
     }
 }
 
+/// A window's configuration when its first pane runs `profile`: `config`
+/// with that profile's `font_family`, `font_size` and `opacity` laid over
+/// it (`crabitty_config::profile::apply`). The rest stays `config`'s:
+/// the shell keys, the scrollback and shell integration belong to each
+/// pane's start, the theme to each pane's colours, and the cursor shape to
+/// each pane's drawing ([`cursor_shape_of`]); the window's other panes and
+/// its new tabs start from `config` as before. Only user profiles set these
+/// keys (detected and plugin profiles never do), so a detected id, an
+/// unknown name or none gives `config` itself. The window builds it at
+/// creation and again from every reloaded `config`.
+pub fn window_config(config: &Config, profile: Option<&str>) -> Config {
+    let Some(p) = profile
+        .filter(|name| is_user_profile(config, name))
+        .and_then(|name| config.profile.get(name))
+    else {
+        return config.clone();
+    };
+    let look = Profile {
+        font_family: p.font_family.clone(),
+        font_size: p.font_size,
+        opacity: p.opacity,
+        ..Profile::default()
+    };
+    crabitty_config::profile::apply(config, &look)
+}
+
+/// The cursor shape a pane of `profile` draws while its program has not
+/// chosen one: the user profile's `cursor_shape`, `None` when it names
+/// none, for a detected id and without a profile (the window's
+/// `cursor.shape` applies then).
+pub fn cursor_shape_of(
+    config: &Config,
+    profile: Option<&str>,
+) -> Option<crabitty_config::model::CursorShape> {
+    profile
+        .filter(|name| is_user_profile(config, name))
+        .and_then(|name| config.profile.get(name))
+        .and_then(|p| p.cursor_shape)
+}
+
 /// Whether `name` names a profile `config` offers (a user profile, or a
 /// detected id in `detected` that is not hidden).
 pub fn exists(config: &Config, name: &str, detected: &[Detected]) -> bool {
@@ -963,5 +1003,49 @@ mod tests {
         b.bytes(b"a");
         b.bytes(b"bc");
         assert_ne!(a.0, b.0);
+    }
+
+    // Broken, this shows a window of a profile drawn with the global font
+    // or opacity, a profile's shell or scrollback keys leaking into the
+    // window's own configuration (and so into its other panes), or a
+    // detected id taken for a user profile.
+    #[test]
+    fn a_window_takes_only_its_profiles_look() {
+        use crabitty_config::model::CursorShape;
+        let mut c = Config::default();
+        c.profile.insert(
+            "big".into(),
+            Profile {
+                program: Some("/bin/zsh".into()),
+                scrollback_lines: Some(5.into()),
+                font_family: Some(vec!["Iosevka".into()]),
+                font_size: Some(20.0),
+                opacity: Some(0.8),
+                cursor_shape: Some(CursorShape::Bar),
+                ..Profile::default()
+            },
+        );
+        let w = window_config(&c, Some("big"));
+        assert_eq!(w.font.family, ["Iosevka"]);
+        assert_eq!(w.font.size, 20.0);
+        assert_eq!(w.window.opacity, 0.8);
+        // Everything else is the global configuration's.
+        assert_eq!(w.shell, c.shell);
+        assert_eq!(w.scrollback, c.scrollback);
+        assert_eq!(w.cursor, c.cursor);
+        let mut back = w.clone();
+        back.font = c.font.clone();
+        back.window = c.window.clone();
+        assert_eq!(back, c, "only the font and the window's opacity differ");
+        // No profile, an unknown one, a detected id: the configuration.
+        assert_eq!(window_config(&c, None), c);
+        assert_eq!(window_config(&c, Some("nope")), c);
+        assert_eq!(window_config(&c, Some("auto:shell:/bin/sh")), c);
+        // The cursor shape is the pane's.
+        assert_eq!(cursor_shape_of(&c, Some("big")), Some(CursorShape::Bar));
+        assert_eq!(cursor_shape_of(&c, None), None);
+        assert_eq!(cursor_shape_of(&c, Some("nope")), None);
+        c.profile.get_mut("big").unwrap().cursor_shape = None;
+        assert_eq!(cursor_shape_of(&c, Some("big")), None);
     }
 }
