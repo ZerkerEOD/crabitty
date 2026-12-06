@@ -131,6 +131,7 @@ fn head(system: System) -> String {
             );
         }
     }
+    s.push_str("#\n");
     s.push_str("# Settings for this device only go in local.toml next to this file: it is\n");
     s.push_str("# layered over this file, has the same form, and is never synced. Options\n");
     s.push_str("# on the command line come last, each a key and a value written as in this\n");

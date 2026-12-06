@@ -780,7 +780,7 @@ pub(crate) fn fill_in_unchecked(text: &str, reference: &str) -> Option<String> {
         return Some(text.to_owned());
     }
     let nl = if body.contains("\r\n") { "\r\n" } else { "\n" };
-    Some(format!("{bom}{}", render(body, inserts, nl)))
+    Some(format!("{bom}{}", render_filled(body, inserts, nl)))
 }
 
 /// A line to add: text (without its line ending), or a blank line that is
@@ -794,7 +794,7 @@ enum Out<'r> {
 /// `body` with the blocks of `inserts` added at their line starts (or at
 /// the end), in order; a block at the same place as another goes after
 /// it. The body's bytes are all kept, in order.
-fn render(body: &str, mut inserts: Vec<(usize, Vec<Out<'_>>)>, nl: &str) -> String {
+fn render_filled(body: &str, mut inserts: Vec<(usize, Vec<Out<'_>>)>, nl: &str) -> String {
     inserts.sort_by_key(|(at, _)| *at);
     let added: usize = inserts
         .iter()
