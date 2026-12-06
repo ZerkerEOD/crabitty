@@ -17,6 +17,71 @@ pub const BUILD_ID: &str = env!("BRAND_BUILD_ID");
 /// The variable a build sets to give its own [`BUILD_ID`].
 pub const BUILD_ID_VARIABLE: &str = "CRABITTY_BUILD_ID";
 
+/// The build's time in seconds since 1970, as decimal digits: the variable
+/// `CRABITTY_BUILD_TIME` when the build set it, else the time of the
+/// source tree's commit (of the build itself when tracked files were
+/// changed), else `0` (`build.rs`).
+pub const BUILD_TIME: &str = env!("BRAND_BUILD_TIME");
+
+/// The variable a build sets to give its own [`BUILD_TIME`].
+pub const BUILD_TIME_VARIABLE: &str = "CRABITTY_BUILD_TIME";
+
+/// The stamp two builds are compared by ([`compare_builds`]):
+/// `VERSION+ID.TIME`, the package version, at most 32 bytes of
+/// [`BUILD_ID`] and [`BUILD_TIME`]. At most 64 bytes. The session daemon
+/// says it in its greeting, so that a window can tell a daemon that an
+/// install left running from the program installed since.
+pub const VERSION_TEXT: &str = env!("BRAND_VERSION_TEXT");
+
+/// How another build's stamp stands to this one's ([`compare_builds`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BuildOrder {
+    /// The same build.
+    Same,
+    /// The other build is older.
+    TheirsOlder,
+    /// The other build is newer.
+    TheirsNewer,
+    /// Another build, and the stamps do not say which is older (no time
+    /// in one of them, or the same time).
+    Different,
+}
+
+/// The id and the time of a stamp (`VERSION+ID.TIME`); `None` for a text
+/// that is not one (a build from before stamps says only its version).
+fn stamp_parts(text: &str) -> Option<(&str, u64)> {
+    let (_, rest) = text.split_once('+')?;
+    let (id, time) = rest.rsplit_once('.')?;
+    Some((id, time.parse().ok()?))
+}
+
+/// Compares the stamp of this build (`ours`, [`VERSION_TEXT`]) with
+/// another build's (`theirs`). A text without a stamp is a build from
+/// before stamps existed: older.
+#[must_use]
+pub fn compare_builds(ours: &str, theirs: &str) -> BuildOrder {
+    if ours == theirs {
+        return BuildOrder::Same;
+    }
+    let Some((their_id, their_time)) = stamp_parts(theirs) else {
+        return BuildOrder::TheirsOlder;
+    };
+    let Some((our_id, our_time)) = stamp_parts(ours) else {
+        return BuildOrder::Different;
+    };
+    if our_id == their_id && our_time == their_time {
+        return BuildOrder::Same;
+    }
+    if our_time == 0 || their_time == 0 || our_time == their_time {
+        return BuildOrder::Different;
+    }
+    if their_time < our_time {
+        BuildOrder::TheirsOlder
+    } else {
+        BuildOrder::TheirsNewer
+    }
+}
+
 /// Name of the main executable (no extension).
 pub const BINARY_NAME: &str = "crabitty";
 
@@ -217,6 +282,48 @@ pub mod generate;
 
 #[cfg(test)]
 mod tests {
+    // Broken, this would show a window taking a daemon that an install
+    // left running for the installed program (no notice), a notice for
+    // the very same build, or a build from before stamps taken for new.
+    #[test]
+    fn builds_are_compared_by_their_stamps() {
+        use super::{BuildOrder, VERSION_TEXT, compare_builds};
+        let ours = "0.0.0+aaaaaaaaaaaa.2000";
+        assert_eq!(compare_builds(ours, ours), BuildOrder::Same);
+        assert_eq!(compare_builds(ours, "0.0.0"), BuildOrder::TheirsOlder);
+        assert_eq!(
+            compare_builds(ours, "0.0.0+bbbbbbbbbbbb.1000"),
+            BuildOrder::TheirsOlder
+        );
+        assert_eq!(
+            compare_builds(ours, "0.0.0+bbbbbbbbbbbb.3000"),
+            BuildOrder::TheirsNewer
+        );
+        // The same time, another id; or no time in one of them.
+        assert_eq!(
+            compare_builds(ours, "0.0.0+bbbbbbbbbbbb.2000"),
+            BuildOrder::Different
+        );
+        assert_eq!(
+            compare_builds(ours, "0.0.0+unknown.0"),
+            BuildOrder::Different
+        );
+        assert_eq!(
+            compare_builds("0.0.0+unknown.0", "0.0.0+unknown.0"),
+            BuildOrder::Same
+        );
+        // An id with a full stop in it keeps its time.
+        assert_eq!(
+            compare_builds("1.2.3+v1.2.3-4.2000", "1.2.3+v1.2.2-9.1000"),
+            BuildOrder::TheirsOlder
+        );
+        // This build's own stamp: version, id, time, within the field.
+        assert!(VERSION_TEXT.len() <= 64, "{VERSION_TEXT}");
+        assert!(VERSION_TEXT.starts_with(env!("CARGO_PKG_VERSION")));
+        assert_eq!(compare_builds(VERSION_TEXT, VERSION_TEXT), BuildOrder::Same);
+        assert!(super::BUILD_TIME.bytes().all(|b| b.is_ascii_digit()));
+    }
+
     use super::*;
 
     #[test]

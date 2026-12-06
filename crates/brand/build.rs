@@ -4,6 +4,12 @@
 //! (`git rev-parse --short=12 HEAD`, with `-dirty` when tracked files were
 //! changed), else `unknown`. Never a network call, and never a failure of
 //! the build: whatever git does, an id comes out.
+//!
+//! Also exports the build's time (`BRAND_BUILD_TIME`, seconds since 1970,
+//! read by `BUILD_TIME`): the value of `CRABITTY_BUILD_TIME` when it is a
+//! number, else the time of the source tree's commit (the time of this
+//! build when tracked files were changed), else `0`; and the stamp two
+//! builds are compared by (`BRAND_VERSION_TEXT`, read by `VERSION_TEXT`).
 
 use std::path::Path;
 use std::process::Command;
@@ -12,6 +18,11 @@ use std::process::Command;
 const VAR: &str = "CRABITTY_BUILD_ID";
 /// The longest id kept; a longer value is cut.
 const MAX: usize = 64;
+/// The variable a distribution sets for the build's time.
+const TIME_VAR: &str = "CRABITTY_BUILD_TIME";
+/// The most of the id that the stamp carries (the stamp travels in a
+/// field of at most 64 bytes).
+const STAMP_ID: usize = 32;
 
 fn git(dir: &Path, args: &[&str]) -> Option<String> {
     let out = Command::new("git")
@@ -73,4 +84,30 @@ fn main() {
         }
     };
     println!("cargo:rustc-env=BRAND_BUILD_ID={id}");
+
+    println!("cargo:rerun-if-env-changed={TIME_VAR}");
+    let digits = |v: &str| {
+        let v = v.trim();
+        (!v.is_empty() && v.len() <= 12 && v.bytes().all(|b| b.is_ascii_digit()))
+            .then(|| v.to_owned())
+    };
+    let time = std::env::var(TIME_VAR)
+        .ok()
+        .and_then(|v| digits(&v))
+        .or_else(|| {
+            if id.ends_with("-dirty") {
+                // Changed files have no commit time: this build's own.
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .ok()
+                    .map(|d| d.as_secs().to_string())
+            } else {
+                git(dir, &["log", "-1", "--format=%ct"]).and_then(|v| digits(&v))
+            }
+        })
+        .unwrap_or_else(|| "0".to_owned());
+    println!("cargo:rustc-env=BRAND_BUILD_TIME={time}");
+    let short: String = id.chars().take(STAMP_ID).collect();
+    let version = std::env::var("CARGO_PKG_VERSION").unwrap_or_else(|_| "0.0.0".to_owned());
+    println!("cargo:rustc-env=BRAND_VERSION_TEXT={version}+{short}.{time}");
 }
