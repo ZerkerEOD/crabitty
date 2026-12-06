@@ -955,10 +955,10 @@ fn ordered_list(
                 controls::set_placeholder(f, what.unwrap_or(""));
             }
         };
-        show_field(&*field, Some(0));
+        show_field(&field, Some(0));
         let f = field.clone();
         tags.push(controls::on_action(mtm, &pick, move |sender| {
-            show_field(&*f, controls::popup_index(sender));
+            show_field(&f, controls::popup_index(sender));
         }));
         let button = controls::button(mtm, ORDERED_ADD);
         controls::set_frame(&button, rect(add[2]));
