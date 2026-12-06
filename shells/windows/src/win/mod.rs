@@ -7,6 +7,7 @@
 //! | `window.rs` | a terminal window: `WndProc` dispatch, `Host` impl, drawn caption, rendering, input, IME, clipboard, close |
 //! | `settings.rs` | the settings window (daily-driver spec 12) |
 //! | `about.rs` | the About dialog (spec 17) |
+//! | `help.rs` | the help window: the key sheet and the short pages |
 //! | `plugin_windows.rs` | plugins' calls about windows (plugin API 1.2) |
 //! | `layouts.rs` | layout files: `layout apply`, `layout save`, `--layout-file` |
 //! | `place.rs` | a window's monitor, size, position and state |
@@ -55,6 +56,7 @@ mod events;
 #[allow(dead_code)]
 #[path = "../../../../crates/gui/src/handover.rs"]
 mod handover;
+mod help;
 mod layouts;
 /// The Phase 6 pages' executor (supporter-services spec 15), the same
 /// source as `crates/gui`'s (see `connector`); its known-daemons reader

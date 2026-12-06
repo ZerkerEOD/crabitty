@@ -57,7 +57,7 @@ use windows::Win32::UI::WindowsAndMessaging::{WM_APP, WM_TIMER};
 use super::sys::{self, Window, WindowClass, WindowProc};
 use super::window::{self, Gpu, Shell, WM_APP_WAKE, WinWaker};
 use super::{
-    about, layouts, offer, place, plugin_panel, plugin_windows, project, restore, settings,
+    about, help, layouts, offer, place, plugin_panel, plugin_windows, project, restore, settings,
 };
 use crate::{appearance, geometry, toast};
 
@@ -117,6 +117,8 @@ pub(crate) enum AppEvent {
     OpenSettings,
     /// `Host::show_about`.
     ShowAbout,
+    /// `Host::open_help`, at the part named.
+    OpenHelp(Option<String>),
     /// `WM_SETTINGCHANGE` with `ImmersiveColorSet`.
     SettingChange,
     /// `Host::show_plugin_panel` (plugins spec 6.6).
@@ -505,6 +507,7 @@ impl App {
             AppEvent::Notify(n, hwnd) => self.notify(&n, hwnd),
             AppEvent::OpenSettings => self.open_settings(),
             AppEvent::ShowAbout => self.show_about(),
+            AppEvent::OpenHelp(page) => help::open(self.instance.process_state(), page.as_deref()),
             AppEvent::SettingChange => self.appearance(),
             AppEvent::ShowPanel(model) => self.show_panel(&model),
             AppEvent::ClosePanel(plugin, panel) => self.close_panel(&plugin, &panel),
