@@ -184,8 +184,20 @@ impl Fake {
     }
 
     /// The compositor closes the event stream.
+    /// Closes the adapter's event connection. The stand-in stores that
+    /// connection a moment after the adapter has its answer, so this waits
+    /// for it as [`Self::emit`] does: taken before it was stored, nothing
+    /// would be closed and the adapter would never see the end (a run
+    /// showed a test waiting twenty seconds for it).
     fn hang_up(&self) {
-        let _ = self.shared.events.lock().unwrap().take();
+        let mut events = self.shared.events.lock().unwrap();
+        let until = Instant::now() + PATIENT;
+        while events.is_none() {
+            let left = until.saturating_duration_since(Instant::now());
+            assert!(!left.is_zero(), "the adapter never connected to the events");
+            events = self.shared.connected.wait_timeout(events, left).unwrap().0;
+        }
+        let _ = events.take();
     }
 
     fn event_connections(&self) -> bool {

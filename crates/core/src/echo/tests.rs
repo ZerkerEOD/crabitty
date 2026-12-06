@@ -957,6 +957,51 @@ fn echo_after_a_place_where_some_was_lost_is_found_again() {
     }
 }
 
+/// Broken, this shows the echo of a paste kept for whole lines when its
+/// lines begin alike: the echo of a line's first eight bytes stood between
+/// two answers of the program, and the same eight bytes of a later line
+/// were the last thing told so far (the writer had not told its next piece
+/// yet), so they were taken as that later line's and everything up to it
+/// was kept (a run showed seven lines of a paste recorded this way, once
+/// in tens of thousands of pastes).
+#[test]
+fn a_line_start_a_later_line_shares_stays_where_the_echo_was_due() {
+    let t = Instant::now();
+    let mut x: u32 = 0x1234_5678;
+    let mut paste = Vec::new();
+    for i in 0..8 {
+        paste.extend_from_slice(format!("paste-{i:04}-").as_bytes());
+        for _ in 0..18 {
+            x = x.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+            paste.push(b'a' + ((x >> 16) % 26) as u8);
+        }
+        paste.push(b'\n');
+    }
+    let line = 30;
+    let e = echo_of(&paste);
+    let at = |n: usize| echo_of(&paste[..n]).len();
+    // Told so far: up to and with the first eight bytes of the sixth line.
+    let told = 5 * line + 8;
+    // In one write, and in several (the shared bytes then end another
+    // expectation than the one the echo is in).
+    for piece in [told, 64] {
+        let mut l = EchoLedger::new();
+        tell_pieces(&mut l, &paste[..told], piece, 0, t);
+        // The first line's echo, an answer, the second line's first eight
+        // bytes, an answer.
+        let first = [&e[..at(line)], ANSWER, &e[at(line)..at(line + 8)], ANSWER].concat();
+        let mut got = kept(&mut l, &first, 0, t);
+        let pos = first.len() as u64;
+        // The rest is told only now, and its echo comes.
+        tell_pieces(&mut l, &paste[told..], 64, pos, t);
+        got.extend_from_slice(&kept(&mut l, &e[at(line + 8)..], pos, t));
+        assert_eq!(paste_bytes(&got), 0, "piece {piece}: {got:?}");
+        assert_eq!(upper(&got), b"ANSWEREDANSWERED", "piece {piece}");
+        assert_eq!(l.counts().abandoned, 0, "piece {piece}");
+        assert_eq!(l.pending(), 0, "piece {piece}");
+    }
+}
+
 /// Broken, this shows one byte of a program's output that equals the next
 /// typed byte shift the match, so that the echo after it is kept (in the
 /// middle of a match, without other output before it).

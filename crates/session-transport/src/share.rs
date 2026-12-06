@@ -811,9 +811,17 @@ mod win {
             use crabitty_config::sharing::{AccountRef, account_ref_for};
             match account_ref_for(user, true) {
                 Ok(AccountRef::Sid(s)) => Ok(AccountId::parse(s)),
-                Ok(AccountRef::Name(n) | AccountRef::Qualified(n)) => Ok(ipc::lookup_name(n)?
-                    .filter(|(_, user)| *user)
-                    .and_then(|(sid, _)| AccountId::parse(&sid))),
+                // A name the system knows as a group or another kind that
+                // is not one person's account is said to be that
+                // (`Unsupported`), not "no such account".
+                Ok(AccountRef::Name(n) | AccountRef::Qualified(n)) => match ipc::lookup_name(n)? {
+                    None => Ok(None),
+                    Some((_, false)) => Err(io::Error::new(
+                        io::ErrorKind::Unsupported,
+                        "the name is a group's or another kind of account's, not one person's",
+                    )),
+                    Some((sid, true)) => Ok(AccountId::parse(&sid)),
+                },
                 Ok(AccountRef::Uid(_)) | Err(_) => Err(io::Error::new(
                     io::ErrorKind::InvalidInput,
                     "not an account of this system",

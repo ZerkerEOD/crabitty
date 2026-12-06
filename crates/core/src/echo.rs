@@ -67,7 +67,13 @@
 //!   been program output) and on into the later expectations, at most
 //!   1024 places, for where the stream goes on. Such a jump starts at
 //!   typed text (a program's newline looks like the echo's) and needs 16
-//!   matching bytes, 8 where they reach the end of what is expected. The
+//!   matching bytes, 8 where they reach the end of what is expected. A
+//!   place further on is taken only where it matches further than every
+//!   nearer place that was not enough, the place the echo was due at
+//!   among them: lines that begin alike match as far wherever they stand
+//!   (a run showed the first eight bytes of a line, cut off by a program's
+//!   output, taken as the same eight bytes of a later line that happened
+//!   to end what had been told so far). The
 //!   typed text among the bytes just before (kept, or taken on trust,
 //!   since the last byte taken for sure) counts toward them where those
 //!   bytes are the echo expected just before the place, so echo that comes
@@ -1027,14 +1033,18 @@ impl EchoLedger {
             let fits = r.text > 0 || matches!(r.end, RunEnd::Chunk | RunEnd::Cap) || r.boundary;
             if r.len > 0 && fits {
                 // Cut short by a byte that does not go on: where the bytes
-                // match for sure further on, the place was lost and this
-                // byte only happens to be the next one expected. Cut short
-                // by the chunk's end on fewer bytes than a jump needs: a
-                // jump on more bytes (the bytes before counted on both
-                // sides) is the better guess.
+                // match for sure further on, and on more bytes than here,
+                // the place was lost and these bytes only happen to be the
+                // next ones expected. Cut short by the chunk's end on fewer
+                // bytes than a jump needs: a jump on more bytes is the
+                // better guess. Either way the bytes before count on both
+                // sides, and a place further on that matches no further
+                // than this one never wins: lines that begin alike match
+                // as far wherever they stand, and this is where the echo
+                // was due.
                 let here = r.len + self.behind(0, h.at, h.off);
                 let jump = match r.end {
-                    RunEnd::Miss => self.jump(chunk, i, p, true, 0),
+                    RunEnd::Miss => self.jump(chunk, i, p, true, here),
                     RunEnd::Chunk if r.len < JUMP_TAIL => self.jump(chunk, i, p, false, here),
                     _ => None,
                 };
@@ -1107,6 +1117,9 @@ impl EchoLedger {
     /// still counts toward the window), and at most [`DEPTH`] bytes are
     /// compared past the first at the places that are looked at.
     fn jump(&self, chunk: &[u8], i: usize, p: u64, sure_only: bool, beat: usize) -> Option<Take> {
+        // A place that matched without being enough raises what a place
+        // further on must beat (below).
+        let mut beat = beat;
         let h = self.queue.front()?;
         let b = *chunk.get(i)?;
         let (mut from_at, mut from_off) = match (h.started(), h.run_text) {
@@ -1225,6 +1238,13 @@ impl EchoLedger {
                             return Some(take(left));
                         }
                     }
+                    // Not enough here: a place further on must match
+                    // further. Without this, eight bytes that a later line
+                    // shares with this one were taken as that line's when
+                    // it stood at the end of what was expected so far (a
+                    // run showed a paste's echo kept from there on for
+                    // seven lines).
+                    beat = e;
                 }
             }
         }

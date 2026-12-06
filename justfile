@@ -48,6 +48,9 @@ typed-echo-20:
                 failed+=("run $i ${names[$k]} (skipped)")
             fi
             grep -E '^(test result:|echo: |audit_recording_secret|SKIPPED|skipping:)|FAILED|panicked' "$log" || true
+            # What a failed test said, so that one failure in twenty rounds
+            # can be read afterwards.
+            awk '/^failures:$/{f=1} f{print} /^test result:/{f=0}' "$log" | cut -c1-60000 | head -n 60
         done
     done
     rm -f "$log"

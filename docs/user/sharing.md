@@ -41,6 +41,7 @@ for a work or school account); a group such as Administrators (`S-1-5-32-544`) o
 identity cannot. A group of a domain, or one an administrator made on the machine, has an
 identifier of the same form: `crabitty access allow` asks Windows what the identifier is and
 refuses it when Windows says it is a group or another kind of account that is not one person's.
+A group given by its name is refused with the same sentence.
 An entry like that written into the file by hand is not used, and `crabitty access ls` and the
 access log say so. An identifier Windows cannot look up at the moment (an account of a domain
 that cannot be reached, for example) is taken as before, as one person's account. On a Windows

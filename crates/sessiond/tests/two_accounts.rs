@@ -1418,26 +1418,40 @@ fn guest_step() {
                 axis: Axis::Horizontal,
                 launch: Launch::default(),
             });
-            let split = outcome(&link, id);
-            say("split", word(&split));
-            // The new pane is the focused one.
+            // The split's outcome and the layout that shows the new pane
+            // (the focused one) come in either order, so both are looked
+            // for each time updates are taken: a wait for the outcome alone
+            // drops a layout that came with it (a run showed this step
+            // waiting for a second layout that never came).
             let until = Instant::now() + T;
-            let new = loop {
-                let mut found = None;
+            let (mut split, mut new) = (None, None);
+            while split.is_none() || new.is_none() {
                 for u in link.take_updates() {
-                    if let SessionUpdate::Layout(v) = u
-                        && let Some(p) = v.layout.focused_pane()
-                        && p != pane
-                    {
-                        found = Some(p);
+                    match u {
+                        SessionUpdate::IntentResult { id: got, outcome } if got == id => {
+                            split = Some(outcome);
+                        }
+                        SessionUpdate::Layout(v) => {
+                            if let Some(p) = v.layout.focused_pane()
+                                && p != pane
+                            {
+                                new = Some(p);
+                            }
+                        }
+                        _ => {}
                     }
                 }
-                if let Some(p) = found {
-                    break p;
-                }
-                assert!(Instant::now() < until, "no second pane");
+                assert!(
+                    Instant::now() < until,
+                    "the split's outcome: {:?}; a second pane: {}",
+                    split.as_ref().map(word),
+                    new.is_some()
+                );
                 std::thread::sleep(Duration::from_millis(10));
-            };
+            }
+            let split = split.expect("the split's outcome");
+            let new = new.expect("the new pane");
+            say("split", word(&split));
             let id = link.send_intent(Intent::ClosePane {
                 pane: crabitty_session_proto::ids::PaneId(new.0),
                 confirmed: true,
