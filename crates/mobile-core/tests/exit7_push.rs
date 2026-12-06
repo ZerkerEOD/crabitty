@@ -115,6 +115,8 @@ name = "all"
 kind = "test"
 rate_limit = "10000/s"
 burst = 1000
+# `push` is built in; declaring it as here still works and wins (the
+# other exit test of pushes relies on the built-in one).
 [[notify.channel]]
 name = "push"
 kind = "push"

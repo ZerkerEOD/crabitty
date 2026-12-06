@@ -347,6 +347,34 @@ fn disabled_targets_get_nothing() {
     assert!(w.relay.delivered().is_empty());
 }
 
+/// `notify test push` with no device that turned pushes on says so in one
+/// sentence instead of reporting success; an ordinary delivery in the same
+/// state is still done without a word (a rule may name the built-in
+/// channel before any device is paired). If the test answered `Ok`, the
+/// person would believe a push was sent.
+#[test]
+fn a_test_with_no_push_device_says_so() {
+    let w = World::new();
+    {
+        let mut g = w.devices.devices.lock().unwrap();
+        g[0].push.as_mut().unwrap().enabled = false;
+    }
+    let mut d = delivery();
+    d.rule = crate::events::NOTIFY_TEST_RULE.into();
+    let e = w.push.deliver(&d).unwrap_err();
+    assert!(!e.retryable);
+    assert_eq!(e.message, NO_PUSH_DEVICE);
+    w.push.deliver(&delivery()).unwrap();
+    assert!(w.relay.delivered().is_empty());
+    // With the target on again, the test goes out.
+    {
+        let mut g = w.devices.devices.lock().unwrap();
+        g[0].push.as_mut().unwrap().enabled = true;
+    }
+    w.push.deliver(&d).unwrap();
+    assert_eq!(w.relay.delivered().len(), 1);
+}
+
 /// 10.3: `410 gone` drops the target; the delivery itself is done.
 #[test]
 fn gone_drops_the_target() {

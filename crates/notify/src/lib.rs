@@ -43,8 +43,9 @@ pub use outbox::{
     OutboxStats, Settlement, Template,
 };
 pub use rules::{
-    BUILTIN_PREFIX, ChannelSpec, Cooldowns, Diagnostic, Facts, MAX_CHANNELS, MAX_CONDITIONS,
-    MAX_PATTERNS, MAX_RULES, RateLimit, Rule, RuleSet, parse_duration,
+    BUILTIN_CHANNELS, BUILTIN_PREFIX, ChannelSpec, Cooldowns, Diagnostic, Facts, MAX_CHANNELS,
+    MAX_CONDITIONS, MAX_PATTERNS, MAX_RULES, REMOVED_EMAIL, REMOVED_EMAIL_KIND, RateLimit, Rule,
+    RuleSet, parse_duration,
 };
 pub use time::{Zone, format_rfc3339, parse_rfc3339};
 pub use triggers::{MAX_TRIGGERS, TriggerMatch, TriggerSet};

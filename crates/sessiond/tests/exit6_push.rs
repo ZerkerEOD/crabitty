@@ -12,7 +12,10 @@
 //!   with the credential, registers a push token `fake:<its key id>` with
 //!   the relay (`POST /v1/push`, signed, with its grant) and names the
 //!   `push_id` to the daemon with `PushTarget` on its paired connection;
-//! - a rule sends `command.finished` to a `push` channel; a scripted pane
+//! - a rule sends `command.finished` to the built-in `push` channel (no
+//!   `[[notify.channel]]` declares it: if `push` were not built in, the
+//!   rule would name an unknown channel and the relay would record no
+//!   payload); a scripted pane
 //!   runs a command (OSC 133) whose command line and output carry
 //!   canaries, in a session and pane whose name and title carry canaries;
 //! - the relay's record holds exactly one payload for the device, which it
@@ -102,9 +105,6 @@ name = "all"
 kind = "test"
 rate_limit = "10000/s"
 burst = 1000
-[[notify.channel]]
-name = "push"
-kind = "push"
 [[notify.rule]]
 name = "all"
 events = ["*"]

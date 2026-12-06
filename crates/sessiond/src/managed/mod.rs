@@ -22,7 +22,7 @@
 //!   entries first, then the managed ones; a managed rule, channel or
 //!   trigger whose name equals a host entry's is left out (the host's own
 //!   configuration wins), and so is a managed channel named like a
-//!   built-in one (`desktop`, `log`). **Scalars** (`long_command`,
+//!   built-in one (`desktop`, `log`, `push`). **Scalars** (`long_command`,
 //!   `default_rules`, `log_text`; spec 12's open owner question, answered
 //!   with the spec's default): the host's own value wins whenever the
 //!   host's configuration sets the key explicitly (in the system file, the
@@ -62,7 +62,7 @@ pub const MAX_MISSING_NAME: usize = 64;
 /// The scalar keys a managed document may set.
 pub const SCALARS: [&str; 3] = ["long_command", "default_rules", "log_text"];
 /// Built-in channel names: host channels a managed one never replaces.
-const BUILTIN_CHANNELS: [&str; 2] = ["desktop", "log"];
+const BUILTIN_CHANNELS: [&str; 3] = crabitty_notify::BUILTIN_CHANNELS;
 
 /// What an apply did, for the access log (`managed_apply`).
 #[derive(Clone, Debug, PartialEq, Eq)]

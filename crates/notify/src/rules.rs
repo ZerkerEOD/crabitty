@@ -37,6 +37,18 @@ const MAX_DIAGNOSTICS: usize = 64;
 const MAX_COOLDOWN_ENTRIES: usize = 4096;
 /// Prefix of the built-in default rules' names (users may not use it).
 pub const BUILTIN_PREFIX: &str = "builtin:";
+/// The channels that exist without a `[[notify.channel]]` entry, each of
+/// the kind of its name: the desktop's notifications, the event log, and
+/// pushes to paired devices. A configured channel of the same name
+/// replaces the built-in one.
+pub const BUILTIN_CHANNELS: [&str; 3] = ["desktop", "log", "push"];
+/// The channel kind of the email notifications that were removed.
+pub const REMOVED_EMAIL_KIND: &str = "email";
+/// What a channel of the removed kind `email` is told (one sentence; it
+/// names every kind a person can choose instead).
+pub const REMOVED_EMAIL: &str = "Email notifications were removed, so this channel sends nothing; \
+     the channel kinds that exist are desktop, log and push, and ntfy, gotify, pushover, matrix, \
+     discord, slack, telegram and webhook from the bundled Notification Channels plugin.";
 
 /// What the daemon (or the GUI, for local panes) knows when an event is
 /// evaluated (spec 12.4).
@@ -187,7 +199,7 @@ impl RateLimit {
 pub struct ChannelSpec {
     /// Name rules refer to.
     pub name: String,
-    /// `desktop`, `log`, `test` or a plugin's channel kind.
+    /// `desktop`, `log`, `push`, `test` or a plugin's channel kind.
     pub kind: String,
     /// Name of the secret in the secret store (never the value).
     pub secret: Option<String>,
@@ -569,6 +581,9 @@ fn ms(t: SystemTime) -> u64 {
 pub struct RuleSet {
     rules: Vec<Rule>,
     channels: Vec<ChannelSpec>,
+    /// Names of configured channels of the removed kind `email`, left out
+    /// of `channels` without counting as rejected.
+    removed_email: Vec<String>,
     triggers: TriggerSet,
     zone: Option<Arc<Zone>>,
     rejected: usize,
@@ -1168,14 +1183,18 @@ impl RuleSet {
     /// are the config crate's). Invalid entries are reported and left out
     /// ([`RuleSet::rejected`] counts them, so a hot reload can keep the
     /// previous set, 13.2); a rule naming an unknown channel is kept and
-    /// reported. The built-in `desktop` and `log` channels exist unless
-    /// the configuration defines channels of those names. The built-in
-    /// default rules follow the user's rules.
+    /// reported. The [`BUILTIN_CHANNELS`] exist unless the configuration
+    /// defines channels of those names. A channel of the removed kind
+    /// `email` is left out with one sentence that says so
+    /// ([`REMOVED_EMAIL`]); it is not rejected, so the rest of the file
+    /// still applies, and a rule naming it is not reported again. The
+    /// built-in default rules follow the user's rules.
     #[must_use]
     pub fn load(t: &toml::Table) -> (Self, Vec<Diagnostic>) {
         let mut d = Diags::default();
         let mut rejected = 0;
         let mut channels: Vec<ChannelSpec> = Vec::new();
+        let mut removed_email: Vec<String> = Vec::new();
         for (i, c) in entries(t, "channel", &mut d, &mut rejected)
             .into_iter()
             .enumerate()
@@ -1193,12 +1212,16 @@ impl RuleSet {
                 rejected += 1;
                 continue;
             }
-            if channels.iter().any(|x| x.name == name) {
+            if channels.iter().any(|x| x.name == name) || removed_email.contains(&name) {
                 d.push(Some(&name), "a channel of this name is already defined");
                 rejected += 1;
                 continue;
             }
             match parse_channel(c, name.clone()) {
+                Ok(spec) if spec.kind == REMOVED_EMAIL_KIND => {
+                    d.push(Some(&name), REMOVED_EMAIL);
+                    removed_email.push(name);
+                }
                 Ok(spec) => channels.push(spec),
                 Err(m) => {
                     d.push(Some(&name), m);
@@ -1206,7 +1229,7 @@ impl RuleSet {
                 }
             }
         }
-        for b in ["desktop", "log"] {
+        for b in BUILTIN_CHANNELS {
             if !channels.iter().any(|c| c.name == b) {
                 channels.push(ChannelSpec::builtin(b));
             }
@@ -1238,7 +1261,7 @@ impl RuleSet {
             match parse_rule(r, name.clone()) {
                 Ok(rule) => {
                     for c in &rule.channels {
-                        if !channels.iter().any(|x| &x.name == c) {
+                        if !channels.iter().any(|x| &x.name == c) && !removed_email.contains(c) {
                             d.push(Some(&name), format!("unknown channel `{c}`"));
                         }
                     }
@@ -1264,6 +1287,7 @@ impl RuleSet {
             Self {
                 rules,
                 channels,
+                removed_email,
                 triggers,
                 zone: None,
                 rejected: rejected + trejected,
@@ -1295,6 +1319,13 @@ impl RuleSet {
     #[must_use]
     pub fn channel(&self, name: &str) -> Option<&ChannelSpec> {
         self.channels.iter().find(|c| c.name == name)
+    }
+
+    /// Whether the configuration declares a channel named `name` of the
+    /// removed kind `email` (left out of [`RuleSet::channels`]).
+    #[must_use]
+    pub fn is_removed_email(&self, name: &str) -> bool {
+        self.removed_email.iter().any(|n| n == name)
     }
 
     /// The compiled `[[notify.trigger]]` entries.

@@ -34,7 +34,7 @@ pub fn rules_toml(data: &[u8]) {
     };
     let (mut rs, _) = crate::RuleSet::load(&t);
     assert!(rs.rules().len() <= crate::MAX_RULES + crate::RuleSet::default_rules().len());
-    assert!(rs.channels().len() <= crate::MAX_CHANNELS + 2);
+    assert!(rs.channels().len() <= crate::MAX_CHANNELS + crate::BUILTIN_CHANNELS.len());
     assert!(rs.triggers().len() <= crate::MAX_TRIGGERS);
     rs.set_zone(std::sync::Arc::new(crate::Zone::utc()));
     let mut e = crate::Event::new(

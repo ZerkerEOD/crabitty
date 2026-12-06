@@ -77,7 +77,7 @@ pub struct Delivery {
     pub event: Event,
     /// The channel's name (`[[notify.channel]] name`).
     pub channel: String,
-    /// The channel's kind (`desktop`, `log`, `test`, or a plugin kind).
+    /// The channel's kind (`desktop`, `log`, `push`, `test`, or a plugin kind).
     pub kind: String,
     /// The rule that matched.
     pub rule: String,

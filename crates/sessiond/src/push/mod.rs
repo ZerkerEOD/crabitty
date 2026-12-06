@@ -24,6 +24,13 @@
 //! stored relay grant again ([`PushOptions::renew`]) and retries once.
 //! A retried delivery may reach a device twice; the device drops repeated
 //! event ids (10.3).
+//!
+//! # No device to push to
+//! `push` is a built-in channel, so a rule may name it before any device
+//! is paired: an ordinary delivery with no enabled target is done at once
+//! (nothing to send, nothing to retry), and `notify test push`
+//! ([`crate::events::NOTIFY_TEST_RULE`]) fails with [`NO_PUSH_DEVICE`] so
+//! the person learns the test went nowhere.
 
 #[cfg(all(test, unix))]
 mod tests;
@@ -194,6 +201,11 @@ pub struct PushService {
     o: PushOptions,
 }
 
+/// What `notify test push` says when no paired device has turned push
+/// notifications on.
+pub const NO_PUSH_DEVICE: &str = "No paired device has turned on push notifications, \
+     so the test was not sent anywhere; pair a phone and turn on notifications in its app first.";
+
 fn log(m: &str) {
     eprintln!("{}: push: {m}", crabitty_brand::SESSION_BINARY_NAME);
 }
@@ -277,6 +289,9 @@ impl PushPort for PushService {
             .filter(|e| e.notify_epoch > 0 && e.push.as_ref().is_some_and(|p| p.enabled))
             .collect();
         if targets.is_empty() {
+            if d.rule == crate::events::NOTIFY_TEST_RULE {
+                return Err(failed(false, NO_PUSH_DEVICE));
+            }
             return Ok(());
         }
         let Some(enrolled) = self.o.relay.enrolled() else {

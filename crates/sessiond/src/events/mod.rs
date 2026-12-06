@@ -1,6 +1,6 @@
 //! The event bus (spec 12, 13, 14): daemon-raised events, monitors,
 //! presence facts, triggers off the terminal lock, the outbox workers, the
-//! desktop, `log` and `test` channels; implements [`msg::Bus`].
+//! desktop, `log`, `push` and `test` channels; implements [`msg::Bus`].
 //!
 //! Owner: WP-EVENTS (spec 26.3).
 //!
@@ -84,6 +84,11 @@ pub use workers::{WORKERS, Work};
 
 /// Completed lines queued per pane before the bus drains them (13.3).
 pub const LINE_QUEUE: usize = 1024;
+
+/// The rule name of the delivery `notify test` makes
+/// ([`Events::test_channel`]); a channel may answer it more fully than an
+/// ordinary delivery (the `push` channel says when no device would get it).
+pub const NOTIFY_TEST_RULE: &str = "notify-test";
 
 /// How the bus starts.
 #[derive(Clone, Debug)]
@@ -440,6 +445,9 @@ impl Events {
             .read()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone();
+        if rules.is_removed_email(channel) {
+            return Err(crabitty_notify::REMOVED_EMAIL.to_owned());
+        }
         let Some(spec) = rules.channel(channel) else {
             return Err(format!("no channel named `{channel}` in [notify]"));
         };
@@ -461,7 +469,7 @@ impl Events {
             event,
             channel: spec.name.clone(),
             kind: spec.kind.clone(),
-            rule: "notify-test".into(),
+            rule: NOTIFY_TEST_RULE.into(),
             template: spec.template,
             include_command: false,
             attempt: 0,

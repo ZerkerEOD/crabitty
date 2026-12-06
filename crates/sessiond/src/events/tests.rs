@@ -1032,6 +1032,68 @@ fn test_channel_needs_the_environment_switch() {
     assert!(!r.dir.0.join("tc").exists());
 }
 
+/// `notify test` for the built-in `push` channel and for a leftover email
+/// channel: `push` exists without a declaration; with no push channel in
+/// the daemon it fails with one sentence; with one, the test delivery
+/// reaches it marked as a test; a channel of the removed kind `email`
+/// answers that email notifications were removed, and so does a journalled
+/// `email` delivery. If `push` were not built in, the first answer would
+/// be "no channel named `push`"; if the email channel were silently
+/// dropped, the answer would name no removal.
+#[test]
+fn notify_test_reaches_the_built_in_push_and_names_the_removed_email() {
+    struct FakePush(Mutex<Vec<Delivery>>);
+    impl crate::msg::PushPort for FakePush {
+        fn deliver(&self, d: &Delivery) -> Result<(), DeliveryError> {
+            self.0.lock().unwrap().push(d.clone());
+            Ok(())
+        }
+    }
+    let dir = TempDir::new("builtin-push");
+    let (ev, _) = start(
+        &dir,
+        r#"
+[notify]
+default_rules = false
+[[notify.channel]]
+name = "mail"
+kind = "email"
+[notify.channel.options]
+host = "smtp.example.org"
+"#,
+        None,
+    );
+    assert_eq!(
+        ev.test_channel("push").unwrap_err(),
+        super::channels::PUSH_UNAVAILABLE
+    );
+    let fake = Arc::new(FakePush(Mutex::default()));
+    ev.set_push(fake.clone());
+    ev.test_channel("push").expect("the built-in push channel");
+    let sent = fake.0.lock().unwrap().clone();
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0].kind, "push");
+    assert_eq!(sent[0].channel, "push");
+    assert_eq!(sent[0].rule, NOTIFY_TEST_RULE);
+    assert_eq!(
+        ev.test_channel("mail").unwrap_err(),
+        crabitty_notify::REMOVED_EMAIL
+    );
+    assert_eq!(
+        ev.test_channel("nowhere").unwrap_err(),
+        "no channel named `nowhere` in [notify]"
+    );
+    let journalled = delivery(
+        Event::new(EventKind::Bell, Origin::Daemon, host(), T0),
+        "mail",
+        crabitty_notify::REMOVED_EMAIL_KIND,
+    );
+    let err = ev.router.deliver(&journalled).unwrap_err();
+    assert!(!err.retryable);
+    assert_eq!(err.message, crabitty_notify::REMOVED_EMAIL);
+    ev.shutdown();
+}
+
 fn delivery(e: Event, channel: &str, kind: &str) -> Delivery {
     Delivery {
         event: e,

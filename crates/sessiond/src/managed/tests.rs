@@ -246,6 +246,37 @@ fn host_entries_win_by_name_and_managed_ones_follow() {
     );
 }
 
+/// A managed `push` channel never replaces the built-in one, as with
+/// `desktop` and `log`; a document that still declares an `email` channel
+/// is accepted (that channel is left out with a sentence), not refused
+/// whole. If `push` were not built in here, the managed `push` would show
+/// in the merged channels; if the email channel refused the document,
+/// `apply` would fail.
+#[test]
+fn managed_push_is_shadowed_and_an_email_channel_is_not_a_refusal() {
+    let doc = "[notify]\n[[notify.channel]]\nname = \"push\"\nkind = \"slack\"\n\
+               [[notify.channel]]\nname = \"mail\"\nkind = \"email\"\n\
+               [[notify.rule]]\nname = \"r\"\nevents = [\"bell\"]\nchannels = [\"push\", \"mail\"]\n";
+    let r = rig();
+    r.svc
+        .apply(doc)
+        .expect("an email channel does not refuse the document");
+    let eff = r.svc.effective();
+    let names: Vec<&str> = eff
+        .channel
+        .entries()
+        .iter()
+        .map(|e| e["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, ["mail"]);
+    let (rs, d) = RuleSet::load(&eff.rules_table());
+    assert_eq!(rs.rejected(), 0);
+    assert!(rs.channel("push").unwrap().builtin);
+    assert!(rs.is_removed_email("mail"));
+    assert_eq!(d.len(), 1, "{d:?}");
+    assert_eq!(d[0].message, crabitty_notify::REMOVED_EMAIL);
+}
+
 #[test]
 fn managed_entries_stop_at_the_rule_sets_caps() {
     let mut host_text = String::from("[notify]\n");

@@ -1,5 +1,6 @@
 //! The channel kinds the daemon delivers to (spec 14.1): the built-in
-//! `desktop` (14.4), `log` and `test`, and plugin kinds through the
+//! `desktop` (14.4), `log`, `push` (to paired devices) and `test`, and
+//! plugin kinds through the
 //! headless plugin host (WP-PHOST provides that sink; until then, or for a
 //! kind no plugin provides, a delivery fails without retry and is logged).
 //!
@@ -52,6 +53,11 @@ impl std::fmt::Debug for Router {
             .finish_non_exhaustive()
     }
 }
+
+/// What a push delivery says when this daemon has no push channel: its
+/// relay agent or its key store did not start.
+pub const PUSH_UNAVAILABLE: &str = "The session daemon cannot send push notifications because \
+     its connection to the relay did not start; the session daemon's log says why.";
 
 fn failed(retryable: bool, m: impl Into<String>) -> DeliveryError {
     DeliveryError {
@@ -154,11 +160,13 @@ impl ChannelSink for Router {
                     .clone();
                 match p {
                     Some(p) => p.deliver(d),
-                    None => Err(failed(
-                        false,
-                        "this daemon has no push channel (no relay agent or key store)",
-                    )),
+                    None => Err(failed(false, PUSH_UNAVAILABLE)),
                 }
+            }
+            // A delivery journalled before email notifications were
+            // removed: say so rather than look for a plugin.
+            crabitty_notify::REMOVED_EMAIL_KIND => {
+                Err(failed(false, crabitty_notify::REMOVED_EMAIL))
             }
             kind => {
                 let p = self

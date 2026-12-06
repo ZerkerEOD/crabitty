@@ -536,10 +536,105 @@ template = "json"
     );
     assert_eq!(c.template, Template::Full);
     assert!(c.allow_private && !c.builtin);
-    // A configured `desktop` replaces the built-in one; `log` stays.
+    // A configured `desktop` replaces the built-in one; `log` and `push`
+    // stay.
     assert_eq!(rs.channel("desktop").unwrap().template, Template::Json);
     assert!(rs.channel("log").unwrap().builtin);
-    assert_eq!(rs.channels().len(), 3);
+    assert!(rs.channel("push").unwrap().builtin);
+    assert_eq!(rs.channels().len(), 4);
+}
+
+/// `channels = ["push"]` works without a `[[notify.channel]]` entry, as the
+/// pages and the phone app's suggested rule say. Before `push` was built
+/// in, this load reported "unknown channel `push`" and the event went
+/// nowhere; if that came back, the diagnostics would not be empty and the
+/// delivery list would be.
+#[test]
+fn push_is_a_built_in_channel() {
+    let (rs, d) = load(&format!(
+        "{NO_DEFAULTS}[[notify.rule]]\nname = \"phone\"\nevents = [\"bell\"]\nchannels = [\"push\"]\n"
+    ));
+    assert!(d.is_empty(), "{d:?}");
+    let push = rs.channel("push").expect("a built-in push channel");
+    assert!(push.builtin);
+    assert_eq!(push.kind, "push");
+    let ds = rs.evaluate(
+        &event(EventKind::Bell),
+        &Facts::default(),
+        at(T),
+        &mut Cooldowns::default(),
+    );
+    assert_eq!(channels(&ds), [("phone", "push")]);
+    assert_eq!(ds[0].kind, "push");
+    assert_eq!(
+        crabitty_notify::BUILTIN_CHANNELS,
+        ["desktop", "log", "push"]
+    );
+}
+
+/// A person's own `[[notify.channel]]` named `push` still works and wins
+/// over the built-in one (its rate limit and template are used). If the
+/// built-in one won, the template here would be the default `short`.
+#[test]
+fn a_configured_push_channel_replaces_the_built_in_one() {
+    let (rs, d) = load(&format!(
+        "{NO_DEFAULTS}[[notify.channel]]\nname = \"push\"\nkind = \"push\"\ntemplate = \"full\"\n\
+         rate_limit = \"5/h\"\n[[notify.rule]]\nname = \"r\"\nevents = [\"bell\"]\nchannels = [\"push\"]\n"
+    ));
+    assert!(d.is_empty(), "{d:?}");
+    let push = rs.channel("push").unwrap();
+    assert!(!push.builtin);
+    assert_eq!(push.template, Template::Full);
+    assert_eq!(rs.channels().iter().filter(|c| c.name == "push").count(), 1);
+}
+
+/// A file that still declares a channel of the removed kind `email` loads:
+/// the channel is left out with one sentence that says email
+/// notifications were removed and names the kinds that exist, nothing is
+/// rejected (so a reload still applies the rest), the rule that names it
+/// is kept without a second "unknown channel" note, and its other
+/// channels still deliver. If the email channel made the file fail, the
+/// rejected count would be 1; if it were dropped silently, there would be
+/// no diagnostic.
+#[test]
+fn a_removed_email_channel_is_reported_in_one_sentence_and_the_rest_loads() {
+    let (rs, d) = load(&format!(
+        r#"{NO_DEFAULTS}
+[[notify.channel]]
+name = "mail"
+kind = "email"
+secret = "smtp-password"
+[notify.channel.options]
+host = "smtp.example.org"
+from = "a@example.org"
+to = "b@example.org"
+[[notify.rule]]
+name = "r"
+events = ["bell"]
+channels = ["mail", "log"]
+"#
+    ));
+    assert_eq!(rs.rejected(), 0);
+    assert_eq!(d.len(), 1, "{d:?}");
+    assert_eq!(
+        d[0],
+        format!("Some(\"mail\"): {}", crabitty_notify::REMOVED_EMAIL)
+    );
+    assert!(d[0].contains("Email notifications were removed"));
+    for kind in ["desktop", "log", "push", "ntfy", "webhook"] {
+        assert!(crabitty_notify::REMOVED_EMAIL.contains(kind), "{kind}");
+    }
+    assert!(rs.channel("mail").is_none());
+    assert!(rs.is_removed_email("mail"));
+    assert!(!rs.is_removed_email("log"));
+    assert_eq!(rs.rules().len(), 1);
+    let ds = rs.evaluate(
+        &event(EventKind::Bell),
+        &Facts::default(),
+        at(T),
+        &mut Cooldowns::default(),
+    );
+    assert_eq!(channels(&ds), [("r", "log")]);
 }
 
 #[test]
@@ -829,7 +924,7 @@ fn hostile_rule_files_stay_within_limits() {
         ));
     }
     let (rs, _) = load(&src);
-    assert_eq!(rs.channels().len(), 66); // 64 plus desktop and log
+    assert_eq!(rs.channels().len(), 67); // 64 plus desktop, log and push
     assert_eq!(rs.rejected(), 6);
 
     // The worst evaluation a valid file allows: 256 rules of 32
