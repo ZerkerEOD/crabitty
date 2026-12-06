@@ -368,7 +368,7 @@ mod tests {
         r.start(at);
         assert!(r.recording());
         assert_eq!(r.row(), Some(at));
-        let shift = press(Key::Named(NamedKey::Shift), Modifiers::SHIFT);
+        let shift = press(Key::Named(NamedKey::LeftShift), Modifiers::SHIFT);
         assert_eq!(r.key(&m, &shift), Step::Wait);
         assert!(r.recording());
         let esc = press(Key::Named(NamedKey::Escape), Modifiers::NONE);

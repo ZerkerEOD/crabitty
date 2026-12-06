@@ -220,6 +220,8 @@ pub(crate) struct Settings {
     adds: HashMap<&'static str, (HWND, HWND, Vec<AddChoice>)>,
     /// The filter that had the keyboard before a rebuild.
     refocus: Option<KeyList>,
+    /// A rebuild was posted and has not run yet.
+    rebuild_posted: bool,
 }
 
 /// Registers the window class.
@@ -273,6 +275,7 @@ pub(crate) fn open(class: &WindowClass<Settings>, input: Input) -> Option<Window
         extra: HashMap::new(),
         adds: HashMap::new(),
         refocus: None,
+        rebuild_posted: false,
     };
     let title = format!("{} Settings", crabitty_brand::PRODUCT_NAME);
     let win = class
@@ -1236,8 +1239,12 @@ impl Settings {
     /// Builds the rows again from a later turn of the loop: a control
     /// whose notification is being handled must not be destroyed under
     /// it.
-    fn rebuild_later(&self, hwnd: HWND) {
-        let _ = sys::post_message(sys::hwnd_raw(hwnd), WM_REBUILD);
+    fn rebuild_later(&mut self, hwnd: HWND) {
+        // One at a time: typing in a filter asks for a rebuild per key,
+        // and the one that runs reads the filter as it is then.
+        if !self.rebuild_posted {
+            self.rebuild_posted = sys::post_message(sys::hwnd_raw(hwnd), WM_REBUILD);
+        }
     }
 
     /// The row of `action` in `list` of the model in force.
@@ -1450,6 +1457,7 @@ impl WindowProc for Settings {
                 Some(LRESULT(0))
             }
             WM_REBUILD => {
+                self.rebuild_posted = false;
                 self.rebuild(hwnd);
                 Some(LRESULT(0))
             }
