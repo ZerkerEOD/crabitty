@@ -117,8 +117,11 @@ program that drives sessions finds it with `ls --json --panes`, reads it with
   window: the pages on the left, a search field on top, and each setting
   with where its value comes from, its control and Reset. A change is
   written to your configuration file at once and every window follows.
-  Key bindings, profiles and the environment are edited in the file (the
-  row opens it).
+  Key bindings have a page of their own ([Keys](keys.md)); profiles and the
+  environment are edited in the file (the row opens it). Only the settings
+  that do something on macOS are shown: "Option keys as Meta" is here, and
+  "Backdrop material", which only Windows uses, is not ([Settings and the
+  config file](settings.md)).
 - Choose Theme… (in the application menu and on the theme's row of the
   settings) opens the theme chooser: every theme with its colours, sample
   output in the selected theme, a line when some of its colours are hard to
@@ -213,6 +216,13 @@ program that drives sessions finds it with `ls --json --panes`, reads it with
   shown with its exit code when it ends, because macOS reports the exit of a
   process that is not the daemon's child. This has run on the build
   machines, also for a daemon that launchd started.
+- **Updating from source.** `just install-user-macos` (`scripts/macos/install.sh`)
+  offers the same live upgrade when a daemon of your account is running, as
+  the Linux install script does ([Updating](install.md#updating)): it asks
+  "Update it now? Your sessions keep running. [y/N]" in a terminal, and
+  `UPGRADE_DAEMON=1` or `UPGRADE_DAEMON=0` answers for it. A session window
+  of an older daemon offers the update too ([An older session
+  daemon](settings.md#an-older-session-daemon)).
 - **Starting at login.** `crabitty sessiond --at-login on` writes the daemon's
   agent into `~/Library/LaunchAgents` with `RunAtLoad` set, so launchd starts
   the daemon at your next login ([Starting at login](daemon.md#starting-at-login)).

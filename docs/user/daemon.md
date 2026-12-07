@@ -250,13 +250,13 @@ default).
 [sessiond]
 size_policy = "smallest"      # smallest | active | largest
 exit_when_idle = "60s"        # stop when no session and no client for this long; "0s" never
-output_ring = "4MiB"          # per-pane buffer for slow clients
+output_ring = "4MiB"          # per-pane buffer for slow clients; for new panes
 persist_scrollback = false
-resurrect = "shells"          # shells | ask | never
+resurrect = "shells"          # shells | ask | never; after a restart of the daemon
 dormant_days = 7
 default_persistent = true     # new windows are sessions; false keeps them ordinary
-host_label = ""               # shown to clients and in notifications
-host_tags = []
+host_label = ""               # shown to clients and in notifications; after a restart
+host_tags = []                # after a restart
 plugins = true
 
 [sessiond.limits]             # take effect after a restart
@@ -276,6 +276,17 @@ Commands that the status bars of this computer's sessions may run here are defin
 bar](status-bar.md#commands)). The daemon measures the figures a status bar shows (processor,
 memory, disks, battery) only while a client asks for them.
 
+The daemon reads the same config file as the windows and follows it while it runs: when the file
+is saved, it takes the change itself. Most settings take effect at once, the `[shell]`,
+scrollback and profile settings for the panes it starts from then on, and `[sessiond.limits]`,
+`resurrect`, `host_label`, `host_tags` and `tmux.path` only when it starts again. A live upgrade
+(below) starts it again without ending a session. [Settings and the config
+file](settings.md#what-the-session-daemon-takes-and-when) lists every setting with when it takes
+effect. When the saved file has a mistake, the daemon keeps the settings it had and tells the
+session windows of this computer so ("The session daemon could not read your config file; it
+keeps the settings it had."). While it runs, it also forgets the dormant sessions older than
+`dormant_days` once a day and each time it takes a saved change.
+
 `image_budget` is the memory all decoded inline images of the daemon may use together, from
 `"16MiB"` to `"4GiB"` (default `"1GiB"`). No single pane may hold more, so a pane frees images
 before it reaches the budget; an image that does not fit is shown as failed.
@@ -288,8 +299,17 @@ not load changes nothing.
 
 ## Upgrades
 
-After installing a new version, the running daemon keeps serving. A client whose protocol it
-does not speak is refused with exit code 5.
+After installing a new version, the running daemon keeps serving with the program it was started
+with. A client whose protocol it does not speak is refused with exit code 5.
+
+Three things offer to move it to the installed program for you, each by a live upgrade:
+
+- On Linux and macOS, the install scripts (`just install-user`, `just install-user-macos`), when
+  a daemon of your account is running ([Installing](install.md#updating)).
+- On Windows, the installer ([Windows](windows.md)).
+- A session window of this computer, when its daemon is from an older build: "The session daemon
+  is from an older build. Update it now? Your sessions keep running.", with "Update now" and
+  "Not now" ([Settings and the config file](settings.md#an-older-session-daemon)).
 
 ### Live upgrade
 

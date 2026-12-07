@@ -65,7 +65,9 @@ Typing `crabitty` in a console runs `crabitty.com`, because Windows looks for `.
 window from a console opens it apart from that console, which returns at once.
 
 Settings are in `%APPDATA%\crabitty\config.toml`. Data, state and caches are in
-`%LOCALAPPDATA%\crabitty`, in the folders `data`, `state` and `cache`.
+`%LOCALAPPDATA%\crabitty`, in the folders `data`, `state` and `cache`. The settings window shows
+only what does something on Windows: "Backdrop material" (`window.backdrop`) is here, and "Login
+shell" and "Option keys as Meta" are not ([Settings and the config file](settings.md)).
 
 Times are shown in the computer's own time zone, with daylight saving time, as on Linux and
 macOS: the times of layout files in the `layout` commands, the list of programs that control a

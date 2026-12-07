@@ -518,8 +518,9 @@ the session you take from is open in a window or a client (what moves leaves it 
 **Who may.** Only you, on this machine or over SSH (`-H HOST`), and a paired device with the admin
 role. A read-only connection and another account never move anything; `--of` is refused. Nothing
 of a tmux session moves, and nothing moves into one. A saved session must be started first. A
-daemon of an older version cannot move tabs or panes and says so; restart it to update it
-(exit code 5).
+daemon of an older version cannot move tabs or panes and says so (exit code 5); update it with
+`crabitty sessiond --upgrade`, which keeps your sessions running ([Live
+upgrade](daemon.md#live-upgrade)).
 
 **What the others see.** Windows and terminal clients of the session that went away are told
 where it went: a window says "This session was brought into 'work'." and offers to go there, and
@@ -634,7 +635,18 @@ session; ending everything also on a read-only attachment. Give `detach_pane` or
 The line at the bottom (`client.status`: `top`, `bottom` or `off`) shows the session, the host,
 the tabs, the mode, the tray, jobs, its marks and the prefix. Its items, their order and the
 figures of the computer the session runs on come from the `[status_bar]` section of the
-configuration, which the client reads once, when it starts: see [The status bar](status-bar.md).
+configuration: see [The status bar](status-bar.md).
+
+### When you change the configuration
+
+The client follows changes to your config file while it is attached: the `[client]` settings
+and `[client.prefix_keys]`, the window's `[keybinds]` it uses, `[search]`, the items and formats
+of `[status_bar]`, `clipboard.osc52_write`, `colors.accent` and `colors.letterbox`. Only the
+`[session]` settings `subscribe`, `lost_after` and `host` wait until you attach again. When the
+changed file has a mistake, the status line says "Your config file has an error, so nothing
+changed.", with the line and the problem when they are known, and the client keeps what it had.
+When the file cannot be watched, it says "The terminal client cannot watch your config file;
+changes to it apply when you attach again."
 
 ### Opening the session as a window
 
@@ -666,6 +678,9 @@ that the session cannot be opened as a window from there.
 | `/` / `?` | search forward / backward; `n` / `N` repeat / reverse |
 
 Search covers the rows the client holds; rows only the daemon still has are not searched yet.
+It follows the `[search]` settings (`case`, `regex`, `wrap` and `max_matches`). With `wrap =
+false`, a search that passes the last match says "no more matches below: TEXT" (or "above"
+when it searches backward); a search that finds nothing says "not found: TEXT".
 
 ## Mouse
 

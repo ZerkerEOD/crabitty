@@ -47,7 +47,7 @@ status = "bottom"   # "top", "bottom" or "off"
 ```
 
 With `off` there is no line, and the client asks for no figures and runs no commands. The client
-reads `[status_bar]` once, when it starts: attach again to see a change.
+follows a change of `[status_bar]` or `client.status` while it is attached.
 
 Without a `[status_bar]` section the line is the one the client has always drawn: the session and
 the host on the left, the tabs right after them, and the mode, the tray, the jobs, the marks and
