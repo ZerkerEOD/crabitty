@@ -491,7 +491,10 @@ mod tests {
         let known: BTreeSet<&str> = ["window.backdrop", "window.option_as_meta", "shell.login"]
             .into_iter()
             .collect();
-        assert_eq!(limited, known, "a setting of some systems this test does not know");
+        assert_eq!(
+            limited, known,
+            "a setting of some systems this test does not know"
+        );
         let linux = reference_text(System::Linux);
         let mac = reference_text(System::MacOs);
         let windows = reference_text(System::Windows);
@@ -505,11 +508,20 @@ mod tests {
         assert!(windows.contains(backdrop) && !windows.contains(meta));
         assert!(!windows.contains(login) && !windows.contains("start as a login shell"));
         // The lines around a left-out setting are whole.
-        assert!(linux.contains("# blur = false\n# \"solid\" or \"glass\"."), "{linux}");
+        assert!(
+            linux.contains("# blur = false\n# \"solid\" or \"glass\"."),
+            "{linux}"
+        );
         assert!(linux.contains("# toasts = true\n\n[shell]\n"), "{linux}");
-        assert!(windows.contains("# args = []\n# Working directory;"), "{windows}");
+        assert!(
+            windows.contains("# args = []\n# Working directory;"),
+            "{windows}"
+        );
         for system in SYSTEMS {
-            assert_eq!(system.in_config() == S::current(), system == System::current());
+            assert_eq!(
+                system.in_config() == S::current(),
+                system == System::current()
+            );
         }
     }
 

@@ -683,7 +683,8 @@ pub fn without_keys(text: &str, drop: impl Fn(&str) -> bool) -> String {
             out.push_str(line);
             continue;
         }
-        let key = dotted_key(content).and_then(|(path, rest)| Some((path, rest.strip_prefix('=')?)));
+        let key =
+            dotted_key(content).and_then(|(path, rest)| Some((path, rest.strip_prefix('=')?)));
         let Some((path, value)) = key else {
             flush(&mut out, &mut held);
             out.push_str(line);
