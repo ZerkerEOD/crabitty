@@ -142,6 +142,10 @@ events = ["command.finished", "session.exited", "plugin:agents/permission", "plu
 channels = ["push"]
 ```
 
+`push` is a channel built into the session daemon, so the rule needs no channel table of its
+own; the host must be enrolled with your relay ([The relay](relay.md)). Notifications come only
+from panes of sessions.
+
 The host also tells the phone when it stops answering ("Host unreachable") and when it is back,
 through the relay's watch, without any rule.
 
@@ -165,7 +169,9 @@ shown once.
 
 To receive notifications, set your relay in Settings, turn notifications on, and allow them when
 the system asks. On Android you choose how they are delivered: Firebase (the Play build),
-UnifiedPush with the distributor you installed, or none.
+UnifiedPush with the distributor you installed, or none. The app offers only what your relay
+has turned on ([Push](push.md#providers)); the relay's Apple, Firebase and Web Push senders have
+not been tried against the real services yet.
 
 ## Agents
 

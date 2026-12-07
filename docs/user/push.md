@@ -4,10 +4,10 @@ A daemon can send short notifications to your paired devices through a relay, fo
 long command finishes or when a watched host goes silent. The relay forwards a sealed payload it
 cannot read to the device's push service.
 
-> **Nothing hosted is deployed yet, and the phone apps come in a later phase.** Today push is
-> built on the daemon and relay side and tested with a scripted device and the relay's test
-> provider. To use it you run a relay yourself ([Self-hosting the services](self-hosting.md))
-> with a push provider enabled.
+> **Nothing hosted is deployed yet.** Push is built on the daemon and relay side and tested with
+> a scripted device and the relay's test provider; the phone app that receives it
+> ([The phone app](mobile.md)) has not been installed on a real phone yet. To use it you run a
+> relay yourself ([Self-hosting the services](self-hosting.md)) with a push provider enabled.
 
 ## How it fits together
 
@@ -33,7 +33,17 @@ events = ["command.finished"]
 channels = ["push"]
 ```
 
-`push` reaches every paired device that registered a push target with this daemon.
+`push` reaches every paired device that registered a push target with this daemon. It is a
+built-in channel, as `desktop` and `log` are: it needs no `[[notify.channel]]` table, and a rule
+may name it before any device is paired. Until a device turns push notifications on, such a
+rule sends nothing, and `crabitty notify test push` says "No paired device has turned on push
+notifications, so the test was not sent anywhere; pair a phone and turn on notifications in its
+app first." When the daemon's connection to the relay did not start, a push fails with "The
+session daemon cannot send push notifications because its connection to the relay did not
+start; the session daemon's log says why."
+
+Pushes are sent by the session daemon, for the panes of sessions only. A window's own panes
+(tabs that are not session windows) send none, even when their rules name `push`.
 
 ## What a push contains, and what the relay sees
 
@@ -50,18 +60,23 @@ relay). A device that thinks it leaked deletes its registration and registers ag
 
 ## Providers
 
-The relay operator enables providers with `--push-providers`:
+The relay operator enables `unifiedpush` and `fake` with `--push-providers`, and each of the
+others with flags of its own:
 
 | Provider | Status |
 |---|---|
 | `unifiedpush` | built; posts the sealed payload to the device's UnifiedPush endpoint (which must be `https` and a public address unless the operator allows private ones). **Unverified:** whether UnifiedPush distributors accept this request as is, or need the Web Push message encryption on top. |
+| `apns` | built, for iPhones: needs the Apple developer account's push key (`--push-apns-key` and the flags beside it) |
+| `fcm` | built, for the Android app from Google Play: needs a Firebase project's service account key (`--push-fcm-account`) |
+| `webpush` | built, for Android with UnifiedPush: needs a VAPID key (`--push-webpush-vapid`) |
 | `fake` | for tests only: appends each delivery to a file |
-| APNs, FCM | not yet (they need accounts for the phone apps, a later phase) |
+
+None of `apns`, `fcm` and `webpush` has been tried against Apple, Google or a real Web Push
+service yet. The relay's own documentation, in the services repository, describes their flags.
 
 ## Revoked devices
 
 Revoking a device ([Devices](devices.md)) stops the daemon from sealing notices and pushes for it
 at once.
 
-Not built yet: the phone apps that would receive these pushes; re-sealing a paired watch when its
-notification key moves to a new epoch.
+Not built yet: re-sealing a paired watch when its notification key moves to a new epoch.

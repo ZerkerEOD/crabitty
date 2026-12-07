@@ -26,7 +26,7 @@ binaries are (default: the cargo target directory's `release`).
 | `bin/crabitty` | The launcher. Put `<prefix>/bin` on `PATH` to run it from a shell. |
 | `bin/crab` | The helper commands: plugins, the audit log's checks, themes, the terminal description ([crab](crab.md)). |
 | `lib/crabitty/crabitty-gui`, `crabitty-session`, `crabitty-plugin` | Helpers the launcher starts; not run by hand. |
-| `lib/crabitty/plugins/<id>/` | The bundled plugins (SSH manager, agents, audit log, notification channels, e-mail). |
+| `lib/crabitty/plugins/<id>/` | The bundled plugins (SSH manager, agents, audit log, layouts, notification channels). |
 | `share/applications/io.zerkersec.Crabitty.desktop` | Desktop entry. `Exec=` names the installed launcher by its full path. |
 | `share/metainfo/io.zerkersec.Crabitty.metainfo.xml` | AppStream description for software centres. |
 | `share/icons/hicolor/512x512/apps/io.zerkersec.Crabitty.svg` | Icon for 64 pixels and up. Also `16x16`, `22x22`, `24x24`, `32x32` and `48x48/apps/` (each with its `@2` directory) with a simpler drawing for small sizes, and `symbolic/apps/…-symbolic.svg` for panels. |
@@ -50,6 +50,31 @@ Your settings, sessions and data live elsewhere (`~/.config/crabitty`,
   settings). It enables the installed unit in your user manager. When your last login ends, the user manager stops it and its sessions become dormant, unless
   lingering is on (`loginctl enable-linger`). See [The session daemon](daemon.md).
 - Without `tic` (ncurses) the terminfo entry is skipped and shells get `TERM=xterm-256color`.
+
+## Updating
+
+Run `just install-user` again. Each program is put in place by a rename, so a program that is
+running keeps the file it started with, and one that starts meanwhile never finds a half-written
+file.
+
+When a session daemon of your account is running, it goes on running the program it was
+started with. The script then says "A session daemon is running for this account; it goes on
+running the program it was started with until it is updated." and asks "Update it now? Your
+sessions keep running. [y/N]". Answering `y` runs `crabitty sessiond --upgrade` ([Live
+upgrade](daemon.md#live-upgrade)) and then says "The session daemon was updated; your sessions
+kept running." or, with the reason before it, "The session daemon was not updated and goes on
+serving your sessions." Any other answer prints the command to run later. The script never
+stops the daemon or ends a session.
+
+`UPGRADE_DAEMON=1 just install-user` updates the running daemon without asking, and
+`UPGRADE_DAEMON=0` never does (it only prints the command). Without `UPGRADE_DAEMON`, the
+script asks only when it runs in a terminal. With `DESTDIR` set (staging a package) it neither
+asks nor updates anything.
+
+Crabitty itself, when it was running during the install, keeps running the old program: each
+window it opens from then on says "Restart Crabitty to use the update." Quit it and start it
+again. If you keep the old daemon running, a session window offers to update it ([Settings and
+the config file](settings.md#an-older-session-daemon)).
 
 ## Bundled plugins
 
