@@ -1854,7 +1854,7 @@
         },
         "persist_scrollback": {
           "default": false,
-          "description": "Keep the text of plain windows on disk so that a restored window\nshows it above the new prompt. The text of your terminals, which can\ninclude passwords and keys shown on screen, is written to disk\nunencrypted, readable by your account only. Session windows use\n\"Save scrollback to disk\" instead. Nothing is kept on Windows.",
+          "description": "Keep the text of plain windows on disk so that a restored window\nshows it above the new prompt. The text of your terminals, which can\ninclude passwords and keys shown on screen, is written to disk\nunencrypted, readable by your account only. Session windows use\n\"Save scrollback to disk\" instead.",
           "type": "boolean"
         },
         "placement": {
