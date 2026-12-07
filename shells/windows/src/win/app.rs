@@ -49,6 +49,7 @@ use crabitty_core::layout::WindowId;
 use crabitty_core::notify::{DesktopNotification, NotificationId};
 use crabitty_core::plugins::windows::WindowCall;
 use crabitty_core::render::Renderer;
+use crabitty_core::settings::effect::Facts;
 use crabitty_core::{DetachedTab, Host, TerminalWindow, Waker, trace};
 use crabitty_ipc::{InstanceRequest, Listener, Replier, Response, Server, WindowsRequest};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
@@ -115,6 +116,9 @@ pub(crate) enum AppEvent {
     Notify(DesktopNotification, isize),
     /// `Host::open_settings`.
     OpenSettings,
+    /// The settings window became the active window again: its notes
+    /// follow what is true now (the window in front, the session daemon).
+    SettingsActivated,
     /// `Host::show_about`.
     ShowAbout,
     /// `Host::open_help`, at the part named.
@@ -446,10 +450,12 @@ impl App {
             .or_else(|| self.windows.last().map(|(_, w)| w.clone()))
     }
 
-    /// The configuration of the most recent window.
+    /// The configuration of the most recent window, as its files give it
+    /// (`file_config`: without the look of the profile its first pane
+    /// runs, which is no setting of the person's).
     fn recent_config(&self) -> Option<Config> {
         let w = self.most_recent()?;
-        w.with(|s, _| s.terminal().map(|t| t.config().clone()))
+        w.with(|s, _| s.terminal().map(|t| t.file_config().clone()))
             .flatten()
     }
 
@@ -512,6 +518,7 @@ impl App {
             }
             AppEvent::Notify(n, hwnd) => self.notify(&n, hwnd),
             AppEvent::OpenSettings => self.open_settings(),
+            AppEvent::SettingsActivated => self.settings_facts_changed(),
             AppEvent::ShowAbout => self.show_about(),
             AppEvent::OpenHelp(page) => help::open(self.instance.process_state(), page.as_deref()),
             AppEvent::SettingChange => self.appearance(),
@@ -633,7 +640,14 @@ impl App {
         let Some(win) = self.window(id) else { return };
         let Some(Some((info, config, faces))) = win.with(|s, _| {
             let t = s.terminal_mut()?;
-            Some((t.take_startup_info()?, t.config().clone(), t.cached_faces()))
+            // The files' configuration: the config service starts from it
+            // and every later window takes it (a profile's look is the
+            // first window's own).
+            Some((
+                t.take_startup_info()?,
+                t.file_config().clone(),
+                t.cached_faces(),
+            ))
         }) else {
             return;
         };
@@ -1175,12 +1189,26 @@ impl App {
 
     // ------------------------------------------------ settings and About
 
-    /// What the settings window shows: the core's model of the
+    /// What the settings rows' notes are built from: what this shell
+    /// knows ([`shell_facts`]) and what the terminal window in front (the
+    /// one most recently focused, where Settings was opened from) knows of
+    /// itself, its session daemon and its notification rules. A window
+    /// that is busy (in a modal loop) adds nothing: no fact, no note.
+    fn settings_facts(&self) -> Facts {
+        let mut facts = shell_facts(self.build);
+        if let Some(w) = self.most_recent() {
+            let _ = w.with(|s, _| s.terminal().map(|t| t.fill_settings_facts(&mut facts)));
+        }
+        facts
+    }
+
+    /// What the settings window shows: the core's rows for this system
+    /// with the notes of [`settings_facts`](Self::settings_facts), for the
     /// configuration in force (each value's source read from the files
     /// now), the user file it writes, and the theme names.
     fn settings_input(&self) -> settings::Input {
         settings::Input {
-            model: self.instance.settings_model(),
+            model: self.instance.settings_model_with(&self.settings_facts()),
             user_config: self.instance.user_config_path(),
             themes: self
                 .instance
@@ -1214,6 +1242,29 @@ impl App {
             return;
         };
         self.settings = settings::open(class, input);
+        // Coming back to the window builds its notes again from what is
+        // true then (another terminal window in front, a daemon updated).
+        if let Some(w) = &self.settings {
+            let link = Rc::clone(&self.link);
+            let _ = w.with(|s, _| {
+                s.set_on_activate(Box::new(move || link.send(AppEvent::SettingsActivated)));
+            });
+        }
+    }
+
+    /// The settings window became active: its rows are built again when
+    /// the facts changed what they say, and left as they are otherwise.
+    fn settings_facts_changed(&mut self) {
+        let Some(w) = self.settings.clone() else {
+            return;
+        };
+        if !sys::is_window(w.hwnd) {
+            self.settings = None;
+            return;
+        }
+        let input = self.settings_input();
+        let hwnd = w.hwnd;
+        let _ = w.with(|s, _| s.refresh_if_changed(hwnd, input));
     }
 
     fn refresh_settings(&mut self) {
@@ -1313,4 +1364,14 @@ fn mark_mapped(id: WindowId) {
             i64::try_from(id.0).unwrap_or(i64::MAX),
         )],
     );
+}
+
+/// What only this shell knows for the settings rows' notes: the system,
+/// the Windows build (a backdrop material needs 22621) and what blur the
+/// build gives ([`appearance::blur_support`]).
+pub(crate) fn shell_facts(build: Option<u32>) -> Facts {
+    let mut facts = Facts::unknown(crabitty_config::System::current());
+    facts.windows_build = build;
+    facts.blur = appearance::blur_support(build);
+    facts
 }

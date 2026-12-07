@@ -16,7 +16,7 @@
 // of help text are shared with the macOS shell (`crabitty_core::settings::view`).
 #[cfg_attr(not(windows), allow(unused_imports))]
 pub(crate) use crabitty_core::settings::view::{
-    Control, parse_input, row_view_keys, row_view_ordered, visible_rows, wrap,
+    Control, RowView, parse_input, row_view_keys, row_view_ordered, visible_rows, wrap,
 };
 
 /// A rectangle `x, y, width, height` in physical client pixels.
@@ -27,7 +27,7 @@ pub(crate) type Rect = [i32; 4];
 pub(crate) struct RowRects {
     /// Title (one line).
     pub title: Rect,
-    /// Hint (one line, below the title).
+    /// Hint (its lines, below the title, in the left column).
     pub hint: Rect,
     /// The control.
     pub control: Rect,
@@ -35,9 +35,53 @@ pub(crate) struct RowRects {
     pub reset: Rect,
     /// Help text (its lines), below.
     pub help: Rect,
-    /// A key list or an ordered list under the help, as wide as the row
+    /// The note under the help: the value in use, why the setting has no
+    /// effect now, why Reset is off (zero high when there is none).
+    pub note: Rect,
+    /// A key list or an ordered list under the note, as wide as the row
     /// (zero high for other rows).
     pub below: Rect,
+}
+
+/// How much text one row holds, for [`rows_of`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct RowLines {
+    /// Lines of the hint (at least one is laid out).
+    pub hint: usize,
+    /// Lines of help.
+    pub help: usize,
+    /// Lines of the note.
+    pub note: usize,
+    /// Pixels of the key list or ordered list under the row.
+    pub below: i32,
+}
+
+/// The note shown under a row's help, in this order: the value in use
+/// where it differs from the stored one (the control keeps the stored
+/// value, which is what is written), why the setting has no effect now
+/// or what limits it, and why Reset is off. Empty when there is nothing
+/// to say.
+///
+/// Why Reset is off is left out for a default value (the hint line says
+/// "Default" already, and every such row would carry the same sentence)
+/// and for a value shown read-only whose note already says where it is
+/// set (local.toml, the command line).
+pub(crate) fn note_text(view: &RowView) -> String {
+    let mut out: Vec<String> = Vec::new();
+    if let Some(v) = &view.in_force {
+        out.push(format!("The value in use is {v}."));
+    }
+    if let Some(n) = &view.note {
+        out.push(n.clone());
+    }
+    if let Some(r) = &view.reset_reason {
+        let default = r == crabitty_core::settings::RESET_DEFAULT;
+        let said = view.note.is_some() && matches!(view.control, Control::ReadOnly(_));
+        if !default && !said {
+            out.push(r.clone());
+        }
+    }
+    out.join(" ")
 }
 
 /// Fixed metrics at 96 DPI (our choice; Microsoft's layout guidance uses
@@ -129,11 +173,40 @@ pub(crate) fn rows(
 
 /// [`rows`], where row `i` also has a part `below[i]` pixels high under
 /// its help ([`below_width`] wide).
+#[cfg(test)]
 pub(crate) fn rows_with(
     width: i32,
     line: i32,
     help_lines: &[usize],
     below: &[i32],
+    scale: f32,
+) -> (Vec<RowRects>, i32) {
+    let lines: Vec<RowLines> = help_lines
+        .iter()
+        .enumerate()
+        .map(|(i, &n)| RowLines {
+            hint: 1,
+            help: n,
+            note: 0,
+            below: below.get(i).copied().unwrap_or(0),
+        })
+        .collect();
+    rows_of(width, line, &lines, scale)
+}
+
+/// The width of the left column (title and hint) in a panel `width`
+/// wide.
+pub(crate) fn hint_width(width: i32, scale: f32) -> i32 {
+    (width - 2 * s(metrics::MARGIN, scale)).max(0) * 45 / 100
+}
+
+/// Lays out rows in a panel `width` wide, with a text line `line` pixels
+/// high: row `i` has the hint, help and note lines and the part below that
+/// `lines[i]` gives. Returns each row's rectangles and the total height.
+pub(crate) fn rows_of(
+    width: i32,
+    line: i32,
+    lines: &[RowLines],
     scale: f32,
 ) -> (Vec<RowRects>, i32) {
     use metrics::*;
@@ -142,22 +215,26 @@ pub(crate) fn rows_with(
     let ctl = s(CONTROL_HEIGHT, scale);
     let reset_w = s(RESET_WIDTH, scale);
     let inner = (width - 2 * m).max(0);
-    let left_w = inner * 45 / 100;
+    let left_w = hint_width(width, scale);
     let right_x = m + left_w + m;
     let control_w = (inner - left_w - m - reset_w - m).max(0);
     let mut y = m;
-    let mut out = Vec::with_capacity(help_lines.len());
-    for (i, &n) in help_lines.iter().enumerate() {
-        let head = (2 * line).max(ctl);
-        let help_h = line * n as i32;
-        let below_h = below.get(i).copied().unwrap_or(0).max(0);
-        let below_y = y + head + help_h + if below_h > 0 { s(6, scale) } else { 0 };
+    let mut out = Vec::with_capacity(lines.len());
+    for l in lines {
+        let hint_h = line * l.hint.max(1) as i32;
+        let head = (line + hint_h).max(ctl);
+        let help_h = line * l.help as i32;
+        let note_h = line * l.note as i32;
+        let note_y = y + head + help_h;
+        let below_h = l.below.max(0);
+        let below_y = note_y + note_h + if below_h > 0 { s(6, scale) } else { 0 };
         out.push(RowRects {
             title: [m, y, left_w, line],
-            hint: [m, y + line, left_w, line],
+            hint: [m, y + line, left_w, hint_h],
             control: [right_x, y, control_w, ctl],
             reset: [right_x + control_w + m, y, reset_w, ctl],
             help: [m, y + head, inner, help_h],
+            note: [m, note_y, inner, note_h],
             below: [m, below_y, inner, below_h],
         });
         y = below_y + below_h + gap;
@@ -398,5 +475,88 @@ mod tests {
         assert!(add[2][0] + add[2][2] <= w);
         assert!(oh >= add[1][1] + add[1][3]);
         assert!(ordered_block(w, 0, false, 1.0).0.add.is_none());
+    }
+
+    // Broken, this shows a long hint cut to one line or drawn over the
+    // help, a note drawn over the help or the next row, or a list under a
+    // row drawn over its note.
+    #[test]
+    fn hints_and_notes_take_their_lines() {
+        let lines = [
+            RowLines {
+                hint: 3,
+                help: 2,
+                note: 2,
+                below: 40,
+            },
+            RowLines {
+                hint: 0,
+                help: 0,
+                note: 0,
+                below: 0,
+            },
+        ];
+        let (r, total) = rows_of(600, 16, &lines, 1.0);
+        assert_eq!(r[0].hint[3], 48, "three lines of hint");
+        assert!(r[0].help[1] >= r[0].hint[1] + r[0].hint[3]);
+        assert_eq!(r[0].note[1], r[0].help[1] + r[0].help[3]);
+        assert_eq!(r[0].note[3], 32);
+        assert!(r[0].below[1] >= r[0].note[1] + r[0].note[3]);
+        assert!(r[1].title[1] >= r[0].below[1] + r[0].below[3]);
+        // A row without a hint still keeps its one line, and no note.
+        assert_eq!(r[1].hint[3], 16);
+        assert_eq!(r[1].note[3], 0);
+        assert!(total >= r[1].help[1] + r[1].help[3]);
+        assert_eq!(hint_width(600, 1.0), r[0].title[2]);
+        // The same rows through the older entry point, without notes.
+        let (old, _) = rows_with(600, 16, &[2, 0], &[40, 0], 1.0);
+        assert_eq!(old[0].note[3], 0);
+        assert_eq!(old[0].help, [12, 12 + 32, 576, 32]);
+    }
+
+    fn view(control: Control) -> RowView {
+        RowView {
+            path: "window.padding",
+            title: "Padding".into(),
+            hint: "Default".into(),
+            help: String::new(),
+            control,
+            can_reset: false,
+            note: None,
+            in_force: None,
+            reset_reason: None,
+        }
+    }
+
+    // Broken, this shows the value in use, a note or why Reset is off
+    // missing under a row, the same sentence twice for a value set in
+    // local.toml or on the command line, or every default row saying it
+    // is the default.
+    #[test]
+    fn the_note_says_the_value_in_use_why_and_why_not_reset() {
+        use crabitty_core::settings::effect::{FROM_LOCAL_FILE, OPACITY_UNDER_GLASS};
+        use crabitty_core::settings::{RESET_DEFAULT, RESET_FROM_LOCAL_FILE, RESET_FROM_SYSTEM};
+        assert_eq!(note_text(&view(Control::Edit("4".into()))), "");
+        let glass = RowView {
+            in_force: Some("0.72".into()),
+            note: Some(OPACITY_UNDER_GLASS.into()),
+            reset_reason: Some(RESET_DEFAULT.into()),
+            ..view(Control::Edit("1.0".into()))
+        };
+        assert_eq!(
+            note_text(&glass),
+            format!("The value in use is 0.72. {OPACITY_UNDER_GLASS}")
+        );
+        let system = RowView {
+            reset_reason: Some(RESET_FROM_SYSTEM.into()),
+            ..view(Control::Edit("3".into()))
+        };
+        assert_eq!(note_text(&system), RESET_FROM_SYSTEM);
+        let local = RowView {
+            note: Some(FROM_LOCAL_FILE.into()),
+            reset_reason: Some(RESET_FROM_LOCAL_FILE.into()),
+            ..view(Control::ReadOnly("4".into()))
+        };
+        assert_eq!(note_text(&local), FROM_LOCAL_FILE);
     }
 }

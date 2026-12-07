@@ -16,9 +16,24 @@
 //! (ADR 0110: documented APIs only).
 
 use crabitty_config::model::Backdrop;
+use crabitty_core::settings::effect::BlurSupport;
 
-/// First build with `DWMWA_SYSTEMBACKDROP_TYPE`.
-pub(crate) const BACKDROP_MIN_BUILD: u32 = 22621;
+/// First build with `DWMWA_SYSTEMBACKDROP_TYPE`: the core's number, so the
+/// note on the settings row and what this shell asks DWM for never
+/// disagree.
+pub(crate) const BACKDROP_MIN_BUILD: u32 = crabitty_core::settings::effect::BACKDROP_MIN_BUILD;
+
+/// What blur this Windows build gives the settings rows' notes: blur
+/// behind the window is the Acrylic material ([`backdrop_choice`]), so a
+/// build without materials has none (the shell asks for nothing older:
+/// documented APIs only); an unknown build says nothing.
+pub(crate) fn blur_support(build: Option<u32>) -> BlurSupport {
+    match build {
+        None => BlurSupport::Unknown,
+        Some(b) if b < BACKDROP_MIN_BUILD => BlurSupport::CompositorLacks,
+        Some(_) => BlurSupport::Available,
+    }
+}
 
 /// `DWM_SYSTEMBACKDROP_TYPE` values.
 pub(crate) mod dwmsbt {
@@ -126,5 +141,29 @@ mod tests {
         assert_eq!(prefers_dark(None), None);
         assert!(is_color_set_change("ImmersiveColorSet"));
         assert!(!is_color_set_change("Policy"));
+    }
+
+    // Broken, this shows the blur row silent on a Windows build that has
+    // no backdrop materials (blur then does nothing), a note on a build
+    // that has them, or a note made up from a build nobody knows.
+    #[test]
+    fn blur_follows_the_build() {
+        assert_eq!(blur_support(None), BlurSupport::Unknown);
+        assert_eq!(blur_support(Some(19045)), BlurSupport::CompositorLacks);
+        assert_eq!(
+            blur_support(Some(BACKDROP_MIN_BUILD - 1)),
+            BlurSupport::CompositorLacks
+        );
+        assert_eq!(
+            blur_support(Some(BACKDROP_MIN_BUILD)),
+            BlurSupport::Available
+        );
+        assert_eq!(blur_support(Some(26100)), BlurSupport::Available);
+        // The shell asks DWM for a material from the same build on.
+        assert!(
+            backdrop_choice(Backdrop::Auto, true, Some(BACKDROP_MIN_BUILD))
+                .system_type
+                .is_some()
+        );
     }
 }
