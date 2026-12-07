@@ -40,6 +40,12 @@
 //!   and refuses when the file changed since `expected` (the caller
 //!   re-reads and re-applies). The watcher then reloads the file like any
 //!   other save.
+//! - [`fill_in`] adds to a config file, as comments, what the reference
+//!   config file holds and the file lacks (every setting and default key),
+//!   and never changes or removes a line. The program's own settings
+//!   window saves with [`write_user_file_filled`], and opening the file
+//!   for a person goes through [`fill_in_file`]; other writers (the
+//!   command-line tools) keep to [`write_user_file`].
 //!
 //! Sizes are bounded: the file by the loader's 1 MiB cap, a key path to 8
 //! segments of at most 256 bytes, a value to 16 levels and 10 000 nodes.
@@ -346,6 +352,101 @@ pub fn write_user_file(
     expected: Option<FileStamp>,
     edits: &[Edit],
 ) -> Result<FileStamp, EditError> {
+    write_text(path, expected, |original| {
+        let original = original.unwrap_or("");
+        let new = apply_edits(original, edits)?;
+        Ok((new != original).then_some(new))
+    })
+}
+
+/// [`write_user_file`] for the program's own settings window: a missing
+/// file starts as `reference` (the reference config file of this system)
+/// before the edits apply, and the edited text is then filled in from
+/// `reference` ([`fill_in`]), so that the file goes on holding every
+/// setting and default key. When the edits change nothing, nothing is
+/// written, as with [`write_user_file`].
+pub fn write_user_file_filled(
+    path: &Path,
+    expected: Option<FileStamp>,
+    edits: &[Edit],
+    reference: &str,
+) -> Result<FileStamp, EditError> {
+    write_text(path, expected, |original| {
+        let base = original.unwrap_or(reference);
+        let edited = apply_edits(base, edits)?;
+        if edited == base {
+            return Ok(None);
+        }
+        Ok(Some(fill_in(&edited, reference)))
+    })
+}
+
+/// What [`fill_in_file`] did.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Filled {
+    /// There was no file: it was made, holding the reference.
+    Created,
+    /// Lines of the reference the file lacked were added to it.
+    FilledIn,
+    /// Nothing was written: the file lacked nothing, or it does not load
+    /// (the person is mending it, and the loader's own message says what is
+    /// wrong), or it is not TOML.
+    Unchanged,
+}
+
+/// Brings the config file at `path` up to date with `reference` (the
+/// reference config file of this system): a missing file (and its folder)
+/// is made holding `reference`; a file that exists and loads is filled in
+/// ([`fill_in`]). The file is replaced atomically, as by
+/// [`write_user_file`], and only when nobody saved it in between (one more
+/// try when somebody did). Refused as [`write_user_file`] refuses: a
+/// symbolic link or another file that is not a regular one, a file over
+/// [`MAX_CONFIG_BYTES`], a file that cannot be read or written.
+pub fn fill_in_file(path: &Path, reference: &str) -> Result<Filled, EditError> {
+    let mut retried = false;
+    loop {
+        check_target(path)?;
+        let expected = read_bytes(path)?.map(|bytes| FileStamp::of(&bytes));
+        let mut outcome = Filled::Unchanged;
+        let written = write_text(path, expected, |original| match original {
+            None => {
+                outcome = Filled::Created;
+                Ok(Some(reference.to_owned()))
+            }
+            Some(text) => {
+                if crate::parse_str(text, Layer::User).is_err() {
+                    return Ok(None);
+                }
+                let new = fill_in(text, reference);
+                if new == text {
+                    return Ok(None);
+                }
+                outcome = Filled::FilledIn;
+                Ok(Some(new))
+            }
+        });
+        match written {
+            Ok(_) => return Ok(outcome),
+            Err(EditError::Changed) if !retried => retried = true,
+            Err(EditError::Unparsable(_)) => return Ok(Filled::Unchanged),
+            Err(e) => return Err(e),
+        }
+    }
+}
+
+/// Reads `path` (refusing a link or another file that is not a regular
+/// one), checks it against `expected`, asks `make` for the new text (given
+/// the current text, `None` when the file does not exist; `None` back
+/// writes nothing), and replaces the file atomically: an exclusively
+/// created sibling temporary file, written, flushed, checked with the real
+/// loader, then renamed over the original after a last look that nobody
+/// saved it in between. Keeps the original's Unix permissions; makes the
+/// file's folder when it is missing.
+fn write_text(
+    path: &Path,
+    expected: Option<FileStamp>,
+    make: impl FnOnce(Option<&str>) -> Result<Option<String>, EditError>,
+) -> Result<FileStamp, EditError> {
     let existed = check_target(path)?;
     let current = if existed { read_bytes(path)? } else { None };
     let stamp = current.as_deref().map(FileStamp::of);
@@ -353,13 +454,17 @@ pub fn write_user_file(
         return Err(EditError::Changed);
     }
     let original = match current {
-        Some(bytes) => String::from_utf8(bytes)
-            .map_err(|_| EditError::Unparsable("the file is not valid UTF-8".into()))?,
-        None => String::new(),
+        Some(bytes) => Some(
+            String::from_utf8(bytes)
+                .map_err(|_| EditError::Unparsable("the file is not valid UTF-8".into()))?,
+        ),
+        None => None,
     };
-    let new = apply_edits(&original, edits)?;
-    if new == original {
+    let Some(new) = make(original.as_deref())? else {
         return Ok(stamp.unwrap_or_else(|| FileStamp::of(b"")));
+    };
+    if new.len() as u64 > MAX_FILE_BYTES {
+        return Err(too_large());
     }
     let dir = match path.parent() {
         Some(p) if !p.as_os_str().is_empty() => p.to_path_buf(),
@@ -490,6 +595,781 @@ pub fn parse_table(text: &str) -> Option<Table> {
     }
     let text = text.strip_prefix(BOM).unwrap_or(text);
     toml::from_str::<Table>(text).ok()
+}
+
+// ------------------------------------------------------------ fill-in
+
+/// The largest config file read or written, in bytes (the loader's cap).
+pub const MAX_CONFIG_BYTES: u64 = MAX_FILE_BYTES;
+
+/// `text` with every line that is not blank, a comment or a `[table]`
+/// header line commented out (`# ` put before it), line endings kept. The
+/// reference config file is the shipped example run through this: every
+/// table stays a real header, so that removing the `#` of one key's line
+/// is enough to set it.
+pub fn commented_out(text: &str) -> String {
+    let mut out = String::with_capacity(text.len() + text.len() / 8);
+    for line in text.split_inclusive('\n') {
+        let content = line.trim_end_matches(['\n', '\r']);
+        if !is_blank(content) && !is_comment(content) && real_header(content).is_none() {
+            out.push_str("# ");
+        }
+        out.push_str(line);
+    }
+    out
+}
+
+/// Adds to the config file `text` what the reference config file
+/// `reference` holds and `text` lacks, as comments, and never changes or
+/// removes a line that is there:
+///
+/// - the reference's opening comment block, at the top, when the file
+///   does not hold its first line;
+/// - for each table of the reference whose `[header]` the file has, the
+///   reference's commented lines of each key the table has neither as a
+///   real key nor as a commented line (`# key = ...`), with the comment
+///   lines that describe it, after the table's last key; the same for the
+///   keys before the first table; a commented example block (a run that
+///   starts with a commented `# [header]`) or a paragraph of comments is
+///   added when the file holds no line with its header or its first line;
+/// - each table of the reference the file does not have, as a real
+///   `[header]` with its commented lines, at the end of the file, in the
+///   reference's order. A commented header in the file does not count; a
+///   table the file defines in another way (with dotted keys, inline, as
+///   an array of tables) is left alone, since a header would clash.
+///
+/// Only comment lines, blank lines and empty table headers are added, so
+/// the file loads to the same configuration, with the same warnings or
+/// errors; that is checked, and when it would not hold (or the file would
+/// pass [`MAX_CONFIG_BYTES`]) `text` is returned unchanged. A file that is
+/// not TOML is returned unchanged too. Line endings (LF or CRLF), a byte
+/// order mark and the presence of a final newline are kept. Filling in
+/// the result again changes nothing.
+pub fn fill_in(text: &str, reference: &str) -> String {
+    match fill_in_unchecked(text, reference) {
+        Some(out) if out.len() as u64 <= MAX_FILE_BYTES && loads_alike(text, &out) => out,
+        _ => text.to_owned(),
+    }
+}
+
+/// Whether two texts of the user file load to the same configuration with
+/// the same warnings, or are refused with the same errors (where they are
+/// aside: added lines move them).
+pub(crate) fn loads_alike(a: &str, b: &str) -> bool {
+    type Outcome = (Option<Config>, Vec<(crate::Severity, String)>);
+    fn outcome(text: &str) -> Outcome {
+        match crate::parse_str(text, Layer::User) {
+            Ok(l) => (
+                Some(l.config),
+                l.warnings
+                    .into_iter()
+                    .map(|d| (d.severity, d.message))
+                    .collect(),
+            ),
+            Err(r) => (
+                None,
+                r.diagnostics
+                    .into_iter()
+                    .map(|d| (d.severity, d.message))
+                    .collect(),
+            ),
+        }
+    }
+    outcome(a) == outcome(b)
+}
+
+/// [`fill_in`] without its final check: `None` when the file is not TOML
+/// or either text is over the cap.
+pub(crate) fn fill_in_unchecked(text: &str, reference: &str) -> Option<String> {
+    if text.len() as u64 > MAX_FILE_BYTES || reference.len() as u64 > MAX_FILE_BYTES {
+        return None;
+    }
+    let (bom, body) = match text.strip_prefix(BOM) {
+        Some(rest) => (BOM, rest),
+        None => ("", text),
+    };
+    let doc = Document::parse(body).ok()?;
+    let reference = Reference::parse(reference);
+    let map = FileMap::new(&doc, body);
+    let root = doc.as_table();
+    let mut inserts: Vec<(usize, Vec<Out<'_>>)> = Vec::new();
+
+    // The opening comment block.
+    if let Some(first) = reference.head.first()
+        && !map.has_line(first)
+    {
+        let mut block: Vec<Out<'_>> = reference.head.iter().copied().map(Out::Text).collect();
+        block.push(Out::Blank);
+        inserts.push((0, block));
+    }
+
+    // Keys before the first table.
+    let top_end = map
+        .headers
+        .first()
+        .map_or(body.len(), |&h| line_start(body, h));
+    let top = map.scan(0, top_end);
+    let mut block = Vec::new();
+    for item in &reference.top {
+        if !map.has_item(item, root, &top.commented) {
+            item.emit(&mut block);
+        }
+    }
+    if !block.is_empty() {
+        let at = match top
+            .last_end
+            .max(last_value_end(root).map(|e| line_end(body, e)))
+        {
+            Some(at) => at,
+            None if top_end < body.len() => {
+                // Above the comment lines that belong to the first table.
+                block.push(Out::Blank);
+                map.comments_above(top_end)
+            }
+            None => body.len(),
+        };
+        inserts.push((at, block));
+    }
+
+    // Tables the file has: their missing keys. Tables it lacks: whole.
+    let mut appended: Vec<Out<'_>> = Vec::new();
+    for table in &reference.tables {
+        match place(root, &table.path) {
+            Place::Header(t) => {
+                let Some(h) = t.span() else { continue };
+                let start = line_end(body, h.end);
+                let end = map
+                    .headers
+                    .iter()
+                    .copied()
+                    .find(|&s| s > h.start)
+                    .map_or(body.len(), |s| line_start(body, s));
+                let region = map.scan(start, end.max(start));
+                let mut block = Vec::new();
+                for item in &table.items {
+                    if !map.has_item(item, t, &region.commented) {
+                        item.emit(&mut block);
+                    }
+                }
+                if !block.is_empty() {
+                    let at = region
+                        .last_end
+                        .max(last_value_end(t).map(|e| line_end(body, e)))
+                        .unwrap_or(start);
+                    inserts.push((at, block));
+                }
+            }
+            Place::Absent => {
+                appended.push(Out::Blank);
+                appended.push(Out::Text(table.header));
+                for &line in &table.body {
+                    if is_blank(line) {
+                        appended.push(Out::Blank);
+                    } else {
+                        appended.push(Out::Text(line));
+                    }
+                }
+            }
+            Place::Elsewhere => {}
+        }
+    }
+    if appended.iter().any(|o| matches!(o, Out::Text(_))) {
+        inserts.push((body.len(), appended));
+    }
+    if inserts.is_empty() {
+        return Some(text.to_owned());
+    }
+    let nl = if body.contains("\r\n") { "\r\n" } else { "\n" };
+    Some(format!("{bom}{}", render_filled(body, inserts, nl)))
+}
+
+/// A line to add: text (without its line ending), or a blank line that is
+/// written only between two lines that are not blank.
+#[derive(Clone, Copy, Debug)]
+enum Out<'r> {
+    Text(&'r str),
+    Blank,
+}
+
+/// `body` with the blocks of `inserts` added at their line starts (or at
+/// the end), in order; a block at the same place as another goes after
+/// it. The body's bytes are all kept, in order.
+fn render_filled(body: &str, mut inserts: Vec<(usize, Vec<Out<'_>>)>, nl: &str) -> String {
+    inserts.sort_by_key(|(at, _)| *at);
+    let added: usize = inserts
+        .iter()
+        .flat_map(|(_, b)| b)
+        .map(|o| match o {
+            Out::Text(t) => t.len() + 2,
+            Out::Blank => 2,
+        })
+        .sum();
+    let mut out = String::with_capacity(body.len() + added);
+    // Whether the last line written is blank (the start counts as one, so
+    // that nothing starts with a blank line).
+    let mut last_blank = true;
+    let mut pending = false;
+    let mut at = 0;
+    let copy = |out: &mut String, chunk: &str, pending: &mut bool, last_blank: &mut bool| {
+        if chunk.is_empty() {
+            return;
+        }
+        let first = &chunk[..chunk.find('\n').map_or(chunk.len(), |i| i + 1)];
+        if *pending && !*last_blank && !is_blank(first) {
+            out.push_str(nl);
+        }
+        *pending = false;
+        out.push_str(chunk);
+        let trimmed = chunk.strip_suffix('\n').unwrap_or(chunk);
+        let last = &trimmed[trimmed.rfind('\n').map_or(0, |i| i + 1)..];
+        *last_blank = is_blank(last);
+    };
+    let mut wrote_at_end = false;
+    for (pos, block) in inserts {
+        let pos = pos.min(body.len());
+        if pos > at {
+            copy(&mut out, &body[at..pos], &mut pending, &mut last_blank);
+            at = pos;
+        }
+        for o in block {
+            match o {
+                Out::Blank => pending = true,
+                Out::Text(t) => {
+                    if !out.is_empty() && !out.ends_with('\n') {
+                        out.push_str(nl);
+                    }
+                    if pending && !last_blank {
+                        out.push_str(nl);
+                    }
+                    pending = false;
+                    out.push_str(t);
+                    out.push_str(nl);
+                    last_blank = is_blank(t);
+                    wrote_at_end = at == body.len();
+                }
+            }
+        }
+    }
+    if at < body.len() {
+        copy(&mut out, &body[at..], &mut pending, &mut last_blank);
+    } else if wrote_at_end && !body.is_empty() && !body.ends_with('\n') {
+        // The file had no final newline: neither has the result.
+        let cut = out.len() - nl.len();
+        out.truncate(cut);
+    }
+    out
+}
+
+/// What a reference item is known by in a file.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum ItemKey {
+    /// A key of the table: present as a real key or a commented line.
+    Key(String),
+    /// A commented example block, by its first commented header (such as
+    /// `[[notify.rule]]`): present when a line of the file starts with it,
+    /// commented or not.
+    Header(String),
+    /// A paragraph of comments, by its first line: present when the file
+    /// holds that line.
+    Prose(String),
+}
+
+/// A run of reference lines added as one: the comment lines that describe
+/// a key and the key's commented line (with the lines a list or table
+/// value runs on to), a commented example block, or a paragraph.
+#[derive(Clone, Debug)]
+struct RefItem<'r> {
+    key: ItemKey,
+    lines: Vec<&'r str>,
+    /// A blank line stood before it in the reference.
+    blank_before: bool,
+}
+
+impl<'r> RefItem<'r> {
+    fn emit(&self, block: &mut Vec<Out<'r>>) {
+        if self.blank_before {
+            block.push(Out::Blank);
+        }
+        block.extend(self.lines.iter().copied().map(Out::Text));
+    }
+}
+
+/// A `[table]` of the reference and what it holds.
+#[derive(Clone, Debug)]
+struct RefTable<'r> {
+    path: Vec<String>,
+    header: &'r str,
+    /// The comment and blank lines after the header, trailing blank lines
+    /// left out.
+    body: Vec<&'r str>,
+    items: Vec<RefItem<'r>>,
+}
+
+/// The reference config file, as fill-in reads it. Only its comment lines,
+/// blank lines and `[table]` header lines are ever copied; any other line
+/// (a value, an `[[array]]` header and what follows it) is passed over.
+#[derive(Clone, Debug, Default)]
+struct Reference<'r> {
+    /// The comment lines it starts with.
+    head: Vec<&'r str>,
+    /// The items before the first table.
+    top: Vec<RefItem<'r>>,
+    /// Its tables, the first of each path only.
+    tables: Vec<RefTable<'r>>,
+}
+
+impl<'r> Reference<'r> {
+    fn parse(text: &'r str) -> Self {
+        let text = text.strip_prefix(BOM).unwrap_or(text);
+        let lines: Vec<&str> = text.lines().collect();
+        let mut i = 0;
+        let mut head = Vec::new();
+        while i < lines.len() && is_comment(lines[i]) {
+            head.push(lines[i]);
+            i += 1;
+        }
+        let mut top: Vec<&str> = Vec::new();
+        let mut tables: Vec<(Vec<String>, &str, Vec<&str>)> = Vec::new();
+        let mut in_array = false;
+        for &line in &lines[i..] {
+            if let Some(path) = real_header(line) {
+                in_array = false;
+                tables.push((path, line, Vec::new()));
+                continue;
+            }
+            if line.trim_start_matches([' ', '\t']).starts_with("[[") {
+                in_array = true;
+                continue;
+            }
+            if in_array || !(is_blank(line) || is_comment(line)) {
+                continue;
+            }
+            match tables.last_mut() {
+                Some((_, _, body)) => body.push(line),
+                None => top.push(line),
+            }
+        }
+        let mut out = Self {
+            head,
+            top: items(&top),
+            tables: Vec::new(),
+        };
+        for (path, header, mut body) in tables {
+            if out.tables.iter().any(|t| t.path == path) {
+                continue;
+            }
+            while body.last().is_some_and(|l| is_blank(l)) {
+                body.pop();
+            }
+            let items = items(&body);
+            out.tables.push(RefTable {
+                path,
+                header,
+                body,
+                items,
+            });
+        }
+        out
+    }
+}
+
+/// Cuts a region of reference lines (comments and blank lines) into items.
+fn items<'r>(lines: &[&'r str]) -> Vec<RefItem<'r>> {
+    struct Cut<'a> {
+        out: Vec<RefItem<'a>>,
+        cur: Vec<&'a str>,
+        blank_before: bool,
+        block: Option<String>,
+        /// Brackets the last key's value left open: its next lines belong
+        /// to it.
+        depth: i64,
+    }
+    impl Cut<'_> {
+        fn flush(&mut self) {
+            let block = self.block.take();
+            if self.cur.is_empty() {
+                return;
+            }
+            let lines = std::mem::take(&mut self.cur);
+            let key = match block {
+                Some(h) => ItemKey::Header(h),
+                None => ItemKey::Prose(lines[0].trim_end().to_owned()),
+            };
+            self.out.push(RefItem {
+                key,
+                lines,
+                blank_before: self.blank_before,
+            });
+            self.blank_before = false;
+        }
+    }
+    let mut c = Cut {
+        out: Vec::new(),
+        cur: Vec::new(),
+        blank_before: false,
+        block: None,
+        depth: 0,
+    };
+    for &line in lines {
+        if is_blank(line) {
+            c.flush();
+            c.depth = 0;
+            c.blank_before = true;
+            continue;
+        }
+        if c.depth > 0 {
+            if let Some(last) = c.out.last_mut() {
+                last.lines.push(line);
+            }
+            c.depth = (c.depth + bracket_depth(comment_text(line))).max(0);
+            continue;
+        }
+        if c.block.is_some() {
+            c.cur.push(line);
+            continue;
+        }
+        if let Some(h) = commented_header(line) {
+            c.block = Some(h.to_owned());
+            c.cur.push(line);
+            continue;
+        }
+        if let Some((key, value)) = commented_key(line) {
+            c.cur.push(line);
+            let lines = std::mem::take(&mut c.cur);
+            c.out.push(RefItem {
+                key: ItemKey::Key(key),
+                lines,
+                blank_before: c.blank_before,
+            });
+            c.blank_before = false;
+            c.depth = bracket_depth(value).max(0);
+            continue;
+        }
+        c.cur.push(line);
+    }
+    c.flush();
+    c.out
+}
+
+/// Where a table of the reference is in a file.
+enum Place<'d> {
+    /// Not there, or only implied by tables under it: a header may be
+    /// added.
+    Absent,
+    /// Under its own `[header]`.
+    Header(&'d ETable),
+    /// Defined in a way a header would clash with (dotted keys, inline,
+    /// an array of tables, a value).
+    Elsewhere,
+}
+
+fn place<'d>(root: &'d ETable, path: &[String]) -> Place<'d> {
+    let mut t = root;
+    for seg in path {
+        match t.get(seg) {
+            None | Some(Item::None) => return Place::Absent,
+            Some(Item::Table(sub)) => t = sub,
+            Some(_) => return Place::Elsewhere,
+        }
+    }
+    if is_header(t) {
+        if t.span().is_some() {
+            Place::Header(t)
+        } else {
+            Place::Elsewhere
+        }
+    } else if t.is_dotted() {
+        Place::Elsewhere
+    } else {
+        Place::Absent
+    }
+}
+
+/// What a region of the file holds, for fill-in.
+struct Scan {
+    /// The keys of its commented key lines.
+    commented: std::collections::BTreeSet<String>,
+    /// Just past its last commented key line (and the lines its value runs
+    /// on to).
+    last_end: Option<usize>,
+}
+
+/// The lines of the file, with what fill-in needs to know about them.
+struct FileMap<'a> {
+    body: &'a str,
+    /// Starts of every header (`[t]` and `[[t]]`), in order.
+    headers: Vec<usize>,
+    /// The values that run over several lines, merged, in order: a line
+    /// that starts inside one is part of a value, not a line of its own.
+    multi: Vec<Range<usize>>,
+    /// Every line, without its line ending and trailing white space.
+    lines: std::collections::HashSet<&'a str>,
+    /// Every line without the `#` characters and white space it starts
+    /// with.
+    stripped: Vec<&'a str>,
+}
+
+impl<'a> FileMap<'a> {
+    fn new(doc: &Document<&str>, body: &'a str) -> Self {
+        let mut headers = Vec::new();
+        header_starts(doc.as_table(), &mut headers);
+        headers.sort_unstable();
+        let mut spans = Vec::new();
+        value_spans(doc.as_table(), &mut spans);
+        spans.retain(|r| body.get(r.clone()).is_some_and(|v| v.contains('\n')));
+        spans.sort_by_key(|r| r.start);
+        let mut multi: Vec<Range<usize>> = Vec::new();
+        for r in spans {
+            match multi.last_mut() {
+                Some(last) if r.start <= last.end => last.end = last.end.max(r.end),
+                _ => multi.push(r),
+            }
+        }
+        let mut lines = std::collections::HashSet::new();
+        let mut stripped = Vec::new();
+        for line in body.lines() {
+            lines.insert(line.trim_end());
+            stripped.push(
+                line.trim_start_matches([' ', '\t'])
+                    .trim_start_matches('#')
+                    .trim_start_matches([' ', '\t']),
+            );
+        }
+        Self {
+            body,
+            headers,
+            multi,
+            lines,
+            stripped,
+        }
+    }
+
+    /// Whether the line that starts at `pos` lies inside a value.
+    fn in_value(&self, pos: usize) -> bool {
+        let i = self.multi.partition_point(|r| r.start < pos);
+        i > 0 && pos < self.multi[i - 1].end
+    }
+
+    /// Whether the file holds `line` (trailing white space aside).
+    fn has_line(&self, line: &str) -> bool {
+        self.lines.contains(line.trim_end())
+    }
+
+    fn has_item(
+        &self,
+        item: &RefItem<'_>,
+        table: &ETable,
+        commented: &std::collections::BTreeSet<String>,
+    ) -> bool {
+        match &item.key {
+            ItemKey::Key(k) => table.contains_key(k) || commented.contains(k),
+            ItemKey::Header(h) => self.stripped.iter().any(|l| l.starts_with(h.as_str())),
+            ItemKey::Prose(first) => self.has_line(first),
+        }
+    }
+
+    /// The commented keys of the lines from `start` to `end` (line
+    /// starts), leaving out lines inside values.
+    fn scan(&self, start: usize, end: usize) -> Scan {
+        let mut scan = Scan {
+            commented: std::collections::BTreeSet::new(),
+            last_end: None,
+        };
+        let mut depth = 0i64;
+        let mut pos = start;
+        while pos < end {
+            let next = line_end(self.body, pos);
+            let line = &self.body[pos..next];
+            let content = line.trim_end_matches(['\n', '\r']);
+            if self.in_value(pos) {
+                depth = 0;
+            } else if depth > 0 && is_comment(content) {
+                depth = (depth + bracket_depth(comment_text(content))).max(0);
+                scan.last_end = Some(next);
+            } else if let Some((key, value)) = commented_key(content) {
+                scan.commented.insert(key);
+                scan.last_end = Some(next);
+                depth = bracket_depth(value).max(0);
+            } else {
+                depth = 0;
+            }
+            if next <= pos {
+                break;
+            }
+            pos = next;
+        }
+        scan
+    }
+
+    /// The start of the comment lines directly above the header line that
+    /// starts at `header` (blank lines end them), or `header`.
+    fn comments_above(&self, header: usize) -> usize {
+        let mut at = header;
+        while at > 0 {
+            let prev = line_start(self.body, at - 1);
+            if !self.in_value(prev) && is_comment(&self.body[prev..at]) {
+                at = prev;
+            } else {
+                break;
+            }
+        }
+        at
+    }
+}
+
+/// Spans of every value of `t` and the tables in it.
+fn value_spans(t: &ETable, out: &mut Vec<Range<usize>>) {
+    for (_, item) in t.iter() {
+        match item {
+            Item::Value(v) => out.extend(v.span()),
+            Item::Table(sub) => value_spans(sub, out),
+            Item::ArrayOfTables(a) => {
+                for sub in a.iter() {
+                    value_spans(sub, out);
+                }
+            }
+            Item::None => {}
+        }
+    }
+}
+
+fn is_comment(line: &str) -> bool {
+    line.trim_start_matches([' ', '\t']).starts_with('#')
+}
+
+/// The text after the first `#` of a comment line.
+fn comment_text(line: &str) -> &str {
+    line.find('#').map_or("", |i| &line[i + 1..])
+}
+
+/// The path of a `[table]` header line (white space and a comment allowed
+/// around it); `None` for any other line, `[[array]]` headers included.
+fn real_header(line: &str) -> Option<Vec<String>> {
+    let rest = line.trim_start_matches([' ', '\t']).strip_prefix('[')?;
+    if rest.starts_with('[') {
+        return None;
+    }
+    let (path, rest) = dotted_key(rest)?;
+    let rest = rest.strip_prefix(']')?.trim_start_matches([' ', '\t']);
+    let rest = rest.trim_end_matches(['\r', '\n']);
+    (rest.is_empty() || rest.starts_with('#')).then_some(path)
+}
+
+/// The bracketed text of a commented header line (`# [table]`,
+/// `# [[array]]`); `None` for any other line.
+fn commented_header(line: &str) -> Option<&str> {
+    let body = line.trim_start_matches([' ', '\t']).strip_prefix('#')?;
+    let t = body.trim_matches([' ', '\t', '\r', '\n']);
+    (t.starts_with('[') && t.ends_with(']')).then_some(t)
+}
+
+/// The key of a commented key line (`# key = value`, also `#key=value`;
+/// of a dotted key its first part, the key of the table) and the text
+/// after its `=`; `None` for any other line.
+fn commented_key(line: &str) -> Option<(String, &str)> {
+    let body = line.trim_start_matches([' ', '\t']).strip_prefix('#')?;
+    let (path, rest) = dotted_key(body)?;
+    let rest = rest.strip_prefix('=')?;
+    Some((path.into_iter().next()?, rest))
+}
+
+/// A dotted key at the start of `s` (white space around it and its dots
+/// allowed), and the text after it with its leading white space removed.
+fn dotted_key(s: &str) -> Option<(Vec<String>, &str)> {
+    let mut path = Vec::new();
+    let mut rest = s.trim_start_matches([' ', '\t']);
+    loop {
+        let (k, r) = simple_key(rest)?;
+        path.push(k);
+        let r = r.trim_start_matches([' ', '\t']);
+        match r.strip_prefix('.') {
+            Some(r) => rest = r.trim_start_matches([' ', '\t']),
+            None => return Some((path, r)),
+        }
+    }
+}
+
+/// One key at the start of `s`: bare, a basic string or a literal string;
+/// and the text after it.
+fn simple_key(s: &str) -> Option<(String, &str)> {
+    let bare = s
+        .bytes()
+        .take_while(|b| b.is_ascii_alphanumeric() || *b == b'_' || *b == b'-')
+        .count();
+    if bare > 0 {
+        return Some((s[..bare].to_owned(), &s[bare..]));
+    }
+    if let Some(r) = s.strip_prefix('\'') {
+        let end = r.find('\'')?;
+        let key = &r[..end];
+        if key.contains(['\n', '\r']) {
+            return None;
+        }
+        return Some((key.to_owned(), &r[end + 1..]));
+    }
+    let r = s.strip_prefix('"')?;
+    let mut out = String::new();
+    let mut chars = r.char_indices();
+    while let Some((i, c)) = chars.next() {
+        match c {
+            '"' => return Some((out, &r[i + 1..])),
+            '\\' => {
+                let (_, e) = chars.next()?;
+                match e {
+                    '"' => out.push('"'),
+                    '\\' => out.push('\\'),
+                    'b' => out.push('\u{8}'),
+                    't' => out.push('\t'),
+                    'n' => out.push('\n'),
+                    'f' => out.push('\u{c}'),
+                    'r' => out.push('\r'),
+                    'u' | 'U' => {
+                        let n = if e == 'u' { 4 } else { 8 };
+                        let mut v: u32 = 0;
+                        for _ in 0..n {
+                            let (_, h) = chars.next()?;
+                            v = v.checked_mul(16)?.checked_add(h.to_digit(16)?)?;
+                        }
+                        out.push(char::from_u32(v)?);
+                    }
+                    _ => return None,
+                }
+            }
+            '\t' => out.push('\t'),
+            c if c.is_control() => return None,
+            c => out.push(c),
+        }
+    }
+    None
+}
+
+/// Brackets (`[`, `{`) a line of TOML value text opens, less those it
+/// closes, outside strings and before a comment.
+fn bracket_depth(s: &str) -> i64 {
+    let mut depth = 0i64;
+    let mut quote: Option<char> = None;
+    let mut escaped = false;
+    for c in s.chars() {
+        match quote {
+            Some(q) => {
+                if escaped {
+                    escaped = false;
+                } else if q == '"' && c == '\\' {
+                    escaped = true;
+                } else if c == q {
+                    quote = None;
+                }
+            }
+            None => match c {
+                '"' | '\'' => quote = Some(c),
+                '[' | '{' => depth += 1,
+                ']' | '}' => depth -= 1,
+                '#' => break,
+                _ => {}
+            },
+        }
+    }
+    depth
 }
 
 // ------------------------------------------------------------ validation
@@ -1958,6 +2838,305 @@ mod tests {
         assert_eq!((h[1].old_line, h[1].new_line), (3, 4));
         assert!(diff_lines("", "").is_empty());
         assert_eq!(diff_lines("", "a\n")[0].added, ["a"]);
+    }
+
+    /// A reference in the shape of the real one: an opening block, keys
+    /// before the first table, tables with described keys, a commented
+    /// example block and key bindings.
+    const REF: &str = "# Head line one.\n# Head line two.\n\n# Schema version.\n# version = 1\n\n\
+        # Colour theme.\n# theme = \"crab-crimson\"\n\n[window]\n# Initial size.\n# columns = 80\n\
+        # rows = 24\n# Style.\n# style = \"solid\"\n# Blur.\n# blur = false\n\n[cursor]\n# Shape.\n\
+        # shape = \"block\"\n\n[status_bar]\n# Commands.\n# command = []\n\
+        # [[status_bar.command]]\n# name = \"branch\"\n# argv = [\"git\"]\n\n[keybinds]\n\
+        # Every key.\n# \"ctrl+shift+c\" = \"copy\"\n# \"ctrl+shift+v\" = \"paste\"\n";
+
+    fn config_of(text: &str) -> Config {
+        crate::parse_str(text, Layer::User)
+            .unwrap_or_else(|r| panic!("{:#?}", r.diagnostics))
+            .config
+    }
+
+    /// Whether every byte of `a` is in `b`, in order.
+    fn kept_in(a: &str, b: &str) -> bool {
+        let mut it = b.bytes();
+        a.bytes().all(|x| it.any(|y| y == x))
+    }
+
+    /// The properties every fill-in has, and that the file needed no
+    /// last-minute refusal: it was right by construction.
+    fn filled(text: &str) -> String {
+        let out = fill_in(text, REF);
+        assert_eq!(fill_in_unchecked(text, REF).as_deref(), Some(out.as_str()));
+        assert_eq!(fill_in(&out, REF), out, "a second fill-in changed:\n{out}");
+        assert!(kept_in(text, &out), "a byte of the file is gone:\n{out}");
+        assert!(loads_alike(text, &out), "{out}");
+        out
+    }
+
+    /// Broken, this shows a person's own lines changed, moved apart or
+    /// dropped, a key they set added again as a comment, a table they have
+    /// added twice, or the missing ones not added where a person looks for
+    /// them (under their table, as real headers at the end).
+    #[test]
+    fn a_six_line_file_gets_what_it_lacks() {
+        let text = "theme = \"abyssal\"\n\n[window]\nstyle = \"glass\"\nblur = false\n";
+        let out = filled(text);
+        assert_eq!(
+            out,
+            "# Head line one.\n# Head line two.\n\ntheme = \"abyssal\"\n\n# Schema version.\n\
+             # version = 1\n\n[window]\nstyle = \"glass\"\nblur = false\n# Initial size.\n\
+             # columns = 80\n# rows = 24\n\n[cursor]\n# Shape.\n# shape = \"block\"\n\n\
+             [status_bar]\n# Commands.\n# command = []\n# [[status_bar.command]]\n\
+             # name = \"branch\"\n# argv = [\"git\"]\n\n[keybinds]\n# Every key.\n\
+             # \"ctrl+shift+c\" = \"copy\"\n# \"ctrl+shift+v\" = \"paste\"\n"
+        );
+        assert_eq!(config_of(&out), config_of(text));
+        // An empty file gets everything, and loads as one.
+        let out = filled("");
+        assert!(out.starts_with("# Head line one.\n"), "{out}");
+        assert!(out.contains("\n[keybinds]\n"), "{out}");
+        assert_eq!(config_of(&out), Config::default());
+    }
+
+    /// Broken, this shows a key the person keeps as a comment added again,
+    /// a commented header taken for a real one (so a line uncommented under
+    /// it lands in the wrong table), or a binding of theirs doubled.
+    #[test]
+    fn what_counts_as_there() {
+        // A commented key line counts; the rest of the table is added.
+        let out = filled("[window]\n# columns = 100\n");
+        assert!(!out.contains("# columns = 80"), "{out}");
+        assert!(out.contains("# columns = 100\n# rows = 24\n"), "{out}");
+        // A commented header does not: the real one is added once, at the
+        // end, with all of its lines.
+        let out = filled("# [window]\n# columns = 100\n");
+        assert_eq!(out.matches("\n[window]\n").count(), 1, "{out}");
+        assert!(
+            out.contains("\n[window]\n# Initial size.\n# columns = 80\n"),
+            "{out}"
+        );
+        assert!(out.starts_with("# Head line one."), "{out}");
+        // A binding of the person's own: the other default is added.
+        let out = filled("[keybinds]\n\"ctrl+shift+c\" = \"paste\"\n");
+        assert!(!out.contains("# \"ctrl+shift+c\""), "{out}");
+        // Its describing line went with the key the person set.
+        assert!(
+            out.contains("\"ctrl+shift+c\" = \"paste\"\n# \"ctrl+shift+v\" = \"paste\"\n"),
+            "{out}"
+        );
+        // A commented example block counts once its header is there.
+        let out = filled("[status_bar]\n# [[status_bar.command]]\n");
+        assert!(!out.contains("# name = \"branch\""), "{out}");
+        assert!(out.contains("# command = []"), "{out}");
+    }
+
+    /// Broken, this shows a table header added where the file defines the
+    /// table in another way (which would make the file fail to load), or a
+    /// table implied by one under it left without its keys.
+    #[test]
+    fn tables_written_another_way() {
+        // Dotted keys at the top: no [window] header could follow.
+        let out = filled("window.style = \"glass\"\n");
+        assert!(!out.contains("\n[window]"), "{out}");
+        assert!(out.contains("\n[cursor]\n"), "{out}");
+        // Inline: the same.
+        let out = filled("window = { style = \"glass\" }\n");
+        assert!(!out.contains("\n[window]"), "{out}");
+        // Implied by a table under it: its header is added.
+        let out = filled("[window.x]\n");
+        assert!(out.contains("\n[window]\n# Initial size."), "{out}");
+        // Implied by an array of tables under it: the same.
+        let out = filled("[[status_bar.command]]\nname = \"w\"\nargv = [\"date\"]\n");
+        assert!(out.contains("\n[status_bar]\n# Commands."), "{out}");
+    }
+
+    /// Broken, this shows lines added inside a multi-line string (changing
+    /// its value), or text inside one taken for a key or a table.
+    #[test]
+    fn text_inside_a_value_is_not_a_line_of_the_file() {
+        let text = "note = \"\"\"\n# version = 1\n[cursor]\n\"\"\"\n";
+        let out = filled(text);
+        assert!(out.contains(text), "{out}");
+        assert_eq!(out.matches("# version = 1").count(), 2, "{out}");
+        assert_eq!(out.matches("\n[cursor]\n# Shape.").count(), 1, "{out}");
+        // A comment inside a list is not a commented key of the table.
+        let text = "[window]\nextra = [\n  # rows = 3\n  1,\n]\n";
+        let out = filled(text);
+        assert!(out.contains(text), "{out}");
+        assert!(
+            out.contains("]\n# Initial size.\n# columns = 80\n# rows = 24\n"),
+            "{out}"
+        );
+    }
+
+    /// Broken, this shows a file's line endings, byte order mark or missing
+    /// final newline changed, or a file that does not parse rewritten.
+    #[test]
+    fn the_file_keeps_its_form() {
+        let out = filled("[window]\r\nstyle = \"glass\"\r\n");
+        assert!(!out.replace("\r\n", "").contains('\n'), "{out:?}");
+        let out = filled("[window]\nstyle = \"glass\"");
+        assert!(!out.ends_with('\n'), "{out:?}");
+        assert!(
+            out.contains("[window]\nstyle = \"glass\"\n# Initial size."),
+            "{out:?}"
+        );
+        let out = filled("\u{feff}[cursor]\n");
+        assert!(out.starts_with("\u{feff}# Head line one.\n"), "{out:?}");
+        for broken in [
+            "[window\n",
+            "a = \n",
+            "[cursor]\nshape = \"block\"\nshape = \"bar\"\n",
+        ] {
+            assert_eq!(fill_in(broken, REF), broken);
+        }
+        // A file that parses but is refused is filled in all the same,
+        // and refused with the same words.
+        let refused = "[cursor]\nshape = 7\n";
+        let out = fill_in(refused, REF);
+        assert_ne!(out, refused);
+        assert!(loads_alike(refused, &out));
+    }
+
+    /// Broken, this shows the reference losing a line a person uncomments
+    /// (its tables not real headers), or a value of the example left in
+    /// force.
+    #[test]
+    fn commented_out_keeps_headers_and_comments() {
+        let text = "a = 1\n\n# note\n[font]\nsize = 12.0  # big\n[[x]]\n  b = [\n";
+        assert_eq!(
+            commented_out(text),
+            "# a = 1\n\n# note\n[font]\n# size = 12.0  # big\n# [[x]]\n#   b = [\n"
+        );
+        let r = commented_out(crate::EXAMPLE_CONFIG);
+        assert_eq!(config_of(&r), Config::default());
+        assert!(r.contains("\n[font]\n"));
+    }
+
+    /// Broken, this shows the lines fill-in reads wrongly: a key's name, a
+    /// quoted chord, a header path or the brackets a value leaves open.
+    #[test]
+    fn line_readers() {
+        assert_eq!(
+            commented_key("# size = 1").map(|(k, _)| k),
+            Some("size".into())
+        );
+        assert_eq!(
+            commented_key("#size=1").map(|(k, _)| k),
+            Some("size".into())
+        );
+        assert_eq!(
+            commented_key("# \"ctrl+\\\"\" = \"x\"").map(|(k, _)| k),
+            Some("ctrl+\"".into())
+        );
+        assert_eq!(
+            commented_key("# when.any = []").map(|(k, _)| k),
+            Some("when".into())
+        );
+        assert_eq!(
+            commented_key("# 'a b' = 1").map(|(k, _)| k),
+            Some("a b".into())
+        );
+        assert_eq!(commented_key("# Modifiers: ctrl"), None);
+        assert_eq!(commented_key("size = 1"), None);
+        assert_eq!(
+            commented_header("# [[notify.rule]]"),
+            Some("[[notify.rule]]")
+        );
+        assert_eq!(
+            commented_header("# [profile] tables, one per profile"),
+            None
+        );
+        assert_eq!(
+            real_header("[session.host.\"prod 1\"] # x"),
+            Some(vec!["session".into(), "host".into(), "prod 1".into()])
+        );
+        assert_eq!(real_header("[[a]]"), None);
+        assert_eq!(real_header("[a] b"), None);
+        assert_eq!(bracket_depth(" [\"#1\", \"]\",  # ]"), 1);
+        assert_eq!(bracket_depth(" { a = [1] }"), 0);
+    }
+
+    /// A folder of this test's own under the system's temporary folder.
+    fn scratch(name: &str) -> PathBuf {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos());
+        std::env::temp_dir().join(format!("fillin-{name}-{}-{nanos}", std::process::id()))
+    }
+
+    /// Broken, this shows the file a person opens not made, made holding
+    /// something else than the reference, filled in twice, a file that
+    /// does not load rewritten, or a link written through.
+    #[test]
+    fn fill_in_file_makes_fills_and_leaves_alone() {
+        let dir = scratch("file");
+        let path = dir.join("nested").join("config.toml");
+        assert_eq!(fill_in_file(&path, REF).unwrap(), Filled::Created);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), REF);
+        assert_eq!(fill_in_file(&path, REF).unwrap(), Filled::Unchanged);
+        std::fs::write(&path, "[cursor]\nshape = \"bar\"\n").unwrap();
+        assert_eq!(fill_in_file(&path, REF).unwrap(), Filled::FilledIn);
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert_eq!(text, fill_in("[cursor]\nshape = \"bar\"\n", REF));
+        assert_eq!(fill_in_file(&path, REF).unwrap(), Filled::Unchanged);
+        // A file that does not load is left for the person to mend.
+        std::fs::write(&path, "[cursor]\nshape = 7\n").unwrap();
+        assert_eq!(fill_in_file(&path, REF).unwrap(), Filled::Unchanged);
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            "[cursor]\nshape = 7\n"
+        );
+        #[cfg(unix)]
+        {
+            let link = dir.join("link.toml");
+            std::os::unix::fs::symlink(&path, &link).unwrap();
+            assert!(matches!(
+                fill_in_file(&link, REF),
+                Err(EditError::NotRegularFile(_))
+            ));
+            assert_eq!(
+                std::fs::read_to_string(&path).unwrap(),
+                "[cursor]\nshape = 7\n"
+            );
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Broken, this shows the settings window's first save making a file
+    /// that holds only the changed line (the reference never arrives), an
+    /// existing file saved without what it lacks, or a save that changes
+    /// nothing creating a file.
+    #[test]
+    fn the_settings_save_fills_in() {
+        let dir = scratch("save");
+        let path = dir.join("config.toml");
+        let stamp = write_user_file_filled(&path, None, &[Edit::unset("font.size")], REF).unwrap();
+        assert_eq!(stamp, FileStamp::of(b""));
+        assert!(!path.exists());
+        write_user_file_filled(&path, None, &[Edit::set("cursor.shape", "bar")], REF).unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.starts_with("# Head line one.\n"), "{text}");
+        assert!(text.contains("[cursor]\nshape = \"bar\"\n"), "{text}");
+        assert_eq!(config_of(&text), config_of("[cursor]\nshape = \"bar\"\n"));
+        std::fs::write(&path, "[window]\nblur = true\n").unwrap();
+        let read = read_config_file(&path).unwrap();
+        write_user_file_filled(
+            &path,
+            read.stamp,
+            &[Edit::set("window.style", "glass")],
+            REF,
+        )
+        .unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(
+            text.contains("[window]\nblur = true\nstyle = \"glass\"\n"),
+            "{text}"
+        );
+        assert!(text.contains("# columns = 80"), "{text}");
+        assert!(text.contains("\n[keybinds]\n"), "{text}");
+        assert_eq!(fill_in(&text, REF), text);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

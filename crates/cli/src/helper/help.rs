@@ -157,3 +157,26 @@ pub fn terminfo_help() -> String {
         bin = crabitty_brand::BINARY_NAME
     )
 }
+
+/// The usage line of `config reference`, `{me}` standing for the program.
+pub const CONFIG_USAGE: &str = "usage: {me} config reference [--system linux|macos|windows]";
+
+/// The help of `config`.
+pub fn config_help() -> String {
+    let me = me();
+    let usage = CONFIG_USAGE.replace("{me}", me);
+    format!(
+        "{usage}\n\n\
+         Prints the reference config file: every setting written out as a comment beside its\n\
+         default value, under the [section] it belongs to, with a line on what it does, then\n\
+         every default key binding of a system and the actions that have no key. Without\n\
+         --system it is this system's. Your own config file holds the same lines: {product}\n\
+         adds the ones it lacks, as comments, when it opens the file for you or saves a\n\
+         setting into it, and never changes a line of yours.\n\
+         \noptions:\n\
+         \x20 --system NAME   linux, macos or windows\n\
+         \nexample:\n\
+         \x20 {me} config reference --system macos\n",
+        product = crabitty_brand::PRODUCT_NAME
+    )
+}

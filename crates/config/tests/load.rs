@@ -499,7 +499,8 @@ fn example_config_parses_with_zero_diagnostics_and_documents_the_defaults() {
 
 #[test]
 fn example_config_mentions_every_key() {
-    // Sections appear as `[font]` headers; leaf keys as `key =` or `# key =`.
+    // Sections appear as `[font]` headers; leaf keys as `key =` or `# key =`,
+    // or as a table of their own (`[client.prefix_keys]`).
     for s in SETTINGS {
         let (section, key) = s.path.rsplit_once('.').unwrap_or(("", s.path));
         if !section.is_empty() {
@@ -508,12 +509,66 @@ fn example_config_mentions_every_key() {
         assert!(
             EXAMPLE.lines().any(|l| {
                 let l = l.trim_start_matches('#').trim_start();
-                l.starts_with(&format!("{key} =")) || l.starts_with(&format!("[{key}]"))
+                l.starts_with(&format!("{key} ="))
+                    || l.starts_with(&format!("[{key}]"))
+                    || l.starts_with(&format!("[{}]", s.path))
             }),
             "{} is not documented in the example",
             s.path
         );
     }
+}
+
+/// Where the body of the example's `[client.prefix_keys]` table is: the
+/// lines after its header, up to the next table.
+fn example_prefix_keys_body() -> std::ops::Range<usize> {
+    let head = "\n[client.prefix_keys]\n";
+    let start = EXAMPLE.find(head).expect("a [client.prefix_keys] table") + head.len();
+    let len = EXAMPLE[start..].find("\n[").expect("a table after it") + 1;
+    start..start + len
+}
+
+/// The example lists every built-in prefix key of the terminal client, in
+/// order, under a real `[client.prefix_keys]` header, and uncommented they
+/// load to exactly the keys in force by default. Broken, this shows the
+/// list a person edits gone stale against the built-in keys, a line that
+/// fails to load when its # is removed, or one that means something else.
+#[test]
+fn the_example_lists_every_prefix_key() {
+    use crabitty_config::remote::DEFAULT_PREFIX_KEYS;
+    let body = example_prefix_keys_body();
+    // Each `# "key" = "action"` line, read as TOML without its `# `.
+    let mut uncommented = String::new();
+    let mut listed: Vec<(String, String)> = Vec::new();
+    for line in EXAMPLE[body.clone()].lines() {
+        match line.strip_prefix("# ").filter(|r| r.starts_with('"')) {
+            Some(rest) => {
+                let t: toml::Table = toml::from_str(rest).expect(rest);
+                let (k, v) = t.into_iter().next().expect("one key");
+                listed.push((k, v.as_str().expect("an action").to_owned()));
+                uncommented.push_str(rest);
+            }
+            None => uncommented.push_str(line),
+        }
+        uncommented.push('\n');
+    }
+    let want: Vec<(String, String)> = DEFAULT_PREFIX_KEYS
+        .iter()
+        .map(|(k, a)| ((*k).to_owned(), (*a).to_owned()))
+        .collect();
+    assert_eq!(listed, want);
+    let text = format!(
+        "{}{uncommented}{}",
+        &EXAMPLE[..body.start],
+        &EXAMPLE[body.end..]
+    );
+    let l = parse_str(&text, Layer::User).unwrap_or_else(|r| panic!("{:#?}", r.diagnostics));
+    assert!(l.warnings.is_empty(), "{:#?}", l.warnings);
+    assert_eq!(l.config.client.prefix_keys.len(), want.len());
+    assert_eq!(
+        l.config.client.effective_prefix_keys(),
+        Config::default().client.effective_prefix_keys()
+    );
 }
 
 /// The run of comment lines that starts at each line equal to one of

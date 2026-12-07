@@ -32,33 +32,6 @@ const FALLBACK_RETRY: Duration = Duration::from_secs(1);
 /// opened: ").
 pub(super) const FOREIGN_LINK: &str = "it comes from another account's session";
 
-/// Makes the user's config file at `path` when there is none: its folder,
-/// then the file with every setting written out as a comment
-/// ([`new_config_text`](crate::settings::keys::new_config_text)), so that
-/// the person who opens it sees what can be set. A file that exists is
-/// left alone, also one that appears while this runs (`create_new` never
-/// truncates). Returns whether a file was made.
-pub(super) fn create_config_file(path: &Path) -> std::io::Result<bool> {
-    use std::io::Write;
-    if path.exists() {
-        return Ok(false);
-    }
-    if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir)?;
-    }
-    let mut f = match std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(path)
-    {
-        Ok(f) => f,
-        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => return Ok(false),
-        Err(e) => return Err(e),
-    };
-    f.write_all(crate::settings::keys::new_config_text().as_bytes())?;
-    Ok(true)
-}
-
 /// `new_tab:<profile>` entries for the visible profiles: user profiles,
 /// then the offered detected ones (spec 6.4, 8.4).
 pub(super) fn profile_entries(
@@ -648,19 +621,29 @@ impl TerminalWindow {
         Ok(names)
     }
 
-    /// `open_config_file`: the user file (made from the commented example
-    /// when it does not exist yet, [`create_config_file`]) in the system's
-    /// handler.
+    /// `open_config_file`: the user file in the system's handler, made
+    /// from the reference config file of this system when it does not
+    /// exist yet, and filled in from it when it does
+    /// ([`prepare_config_file`](crate::settings::reference::prepare_config_file):
+    /// every setting and default key the file does not mention is added as
+    /// a comment, and no line of it is changed). A file that could not be
+    /// brought up to date is opened as it is, and the banner says why.
     pub(super) fn open_config_file(&mut self, host: &mut dyn Host) -> Result<(), ActionError> {
         let path: PathBuf = self.process.config().sources().and_then(|s| s.user).ok_or(
             ActionError::Unavailable("the config file location is not known"),
         )?;
-        let _ = create_config_file(&path);
-        if !host.open_file(&path) {
-            self.show_banner(
-                format!("Config file: {}", path.display()),
-                BannerKind::Warning,
-            );
+        let why = crate::settings::reference::prepare_config_file(&path)
+            .err()
+            .map(|e| e.to_string());
+        let opened = host.open_file(&path);
+        let banner = match (opened, why) {
+            (true, None) => None,
+            (true, Some(why)) => Some(why),
+            (false, None) => Some(format!("Config file: {}", path.display())),
+            (false, Some(why)) => Some(format!("Config file: {}. {why}", path.display())),
+        };
+        if let Some(text) = banner {
+            self.show_banner(text, BannerKind::Warning);
             host.request_redraw();
         }
         Ok(())
@@ -797,8 +780,9 @@ impl TerminalWindow {
 
 #[cfg(test)]
 mod config_file_tests {
-    use super::create_config_file;
-    use crate::settings::keys::{NEW_CONFIG_FIRST_LINE, new_config_text};
+    use crate::settings::reference::{
+        PrepareError, Prepared, first_line, prepare_config_file, reference_text,
+    };
 
     /// A folder of this test's own under the system's temporary folder.
     fn scratch(name: &str) -> std::path::PathBuf {
@@ -808,41 +792,55 @@ mod config_file_tests {
         std::env::temp_dir().join(format!("cfgfile-{name}-{}-{nanos}", std::process::id()))
     }
 
-    // Broken, this shows a new config file holding the old one-line stub
-    // (or nothing) instead of every setting written out as comments, or a
-    // missing folder that is never made.
+    // Broken, this shows a new config file holding something else than
+    // every setting and default key written out as comments, setting
+    // something, or a missing folder that is never made.
     #[test]
-    fn a_missing_file_is_made_from_the_commented_example() {
+    fn a_missing_file_is_made_from_the_reference() {
         let dir = scratch("missing");
         let path = dir.join("nested").join("config.toml");
-        assert!(create_config_file(&path).expect("made"));
+        assert_eq!(prepare_config_file(&path), Ok(Prepared::Created));
         let text = std::fs::read_to_string(&path).expect("read");
-        assert_eq!(text, new_config_text());
-        assert!(text.starts_with(NEW_CONFIG_FIRST_LINE));
-        // Every line is a comment or empty: the new file changes nothing.
-        assert!(
-            text.lines()
-                .all(|l| l.trim().is_empty() || l.trim_start().starts_with('#')),
-            "{text}"
-        );
-        // The file loads as a configuration.
-        assert!(text.parse::<toml::Table>().is_ok());
+        assert_eq!(text, reference_text(crate::keybind::System::current()));
+        assert!(text.starts_with(&first_line()));
+        let loaded = crabitty_config::parse_str(&text, crabitty_config::Layer::User)
+            .unwrap_or_else(|r| panic!("{:#?}", r.diagnostics));
+        assert_eq!(loaded.config, crabitty_config::Config::default());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    // Broken, this shows the person's own file overwritten by the example
-    // when "open config file" runs again.
+    // Broken, this shows the person's own file overwritten or a line of it
+    // changed when "open config file" runs, or the missing settings not
+    // added to it.
     #[test]
-    fn a_file_that_exists_is_left_alone() {
+    fn a_file_that_exists_keeps_its_lines_and_gets_the_rest() {
         let dir = scratch("exists");
         std::fs::create_dir_all(&dir).expect("dir");
         let path = dir.join("config.toml");
         std::fs::write(&path, "[cursor]\nblink = false\n").expect("write");
-        assert!(!create_config_file(&path).expect("checked"));
-        assert_eq!(
-            std::fs::read_to_string(&path).expect("read"),
-            "[cursor]\nblink = false\n"
-        );
+        assert_eq!(prepare_config_file(&path), Ok(Prepared::FilledIn));
+        let text = std::fs::read_to_string(&path).expect("read");
+        assert!(text.contains("\n[cursor]\nblink = false\n"), "{text}");
+        assert!(text.contains("\n[keybinds]\n"), "{text}");
+        assert!(!text.contains("\n# blink = true\n"), "{text}");
+        assert_eq!(prepare_config_file(&path), Ok(Prepared::AsItWas));
+        assert_eq!(std::fs::read_to_string(&path).expect("read"), text);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // Broken, this shows a file over the size cap rewritten, or no word
+    // for the person about why it was left as it is.
+    #[test]
+    fn a_file_left_alone_says_why() {
+        let dir = scratch("large");
+        std::fs::create_dir_all(&dir).expect("dir");
+        let path = dir.join("config.toml");
+        let big = "#".repeat((crabitty_config::edit::MAX_CONFIG_BYTES + 1) as usize);
+        std::fs::write(&path, &big).expect("write");
+        let e = prepare_config_file(&path).expect_err("too large");
+        assert_eq!(e, PrepareError::TooLarge);
+        assert!(e.to_string().contains("1 MiB"), "{e}");
+        assert_eq!(std::fs::read_to_string(&path).expect("read"), big);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

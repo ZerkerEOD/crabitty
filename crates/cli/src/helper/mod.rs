@@ -10,6 +10,8 @@
 //!   the window's and the daemon's data folders of that plugin.
 //! - `theme import FILE` and `terminfo`: run here, as the launcher's
 //!   `+import-theme` and `+terminfo` do.
+//! - `config reference [--system NAME]`: prints the reference config file
+//!   of a system (every setting and default key, as comments), here.
 //!
 //! Session words (`ls`, `attach` and the rest) are the launcher's: they are
 //! refused with a pointer to it. [`plan`] decides without touching the
@@ -19,11 +21,14 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
+use crabitty_core::keybind::System;
 use crabitty_core::launch::ImportTheme;
 
 mod help;
 
-pub use help::{audit_help, plugin_command_help, plugin_help, terminfo_help, theme_help, top_help};
+pub use help::{
+    audit_help, config_help, plugin_command_help, plugin_help, terminfo_help, theme_help, top_help,
+};
 
 /// Exit status of a usage error (and of a word this program does not
 /// take).
@@ -74,6 +79,11 @@ pub const COMMANDS: &[Command] = &[
         word: "terminfo",
         what: "print the terminal description, to install it on another computer",
         example: "terminfo | ssh HOST -- tic -x -",
+    },
+    Command {
+        word: "config",
+        what: "print every setting and default key, as a config file holds them",
+        example: "config reference",
     },
     Command {
         word: "help",
@@ -134,6 +144,16 @@ pub const PLUGIN_COMMANDS: &[(&str, &str)] = &[
 pub fn plugin_word(usage: &str) -> &str {
     usage.split(' ').next().unwrap_or(usage)
 }
+
+/// The words of `config`.
+pub const CONFIG_WORDS: &[&str] = &["reference"];
+
+/// The systems `config reference --system` names, as typed.
+pub const SYSTEM_WORDS: &[(&str, System)] = &[
+    ("linux", System::Linux),
+    ("macos", System::MacOs),
+    ("windows", System::Windows),
+];
 
 /// The two audit commands.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -230,6 +250,7 @@ pub fn plan(args: &[OsString], audit_folders: Option<&[PathBuf]>) -> Plan {
         "audit" => plan_audit(rest, audit_folders),
         "theme" => plan_theme(rest),
         "terminfo" => plan_terminfo(rest),
+        "config" => plan_config(rest),
         w => refuse(w),
     }
 }
@@ -245,6 +266,7 @@ fn help_topic(rest: &[OsString], audit_folders: Option<&[PathBuf]>) -> Plan {
         "audit" => Plan::Print(audit_help(audit_folders)),
         "theme" => Plan::Print(theme_help()),
         "terminfo" => Plan::Print(terminfo_help()),
+        "config" => Plan::Print(config_help()),
         w => refuse(w),
     }
 }
@@ -477,6 +499,53 @@ fn plan_terminfo(rest: &[OsString]) -> Plan {
         format!("{me} terminfo takes no other words\nusage: {me} terminfo"),
         EXIT_USAGE,
     )
+}
+
+/// `config reference [--system linux|macos|windows]`: the reference config
+/// file of that system (this one without `--system`), printed here.
+fn plan_config(rest: &[OsString]) -> Plan {
+    let Some(word) = rest.first() else {
+        return Plan::Print(config_help());
+    };
+    let word = word.to_string_lossy();
+    if is_help(&word) {
+        return Plan::Print(config_help());
+    }
+    if word != "reference" {
+        return refuse_in("config", &word, CONFIG_WORDS);
+    }
+    let words = &rest[1..];
+    if crabitty_core::launch::asks_for_help(words) {
+        return Plan::Print(config_help());
+    }
+    let me = me();
+    let usage = help::CONFIG_USAGE.replace("{me}", me);
+    let fail = |m: String| Plan::Fail(format!("{me} config reference: {m}\n{usage}"), EXIT_USAGE);
+    let mut system = System::current();
+    let mut it = words.iter();
+    while let Some(w) = it.next() {
+        let w = w.to_string_lossy();
+        let value = match w.as_ref() {
+            "--system" => match it.next() {
+                Some(v) => v.to_string_lossy().into_owned(),
+                None => return fail("--system needs a value: linux, macos or windows".into()),
+            },
+            s => match s.strip_prefix("--system=") {
+                Some(v) => v.to_owned(),
+                None => {
+                    return fail(format!("`{}` is not an option of this command", shown(s)));
+                }
+            },
+        };
+        let Some((_, s)) = SYSTEM_WORDS.iter().find(|(name, _)| *name == value) else {
+            return fail(format!(
+                "`{}` is not a system this command knows: name linux, macos or windows",
+                shown(&value)
+            ));
+        };
+        system = *s;
+    }
+    Plan::Print(crabitty_core::settings::reference::reference_text(system))
 }
 
 /// The edit distance between two words (insertions, deletions and

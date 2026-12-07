@@ -1,0 +1,3 @@
+window.style = "glass"
+sessiond.limits.sessions = 8
+client = { prefix = "ctrl+a" }

@@ -605,17 +605,59 @@ bell = "forward"
 # Desktop notifications through the outer terminal when no window is
 # attached. (live)
 desktop_notifications = false
-# Keys after the prefix (live), merged over the built-in ones; "none"
-# removes one. Built in: d detach, c new_tab, n/p next_tab/previous_tab,
-# 1-9 goto_tab:1-9 and 0 goto_tab:10, % split_right, " split_down, arrows
-# focus_pane, o next_pane, ctrl+arrows resize_pane, z toggle_zoom,
-# x close_pane, & close_tab, , rename_tab, $ rename_session, b park_pane,
-# j toggle_tray, J restore_parked, M monitor_activity, S monitor_silence,
-# g job_foreground, [ copy_mode, / search, s session_picker,
-# w open_as_window, P session_programs, B bring_here (a session, tab or
-# pane of the same daemon into this session), : open_palette, r redraw,
-# ? key_help. Also: detach_pane, session_end_all.
-# prefix_keys = { "y" = "detach" }
+
+[client.prefix_keys]
+# The keys pressed after the prefix (live): every built-in one, commented
+# out. Remove the # of a line to give its key another action, write "none"
+# to remove a key, or add keys of your own, such as "y" = "detach". A key of
+# one character is the character typed, so "j" and "J" differ. B brings a
+# session, a tab or a pane of the same daemon into this session. Actions
+# without a key: detach_pane, session_end_all.
+# "d" = "detach"
+# "c" = "new_tab"
+# "n" = "next_tab"
+# "p" = "previous_tab"
+# "1" = "goto_tab:1"
+# "2" = "goto_tab:2"
+# "3" = "goto_tab:3"
+# "4" = "goto_tab:4"
+# "5" = "goto_tab:5"
+# "6" = "goto_tab:6"
+# "7" = "goto_tab:7"
+# "8" = "goto_tab:8"
+# "9" = "goto_tab:9"
+# "0" = "goto_tab:10"
+# "%" = "split_right"
+# "\"" = "split_down"
+# "left" = "focus_pane:left"
+# "right" = "focus_pane:right"
+# "up" = "focus_pane:up"
+# "down" = "focus_pane:down"
+# "o" = "next_pane"
+# "ctrl+left" = "resize_pane:left"
+# "ctrl+right" = "resize_pane:right"
+# "ctrl+up" = "resize_pane:up"
+# "ctrl+down" = "resize_pane:down"
+# "z" = "toggle_zoom"
+# "x" = "close_pane"
+# "&" = "close_tab"
+# "," = "rename_tab"
+# "$" = "rename_session"
+# "b" = "park_pane"
+# "j" = "toggle_tray"
+# "J" = "restore_parked"
+# "M" = "monitor_activity"
+# "S" = "monitor_silence"
+# "g" = "job_foreground"
+# "[" = "copy_mode"
+# "/" = "search"
+# "s" = "session_picker"
+# "w" = "open_as_window"
+# "P" = "session_programs"
+# "B" = "bring_here"
+# ":" = "open_palette"
+# "r" = "redraw"
+# "?" = "key_help"
 
 [client.caps]
 # Outer-terminal capabilities: "auto" detects, true or false forces. (live)

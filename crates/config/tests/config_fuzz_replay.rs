@@ -1,8 +1,10 @@
 //! Stable replay of the `config_file` fuzz target's committed seeds and
 //! regressions (`fuzz/seeds/config_file`, `fuzz/regressions/config_file`),
 //! run in every CI run with the crate's tests. Also writes the seeds
-//! (`--ignored write_fuzz_seeds`).
+//! (`--ignored write_fuzz_seeds`). The `fill_in` target's seeds (written by
+//! hand) and regressions are replayed here too.
 
+mod fill_in_fuzz_body;
 mod fuzz_body;
 
 use std::path::{Path, PathBuf};
@@ -100,4 +102,26 @@ fn write_fuzz_seeds() {
     for (name, bytes) in seeds() {
         std::fs::write(dir.join(name), bytes).unwrap();
     }
+}
+
+/// Broken, this shows a committed file on which fill-in panics, loses a
+/// byte, changes what the file loads to, or adds lines a second time (see
+/// `fill_in_fuzz_body`), or a seed folder that lost its seeds.
+#[test]
+fn fill_in_fuzz_seeds_and_regressions_replay() {
+    let mut n = 0;
+    for sub in ["seeds/fill_in", "regressions/fill_in"] {
+        let Ok(rd) = std::fs::read_dir(fuzz_dir().join(sub)) else {
+            continue;
+        };
+        for e in rd.flatten() {
+            if e.file_name().to_string_lossy().starts_with('.') {
+                continue;
+            }
+            let data = std::fs::read(e.path()).unwrap();
+            fill_in_fuzz_body::check(&data);
+            n += 1;
+        }
+    }
+    assert!(n >= 12, "only {n} seeds under {}", fuzz_dir().display());
 }

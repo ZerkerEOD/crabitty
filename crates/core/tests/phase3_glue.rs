@@ -843,9 +843,28 @@ fn open_config_file_creates_it_and_reload_config_reads_it() {
     let user = write_config(&dir, "");
     let mut l = Live::start(&user, &LaunchOptions::default(), None);
     l.pump();
-    // The file exists: opened as it is.
+    // The file exists: opened with every setting and default key it does
+    // not mention added as comments, its own lines kept as they were, and
+    // loading to the same settings.
     l.act("open_config_file").unwrap();
     assert_eq!(l.host.opened_files, std::slice::from_ref(&user));
+    let filled = std::fs::read_to_string(&user).unwrap();
+    assert!(
+        filled.starts_with(&crabitty_core::settings::reference::first_line()),
+        "{filled}"
+    );
+    for line in BASE.lines() {
+        assert!(filled.lines().any(|l| l == line), "{line:?} is gone");
+    }
+    assert!(filled.contains("\n[keybinds]\n"), "{filled}");
+    assert_eq!(
+        crabitty_config::parse_str(&filled, crabitty_config::Layer::User)
+            .unwrap()
+            .config,
+        crabitty_config::parse_str(BASE, crabitty_config::Layer::User)
+            .unwrap()
+            .config
+    );
     // reload_config reads the files now (no watcher needed).
     std::fs::write(&user, format!("{BASE}[scrollback]\nlines = 4321\n")).unwrap();
     l.act("reload_config").unwrap();
@@ -857,7 +876,8 @@ fn open_config_file_creates_it_and_reload_config_reads_it() {
     assert!(l.window.banner().is_some_and(|b| b.contains("config.toml")));
     l.window.shutdown();
 
-    // A missing file is created (with a comment, never truncating) first.
+    // A missing file is created first, holding the reference config file
+    // of this system.
     let fresh = dir.path("other/config.toml");
     let sources = Sources {
         user: Some(fresh.clone()),
@@ -882,7 +902,12 @@ fn open_config_file_creates_it_and_reload_config_reads_it() {
     l.act("open_config_file").unwrap();
     assert_eq!(l.host.opened_files, std::slice::from_ref(&fresh));
     let text = std::fs::read_to_string(&fresh).unwrap();
-    assert!(text.starts_with('#'), "{text}");
+    assert_eq!(
+        text,
+        crabitty_core::settings::reference::reference_text(
+            crabitty_core::keybind::System::current()
+        )
+    );
     l.window.shutdown();
 }
 

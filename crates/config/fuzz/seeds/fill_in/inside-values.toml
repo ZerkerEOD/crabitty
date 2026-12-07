@@ -1,0 +1,9 @@
+[shell]
+args = [
+  # login = true
+  "-l",
+]
+note = """
+[keybinds]
+# version = 1
+"""

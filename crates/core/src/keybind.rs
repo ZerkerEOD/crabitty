@@ -735,35 +735,45 @@ pub const MACOS_MENU_CHORDS: &[(&str, &str)] = &[
     ("super+[", "previous_pane"),
 ];
 
-/// The menu chords that are defaults on this system:
-/// [`MACOS_MENU_CHORDS`] on macOS, none elsewhere.
-pub const MENU_CHORDS: &[(&str, &str)] = if cfg!(target_os = "macos") {
-    MACOS_MENU_CHORDS
-} else {
-    &[]
-};
+/// The menu chords that are defaults on `system`: [`MACOS_MENU_CHORDS`]
+/// on macOS, none elsewhere.
+pub const fn menu_chords(system: System) -> &'static [(&'static str, &'static str)] {
+    match system {
+        System::MacOs => MACOS_MENU_CHORDS,
+        System::Linux | System::Windows => &[],
+    }
+}
 
-/// The default chords of every built-in action
-/// (`action::BUILTIN_ACTIONS`, spec section 6.3), parsed, in table order,
-/// then the menu chords of this system ([`MENU_CHORDS`]).
-pub fn default_bindings() -> Vec<(Chord, ActionRef)> {
+/// The default chords of every built-in action on `system`
+/// (`action::BUILTIN_ACTIONS`, spec section 6.3, with
+/// [`ActionSpec::chords_on`](crate::action::ActionSpec::chords_on)),
+/// parsed, in table order, then the menu chords of that system
+/// ([`menu_chords`]). The reference config file of each system lists
+/// exactly these.
+pub fn default_bindings_for(system: System) -> Vec<(Chord, ActionRef)> {
     let mut out = Vec::new();
     for spec in BUILTIN_ACTIONS {
         let Ok(action) = ActionRef::parse(spec.id) else {
             continue;
         };
-        for chord in spec.default_chords {
+        for chord in spec.chords_on(system) {
             if let Ok(c) = Chord::parse(chord) {
                 out.push((c, action.clone()));
             }
         }
     }
-    for (chord, id) in MENU_CHORDS {
+    for (chord, id) in menu_chords(system) {
         if let (Ok(c), Ok(a)) = (Chord::parse(chord), ActionRef::parse(id)) {
             out.push((c, a));
         }
     }
     out
+}
+
+/// The default bindings of this system ([`default_bindings_for`] of
+/// [`System::current`]).
+pub fn default_bindings() -> Vec<(Chord, ActionRef)> {
+    default_bindings_for(System::current())
 }
 
 impl Keymap {
@@ -1331,6 +1341,41 @@ mod tests {
         assert_eq!(map.menu_chord("split_right"), Some(p("super+t")));
         assert_eq!(map.menu_chord("new_tab"), None);
         assert_eq!(map.menu_chord("not an id"), None);
+    }
+
+    /// Broken, this shows the defaults of one system leaking into another
+    /// (a Mac's Command keys on Linux, F1 on a Mac), so that a config file
+    /// written for one system lists keys it does not have; or the defaults
+    /// in force differing from the list for this system.
+    #[test]
+    fn each_system_has_its_own_defaults() {
+        let p = |t: &str| Chord::parse(t).unwrap();
+        let mac = default_bindings_for(System::MacOs);
+        let linux = default_bindings_for(System::Linux);
+        let windows = default_bindings_for(System::Windows);
+        for (c, id) in MACOS_MENU_CHORDS {
+            let pair = (p(c), ActionRef::parse(id).unwrap());
+            assert!(mac.contains(&pair), "{c}");
+            assert!(!linux.iter().any(|(d, _)| *d == pair.0), "{c}");
+            assert!(!windows.iter().any(|(d, _)| *d == pair.0), "{c}");
+        }
+        let f1 = p(crate::action::HELP_CHORD);
+        assert!(!mac.iter().any(|(c, _)| *c == f1));
+        assert!(
+            linux
+                .iter()
+                .any(|(c, a)| *c == f1 && a.as_str() == "open_help")
+        );
+        assert!(
+            windows
+                .iter()
+                .any(|(c, a)| *c == f1 && a.as_str() == "open_help")
+        );
+        assert_eq!(linux, windows);
+        assert!(menu_chords(System::Linux).is_empty());
+        assert!(menu_chords(System::Windows).is_empty());
+        assert_eq!(menu_chords(System::MacOs), MACOS_MENU_CHORDS);
+        assert_eq!(default_bindings(), default_bindings_for(System::current()));
     }
 
     /// Broken, this shows the settings window offering a key the system

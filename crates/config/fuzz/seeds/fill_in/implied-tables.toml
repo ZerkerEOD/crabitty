@@ -1,0 +1,6 @@
+[sessiond.limits]
+sessions = 8
+
+[[status_bar.command]]
+name = "w"
+argv = ["date"]

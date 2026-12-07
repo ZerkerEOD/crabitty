@@ -1,0 +1,6 @@
+theme = "crab-crimson"
+
+[window]
+style = "glass"
+blur = false
+backdrop = "auto"

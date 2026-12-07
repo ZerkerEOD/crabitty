@@ -535,24 +535,22 @@ fn plugin_rows() {
 }
 
 /// Broken, this shows the file "Open config file" creates setting
-/// something (a line not commented out), not loading, or not saying in its
-/// first line that it changes nothing.
+/// something (a line left in force), not loading, not being the reference
+/// of this system, or without the key bindings it tells people to edit.
 #[test]
-fn a_new_config_file_is_the_example_commented_out() {
+fn a_new_config_file_is_the_reference_of_this_system() {
     let text = new_config_text();
-    assert!(text.starts_with(NEW_CONFIG_FIRST_LINE));
-    for line in text.lines() {
-        let t = line.trim_start();
-        assert!(t.is_empty() || t.starts_with('#'), "{line:?}");
-    }
-    assert!(text.contains("\n# [keybinds]\n"));
+    assert_eq!(
+        text,
+        crate::settings::reference::reference_text(crate::keybind::System::current())
+    );
+    assert!(text.starts_with(&crate::settings::reference::first_line()));
+    assert!(text.contains("\n[keybinds]\n"));
     assert!(text.contains("\n# version = 1\n"));
     let loaded = parse_str(&text, Layer::User).unwrap_or_else(|r| panic!("{:#?}", r.diagnostics));
     assert!(loaded.warnings.is_empty(), "{:#?}", loaded.warnings);
     assert_eq!(loaded.config, config(""));
     assert!(loaded.config.keybinds.is_empty());
-    // Every line of the example is there.
-    assert!(text.lines().count() >= crabitty_config::EXAMPLE_CONFIG.lines().count() + 2);
 }
 
 /// Broken, this shows an action of the terminal client listed by its
