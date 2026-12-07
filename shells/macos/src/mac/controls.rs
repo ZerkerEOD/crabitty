@@ -311,6 +311,19 @@ pub(crate) fn set_tooltip(view: &AnyObject, text: &str) {
     }
 }
 
+/// The view's tooltip (empty without one; tests).
+pub(crate) fn tooltip(view: &AnyObject) -> String {
+    // SAFETY: NSView.h `toolTip` is a nullable NSString property.
+    let t: Option<Retained<NSString>> = unsafe { msg_send![view, toolTip] };
+    t.map(|t| t.to_string()).unwrap_or_default()
+}
+
+/// Whether a control takes clicks and typing (tests).
+pub(crate) fn is_enabled(control: &AnyObject) -> bool {
+    // SAFETY: NSControl.h `enabled` (getter `isEnabled`) is BOOL.
+    unsafe { msg_send![control, isEnabled] }
+}
+
 /// Whether a control takes clicks and typing (greyed when not).
 pub(crate) fn set_enabled(control: &AnyObject, enabled: bool) {
     // SAFETY: NSControl.h `enabled` is a BOOL property.
@@ -978,6 +991,23 @@ pub(crate) fn select_popup(p: &AnyObject, i: usize) {
     unsafe {
         let _: () = msg_send![p, selectItemAtIndex: isize::try_from(i).unwrap_or(-1)];
     }
+}
+
+/// The title of the item chosen in a pop-up menu (empty without one;
+/// tests).
+pub(crate) fn popup_title(p: &AnyObject) -> String {
+    // SAFETY: NSPopUpButton.h `titleOfSelectedItem` is a nullable NSString
+    // property.
+    let t: Option<Retained<NSString>> = unsafe { msg_send![p, titleOfSelectedItem] };
+    t.map(|t| t.to_string()).unwrap_or_default()
+}
+
+/// The index of the item titled `title` in a pop-up menu (tests).
+pub(crate) fn popup_index_of(p: &AnyObject, title: &str) -> Option<usize> {
+    // SAFETY: NSPopUpButton.h `-indexOfItemWithTitle:` takes an NSString
+    // and returns NSInteger (-1: none).
+    let i: isize = unsafe { msg_send![p, indexOfItemWithTitle: &*ns_string(title)] };
+    usize::try_from(i).ok()
 }
 
 /// The index chosen in a pop-up menu.

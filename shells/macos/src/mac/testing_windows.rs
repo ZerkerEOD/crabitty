@@ -163,3 +163,96 @@ pub fn settings_post_key(code: u16, chars: &str, flags: u64) {
 pub fn menu_bar() -> Vec<(String, Vec<String>)> {
     super::menu::shown_bar()
 }
+
+/// What one settings row shows, read from its views
+/// ([`settings_row`]).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SettingsRowShown {
+    /// The row's key.
+    pub path: String,
+    /// Its title.
+    pub title: String,
+    /// The hint line: where the value comes from, when a change applies.
+    pub hint: String,
+    /// The help text.
+    pub help: String,
+    /// The note under the help, when there is one.
+    pub note: Option<String>,
+    /// What the control is ("Toggle", "Choice", "Text", "Button", "List").
+    pub kind: String,
+    /// What the control shows: the chosen item, the field's or label's
+    /// text, "on" or "off".
+    pub value: String,
+    /// The control takes clicks and typing.
+    pub enabled: bool,
+    /// The control's tooltip (empty without one).
+    pub control_tip: String,
+    /// "Reset" when the row shows one: whether it can be clicked, and its
+    /// tooltip.
+    pub reset: Option<(bool, String)>,
+}
+
+/// The keys of every row the settings window has, on any page (none
+/// before it was opened).
+pub fn settings_all_paths() -> Vec<String> {
+    settings::all_paths()
+}
+
+/// Types `text` into the settings window's search field.
+pub fn settings_search(text: &str) {
+    settings::search_for(text);
+}
+
+/// What the row of `path` shows on the page now; `None` when it is not
+/// shown.
+pub fn settings_row(path: &str) -> Option<SettingsRowShown> {
+    settings::row_shown(path)
+}
+
+/// Chooses the item titled `label` in the pop-up menu of row `path`, as
+/// a person does; `false` without such a row or item.
+pub fn settings_choose(path: &str, label: &str) -> bool {
+    settings::choose_in_row(path, label)
+}
+
+/// Clicks "Open Config File" at the bottom of the settings window.
+pub fn settings_open_config_file() -> bool {
+    settings::click_open_config_file()
+}
+
+/// The files the app asked the system to open (none is opened while a
+/// test drives the app).
+pub fn files_opened() -> Vec<std::path::PathBuf> {
+    super::scripted::files_opened()
+}
+
+/// The cursor of window `key`'s focused pane as the renderer takes it at
+/// its next capture: the shape in the render options (the configuration's
+/// `cursor.shape`), the shape drawn for the pane's own view and for the
+/// one view of a window of one pane without chrome (the pane's profile's
+/// shape or the options' one, or the program's own once it chose one), and
+/// whether the program chose one. Shapes as their names ("Block", "Bar",
+/// "Underline").
+pub fn cursor_drawn(key: u64) -> Option<(String, String, String, bool)> {
+    use crabitty_core::render::ViewKey;
+    window::with_shell(key, |s| {
+        s.terminal().map(|t| {
+            let r = t.renderer();
+            let c = t.pane().lock().cursor();
+            let drawn = |k: ViewKey| {
+                if c.shape_chosen {
+                    format!("{:?}", c.shape)
+                } else {
+                    format!("{:?}", r.view_cursor_shape(k))
+                }
+            };
+            (
+                format!("{:?}", r.options().cursor_shape),
+                drawn(ViewKey(t.focused_pane().0)),
+                drawn(ViewKey::PRIMARY),
+                c.shape_chosen,
+            )
+        })
+    })
+    .flatten()
+}

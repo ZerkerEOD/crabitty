@@ -917,6 +917,8 @@ pub(crate) fn became_key(key: u64) {
     if let Some(id) = with_shell(key, |s| s.id).flatten() {
         app::send(AppEvent::Focused(id));
     }
+    // An open settings window speaks of the terminal window in front.
+    super::settings::front_changed();
 }
 
 /// Window `key` entered or left full screen.
