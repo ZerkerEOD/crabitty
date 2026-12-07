@@ -497,6 +497,19 @@ impl Instance {
     /// the settings window opens (it reads the config files), never before
     /// the first frame.
     pub fn settings_model(&self) -> crate::settings::SettingsModel {
+        self.settings_model_with(&crate::settings::effect::Facts::unknown(
+            crabitty_config::System::current(),
+        ))
+    }
+
+    /// [`settings_model`](Self::settings_model) for the system and with
+    /// the notes of `facts` (what the shell and the window it opened from
+    /// know: blur, the Windows build, the focused pane, the session daemon,
+    /// the notification rules; `crate::settings::effect`).
+    pub fn settings_model_with(
+        &self,
+        facts: &crate::settings::effect::Facts,
+    ) -> crate::settings::SettingsModel {
         let svc = self.process.config();
         let config = svc.current().unwrap_or_default();
         let layers = svc
@@ -509,7 +522,13 @@ impl Instance {
             .process
             .with_plugin_bridge(|b| b.contributions().settings.clone())
             .unwrap_or_default();
-        crate::settings::SettingsModel::build_with_plugins(&config, &layers, &pages)
+        crate::settings::SettingsModel::build_with_plugins_for(
+            &config,
+            &layers,
+            &pages,
+            facts.system,
+        )
+        .with_facts(&config, facts)
     }
 
     /// The user config file the settings screen writes (`None` before the

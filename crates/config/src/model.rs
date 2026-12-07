@@ -1184,18 +1184,6 @@ impl Default for Splits {
     }
 }
 
-/// `parking.restore_replaces`: what happens to the focused pane when a
-/// parked pane is restored into its place.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "snake_case")]
-pub enum RestoreReplaces {
-    /// Close it when it is an idle shell at a prompt, else park it.
-    #[default]
-    CloseIdle,
-    /// Always park it (the two panes swap places).
-    Park,
-}
-
 /// `[parking]`: parked panes and the tray.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(default)]
@@ -1206,9 +1194,6 @@ pub struct Parking {
     /// How many lines each preview in the tray shows, from 1 to 20.
     #[schemars(range(min = 1, max = 20))]
     pub preview_rows: u16,
-    /// No longer used: restoring in place always parks the pane it
-    /// replaces.
-    pub restore_replaces: RestoreReplaces,
     /// Notify when a command in a parked pane finishes or its program ends.
     pub notify: bool,
     /// Ctrl+Z while a command runs parks the pane: the command keeps
@@ -1224,7 +1209,6 @@ impl Default for Parking {
         Self {
             preview: true,
             preview_rows: 3,
-            restore_replaces: RestoreReplaces::CloseIdle,
             notify: true,
             ctrl_z: true,
         }

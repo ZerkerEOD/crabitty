@@ -1645,6 +1645,20 @@ impl TerminalWindow {
         self.glass
     }
 
+    /// What the settings window opened from this window needs to know
+    /// about it, for the notes of its rows (`settings::effect`): whether it
+    /// is a session, whether the program in the focused pane chose its own
+    /// cursor, whether it is shown as glass and whether a backdrop
+    /// material shows through its tab bar.
+    pub fn settings_facts(&self) -> crate::settings::effect::WindowFacts {
+        crate::settings::effect::WindowFacts {
+            session: self.is_session(),
+            cursor_chosen_by_program: self.pane().lock().cursor().shape_chosen,
+            glass_shown: self.glass,
+            backdrop_shown: self.transparent_strip,
+        }
+    }
+
     /// The renderer's options for the configuration and the glass state.
     pub(super) fn render_options(&self) -> crabitty_render::RenderOptions {
         apply::render_options_for(&self.config, self.glass)

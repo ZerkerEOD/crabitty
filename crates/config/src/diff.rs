@@ -256,7 +256,6 @@ fn differs(path: &str, a: &Config, b: &Config) -> Option<bool> {
         "instance.open" => field!(instance.open),
         "parking.preview" => field!(parking.preview),
         "parking.preview_rows" => field!(parking.preview_rows),
-        "parking.restore_replaces" => field!(parking.restore_replaces),
         "parking.notify" => field!(parking.notify),
         "parking.ctrl_z" => field!(parking.ctrl_z),
         "jobs.enabled" => field!(jobs.enabled),

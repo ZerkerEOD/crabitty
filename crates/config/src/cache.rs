@@ -52,12 +52,13 @@ pub const SNAPSHOT_MAGIC: [u8; 8] = *b"CRBTCF01";
 /// `plugins.hide_typed_echo` and `sessiond.start_at_login`. 26:
 /// `[overview]`, `[status_bar]`, `mouse.right_click` and
 /// `sessiond.status_command`, and `sessions.on_idle_close` defaults to
-/// ask (a snapshot holds defaults too).
+/// ask (a snapshot holds defaults too). 27: `parking.restore_replaces`
+/// removed.
 /// Version 5 and 6 snapshots are migrated (the `v5` and `v6` modules: the
-/// new keys take their defaults); a version 7 to 25 snapshot is not
+/// new keys take their defaults); a version 7 to 26 snapshot is not
 /// migrated and is simply not used (the header also names the build, so it
 /// only ever served starts of the same build).
-pub const SNAPSHOT_VERSION: u32 = 26;
+pub const SNAPSHOT_VERSION: u32 = 27;
 
 /// Snapshots larger than this are not decoded.
 const MAX_SNAPSHOT_BYTES: usize = 4 << 20;
@@ -226,7 +227,7 @@ mod v5 {
         notifications: m::Notifications,
         links: m::Links,
         instance: m::Instance,
-        parking: m::Parking,
+        parking: super::Parking26,
         jobs: m::Jobs,
         plugins: super::Plugins24,
         plugin: BTreeMap<String, crate::plugin::PluginTable>,
@@ -348,7 +349,7 @@ mod v5 {
                 notifications: c.notifications,
                 links: c.links,
                 instance: c.instance,
-                parking: c.parking,
+                parking: c.parking.into(),
                 jobs: c.jobs,
                 restore: m::Restore::default(),
                 layouts: m::Layouts::default(),
@@ -414,7 +415,7 @@ mod v6 {
         notifications: m::Notifications,
         links: m::Links,
         instance: m::Instance,
-        parking: m::Parking,
+        parking: super::Parking26,
         jobs: m::Jobs,
         plugins: super::Plugins24,
         plugin: BTreeMap<String, crate::plugin::PluginTable>,
@@ -512,7 +513,7 @@ mod v6 {
                 notifications: c.notifications,
                 links: c.links,
                 instance: c.instance,
-                parking: c.parking,
+                parking: c.parking.into(),
                 jobs: c.jobs,
                 restore: m::Restore::default(),
                 layouts: m::Layouts::default(),
@@ -533,6 +534,37 @@ mod v6 {
                 sync: m::SettingsSync::default(),
                 sharing: m::Sharing::default(),
             }
+        }
+    }
+}
+
+/// `[parking]` up to snapshot version 26: with `restore_replaces`, which
+/// nothing read and which is gone.
+#[derive(Deserialize)]
+struct Parking26 {
+    preview: bool,
+    preview_rows: u16,
+    // Read past: its two values, `close_idle` and `park`, as postcard
+    // writes them.
+    _restore_replaces: RestoreReplaces26,
+    notify: bool,
+    ctrl_z: bool,
+}
+
+/// The values `parking.restore_replaces` had.
+#[derive(Deserialize)]
+enum RestoreReplaces26 {
+    CloseIdle,
+    Park,
+}
+
+impl From<Parking26> for crate::model::Parking {
+    fn from(p: Parking26) -> Self {
+        Self {
+            preview: p.preview,
+            preview_rows: p.preview_rows,
+            notify: p.notify,
+            ctrl_z: p.ctrl_z,
         }
     }
 }

@@ -22,9 +22,11 @@ fn one_row_per_key_in_screen_order() {
     // `[plugin."<id>"]` tables have no row of their own: each plugin with
     // settings gets a page (tests/plugin_settings.rs). Keys nothing reads
     // any more have no row either.
+    // A key of other systems only has no row on this one.
     let settings: Vec<_> = SETTINGS
         .iter()
         .filter(|s| s.path != "plugin" && !crabitty_core::settings::NOT_SHOWN.contains(&s.path))
+        .filter(|s| s.systems.has(crabitty_config::System::current()))
         .collect();
     let table: BTreeSet<_> = settings.iter().map(|s| s.path).collect();
     let unique: BTreeSet<_> = rows.iter().copied().collect();
@@ -34,6 +36,7 @@ fn one_row_per_key_in_screen_order() {
     let layout: Vec<_> = crabitty_core::settings::LAYOUT
         .iter()
         .map(|(p, _, _)| *p)
+        .filter(|p| table.contains(p))
         .collect();
     assert_eq!(rows, layout);
     for s in settings {
@@ -328,11 +331,11 @@ fn scope_hints() {
     assert_eq!(m.row("font.size").unwrap().scope_hint(), None);
     assert_eq!(
         m.row("shell.program").unwrap().scope_hint(),
-        Some("Applies to new tabs, windows and panes")
+        Some("Applies to new tabs, windows and panes.")
     );
     assert_eq!(
         m.row("instance.mode").unwrap().scope_hint(),
-        Some("Applies after the application restarts")
+        Some("Applies after the application restarts.")
     );
 }
 
@@ -417,6 +420,7 @@ fn value_sources_follow_the_layers() {
         user: edit::parse_table(
             "[cursor]\nshape = \"underline\"\n[keybinds]\n\"ctrl+a\" = \"copy\"\n",
         ),
+        local: None,
         command_line: edit::parse_table("window.padding = 9\ntheme = \"abyssal\""),
         session: None,
     };

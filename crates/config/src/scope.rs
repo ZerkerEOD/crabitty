@@ -133,6 +133,12 @@ pub enum DaemonScope {
     /// For panes the daemon starts after the change; running panes keep
     /// what they started with.
     NewPanes,
+    /// For sessions made after the change (an adopted tmux session is
+    /// one); running sessions keep what they had.
+    NewSessions,
+    /// For connections to the daemon made after the change; open ones
+    /// keep what they had.
+    NewConnections,
     /// When the daemon restarts.
     Restart,
 }
@@ -265,12 +271,23 @@ use ApplyScope::{Live, NewSurface, Restart};
 /// ask (`theme` and the four colours of the engine), what its own parts
 /// do (notifications and their rules, plugins, the computer's name and
 /// tags) and its own tables. The window reads its own copy of most of
-/// these for plain windows. The terminal client reads `client.*`; a
-/// connection reads `session.lost_after`, `session.subscribe` and the
-/// `session.host` table when it opens. Keys of the window that the
-/// terminal client also reads when it starts (`keybinds`, `search.*`,
-/// `status_bar.*`, `clipboard.osc52_write`, `colors.accent`,
-/// `colors.letterbox`) stay [`Reader::Window`].
+/// these for plain windows. The terminal client reads `client.*` and
+/// follows the config file while it is attached; a connection reads
+/// `session.lost_after`, `session.subscribe` and the `session.host` table
+/// when it opens (the only keys the terminal client takes at its next
+/// attach). Keys of the window that the terminal client also reads and
+/// follows (`keybinds`, `search.*`, the items and formats of
+/// `status_bar.*` but not `status_bar.show`, since `client.status` places
+/// its line, `clipboard.osc52_write`, `colors.accent`, `colors.letterbox`)
+/// stay [`Reader::Window`].
+///
+/// The session daemon's part follows what the daemon does
+/// (`crabitty_sessiond::actor::DAEMON_KEYS`): the computer's name and tags
+/// are copied by its services when they start, so they wait for its
+/// restart, while the window's own event bus takes them at once, as it
+/// takes the event rate; the size policy and the pause of adopted tmux
+/// panes reach sessions made after a change, the scrollback sent on
+/// attach the connections made after it.
 pub const SETTINGS: &[Setting] = &[
     s("version", Restart).both(DaemonScope::Restart),
     s("theme", Live).both(DaemonScope::Live),
@@ -363,7 +380,6 @@ pub const SETTINGS: &[Setting] = &[
     s("instance.open", Live),
     s("parking.preview", Live),
     s("parking.preview_rows", Live),
-    s("parking.restore_replaces", Live),
     s("parking.notify", Live),
     s("parking.ctrl_z", Live),
     s("jobs.enabled", NewSurface).both(DaemonScope::NewPanes),
@@ -408,21 +424,21 @@ pub const SETTINGS: &[Setting] = &[
     // daemon's restart. `tmux.path` is resolved when the daemon starts, so
     // it is `Restart` too (our reading of the spec's note).
     s("session.lost_after", Live).connection(),
-    s("session.snapshot_history_rows", Live).daemon(DaemonScope::Live),
+    s("session.snapshot_history_rows", Live).daemon(DaemonScope::NewConnections),
     s("session.subscribe", Live).connection(),
     s("session.reattach_banner", Live),
     s("session.host", Live).connection(),
     s("sessions.on_close", Live),
     s("sessions.on_idle_close", Live),
-    s("sessiond.size_policy", Live).daemon(DaemonScope::Live),
+    s("sessiond.size_policy", Live).daemon(DaemonScope::NewSessions),
     s("sessiond.exit_when_idle", Live).daemon(DaemonScope::Live),
     s("sessiond.output_ring", NewSurface).daemon(DaemonScope::NewPanes),
     s("sessiond.persist_scrollback", Live).daemon(DaemonScope::Live),
     s("sessiond.resurrect", Restart).both(DaemonScope::Restart),
     s("sessiond.dormant_days", Live).daemon(DaemonScope::Live),
     s("sessiond.default_persistent", NewSurface),
-    s("sessiond.host_label", Live).both(DaemonScope::Live),
-    s("sessiond.host_tags", Live).both(DaemonScope::Live),
+    s("sessiond.host_label", Live).both(DaemonScope::Restart),
+    s("sessiond.host_tags", Live).both(DaemonScope::Restart),
     s("sessiond.plugins", Live).daemon(DaemonScope::Live),
     s("sessiond.start_at_login", Live),
     s("sessiond.status_command", Live).daemon(DaemonScope::Live),
@@ -434,7 +450,7 @@ pub const SETTINGS: &[Setting] = &[
     s("sessiond.limits.clients", Restart).daemon(DaemonScope::Restart),
     s("sessiond.limits.pending_connections", Restart).daemon(DaemonScope::Restart),
     s("sessiond.limits.image_budget", Restart).daemon(DaemonScope::Restart),
-    s("sessiond.limits.event_rate", Restart).both(DaemonScope::Restart),
+    s("sessiond.limits.event_rate", Live).both(DaemonScope::Restart),
     s("sessiond.limits.control_per_session", Restart).daemon(DaemonScope::Restart),
     s("sessiond.limits.control", Restart).daemon(DaemonScope::Restart),
     s("sessiond.limits.screen_watch.connections", Restart).daemon(DaemonScope::Restart),
@@ -475,7 +491,7 @@ pub const SETTINGS: &[Setting] = &[
     s("relay.allow_http_private", Live).daemon(DaemonScope::Live),
     s("tmux.path", Restart).daemon(DaemonScope::Restart),
     s("tmux.adopt", Live).daemon(DaemonScope::Live),
-    s("tmux.pause_after", Live).daemon(DaemonScope::Live),
+    s("tmux.pause_after", Live).daemon(DaemonScope::NewSessions),
     s("broker.enabled", Live).daemon(DaemonScope::Live),
     s("broker.allow_plain_private", Live).daemon(DaemonScope::Live),
     s("services.sync", Live).daemon(DaemonScope::Live),

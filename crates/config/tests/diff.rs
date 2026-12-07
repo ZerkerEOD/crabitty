@@ -98,7 +98,6 @@ const NON_DEFAULT: &[(&str, &str)] = &[
     ("instance.open", "\"tab\""),
     ("parking.preview", "false"),
     ("parking.preview_rows", "5"),
-    ("parking.restore_replaces", "\"park\""),
     ("parking.notify", "false"),
     ("parking.ctrl_z", "false"),
     ("jobs.enabled", "false"),
@@ -327,7 +326,9 @@ fn several_changes_come_in_table_order() {
 /// at all, so it is the one Phase 3 key that needs a restart (daily-driver
 /// spec section 15). Phase 5: the daemon's limits and resurrection policy
 /// (remote-sessions spec 21 "[restart]") and `tmux.path` (resolved when the
-/// daemon starts) need a restart of the daemon.
+/// daemon starts) need a restart of the daemon. The event rate is the
+/// one limit a window takes at once (its own event bus); the daemon still
+/// takes it when it restarts, which its reader says.
 #[test]
 fn only_the_listed_keys_are_restart_scoped() {
     for s in SETTINGS {
@@ -337,7 +338,8 @@ fn only_the_listed_keys_are_restart_scoped() {
                 || s.path == "instance.mode"
                 || s.path == "sessiond.resurrect"
                 || s.path == "tmux.path"
-                || s.path.starts_with("sessiond.limits."),
+                || (s.path.starts_with("sessiond.limits.")
+                    && s.path != "sessiond.limits.event_rate"),
             "{}",
             s.path
         );

@@ -12,6 +12,13 @@
 //! the actions that have none. The example's own `[keybinds]` list is
 //! Linux's, for reading in the source; the reference is built per system.
 //!
+//! Each setting's comment in the example ends with `(live)`,
+//! `(new-surface)` or `(restart)`; the reference replaces that by the words
+//! of [`When::short`] for the setting, which say what the settings table
+//! says (the row's hint in the settings window says the same), and the
+//! opening block's legend explains the words it uses. A test holds the
+//! example's tags to the table.
+//!
 //! A file that does not exist starts as the reference; a file that exists
 //! is filled in from it (`edit::fill_in`: what it lacks is added as
 //! comments, and no line of it is changed or removed) when the program
@@ -19,11 +26,13 @@
 //! window saves into it (`instance::apply_edits_to`). Never when the
 //! program starts, and never by the daemon.
 
+use std::collections::BTreeSet;
 use std::fmt::Write as _;
 use std::path::Path;
 
 use crabitty_config::edit::{self, EditError, Filled};
 
+use super::When;
 use crate::action::{ArgKind, BUILTIN_ACTIONS};
 use crate::keybind::{System, menu_chords};
 
@@ -75,9 +84,10 @@ fn comment_lines(out: &mut String, prefix: &str, text: &str) {
 }
 
 /// The opening block: what the file is, how to use it, that the program
-/// adds and never changes, where the file is on `system`, and how the
-/// layers and the legend of when a change takes effect work.
-fn head(system: System) -> String {
+/// adds and never changes, where the file is on `system`, how the layers
+/// work, and the legend of the words that end each setting's comment
+/// (those of `used`).
+fn head(system: System, used: &BTreeSet<When>) -> String {
     let product = crabitty_brand::PRODUCT_NAME;
     let dir = crabitty_brand::DIR_NAME;
     let env = format!("{}_CONFIG", crabitty_brand::ENV_PREFIX);
@@ -146,11 +156,270 @@ fn head(system: System) -> String {
          when it is saved. Paths and arguments are used as written: no `~`, `$VAR` or other \
          expansion.",
     );
-    s.push_str("#\n# Each key says when a change takes effect:\n");
-    s.push_str("#   live         at once, in every open window\n");
-    s.push_str("#   new-surface  for windows opened after the change\n");
-    s.push_str("#   restart      after restarting\n");
+    s.push_str("#\n# What each setting does ends with when a change of it takes effect:\n");
+    let width = used.iter().map(|w| w.short().len()).max().unwrap_or(0);
+    for w in used {
+        let short = w.short();
+        let legend = w.legend();
+        // A legend too long for one line goes on under its words.
+        if 4 + width + 2 + legend.len() <= WIDTH {
+            let _ = writeln!(s, "#   {short:<width$}  {legend}");
+        } else {
+            let _ = writeln!(s, "#   {short}");
+            comment_lines(&mut s, "#       ", legend);
+        }
+    }
     s
+}
+
+/// The words of the example's comments that say when a change of the
+/// setting below takes effect, each with the scope it stands for.
+const TAGS: [(&str, crabitty_config::ApplyScope); 3] = [
+    ("(live)", crabitty_config::ApplyScope::Live),
+    ("(new-surface)", crabitty_config::ApplyScope::NewSurface),
+    ("(restart)", crabitty_config::ApplyScope::Restart),
+];
+
+/// The tag a line ends with, and where it starts.
+fn tag_at_end(line: &str) -> Option<(usize, &'static str)> {
+    let t = line.trim_end();
+    TAGS.iter()
+        .find(|(tag, _)| t.ends_with(tag))
+        .map(|(tag, _)| (t.len() - tag.len(), *tag))
+}
+
+/// A run of comment lines that describes settings (the lines since a
+/// blank line, a table header or a key), with the dotted paths of the
+/// settings it describes: the key that follows it and the keys straight
+/// after that one, or a commented example table that follows it
+/// (`# [profile.work]`). A key with no comment above it and no key
+/// straight before it has a run of `None`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Described {
+    /// The first and the last line of the run (indices into the lines).
+    lines: Option<(usize, usize)>,
+    /// The paths it describes.
+    paths: Vec<String>,
+}
+
+/// Whether `line` holds only white space.
+fn blank(line: &str) -> bool {
+    line.trim().is_empty()
+}
+
+/// The text after the `#` of a comment line; `None` for any other line.
+fn comment_body(line: &str) -> Option<&str> {
+    line.trim_start().strip_prefix('#')
+}
+
+/// One key at the start of `s` (bare, or a basic or literal string) and
+/// the rest.
+fn one_key(s: &str) -> Option<(String, &str)> {
+    let s = s.trim_start();
+    if let Some(rest) = s.strip_prefix('"') {
+        let end = rest.find('"')?;
+        return Some((rest[..end].to_owned(), &rest[end + 1..]));
+    }
+    if let Some(rest) = s.strip_prefix('\'') {
+        let end = rest.find('\'')?;
+        return Some((rest[..end].to_owned(), &rest[end + 1..]));
+    }
+    let end = s
+        .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '-'))
+        .unwrap_or(s.len());
+    (end > 0).then(|| (s[..end].to_owned(), &s[end..]))
+}
+
+/// A dotted key at the start of `s` and the rest.
+fn dotted(s: &str) -> Option<(Vec<String>, &str)> {
+    let (first, mut rest) = one_key(s)?;
+    let mut path = vec![first];
+    while let Some(r) = rest.trim_start().strip_prefix('.') {
+        let (k, r) = one_key(r)?;
+        path.push(k);
+        rest = r;
+    }
+    Some((path, rest))
+}
+
+/// A key line (`key = value`): its dotted key and the value's text.
+fn key_line(s: &str) -> Option<(Vec<String>, &str)> {
+    let (path, rest) = dotted(s)?;
+    let rest = rest.trim_start().strip_prefix('=')?;
+    (!rest.starts_with('=')).then_some((path, rest))
+}
+
+/// A table header on a line of its own (`[a.b]` or `[[a.b]]`, nothing
+/// after it but a comment): its path.
+fn header(s: &str) -> Option<Vec<String>> {
+    let s = s.trim();
+    let (inner, rest) = if let Some(r) = s.strip_prefix("[[") {
+        let end = r.find("]]")?;
+        (&r[..end], &r[end + 2..])
+    } else {
+        let r = s.strip_prefix('[')?;
+        let end = r.find(']')?;
+        (&r[..end], &r[end + 1..])
+    };
+    let rest = rest.trim();
+    if !(rest.is_empty() || rest.starts_with('#')) {
+        return None;
+    }
+    let (path, after) = dotted(inner)?;
+    after.trim().is_empty().then_some(path)
+}
+
+/// Brackets a value's text opens less those it closes, outside strings
+/// and before a comment.
+fn depth(value: &str) -> i64 {
+    let mut d = 0i64;
+    let mut chars = value.chars();
+    let mut quote: Option<char> = None;
+    while let Some(c) = chars.next() {
+        match quote {
+            Some('"') if c == '\\' => {
+                chars.next();
+            }
+            Some(q) if c == q => quote = None,
+            Some(_) => {}
+            None => match c {
+                '"' | '\'' => quote = Some(c),
+                '#' => break,
+                '[' | '{' => d += 1,
+                ']' | '}' => d -= 1,
+                _ => {}
+            },
+        }
+    }
+    d
+}
+
+/// The runs of `lines` that describe settings ([`Described`]), in order.
+fn described(lines: &[&str]) -> Vec<Described> {
+    let mut out: Vec<Described> = Vec::new();
+    let mut table: Vec<String> = Vec::new();
+    let mut held: Option<(usize, usize)> = None;
+    // The last run a key took: the keys straight after it share it.
+    let mut group: Option<usize> = None;
+    let mut open = 0i64;
+    let mut in_example = false;
+    for (i, line) in lines.iter().enumerate() {
+        if open > 0 {
+            let text = comment_body(line).unwrap_or(line);
+            open = (open + depth(text)).max(0);
+            continue;
+        }
+        if blank(line) {
+            held = None;
+            group = None;
+            in_example = false;
+            continue;
+        }
+        if in_example {
+            continue;
+        }
+        let (body, commented) = match comment_body(line) {
+            Some(b) => (b, true),
+            None => (*line, false),
+        };
+        if let Some(path) = header(body) {
+            if commented {
+                // A commented example table: described by the run above.
+                let full = path.join(".");
+                if let Some(h) = held.take() {
+                    out.push(Described {
+                        lines: Some(h),
+                        paths: vec![full],
+                    });
+                }
+                in_example = true;
+            } else {
+                table = path;
+                held = None;
+            }
+            group = None;
+            continue;
+        }
+        if let Some((key, value)) = key_line(body) {
+            let full: Vec<String> = table.iter().cloned().chain(key).collect();
+            let full = full.join(".");
+            match (held.take(), group) {
+                (Some(h), _) => {
+                    out.push(Described {
+                        lines: Some(h),
+                        paths: vec![full],
+                    });
+                    group = Some(out.len() - 1);
+                }
+                (None, Some(g)) => out[g].paths.push(full),
+                (None, None) => out.push(Described {
+                    lines: None,
+                    paths: vec![full],
+                }),
+            }
+            open = depth(value).max(0);
+            continue;
+        }
+        if commented {
+            held = Some(held.map_or((i, i), |(first, _)| (first, i)));
+            group = None;
+        } else {
+            held = None;
+            group = None;
+        }
+    }
+    out
+}
+
+/// `text` (the example's settings, commented out) with the tag at the end
+/// of each setting's comment replaced by the words of [`When::short`] for
+/// that setting, and the cases it used.
+fn with_when(text: &str) -> (String, BTreeSet<When>) {
+    let lines: Vec<&str> = text.lines().collect();
+    let mut replaced: Vec<Option<Vec<String>>> = vec![None; lines.len()];
+    let mut used = BTreeSet::new();
+    for d in described(&lines) {
+        let (Some((_, last)), Some(path)) = (d.lines, d.paths.first()) else {
+            continue;
+        };
+        let Some(when) = When::of_path(path) else {
+            continue;
+        };
+        let Some((at, _)) = tag_at_end(lines[last]) else {
+            continue;
+        };
+        used.insert(when);
+        let before = lines[last][..at].trim_end();
+        let one = format!("{before} {}", when.short());
+        replaced[last] = Some(if one.len() <= WIDTH || before == "#" {
+            vec![if before == "#" {
+                format!("# {}", when.short())
+            } else {
+                one
+            }]
+        } else {
+            vec![before.to_owned(), format!("# {}", when.short())]
+        });
+    }
+    let mut out = String::with_capacity(text.len() + text.len() / 16);
+    for (i, line) in lines.iter().enumerate() {
+        match &replaced[i] {
+            Some(new) => {
+                for l in new {
+                    out.push_str(l);
+                    out.push('\n');
+                }
+            }
+            None => {
+                out.push_str(line);
+                out.push('\n');
+            }
+        }
+    }
+    if !text.ends_with('\n') {
+        out.pop();
+    }
+    (out, used)
 }
 
 /// The settings part of the shipped example: after its own opening block
@@ -193,6 +462,11 @@ fn quoted(s: &str) -> String {
     out
 }
 
+/// When a changed key binding takes effect.
+fn keybinds_when() -> When {
+    When::of_path("keybinds").unwrap_or(When::AtOnce)
+}
+
 /// How an action without a default key is named in the list of them: its
 /// id, with the argument it takes when it needs one to be useful.
 fn unbound_name(id: &str, arg: ArgKind) -> String {
@@ -219,8 +493,9 @@ fn keybinds_section(system: System) -> String {
              binding, or add lines of your own. Modifiers: ctrl, shift, alt and super \
              (Command on macOS). An action may take an argument after a colon, such as \
              \"new_tab:work\" or \"goto_tab:3\". Every action is also in the command palette. \
-             (live)",
-            system_name(system)
+             {}",
+            system_name(system),
+            keybinds_when().short()
         ),
     );
     let mut unbound = Vec::new();
@@ -256,9 +531,10 @@ fn keybinds_section(system: System) -> String {
 /// client's prefix keys and the default key bindings of `system`. Loaded
 /// as it is, it gives the default settings.
 pub fn reference_text(system: System) -> String {
-    let settings = edit::commented_out(&settings_of(system));
+    let (settings, mut used) = with_when(&edit::commented_out(&settings_of(system)));
+    used.insert(keybinds_when());
     let keys = keybinds_section(system);
-    let opening = head(system);
+    let opening = head(system, &used);
     let mut s = String::with_capacity(opening.len() + settings.len() + keys.len() + 1);
     s.push_str(&opening);
     s.push('\n');
@@ -476,8 +752,7 @@ mod tests {
     }
 
     /// Broken, this shows a Mac's or Windows' setting in the config file
-    /// of Linux (the owner's note of 2026-12-06: "Why do I see mac options
-    /// on a linux system?"), a setting of this system missing from its
+    /// of Linux ("Why do I see mac options on a linux system?"), a setting of this system missing from its
     /// file, the words that describe a left-out setting still there, or the
     /// list here out of step with the settings table.
     #[test]
@@ -718,14 +993,14 @@ mod tests {
             assert!(
                 out.contains(
                     "\ntheme = \"crab-crimson\"\n\n# Schema version of this file. Missing means \
-                     1. (restart)\n# version = 1\n"
+                     1.\n# (application and daemon restart)\n# version = 1\n"
                 ),
                 "{system:?}:\n{out}"
             );
             assert!(
                 out.contains(
                     "\n[window]\nstyle = \"glass\"\nblur = false\nbackdrop = \"auto\"\n# Initial \
-                     size in cells: columns 2 to 4096, rows 1 to 4096. (new-surface)\n\
+                     size in cells: columns 2 to 4096, rows 1 to 4096. (new windows)\n\
                      # columns = 80\n# rows = 24\n"
                 ),
                 "{system:?}:\n{out}"
@@ -815,5 +1090,135 @@ mod tests {
             assert!(!s.contains(" - ") && !s.contains('\u{2014}'), "{s}");
         }
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Every key line of the example's settings (real or commented), with
+    /// its dotted path.
+    fn example_keys() -> Vec<String> {
+        let lines: Vec<&str> = example_settings().lines().collect();
+        described(&lines)
+            .into_iter()
+            .flat_map(|d| d.paths)
+            .collect()
+    }
+
+    /// Broken, this shows a key of the example without words on when a
+    /// change takes effect, with words the reference does not know, or
+    /// with words that disagree with the settings table (the person's
+    /// config file would say "live" of what waits for new windows or a
+    /// restart), or a group of keys under one comment that take effect at
+    /// different times.
+    #[test]
+    fn every_key_of_the_example_says_when_as_the_table_does() {
+        use crabitty_config::SETTINGS;
+        let lines: Vec<&str> = example_settings().lines().collect();
+        let runs = described(&lines);
+        let mut tag_lines = BTreeSet::new();
+        let mut wrong = Vec::new();
+        for d in &runs {
+            let Some((_, last)) = d.lines else {
+                wrong.push(format!("{:?}: no comment above", d.paths));
+                continue;
+            };
+            let Some((_, tag)) = tag_at_end(lines[last]) else {
+                wrong.push(format!(
+                    "{:?}: no tag at the end of {:?}",
+                    d.paths, lines[last]
+                ));
+                continue;
+            };
+            tag_lines.insert(last);
+            let scope = TAGS.iter().find(|(t, _)| *t == tag).map(|(_, s)| *s);
+            let mut whens = BTreeSet::new();
+            for p in &d.paths {
+                let mut q = p.as_str();
+                let row = loop {
+                    if let Some(r) = crabitty_config::setting(q) {
+                        break Some(r);
+                    }
+                    match q.rfind('.') {
+                        Some(i) => q = &q[..i],
+                        None => break None,
+                    }
+                };
+                let Some(row) = row else {
+                    wrong.push(format!("{p}: not a setting"));
+                    continue;
+                };
+                if Some(row.scope) != scope {
+                    wrong.push(format!("{p}: {tag} but the table says {:?}", row.scope));
+                }
+                whens.insert(When::of(row.scope, row.reader));
+            }
+            if whens.len() > 1 {
+                wrong.push(format!("{:?}: one comment, {whens:?}", d.paths));
+            }
+        }
+        // A tag anywhere else is one the reference would leave as it is.
+        for (i, l) in lines.iter().enumerate() {
+            if !tag_lines.contains(&i) && TAGS.iter().any(|(t, _)| l.contains(t)) {
+                wrong.push(format!("a tag that belongs to no key: {l:?}"));
+            }
+        }
+        assert!(wrong.is_empty(), "{wrong:#?}");
+        // Every setting but the tables written as examples (profiles and
+        // plugins) and the key bindings is a key of the example.
+        let keys: BTreeSet<String> = example_keys().into_iter().collect();
+        for s in SETTINGS {
+            if !["profile", "plugin", "keybinds"].contains(&s.path) {
+                let under = format!("{}.", s.path);
+                assert!(
+                    keys.iter().any(|k| k == s.path || k.starts_with(&under)),
+                    "{} is no key of the example",
+                    s.path
+                );
+            }
+        }
+    }
+
+    /// Broken, this shows the config file of a system saying when a change
+    /// takes effect in the example's coarse words, or in words the opening
+    /// block does not explain, or a setting's words differing from what
+    /// its row in the settings window says.
+    #[test]
+    fn the_reference_says_when_in_the_words_of_the_rows() {
+        for system in SYSTEMS {
+            let text = reference_text(system);
+            for (tag, _) in TAGS {
+                assert!(!text.contains(tag), "{system:?}: {tag} is left");
+            }
+            let opening = &text[..text.find("\n\n").expect("a blank line")];
+            for w in When::ALL {
+                if text[opening.len()..].contains(w.short()) {
+                    assert!(opening.contains(w.short()), "{system:?}: {w:?}");
+                    assert!(
+                        opening.replace("\n#       ", " ").contains(w.legend()),
+                        "{system:?}: {w:?}"
+                    );
+                }
+            }
+        }
+        let linux = reference_text(System::Linux);
+        // The daemon's restart, new sessions and the next connection.
+        assert!(
+            linux.contains("(at once; daemon: restart)\n# host_label = \"\"\n"),
+            "{linux}"
+        );
+        assert!(
+            linux.contains("(new sessions)\n# size_policy = \"smallest\"\n"),
+            "{linux}"
+        );
+        assert!(
+            linux.contains("(next connection)\n# lost_after = \"15s\"\n"),
+            "{linux}"
+        );
+        assert!(
+            linux.contains("(new windows)\n# default_persistent = true\n"),
+            "{linux}"
+        );
+        assert!(
+            linux.contains("(daemon restart)\n# sessions = 64 "),
+            "{linux}"
+        );
     }
 }

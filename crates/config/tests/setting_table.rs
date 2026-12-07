@@ -73,7 +73,6 @@ const WINDOW_EVERY_SYSTEM: &[&str] = &[
     "instance.open",
     "parking.preview",
     "parking.preview_rows",
-    "parking.restore_replaces",
     "parking.notify",
     "parking.ctrl_z",
     "jobs.notify",
@@ -131,8 +130,6 @@ const BOTH_LIVE: &[&str] = &[
     "plugins.call_timeout_ms",
     "plugins.hide_typed_echo",
     "plugin",
-    "sessiond.host_label",
-    "sessiond.host_tags",
     "notify.long_command",
     "notify.default_rules",
     "notify.log_text",
@@ -161,17 +158,18 @@ const BOTH_NEW_PANES: &[&str] = &[
 ];
 
 /// Read by the window and by the session daemon, which takes a change
-/// when it restarts.
+/// when it restarts (the window may take it at once: the computer's name
+/// and tags, and the event rate, reach its own event bus at once).
 const BOTH_RESTART: &[&str] = &[
     "version",
     "sessiond.resurrect",
     "sessiond.limits.event_rate",
+    "sessiond.host_label",
+    "sessiond.host_tags",
 ];
 
 /// Read by the session daemon alone, at once.
 const DAEMON_LIVE: &[&str] = &[
-    "session.snapshot_history_rows",
-    "sessiond.size_policy",
     "sessiond.exit_when_idle",
     "sessiond.persist_scrollback",
     "sessiond.dormant_days",
@@ -190,7 +188,6 @@ const DAEMON_LIVE: &[&str] = &[
     "relay.alert_on_clean_stop",
     "relay.allow_http_private",
     "tmux.adopt",
-    "tmux.pause_after",
     "broker.enabled",
     "broker.allow_plain_private",
     "services.sync",
@@ -203,6 +200,14 @@ const DAEMON_LIVE: &[&str] = &[
 /// Read by the session daemon alone, for the panes it starts after the
 /// change.
 const DAEMON_NEW_PANES: &[&str] = &["sessiond.output_ring"];
+
+/// Read by the session daemon alone, for the sessions made after the
+/// change (an adopted tmux session is one).
+const DAEMON_NEW_SESSIONS: &[&str] = &["sessiond.size_policy", "tmux.pause_after"];
+
+/// Read by the session daemon alone, for the connections made after the
+/// change.
+const DAEMON_NEW_CONNECTIONS: &[&str] = &["session.snapshot_history_rows"];
 
 /// Read by the session daemon alone, when it restarts.
 const DAEMON_RESTART: &[&str] = &[
@@ -245,7 +250,7 @@ const CONNECTION: &[&str] = &["session.lost_after", "session.subscribe", "sessio
 const WINDOW_SOME_SYSTEMS: &[&str] = &["window.backdrop", "window.option_as_meta"];
 
 /// Every list with the reader it gives its keys.
-const LISTS: [(&[&str], Reader); 10] = [
+const LISTS: [(&[&str], Reader); 12] = [
     (WINDOW_EVERY_SYSTEM, Reader::Window),
     (WINDOW_SOME_SYSTEMS, Reader::Window),
     (BOTH_LIVE, Reader::Both(DaemonScope::Live)),
@@ -253,6 +258,14 @@ const LISTS: [(&[&str], Reader); 10] = [
     (BOTH_RESTART, Reader::Both(DaemonScope::Restart)),
     (DAEMON_LIVE, Reader::Daemon(DaemonScope::Live)),
     (DAEMON_NEW_PANES, Reader::Daemon(DaemonScope::NewPanes)),
+    (
+        DAEMON_NEW_SESSIONS,
+        Reader::Daemon(DaemonScope::NewSessions),
+    ),
+    (
+        DAEMON_NEW_CONNECTIONS,
+        Reader::Daemon(DaemonScope::NewConnections),
+    ),
     (DAEMON_RESTART, Reader::Daemon(DaemonScope::Restart)),
     (TERMINAL_CLIENT, Reader::TerminalClient),
     (CONNECTION, Reader::Connection),
@@ -359,15 +372,10 @@ fn the_daemon_takes_its_keys_as_the_table_of_the_daemon_says() {
         "colors.cursor",
         "colors.palette",
         "shell.on_exit",
-        "sessiond.size_policy",
         "sessiond.exit_when_idle",
         "sessiond.persist_scrollback",
         "sessiond.dormant_days",
-        "sessiond.host_label",
-        "sessiond.host_tags",
         "tmux.adopt",
-        "tmux.pause_after",
-        "session.snapshot_history_rows",
         "sessiond.listen.enabled",
         "sessiond.control.enabled",
         "sessiond.plugins",
@@ -401,9 +409,22 @@ fn the_daemon_takes_its_keys_as_the_table_of_the_daemon_says() {
     ] {
         assert_eq!(scope(p), Some(DaemonScope::NewPanes), "{p}");
     }
-    for p in ["sessiond.resurrect", "tmux.path"] {
+    for p in [
+        "sessiond.resurrect",
+        "tmux.path",
+        "sessiond.host_label",
+        "sessiond.host_tags",
+    ] {
         assert_eq!(scope(p), Some(DaemonScope::Restart), "{p}");
     }
+    // What reaches only what is made after a change says so.
+    for p in ["sessiond.size_policy", "tmux.pause_after"] {
+        assert_eq!(scope(p), Some(DaemonScope::NewSessions), "{p}");
+    }
+    assert_eq!(
+        scope("session.snapshot_history_rows"),
+        Some(DaemonScope::NewConnections)
+    );
     for s in SETTINGS
         .iter()
         .filter(|s| s.path.starts_with("sessiond.limits."))
@@ -448,18 +469,33 @@ fn the_daemon_takes_its_keys_as_the_table_of_the_daemon_says() {
 #[test]
 fn a_restart_of_the_daemon_and_a_restart_scope_go_together() {
     // Broken, this shows a key whose window and daemon halves disagree in
-    // a way no hint can say: the daemon waits for its restart while the
-    // window applies the key at once, or the other way round.
+    // a way no hint says: a window that waits for the application's
+    // restart while the daemon takes the key earlier, or a daemon that
+    // waits for its restart while the window waits for new windows. A
+    // window that takes a key at once while the daemon waits for its
+    // restart is said ("Applies at once; the session daemon takes it when
+    // it restarts."), and only the listed keys do that.
+    let mut at_once_here: Vec<&str> = Vec::new();
     for s in SETTINGS {
         if let Some(d) = s.reader.daemon_scope() {
-            assert_eq!(
-                d == DaemonScope::Restart,
-                s.scope == ApplyScope::Restart,
-                "{}",
-                s.path
-            );
+            if s.scope == ApplyScope::Restart {
+                assert_eq!(d, DaemonScope::Restart, "{}", s.path);
+            }
+            if d == DaemonScope::Restart && s.scope != ApplyScope::Restart {
+                assert_eq!(s.scope, ApplyScope::Live, "{}", s.path);
+                assert!(s.reader.in_window(), "{}", s.path);
+                at_once_here.push(s.path);
+            }
         }
     }
+    assert_eq!(
+        at_once_here,
+        [
+            "sessiond.host_label",
+            "sessiond.host_tags",
+            "sessiond.limits.event_rate"
+        ]
+    );
 }
 
 #[test]

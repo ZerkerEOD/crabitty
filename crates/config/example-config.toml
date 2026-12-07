@@ -31,26 +31,26 @@
 # Schema version of this file. Missing means 1. (restart)
 version = 1
 
-# Colour theme (live): a bundled or user theme name, or
+# Colour theme: a bundled or user theme name, or
 # { dark = "...", light = "..." } to follow the system's preference.
 # Explicit [colors] keys override the theme. User themes live in the
-# "themes" directory next to this file.
+# "themes" directory next to this file. (live)
 theme = "crab-crimson"
 
 # The profile new tabs and windows use; unset uses [shell]. (new-surface)
 # default_profile = "work"
 
-# Key chords to actions (live): the [keybinds] section at the end of this
-# file lists every built-in binding.
+# Key chords to actions: the [keybinds] section at the end of this file
+# lists every built-in binding.
 
-# [profile] tables, one per profile (new-surface). Every key is optional
-# and overrides only itself: title, hidden, program, args, login,
-# working_directory, env (added to [shell] env), term, theme, font_family,
-# font_size, opacity, cursor_shape, scrollback_lines, shell_integration.
-# Two keys belong to the profile itself: persistent = true makes its new
-# windows sessions of the local session daemon (they survive closing the
-# application), and monitor = { activity = true, silence = 300 } watches
-# its panes for output after a quiet spell and for 300 seconds of silence.
+# [profile] tables, one per profile. Every key is optional and overrides
+# only itself: title, hidden, program, args, login, working_directory, env
+# (added to [shell] env), term, theme, font_family, font_size, opacity,
+# cursor_shape, scrollback_lines, shell_integration. Two keys belong to the
+# profile itself: persistent = true makes its new windows sessions of the
+# local session daemon (they survive closing the application), and the
+# key monitor = { activity = true, silence = 300 } watches its panes for
+# output after a quiet spell and for 300 seconds of silence. (new-surface)
 # [profile.work]
 # program = "/usr/bin/zsh"
 # working_directory = "/home/me/work"
@@ -78,31 +78,31 @@ hinting = "auto"
 builtin_box_drawing = true
 
 [colors]
-# Colours are "#rrggbb". (all live) Every colour key left unset takes the
-# theme's value; the values shown are the default theme's
-# (crab-crimson). A key set here overrides every theme.
+# Colours are "#rrggbb". Every colour key left unset takes the theme's
+# value; the values shown are the default theme's (crab-crimson). A key set
+# here overrides every theme. (live)
 # foreground = "#ededed"
 # background = "#000000"
 # Cursor colour; unset (and not set by the theme) uses the foreground of
-# the cell under it.
+# the cell under it. (live)
 # cursor = "#e5243b"
-# Text under a block cursor; unset uses the cell background.
+# Text under a block cursor; unset uses the cell background. (live)
 # cursor_text = "#000000"
 # selection_background = "#7a0012"
-# Selection text; unset keeps each cell's colour.
+# Selection text; unset keeps each cell's colour. (live)
 # selection_foreground = "#ededed"
 # Palette entries 0 upwards, at most 256; missing entries keep the xterm
-# defaults. Setting it replaces the theme's whole palette.
+# defaults. Setting it replaces the theme's whole palette. (live)
 # palette = ["#1c1c1c", "#d7263d", "#5faf5f", "#d7af5f", "#5f87d7", "#af5f87", "#5fafaf", "#a3a3a3",
 #            "#5a5a5a", "#ff4d5e", "#87d787", "#f0d58c", "#87afff", "#d787af", "#87d7d7", "#ededed"]
-# Draw bold text in the bright variant of palette colours 0-7.
+# Draw bold text in the bright variant of palette colours 0-7. (live)
 bold_is_bright = false
 # Lighten or darken text that a program draws too close to its
 # background, until the two have this contrast ratio (1 to 21; black on
 # white is 21). 1 leaves every colour as the program asked. Line-drawing,
-# block and powerline characters always keep their colour.
+# block and powerline characters always keep their colour. (live)
 minimum_contrast = 4.5
-# Chrome and search colours.
+# Chrome and search colours. (live)
 # accent = "#b3001b"
 # divider = "#222222"
 # tab_bar_background = "#0a0a0a"
@@ -114,7 +114,7 @@ minimum_contrast = 4.5
 # search_current_background = "#e5243b"
 # search_current_foreground = "#000000"
 # Area of a session window beyond the session's size; unset mixes the
-# background 8 % towards the foreground.
+# background 8 % towards the foreground. (live)
 # letterbox = "#141414"
 
 [cursor]
@@ -292,9 +292,6 @@ open = "window"
 preview = true
 # Lines of preview per parked pane, 1 to 20. (live)
 preview_rows = 3
-# No longer used: restoring in place always parks the pane it replaces.
-# Older files that set it still load.
-restore_replaces = "close_idle"
 # Notify when a parked task finishes or its program ends. (live)
 notify = true
 # Ctrl+Z while a command runs parks the pane: the command keeps running in
@@ -331,8 +328,8 @@ max_windows = 16
 # Keep the screen and scrollback of plain windows on disk and show them
 # above the new prompt after a restore. The text, which can include
 # passwords and keys shown on screen, is stored unencrypted, readable by
-# your account only. Session windows use sessiond.persist_scrollback. Not
-# on Windows. (live)
+# your account only. Session windows use sessiond.persist_scrollback.
+# (live)
 persist_scrollback = false
 
 [layouts]
@@ -341,7 +338,7 @@ persist_scrollback = false
 # your home folder), or a shell in a window changes into one, offer to open
 # it in a bar, once per file while the program runs. Nothing in the file
 # runs before you choose Open, and a file you have not trusted shows every
-# program it starts first. Not on Windows. (live)
+# program it starts first. (live)
 offer_project = true
 
 [overview]
@@ -396,23 +393,26 @@ separator = " "
 # on = "session"
 
 [status_bar.format]
-# How each figure is written. (all live)
+# How each figure is written.
 # %H hours, %M minutes, %S seconds, %I hours from 1 to 12, %p AM or PM.
+# (live)
 time = "%H:%M"
 # %a and %A the day's name, %d and %e the day, %b and %B the month's name,
-# %m the month, %y and %Y the year, %j the day of the year, %% a %.
+# %m the month, %y and %Y the year, %j the day of the year, %% a %. (live)
 date = "%a %d %b"
-# {percent}: the share of the processor in use.
+# {percent}: the share of the processor in use. (live)
 cpu = "cpu {percent}%"
 # {1m}, {5m}, {15m}: the load averages; Windows has none and shows a dash.
+# (live)
 load = "load {1m}"
-# {used}, {free}, {total}: amounts; {percent}: the share in use.
+# {used}, {free}, {total}: amounts; {percent}: the share in use. (live)
 memory = "mem {percent}%"
 # {path}: the folder; {free}, {used}, {total}: amounts; {percent}: in use.
+# (live)
 disk = "{path} {free}"
-# {percent}: the charge; {state}: whether it is charging.
+# {percent}: the charge; {state}: whether it is charging. (live)
 battery = "bat {percent}%"
-# {uptime}: the time since the computer started, such as 3d 4h.
+# {uptime}: the time since the computer started, such as 3d 4h. (live)
 uptime = "up {uptime}"
 
 [plugins]
@@ -431,20 +431,22 @@ developer_mode = false
 # Base URL of the plugin registry. Empty: no registry, and no network
 # request is ever made for plugins. (live)
 registry_url = ""
-# Memory limit per plugin, in MiB (8 to 1024). (live: next activation)
+# Memory limit per plugin, in MiB (8 to 1024), for each plugin that starts
+# after the change. (live)
 memory_limit_mb = 64
 # Longest one plugin call may run before the plugin is stopped, in
-# milliseconds (50 to 10000). (live: next activation)
+# milliseconds (50 to 10000), for each plugin that starts after the
+# change. (live)
 call_timeout_ms = 1000
 # Leave the terminal's echo of typed and pasted keys out of what plugins
 # record (recordings and stored command output); the screen still shows
 # it. Linux and macOS. (live)
 hide_typed_echo = true
 
-# [plugin] tables, one per plugin, named by the plugin's id (live): the
-# settings its manifest declares (booleans, integers, strings and lists of
-# strings), as its settings page edits them. Tables of plugins that are not
-# installed are kept; a value of the wrong type falls back to the default.
+# [plugin] tables, one per plugin, named by the plugin's id: the settings
+# its manifest declares (booleans, integers, strings and lists of strings),
+# as its settings page edits them. Tables of plugins that are not installed
+# are kept; a value of the wrong type falls back to the default. (live)
 # [plugin."com.example.failures"]
 # label = "Failed"
 
@@ -460,14 +462,14 @@ lost_after = "15s"
 # Scrollback rows sent with each pane when attaching, 0 to 10000; older
 # rows are fetched when you scroll to them. (live)
 snapshot_history_rows = 1000
-# Which panes stream their output: "all" or "visible". (live, next attach)
+# Which panes stream their output: "all" or "visible". (live)
 subscribe = "all"
 # Offer to reattach the local daemon's detached sessions at start. (live)
 reattach_banner = true
-# Per SSH host alias (live), at most 256: the program run there (an
-# absolute path, a path under ~/ or a bare name; letters, digits and
-# . _ / ~ + - only; unset uses the application's command name), and
-# whether to attach read-only.
+# Per SSH host alias, at most 256: the program run there (an absolute
+# path, a path under ~/ or a bare name; letters, digits and . _ / ~ + -
+# only; unset uses the application's command name), and whether to attach
+# read-only. (live)
 # host = {}
 # [session.host."prod1"]
 # remote_command = "~/.local/bin/crabitty"
@@ -499,14 +501,13 @@ on_idle_close = "ask"
 [sessiond]
 # The session daemon, read by the daemon on its own host.
 # How a session shown by several clients is sized: "smallest", "active"
-# (the client that last typed or gained focus) or "largest". (live, new
-# sessions)
+# (the client that last typed or gained focus) or "largest". (live)
 size_policy = "smallest"
 # Exit after this long with no sessions and no clients; "0s" never exits.
 # "0s" to "24h". (live)
 exit_when_idle = "60s"
 # Output kept per pane for reconnecting clients, "64KiB" to "64MiB".
-# (new panes)
+# (new-surface)
 output_ring = "4MiB"
 # Save each pane's screen and scrollback to disk, unencrypted. (live)
 persist_scrollback = false
@@ -516,7 +517,7 @@ resurrect = "shells"
 # Days a saved session stays available after a restart, 0 to 365. (live)
 dormant_days = 7
 # New windows are sessions of the session daemon; false keeps
-# them ordinary windows. (live)
+# them ordinary windows. (new-surface)
 default_persistent = true
 # The name shown for this host, at most 255 bytes; empty uses the host
 # name. (live)
@@ -548,9 +549,11 @@ clients_per_session = 16     # 1 to 64
 clients = 64                 # 1 to 256, whole daemon
 pending_connections = 16     # 1 to 64
 image_budget = "1GiB"        # "16MiB" to "4GiB", decoded images
-event_rate = 100             # 1 to 1000 events per second into the bus
 control_per_session = 8      # 1 to 32 programs that control one session
 control = 16                 # 1 to 64, whole daemon
+# Events per second into the event bus, 1 to 1000. Windows that are not
+# sessions take a change at once; the daemon when it restarts. (live)
+event_rate = 100
 
 [sessiond.limits.screen_watch]
 # Programs that follow the screens of panes as they change, such as an app
@@ -607,12 +610,12 @@ bell = "forward"
 desktop_notifications = false
 
 [client.prefix_keys]
-# The keys pressed after the prefix (live): every built-in one, commented
-# out. Remove the # of a line to give its key another action, write "none"
-# to remove a key, or add keys of your own, such as "y" = "detach". A key of
+# The keys pressed after the prefix: every built-in one, commented out.
+# Remove the # of a line to give its key another action, write "none" to
+# remove a key, or add keys of your own, such as "y" = "detach". A key of
 # one character is the character typed, so "j" and "J" differ. B brings a
 # session, a tab or a pane of the same daemon into this session. Actions
-# without a key: detach_pane, session_end_all.
+# without a key: detach_pane, session_end_all. (live)
 # "d" = "detach"
 # "c" = "new_tab"
 # "n" = "next_tab"
@@ -666,6 +669,7 @@ kitty_keyboard = "auto"
 kitty_graphics = "auto"
 hyperlinks = "auto"
 # No terminal reports OSC 52 clipboard support; "auto" counts as true.
+# (live)
 osc52 = true
 
 [notify]
@@ -682,7 +686,7 @@ log_text = false
 # never sent. (live)
 accept_managed = true
 # Rules (at most 256), channels (64) and triggers (32) are arrays of
-# tables, checked when loaded (live):
+# tables, checked when loaded. (live)
 # rule = []
 # channel = []
 # trigger = []

@@ -737,6 +737,9 @@ fn changes() -> Vec<(&'static str, Reads, crabitty_config::Config)> {
     theme.theme = crabitty_config::model::ThemeSetting::Name("sand-dollar".into());
     let mut palette = config("");
     palette.colors.palette = vec![crabitty_config::ColorValue::default(); 2];
+    // [`BASE`] turns the found shells off.
+    let mut detect = config("");
+    detect.profile_detection.enabled = true;
     vec![
         ("theme", Reads::Panes, theme),
         (
@@ -871,6 +874,12 @@ fn changes() -> Vec<(&'static str, Reads, crabitty_config::Config)> {
             Reads::Panes,
             config("profile.work.program = \"worksh\"\ndefault_profile = \"work\"\n"),
         ),
+        ("profile_detection.enabled", Reads::Panes, detect),
+        (
+            "profile_detection.hidden",
+            Reads::Panes,
+            config("profile_detection.hidden = [\"auto:cmd\"]\n"),
+        ),
         (
             "sessiond.output_ring",
             Reads::Actor,
@@ -972,10 +981,7 @@ fn changes() -> Vec<(&'static str, Reads, crabitty_config::Config)> {
 /// pane factory never takes.
 #[test]
 fn every_key_the_daemon_reads_is_declared() {
-    // r8: model fills this (compare DAEMON_KEYS with the settings table's
-    // daemon readers: each key there with a daemon reader is here with the
-    // same scope, Live as AtOnce, NewPanes as NewPanes, Restart as Restart,
-    // and each key here is there).
+    the_list_and_the_settings_table_agree();
     let changes = changes();
     let listed: Vec<&str> = DAEMON_KEYS.iter().map(|(k, _)| *k).collect();
     let checked: Vec<&str> = changes.iter().map(|(k, _, _)| *k).collect();
@@ -1011,4 +1017,101 @@ fn every_key_the_daemon_reads_is_declared() {
             Reads::Elsewhere => {}
         }
     }
+}
+
+/// The settings the daemon reads that [`DAEMON_KEYS`] leaves out, because
+/// the service that uses each takes a changed value itself when the
+/// config file is read again (`watch_config`), with that service; and the
+/// file's format, which every loader reads.
+const TAKEN_BY_THEIR_SERVICE: &[(&str, &str)] = &[
+    ("version", "every loader: the file's format"),
+    ("notifications.enabled", "the event bus"),
+    ("notifications.when", "the event bus"),
+    ("notifications.osc", "the event bus"),
+    ("notifications.bell", "the event bus"),
+    ("notifications.command_finished_seconds", "the event bus"),
+    ("plugins.enabled", "the plugin host"),
+    ("plugins.allow_untrusted", "the plugin host"),
+    ("plugins.disabled", "the plugin host"),
+    ("plugins.developer_mode", "the plugin host"),
+    ("plugins.memory_limit_mb", "the plugin host"),
+    ("plugins.call_timeout_ms", "the plugin host"),
+    ("plugins.hide_typed_echo", "the plugin host"),
+    ("plugin", "the plugin host"),
+    ("sessiond.plugins", "the plugin host"),
+    ("sessiond.listen.enabled", "the listener"),
+    ("sessiond.listen.address", "the listener"),
+    ("sessiond.listen.allow_public_bind", "the listener"),
+    ("notify.long_command", "the event bus"),
+    ("notify.default_rules", "the event bus"),
+    ("notify.log_text", "the event bus"),
+    ("notify.accept_managed", "the event bus"),
+    ("notify.rule", "the event bus"),
+    ("notify.channel", "the event bus"),
+    ("notify.trigger", "the event bus"),
+    ("relay.url", "the relay agent"),
+    ("relay.interval", "the relay agent"),
+    ("relay.deadline", "the relay agent"),
+    ("relay.alert_on_clean_stop", "the relay agent"),
+    ("relay.allow_http_private", "the relay agent"),
+    ("broker.enabled", "the broker link"),
+    ("broker.allow_plain_private", "the broker link"),
+    ("services.sync", "the grant agent and the sync agent"),
+    ("services.tunnel", "the grant agent and the broker link"),
+    ("sync.enabled", "the sync agent"),
+    ("sync.interval", "the sync agent"),
+    ("sharing.accounts", "the sharing list"),
+];
+
+/// Broken, this shows the settings table (and so the hint a person reads
+/// under a setting) saying another time than the daemon takes a key: a
+/// key the table gives to the daemon that the daemon's list does not
+/// have, a key of the list the table does not give to the daemon, or the
+/// two at different times (at once against new panes or a restart). A key
+/// the daemon takes at its reload for what is made after it (sessions,
+/// connections) is "at once" in the list and says so in the table.
+fn the_list_and_the_settings_table_agree() {
+    use crabitty_config::DaemonScope;
+    let mut wrong = Vec::new();
+    for (key, follows) in DAEMON_KEYS {
+        let Some(row) = crabitty_config::setting(key) else {
+            wrong.push(format!("{key}: not in the settings table"));
+            continue;
+        };
+        let agree = matches!(
+            (follows, row.reader.daemon_scope()),
+            (
+                Follows::AtOnce,
+                Some(DaemonScope::Live | DaemonScope::NewSessions | DaemonScope::NewConnections),
+            ) | (Follows::NewPanes, Some(DaemonScope::NewPanes))
+                | (Follows::Restart, Some(DaemonScope::Restart))
+        );
+        if !agree {
+            wrong.push(format!(
+                "{key}: the daemon {follows:?}, the table {:?}",
+                row.reader
+            ));
+        }
+        if TAKEN_BY_THEIR_SERVICE.iter().any(|(k, _)| k == key) {
+            wrong.push(format!("{key}: listed twice"));
+        }
+    }
+    for (key, _) in TAKEN_BY_THEIR_SERVICE {
+        let read = crabitty_config::setting(key).and_then(|s| s.reader.daemon_scope());
+        if read.is_none() {
+            wrong.push(format!("{key}: the table does not give it to the daemon"));
+        }
+    }
+    for s in crabitty_config::SETTINGS {
+        if s.reader.daemon_scope().is_some()
+            && !DAEMON_KEYS.iter().any(|(k, _)| *k == s.path)
+            && !TAKEN_BY_THEIR_SERVICE.iter().any(|(k, _)| *k == s.path)
+        {
+            wrong.push(format!(
+                "{}: the table gives it to the daemon, the daemon's list does not have it",
+                s.path
+            ));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
 }

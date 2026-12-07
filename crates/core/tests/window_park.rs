@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use crabitty_config::ActionRef;
-use crabitty_config::model::{ConfirmClose, RestoreReplaces};
+use crabitty_config::model::ConfirmClose;
 use crabitty_core::action::ActionError;
 use crabitty_core::instance::PaneRequest;
 use crabitty_core::jobs::JobsToken;
@@ -685,13 +685,10 @@ fn key_named(h: &mut Harness, k: Key) {
 }
 
 /// Restoring here always swaps; the pane in the place goes to
-/// the tray even when it is an idle shell at its prompt, whatever
-/// `parking.restore_replaces` says (it is no longer read).
+/// the tray even when it is an idle shell at its prompt.
 #[test]
 fn restoring_here_swaps_and_never_closes_a_pane() {
-    let mut c = config();
-    c.parking.restore_replaces = RestoreReplaces::CloseIdle;
-    let mut h = Harness::with_config(80, 24, c);
+    let mut h = Harness::with_config(80, 24, config());
     let s = shells(&mut h);
     act(&mut h, "split_right").unwrap();
     let a = h.window.focused_pane();

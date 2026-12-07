@@ -652,41 +652,54 @@ const READ_ON_USE: &[(&str, &str)] = &[
     ("session.reattach_banner", "each reattach"),
     ("sessions.on_close", "each close"),
     ("sessions.on_idle_close", "each close"),
-];
-
-/// Settings that apply at once and pass the prefix rule below, but that
-/// the window does not read, with who does.
-const NOT_READ_BY_THE_WINDOW: &[(&str, &str)] = &[
-    ("session.lost_after", "the connection to a daemon"),
-    ("session.snapshot_history_rows", "the daemon"),
-    ("session.subscribe", "the connection to a daemon, at attach"),
     (
-        "session.host",
-        "the terminal client and the connection to a daemon",
+        "sessiond.host_label",
+        "the local event bus, configured at each reload",
     ),
     (
-        "parking.restore_replaces",
-        "nobody: a restored pane always tiles in",
+        "sessiond.host_tags",
+        "the local event bus, configured at each reload",
+    ),
+    (
+        "sessiond.limits.event_rate",
+        "the local event bus, configured at each reload",
+    ),
+    (
+        "sessiond.start_at_login",
+        "the settings window, when it saves the setting",
+    ),
+    (
+        "notify.long_command",
+        "the local event bus, configured at each reload",
+    ),
+    (
+        "notify.default_rules",
+        "each trigger shown inline; the local event bus at each reload",
+    ),
+    (
+        "notify.log_text",
+        "the local event bus, configured at each reload",
+    ),
+    (
+        "notify.rule",
+        "the local event bus, configured at each reload",
+    ),
+    (
+        "notify.channel",
+        "the local event bus, configured at each reload",
+    ),
+    (
+        "notify.trigger",
+        "each wake (the output taps); the local event bus at each reload",
     ),
 ];
 
-/// Whether the window reads `path`, until the settings table says who
-/// reads each key.
+/// Whether the window applies `path` itself: the settings table's reader
+/// says so (the window alone, or the window and the session daemon). A
+/// setting of the daemon alone, of the terminal client or of a connection
+/// is not the window's to apply.
 fn read_by_the_window(path: &str) -> bool {
-    // r8: model fills this
-    const OTHER_READERS: &[&str] = &[
-        "client.",
-        "sessiond.",
-        "relay.",
-        "broker.",
-        "services.",
-        "sync.",
-        "sharing.",
-        "tmux.",
-        "notify.",
-    ];
-    !OTHER_READERS.iter().any(|p| path.starts_with(p))
-        && !NOT_READ_BY_THE_WINDOW.iter().any(|(k, _)| *k == path)
+    crabitty_config::setting(path).is_some_and(|s| s.reader.in_window())
 }
 
 fn live(path: &str) -> bool {
@@ -729,12 +742,6 @@ fn every_listed_setting_is_a_live_setting_the_window_reads() {
         .filter(|k| !live(k) || !read_by_the_window(k))
         .collect();
     assert!(wrong.is_empty(), "{wrong:?}");
-    let gone: Vec<&str> = NOT_READ_BY_THE_WINDOW
-        .iter()
-        .map(|(k, _)| *k)
-        .filter(|k| !live(k))
-        .collect();
-    assert!(gone.is_empty(), "{gone:?}");
 }
 
 // Broken, this names each setting the window keeps in a derived form
@@ -877,4 +884,25 @@ fn a_profile_window_takes_its_font_and_opacity_and_keeps_them_on_reload() {
     assert_eq!(w.config().font.size, 13.0);
     assert_eq!(w.renderer().options().opacity, 0.9);
     assert_eq!(w.opacity_edit(0.5).path, ["window", "opacity"]);
+}
+
+// Broken, this shows the settings window told the wrong things about the
+// window it was opened from: a cursor a program chose not seen (the row
+// would look as if it worked), glass or a session misreported.
+#[test]
+fn the_settings_window_learns_what_the_window_knows() {
+    let mut w = window_with(base(), None);
+    let f = w.settings_facts();
+    assert!(!f.session && !f.cursor_chosen_by_program && !f.glass_shown && !f.backdrop_shown);
+    // DECSCUSR 5: a blinking bar the program chose.
+    w.pane().lock().advance(b"\x1b[5 q");
+    assert!(w.settings_facts().cursor_chosen_by_program);
+    // DECSCUSR 0 gives the choice back.
+    w.pane().lock().advance(b"\x1b[0 q");
+    assert!(!w.settings_facts().cursor_chosen_by_program);
+    let mut host = Rec::default();
+    w.set_glass(&mut host, true);
+    assert!(w.settings_facts().glass_shown);
+    w.set_transparent_strip(&mut host, true);
+    assert!(w.settings_facts().backdrop_shown);
 }
