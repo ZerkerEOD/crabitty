@@ -975,8 +975,10 @@ impl Store {
         scan
     }
 
-    /// Removes dormant sessions that expired since the scan (the daemon
-    /// calls it daily); returns their ids.
+    /// Removes dormant sessions that expired since the scan; returns their
+    /// ids. The running daemon does not call it: its actor forgets its own
+    /// list once a day and at a reload, and their files go through the
+    /// writer (`Persist::session_ended`).
     pub fn expire(
         &self,
         dormant: &mut Vec<DormantSession>,
@@ -1276,6 +1278,9 @@ pub struct FilePersist {
     jobs: Mutex<Option<mpsc::Sender<Job>>>,
     snaps_queued: Arc<AtomicUsize>,
     persist_scrollback: AtomicBool,
+    /// `sessiond.dormant_days` at the start (the scan's); the actor keeps
+    /// each reload's.
+    dormant_days: u32,
     access: Mutex<Option<SyncSender<AccessRecord>>>,
     dropped: Arc<AtomicU64>,
     errors: Arc<Errors>,
@@ -1360,6 +1365,7 @@ impl FilePersist {
                 jobs: Mutex::new(Some(jobs)),
                 snaps_queued,
                 persist_scrollback: AtomicBool::new(o.persist_scrollback),
+                dormant_days: o.dormant_days,
                 access: Mutex::new(Some(access)),
                 dropped,
                 errors,
@@ -1427,6 +1433,14 @@ impl FilePersist {
         if was && !on {
             self.send(Job::PurgeScrollback);
         }
+    }
+
+    /// `sessiond.dormant_days` as the files were opened with: the age at
+    /// which the actor forgets a dormant session while it runs (the start
+    /// scan forgot the older ones).
+    #[must_use]
+    pub fn dormant_days(&self) -> u32 {
+        self.dormant_days
     }
 
     /// Whether pane state is saved (`sessiond.persist_scrollback`): the

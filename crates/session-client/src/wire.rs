@@ -116,7 +116,10 @@ impl WireTx {
 pub struct ServerInfo {
     /// Major version chosen.
     pub version: u16,
-    /// The daemon's application version.
+    /// The daemon's application version: its build stamp
+    /// (`crabitty_brand::VERSION_TEXT` of its build, which
+    /// `crabitty_brand::compare_builds` compares with this one's), or a
+    /// package version alone from a daemon built before the stamp.
     pub app_version: String,
     /// Random per daemon life (spec 3.4).
     pub daemon_epoch: u64,
@@ -138,6 +141,12 @@ pub struct ServerInfo {
     pub role_ceiling: Role,
     /// The daemon's configured limits.
     pub limits: LimitSummary,
+    /// Why the daemon does not run with what its config file says (one
+    /// sentence, cleaned), as its last `ConfigState` told this connection
+    /// (feature `CONFIG_STATE`): `None` until the connection asked
+    /// (`Connection::config_problem`) and whenever the daemon uses the
+    /// file. Not part of the hello, whose fields never change.
+    pub config_problem: Option<String>,
 }
 
 /// One transport with its threads and decoder.
@@ -324,6 +333,7 @@ impl Wire {
                         admin,
                         role_ceiling,
                         limits,
+                        config_problem: None,
                     })
                 }
             }

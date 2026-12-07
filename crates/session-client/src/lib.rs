@@ -1052,6 +1052,12 @@ impl Connection {
                 self.shown = Some(sessions);
                 continue;
             }
+            // Whether the daemon could read its config file, told again
+            // when it changes after `config_problem` asked.
+            if let ControlMsg::ConfigState { problem } = m {
+                self.server.config_problem = clean_config_problem(problem);
+                continue;
+            }
             if is_reply(&m) {
                 let e = crabitty_session_proto::ProtoError::Malformed("a reply of another request");
                 self.wire.violation(&e);
@@ -1068,6 +1074,25 @@ impl Connection {
                 }
             }
             // Anything else (notices, a `Pong`) is not for this request.
+        }
+    }
+
+    /// Whether the daemon could read its config file (feature
+    /// `CONFIG_STATE`): `None` when it runs with what the file says, else
+    /// one sentence for a person. The daemon tells this connection again
+    /// whenever that changes ([`ServerInfo::config_problem`] keeps the
+    /// last word; an attached session's link takes over from there,
+    /// [`AttachedSession::watch_config`]). An older daemon:
+    /// [`ClientError::Unsupported`].
+    pub fn config_problem(&mut self) -> Result<Option<String>, ClientError> {
+        match self.control(ControlMsg::ConfigWatch)? {
+            ControlMsg::ConfigState { problem } => {
+                self.server.config_problem = clean_config_problem(problem);
+                Ok(self.server.config_problem.clone())
+            }
+            _ => Err(ClientError::Protocol(
+                crabitty_session_proto::ProtoError::Malformed("a reply of another request"),
+            )),
         }
     }
 
@@ -1341,8 +1366,17 @@ pub(crate) fn reply_of(c: &ControlMsg) -> Option<fn(&ControlMsg) -> bool> {
         C::SyncStatus => |m| matches!(m, C::SyncStatusReply(_)),
         C::JoinFetch { .. } => |m| matches!(m, C::JoinWrap { .. }),
         C::ManagedApply { .. } => |m| matches!(m, C::ManagedApplied { .. }),
+        // Whether the daemon could read its config file (also sent
+        // unprompted later, so it is no reply in `is_reply`).
+        C::ConfigWatch => |m| matches!(m, C::ConfigState { .. }),
         _ => return None,
     })
+}
+
+/// A `ConfigState`'s sentence as a client keeps it: cleaned, within the
+/// message cap.
+pub(crate) fn clean_config_problem(p: Option<String>) -> Option<String> {
+    p.map(|t| text::sanitize(&t, text::MESSAGE_MAX))
 }
 
 /// Whether `m` is the reply of some request (a reply nobody asked for is a

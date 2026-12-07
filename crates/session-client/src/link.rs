@@ -179,6 +179,7 @@ enum Cmd {
     Folders,
     Made,
     Detach,
+    WatchConfig,
 }
 
 #[derive(Debug)]
@@ -209,6 +210,9 @@ struct SharedState {
     made_asked: bool,
     /// The session's id in the service, as the last `Attached` said.
     session: SessionId,
+    /// Why the daemon does not run with what its config file says, as
+    /// its last `ConfigState` said (`None`: it does, or nobody asked).
+    config_problem: Option<String>,
 }
 
 /// What the service last said of the folders of the session's panes
@@ -578,6 +582,7 @@ impl AttachedSession {
                 made: None,
                 made_asked: false,
                 session: s.attached.session,
+                config_problem: s.server.config_problem.clone(),
             }),
             cmds: Mutex::new(VecDeque::new()),
             tx: s.chan.tx.clone(),
@@ -626,6 +631,7 @@ impl AttachedSession {
             screen_mode: false,
             place: None,
             stats_spec: None,
+            config_watch: false,
         };
         link.attached(s.attached, false)?;
         shared.state(ConnectionState::Connected { screen_mode: false });
@@ -654,6 +660,23 @@ impl AttachedSession {
     #[must_use]
     pub fn features(&self) -> u64 {
         lock(&self.shared.st).features
+    }
+
+    /// Asks the daemon to say whether it could read its config file, now
+    /// and whenever that changes (feature `CONFIG_STATE`; again after
+    /// every reconnect); [`AttachedSession::config_problem`] then has the
+    /// last word. Nothing is sent to a daemon without the feature or to
+    /// another account's session.
+    pub fn watch_config(&self) {
+        self.shared.cmd(Cmd::WatchConfig);
+    }
+
+    /// Why the daemon does not run with what its config file says (one
+    /// sentence, cleaned), as it last told this link; `None` when it does,
+    /// before it answered, and when nobody asked.
+    #[must_use]
+    pub fn config_problem(&self) -> Option<String> {
+        lock(&self.shared.st).config_problem.clone()
     }
 
     /// The current connection's admin flag and role ceiling, as its
@@ -1149,6 +1172,10 @@ struct Link {
     /// as cleaned and sent, made again after every reconnect; its disks
     /// name the places of a sample's disks.
     stats_spec: Option<StatsSpec>,
+    /// The window asked to be told whether the daemon could read its
+    /// config file (`ConfigWatch`, feature `CONFIG_STATE`): asked again
+    /// after every reconnect.
+    config_watch: bool,
 }
 
 impl Link {
@@ -1669,6 +1696,17 @@ impl Link {
                         }
                         self.shared.update(SessionUpdate::Sessions(sessions));
                     }
+                }
+                // Whether the daemon could read its config file, after this
+                // link or the connection before it asked: kept for the
+                // window.
+                C::ConfigState { problem } => {
+                    let problem = crate::clean_config_problem(problem);
+                    self.server.config_problem.clone_from(&problem);
+                    self.shared.stats().config_problem = problem;
+                    // r8: link fills this (a session update telling the
+                    // window that the daemon's config problem changed).
+                    self.shared.waker.wake();
                 }
                 C::Bye { reason } => self.bye(reason),
                 C::Error {
@@ -2551,6 +2589,19 @@ impl Link {
         }
     }
 
+    /// Asks whether the daemon could read its config file, when the window
+    /// asked, the connection is up, the daemon has `CONFIG_STATE` and the
+    /// session is this account's own.
+    fn send_config_watch(&mut self) {
+        if self.config_watch
+            && self.live()
+            && self.server.features & features::CONFIG_STATE != 0
+            && self.shared.stats().guest_of.is_none()
+        {
+            self.control(ControlMsg::ConfigWatch);
+        }
+    }
+
     /// Subscribes to the machine's figures as the window asked, when the
     /// connection is up and the daemon has `HOST_STATS`.
     fn send_stats(&mut self) {
@@ -2904,6 +2955,10 @@ impl Link {
                     self.control(ControlMsg::StatsUnsubscribe);
                 }
             }
+            Cmd::WatchConfig => {
+                self.config_watch = true;
+                self.send_config_watch();
+            }
             Cmd::Made => {
                 let local = self
                     .wire
@@ -3243,6 +3298,7 @@ impl Link {
         // the new one.
         self.send_place();
         self.send_stats();
+        self.send_config_watch();
         if let Some(e) = &self.opts.events {
             e.restored(u64::try_from(lost_at.elapsed().as_millis()).unwrap_or(u64::MAX));
         }

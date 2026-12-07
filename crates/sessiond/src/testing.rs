@@ -477,7 +477,7 @@ impl TestDaemon {
             socket: socket.clone(),
             info: DaemonInfo {
                 epoch: crate::actor::random_epoch(),
-                app_version: env!("CARGO_PKG_VERSION").into(),
+                app_version: crabitty_brand::VERSION_TEXT.into(),
                 host_label: "test-host".into(),
                 // As `run_daemon`: the identity's key id the relay state
                 // file records.

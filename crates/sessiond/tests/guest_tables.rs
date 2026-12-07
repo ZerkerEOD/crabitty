@@ -74,6 +74,10 @@ const MAY_SEND: &[&str] = &[
 
 /// What a guest may not send.
 const MAY_NOT_SEND: &[&str] = &[
+    // Added on 2026-12-06: whether the owner's config file could be read
+    // (a guest is never offered the bit), and its answer.
+    "ConfigWatch",
+    "ConfigState",
     // Added on 2026-12-05: bring here (a guest is never offered the bit),
     // raising another client's window, and the answers and pushes a daemon
     // sends.
@@ -316,6 +320,9 @@ const IS_SENT: &[&str] = &[
 /// What a guest is never sent: the owner's clipboard, notifications,
 /// prompts and events, and every answer to a request it may not make.
 const IS_NEVER_SENT: &[&str] = &[
+    // Added on 2026-12-06: whether the owner's config file could be read.
+    "ConfigWatch",
+    "ConfigState",
     // Added on 2026-12-05: bring here and a raise, which a guest neither
     // asks for nor is asked, and the requests of a client.
     "MovedIn",

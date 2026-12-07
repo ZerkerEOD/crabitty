@@ -110,6 +110,7 @@ fn the_kind_tables_match_the_codec() {
                 features::MOVE_IN => "(`MOVE_IN`)",
                 features::SHOWN => "(`SHOWN`)",
                 features::HOST_STATS => "(`HOST_STATS`)",
+                features::CONFIG_STATE => "(`CONFIG_STATE`)",
                 x => panic!("{name}: feature {x:#x}"),
             };
             assert!(fields.ends_with(bit), "{name}: {fields}");

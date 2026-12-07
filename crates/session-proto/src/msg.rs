@@ -2630,6 +2630,20 @@ pub enum ControlMsg {
     StatsUnsubscribe,
     /// Daemon → client: one sample (feature `HOST_STATS`).
     HostStats(HostSample),
+    // -------------------------------------------- The daemon's config file
+    /// Client → daemon: say whether you could read your config file, now
+    /// and whenever that changes (feature `CONFIG_STATE`). Answered
+    /// `ConfigState`; asking again is answered again.
+    ConfigWatch,
+    /// Daemon → client: whether the daemon could read its config file
+    /// (feature `CONFIG_STATE`): the answer to `ConfigWatch`, and sent
+    /// again to a connection that asked whenever it changes.
+    ConfigState {
+        /// `None`: the daemon runs with what the file says. Otherwise one
+        /// sentence for a person (at most 4096 bytes): what the daemon
+        /// could not read, and that it keeps the settings it had.
+        problem: Option<String>,
+    },
 }
 
 /// What `PairVia` pairs with (supporter-services 7.2, 7.6; J2).
@@ -2947,6 +2961,7 @@ impl Message {
                 ControlMsg::StatsSubscribe { .. }
                 | ControlMsg::StatsUnsubscribe
                 | ControlMsg::HostStats(_) => features::HOST_STATS,
+                ControlMsg::ConfigWatch | ControlMsg::ConfigState { .. } => features::CONFIG_STATE,
                 c => c.phase6_feature(),
             },
             Self::Input(_) => 0,

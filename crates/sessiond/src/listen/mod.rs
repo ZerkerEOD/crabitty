@@ -112,7 +112,7 @@ impl ConnSink for ActorSink {
     }
 
     fn server_info(&self) -> ServerInfo {
-        crate::conn::StreamServer::server_info(self.handle.info())
+        crate::conn::StreamServer::server_info(&self.handle.info())
     }
 
     fn stopping(&self) -> bool {

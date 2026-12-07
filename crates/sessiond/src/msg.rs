@@ -264,9 +264,18 @@ pub enum ActorMsg {
     /// A hook call to route (the reader answers on `HookReplyTx`).
     Hook(HookCall, HookReplyTx),
     /// The configuration was reloaded and the services took their part
-    /// (the bus its `[notify]` rules, spec 13.2): the actor re-checks what
-    /// depends on them (trigger taps, 13.3).
-    ConfigReloaded,
+    /// (the bus its `[notify]` rules, spec 13.2): the actor takes its own
+    /// part from the reloaded configuration
+    /// (`actor::ActorConfig::reloadable_from`, the pane factory, the
+    /// default colours of running panes, the files, the connection
+    /// server), re-checks what depends on the services (trigger taps,
+    /// 13.3) and clears a problem it had with the file.
+    ConfigReloaded(Box<crabitty_config::Config>),
+    /// A reload the daemon could not use (the file does not parse, or a
+    /// service running as root refused a setting in it): the settings in
+    /// force stay, and the sentence is what connections that asked are
+    /// told (`ConfigState`) until a reload is used.
+    ConfigRefused(String),
     /// The `sessiond.control` settings as the reloaded configuration has
     /// them (they apply at once, session-control spec 14).
     ControlSettings(crate::control::ControlSettings),
@@ -289,6 +298,10 @@ pub enum ActorMsg {
     /// alive, and how many samples were taken since the daemon started.
     #[cfg(test)]
     TestStats(std::sync::mpsc::Sender<(usize, u64)>),
+    /// Tests only: runs on the actor's thread with the actor (handed as
+    /// `Any`, the actor being private to the crate), between two messages.
+    #[cfg(test)]
+    TestProbe(TestProbe),
     /// The sharing list as configured and resolved (at start, after an
     /// applied reload, and again every few minutes): the actor applies it
     /// in one turn, closing every connection of another account that the
@@ -370,6 +383,20 @@ pub enum ActorMsg {
     DaemonRotationAnnounce(ControlMsg),
     /// Stop.
     Shutdown(ShutdownReason),
+}
+
+/// Tests only: what [`ActorMsg::TestProbe`] runs on the actor's thread.
+#[cfg(test)]
+pub struct TestProbe(
+    /// Called with the actor.
+    pub Box<dyn FnOnce(&mut (dyn std::any::Any + 'static)) + Send>,
+);
+
+#[cfg(test)]
+impl std::fmt::Debug for TestProbe {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("TestProbe")
+    }
 }
 
 // ------------------------------------------------ actor and connections
