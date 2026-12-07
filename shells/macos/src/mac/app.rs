@@ -245,6 +245,19 @@ impl App {
         self.ids.iter().find(|(w, _)| *w == id).map(|(_, k)| *k)
     }
 
+    /// The terminal window in front for the settings window: the one with
+    /// the keyboard, else the one that had it last (the settings window
+    /// itself has the keyboard while it is used), else the last opened.
+    pub(crate) fn front_terminal(&self) -> Option<u64> {
+        let cells = window::cells();
+        cells
+            .iter()
+            .find(|c| sys::is_key(&c.window))
+            .map(|c| c.key)
+            .or_else(|| self.instance.most_recent().and_then(|id| self.key_of(id)))
+            .or_else(|| cells.last().map(|c| c.key))
+    }
+
     /// The window that has the keyboard, else the most recent.
     fn recent_key(&self) -> Option<u64> {
         window::key_cell()
@@ -323,9 +336,17 @@ impl App {
             return;
         }
         let Some(key) = self.key_of(id) else { return };
+        // The configuration of the files, not the window's: a first window
+        // with a profile's look would otherwise give that look to the
+        // process's configuration, and from there to Settings and every
+        // new window.
         let Some(Some((info, config, faces))) = window::with_shell(key, |s| {
             let t = s.terminal_mut()?;
-            Some((t.take_startup_info()?, t.config().clone(), t.cached_faces()))
+            Some((
+                t.take_startup_info()?,
+                t.file_config().clone(),
+                t.cached_faces(),
+            ))
         }) else {
             return;
         };
@@ -576,8 +597,9 @@ impl App {
             .config()
             .current()
             .or_else(|| {
+                // What the files say, without the window's profile look.
                 let k = self.recent_key()?;
-                window::with_shell(k, |s| s.terminal().map(|t| t.config().clone())).flatten()
+                window::with_shell(k, |s| s.terminal().map(|t| t.file_config().clone())).flatten()
             })
     }
 
