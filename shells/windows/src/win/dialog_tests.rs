@@ -20,7 +20,7 @@ use std::time::{Duration, Instant};
 
 use crabitty_core::chrome::{CaptionMode, ChromeHit};
 use crabitty_core::input::{Modifiers, MouseButton};
-use crabitty_core::render::{Renderer, SurfaceSize};
+use crabitty_core::render::{Image, Renderer, SoftBackend, SurfaceSize, ViewKey};
 use crabitty_core::{
     ClipboardKind, ClipboardToken, CloseAllPrompt, CloseChoice, ClosePrompt, ExitStatus, Host,
     InputEvent, LaunchOptions, MenuItem, MouseInput, MouseInputKind, Pane, PaneOptions,
@@ -29,7 +29,7 @@ use crabitty_core::{
 use crabitty_vt_core::Size;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::UI::WindowsAndMessaging::{
-    LB_SETCURSEL, MSG, WINDOW_EX_STYLE, WM_KEYDOWN, WS_OVERLAPPEDWINDOW,
+    CB_SETCURSEL, LB_SETCURSEL, MSG, WINDOW_EX_STYLE, WM_KEYDOWN, WS_OVERLAPPEDWINDOW,
 };
 
 use super::sys::dialogs::script::{self, Answer, Button, Shown};
@@ -668,11 +668,35 @@ fn end_all_sessions_from_the_action_asks_and_closes_every_window() {
 // ------------------------------------------------------------- 3. help
 
 fn process_with(dir: &std::path::Path, text: &str) -> (crabitty_core::instance::Instance, PathBuf) {
+    process_layers(dir, text, None)
+}
+
+/// A process whose config file (in `dir`) holds `text`, under a system
+/// file holding `system` when given.
+fn process_layers(
+    dir: &std::path::Path,
+    text: &str,
+    system: Option<&str>,
+) -> (crabitty_core::instance::Instance, PathBuf) {
     let file = dir.join("config.toml");
     std::fs::write(&file, text).expect("config written");
+    let system = system.map(|t| {
+        let f = dir.join("system.toml");
+        std::fs::write(&f, t).expect("system file written");
+        f
+    });
+    (instance_on(&file, system), file)
+}
+
+/// A process reading the config file `file` as it is now (and the system
+/// file `system`).
+fn instance_on(
+    file: &std::path::Path,
+    system: Option<PathBuf>,
+) -> crabitty_core::instance::Instance {
     let sources = crabitty_config::Sources {
-        system: None,
-        user: Some(file.clone()),
+        system,
+        user: Some(file.to_path_buf()),
         overrides: Vec::new(),
         prefers_dark: None,
     };
@@ -683,7 +707,7 @@ fn process_with(dir: &std::path::Path, text: &str) -> (crabitty_core::instance::
         .process_state()
         .config()
         .know_config(&loaded.config);
-    (instance, file)
+    instance
 }
 
 fn normalised(s: &str) -> String {
@@ -798,8 +822,18 @@ fn settings_input(
     instance: &crabitty_core::instance::Instance,
     file: &std::path::Path,
 ) -> settings::Input {
+    settings_input_with(instance, file, &super::app::shell_facts(None))
+}
+
+/// The window's input as the process builds it, with the notes of
+/// `facts`.
+fn settings_input_with(
+    instance: &crabitty_core::instance::Instance,
+    file: &std::path::Path,
+    facts: &crabitty_core::settings::effect::Facts,
+) -> settings::Input {
     settings::Input {
-        model: instance.settings_model(),
+        model: instance.settings_model_with(facts),
         user_config: Some(file.to_path_buf()),
         themes: Vec::new(),
         process: instance.process_state().clone(),
@@ -808,6 +842,23 @@ fn settings_input(
                 as Box<dyn crabitty_plugin_ui::PluginAdmin>,
         )),
         disabled: Vec::new(),
+    }
+}
+
+/// The settings window's class, registered once for the whole test run:
+/// the tests that open the window run at the same time on threads of their
+/// own, and a class registered by one and dropped while another's window
+/// lives would refuse the next registration.
+fn settings_class() -> Option<&'static WindowClass<settings::Settings>> {
+    static CLASS: std::sync::OnceLock<Result<WindowClass<settings::Settings>, String>> =
+        std::sync::OnceLock::new();
+    sys::ui::init_controls();
+    match CLASS.get_or_init(|| settings::register().map_err(|e| e.to_string())) {
+        Ok(c) => Some(c),
+        Err(e) => {
+            skip("settings window", e);
+            None
+        }
     }
 }
 
@@ -838,12 +889,10 @@ fn settings_key_lists_and_status_bar_lists_write_the_file() {
     let (instance, file) = process_with(&dir, "");
     let input = settings_input(&instance, &file);
     let model = input.model.clone();
-    sys::ui::init_controls();
-    let class = match settings::register() {
-        Ok(c) => c,
-        Err(e) => return skip("settings window", e),
+    let Some(class) = settings_class() else {
+        return;
     };
-    let Some(w) = settings::open(&class, input) else {
+    let Some(w) = settings::open(class, input) else {
         return skip("settings window", "window creation refused");
     };
     let hwnd = w.hwnd;
@@ -972,7 +1021,7 @@ fn settings_key_lists_and_status_bar_lists_write_the_file() {
     testing::pump(Duration::from_millis(100));
 
     // A window opened on the file as written lists both keys.
-    let Some(w2) = settings::open(&class, settings_input(&again, &file2)) else {
+    let Some(w2) = settings::open(class, settings_input(&again, &file2)) else {
         return skip("second settings window", "window creation refused");
     };
     select_page(&w2, &model, "keybinds");
@@ -1052,6 +1101,8 @@ impl Host for TestHost {
 struct Live {
     window: TerminalWindow,
     host: TestHost,
+    /// Draws frames on the processor ([`frame`](Self::frame)).
+    soft: SoftBackend,
 }
 
 impl Live {
@@ -1104,9 +1155,22 @@ impl Live {
         window.disable_discovery();
         let mut host = TestHost::default();
         window.set_caption_mode(&mut host, CaptionMode::Drawn);
-        let mut live = Self { window, host };
+        let mut live = Self {
+            window,
+            host,
+            soft: SoftBackend::new(),
+        };
         live.settle();
         Some(live)
+    }
+
+    /// One frame as the window draws it, on the processor.
+    fn frame(&mut self) -> Image {
+        let mut img = Image::new(1, 1);
+        self.window
+            .render(&mut self.soft, &mut img, Instant::now())
+            .expect("a frame drawn in software");
+        img
     }
 
     /// A few turns of the core's loop.
@@ -1331,4 +1395,521 @@ fn the_menus_hold_overview_help_and_end_all() {
     if let Err(e) = result {
         std::panic::resume_unwind(e);
     }
+}
+
+// ------------------------------------- 7. settings: rows, notes, the file
+
+/// CBN_SELCHANGE, EN_CHANGE.
+const CBN_SELCHANGE: u16 = 1;
+const EN_CHANGE: u16 = 0x0300;
+
+/// Destroys a settings window when the test ends, also when it fails, so
+/// the next test's window is not left beside it.
+struct SettingsWin(sys::Window<settings::Settings>);
+
+impl Drop for SettingsWin {
+    fn drop(&mut self) {
+        if sys::is_window(self.0.hwnd) {
+            sys::destroy(self.0.hwnd);
+        }
+        testing::pump(Duration::from_millis(50));
+    }
+}
+
+/// Opens the settings window on `input`, or says why not.
+fn open_settings(what: &str, input: settings::Input) -> Option<SettingsWin> {
+    let class = settings_class()?;
+    match settings::open(class, input) {
+        Some(w) => Some(SettingsWin(w)),
+        None => {
+            skip(what, "window creation refused");
+            None
+        }
+    }
+}
+
+/// Selects page number `at` through the page list.
+fn select_page_at(w: &sys::Window<settings::Settings>, at: usize) {
+    let list = w.with(|s, _| s.page_list()).flatten().expect("page list");
+    testing::send(list, LB_SETCURSEL, at, 0);
+    testing::command(w.hwnd, settings::ID_PAGES, LBN_SELCHANGE, list);
+}
+
+/// Types `text` into the search field (as a person does: the field tells
+/// the window).
+fn search(w: &sys::Window<settings::Settings>, text: &str) -> Vec<&'static str> {
+    let field = w
+        .with(|s, _| s.search_field())
+        .flatten()
+        .expect("search field");
+    ui::set_text(field, text);
+    testing::command(w.hwnd, settings::ID_SEARCH, EN_CHANGE, field);
+    w.with(|s, _| s.paths_shown()).unwrap_or_default()
+}
+
+/// Row `path` as the window shows it now.
+fn row_shown(w: &sys::Window<settings::Settings>, path: &str) -> settings::RowShown {
+    w.with(|s, _| s.row_shown(path))
+        .flatten()
+        .unwrap_or_else(|| panic!("{path} is not shown"))
+}
+
+fn report_row(what: &str, r: &settings::RowShown) {
+    say(&format!("{what}: title"), &r.title);
+    say(&format!("{what}: hint"), &r.hint);
+    say(&format!("{what}: note"), &r.note);
+    say(
+        &format!("{what}: Reset"),
+        match r.reset {
+            None => "none",
+            Some(true) => "takes input",
+            Some(false) => "greyed",
+        },
+    );
+    if let Some(c) = r.control {
+        say(&format!("{what}: control shows"), ui::text(c));
+    }
+}
+
+// Broken, this shows a row of macOS or of Linux in the Windows
+// window (Option keys as Meta, the login shell), the backdrop row
+// under its old title or without its note on an older Windows, a hint
+// line of the shell's own, or a row of the model on no page.
+/// The Windows settings window opened for real: every row of the model
+/// is on one of its pages and none of a setting that does nothing on
+/// Windows; the backdrop row is titled "Backdrop material", carries the
+/// core's hint line, and on a Windows build without materials says so;
+/// the search finds it and finds no macOS row.
+#[test]
+fn the_settings_window_shows_the_rows_of_windows() {
+    let dir = scratch("settings-rows");
+    let (instance, file) = process_with(&dir, "");
+    let facts = super::app::shell_facts(Some(19045));
+    say("rows: system", crabitty_config::System::current().name());
+    let input = settings_input_with(&instance, &file, &facts);
+    let model = input.model.clone();
+    let Some(shown) = open_settings("settings rows", input) else {
+        return;
+    };
+    let w = &shown.0;
+    let pages = w.with(|s, _| s.page_ids()).unwrap_or_default();
+    say("rows: pages", pages.join(", "));
+    let mut seen: Vec<&'static str> = Vec::new();
+    for (at, page) in pages.iter().enumerate() {
+        select_page_at(w, at);
+        let paths = w.with(|s, _| s.paths_shown()).unwrap_or_default();
+        say(&format!("rows: page {page}"), paths.len());
+        seen.extend(paths);
+    }
+    for gone in ["window.option_as_meta", "shell.login"] {
+        assert!(
+            model.row(gone).is_none(),
+            "{gone} is a row of the model for Windows"
+        );
+        assert!(!seen.contains(&gone), "{gone} is shown on Windows");
+    }
+    let missing: Vec<&str> = model
+        .rows
+        .iter()
+        .map(|r| r.path)
+        .filter(|p| !seen.contains(p))
+        .collect();
+    assert!(missing.is_empty(), "rows on no page: {missing:?}");
+
+    select_page(w, &model, "window.backdrop");
+    let backdrop = row_shown(w, "window.backdrop");
+    report_row("rows: backdrop", &backdrop);
+    assert_eq!(backdrop.title, "Backdrop material");
+    let row = model.row("window.backdrop").expect("backdrop row");
+    assert_eq!(
+        backdrop.hint,
+        crabitty_core::settings::view::hint(row),
+        "the hint line is the core's"
+    );
+    assert!(
+        backdrop
+            .note
+            .contains(crabitty_core::settings::effect::BACKDROP_OLD_WINDOWS),
+        "build 19045 has no backdrop materials: {:?}",
+        backdrop.note
+    );
+
+    let hits = search(w, "backdrop");
+    say("rows: search \"backdrop\"", hits.join(", "));
+    assert!(hits.contains(&"window.backdrop"));
+    for (word, gone) in [("meta", "window.option_as_meta"), ("login", "shell.login")] {
+        let hits = search(w, word);
+        say(&format!("rows: search {word:?}"), hits.join(", "));
+        assert!(!hits.contains(&gone), "{gone} found by {word:?}");
+    }
+    drop(shown);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+// Broken, this shows the fault people met: blur or a material switched
+// with nothing happening and nothing said, Reset greyed with no word
+// why, or the field showing a value the window does not use.
+/// The notes of the real window: blur with another backdrop material
+/// than Automatic says the material decides; a value of the system file
+/// greys Reset and says why; a default greys Reset without a sentence;
+/// after a reload into glass at opacity 1 the opacity row says the value
+/// in use (0.72) while its field keeps the stored 1.0, and blur says
+/// glass blurs anyway.
+#[test]
+fn settings_rows_say_why_a_setting_does_nothing() {
+    use crabitty_core::settings::effect::{
+        BLUR_UNDER_GLASS, BLUR_WINDOWS_MATERIAL, OPACITY_UNDER_GLASS,
+    };
+    let dir = scratch("settings-notes");
+    let user = "[window]\nbackdrop = \"mica\"\nopacity = 0.8\nblur = true\n";
+    let (instance, file) = process_layers(&dir, user, Some("[window]\npadding = 3\n"));
+    let facts = super::app::shell_facts(Some(22631));
+    let input = settings_input_with(&instance, &file, &facts);
+    let model = input.model.clone();
+    let Some(shown) = open_settings("settings notes", input) else {
+        return;
+    };
+    let w = &shown.0;
+    let hwnd = w.hwnd;
+
+    select_page(w, &model, "window.blur");
+    let blur = row_shown(w, "window.blur");
+    report_row("notes: blur with Mica", &blur);
+    assert_eq!(blur.note, BLUR_WINDOWS_MATERIAL);
+    assert_eq!(blur.reset, Some(true), "the file sets it: Reset works");
+
+    select_page(w, &model, "window.padding");
+    let padding = row_shown(w, "window.padding");
+    report_row("notes: padding from the system file", &padding);
+    assert_eq!(padding.reset, Some(false), "Reset is greyed");
+    assert_eq!(padding.note, crabitty_core::settings::RESET_FROM_SYSTEM);
+
+    select_page(w, &model, "window.style");
+    let style = row_shown(w, "window.style");
+    report_row("notes: style left at its default", &style);
+    assert_eq!(style.reset, Some(false));
+    assert_eq!(style.note, "", "a default needs no sentence");
+
+    // The process reloads: glass at opacity 1.
+    std::fs::write(&file, "[window]\nstyle = \"glass\"\nopacity = 1.0\n").expect("rewritten");
+    let again = instance_on(&file, Some(dir.join("system.toml")));
+    let input = settings_input_with(&again, &file, &facts);
+    let model = input.model.clone();
+    let _ = w.with(|s, _| s.refresh(hwnd, input));
+    select_page(w, &model, "window.opacity");
+    let opacity = row_shown(w, "window.opacity");
+    report_row("notes: opacity 1 under glass", &opacity);
+    assert!(
+        opacity.note.contains("The value in use is 0.72."),
+        "{:?}",
+        opacity.note
+    );
+    assert!(opacity.note.contains(OPACITY_UNDER_GLASS));
+    let field = opacity.control.map(ui::text).unwrap_or_default();
+    assert_eq!(field, "1.0", "the field keeps the stored value");
+    select_page(w, &model, "window.blur");
+    let blur = row_shown(w, "window.blur");
+    report_row("notes: blur under glass", &blur);
+    assert_eq!(blur.note, BLUR_UNDER_GLASS);
+    drop(shown);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The pixels of `cell` in `img`, row by row.
+fn cell_pixels(img: &Image, cell: [u32; 4]) -> Vec<[u8; 4]> {
+    let mut out = Vec::new();
+    for y in cell[1]..(cell[1] + cell[3]).min(img.height) {
+        for x in cell[0]..(cell[0] + cell[2]).min(img.width) {
+            let i = (y as usize * img.width as usize + x as usize) * 4;
+            if let Some(p) = img.pixels.get(i..i + 4) {
+                out.push([p[0], p[1], p[2], p[3]]);
+            }
+        }
+    }
+    out
+}
+
+// Broken, this shows the fault people met: the cursor stays a block after
+// Vertical bar or Underline is chosen in Settings (the choice not
+// written, not read back, or not reaching the drawing).
+/// The cursor shape chosen in the real settings window, Vertical bar and
+/// then Underline: each choice is written to the test's config file, the
+/// window shows it after the reload, and a window of the core that takes
+/// that file draws that cursor (the renderer's shape for the pane, and
+/// the cursor cell's pixels of a frame drawn in software).
+#[test]
+fn the_cursor_shape_chosen_in_settings_is_drawn() {
+    use crabitty_config::model::CursorShape as Chosen;
+    use crabitty_vt_core::term::CursorShape as Drawn;
+    let dir = scratch("settings-cursor");
+    let (instance, file) = process_with(&dir, "");
+    let input = settings_input(&instance, &file);
+    let mut model = input.model.clone();
+    let Some(shown) = open_settings("cursor shape", input) else {
+        return;
+    };
+    let w = &shown.0;
+    let hwnd = w.hwnd;
+    let Some(mut live) = Live::spawn(crabitty_config::Config::default(), "cursor shape") else {
+        return;
+    };
+    // The screen settles (cmd.exe's banner and prompt): two frames alike.
+    let end = Instant::now() + Duration::from_secs(10);
+    let mut before = live.frame();
+    let steady = loop {
+        live.settle();
+        let now = live.frame();
+        if now == before {
+            break true;
+        }
+        before = now;
+        if Instant::now() > end {
+            break false;
+        }
+    };
+    say("cursor: the screen settled", steady);
+    let block = before;
+
+    for (value, chosen, drawn) in [
+        ("bar", Chosen::Bar, Drawn::Bar),
+        ("underline", Chosen::Underline, Drawn::Underline),
+    ] {
+        select_page(w, &model, "cursor.shape");
+        let row = row_shown(w, "cursor.shape");
+        report_row(&format!("cursor: before {value}"), &row);
+        let at = row
+            .options
+            .iter()
+            .position(|o| o == value)
+            .unwrap_or_else(|| panic!("{value} is not offered: {:?}", row.options));
+        let combo = row.control.expect("the drop-down");
+        testing::send(combo, CB_SETCURSEL, at, 0);
+        testing::command(hwnd, row.id, CBN_SELCHANGE, combo);
+        let status = w.with(|s, _| s.status_text()).unwrap_or_default();
+        let text = std::fs::read_to_string(&file).unwrap_or_default();
+        say(&format!("cursor: status after {value}"), &status);
+        say(
+            &format!("cursor: config after {value}"),
+            text.replace('\n', " | "),
+        );
+        assert_eq!(status, "Saved");
+
+        // The process reloads: the file as written, in the window.
+        let again = instance_on(&file, None);
+        let loaded = again
+            .process_state()
+            .config()
+            .current()
+            .expect("the file loads");
+        assert_eq!(loaded.cursor.shape, chosen, "the file holds {value}");
+        let input = settings_input(&again, &file);
+        model = input.model.clone();
+        let _ = w.with(|s, _| s.refresh(hwnd, input));
+        select_page(w, &model, "cursor.shape");
+        let row = row_shown(w, "cursor.shape");
+        let selected = row.control.and_then(ui::combo_selected);
+        say(
+            &format!("cursor: drop-down after {value}"),
+            format!(
+                "{selected:?} ({})",
+                row.control.map(ui::text).unwrap_or_default()
+            ),
+        );
+        assert_eq!(
+            selected,
+            Some(at),
+            "the window shows {value} after the reload"
+        );
+
+        // A window of the core takes the same reload.
+        let mut config = loaded;
+        config.font = live.window.file_config().font.clone();
+        config.cursor.blink = false;
+        live.window.config_reloaded(
+            &mut live.host,
+            crabitty_config::ReloadEvent::Applied {
+                config: Box::new(config),
+                changes: Vec::new(),
+                warnings: Vec::new(),
+            },
+        );
+        let img = live.frame();
+        let options = live.window.renderer().options().cursor_shape;
+        let pane = live.window.renderer().view_cursor_shape(ViewKey::PRIMARY);
+        say(
+            &format!("cursor: renderer after {value}"),
+            format!("options {options:?}, pane {pane:?}"),
+        );
+        assert_eq!(options, drawn);
+        assert_eq!(pane, drawn, "the pane is drawn with {value}");
+
+        // The pixels of the cursor cell.
+        let cursor = live.window.pane().lock().cursor();
+        let cell = live.window.geometry().cell_rect(cursor.col, cursor.row);
+        let was = cell_pixels(&block, cell);
+        let now = cell_pixels(&img, cell);
+        let colour = was.first().copied().unwrap_or_default();
+        let solid = was.iter().filter(|p| **p == colour).count();
+        say(
+            &format!("cursor: cell {cell:?} for {value}"),
+            format!(
+                "visible {}, chosen by the program {}, block cell {solid} of {} alike",
+                cursor.visible,
+                cursor.shape_chosen,
+                was.len()
+            ),
+        );
+        if !steady || !cursor.visible || cursor.shape_chosen || solid * 10 < was.len() * 8 {
+            say(
+                &format!("cursor: pixels of {value} NOT CHECKED"),
+                "the screen did not settle, the cursor is hidden or chosen by the program, \
+                 or the block cell was not one colour",
+            );
+            continue;
+        }
+        let (w_px, h_px) = (cell[2] as usize, cell[3] as usize);
+        let lit: Vec<(usize, usize)> = now
+            .iter()
+            .enumerate()
+            .filter(|(_, p)| **p == colour)
+            .map(|(i, _)| (i % w_px.max(1), i / w_px.max(1)))
+            .collect();
+        say(
+            &format!("cursor: pixels of the cursor colour with {value}"),
+            format!("{} of {}", lit.len(), now.len()),
+        );
+        assert!(!lit.is_empty(), "the {value} cursor is drawn");
+        assert!(lit.len() < now.len() / 2, "the {value} cursor is no block");
+        match drawn {
+            Drawn::Bar => assert!(
+                lit.iter().all(|(x, _)| *x < w_px / 2),
+                "a bar is at the cell's left"
+            ),
+            _ => assert!(
+                lit.iter().all(|(_, y)| *y >= h_px / 2),
+                "an underline is at the cell's foot"
+            ),
+        }
+    }
+    drop(shown);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+// Broken, this shows the shell's old copy back (a missing file made,
+// an existing one never filled in), line endings changed, a line of
+// the person's changed or dropped, another system's settings added,
+// or an error kept from the person.
+/// "Open config file" in the real window on a six-line file with CRLF
+/// line endings: the core fills it in (this system's settings and keys
+/// added as comments, every line that was there kept in its order, CRLF
+/// kept, the same configuration), a second press changes nothing, and the
+/// file is handed to its editor each time; a config path that is a folder
+/// puts the core's sentence in the status line and is handed on all the
+/// same.
+#[test]
+fn open_config_file_fills_in_the_file_and_keeps_its_line_endings() {
+    let dir = scratch("open-config");
+    let six = "# my settings\r\n[font]\r\nsize = 13\r\n\r\n[window]\r\npadding = 4\r\n";
+    let (instance, file) = process_with(&dir, six);
+    let Some(shown) = open_settings("open config file", settings_input(&instance, &file)) else {
+        return;
+    };
+    let w = &shown.0;
+    let hwnd = w.hwnd;
+    let button = w
+        .with(|s, _| s.open_button())
+        .flatten()
+        .expect("the button");
+    say("open config: button", ui::text(button));
+    let _ = settings::take_opened();
+    testing::command(hwnd, settings::ID_OPEN, BN_CLICKED, button);
+    let out = std::fs::read_to_string(&file).unwrap_or_default();
+    let status = w.with(|s, _| s.status_text()).unwrap_or_default();
+    say("open config: status", &status);
+    say("open config: lines after", out.lines().count());
+    say(
+        "open config: first lines after",
+        out.lines().take(12).collect::<Vec<_>>().join(" | "),
+    );
+    assert_eq!(status, "", "no error");
+    assert!(out.len() > six.len(), "the file was filled in");
+    assert!(
+        !out.replace("\r\n", "").contains('\n'),
+        "every line ends with CRLF"
+    );
+    let mut lines = out.split("\r\n");
+    for want in six.split("\r\n").filter(|l| !l.is_empty()) {
+        assert!(lines.any(|l| l == want), "{want:?} is kept, in its order");
+    }
+    let config = crabitty_config::parse_str(&out, crabitty_config::Layer::User)
+        .unwrap_or_else(|r| panic!("the filled file loads: {:?}", r.diagnostics))
+        .config;
+    assert_eq!(config.font.size, 13.0);
+    assert_eq!(config.window.padding, 4);
+    assert!(out.contains("[keybinds]"), "the default keys are listed");
+    assert!(
+        out.contains("backdrop ="),
+        "the Windows settings are listed"
+    );
+    assert!(
+        !out.contains("option_as_meta ="),
+        "no setting of macOS is listed"
+    );
+    let opened = settings::take_opened();
+    say("open config: handed to its editor", format!("{opened:?}"));
+    assert_eq!(opened, vec![file.clone()]);
+
+    // Pressed again: nothing to add.
+    testing::command(hwnd, settings::ID_OPEN, BN_CLICKED, button);
+    let twice = std::fs::read_to_string(&file).unwrap_or_default();
+    assert_eq!(twice, out, "a second press changes nothing");
+    assert_eq!(settings::take_opened(), vec![file.clone()]);
+    drop(shown);
+
+    // A folder where the file should be: the sentence, and opened anyway.
+    let folder = dir.join("folder").join("config.toml");
+    std::fs::create_dir_all(&folder).expect("folder made");
+    let input = settings::Input {
+        user_config: Some(folder.clone()),
+        ..settings_input(&instance, &file)
+    };
+    let Some(shown) = open_settings("open config file on a folder", input) else {
+        return;
+    };
+    let w = &shown.0;
+    let button = w
+        .with(|s, _| s.open_button())
+        .flatten()
+        .expect("the button");
+    testing::command(w.hwnd, settings::ID_OPEN, BN_CLICKED, button);
+    let status = w.with(|s, _| s.status_text()).unwrap_or_default();
+    say("open config on a folder: status", &status);
+    assert_eq!(
+        status,
+        crabitty_core::settings::reference::PrepareError::NotAFile.to_string()
+    );
+    assert_eq!(settings::take_opened(), vec![folder]);
+    drop(shown);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+// Broken, this shows "Update now" starting another program (a build
+// found elsewhere, which may be the old one) or without the arguments
+// that hand the daemon over.
+/// The update of an older session daemon, as the notice's "Update now"
+/// starts it in this shell: this program itself with `sessiond
+/// --upgrade` (the core's command; this shell builds none of its own).
+#[test]
+fn the_daemon_update_runs_this_program() {
+    let cmd = super::connector::update_command(None).expect("this program is known");
+    say("update: program", cmd.program.display());
+    say("update: arguments", cmd.args.join(" "));
+    assert_eq!(cmd.program, std::env::current_exe().expect("this program"));
+    assert_eq!(cmd.args, ["sessiond", "--upgrade"]);
+    let process = super::connector::update_process(&cmd);
+    assert_eq!(process.get_program(), cmd.program.as_os_str());
+    assert_eq!(
+        process.get_args().collect::<Vec<_>>(),
+        ["sessiond", "--upgrade"]
+    );
 }

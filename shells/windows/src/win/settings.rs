@@ -5,6 +5,15 @@
 //! through the lossless editor. The common controls follow the system
 //! light theme only (spec 12.1: dark controls need undocumented APIs).
 //!
+//! The rows are the core's for this system (a setting that does nothing
+//! on Windows has none). Each shows the core's hint line (where the value
+//! comes from, when a change applies), wrapped beside the control, and
+//! under its help a note (`settings_ui::note_text`): the value in use
+//! where it differs from the stored one, why the setting has no effect
+//! now, and why Reset is off (Reset is then there and greyed). The
+//! process builds the notes from what it knows ([`Input::model`]) and
+//! builds them again when this window becomes active and they changed.
+//!
 //! The **Plugins** page (plugins spec 9.5) starts with the installed
 //! plugins in the same row layout (`crate::plugin_view::plugin_rows`): a
 //! row per plugin with its trust badge, state, problems and last log lines
@@ -41,8 +50,8 @@ use crabitty_core::settings::{OrderedOp, SettingsModel, ValueKind};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::Graphics::Gdi::HFONT;
 use windows::Win32::UI::WindowsAndMessaging::{
-    WM_COMMAND, WM_DESTROY, WM_DPICHANGED, WM_KEYDOWN, WM_KEYUP, WM_MOUSEWHEEL, WM_SIZE,
-    WM_SYSKEYDOWN, WM_SYSKEYUP, WS_OVERLAPPEDWINDOW,
+    WM_ACTIVATE, WM_COMMAND, WM_DESTROY, WM_DPICHANGED, WM_KEYDOWN, WM_KEYUP, WM_MOUSEWHEEL,
+    WM_SIZE, WM_SYSKEYDOWN, WM_SYSKEYUP, WS_OVERLAPPEDWINDOW,
 };
 
 use super::sys::ui::{self, Font, Kind};
@@ -57,8 +66,9 @@ use crate::{geometry, mouse, shellexec};
 /// What the window is built from (the process's `Instance`).
 #[derive(Clone, Debug)]
 pub(crate) struct Input {
-    /// `Instance::settings_model`: the rows for the configuration in
-    /// force, each value's source read from the files.
+    /// `Instance::settings_model_with`: the rows of this system for the
+    /// configuration in force, each value's source read from the files,
+    /// with the notes of the facts the process gathered.
     pub model: SettingsModel,
     /// `Instance::user_config_path`: the file the window writes and the
     /// "Open config file" button opens.
@@ -74,9 +84,9 @@ pub(crate) struct Input {
     pub disabled: Vec<String>,
 }
 
-const ID_SEARCH: u16 = 10;
+pub(crate) const ID_SEARCH: u16 = 10;
 pub(crate) const ID_PAGES: u16 = 11;
-const ID_OPEN: u16 = 12;
+pub(crate) const ID_OPEN: u16 = 12;
 const ID_STATUS: u16 = 13;
 const ID_INSTALL: u16 = 14;
 const ID_ROWS: u16 = 1000;
@@ -105,10 +115,17 @@ struct RowCtl {
     text: String,
     title: Option<HWND>,
     hint: Option<HWND>,
+    /// The hint line's text (`view::hint`), wrapped by `layout`.
+    hint_text: String,
     control: Option<HWND>,
     reset: Option<HWND>,
     help: Option<HWND>,
     help_lines: Vec<String>,
+    /// The note under the help (`settings_ui::note_text`): the value in
+    /// use, why the setting has no effect now, why Reset is off.
+    note: Option<HWND>,
+    /// Its text, wrapped by `layout`.
+    note_text: String,
     /// A Plugins-page row (plugin or grant), not a settings key.
     plugin: Option<PluginRowKind>,
     /// A key list or an ordered list under the help.
@@ -245,6 +262,9 @@ pub(crate) struct Settings {
     refocus: Option<KeyList>,
     /// A rebuild was posted and has not run yet.
     rebuild_posted: bool,
+    /// Told when the window becomes the active window again (the process
+    /// builds the rows' notes again from the facts then).
+    on_activate: Option<Box<dyn Fn()>>,
 }
 
 /// Registers the window class.
@@ -299,6 +319,7 @@ pub(crate) fn open(class: &WindowClass<Settings>, input: Input) -> Option<Window
         adds: HashMap::new(),
         refocus: None,
         rebuild_posted: false,
+        on_activate: None,
     };
     let title = format!("{} Settings", crabitty_brand::PRODUCT_NAME);
     let win = class
@@ -355,6 +376,26 @@ impl Settings {
         }
     }
 
+    /// Calls `f` whenever the window becomes the active window again.
+    pub(crate) fn set_on_activate(&mut self, f: Box<dyn Fn()>) {
+        self.on_activate = Some(f);
+    }
+
+    /// [`refresh`](Self::refresh) when `input` shows something else than
+    /// the window does; nothing while "Add a key" records (its keys go to
+    /// this window) or when all is as shown, so that coming back to the
+    /// window does not rebuild the control under the pointer for nothing.
+    pub(crate) fn refresh_if_changed(&mut self, hwnd: HWND, input: Input) {
+        let same = input.model == self.model
+            && input.user_config == self.user_config
+            && input.themes == self.themes
+            && input.disabled == self.disabled;
+        if same || self.recorder.recording() {
+            return;
+        }
+        self.refresh(hwnd, input);
+    }
+
     /// The model was rebuilt (a reload): rows again with current values.
     pub(crate) fn refresh(&mut self, hwnd: HWND, input: Input) {
         self.model = input.model;
@@ -366,7 +407,7 @@ impl Settings {
 
     fn clear_rows(&mut self) {
         for r in self.rows.drain(..) {
-            for h in [r.title, r.hint, r.control, r.reset, r.help]
+            for h in [r.title, r.hint, r.control, r.reset, r.help, r.note]
                 .into_iter()
                 .flatten()
                 .chain(r.below.controls())
@@ -602,14 +643,24 @@ impl Settings {
                     String::new(),
                 ),
             };
-            let reset = view
-                .can_reset
+            // Reset is there, greyed, where the row says why it is off
+            // (the note line beside it says so).
+            let reset = (view.can_reset || view.reset_reason.is_some())
                 .then(|| ui::child(hwnd, Kind::Button, id + 1, "Reset", [0; 4]))
                 .flatten();
+            if let Some(b) = reset {
+                ui::enable(b, view.can_reset);
+            }
             let help = (!view.help.is_empty())
                 .then(|| ui::child(hwnd, Kind::Label, 0, "", [0; 4]))
                 .flatten();
-            for h in [hint, control, reset, help]
+            // Readable under the help, not a tooltip: the value in use,
+            // why the setting has no effect now, why Reset is off.
+            let note_text = settings_ui::note_text(&view);
+            let note = (!note_text.is_empty())
+                .then(|| ui::child(hwnd, Kind::Label, 0, "", [0; 4]))
+                .flatten();
+            for h in [hint, control, reset, help, note]
                 .into_iter()
                 .flatten()
                 .chain(below.controls())
@@ -637,10 +688,13 @@ impl Settings {
                 text,
                 title,
                 hint,
+                hint_text: view.hint.clone(),
                 control,
                 reset,
                 help,
                 help_lines: vec![view.help.clone()],
+                note,
+                note_text,
                 plugin: None,
                 below,
             });
@@ -720,10 +774,13 @@ impl Settings {
             text: String::new(),
             title: label,
             hint: None,
+            hint_text: String::new(),
             control: install,
             reset: None,
             help: None,
             help_lines: Vec::new(),
+            note: None,
+            note_text: String::new(),
             plugin: None,
             below: Below::None,
         });
@@ -772,10 +829,13 @@ impl Settings {
                 text: String::new(),
                 title,
                 hint,
+                hint_text: row.hint.clone(),
                 control,
                 reset,
                 help,
                 help_lines: vec![row.help.clone()],
+                note: None,
+                note_text: String::new(),
                 plugin: Some(row.kind.clone()),
                 below: Below::None,
             });
@@ -926,18 +986,30 @@ impl Settings {
             None => (16, 7),
         };
         let chars = ((f.panel[2] - 24) / avg.max(1)).max(20) as usize;
-        let mut counts = Vec::with_capacity(self.rows.len());
-        for r in &mut self.rows {
-            let text = r.help_lines.join(" ");
-            let lines = if text.is_empty() {
+        // The hint wraps in the left column, beside the control.
+        let hint_chars = (settings_ui::hint_width(f.panel[2], scale) / avg.max(1)).max(10) as usize;
+        let wrapped = |text: &str, n: usize| {
+            if text.is_empty() {
                 Vec::new()
             } else {
-                settings_ui::wrap(&text, chars)
-            };
-            if let Some(h) = r.help {
-                ui::set_text(h, &lines.join("\r\n"));
+                settings_ui::wrap(text, n)
             }
-            counts.push(lines.len());
+        };
+        let mut counts = Vec::with_capacity(self.rows.len());
+        for r in &mut self.rows {
+            let help = wrapped(&r.help_lines.join(" "), chars);
+            if let Some(h) = r.help {
+                ui::set_text(h, &help.join("\r\n"));
+            }
+            let hint = wrapped(&r.hint_text, hint_chars);
+            if let Some(h) = r.hint {
+                ui::set_text(h, &hint.join("\r\n"));
+            }
+            let note = wrapped(&r.note_text, chars);
+            if let Some(h) = r.note {
+                ui::set_text(h, &note.join("\r\n"));
+            }
+            counts.push((hint.len(), help.len(), note.len()));
         }
         // The key lists and ordered lists, laid out first for their
         // heights.
@@ -953,7 +1025,17 @@ impl Settings {
             .iter()
             .map(|r| below_height(&r.below, below_w, line, avg, pad, scale))
             .collect();
-        let (rects, total) = settings_ui::rows_with(f.panel[2], line, &counts, &heights, scale);
+        let lines: Vec<settings_ui::RowLines> = counts
+            .iter()
+            .zip(&heights)
+            .map(|(&(hint, help, note), &below)| settings_ui::RowLines {
+                hint,
+                help,
+                note,
+                below,
+            })
+            .collect();
+        let (rects, total) = settings_ui::rows_of(f.panel[2], line, &lines, scale);
         self.content = total;
         self.scroll = self.scroll.clamp(0, (total - f.panel[3]).max(0));
         let (px, py, pb) = (
@@ -974,6 +1056,7 @@ impl Settings {
                 (r.control, rr.control),
                 (r.reset, rr.reset),
                 (r.help, rr.help),
+                (r.note, rr.note),
             ]
             .into_iter()
             .chain(inner)
@@ -1040,25 +1123,19 @@ impl Settings {
         }
     }
 
-    /// "Open config file": creates the user file when missing (every
-    /// setting written out as a comment) and opens it with its default
-    /// application.
+    /// "Open config file": the core brings the user file up to date first
+    /// (`prepare_config_file`: made from this system's reference when
+    /// missing; the settings and default keys it does not mention yet
+    /// added as comments, every line that is there kept as it is), then
+    /// it opens with its default application. When that fails, its
+    /// sentence goes to the status line and the file is opened anyway.
     fn open_config(&self, hwnd: HWND) {
         match self.user_config.clone() {
             Some(p) if shellexec::open_file_allowed(&p) => {
-                if !p.exists() {
-                    let _ = std::fs::create_dir_all(p.parent().unwrap_or(&p));
-                    if let Ok(mut f) = std::fs::OpenOptions::new()
-                        .write(true)
-                        .create_new(true)
-                        .open(&p)
-                    {
-                        use std::io::Write;
-                        let text = crabitty_core::settings::keys::new_config_text();
-                        let _ = f.write_all(text.as_bytes());
-                    }
+                if let Err(e) = crabitty_core::settings::reference::prepare_config_file(&p) {
+                    self.status(&e.to_string());
                 }
-                let _ = sys::shell::open_file(hwnd, &p);
+                open_in_editor(hwnd, &p);
             }
             _ => self.status("The config file location is not known"),
         }
@@ -1422,6 +1499,30 @@ fn below_height(below: &Below, width: i32, line: i32, avg: i32, pad: i32, scale:
     }
 }
 
+/// Opens the config file in its default application.
+#[cfg(not(test))]
+fn open_in_editor(hwnd: HWND, path: &std::path::Path) {
+    let _ = sys::shell::open_file(hwnd, path);
+}
+
+/// The tests run on a desktop nobody watches: what would open is noted
+/// for them to read ([`take_opened`]), and no editor starts.
+#[cfg(test)]
+fn open_in_editor(_hwnd: HWND, path: &std::path::Path) {
+    OPENED.with(|o| o.borrow_mut().push(path.to_path_buf()));
+}
+
+#[cfg(test)]
+thread_local! {
+    static OPENED: RefCell<Vec<PathBuf>> = const { RefCell::new(Vec::new()) };
+}
+
+/// The files "Open config file" opened on this thread since the last call.
+#[cfg(test)]
+pub(crate) fn take_opened() -> Vec<PathBuf> {
+    OPENED.with(|o| std::mem::take(&mut *o.borrow_mut()))
+}
+
 impl WindowProc for Settings {
     type Deferred = Op;
 
@@ -1465,6 +1566,16 @@ impl WindowProc for Settings {
                 self.rebuild_posted = false;
                 self.rebuild(hwnd);
                 Some(LRESULT(0))
+            }
+            // The low word is WA_INACTIVE (0) when another window takes
+            // over; the default handling (focus) runs either way.
+            WM_ACTIVATE => {
+                if wparam.0 & 0xFFFF != 0
+                    && let Some(f) = &self.on_activate
+                {
+                    f();
+                }
+                None
             }
             // "Add a key": the window has the keyboard while it records.
             WM_KEYDOWN | WM_SYSKEYDOWN if self.recorder.recording() => {
@@ -1561,9 +1672,78 @@ impl WindowProc for Settings {
     }
 }
 
+/// One settings row as the window shows it, read back from its controls
+/// (a wrapped text joined again with spaces).
+#[cfg(test)]
+#[derive(Debug)]
+pub(crate) struct RowShown {
+    /// The title.
+    pub title: String,
+    /// The hint line.
+    pub hint: String,
+    /// The note under the help (empty when there is none).
+    pub note: String,
+    /// The control and its id.
+    pub control: Option<HWND>,
+    /// The control's id (`WM_COMMAND`).
+    pub id: u16,
+    /// What each entry of a drop-down writes, in its order.
+    pub options: Vec<String>,
+    /// Reset: `None` when absent, else whether it takes input.
+    pub reset: Option<bool>,
+}
+
 /// What the tests read back from a settings window and the ids they press.
 #[cfg(test)]
 impl Settings {
+    /// The settings row `path` as shown on the page or search in force.
+    pub(crate) fn row_shown(&self, path: &str) -> Option<RowShown> {
+        let at = self
+            .rows
+            .iter()
+            .position(|r| r.plugin.is_none() && !r.path.is_empty() && r.path == path)?;
+        let r = &self.rows[at];
+        let read = |h: Option<HWND>| {
+            h.map(ui::text)
+                .unwrap_or_default()
+                .replace("\r\n", " ")
+                .trim()
+                .to_owned()
+        };
+        Some(RowShown {
+            title: read(r.title),
+            hint: read(r.hint),
+            note: read(r.note),
+            control: r.control,
+            id: ID_ROWS + (at as u16) * 2,
+            options: r.options.clone(),
+            reset: r.reset.map(ui::enabled),
+        })
+    }
+
+    /// The settings rows shown (page or search), by key.
+    pub(crate) fn paths_shown(&self) -> Vec<&'static str> {
+        self.rows
+            .iter()
+            .filter(|r| r.plugin.is_none() && !r.path.is_empty())
+            .map(|r| r.path)
+            .collect()
+    }
+
+    /// The search field.
+    pub(crate) fn search_field(&self) -> Option<HWND> {
+        self.search
+    }
+
+    /// The pages, by id, in the list's order.
+    pub(crate) fn page_ids(&self) -> Vec<&'static str> {
+        self.pages.iter().map(|(id, _)| *id).collect()
+    }
+
+    /// The "Open config file" button at the foot of the window.
+    pub(crate) fn open_button(&self) -> Option<HWND> {
+        self.open
+    }
     /// The index of page `id` in the page list.
     pub(crate) fn page_of(&self, id: &str) -> Option<usize> {
         self.pages.iter().position(|(p, _)| *p == id)
