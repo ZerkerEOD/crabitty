@@ -765,7 +765,7 @@ mod mac {
         let chosen = testing::on_main(move || tw::settings_choose("cursor.shape", &l));
         let line = format!("shape = \"{v}\"");
         let written = wait(Duration::from_secs(15), || {
-            live_lines(&config_text()).iter().any(|x| *x == line)
+            live_lines(&config_text()).contains(&line)
         });
         let shown = wait(Duration::from_secs(20), || {
             testing::on_main(move || tw::cursor_drawn(key))
