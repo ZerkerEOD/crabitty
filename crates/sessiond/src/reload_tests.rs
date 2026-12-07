@@ -1078,15 +1078,14 @@ fn the_list_and_the_settings_table_agree() {
             wrong.push(format!("{key}: not in the settings table"));
             continue;
         };
-        let agree = match (follows, row.reader.daemon_scope()) {
+        let agree = matches!(
+            (follows, row.reader.daemon_scope()),
             (
                 Follows::AtOnce,
                 Some(DaemonScope::Live | DaemonScope::NewSessions | DaemonScope::NewConnections),
-            )
-            | (Follows::NewPanes, Some(DaemonScope::NewPanes))
-            | (Follows::Restart, Some(DaemonScope::Restart)) => true,
-            _ => false,
-        };
+            ) | (Follows::NewPanes, Some(DaemonScope::NewPanes))
+                | (Follows::Restart, Some(DaemonScope::Restart))
+        );
         if !agree {
             wrong.push(format!(
                 "{key}: the daemon {follows:?}, the table {:?}",
