@@ -456,9 +456,11 @@ fn editing_the_user_file_ignores_a_broken_local_file() {
 // ------------------------------------------------------------ compatibility
 
 /// Schema v1 is extended compatibly: the example configuration of the
-/// last Phase 5 build (`tests/fixtures/config-phase5.toml`) loads with no
-/// diagnostic and resolves to today's defaults, so the new keys take their
-/// defaults.
+/// last Phase 5 build (`tests/fixtures/config-phase5.toml`) loads and
+/// resolves to today's defaults, so the new keys take their defaults. Its
+/// one warning is the key that has since gone, which nothing read
+/// (`parking.restore_replaces`). Broken, this shows an old file refused,
+/// warned about anything else, or loading to other values.
 #[test]
 fn a_phase5_config_loads_unchanged() {
     let old = include_str!("fixtures/config-phase5.toml");
@@ -468,7 +470,14 @@ fn a_phase5_config_loads_unchanged() {
     then.parking.ctrl_z = false;
     // New windows were ordinary windows then.
     then.sessiond.default_persistent = false;
-    assert_eq!(accepted(old), then);
+    let l = parse_str(old, Layer::User).expect("the old file loads");
+    assert_eq!(l.warnings.len(), 1, "{:#?}", l.warnings);
+    assert!(
+        l.warnings[0].message.contains("parking.restore_replaces"),
+        "{:#?}",
+        l.warnings
+    );
+    assert_eq!(l.config, then);
     // A Phase 5 file with values set keeps them.
     let c = accepted(include_str!("fixtures/snapshot-v6.toml"));
     assert_eq!(c.sessiond.host_tags, ["prod", "eu"]);

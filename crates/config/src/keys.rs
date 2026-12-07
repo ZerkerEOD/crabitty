@@ -381,10 +381,6 @@ pub(crate) const KINDS: &[(&str, Kind)] = &[
     ("instance.open", Kind::Enum(&["window", "tab"])),
     ("parking.preview", Bool),
     ("parking.preview_rows", Int { min: 1, max: 20 }),
-    (
-        "parking.restore_replaces",
-        Kind::Enum(&["close_idle", "park"]),
-    ),
     ("parking.notify", Bool),
     ("parking.ctrl_z", Bool),
     ("jobs.enabled", Bool),

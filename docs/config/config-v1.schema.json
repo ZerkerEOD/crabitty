@@ -1490,11 +1490,6 @@
           "maximum": 20,
           "minimum": 1,
           "type": "integer"
-        },
-        "restore_replaces": {
-          "$ref": "#/$defs/RestoreReplaces",
-          "default": "close_idle",
-          "description": "No longer used: restoring in place always parks the pane it\nreplaces."
         }
       },
       "type": "object"
@@ -1881,21 +1876,6 @@
         {
           "const": "off",
           "description": "The default size, wherever the desktop puts the window.",
-          "type": "string"
-        }
-      ]
-    },
-    "RestoreReplaces": {
-      "description": "`parking.restore_replaces`: what happens to the focused pane when a\nparked pane is restored into its place.",
-      "oneOf": [
-        {
-          "const": "close_idle",
-          "description": "Close it when it is an idle shell at a prompt, else park it.",
-          "type": "string"
-        },
-        {
-          "const": "park",
-          "description": "Always park it (the two panes swap places).",
           "type": "string"
         }
       ]
@@ -3137,8 +3117,7 @@
         "ctrl_z": true,
         "notify": true,
         "preview": true,
-        "preview_rows": 3,
-        "restore_replaces": "close_idle"
+        "preview_rows": 3
       },
       "description": "Parked panes and their tray (`docs/specs/background-tasks.md`)."
     },
