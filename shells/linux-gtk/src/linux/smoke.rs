@@ -17,7 +17,8 @@
 //!   `xprop` reads `WM_CLASS`; Wayland: `wlr-randr` resizes the headless
 //!   output, and input goes through `TerminalWindow::handle_input`).
 //! - `SMOKE_SCENARIO` = `shell` | `app` | `spawn_fail` | `daily` | `notify`
-//!   | `ipc` | `plugins` | `theme_chooser` | `restore` | `placement`.
+//!   | `ipc` | `plugins` | `theme_chooser` | `restore` | `placement` |
+//!   `settings`.
 //! - `SMOKE_APP` = `vim` | `htop` | `btop` (scenario `app`).
 //! - `SMOKE_CONFIG`: the config file (the test writes it; hot reload
 //!   rewrites it).
@@ -77,6 +78,10 @@ mod restoring;
 /// their first frame, with the GUI's own session connector.
 #[path = "smoke_sessions.rs"]
 mod sessions;
+/// The settings window: what it changes reaches the terminal, what it
+/// offers is this system's, and its rows say why a setting has no effect.
+#[path = "smoke_settings.rs"]
+mod settings;
 /// The look of the settings window, plugin panels, dialogs, About and
 /// menus: one style sheet, solid and glass.
 #[path = "smoke_window_style.rs"]
@@ -1106,7 +1111,8 @@ pub(crate) fn run_from_env() -> Result<Vec<String>, String> {
     // the private folders, with the decision about last time's windows.
     let started = restoring::start(&plan, &waker)
         .or_else(|| project::start(&plan, &waker))
-        .or_else(|| sessions::start(&plan, &waker));
+        .or_else(|| sessions::start(&plan, &waker))
+        .or_else(|| settings::start(&plan, &waker));
     let (options, prepared, restore) = match started {
         Some(start) => start,
         None => {
@@ -1166,6 +1172,7 @@ pub(crate) fn run_from_env() -> Result<Vec<String>, String> {
                 "restore" | "placement" => ctx.spawn_local(restoring::scenario(shell, plan, lines)),
                 "project" => ctx.spawn_local(project::scenario(shell, plan, lines)),
                 "sessions" => ctx.spawn_local(sessions::scenario(shell, plan, lines)),
+                "settings" => ctx.spawn_local(settings::scenario(shell, plan, lines)),
                 _ => ctx.spawn_local(shell_scenario(shell, plan, frames, lines)),
             };
         })),
