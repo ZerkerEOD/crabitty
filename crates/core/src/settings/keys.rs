@@ -943,16 +943,6 @@ pub fn fallback_text(row: &super::SettingRow) -> Option<String> {
     Some(KeysModel::from_config(&config).text(list))
 }
 
-/// The text a new config file starts with: the reference config file of
-/// this system ([`reference::reference_text`](super::reference::reference_text)),
-/// every setting and default key written out as a comment under real
-/// table headers. It loads as an empty file. "Open Config File" makes and
-/// fills in the file with
-/// [`reference::prepare_config_file`](super::reference::prepare_config_file).
-pub fn new_config_text() -> String {
-    super::reference::reference_text(crate::keybind::System::current())
-}
-
 #[cfg(test)]
 #[path = "keys_tests.rs"]
 mod tests;

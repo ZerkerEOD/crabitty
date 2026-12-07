@@ -123,6 +123,10 @@ pub const BLUR_SOFTWARE: &str =
     "The window is drawn without the graphics card here, so blur behind it is not available.";
 /// Blur on Windows with a chosen material.
 pub const BLUR_WINDOWS_MATERIAL: &str = "On Windows, blur is used only with the Automatic backdrop material, which then becomes Acrylic. With the material now chosen under \"Backdrop material\", this switch has no effect.";
+/// Blur on a Windows build without materials.
+pub const BLUR_OLD_WINDOWS: &str = "Blur behind the window needs Windows 11 version 22H2 or later, so this setting has no effect on this version of Windows.";
+/// A backdrop material behind an opaque background.
+pub const BACKDROP_OPAQUE: &str = "The background is opaque, so the material shows only behind the tab bar. Lower \"Background opacity\" to see it behind the text.";
 /// A backdrop on a Windows build without materials.
 pub const BACKDROP_OLD_WINDOWS: &str = "Backdrop materials need Windows 11 version 22H2 or later, so this version of Windows shows none.";
 /// Opacity 1 under glass.
@@ -225,6 +229,12 @@ fn blur(row: &SettingRow, config: &Config, facts: &Facts) -> Option<String> {
     if config.window.opacity >= 1.0 {
         return Some(BLUR_OPAQUE.to_owned());
     }
+    // Windows blurs with a material, which older builds do not have.
+    if facts.system == System::Windows
+        && facts.windows_build.is_some_and(|b| b < BACKDROP_MIN_BUILD)
+    {
+        return Some(BLUR_OLD_WINDOWS.to_owned());
+    }
     let unsupported = match facts.blur {
         BlurSupport::CompositorLacks => Some(BLUR_NO_COMPOSITOR),
         BlurSupport::ToolkitTooOld => Some(BLUR_OLD_TOOLKIT),
@@ -238,12 +248,19 @@ fn blur(row: &SettingRow, config: &Config, facts: &Facts) -> Option<String> {
         .then(|| BLUR_WINDOWS_MATERIAL.to_owned())
 }
 
-/// A backdrop material on a Windows build that has none.
-fn backdrop(row: &SettingRow, _: &Config, facts: &Facts) -> Option<String> {
-    (row.path == "window.backdrop"
-        && facts.system == System::Windows
-        && facts.windows_build.is_some_and(|b| b < BACKDROP_MIN_BUILD))
-    .then(|| BACKDROP_OLD_WINDOWS.to_owned())
+/// A backdrop material on a Windows build that has none, or behind an
+/// opaque background, where it shows only through the tab bar.
+fn backdrop(row: &SettingRow, config: &Config, facts: &Facts) -> Option<String> {
+    if row.path != "window.backdrop" || facts.system != System::Windows {
+        return None;
+    }
+    if facts.windows_build.is_some_and(|b| b < BACKDROP_MIN_BUILD) {
+        return Some(BACKDROP_OLD_WINDOWS.to_owned());
+    }
+    (config.window.backdrop != Backdrop::None
+        && config.window.opacity >= 1.0
+        && !glass(config, facts))
+    .then(|| BACKDROP_OPAQUE.to_owned())
 }
 
 /// Opacity 1 under glass ([`in_force`] gives the value shown).
@@ -455,7 +472,7 @@ mod tests {
     /// none, without a word, or the word on a build that has them.
     #[test]
     fn backdrop_on_an_old_windows_build() {
-        let c = Config::default();
+        let c = see_through();
         let r = row_for(&c, "window.backdrop", System::Windows);
         let mut f = Facts::unknown(System::Windows);
         assert_eq!(note(&r, &c, &f), None, "unknown build");
@@ -463,6 +480,83 @@ mod tests {
         assert_eq!(note(&r, &c, &f).as_deref(), Some(BACKDROP_OLD_WINDOWS));
         f.windows_build = Some(BACKDROP_MIN_BUILD);
         assert_eq!(note(&r, &c, &f), None);
+    }
+
+    /// Broken, this shows the backdrop row silent while the material is
+    /// hidden behind an opaque background (the person changes it and sees
+    /// nothing but the tab bar change), or speaking where the material
+    /// does show: a see-through or glass window, or no material chosen.
+    #[test]
+    fn backdrop_behind_an_opaque_background() {
+        let mut c = Config::default();
+        let f = Facts::unknown(System::Windows);
+        let r = |c: &Config| row_for(c, "window.backdrop", System::Windows);
+        assert_eq!(note(&r(&c), &c, &f).as_deref(), Some(BACKDROP_OPAQUE));
+        c.window.backdrop = Backdrop::None;
+        assert_eq!(note(&r(&c), &c, &f), None, "no material chosen");
+        let c = see_through();
+        assert_eq!(note(&r(&c), &c, &f), None, "a see-through background");
+        let c = glassy();
+        assert_eq!(note(&r(&c), &c, &f), None, "glass");
+        // An old build says that instead: there is no material at all.
+        let c = Config::default();
+        let mut old = f.clone();
+        old.windows_build = Some(19045);
+        assert_eq!(
+            note(&r(&c), &c, &old).as_deref(),
+            Some(BACKDROP_OLD_WINDOWS)
+        );
+    }
+
+    /// Broken, this shows the blur switch on a Windows build without
+    /// materials blaming "your desktop", or silent, or the Windows
+    /// sentence on a build that has them or on another system.
+    #[test]
+    fn blur_on_an_old_windows_build() {
+        let c = see_through();
+        let r = row_for(&c, "window.blur", System::Windows);
+        let mut f = Facts::unknown(System::Windows);
+        f.windows_build = Some(19045);
+        f.blur = BlurSupport::CompositorLacks;
+        assert_eq!(note(&r, &c, &f).as_deref(), Some(BLUR_OLD_WINDOWS));
+        f.windows_build = Some(BACKDROP_MIN_BUILD);
+        f.blur = BlurSupport::Available;
+        assert_eq!(note(&r, &c, &f), None);
+        let mut linux = Facts::unknown(System::Linux);
+        linux.windows_build = Some(19045);
+        let r = row(&c, "window.blur");
+        assert_eq!(note(&r, &c, &linux), None);
+    }
+
+    /// Broken, this shows a note naming another row by a name that row
+    /// does not have (a title changed and the note still says the old
+    /// one), so the person looks for a setting that is not there.
+    #[test]
+    fn a_row_named_in_a_note_has_that_title() {
+        let c = Config::default();
+        let titles: std::collections::BTreeSet<String> = System::ALL
+            .into_iter()
+            .flat_map(|s| SettingsModel::build_for(&c, &Default::default(), s).rows)
+            .map(|r| r.title)
+            .collect();
+        let mut named = 0;
+        for s in [
+            BLUR_UNDER_GLASS,
+            BLUR_OPAQUE,
+            BLUR_WINDOWS_MATERIAL,
+            BACKDROP_OPAQUE,
+            TAB_UNDER_GLASS,
+            TAB_BAR_UNDER_MATERIAL,
+            KEPT_TEXT_SESSIONS,
+        ] {
+            let parts: Vec<&str> = s.split('"').collect();
+            assert!(parts.len() % 2 == 1, "an open quote in {s}");
+            for name in parts.iter().skip(1).step_by(2) {
+                assert!(titles.contains(*name), "no row is called {name:?}: {s}");
+                named += 1;
+            }
+        }
+        assert!(named >= 8, "{named}");
     }
 
     /// Broken, this shows the opacity row saying 1 while a glass window is
@@ -644,6 +738,8 @@ mod tests {
             BLUR_OLD_TOOLKIT,
             BLUR_SOFTWARE,
             BLUR_WINDOWS_MATERIAL,
+            BLUR_OLD_WINDOWS,
+            BACKDROP_OPAQUE,
             BACKDROP_OLD_WINDOWS,
             OPACITY_UNDER_GLASS,
             TAB_UNDER_GLASS,

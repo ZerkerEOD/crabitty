@@ -539,11 +539,7 @@ fn plugin_rows() {
 /// of this system, or without the key bindings it tells people to edit.
 #[test]
 fn a_new_config_file_is_the_reference_of_this_system() {
-    let text = new_config_text();
-    assert_eq!(
-        text,
-        crate::settings::reference::reference_text(crate::keybind::System::current())
-    );
+    let text = crate::settings::reference::reference_text(crate::keybind::System::current());
     assert!(text.starts_with(&crate::settings::reference::first_line()));
     assert!(text.contains("\n[keybinds]\n"));
     assert!(text.contains("\n# version = 1\n"));

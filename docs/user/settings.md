@@ -62,6 +62,12 @@ row's help says why. The notes are these (those that name another row are set in
 - "Blur behind the window" on Windows with a backdrop material chosen: *On Windows, blur is used
   only with the Automatic backdrop material, which then becomes Acrylic. With the material
   now chosen under "Backdrop material", this switch has no effect.*
+- "Blur behind the window" on a Windows older than Windows 11 version 22H2: "Blur behind the
+  window needs Windows 11 version 22H2 or later, so this setting has no effect on this version
+  of Windows."
+- "Backdrop material" while the background is opaque (opacity 1, Window style not Glass): *The
+  background is opaque, so the material shows only behind the tab bar. Lower "Background
+  opacity" to see it behind the text.*
 - "Backdrop material" on a Windows older than Windows 11 version 22H2: "Backdrop materials need
   Windows 11 version 22H2 or later, so this version of Windows shows none."
 - "Background opacity" at 1 with Window style set to Glass: "Glass windows are never fully
