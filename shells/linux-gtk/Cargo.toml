@@ -58,6 +58,10 @@ crabitty-gui = { version = "0.0.0", path = "../../crates/gui" }
 # log's own reader (a workspace crate; test-only).
 crabitty-plugin-audit-log = { version = "0.0.0", path = "../../plugins/audit-log" }
 serde_json.workspace = true
+# The settings scenario's session daemon from an older build
+# (tests/smoke/settings.rs): a test daemon whose greeting says another
+# build. A workspace crate, test-only, already a dev-dependency of the GUI.
+crabitty-sessiond = { version = "0.0.0", path = "../../crates/sessiond" }
 
 [features]
 default = ["x11"]

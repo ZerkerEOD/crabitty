@@ -63,6 +63,10 @@ mod project;
 #[path = "smoke/sessions.rs"]
 mod sessions;
 
+/// The settings window against the real window (`smoke/settings.rs`).
+#[path = "smoke/settings.rs"]
+mod settings;
+
 /// The child: opens the window and runs the plan from the environment.
 #[test]
 fn smoke_child() {

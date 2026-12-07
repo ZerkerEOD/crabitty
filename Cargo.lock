@@ -1325,6 +1325,7 @@ dependencies = [
  "crabitty-plugin-package",
  "crabitty-plugin-ui",
  "crabitty-render-gl",
+ "crabitty-sessiond",
  "gdk4-x11",
  "glow 0.18.0",
  "gtk4",

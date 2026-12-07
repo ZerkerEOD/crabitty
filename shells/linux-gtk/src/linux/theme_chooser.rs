@@ -772,13 +772,23 @@ impl Chooser {
     }
 }
 
+/// A value the command line or local.toml sets wins over what the chooser
+/// writes: its control is off.
 fn editable(r: &SettingRow) -> bool {
-    r.editable && r.source != ValueSource::CommandLine
+    r.editable && !super::settings_ui::locked(r)
 }
 
-/// Why a row's control is off, if it is.
+/// Why a row's control is off, if it is: where the value that wins comes
+/// from.
 fn note_for(r: &SettingRow) -> Option<&'static str> {
-    (r.source == ValueSource::CommandLine).then(|| super::settings_ui::source_label(r.source))
+    use crabitty_core::settings::view;
+    if r.source == ValueSource::CommandLine {
+        Some(view::source_label(r.source))
+    } else if super::settings_ui::locked(r) {
+        Some(view::LOCAL_FILE_LABEL)
+    } else {
+        None
+    }
 }
 
 fn style_row(model: &SettingsModel) -> (Option<gtk4::Box>, Option<StyleRow>) {

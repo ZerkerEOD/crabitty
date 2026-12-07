@@ -286,7 +286,14 @@ pub(crate) fn first_facts(app: &App) -> Option<FirstFacts> {
     if let Some(kept) = app.layouts.first.borrow_mut().take() {
         return Some(kept);
     }
-    spare(app)?.with_term(|t, _| (t.take_startup_info(), t.config().clone(), t.cached_faces()))
+    // What the files say, not the look of the window's profile.
+    spare(app)?.with_term(|t, _| {
+        (
+            t.take_startup_info(),
+            t.file_config().clone(),
+            t.cached_faces(),
+        )
+    })
 }
 
 /// The hidden window of a layout start has done its part. With no other
@@ -297,8 +304,13 @@ fn retire_spare(app: &Rc<App>, outcome: LayoutOutcome) {
     };
     let Some(shell) = shell.upgrade() else { return };
     if app.shells().iter().any(|s| !Rc::ptr_eq(s, &shell)) {
-        let facts =
-            shell.with_term(|t, _| (t.take_startup_info(), t.config().clone(), t.cached_faces()));
+        let facts = shell.with_term(|t, _| {
+            (
+                t.take_startup_info(),
+                t.file_config().clone(),
+                t.cached_faces(),
+            )
+        });
         *app.layouts.first.borrow_mut() = facts.filter(|f| f.0.is_some());
     } else {
         let _ = START_EXIT.set(plan::exit_status(outcome));

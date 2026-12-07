@@ -190,10 +190,14 @@ impl App {
         self.shell_of(id)
     }
 
-    /// A window got keyboard focus.
+    /// A window got keyboard focus. An open settings window takes the
+    /// notes of the window now in front.
     pub(crate) fn focused(&self, shell: &Shell) {
         if let Some(id) = shell.window_id() {
             self.instance.borrow_mut().note_focus(id);
+        }
+        if let Some(st) = self.settings.borrow().as_ref() {
+            st.facts_later();
         }
     }
 
@@ -217,9 +221,11 @@ impl App {
         for s in self.shells() {
             s.wake_now();
         }
-        // The Plugins page follows the plugins' state while it shows.
+        // The Plugins page follows the plugins' state while it shows; the
+        // rows' notes follow the window in front and its session daemon.
         if let Some(st) = self.settings.borrow().as_ref() {
             st.plugins_maybe_changed();
+            st.facts_maybe_changed();
         }
         let reloads = self.instance.borrow().take_reloads();
         if !reloads.is_empty() {
@@ -269,9 +275,16 @@ impl App {
         // After the restore's turn: a restore question it shows wins.
         super::project::first_frame(self, shell);
         // A start that opens a layout keeps its first window hidden: the
-        // facts are that window's.
+        // facts are that window's. The process's configuration is what the
+        // files say, not the look of the window's profile.
         let Some((info, config, faces)) = super::layouts::first_facts(self).or_else(|| {
-            shell.with_term(|t, _| (t.take_startup_info(), t.config().clone(), t.cached_faces()))
+            shell.with_term(|t, _| {
+                (
+                    t.take_startup_info(),
+                    t.file_config().clone(),
+                    t.cached_faces(),
+                )
+            })
         }) else {
             return;
         };
@@ -516,10 +529,15 @@ impl App {
     }
 
     /// The configuration in force, for requests from other launches: the
-    /// process's (reloads included), else the most recent window's.
+    /// process's (reloads included), else what the files gave the most
+    /// recent window (without its profile's look, which is that window's
+    /// own).
     pub(crate) fn config_in_force(&self) -> Option<Config> {
         let current = self.instance.borrow().process_state().config().current();
-        current.or_else(|| self.most_recent()?.with_term(|t, _| t.config().clone()))
+        current.or_else(|| {
+            self.most_recent()?
+                .with_term(|t, _| t.file_config().clone())
+        })
     }
 
     /// Checks an open request against the configuration in force and
