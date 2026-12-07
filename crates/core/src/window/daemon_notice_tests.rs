@@ -581,7 +581,10 @@ fn the_settings_rows_hear_of_the_daemon_through_the_window() {
     assert!(note.contains("The daemon's sentence."), "{note}");
     // A row only the window reads says nothing of the daemon.
     let font = m.row("font.size").and_then(|r| r.note.clone());
-    assert!(font.is_none_or(|n| !n.contains(ROW_NOTE)), "{font:?}");
+    assert!(
+        font.as_ref().is_none_or(|n| !n.contains(ROW_NOTE)),
+        "{font:?}"
+    );
 
     // An ordinary window: no daemon, no such note.
     let plain = super::super::session_tests::local_window(Config::default());
