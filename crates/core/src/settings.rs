@@ -412,7 +412,9 @@ impl When {
             When::NewTabsWindowsPanes => "Applies to new tabs, windows and panes.",
             When::NewPanes => "Applies to new panes.",
             When::NewSessions => "Applies to new sessions.",
-            When::NextConnection => "Applies to the next connection.",
+            When::NextConnection => {
+                "Applies the next time a window or the terminal client connects to the session daemon."
+            }
             When::AppRestart => "Applies after the application restarts.",
             When::DaemonRestart => "Applies when the session daemon restarts.",
             When::AppAndDaemonRestart => {
@@ -484,7 +486,7 @@ pub const RESET_FROM_SYSTEM: &str = "This value comes from the system's config f
 pub const RESET_FROM_COMMAND_LINE: &str = "This value comes from the command line.";
 /// Why "Reset" is off for the theme chosen for this session.
 pub const RESET_FROM_SESSION: &str =
-    "This value is chosen for this session only and is in no file.";
+    "This theme was picked with Change Theme and lasts until you quit; it is in no file.";
 /// Why "Reset" is off for a default.
 pub const RESET_DEFAULT: &str = "This is the default value.";
 /// Why "Reset" is off for a colour of the theme.
@@ -2574,13 +2576,22 @@ mod tests {
             ("tmux.pause_after", Some("Applies to new sessions.")),
             (
                 "session.snapshot_history_rows",
-                Some("Applies to the next connection."),
+                Some(
+                    "Applies the next time a window or the terminal client connects to the session daemon.",
+                ),
             ),
             (
                 "session.lost_after",
-                Some("Applies to the next connection."),
+                Some(
+                    "Applies the next time a window or the terminal client connects to the session daemon.",
+                ),
             ),
-            ("session.subscribe", Some("Applies to the next connection.")),
+            (
+                "session.subscribe",
+                Some(
+                    "Applies the next time a window or the terminal client connects to the session daemon.",
+                ),
+            ),
             (
                 "sessiond.host_label",
                 Some("Applies at once; the session daemon takes it when it restarts."),
@@ -3233,7 +3244,9 @@ mod tests {
         );
         assert_eq!(
             row("session.lost_after").scope_hint(),
-            Some("Applies to the next connection.")
+            Some(
+                "Applies the next time a window or the terminal client connects to the session daemon."
+            )
         );
         assert_eq!(
             row("window.columns").scope_hint(),

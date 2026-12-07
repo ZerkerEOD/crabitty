@@ -589,8 +589,10 @@ impl std::fmt::Display for PrepareError {
             ),
             Self::NotAFile => write!(
                 f,
-                "{NOT_ADDED}: it is a link or not a plain file, and such a file is only \
-                 changed by hand."
+                "{NOT_ADDED}: it is a link or not a plain file, and {} never writes to such a \
+                 file. `{} config reference` prints them.",
+                crabitty_brand::PRODUCT_NAME,
+                crabitty_brand::HELPER_BINARY_NAME
             ),
             Self::Changed => write!(
                 f,

@@ -100,7 +100,7 @@ pub fn source_label(s: ValueSource) -> &'static str {
         ValueSource::System => "System file",
         ValueSource::User => "Your config file",
         ValueSource::CommandLine => "Command line (-o)",
-        ValueSource::Session => "This session",
+        ValueSource::Session => "Until you quit",
         ValueSource::Theme => "Theme",
     }
 }
@@ -121,9 +121,6 @@ pub fn hint(row: &SettingRow) -> String {
     if let Some(s) = row.scope_hint() {
         h.push_str(" · ");
         h.push_str(s);
-    }
-    if row.scope == ApplyScope::Live && row.source == ValueSource::CommandLine {
-        h.push_str(" · overridden on the command line");
     }
     h
 }

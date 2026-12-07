@@ -447,8 +447,9 @@ fn refusals_are_shown_as_they_are() {
     assert_eq!(
         restart_advice(),
         format!(
-            "Quit {} and start it again to restart the daemon; that ends the sessions in it.",
-            crabitty_brand::PRODUCT_NAME
+            "To restart the daemon, run `{} kill-server` in a terminal, then open a new window. \
+             This ends every session of the daemon.",
+            crabitty_brand::BINARY_NAME
         )
     );
 }

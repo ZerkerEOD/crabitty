@@ -18,7 +18,7 @@ the row says where the value comes from:
 | "local.toml (this device only)" | `local.toml`, the settings of this device only (see [The config file](#the-config-file)) |
 | "System file" | the config file for the whole computer |
 | "Command line (-o)" | an `-o` option given when Crabitty started |
-| "This session" | a theme picked with "Change Theme…" in the command palette, which lasts until you quit Crabitty and is in no file |
+| "Until you quit" | a theme picked with "Change Theme…" in the command palette, which lasts until you quit Crabitty and is in no file |
 | "Theme" | a colour of the theme |
 
 When a change does not take effect at once in every window and session, the same line goes on,
@@ -33,7 +33,7 @@ after " · ", with when it does. These are the sentences, each with what it mean
 | "Applies to new tabs, windows and panes." | tabs, windows and panes opened from now on, those of your sessions included; what already runs keeps what it started with |
 | "Applies to new panes." | panes the session daemon starts from now on |
 | "Applies to new sessions." | sessions made from now on |
-| "Applies to the next connection." | the next time a window or the terminal client connects to the session daemon |
+| "Applies the next time a window or the terminal client connects to the session daemon." | at the next connection; one that is open keeps what it had |
 | "Applies after the application restarts." | after you quit Crabitty and start it again |
 | "Applies when the session daemon restarts." | once the session daemon has restarted (see [What the session daemon takes, and when](#what-the-session-daemon-takes-and-when)) |
 | "Applies when the application and the session daemon restart." | once both have restarted |
@@ -49,19 +49,19 @@ system keeps working.
 ### Why a setting has no effect now
 
 When a setting cannot do anything at the moment, or something else limits it, a note under the
-row's help says why. The notes are these:
+row's help says why. The notes are these (those that name another row are set in italics here):
 
-- "Blur behind the window" with Window style set to Glass: "Window style is Glass, which always
-  blurs what is behind the window, so this switch has no effect."
-- "Blur behind the window" on an opaque window: "The background is opaque, so there is nothing
-  behind the window to blur. Lower Background opacity to see the blur."
+- "Blur behind the window" with Window style set to Glass: *"Window style" is Glass, which always
+  blurs what is behind the window, so this switch has no effect.*
+- "Blur behind the window" on an opaque window: *The background is opaque, so there is nothing
+  behind the window to blur. Lower "Background opacity" to see the blur.*
 - "Blur behind the window" where the computer cannot blur: "Your desktop does not offer blur
   behind windows, so this setting has no effect here.", "The GTK version on this computer cannot
   ask the desktop for blur behind windows, so this setting has no effect here." or "The window
   is drawn without the graphics card here, so blur behind it is not available."
-- "Blur behind the window" on Windows with a backdrop material chosen: "On Windows, blur is used
-  only with the Automatic backdrop material, which then becomes Acrylic. The material chosen
-  under Backdrop material decides now."
+- "Blur behind the window" on Windows with a backdrop material chosen: *On Windows, blur is used
+  only with the Automatic backdrop material, which then becomes Acrylic. With the material
+  now chosen under "Backdrop material", this switch has no effect.*
 - "Backdrop material" on a Windows older than Windows 11 version 22H2: "Backdrop materials need
   Windows 11 version 22H2 or later, so this version of Windows shows none."
 - "Background opacity" at 1 with Window style set to Glass: "Glass windows are never fully
@@ -71,19 +71,19 @@ row's help says why. The notes are these:
   cursor: "The program in the focused pane chose its own cursor shape, which it keeps until it
   gives the choice back." and "The program in the focused pane chose its own cursor: it blinks
   only when that program asks for blinking and this setting is on."
-- "Restore window text" while new windows are sessions: "New windows are sessions while Keep
-  new windows running is on, and a session keeps its text with Save scrollback to disk instead.
-  This setting applies only to windows that are not sessions."
+- "Restore window text" while new windows are sessions: *New windows are sessions while
+  "Keep new windows running" is on, and a session keeps its text with "Save scrollback to
+  disk" instead. This setting applies only to windows that are not sessions.*
 - "Placement of restored windows" (`restore.placement`): what the desktop you are on can do
   with a window's place (see [Restoring windows](restore.md)).
-- "Active tab background" with Window style set to Glass: "Glass windows draw the selected tab
-  as tinted glass, so this colour has no effect while Window style is Glass."
-- "Tab bar background" while a backdrop material shows: "The backdrop material shows through
-  the tab bar, so this colour does not show. Choose None under Backdrop material to see it."
+- "Active tab background" with Window style set to Glass: *Glass windows draw the selected tab
+  as tinted glass, so this colour has no effect while "Window style" is Glass.*
+- "Tab bar background" while a backdrop material shows: *The backdrop material shows through
+  the tab bar, so this colour does not show. Choose None under "Backdrop material" to see it.*
 - The rows of the notification rules, channels and triggers: the problems Crabitty found in
   them, for example "1 problem in your notification rules: …".
 - A setting the session daemon reads, while the session daemon behind the window is from an
-  older build: "The session daemon is from an older build than this program and may not apply
+  older build: "The session daemon is from an older build than this window and may not apply
   this setting to your sessions until it is updated." When the session daemon could not take
   your config file, its own sentence is there too (see [When the session daemon cannot read the
   file](#when-the-session-daemon-cannot-read-the-file)).
@@ -102,8 +102,7 @@ changed here."
 Reset puts a value back to its default by taking it out of your config file. Where that cannot
 change anything, Reset is off and says why: "This is the default value.", "This value comes
 from the system's config file.", "This value comes from the command line.", "This value is set
-in local.toml, the settings of this device only. Change it there.", "This value is chosen for
-this session only and is in no file." or "This colour comes from the theme."
+in local.toml, the settings of this device only. Change it there.", "This theme was picked with Change Theme and lasts until you quit; it is in no file." or "This colour comes from the theme."
 
 ## What the session daemon takes, and when
 
@@ -173,8 +172,8 @@ first window that hears of it, not in every window.
 "Update now" runs the live upgrade ([Live upgrade](daemon.md#live-upgrade)): the window says
 "Updating the session daemon…" and then "Session daemon updated." When the session daemon cannot
 be updated while it runs, the window gives the reason as it came, and where restarting it is the
-only way, adds "To restart the daemon, run `crabitty kill-server` in a terminal and open a new
-window; that ends the sessions in it."
+only way, adds "To restart the daemon, run `crabitty kill-server` in a terminal, then open a new
+window. This ends every session of the daemon."
 
 Where a window cannot show the bar, a notice says instead: "The session daemon is from an older
 build. To update it while your sessions keep running, run `crabitty sessiond --upgrade` in a
@@ -235,7 +234,8 @@ Crabitty leaves the file as it is, and opens it all the same, when it:
 - is larger than 1 MiB: "The settings your config file does not mention yet were not added to
   it: the file is larger than 1 MiB.";
 - is a link or not a plain file: "The settings your config file does not mention yet were not
-  added to it: it is a link or not a plain file, and such a file is only changed by hand." The
+  added to it: it is a link or not a plain file, and Crabitty never writes to such a file. `crab config
+  reference` prints them." The
   settings window cannot save into such a file either;
 - changed while the lines were being added: "The settings your config file does not mention yet
   were not added to it: it changed while they were being added. Open it again to add them."

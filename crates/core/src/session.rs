@@ -1238,7 +1238,8 @@ pub const OVERVIEW_NOT_RUNNING: &str = "The session daemon is not running.";
 /// What a window or the command line says when the daemon is too old to
 /// move tabs or panes between sessions (no `MOVE_IN`).
 pub const MOVE_IN_OLDER: &str = "The session daemon is older and cannot move tabs or panes \
-                                 between sessions. Restart it to update it.";
+                                 between sessions. Update it with `crabitty sessiond --upgrade`; \
+                                 your sessions keep running.";
 
 /// Which daemon an overview link reaches: the session picker's daemons.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]

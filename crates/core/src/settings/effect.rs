@@ -110,9 +110,9 @@ pub struct DaemonFacts {
 // ------------------------------------------------------------ sentences
 
 /// Blur under glass.
-pub const BLUR_UNDER_GLASS: &str = "Window style is Glass, which always blurs what is behind the window, so this switch has no effect.";
+pub const BLUR_UNDER_GLASS: &str = "\"Window style\" is Glass, which always blurs what is behind the window, so this switch has no effect.";
 /// Blur on an opaque window.
-pub const BLUR_OPAQUE: &str = "The background is opaque, so there is nothing behind the window to blur. Lower Background opacity to see the blur.";
+pub const BLUR_OPAQUE: &str = "The background is opaque, so there is nothing behind the window to blur. Lower \"Background opacity\" to see the blur.";
 /// Blur where the compositor has none.
 pub const BLUR_NO_COMPOSITOR: &str =
     "Your desktop does not offer blur behind windows, so this setting has no effect here.";
@@ -122,24 +122,24 @@ pub const BLUR_OLD_TOOLKIT: &str = "The GTK version on this computer cannot ask 
 pub const BLUR_SOFTWARE: &str =
     "The window is drawn without the graphics card here, so blur behind it is not available.";
 /// Blur on Windows with a chosen material.
-pub const BLUR_WINDOWS_MATERIAL: &str = "On Windows, blur is used only with the Automatic backdrop material, which then becomes Acrylic. The material chosen under Backdrop material decides now.";
+pub const BLUR_WINDOWS_MATERIAL: &str = "On Windows, blur is used only with the Automatic backdrop material, which then becomes Acrylic. With the material now chosen under \"Backdrop material\", this switch has no effect.";
 /// A backdrop on a Windows build without materials.
 pub const BACKDROP_OLD_WINDOWS: &str = "Backdrop materials need Windows 11 version 22H2 or later, so this version of Windows shows none.";
 /// Opacity 1 under glass.
 pub const OPACITY_UNDER_GLASS: &str =
     "Glass windows are never fully opaque: at 1 the background is shown at 0.72.";
 /// The active tab's colour under glass.
-pub const TAB_UNDER_GLASS: &str = "Glass windows draw the selected tab as tinted glass, so this colour has no effect while Window style is Glass.";
+pub const TAB_UNDER_GLASS: &str = "Glass windows draw the selected tab as tinted glass, so this colour has no effect while \"Window style\" is Glass.";
 /// The tab bar's colour behind a material.
-pub const TAB_BAR_UNDER_MATERIAL: &str = "The backdrop material shows through the tab bar, so this colour does not show. Choose None under Backdrop material to see it.";
+pub const TAB_BAR_UNDER_MATERIAL: &str = "The backdrop material shows through the tab bar, so this colour does not show. Choose None under \"Backdrop material\" to see it.";
 /// The cursor shape a program chose.
 pub const CURSOR_SHAPE_CHOSEN: &str = "The program in the focused pane chose its own cursor shape, which it keeps until it gives the choice back.";
 /// The blinking of a cursor a program chose.
 pub const CURSOR_BLINK_CHOSEN: &str = "The program in the focused pane chose its own cursor: it blinks only when that program asks for blinking and this setting is on.";
 /// The kept text of plain windows while new windows are sessions.
-pub const KEPT_TEXT_SESSIONS: &str = "New windows are sessions while Keep new windows running is on, and a session keeps its text with Save scrollback to disk instead. This setting applies only to windows that are not sessions.";
+pub const KEPT_TEXT_SESSIONS: &str = "New windows are sessions while \"Keep new windows running\" is on, and a session keeps its text with \"Save scrollback to disk\" instead. This setting applies only to windows that are not sessions.";
 /// A daemon of an older build.
-pub const DAEMON_OLDER: &str = "The session daemon is from an older build than this program and may not apply this setting to your sessions until it is updated.";
+pub const DAEMON_OLDER: &str = "The session daemon is from an older build than this window and may not apply this setting to your sessions until it is updated.";
 /// A value from the command line.
 pub const FROM_COMMAND_LINE: &str = "This value is set on the command line, which wins over Settings, so it cannot be changed here.";
 /// A value from local.toml.

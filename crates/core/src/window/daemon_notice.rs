@@ -83,8 +83,8 @@ pub(crate) fn daemon_older_no_bar() -> String {
 /// daemon that keeps sessions); the next window starts the installed one.
 pub(crate) fn restart_advice() -> String {
     format!(
-        "To restart the daemon, run `{BINARY_NAME} kill-server` in a terminal and open a new \
-         window; that ends the sessions in it."
+        "To restart the daemon, run `{BINARY_NAME} kill-server` in a terminal, then open a new \
+         window. This ends every session of the daemon."
     )
 }
 

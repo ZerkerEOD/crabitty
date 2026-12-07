@@ -839,7 +839,7 @@ fn check_daily(run: &Run, drawn: bool) {
     );
     let row = run.want("settings_theme_row");
     assert!(
-        row.starts_with("sensitive=true") && row.contains("This session"),
+        row.starts_with("sensitive=true") && row.contains("Until you quit"),
         "{row}"
     );
     assert_eq!(

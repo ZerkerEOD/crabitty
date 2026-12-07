@@ -369,8 +369,8 @@ pane or the last tab of a window detaches the window.
 
 When a pane or a tab cannot be detached, its question has no Detach and says why: a read-only
 window, a pane of another account's session, a window whose daemon is not connected, or a
-daemon of an older version ("The session daemon is older and cannot detach a pane. Restart it
-to update it.").
+daemon of an older version ("The session daemon is older and cannot detach a pane. Update it
+with `crabitty sessiond --upgrade`; your sessions keep running.").
 
 A session's last tab cannot leave while panes of the session are parked: move the whole session
 instead (see [Bringing a session, tab or pane here](#bringing-a-session-tab-or-pane-here)).

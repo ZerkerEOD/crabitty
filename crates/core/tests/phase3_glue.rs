@@ -793,7 +793,7 @@ fn settings_model_and_apply_setting_write_the_user_file_and_reload() {
     t.b.window.shutdown();
 }
 
-/// A theme chosen in the palette is this session's ("This session", not
+/// A theme chosen in the palette lasts until the program quits ("Until you quit", not
 /// "Command line (-o)", and editable); choosing one on the settings screen
 /// saves it to the file and drops the session choice.
 #[test]
