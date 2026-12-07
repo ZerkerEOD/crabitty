@@ -15,7 +15,7 @@ use std::collections::HashSet;
 use crabitty_core::pairing_ui::{self, Item, ItemId, PageView};
 use crabitty_core::plugin_ui::{Attribution, filter_rows, group_rows};
 use crabitty_core::plugins::{FieldKind, PanelContent, PanelModel, PanelRow, UiEvent};
-use crabitty_core::settings::{SettingRow, Widget};
+use crabitty_core::settings::{SettingRow, ValueSource, Widget};
 use crabitty_plugin_api::Risk;
 use crabitty_plugin_ui::page::{PermissionRow, PluginCard};
 use crabitty_plugin_ui::{ConsentGroup, FirstUse, InstallConsent, wording};
@@ -755,7 +755,11 @@ pub(crate) fn value_text(v: &crabitty_config::edit::Value) -> String {
 pub(crate) fn setting_nodes(row: &SettingRow) -> Vec<Node> {
     let id = format!("setting:{}", row.path);
     let current = row.current.as_ref().map(value_text).unwrap_or_default();
-    let control = match (&row.widget, row.editable) {
+    // A value the command line or local.toml sets wins over what this card
+    // writes: shown, not edited (the note says where to change it).
+    let locked = row.source == ValueSource::CommandLine
+        || (row.in_local_file && row.source == ValueSource::User);
+    let control = match (&row.widget, row.editable && !locked) {
         (Widget::Toggle, true) => Node::Check {
             id,
             title: row.title.clone(),
@@ -797,8 +801,14 @@ pub(crate) fn setting_nodes(row: &SettingRow) -> Vec<Node> {
     if !row.help.is_empty() {
         out.push(label(&row.help, Style::Small));
     }
-    if let Some(h) = row.scope_hint() {
-        out.push(label(h, Style::Small));
+    // The hint line every settings window shows (where the value comes
+    // from, when a change applies), and why it has no effect now.
+    out.push(label(
+        crabitty_core::settings::view::hint(row),
+        Style::Small,
+    ));
+    if let Some(n) = row.note.as_deref().filter(|n| !n.is_empty()) {
+        out.push(label(n, Style::Plain));
     }
     out
 }
@@ -1611,5 +1621,44 @@ mod tests {
             all.iter().all(|t| !t.contains('_') && !t.contains(':')),
             "{all:?}"
         );
+    }
+
+    // Broken, this shows a setting of a plugin's card that the command
+    // line or local.toml sets as a control that writes a value which never
+    // takes effect, the card without the hint line the settings window
+    // shows, or without the note that says why the setting does nothing.
+    #[test]
+    fn a_card_setting_shows_the_hint_line_and_the_note_and_is_locked_where_it_cannot_change() {
+        let model =
+            crabitty_core::settings::SettingsModel::build(&crabitty_config::Config::default());
+        let mut row = model.row("cursor.shape").expect("a choice row").clone();
+        let texts = |nodes: &[Node]| -> Vec<String> {
+            nodes
+                .iter()
+                .filter_map(|n| match n {
+                    Node::Label { text, .. } => Some(text.clone()),
+                    _ => None,
+                })
+                .collect()
+        };
+        let open = setting_nodes(&row);
+        assert!(matches!(open[0], Node::Choice { .. }), "{open:?}");
+        assert!(
+            texts(&open).contains(&crabitty_core::settings::view::hint(&row)),
+            "{open:?}"
+        );
+        row.source = ValueSource::CommandLine;
+        row.note = Some("Set on the command line.".into());
+        let locked = setting_nodes(&row);
+        assert!(matches!(locked[0], Node::Label { .. }), "{locked:?}");
+        assert!(
+            texts(&locked)
+                .iter()
+                .any(|t| t == "Set on the command line."),
+            "{locked:?}"
+        );
+        row.source = ValueSource::User;
+        row.in_local_file = true;
+        assert!(matches!(setting_nodes(&row)[0], Node::Label { .. }));
     }
 }

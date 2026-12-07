@@ -25,6 +25,23 @@
 //! (also those with Command, which the menu bar would take otherwise);
 //! Escape stops it. An ordered list has its items with "Up", "Down" and
 //! "Remove", and an "Add" choice with a field for the part after a colon.
+//!
+//! The rows are those of this system (the core leaves out a setting that
+//! does nothing on macOS), built with what this window knows
+//! ([`facts`]): blur is always there on macOS, and the terminal window in
+//! front says whether it is glass, whether the program in its focused
+//! pane chose its own cursor, and what its session daemon said. Each row
+//! shows the hint line the core gives (where the value comes from, when a
+//! change applies), under its help the note that says why the setting has
+//! no effect now, the value in force where it differs from the stored one
+//! (in the field; the stored one is what is written), and on a "Reset"
+//! that is off, why. The rows are made again when those facts change:
+//! the settings window or another terminal window comes to the front, or
+//! the configuration is reloaded.
+//!
+//! "Open Config File" first brings the file up to date with every setting
+//! of this system (`settings::reference::prepare_config_file`; a reason it
+//! could not is shown in the line at the bottom), then opens it.
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -32,6 +49,7 @@ use std::collections::HashMap;
 use block2::RcBlock;
 use crabitty_config::edit::{Edit, Value};
 use crabitty_core::settings::editor::{self, KeyRecorder, Step};
+use crabitty_core::settings::effect::{BlurSupport, Facts};
 use crabitty_core::settings::keys::{self as keys_words, KeyList, KeysModel, KeysView, Press};
 use crabitty_core::settings::view::{self, Control};
 use crabitty_core::settings::{OrderedOp, Page, SettingsModel, Widget};
@@ -41,7 +59,8 @@ use objc2::runtime::AnyObject;
 use objc2::{MainThreadMarker, class, msg_send};
 
 use super::controls::{self, HEIGHT_SIZABLE, MIN_X_MARGIN, MIN_Y_MARGIN, Tone, WIDTH_SIZABLE};
-use super::{app, sys};
+use super::testing_windows::SettingsRowShown;
+use super::{app, sys, window as windows};
 use crate::dialog::{AlertSpec, FIRST_BUTTON};
 use crate::settings_layout::{self as layout, Rect, metrics};
 
@@ -71,12 +90,39 @@ const ORDERED_ADD: &str = "Add";
 /// `NSEventMaskKeyDown` (1 << `NSEventTypeKeyDown`).
 const KEY_DOWN_MASK: u64 = 1 << 10;
 
+/// The value in force, as the tooltip of a control that cannot show it
+/// itself (a field shows it as its text).
+fn in_use_tip(value: &str) -> String {
+    format!("In use now: {value}.")
+}
+
 /// One row's facts the handlers need.
 #[derive(Clone, Debug)]
 struct RowFacts {
     path: &'static str,
     /// The text the edit showed when it was made.
     text: String,
+}
+
+/// What a shown row's control is, to read it back (tests).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Kind {
+    Toggle,
+    Choice,
+    Text,
+    Button,
+    List,
+}
+
+/// A shown row's views (tests read them back).
+struct RowViews {
+    path: &'static str,
+    title: String,
+    hint: Retained<AnyObject>,
+    help: Retained<AnyObject>,
+    note: Option<Retained<AnyObject>>,
+    control: Option<(Kind, Retained<AnyObject>)>,
+    reset: Option<Retained<AnyObject>>,
 }
 
 struct Settings {
@@ -87,6 +133,15 @@ struct Settings {
     scroll: Retained<AnyObject>,
     doc: Retained<AnyObject>,
     status: Retained<AnyObject>,
+    /// "Open Config File" at the bottom.
+    open_file: Retained<AnyObject>,
+    /// What the rows were built with.
+    facts: Facts,
+    /// The rows shown now (tests).
+    shown: Vec<RowViews>,
+    /// The observer of the window becoming the key window; kept for the
+    /// process, as the window is.
+    _observer: Option<Retained<AnyObject>>,
     model: SettingsModel,
     pages: Vec<Page>,
     page: usize,
@@ -115,9 +170,27 @@ fn with<R>(f: impl FnOnce(&mut Settings) -> R) -> Option<R> {
     SETTINGS.with(|s| s.try_borrow_mut().ok()?.as_mut().map(f))
 }
 
-/// The model of the configuration in force.
-fn model() -> SettingsModel {
-    app::with_app(|a| a.instance().settings_model())
+/// What the rows are built with: this system, blur (always there on
+/// macOS: the window server blurs behind a see-through window), and what
+/// the terminal window in front knows (glass, the focused pane's cursor,
+/// its session daemon, the notification rules).
+fn facts() -> Facts {
+    let mut facts = Facts::unknown(crabitty_config::System::current());
+    facts.blur = BlurSupport::Available;
+    // Outside the process's borrow: the window's state is its own.
+    if let Some(k) = app::with_app(|a| a.front_terminal()).flatten() {
+        let _ = windows::with_shell(k, |s| {
+            if let Some(t) = s.terminal() {
+                t.fill_settings_facts(&mut facts);
+            }
+        });
+    }
+    facts
+}
+
+/// The model of the configuration in force, with the notes `facts` give.
+fn model(facts: &Facts) -> SettingsModel {
+    app::with_app(|a| a.instance().settings_model_with(facts))
         .unwrap_or_else(|| SettingsModel::build(&crabitty_config::Config::default()))
 }
 
@@ -208,6 +281,47 @@ pub(crate) fn config_reloaded() {
     }
 }
 
+/// The settings window or a terminal window became the key window: an
+/// open settings window makes its rows again when what it knows changed
+/// (another terminal window in front, its cursor, its session daemon).
+/// Only then: making the rows again ends an edit in progress, and a click
+/// into a field of this window makes it the key window first.
+pub(crate) fn front_changed() {
+    let open = with(|s| controls::is_visible(&s.window)).unwrap_or(false);
+    if !open {
+        return;
+    }
+    controls::defer(|| {
+        let now = facts();
+        if with(|s| s.facts != now) == Some(true) {
+            refresh(false);
+        }
+    });
+}
+
+/// Calls [`front_changed`] each time `window` becomes the key window.
+fn observe_key(window: &AnyObject) -> Option<Retained<AnyObject>> {
+    let block = RcBlock::new(|_note: *mut AnyObject| front_changed());
+    // SAFETY: NSNotification.h `+[NSNotificationCenter defaultCenter]`;
+    // `-addObserverForName:object:queue:usingBlock:` takes the name (an
+    // NSString; NSWindow.h's `NSWindowDidBecomeKeyNotification` is the
+    // string of its own name), the object whose notices are wanted, a
+    // queue (nil: the posting thread, here the main thread) and a block
+    // `void (^)(NSNotification *)`, which it copies; it returns the
+    // observer object, retained by the centre until it is removed.
+    unsafe {
+        let center: Retained<AnyObject> = msg_send![class!(NSNotificationCenter), defaultCenter];
+        let name = sys::ns_string("NSWindowDidBecomeKeyNotification");
+        msg_send![
+            &*center,
+            addObserverForName: &*name,
+            object: window,
+            queue: Option::<&AnyObject>::None,
+            usingBlock: &*block
+        ]
+    }
+}
+
 fn build(mtm: MainThreadMarker) {
     let (w, h) = metrics::WINDOW;
     let window = controls::window(mtm, TITLE, w, h);
@@ -254,7 +368,9 @@ fn build(mtm: MainThreadMarker) {
     controls::add(&root, &open_file);
     controls::on_action(mtm, &open_file, |_| controls::defer(open_config_file));
 
-    let model = model();
+    let observer = observe_key(&window);
+    let facts = facts();
+    let model = model(&facts);
     let pages = model.pages();
     SETTINGS.with(|s| {
         *s.borrow_mut() = Some(Settings {
@@ -265,6 +381,10 @@ fn build(mtm: MainThreadMarker) {
             scroll,
             doc,
             status,
+            open_file,
+            facts,
+            shown: Vec::new(),
+            _observer: observer,
             model,
             pages,
             page: 0,
@@ -356,11 +476,13 @@ fn refresh(top: bool) {
     let Some(mtm) = MainThreadMarker::new() else {
         return;
     };
-    let model = model();
+    let facts = facts();
+    let model = model(&facts);
     let keys = keys_model();
     let pages = model.pages();
     let pages_changed = with(|s| {
         let changed = s.pages.iter().map(|p| p.id).ne(pages.iter().map(|p| p.id));
+        s.facts = facts;
         s.model = model;
         s.keys = keys;
         if changed {
@@ -394,10 +516,16 @@ fn rows(top: bool) {
         let mut views = Vec::with_capacity(rows.len());
         let mut facts = Vec::with_capacity(rows.len());
         for r in rows {
-            let v = match &s.keys {
+            let mut v = match &s.keys {
                 Some(k) => view::row_view_keys(r, k, &[]),
                 None => view::row_view_ordered(r, &[]),
             };
+            // The value in force where it differs from the stored one is
+            // what the field shows; the field writes only when its text
+            // changes from that, so the stored value stays as it is.
+            if let (Control::Edit(t), Some(f)) = (&mut v.control, v.in_force.as_ref()) {
+                t.clone_from(f);
+            }
             let text = match &v.control {
                 Control::Edit(t) => t.clone(),
                 _ => String::new(),
@@ -413,6 +541,7 @@ fn rows(top: bool) {
             views.push((v, shown));
         }
         let old = std::mem::take(&mut s.row_tags);
+        s.shown.clear();
         let lists = ListState::of(s);
         (s.doc.clone(), s.scroll.clone(), views, facts, old, lists)
     }) else {
@@ -427,24 +556,47 @@ fn rows(top: bool) {
     controls::clear(&doc);
     let (width, height) = controls::scroll_content_size(&scroll);
     let help_w = layout::help_width(width);
+    let hint_w = layout::hint_width(width);
     let mut tags = Vec::new();
-    let mut made = Vec::with_capacity(views.len());
+    // The texts that wrap, made first to know their heights.
+    let mut texts = Vec::with_capacity(views.len());
     let mut heights = Vec::with_capacity(views.len());
     for (v, _) in &views {
+        let hint = controls::wrapping_label(&v.hint, Tone::Hint);
+        let hint_h = if v.hint.is_empty() {
+            0.0
+        } else {
+            controls::fitting_height(&hint, hint_w)
+        };
         let help = controls::wrapping_label(&v.help, Tone::Hint);
         controls::set_frame(&help, controls::rect(0.0, 0.0, help_w, 10.0));
-        heights.push(if v.help.is_empty() {
+        let help_h = if v.help.is_empty() {
             0.0
         } else {
             controls::fitting_height(&help, help_w)
+        };
+        // The note is read where it stands, in the size of the controls'
+        // text: never only a tooltip.
+        let note = v
+            .note
+            .as_deref()
+            .filter(|n| !n.is_empty())
+            .map(|n| controls::wrapping_label(n, Tone::Plain));
+        let note_h = note
+            .as_ref()
+            .map_or(0.0, |n| controls::fitting_height(n, help_w));
+        heights.push(layout::RowHeights {
+            hint: hint_h,
+            help: help_h,
+            note: note_h,
+            below: 0.0,
         });
-        made.push(help);
+        texts.push((hint, help, note));
     }
     // The key lists and ordered lists, made now to know their heights.
     let below_w = layout::below_width(width);
     let mut blocks: Vec<Option<Retained<AnyObject>>> = Vec::with_capacity(views.len());
-    let mut below = Vec::with_capacity(views.len());
-    for ((v, _), fact) in views.iter().zip(&facts) {
+    for (((v, _), fact), h) in views.iter().zip(&facts).zip(heights.iter_mut()) {
         let made = match &v.control {
             Control::Keys(kv) => Some(key_list(mtm, kv, &lists, below_w, &mut tags)),
             Control::Ordered { items, options } => Some(ordered_list(
@@ -452,24 +604,37 @@ fn rows(top: bool) {
             )),
             _ => None,
         };
-        below.push(made.as_ref().map_or(0.0, |(_, h)| *h));
+        h.below = made.as_ref().map_or(0.0, |(_, height)| *height);
         blocks.push(made.map(|(b, _)| b));
     }
-    let (rects, total) = layout::rows_with(width, &heights, &below);
-    for ((((v, shown), fact), (help, r)), block) in views
+    let (rects, total) = layout::rows_with(width, &heights);
+    let mut shown_rows = Vec::with_capacity(views.len());
+    for ((((v, shown), fact), ((hint, help, note), r)), block) in views
         .iter()
         .zip(facts)
-        .zip(made.into_iter().zip(rects.iter()))
+        .zip(texts.into_iter().zip(rects.iter()))
         .zip(blocks)
     {
         let title = controls::label(&v.title, Tone::Heading);
         place(&title, r.title, 0);
         controls::add(&doc, &title);
-        let hint = controls::label(&v.hint, Tone::Hint);
         place(&hint, r.hint, 0);
         controls::add(&doc, &hint);
         place(&help, r.help, WIDTH_SIZABLE);
         controls::add(&doc, &help);
+        if let Some(n) = &note {
+            place(n, r.note, WIDTH_SIZABLE);
+            controls::add(&doc, n);
+        }
+        let mut row = RowViews {
+            path: fact.path,
+            title: v.title.clone(),
+            hint,
+            help,
+            note,
+            control: None,
+            reset: None,
+        };
         if let Some(text) = shown {
             // The theme: what is in force, and the chooser.
             let l = controls::label(text, Tone::Plain);
@@ -481,16 +646,25 @@ fn rows(top: bool) {
             tags.push(controls::on_action(mtm, &b, |_| {
                 controls::defer(super::themes::open);
             }));
+            row.control = Some((Kind::Text, l));
+            shown_rows.push(row);
             continue;
         }
         if let Some(block) = block {
-            // As wide as the row, under its help.
+            // As wide as the row, under its help and its note.
             controls::set_frame(&block, rect(r.below));
             controls::add(&doc, &block);
+            row.control = Some((Kind::List, block));
         } else {
-            let control = make_control(mtm, &v.control, fact.clone(), &mut tags);
+            let (kind, control) = make_control(mtm, &v.control, fact.clone(), &mut tags);
             place(&control, r.control, WIDTH_SIZABLE);
             controls::add(&doc, &control);
+            if let Some(f) = v.in_force.as_deref()
+                && !matches!(v.control, Control::Edit(_))
+            {
+                controls::set_tooltip(&control, &in_use_tip(f));
+            }
+            row.control = Some((kind, control));
         }
         if v.can_reset {
             let b = controls::button(mtm, RESET);
@@ -500,7 +674,17 @@ fn rows(top: bool) {
             tags.push(controls::on_action(mtm, &b, move |_| {
                 controls::defer(move || write(path, Change::Reset));
             }));
+            row.reset = Some(b);
+        } else if let Some(why) = v.reset_reason.as_deref() {
+            // Greyed, and its tooltip says why.
+            let b = controls::button(mtm, RESET);
+            place(&b, r.reset, MIN_X_MARGIN);
+            controls::set_enabled(&b, false);
+            controls::set_tooltip(&b, why);
+            controls::add(&doc, &b);
+            row.reset = Some(b);
         }
+        shown_rows.push(row);
     }
     if views.is_empty() {
         let l = controls::label(NO_MATCH, Tone::Hint);
@@ -516,7 +700,10 @@ fn rows(top: bool) {
         Some(y) => controls::scroll_to(&scroll, y),
         None => controls::scroll_to_top(&scroll),
     }
-    with(|s| s.row_tags = tags);
+    with(|s| {
+        s.row_tags = tags;
+        s.shown = shown_rows;
+    });
 }
 
 // ------------------------------------------------------------ key lists
@@ -1053,12 +1240,13 @@ enum Change {
     Text(String),
 }
 
+/// The control of a row, and what it is.
 fn make_control(
     mtm: MainThreadMarker,
     control: &Control,
     fact: RowFacts,
     tags: &mut Vec<isize>,
-) -> Retained<AnyObject> {
+) -> (Kind, Retained<AnyObject>) {
     let path = fact.path;
     match control {
         Control::Toggle(on) => {
@@ -1067,7 +1255,7 @@ fn make_control(
                 let on = controls::is_on(sender);
                 controls::defer(move || write(path, Change::Toggle(on)));
             }));
-            b
+            (Kind::Toggle, b)
         }
         Control::Choice {
             labels, selected, ..
@@ -1078,7 +1266,7 @@ fn make_control(
                     controls::defer(move || write(path, Change::Choice(i)));
                 }
             }));
-            p
+            (Kind::Choice, p)
         }
         Control::Edit(text) => {
             let f = controls::text_field(text);
@@ -1089,19 +1277,21 @@ fn make_control(
                     controls::defer(move || write(path, Change::Text(t)));
                 }
             }));
-            f
+            (Kind::Text, f)
         }
-        Control::ReadOnly(text) => controls::label(text, Tone::Plain),
+        Control::ReadOnly(text) => (Kind::Text, controls::label(text, Tone::Plain)),
         // Drawn under the row's help (`ordered_list`, `key_list`), never
         // here; text should one reach this place.
-        Control::Ordered { items, .. } => controls::label(&items.join(", "), Tone::Plain),
-        Control::Keys(keys) => controls::label(&keys.text(), Tone::Plain),
+        Control::Ordered { items, .. } => {
+            (Kind::Text, controls::label(&items.join(", "), Tone::Plain))
+        }
+        Control::Keys(keys) => (Kind::Text, controls::label(&keys.text(), Tone::Plain)),
         Control::OpenConfig => {
             let b = controls::button(mtm, OPEN_FILE_ROW);
             tags.push(controls::on_action(mtm, &b, |_| {
                 controls::defer(open_config_file);
             }));
-            b
+            (Kind::Button, b)
         }
     }
 }
@@ -1156,28 +1346,108 @@ fn status(line: &str) {
     }
 }
 
-/// "Open Config File": made when missing, then opened in its handler.
+/// "Open Config File": the file made or brought up to date with every
+/// setting and default key of this system (as comments; nothing it says
+/// changes), then opened in its handler. When it could not be, the line
+/// at the bottom says why and the file is opened all the same.
 fn open_config_file() {
     let path = app::with_app(|a| a.instance().user_config_path()).flatten();
     match path {
         Some(p) if crate::open::open_file_allowed(&p) => {
-            if !p.exists() {
-                if let Some(parent) = p.parent() {
-                    let _ = std::fs::create_dir_all(parent);
-                }
-                // Every setting, written out as a comment.
-                if let Ok(mut f) = std::fs::OpenOptions::new()
-                    .write(true)
-                    .create_new(true)
-                    .open(&p)
-                {
-                    use std::io::Write;
-                    let text = crabitty_core::settings::keys::new_config_text();
-                    let _ = f.write_all(text.as_bytes());
-                }
+            if let Err(e) = crabitty_core::settings::reference::prepare_config_file(&p) {
+                status(&e.to_string());
             }
             let _ = sys::open_file(&p);
         }
         _ => status(NO_FILE),
+    }
+}
+
+// ------------------------------------------------------------ tests
+
+/// The keys of every row the window has for this system, on any page
+/// (tests).
+pub(crate) fn all_paths() -> Vec<String> {
+    with(|s| s.model.rows.iter().map(|r| r.path.to_owned()).collect()).unwrap_or_default()
+}
+
+/// Types `text` into the search field, as a person does (tests).
+pub(crate) fn search_for(text: &str) {
+    if let Some(f) = with(|s| s.search.clone()) {
+        controls::set_text(&f, text);
+        controls::send_action(&f);
+    }
+}
+
+/// What the row of `path` shows now, read from its views (tests); `None`
+/// when the row is not on the page.
+pub(crate) fn row_shown(path: &str) -> Option<SettingsRowShown> {
+    with(|s| {
+        let r = s.shown.iter().find(|r| r.path == path)?;
+        let (kind, value, enabled, tip) = match &r.control {
+            Some((kind, c)) => {
+                let value = match kind {
+                    Kind::Toggle => String::from(if controls::is_on(c) { "on" } else { "off" }),
+                    Kind::Choice => controls::popup_title(c),
+                    Kind::Button => controls::title(c),
+                    Kind::Text => controls::text(c),
+                    Kind::List => String::new(),
+                };
+                let enabled = !matches!(kind, Kind::List) && controls::is_enabled(c);
+                (format!("{kind:?}"), value, enabled, controls::tooltip(c))
+            }
+            None => (String::new(), String::new(), false, String::new()),
+        };
+        Some(SettingsRowShown {
+            path: r.path.to_owned(),
+            title: r.title.clone(),
+            hint: controls::text(&r.hint),
+            help: controls::text(&r.help),
+            note: r.note.as_ref().map(|n| controls::text(n)),
+            kind,
+            value,
+            enabled,
+            control_tip: tip,
+            reset: r
+                .reset
+                .as_ref()
+                .map(|b| (controls::is_enabled(b), controls::tooltip(b))),
+        })
+    })
+    .flatten()
+}
+
+/// Chooses the item titled `label` in the pop-up menu of row `path`, as a
+/// person does (the choice sends the control's action); `false` without
+/// such a row or item (tests).
+pub(crate) fn choose_in_row(path: &str, label: &str) -> bool {
+    let popup = with(|s| {
+        s.shown.iter().find(|r| r.path == path).and_then(|r| {
+            r.control
+                .as_ref()
+                .filter(|(k, _)| *k == Kind::Choice)
+                .map(|(_, c)| c.clone())
+        })
+    })
+    .flatten();
+    let Some(p) = popup else {
+        return false;
+    };
+    let Some(i) = controls::popup_index_of(&p, label) else {
+        return false;
+    };
+    controls::select_popup(&p, i);
+    controls::send_action(&p);
+    true
+}
+
+/// Clicks "Open Config File" at the bottom of the window (tests).
+pub(crate) fn click_open_config_file() -> bool {
+    match with(|s| s.open_file.clone()) {
+        Some(b) => {
+            controls::click(&b);
+            true
+        }
+        None => false,
     }
 }

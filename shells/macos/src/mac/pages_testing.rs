@@ -15,8 +15,8 @@ use super::{form, notify, pages, plugin_dialogs, plugin_panel, plugins, plugins_
 use crate::form::Node;
 
 pub use super::scripted::{
-    AlertShown, MenuShown, SHOT_WAIT, Scripted, alerts_shown, alerts_waiting, menus_shown,
-    script_alert, script_menu_close, shot_taken,
+    AlertShown, MenuShown, SHOT_WAIT, Scripted, alerts_shown, alerts_waiting, files_opened,
+    menus_shown, script_alert, script_menu_close, shot_taken,
 };
 
 /// Every form window: key, title, the ids of its controls.

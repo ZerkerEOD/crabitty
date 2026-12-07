@@ -5,7 +5,8 @@
 //! Windows shell); the shape follows the Windows shell's window: a search
 //! field on top, the pages in a column on the left, the rows of the page
 //! on the right (title and where the value comes from on the left of a
-//! row, the control and "Reset" on its right, the help text below), and a
+//! row, the control and "Reset" on its right, the help text below, and
+//! under it why the setting has no effect now when it has none), and a
 //! line at the bottom with what the last change did and "Open Config
 //! File".
 
@@ -101,7 +102,8 @@ pub(crate) fn pages_height(n: usize) -> f64 {
 pub(crate) struct RowRects {
     /// Title.
     pub title: Rect,
-    /// Where the value comes from (below the title).
+    /// Where the value comes from and when a change applies (below the
+    /// title; it wraps).
     pub hint: Rect,
     /// The control.
     pub control: Rect,
@@ -109,9 +111,27 @@ pub(crate) struct RowRects {
     pub reset: Rect,
     /// The help text, below.
     pub help: Rect,
-    /// A key list or an ordered list, as wide as the row, below the help
+    /// Why the setting has no effect now, under the help (zero high
+    /// without one).
+    pub note: Rect,
+    /// A key list or an ordered list, as wide as the row, below the note
     /// (zero high for other rows).
     pub below: Rect,
+}
+
+/// The heights one row's parts need, in points: the hint at
+/// [`hint_width`], the help and the note at [`help_width`], a key list or
+/// an ordered list at [`below_width`]. Zero for a part the row lacks.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct RowHeights {
+    /// The hint line (at least one line is kept for it).
+    pub hint: f64,
+    /// The help text.
+    pub help: f64,
+    /// The note.
+    pub note: f64,
+    /// A key list or an ordered list.
+    pub below: f64,
 }
 
 /// The width of a row's help text in a panel `width` wide.
@@ -119,35 +139,53 @@ pub(crate) fn help_width(width: f64) -> f64 {
     (width - 2.0 * metrics::MARGIN).max(40.0)
 }
 
+/// The width of a row's title and hint in a panel `width` wide.
+pub(crate) fn hint_width(width: f64) -> f64 {
+    ((width - 2.0 * metrics::MARGIN).max(0.0) * 0.45).floor()
+}
+
 /// Lays out rows in a panel `width` wide; `help[i]` is the height row
 /// `i`'s help text needs at [`help_width`]. Returns each row's rectangles
 /// and the height of them all.
 #[cfg(test)]
 pub(crate) fn rows(width: f64, help: &[f64]) -> (Vec<RowRects>, f64) {
-    rows_with(width, help, &vec![0.0; help.len()])
+    let heights: Vec<RowHeights> = help
+        .iter()
+        .map(|&h| RowHeights {
+            help: h,
+            ..RowHeights::default()
+        })
+        .collect();
+    rows_with(width, &heights)
 }
 
-/// [`rows`], where row `i` also has a part `below[i]` high under its help
-/// (a key list or an ordered list, [`below_width`] wide).
-pub(crate) fn rows_with(width: f64, help: &[f64], below: &[f64]) -> (Vec<RowRects>, f64) {
+/// Lays out rows in a panel `width` wide, row `i` with the parts
+/// `heights[i]` says. Returns each row's rectangles and the height of
+/// them all.
+pub(crate) fn rows_with(width: f64, heights: &[RowHeights]) -> (Vec<RowRects>, f64) {
     use metrics::*;
     let inner = (width - 2.0 * MARGIN).max(0.0);
-    let left_w = (inner * 0.45).floor();
+    let left_w = hint_width(width);
     let right_x = MARGIN + left_w + MARGIN;
     let control_w = (inner - left_w - MARGIN - RESET_WIDTH - MARGIN).max(60.0);
     let mut y = MARGIN;
-    let mut out = Vec::with_capacity(help.len());
-    for (i, &h) in help.iter().enumerate() {
-        let head = (2.0 * LINE).max(CONTROL_HEIGHT);
-        let help_h = h.max(0.0);
-        let below_h = below.get(i).copied().unwrap_or(0.0).max(0.0);
-        let below_y = y + head + 4.0 + help_h + if below_h > 0.0 { 8.0 } else { 0.0 };
+    let mut out = Vec::with_capacity(heights.len());
+    for h in heights {
+        let hint_h = h.hint.max(LINE);
+        let head = (LINE + hint_h).max(CONTROL_HEIGHT);
+        let help_y = y + head + 4.0;
+        let help_h = h.help.max(0.0);
+        let note_h = h.note.max(0.0);
+        let note_y = help_y + help_h + if note_h > 0.0 { 4.0 } else { 0.0 };
+        let below_h = h.below.max(0.0);
+        let below_y = note_y + note_h + if below_h > 0.0 { 8.0 } else { 0.0 };
         out.push(RowRects {
             title: [MARGIN, y, left_w, LINE],
-            hint: [MARGIN, y + LINE, left_w, LINE],
+            hint: [MARGIN, y + LINE, left_w, hint_h],
             control: [right_x, y, control_w, CONTROL_HEIGHT],
             reset: [right_x + control_w + MARGIN, y, RESET_WIDTH, CONTROL_HEIGHT],
-            help: [MARGIN, y + head + 4.0, inner, help_h],
+            help: [MARGIN, help_y, inner, help_h],
+            note: [MARGIN, note_y, inner, note_h],
             below: [MARGIN, below_y, inner, below_h],
         });
         y = below_y + below_h + ROW_GAP;
@@ -358,7 +396,20 @@ mod tests {
     // action over its title.
     #[test]
     fn lists_below_a_row_take_their_room() {
-        let (r, total) = rows_with(600.0, &[18.0, 0.0], &[300.0, 0.0]);
+        let (r, total) = rows_with(
+            600.0,
+            &[
+                RowHeights {
+                    help: 18.0,
+                    below: 300.0,
+                    ..RowHeights::default()
+                },
+                RowHeights {
+                    help: 0.0,
+                    ..RowHeights::default()
+                },
+            ],
+        );
         assert!(r[0].below[1] >= r[0].help[1] + r[0].help[3]);
         assert_eq!(r[0].below[3], 300.0);
         assert!(r[1].title[1] >= r[0].below[1] + r[0].below[3]);
@@ -390,6 +441,40 @@ mod tests {
         assert!(add[2][0] + add[2][2] <= w + 0.5);
         assert!(oh >= add[0][1] + add[0][3]);
         assert!(ordered_block(w, 0, false).0.add.is_none());
+    }
+
+    // Broken, this shows a row's note drawn over its help or over the
+    // list under it, the next row drawn over the note, or a hint that
+    // wraps onto the help text.
+    #[test]
+    fn a_note_sits_under_the_help_and_a_long_hint_pushes_the_help_down() {
+        let (r, total) = rows_with(
+            600.0,
+            &[
+                RowHeights {
+                    hint: 54.0,
+                    help: 18.0,
+                    note: 36.0,
+                    below: 100.0,
+                },
+                RowHeights::default(),
+            ],
+        );
+        let a = &r[0];
+        assert_eq!(a.hint[3], 54.0);
+        assert!(a.help[1] >= a.hint[1] + a.hint[3]);
+        assert!(a.note[1] >= a.help[1] + a.help[3]);
+        assert_eq!(a.note[3], 36.0);
+        assert!(a.below[1] >= a.note[1] + a.note[3]);
+        assert!(r[1].title[1] >= a.below[1] + a.below[3]);
+        assert!(total >= r[1].help[1] + r[1].help[3]);
+        // A row without a note or a long hint keeps the old shape: one
+        // hint line, the note zero high where the help ends.
+        let b = &r[1];
+        assert_eq!(b.hint[3], metrics::LINE);
+        assert_eq!(b.note[3], 0.0);
+        assert_eq!(b.note[1], b.help[1] + b.help[3]);
+        assert_eq!(hint_width(600.0), b.title[2]);
     }
 
     #[test]

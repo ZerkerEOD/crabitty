@@ -569,8 +569,14 @@ pub(crate) fn open_url(uri: &str) -> bool {
     }
 }
 
-/// Opens the local file `path` with its handler.
+/// Opens the local file `path` with its handler. While a test drives the
+/// app the file is recorded instead (`scripted::files_opened`): a test
+/// never opens an editor on the machine it runs on.
 pub(crate) fn open_file(path: &std::path::Path) -> bool {
+    if super::testing::active() {
+        super::scripted::file_opened(path);
+        return true;
+    }
     // SAFETY: NSURL.h `+fileURLWithPath:` takes an NSString and returns an
     // NSURL; NSWorkspace.h `-openURL:` as above.
     unsafe {
