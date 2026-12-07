@@ -24,7 +24,7 @@
 //!   (`gtk4-rendernode-tool benchmark` at 2560x1600, 1 ms resolution); on
 //!   a software rasteriser it is about half a second of processor time a
 //!   frame. So the window asks only where the answer can be a blur
-//!   ([`blur_worth_asking`]): on Wayland, when the compositor offers the
+//!   ([`blur_support`]): on Wayland, when the compositor offers the
 //!   protocol, and when the terminal's GL context is not a software one.
 //!   On older GTK the property is unknown to the CSS parser (it would
 //!   warn), so it is not used and blur does nothing.
@@ -44,6 +44,7 @@
 use std::cell::Cell;
 use std::ffi::CStr;
 
+use crabitty_core::settings::effect::BlurSupport;
 use gtk4::gdk;
 use gtk4::prelude::*;
 
@@ -105,6 +106,14 @@ thread_local! {
 /// now (see the module text). The answer turns to no once a software GL
 /// context is seen ([`note_gl_renderer`]).
 pub(crate) fn can_blur(display: &gdk::Display) -> bool {
+    blur_support(display) == BlurSupport::Available
+}
+
+/// What blur behind a window this desktop can give, and if none, the one
+/// reason the settings window names ([`can_blur`] is "available"). The
+/// three checks: GTK passes the request on, the compositor offers the
+/// protocol, and the terminal is not drawn by a software rasteriser.
+pub(crate) fn blur_support(display: &gdk::Display) -> BlurSupport {
     let compositor = COMPOSITOR_BLURS.with(|c| {
         c.get().unwrap_or_else(|| {
             let offers = super::sys::wayland_has_global(display, BLUR_GLOBAL) == Some(true);
@@ -112,17 +121,31 @@ pub(crate) fn can_blur(display: &gdk::Display) -> bool {
             offers
         })
     });
-    blur_worth_asking(
+    blur_support_of(
         gtk_has_blur(gtk4::minor_version(), gtk4::micro_version()),
         compositor,
         SOFTWARE_GL.with(Cell::get),
     )
 }
 
-/// The rule of [`can_blur`]: GTK passes the request on, the compositor
-/// offers blur, and GTK's own copy of the blur is not drawn in software.
-pub(crate) fn blur_worth_asking(gtk_blur: bool, compositor_blurs: bool, software_gl: bool) -> bool {
-    gtk_blur && compositor_blurs && !software_gl
+/// The rule of [`blur_support`]: GTK passes the request on, the
+/// compositor offers blur, and GTK's own copy of the blur is not drawn in
+/// software. Where more than one is missing, the first of those three is
+/// named: it is the one to change first.
+pub(crate) fn blur_support_of(
+    gtk_blur: bool,
+    compositor_blurs: bool,
+    software_gl: bool,
+) -> BlurSupport {
+    if !gtk_blur {
+        BlurSupport::ToolkitTooOld
+    } else if !compositor_blurs {
+        BlurSupport::CompositorLacks
+    } else if software_gl {
+        BlurSupport::SoftwareRendering
+    } else {
+        BlurSupport::Available
+    }
 }
 
 /// Whether a `GL_RENDERER` string names a software rasteriser (Mesa's
@@ -230,12 +253,36 @@ mod tests {
     /// own copy of it is cheap: never on X11 or a compositor without the
     /// protocol (GTK would still draw its blur in every frame), never
     /// with a software rasteriser.
+    ///
+    /// Broken, this also shows the settings window naming another reason
+    /// than the one that stops blur here (or none while one does).
     #[test]
     fn blur_is_asked_only_where_it_can_be_given() {
-        assert!(blur_worth_asking(true, true, false));
-        assert!(!blur_worth_asking(false, true, false), "GTK too old");
-        assert!(!blur_worth_asking(true, false, false), "no protocol");
-        assert!(!blur_worth_asking(true, true, true), "software GL");
+        assert_eq!(blur_support_of(true, true, false), BlurSupport::Available);
+        assert_eq!(
+            blur_support_of(false, true, false),
+            BlurSupport::ToolkitTooOld,
+            "GTK too old"
+        );
+        assert_eq!(
+            blur_support_of(true, false, false),
+            BlurSupport::CompositorLacks,
+            "no protocol"
+        );
+        assert_eq!(
+            blur_support_of(true, true, true),
+            BlurSupport::SoftwareRendering,
+            "software GL"
+        );
+        // Several missing: the first of GTK, compositor, software.
+        assert_eq!(
+            blur_support_of(false, false, true),
+            BlurSupport::ToolkitTooOld
+        );
+        assert_eq!(
+            blur_support_of(true, false, true),
+            BlurSupport::CompositorLacks
+        );
     }
 
     #[test]
