@@ -244,9 +244,27 @@ function Test-Removed([string]$what, [string]$log = '') {
     $run = Get-ItemProperty -LiteralPath $RunKey -Name $RunName -ErrorAction SilentlyContinue
     if ($run) { Fail "${what}: the start-at-login entry is still there: $($run.$RunName)" }
     else { Observe "${what}: start-at-login entry gone" }
-    $left = @(Get-Process -Name $SessionBinary, $PaneHostBinary -ErrorAction SilentlyContinue | Where-Object {
-            $_.Path -and $_.Path.StartsWith($InstallDir, [StringComparison]::OrdinalIgnoreCase)
-        })
+    # The removal stops the daemon with a request that is answered before
+    # the daemon's process has ended: the daemon then ends its sessions and
+    # waits for its connections' threads. A run showed the daemon still
+    # listed right after the uninstall. So, as for the files, what still
+    # runs is looked at for up to 30 seconds; a daemon that runs then was
+    # not stopped, and that is a failure.
+    $running = {
+        @(Get-Process -Name $SessionBinary, $PaneHostBinary -ErrorAction SilentlyContinue | Where-Object {
+                $_.Path -and $_.Path.StartsWith($InstallDir, [StringComparison]::OrdinalIgnoreCase)
+            })
+    }
+    $left = @(& $running)
+    if ($left.Count -gt 0) {
+        Observe "${what}: still running at once: $(($left | ForEach-Object { "$($_.Name) $($_.Id)" }) -join ', ')"
+        $t = [Diagnostics.Stopwatch]::StartNew()
+        while ($left.Count -gt 0 -and $t.Elapsed.TotalSeconds -lt 30) {
+            Start-Sleep -Milliseconds 250
+            $left = @(& $running)
+        }
+        Observe "${what}: after $([int]$t.Elapsed.TotalMilliseconds) ms: $($left.Count) still running"
+    }
     if ($left.Count -gt 0) { Fail "${what}: still running from the install folder: $(($left | ForEach-Object { "$($_.Name) $($_.Id)" }) -join ', ')" }
     else { Observe "${what}: nothing runs from the install folder" }
 }

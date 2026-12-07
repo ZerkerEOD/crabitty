@@ -657,7 +657,7 @@ pub fn without_keys(text: &str, drop: impl Fn(&str) -> bool) -> String {
             continue;
         }
         if is_comment(content) {
-            if commented_depth > 0 {
+            if commented_depth > 0 && commented_key(content).is_none() {
                 commented_depth = (commented_depth + bracket_depth(comment_text(content))).max(0);
                 out.push_str(line);
             } else if let Some((_, value)) = commented_key(content) {
@@ -1102,7 +1102,9 @@ fn items<'r>(lines: &[&'r str]) -> Vec<RefItem<'r>> {
             c.blank_before = true;
             continue;
         }
-        if c.depth > 0 {
+        // A commented key line starts a key of its own even where the
+        // value above it left a bracket open (as in a file: `FileMap::scan`).
+        if c.depth > 0 && commented_key(line).is_none() {
             if let Some(last) = c.out.last_mut() {
                 last.lines.push(line);
             }
@@ -1268,13 +1270,19 @@ impl<'a> FileMap<'a> {
             let content = line.trim_end_matches(['\n', '\r']);
             if self.in_value(pos) {
                 depth = 0;
-            } else if depth > 0 && is_comment(content) {
-                depth = (depth + bracket_depth(comment_text(content))).max(0);
-                scan.last_end = Some(next);
             } else if let Some((key, value)) = commented_key(content) {
+                // Also where the commented value above left a bracket
+                // open: a commented key line is never read as the rest of
+                // that value. A value that is never closed would take
+                // every comment line after it, the keys fill-in adds
+                // there included, and the next fill-in would add them
+                // again.
                 scan.commented.insert(key);
                 scan.last_end = Some(next);
                 depth = bracket_depth(value).max(0);
+            } else if depth > 0 && is_comment(content) {
+                depth = (depth + bracket_depth(comment_text(content))).max(0);
+                scan.last_end = Some(next);
             } else {
                 depth = 0;
             }
@@ -2981,6 +2989,42 @@ mod tests {
         assert!(out.starts_with("# Head line one.\n"), "{out}");
         assert!(out.contains("\n[keybinds]\n"), "{out}");
         assert_eq!(config_of(&out), Config::default());
+    }
+
+    /// Broken, this shows a file that grows each time it is filled in: a
+    /// commented value that opens a bracket and never closes it took the
+    /// comment lines after it for its own, the keys added there included,
+    /// so each fill-in added them again. Found by the `fill_in` fuzz
+    /// target (`fuzz/regressions/fill_in`).
+    #[test]
+    fn a_commented_value_never_closed_does_not_take_the_keys_after_it() {
+        let text = "[window]\n# columns = [80,\n#   \"more = 1\n";
+        let out = filled(text);
+        assert_eq!(out.matches("# rows = 24\n").count(), 1, "{out}");
+        assert_eq!(out.matches("# style = \"solid\"\n").count(), 1, "{out}");
+        assert!(!out.contains("# columns = 80"), "{out}");
+        // The same with the key that is never closed last in the file,
+        // without a line ending.
+        let out = filled("[cursor]\n# shape = [\"block\"");
+        assert_eq!(out.matches("\n[window]\n").count(), 1, "{out}");
+        // In a reference, the key after such a value is a key of its own.
+        let reference = "[window]\n# columns = [80,\n# rows = 24\n";
+        let once = fill_in("[window]\n", reference);
+        assert_eq!(once, "[window]\n# columns = [80,\n# rows = 24\n");
+        assert_eq!(fill_in(&once, reference), once);
+        assert_eq!(
+            fill_in("[window]\n# rows = 30\n", reference),
+            "[window]\n# rows = 30\n# columns = [80,\n"
+        );
+        // And where keys are dropped from a text, the comment above a
+        // dropped key goes with it there too.
+        assert_eq!(
+            without_keys(
+                "[window]\n# columns = [80,\n# rows = 24\n# Blur.\nblur = true\n",
+                |k| k == "window.blur"
+            ),
+            "[window]\n# columns = [80,\n# rows = 24\n"
+        );
     }
 
     /// Broken, this shows a key the person keeps as a comment added again,
