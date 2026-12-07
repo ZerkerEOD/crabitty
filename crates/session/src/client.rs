@@ -352,7 +352,7 @@ fn attach(
         client_kind: ClientKind::Tui,
         features: crabitty_session_proto::features::OFFERED,
         max_frame: crabitty_session_proto::DEFAULT_MAX_FRAME,
-        app_version: env!("CARGO_PKG_VERSION").into(),
+        app_version: crabitty_brand::VERSION_TEXT.into(),
         resume: false,
     };
     let paired = match cmd {
@@ -687,7 +687,7 @@ impl Reach {
             client_kind: ClientKind::Ctl,
             features: crabitty_session_proto::features::OFFERED,
             max_frame: crabitty_session_proto::DEFAULT_MAX_FRAME,
-            app_version: env!("CARGO_PKG_VERSION").into(),
+            app_version: crabitty_brand::VERSION_TEXT.into(),
             resume: false,
         };
         match self {
