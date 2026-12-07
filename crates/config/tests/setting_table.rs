@@ -346,11 +346,17 @@ fn only_the_listed_keys_are_for_some_systems() {
 #[test]
 fn setting_finds_every_key() {
     // Broken, this shows a key the lookup does not find, finds as another
-    // row, or a scope that `scope_of` reports differently.
+    // row (a path listed twice), or a scope that `scope_of` reports
+    // differently.
     for s in SETTINGS {
         let found: &Setting = setting(s.path).unwrap_or_else(|| panic!("{}: not found", s.path));
         assert_eq!(found, s);
-        assert!(std::ptr::eq(found, s), "{}: another row", s.path);
+        assert_eq!(
+            SETTINGS.iter().filter(|other| other.path == s.path).count(),
+            1,
+            "{}: listed more than once",
+            s.path
+        );
         assert_eq!(scope_of(s.path), Some(s.scope));
     }
     assert_eq!(setting("nope"), None);

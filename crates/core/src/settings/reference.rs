@@ -217,8 +217,18 @@ fn comment_body(line: &str) -> Option<&str> {
 fn one_key(s: &str) -> Option<(String, &str)> {
     let s = s.trim_start();
     if let Some(rest) = s.strip_prefix('"') {
-        let end = rest.find('"')?;
-        return Some((rest[..end].to_owned(), &rest[end + 1..]));
+        // A basic string: a backslash takes the next character with it
+        // (the prefix key `"\""` is a double quote).
+        let mut key = String::new();
+        let mut chars = rest.char_indices();
+        while let Some((i, c)) = chars.next() {
+            match c {
+                '"' => return Some((key, &rest[i + 1..])),
+                '\\' => key.push(chars.next()?.1),
+                c => key.push(c),
+            }
+        }
+        return None;
     }
     if let Some(rest) = s.strip_prefix('\'') {
         let end = rest.find('\'')?;

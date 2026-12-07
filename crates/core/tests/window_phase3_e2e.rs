@@ -385,7 +385,11 @@ fn opacity_steps_follow_each_other_before_the_reload_arrives() {
     assert_eq!(saved(&user), "opacity = 0.9");
     l.until("the reload", |l| l.window.config().window.opacity == 0.9);
     // What the file set before is still there.
-    assert!(std::fs::read_to_string(&user).unwrap().starts_with(base));
+    // (Every line of it, in order: the file also gained, as comments, the
+    // settings it did not mention.)
+    let text = std::fs::read_to_string(&user).unwrap();
+    let mut lines = text.lines();
+    assert!(base.lines().all(|l| lines.any(|m| m == l)), "{text}");
     assert_eq!(l.window.config().font.size, 12.0);
     // The next step starts from what the reload brought.
     l.act("opacity_up");

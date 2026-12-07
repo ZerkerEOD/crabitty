@@ -389,7 +389,14 @@ fn the_answer_is_written_to_the_config_and_in_force_at_once() {
         f.w.offer_answered(&mut f.host, id, Some(button));
         assert_eq!(saved(&sources), line);
         let text = std::fs::read_to_string(sources.user.as_ref().unwrap()).unwrap();
-        assert!(text.starts_with(FILE), "what was there stays: {text}");
+        // Every line that was there is still a line, in order (the file
+        // also gained, as comments, the settings it did not mention).
+        let mut lines = text.lines();
+        assert!(
+            FILE.lines().all(|l| lines.any(|m| m == l)),
+            "what was there stays: {text}"
+        );
+        assert!(text.contains("\n[keybinds]\n"), "{text}");
         assert!(text.contains("[mouse]"), "{text}");
         assert_eq!(f.w.config().mouse.right_click, setting);
         // In force at once in this window.

@@ -432,7 +432,11 @@ pub(crate) async fn scenario(shell: Rc<Shell>, plan: Plan, lines: Lines) {
         String::new()
     });
     let followed = !sample.is_empty() && with(&|c| c.sample()) != sample;
-    let unsaved = !file(&plan).contains("minimum_contrast");
+    // No line sets it yet (the file names it in a comment, as it names
+    // every setting).
+    let unsaved = !file(&plan)
+        .lines()
+        .any(|l| l.trim_start().starts_with("minimum_contrast"));
     let contrast = wait(patient(5), || {
         file(&plan).contains("minimum_contrast = 6.0")
     })

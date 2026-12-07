@@ -99,7 +99,13 @@ fn each_step_changes_saves_and_says_the_value() {
     assert_eq!(h.window.toast(), Some("Background 95 %"));
     // What was in the file stays, and so does everything it set.
     let text = std::fs::read_to_string(&user).unwrap();
-    assert!(text.starts_with("# mine\n[font]\nsize = 12.0\n"), "{text}");
+    let mut lines = text.lines();
+    assert!(
+        ["# mine", "[font]", "size = 12.0"]
+            .iter()
+            .all(|l| lines.any(|m| m == *l)),
+        "{text}"
+    );
     assert_eq!(h.window.config().font.size, 12.0);
 
     // The top: opaque, and one more run says so and writes nothing.

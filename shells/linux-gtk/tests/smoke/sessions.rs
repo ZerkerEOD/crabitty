@@ -574,10 +574,14 @@ fn live(wayland: bool) {
     root.config(&format!("{ON}\n[shell]\non_exit = \"hold\"\n"));
     let run = root.run(&format!("sessions-held-{tag}"), wayland, "held", &[]);
     c.starts(&run, "held", "true");
-    c.has(
-        &run,
-        "held",
-        "banner=The program exited with code 3. Press a key to close.",
+    // The daemon, started before the setting was saved, follows it: it
+    // holds the pane (its own sentence is the banner) and keeps the session.
+    c.has(&run, "ls_after_exit", "\"held\":true");
+    let held = run.line("held");
+    c.check(
+        held.as_deref()
+            .is_some_and(|h| h.ends_with("banner=The program exited with code 3")),
+        format!("the held pane's banner is the daemon's: {held:?}"),
     );
     // The key closed the window with the status its session ended with.
     c.has(&run, "closed_by_exit", "code: Some(3)");

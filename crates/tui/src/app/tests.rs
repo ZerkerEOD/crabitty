@@ -2236,8 +2236,17 @@ fn a_reload_recolours_the_chrome_and_forces_capabilities_again() {
     assert_eq!(new.color, crate::caps::ColorDepth::Indexed256);
     assert!(new.kitty_keyboard && !new.kitty_graphics && new.hyperlinks);
     assert_eq!(h.app.caps(), &new);
-    let redrawn = String::from_utf8_lossy(&h.frame()).into_owned();
-    assert!(redrawn.contains("work @box"), "drawn whole again");
+    // The outer terminal wiped: only a frame drawn whole brings the status
+    // line back (its text is read from the screen, since the bytes carry
+    // colour changes between its parts).
+    h.outer.advance(b"\x1b[2J");
+    assert!(!h.screen().contains("work @box"), "{}", h.screen());
+    h.frame();
+    assert!(
+        h.screen().contains("work @box"),
+        "drawn whole again: {}",
+        h.screen()
+    );
     // Detecting again: what the probe found is in force once more.
     let r = h.reload("");
     assert_eq!(r.caps.map(|(_, n)| n), Some(found));

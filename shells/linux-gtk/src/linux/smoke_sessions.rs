@@ -652,8 +652,13 @@ impl Run {
         }
         let name = session_name(a).unwrap_or_default();
         type_text(a, "exit 3");
+        // The session daemon was running before `shell.on_exit` was set to
+        // hold: it takes the saved change and holds the pane itself, so the
+        // session stays until the key.
         let ended = self
-            .ls_until(|j| !j.contains(&format!("\"name\":\"{name}\"")))
+            .ls_until(|j| {
+                j.contains(&format!("\"name\":\"{name}\"")) && j.contains("\"held\":true")
+            })
             .await;
         self.say("ls_after_exit", &ended);
         sleep(1000).await;

@@ -751,7 +751,12 @@ mod tests {
             FROM_COMMAND_LINE,
             FROM_LOCAL_FILE,
         ] {
-            assert!(s.starts_with(|c: char| c.is_uppercase()), "{s}");
+            // A sentence may start with the name of a row, in quotes.
+            assert!(
+                s.trim_start_matches('"')
+                    .starts_with(|c: char| c.is_uppercase()),
+                "{s}"
+            );
             assert!(s.ends_with('.'), "{s}");
             for bad in [
                 " - ", "\u{2014}", "sessiond", "wired", "scope", "reader", "!",

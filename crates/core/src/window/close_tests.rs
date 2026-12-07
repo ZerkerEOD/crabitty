@@ -512,7 +512,14 @@ fn do_not_ask_again_stores_the_answer_and_the_next_window_does_not_ask() {
         answer(&mut w, &mut host, choice, true);
         assert_eq!(saved(&sources), line);
         let text = std::fs::read_to_string(sources.user.as_ref().unwrap()).unwrap();
-        assert!(text.starts_with(FILE), "what was there stays: {text}");
+        // Every line that was there is still a line, in order (the file
+        // also gained, as comments, the settings it did not mention).
+        let mut lines = text.lines();
+        assert!(
+            FILE.lines().all(|l| lines.any(|m| m == l)),
+            "what was there stays: {text}"
+        );
+        assert!(text.contains("\n[keybinds]\n"), "{text}");
         assert!(text.contains("[sessions]"), "{text}");
         assert_eq!(w.config().sessions.on_close, policy);
         // The answer was also carried out.
