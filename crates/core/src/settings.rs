@@ -2738,7 +2738,6 @@ mod tests {
             .into_iter()
             .map(|s| SettingsModel::build_for(&Config::default(), &LayerValues::default(), s))
             .collect();
-        let m = &all[0];
         // Every choice label names a real value of a choice key (on a
         // system that has the key).
         for (path, value, label) in CHOICE_LABELS {

@@ -145,10 +145,13 @@ pub const FROM_COMMAND_LINE: &str = "This value is set on the command line, whic
 /// A value from local.toml.
 pub const FROM_LOCAL_FILE: &str = "This value is set in local.toml, the settings of this device only, which win over your config file. Change it there.";
 
+/// One rule: the sentence it says of a row, if it says one.
+type Rule = fn(&SettingRow, &Config, &Facts) -> Option<String>;
+
 /// The note of `row`: every sentence of the rules that apply, in the
 /// order of the rules, or `None`.
 pub fn note(row: &SettingRow, config: &Config, facts: &Facts) -> Option<String> {
-    let rules: [fn(&SettingRow, &Config, &Facts) -> Option<String>; 12] = [
+    let rules: [Rule; 12] = [
         command_line,
         local_file,
         blur,
