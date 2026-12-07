@@ -76,8 +76,21 @@ pub struct RowView {
     pub help: String,
     /// The control.
     pub control: Control,
-    /// "Reset" is offered (the user file sets the key).
+    /// "Reset" is offered (the user file sets the key, and nothing above
+    /// it does).
     pub can_reset: bool,
+    /// Why the setting has no effect now, or what limits it, in plain
+    /// sentences ([`SettingRow::note`]); shown under the help text.
+    pub note: Option<String>,
+    /// The value in force where it differs from the stored one, as the
+    /// control would show it ([`SettingRow::in_force`]): a glass window's
+    /// opacity of 1 is in force as 0.72. A shell shows this value in the
+    /// control and keeps the stored one for writing.
+    pub in_force: Option<String>,
+    /// Why "Reset" is off, for a row that has a control and "Reset"
+    /// (shown as the disabled button's tooltip or beside it); `None` when
+    /// Reset is offered or the row has no Reset.
+    pub reset_reason: Option<String>,
 }
 
 /// The source as shown next to the control.
@@ -92,10 +105,19 @@ pub fn source_label(s: ValueSource) -> &'static str {
     }
 }
 
-/// The hint line: source, and the scope when a change does not apply at
-/// once.
+/// Where a value of `local.toml` comes from, in the hint line.
+pub const LOCAL_FILE_LABEL: &str = "local.toml (this device only)";
+
+/// The hint line, the same in every shell: where the value comes from, and
+/// when a change applies when that is not at once ([`When::hint`]).
+///
+/// [`When::hint`]: super::When::hint
 pub fn hint(row: &SettingRow) -> String {
-    let mut h = source_label(row.source).to_owned();
+    let mut h = if row.in_local_file && row.source == ValueSource::User {
+        LOCAL_FILE_LABEL.to_owned()
+    } else {
+        source_label(row.source).to_owned()
+    };
     if let Some(s) = row.scope_hint() {
         h.push_str(" · ");
         h.push_str(s);
@@ -275,6 +297,7 @@ pub fn row_view_keys(row: &SettingRow, keys: &KeysModel, themes: &[String]) -> R
         });
         view.help = row.help.clone();
         view.can_reset = false;
+        view.reset_reason = None;
     }
     view
 }
@@ -285,9 +308,13 @@ pub fn row_view_keys(row: &SettingRow, keys: &KeysModel, themes: &[String]) -> R
 pub fn row_view(row: &SettingRow, themes: &[String]) -> RowView {
     let current = row.current.as_ref();
     let reason = row.read_only_reason();
+    // A value the command line or local.toml sets wins over what the
+    // settings window writes: shown, not edited (the note says why).
+    let locked = row.source == ValueSource::CommandLine
+        || (row.in_local_file && row.source == ValueSource::User);
     let control = if reason.is_some() {
         Control::OpenConfig
-    } else if !row.editable {
+    } else if !row.editable || locked {
         Control::ReadOnly(format_value(current))
     } else {
         match (&row.widget, &row.kind) {
@@ -349,12 +376,20 @@ pub fn row_view(row: &SettingRow, themes: &[String]) -> RowView {
         }
         None => row.help.clone(),
     };
+    let can_reset = row.resettable();
     RowView {
         path: row.path,
         title: row.title.clone(),
         hint: hint(row),
         help,
-        can_reset: row.editable && row.source == ValueSource::User && reason.is_none(),
+        can_reset,
+        note: row.note.clone(),
+        in_force: row.in_force.clone(),
+        reset_reason: if can_reset || reason.is_some() {
+            None
+        } else {
+            row.reset_reason.clone()
+        },
         control,
     }
 }
@@ -614,6 +649,48 @@ mod tests {
             .ordered_edit(&OrderedOp::Add("plugin:x".into()))
             .unwrap();
         assert!(crabitty_config::edit::apply_edits(file, &[edit]).is_err());
+    }
+
+    /// Broken, this shows a shell's row without the note, the value in
+    /// force or the reason Reset is off that the model has, Reset offered
+    /// for a value local.toml or the command line sets, or such a value
+    /// editable although what the window writes would not show.
+    #[test]
+    fn the_view_carries_the_note_and_why_reset_is_off() {
+        use super::super::{LayerValues, RESET_FROM_COMMAND_LINE, RESET_FROM_LOCAL_FILE};
+        let layers = LayerValues {
+            command_line: crabitty_config::edit::parse_table("window.padding = 9"),
+            local: crabitty_config::edit::parse_table("[mouse]\nscroll_lines = 4\n"),
+            user: crabitty_config::edit::parse_table("[cursor]\nshape = \"bar\"\n"),
+            ..LayerValues::default()
+        };
+        let mut config = Config::default();
+        config.window.style = crabitty_config::model::WindowStyle::Glass;
+        let model = SettingsModel::build_with_layers(&config, &layers);
+        let v = |p: &str| row_view(model.row(p).unwrap(), &[]);
+        let pad = v("window.padding");
+        assert!(matches!(pad.control, Control::ReadOnly(_)));
+        assert!(!pad.can_reset);
+        assert_eq!(pad.reset_reason.as_deref(), Some(RESET_FROM_COMMAND_LINE));
+        assert!(pad.note.is_some());
+        let local = v("mouse.scroll_lines");
+        assert!(matches!(local.control, Control::ReadOnly(_)));
+        assert!(local.hint.starts_with(LOCAL_FILE_LABEL), "{}", local.hint);
+        assert_eq!(local.reset_reason.as_deref(), Some(RESET_FROM_LOCAL_FILE));
+        let shape = v("cursor.shape");
+        assert!(shape.can_reset);
+        assert_eq!(shape.reset_reason, None);
+        let opacity = v("window.opacity");
+        assert_eq!(opacity.in_force.as_deref(), Some("0.72"));
+        assert!(opacity.note.is_some());
+        // A row without a control of its own explains no Reset.
+        assert_eq!(v("notify.rule").reset_reason, None);
+        // The hint line says when a change applies, in the same words
+        // everywhere.
+        assert_eq!(
+            v("shell.program").hint,
+            "Default \u{b7} Applies to new tabs, windows and panes."
+        );
     }
 
     #[test]

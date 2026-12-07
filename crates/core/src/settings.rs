@@ -14,7 +14,7 @@
 //!
 //! ```text
 //! let file  = edit::read_config_file(user_path)?;               // text + stamp
-//! let model = SettingsModel::build_with_layers(&config, &LayerValues::read(&sources));
+//! let model = SettingsModel::build_for(&config, &LayerValues::read(&sources), System::current());
 //! // user changes a control:
 //! let stamp = edit::write_user_file(user_path, file.stamp, &[row.set(value)])?;
 //! // "Reset": row.reset(); on EditError::Changed re-read and re-apply.
@@ -28,6 +28,12 @@
 //! a range of at most 1 and 0.5 otherwise; `version` is shown read-only;
 //! `shell.env` is read-only in Phase 3 (spec 12.3); the search scorer is
 //! the palette's rule (spec 6.4) over path, title and description.
+//!
+//! Rows are built for one system ([`SettingsModel::build_for`]): a key the
+//! settings table gives to other systems only has no row, so it is
+//! neither shown nor found by a search. Each row says when a change takes
+//! effect ([`When`], from the table's scope and reader), and why it has no
+//! effect now where that is so ([`SettingRow::note`], from [`effect`]).
 //!
 //! Phase 5 (`docs/specs/remote-sessions.md` section 21: every key reachable
 //! from the settings screen): durations and sizes are text fields (`"15s"`,
@@ -57,9 +63,12 @@
 //! notification arrays.
 
 use crabitty_config::edit::{self, Edit, Table, Value};
-use crabitty_config::{ApplyScope, Config, SETTINGS, Sources};
+use crabitty_config::{
+    ApplyScope, Config, DaemonScope, Reader, SETTINGS, Sources, System, Systems,
+};
 
 pub mod editor;
+pub mod effect;
 pub mod keys;
 pub mod reference;
 pub mod view;
@@ -260,19 +269,269 @@ pub struct SettingRow {
     pub current: Option<Value>,
     /// Whether the screen edits this key in Phase 3 (spec 12.3).
     pub editable: bool,
+    /// Which process reads it (the settings table's).
+    pub reader: Reader,
+    /// The systems on which it does anything (the settings table's).
+    pub systems: Systems,
+    /// The value is set in `local.toml`, the settings of this device only,
+    /// which wins over the file the settings window writes.
+    pub in_local_file: bool,
+    /// Why the setting has no effect now, or what limits it, in plain
+    /// sentences ([`effect::note`]); `None` when nothing is to be said.
+    pub note: Option<String>,
+    /// The value in force where it differs from the stored one, as the
+    /// control would show it ([`effect::in_force`]): a glass window's
+    /// background at 0.72 where the row says 1.
+    pub in_force: Option<String>,
+    /// Why "Reset" is not offered for an editable row: where the value
+    /// comes from instead of the person's config file. `None` when Reset
+    /// is offered, or when the row has no control of its own.
+    pub reset_reason: Option<String>,
 }
 
-impl SettingRow {
-    /// The hint shown for keys that do not apply at once.
-    pub fn scope_hint(&self) -> Option<&'static str> {
-        let daemon = self.path.starts_with("sessiond.") || self.path == "tmux.path";
-        match self.scope {
-            ApplyScope::Live => None,
-            ApplyScope::NewSurface if daemon => Some("Applies to new panes"),
-            ApplyScope::NewSurface => Some("Applies to new tabs, windows and panes"),
-            ApplyScope::Restart if daemon => Some("Applies after the session daemon restarts"),
-            ApplyScope::Restart => Some("Applies after the application restarts"),
+/// When a change of a setting takes effect, as a person reads it: derived
+/// from the settings table's scope (the window) and reader (who else).
+/// [`When::hint`] is the sentence under a row, [`When::short`] the words
+/// at the end of a setting's comment in the config file.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum When {
+    /// At once, in every open window and every session.
+    AtOnce,
+    /// At once in windows; the session daemon takes it for new panes.
+    AtOnceDaemonNewPanes,
+    /// At once in windows; the session daemon takes it when it restarts.
+    AtOnceDaemonRestart,
+    /// For windows opened after the change.
+    NewWindows,
+    /// For tabs, windows and panes opened after the change.
+    NewTabsWindowsPanes,
+    /// For panes the session daemon starts after the change.
+    NewPanes,
+    /// For sessions made after the change.
+    NewSessions,
+    /// When a window or the terminal client next connects to the session
+    /// daemon.
+    NextConnection,
+    /// After the application restarts.
+    AppRestart,
+    /// When the session daemon restarts.
+    DaemonRestart,
+    /// After the application and the session daemon restart.
+    AppAndDaemonRestart,
+}
+
+impl When {
+    /// Every case, in the order the config file's legend lists them.
+    pub const ALL: [When; 11] = [
+        When::AtOnce,
+        When::AtOnceDaemonNewPanes,
+        When::AtOnceDaemonRestart,
+        When::NewWindows,
+        When::NewTabsWindowsPanes,
+        When::NewPanes,
+        When::NewSessions,
+        When::NextConnection,
+        When::AppRestart,
+        When::DaemonRestart,
+        When::AppAndDaemonRestart,
+    ];
+
+    /// The case of a scope and reader the settings table holds; `None` for
+    /// a pair it holds nowhere (a test keeps it so).
+    #[must_use]
+    pub const fn exact(scope: ApplyScope, reader: Reader) -> Option<Self> {
+        use ApplyScope as A;
+        use DaemonScope as D;
+        Some(match reader {
+            Reader::Window => match scope {
+                A::Live => When::AtOnce,
+                A::NewSurface => When::NewWindows,
+                A::Restart => When::AppRestart,
+            },
+            Reader::Daemon(d) => match d {
+                D::Live => When::AtOnce,
+                D::NewPanes => When::NewPanes,
+                D::NewSessions => When::NewSessions,
+                D::NewConnections => When::NextConnection,
+                D::Restart => When::DaemonRestart,
+            },
+            Reader::Both(d) => match (scope, d) {
+                (A::Live, D::Live) => When::AtOnce,
+                (A::Live, D::NewPanes) => When::AtOnceDaemonNewPanes,
+                (A::Live, D::Restart) => When::AtOnceDaemonRestart,
+                (A::NewSurface, D::NewPanes) => When::NewTabsWindowsPanes,
+                (A::Restart, D::Restart) => When::AppAndDaemonRestart,
+                _ => return None,
+            },
+            // The terminal client follows the config file while attached.
+            Reader::TerminalClient => match scope {
+                A::Live => When::AtOnce,
+                A::NewSurface | A::Restart => return None,
+            },
+            Reader::Connection => When::NextConnection,
+        })
+    }
+
+    /// The case of a scope and reader: [`When::exact`], else the later of
+    /// the window's and the daemon's (a promise that holds by then).
+    #[must_use]
+    pub const fn of(scope: ApplyScope, reader: Reader) -> Self {
+        match Self::exact(scope, reader) {
+            Some(w) => w,
+            None => match reader {
+                Reader::Both(DaemonScope::Restart) => When::AppAndDaemonRestart,
+                Reader::Both(DaemonScope::Live) => match scope {
+                    ApplyScope::Restart => When::AppRestart,
+                    _ => When::NewWindows,
+                },
+                Reader::Both(d) => match scope {
+                    ApplyScope::Restart => When::AppAndDaemonRestart,
+                    _ => match d {
+                        DaemonScope::NewSessions => When::NewSessions,
+                        DaemonScope::NewConnections => When::NextConnection,
+                        _ => When::NewTabsWindowsPanes,
+                    },
+                },
+                _ => When::AtOnce,
+            },
         }
+    }
+
+    /// The sentence under a row; `None` at once (nothing is said then).
+    #[must_use]
+    pub const fn hint(self) -> Option<&'static str> {
+        Some(match self {
+            When::AtOnce => return None,
+            When::AtOnceDaemonNewPanes => {
+                "Applies at once; the session daemon takes it for new panes."
+            }
+            When::AtOnceDaemonRestart => {
+                "Applies at once; the session daemon takes it when it restarts."
+            }
+            When::NewWindows => "Applies to new windows.",
+            When::NewTabsWindowsPanes => "Applies to new tabs, windows and panes.",
+            When::NewPanes => "Applies to new panes.",
+            When::NewSessions => "Applies to new sessions.",
+            When::NextConnection => "Applies to the next connection.",
+            When::AppRestart => "Applies after the application restarts.",
+            When::DaemonRestart => "Applies when the session daemon restarts.",
+            When::AppAndDaemonRestart => {
+                "Applies when the application and the session daemon restart."
+            }
+        })
+    }
+
+    /// The words at the end of a setting's comment in the config file.
+    #[must_use]
+    pub const fn short(self) -> &'static str {
+        match self {
+            When::AtOnce => "(at once)",
+            When::AtOnceDaemonNewPanes => "(at once; daemon: new panes)",
+            When::AtOnceDaemonRestart => "(at once; daemon: restart)",
+            When::NewWindows => "(new windows)",
+            When::NewTabsWindowsPanes => "(new tabs, windows and panes)",
+            When::NewPanes => "(new panes)",
+            When::NewSessions => "(new sessions)",
+            When::NextConnection => "(next connection)",
+            When::AppRestart => "(application restart)",
+            When::DaemonRestart => "(daemon restart)",
+            When::AppAndDaemonRestart => "(application and daemon restart)",
+        }
+    }
+
+    /// What [`When::short`] means, for the config file's legend.
+    #[must_use]
+    pub const fn legend(self) -> &'static str {
+        match self {
+            When::AtOnce => "at once, in every open window and session",
+            When::AtOnceDaemonNewPanes => {
+                "at once in windows; the session daemon takes it for the panes it starts after the change"
+            }
+            When::AtOnceDaemonRestart => {
+                "at once in windows; the session daemon takes it when it restarts"
+            }
+            When::NewWindows => "for windows opened after the change",
+            When::NewTabsWindowsPanes => "for tabs, windows and panes opened after the change",
+            When::NewPanes => "for panes the session daemon starts after the change",
+            When::NewSessions => "for sessions made after the change",
+            When::NextConnection => {
+                "when a window or the terminal client next connects to the session daemon"
+            }
+            When::AppRestart => "after the application restarts",
+            When::DaemonRestart => "when the session daemon restarts",
+            When::AppAndDaemonRestart => "after the application and the session daemon restart",
+        }
+    }
+
+    /// The case of the setting at the dotted `path`, or of the setting a
+    /// longer path belongs to (`client.prefix_keys.d` is
+    /// `client.prefix_keys`, `profile.work` is `profile`); `None` for a
+    /// path of no setting.
+    pub fn of_path(path: &str) -> Option<Self> {
+        let mut p = path;
+        loop {
+            if let Some(s) = crabitty_config::setting(p) {
+                return Some(Self::of(s.scope, s.reader));
+            }
+            p = &p[..p.rfind('.')?];
+        }
+    }
+}
+
+/// Why "Reset" is off for a value the system's config file sets.
+pub const RESET_FROM_SYSTEM: &str = "This value comes from the system's config file.";
+/// Why "Reset" is off for a value the command line sets.
+pub const RESET_FROM_COMMAND_LINE: &str = "This value comes from the command line.";
+/// Why "Reset" is off for the theme chosen for this session.
+pub const RESET_FROM_SESSION: &str =
+    "This value is chosen for this session only and is in no file.";
+/// Why "Reset" is off for a default.
+pub const RESET_DEFAULT: &str = "This is the default value.";
+/// Why "Reset" is off for a colour of the theme.
+pub const RESET_FROM_THEME: &str = "This colour comes from the theme.";
+/// Why "Reset" is off for a value local.toml sets.
+pub const RESET_FROM_LOCAL_FILE: &str =
+    "This value is set in local.toml, the settings of this device only. Change it there.";
+
+impl SettingRow {
+    /// When a change takes effect.
+    pub fn when(&self) -> When {
+        When::of(self.scope, self.reader)
+    }
+
+    /// The hint shown for keys that do not apply at once: what
+    /// [`When::hint`] says for the table's scope and reader.
+    pub fn scope_hint(&self) -> Option<&'static str> {
+        self.when().hint()
+    }
+
+    /// Whether "Reset" can change the value: the person's config file sets
+    /// it, nothing above that file does, and the row has a control.
+    pub fn resettable(&self) -> bool {
+        self.editable
+            && self.source == ValueSource::User
+            && !self.in_local_file
+            && self.read_only_reason().is_none()
+    }
+
+    /// Why "Reset" is off for this row ([`SettingRow::reset_reason`]).
+    fn reset_reason_now(&self) -> Option<String> {
+        if !self.editable || self.read_only_reason().is_some() || self.resettable() {
+            return None;
+        }
+        if self.in_local_file && self.source == ValueSource::User {
+            return Some(RESET_FROM_LOCAL_FILE.to_owned());
+        }
+        Some(
+            match self.source {
+                ValueSource::User | ValueSource::Default => RESET_DEFAULT,
+                ValueSource::System => RESET_FROM_SYSTEM,
+                ValueSource::CommandLine => RESET_FROM_COMMAND_LINE,
+                ValueSource::Session => RESET_FROM_SESSION,
+                ValueSource::Theme => RESET_FROM_THEME,
+            }
+            .to_owned(),
+        )
     }
 
     /// The edit that sets this key in the user file.
@@ -507,6 +766,9 @@ pub struct LayerValues {
     pub system: Option<Table>,
     /// The user file.
     pub user: Option<Table>,
+    /// `local.toml` next to the user file: the settings of this device
+    /// only, layered over the user file.
+    pub local: Option<Table>,
     /// Every `-o` override, merged.
     pub command_line: Option<Table>,
     /// Session choices above every file (the palette's theme choice).
@@ -531,6 +793,7 @@ impl LayerValues {
         Self {
             system: file(&sources.system),
             user: file(&sources.user),
+            local: file(&sources.local_file()),
             command_line,
             session: None,
         }
@@ -547,20 +810,29 @@ impl LayerValues {
         self
     }
 
-    /// The highest layer that sets `path`, if any.
+    /// The highest layer that sets `path`, if any. A value of `local.toml`
+    /// is the person's own, as the user file's is
+    /// ([`LayerValues::in_local_file`] tells the two apart).
     pub fn source_of(&self, path: &str) -> Option<ValueSource> {
         let has = |t: &Option<Table>| t.as_ref().is_some_and(|t| edit::lookup(t, path).is_some());
         if has(&self.session) {
             Some(ValueSource::Session)
         } else if has(&self.command_line) {
             Some(ValueSource::CommandLine)
-        } else if has(&self.user) {
+        } else if has(&self.user) || has(&self.local) {
             Some(ValueSource::User)
         } else if has(&self.system) {
             Some(ValueSource::System)
         } else {
             None
         }
+    }
+
+    /// Whether `local.toml` sets `path` (it wins over the user file).
+    pub fn in_local_file(&self, path: &str) -> bool {
+        self.local
+            .as_ref()
+            .is_some_and(|t| edit::lookup(t, path).is_some())
     }
 }
 
@@ -621,9 +893,20 @@ fn intern(s: &str) -> Option<&'static str> {
 
 impl SettingsModel {
     /// Builds the model for the current configuration, without layer
-    /// information (every value shows as a default, or the theme's).
+    /// information (every value shows as a default, or the theme's), for
+    /// the system this program was built for.
     pub fn build(config: &Config) -> Self {
         Self::build_with_layers(config, &LayerValues::default())
+    }
+
+    /// [`build_with_plugins_for`](Self::build_with_plugins_for) the system
+    /// this program was built for.
+    pub fn build_with_plugins(
+        config: &Config,
+        layers: &LayerValues,
+        pages: &[crate::plugins::PluginSettingsPage],
+    ) -> Self {
+        Self::build_with_plugins_for(config, layers, pages, System::current())
     }
 
     /// Builds the model with each value's source, plus the rows of each
@@ -633,13 +916,19 @@ impl SettingsModel {
     /// manifest's default, and the value in force (the configured one when
     /// it fits the declaration, else the default). Writing a row edits
     /// `[plugin."<id>"]` through the lossless editor ([`SettingRow::set`]).
-    pub fn build_with_plugins(
+    ///
+    /// Built for `system`, with the notes of what is known without a window
+    /// ([`effect::Facts::unknown`]; [`with_facts`](Self::with_facts) adds
+    /// the rest).
+    pub fn build_with_plugins_for(
         config: &Config,
         layers: &LayerValues,
         pages: &[crate::plugins::PluginSettingsPage],
+        system: System,
     ) -> Self {
         use crate::plugins::PluginSettingKind as K;
-        let mut model = Self::build_with_layers(config, layers);
+        let mut model = Self::build_for(config, layers, system);
+        let plugin_reader = crabitty_config::setting("plugin").map_or(Reader::Window, |s| s.reader);
         for page in pages {
             if !crabitty_config::plugin::is_plugin_id(&page.plugin) {
                 continue;
@@ -688,9 +977,10 @@ impl SettingsModel {
                     .filter(|v| s.accepts(v))
                     .cloned()
                     .or_else(|| default.clone());
+                let in_local_file = in_layer(&layers.local, &s.key);
                 let source = if in_layer(&layers.command_line, &s.key) {
                     ValueSource::CommandLine
-                } else if in_layer(&layers.user, &s.key) {
+                } else if in_local_file || in_layer(&layers.user, &s.key) {
                     ValueSource::User
                 } else if in_layer(&layers.system, &s.key) {
                     ValueSource::System
@@ -699,7 +989,7 @@ impl SettingsModel {
                 };
                 let clean_title = clean(&s.title);
                 let description = clean(&s.description);
-                model.rows.push(SettingRow {
+                let mut row = SettingRow {
                     path,
                     page: page_id,
                     title: if clean_title.is_empty() {
@@ -724,23 +1014,41 @@ impl SettingsModel {
                     default: default.map(|v| v.to_toml()),
                     current: current.map(|v| v.to_toml()),
                     editable: true,
-                });
+                    reader: plugin_reader,
+                    systems: Systems::ALL,
+                    in_local_file,
+                    note: None,
+                    in_force: None,
+                    reset_reason: None,
+                };
+                row.reset_reason = row.reset_reason_now();
+                model.rows.push(row);
                 any = true;
             }
             if any {
                 model.plugin_pages.push((page_id, clean(&page.name)));
             }
         }
-        model
+        model.with_facts(config, &effect::Facts::unknown(system))
     }
 
-    /// Builds the model with each value's source.
+    /// [`build_for`](Self::build_for) the system this program was built
+    /// for.
     pub fn build_with_layers(config: &Config, layers: &LayerValues) -> Self {
+        Self::build_for(config, layers, System::current())
+    }
+
+    /// Builds the model with each value's source, for `system`: a key the
+    /// settings table gives to other systems only has no row (it is not
+    /// shown and a search does not find it). The notes are those known
+    /// without a window ([`effect::Facts::unknown`]).
+    pub fn build_for(config: &Config, layers: &LayerValues, system: System) -> Self {
         let schema = schema_rows();
         let defaults = edit::config_table(&Config::default());
+        let theme_defaults = theme_default_colors(config);
         let current = edit::config_table(config);
         let get = |t: &Option<Table>, p: &str| t.as_ref().and_then(|t| edit::lookup(t, p)).cloned();
-        let mut settings: Vec<_> = SETTINGS.iter().collect();
+        let mut settings: Vec<_> = SETTINGS.iter().filter(|s| s.systems.has(system)).collect();
         // Screen order: [`LAYOUT`]'s (a stable sort keeps any key it does
         // not list at the end, in table order).
         settings.sort_by_key(|s| layout_index(s.path));
@@ -779,7 +1087,18 @@ impl SettingsModel {
                 } else {
                     ValueSource::Default
                 });
-                SettingRow {
+                let current = get(&current, s.path).map(|v| shortest(&info.kind, v));
+                // A colour's default is the theme's: what Reset gives.
+                let default = if !colour {
+                    get(&defaults, s.path)
+                } else if theme_defaults.is_some() {
+                    get(&theme_defaults, s.path)
+                } else if source == ValueSource::Theme {
+                    current.clone()
+                } else {
+                    get(&defaults, s.path)
+                };
+                let mut row = SettingRow {
                     path: s.path,
                     page: page_of(s.path),
                     title,
@@ -788,17 +1107,40 @@ impl SettingsModel {
                     scope: s.scope,
                     source,
                     description,
-                    default: get(&defaults, s.path).map(|v| shortest(&info.kind, v)),
-                    current: get(&current, s.path).map(|v| shortest(&info.kind, v)),
+                    default: default.map(|v| shortest(&info.kind, v)),
+                    current,
                     kind: info.kind,
                     editable,
-                }
+                    reader: s.reader,
+                    systems: s.systems,
+                    in_local_file: layers.in_local_file(s.path),
+                    note: None,
+                    in_force: None,
+                    reset_reason: None,
+                };
+                row.reset_reason = row.reset_reason_now();
+                row
             })
             .collect();
         Self {
             rows,
             plugin_pages: Vec::new(),
         }
+        .with_facts(config, &effect::Facts::unknown(system))
+    }
+
+    /// The model with the notes and the values in force of `facts`
+    /// ([`effect::note`], [`effect::in_force`]) on every row. `config` is
+    /// the configuration the model was built from.
+    #[must_use]
+    pub fn with_facts(mut self, config: &Config, facts: &effect::Facts) -> Self {
+        for row in &mut self.rows {
+            let note = effect::note(row, config, facts);
+            let in_force = effect::in_force(row, config, facts);
+            row.note = note;
+            row.in_force = in_force;
+        }
+        self
     }
 
     /// The row for a dotted key.
@@ -881,6 +1223,22 @@ impl SettingsModel {
         hits.sort_by(|a, b| b.0.cmp(&a.0).then(b.1.cmp(&a.1)).then(a.2.cmp(&b.2)));
         hits.into_iter().map(|(_, _, _, r)| r).collect()
     }
+}
+
+/// The `[colors]` of the theme in force as a configuration table, for the
+/// defaults of the colour rows: a bundled theme's own colours. `None` for
+/// a theme of the person's themes folder or one that follows the system's
+/// light or dark mode, which this does not read.
+fn theme_default_colors(config: &Config) -> Option<Table> {
+    let crabitty_config::model::ThemeSetting::Name(name) = &config.theme else {
+        return None;
+    };
+    crabitty_theme::find_bundled(name)?;
+    let colors = crabitty_config::theme_colors(None, &config.theme).ok()?;
+    edit::config_table(&Config {
+        colors,
+        ..Config::default()
+    })
 }
 
 /// Number keys are `f32` in the configuration: show `0.8`, not
@@ -1032,9 +1390,10 @@ pub const PAGES: &[(&str, &str)] = &[
 /// status bar's item names as options.
 pub const ORDERED_LISTS: &[&str] = &["status_bar.left", "status_bar.center", "status_bar.right"];
 
-/// Keys a file may still set (an old file loads without a diagnostic)
-/// that nothing reads any more: the settings screen has no row for them.
-pub const NOT_SHOWN: &[&str] = &["parking.restore_replaces"];
+/// Keys of the settings table the settings screen has no row for. None
+/// now: a key that nothing reads is removed from the table and the model,
+/// and a file that still sets it is warned about as any unknown key is.
+pub const NOT_SHOWN: &[&str] = &[];
 
 /// Every row of the settings screen, in screen order: (key, page id,
 /// label). Labels are short and plain: a few words in sentence case,
@@ -1130,14 +1489,10 @@ pub const LAYOUT: &[(&str, &str, &str)] = &[
     ("window.decorations", "window", "Title bar and frame"),
     ("window.opacity", "window", "Background opacity"),
     ("window.blur", "window", "Blur behind the window"),
-    ("window.backdrop", "window", "Windows backdrop"),
+    ("window.backdrop", "window", "Backdrop material"),
     ("window.style", "window", "Window style"),
     ("window.toasts", "window", "Show confirmations"),
-    (
-        "window.option_as_meta",
-        "window",
-        "Option keys as Meta (macOS)",
-    ),
+    ("window.option_as_meta", "window", "Option keys as Meta"),
     ("instance.mode", "window", "Running copies"),
     ("instance.open", "window", "When launched again"),
     ("restore.after_crash", "window", "After a crash or restart"),
@@ -2132,14 +2487,143 @@ mod tests {
         assert_eq!(at_login_words(true)[1..], ["sessiond", "--at-login", "on"]);
     }
 
+    /// Broken, this shows a key of a system without a row there, a key
+    /// of another system shown (or found by a search) on this one (the
+    /// note of 2026-12-06: "Why do I see mac options on a linux system?"),
+    /// or the shells' builder not taking the system they run on.
     #[test]
-    fn every_key_has_a_row() {
-        let m = SettingsModel::build(&Config::default());
-        // All but `plugin`, whose tables become one page per plugin, and
-        // the keys nothing reads any more.
-        assert_eq!(m.rows.len(), SETTINGS.len() - 1 - NOT_SHOWN.len());
-        assert!(m.row("plugin").is_none());
-        assert!(m.row("parking.restore_replaces").is_none());
+    fn every_key_has_a_row_on_the_systems_it_acts_on() {
+        for system in System::ALL {
+            let m = SettingsModel::build_for(&Config::default(), &LayerValues::default(), system);
+            let want: Vec<&str> = SETTINGS
+                .iter()
+                .filter(|s| s.path != "plugin" && !NOT_SHOWN.contains(&s.path))
+                .filter(|s| s.systems.has(system))
+                .map(|s| s.path)
+                .collect();
+            assert_eq!(m.rows.len(), want.len(), "{system:?}");
+            for p in want {
+                assert!(m.row(p).is_some(), "{system:?}: {p}");
+            }
+            assert!(m.row("plugin").is_none());
+            for s in SETTINGS.iter().filter(|s| !s.systems.has(system)) {
+                assert!(m.row(s.path).is_none(), "{system:?}: {}", s.path);
+                assert!(
+                    m.search(s.path).iter().all(|r| r.path != s.path),
+                    "{system:?}: {} is found",
+                    s.path
+                );
+            }
+        }
+        let on =
+            |system| SettingsModel::build_for(&Config::default(), &LayerValues::default(), system);
+        assert!(on(System::Windows).row("window.backdrop").is_some());
+        assert!(on(System::Linux).row("window.backdrop").is_none());
+        assert!(on(System::Macos).row("window.option_as_meta").is_some());
+        assert!(on(System::Linux).row("window.option_as_meta").is_none());
+        assert!(on(System::Windows).row("shell.login").is_none());
+        assert!(on(System::Macos).row("shell.login").is_some());
+        assert_eq!(
+            on(System::Windows).row("window.backdrop").unwrap().title,
+            "Backdrop material"
+        );
+        assert_eq!(
+            SettingsModel::build(&Config::default()),
+            on(System::current())
+        );
+    }
+
+    /// Broken, this shows a pair of scope and reader in the settings table
+    /// that no sentence was written for (its hint would be a guess), or a
+    /// sentence that is not one.
+    #[test]
+    fn every_row_of_the_table_has_a_hint_of_its_own() {
+        for s in SETTINGS {
+            assert!(
+                When::exact(s.scope, s.reader).is_some(),
+                "{}: {:?} {:?}",
+                s.path,
+                s.scope,
+                s.reader
+            );
+        }
+        for w in When::ALL {
+            if let Some(h) = w.hint() {
+                assert!(h.starts_with("Applies ") && h.ends_with('.'), "{h}");
+                assert!(!h.contains("sessiond") && !h.contains("service"), "{h}");
+            }
+            assert!(w.short().starts_with('(') && w.short().ends_with(')'));
+            assert!(!w.legend().is_empty());
+        }
+        assert_eq!(When::AtOnce.hint(), None);
+    }
+
+    /// Broken, this shows a hint promising more than the session daemon
+    /// does ("at once" for something that reaches only what is made
+    /// later, or a restart left out), or the
+    /// window's own keys named after the daemon.
+    #[test]
+    fn hints_say_what_the_daemon_and_the_window_do() {
+        let m =
+            SettingsModel::build_for(&Config::default(), &LayerValues::default(), System::Linux);
+        let hint = |p: &str| m.row(p).unwrap_or_else(|| panic!("{p}")).scope_hint();
+        for (path, want) in [
+            ("font.size", None),
+            ("theme", None),
+            ("sessiond.size_policy", Some("Applies to new sessions.")),
+            ("tmux.pause_after", Some("Applies to new sessions.")),
+            (
+                "session.snapshot_history_rows",
+                Some("Applies to the next connection."),
+            ),
+            (
+                "session.lost_after",
+                Some("Applies to the next connection."),
+            ),
+            ("session.subscribe", Some("Applies to the next connection.")),
+            (
+                "sessiond.host_label",
+                Some("Applies at once; the session daemon takes it when it restarts."),
+            ),
+            (
+                "sessiond.host_tags",
+                Some("Applies at once; the session daemon takes it when it restarts."),
+            ),
+            (
+                "sessiond.limits.sessions",
+                Some("Applies when the session daemon restarts."),
+            ),
+            (
+                "tmux.path",
+                Some("Applies when the session daemon restarts."),
+            ),
+            (
+                "sessiond.resurrect",
+                Some("Applies when the application and the session daemon restart."),
+            ),
+            ("sessiond.output_ring", Some("Applies to new panes.")),
+            (
+                "shell.program",
+                Some("Applies to new tabs, windows and panes."),
+            ),
+            ("window.columns", Some("Applies to new windows.")),
+            (
+                "sessiond.default_persistent",
+                Some("Applies to new windows."),
+            ),
+            (
+                "instance.mode",
+                Some("Applies after the application restarts."),
+            ),
+            (
+                "profile_detection.enabled",
+                Some("Applies at once; the session daemon takes it for new panes."),
+            ),
+            ("sessiond.exit_when_idle", None),
+            ("client.prefix", None),
+        ] {
+            assert_eq!(hint(path), want, "{path}");
+        }
     }
 
     #[test]
@@ -2235,15 +2719,33 @@ mod tests {
         }
         let ids: Vec<&str> = PAGES.iter().map(|(id, _)| *id).collect();
         assert_eq!(seen, ids);
-        let m = SettingsModel::build(&Config::default());
-        let rows: Vec<&str> = m.rows.iter().map(|r| r.path).collect();
-        assert_eq!(rows, listed);
-        let pages: Vec<(&str, String)> = m.pages().into_iter().map(|p| (p.id, p.title)).collect();
-        let want: Vec<(&str, String)> = PAGES.iter().map(|(i, t)| (*i, (*t).to_owned())).collect();
-        assert_eq!(pages, want);
-        // Every choice label names a real value of a choice key.
+        for system in System::ALL {
+            let m = SettingsModel::build_for(&Config::default(), &LayerValues::default(), system);
+            let rows: Vec<&str> = m.rows.iter().map(|r| r.path).collect();
+            let on_system: Vec<&str> = listed
+                .iter()
+                .copied()
+                .filter(|p| crabitty_config::setting(p).is_some_and(|s| s.systems.has(system)))
+                .collect();
+            assert_eq!(rows, on_system, "{system:?}");
+            let pages: Vec<(&str, String)> =
+                m.pages().into_iter().map(|p| (p.id, p.title)).collect();
+            let want: Vec<(&str, String)> =
+                PAGES.iter().map(|(i, t)| (*i, (*t).to_owned())).collect();
+            assert_eq!(pages, want, "{system:?}");
+        }
+        let all: Vec<SettingsModel> = System::ALL
+            .into_iter()
+            .map(|s| SettingsModel::build_for(&Config::default(), &LayerValues::default(), s))
+            .collect();
+        let m = &all[0];
+        // Every choice label names a real value of a choice key (on a
+        // system that has the key).
         for (path, value, label) in CHOICE_LABELS {
-            let row = m.row(path).unwrap_or_else(|| panic!("{path}"));
+            let row = all
+                .iter()
+                .find_map(|m| m.row(path))
+                .unwrap_or_else(|| panic!("{path}"));
             match &row.kind {
                 ValueKind::Enum(c) => assert!(
                     c.iter().any(|c| c.value == *value && c.label == *label),
@@ -2253,7 +2755,7 @@ mod tests {
             }
         }
         // Every choice of every row has a label of its own.
-        for row in &m.rows {
+        for row in all.iter().flat_map(|m| m.rows.iter()) {
             if let ValueKind::Enum(c) = &row.kind {
                 for c in c {
                     assert!(
@@ -2322,12 +2824,12 @@ mod tests {
         let daemon_restart = m
             .rows
             .iter()
-            .filter(|r| r.path.starts_with("sessiond.") && r.scope == ApplyScope::Restart)
+            .filter(|r| r.reader == Reader::Daemon(DaemonScope::Restart))
             .filter_map(|r| r.scope_hint())
             .collect::<Vec<_>>();
         assert!(!daemon_restart.is_empty());
         for h in daemon_restart {
-            assert_eq!(h, "Applies after the session daemon restarts");
+            assert_eq!(h, "Applies when the session daemon restarts.");
         }
     }
 
@@ -2724,16 +3226,19 @@ mod tests {
         // Scope hints name the daemon.
         assert_eq!(
             row("sessiond.limits.sessions").scope_hint(),
-            Some("Applies after the session daemon restarts")
+            Some("Applies when the session daemon restarts.")
         );
         assert_eq!(
             row("sessiond.output_ring").scope_hint(),
-            Some("Applies to new panes")
+            Some("Applies to new panes.")
         );
-        assert_eq!(row("session.lost_after").scope_hint(), None);
+        assert_eq!(
+            row("session.lost_after").scope_hint(),
+            Some("Applies to the next connection.")
+        );
         assert_eq!(
             row("window.columns").scope_hint(),
-            Some("Applies to new tabs, windows and panes")
+            Some("Applies to new windows.")
         );
         // Choices show labels and write values.
         assert_eq!(
@@ -2756,7 +3261,7 @@ mod tests {
         assert_eq!(lines.current, Some(Value::Integer(10_000)));
         assert_eq!(
             lines.scope_hint(),
-            Some("Applies to new tabs, windows and panes")
+            Some("Applies to new tabs, windows and panes.")
         );
         let k = &lines.kind;
         assert_eq!(k.value_from_text(" 2500000 "), Value::Integer(2_500_000));
@@ -2856,5 +3361,131 @@ mod tests {
                 assert_eq!(Some(theirs), fuzzy_score(q, c), "{q:?} in {c:?}");
             }
         }
+    }
+
+    /// Broken, this shows a choice, a switch or the ends of a number a row
+    /// offers on some system that the config file refuses when written, so
+    /// that picking it fails with an error instead of taking effect.
+    #[test]
+    fn every_choice_switch_and_number_writes_what_the_file_accepts() {
+        let file = "font.size = 12\n";
+        let mut tried = 0;
+        for system in System::ALL {
+            let m = SettingsModel::build_for(&Config::default(), &LayerValues::default(), system);
+            for row in m
+                .rows
+                .iter()
+                .filter(|r| r.editable && r.read_only_reason().is_none())
+            {
+                let values: Vec<Value> = match (&row.widget, &row.kind) {
+                    (Widget::Choice(options), _) => {
+                        options.iter().map(|o| Value::String(o.clone())).collect()
+                    }
+                    (Widget::Toggle, _) => vec![Value::Boolean(true), Value::Boolean(false)],
+                    (Widget::Number { .. }, ValueKind::Integer { min, max, .. }) => {
+                        // A limit with no bound in the schema is not tried
+                        // at its far ends.
+                        [*min, *max]
+                            .into_iter()
+                            .filter(|v| v.unsigned_abs() < 1 << 40)
+                            .map(Value::Integer)
+                            .collect()
+                    }
+                    (Widget::Number { .. }, ValueKind::Float { min, max, .. }) => [*min, *max]
+                        .into_iter()
+                        .filter(|v| v.abs() < 1e12)
+                        .map(Value::Float)
+                        .collect(),
+                    _ => Vec::new(),
+                };
+                for v in values {
+                    tried += 1;
+                    let out = edit::apply_edits(file, &[row.set(v.clone())])
+                        .unwrap_or_else(|e| panic!("{system:?} {} = {v:?}: {e}", row.path));
+                    crabitty_config::parse_str(&out, crabitty_config::Layer::User).unwrap_or_else(
+                        |r| panic!("{system:?} {} = {v:?}: {:?}", row.path, r.diagnostics),
+                    );
+                }
+            }
+        }
+        assert!(tried > 100, "{tried}");
+    }
+
+    /// Broken, this shows a colour row whose shown default (what Reset
+    /// gives) is the default theme's while another theme is in force.
+    #[test]
+    fn a_colours_default_is_the_themes() {
+        let theme = crabitty_config::model::ThemeSetting::Name("tidepool".into());
+        let colors = crabitty_config::theme_colors(None, &theme).expect("a bundled theme");
+        let config = Config {
+            theme,
+            colors: colors.clone(),
+            ..Config::default()
+        };
+        let m = SettingsModel::build(&config);
+        let row = m.row("colors.background").unwrap();
+        assert_eq!(
+            row.default,
+            Some(Value::String(String::from(colors.background)))
+        );
+        assert_eq!(row.default, row.current);
+        assert_ne!(
+            row.default,
+            SettingsModel::build(&Config::default())
+                .row("colors.background")
+                .unwrap()
+                .default,
+            "tidepool and the default theme share a background"
+        );
+        // Without layers a colour is the theme's, and Reset says so.
+        assert_eq!(row.reset_reason.as_deref(), Some(RESET_FROM_THEME));
+    }
+
+    /// Broken, this shows Reset offered where it changes nothing (a value
+    /// of the system file, the command line or local.toml), refused
+    /// without a reason, or a value of local.toml shown as a default.
+    #[test]
+    fn reset_says_why_it_is_off() {
+        let layers = LayerValues {
+            system: edit::parse_table("[font]\nsize = 13.0\n"),
+            user: edit::parse_table("[cursor]\nshape = \"bar\"\n[mouse]\nscroll_lines = 5\n"),
+            local: edit::parse_table("[mouse]\nscroll_lines = 4\n[tabs]\nshow = \"always\"\n"),
+            command_line: edit::parse_table("window.padding = 9"),
+            session: None,
+        };
+        let m = SettingsModel::build_with_layers(&Config::default(), &layers);
+        let row = |p: &str| m.row(p).unwrap();
+        assert!(row("cursor.shape").resettable());
+        assert_eq!(row("cursor.shape").reset_reason, None);
+        assert_eq!(
+            row("font.size").reset_reason.as_deref(),
+            Some(RESET_FROM_SYSTEM)
+        );
+        assert_eq!(
+            row("window.padding").reset_reason.as_deref(),
+            Some(RESET_FROM_COMMAND_LINE)
+        );
+        assert_eq!(
+            row("font.ligatures").reset_reason.as_deref(),
+            Some(RESET_DEFAULT)
+        );
+        for p in ["mouse.scroll_lines", "tabs.show"] {
+            assert_eq!(row(p).source, ValueSource::User, "{p}");
+            assert!(row(p).in_local_file, "{p}");
+            assert!(!row(p).resettable(), "{p}");
+            assert_eq!(
+                row(p).reset_reason.as_deref(),
+                Some(RESET_FROM_LOCAL_FILE),
+                "{p}"
+            );
+            assert_eq!(row(p).note.as_deref(), Some(effect::FROM_LOCAL_FILE), "{p}");
+        }
+        assert_eq!(
+            row("window.padding").note.as_deref(),
+            Some(effect::FROM_COMMAND_LINE)
+        );
+        // A row without a control of its own has no Reset to explain.
+        assert_eq!(row("version").reset_reason, None);
+        assert_eq!(row("notify.rule").reset_reason, None);
     }
 }
