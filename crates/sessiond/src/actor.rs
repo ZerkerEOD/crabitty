@@ -156,7 +156,9 @@ pub enum Follows {
 /// `sessiond.dormant_days` forgets at once the dormant sessions older than
 /// the new value. `sessiond.host_label` and `sessiond.host_tags` are
 /// copied by the event bus, the relay agent, the plugin host and the
-/// device registry when they start, so they wait for a restart.
+/// device registry when they start, so they wait for a restart. The
+/// shells a pane factory offers as profiles (`profile_detection.*`) are
+/// looked at when a pane starts, as the profiles are.
 pub const DAEMON_KEYS: &[(&str, Follows)] = &[
     ("theme", Follows::AtOnce),
     ("colors.foreground", Follows::AtOnce),
@@ -187,6 +189,8 @@ pub const DAEMON_KEYS: &[(&str, Follows)] = &[
     ("jobs.enabled", Follows::NewPanes),
     ("profile", Follows::NewPanes),
     ("default_profile", Follows::NewPanes),
+    ("profile_detection.enabled", Follows::NewPanes),
+    ("profile_detection.hidden", Follows::NewPanes),
     ("sessiond.output_ring", Follows::NewPanes),
     ("sessiond.limits.sessions", Follows::Restart),
     ("sessiond.limits.panes_per_session", Follows::Restart),
