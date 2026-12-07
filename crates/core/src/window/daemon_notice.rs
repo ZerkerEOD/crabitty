@@ -79,11 +79,12 @@ pub(crate) fn daemon_older_no_bar() -> String {
 }
 
 /// What a person can do when the running daemon cannot be updated while
-/// it runs.
+/// it runs: stop it themselves (quitting the application does not stop a
+/// daemon that keeps sessions); the next window starts the installed one.
 pub(crate) fn restart_advice() -> String {
     format!(
-        "Quit {PRODUCT_NAME} and start it again to restart the daemon; that ends the sessions in \
-         it."
+        "To restart the daemon, run `{BINARY_NAME} kill-server` in a terminal and open a new \
+         window; that ends the sessions in it."
     )
 }
 
