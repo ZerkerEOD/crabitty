@@ -1,5 +1,6 @@
-//! What a test of the app sets before an alert or a menu opens, and what
-//! each one showed (`pages_testing`). The app never sets anything here:
+//! What a test of the app sets before an alert or a menu opens, what each
+//! one showed, and the files the app asked the system to open
+//! (`pages_testing`). The app never sets anything here:
 //! with nothing set, an alert waits for a person and a menu for a choice,
 //! as always, and nothing is recorded outside a test (`testing::active`).
 //!
@@ -94,6 +95,8 @@ static ALERTS: Mutex<Vec<AlertShown>> = Mutex::new(Vec::new());
 static MENU_CLOSES: Mutex<VecDeque<bool>> = Mutex::new(VecDeque::new());
 static MENUS: Mutex<Vec<MenuShown>> = Mutex::new(Vec::new());
 static SHOT: AtomicBool = AtomicBool::new(false);
+/// The files the app asked the system to open while a test drove it.
+static OPENED: Mutex<Vec<std::path::PathBuf>> = Mutex::new(Vec::new());
 
 /// The lock, also after a thread panicked while holding it.
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -172,6 +175,17 @@ pub(crate) fn menu_opened(items: Vec<String>, enabled: Vec<bool>) -> (usize, Opt
         closed: false,
     });
     (m.len() - 1, close)
+}
+
+/// The app asked to open `path` in its handler (`sys::open_file`, which
+/// opens nothing while a test drives the app).
+pub(crate) fn file_opened(path: &std::path::Path) {
+    lock(&OPENED).push(path.to_path_buf());
+}
+
+/// Every file the app asked to open so far, oldest first.
+pub fn files_opened() -> Vec<std::path::PathBuf> {
+    lock(&OPENED).clone()
 }
 
 /// Menu `index` closed.
