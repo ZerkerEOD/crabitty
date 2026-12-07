@@ -317,6 +317,27 @@ impl Restorer {
         let _ = out.flush();
     }
 
+    /// The capabilities in force changed while the client runs (the config
+    /// file forced one on or off): writes what takes the outer terminal
+    /// from the modes of `old` to those of `new`, and from now on a restore
+    /// leaves the modes of `new`. Nothing before [`Restorer::enter`] (the
+    /// modes are set when the screen is entered) or after the restore.
+    pub fn change_modes(&self, old: &OuterCaps, new: &OuterCaps) {
+        let mut st = lock(&self.state);
+        if st.done || st.leave.is_empty() {
+            return;
+        }
+        let mut b = Vec::new();
+        encode::modes_changed(old, new, &mut b);
+        st.leave = leave_bytes(new);
+        if b.is_empty() {
+            return;
+        }
+        let mut out = lock(&self.out);
+        let _ = out.write_all(&b);
+        let _ = out.flush();
+    }
+
     /// Writes `extra` (image removal) and the leave sequences, and restores
     /// the settings. Idempotent; later writes are dropped.
     pub fn restore(&self, extra: &[u8]) {
@@ -712,6 +733,46 @@ mod tests {
         assert_eq!(out.matches("\x1b[?1049l").count(), 1, "restored once");
         assert!(out.ends_with("\x1b[23;0t"));
         assert!(out.contains("\x1b[<u"));
+    }
+
+    /// Broken, this shows the Kitty keyboard flags of a capability forced
+    /// on while the client runs left set after it leaves (the restore still
+    /// used the modes of the start), flags pushed or popped when nothing
+    /// changed, or modes written before the alternate screen.
+    #[test]
+    fn modes_changed_while_running_are_left_on_restore() {
+        let sink = Sink::default();
+        let r = Restorer::new(Box::new(sink.clone()), None);
+        let plain = OuterCaps::default();
+        let kitty = OuterCaps {
+            kitty_keyboard: true,
+            ..OuterCaps::default()
+        };
+        r.change_modes(&plain, &kitty);
+        assert!(lock(&sink.0).is_empty(), "nothing before the screen");
+        r.enter(&plain);
+        assert!(!String::from_utf8_lossy(&lock(&sink.0)).contains("\x1b[>"));
+        lock(&sink.0).clear();
+        r.change_modes(&plain, &plain);
+        assert!(lock(&sink.0).is_empty(), "no change, nothing written");
+        r.change_modes(&plain, &kitty);
+        let pushed = String::from_utf8_lossy(&lock(&sink.0)).into_owned();
+        assert_eq!(pushed, format!("\x1b[>{}u", encode::KITTY_FLAGS));
+        lock(&sink.0).clear();
+        r.restore(b"");
+        let left = String::from_utf8_lossy(&lock(&sink.0)).into_owned();
+        assert!(left.contains("\x1b[<u"), "{left:?}");
+
+        // And off again: popped at once, not popped a second time.
+        let sink = Sink::default();
+        let r = Restorer::new(Box::new(sink.clone()), None);
+        r.enter(&kitty);
+        lock(&sink.0).clear();
+        r.change_modes(&kitty, &plain);
+        assert_eq!(String::from_utf8_lossy(&lock(&sink.0)), "\x1b[<u");
+        lock(&sink.0).clear();
+        r.restore(b"");
+        assert!(!String::from_utf8_lossy(&lock(&sink.0)).contains("\x1b[<u"));
     }
 
     #[test]

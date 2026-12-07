@@ -89,16 +89,20 @@ pub(crate) fn main(args: &[OsString]) -> ExitCode {
     if std::env::var_os(term::guarded_variable()).is_none() {
         return guardian(args);
     }
-    let config = match crabitty_config::load(&crabitty_config::Sources::platform_default(None)) {
-        Ok(l) => l.config,
-        Err(r) => {
-            for d in r.diagnostics.iter().take(3) {
-                eprintln!("{}: config: {d}", crabitty_brand::SESSION_BINARY_NAME);
-            }
-            crabitty_config::Config::default()
-        }
-    };
+    let sources = crabitty_config::Sources::platform_default(None);
     loop {
+        // Read again for every attach: after the session picker the next
+        // session starts from the file as it is now. While attached the
+        // client follows the file itself (`RunOptions::watch`).
+        let config = match crabitty_config::load(&sources) {
+            Ok(l) => l.config,
+            Err(r) => {
+                for d in r.diagnostics.iter().take(3) {
+                    eprintln!("{}: config: {d}", crabitty_brand::SESSION_BINARY_NAME);
+                }
+                crabitty_config::Config::default()
+            }
+        };
         // The exit status of a failed connect (spec 8.4), set by `connect`.
         let failed: Arc<Mutex<Option<u8>>> = Arc::new(Mutex::new(None));
         let connect: crabitty_tui::app::run::Connect = {
@@ -116,7 +120,8 @@ pub(crate) fn main(args: &[OsString]) -> ExitCode {
         };
         let exit = crabitty_tui::app::run(
             RunOptions {
-                config: config.clone(),
+                config,
+                watch: Some(sources.clone()),
                 warning: None,
                 guarded: true,
             },

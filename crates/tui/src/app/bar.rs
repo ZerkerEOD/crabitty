@@ -125,6 +125,32 @@ impl Bar {
         }
     }
 
+    /// A bar for `spec` that takes over this one's zone, runner and waker
+    /// (the config file changed). The command lines seen so far stay until
+    /// their commands run again; the daemon's figures stay only when the
+    /// new lists need the same ones. Call [`Bar::stop`] on this one first
+    /// and [`Bar::start`] on the new one.
+    #[must_use]
+    pub fn renewed(&self, spec: BarSpec) -> Self {
+        let mut b = Self::new(spec, self.zone.clone());
+        b.runner = self.runner.clone();
+        b.waker = self.waker.clone();
+        b.started = self.started;
+        b.commands = self.commands.clone();
+        // A run still going reports to the new bar, and a command kept
+        // under its name never runs twice at once across the change.
+        b.done = self.done.clone();
+        for l in &mut b.local {
+            if let Some(old) = self.local.iter().find(|o| o.name == l.name) {
+                l.slot = old.slot.clone();
+            }
+        }
+        if b.needs == self.needs {
+            b.figures = self.figures.clone();
+        }
+        b
+    }
+
     /// The spec the line is drawn by.
     #[must_use]
     pub fn spec(&self) -> &BarSpec {
@@ -345,6 +371,56 @@ mod tests {
         cpu.stop(link.as_ref());
         assert!(!cpu.subscribed());
         assert_eq!(script.lock().unwrap().unsubscribed, 1);
+    }
+
+    /// Broken, this shows a bar renewed for a changed config file losing
+    /// the figures it still needs or the command lines it had, keeping
+    /// figures it no longer asks for, running a kept command a second time
+    /// while its first run goes on, or leaving the old request for figures
+    /// in place.
+    #[test]
+    fn a_renewed_bar_keeps_what_still_applies() {
+        let (link, script) = fake::link();
+        script.lock().unwrap().stats_bit = true;
+        let now = Instant::now();
+        let mut old = Bar::new(bar_with(&["cpu", "cmd:near"], vec![here("near")]), None);
+        old.start(link.as_ref(), true, now);
+        old.host_stats(HostFigures {
+            at_ms: 1,
+            sample: crabitty_core::session::hoststat::Sample::default(),
+            commands: Vec::new(),
+        });
+        lock(&old.done).push(("near".into(), "up".into()));
+        old.poll();
+        // A run of "near" is going on.
+        let held = old.local[0].slot.try_take().expect("free");
+
+        // Only the separator changes: the same figures are needed.
+        let mut spec = bar_with(&["cpu", "cmd:near"], vec![here("near")]);
+        spec.separator = " / ".into();
+        old.stop(link.as_ref());
+        let mut same = old.renewed(spec);
+        same.start(link.as_ref(), true, now);
+        assert_eq!(script.lock().unwrap().unsubscribed, 1);
+        assert_eq!(script.lock().unwrap().stats.len(), 2, "asked again");
+        let mut input = BarInput::default();
+        same.fill(&mut input, 0);
+        assert!(matches!(input.figures, BarFigures::Sample(_)));
+        assert_eq!(input.commands.get("near").map(String::as_str), Some("up"));
+        same.tick(now);
+        assert_eq!(same.runs_started(), 0, "the first run still holds it");
+        drop(held);
+        same.tick(now + Duration::from_secs(60));
+        assert_eq!(same.runs_started(), 1);
+
+        // Memory instead of the processor: a figure not asked for before.
+        same.stop(link.as_ref());
+        let mut other = same.renewed(bar_with(&["memory"], Vec::new()));
+        other.start(link.as_ref(), true, now);
+        let mut input = BarInput::default();
+        other.fill(&mut input, 0);
+        assert_eq!(input.figures, BarFigures::Waiting);
+        assert!(script.lock().unwrap().stats.last().unwrap().what.memory);
     }
 
     /// Broken, this shows an older daemon's bar falling back to nothing

@@ -15,6 +15,7 @@
 //! - [`actions`], [`status`], [`tray`], [`copy`], [`prompt`]: the parts.
 //! - [`bar`]: the status line's figures, times and commands.
 //! - [`programs`]: the list of programs that control the session.
+//! - [`reload`]: which settings follow the config file while attached.
 
 pub mod actions;
 pub mod bar;
@@ -24,6 +25,7 @@ pub mod link;
 
 pub mod programs;
 pub mod prompt;
+pub mod reload;
 pub mod run;
 pub mod state;
 pub mod status;
@@ -39,7 +41,7 @@ mod tests;
 
 pub use link::{AppPane, ClientLink, Cmd, Update};
 pub use run::{RunOptions, run};
-pub use state::{App, AppConfig};
+pub use state::{App, AppConfig, Reloaded};
 
 /// The default prefix key (spec 9.4).
 pub const DEFAULT_PREFIX: &str = "ctrl+b";

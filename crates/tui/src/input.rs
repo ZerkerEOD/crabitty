@@ -1093,7 +1093,7 @@ impl std::fmt::Display for PrefixKeyError {
 impl std::error::Error for PrefixKeyError {}
 
 /// The prefix chord and the table of keys after it.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PrefixBindings {
     prefix: Option<Chord>,
     keys: Vec<(PrefixKey, String)>,
@@ -1249,6 +1249,17 @@ impl PrefixMachine {
     #[must_use]
     pub fn bindings(&self) -> &PrefixBindings {
         &self.bindings
+    }
+
+    /// Replaces the bindings (the config file changed). A prefix that was
+    /// pressed under the old ones is forgotten, so the next key is never
+    /// read against a table it was not pressed for; releases still to come
+    /// of keys the machine took are still swallowed.
+    pub fn set_bindings(&mut self, bindings: PrefixBindings) {
+        if bindings != self.bindings {
+            self.bindings = bindings;
+            self.armed = false;
+        }
     }
 
     /// Feeds one decoded key.

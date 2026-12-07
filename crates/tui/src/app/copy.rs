@@ -18,8 +18,9 @@ use crabitty_vt_core::input::{Key, KeyEvent, KeyEventKind, Modifiers, NamedKey};
 
 use super::prompt::{EditOutcome, LineEdit};
 
-/// Most matches a search collects.
-pub const MAX_MATCHES: u32 = 10_000;
+/// Most matches a search collects: `search.max_matches`, never more than
+/// the settings allow.
+pub const MAX_MATCHES: u32 = 1_000_000;
 
 /// What a key did in copy mode.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -58,9 +59,30 @@ pub struct CopyMode {
     last: Option<(String, bool)>,
     /// A message for the status line (no match, clipboard unavailable).
     pub message: Option<String>,
-    /// Case rule and regex flag of searches.
-    query_case: crabitty_config::model::SearchCase,
-    query_regex: bool,
+    /// The search rules.
+    rules: Rules,
+}
+
+/// `[search]` as copy mode uses it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Rules {
+    case: crabitty_config::model::SearchCase,
+    regex: bool,
+    /// After the last match, start again at the first (and the other way
+    /// round).
+    wrap: bool,
+    max_matches: u32,
+}
+
+impl Rules {
+    fn of(s: &crabitty_config::model::Search) -> Self {
+        Self {
+            case: s.case,
+            regex: s.regex,
+            wrap: s.wrap,
+            max_matches: s.max_matches,
+        }
+    }
 }
 
 struct Bounds {
@@ -97,9 +119,14 @@ impl CopyMode {
             search: None,
             last: None,
             message: None,
-            query_case: search.case,
-            query_regex: search.regex,
+            rules: Rules::of(search),
         }
+    }
+
+    /// Takes new search rules (the config file changed while copy mode
+    /// was on); the next search uses them.
+    pub fn set_rules(&mut self, search: &crabitty_config::model::Search) {
+        self.rules = Rules::of(search);
     }
 
     /// The row id shown at the top of the view.
@@ -361,10 +388,11 @@ impl CopyMode {
         };
         let q = Query {
             text: text.clone(),
-            case: self.query_case,
-            regex: self.query_regex,
+            case: self.rules.case,
+            regex: self.rules.regex,
         };
-        let matches = match find_all(t, &q, MAX_MATCHES) {
+        let most = self.rules.max_matches.clamp(1, MAX_MATCHES);
+        let matches = match find_all(t, &q, most) {
             Ok(m) => m,
             Err(e) => {
                 self.message = Some(format!("search: {e}"));
@@ -373,17 +401,20 @@ impl CopyMode {
         };
         let here = (self.cur.0, self.cur.1);
         let key = |m: &crabitty_core::search::Match| (m.start.row.0, m.start.col);
+        // Past the last match the search starts again at the first (and
+        // the other way round) only when `search.wrap` says so.
+        let wrap = self.rules.wrap;
         let next = if forward {
             matches
                 .iter()
                 .find(|m| key(m) > here)
-                .or_else(|| matches.first())
+                .or_else(|| matches.first().filter(|_| wrap))
         } else {
             matches
                 .iter()
                 .rev()
                 .find(|m| key(m) < here)
-                .or_else(|| matches.last())
+                .or_else(|| matches.last().filter(|_| wrap))
         };
         match next {
             Some(m) => {
@@ -398,7 +429,13 @@ impl CopyMode {
                     self.clamp(t);
                 }
             }
-            None => self.message = Some(format!("not found: {text}")),
+            None if matches.is_empty() => self.message = Some(format!("not found: {text}")),
+            None => {
+                self.message = Some(format!(
+                    "no more matches {}: {text}",
+                    if forward { "below" } else { "above" }
+                ));
+            }
         }
     }
 }
@@ -530,6 +567,49 @@ mod tests {
         }
         c.key(&named(NamedKey::Enter), &t);
         assert_eq!(c.message.as_deref(), Some("not found: nothing here"));
+    }
+
+    /// Broken, this shows the terminal client wrapping round to the first
+    /// match although `search.wrap` is off (it once ignored the setting),
+    /// keeping the old rules after the config file changed while copy mode
+    /// was on, or counting more matches than `search.max_matches`.
+    #[test]
+    fn search_follows_wrap_and_the_most_matches_and_takes_new_rules() {
+        let t = term(30, 4, &lines(12));
+        let rules = |wrap: bool, max_matches: u32| crabitty_config::model::Search {
+            wrap,
+            max_matches,
+            ..Default::default()
+        };
+        let mut c = CopyMode::new(PaneId(1), &t, &rules(true, 100));
+        c.key(&k('g'), &t);
+        c.key(&k('/'), &t);
+        for ch in "line 11".chars() {
+            c.key(&k(ch), &t);
+        }
+        c.key(&named(NamedKey::Enter), &t);
+        assert_eq!(c.selected_text(&t).as_deref(), Some("line 11"));
+        // Wrapping: the one match is found again from below it.
+        c.key(&k('n'), &t);
+        assert_eq!(c.message, None);
+        assert_eq!(c.selected_text(&t).as_deref(), Some("line 11"));
+        // The rules change while copy mode is on: no wrapping now.
+        c.set_rules(&rules(false, 100));
+        c.key(&k('n'), &t);
+        assert_eq!(c.message.as_deref(), Some("no more matches below: line 11"));
+        // At most one match, the newest: "line 1" finds the one in
+        // "line 11" only, so nothing follows it (with every match counted,
+        // "line 1" and "line 10" would come first from the top).
+        let mut c = CopyMode::new(PaneId(1), &t, &rules(false, 1));
+        c.key(&k('g'), &t);
+        c.key(&k('/'), &t);
+        for ch in "line 1".chars() {
+            c.key(&k(ch), &t);
+        }
+        c.key(&named(NamedKey::Enter), &t);
+        assert_eq!(c.selected_text(&t).as_deref(), Some("line 1"));
+        c.key(&k('n'), &t);
+        assert_eq!(c.message.as_deref(), Some("no more matches below: line 1"));
     }
 
     #[test]
