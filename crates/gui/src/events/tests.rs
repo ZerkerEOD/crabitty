@@ -792,3 +792,96 @@ fn local_events_never_carry_more_than_the_daemons() {
     assert!(n.data["title"].as_str().unwrap().len() <= 256);
     assert_eq!(n.data.len(), 2);
 }
+
+// ------------------------------------------------- built-in kinds, problems
+
+/// A router over a fresh bus with no rules.
+fn router(state: &Path) -> super::channels::Router {
+    let b = bus(state, &Config::default());
+    super::channels::Router {
+        shared: b.shared.clone(),
+        rules: Arc::new(std::sync::RwLock::new(Arc::new(
+            RuleSet::load(&toml::Table::new()).0,
+        ))),
+        log: Arc::new(Mutex::new(store::EventLog::open(None, false))),
+        test_channels: false,
+        test_dir: None,
+    }
+}
+
+fn kind_delivery(kind: &str) -> Delivery {
+    let mut d = delivery(ID_A);
+    d.channel = kind.into();
+    d.kind = kind.into();
+    d
+}
+
+/// Broken, this shows a local pane's push delivery looked for in the
+/// plugins ("no plugin provides the channel kind `push`") instead of
+/// saying that pushes are the session daemon's, or retried; or an old
+/// journalled email delivery not told that email was removed.
+#[test]
+fn push_and_the_removed_email_kind_say_why_they_send_nothing() {
+    use crabitty_notify::ChannelSink as _;
+    let state = state_dir("kinds-builtin");
+    let r = router(&state);
+    let e = r.deliver(&kind_delivery("push")).unwrap_err();
+    assert_eq!(e.message, super::channels::PUSH_FROM_DAEMON);
+    assert!(!e.retryable);
+    assert!(!e.message.contains("no plugin provides"), "{}", e.message);
+    let e = r
+        .deliver(&kind_delivery(crabitty_notify::REMOVED_EMAIL_KIND))
+        .unwrap_err();
+    assert_eq!(e.message, crabitty_notify::REMOVED_EMAIL);
+    assert!(!e.retryable);
+    // Any other kind is still a plugin's.
+    let e = r.deliver(&kind_delivery("ntfy")).unwrap_err();
+    assert!(e.message.contains("no plugin provides"), "{}", e.message);
+}
+
+/// Broken, this shows the problems in `[notify]` only counted (the
+/// settings could not say which rule, channel or trigger is wrong), a
+/// problem's sentence differing from the one in the event log, a hostile
+/// name reaching the settings as it is, or a problem found in a correct
+/// file.
+#[test]
+fn each_problem_in_notify_is_one_sentence_for_the_settings_and_the_log() {
+    let state = state_dir("problems");
+    let c = config(
+        r#"
+[[channel]]
+name = "mail"
+kind = "email"
+
+[[rule]]
+name = "r"
+events = ["bell"]
+channels = ["mail"]
+"#,
+    );
+    let b = bus(&state, &c);
+    let problems = b.notify_problems(&c);
+    assert!(!problems.is_empty());
+    assert_eq!(problems.len(), super::diagnostics(&c).len());
+    for p in &problems {
+        assert!(p.starts_with("[notify] "), "{p}");
+    }
+    assert!(problems.iter().any(|p| p.contains("mail")), "{problems:?}");
+    // The log at the bus's start says each one, in the same words.
+    b.raise(ev(LocalEventKind::Bell));
+    settle(&b);
+    let log = std::fs::read_to_string(state.join("gui-events").join("events.log")).unwrap();
+    for p in &problems {
+        let quoted = serde_json::to_string(&format!("config: {p}")).unwrap();
+        assert!(log.contains(&quoted), "{p} not in {log}");
+    }
+    // A correct file has none; a hostile name is cleaned.
+    assert!(b.notify_problems(&Config::default()).is_empty());
+    let hostile = config("[[channel]]\nname = \"a\\u001b[2Jb\\u202ec\"\nkind = \"email\"\n");
+    for p in b.notify_problems(&hostile) {
+        assert!(
+            !p.chars().any(|c| c.is_control() || c == '\u{202e}'),
+            "{p:?}"
+        );
+    }
+}

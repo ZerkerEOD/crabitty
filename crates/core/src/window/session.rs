@@ -201,6 +201,11 @@ pub(super) struct SessionView {
     /// link says the attached session is another, it is not the window's
     /// own (`auto`).
     pub(super) expect: Option<crate::window_registry::SessionStamp>,
+    /// This account's own session daemon on this machine as the link last
+    /// said ([`SessionLink::local_daemon`]): its build and its word on the
+    /// config file (`sessions_ui::daemon_notice`). `None` for any other
+    /// link, and until the link said.
+    pub(super) daemon: Option<crate::session::LocalDaemon>,
 }
 
 impl std::fmt::Debug for SessionView {
@@ -248,6 +253,7 @@ impl SessionView {
             held: None,
             made: None,
             expect: None,
+            daemon: None,
         }
     }
 
@@ -1255,6 +1261,9 @@ impl TerminalWindow {
         let mut redraw = info != s.info;
         s.info = info;
         let made = s.link.made();
+        // This machine's own daemon: its build and its word on the config
+        // file (`sessions_ui::daemon_notice`).
+        let daemon = s.link.local_daemon();
         let learned = made != s.made;
         if learned {
             s.made = made;
@@ -1263,6 +1272,7 @@ impl TerminalWindow {
         if redraw || learned {
             self.record_sync();
         }
+        redraw |= self.daemon_learned(host, daemon);
         // Plugin channel traffic first, on every wake (the requests filed
         // for this window go out through its link; the link's channel
         // updates go to the plugin host); the rest is the window's.

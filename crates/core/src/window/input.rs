@@ -1223,6 +1223,10 @@ impl TerminalWindow {
     /// the other windows when they read the file again). Any other way
     /// leaves `ask`.
     pub fn offer_answered(&mut self, host: &mut dyn Host, id: PromptId, button: Option<usize>) {
+        // The older session daemon's notice (`sessions_ui::daemon_notice`).
+        if self.daemon_offer_answered(host, id, button) {
+            return;
+        }
         if self.mouse.right.question != Some(id) {
             return;
         }

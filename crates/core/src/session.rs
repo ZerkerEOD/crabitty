@@ -149,6 +149,34 @@ pub struct SessionInfoView {
     pub tmux: bool,
 }
 
+/// This account's own session daemon on this machine, as a link last heard
+/// it ([`SessionLink::local_daemon`]): its greeting, and whether it could
+/// read the config file. The texts are the daemon's, cleaned by the link;
+/// a window shows them as text and nothing else.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LocalDaemon {
+    /// Random per daemon life: another value is another start of the
+    /// daemon.
+    pub epoch: u64,
+    /// Its build stamp (`crabitty_brand::VERSION_TEXT` of its build; a
+    /// package version alone from a daemon built before the stamp), for
+    /// `crabitty_brand::compare_builds`. At most 64 bytes.
+    pub version: String,
+    /// Why it does not run with what the config file says (one sentence),
+    /// as it last said; `None` when it does, before it answered, and from
+    /// a daemon too old to say.
+    pub config_problem: Option<String>,
+}
+
+/// What a window says when its connector cannot update the session daemon
+/// ([`SessionConnector::update_daemon`]'s default).
+pub const UPDATE_UNAVAILABLE: &str = "The session daemon cannot be updated from this window.";
+
+/// What a window says when the session program is not where this program
+/// looks for it, so the update cannot run.
+pub const UPDATE_NO_PROGRAM: &str = "The session program was not found beside this program, so \
+                                     the session daemon cannot be updated from this window.";
+
 /// A link's connection state (spec 6.11, 10.1).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ConnectionState {
@@ -1003,6 +1031,16 @@ pub trait SessionLink: Send {
     fn service_place(&self) -> Option<Arc<dyn crate::plugins::ServicePlace>> {
         None
     }
+
+    /// The daemon this link reached, when it is this account's own session
+    /// daemon on this machine: its greeting (the current connection's:
+    /// each reconnect's replaces it) and its last word on the config file.
+    /// `None` for a link to another host (over SSH or a pairing), to
+    /// another account's session, to a tmux session, and before the link
+    /// is connected. Read on every wake; a change wakes the window.
+    fn local_daemon(&self) -> Option<LocalDaemon> {
+        None
+    }
 }
 
 /// Reads the process id of a session pane's program
@@ -1511,6 +1549,25 @@ pub trait SessionConnector: Send + Sync {
         let _ = (host, plugin, name, waker);
         Err("channels to a host are not available in this build".into())
     }
+
+    /// Updates this account's own session daemon on this machine to the
+    /// program installed now, by a hand-over: its sessions and their
+    /// programs keep running. The connector runs this program's own
+    /// session program with fixed arguments; nothing a daemon, a host, the
+    /// config file or the environment says goes into the program's path or
+    /// its arguments. Blocks until the hand-over ended: call it on a worker
+    /// thread. `Ok`: what the update said; `Err`: why it did not happen (the
+    /// session program's own sentences, cleaned). The default cannot.
+    fn update_daemon(&self) -> Result<String, String> {
+        Err(UPDATE_UNAVAILABLE.to_owned())
+    }
+
+    /// The configuration in force now, given at every reload: the next
+    /// connection reads `[session]` from it (`session.lost_after`,
+    /// `session.subscribe`, `session.host`). The default keeps nothing.
+    fn configure(&self, config: &crabitty_config::Config) {
+        let _ = config;
+    }
 }
 
 /// What happened on a [`ChannelLink`], in order.
@@ -1625,6 +1682,121 @@ pub trait LocalEventSink: Send + Sync {
     fn raise(&self, e: LocalEvent);
     /// The window's presence (rule facts for local panes).
     fn presence(&self, p: Presence);
+    /// Each problem in the notification rules, channels and triggers of
+    /// `config` (`[notify]`), one sentence each, as the sink notes them in
+    /// its log when it starts. Empty when there is none, and from a sink
+    /// that cannot tell.
+    fn notify_problems(&self, config: &crabitty_config::Config) -> Vec<String> {
+        let _ = config;
+        Vec::new()
+    }
+}
+
+/// Whether this program's own file was replaced since it started: an
+/// install while the program runs. One program serves the windows opened
+/// after an install, and they would run the older build without a word.
+/// Linux compares the file it runs (`/proc/self/exe`, which names the
+/// running file even after its name was taken by another) with the file at
+/// its path now; macOS and Windows compare the file at the start path with
+/// what was there when [`program_file::note_start`] first ran.
+pub mod program_file {
+    use std::path::{Path, PathBuf};
+    use std::sync::OnceLock;
+
+    /// What tells two program files apart: device, file number, change
+    /// time and size on Linux and macOS; creation time, write time and size
+    /// on Windows (an install renames the running program aside and puts
+    /// the new one at its name).
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub struct FileStamp([u64; 4]);
+
+    impl FileStamp {
+        /// The stamp of a file's metadata.
+        #[must_use]
+        pub fn of(m: &std::fs::Metadata) -> Self {
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::MetadataExt as _;
+                Self([m.dev(), m.ino(), m.mtime().cast_unsigned(), m.size()])
+            }
+            #[cfg(windows)]
+            {
+                use std::os::windows::fs::MetadataExt as _;
+                Self([m.creation_time(), m.last_write_time(), m.file_size(), 0])
+            }
+            #[cfg(not(any(unix, windows)))]
+            {
+                Self([m.len(), 0, 0, 0])
+            }
+        }
+
+        /// The stamp of the file at `path` (links followed); `None` when
+        /// there is no file there.
+        #[must_use]
+        pub fn read(path: &Path) -> Option<Self> {
+            std::fs::metadata(path)
+                .ok()
+                .filter(std::fs::Metadata::is_file)
+                .map(|m| Self::of(&m))
+        }
+    }
+
+    static START: OnceLock<Option<FileStamp>> = OnceLock::new();
+
+    /// Notes the program file as it is now, once per process: the GUI
+    /// executable calls it at start (the first check does too). Linux needs
+    /// no note: it asks the running file itself.
+    pub fn note_start() {
+        let _ = start();
+    }
+
+    fn start() -> Option<FileStamp> {
+        *START.get_or_init(|| {
+            #[cfg(target_os = "linux")]
+            {
+                FileStamp::read(Path::new("/proc/self/exe"))
+            }
+            #[cfg(not(target_os = "linux"))]
+            {
+                installed_path().and_then(|p| FileStamp::read(&p))
+            }
+        })
+    }
+
+    /// The path this program was started from: Linux names a running
+    /// program whose file was replaced or removed with " (deleted)" after
+    /// it, which is taken off.
+    #[must_use]
+    pub fn installed_path() -> Option<PathBuf> {
+        let p = std::env::current_exe().ok()?;
+        #[cfg(target_os = "linux")]
+        {
+            use std::os::unix::ffi::OsStrExt as _;
+            let b = p.as_os_str().as_bytes();
+            if let Some(stem) = b.strip_suffix(b" (deleted)") {
+                return Some(PathBuf::from(std::ffi::OsStr::from_bytes(stem)));
+            }
+        }
+        Some(p)
+    }
+
+    /// Whether another program file than the one this program started from
+    /// is at its path now. A path with no file (the program was removed,
+    /// not updated) and a start that could not be read say no.
+    #[must_use]
+    pub fn replaced_since_start() -> bool {
+        match (start(), installed_path()) {
+            (Some(s), Some(p)) => replaced(s, &p),
+            _ => false,
+        }
+    }
+
+    /// Whether the file at `path` is another file than `start`; no file
+    /// there says no.
+    #[must_use]
+    pub fn replaced(start: FileStamp, path: &Path) -> bool {
+        FileStamp::read(path).is_some_and(|now| now != start)
+    }
 }
 
 /// Giving a plain window's running programs to the local session daemon
@@ -2039,5 +2211,61 @@ mod figures_tests {
         let b = std::thread::spawn(process_tag).join().unwrap();
         assert_eq!(a, b);
         assert_ne!(a, [0; 16]);
+    }
+}
+
+#[cfg(test)]
+mod program_file_tests {
+    use super::program_file::{FileStamp, replaced};
+
+    /// A private folder of this test under the system's temporary folder.
+    fn folder(name: &str) -> std::path::PathBuf {
+        let d = std::env::temp_dir().join(format!(
+            "{}-program-file-{name}-{}",
+            crabitty_brand::BINARY_NAME,
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    /// Broken, this shows a window saying "restart to use the update"
+    /// while nothing was installed, staying quiet after an install put a
+    /// new program file at the path by rename (as the install scripts do
+    /// on Linux, macOS and Windows) or wrote the file in place, or taking
+    /// a program that was removed (not updated) for an update.
+    #[test]
+    fn a_program_file_put_at_the_path_is_told_from_the_one_started() {
+        let d = folder("replace");
+        let path = d.join("program");
+        std::fs::write(&path, b"the build that started").unwrap();
+        let start = FileStamp::read(&path).expect("a stamp");
+        assert!(!replaced(start, &path), "nothing was installed");
+        // Another file by rename, of another size.
+        let next = d.join("program.new");
+        std::fs::write(&next, b"the build installed while it ran").unwrap();
+        std::fs::rename(&next, &path).unwrap();
+        assert!(replaced(start, &path), "a file put there by rename");
+        // Written in place: the same file with another size.
+        let start = FileStamp::read(&path).unwrap();
+        std::fs::write(&path, b"in place, longer than before it was").unwrap();
+        assert!(replaced(start, &path), "a file written in place");
+        // Removed, not updated.
+        std::fs::remove_file(&path).unwrap();
+        assert!(!replaced(start, &path), "a removed program is no update");
+        // A folder at the path is no program.
+        std::fs::create_dir(&path).unwrap();
+        assert!(!replaced(start, &path));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// Broken, this shows the running test program counted as replaced
+    /// (every window would say so at start).
+    #[test]
+    fn the_running_program_is_not_replaced() {
+        assert!(!super::program_file::replaced_since_start());
+        let p = super::program_file::installed_path().expect("this program's path");
+        assert!(!p.to_string_lossy().ends_with(" (deleted)"), "{p:?}");
     }
 }

@@ -434,7 +434,13 @@ impl GuiEvents {
         }
         let (rules, diags) = RuleSet::load(&cfg.rules);
         if !diags.is_empty() {
-            lock(&log).note("rules", &format!("{} problems in [notify]", diags.len()));
+            let mut log = lock(&log);
+            log.note("rules", &format!("{} problems in [notify]", diags.len()));
+            // Each problem in words, as the session daemon notes them at
+            // its start (a channel of the removed kind `email` says why).
+            for d in &diags {
+                log.note("rules", &format!("config: {}", problem_sentence(d)));
+            }
         }
         let rules = Arc::new(RwLock::new(Arc::new(rules)));
         let work = Arc::new(Work {
@@ -523,6 +529,10 @@ impl LocalEventSink for GuiEvents {
 
     fn presence(&self, p: Presence) {
         self.window_presence(WindowId(0), p);
+    }
+
+    fn notify_problems(&self, config: &crabitty_config::Config) -> Vec<String> {
+        diagnostics(config).iter().map(problem_sentence).collect()
     }
 }
 
@@ -837,9 +847,26 @@ fn host_name() -> String {
 }
 
 /// The diagnostics of `[notify]` as the GUI loads it (the settings screen
-/// shows them; tests).
+/// shows them through [`LocalEventSink::notify_problems`]; tests).
 pub fn diagnostics(c: &crabitty_config::Config) -> Vec<Diagnostic> {
     RuleSet::load(&BusConfig::of(c).rules).1
+}
+
+/// The most characters of one problem's sentence.
+pub const PROBLEM_MAX: usize = 512;
+
+/// One problem of `[notify]` in words, as the session daemon writes it to
+/// its event log (`[notify] <rule, channel or trigger>: <what is wrong>`),
+/// cleaned and bounded: the names are the config file's.
+pub fn problem_sentence(d: &Diagnostic) -> String {
+    crabitty_notify::sanitize(
+        &format!(
+            "[notify] {}: {}",
+            d.item.as_deref().unwrap_or("-"),
+            d.message
+        ),
+        PROBLEM_MAX,
+    )
 }
 
 #[cfg(test)]

@@ -959,6 +959,9 @@ impl TerminalWindow {
                 // `[notify]` and `[notifications]` reach the local event
                 // bus (remote-sessions spec 13.2).
                 self.local_config_reloaded();
+                // `[session]` reaches the session connector's next
+                // connection.
+                self.session_config_reloaded();
                 if self.plugins_refresh(host, std::time::Instant::now()) && self.palette.is_some() {
                     host.request_redraw();
                 }
