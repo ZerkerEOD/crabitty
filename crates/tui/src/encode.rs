@@ -608,6 +608,47 @@ pub fn enter(caps: &OuterCaps, out: &mut Vec<u8>) {
     }
 }
 
+/// Appends the sequences that take the outer terminal from the modes
+/// [`enter`] set for `old` to the ones it sets for `new` (the config file
+/// forced a capability on or off while the client runs); nothing when they
+/// set the same modes.
+pub fn modes_changed(old: &OuterCaps, new: &OuterCaps, out: &mut Vec<u8>) {
+    let flips: [(bool, bool, &[u8], &[u8]); 3] = [
+        (
+            old.bracketed_paste,
+            new.bracketed_paste,
+            b"\x1b[?2004h",
+            b"\x1b[?2004l",
+        ),
+        (
+            old.focus_events,
+            new.focus_events,
+            b"\x1b[?1004h",
+            b"\x1b[?1004l",
+        ),
+        (
+            old.grapheme_clusters,
+            new.grapheme_clusters,
+            b"\x1b[?2027h",
+            b"\x1b[?2027l",
+        ),
+    ];
+    for (was, now, on, off) in flips {
+        if was != now {
+            out.extend_from_slice(if now { on } else { off });
+        }
+    }
+    if old.kitty_keyboard != new.kitty_keyboard {
+        if new.kitty_keyboard {
+            out.extend_from_slice(b"\x1b[>");
+            num(out, u32::from(KITTY_FLAGS));
+            out.push(b'u');
+        } else {
+            out.extend_from_slice(b"\x1b[<u");
+        }
+    }
+}
+
 /// Switches mouse reporting between button-event (`?1002`) and any-event
 /// (`?1003`) tracking, for a pane that asked for all motion (spec 9.2).
 pub fn mouse_any_motion(on: bool, out: &mut Vec<u8>) {
