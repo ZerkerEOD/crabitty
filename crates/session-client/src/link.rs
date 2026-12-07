@@ -213,6 +213,10 @@ struct SharedState {
     /// Why the daemon does not run with what its config file says, as
     /// its last `ConfigState` said (`None`: it does, or nobody asked).
     config_problem: Option<String>,
+    /// The current connection's daemon life and build stamp, as its hello
+    /// said ([`SessionLink::local_daemon`]; each reconnect's hello
+    /// replaces them).
+    greeting: (u64, String),
 }
 
 /// What the service last said of the folders of the session's panes
@@ -583,6 +587,7 @@ impl AttachedSession {
                 made_asked: false,
                 session: s.attached.session,
                 config_problem: s.server.config_problem.clone(),
+                greeting: (s.server.daemon_epoch, s.server.app_version.clone()),
             }),
             cmds: Mutex::new(VecDeque::new()),
             tx: s.chan.tx.clone(),
@@ -1021,6 +1026,20 @@ impl SessionLink for AttachedSession {
     fn started_with(&self, pane: CorePaneId) -> Option<Vec<String>> {
         let wire = lock(&self.ids).wire_pane_of(pane)?;
         lock(&self.shared.started).get(&wire).cloned()
+    }
+
+    /// This machine's own daemon of this account only (its local socket
+    /// or pipe, not another account's session, not a tmux session): its
+    /// hello's life and build stamp, and its last word on the config file.
+    fn local_daemon(&self) -> Option<crabitty_core::session::LocalDaemon> {
+        let st = lock(&self.shared.st);
+        (st.local && st.guest_of.is_none() && !st.info.tmux).then(|| {
+            crabitty_core::session::LocalDaemon {
+                epoch: st.greeting.0,
+                version: st.greeting.1.clone(),
+                config_problem: st.config_problem.clone(),
+            }
+        })
     }
 
     /// The session's and its panes' ids in the service, read at each
@@ -1704,8 +1723,8 @@ impl Link {
                     let problem = crate::clean_config_problem(problem);
                     self.server.config_problem.clone_from(&problem);
                     self.shared.stats().config_problem = problem;
-                    // r8: link fills this (a session update telling the
-                    // window that the daemon's config problem changed).
+                    // The window reads it on this wake, with the daemon's
+                    // build (`SessionLink::local_daemon`).
                     self.shared.waker.wake();
                 }
                 C::Bye { reason } => self.bye(reason),
@@ -3278,11 +3297,19 @@ impl Link {
             }
             self.unacked.clear();
         }
+        // Another daemon, or the same after a hand-over to another build:
+        // what the old one said of the config file is not this one's word
+        // (it answers again at once when it has the feature).
+        let other_daemon = !same_epoch || server.app_version != self.server.app_version;
         self.server = server;
         {
             let mut st = self.shared.stats();
             st.features = self.server.features;
             st.server_role = (self.server.admin, self.server.role_ceiling);
+            st.greeting = (self.server.daemon_epoch, self.server.app_version.clone());
+            if other_daemon {
+                st.config_problem = None;
+            }
         }
         self.wire = Some(wire);
         self.phase = Phase::Live;

@@ -177,7 +177,19 @@ pub(super) struct SessionsUi {
     rows: Vec<Row>,
     /// Idle sessions being ended on a thread.
     ending: Option<Receiver<Ended>>,
+    /// What the window said about this account's own session daemon and
+    /// about this program's file (`daemon_notice`).
+    pub(super) daemon: daemon_notice::DaemonUi,
 }
+
+/// The older daemon's notice and its update, the daemon's word on the
+/// config file, this program's file replaced by an install.
+#[path = "daemon_notice.rs"]
+pub(super) mod daemon_notice;
+
+#[cfg(test)]
+#[path = "daemon_notice_tests.rs"]
+mod daemon_notice_tests;
 
 impl std::fmt::Debug for SessionsUi {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -417,7 +429,7 @@ impl TerminalWindow {
 
     /// Takes a finished listing; returns whether to redraw.
     pub(super) fn sessions_ui_wake(&mut self, host: &mut dyn Host) -> bool {
-        let ended = self.end_idle_wake(host);
+        let ended = self.end_idle_wake(host) | self.daemon_update_wake(host);
         let Some((purpose, rx)) = self.sessions_ui.listing.take() else {
             return ended;
         };
@@ -1022,8 +1034,10 @@ impl TerminalWindow {
 
     /// After the first frame of the process's first local window: when the
     /// local daemon has detached sessions, a banner offers them (spec 10.2,
-    /// `session.reattach_banner`).
+    /// `session.reattach_banner`). Before that, in every window: whether an
+    /// install replaced this program's file since it started.
     pub(super) fn start_reattach_check(&mut self) {
+        self.check_program_replaced();
         if self.session.is_some()
             || !self.config.session.reattach_banner
             || crate::instance::session_connector().is_none()

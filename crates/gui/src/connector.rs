@@ -23,7 +23,7 @@
 use super::manage;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
 
 use crabitty_config::Config;
@@ -184,9 +184,11 @@ type WindowEnv = Arc<Vec<(std::ffi::OsString, std::ffi::OsString)>>;
 /// The GUI's [`SessionConnector`].
 pub struct Connector {
     /// The configuration (engine policies for the mirrors, `[session]`):
-    /// given, or loaded once on first use from `launch`, off the UI thread
-    /// (nothing of it before the first frame).
-    config: Arc<std::sync::OnceLock<Config>>,
+    /// given, or loaded on first use from `launch`, off the UI thread
+    /// (nothing of it before the first frame), then replaced by every
+    /// reload ([`SessionConnector::configure`]). Each attach and each dial
+    /// reads the one in force then.
+    config: Arc<RwLock<Option<Arc<Config>>>>,
     /// Where the configuration comes from (`--config`, `-o`).
     launch: Option<crabitty_core::LaunchOptions>,
     /// One blob cache per process (spec 6.7).
@@ -265,16 +267,17 @@ fn transport_events() -> Option<Arc<dyn crabitty_session_client::TransportEvents
 /// Installs a [`Connector`] as the core's session connector; its
 /// configuration is loaded as `launch` loads it, on first use.
 pub fn install(launch: &crabitty_core::LaunchOptions) {
+    // The program file as it is at start: a window tells an install that
+    // replaced it later (macOS and Windows compare with this note).
+    crabitty_core::session::program_file::note_start();
     crabitty_core::instance::set_session_connector(Some(Arc::new(Connector::lazy(launch))));
 }
 
 impl Connector {
     /// A connector with the GUI's configuration.
     pub fn new(config: &Config) -> Self {
-        let cell = std::sync::OnceLock::new();
-        let _ = cell.set(config.clone());
         Self {
-            config: Arc::new(cell),
+            config: Arc::new(RwLock::new(Some(Arc::new(config.clone())))),
             launch: None,
             blobs: BlobCache::shared(),
             endpoint: None,
@@ -291,7 +294,7 @@ impl Connector {
     /// loads it.
     pub fn lazy(launch: &crabitty_core::LaunchOptions) -> Self {
         Self {
-            config: Arc::new(std::sync::OnceLock::new()),
+            config: Arc::new(RwLock::new(None)),
             launch: Some(crabitty_core::LaunchOptions {
                 config: launch.config.clone(),
                 overrides: launch.overrides.clone(),
@@ -325,11 +328,33 @@ impl Connector {
         }
     }
 
-    fn config(&self) -> &Config {
-        self.config.get_or_init(|| match &self.launch {
+    /// The configuration in force now: the last reload's, else loaded
+    /// once as `launch` loads it.
+    fn config(&self) -> Arc<Config> {
+        if let Some(c) = self
+            .config
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+        {
+            return c;
+        }
+        let loaded = Arc::new(match &self.launch {
             Some(l) => crabitty_core::Startup::load(l).config,
             None => Config::default(),
-        })
+        });
+        // A reload that came meanwhile wins.
+        self.config
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get_or_insert(loaded)
+            .clone()
+    }
+
+    /// How a connection made now waits and pings: `session.lost_after` of
+    /// the configuration in force ([`timing_of`]).
+    fn timing(&self) -> Timing {
+        timing_of(&self.config())
     }
 
     /// The local daemon at `endpoint`, never started by the connector
@@ -431,11 +456,7 @@ impl Connector {
                 &crabitty_config::sharing::Lookup::system(),
             )?,
         };
-        let conn = guest::connect(
-            Arc::new(dialer),
-            self.hello(Purpose::Guest),
-            Timing::default(),
-        )?;
+        let conn = guest::connect(Arc::new(dialer), self.hello(Purpose::Guest), self.timing())?;
         Ok(self.prepared(conn))
     }
 
@@ -588,8 +609,8 @@ impl Connector {
     }
 
     fn dial(&self, dialer: Arc<dyn Dialer>, purpose: Purpose) -> Result<Connection, String> {
-        let conn = Connection::dial(dialer, self.hello(purpose), Timing::default())
-            .map_err(|e| text(&e))?;
+        let conn =
+            Connection::dial(dialer, self.hello(purpose), self.timing()).map_err(|e| text(&e))?;
         Ok(self.prepared(conn))
     }
 
@@ -597,7 +618,7 @@ impl Connector {
     /// keep their clipboard refused), blob cache and transport events.
     fn prepared(&self, mut conn: Connection) -> Connection {
         let size = crabitty_vt_core::Size::new(80, 24);
-        conn.set_engine_config(crabitty_core::apply::engine_config(self.config(), size));
+        conn.set_engine_config(crabitty_core::apply::engine_config(&self.config(), size));
         conn.set_blob_cache(self.blobs.clone());
         if let Some(e) = transport_events() {
             conn.set_transport_events(e);
@@ -706,6 +727,7 @@ impl Connector {
                     (o.role, o.view),
                     (cols, rows, cell_px),
                     waker,
+                    true,
                 );
             }
             // Another host, or an older service: the first counter its
@@ -742,20 +764,28 @@ impl Connector {
                 },
             }),
         };
-        self.attach_on(conn, kind, o.role, o.view, (cols, rows, cell_px), waker)
+        self.attach_on(
+            conn,
+            kind,
+            (o.role, o.view),
+            (cols, rows, cell_px),
+            waker,
+            local,
+        )
     }
 
-    /// Attaches on `conn` as `kind` says, with the window's area.
+    /// Attaches on `conn` as `kind` says, with the window's area. `local`:
+    /// the connection is to this account's own daemon on this machine.
     fn attach_on(
         &self,
         conn: Connection,
         kind: AttachKind,
-        role: Role,
-        view: ViewMode,
+        (role, view): (Role, ViewMode),
         area: (u16, u16, (u16, u16)),
         waker: Arc<dyn Waker>,
+        local: bool,
     ) -> Result<Box<dyn SessionLink>, String> {
-        let session = self.attach_session(conn, kind, role, view, area, waker)?;
+        let session = self.attach_session(conn, kind, (role, view), area, waker, local)?;
         Ok(Box::new(session))
     }
 
@@ -765,6 +795,7 @@ impl Connector {
     /// the attach), so that no session is left in the service without the
     /// window it was made for. `started`: the command lines its panes were
     /// started with, for a layout saved from the window.
+    #[allow(clippy::too_many_arguments)]
     fn attach_made(
         &self,
         conn: Connection,
@@ -773,6 +804,7 @@ impl Connector {
         (role, view): (Role, ViewMode),
         area: (u16, u16, (u16, u16)),
         waker: Arc<dyn Waker>,
+        local: bool,
     ) -> Result<Box<dyn SessionLink>, String> {
         let session = attach_or_end(
             made,
@@ -780,10 +812,10 @@ impl Connector {
                 self.attach_session(
                     conn,
                     AttachKind::Existing(SessionTarget::Id(made)),
-                    role,
-                    view,
+                    (role, view),
                     area,
                     waker,
+                    local,
                 )
             },
             |id| self.end_made(id),
@@ -803,15 +835,19 @@ impl Connector {
         }
     }
 
-    /// Attaches on `conn` as `kind` says, with the window's area.
+    /// Attaches on `conn` as `kind` says, with the window's area. On a
+    /// connection to this account's own daemon on this machine (`local`)
+    /// the link asks to be told whether the daemon could read the config
+    /// file (`watch_config`; a daemon without the feature is asked
+    /// nothing).
     fn attach_session(
         &self,
         conn: Connection,
         kind: AttachKind,
-        role: Role,
-        view: ViewMode,
+        (role, view): (Role, ViewMode),
         (cols, rows, cell_px): (u16, u16, (u16, u16)),
         waker: Arc<dyn Waker>,
+        local: bool,
     ) -> Result<crabitty_session_client::AttachedSession, String> {
         let params = AttachParams {
             role,
@@ -830,15 +866,20 @@ impl Connector {
             resume_token: [0; 16],
             resume: None,
         };
-        conn.attach(
-            AttachRequest {
-                kind,
-                params,
-                detach_others: false,
-            },
-            waker,
-        )
-        .map_err(|e| text(&e))
+        let session = conn
+            .attach(
+                AttachRequest {
+                    kind,
+                    params,
+                    detach_others: false,
+                },
+                waker,
+            )
+            .map_err(|e| text(&e))?;
+        if local {
+            session.watch_config();
+        }
+        Ok(session)
     }
 
     /// Makes a session of the local service from a whole layout and
@@ -884,6 +925,7 @@ impl Connector {
             (Role::ReadWrite, ViewMode::Follow),
             area,
             waker,
+            true,
         )
     }
 
@@ -961,8 +1003,23 @@ fn root_refusal(euid: Option<u32>, owner: &str) -> Option<String> {
     })
 }
 
+/// The timing of a connection made with `config`: `session.lost_after`
+/// (within its range, 5 to 300 s), the rest as the session client's.
+fn timing_of(config: &Config) -> Timing {
+    Timing {
+        lost_after: config
+            .session
+            .lost_after
+            .as_std()
+            .clamp(Duration::from_secs(5), Duration::from_secs(300)),
+        ..Timing::default()
+    }
+}
+
 fn hello_for(purpose: Purpose) -> HelloOptions {
-    let mut h = HelloOptions::new(ClientKind::Gui, env!("CARGO_PKG_VERSION"));
+    // The build stamp (at most 64 bytes, the field's limit): the daemon's
+    // list of clients tells builds apart.
+    let mut h = HelloOptions::new(ClientKind::Gui, crabitty_brand::VERSION_TEXT);
     if purpose != Purpose::Window || cfg!(windows) {
         h.features &= !crabitty_session_proto::features::CONTROL;
     }
@@ -1440,7 +1497,7 @@ impl Connector {
     /// never started for it.
     fn overview_connection(&self, target: &OverviewTarget) -> Result<Connection, String> {
         let dial = |d: Result<Arc<dyn Dialer>, String>| -> Result<Connection, String> {
-            Connection::dial(d?, self.hello(Purpose::Other), Timing::default())
+            Connection::dial(d?, self.hello(Purpose::Other), self.timing())
                 .map(|c| self.prepared(c))
                 .map_err(|e| overview_text(target, &e))
         };
@@ -1700,7 +1757,7 @@ impl SessionConnector for Connector {
     /// ([`Connection::end_all`]); a local daemon that does not run is never
     /// started and has nothing to end.
     fn kill_all(&self, host: Option<&str>) -> Result<EndAll, String> {
-        let Some(mut conn) = self.running_connection(host, Timing::default())? else {
+        let Some(mut conn) = self.running_connection(host, self.timing())? else {
             return Ok(EndAll::default());
         };
         conn.end_all().map_err(|e| text(&e))
@@ -1715,7 +1772,7 @@ impl SessionConnector for Connector {
     fn session_summaries(&self, host: Option<&str>) -> Result<Vec<SessionSummary>, String> {
         let timing = Timing {
             request: SUMMARY_WAIT,
-            ..Timing::default()
+            ..self.timing()
         };
         let Some(mut conn) = self.running_connection(host, timing)? else {
             return Ok(Vec::new());
@@ -1816,7 +1873,13 @@ impl SessionConnector for Connector {
             state: ConnectionState::Connecting,
             tmux: matches!(o.target, AttachTarget::Tmux { .. }),
         });
-        lock(&pending.shared).guest_of = guest_of;
+        {
+            let mut st = lock(&pending.shared);
+            st.guest_of = guest_of;
+            // Only this account's own daemon on this machine tells the
+            // window its build and its word on the config file.
+            st.local = matches!(o.target, AttachTarget::Local { .. });
+        }
         let shared = pending.shared.clone();
         let me = self.twin();
         std::thread::Builder::new()
@@ -1856,6 +1919,8 @@ impl SessionConnector for Connector {
             state: ConnectionState::Connecting,
             tmux: false,
         });
+        // A session made from a layout is always the local daemon's.
+        lock(&pending.shared).local = true;
         let shared = pending.shared.clone();
         let me = self.twin();
         std::thread::Builder::new()
@@ -1869,6 +1934,155 @@ impl SessionConnector for Connector {
             .map_err(|e| e.to_string())?;
         Ok(Box::new(pending))
     }
+
+    /// Runs this program's own session program with the fixed update
+    /// arguments ([`update_command`]); nothing a daemon said reaches it.
+    fn update_daemon(&self) -> Result<String, String> {
+        let cmd = update_command(self.session_binary.as_deref())?;
+        run_update(update_process(&cmd))
+    }
+
+    fn configure(&self, config: &Config) {
+        *self
+            .config
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Arc::new(config.clone()));
+    }
+}
+
+// ------------------------------------------------------------- update
+
+/// The arguments of the session program that update the running daemon
+/// on Linux and macOS (`daemon --upgrade`).
+pub const UNIX_UPDATE_ARGS: [&str; 2] = ["daemon", "--upgrade"];
+
+/// The arguments of this program that update the running daemon on
+/// Windows (`sessiond --upgrade`).
+pub const WINDOWS_UPDATE_ARGS: [&str; 2] = ["sessiond", "--upgrade"];
+
+/// The most bytes of the update's output read.
+const UPDATE_OUTPUT_MAX: usize = 4096;
+
+/// The most characters of the update's answer or refusal kept (its
+/// refusals are whole sentences that name a path and what to do).
+pub const UPDATE_SENTENCE_MAX: usize = 1000;
+
+/// The program and arguments that update this account's own daemon: on
+/// Linux and macOS the session program this connector already resolved
+/// (beside this program, or in `<prefix>/lib/<DIR_NAME>/`) with
+/// [`UNIX_UPDATE_ARGS`]; on Windows this program itself (the launcher an
+/// install replaced; never a build found through `helper_candidates`,
+/// which may be the build this window was compiled from) with
+/// [`WINDOWS_UPDATE_ARGS`]. Built from this program's own knowledge only.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UpdateCommand {
+    /// The program.
+    pub program: PathBuf,
+    /// Its arguments, fixed.
+    pub args: [&'static str; 2],
+}
+
+/// The update's command (see [`UpdateCommand`]); `Err` with the sentence a
+/// window shows when the program is not known.
+pub fn update_command(session_binary: Option<&std::path::Path>) -> Result<UpdateCommand, String> {
+    #[cfg(windows)]
+    {
+        let _ = session_binary;
+        let program = std::env::current_exe()
+            .map_err(|_| crabitty_core::session::UPDATE_NO_PROGRAM.to_owned())?;
+        Ok(UpdateCommand {
+            program,
+            args: WINDOWS_UPDATE_ARGS,
+        })
+    }
+    #[cfg(not(windows))]
+    {
+        session_binary
+            .map(|p| UpdateCommand {
+                program: p.to_path_buf(),
+                args: UNIX_UPDATE_ARGS,
+            })
+            .ok_or_else(|| crabitty_core::session::UPDATE_NO_PROGRAM.to_owned())
+    }
+}
+
+/// The process of `cmd`: no input, its output and errors read back, and
+/// on Windows no console window.
+pub fn update_process(cmd: &UpdateCommand) -> std::process::Command {
+    let mut c = std::process::Command::new(&cmd.program);
+    c.args(cmd.args)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt as _;
+        /// `CREATE_NO_WINDOW` (process creation flags).
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        c.creation_flags(CREATE_NO_WINDOW);
+    }
+    c
+}
+
+/// Runs the update and waits for it ([`update_outcome`]).
+pub fn run_update(mut c: std::process::Command) -> Result<String, String> {
+    let out = c.output().map_err(|e| {
+        format!(
+            "The session program could not be started ({}), so the session daemon was not \
+             updated.",
+            crabitty_core::notify::sanitize(&e.to_string(), UPDATE_SENTENCE_MAX)
+        )
+    })?;
+    update_outcome(
+        out.status.success(),
+        &out.stdout,
+        &out.stderr,
+        out.status.code(),
+    )
+}
+
+/// What the update said: exit 0, its answer on the output stream; else
+/// its refusal on the error stream, after the program's name and
+/// "upgrade: " (taken off). Both are shown as text only: cleaned of
+/// control and direction characters, at most [`UPDATE_SENTENCE_MAX`] characters
+/// of the first [`UPDATE_OUTPUT_MAX`] bytes.
+pub fn update_outcome(
+    ok: bool,
+    stdout: &[u8],
+    stderr: &[u8],
+    code: Option<i32>,
+) -> Result<String, String> {
+    let read =
+        |b: &[u8]| String::from_utf8_lossy(&b[..b.len().min(UPDATE_OUTPUT_MAX)]).into_owned();
+    let said = |b: &[u8]| {
+        crabitty_core::notify::sanitize(without_name(read(b).trim()), UPDATE_SENTENCE_MAX)
+    };
+    if ok {
+        return Ok(said(stdout));
+    }
+    let why = said(stderr);
+    if why.is_empty() {
+        return Err(match code {
+            Some(c) => format!("The update stopped without saying why (exit status {c})."),
+            None => "The update stopped without saying why.".to_owned(),
+        });
+    }
+    Err(why)
+}
+
+/// `text` without the program's name and "upgrade: " in front (the
+/// session program says `<name>: upgrade: <refusal>`, this program
+/// `<name>: <refusal>`).
+fn without_name(text: &str) -> &str {
+    for name in [
+        crabitty_brand::SESSION_BINARY_NAME,
+        crabitty_brand::BINARY_NAME,
+    ] {
+        if let Some(rest) = text.strip_prefix(name).and_then(|r| r.strip_prefix(": ")) {
+            return rest.strip_prefix("upgrade: ").unwrap_or(rest);
+        }
+    }
+    text
 }
 
 // ------------------------------------------------- channels to a host
@@ -2157,7 +2371,7 @@ impl Connector {
             crabitty_core::instance::set_askpass_waker(asker);
         }
         let dialed = match self.dialer(h, false) {
-            Ok(d) => Connection::dial(d, self.hello(Purpose::Other), Timing::default())
+            Ok(d) => Connection::dial(d, self.hello(Purpose::Other), self.timing())
                 .map(|c| self.prepared(c))
                 .map_err(|e| dial_failure(h, &e)),
             Err(why) => Err(sentence(&why)),
@@ -2323,6 +2537,11 @@ struct PendingState {
     place: Option<(u64, bool)>,
     /// The subscription to the machine's figures, for the real link.
     stats: Option<StatsSpec>,
+    /// The link is to this account's own daemon on this machine
+    /// ([`AttachTarget::Local`], a session made from a layout): only such a
+    /// link says the daemon's build and config state
+    /// ([`SessionLink::local_daemon`]), whatever the link below says.
+    local: bool,
 }
 
 /// A link that connects on a thread (see the module documentation).
@@ -2599,6 +2818,34 @@ impl SessionLink for PendingLink {
 
     fn made(&self) -> Option<crabitty_core::window_registry::SessionStamp> {
         self.with(|s| s.link.as_ref().and_then(|l| l.made()))
+    }
+
+    /// Only for a link this connector made to this account's own daemon
+    /// on this machine; never for one over SSH, a pairing or another
+    /// account's socket.
+    fn local_daemon(&self) -> Option<crabitty_core::session::LocalDaemon> {
+        self.with(|s| {
+            if !s.local || s.guest_of.is_some() {
+                return None;
+            }
+            s.link.as_ref().and_then(|l| l.local_daemon())
+        })
+    }
+
+    fn started_with(&self, pane: PaneId) -> Option<Vec<String>> {
+        self.with(|s| s.link.as_ref().and_then(|l| l.started_with(pane)))
+    }
+
+    fn pid_probe(&self, pane: PaneId) -> crabitty_core::session::PidProbe {
+        // The link of the moment, asked at each read: none before the
+        // connection is made. The lock is let go before the read, which
+        // may wait for the service.
+        let shared = Arc::downgrade(&self.shared);
+        crabitty_core::session::PidProbe::new(move || {
+            let shared = shared.upgrade()?;
+            let probe = lock(&shared).link.as_ref()?.pid_probe(pane);
+            probe.read()
+        })
     }
 
     fn folder_probe(&self, pane: PaneId) -> crabitty_core::window_registry::FolderProbe {
@@ -3436,5 +3683,440 @@ mod made_tests {
                 (PaneId(3), vec!["make".to_owned(), "run".to_owned()])
             ]
         );
+    }
+}
+
+#[cfg(test)]
+mod update_tests {
+    //! The update button's command, how its answer is read, the timing of
+    //! the next connection, the build stamp in the greeting, and what the
+    //! window's link passes on of the daemon.
+
+    use super::*;
+    use crabitty_core::session::{LocalDaemon, PidProbe};
+
+    /// Broken, this shows the update running another program than this
+    /// program's own session program (on Windows: this program itself,
+    /// never a build found elsewhere), with other arguments than the fixed
+    /// ones, or with no window kept from popping up on Windows.
+    #[test]
+    fn the_update_runs_the_own_program_with_the_fixed_arguments() {
+        let given = std::path::Path::new("/opt/app/lib/session-program");
+        let cmd = update_command(Some(given)).expect("a command");
+        #[cfg(not(windows))]
+        {
+            assert_eq!(cmd.program, given);
+            assert_eq!(cmd.args, ["daemon", "--upgrade"]);
+            assert_eq!(UNIX_UPDATE_ARGS, ["daemon", "--upgrade"]);
+            assert_eq!(
+                update_command(None),
+                Err(crabitty_core::session::UPDATE_NO_PROGRAM.to_owned())
+            );
+        }
+        #[cfg(windows)]
+        {
+            // The window's own program, whatever was found elsewhere.
+            assert_eq!(cmd.program, std::env::current_exe().unwrap());
+            assert_eq!(cmd.args, ["sessiond", "--upgrade"]);
+            assert_eq!(WINDOWS_UPDATE_ARGS, ["sessiond", "--upgrade"]);
+            assert_eq!(update_command(None).unwrap().program, cmd.program);
+        }
+        let p = update_process(&cmd);
+        assert_eq!(p.get_program(), cmd.program.as_os_str());
+        let args: Vec<&std::ffi::OsStr> = p.get_args().collect();
+        assert_eq!(args, cmd.args.map(std::ffi::OsStr::new));
+        // Nothing is added to the environment.
+        assert_eq!(p.get_envs().count(), 0);
+    }
+
+    /// Broken, this shows a connector without its session program running
+    /// something anyway, or saying nothing a person can act on.
+    #[cfg(not(windows))]
+    #[test]
+    fn without_the_session_program_nothing_runs() {
+        let c = Connector::new(&Config::default()).with_endpoint(Endpoint {
+            path: std::env::temp_dir().join("no-such-socket"),
+        });
+        assert_eq!(
+            c.update_daemon(),
+            Err(crabitty_core::session::UPDATE_NO_PROGRAM.to_owned())
+        );
+    }
+
+    /// Broken, this shows the update's answer or refusal shown with the
+    /// program's name in front, a control or direction character reaching
+    /// the window, a refusal without words, or no bound on what is read.
+    #[test]
+    fn the_answer_and_the_refusal_are_read_as_text() {
+        let name = crabitty_brand::SESSION_BINARY_NAME;
+        assert_eq!(
+            update_outcome(
+                true,
+                format!("{name}: the session daemon was handed over to process 42\n").as_bytes(),
+                b"",
+                Some(0)
+            ),
+            Ok("the session daemon was handed over to process 42".to_owned())
+        );
+        // Windows' own program says it without a name.
+        assert_eq!(
+            update_outcome(
+                true,
+                b"the session daemon was handed over\r\n",
+                b"",
+                Some(0)
+            ),
+            Ok("the session daemon was handed over".to_owned())
+        );
+        let refusal = "The session daemon's program /opt/x is no longer there, so the session \
+                       daemon cannot be updated while it runs.";
+        assert_eq!(
+            update_outcome(
+                false,
+                b"",
+                format!("{name}: upgrade: {refusal}\n").as_bytes(),
+                Some(1)
+            ),
+            Err(refusal.to_owned())
+        );
+        assert_eq!(
+            update_outcome(
+                false,
+                b"",
+                format!(
+                    "{}: no running daemon accepts upgrades (x)\n",
+                    crabitty_brand::BINARY_NAME
+                )
+                .as_bytes(),
+                Some(1)
+            ),
+            Err("no running daemon accepts upgrades (x)".to_owned())
+        );
+        assert_eq!(
+            update_outcome(false, b"", b"", Some(1)),
+            Err("The update stopped without saying why (exit status 1).".to_owned())
+        );
+        let hostile = update_outcome(
+            false,
+            b"",
+            format!("{name}: upgrade: a\u{1b}[2Jb\u{202e}c\nd\u{7}").as_bytes(),
+            Some(1),
+        )
+        .unwrap_err();
+        assert!(
+            !hostile.chars().any(|c| c.is_control() || c == '\u{202e}'),
+            "{hostile:?}"
+        );
+        let long = update_outcome(false, b"", &[b'x'; 100_000], Some(1)).unwrap_err();
+        assert!(
+            long.chars().count() <= UPDATE_SENTENCE_MAX,
+            "{}",
+            long.len()
+        );
+    }
+
+    /// A private folder for a stand-in session program and its home and
+    /// XDG folders.
+    #[cfg(unix)]
+    fn private(name: &str) -> PathBuf {
+        use std::os::unix::fs::DirBuilderExt as _;
+        let d = std::env::temp_dir().join(format!("upd-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::DirBuilder::new()
+            .mode(0o700)
+            .recursive(true)
+            .create(&d)
+            .unwrap();
+        d
+    }
+
+    /// A stand-in session program (a shell script) in `dir` that writes
+    /// its arguments to `args`, says `out` and `err` and exits with
+    /// `code`.
+    #[cfg(unix)]
+    fn stand_in(dir: &std::path::Path, out: &str, err: &str, code: u8) -> PathBuf {
+        use std::os::unix::fs::PermissionsExt as _;
+        let p = dir.join("session-program");
+        std::fs::write(
+            &p,
+            format!(
+                "#!/bin/sh\nprintf '%s\\n' \"$@\" > '{}'\nprintf '%s' '{out}'\nprintf '%s' '{err}' >&2\nexit {code}\n",
+                dir.join("args").display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o700)).unwrap();
+        p
+    }
+
+    /// The process of `cmd` with a private home and private XDG folders
+    /// (a stand-in reads none, but a test never reaches the person's).
+    #[cfg(unix)]
+    fn isolated(cmd: &UpdateCommand, dir: &std::path::Path) -> std::process::Command {
+        let mut p = update_process(cmd);
+        p.env("HOME", dir);
+        for v in [
+            "XDG_CONFIG_HOME",
+            "XDG_DATA_HOME",
+            "XDG_STATE_HOME",
+            "XDG_CACHE_HOME",
+            "XDG_RUNTIME_DIR",
+        ] {
+            p.env(v, dir.join(v));
+        }
+        p
+    }
+
+    /// Broken, this shows the stand-in session program run with other
+    /// arguments than `daemon --upgrade`, its answer lost, or its refusal
+    /// not passed on as it said it.
+    #[cfg(unix)]
+    #[test]
+    fn a_stand_in_session_program_gets_exactly_the_update_arguments() {
+        let name = crabitty_brand::SESSION_BINARY_NAME;
+        let dir = private("ok");
+        let program = stand_in(
+            &dir,
+            &format!("{name}: the session daemon was handed over to process 7"),
+            "",
+            0,
+        );
+        let cmd = update_command(Some(&program)).unwrap();
+        assert_eq!(
+            run_update(isolated(&cmd, &dir)),
+            Ok("the session daemon was handed over to process 7".to_owned())
+        );
+        assert_eq!(
+            std::fs::read_to_string(dir.join("args")).unwrap(),
+            "daemon\n--upgrade\n"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+
+        let dir = private("refused");
+        let refusal = "The session daemon was not updated, because it is busy. Try again.";
+        let program = stand_in(&dir, "", &format!("{name}: upgrade: {refusal}"), 1);
+        let cmd = update_command(Some(&program)).unwrap();
+        assert_eq!(run_update(isolated(&cmd, &dir)), Err(refusal.to_owned()));
+        let _ = std::fs::remove_dir_all(&dir);
+
+        // A program that is not there: one sentence, nothing else.
+        let cmd =
+            update_command(Some(std::path::Path::new("/nonexistent/session-program"))).unwrap();
+        let e = run_update(update_process(&cmd)).unwrap_err();
+        assert!(e.contains("could not be started"), "{e}");
+    }
+
+    /// Broken, this shows `session.lost_after` read by nothing (a
+    /// connection always waiting 15 s), a changed value not reaching the
+    /// next connection, or a value outside its range taken as it is.
+    #[test]
+    fn a_changed_lost_after_reaches_the_next_connection() {
+        let c = Connector::new(&Config::default());
+        assert_eq!(c.timing().lost_after, Duration::from_secs(15));
+        let mut changed = Config::default();
+        changed.session.lost_after = crabitty_config::units::Duration::from_secs(7);
+        SessionConnector::configure(&c, &changed);
+        assert_eq!(c.timing().lost_after, Duration::from_secs(7));
+        // The connector's other threads read the same configuration.
+        assert_eq!(c.twin().timing().lost_after, Duration::from_secs(7));
+        // The rest as before.
+        let t = c.timing();
+        let d = Timing::default();
+        assert_eq!(
+            (t.hello, t.request, t.ping_after),
+            (d.hello, d.request, d.ping_after)
+        );
+        // Within the range the config file allows.
+        changed.session.lost_after = crabitty_config::units::Duration::from_millis(10);
+        assert_eq!(timing_of(&changed).lost_after, Duration::from_secs(5));
+        changed.session.lost_after = crabitty_config::units::Duration::from_secs(9999);
+        assert_eq!(timing_of(&changed).lost_after, Duration::from_secs(300));
+        // A lazy connector takes a reload over what it would load.
+        let lazy = Connector::lazy(&crabitty_core::LaunchOptions::default());
+        changed.session.lost_after = crabitty_config::units::Duration::from_secs(42);
+        SessionConnector::configure(&lazy, &changed);
+        assert_eq!(lazy.timing().lost_after, Duration::from_secs(42));
+        assert_eq!(
+            lazy.config().session.subscribe,
+            changed.session.subscribe,
+            "the next attach reads the same configuration"
+        );
+    }
+
+    /// Broken, this shows the window's greeting saying the bare package
+    /// version (the daemon's list of clients cannot tell builds apart) or
+    /// a stamp longer than the field takes.
+    #[test]
+    fn the_greeting_says_the_build_stamp() {
+        for p in [Purpose::Window, Purpose::Guest, Purpose::Other] {
+            assert_eq!(hello_for(p).app_version, crabitty_brand::VERSION_TEXT);
+        }
+        assert!(crabitty_brand::VERSION_TEXT.len() <= crabitty_session_proto::text::NAME_MAX);
+    }
+
+    /// What a link below the pending one says.
+    struct Inner {
+        daemon: Option<LocalDaemon>,
+    }
+
+    impl SessionLink for Inner {
+        fn info(&self) -> SessionInfoView {
+            SessionInfoView {
+                name: "s".into(),
+                host: String::new(),
+                alias: None,
+                role: Role::ReadWrite,
+                view: ViewMode::Follow,
+                state: ConnectionState::Connected { screen_mode: false },
+                tmux: false,
+            }
+        }
+        fn send_intent(&self, _: Intent) -> IntentId {
+            IntentId(1)
+        }
+        fn take_updates(&self) -> Vec<SessionUpdate> {
+            Vec::new()
+        }
+        fn report_area(&self, _: u16, _: u16, _: (u16, u16)) {}
+        fn presence(&self, _: Presence) {}
+        fn answer(&self, _: ClientAnswer) {}
+        fn set_view(&self, _: ViewMode) {}
+        fn open_channel(&self, _: &str, _: &str) -> Result<ChannelId, String> {
+            Err("no".into())
+        }
+        fn channel_send(&self, _: ChannelId, _: Vec<u8>) {}
+        fn detach(&self) {}
+        fn local_daemon(&self) -> Option<LocalDaemon> {
+            self.daemon.clone()
+        }
+        fn started_with(&self, pane: PaneId) -> Option<Vec<String>> {
+            (pane == PaneId(3)).then(|| vec!["htop".to_owned()])
+        }
+        fn pid_probe(&self, pane: PaneId) -> PidProbe {
+            PidProbe::new(move || (pane == PaneId(3)).then_some(4242))
+        }
+    }
+
+    fn pending(local: bool, guest: bool) -> PendingLink {
+        let p = PendingLink::new(SessionInfoView {
+            name: "s".into(),
+            host: String::new(),
+            alias: None,
+            role: Role::ReadWrite,
+            view: ViewMode::Follow,
+            state: ConnectionState::Connecting,
+            tmux: false,
+        });
+        {
+            let mut st = lock(&p.shared);
+            st.local = local;
+            st.guest_of = guest.then(|| "dana".to_owned());
+        }
+        p
+    }
+
+    fn said() -> LocalDaemon {
+        LocalDaemon {
+            epoch: 9,
+            version: "0.0.0".into(),
+            config_problem: Some("The session daemon could not read your config file.".into()),
+        }
+    }
+
+    /// Broken, this shows a window told of a daemon over SSH, a pairing
+    /// or another account's socket as if it were this account's own here
+    /// (its notice's button updates the local daemon), the local daemon's
+    /// state lost on the way, or a layout saved from a session window
+    /// without the command lines and programs of its panes.
+    #[test]
+    fn the_pending_link_passes_on_only_the_local_daemon_and_the_pane_facts() {
+        let p = pending(true, false);
+        assert_eq!(p.local_daemon(), None, "nothing before the connection");
+        assert_eq!(p.pid_probe(PaneId(3)).read(), None);
+        PendingLink::connected(
+            &p.shared,
+            Ok(Box::new(Inner {
+                daemon: Some(said()),
+            })),
+        );
+        assert_eq!(p.local_daemon(), Some(said()));
+        assert_eq!(p.started_with(PaneId(3)), Some(vec!["htop".to_owned()]));
+        assert_eq!(p.started_with(PaneId(4)), None);
+        assert_eq!(p.pid_probe(PaneId(3)).read(), Some(4242));
+        for (local, guest) in [(false, false), (true, true), (false, true)] {
+            let p = pending(local, guest);
+            PendingLink::connected(
+                &p.shared,
+                Ok(Box::new(Inner {
+                    daemon: Some(said()),
+                })),
+            );
+            assert_eq!(p.local_daemon(), None, "local {local}, guest {guest}");
+        }
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod stamp_tests {
+    use super::*;
+    use crabitty_sessiond::testing::{TestDaemon, TestOptions};
+
+    struct Quiet;
+    impl Waker for Quiet {
+        fn wake(&self) {}
+    }
+
+    /// The window's link until it says the daemon, at most 10 s.
+    fn daemon_of(link: &dyn SessionLink) -> crabitty_core::session::LocalDaemon {
+        let end = Instant::now() + Duration::from_secs(10);
+        loop {
+            let _ = link.take_updates();
+            if let Some(d) = link.local_daemon() {
+                return d;
+            }
+            assert!(Instant::now() < end, "the link never said its daemon");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    /// Broken, this shows a session window of the local daemon not told the
+    /// build the daemon says in its greeting (a test daemon says an older
+    /// one here), so no window could offer the update.
+    #[test]
+    fn a_local_session_window_hears_the_daemons_build() {
+        for (stamp, order) in [
+            ("0.0.0", crabitty_brand::BuildOrder::TheirsOlder),
+            (
+                crabitty_brand::VERSION_TEXT,
+                crabitty_brand::BuildOrder::Same,
+            ),
+        ] {
+            let td = TestDaemon::start_with(TestOptions {
+                scripted: true,
+                app_version: Some(stamp.into()),
+                ..TestOptions::default()
+            })
+            .expect("test daemon");
+            let c = Connector::new(&Config::default()).with_endpoint(td.endpoint());
+            let link = c
+                .attach(
+                    AttachTarget::Local {
+                        session: Some("stamped".into()),
+                        new: true,
+                        launch: None,
+                    },
+                    Role::ReadWrite,
+                    ViewMode::Follow,
+                    Arc::new(Quiet),
+                )
+                .expect("a link");
+            let d = daemon_of(&*link);
+            assert_eq!(d.version, stamp);
+            assert_eq!(
+                crabitty_brand::compare_builds(crabitty_brand::VERSION_TEXT, &d.version),
+                order
+            );
+            link.detach();
+        }
     }
 }

@@ -195,6 +195,10 @@ pub struct TestOptions {
     /// The actor's run-time rules of a root service (tmux adoption and
     /// relay requests refused), without being root. Nothing else of a root service changes.
     pub as_root: bool,
+    /// The build stamp the daemon says in its greeting instead of this
+    /// build's (`crabitty_brand::VERSION_TEXT`): a client's test of an
+    /// older, newer or other build.
+    pub app_version: Option<String>,
 }
 
 impl Default for TestOptions {
@@ -235,6 +239,7 @@ impl Default for TestOptions {
             share_base: None,
             share_resolver: None,
             as_root: false,
+            app_version: None,
         }
     }
 }
@@ -477,7 +482,10 @@ impl TestDaemon {
             socket: socket.clone(),
             info: DaemonInfo {
                 epoch: crate::actor::random_epoch(),
-                app_version: crabitty_brand::VERSION_TEXT.into(),
+                app_version: o
+                    .app_version
+                    .clone()
+                    .unwrap_or_else(|| crabitty_brand::VERSION_TEXT.into()),
                 host_label: "test-host".into(),
                 // As `run_daemon`: the identity's key id the relay state
                 // file records.

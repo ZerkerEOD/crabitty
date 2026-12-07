@@ -716,7 +716,8 @@ impl Line {
                 magic: wire::MAGIC,
                 version: wire::VERSION,
                 pid: std::process::id(),
-                app_version: clip(env!("CARGO_PKG_VERSION")),
+                // The build stamp (at most 64 bytes).
+                app_version: clip(crabitty_brand::VERSION_TEXT),
                 conformance_rev: crabitty_vt_core::CONFORMANCE_REV,
                 saved_state_version: crabitty_vt_core::snapshot::SAVED_STATE_VERSION,
             }),
