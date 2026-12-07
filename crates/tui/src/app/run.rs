@@ -41,6 +41,10 @@ pub type Connect =
 pub struct RunOptions {
     /// The loaded configuration (defaults when none).
     pub config: crabitty_config::Config,
+    /// The config files `config` came from: watched while the client
+    /// runs, and a change applied at once ([`App::reload`]). `None`: the
+    /// settings stay as they are.
+    pub watch: Option<crabitty_config::Sources>,
     /// A line shown before attaching (the nesting warning).
     pub warning: Option<String>,
     /// This process is a guardian's child: watch the guardian
@@ -73,6 +77,63 @@ enum Ev {
     /// record of the console).
     Resized,
     Connected(Result<Box<dyn ClientLink>, String>),
+    /// The config files changed.
+    Config(crabitty_config::ReloadEvent),
+}
+
+/// What the status line says when the config file cannot be watched.
+pub const CONFIG_NOT_WATCHED: &str = "The terminal client cannot watch your config file; \
+     changes to it apply when you attach again.";
+
+/// Where the client stands with the config files before the screen is
+/// entered: the settings to start with, and what to say about them then.
+struct BeforeScreen {
+    config: crabitty_config::Config,
+    /// The last change could not be read (its first problem).
+    refused: Option<Option<crabitty_config::Diagnostic>>,
+    /// The files are not watched.
+    unwatched: bool,
+}
+
+impl BeforeScreen {
+    /// Takes a change that came before the screen was entered.
+    fn take(&mut self, ev: crabitty_config::ReloadEvent) {
+        match ev {
+            crabitty_config::ReloadEvent::Applied { config, .. } => {
+                self.config = *config;
+                self.refused = None;
+            }
+            crabitty_config::ReloadEvent::Rejected { diagnostics } => {
+                self.refused = Some(first_problem(&diagnostics));
+            }
+        }
+    }
+}
+
+/// The first error of a rejected load (errors come first), else its first
+/// diagnostic.
+fn first_problem(d: &[crabitty_config::Diagnostic]) -> Option<crabitty_config::Diagnostic> {
+    d.iter()
+        .find(|d| d.severity == crabitty_config::Severity::Error)
+        .or_else(|| d.first())
+        .cloned()
+}
+
+/// Watches `sources` from `current`; each change reaches the loop as
+/// [`Ev::Config`]. `None` when the watcher cannot start.
+fn watch(
+    sources: crabitty_config::Sources,
+    current: crabitty_config::Config,
+    tx: Sender<Ev>,
+) -> Option<crabitty_config::Watcher> {
+    crabitty_config::Watcher::spawn(
+        sources,
+        current,
+        Box::new(move |ev| {
+            let _ = tx.send(Ev::Config(ev));
+        }),
+    )
+    .ok()
 }
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -175,13 +236,22 @@ pub fn run_on(io: Io, opts: RunOptions, connect: Connect) -> Exit {
         tx: Mutex::new(tx.clone()),
         pending: AtomicBool::new(false),
     });
+    // Started before the probe, so that no change made while the client
+    // connects is missed; dropped (and stopped) when the client ends.
+    let watcher = opts
+        .watch
+        .clone()
+        .map(|w| watch(w, opts.config.clone(), tx.clone()));
     let mut lp = Loop {
         rx,
         waker,
         restorer,
         deferred: VecDeque::new(),
     };
-    lp.main(size.as_ref(), opts, connect, tx)
+    let unwatched = matches!(watcher, Some(None));
+    let exit = lp.main(size.as_ref(), opts, unwatched, connect, tx);
+    drop(watcher);
+    exit
 }
 
 struct Loop {
@@ -218,17 +288,21 @@ impl Loop {
         &mut self,
         size_of: &dyn Fn() -> Option<(u16, u16)>,
         opts: RunOptions,
+        unwatched: bool,
         connect: Connect,
         tx: Sender<Ev>,
     ) -> Exit {
-        // 1. The probe.
-        let ctx = ProbeContext {
-            overrides: caps_overrides(&opts.config.client.caps),
-            ..ProbeContext::from_env()
+        let mut settings = BeforeScreen {
+            config: opts.config,
+            refused: None,
+            unwatched,
         };
-        let mut probe = Probe::with_context(Instant::now(), ctx);
+        // 1. The probe. `[client.caps]` is applied to what it found when
+        // the screen is entered, and again whenever the config file
+        // changes.
+        let mut probe = Probe::with_context(Instant::now(), ProbeContext::from_env());
         self.restorer.write(&probe.request_bytes());
-        let caps = loop {
+        let detected = loop {
             let ev = self.next(Some(probe.deadline()));
             let state = match ev {
                 Some(Ev::Input(b)) => probe.feed(&b, Instant::now()),
@@ -278,6 +352,7 @@ impl Loop {
                 }
                 // The size is read when the screen is entered.
                 Some(Ev::Resized) => {}
+                Some(Ev::Config(c)) => settings.take(c),
                 Some(Ev::Connected(Ok(link))) => break link,
                 Some(Ev::Connected(Err(e))) => return self.finish(None, Exit::Failed(e)),
                 Some(Ev::InputClosed) | None => {
@@ -286,13 +361,21 @@ impl Loop {
             }
         };
         // 3. The alternate screen.
-        let (cfg, warnings) = AppConfig::from_config(&opts.config, &caps);
+        let mut caps = detected.clone();
+        caps_overrides(&settings.config.client.caps).apply(&mut caps);
+        let (cfg, warnings) = AppConfig::from_config(&settings.config, &caps);
         let size = size_of().unwrap_or((80, 24));
         let now = Instant::now();
         let mut app = App::new(cfg, link, caps.clone(), size, now);
+        app.set_detected_caps(detected);
         app.set_waker(self.waker.clone());
         if let Some(w) = warnings.first() {
             app.notice(w, now);
+        }
+        if let Some(first) = &settings.refused {
+            app.config_refused(first.as_ref(), now);
+        } else if settings.unwatched {
+            app.notice(CONFIG_NOT_WATCHED, now);
         }
         self.restorer.enter(&caps);
         let mut decoder = InputDecoder::default();
@@ -340,6 +423,10 @@ impl Loop {
                 }
                 Some(Ev::Resized) => resized = true,
                 Some(Ev::Connected(_)) => {}
+                Some(Ev::Config(c)) => {
+                    self.reload(&mut app, c, now);
+                    dirty = true;
+                }
                 None => {
                     for e in decoder.timeout(now) {
                         app.input(e, now);
@@ -368,6 +455,26 @@ impl Loop {
         let exit = app.exit().cloned().unwrap_or(Exit::Detached);
         app.shutdown();
         self.finish(Some(&mut app), exit)
+    }
+
+    /// Applies a change of the config files: the client's settings, and
+    /// the outer terminal's modes when a forced capability changed them. A
+    /// change that cannot be read keeps everything and says so.
+    fn reload(&mut self, app: &mut App, ev: crabitty_config::ReloadEvent, now: Instant) {
+        match ev {
+            crabitty_config::ReloadEvent::Applied { config, .. } => {
+                let (done, warnings) = app.reload(&config, now);
+                if let Some((old, new)) = &done.caps {
+                    self.restorer.change_modes(old, new);
+                }
+                if let Some(w) = warnings.first() {
+                    app.notice(w, now);
+                }
+            }
+            crabitty_config::ReloadEvent::Rejected { diagnostics } => {
+                app.config_refused(first_problem(&diagnostics).as_ref(), now);
+            }
+        }
     }
 
     /// Restores the terminal (removing the client's images first).

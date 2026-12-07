@@ -135,6 +135,22 @@ fn ui(scenario: &str, dir: &Path) {
         format!("{} {parent}", std::process::id()),
     )
     .expect("pid file");
+    let mut opts = RunOptions {
+        guarded: true,
+        ..RunOptions::default()
+    };
+    if scenario == "reload" {
+        // A config file of its own in the scratch folder, watched while
+        // the client runs; never the user's.
+        let user = dir.join("config.toml");
+        std::fs::write(&user, "[client.caps]\nkitty_keyboard = false\n").expect("config");
+        let sources = crabitty_config::Sources {
+            user: Some(user),
+            ..crabitty_config::Sources::default()
+        };
+        opts.config = crabitty_config::load(&sources).expect("loads").config;
+        opts.watch = Some(sources);
+    }
     let scenario = scenario.to_owned();
     let connect: super::run::Connect = Box::new(move |broker, waker| {
         if scenario == "askpass" {
@@ -176,13 +192,7 @@ fn ui(scenario: &str, dir: &Path) {
         waker.wake();
         Ok(link)
     });
-    let exit = run(
-        RunOptions {
-            guarded: true,
-            ..RunOptions::default()
-        },
-        connect,
-    );
+    let exit = run(opts, connect);
     if let Some(m) = exit.message() {
         eprintln!("{m}");
     }
@@ -414,6 +424,45 @@ fn a_resize_redraws_at_the_new_size() {
             && t.grid()
                 .active_row(29)
                 .is_some_and(|r| r.text().contains("work"))
+    });
+    o.key('b', Modifiers::CTRL);
+    o.key('d', Modifiers::NONE);
+    assert_eq!(o.restored(), 0);
+}
+
+/// Broken, this shows a running client ignoring a change of its config
+/// file (the status line stays at the bottom, the Kitty keyboard flags the
+/// file forces on are never set), a file that cannot be read saying
+/// nothing, or flags set by a change left on the outer terminal after the
+/// client leaves (the restore still using the modes of the start).
+#[test]
+fn a_changed_config_file_reaches_the_running_client() {
+    needs_tools!();
+    let o = start("reload");
+    o.attached();
+    assert_eq!(
+        o.pane.lock().input_modes().kitty.0,
+        0,
+        "forced off at the start"
+    );
+    let write = |text: &str| {
+        let new = o.dir.join("config.toml.new");
+        std::fs::write(&new, text).expect("write");
+        std::fs::rename(&new, o.dir.join("config.toml")).expect("rename");
+    };
+    write("[client]\nstatus = \"top\"\n[client.caps]\nkitty_keyboard = true\n");
+    o.wait(
+        "the status line on the first row, the Kitty flags set",
+        |t| {
+            t.grid()
+                .active_row(0)
+                .is_some_and(|r| r.text().starts_with("work"))
+                && t.input_modes().kitty.0 != 0
+        },
+    );
+    write("[client\nstatus = \"bottom\"\n");
+    o.wait("the sentence about the error", |t| {
+        text(t).contains("Your config file has an error")
     });
     o.key('b', Modifiers::CTRL);
     o.key('d', Modifiers::NONE);

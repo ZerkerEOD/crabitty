@@ -21,7 +21,7 @@ use super::link::{
     ViewCard, ViewJob,
 };
 use super::prompt::{AskKind, AskRequest, prompt_channel};
-use super::state::{App, AppConfig};
+use super::state::{App, AppConfig, Reloaded};
 use crate::caps::OuterCaps;
 use crate::input::InputDecoder;
 
@@ -2042,4 +2042,237 @@ fn the_folder_item_follows_the_focused_pane() {
     h.panes[&3].feed(b"\x1b]7;file:///srv/third\x07");
     h.frame();
     assert!(h.row(23).ends_with("/srv/third"), "{:?}", h.row(23));
+}
+
+// ------------------------------------------------- the config file changes
+
+/// A config as the file `text` would give it.
+fn file(text: &str) -> crabitty_config::Config {
+    crabitty_config::parse_str(text, crabitty_config::Layer::User)
+        .unwrap_or_else(|e| panic!("{text:?}: {:?}", e.diagnostics))
+        .config
+}
+
+impl H {
+    /// The config file now says `text`.
+    fn reload(&mut self, text: &str) -> Reloaded {
+        let (r, warnings) = self.app.reload(&file(text), self.now);
+        assert!(warnings.is_empty(), "{warnings:?}");
+        r
+    }
+}
+
+/// Broken, this shows a prefix or a key after it that was changed in the
+/// config file waiting for the next attach (the old prefix still taken,
+/// the new one typed into the pane), or settings after a change that differ
+/// from those a fresh start would take from the same file.
+#[test]
+fn a_reload_takes_the_new_prefix_and_keys_after_it() {
+    let mut h = H::session();
+    let text = "[client]\nprefix = \"ctrl+a\"\n[client.prefix_keys]\n\"y\" = \"detach\"\n";
+    h.reload(text);
+    assert_eq!(
+        h.app.config(),
+        &AppConfig::from_config(&file(text), h.app.caps()).0
+    );
+    let before = h.sent().len();
+    h.type_bytes(b"\x02c");
+    assert_eq!(
+        h.sent().len(),
+        before,
+        "the old prefix is the program's now"
+    );
+    assert_eq!(h.panes[&2].take_written(), b"\x02c");
+    h.type_bytes(b"\x01c");
+    assert_eq!(h.last_sent(), Some(Cmd::NewTab));
+    h.type_bytes(b"\x01y");
+    assert_eq!(h.app.exit(), Some(&Exit::Detached));
+}
+
+/// Broken, this shows the status line staying where it was after the file
+/// moved or hid it, a figure added to its lists never asked for, or a
+/// hidden line still asking the daemon for figures.
+#[test]
+fn a_reload_moves_or_hides_the_status_line_and_asks_for_new_figures() {
+    let mut h = H::session();
+    h.s().stats_bit = true;
+    h.reload("[client]\nstatus = \"top\"\n");
+    h.frame();
+    assert!(h.row(0).starts_with("work @box"), "{:?}", h.row(0));
+    assert!(h.s().stats.is_empty(), "no figure listed, none asked for");
+    h.reload("[client]\nstatus = \"top\"\n[status_bar]\nright = [\"cpu\"]\n");
+    assert_eq!(h.s().stats.len(), 1);
+    assert!(h.s().stats[0].what.cpu);
+    h.reload("[client]\nstatus = \"off\"\n[status_bar]\nright = [\"cpu\"]\n");
+    assert_eq!(h.s().unsubscribed, 1, "a hidden line asks for no figures");
+    h.frame();
+    assert!(!h.screen().contains("work @box"), "{}", h.screen());
+    assert_eq!(h.s().areas.last(), Some(&(80, 24, (0, 0))));
+}
+
+/// Broken, this shows the bell, desktop notifications, clipboard writes
+/// of programs or copy on select keeping the rule they had when the client
+/// started after the file changed it.
+#[test]
+fn a_reload_reaches_the_bell_notifications_and_the_clipboard() {
+    let feed = |h: &mut H| -> String {
+        h.panes[&1].feed(b"hello world");
+        h.panes[&1].ring();
+        h.push(Update::ClipboardWrite {
+            pane: PaneId(1),
+            primary: false,
+            data: b"x".to_vec(),
+        });
+        h.push(Update::Notify {
+            title: "build".into(),
+            body: "done".into(),
+        });
+        h.poll();
+        let mut out = h.frame();
+        // A mouse selection of "hello".
+        h.type_bytes(&sgr(0, 0, 0, true));
+        h.type_bytes(&sgr(32, 4, 0, true));
+        h.type_bytes(&sgr(0, 4, 0, false));
+        out.extend(h.frame());
+        String::from_utf8_lossy(&out).into_owned()
+    };
+    let mut h = session_of(None);
+    h.reload(
+        "[client]\nbell = \"ignore\"\ndesktop_notifications = false\ncopy_on_select = false\n\
+         [clipboard]\nosc52_write = \"deny\"\n",
+    );
+    let out = feed(&mut h);
+    assert!(!out.as_bytes().contains(&0x07), "the bell is ignored now");
+    assert!(!out.contains("]52;"), "no clipboard write now");
+    assert!(!out.contains("]777;"), "no desktop notification now");
+
+    let mut h = session_of(None);
+    h.reload("[client]\ndesktop_notifications = true\n");
+    let out = feed(&mut h);
+    assert!(out.as_bytes().contains(&0x07), "the bell is forwarded");
+    assert!(out.contains("]52;c;eA=="), "the program's clipboard write");
+    assert!(out.contains("]52;c;aGVsbG8="), "copied on select");
+    assert!(out.contains("]777;notify"), "the notification");
+}
+
+/// Broken, this shows a key binding added to the file not working without
+/// the prefix until the next attach, or one that `direct_bindings` turned
+/// off still taken from the program.
+#[test]
+fn a_reload_reaches_direct_bindings() {
+    let kitty = OuterCaps {
+        kitty_keyboard: true,
+        ..caps()
+    };
+    let mut h = H::with(AppConfig::default(), kitty, 80, 24);
+    h.push(fake::layout("w", vec![fake::tab(1, 1)], 0));
+    h.add_pane(1, 80, 23);
+    h.poll();
+    let zoom = "[keybinds]\n\"ctrl+shift+z\" = \"toggle_zoom\"\n";
+    h.reload(zoom);
+    h.type_bytes(b"\x1b[122;6u");
+    assert_eq!(h.last_sent(), Some(Cmd::ToggleZoom { tab: TabId(1) }));
+    assert!(h.panes[&1].take_written().is_empty());
+    h.reload(&format!("[client]\ndirect_bindings = false\n{zoom}"));
+    let before = h.sent().len();
+    h.type_bytes(b"\x1b[122;6u");
+    assert_eq!(h.sent().len(), before);
+    assert!(
+        !h.panes[&1].take_written().is_empty(),
+        "the program's again"
+    );
+}
+
+/// Broken, this shows copy mode that was open when the file changed the
+/// search rules still wrapping round to the first match.
+#[test]
+fn a_reload_reaches_the_search_of_open_copy_mode() {
+    let mut h = H::session();
+    for i in 0..40 {
+        h.panes[&2].feed(format!("row {i}\r\n").as_bytes());
+    }
+    h.type_bytes(b"\x02[");
+    h.type_bytes(b"/row 39\r");
+    h.type_bytes(b"n");
+    h.frame();
+    assert!(!h.row(23).contains("no more matches"), "{:?}", h.row(23));
+    h.reload("[search]\nwrap = false\n");
+    h.type_bytes(b"n");
+    h.frame();
+    assert!(
+        h.row(23).contains("no more matches below: row 39"),
+        "{:?}",
+        h.row(23)
+    );
+}
+
+/// Broken, this shows the chrome keeping its old colour, a capability the
+/// file forces (or stops forcing) waiting for the next attach, the screen
+/// not drawn again for the new capabilities, or the outer terminal's modes
+/// asked to change when nothing changed.
+#[test]
+fn a_reload_recolours_the_chrome_and_forces_capabilities_again() {
+    let found = OuterCaps {
+        color: crate::caps::ColorDepth::TrueColor,
+        kitty_graphics: true,
+        ..caps()
+    };
+    let mut h = H::session_in(found.clone());
+    assert_eq!(h.reload(""), Reloaded::default());
+    let accent = h.app.accent();
+    assert_eq!(
+        h.reload("[colors]\naccent = \"#102030\"\n"),
+        Reloaded::default(),
+        "no capability changed"
+    );
+    assert_ne!(h.app.accent(), accent);
+    h.frame();
+    let r = h.reload(
+        "[client.caps]\ntruecolor = false\nkitty_keyboard = true\nkitty_graphics = false\n\
+         hyperlinks = true\n",
+    );
+    let (old, new) = r.caps.expect("the capabilities changed");
+    assert_eq!(old, found);
+    assert_eq!(new.color, crate::caps::ColorDepth::Indexed256);
+    assert!(new.kitty_keyboard && !new.kitty_graphics && new.hyperlinks);
+    assert_eq!(h.app.caps(), &new);
+    let redrawn = String::from_utf8_lossy(&h.frame()).into_owned();
+    assert!(redrawn.contains("work @box"), "drawn whole again");
+    // Detecting again: what the probe found is in force once more.
+    let r = h.reload("");
+    assert_eq!(r.caps.map(|(_, n)| n), Some(found));
+    assert_eq!(h.reload("").caps, None, "nothing changed, nothing to do");
+}
+
+/// Broken, this shows a config file that cannot be read changing the
+/// client's settings (to the defaults, or half of the new ones), saying
+/// nothing, or keeping its sentence in the status line for good.
+#[test]
+fn a_config_file_that_cannot_be_read_keeps_the_settings_and_says_so() {
+    let mut h = H::session();
+    h.reload("[client]\nstatus = \"top\"\n");
+    let kept = h.app.config().clone();
+    let rejected =
+        crabitty_config::parse_str("[client\nstatus = \"off\"\n", crabitty_config::Layer::User)
+            .expect_err("not TOML");
+    let first = rejected
+        .diagnostics
+        .iter()
+        .find(|d| d.severity == crabitty_config::Severity::Error)
+        .cloned()
+        .expect("an error");
+    h.app.config_refused(Some(&first), h.now);
+    h.frame();
+    assert_eq!(h.app.config(), &kept);
+    let line = h.row(0);
+    assert!(
+        line.starts_with("Your config file has an error, so nothing changed:"),
+        "{line:?}"
+    );
+    if first.line > 0 {
+        assert!(line.contains(&format!("line {}", first.line)), "{line:?}");
+    }
+    h.now += super::state::MESSAGE_TIME;
+    h.frame();
+    assert!(h.row(0).starts_with("work @box"), "{:?}", h.row(0));
 }

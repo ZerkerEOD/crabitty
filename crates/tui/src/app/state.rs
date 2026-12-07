@@ -71,8 +71,21 @@ pub const END_ALL_WORD: &str = "yes";
 /// What the status line says when ending every session was not confirmed.
 pub const END_ALL_KEPT: &str = "Nothing was ended.";
 
+/// What the status line says when the config file changed but could not be
+/// read (nothing of it is applied); the first problem follows it.
+pub const CONFIG_REFUSED: &str = "Your config file has an error, so nothing changed.";
+
+/// What a changed config file changed that the event loop acts on outside
+/// the client's state.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Reloaded {
+    /// The capabilities in force before and after, when they differ: the
+    /// outer terminal's modes follow ([`super::term::Restorer::change_modes`]).
+    pub caps: Option<(OuterCaps, OuterCaps)>,
+}
+
 /// The client's settings (`[client]` and the keys it borrows).
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct AppConfig {
     /// Prefix and keys after it.
     pub bindings: PrefixBindings,
@@ -349,6 +362,9 @@ pub struct App {
     cfg: AppConfig,
     link: Box<dyn ClientLink>,
     caps: OuterCaps,
+    /// What the probe found, before `[client.caps]` forced anything: a
+    /// changed config file forces again from these.
+    detected: OuterCaps,
     size: (u16, u16),
     comp: Compositor,
     prefix: PrefixMachine,
@@ -446,6 +462,7 @@ impl App {
         Self {
             cfg,
             link,
+            detected: caps.clone(),
             caps,
             size,
             comp,
@@ -503,6 +520,80 @@ impl App {
     #[must_use]
     pub fn bar(&self) -> &Bar {
         &self.bar
+    }
+
+    /// What the probe found before `[client.caps]` forced anything; a
+    /// changed config file forces again from these. Without this call the
+    /// capabilities given to [`App::new`] count as found.
+    pub fn set_detected_caps(&mut self, caps: OuterCaps) {
+        self.detected = caps;
+    }
+
+    /// The client's settings in force (tests).
+    #[must_use]
+    pub fn config(&self) -> &AppConfig {
+        &self.cfg
+    }
+
+    /// The config file changed while attached: applies again everything
+    /// the client took from it when it started (see
+    /// [`super::reload::FOLLOWED`]): the forced capabilities, the prefix
+    /// and the keys after it, the direct bindings, the status line's place
+    /// and lists, copy on select, the bell, notifications, clipboard
+    /// writes, search and the chrome colours. Returns what the event loop
+    /// must change on the outer terminal, and warnings about entries that
+    /// were skipped (as at the start).
+    pub fn reload(&mut self, c: &crabitty_config::Config, now: Instant) -> (Reloaded, Vec<String>) {
+        let mut out = Reloaded::default();
+        let mut caps = self.detected.clone();
+        super::run::caps_overrides(&c.client.caps).apply(&mut caps);
+        if caps != self.caps {
+            out.caps = Some((self.caps.clone(), caps.clone()));
+            self.caps = caps;
+            // Colours, links and images are written again for the new
+            // capabilities: images go and come back as the terminal can
+            // show them, or as placeholders.
+            self.invalidate();
+        }
+        let (cfg, warnings) = AppConfig::from_config(c, &self.caps);
+        if cfg == self.cfg {
+            return (out, warnings);
+        }
+        self.prefix.set_bindings(cfg.bindings.clone());
+        self.comp.set_theme(cfg.theme);
+        if let Some(copy) = &mut self.copy {
+            copy.set_rules(&cfg.search);
+        }
+        let shown = |s: StatusPosition| s != StatusPosition::Off;
+        let bar_changed = cfg.bar != self.cfg.bar || shown(cfg.status) != shown(self.cfg.status);
+        if cfg.status != self.cfg.status {
+            // The panes' area moves: the next frame is drawn whole, and the
+            // new area is reported with it.
+            self.invalidate();
+        }
+        self.cfg = cfg;
+        if bar_changed {
+            self.bar.stop(self.link.as_ref());
+            let renewed = self.bar.renewed(self.cfg.bar.clone());
+            self.bar = renewed;
+            if shown(self.cfg.status) && !self.detached && self.exit.is_none() {
+                let may_run = self.info.role != Role::ReadOnly && self.link.guest_of().is_none();
+                self.bar.start(self.link.as_ref(), may_run, now);
+            }
+        }
+        (out, warnings)
+    }
+
+    /// The config file could not be read: the settings in force stay, and
+    /// the status line says so for a moment, with the first problem.
+    pub fn config_refused(&mut self, first: Option<&crabitty_config::Diagnostic>, now: Instant) {
+        let lead = CONFIG_REFUSED.trim_end_matches('.');
+        let text = match first {
+            Some(d) if d.line > 0 => format!("{lead}: line {}: {}", d.line, d.message),
+            Some(d) => format!("{lead}: {}", d.message),
+            None => CONFIG_REFUSED.to_owned(),
+        };
+        self.notice(&text, now);
     }
 
     /// Leaves the session: the figures are no longer asked for, and the
