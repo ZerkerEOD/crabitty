@@ -1,7 +1,9 @@
 //! The channel kinds the GUI delivers local rules' deliveries to
 //! (`docs/specs/remote-sessions.md` 14.1, 14.4): `desktop` (the window's
 //! Phase 3 path), `log`, `test`, and plugin kinds through the GUI's plugin
-//! host.
+//! host. `push` is the session daemon's (its paired devices): a local pane
+//! sends none, and says so. A delivery of the removed kind `email` still
+//! in the journal says that it was removed.
 //!
 //! # Plugin kinds: the daemon's endpoint rules
 //!
@@ -50,6 +52,11 @@ pub trait SecretLookup: Send + Sync {
 pub fn test_channels_enabled(env: &dyn Fn(&str) -> Option<String>) -> bool {
     env(&format!("{}_TEST_CHANNELS", crabitty_brand::ENV_PREFIX)).as_deref() == Some("1")
 }
+
+/// What a push delivery of a local pane says: pushes go to paired devices
+/// through the session daemon, for the panes of its sessions only.
+pub const PUSH_FROM_DAEMON: &str = "Push notifications are sent by the session daemon, for the \
+     panes of sessions only; this pane is not in a session, so nothing was sent.";
 
 fn failed(retryable: bool, m: impl Into<String>) -> DeliveryError {
     DeliveryError {
@@ -270,6 +277,13 @@ impl ChannelSink for Router {
                 Ok(())
             }
             "test" => self.test(d),
+            // Built in, but the session daemon's: never a plugin's kind.
+            "push" => Err(failed(false, PUSH_FROM_DAEMON)),
+            // A delivery journalled before email notifications were
+            // removed: say so rather than look for a plugin.
+            crabitty_notify::REMOVED_EMAIL_KIND => {
+                Err(failed(false, crabitty_notify::REMOVED_EMAIL))
+            }
             _ => self.plugin(d),
         }
     }
