@@ -1091,8 +1091,12 @@ fn a_pane_of_a_session_window_detaches_as_a_session_of_its_own() {
     assert_eq!(
         w.banner(),
         Some(
-            "The session daemon is older and cannot detach a pane. Update it with `crabitty \
-             sessiond --upgrade`; your sessions keep running."
+            format!(
+                "The session daemon is older and cannot detach a pane. Update it with `{} \
+                 sessiond --upgrade`; your sessions keep running.",
+                crabitty_brand::BINARY_NAME
+            )
+            .as_str()
         )
     );
 }

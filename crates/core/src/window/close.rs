@@ -110,8 +110,12 @@ const NO_ALL_DIALOG: &str = "This window cannot ask before it ends every session
      was ended.";
 
 /// A daemon too old for a pane to leave its session.
-const PANE_OLDER: &str = "The session daemon is older and cannot detach a pane. Update it with \
-     `crabitty sessiond --upgrade`; your sessions keep running.";
+fn pane_older() -> String {
+    format!(
+        "The session daemon is older and cannot detach a pane. {}",
+        crate::session::update_daemon_advice()
+    )
+}
 
 /// A link that cannot ask for a tab to leave its session.
 const TAB_OLDER: &str = "The session daemon cannot detach this tab now. If it is older, \
@@ -1495,7 +1499,7 @@ impl TerminalWindow {
                             refused(self, host, NOT_CONNECTED.to_owned());
                         }
                         Some(Err(CallRefused::Unsupported)) | None => {
-                            refused(self, host, PANE_OLDER.to_owned());
+                            refused(self, host, pane_older());
                         }
                     }
                 }

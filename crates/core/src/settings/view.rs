@@ -18,7 +18,6 @@
 
 use super::keys::{KEYS_IN_FORCE, KeyList, KeysModel, KeysView};
 use super::{SettingRow, SettingsModel, ValueKind, ValueSource, Widget};
-use crabitty_config::ApplyScope;
 use crabitty_config::edit::Value;
 
 /// The control a row gets.

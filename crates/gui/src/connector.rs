@@ -1819,7 +1819,7 @@ impl SessionConnector for Connector {
         match conn.move_in(MoveInto::Session(into), what, true, confirmed) {
             Ok(o) => Ok(o),
             Err(ClientError::Unsupported(m)) if m == crabitty_session_client::NO_MOVE_IN => {
-                Err(crabitty_core::session::MOVE_IN_OLDER.to_owned())
+                Err(crabitty_core::session::move_in_older())
             }
             Err(e) => Err(text(&e)),
         }

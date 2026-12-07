@@ -26,8 +26,8 @@ use crabitty_core::Waker;
 use crabitty_core::launch::{AttachSession, SessionCommand, exit_code, parse_session_command};
 use crabitty_core::layout::PaneId;
 use crabitty_core::session::{
-    CallRefused, ClientAnswer, IntentId, MOVE_IN_OLDER, Presence, SessionInfoView, SessionLink,
-    SessionUpdate, StatsSpec,
+    CallRefused, ClientAnswer, IntentId, Presence, SessionInfoView, SessionLink, SessionUpdate,
+    StatsSpec, move_in_older,
 };
 use crabitty_session_client::{ClientError, TreeAnswer};
 use crabitty_session_proto::ids;
@@ -735,7 +735,7 @@ const NOT_CONNECTED: &str = "The connection to the session daemon is being resto
 /// What the client's link says for a refused call.
 fn refused(r: CallRefused) -> String {
     match r {
-        CallRefused::Unsupported => MOVE_IN_OLDER.to_owned(),
+        CallRefused::Unsupported => move_in_older(),
         CallRefused::NotConnected => NOT_CONNECTED.to_owned(),
     }
 }
@@ -903,7 +903,7 @@ impl Bridge {
             return Some(TMUX_MOVES.to_owned());
         }
         if self.link.features() & crabitty_session_proto::features::MOVE_IN == 0 {
-            return Some(MOVE_IN_OLDER.to_owned());
+            return Some(move_in_older());
         }
         None
     }
@@ -1360,7 +1360,7 @@ impl ClientLink for Bridge {
                     .map_err(|e| message_for(&e))
                     .and_then(|t| match t {
                         TreeAnswer::Tree(sessions, _) => resolve_bring(&sessions, &source, &own),
-                        TreeAnswer::Flat(_) => Err(MOVE_IN_OLDER.to_owned()),
+                        TreeAnswer::Flat(_) => Err(move_in_older()),
                     });
                 out.lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -2107,7 +2107,7 @@ mod tests {
         // An older daemon: nothing is sent, and the sentence says why.
         assert_eq!(
             b.detach_pane(PaneId(4), Some("vim".into())),
-            Err(MOVE_IN_OLDER.to_owned())
+            Err(move_in_older())
         );
         assert!(rec.lock().unwrap().breaks.is_empty());
         rec.lock().unwrap().features = crabitty_session_proto::features::MOVE_IN;
