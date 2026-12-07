@@ -21,6 +21,11 @@ adopt = ["main"]       # adopt these at daemon start; ["*"] adopts every session
 pause_after = "5s"
 ```
 
+The daemon follows a change of `adopt` when the file is saved: it adopts the sessions the list
+names that are not adopted yet. Taking a name out of the list does not end its adoption. A changed `pause_after`
+applies to adoptions started from then on, and a changed `path` only when the daemon starts
+again.
+
 The tmux server keeps running when you detach or the daemon stops.
 
 ## What is refused, and why

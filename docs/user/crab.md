@@ -2,8 +2,9 @@
 
 Crabitty has two commands you type. `crabitty` opens windows and drives sessions and the daemon.
 `crab` is a short helper for everything else: managing plugins, checking the audit log, importing
-a colour scheme as a theme, and printing the terminal description for another computer. Every
-command and subcommand of `crab` answers `--help`.
+a colour scheme as a theme, printing the terminal description for another computer, and printing
+every setting and default key as a config file holds them. Every command and subcommand of
+`crab` answers `--help`.
 
 `crab` is installed beside `crabitty`: in `~/.local/bin` after `just install-user` on Linux, and
 in the `bin` folder of the prefix after `scripts/macos/install.sh` on macOS. On Windows it is a
@@ -101,6 +102,24 @@ crab terminfo | ssh HOST -- tic -x -
 Prints the terminal description (terminfo) of `xterm-crabitty`, which tells programs what this
 terminal can do. Programs on another computer need it on that computer; the line above installs
 it there for your account.
+
+## The config file: `crab config reference`
+
+```
+crab config reference
+crab config reference --system macos
+```
+
+Prints the reference config file: every setting written out as a comment beside its default
+value, under the `[section]` it belongs to, with a line on what it does, then every default key
+binding of a system and the actions that have no key. Without `--system` it is the file of the
+system you run it on; `--system` takes `linux`, `macos` or `windows`. A system's file leaves out
+the settings that do nothing there. Loaded as it is, it gives the default settings.
+
+Your own config file holds the same lines: Crabitty adds the ones it lacks, as comments, when it
+opens the file for you or saves a setting into it, and never changes a line of yours (see
+[Settings and the config file](settings.md#the-config-file)). Another word after `config`, or
+another value of `--system`, is refused with status 2.
 
 ## The old spellings
 

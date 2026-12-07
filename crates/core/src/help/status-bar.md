@@ -12,5 +12,5 @@ In a session window the figures come from the computer where the session runs. A
 cannot be known shows a dash; Windows, for one, has no load average. When the bar is too narrow,
 the least important items leave first. Click the session item for its menu, or a tab to show it.
 
-The terminal client always has a status line made from the same lists, read when it starts, at
-the place `client.status` sets.
+The terminal client always has a status line made from the same lists, at the place
+`client.status` sets. It follows a change to them while it is attached.

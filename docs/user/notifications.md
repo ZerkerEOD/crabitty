@@ -2,8 +2,9 @@
 
 Each daemon watches its own panes and raises **events** (a command finished, a bell, a program's
 notification, a pane exited, activity or silence, a host became unreachable, …). **Rules** decide
-which events go to which **channels**: your desktop, a log, or a service such as ntfy, Slack or
-e-mail. Rules and channels live in the configuration of the host whose daemon raises the event.
+which events go to which **channels**: your desktop, a log, your paired phone, or a service such
+as ntfy or Slack. Rules and channels live in the configuration of the host whose daemon raises
+the event.
 
 The GUI does the same for its local panes (tabs that are not session windows): it raises their
 events and evaluates the `[notify]` rules, triggers and channels of its own configuration, even
@@ -109,6 +110,7 @@ allow_private = false
 |---|---|---|
 | `desktop` | — (built in) | — |
 | `log` | — (built in: the daemon's event log) | — |
+| `push` | — (built in: your paired devices, through the relay; see [Push](push.md)) | — |
 | `ntfy` | `topic`*, `server`, `priority` | access token, optional |
 | `gotify` | `server`*, `priority` | application token |
 | `pushover` | `user`*, `priority`, `device` | application token |
@@ -117,13 +119,28 @@ allow_private = false
 | `slack` | — | the webhook URL |
 | `telegram` | `chat_id`* | bot token |
 | `webhook` | `url`* | signing secret |
-| `email` | `host`*, `port`, `tls` (`starttls` or `implicit`), `from`*, `to`*, `username`, `helo` | password |
 
-The service kinds come from the bundled notification plugins. Their request formats were written
-from each service's documentation and have not been tried against the real services yet; the
-e-mail channel has not been tried against a real SMTP server and is not available on Windows.
+The service kinds come from the bundled Notification Channels plugin. Their request formats were
+written from each service's documentation and have not been tried against the real services
+yet.
 
-Test a channel without rules: `crabitty notify test phone`.
+`desktop`, `log` and `push` need no `[[notify.channel]]` table: a rule names them as they are.
+Push notifications are sent only for panes of sessions, by their session daemon. A rule of a
+window's own panes (tabs that are not session windows) that names `push` sends nothing, and the
+reason given is "Push notifications are sent by the session daemon, for the panes of sessions
+only; this pane is not in a session, so nothing was sent."
+
+E-mail notifications were removed. A channel of the kind `email` still loads, so the rest of the
+file works, but it sends nothing; the daemon notes this in its event log when it starts, the rows
+of the rules and channels in Settings say so, and `crabitty notify test` answers "Email
+notifications were removed, so this channel sends nothing; the channel kinds that exist are
+desktop, log and push, and ntfy, gotify, pushover, matrix, discord, slack, telegram and webhook
+from the bundled Notification Channels plugin."
+
+Test a channel without rules: `crabitty notify test phone`. `crabitty notify test push` says
+"No paired device has turned on push notifications, so the test was not sent anywhere; pair a
+phone and turn on notifications in its app first." when no paired device has turned push
+notifications on.
 
 ## Secrets
 
@@ -149,8 +166,8 @@ or allow the program in Keychain Access. This macOS path has not yet been run on
 
 A channel's plugin may connect, for that one delivery, to exactly the endpoint you configured
 for the channel (scheme, host and port). Addresses on your LAN, loopback or plain `http` are
-refused unless the channel has `allow_private = true`; set it for self-hosted ntfy, Gotify, a
-local webhook or a LAN mail server. Errors in logs never contain URL paths, queries or secrets.
+refused unless the channel has `allow_private = true`; set it for self-hosted ntfy, Gotify or a
+local webhook. Errors in logs never contain URL paths, queries or secrets.
 
 ## Desktop notifications
 

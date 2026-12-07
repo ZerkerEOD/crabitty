@@ -253,7 +253,9 @@ What can be brought:
   read-only window cannot.
 - A saved session must be started first: press Enter on it.
 - Nothing of a tmux session moves, and nothing moves into one.
-- A daemon of an older version cannot move tabs or panes; restart it to update it.
+- A daemon of an older version cannot move tabs or panes. Update it with "Update now" in the
+  window's bar (see [An older session daemon](#an-older-session-daemon)) or with `crabitty
+  sessiond --upgrade`; your sessions keep running.
 
 When a move cannot be made the overview says why in a sentence, for example "The connection to
 the session daemon is being restored. Try again in a moment." or "Too many moves are waiting
@@ -413,6 +415,20 @@ many clients are attached. Click the chip for a menu: in a session window "Renam
 | The session ended (exit code N). Close the window. | the last pane exited |
 | Detached by another client. The session lives on. | someone ran `attach -d` or `detach -s` |
 | NAME disconnected you from this session or changed your access to it. | in a window on another account's session: that account disconnected you, took you or this session off its list, lowered you to watching, or turned sharing off. The window cannot tell which, and does not reconnect |
+| The session daemon could not read your config file; it keeps the settings it had. | the config file you saved has a mistake; the session daemon goes on with the settings it had (see [Settings and the config file](settings.md#when-the-session-daemon-cannot-read-the-file)) |
+| This window is from an older build than the session daemon. Restart Crabitty to use the update. | the session daemon was updated, and this program not yet |
+| Restart Crabitty to use the update. | an install replaced Crabitty's program while it ran; each window it opens says so once |
+
+### An older session daemon
+
+When the session daemon is from an older build than Crabitty, a session window offers to update
+it; your sessions keep running. A bar at the top says "The session daemon is from an older
+build. Update it now? Your sessions keep running.", with "Update now" and "Not now". It appears
+once for each start of the session daemon, in the first window that hears of it. "Update now"
+runs the live upgrade ([Live upgrade](daemon.md#live-upgrade)): the window says "Updating the
+session daemon…", then "Session daemon updated." or why it was not. Only windows of your own
+session daemon on this computer offer it. [Settings and the config
+file](settings.md#an-older-session-daemon) gives every sentence.
 
 While another account of this machine is attached to the session ([Sharing](sharing.md)), a
 pill after the chip reads `shared`, or `shared · can type` when that account may type. Click it
@@ -570,8 +586,6 @@ Limits:
 
 The keys can be changed in `[keybinds]` (`park_pane`, `restore_parked`, `restore_parked_here`,
 `restore_parked_tab`, `toggle_tray`), and the `[parking]` settings choose the preview lines.
-`parking.restore_replaces` no longer does anything: restoring in place always moves the pane it
-replaces into the tray.
 
 ## When every window is a session
 
@@ -604,6 +618,12 @@ session:
   for.
 - **Its programs' environment.** The panes get the window's whole environment, as an ordinary
   window's shells do (see [the session daemon](daemon.md#how-it-is-started)).
+- **Settings.** Changes you save in Settings or in the config file reach new tabs, panes and
+  windows of your sessions at once, as they reach ordinary windows; panes already running keep
+  the shell and scrollback they started with. The session daemon's limits, its rule for bringing
+  sessions back after a restart (`sessiond.resurrect`), the tmux program and the host label and
+  tags apply when the session daemon restarts. [Settings and the config
+  file](settings.md#what-the-session-daemon-takes-and-when) lists what it takes when.
 - **When the daemon is not there.** If the session cannot be made (the daemon does not start,
   refuses, or is older than this window), the window becomes an ordinary window with its shell
   running, and a notice says why in plain words (for example that the daemon could not be
@@ -676,7 +696,9 @@ persistent = true
 [When every window is a session](#when-every-window-is-a-session)). The session is named after
 the profile and the first free number: `work-1`, `work-2`, … (`session-1` without a profile).
 A persistent profile's window is the session you asked for: closing it asks, as every session
-window does, whatever `sessions.on_idle_close` says.
+window does, whatever `sessions.on_idle_close` says. What else a profile sets, such as its
+font, opacity and cursor shape, is described in [Settings and the config
+file](settings.md#profiles).
 
 ## Read-only attachments
 
