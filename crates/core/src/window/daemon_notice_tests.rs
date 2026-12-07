@@ -545,3 +545,49 @@ fn an_ordinary_window_has_no_daemon_state() {
     let w = super::super::session_tests::local_window(Config::default());
     assert_eq!(w.session_daemon_state(), None);
 }
+
+/// Broken, this shows the settings window of a session whose daemon is
+/// from an older build saying nothing on the rows the daemon reads (the
+/// person changes the shell and nothing happens, with no word why), the
+/// daemon's sentence on the config file missing there, or an ordinary
+/// window's settings blaming a daemon it does not have.
+#[test]
+fn the_settings_rows_hear_of_the_daemon_through_the_window() {
+    use crate::settings::SettingsModel;
+    use crate::settings::effect::{DAEMON_OLDER as ROW_NOTE, DaemonFacts, Facts};
+    let system = crabitty_config::System::current();
+    let config = Config::default();
+    let model = |f: &Facts| {
+        SettingsModel::build_for(&config, &Default::default(), system).with_facts(&config, f)
+    };
+    let link = DaemonLink::default();
+    let (mut w, mut host) = window(&link);
+    link.say(epoch(), OLDER, Some("The daemon's sentence."));
+    wake(&mut w, &mut host);
+    let mut facts = Facts::unknown(system);
+    w.fill_settings_facts(&mut facts);
+    assert!(facts.window.is_some_and(|f| f.session));
+    assert_eq!(
+        facts.daemon,
+        Some(DaemonFacts {
+            order: BuildOrder::TheirsOlder,
+            config_problem: Some("The daemon's sentence.".to_owned()),
+        })
+    );
+    let m = model(&facts);
+    let note = m.row("shell.program").and_then(|r| r.note.clone());
+    let note = note.expect("a row the daemon reads has a note");
+    assert!(note.contains(ROW_NOTE), "{note}");
+    assert!(note.contains("The daemon's sentence."), "{note}");
+    // A row only the window reads says nothing of the daemon.
+    let font = m.row("font.size").and_then(|r| r.note.clone());
+    assert!(font.is_none_or(|n| !n.contains(ROW_NOTE)), "{font:?}");
+
+    // An ordinary window: no daemon, no such note.
+    let plain = super::super::session_tests::local_window(Config::default());
+    let mut facts = Facts::unknown(system);
+    plain.fill_settings_facts(&mut facts);
+    assert_eq!(facts.daemon, None);
+    let m = model(&facts);
+    assert_eq!(m.row("shell.program").and_then(|r| r.note.clone()), None);
+}

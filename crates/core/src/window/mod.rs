@@ -1659,6 +1659,25 @@ impl TerminalWindow {
         }
     }
 
+    /// Puts into `facts` everything this window knows for the notes of the
+    /// settings rows: itself ([`settings_facts`](Self::settings_facts)),
+    /// the session daemon behind it (how its build stands to this
+    /// program's and its word on the config file; `None` for a window that
+    /// is no session of this account's own daemon here) and the problems
+    /// in its notification rules. A shell sets what only it knows (blur,
+    /// the Windows build, the placement note) and calls this for the
+    /// window the settings were opened from.
+    pub fn fill_settings_facts(&self, facts: &mut crate::settings::effect::Facts) {
+        facts.window = Some(self.settings_facts());
+        facts.daemon = self.session_daemon_state().map(|(order, config_problem)| {
+            crate::settings::effect::DaemonFacts {
+                order,
+                config_problem,
+            }
+        });
+        facts.notify_problems = self.notify_problems();
+    }
+
     /// The renderer's options for the configuration and the glass state.
     pub(super) fn render_options(&self) -> crabitty_render::RenderOptions {
         apply::render_options_for(&self.config, self.glass)
