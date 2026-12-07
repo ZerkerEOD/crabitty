@@ -619,6 +619,90 @@ pub fn commented_out(text: &str) -> String {
     out
 }
 
+/// `text` (a config file, such as the shipped example) without the keys
+/// `drop` names, each given as its dotted path (`window.backdrop`): the
+/// key's line goes, with the lines its value runs on to and the comment
+/// lines directly above it that describe it. Every other line stays as it
+/// is. The reference config file of a system is built from the example
+/// without the keys that do nothing on that system.
+pub fn without_keys(text: &str, drop: impl Fn(&str) -> bool) -> String {
+    fn flush(out: &mut String, held: &mut Vec<&str>) {
+        for line in held.drain(..) {
+            out.push_str(line);
+        }
+    }
+    let mut out = String::with_capacity(text.len());
+    let mut table: Vec<String> = Vec::new();
+    // The comment lines since the last blank line, header or key: they
+    // describe the next key.
+    let mut held: Vec<&str> = Vec::new();
+    // Brackets the last key's value left open, and whether that key goes.
+    let mut depth = 0i64;
+    let mut dropping = false;
+    // Brackets the last commented key's value left open.
+    let mut commented_depth = 0i64;
+    for line in text.split_inclusive('\n') {
+        let content = line.trim_end_matches(['\n', '\r']);
+        if depth > 0 {
+            depth = (depth + bracket_depth(content)).max(0);
+            if !dropping {
+                out.push_str(line);
+            }
+            continue;
+        }
+        if is_blank(content) {
+            flush(&mut out, &mut held);
+            commented_depth = 0;
+            out.push_str(line);
+            continue;
+        }
+        if is_comment(content) {
+            if commented_depth > 0 {
+                commented_depth = (commented_depth + bracket_depth(comment_text(content))).max(0);
+                out.push_str(line);
+            } else if let Some((_, value)) = commented_key(content) {
+                // A commented key and what describes it stay together.
+                held.push(line);
+                flush(&mut out, &mut held);
+                commented_depth = bracket_depth(value).max(0);
+            } else {
+                held.push(line);
+            }
+            continue;
+        }
+        commented_depth = 0;
+        if let Some(path) = real_header(content) {
+            flush(&mut out, &mut held);
+            table = path;
+            out.push_str(line);
+            continue;
+        }
+        if let Some(rest) = content.trim_start_matches([' ', '\t']).strip_prefix("[[") {
+            flush(&mut out, &mut held);
+            table = dotted_key(rest).map_or_else(|| vec![String::new()], |(path, _)| path);
+            out.push_str(line);
+            continue;
+        }
+        let key = dotted_key(content).and_then(|(path, rest)| Some((path, rest.strip_prefix('=')?)));
+        let Some((path, value)) = key else {
+            flush(&mut out, &mut held);
+            out.push_str(line);
+            continue;
+        };
+        let full: Vec<String> = table.iter().cloned().chain(path).collect();
+        depth = bracket_depth(value).max(0);
+        dropping = drop(&full.join("."));
+        if dropping {
+            held.clear();
+        } else {
+            flush(&mut out, &mut held);
+            out.push_str(line);
+        }
+    }
+    flush(&mut out, &mut held);
+    out
+}
+
 /// Adds to the config file `text` what the reference config file
 /// `reference` holds and `text` lacks, as comments, and never changes or
 /// removes a line that is there:

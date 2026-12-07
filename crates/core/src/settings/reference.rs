@@ -162,6 +162,22 @@ fn example_settings() -> &'static str {
     &ex[start..end]
 }
 
+/// Whether the setting at the dotted `path` does something on `system`
+/// (a key the settings table does not know does: it is no setting of one
+/// system).
+fn acts_on(path: &str, system: System) -> bool {
+    crabitty_config::setting(path).is_none_or(|s| s.systems.has(system.in_config()))
+}
+
+/// The settings part of the example for `system`: without the settings
+/// that do nothing there (the settings table says which), so that the
+/// config file of a system lists what can be set on it. Such a key still
+/// loads everywhere: a file brought over from another system keeps its
+/// line.
+fn settings_of(system: System) -> String {
+    edit::without_keys(example_settings(), |path| !acts_on(path, system))
+}
+
 /// `s` as a TOML basic string.
 fn quoted(s: &str) -> String {
     let mut out = String::with_capacity(s.len() + 2);
@@ -233,14 +249,14 @@ fn keybinds_section(system: System) -> String {
 }
 
 /// The reference config file of `system`: every table of the settings as
-/// a real header, each key commented out beside its default with what it
-/// does, the example blocks of the tables that are edited only here
+/// a real header, each key that does something on `system` commented out
+/// beside its default with what it does, the example blocks of the tables that are edited only here
 /// (profiles, notification rules, channels and triggers, the status bar's
 /// commands, SSH hosts, plugin settings) commented out whole, the terminal
 /// client's prefix keys and the default key bindings of `system`. Loaded
 /// as it is, it gives the default settings.
 pub fn reference_text(system: System) -> String {
-    let settings = edit::commented_out(example_settings());
+    let settings = edit::commented_out(&settings_of(system));
     let keys = keybinds_section(system);
     let opening = head(system);
     let mut s = String::with_capacity(opening.len() + settings.len() + keys.len() + 1);
@@ -446,6 +462,57 @@ mod tests {
         }
     }
 
+    /// The settings that do nothing on `system`, as the settings table has
+    /// them: each with its line in the example.
+    fn only_elsewhere(system: System) -> Vec<(&'static str, &'static str)> {
+        [
+            ("window.backdrop", "backdrop = \"auto\""),
+            ("window.option_as_meta", "option_as_meta = \"none\""),
+            ("shell.login", "login = false"),
+        ]
+        .into_iter()
+        .filter(|(path, _)| !acts_on(path, system))
+        .collect()
+    }
+
+    /// Broken, this shows a Mac's or Windows' setting in the config file
+    /// of Linux (the owner's note of 2026-12-06: "Why do I see mac options
+    /// on a linux system?"), a setting of this system missing from its
+    /// file, the words that describe a left-out setting still there, or the
+    /// list here out of step with the settings table.
+    #[test]
+    fn a_system_lists_only_the_settings_that_act_on_it() {
+        use crabitty_config::{SETTINGS, System as S};
+        let limited: BTreeSet<&str> = SETTINGS
+            .iter()
+            .filter(|s| !s.systems.is_all())
+            .map(|s| s.path)
+            .collect();
+        let known: BTreeSet<&str> = ["window.backdrop", "window.option_as_meta", "shell.login"]
+            .into_iter()
+            .collect();
+        assert_eq!(limited, known, "a setting of some systems this test does not know");
+        let linux = reference_text(System::Linux);
+        let mac = reference_text(System::MacOs);
+        let windows = reference_text(System::Windows);
+        let backdrop = "# backdrop = \"auto\"\n";
+        let meta = "# option_as_meta = \"none\"\n";
+        let login = "# login = false\n";
+        assert!(!linux.contains(backdrop) && !linux.contains("Windows 11 backdrop"));
+        assert!(!linux.contains(meta) && !linux.contains("which Option keys"));
+        assert!(linux.contains(login));
+        assert!(!mac.contains(backdrop) && mac.contains(meta) && mac.contains(login));
+        assert!(windows.contains(backdrop) && !windows.contains(meta));
+        assert!(!windows.contains(login) && !windows.contains("start as a login shell"));
+        // The lines around a left-out setting are whole.
+        assert!(linux.contains("# blur = false\n# \"solid\" or \"glass\"."), "{linux}");
+        assert!(linux.contains("# toasts = true\n\n[shell]\n"), "{linux}");
+        assert!(windows.contains("# args = []\n# Working directory;"), "{windows}");
+        for system in SYSTEMS {
+            assert_eq!(system.in_config() == S::current(), system == System::current());
+        }
+    }
+
     /// Broken, this shows a line a person uncomments failing to load, or
     /// holding another value than the default it shows.
     #[test]
@@ -459,6 +526,11 @@ mod tests {
             .collect();
         for system in SYSTEMS {
             let text = reference_text(system);
+            let real: BTreeSet<&str> = real
+                .iter()
+                .copied()
+                .filter(|l| !only_elsewhere(system).iter().any(|(_, line)| line == l))
+                .collect();
             let mut found = BTreeSet::new();
             let uncommented: String = text
                 .lines()

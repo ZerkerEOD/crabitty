@@ -444,7 +444,7 @@ pub(super) fn take_over(
             magic: wire::MAGIC,
             version: wire::VERSION,
             pid: std::process::id(),
-            app_version: env!("CARGO_PKG_VERSION").into(),
+            app_version: crabitty_brand::VERSION_TEXT.into(),
             conformance_rev: crabitty_vt_core::CONFORMANCE_REV,
             saved_state_version: crabitty_vt_core::snapshot::SAVED_STATE_VERSION,
         }),

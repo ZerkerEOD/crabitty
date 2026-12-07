@@ -385,11 +385,15 @@ pub enum ActorMsg {
     Shutdown(ShutdownReason),
 }
 
+/// Tests only: a closure [`ActorMsg::TestProbe`] runs, given the actor.
+#[cfg(test)]
+pub type TestProbeFn = Box<dyn FnOnce(&mut (dyn std::any::Any + 'static)) + Send>;
+
 /// Tests only: what [`ActorMsg::TestProbe`] runs on the actor's thread.
 #[cfg(test)]
 pub struct TestProbe(
     /// Called with the actor.
-    pub Box<dyn FnOnce(&mut (dyn std::any::Any + 'static)) + Send>,
+    pub TestProbeFn,
 );
 
 #[cfg(test)]

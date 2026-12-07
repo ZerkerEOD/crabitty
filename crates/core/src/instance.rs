@@ -519,8 +519,8 @@ impl Instance {
     }
 
     /// Writes `edits` to the user config file (spec 12.4): reads it with
-    /// its stamp, writes through `edit::write_user_file` (lossless, atomic,
-    /// validated), and on `EditError::Changed` (another writer saved
+    /// its stamp, writes through [`apply_edits_to`] (lossless, atomic,
+    /// validated; the file goes on holding every setting and default key), and on `EditError::Changed` (another writer saved
     /// between the read and the write) reads and applies once more. The
     /// running config watcher then delivers the reload to every window like
     /// any other save; nothing is applied here. An edit of `theme` (the

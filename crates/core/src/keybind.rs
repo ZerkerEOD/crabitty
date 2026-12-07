@@ -130,6 +130,16 @@ impl System {
             Self::Linux
         }
     }
+
+    /// This system as the settings table names it
+    /// (`crabitty_config::System`).
+    pub const fn in_config(self) -> crabitty_config::System {
+        match self {
+            Self::Linux => crabitty_config::System::Linux,
+            Self::MacOs => crabitty_config::System::Macos,
+            Self::Windows => crabitty_config::System::Windows,
+        }
+    }
 }
 
 /// A parsed chord.

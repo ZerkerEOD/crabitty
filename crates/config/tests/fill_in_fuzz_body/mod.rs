@@ -70,5 +70,18 @@ fn check_with(text: &str, reference: &str) {
         text.bytes().all(|b| rest.any(|c| c == b)),
         "a byte of the file is gone"
     );
+    // Every line of the file is still a line of its own, in order: nothing
+    // was put inside one.
+    // (A byte order mark stays the file's first character, before what is
+    // added at the top.)
+    let bom = '\u{feff}';
+    let mut lines = once.strip_prefix(bom).unwrap_or(&once).lines();
+    assert!(
+        text.strip_prefix(bom)
+            .unwrap_or(text)
+            .lines()
+            .all(|l| lines.any(|m| m == l)),
+        "a line of the file is no longer whole"
+    );
     assert_eq!(outcome(text), outcome(&once), "it loads differently");
 }
