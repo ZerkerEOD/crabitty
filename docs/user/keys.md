@@ -65,9 +65,13 @@ such spellings are not seen as the same key.
 Every change is written to your configuration file at once and every window follows it. On a
 Mac the menu bar's shortcuts follow too (see [macOS](macos.md#keys)).
 
-Opening the configuration file (`open_config_file`) when you have none yet makes one in which every setting is
-written out with its built-in value as a comment, so it changes nothing yet. To use a setting,
-remove the `#` at the start of its line and of the `[section]` line above it.
+Your configuration file lists every default key of your system, commented out, under
+`[keybinds]` (see below). Opening it (`open_config_file`, "Open Config File") or saving a change
+into it adds what it does not list yet, as comments, and never changes a line of yours; when you
+have no file yet, it is made with every setting and every default key written out as comments,
+so it changes nothing yet. To use a line, remove the `#` at its start: the `[keybinds]` line
+above it is already in force. [Settings and the config file](settings.md#the-config-file) says
+more.
 
 ## The window's keys
 
@@ -92,12 +96,14 @@ Your lines are added to the built-in bindings: a key you bind replaces the built
 key, and `"none"` removes a built-in binding. An action can have several keys. The file is read
 again when you save it, and every window follows at once.
 
-The example configuration (in the source, `crates/config/example-config.toml`) ends with a
-`[keybinds]` section that lists every built-in binding, commented out, and then the actions that
-have no key, for you to bind as you wish. Among them are `detach_pane`, `detach_tab`,
-`session_end_all` ("End All Sessions…"), `send_right_click`, `close_tab`, `rename_window`,
-`session_kill` and `quit`. The actions that end things have no key on purpose: a key that ends
-every session is yours to choose.
+Your configuration file ends with a `[keybinds]` table that lists every default key binding of
+your system, commented out (on macOS the menu bar's Command keys too), and then the actions that
+have no key, for you to bind as you wish. Remove the `#` of a line to keep its binding or to
+give its key another action. The actions without a key include `detach_pane`, `detach_tab`,
+`session_end_all` ("End All Sessions…"), `send_right_click`, `close_tab`, `rename_window` and
+`session_kill`, and `quit` except on macOS, where it is Command+Q. The actions that end things
+have no key on purpose: a key that ends every session is yours to choose. `crab config
+reference` prints the same list ([crab](crab.md#the-config-file-crab-config-reference)).
 
 ## The in-terminal client's keys
 
@@ -115,7 +121,9 @@ prefix = "ctrl+a"            # or "none" for no prefix
 "x" = "none"                 # removes a built-in key
 ```
 
-The client's actions are listed in its key help (the prefix, then `?`), together with the
-palette's actions that have no key. When the outer terminal speaks the Kitty keyboard protocol,
+Your configuration file lists every built-in key after the prefix under `[client.prefix_keys]`,
+commented out. The client's actions are listed in its key help (the prefix, then `?`), together
+with the palette's actions that have no key. A change in the file reaches a client that is
+attached at once. When the outer terminal speaks the Kitty keyboard protocol,
 the window's `[keybinds]` keys also work in the client without the prefix
 (`client.direct_bindings`).
