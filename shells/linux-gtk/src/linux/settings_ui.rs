@@ -7,10 +7,21 @@
 //!   the rows of the page or of the search on the right. A plugin's
 //!   settings are not a page: they sit in its card on the Plugins page; a
 //!   search hit among them names the plugin and offers "Show in Plugins".
-//! - Each row: title, help text, where the value comes from (default,
-//!   theme, system file, user file, command line), the scope hint for
-//!   `new-surface` and `restart` keys, the control for its widget kind,
-//!   and "Reset", which removes the key from the user file.
+//! - The rows are this system's (`SettingsModel` built for it: a setting
+//!   that does nothing on Linux has no row and no search hit).
+//! - Each row: title, help text, the note of why the setting has no
+//!   effect now when there is one (`effect::Facts`: what blur this desktop
+//!   gives, what reopened windows get here, and what the terminal window
+//!   in front knows of itself, its session daemon and its notification
+//!   rules), the key and the hint line (`view::hint`: where the value
+//!   comes from and when a change applies), the control for its widget
+//!   kind showing the value in force where that differs from the stored
+//!   one, and "Reset", which removes the key from the user file (off,
+//!   with the reason as its tooltip, where it cannot change the value).
+//!   The notes are computed again when those facts change (another
+//!   terminal window comes in front, the settings window comes in front
+//!   again, the session daemon is updated, a program chooses its own
+//!   cursor); the rows are built again only when a note changed.
 //! - Controls: switch (bool), spin button (numbers in the schema's
 //!   range), drop-down (enums; the theme list), entry (strings; string
 //!   lists as comma-separated text), colour button (`#rrggbb`), the
@@ -42,7 +53,9 @@ use std::time::Duration;
 use crabitty_config::edit::{Edit, Value};
 use crabitty_core::input::KeyEvent;
 use crabitty_core::settings::editor::{self, KeyRecorder, Step};
+use crabitty_core::settings::effect::{DaemonFacts, Facts};
 use crabitty_core::settings::keys::{self as keys_words, KeyList, KeysModel};
+use crabitty_core::settings::view;
 use crabitty_core::settings::{
     OrderedOp, SettingRow, SettingsModel, ValueKind, ValueSource, Widget,
 };
@@ -52,21 +65,11 @@ use gtk4::{gdk, glib};
 use super::app::App;
 use super::input::{self, RawKey};
 use super::keys::KeyTracker;
-use super::plugins_page;
 use super::window::Shell;
-use super::window_style;
+use super::{appearance, placement, plugins_page, window_style};
 
-/// How a value's source is shown.
-pub(crate) fn source_label(s: ValueSource) -> &'static str {
-    match s {
-        ValueSource::Default => "Default",
-        ValueSource::System => "System file",
-        ValueSource::User => "Your config file",
-        ValueSource::CommandLine => "Command line (-o)",
-        ValueSource::Session => "This session",
-        ValueSource::Theme => "Theme",
-    }
-}
+/// The tooltip of a "Reset" that is offered.
+const RESET_TOOLTIP: &str = "Remove this key from your config file";
 
 /// A value as text (entries, labels).
 pub(crate) fn value_text(v: &Value) -> String {
@@ -101,17 +104,77 @@ pub(crate) fn number_value(v: f64, integer: bool) -> Value {
     }
 }
 
-/// What the "Background opacity" row shows for the stored `value` and
-/// its highest value `max`. A glass window has the glass default while
-/// the setting is 1 and is never opaque: the row then shows the opacity
-/// the window has, and stops below 1.
-pub(crate) fn opacity_row(value: f64, max: f64, glass: bool) -> (f64, f64) {
-    if !glass {
-        return (value, max);
+/// A value the command line or local.toml sets: it wins over what this
+/// window writes, so its row shows it and does not edit it (the row's note
+/// says where to change it).
+pub(crate) fn locked(r: &SettingRow) -> bool {
+    r.source == ValueSource::CommandLine || (r.in_local_file && r.source == ValueSource::User)
+}
+
+/// The value a row's control shows: the value in force where the model
+/// gives one that differs from the stored value (a glass window's
+/// opacity of 1 is in force as 0.72), else the stored value. Writes still
+/// go from the control, so an untouched control writes nothing.
+pub(crate) fn shown_value(r: &SettingRow) -> Option<Value> {
+    r.in_force
+        .as_deref()
+        .and_then(|text| view::parse_input(&r.kind, text).ok().flatten())
+        .or_else(|| r.current.clone())
+}
+
+/// What a row says beside its control and on its "Reset", as one value: a
+/// change of facts builds the rows again only where one of these changed.
+fn notes_of(model: &SettingsModel) -> Vec<(&'static str, Option<String>, Option<String>)> {
+    model
+        .rows
+        .iter()
+        .map(|r| (r.path, r.note.clone(), r.in_force.clone()))
+        .collect()
+}
+
+/// The terminal window whose facts the notes use: the one in front (the
+/// most recently focused), else the one the settings were opened from.
+fn facts_window(app: &App, from: &Weak<Shell>) -> Option<Rc<Shell>> {
+    app.most_recent().or_else(|| from.upgrade())
+}
+
+/// What is known now for the rows' notes: this system, what blur this
+/// desktop can give, what reopened windows get here, and what the
+/// terminal window in front knows (itself, the session daemon behind it,
+/// the problems in its notification rules). `None` while that window is
+/// busy in a call of its own: the caller asks again later.
+fn facts_now(app: &App, from: &Weak<Shell>, display: &gdk::Display) -> Option<Facts> {
+    let mut facts = Facts::unknown(crabitty_config::System::current());
+    facts.blur = appearance::blur_support(display);
+    facts.placement = placement::note(app);
+    if let Some(shell) = facts_window(app, from) {
+        shell.with_term(|t, _| t.fill_settings_facts(&mut facts))?;
     }
-    let shown = f64::from(crabitty_core::apply::glass_opacity(value as f32));
-    let highest = f64::from(crabitty_core::apply::GLASS_OPACITY_HIGHEST) / 100.0;
-    ((shown * 100.0).round() / 100.0, max.min(highest))
+    Some(facts)
+}
+
+/// [`facts_now`] with only what may change between two wakes taken anew
+/// (the window in front, its focused pane and its session daemon); the
+/// rest from `known`. Cheap enough for every wake while the settings
+/// window is open. `None` while the window is busy.
+fn facts_after_wake(app: &App, from: &Weak<Shell>, known: &Facts) -> Option<Facts> {
+    let mut facts = known.clone();
+    match facts_window(app, from) {
+        Some(shell) => shell.with_term(|t, _| {
+            facts.window = Some(t.settings_facts());
+            facts.daemon = t
+                .session_daemon_state()
+                .map(|(order, config_problem)| DaemonFacts {
+                    order,
+                    config_problem,
+                });
+        })?,
+        None => {
+            facts.window = None;
+            facts.daemon = None;
+        }
+    }
+    Some(facts)
 }
 
 /// `#rrggbb` from a GDK colour.
@@ -153,6 +216,8 @@ struct Inner {
     status: gtk4::Label,
     page: RefCell<String>,
     model: RefCell<SettingsModel>,
+    /// What the model's notes were computed from.
+    facts: RefCell<Facts>,
     /// The user file.
     path: RefCell<Option<PathBuf>>,
     /// Controls are being filled from the model: no writes.
@@ -241,6 +306,11 @@ impl Settings {
         heading.set_margin_start(22);
         heading.set_margin_end(22);
         heading.add_css_class(window_style::PAGE_TITLE_CLASS);
+        // The terminal window is not busy here (the settings open from a
+        // fresh main-loop turn); if it were, the facts follow at once
+        // below.
+        let facts = facts_now(app, &Rc::downgrade(from), &WidgetExt::display(&window))
+            .unwrap_or_else(|| Facts::unknown(crabitty_config::System::current()));
         let right = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
         right.append(&heading);
         right.append(&main);
@@ -263,6 +333,7 @@ impl Settings {
             status,
             page: RefCell::new(String::new()),
             model: RefCell::new(SettingsModel::default()),
+            facts: RefCell::new(facts),
             path: RefCell::new(None),
             filling: Cell::new(false),
             refresh_pending: Cell::new(false),
@@ -328,15 +399,22 @@ impl Settings {
                 inner.rebuild_if_waiting();
             }
         });
+        // Back in front: the terminal window in front, its pane or its
+        // session daemon may have changed meanwhile.
         let weak = Rc::downgrade(&inner);
-        window.connect_is_active_notify(move |_| {
+        window.connect_is_active_notify(move |w| {
             if let Some(inner) = weak.upgrade() {
                 inner.rebuild_if_waiting();
+                if w.is_active() {
+                    inner.facts_later();
+                }
             }
         });
         if let Some(first) = inner.pages.row_at_index(0) {
             inner.pages.select_row(Some(&first));
         }
+        // Facts the first build could not have (a busy window).
+        inner.facts_later();
         let weak_app = Rc::downgrade(app);
         let weak = Rc::downgrade(&inner);
         window.connect_close_request(move |_| {
@@ -361,10 +439,31 @@ impl Settings {
         glib::idle_add_local_once(move || {
             if let Some(inner) = weak.upgrade() {
                 inner.refresh_pending.set(false);
+                // The notification rules come from the files: their
+                // problems are known anew.
+                if let Some(facts) = inner.gather_facts() {
+                    *inner.facts.borrow_mut() = facts;
+                }
                 inner.reload_model();
                 inner.fill_rows(true);
             }
         });
+    }
+
+    /// After every wake: when the terminal window in front, its focused
+    /// pane or its session daemon now says something else for the notes
+    /// (a program chose its own cursor, the daemon was updated), the
+    /// notes are computed again and the rows built again where one
+    /// changed. Cheap otherwise.
+    pub(crate) fn facts_maybe_changed(&self) {
+        self.inner.facts_maybe_changed(false);
+    }
+
+    /// Another terminal window came in front: every fact is gathered again
+    /// from a fresh main-loop turn, and the rows follow where a note
+    /// changed.
+    pub(crate) fn facts_later(&self) {
+        self.inner.facts_later();
     }
 
     /// After every wake: when the Plugins page shows and the plugins'
@@ -416,6 +515,37 @@ impl Settings {
     /// The status line (last write error, if any).
     pub(crate) fn status(&self) -> String {
         self.inner.status.text().to_string()
+    }
+
+    /// The note under the row of `path` on the shown page or search, if the
+    /// row shows one (tests).
+    pub(crate) fn note(&self, path: &str) -> Option<String> {
+        let row = self.row(path)?;
+        let note = find_named(&row, "note")?;
+        note.downcast::<gtk4::Label>()
+            .ok()
+            .map(|l| l.text().to_string())
+    }
+
+    /// The hint line of the row of `path` (tests).
+    pub(crate) fn hint(&self, path: &str) -> Option<String> {
+        let row = self.row(path)?;
+        let hint = find_named(&row, "hint")?;
+        hint.downcast::<gtk4::Label>()
+            .ok()
+            .map(|l| l.text().to_string())
+    }
+
+    /// The shown page's heading ("Search results" during a search)
+    /// (tests).
+    pub(crate) fn heading(&self) -> String {
+        self.inner.heading.text().to_string()
+    }
+
+    /// Types `text` into the search field, as a person does: the field's
+    /// own handler shows the results (tests).
+    pub(crate) fn search(&self, text: &str) {
+        self.inner.search.set_text(text);
     }
 
     /// Whether "Add a key" is recording (tests).
@@ -514,15 +644,65 @@ pub(crate) fn find_named(w: &gtk4::Widget, name: &str) -> Option<gtk4::Widget> {
 }
 
 impl Inner {
-    /// Rebuilds the model from the window's configuration and the layers.
+    /// Rebuilds the model from the window's configuration and the layers,
+    /// for this system, with the notes of the facts last gathered.
     fn reload_model(&self) {
         let Some(app) = self.app.upgrade() else {
             return;
         };
         let instance = app.instance.borrow();
-        *self.model.borrow_mut() = instance.settings_model();
+        *self.model.borrow_mut() = instance.settings_model_with(&self.facts.borrow());
         *self.path.borrow_mut() = instance.user_config_path();
         *self.keys.borrow_mut() = KeysModel::for_process(instance.process_state());
+    }
+
+    /// Every fact anew ([`facts_now`]); `None` while the terminal window in
+    /// front is busy.
+    fn gather_facts(&self) -> Option<Facts> {
+        let app = self.app.upgrade()?;
+        facts_now(&app, &self.from, &WidgetExt::display(&self.rows))
+    }
+
+    /// [`Settings::facts_later`].
+    fn facts_later(self: &Rc<Self>) {
+        let weak = Rc::downgrade(self);
+        glib::idle_add_local_once(move || {
+            if let Some(inner) = weak.upgrade() {
+                inner.facts_maybe_changed(true);
+            }
+        });
+    }
+
+    /// Gathers the facts (`full`: all of them; else what may change
+    /// between wakes) and, when they differ from those the model has,
+    /// builds the model again; the rows follow only when a row's note or
+    /// value in force changed. A window that is busy is asked again at the
+    /// next wake or focus change.
+    fn facts_maybe_changed(self: &Rc<Self>, full: bool) {
+        let now = if full {
+            self.gather_facts()
+        } else {
+            let Some(app) = self.app.upgrade() else {
+                return;
+            };
+            facts_after_wake(&app, &self.from, &self.facts.borrow())
+        };
+        let Some(now) = now else { return };
+        if now == *self.facts.borrow() {
+            return;
+        }
+        *self.facts.borrow_mut() = now;
+        let before = notes_of(&self.model.borrow());
+        self.reload_model();
+        if notes_of(&self.model.borrow()) == before {
+            return;
+        }
+        // Not under the keyboard focus of a plugin card's control.
+        if self.focus_in_section() {
+            self.rebuild_waiting.set(true);
+        } else {
+            self.fill_rows(true);
+        }
     }
 
     fn fill_pages(&self) {
@@ -790,10 +970,13 @@ impl Inner {
         String::new()
     }
 
-    /// One setting: a card with its title, help and source at the left,
-    /// its control and Reset at the right. A plugin's setting found by a
-    /// search (`hit`) also names the plugin and offers "Show in Plugins".
+    /// One setting: a card with its title, help, note and hint line at
+    /// the left, its control and Reset at the right. A plugin's setting
+    /// found by a search (`hit`) also names the plugin and offers "Show in
+    /// Plugins".
     fn row_widget(self: &Rc<Self>, r: &SettingRow, hit: bool) -> gtk4::Widget {
+        // The same words as every other system's settings window.
+        let v = view::row_view(r, &[]);
         let row = gtk4::Box::new(gtk4::Orientation::Horizontal, 14);
         row.set_widget_name(r.path);
         row.add_css_class(window_style::CARD_CLASS);
@@ -825,32 +1008,25 @@ impl Inner {
             help.add_css_class("dim-label");
             text.append(&help);
         }
-        // What this desktop can and cannot do with a window's place.
-        if r.path == "restore.placement"
-            && let Some(note) = self
-                .app
-                .upgrade()
-                .and_then(|app| super::placement::note(&app))
-        {
-            let note = gtk4::Label::new(Some(&note));
+        // Why the setting has no effect now, or what limits it: read in
+        // full, not hidden in a tooltip.
+        if let Some(n) = &v.note {
+            let note = gtk4::Label::new(Some(n));
             note.set_widget_name("note");
             note.set_xalign(0.0);
             note.set_wrap(true);
             note.set_max_width_chars(48);
-            note.add_css_class("dim-label");
             text.append(&note);
         }
-        // A plugin's row names no key: its path is the tooltip.
-        let mut meta = if plugin.is_some() {
-            source_label(r.source).to_owned()
+        // The key, then where the value comes from and when a change
+        // applies; a plugin's row names no key: its path is the tooltip.
+        let meta = if plugin.is_some() {
+            v.hint.clone()
         } else {
-            format!("{} \u{b7} {}", r.path, source_label(r.source))
+            format!("{} \u{b7} {}", r.path, v.hint)
         };
-        if let Some(h) = r.scope_hint() {
-            meta.push_str(" \u{b7} ");
-            meta.push_str(h);
-        }
         let meta = gtk4::Label::new(Some(&meta));
+        meta.set_widget_name("hint");
         meta.set_xalign(0.0);
         meta.set_wrap(true);
         meta.set_max_width_chars(48);
@@ -890,8 +1066,13 @@ impl Inner {
         let reset = gtk4::Button::with_label("Reset");
         reset.add_css_class("flat");
         reset.set_valign(gtk4::Align::Center);
-        reset.set_sensitive(r.source == ValueSource::User && r.editable);
-        reset.set_tooltip_text(Some("Remove this key from your config file"));
+        reset.set_widget_name("reset");
+        reset.set_sensitive(v.can_reset);
+        reset.set_tooltip_text(if v.can_reset {
+            Some(RESET_TOOLTIP)
+        } else {
+            v.reset_reason.as_deref()
+        });
         let weak = Rc::downgrade(self);
         let edit = r.reset();
         reset.connect_clicked(move |_| {
@@ -930,12 +1111,12 @@ impl Inner {
     }
 
     /// Whether the ordered list `r` is edited here (a value the command
-    /// line sets, or a read-only row, is shown as text).
+    /// line or local.toml sets, or a read-only row, is shown as text).
     fn orders(r: &SettingRow) -> bool {
         matches!(r.widget, Widget::OrderedList { .. })
             && r.editable
             && r.read_only_reason().is_none()
-            && r.source != ValueSource::CommandLine
+            && !locked(r)
     }
 
     /// The control for a row, wired to write its key.
@@ -959,8 +1140,9 @@ impl Inner {
         if let Some(reason) = r.read_only_reason() {
             return self.open_config_control(reason);
         }
-        let path = r.path;
-        let editable = r.editable && r.source != ValueSource::CommandLine;
+        let editable = r.editable && !locked(r);
+        // What the control shows; what it writes comes from the person.
+        let shown = shown_value(r);
         let weak = Rc::downgrade(self);
         // The row's own edit: a plugin's id has dots, so its key is not
         // split at every dot.
@@ -975,7 +1157,7 @@ impl Inner {
         let w: gtk4::Widget = match (&r.widget, &r.kind) {
             (Widget::Toggle, _) => {
                 let s = gtk4::Switch::new();
-                s.set_active(matches!(r.current, Some(Value::Boolean(true))));
+                s.set_active(matches!(shown, Some(Value::Boolean(true))));
                 s.connect_active_notify(move |s| set(Value::Boolean(s.is_active())));
                 s.upcast()
             }
@@ -986,20 +1168,12 @@ impl Inner {
                     _ => 1.0,
                 }
                 .max(if *integer { 1.0 } else { 0.01 });
-                let v = match &r.current {
+                let v = match &shown {
                     Some(Value::Integer(i)) => *i as f64,
                     Some(Value::Float(f)) => *f,
                     _ => *min,
                 };
-                let (v, max) = if path == "window.opacity" {
-                    let glass = self.model.borrow().row("window.style").is_some_and(
-                        |s| matches!(&s.current, Some(Value::String(v)) if v == "glass"),
-                    );
-                    opacity_row(v, *max, glass)
-                } else {
-                    (v, *max)
-                };
-                let b = gtk4::SpinButton::with_range(*min, max, step);
+                let b = gtk4::SpinButton::with_range(*min, *max, step);
                 b.set_digits(if *integer { 0 } else { 2 });
                 b.set_value(v);
                 let integer = *integer;
@@ -1011,7 +1185,7 @@ impl Inner {
                 let labels = r.choice_labels();
                 let names: Vec<&str> = labels.iter().map(String::as_str).collect();
                 let d = gtk4::DropDown::from_strings(&names);
-                let cur = r.current.as_ref().map(value_text);
+                let cur = shown.as_ref().map(value_text);
                 if let Some(i) = values.iter().position(|v| Some(v) == cur.as_ref()) {
                     d.set_selected(i as u32);
                 }
@@ -1029,7 +1203,7 @@ impl Inner {
             (Widget::Text | Widget::TextList | Widget::OrderedList { .. }, _) => {
                 let e = gtk4::Entry::new();
                 e.set_width_chars(24);
-                if let Some(v) = &r.current {
+                if let Some(v) = &shown {
                     e.set_text(&value_text(v));
                 }
                 let list = matches!(r.widget, Widget::TextList | Widget::OrderedList { .. });
@@ -1047,7 +1221,7 @@ impl Inner {
             }
             (Widget::Color { .. }, _) => {
                 let b = gtk4::ColorDialogButton::new(Some(gtk4::ColorDialog::new()));
-                if let Some(Value::String(s)) = &r.current
+                if let Some(Value::String(s)) = &shown
                     && let Ok(c) = gdk::RGBA::parse(s.as_str())
                 {
                     b.set_rgba(&c);
@@ -1658,19 +1832,50 @@ impl Inner {
 mod tests {
     use super::*;
 
+    /// Broken, this shows a glass window's opacity row at 1 while the
+    /// window is see-through at 0.72, a stored value shown where nothing
+    /// else is in force, or a value from local.toml or the command line
+    /// offered for editing although what this window writes would not
+    /// show.
     #[test]
-    fn background_opacity_row_shows_the_opacity_a_glass_window_has() {
-        // Solid: the setting as it is.
-        assert_eq!(opacity_row(1.0, 1.0, false), (1.0, 1.0));
-        assert_eq!(opacity_row(0.6, 1.0, false), (0.6, 1.0));
-        // Glass: the glass default for a setting of 1, the setting below
-        // it, and never up to 1.
-        let glass = f64::from(crabitty_core::apply::GLASS_OPACITY);
-        assert_eq!(
-            opacity_row(1.0, 1.0, true),
-            ((glass * 100.0).round() / 100.0, 0.95)
+    fn rows_show_the_value_in_force_and_lock_what_wins_over_the_file() {
+        use crabitty_config::Config;
+        use crabitty_config::model::WindowStyle;
+        use crabitty_core::settings::LayerValues;
+        let mut glass = Config::default();
+        glass.window.style = WindowStyle::Glass;
+        let facts = Facts::unknown(crabitty_config::System::Linux);
+        let model = SettingsModel::build_for(
+            &glass,
+            &LayerValues::default(),
+            crabitty_config::System::Linux,
+        )
+        .with_facts(&glass, &facts);
+        let opacity = model.row("window.opacity").expect("the row");
+        assert_eq!(opacity.current, Some(Value::Float(1.0)));
+        let shown = match shown_value(opacity) {
+            Some(Value::Float(f)) => f,
+            other => panic!("{other:?}"),
+        };
+        assert!(
+            (shown - f64::from(crabitty_core::apply::GLASS_OPACITY)).abs() < 1e-6,
+            "{shown}"
         );
-        assert_eq!(opacity_row(0.6, 1.0, true), (0.6, 0.95));
+        let solid = SettingsModel::build_for(
+            &Config::default(),
+            &LayerValues::default(),
+            crabitty_config::System::Linux,
+        )
+        .with_facts(&Config::default(), &facts);
+        let size = solid.row("font.size").expect("the row");
+        assert_eq!(shown_value(size), size.current);
+        let mut r = size.clone();
+        assert!(!locked(&r));
+        r.source = ValueSource::CommandLine;
+        assert!(locked(&r));
+        r.source = ValueSource::User;
+        r.in_local_file = true;
+        assert!(locked(&r));
     }
 
     #[test]
@@ -1701,11 +1906,8 @@ mod tests {
     }
 
     #[test]
-    fn colours_and_sources() {
+    fn colours() {
         let c = gdk::RGBA::new(1.0, 0.5, 0.0, 1.0);
         assert_eq!(hex(&c), "#ff8000");
-        assert_eq!(source_label(ValueSource::User), "Your config file");
-        assert_eq!(source_label(ValueSource::CommandLine), "Command line (-o)");
-        assert_eq!(source_label(ValueSource::Session), "This session");
     }
 }
