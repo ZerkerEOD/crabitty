@@ -6,7 +6,10 @@
 //! and the label's menu read from the built menus, the menu bar, the help
 //! window with its key sheet and filter, and the key bindings and the
 //! status bar's lists in Settings, each edit read back from the
-//! configuration file.
+//! configuration file, and (`rows`) the rows of the real Settings window
+//! as this system has them: no row of another system, the notes of a
+//! glass window, why a Reset is off, Open Config File filling a short
+//! file, and a cursor shape chosen in Settings drawn by the window.
 //!
 //! Built as `tests/app.rs` is: a test of its own `main` (AppKit needs the
 //! main thread), each step a child process of this executable with a
@@ -77,6 +80,7 @@ mod mac {
                 "no_runtime" => no_runtime(),
                 "project" => project(),
                 "parts" => parts(),
+                "rows" => rows(),
                 other => say("unknown_step", other),
             }
             say("exiting", "");
@@ -729,6 +733,214 @@ mod mac {
         close_all();
     }
 
+    // ------------------------------------------------------------ rows
+
+    /// The lines of `text` that are not comments, trimmed.
+    fn live_lines(text: &str) -> Vec<String> {
+        text.lines()
+            .map(str::trim)
+            .filter(|l| !l.is_empty() && !l.starts_with('#'))
+            .map(str::to_owned)
+            .collect()
+    }
+
+    /// Whether a line of `text`, with or without its `#`, sets `key`.
+    fn names_key(text: &str, key: &str) -> bool {
+        text.lines().any(|l| {
+            let l = l.trim().trim_start_matches('#').trim_start();
+            l.strip_prefix(key)
+                .is_some_and(|rest| rest.trim_start().starts_with('='))
+        })
+    }
+
+    fn row_text(r: Option<&tw::SettingsRowShown>) -> String {
+        r.map_or_else(|| "none".to_owned(), |r| format!("{r:?}"))
+    }
+
+    /// Chooses `label` for the cursor shape in Settings and waits until
+    /// the file says `value` and the window draws `drawn`, by the
+    /// configuration's watcher alone. Says what it saw under `name`.
+    fn cursor_to(key: u64, number: isize, name: &str, label: &str, value: &str, drawn: &str) {
+        let (l, v) = (label.to_owned(), value.to_owned());
+        let chosen = testing::on_main(move || tw::settings_choose("cursor.shape", &l));
+        let line = format!("shape = \"{v}\"");
+        let written = wait(Duration::from_secs(15), || {
+            live_lines(&config_text()).iter().any(|x| *x == line)
+        });
+        let shown = wait(Duration::from_secs(20), || {
+            testing::on_main(move || tw::cursor_drawn(key))
+                .is_some_and(|(_, focused, _, _)| focused == drawn)
+        });
+        let facts = testing::on_main(move || tw::cursor_drawn(key));
+        let row = wait(Duration::from_secs(10), || {
+            testing::on_main(|| tw::settings_row("cursor.shape")).is_some_and(|r| r.value == label)
+        });
+        say(
+            &format!("cursor_{name}"),
+            format!("chosen={chosen} written={written} drawn={shown} row={row} {facts:?}"),
+        );
+        say(
+            &format!("cursor_{name}_row"),
+            row_text(testing::on_main(|| tw::settings_row("cursor.shape")).as_ref()),
+        );
+        shot(&format!("cursor-{name}"), number);
+    }
+
+    /// The rows of the real Settings window on this system, opened from a
+    /// glass window whose configuration file has six lines.
+    ///
+    /// Broken, this shows a Windows-only row (Backdrop material) in the
+    /// window or its search, the blur and opacity rows of a glass window
+    /// without the sentence that says why they do not act, a greyed Reset
+    /// without its reason, Open Config File that leaves a short file as it
+    /// was or opens nothing, or a cursor shape chosen in Settings that is
+    /// written but not drawn (what was seen on the installed build).
+    fn rows() {
+        let Some(w) = ready() else {
+            say("rows", "no window");
+            return;
+        };
+        let key = w.key;
+        testing::on_main(tw::open_settings);
+        let open = wait(Duration::from_secs(15), || {
+            testing::on_main(tw::settings_rows).0
+        });
+        say("rows_open", open);
+
+        // ---- this system's rows only, in the model and in the search.
+        let all = testing::on_main(tw::settings_all_paths);
+        say(
+            "rows_all",
+            format!(
+                "count={} backdrop={} meta={}",
+                all.len(),
+                all.iter().any(|p| p == "window.backdrop"),
+                all.iter().any(|p| p == "window.option_as_meta")
+            ),
+        );
+        let before = testing::on_main(tw::settings_rows).1;
+        testing::on_main(|| tw::settings_search("backdrop"));
+        let searched = wait(Duration::from_secs(10), || {
+            testing::on_main(tw::settings_rows).1 != before
+        });
+        let found = testing::on_main(tw::settings_rows).1;
+        say(
+            "rows_search_backdrop",
+            format!(
+                "{searched} backdrop={} {}",
+                found.iter().any(|p| p == "window.backdrop"),
+                found.join("|")
+            ),
+        );
+        testing::on_main(|| tw::settings_search("Option keys"));
+        let meta = wait(Duration::from_secs(10), || {
+            testing::on_main(tw::settings_rows)
+                .1
+                .iter()
+                .any(|p| p == "window.option_as_meta")
+        });
+        let meta_row = testing::on_main(|| tw::settings_row("window.option_as_meta"));
+        say(
+            "rows_search_meta",
+            format!("{meta} {}", row_text(meta_row.as_ref())),
+        );
+        testing::on_main(|| tw::settings_search(""));
+
+        // ---- the notes of a glass window, and why a Reset is off.
+        let page = testing::on_main(|| tw::settings_page("window"));
+        let shown = wait(Duration::from_secs(10), || {
+            testing::on_main(|| tw::settings_row("window.blur")).is_some()
+        });
+        say("rows_window_page", format!("{page} {shown}"));
+        let blur = testing::on_main(|| tw::settings_row("window.blur"));
+        let opacity = testing::on_main(|| tw::settings_row("window.opacity"));
+        say("rows_blur", row_text(blur.as_ref()));
+        say("rows_opacity", row_text(opacity.as_ref()));
+        let (texts, _) = testing::on_main(tw::settings_texts);
+        say(
+            "rows_note_in_texts",
+            texts
+                .iter()
+                .any(|t| t == crabitty_core::settings::effect::BLUR_UNDER_GLASS),
+        );
+        shot("settings-notes", testing::on_main(tw::settings_number));
+
+        // ---- Open Config File on a file of six lines.
+        let before = config_text();
+        let opened_before = testing::on_main(tw::files_opened).len();
+        let clicked = testing::on_main(tw::settings_open_config_file);
+        let filled = wait(Duration::from_secs(15), || {
+            config_text().lines().count() > before.lines().count()
+        });
+        let opened = wait(Duration::from_secs(10), || {
+            testing::on_main(tw::files_opened).len() > opened_before
+        });
+        let after = config_text();
+        let files = testing::on_main(tw::files_opened);
+        let (_, line) = testing::on_main(tw::settings_texts);
+        say(
+            "open_file",
+            format!(
+                "clicked={clicked} filled={filled} opened={opened} lines={}->{} line={line:?}",
+                before.lines().count(),
+                after.lines().count()
+            ),
+        );
+        let (was, now) = (live_lines(&before), live_lines(&after));
+        say(
+            "open_file_kept",
+            format!(
+                "{} {was:?} {now:?}",
+                !was.is_empty() && was.iter().all(|x| now.contains(x))
+            ),
+        );
+        say(
+            "open_file_keys",
+            format!(
+                "meta={} backdrop={} keybinds={}",
+                names_key(&after, "option_as_meta"),
+                names_key(&after, "backdrop"),
+                after.contains("[keybinds]")
+            ),
+        );
+        say(
+            "open_file_path",
+            format!(
+                "{} {}",
+                config_path().is_some_and(|p| files.last() == Some(&p)),
+                files
+                    .iter()
+                    .map(|p| p.display().to_string())
+                    .collect::<Vec<_>>()
+                    .join("|")
+            ),
+        );
+
+        // ---- the cursor shape chosen in Settings, drawn by the window.
+        let page = testing::on_main(|| tw::settings_page("cursor"));
+        let shown = wait(Duration::from_secs(10), || {
+            testing::on_main(|| tw::settings_row("cursor.shape")).is_some()
+        });
+        say(
+            "cursor_before",
+            format!(
+                "{page} {shown} {:?} {}",
+                testing::on_main(move || tw::cursor_drawn(key)),
+                row_text(testing::on_main(|| tw::settings_row("cursor.shape")).as_ref())
+            ),
+        );
+        cursor_to(key, w.number, "bar", "Vertical bar", "bar", "Bar");
+        cursor_to(
+            key,
+            w.number,
+            "underline",
+            "Underline",
+            "underline",
+            "Underline",
+        );
+        close_all();
+    }
+
     // ----------------------------------------------------------- parent
 
     struct Bins {
@@ -1141,6 +1353,93 @@ mod mac {
         );
     }
 
+    /// The `rows` step judged. Broken, a check names the row, the note,
+    /// the file or the cursor that was wrong, with what was seen.
+    fn rows_checks(checks: &mut Checks, l: &[(String, String)]) {
+        use crabitty_core::settings::effect::{BLUR_UNDER_GLASS, OPACITY_UNDER_GLASS};
+        let g = |k: &str| get(l, k);
+        checks.check(
+            "the Settings window on macOS has the Option keys as Meta row and no Backdrop material row",
+            g("rows_open") == "true"
+                && g("rows_all").contains(" backdrop=false ")
+                && g("rows_all").ends_with(" meta=true"),
+            &format!("open={} {}", g("rows_open"), g("rows_all")),
+        );
+        checks.check(
+            "searching Settings for backdrop finds no row of another system, and Option keys finds the Meta row",
+            g("rows_search_backdrop").starts_with("true backdrop=false")
+                && g("rows_search_meta").starts_with("true ")
+                && g("rows_search_meta").contains("Option keys as Meta"),
+            &format!(
+                "backdrop: {} / meta: {}",
+                g("rows_search_backdrop"),
+                g("rows_search_meta")
+            ),
+        );
+        let blur = g("rows_blur");
+        let opacity = g("rows_opacity");
+        let glass = format!("{}", crabitty_core::apply::GLASS_OPACITY);
+        checks.check(
+            "with glass on, the blur row says under its help why it has no effect",
+            blur.contains(&format!("note: Some({BLUR_UNDER_GLASS:?})"))
+                && g("rows_note_in_texts") == "true",
+            &format!("in texts={} row={blur}", g("rows_note_in_texts")),
+        );
+        checks.check(
+            "with glass on, the opacity row shows the value in force and why",
+            opacity.contains(&format!("value: {glass:?}"))
+                && opacity.contains(&format!("note: Some({OPACITY_UNDER_GLASS:?})")),
+            opacity,
+        );
+        checks.check(
+            "a default row's Reset is off and its tooltip says why",
+            blur.contains(&format!(
+                "reset: Some((false, {:?}))",
+                crabitty_core::settings::RESET_DEFAULT
+            )),
+            blur,
+        );
+        checks.check(
+            "the hint line of a row says where the value comes from",
+            blur.contains("hint: \"Default") && opacity.contains("hint: \"Default"),
+            &format!("blur={blur} opacity={opacity}"),
+        );
+        let open = g("open_file");
+        checks.check(
+            "Open Config File fills a six-line config file and opens it, with no error in the window",
+            open.starts_with("clicked=true filled=true opened=true lines=6->")
+                && open.ends_with("line=\"\"")
+                && g("open_file_path").starts_with("true "),
+            &format!("{open} path={}", g("open_file_path")),
+        );
+        checks.check(
+            "Open Config File keeps every line the file had",
+            g("open_file_kept").starts_with("true "),
+            g("open_file_kept"),
+        );
+        checks.check(
+            "the filled config file names this system's settings and keys only",
+            g("open_file_keys") == "meta=true backdrop=false keybinds=true",
+            g("open_file_keys"),
+        );
+        checks.check(
+            "Settings shows the cursor shape as the file sets it",
+            g("cursor_before").starts_with("true true ")
+                && g("cursor_before").contains("value: \"Block\""),
+            g("cursor_before"),
+        );
+        for name in ["bar", "underline"] {
+            let k = format!("cursor_{name}");
+            checks.check(
+                &format!(
+                    "choosing {name} for the cursor shape in Settings writes it, and the window draws it without a restart"
+                ),
+                g(&k).starts_with("chosen=true written=true drawn=true row=true "),
+                &format!("{} row: {}", g(&k), g(&format!("{k}_row"))),
+            );
+        }
+    }
+
     fn parent() -> ExitCode {
         let bins = match bins() {
             Ok(b) => b,
@@ -1367,6 +1666,19 @@ mod mac {
         );
         if let Some(l) = out.first() {
             parts_checks(&mut checks, l);
+        }
+
+        // Six lines in the configuration file (with the one table the
+        // root adds): a glass window, and a cursor shape set in the file.
+        let out = scenario(
+            &bins,
+            &mut checks,
+            "rows",
+            "[cursor]\nshape = \"block\"\n[window]\nstyle = \"glass\"",
+            &["rows"],
+        );
+        if let Some(l) = out.first() {
+            rows_checks(&mut checks, l);
         }
 
         if checks.failed.is_empty() {
