@@ -76,6 +76,19 @@ pub fn project_bar() -> Vec<String> {
     project::bar_text()
 }
 
+/// What the bars the core asked for show (`Host::show_offer`: the older
+/// session daemon's notice is one): their lines, and each button as its
+/// title in brackets.
+pub fn offer_bars() -> Vec<String> {
+    window::offer_shown()
+}
+
+/// Clicks the button titled `title` of such a bar, as a person does;
+/// whether there was one.
+pub fn offer_click(title: &str) -> bool {
+    window::offer_click(title)
+}
+
 /// What the help window shows ([`help_facts`]).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct HelpFacts {

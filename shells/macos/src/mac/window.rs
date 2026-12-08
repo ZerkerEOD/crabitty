@@ -1234,6 +1234,32 @@ fn show_offer_bar(key: u64, id: PromptId, lines: &[String], buttons: Vec<String>
     }
 }
 
+/// What the bars shown through `Host::show_offer` show (tests): their
+/// lines, and each button as its title in brackets.
+pub(crate) fn offer_shown() -> Vec<String> {
+    OFFERS.with(|o| {
+        o.borrow()
+            .iter()
+            .flat_map(|(_, _, bar)| bar.shown())
+            .collect()
+    })
+}
+
+/// Clicks the button titled `title` of a bar shown through
+/// `Host::show_offer`, as a person does (tests); whether there was one.
+pub(crate) fn offer_click(title: &str) -> bool {
+    // The bars are let go before the click: the button's action takes
+    // its bar away.
+    let button = OFFERS.with(|o| o.borrow().iter().find_map(|(_, _, bar)| bar.button(title)));
+    match button {
+        Some(b) => {
+            super::controls::click(&b);
+            true
+        }
+        None => false,
+    }
+}
+
 /// Window `key` closed: its bar goes with it (the question goes
 /// unanswered with the window).
 pub(crate) fn offer_closed(key: u64) {

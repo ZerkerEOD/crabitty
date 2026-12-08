@@ -510,6 +510,20 @@ fn is_button(view: &AnyObject) -> bool {
     unsafe { msg_send![view, isKindOfClass: class!(NSButton)] }
 }
 
+/// The first button under `view` titled `wanted`, depth first (tests).
+pub(crate) fn button_titled(view: &AnyObject, wanted: &str) -> Option<Retained<AnyObject>> {
+    for v in subviews(view) {
+        if is_button(&v) {
+            if title(&v) == wanted {
+                return Some(v);
+            }
+        } else if let Some(b) = button_titled(&v, wanted) {
+            return Some(b);
+        }
+    }
+    None
+}
+
 /// What the controls under `view` show, depth first in the order they
 /// were added (tests): a button as its title in brackets, a label or a
 /// text field as its text; empty ones are left out.

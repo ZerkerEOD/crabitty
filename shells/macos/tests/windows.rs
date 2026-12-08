@@ -2,7 +2,9 @@
 //! Mac: the settings window and the theme chooser, glass, "Option as
 //! Meta", a window put back at its size and place with its kept text,
 //! layout files from the command line, a project's layout file offered in
-//! a bar, and (`parts`) the status bar in a window, the right-click menu
+//! a bar, a session daemon from an older build offered an update in a bar
+//! while the window goes on working, and (`parts`) the status bar in a
+//! window, the right-click menu
 //! and the label's menu read from the built menus, the menu bar, the help
 //! window with its key sheet and filter, and the key bindings and the
 //! status bar's lists in Settings, each edit read back from the
@@ -79,6 +81,7 @@ mod mac {
                 "layouts" => layouts(),
                 "no_runtime" => no_runtime(),
                 "project" => project(),
+                "older" => older(),
                 "parts" => parts(),
                 "rows" => rows(),
                 other => say("unknown_step", other),
@@ -413,6 +416,50 @@ mod mac {
         if let Some(w) = first() {
             shot("project", w.number);
         }
+        close_all();
+    }
+
+    /// A window that opens as a session of a session daemon from an older
+    /// build offers to update the daemon in a bar, and goes on working
+    /// after the bar showed.
+    fn older() {
+        // The bar comes with the daemon's first word, before the session
+        // is laid out.
+        let shown = wait(Duration::from_secs(60), || {
+            !testing::on_main(tw::offer_bars).is_empty()
+        });
+        say("older_bar", shown);
+        say("older_text", testing::on_main(tw::offer_bars).join(" | "));
+        // After the bar: the window is the session, laid out, at its
+        // prompt.
+        let window = ready();
+        say(
+            "older_window",
+            match &window {
+                Some(w) => format!(
+                    "session={} laid_out={} prompt={}",
+                    w.session,
+                    w.laid_out,
+                    at_prompt(w)
+                ),
+                None => "none".to_owned(),
+            },
+        );
+        if let Some(w) = &window {
+            shot("older", w.number);
+        }
+        // "Not now" takes the bar away and leaves the window.
+        let clicked = testing::on_main(|| tw::offer_click("Not now"));
+        let gone = wait(Duration::from_secs(10), || {
+            testing::on_main(tw::offer_bars).is_empty()
+        });
+        say(
+            "older_not_now",
+            format!(
+                "clicked={clicked} gone={gone} window={}",
+                first().is_some_and(|w| w.session && w.laid_out)
+            ),
+        );
         close_all();
     }
 
@@ -1040,12 +1087,25 @@ mod mac {
     const CHILD_LIMIT: Duration = Duration::from_secs(240);
 
     fn run_child(root: &Root, step: &str, cli: &Path) -> Vec<(String, String)> {
+        run_child_with(root, step, cli, &[])
+    }
+
+    /// [`run_child`] with `more` variables in the child's environment.
+    fn run_child_with(
+        root: &Root,
+        step: &str,
+        cli: &Path,
+        more: &[(String, String)],
+    ) -> Vec<(String, String)> {
         let exe = std::env::current_exe().expect("this test");
         let mut c = root.command(&exe);
         c.env("SMOKE_STEP", step)
             .env("SMOKE_CLI", cli)
             .stdin(Stdio::null())
             .stderr(Stdio::inherit());
+        for (k, v) in more {
+            c.env(k, v);
+        }
         if let Some(s) = std::env::var_os("SMOKE_SHOTS") {
             c.env("SMOKE_SHOTS", s);
         }
@@ -1197,6 +1257,58 @@ mod mac {
         };
         stop_service(service);
         out
+    }
+
+    /// A window against a session daemon from an older build: a test
+    /// daemon of this process whose greeting says a version without a
+    /// build stamp, as a daemon from before the stamp does. The child
+    /// reaches it through the socket variable; its own folders are a
+    /// private root as in every other step.
+    ///
+    /// Broken, this shows a window that does not offer to update a daemon
+    /// an install left running, or one that stops working once the bar
+    /// with the offer showed (on another system the whole process once
+    /// stood still at that moment).
+    fn older_checks(bins: &Bins, checks: &mut Checks) {
+        use crabitty_sessiond::testing::{TestDaemon, TestOptions};
+
+        let root = Root::new("older");
+        root.config("");
+        let daemon = TestDaemon::start_with(TestOptions {
+            app_version: Some("0.0.0".into()),
+            ..TestOptions::default()
+        });
+        let daemon = match daemon {
+            Ok(d) => d,
+            Err(e) => {
+                checks.check("the older test daemon starts", false, &e.to_string());
+                return;
+            }
+        };
+        let socket = (
+            format!("{}_SESSIOND_SOCKET", crabitty_brand::ENV_PREFIX),
+            daemon.socket.display().to_string(),
+        );
+        let l = run_child_with(&root, "older", &bins.cli, &[socket]);
+        drop(daemon);
+        checks.check(
+            "a window offers to update a session daemon from an older build",
+            get(&l, "older_bar") == "true"
+                && get(&l, "older_text").contains("from an older build")
+                && get(&l, "older_text").contains("[Update now]")
+                && get(&l, "older_text").contains("[Not now]"),
+            get(&l, "older_text"),
+        );
+        checks.check(
+            "the window goes on working after the bar showed",
+            get(&l, "older_window") == "session=true laid_out=true prompt=true",
+            get(&l, "older_window"),
+        );
+        checks.check(
+            "Not now takes the bar away and leaves the window",
+            get(&l, "older_not_now") == "clicked=true gone=true window=true",
+            get(&l, "older_not_now"),
+        );
     }
 
     fn close_to(a: f64, b: f64) -> bool {
@@ -1656,6 +1768,8 @@ mod mac {
                 get(l, "project_text"),
             );
         }
+
+        older_checks(&bins, &mut checks);
 
         let out = scenario(
             &bins,

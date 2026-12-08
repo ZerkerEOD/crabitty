@@ -1172,7 +1172,7 @@ pub(crate) fn run_from_env() -> Result<Vec<String>, String> {
                 "restore" | "placement" => ctx.spawn_local(restoring::scenario(shell, plan, lines)),
                 "project" => ctx.spawn_local(project::scenario(shell, plan, lines)),
                 "sessions" => ctx.spawn_local(sessions::scenario(shell, plan, lines)),
-                "settings" => ctx.spawn_local(settings::scenario(shell, plan, lines)),
+                "settings" => ctx.spawn_local(settings::scenario(shell, plan, frames, lines)),
                 _ => ctx.spawn_local(shell_scenario(shell, plan, frames, lines)),
             };
         })),

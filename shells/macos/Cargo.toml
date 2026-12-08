@@ -70,6 +70,10 @@ serde_json.workspace = true
 # The pages test runs the window app's plugin host as the executable
 # installs it (test-only; the executable links it already).
 crabitty-plugin-host = { version = "0.0.0", path = "../../crates/plugin-host" }
+# The windows test's session daemon from an older build (tests/windows.rs):
+# a test daemon whose greeting says another build. A workspace crate,
+# test-only, already a dev-dependency of the GUI.
+crabitty-sessiond = { version = "0.0.0", path = "../../crates/sessiond" }
 
 # AppKit must run on the process's main thread, which the test harness does
 # not give a test: the end-to-end test has a `main` of its own.

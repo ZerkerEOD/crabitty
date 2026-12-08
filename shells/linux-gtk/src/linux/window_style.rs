@@ -1,7 +1,8 @@
 //! One style sheet for every GTK window of ours beside the terminal
 //! window: settings, plugin panels, the consent and first-use dialogs,
-//! About, and the popover menus. Coloured from the terminal's theme, in
-//! the two window styles (`window.style`): solid and glass.
+//! About, the popover menus, and the bar that offers something over a
+//! terminal (`offer_bar`). Coloured from the terminal's theme, in the two
+//! window styles (`window.style`): solid and glass.
 //!
 //! - **Solid**: the theme's background, opaque whatever `window.opacity`
 //!   says, the theme's text colour, cards and rows as a slightly lifted
@@ -19,8 +20,9 @@
 //! two ends of whatever shows through. Accent, warning and error text are
 //! adjusted the same way when the theme's colour is too faint.
 //!
-//! Every rule is scoped under the window class [`WINDOW_CLASS`] or the
-//! popover class [`MENU_CLASS`] (the terminal window's own menu), with
+//! Every rule is scoped under the window class [`WINDOW_CLASS`], the
+//! popover class [`MENU_CLASS`] (the terminal window's own menu) or the
+//! bar class [`OFFER_CLASS`] (a bar over a terminal), with
 //! literal colours: no other application's widgets are touched and no
 //! named colour of a GTK theme is relied on. The terminal windows do not
 //! carry the class, so their transparency is untouched.
@@ -44,6 +46,11 @@ pub(crate) const WINDOW_CLASS: &str = "app-window";
 /// The CSS class of a popover of ours outside such a window (the terminal
 /// window's menu).
 pub(crate) const MENU_CLASS: &str = "app-menu";
+
+/// The CSS class of a bar that offers something over a terminal
+/// (`offer_bar`): a box in the terminal window, drawn as a popover's
+/// contents are.
+pub(crate) const OFFER_CLASS: &str = "app-offer";
 
 /// A lifted surface with a hairline border, inside such a window.
 pub(crate) const CARD_CLASS: &str = "app-card";
@@ -386,6 +393,7 @@ fn rgba(c: Rgb, a: f64) -> String {
 
 const WINDOW: &str = "window.app-window";
 const MENU: &str = "popover.app-menu";
+const OFFER: &str = "box.app-offer";
 /// A window of ours and everything in it.
 const IN_WINDOW: [&str; 1] = [WINDOW];
 /// Popovers: those inside a window of ours, and the terminal's menu.
@@ -412,8 +420,8 @@ impl Sheet {
     }
 }
 
-/// The style sheet for `c`. Every rule is under `window.app-window` or
-/// `popover.app-menu`. `blur_supported`: asking for blur can give one here
+/// The style sheet for `c`. Every rule is under `window.app-window`,
+/// `popover.app-menu` or `box.app-offer`. `blur_supported`: asking for blur can give one here
 /// (`appearance::can_blur`).
 pub(crate) fn css(c: &WindowColors, blur_supported: bool) -> String {
     // A tint of the text colour: see-through under glass, the same colour
@@ -944,6 +952,16 @@ pub(crate) fn css(c: &WindowColors, blur_supported: bool) -> String {
         &[" > arrow"],
         &format!("background-color: {popover_bg}; border: 1px solid {popover_border};"),
     );
+    // The bar over a terminal: the same surface, as a box of the window.
+    s.rule(
+        &[OFFER],
+        &[""],
+        &format!(
+            "background-color: {popover_bg}; background-image: none; color: {fg}; \
+             border: 1px solid {popover_border}; border-radius: 8px; padding: 12px 14px; \
+             box-shadow: 0 3px 12px 0 rgba(0, 0, 0, 0.3);"
+        ),
+    );
     s.rule(
         p,
         &[" modelbutton"],
@@ -1379,8 +1397,8 @@ mod tests {
         assert!(worst(p.fg, &p.surfaces()) >= MIN_CONTRAST);
     }
 
-    /// Every selector is under the window class or the menu class; every
-    /// text colour is a plain opaque colour.
+    /// Every selector is under the window class, the menu class or the
+    /// bar class; every text colour is a plain opaque colour.
     #[test]
     fn css_is_scoped_and_text_is_opaque() {
         for colors in themes() {
@@ -1393,6 +1411,7 @@ mod tests {
                         let rest = sel
                             .strip_prefix("window.app-window")
                             .or_else(|| sel.strip_prefix("popover.app-menu"))
+                            .or_else(|| sel.strip_prefix("box.app-offer"))
                             .unwrap_or_else(|| panic!("not scoped: {sel}"));
                         assert!(
                             rest.is_empty() || rest.starts_with([' ', '.', ':']),

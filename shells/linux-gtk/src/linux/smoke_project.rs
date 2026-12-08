@@ -74,16 +74,10 @@ pub(crate) fn start(
 
 /// The bar of a project's layout file, if one is on screen.
 fn bar(app: &App) -> Option<gtk4::Widget> {
-    for s in app.shells() {
-        let mut child = s.area.first_child();
-        while let Some(w) = child {
-            if w.is_visible() && w.is_mapped() && find_button(&w, OFFER_OPEN).is_some() {
-                return Some(w);
-            }
-            child = w.next_sibling();
-        }
-    }
-    None
+    app.shells()
+        .iter()
+        .flat_map(|s| super::super::offer_bar::bars_in(s))
+        .find(|w| find_button(w, OFFER_OPEN).is_some())
 }
 
 fn find_button(w: &gtk4::Widget, label: &str) -> Option<gtk4::Button> {

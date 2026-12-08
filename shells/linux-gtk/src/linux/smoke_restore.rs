@@ -1452,19 +1452,14 @@ impl Run {
         self.report_and_leave().await;
     }
 
-    /// The question bar, if it is on screen: the popover over a window's
+    /// The question bar, if it is on screen: the bar over a window's
     /// terminal that holds the button to restore.
     fn offer(&self) -> Option<gtk4::Widget> {
-        for s in self.app.shells() {
-            let mut child = s.area.first_child();
-            while let Some(w) = child {
-                if w.is_visible() && w.is_mapped() && find_button(&w, OFFER_RESTORE).is_some() {
-                    return Some(w);
-                }
-                child = w.next_sibling();
-            }
-        }
-        None
+        self.app
+            .shells()
+            .iter()
+            .flat_map(|s| super::super::offer_bar::bars_in(s))
+            .find(|w| find_button(w, OFFER_RESTORE).is_some())
     }
 
     /// A start that asks first.

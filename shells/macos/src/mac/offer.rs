@@ -116,6 +116,17 @@ impl Bar {
         controls::remove(&self.view);
     }
 
+    /// What the bar shows (tests): its lines, and each button as its
+    /// title in brackets.
+    pub(crate) fn shown(&self) -> Vec<String> {
+        controls::texts_in(&self.view)
+    }
+
+    /// The bar's button titled `title` (tests).
+    pub(crate) fn button(&self, title: &str) -> Option<Retained<AnyObject>> {
+        controls::button_titled(&self.view, title)
+    }
+
     /// The bar's text (tests).
     pub(crate) fn text(&self) -> Vec<String> {
         controls::subviews(&self.view)

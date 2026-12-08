@@ -11,8 +11,11 @@
 //!   blur row's note and the opacity row's value in force; Open Config
 //!   File on a six-line file.
 //! - `daemon` (the window is a session of the parent's test daemon, which
-//!   says it is from an older build): a row the session daemon reads says
-//!   so, and the window offers to update the daemon.
+//!   says it is from an older build): the bar that offers to update the
+//!   daemon and the window after it showed (`bar_step`); a row the session
+//!   daemon reads says so, and the window offers to update the daemon.
+//! - `bar` (the same window): the bar and the window after it showed,
+//!   without the settings window (under a Wayland compositor).
 
 use std::rc::Rc;
 use std::sync::Arc;
@@ -27,7 +30,7 @@ use super::super::settings_ui::{Settings, find_named};
 use super::super::window::Shell;
 use super::super::{bridge, restore, waker};
 use super::daily::{clear_events, events, has_event};
-use super::{BASE_CONFIG, Lines, Plan, grid, patient, readback, say, sleep, wait};
+use super::{BASE_CONFIG, Frames, Lines, Plan, grid, patient, readback, say, sleep, wait};
 
 /// The cursor's colour in this scenario: nothing else on screen has it.
 pub(crate) const CURSOR_COLOUR: &str = "#ff00ff";
@@ -50,7 +53,8 @@ pub(crate) fn start(
     plan: &Plan,
     waker: &Arc<waker::GlibWaker>,
 ) -> Option<(LaunchOptions, bridge::Prepared, restore::Start)> {
-    if plan.scenario != "settings" || std::env::var("SMOKE_STEP").as_deref() != Ok("daemon") {
+    let step = std::env::var("SMOKE_STEP");
+    if plan.scenario != "settings" || !matches!(step.as_deref(), Ok("daemon" | "bar")) {
         return None;
     }
     let options = LaunchOptions::default();
@@ -59,7 +63,7 @@ pub(crate) fn start(
     Some((options, prepared, restore::Start::none()))
 }
 
-pub(crate) async fn scenario(shell: Rc<Shell>, plan: Plan, lines: Lines) {
+pub(crate) async fn scenario(shell: Rc<Shell>, plan: Plan, frames: Frames, lines: Lines) {
     let prompt = wait(patient(15), || {
         grid(&shell)
             .iter()
@@ -69,7 +73,17 @@ pub(crate) async fn scenario(shell: Rc<Shell>, plan: Plan, lines: Lines) {
     say(&lines, "prompt", prompt);
     if let Some(app) = shell.app() {
         match std::env::var("SMOKE_STEP").as_deref() {
-            Ok("daemon") => daemon_step(&app, &shell, &lines).await,
+            Ok("daemon") => {
+                if daemon_known(&shell, &lines).await {
+                    bar_step(&app, &shell, &frames, &lines).await;
+                }
+                daemon_step(&app, &shell, &lines).await;
+            }
+            Ok("bar") => {
+                if daemon_known(&shell, &lines).await {
+                    bar_step(&app, &shell, &frames, &lines).await;
+                }
+            }
             _ => window_step(&app, &shell, &plan, &lines).await,
         }
         let settings = app.settings.borrow().as_ref().map(|s| s.window.clone());
@@ -437,7 +451,9 @@ async fn window_step(app: &Rc<App>, shell: &Rc<Shell>, plan: &Plan, lines: &Line
 }
 
 /// The `daemon` step.
-async fn daemon_step(app: &Rc<App>, shell: &Rc<Shell>, lines: &Lines) {
+/// Waits until the window knows its session daemon, and says how the
+/// daemon's build stands to this program's.
+async fn daemon_known(shell: &Rc<Shell>, lines: &Lines) -> bool {
     let state = || shell.with_term(|t, _| t.session_daemon_state()).flatten();
     let known = wait(patient(20), || state().is_some()).await;
     say(
@@ -445,6 +461,115 @@ async fn daemon_step(app: &Rc<App>, shell: &Rc<Shell>, lines: &Lines) {
         "settings_daemon_known",
         format!("{known} {:?}", state().map(|(order, _)| order)),
     );
+    known
+}
+
+/// The button labelled `label` in `w`.
+fn button_of(w: &gtk4::Widget, label: &str) -> Option<gtk4::Button> {
+    if let Some(b) = w.downcast_ref::<gtk4::Button>()
+        && b.label().is_some_and(|l| l == label)
+    {
+        return Some(b.clone());
+    }
+    let mut c = w.first_child();
+    while let Some(ch) = c {
+        if let Some(b) = button_of(&ch, label) {
+            return Some(b);
+        }
+        c = ch.next_sibling();
+    }
+    None
+}
+
+/// The labels of the buttons in `w`, in order.
+fn button_labels(w: &gtk4::Widget, out: &mut Vec<String>) {
+    if let Some(b) = w.downcast_ref::<gtk4::Button>() {
+        out.push(b.label().map(|l| l.to_string()).unwrap_or_default());
+        return;
+    }
+    let mut c = w.first_child();
+    while let Some(ch) = c {
+        button_labels(&ch, out);
+        c = ch.next_sibling();
+    }
+}
+
+/// The bar that offers to update the older daemon, and the window after
+/// the bar showed. One line, `settings_daemon_bar`:
+/// - `shown`, `buttons`: the bar is on screen, with its buttons;
+/// - `in_window`: the bar is drawn by the window itself. A surface of its
+///   own (a popover) is what once made the toolkit wait for the
+///   compositor without running the main loop;
+/// - `framed`: the terminal draws again after the bar showed;
+/// - `filled`: the session has the size of the window (no part of the
+///   window is left to the letterbox but what is smaller than two cells);
+/// - `services`: the process started what follows its first frame (it
+///   answers other launches and follows the config file);
+/// - `gone`: "Not now" takes the bar away.
+async fn bar_step(app: &Rc<App>, shell: &Rc<Shell>, frames: &Frames, lines: &Lines) {
+    use super::super::offer_bar::bars_in;
+    // The bar's two buttons, as the parent test reads them too.
+    const UPDATE_NOW: &str = "Update now";
+    const NOT_NOW: &str = "Not now";
+
+    let bar = || {
+        bars_in(shell)
+            .into_iter()
+            .find(|w| button_of(w, UPDATE_NOW).is_some())
+    };
+    let shown = wait(patient(10), || bar().is_some()).await;
+    let mut buttons = Vec::new();
+    if let Some(b) = bar() {
+        button_labels(&b, &mut buttons);
+    }
+    let in_window = bar().is_some_and(|b| {
+        b.native().is_some_and(|n| {
+            n.upcast_ref::<gtk4::Widget>() == shell.window.upcast_ref::<gtk4::Widget>()
+        })
+    });
+    let before = frames.borrow().len();
+    shell.area.queue_render();
+    let framed = wait(patient(5), || frames.borrow().len() > before).await;
+    let filled = wait(patient(10), || {
+        shell
+            .with_term(|t, _| {
+                let g = t.geometry();
+                let (cw, ch) = (
+                    u32::from(g.cell_width).max(1),
+                    u32::from(g.cell_height).max(1),
+                );
+                t.session_size().is_some()
+                    && t.session_letterbox()
+                        .iter()
+                        .all(|r| r[2] < 2 * cw || r[3] < 2 * ch)
+            })
+            .unwrap_or(false)
+    })
+    .await;
+    let services = wait(patient(10), || app.services_started()).await;
+    let gone = match bar().and_then(|b| button_of(&b, NOT_NOW)) {
+        Some(b) => {
+            b.emit_clicked();
+            wait(patient(5), || bar().is_none()).await
+        }
+        None => false,
+    };
+    say(
+        lines,
+        "settings_daemon_bar",
+        format!(
+            "shown={shown} buttons={} in_window={in_window} framed={framed} filled={filled} \
+             services={services} gone={gone}",
+            buttons.join("|")
+        ),
+    );
+    if !filled {
+        let seen = shell.with_term(|t, _| (t.session_size(), t.session_letterbox()));
+        say(lines, "settings_daemon_bar_sizes", format!("{seen:?}"));
+    }
+}
+
+async fn daemon_step(app: &Rc<App>, shell: &Rc<Shell>, lines: &Lines) {
     let opened = open_settings(app, shell).await;
     let note = |path: &str| {
         with_settings(app, |s| {

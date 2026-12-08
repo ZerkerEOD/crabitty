@@ -7,13 +7,14 @@
 //! through `<P>_SESSIOND_SOCKET`. Nothing reaches the user's session
 //! daemon, configuration or desktop.
 
+use std::os::unix::fs::DirBuilderExt as _;
 use std::path::Path;
 
 use crabitty_brand::{DIR_NAME, ENV_PREFIX};
 use crabitty_core::settings::effect;
 use crabitty_sessiond::testing::{TestDaemon, TestOptions};
 
-use super::{XVFB, check_common, run_child_prepared, skip_unless, x11_env};
+use super::{CAGE, Run, XVFB, check_common, run_child_prepared, skip_unless, wayland_env, x11_env};
 
 /// The cursor's colour the child looks for in the pixels
 /// (`smoke_settings::CURSOR_COLOUR`).
@@ -95,20 +96,11 @@ fn settings_window_under_xvfb() {
     );
 }
 
-/// The settings window of a window that is a session of a session daemon
-/// from an older build (the test daemon says a version without a build
-/// stamp, as a daemon from before the stamp does), under a private X
-/// server.
-///
-/// Broken, this shows a setting the session daemon reads looking as if
-/// a change of it reached the sessions, while the daemon is older than
-/// this program; the note on a setting only the window reads; or the
-/// window not offering to update the daemon.
-#[test]
-fn settings_with_an_older_session_daemon_under_xvfb() {
-    if skip_unless(&["Xvfb", "xauth", "xdotool", "sh", "sleep"]) {
-        return;
-    }
+/// One run of the `settings` scenario's step `step` in a window that is a
+/// session of a session daemon from an older build: the test daemon says
+/// a version without a build stamp, as a daemon from before the stamp
+/// does. Under a private X server, or with `wayland` under headless cage.
+fn older_daemon_run(name: &str, wayland: bool, step: &str) -> Run {
     let td = match TestDaemon::start_with(TestOptions {
         app_version: Some("0.0.0".into()),
         ..TestOptions::default()
@@ -118,12 +110,16 @@ fn settings_with_an_older_session_daemon_under_xvfb() {
     };
     let socket_var: &'static str =
         Box::leak(format!("{ENV_PREFIX}_SESSIOND_SOCKET").into_boxed_str());
-    let mut env = x11_env();
+    let (wrapper, mut env) = if wayland {
+        (CAGE, wayland_env())
+    } else {
+        (XVFB, x11_env())
+    };
     env.push(("SMOKE_SCENARIO", "settings".into()));
-    env.push(("SMOKE_STEP", "daemon".into()));
+    env.push(("SMOKE_STEP", step.into()));
     env.push(("SMOKE_CONNECTOR", "1".into()));
     env.push((socket_var, td.socket.display().to_string()));
-    let run = run_child_prepared("settings-daemon-x11", XVFB, &env, &|dir: &Path| {
+    let run = run_child_prepared(name, wrapper, &env, &|dir: &Path| {
         // The product's own start reads the config folder: windows there
         // are sessions.
         let folder = dir.join("config").join(DIR_NAME);
@@ -134,7 +130,19 @@ fn settings_with_an_older_session_daemon_under_xvfb() {
             "[sessiond]\ndefault_persistent = true\n\n[cursor]\nblink = false\n",
         )
         .expect("config");
-        vec![("SMOKE_CONFIG", config.display().to_string())]
+        let mut more = vec![("SMOKE_CONFIG", config.display().to_string())];
+        if wayland {
+            // The compositor's own runtime folder (its socket's path must
+            // fit a socket address).
+            let own = dir.join("cage");
+            std::fs::DirBuilder::new()
+                .mode(0o700)
+                .recursive(true)
+                .create(&own)
+                .expect("the compositor's runtime folder");
+            more.push(("XDG_RUNTIME_DIR", own.display().to_string()));
+        }
+        more
     });
     drop(td);
     check_common(&run);
@@ -143,6 +151,37 @@ fn settings_with_an_older_session_daemon_under_xvfb() {
         known, "true Some(TheirsOlder)",
         "the window knows its session daemon is older"
     );
+    run
+}
+
+/// The bar that offers to update the older daemon, and the window after
+/// it showed (`smoke_settings::bar_step`).
+fn check_older_daemon_bar(run: &Run) {
+    assert_eq!(
+        run.want("settings_daemon_bar"),
+        "shown=true buttons=Update now|Not now in_window=true framed=true filled=true \
+         services=true gone=true",
+        "the bar shows inside the window with its two buttons, and the window goes on working: \
+         it draws again, its session has the window's size, the process's services started, \
+         and Not now takes the bar away"
+    );
+}
+
+/// The settings window of a window that is a session of a session daemon
+/// from an older build, under a private X server.
+///
+/// Broken, this shows a setting the session daemon reads looking as if
+/// a change of it reached the sessions, while the daemon is older than
+/// this program; the note on a setting only the window reads; the
+/// window not offering to update the daemon; or a window that stands
+/// still once the bar with that offer showed.
+#[test]
+fn settings_with_an_older_session_daemon_under_xvfb() {
+    if skip_unless(&["Xvfb", "xauth", "xdotool", "sh", "sleep"]) {
+        return;
+    }
+    let run = older_daemon_run("settings-daemon-x11", false, "daemon");
+    check_older_daemon_bar(&run);
     let note = run.want("settings_daemon_note");
     assert!(
         note.starts_with("opened=true older=true daemon_row=Some(")
@@ -155,4 +194,25 @@ fn settings_with_an_older_session_daemon_under_xvfb() {
         offer.starts_with("true show_offer Update now|Not now"),
         "the window offers to update the daemon: {offer}"
     );
+}
+
+/// A window that starts as a session of a session daemon from an older
+/// build, under a Wayland compositor (headless cage, which gives the
+/// window another size right after it opened, as a tiling desktop does).
+///
+/// Broken, this shows what a person saw on a tiling Wayland desktop
+/// with a session daemon left running by an install: the window drawn
+/// once in its first size and never again, typing and closing without
+/// effect, and every further launch waiting for a process that no longer
+/// answers. The bar was a pop-up surface then, shown within moments of
+/// the window's first frame, and the toolkit waited for the compositor's
+/// answer to it without running the main loop. A run that stands still
+/// that way ends at the child's time limit.
+#[test]
+fn window_with_an_older_session_daemon_under_headless_cage() {
+    if skip_unless(&["cage", "sh", "sleep", "kill"]) {
+        return;
+    }
+    let run = older_daemon_run("settings-daemon-wl", true, "bar");
+    check_older_daemon_bar(&run);
 }

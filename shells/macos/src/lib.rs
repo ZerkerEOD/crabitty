@@ -77,11 +77,11 @@ pub mod testing {
 pub mod testing_windows {
     pub use crate::mac::testing_windows::{
         HelpFacts, SettingsRowShown, cursor_drawn, files_opened, frame_of, help_click_close,
-        help_facts, help_press_escape, help_type_filter, look_of, menu_bar, move_window, open_help,
-        open_settings, open_themes, project_bar, restore_question, select_theme,
-        settings_all_paths, settings_choose, settings_click, settings_number,
-        settings_open_config_file, settings_page, settings_post_key, settings_row, settings_rows,
-        settings_search, settings_texts, theme_sample, themes_listed,
+        help_facts, help_press_escape, help_type_filter, look_of, menu_bar, move_window,
+        offer_bars, offer_click, open_help, open_settings, open_themes, project_bar,
+        restore_question, select_theme, settings_all_paths, settings_choose, settings_click,
+        settings_number, settings_open_config_file, settings_page, settings_post_key, settings_row,
+        settings_rows, settings_search, settings_texts, theme_sample, themes_listed,
     };
 }
 

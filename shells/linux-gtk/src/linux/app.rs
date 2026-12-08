@@ -91,6 +91,8 @@ pub(crate) struct App {
     /// Grants and logs for the plugins page (spec 7.2, 9.5).
     pub(crate) plugin_admin: RefCell<Box<dyn crabitty_plugin_ui::PluginAdmin>>,
     started: Cell<bool>,
+    /// The per-process services were started (`start_services`).
+    services: Cell<bool>,
     /// Notifications approved before the first frame (sent after it).
     early_notifications: RefCell<Vec<DesktopNotification>>,
     pub(crate) hooks: RefCell<AppHooks>,
@@ -138,6 +140,7 @@ impl App {
             panels: RefCell::new(plugin_panel::Panels::default()),
             plugin_admin: RefCell::new(default_admin()),
             started: Cell::new(false),
+            services: Cell::new(false),
             early_notifications: RefCell::new(Vec::new()),
             hooks: RefCell::new(AppHooks::default()),
             restore: super::restore::State::default(),
@@ -274,6 +277,17 @@ impl App {
         super::restore::after_first_frame(self);
         // After the restore's turn: a restore question it shows wins.
         super::project::first_frame(self, shell);
+        self.start_services(shell);
+    }
+
+    /// Starts the per-process services with the facts of the first
+    /// window: the config service (the watcher), the single-instance
+    /// server, the notifications held back, the desktop's colour scheme.
+    /// A window that is in a host call right now cannot give its facts:
+    /// then once more from a fresh main-loop turn, and again until it can
+    /// (returning here for good would leave a process that never answers
+    /// another launch and never follows the config file).
+    fn start_services(self: &Rc<Self>, shell: &Rc<Shell>) {
         // A start that opens a layout keeps its first window hidden: the
         // facts are that window's. The process's configuration is what the
         // files say, not the look of the window's profile.
@@ -286,8 +300,16 @@ impl App {
                 )
             })
         }) else {
+            let (app, shell) = (Rc::downgrade(self), Rc::downgrade(shell));
+            glib::idle_add_local_once(move || {
+                // A window that closed meanwhile has no facts to give.
+                if let (Some(app), Some(shell)) = (app.upgrade(), shell.upgrade()) {
+                    app.start_services(&shell);
+                }
+            });
             return;
         };
+        self.services.set(true);
         let multiple = config.instance.mode == InstanceMode::Multiple;
         if let Some(info) = info {
             let waker: Arc<dyn crabitty_core::Waker> = self.waker.clone();
@@ -313,6 +335,13 @@ impl App {
                 }
             }
         }));
+    }
+
+    /// Whether the per-process services were started: a window gave its
+    /// facts after its first frame (the smoke driver's check that a
+    /// process which showed a window also answers and follows its files).
+    pub(crate) fn services_started(&self) -> bool {
+        self.services.get()
     }
 
     /// Starts accepting single-instance requests, or (with

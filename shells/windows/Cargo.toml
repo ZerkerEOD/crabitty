@@ -130,6 +130,10 @@ crabitty-vt-core = { version = "0.0.0", path = "../../crates/vt-core" }
 # CreateActCtxW, ActivateActCtx), so the task dialogs open in the test
 # binary, which has no manifest.
 windows = { workspace = true, features = ["Win32_System_ApplicationInstallationAndServicing"] }
+# The end-to-end test of a session daemon from an older build
+# (tests/older_daemon_e2e.rs): a test daemon whose greeting says another
+# build. A workspace crate, test-only, already a dev-dependency of the GUI.
+crabitty-sessiond = { version = "0.0.0", path = "../../crates/sessiond" }
 
 [lints]
 workspace = true

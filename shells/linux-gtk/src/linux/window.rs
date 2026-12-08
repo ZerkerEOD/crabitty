@@ -138,6 +138,9 @@ enum Presented {
 pub(crate) struct Shell {
     pub(crate) window: gtk4::Window,
     pub(crate) area: gtk4::GLArea,
+    /// The window's child: the terminal area, with the bars that offer
+    /// something laid over it (`offer_bar`).
+    pub(crate) overlay: gtk4::Overlay,
     im: gtk4::IMMulticontext,
     key_ctl: gtk4::EventControllerKey,
     app: Weak<App>,
@@ -253,7 +256,11 @@ impl Shell {
         area.set_hexpand(true);
         area.set_vexpand(true);
         area.set_cursor_from_name(Some("text"));
-        window.set_child(Some(&area));
+        // The area fills the overlay; a bar is laid over it without
+        // taking part in the window's size.
+        let overlay = gtk4::Overlay::new();
+        overlay.set_child(Some(&area));
+        window.set_child(Some(&overlay));
 
         let im = gtk4::IMMulticontext::new();
         let key_ctl = gtk4::EventControllerKey::new();
@@ -268,6 +275,7 @@ impl Shell {
         let shell = Rc::new(Self {
             window,
             area,
+            overlay,
             im,
             key_ctl,
             app: Rc::downgrade(app),
