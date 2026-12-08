@@ -630,6 +630,16 @@ pub trait Host {
         false
     }
 
+    /// Takes the bar of question `id` away, when
+    /// [`show_offer`](Self::show_offer) shows it: the question no longer
+    /// stands (what it asked about was settled somewhere else). The shell
+    /// gives no answer for it (no `offer_answered`). Nothing happens when
+    /// no such bar shows; the default does nothing, as its `show_offer`
+    /// shows no bar.
+    fn hide_offer(&mut self, id: PromptId) {
+        let _ = id;
+    }
+
     /// Opens the help window (`open_help`), built from
     /// [`HelpModel::for_process`](crate::help::HelpModel::for_process), at
     /// `page`: a part name of [`help::part_names`](crate::help::part_names)

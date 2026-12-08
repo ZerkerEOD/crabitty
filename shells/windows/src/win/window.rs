@@ -407,6 +407,13 @@ impl Host for WinHost<'_> {
         true
     }
 
+    /// Takes the bar of question `id` away, in the process's turn of the
+    /// loop (after the one that shows it); no answer is given for it.
+    fn hide_offer(&mut self, id: PromptId) {
+        self.link
+            .send(AppEvent::HideOffer(sys::hwnd_raw(self.hwnd), id));
+    }
+
     /// Lets any process take the foreground with its next call
     /// (`AllowSetForegroundWindow(ASFW_ANY)`), right after the person's
     /// key press or click in this window. There is no token: the other
@@ -2137,6 +2144,27 @@ thread_local! {
     /// The bars of questions the core asked through `Host::show_offer`:
     /// the window, the question's id, the bar's id (`win::offer`).
     static QUESTIONS: RefCell<Vec<(WindowId, PromptId, u64)>> = const { RefCell::new(Vec::new()) };
+}
+
+/// `Host::hide_offer` of the window with raw handle `from`, from the
+/// process's turn of the loop: the bar of question `prompt` goes, without
+/// an answer. Nothing when the window shows no such bar.
+pub(crate) fn question_hide(app: &mut super::app::App, from: isize, prompt: PromptId) {
+    let Some(owner) = app
+        .window_ids()
+        .into_iter()
+        .find(|id| app.hwnd_of(*id).is_some_and(|h| sys::hwnd_raw(h) == from))
+    else {
+        return;
+    };
+    let bar = QUESTIONS.with(|q| {
+        let mut q = q.borrow_mut();
+        let at = q.iter().position(|(o, p, _)| *o == owner && *p == prompt)?;
+        Some(q.remove(at).2)
+    });
+    if let Some(bar) = bar {
+        super::offer::dismiss(app, bar);
+    }
 }
 
 /// `Host::show_offer` of the window with raw handle `from`, from the

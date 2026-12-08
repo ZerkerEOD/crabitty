@@ -111,6 +111,8 @@ impl SessionLink for DaemonLink {
 struct Shell {
     bars: bool,
     offers: Vec<(PromptId, Vec<String>, Vec<String>)>,
+    /// The bars it was asked to take away.
+    hidden: Vec<PromptId>,
 }
 
 impl Host for Shell {
@@ -131,6 +133,9 @@ impl Host for Shell {
             self.offers.push((id, lines.to_vec(), buttons.to_vec()));
         }
         self.bars
+    }
+    fn hide_offer(&mut self, id: PromptId) {
+        self.hidden.push(id);
     }
 }
 
@@ -228,6 +233,40 @@ fn an_older_daemon_is_offered_its_update_once_per_daemon_start() {
         link2.say(epoch(), old, None);
         wake(&mut w2, &mut host2);
         assert_eq!(host2.offers.len(), 1);
+    }
+}
+
+/// Broken, this shows the bar "The session daemon is from an older
+/// build. Update it now?" left over a window whose daemon was updated
+/// meanwhile from somewhere else (the command, an install), offering an
+/// update that is done; or a bar taken away while the daemon is still an
+/// older one, or taken away twice.
+#[test]
+fn the_bar_goes_when_the_daemon_was_updated_elsewhere() {
+    for now in [OURS, NEWER] {
+        let link = DaemonLink::default();
+        let (mut w, mut host) = window(&link);
+        link.say(epoch(), OLDER, None);
+        wake(&mut w, &mut host);
+        assert_eq!(host.offers.len(), 1);
+        let id = host.offers[0].0;
+        // A word on the config file from the same older daemon, and the
+        // same daemon started again: the bar stays (the second start asks
+        // again, which replaces the bar).
+        link.say(epoch(), OLDER, Some("A sentence."));
+        wake(&mut w, &mut host);
+        assert!(host.hidden.is_empty(), "still an older daemon");
+        let id = host.offers.last().map_or(id, |o| o.0);
+        // The daemon was handed over to this build, or to a newer one.
+        link.say(epoch(), now, None);
+        wake(&mut w, &mut host);
+        assert_eq!(host.hidden, vec![id], "{now}");
+        // The bar is gone for the window: its button's answer, should it
+        // still come, starts no update.
+        w.offer_answered(&mut host, id, Some(0));
+        assert_ne!(w.banner(), Some(UPDATING));
+        wake(&mut w, &mut host);
+        assert_eq!(host.hidden, vec![id], "taken away once");
     }
 }
 

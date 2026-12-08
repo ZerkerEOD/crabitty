@@ -302,6 +302,17 @@ impl Host for MacHost<'_> {
         true
     }
 
+    /// Takes the bar of question `id` away, from a fresh turn of the main
+    /// queue (after the turn that shows it); no answer is given for it.
+    fn hide_offer(&mut self, id: PromptId) {
+        let key = self.key;
+        super::controls::defer(move || {
+            if let Some((_, bar)) = take_offer(key, Some(id)) {
+                bar.dismiss();
+            }
+        });
+    }
+
     /// Lets another process of this application take the focus: on macOS
     /// 14 and newer this one yields its activation to our own bundle
     /// identifier, right after the person's key press or click. There is

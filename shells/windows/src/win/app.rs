@@ -154,6 +154,9 @@ pub(crate) enum AppEvent {
     /// `Host::show_offer`, from the window (raw handle): the question's
     /// id, its lines and its buttons.
     ShowOffer(isize, crabitty_core::PromptId, Vec<String>, Vec<String>),
+    /// `Host::hide_offer`, from the window (raw handle): the question
+    /// whose bar goes.
+    HideOffer(isize, crabitty_core::PromptId),
 }
 
 /// The windows' handle on the process.
@@ -513,6 +516,7 @@ impl App {
             AppEvent::ShowOffer(from, id, lines, buttons) => {
                 window::question_offer(self, from, id, &lines, buttons);
             }
+            AppEvent::HideOffer(from, id) => window::question_hide(self, from, id),
             AppEvent::Detached(tab) => {
                 let _ = self.new_window(None, Some(tab));
             }

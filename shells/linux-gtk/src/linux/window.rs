@@ -2127,6 +2127,23 @@ impl Host for HostRef<'_> {
         true
     }
 
+    /// Takes the bar of question `id` away, from a fresh main-loop turn
+    /// (after the turn that shows it); no answer is given for it.
+    fn hide_offer(&mut self, id: PromptId) {
+        self.shell.record(|| "hide_offer".into());
+        let s = self.shell.clone();
+        glib::idle_add_local_once(move || {
+            let ours = s
+                .offer
+                .borrow()
+                .as_ref()
+                .is_some_and(|(shown, _)| *shown == id);
+            if ours && let Some((_, bar)) = s.offer.borrow_mut().take() {
+                bar.dismiss();
+            }
+        });
+    }
+
     fn request_window(&mut self, request: WindowRequest) {
         self.shell.record(|| "request_window".into());
         let s = self.shell.clone();

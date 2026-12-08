@@ -10,7 +10,9 @@
 //!   ([`SessionConnector::update_daemon`](crate::session::SessionConnector::update_daemon):
 //!   the connector runs its own session program with fixed arguments;
 //!   nothing the daemon said goes into that command). A newer daemon: a
-//!   notice that this window is the older one, with no button.
+//!   notice that this window is the older one, with no button. When the
+//!   daemon behind a bar that still shows is no longer an older one (it
+//!   was updated from somewhere else), the bar goes.
 //! - **The config file.** When the daemon says it could not read the
 //!   config file, the window shows that sentence (as text, cleaned and
 //!   bounded) once, and again when it changes; the settings model reads it
@@ -232,6 +234,19 @@ impl TerminalWindow {
         }
         let old = s.daemon.replace(d.clone());
         let mut redraw = false;
+        // The daemon is no longer one to update (it was updated from
+        // somewhere else: the command, an install): the bar that offers
+        // the update goes.
+        if let Some(id) = self.sessions_ui.daemon.offer
+            && matches!(
+                compare_builds(self.sessions_ui.daemon.ours(), &d.version),
+                BuildOrder::Same | BuildOrder::TheirsNewer
+            )
+        {
+            self.sessions_ui.daemon.offer = None;
+            host.hide_offer(id);
+            redraw = true;
+        }
         if old
             .as_ref()
             .is_none_or(|o| o.epoch != d.epoch || o.version != d.version)
