@@ -1,7 +1,7 @@
 manifest = 1
 id = "io.zerkersec.audit-log"
 name = "Audit Log"
-version = "0.2.0"
+version = "0.3.0"
 api = "1.0.0-draft.1"
 kind = "service"
 # The session daemon runs its own instance for daemon panes (remote-sessions
@@ -90,6 +90,12 @@ peers = ["local"]
 [[channel]]
 name = "record"
 plugin = "io.zerkersec.audit-log"
+
+# The SSH Manager's published host list (hosts, groups, tags and which
+# hosts are marked for the history search), read when a search starts.
+[[share]]
+plugin = "io.zerkersec.ssh-manager"
+name = "search-hosts"
 
 [[status]]
 id = "state"
@@ -225,3 +231,16 @@ type = "bool"
 default = "true"
 title = "Encrypt stored output (uses the system keyring)"
 description = "Stored output is encrypted with a key kept in the system keyring. If that key is lost, stored output can no longer be read. Without a keyring, output is stored unencrypted and the status item says so."
+
+[[settings]]
+key = "history_search_local"
+type = "bool"
+default = "true"
+title = "Search this computer by default"
+
+[[settings]]
+key = "history_search_remote"
+type = "bool"
+default = "false"
+title = "Search remote systems by default"
+description = "Marked computers in the SSH Manager that answer within a few seconds without a password are searched too, one group at a time. Your search words are sent to each of them."
