@@ -519,3 +519,40 @@ fn usage_and_help_name_every_command() {
     }
     assert!(!u.chars().any(|c| c == '\t'));
 }
+
+/// Broken, this shows the table of `history hosts` with its cells not
+/// under their titles (a short name followed at once by its group, an
+/// empty cell shifting the rest of the line).
+#[test]
+fn the_hosts_table_lines_up_under_its_titles() {
+    let cells = [
+        ["web1".to_owned(), "acme".to_owned(), "-".to_owned()],
+        [
+            "a-long-computer-name".to_owned(),
+            "-".to_owned(),
+            "db,prod".to_owned(),
+        ],
+    ];
+    let w = host_widths(&cells);
+    assert_eq!(w, [20, 5, 7]);
+    let head = host_line(HOST_TITLES, w, "STATE");
+    let rows: Vec<String> = cells
+        .iter()
+        .map(|c| {
+            host_line(
+                [c[0].as_str(), c[1].as_str(), c[2].as_str()],
+                w,
+                "unchecked",
+            )
+        })
+        .collect();
+    assert_eq!(head, "COMPUTER              GROUP  TAGS     STATE");
+    assert_eq!(rows[0], "web1                  acme   -        unchecked");
+    assert_eq!(rows[1], "a-long-computer-name  -      db,prod  unchecked");
+    // Every column starts at the same place on every line.
+    for l in &rows {
+        assert_eq!(l.find("unchecked"), head.find("STATE"));
+    }
+    // With short cells the titles set the widths.
+    assert_eq!(host_widths(&[]), [8, 5, 4]);
+}

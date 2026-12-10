@@ -1080,6 +1080,33 @@ fn run_panes(a: &Args, o: &mut Out<'_>) -> u8 {
     status(out)
 }
 
+/// The titles of the first three columns of `history hosts`.
+const HOST_TITLES: [&str; 3] = ["COMPUTER", "GROUP", "TAGS"];
+
+/// The width of each of those columns: its title's or its widest cell's.
+fn host_widths(cells: &[[String; 3]]) -> [usize; 3] {
+    let mut widths = HOST_TITLES.map(|t| t.chars().count());
+    for c in cells {
+        for (w, cell) in widths.iter_mut().zip(c) {
+            *w = (*w).max(cell.chars().count());
+        }
+    }
+    widths
+}
+
+/// One line of that table: each cell padded to its column, two spaces
+/// between columns, then the last column as it is.
+fn host_line(c: [&str; 3], widths: [usize; 3], last: &str) -> String {
+    let mut l = String::new();
+    for (cell, w) in c.iter().zip(widths) {
+        l.push_str(cell);
+        let pad = w.saturating_sub(cell.chars().count()) + 2;
+        l.extend(std::iter::repeat_n(' ', pad));
+    }
+    l.push_str(last);
+    l
+}
+
 fn run_hosts(a: &Args, o: &mut Out<'_>) -> u8 {
     let mut r = match Reading::open(options(a, false, false)) {
         Ok(r) => r,
@@ -1098,10 +1125,29 @@ fn run_hosts(a: &Args, o: &mut Out<'_>) -> u8 {
         read_any: true,
         ..Outcome::default()
     };
+    // The table's cells, so that its columns line up under their titles.
+    let cells: Vec<[String; 3]> = marked
+        .iter()
+        .map(|h| {
+            let tags: Vec<&str> = h.tags.iter().map(String::as_str).collect();
+            let tags = if tags.is_empty() {
+                "-".to_owned()
+            } else {
+                tags.join(",")
+            };
+            [
+                print::clean(&h.alias, 255),
+                print::clean(h.group.as_deref().unwrap_or("-"), 64),
+                print::clean(&tags, 128),
+            ]
+        })
+        .collect();
+    let widths = host_widths(&cells);
+    let table_line = |c: [&str; 3], last: &str| host_line(c, widths, last);
     if !o.json && !marked.is_empty() {
-        o.line("COMPUTER  GROUP  TAGS  STATE");
+        o.line(&table_line(HOST_TITLES, "STATE"));
     }
-    for h in &marked {
+    for (h, cell) in marked.iter().zip(&cells) {
         let reach = checked.iter().find(|(x, _)| *x == h.alias).map(|(_, r)| r);
         let (state, msg) = match reach {
             None => ("unchecked", None),
@@ -1128,12 +1174,9 @@ fn run_hosts(a: &Args, o: &mut Out<'_>) -> u8 {
             );
             o.line(&l);
         } else {
-            o.line(&format!(
-                "{}  {}  {}  {}",
-                print::clean(&h.alias, 255),
-                print::clean(h.group.as_deref().unwrap_or("-"), 64),
-                print::clean(&tags.join(","), 128),
-                state
+            o.line(&table_line(
+                [cell[0].as_str(), cell[1].as_str(), cell[2].as_str()],
+                state,
             ));
             if let Some(m) = msg {
                 o.say(&m);
