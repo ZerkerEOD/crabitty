@@ -948,12 +948,17 @@ impl TerminalWindow {
     /// ([`instance::spawn_request`](crate::instance::spawn_request)).
     pub(super) fn spawn(&mut self, req: &PaneRequest) -> Result<Pane, CoreError> {
         // A profile a plugin contributed with ssh facts opens as that
-        // connection (plugin API 1.6).
-        let contributed = self.contributed_remote(req).map(|r| PaneRequest {
-            remote: Some(r),
-            ..req.clone()
-        });
-        let req = contributed.as_ref().unwrap_or(req);
+        // connection (plugin API 1.6). A connection's marks are lowered by
+        // the person's own configuration only, never by the profile's.
+        let connection = req
+            .remote
+            .clone()
+            .or_else(|| self.contributed_remote(req))
+            .map(|r| PaneRequest {
+                remote: Some(Box::new(crate::env::effective_remote(&self.config, &r))),
+                ..req.clone()
+            });
+        let req = connection.as_ref().unwrap_or(req);
         if let Some(f) = self.spawner.as_mut() {
             return f(req);
         }

@@ -987,7 +987,15 @@ impl ConfigFactory {
     /// start their new panes from it.
     #[must_use]
     pub fn prepare(&self, r: &SpawnRequest) -> Prepared {
-        let launch = Self::launch_options(r);
+        let mut launch = Self::launch_options(r);
+        // A connection's marks are lowered by the daemon's own
+        // configuration only, never by a profile's.
+        if let Some(remote) = launch.remote.as_deref() {
+            launch.remote = Some(Box::new(crabitty_core::env::effective_remote(
+                &self.startup.config,
+                remote,
+            )));
+        }
         let (profile, config, warning) = self.startup.launch_config(&launch);
         let mut pc = self.command(&config, &launch, r.env.as_deref());
         crabitty_core::env::add_session_env(&mut pc.command, &r.session_env, r.pane.0);

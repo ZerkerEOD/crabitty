@@ -1460,6 +1460,9 @@ impl TerminalWindow {
         remote: &crate::remote_launch::RemoteLaunch,
         now: Instant,
     ) -> Option<IntentId> {
+        // Lowered by the person's own configuration only (the daemon
+        // lowers by its own as well).
+        let remote = &crate::env::effective_remote(&self.config, remote);
         let marks = self.session_of_this_machine()
             && self.session.as_ref().is_some_and(|s| {
                 s.end.is_none()

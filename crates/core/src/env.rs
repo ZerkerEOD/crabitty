@@ -28,8 +28,10 @@
 //!   program is ssh, built here from the checked facts ([`remote_argv`]),
 //!   for a window and for the session daemon alike. With command marks
 //!   asked for, the one remote command of [`crate::remote_marks`] is the
-//!   last argument, whole; `shell_integration.enabled = false` connects
-//!   without marks. Nothing is injected into the local program.
+//!   last argument, whole. Whoever starts the pane lowers the marks first
+//!   when the person's own configuration has `shell_integration.enabled =
+//!   false` ([`effective_remote`]); a profile's own setting never does.
+//!   Nothing is injected into the local program.
 
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
@@ -138,8 +140,12 @@ pub fn holds_marks(argv: &[String]) -> bool {
     argv.iter().any(|a| a == posix || a == powershell)
 }
 
-/// The connection a pane of `config` makes for `r`: the marks asked for,
-/// or none when `shell_integration.enabled` is off.
+/// The connection a pane makes for `r` under the person's own
+/// configuration `config` (never a profile's: a profile a plugin
+/// contributes has integration off for its local program): the marks
+/// asked for, or none when `shell_integration.enabled` is off. Called by
+/// whoever starts the pane (the window, a window's first pane, the
+/// daemon's factory), before [`pane_command_with`].
 #[must_use]
 pub fn effective_remote(
     config: &Config,
@@ -192,8 +198,9 @@ pub fn pane_command_with(
 ) -> PaneCommand {
     if let Some(remote) = launch.remote.as_deref() {
         // The program is ssh, built here; nothing is injected into it
-        // (the marks travel in its last argument).
-        let remote = effective_remote(config, remote);
+        // (the marks travel in its last argument, already lowered by the
+        // caller under the person's own configuration).
+        let remote = remote.clone();
         let argv = remote_argv(&remote, remote.marks);
         let plain = LaunchOptions {
             command: argv.into_iter().map(OsString::from).collect(),
@@ -1136,7 +1143,9 @@ mod tests {
 
     /// Broken, this shows the command marks sent to a host although the
     /// person switched shell integration off: the connection must then be
-    /// plain, on every system, and the pane must know it was.
+    /// plain, on every system, and the pane must know it was; or the marks
+    /// lowered by a pane's own configuration (a profile a plugin
+    /// contributes has integration off for its local program).
     #[test]
     fn integration_off_connects_without_marks() {
         use crate::remote_launch::{RemoteEnv, RemoteMarks};
@@ -1151,9 +1160,14 @@ mod tests {
             for marks in [RemoteMarks::Posix, RemoteMarks::PowerShell] {
                 let r = connection(env.clone(), marks);
                 for windows in [false, true] {
-                    let p = remote_pane(&config, r.clone(), windows);
+                    let p = remote_pane(&config, effective_remote(&config, &r), windows);
                     assert_eq!(argv_of(&p), r.plain_argv(), "{env:?} {marks:?}");
                     assert_eq!(p.remote.as_ref().map(|r| r.marks), Some(RemoteMarks::Plain));
+                    // A pane's own (profile's) configuration with
+                    // integration off lowers nothing: only the person's
+                    // own does, through `effective_remote`.
+                    let kept = remote_pane(&config, r.clone(), windows);
+                    assert_eq!(argv_of(&kept), remote_argv(&r, marks), "{env:?} {marks:?}");
                 }
             }
         }
