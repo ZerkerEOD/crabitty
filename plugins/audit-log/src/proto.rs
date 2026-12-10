@@ -415,6 +415,10 @@ impl Value for Filter {
             pane,
             elevated: r.bool()?,
             running: r.bool()?,
+            // r9: al2 fills this
+            hosts: Vec::new(),
+            via: None,
+            group: None,
         })
     }
 }
@@ -559,6 +563,8 @@ impl Value for Row {
             out: Option::<OutSummary>::decode(r)?,
             text: os_max(r, index::MAX_FIELD)?,
             excerpt: os_max(r, MAX_EXCERPT_BYTES)?,
+            // r9: al2 fills this
+            via: None,
         })
     }
 }

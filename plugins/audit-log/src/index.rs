@@ -1,15 +1,21 @@
 //! A rebuildable index beside each chain (FORMAT.md section 10): one
-//! fixed-width row per `command`, `begin`, `session` and `gap` record and a
-//! text file with each row's searchable fields, so a search over months of
-//! commands reads two files instead of parsing every record.
+//! fixed-width row per `command`, `begin`, `session`, `gap` and `output`
+//! record and a text file with each row's searchable fields, so a search
+//! over months of commands reads two files instead of parsing every record.
 //!
 //! The log is the truth. The index holds nothing the log does not (the
 //! command line is the redacted one the record holds), is built and
-//! appended only by the reader thread from complete lines it reads with
-//! read-only handles, and is thrown away and built again whenever its
-//! header no longer matches the chain. A row is only a pointer: whoever
-//! shows it reads the record back at the row's position and checks it
-//! against the row's hash ([`ChainIndex::read_record`]).
+//! appended only by the reader thread of the instance that holds the data
+//! folder's lock, from complete lines it reads with read-only handles, and
+//! is thrown away and built again whenever its header no longer matches the
+//! chain. A row is only a pointer: whoever shows it reads the record back
+//! at the row's position and checks it against the row's hash
+//! ([`ChainIndex::read_record`]).
+//!
+//! A reader in another process ([`ChainIndex::open_read_only`]) never
+//! writes: it loads the files when they match, holds them in memory and
+//! adds the rows of newer records there; when they do not match it builds
+//! an index in memory from the newest part of the chain.
 
 use std::collections::{BTreeMap, HashMap};
 use std::fs::{File, OpenOptions};
@@ -18,15 +24,26 @@ use std::path::{Path, PathBuf};
 
 use crate::chain::{self, Hash};
 use crate::log::{SegmentName, segments};
-use crate::record::{self, Record};
+use crate::record::{self, Record, body2};
 use crate::store::{self, DirStore};
 
 /// The folder of the index files, in the data folder.
 pub const INDEX_DIR: &str = "index";
 /// First bytes of a rows file.
 pub const MAGIC: &[u8; 8] = b"auditidx";
-/// Layout version of the rows and text files.
-pub const VERSION: u32 = 1;
+/// Layout version of the rows and text files (2: the `via` text field,
+/// [`flag::VIA`], rows of slices).
+pub const VERSION: u32 = 2;
+/// The most chain bytes a reader that may not write reads into an index in
+/// memory (the newest segments; older ones are not searched there).
+pub const MAX_MEMORY_CHAIN: u64 = 64 << 20;
+/// The most rows such a reader holds before it builds again from the
+/// newest segments.
+pub const MAX_MEM_ROWS: usize = 1 << 19;
+/// The most text bytes such a reader holds (see [`MAX_MEM_ROWS`]).
+pub const MAX_MEM_TEXT: usize = 128 << 20;
+/// Rows looked back for the slice a `remote` record labels.
+pub const SLICE_LOOKBACK: u64 = 64;
 /// Bytes of one row.
 pub const ROW: usize = 96;
 /// Bytes of the header.
@@ -87,6 +104,13 @@ pub mod flag {
     pub const V1: u32 = 1 << 13;
     /// A `begin` whose run ended before its `command` came.
     pub const LOST: u32 = 1 << 14;
+    /// A `remote` record labels the row: the row's text has the `via`
+    /// field ([`super::VIA_FIELD`]).
+    pub const VIA: u32 = 1 << 15;
+    /// The row is a slice (an `output` record) of a pane; its kind bits
+    /// say `command`, `cmd` is 0, `started` and `finished` are the slice's
+    /// `from` and `to`. Never a search hit or a command of a timeline.
+    pub const SLICE: u32 = 1 << 16;
 }
 
 /// One row (96 bytes, little-endian; FORMAT.md section 10).
@@ -332,10 +356,55 @@ pub const TEXT_FIELDS: [&str; 7] = [
     "tab_title",
 ];
 
+/// Where the `via` field is in a row's text (after [`TEXT_FIELDS`]).
+pub const VIA_FIELD: usize = 7;
+/// What separates alias, target and group inside the `via` field (a
+/// control character: cleaned text never holds one).
+pub const VIA_SEP: u8 = 0x1f;
+
+/// The `via` field of a `remote` record: its alias, target and group, each
+/// cleaned, joined by [`VIA_SEP`].
+pub fn via_text(v: &body2::Via) -> Vec<u8> {
+    crate::query::RowVia::of(v).text()
+}
+
+/// A `via` field read back: alias, target and group.
+pub type ViaParts = (String, Option<String>, Option<String>);
+
+/// A `via` field read back (`None` when the field is empty or has no
+/// alias).
+pub fn parse_via(field: &[u8]) -> Option<ViaParts> {
+    let mut parts = field.split(|&b| b == VIA_SEP);
+    let s = |b: &[u8]| String::from_utf8_lossy(b).into_owned();
+    let alias = parts.next().filter(|a| !a.is_empty()).map(s)?;
+    let target = parts.next().filter(|t| !t.is_empty()).map(s);
+    let group = parts.next().filter(|g| !g.is_empty()).map(s);
+    Some((alias, target, group))
+}
+
+/// Adds the `via` field to a row's text (once) and marks the row.
+fn add_via(row: &mut IRow, text: &mut Vec<u8>, via: &[u8]) {
+    if row.has(flag::VIA) {
+        return;
+    }
+    // A text has its seven fields (six separators); the field goes after.
+    let seps = text.iter().filter(|&&b| b == 0).count();
+    for _ in seps..VIA_FIELD - 1 {
+        text.push(0);
+    }
+    text.push(0);
+    text.extend_from_slice(via);
+    row.flags |= flag::VIA;
+}
+
 /// The text of a record: its searchable fields cut to their bounds, joined
-/// by a zero byte (a gap: its reason and detail).
+/// by a zero byte (a gap: its reason and detail; a slice: seven empty
+/// fields).
 pub fn text_of(r: &Record) -> Vec<u8> {
     let mut out = Vec::new();
+    if r.kind == "output" {
+        return vec![0; VIA_FIELD - 1];
+    }
     if r.kind == "gap" {
         out.extend_from_slice(r.str("reason").unwrap_or("").as_bytes());
         out.push(0);
@@ -365,7 +434,7 @@ pub fn text_field(text: &[u8], i: usize) -> &[u8] {
 fn row_of(r: &Record, v1: bool) -> Option<IRow> {
     let mut row = IRow::default();
     let k = match r.kind.as_str() {
-        "command" => kind::COMMAND,
+        "command" | "output" => kind::COMMAND,
         "begin" => kind::BEGIN,
         "session" => kind::SESSION,
         "gap" => kind::GAP,
@@ -378,6 +447,19 @@ fn row_of(r: &Record, v1: bool) -> Option<IRow> {
     if let Some(run) = r.str("run").and_then(run_number) {
         row.run = run;
         row.flags |= flag::RUN;
+    }
+    if r.kind == "output" {
+        row.flags |= flag::SLICE;
+        row.pane = r.u64("pane").unwrap_or(0);
+        row.started = r.u64("from").unwrap_or(r.t);
+        row.finished = r.u64("to").unwrap_or(r.t).max(1);
+        if r.str("out_state") == Some("stored") {
+            row.flags |= flag::OUTPUT;
+        }
+        if r.u64("out_cut").is_some_and(|c| c > 0) {
+            row.flags |= flag::CUT;
+        }
+        return Some(row);
     }
     match k {
         kind::COMMAND | kind::BEGIN => {
@@ -481,6 +563,33 @@ fn read_span(path: &Path, start: u64, len: u64) -> io::Result<Vec<u8>> {
     Ok(b)
 }
 
+/// What a line of the chain gives the index.
+enum Item {
+    /// A row and its text.
+    Row(IRow, Vec<u8>),
+    /// A `remote` record: the row it labels (by run, pane and command
+    /// count, or for a slice by its start) and the `via` field.
+    Via {
+        run: u64,
+        pane: u64,
+        cmd: u64,
+        from: u64,
+        text: Vec<u8>,
+    },
+}
+
+fn is_slice_of(r: &IRow, run: u64, pane: u64, from: u64) -> bool {
+    r.has(flag::SLICE) && r.has(flag::RUN) && r.run == run && r.pane == pane && r.started == from
+}
+
+/// The rows and texts of a reader that may not write: what it loaded from
+/// the files and what it read since, or an index it built itself.
+#[derive(Debug, Default)]
+struct Mem {
+    rows: Vec<IRow>,
+    text: Vec<u8>,
+}
+
 /// The index of one chain.
 #[derive(Debug)]
 pub struct ChainIndex {
@@ -499,17 +608,19 @@ pub struct ChainIndex {
     open_order: std::collections::VecDeque<(u64, u64, u64)>,
     /// Runs: first and last row.
     runs: HashMap<u64, (u64, u64)>,
+    /// Read-only: rows and texts live here, never in the files.
+    mem: Option<Mem>,
+    /// Read-only, built in memory: the index starts after older segments
+    /// that are still there (they are not searched).
+    cut: bool,
     /// Times the index was built from scratch (tests, diagnosis).
     pub rebuilds: u64,
 }
 
 impl ChainIndex {
-    /// The index of chain `name` of the data folder `data`, loaded when
-    /// its files are sound, else built.
-    pub fn open(data: &Path, name: &str) -> io::Result<Self> {
+    fn blank(data: &Path, name: &str) -> Self {
         let dir = data.join(INDEX_DIR);
-        store::private_dir(&dir)?;
-        let mut me = Self {
+        Self {
             name: name.to_owned(),
             chain_dir: data.join(name),
             rows_path: dir.join(format!("{name}.rows")),
@@ -521,8 +632,18 @@ impl ChainIndex {
             open: HashMap::new(),
             open_order: std::collections::VecDeque::new(),
             runs: HashMap::new(),
+            mem: None,
+            cut: false,
             rebuilds: 0,
-        };
+        }
+    }
+
+    /// The index of chain `name` of the data folder `data`, loaded when
+    /// its files are sound, else built. Only the instance that holds the
+    /// data folder's lock opens an index this way: it writes the files.
+    pub fn open(data: &Path, name: &str) -> io::Result<Self> {
+        store::private_dir(&data.join(INDEX_DIR))?;
+        let mut me = Self::blank(data, name);
         for p in [&me.rows_path, &me.text_path] {
             if p.exists() {
                 store::tighten(p)?;
@@ -532,6 +653,35 @@ impl ChainIndex {
             me.reset()?;
         }
         Ok(me)
+    }
+
+    /// The index of chain `name` for a reader that may not write (another
+    /// process): it never takes the data folder's lock, never creates
+    /// `index/`, and never cuts, extends or rewrites an index file. When
+    /// the files match the chain they are read once (the header, then rows
+    /// and text only as far as the header counts them) and held in memory;
+    /// the rows of newer records are added there. When they are missing,
+    /// of another layout, short, or do not match, an index is built in
+    /// memory from the newest segments (at most [`MAX_MEMORY_CHAIN`]
+    /// bytes).
+    pub fn open_read_only(data: &Path, name: &str) -> io::Result<Self> {
+        let mut me = Self::blank(data, name);
+        me.mem = Some(Mem::default());
+        if !me.load_ro()? {
+            me.reset()?;
+        }
+        Ok(me)
+    }
+
+    /// Whether this index is a reader's that may not write.
+    pub fn read_only(&self) -> bool {
+        self.mem.is_some()
+    }
+
+    /// Whether older segments of the chain are not in this index (a reader
+    /// that may not write built it from the newest segments).
+    pub fn cut(&self) -> bool {
+        self.cut
     }
 
     /// The chain's folder name.
@@ -618,6 +768,68 @@ impl ChainIndex {
                 .open(&self.text_path)?
                 .set_len(h.text)?;
         }
+        self.load_tables()?;
+        Ok(true)
+    }
+
+    /// [`ChainIndex::load`] for a reader that may not write: the header is
+    /// read once, then exactly the rows and text it counts (bytes past them
+    /// are left alone: the owner may be appending); `false` when the files
+    /// cannot be used as they are.
+    fn load_ro(&mut self) -> io::Result<bool> {
+        self.list()?;
+        let Ok(mut f) = File::open(&self.rows_path) else {
+            return Ok(false);
+        };
+        let mut hb = [0u8; HEADER];
+        if f.read_exact(&mut hb).is_err() {
+            return Ok(false);
+        }
+        let Some(h) = Header::from_bytes(&hb) else {
+            return Ok(false);
+        };
+        let (Ok(n_rows), Ok(n_text)) = (usize::try_from(h.rows), usize::try_from(h.text)) else {
+            return Ok(false);
+        };
+        if n_rows > MAX_MEM_ROWS || n_text > MAX_MEM_TEXT {
+            return Ok(false);
+        }
+        self.hdr = h;
+        if !self.matches()? {
+            return Ok(false);
+        }
+        // A header ahead of its rows (the files were cut, or are being
+        // built again): the files cannot be used.
+        let mut rb = vec![0u8; n_rows * ROW];
+        if f.read_exact(&mut rb).is_err() {
+            return Ok(false);
+        }
+        let mut text = vec![0u8; n_text];
+        if n_text > 0 {
+            let Ok(mut t) = File::open(&self.text_path) else {
+                return Ok(false);
+            };
+            if t.read_exact(&mut text).is_err() {
+                return Ok(false);
+            }
+        }
+        let rows: Vec<IRow> = rb
+            .as_chunks::<ROW>()
+            .0
+            .iter()
+            .map(|c| IRow::from_bytes(c))
+            .collect();
+        // The owner may have built the files again between the reads: the
+        // newest row must still name its record.
+        if let Some(last) = rows.last() {
+            if self.read_record(last).is_err() {
+                return Ok(false);
+            }
+            if last.text_off.saturating_add(u64::from(last.text_len)) > h.text {
+                return Ok(false);
+            }
+        }
+        self.mem = Some(Mem { rows, text });
         self.load_tables()?;
         Ok(true)
     }
@@ -727,12 +939,36 @@ impl ChainIndex {
         }
     }
 
-    /// Throws the files away and starts again from the chain's start.
+    /// The segment an index built in memory starts at: the newest segments
+    /// whose bytes add up to at most [`MAX_MEMORY_CHAIN`] (at least one).
+    fn memory_start(&self) -> u64 {
+        let mut total = 0u64;
+        let mut start = None;
+        for (idx, f) in self.files.iter().rev() {
+            let n = std::fs::metadata(self.chain_dir.join(f)).map_or(0, |m| m.len());
+            if start.is_some() && total.saturating_add(n) > MAX_MEMORY_CHAIN {
+                break;
+            }
+            total = total.saturating_add(n);
+            start = Some(*idx);
+        }
+        start.unwrap_or(0)
+    }
+
+    /// Throws the files away (a reader that may not write: what it holds in
+    /// memory) and starts again from the chain's start.
     fn reset(&mut self) -> io::Result<()> {
         self.rebuilds += 1;
         self.list()?;
+        let oldest = self.files.keys().next().copied().unwrap_or(0);
+        let first = if self.mem.is_some() {
+            self.memory_start()
+        } else {
+            oldest
+        };
+        self.cut = first > oldest;
         self.hdr = Header {
-            first_seg: self.files.keys().next().copied().unwrap_or(0),
+            first_seg: first,
             ..Header::default()
         };
         self.tail.clear();
@@ -740,6 +976,11 @@ impl ChainIndex {
         self.runs.clear();
         self.open.clear();
         self.open_order.clear();
+        if let Some(m) = &mut self.mem {
+            m.rows.clear();
+            m.text.clear();
+            return Ok(());
+        }
         for p in [&self.rows_path, &self.text_path] {
             let mut o = OpenOptions::new();
             o.write(true).create(true).truncate(true);
@@ -756,7 +997,8 @@ impl ChainIndex {
         Ok(())
     }
 
-    /// Builds the index again from the chain (a lying or stale index).
+    /// Builds the index again from the chain (a lying or stale index). A
+    /// reader that may not write builds it in memory.
     pub fn rebuild(&mut self) -> io::Result<()> {
         self.reset()?;
         self.catch_up()
@@ -769,30 +1011,123 @@ impl ChainIndex {
         if !self.matches()? {
             self.reset()?;
         }
-        self.catch_up()
+        self.catch_up()?;
+        if self.mem_over() {
+            // A reader's index outgrew its memory: the newest part only.
+            self.reset()?;
+            self.catch_up()?;
+        }
+        Ok(())
+    }
+
+    fn mem_over(&self) -> bool {
+        self.mem
+            .as_ref()
+            .is_some_and(|m| m.rows.len() > MAX_MEM_ROWS || m.text.len() > MAX_MEM_TEXT)
     }
 
     fn write_header(&mut self) -> io::Result<()> {
+        if self.mem.is_some() {
+            return Ok(());
+        }
         let mut f = OpenOptions::new().write(true).open(&self.rows_path)?;
         f.write_all(&self.hdr.to_bytes())
     }
 
-    fn set_flags(&mut self, idx: u64, add: u32) -> io::Result<()> {
-        let mut r = self.row(idx)?;
-        r.flags |= add;
+    /// Writes row `idx` over its old bytes (in the tail and the file, or
+    /// in memory).
+    fn put_row(&mut self, idx: u64, r: IRow) -> io::Result<()> {
         if idx >= self.tail_start
             && let Some(t) = self.tail.get_mut((idx - self.tail_start) as usize)
         {
             *t = r;
+        }
+        if let Some(m) = &mut self.mem {
+            if let Some(x) = usize::try_from(idx).ok().and_then(|i| m.rows.get_mut(i)) {
+                *x = r;
+            }
+            return Ok(());
         }
         let mut f = OpenOptions::new().write(true).open(&self.rows_path)?;
         f.seek(SeekFrom::Start(HEADER as u64 + idx * ROW as u64))?;
         f.write_all(&r.to_bytes())
     }
 
+    fn set_flags(&mut self, idx: u64, add: u32) -> io::Result<()> {
+        let mut r = self.row(idx)?;
+        r.flags |= add;
+        self.put_row(idx, r)
+    }
+
+    fn append_rows(&mut self, rows: &[IRow]) -> io::Result<()> {
+        if let Some(m) = &mut self.mem {
+            m.rows.extend_from_slice(rows);
+            return Ok(());
+        }
+        let mut buf = Vec::with_capacity(rows.len() * ROW);
+        for r in rows {
+            buf.extend_from_slice(&r.to_bytes());
+        }
+        OpenOptions::new()
+            .append(true)
+            .open(&self.rows_path)?
+            .write_all(&buf)
+    }
+
+    fn append_text(&mut self, t: &[u8]) -> io::Result<()> {
+        if let Some(m) = &mut self.mem {
+            m.text.extend_from_slice(t);
+            return Ok(());
+        }
+        OpenOptions::new()
+            .append(true)
+            .create(true)
+            .open(&self.text_path)?
+            .write_all(t)
+    }
+
+    /// Adds the `via` field to row `idx` (written before this batch): its
+    /// text again with the field, at the end of the text file.
+    fn label(&mut self, idx: u64, via: &[u8]) -> io::Result<()> {
+        let mut row = self.row(idx)?;
+        if row.has(flag::VIA) {
+            return Ok(());
+        }
+        let mut t = self
+            .texts(std::slice::from_ref(&row))?
+            .pop()
+            .unwrap_or_default();
+        add_via(&mut row, &mut t, via);
+        row.text_off = self.hdr.text;
+        row.text_len = u32::try_from(t.len()).unwrap_or(u32::MAX);
+        self.append_text(&t)?;
+        self.hdr.text += t.len() as u64;
+        self.put_row(idx, row)
+    }
+
+    /// The `via` field of the open `begin` of `key` (written before this
+    /// batch), when a `remote` record labelled it.
+    fn open_via(&self, key: &(u64, u64, u64)) -> io::Result<Option<Vec<u8>>> {
+        let Some(&idx) = self.open.get(key) else {
+            return Ok(None);
+        };
+        let row = self.row(idx)?;
+        if !row.has(flag::VIA) {
+            return Ok(None);
+        }
+        let t = self
+            .texts(std::slice::from_ref(&row))?
+            .pop()
+            .unwrap_or_default();
+        Ok(Some(text_field(&t, VIA_FIELD).to_vec()))
+    }
+
     /// Reads the lines the chain gained since the last read: per segment,
-    /// the rows and texts are appended first, then `begin` rows are matched
-    /// with their ends, then the header is written.
+    /// the rows and texts are appended first (a `remote` record labels its
+    /// row on the way), then rows of earlier reads that a `remote` record
+    /// of this one labels, then `begin` rows are matched with their ends,
+    /// then the header is written.
+    #[allow(clippy::too_many_lines)]
     fn catch_up(&mut self) -> io::Result<()> {
         let segs: Vec<u64> = self.files.keys().copied().collect();
         let v1 = self.name == crate::folder::V1_CHAIN;
@@ -809,9 +1144,7 @@ impl ChainIndex {
                 (0, 0)
             };
             let started = self.hdr.started;
-            let base_text = self.hdr.text;
-            let mut new_rows: Vec<IRow> = Vec::new();
-            let mut text_buf: Vec<u8> = Vec::new();
+            let mut items: Vec<Item> = Vec::new();
             let mut last: Option<(u64, u64, Hash)> = None;
             let mut first_hash = None;
             let mut records = 0u64;
@@ -826,6 +1159,20 @@ impl ChainIndex {
                 let Ok(r) = record::parse_line(line) else {
                     return Ok(());
                 };
+                if r.kind == "remote" {
+                    if let Ok(x) = body2::Remote::decode(&r)
+                        && let Some(run) = run_number(&x.run)
+                    {
+                        items.push(Item::Via {
+                            run,
+                            pane: x.pane,
+                            cmd: x.cmd,
+                            from: x.from.unwrap_or(0),
+                            text: via_text(&x.via),
+                        });
+                    }
+                    return Ok(());
+                }
                 let Some(mut row) = row_of(&r, v1) else {
                     return Ok(());
                 };
@@ -834,34 +1181,107 @@ impl ChainIndex {
                 row.offset = start;
                 row.line_len = line.len() as u32;
                 row.hash.copy_from_slice(&h[..16]);
-                let t = text_of(&r);
-                row.text_off = base_text + text_buf.len() as u64;
-                row.text_len = t.len() as u32;
-                text_buf.extend_from_slice(&t);
-                new_rows.push(row);
+                items.push(Item::Row(row, text_of(&r)));
                 Ok(())
             })?;
             if last.is_none() {
                 continue;
             }
-            let mut rows_buf = Vec::with_capacity(new_rows.len() * ROW);
-            for r in &new_rows {
-                rows_buf.extend_from_slice(&r.to_bytes());
-            }
-            OpenOptions::new()
-                .append(true)
-                .open(&self.rows_path)?
-                .write_all(&rows_buf)?;
-            OpenOptions::new()
-                .append(true)
-                .create(true)
-                .open(&self.text_path)?
-                .write_all(&text_buf)?;
             let base_rows = self.hdr.rows;
+            let mut new_rows: Vec<IRow> = Vec::new();
+            let mut texts: Vec<Vec<u8>> = Vec::new();
+            // `begin` rows of this read, and the `via` fields of this
+            // read's `remote` records, by (run, pane, count).
+            let mut begins: HashMap<(u64, u64, u64), usize> = HashMap::new();
+            let mut vias: HashMap<(u64, u64, u64), Vec<u8>> = HashMap::new();
+            // Rows of earlier reads to label.
+            let mut later: Vec<(u64, Vec<u8>)> = Vec::new();
+            for item in items {
+                match item {
+                    Item::Row(mut row, mut text) => {
+                        let key = (row.run, row.pane, row.cmd);
+                        let k = row.kind();
+                        if k == kind::COMMAND
+                            && row.has(flag::RUN)
+                            && row.cmd > 0
+                            && !row.has(flag::SLICE)
+                        {
+                            let via = match vias.get(&key) {
+                                Some(v) => Some(v.clone()),
+                                None => self.open_via(&key)?,
+                            };
+                            if let Some(v) = via {
+                                add_via(&mut row, &mut text, &v);
+                            }
+                        }
+                        if k == kind::BEGIN && row.has(flag::RUN) {
+                            begins.insert(key, new_rows.len());
+                        }
+                        new_rows.push(row);
+                        texts.push(text);
+                    }
+                    Item::Via {
+                        run,
+                        pane,
+                        cmd,
+                        from: _,
+                        text: v,
+                    } if cmd > 0 => {
+                        let key = (run, pane, cmd);
+                        if let Some(&i) = begins.get(&key) {
+                            add_via(&mut new_rows[i], &mut texts[i], &v);
+                        } else if let Some(&idx) = self.open.get(&key) {
+                            later.push((idx, v.clone()));
+                        }
+                        vias.insert(key, v);
+                    }
+                    Item::Via {
+                        run,
+                        pane,
+                        from,
+                        text: v,
+                        ..
+                    } => {
+                        // A slice: its `output` record came just before.
+                        let here = new_rows.len() as u64;
+                        let mut done = false;
+                        for i in (0..new_rows.len()).rev().take(SLICE_LOOKBACK as usize) {
+                            if is_slice_of(&new_rows[i], run, pane, from) {
+                                add_via(&mut new_rows[i], &mut texts[i], &v);
+                                done = true;
+                                break;
+                            }
+                        }
+                        let left = SLICE_LOOKBACK.saturating_sub(here);
+                        if !done && left > 0 {
+                            let lo = base_rows.saturating_sub(left);
+                            let mut old = Vec::new();
+                            self.rows_range(lo, base_rows, &mut old)?;
+                            if let Some(k) =
+                                old.iter().rposition(|r| is_slice_of(r, run, pane, from))
+                            {
+                                later.push((lo + k as u64, v));
+                            }
+                        }
+                    }
+                }
+            }
+            let base_text = self.hdr.text;
+            let mut text_buf: Vec<u8> = Vec::new();
+            for (row, t) in new_rows.iter_mut().zip(&texts) {
+                row.text_off = base_text + text_buf.len() as u64;
+                row.text_len = u32::try_from(t.len()).unwrap_or(u32::MAX);
+                text_buf.extend_from_slice(t);
+            }
+            self.append_rows(&new_rows)?;
+            self.append_text(&text_buf)?;
             self.hdr.rows += new_rows.len() as u64;
             self.hdr.text += text_buf.len() as u64;
             for (k, row) in new_rows.iter().enumerate() {
                 self.tail_push(base_rows + k as u64, *row);
+            }
+            for (idx, v) in later {
+                self.label(idx, &v)?;
             }
             for (k, row) in new_rows.iter().enumerate() {
                 let idx = base_rows + k as u64;
@@ -927,6 +1347,17 @@ impl ChainIndex {
         if to <= from {
             return Ok(());
         }
+        if let Some(m) = &self.mem {
+            let rows = usize::try_from(from)
+                .ok()
+                .zip(usize::try_from(to).ok())
+                .and_then(|(a, b)| m.rows.get(a..b))
+                .ok_or_else(|| {
+                    io::Error::new(io::ErrorKind::UnexpectedEof, "rows beyond the index")
+                })?;
+            out.extend_from_slice(rows);
+            return Ok(());
+        }
         let mut f = File::open(&self.rows_path)?;
         f.seek(SeekFrom::Start(HEADER as u64 + from * ROW as u64))?;
         let mut b = vec![0u8; ((to - from) as usize) * ROW];
@@ -974,6 +1405,16 @@ impl ChainIndex {
                 "text beyond the file",
             ));
         }
+        if let Some(m) = &self.mem {
+            return Ok(rows
+                .iter()
+                .map(|r| {
+                    let a = usize::try_from(r.text_off).unwrap_or(usize::MAX);
+                    let b = a.saturating_add(r.text_len as usize);
+                    m.text.get(a..b).map(<[u8]>::to_vec).unwrap_or_default()
+                })
+                .collect());
+        }
         if hi - lo <= 8 << 20 {
             let span = read_span(&self.text_path, lo, hi - lo)?;
             return Ok(rows
@@ -987,6 +1428,18 @@ impl ChainIndex {
         rows.iter()
             .map(|r| read_span(&self.text_path, r.text_off, u64::from(r.text_len)))
             .collect()
+    }
+
+    /// The `via` field of a row with [`flag::VIA`]: alias, target, group.
+    pub fn via(&self, r: &IRow) -> io::Result<Option<ViaParts>> {
+        if !r.has(flag::VIA) {
+            return Ok(None);
+        }
+        let t = self
+            .texts(std::slice::from_ref(r))?
+            .pop()
+            .unwrap_or_default();
+        Ok(parse_via(text_field(&t, VIA_FIELD)))
     }
 
     /// The first row at or after position `(seg, line)` (rows are in
@@ -1095,10 +1548,56 @@ mod tests {
             started: true,
         };
         assert_eq!(Header::from_bytes(&h.to_bytes()), Some(h));
+        // Layout 1 (before the `via` field) is not this layout: built again.
         let mut b = h.to_bytes();
-        b[8] = 2;
+        b[8] = 1;
+        assert_eq!(Header::from_bytes(&b), None);
+        b[8] = 3;
         assert_eq!(Header::from_bytes(&b), None);
         assert_eq!(run_number("00000000000000aa"), Some(0xaa));
         assert_eq!(run_number("00000000000000AA"), None);
+    }
+
+    /// Broken: the `via` field lands in another field's place, is added
+    /// twice, or does not read back as the alias, target and group.
+    #[test]
+    fn the_via_field_is_the_eighth_and_reads_back() {
+        let v = body2::Via::new(
+            "web1",
+            None,
+            Some("alice@web1:22"),
+            None,
+            Some("acme"),
+            body2::MARKS_INJECTED,
+            "io.example.ssh",
+        )
+        .unwrap();
+        let t = via_text(&v);
+        assert_eq!(t, b"web1\x1falice@web1:22\x1facme");
+        let mut row = IRow::default();
+        let mut text = b"ls\0/srv\0box\0alice\0\0\0tab".to_vec();
+        add_via(&mut row, &mut text, &t);
+        add_via(&mut row, &mut text, b"other");
+        assert!(row.has(flag::VIA));
+        assert_eq!(text_field(&text, 2), b"box");
+        assert_eq!(text_field(&text, 6), b"tab");
+        assert_eq!(text_field(&text, VIA_FIELD), &t[..]);
+        assert_eq!(
+            parse_via(text_field(&text, VIA_FIELD)),
+            Some((
+                "web1".to_owned(),
+                Some("alice@web1:22".to_owned()),
+                Some("acme".to_owned())
+            ))
+        );
+        // A slice's empty fields take the field in the same place.
+        let mut row = IRow::default();
+        let mut text = vec![0; VIA_FIELD - 1];
+        add_via(&mut row, &mut text, b"db1\x1f\x1f");
+        assert_eq!(
+            parse_via(text_field(&text, VIA_FIELD)),
+            Some(("db1".to_owned(), None, None))
+        );
+        assert_eq!(parse_via(b""), None);
     }
 }

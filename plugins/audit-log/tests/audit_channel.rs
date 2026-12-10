@@ -611,6 +611,7 @@ fn a_hostile_server_cannot_make_the_client_misbehave() {
         out: None,
         text: None,
         excerpt: None,
+        via: None,
     };
     let enc = |rows: Vec<crabitty_plugin_audit_log::query::Row>| {
         proto::encode_reply(
