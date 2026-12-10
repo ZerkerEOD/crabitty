@@ -33,7 +33,7 @@ if ($null -eq $global:__@NAME@_UserPrompt) {
         # and since .NET 9 (PowerShell 7.5) an empty string sets an empty
         # variable where it used to remove it: the name would stay in the
         # environment of every program started here.
-        Remove-Item -LiteralPath 'Env:\@PREFIX@_JOBS_TOKEN' -ErrorAction SilentlyContinue
+        Remove-Item -LiteralPath 'Env:@PREFIX@_JOBS_TOKEN' -ErrorAction SilentlyContinue
         if ($__@NAME@_secret -cmatch '^[0-9a-f]{32}$') {
             $global:__@NAME@_Mk = ';k=' + $__@NAME@_secret
         }
