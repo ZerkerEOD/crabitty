@@ -126,8 +126,9 @@ API 1.6: `plugin-ext4` plus files one plugin publishes for another
 (`shares`), channels to a host that never ask for anything and why a
 channel to a host closed (`channels4`), panes that connect with ssh
 (`terminal3`, with its event in `terminal3-guest`), profiles with ssh
-facts (`profiles2`), and what the terminal knows about the connection
-of a pane (`capture2-guest`). Each new import is gated by a capability
+facts (`profiles2`), what the terminal knows about the connection of
+a pane (`capture2-guest`), and which hit of a view's search page is
+selected first (`views2-guest`). Each new import is gated by a capability
 or a manifest declaration; each new export has an SDK default and the
 types of its own or of `types`, so a component built for this world
 still links on a host that serves an older world: it imports only what
@@ -135,7 +136,7 @@ it calls. The SDKs build for this world; the older worlds stay exactly
 as they were.
 
 - Imports (the host provides): [`types`](types.md), [`shares`](shares.md), [`channels4`](channels4.md), [`terminal`](terminal.md), [`terminal3`](terminal3.md), [`profiles2`](profiles2.md), [`sessions3`](sessions3.md), [`views`](views.md), [`capture`](capture.md), [`channels3`](channels3.md), [`windows`](windows.md), [`sessions2`](sessions2.md), [`events2`](events2.md), [`hooks`](hooks.md), [`channels`](channels.md), [`sessions`](sessions.md), [`terminal2`](terminal2.md), [`log`](log.md), [`profiles`](profiles.md), [`events`](events.md), [`ui`](ui.md), [`palette`](palette.md), [`storage`](storage.md), [`files`](files.md), [`secrets`](secrets.md), [`net`](net.md), [`clipboard`](clipboard.md), [`timers`](timers.md), [`settings`](settings.md)
-- Exports (the plugin provides): [`capture2-guest`](capture2-guest.md), [`terminal3-guest`](terminal3-guest.md), [`views-guest`](views-guest.md), [`capture-guest`](capture-guest.md), [`windows-guest`](windows-guest.md), [`events2-guest`](events2-guest.md), [`hooks-guest`](hooks-guest.md), [`channels-guest`](channels-guest.md), [`notify-channel`](notify-channel.md), [`terminal2-guest`](terminal2-guest.md), [`guest`](guest.md), [`links`](links.md)
+- Exports (the plugin provides): [`capture2-guest`](capture2-guest.md), [`terminal3-guest`](terminal3-guest.md), [`views2-guest`](views2-guest.md), [`views-guest`](views-guest.md), [`capture-guest`](capture-guest.md), [`windows-guest`](windows-guest.md), [`events2-guest`](events2-guest.md), [`hooks-guest`](hooks-guest.md), [`channels-guest`](channels-guest.md), [`notify-channel`](notify-channel.md), [`terminal2-guest`](terminal2-guest.md), [`guest`](guest.md), [`links`](links.md)
 
 ## World `service-ext6`
 
@@ -143,12 +144,13 @@ API 1.6 for service-tier plugins: `service-ext5` plus everything
 `plugin-ext6` adds.
 
 - Imports (the host provides): [`types`](types.md), [`fs2`](fs2.md), [`processes`](processes.md), [`net-connect`](net-connect.md), [`fs`](fs.md), [`process`](process.md), [`log`](log.md), [`terminal`](terminal.md), [`profiles`](profiles.md), [`events`](events.md), [`ui`](ui.md), [`palette`](palette.md), [`storage`](storage.md), [`files`](files.md), [`secrets`](secrets.md), [`net`](net.md), [`clipboard`](clipboard.md), [`timers`](timers.md), [`settings`](settings.md), [`events2`](events2.md), [`hooks`](hooks.md), [`channels`](channels.md), [`sessions`](sessions.md), [`terminal2`](terminal2.md), [`windows`](windows.md), [`sessions2`](sessions2.md), [`views`](views.md), [`capture`](capture.md), [`channels3`](channels3.md), [`sessions3`](sessions3.md), [`shares`](shares.md), [`channels4`](channels4.md), [`terminal3`](terminal3.md), [`profiles2`](profiles2.md)
-- Exports (the plugin provides): [`guest`](guest.md), [`links`](links.md), [`events2-guest`](events2-guest.md), [`hooks-guest`](hooks-guest.md), [`channels-guest`](channels-guest.md), [`notify-channel`](notify-channel.md), [`terminal2-guest`](terminal2-guest.md), [`windows-guest`](windows-guest.md), [`views-guest`](views-guest.md), [`capture-guest`](capture-guest.md), [`capture2-guest`](capture2-guest.md), [`terminal3-guest`](terminal3-guest.md)
+- Exports (the plugin provides): [`guest`](guest.md), [`links`](links.md), [`events2-guest`](events2-guest.md), [`hooks-guest`](hooks-guest.md), [`channels-guest`](channels-guest.md), [`notify-channel`](notify-channel.md), [`terminal2-guest`](terminal2-guest.md), [`windows-guest`](windows-guest.md), [`views-guest`](views-guest.md), [`capture-guest`](capture-guest.md), [`capture2-guest`](capture2-guest.md), [`terminal3-guest`](terminal3-guest.md), [`views2-guest`](views2-guest.md)
 
 ## Interfaces
 
 | Interface | Summary |
 |---|---|
+| [`views2-guest`](views2-guest.md) | Where the selection of a view's search page starts (API 1.6). |
 | [`channels-guest`](channels-guest.md) | Channel events. |
 | [`channels2-guest`](channels2-guest.md) | Who is on the other end of a channel (mobile spec 18.3). |
 | [`notify-channel`](notify-channel.md) | Notification channel kinds a plugin provides (remote-sessions spec 14), such as `ntfy`, `slack` or `webhook`. |

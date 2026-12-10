@@ -108,6 +108,7 @@ fn pinned_service_answers_reach_the_core_unchanged() {
             next: Some("p2".into()),
             note: None,
             pending: false,
+            selected: None,
         }
     );
 

@@ -17,6 +17,7 @@ use crabitty_plugin_audit_log::describe::GapReason;
 use crabitty_plugin_audit_log::index::flag;
 use crabitty_plugin_audit_log::keys::KeyState;
 use crabitty_plugin_audit_log::log::{AuditLog, LogConfig};
+use crabitty_plugin_audit_log::outstore::OutStore;
 use crabitty_plugin_audit_log::query::{self, At, Engine, Filter, NoOutput, RowParent};
 use crabitty_plugin_audit_log::record::{self, Record, body2};
 use crabitty_plugin_audit_log::recorder::Recorder;
@@ -57,6 +58,12 @@ fn end_ev(capture: u64, pane: u64, exit: i32) -> CaptureEvent {
 }
 
 fn recorder(store: &MemStore) -> Recorder {
+    recorder_with(store, false)
+}
+
+/// A recorder; with `output`, commands' output is stored (in a store of
+/// its own) and a command's record waits for the pane's next command line.
+fn recorder_with(store: &MemStore, output: bool) -> Recorder {
     let clock = ManualClock::new(T0 + 1000);
     let (log, recovery) = AuditLog::open(
         Box::new(store.clone()),
@@ -78,6 +85,13 @@ fn recorder(store: &MemStore) -> Recorder {
         ..Default::default()
     });
     r.start("1.6.0", &recovery, &KeyState::Loaded(signer()));
+    if output {
+        let id = r.log.chain_id().unwrap().to_owned();
+        let out =
+            OutStore::open(Box::new(MemStore::new()), Box::new(MemStore::new()), &id).unwrap();
+        r.attach_output(out, None, None);
+        r.set_capture_active(true);
+    }
     r
 }
 
@@ -106,14 +120,10 @@ fn t(kind: &str, n: u64) -> (String, u64) {
     (kind.to_owned(), n)
 }
 
-#[test]
-fn a_command_that_begins_while_another_runs_is_recorded_inside_it() {
-    // Broken, this shows an entry under `ssh host` recorded without the
-    // command it ran inside, the record somewhere else than right after
-    // its `begin`, a command of another pane labelled, or a chain that no
-    // longer verifies.
-    let store = MemStore::new();
-    let mut r = recorder(&store);
+/// The events of [`a_command_that_begins_while_another_runs_is_recorded_inside_it`]:
+/// `ssh host` in pane 3 with `ls` and `df -h` inside it, `make` in pane 4
+/// at the same time, and the pane's own `true` after `ssh` ended.
+fn feed_ssh_with_entries(r: &mut Recorder) {
     r.on_capture(&[begin_ev(1, 3, 1, "ssh host")]);
     r.on_capture(&[begin_ev(2, 3, 2, "ls"), end_ev(2, 3, 0)]);
     // Another pane's command at the same time is its own.
@@ -123,7 +133,71 @@ fn a_command_that_begins_while_another_runs_is_recorded_inside_it() {
     // The pane's next command of its own.
     r.on_capture(&[begin_ev(5, 3, 4, "true"), end_ev(5, 3, 0)]);
     r.write_held();
-    // (A command's record waits for the next command line of its pane.)
+}
+
+fn nested_and_verified(store: &MemStore) {
+    let nested: Vec<body2::Nested> = records(store)
+        .iter()
+        .filter(|x| x.kind == "nested")
+        .map(|x| body2::Nested::decode(x).expect("every nested record decodes"))
+        .collect();
+    assert_eq!(nested.len(), 2);
+    assert!(
+        nested
+            .iter()
+            .all(|n| n.pane == 3 && n.parent_cmd == 1 && n.run == RUN)
+    );
+    let report = check(&segs(store), &Options::default());
+    assert!(report.ok(), "{report}");
+    assert_eq!(report.unknown_kinds, 0, "{report}");
+}
+
+#[test]
+fn a_command_that_begins_while_another_runs_is_recorded_inside_it() {
+    // Broken, this shows an entry under `ssh host` recorded without the
+    // command it ran inside, the record somewhere else than right after
+    // its `begin`, a command of another pane labelled, a command's record
+    // out of the order the commands ended in when no output is stored, or
+    // a chain that no longer verifies.
+    let store = MemStore::new();
+    let mut r = recorder(&store);
+    feed_ssh_with_entries(&mut r);
+    // Without stored output nothing is held: each command's record is
+    // written when it ends, so the chain reads in the order things
+    // happened (pane 3's `ls` ended before pane 4's `make` began).
+    assert_eq!(
+        trail(&store),
+        [
+            t("begin", 1),
+            t("begin", 2),
+            t("nested", 2),
+            t("command", 2),
+            t("begin", 1),
+            t("command", 1),
+            t("begin", 3),
+            t("nested", 3),
+            t("command", 3),
+            t("command", 1),
+            t("begin", 4),
+            t("command", 4),
+        ]
+    );
+    nested_and_verified(&store);
+}
+
+#[test]
+fn with_output_stored_an_entrys_record_waits_for_its_panes_next_line() {
+    // Broken, this shows the `nested` record moved away from its `begin`
+    // by the records held for output, a held entry or command taken as the
+    // parent of the pane's next command, a held record written before the
+    // pane's next command line (whose secrets its output could not hide
+    // then) or never, or a chain that no longer verifies.
+    let store = MemStore::new();
+    let mut r = recorder_with(&store, true);
+    feed_ssh_with_entries(&mut r);
+    // A command's record waits for the next command line of its own pane
+    // (pane 4's `make` has none: written at the end, before `true`, which
+    // ended after it).
     assert_eq!(
         trail(&store),
         [
@@ -141,19 +215,7 @@ fn a_command_that_begins_while_another_runs_is_recorded_inside_it() {
             t("command", 4),
         ]
     );
-    let nested: Vec<body2::Nested> = records(&store)
-        .iter()
-        .filter(|x| x.kind == "nested")
-        .map(|x| body2::Nested::decode(x).expect("every nested record decodes"))
-        .collect();
-    assert!(
-        nested
-            .iter()
-            .all(|n| n.pane == 3 && n.parent_cmd == 1 && n.run == RUN)
-    );
-    let report = check(&segs(&store), &Options::default());
-    assert!(report.ok(), "{report}");
-    assert_eq!(report.unknown_kinds, 0, "{report}");
+    nested_and_verified(&store);
 }
 
 #[test]

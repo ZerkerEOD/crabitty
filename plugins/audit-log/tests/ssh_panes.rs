@@ -389,7 +389,16 @@ fn facts_are_forgotten_at_pane_end_and_stay_bounded() {
     assert!(r.via_of(RUN, 100 + 10_000).is_none(), "closed");
     assert!(r.via_of(RUN, 100 + 9_999).is_some(), "the newest is kept");
     assert!(r.via_of(RUN, 101).is_none(), "the oldest went first");
+    // The table was full when pane 10 100 opened (the oldest went to make
+    // room), and that pane closed after: one place is free.
+    assert_eq!(r.via_count(), MAX_VIAS - 1);
+    // One more pane fills it again; the next one after it makes room by
+    // forgetting the oldest, never by growing past the bound.
+    r.on_pane_via(&[via(20_001, "web1", body2::MARKS_PLAIN)]);
     assert_eq!(r.via_count(), MAX_VIAS);
+    r.on_pane_via(&[via(20_002, "web1", body2::MARKS_PLAIN)]);
+    assert_eq!(r.via_count(), MAX_VIAS);
+    assert!(r.via_of(RUN, 20_002).is_some(), "the newest is kept");
     // One batch larger than the host ever sends is cut to its bound.
     let big: Vec<PaneVia> = (0..1000)
         .map(|i| via(50_000 + i, "web2", body2::MARKS_PLAIN))

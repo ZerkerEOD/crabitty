@@ -2549,3 +2549,65 @@ fn the_empty_querys_first_line_speaks_of_the_next_search() {
         assert_eq!(hit.detail.as_deref(), Some(history::SCOPE_DETAIL));
     }
 }
+
+/// What `views2-guest.selected-at-first` answers for `q` (the host asks it
+/// right after the first page of `q`).
+fn selected_at_first(svc: &mut Service, h: &mut Win, view: &str, q: &str) -> Option<u32> {
+    let b = returned(svc.handle(
+        h,
+        crabitty_plugin_rpc::hosts::names::SELECTED_AT_FIRST,
+        &(view.to_owned(), q.to_owned()).to_bytes(),
+    ));
+    crabitty_plugin_rpc::hosts::SelectedAtFirstResult::from_bytes(&b).unwrap()
+}
+
+#[test]
+fn a_search_selects_its_first_result_with_the_line_about_it_one_up() {
+    // Broken, typing words and pressing Enter opens the page "What is
+    // searched" instead of the first result (the line that says what is
+    // searched would be selected), a page without results or the empty
+    // query's page would select a result instead of that line, or the
+    // line above the first result would no longer open that page.
+    let dir = temp_dir("hist-selected-first");
+    let mut h = win();
+    let mut svc = service(&dir, &mut h);
+    command(&mut svc, &mut h, 1, 1, "make", b"ok\n", T);
+    // Results: the first result is selected, the line is above it.
+    let all = search_all(&mut svc, &mut h, "make");
+    assert_eq!(all.hits[0].source, history::SCOPE, "{all:?}");
+    assert!(all.hits[1].title.contains("make"), "{all:?}");
+    assert_eq!(
+        selected_at_first(&mut svc, &mut h, history::VIEW, "make"),
+        Some(1)
+    );
+    // Up from it is the line; Enter there opens the page of what is
+    // searched.
+    assert_eq!(all.hits[0].block, None);
+    assert_eq!(scope_lines(&mut svc, &mut h)[0], "Search this computer: On");
+    // Another view, or a query whose first page was not the last one
+    // answered: no selection of its own.
+    assert_eq!(selected_at_first(&mut svc, &mut h, "other", "make"), None);
+    assert_eq!(
+        selected_at_first(&mut svc, &mut h, history::VIEW, "mak"),
+        None
+    );
+    // No results: the line is selected.
+    let none = search_all(&mut svc, &mut h, "no-such-command-anywhere");
+    assert_eq!(none.hits.len(), 1, "{none:?}");
+    assert_eq!(none.hits[0].source, history::SCOPE);
+    assert_eq!(
+        selected_at_first(&mut svc, &mut h, history::VIEW, "no-such-command-anywhere"),
+        None
+    );
+    // The empty query: the line is selected, the panes come after it.
+    let empty = search_all(&mut svc, &mut h, "");
+    assert_eq!(empty.hits[0].source, history::SCOPE);
+    assert_eq!(selected_at_first(&mut svc, &mut h, history::VIEW, ""), None);
+    // The same search asked again selects its first result again.
+    let _ = search_all(&mut svc, &mut h, "make");
+    assert_eq!(
+        selected_at_first(&mut svc, &mut h, history::VIEW, "make"),
+        Some(1)
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}

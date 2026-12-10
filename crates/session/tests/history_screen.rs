@@ -142,8 +142,8 @@ fn the_history_screen_opens_searches_and_shows_a_commands_details() {
         std::thread::sleep(std::time::Duration::from_millis(2));
     }
     a.shows("echo screen-marker-cmd");
-    // The first hit says what is searched; the command is the next one.
-    a.key(Key::Named(NamedKey::Down), Modifiers::NONE, "");
+    // The first hit says what is searched; the command, the first result,
+    // is selected below it: Enter opens it at once.
     std::thread::sleep(std::time::Duration::from_millis(100));
     a.key(Key::Named(NamedKey::Enter), Modifiers::NONE, "");
     // The screen's first line is the way back now, not the query.

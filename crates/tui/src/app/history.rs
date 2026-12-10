@@ -55,6 +55,23 @@ pub const NOT_OWNER: &str = "The audit log can only be read by its owner.";
 pub const WINDOWS_HIDDEN: &str =
     "Windows' history is kept by each computer's terminal window and is not reachable from here.";
 
+/// [`WINDOWS_HIDDEN`] where the screen's line has no room for it.
+pub const WINDOWS_HIDDEN_SHORT: &str = "Windows' history is not reachable";
+
+/// The fewest characters of a machine's name the screen's line keeps when
+/// it shortens it (the last one is "…").
+pub const MIN_MACHINE_CHARS: usize = 8;
+
+/// `name` in at most `k` characters: its start, ended with "…" when cut.
+fn shorten(name: &str, k: usize) -> String {
+    if name.chars().count() <= k {
+        return name.to_owned();
+    }
+    let mut out: String = name.chars().take(k.saturating_sub(1)).collect();
+    out.push('\u{2026}');
+    out
+}
+
 /// What a changed audit key says in this client (accepting it is the
 /// window's).
 pub const ACCEPT_IN_WINDOW: &str =
@@ -141,6 +158,100 @@ impl HistorySources {
         });
         parts.push(self.marked_text());
         parts.join(" \u{b7} ")
+    }
+
+    /// [`HistorySources::line`] in at most `width` cells, every part kept.
+    /// When the whole line does not fit, in this order, until it does: the
+    /// sentence about windows' history takes its short form
+    /// ([`WINDOWS_HIDDEN_SHORT`]); the machine names are shortened (their
+    /// start kept, ended with "…", never fewer than [`MIN_MACHINE_CHARS`]
+    /// characters); "Marked computers: none" leaves out where; the parts
+    /// take their shortest words ("Windows here" or "Windows: not here",
+    /// "Marked: N"); "Sessions" leaves out its machine. Only a screen
+    /// narrower than all of that has the line cut, with "…". The machine's
+    /// full name is in the client's own status line.
+    #[must_use]
+    pub fn line_in(&self, width: usize) -> String {
+        let session = sanitize_line(&self.sessions_on, 64);
+        let here = sanitize_line(&self.here, 64);
+        let (windows_long, windows_short, windows_least) = if self.windows {
+            (
+                "Windows on this computer",
+                "Windows on this computer",
+                "Windows here",
+            )
+        } else {
+            (WINDOWS_HIDDEN, WINDOWS_HIDDEN_SHORT, "Windows: not here")
+        };
+        let (marked_where, marked_plain, marked_least) = match self.marked {
+            0 => (
+                Some("Marked computers: none on "),
+                "Marked computers: none".to_owned(),
+                "Marked: none".to_owned(),
+            ),
+            n => (None, self.marked_text(), format!("Marked: {n}")),
+        };
+        // (windows part, marked part, whether the marked part ends with
+        // this computer's name, whether "Sessions" names its machine)
+        let levels: [(&str, &str, bool, bool); 6] = [
+            (
+                windows_long,
+                marked_where.unwrap_or(marked_plain.as_str()),
+                marked_where.is_some(),
+                true,
+            ),
+            (
+                windows_short,
+                marked_where.unwrap_or(marked_plain.as_str()),
+                marked_where.is_some(),
+                true,
+            ),
+            (windows_short, marked_plain.as_str(), false, true),
+            (windows_least, marked_plain.as_str(), false, true),
+            (windows_least, marked_least.as_str(), false, true),
+            (windows_least, marked_least.as_str(), false, false),
+        ];
+        let fits = |l: &str| usize::from(super::status::width(l)) <= width;
+        let longest = session.chars().count().max(here.chars().count());
+        for (windows, marked, with_here, named) in levels {
+            let build = |k: Option<usize>| {
+                let cut = |name: &str| k.map_or_else(|| name.to_owned(), |k| shorten(name, k));
+                let first = if named {
+                    format!("Sessions on {}", cut(&session))
+                } else {
+                    "Sessions".to_owned()
+                };
+                let here = if with_here { cut(&here) } else { String::new() };
+                format!("{first} \u{b7} {windows} \u{b7} {marked}{here}")
+            };
+            let full = build(None);
+            if fits(&full) {
+                return full;
+            }
+            if named || with_here {
+                for k in (MIN_MACHINE_CHARS..longest).rev() {
+                    let l = build(Some(k));
+                    if fits(&l) {
+                        return l;
+                    }
+                }
+            }
+        }
+        let least = format!("Sessions \u{b7} {windows_least} \u{b7} {marked_least}");
+        let mut out = String::new();
+        for c in least.chars() {
+            let mut next = out.clone();
+            next.push(c);
+            next.push('\u{2026}');
+            if !fits(&next) {
+                break;
+            }
+            out.push(c);
+        }
+        if width > 0 {
+            out.push('\u{2026}');
+        }
+        out
     }
 
     /// "Marked computers" as the switch and the line name them.
@@ -850,12 +961,13 @@ impl HistoryScreen {
         }
     }
 
-    /// The screen's second line: the logs it reads, named.
+    /// The screen's second line: the logs it reads, named, in at most
+    /// `width` cells ([`HistorySources::line_in`]).
     #[must_use]
-    pub fn sources_line(&self) -> String {
+    pub fn sources_line(&self, width: usize) -> String {
         self.sources
             .as_ref()
-            .map(HistorySources::line)
+            .map(|s| s.line_in(width))
             .unwrap_or_default()
     }
 

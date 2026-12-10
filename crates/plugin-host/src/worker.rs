@@ -19,7 +19,7 @@ use crate::aot::{AotCache, AotError, AotKey};
 use crate::bindings::plugin::crabitty::plugin::{events as ev, ui};
 use crate::bindings::plugin::exports::crabitty::plugin::{
     capture_guest, capture2_guest, channels_guest, events2_guest, guest, hooks_guest, links,
-    notify_channel, terminal2_guest, terminal3_guest, views_guest, windows_guest,
+    notify_channel, terminal2_guest, terminal3_guest, views_guest, views2_guest, windows_guest,
 };
 use crate::ctx::PluginCtx;
 use crate::env::{PluginShared, lock};
@@ -203,6 +203,7 @@ struct ExtIndices {
     /// API 1.6.
     capture2: Option<capture2_guest::GuestIndices>,
     terminal3: Option<terminal3_guest::GuestIndices>,
+    views2: Option<views2_guest::GuestIndices>,
 }
 
 /// The API 1.1 exports of one instance.
@@ -221,6 +222,7 @@ pub struct ExtExports {
     /// API 1.6.
     capture2: Option<capture2_guest::Guest>,
     terminal3: Option<terminal3_guest::Guest>,
+    views2: Option<views2_guest::Guest>,
 }
 
 impl ExtExports {
@@ -254,6 +256,7 @@ impl Linked {
             views: views_guest::GuestIndices::new(&pre).ok(),
             capture2: capture2_guest::GuestIndices::new(&pre).ok(),
             terminal3: terminal3_guest::GuestIndices::new(&pre).ok(),
+            views2: views2_guest::GuestIndices::new(&pre).ok(),
         };
         Ok(Self {
             pre,
@@ -330,6 +333,10 @@ impl Linked {
                 .and_then(|i| i.load(&mut *store, &instance).ok()),
             terminal3: x
                 .terminal3
+                .as_ref()
+                .and_then(|i| i.load(&mut *store, &instance).ok()),
+            views2: x
+                .views2
                 .as_ref()
                 .and_then(|i| i.load(&mut *store, &instance).ok()),
         };
@@ -918,10 +925,11 @@ impl Guest for Instance {
         let Some(g) = self.ext.views.clone() else {
             return Ok(None);
         };
+        let g2 = self.ext.views2.clone();
         let timeout = self.store.data().shared.limits.call_timeout;
         let export = crate::view_calls::export_name(request);
         self.call(export, timeout, move |s, _| {
-            crate::view_calls::component_call(&g, s, view, request)
+            crate::view_calls::component_call(&g, g2.as_ref(), s, view, request)
         })
     }
 

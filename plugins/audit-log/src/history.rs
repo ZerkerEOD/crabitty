@@ -1322,6 +1322,9 @@ pub struct History {
     /// Hits of a host's own row with a row of this computer folded in:
     /// (source, block).
     folded: BTreeSet<(String, String)>,
+    /// The last first page's query and the hit it selects first
+    /// ([`History::selected_at_first`]).
+    first_selected: Option<(String, Option<u32>)>,
 }
 
 impl History {
@@ -1343,6 +1346,20 @@ impl History {
         self.last = Query::default();
         self.last_max = 0;
         self.folded.clear();
+        self.first_selected = None;
+    }
+
+    /// The hit to select when the first page [`History::search`] answered
+    /// for `query` is shown (`views2-guest.selected-at-first`): the first
+    /// result when the page has one, below the line that says what is
+    /// searched; that line (`None`) on a page without results and on the
+    /// empty query's page. `None` too for a query whose first page was not
+    /// the last one answered.
+    pub fn selected_at_first(&self, query: &str) -> Option<u32> {
+        self.first_selected
+            .as_ref()
+            .filter(|(q, _)| q == query)
+            .and_then(|(_, i)| *i)
     }
 
     /// What the tab keeps, when it made it already.
@@ -1547,6 +1564,8 @@ impl History {
                 self.last_line.clear();
                 self.last = Query::default();
                 self.last_max = 0;
+                // The line that says what a search reads is selected.
+                self.first_selected = Some((query.to_owned(), None));
             }
             return self.panes(api, host, next, max);
         }
@@ -1618,6 +1637,13 @@ impl History {
                 self.folded.insert((h.source.clone(), r.id.clone()));
             }
             hits.push(h);
+        }
+        if first {
+            // Enter opens the first result; the line that says what is
+            // searched is above it, one Up away (selected itself when there
+            // is no result).
+            let at = (hits.len() > 1).then_some(1);
+            self.first_selected = Some((query.to_owned(), at));
         }
         (
             Ok(Hits {

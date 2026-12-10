@@ -475,6 +475,7 @@ for them yet.
 | `profiles2.set-profiles` | plugin | `profiles: list<profile2>` | `result<_, error>` |
 | `capture2-guest.on-pane-via` | host | `vias: list<pane-via>` | (none) |
 | `terminal3-guest.on-ssh-marks-failed` | host | `pane: u64`, `alias: string` | (none) |
+| `views2-guest.selected-at-first` | host | `view: string`, `query: string` | `option<u32>` |
 
 Types (case indices from 0 in declaration order):
 
@@ -505,6 +506,9 @@ for plugins that come with the terminal. The host-called functions are optional 
 service that does not implement one answers status 1 (`failed`), and the host stops calling it.
 `on-pane-via` carries at most 256 records and goes only to plugins granted `terminal.capture`;
 `on-ssh-marks-failed` goes only to the plugin that opened the pane.
+`selected-at-first` is asked right after `views-guest.search` answered a first page (`next` was
+`none`), before anything else is asked of the plugin; its answer is an index into that page's
+hits, the one selected when the page is shown (`none`, or an index past the page: the first).
 
 ## 6. Worked examples
 

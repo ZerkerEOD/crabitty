@@ -69,6 +69,8 @@ pub fn hits(h: rv::Hits) -> cv::Hits {
         next,
         note,
         pending,
+        // Asked of the view on its own (`History::selected_at_first`).
+        selected: None,
     }
 }
 
@@ -231,6 +233,7 @@ mod tests {
                 next: Some("n".into()),
                 note: Some("o".into()),
                 pending: true,
+                selected: None,
             }
         );
         let p = page(rv::Page {

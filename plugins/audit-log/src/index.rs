@@ -1690,12 +1690,18 @@ mod tests {
             started: true,
         };
         assert_eq!(Header::from_bytes(&h.to_bytes()), Some(h));
-        // Layout 1 (before the `via` field) is not this layout: built again.
+        // Every earlier layout (1: before the `via` field; 2: before the
+        // `parent` field) is not this layout and is built again; so is a
+        // layout newer than this program knows.
         let mut b = h.to_bytes();
-        b[8] = 1;
+        for older in 1..VERSION {
+            b[8..12].copy_from_slice(&older.to_le_bytes());
+            assert_eq!(Header::from_bytes(&b), None, "layout {older}");
+        }
+        b[8..12].copy_from_slice(&(VERSION + 1).to_le_bytes());
         assert_eq!(Header::from_bytes(&b), None);
-        b[8] = 3;
-        assert_eq!(Header::from_bytes(&b), None);
+        b[8..12].copy_from_slice(&VERSION.to_le_bytes());
+        assert_eq!(Header::from_bytes(&b), Some(h));
         assert_eq!(run_number("00000000000000aa"), Some(0xaa));
         assert_eq!(run_number("00000000000000AA"), None);
     }

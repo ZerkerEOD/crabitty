@@ -1460,8 +1460,27 @@ impl QueryApi {
         self.remotes.values().any(|r| r.chan == Some(chan))
     }
 
+    /// The key an answer is kept and asked under. Op 2's body carries no
+    /// names, connection or group (`SearchIn` adds them), so a search is
+    /// keyed as `SearchIn`: a search narrowed to some names is never
+    /// answered with what a search without them was.
     fn key_of(source: &str, req: &Request) -> Key {
-        (source.to_owned(), proto::encode_request(0, req))
+        let bytes = match req {
+            Request::Search {
+                filter,
+                cursor,
+                limit,
+            } => proto::encode_request(
+                0,
+                &Request::SearchIn {
+                    filter: filter.clone(),
+                    cursor: cursor.clone(),
+                    limit: *limit,
+                },
+            ),
+            other => proto::encode_request(0, other),
+        };
+        (source.to_owned(), bytes)
     }
 
     /// Asks `req` of `source` unless answered or asked already.

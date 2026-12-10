@@ -66,8 +66,9 @@
 //! (`host::channels4`), panes that connect with ssh, built by the terminal
 //! (`host::terminal3`, with [`Plugin::on_ssh_marks_failed`]), profiles
 //! with ssh facts (`host::profiles2`), and what the terminal knows about
-//! the connection of a pane ([`Plugin::on_pane_via`]). Defaults in
-//! [`Plugin`] do nothing.
+//! the connection of a pane ([`Plugin::on_pane_via`]), and which hit of a
+//! view's search page is selected first ([`Plugin::selected_at_first`]).
+//! Defaults in [`Plugin`] do nothing.
 //!
 //! Tests: build the component, then drive it from `cargo test` with the
 //! test kit in `crates/plugin-testkit` (the real host with fake panes and
@@ -133,7 +134,7 @@ pub mod bindings {
                 pub use crate::generated::exports::crabitty::plugin::{
                     capture_guest, capture2_guest, channels_guest, events2_guest, guest,
                     hooks_guest, links, terminal2_guest, terminal3_guest, views_guest,
-                    windows_guest,
+                    views2_guest, windows_guest,
                 };
 
                 /// The `notify-channel` export functions; its `Delivery`
@@ -173,6 +174,7 @@ use generated::exports::crabitty::plugin::hooks_guest as hg;
 use generated::exports::crabitty::plugin::links as l;
 use generated::exports::crabitty::plugin::notify_channel as nc;
 use generated::exports::crabitty::plugin::terminal2_guest as tg;
+use generated::exports::crabitty::plugin::views2_guest as vg2;
 use generated::exports::crabitty::plugin::windows_guest as wg;
 use generated::exports::crabitty::plugin::{capture_guest as capg, views_guest as vg};
 use generated::exports::crabitty::plugin::{capture2_guest as cap2g, terminal3_guest as t3g};
@@ -314,6 +316,14 @@ pub trait Plugin {
             pending: false,
         })
     }
+    /// API 1.6: the hit to select when the first page that [`Plugin::search`]
+    /// just answered for `view` and `query` is shown (an index into its
+    /// hits); asked right after that answer. The default, `None`, selects
+    /// the page's first hit.
+    fn selected_at_first(view: String, query: String) -> Option<u32> {
+        let _ = (view, query);
+        None
+    }
     /// API 1.3: a page of one source's timeline in a view. The default is
     /// an empty page.
     fn timeline(
@@ -411,6 +421,12 @@ impl<T: Plugin> vg::Guest for T {
     }
     fn on_view_closed(view: String) {
         T::on_view_closed(view);
+    }
+}
+
+impl<T: Plugin> vg2::Guest for T {
+    fn selected_at_first(view: String, query: String) -> Option<u32> {
+        T::selected_at_first(view, query)
     }
 }
 

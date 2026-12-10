@@ -28,6 +28,11 @@ plugin that does not export `views-guest` gets a sentence saying so in its view 
 answers. `views.invalidate` is limited to 4 calls a second per view; more are joined into one, so
 the last change always arrives.
 
+A search page selects its first hit, and Enter opens the selected one. From API 1.6 a plugin
+that also exports `views2-guest` says which hit a first page selects instead
+(`selected-at-first`), so a page can start with a line about the search (what it reads, for
+example) and still select its first result; that line stays above it, one Up away.
+
 On Linux a view opens as a tab of the window the call names (or the window used last), after the
 window's own tabs, marked with a magnifier and titled with the view's `title`. Opening a view that
 is already open selects its tab and starts it again where the call says. A window shows at most 8
