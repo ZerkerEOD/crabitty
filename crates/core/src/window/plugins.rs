@@ -1469,7 +1469,13 @@ impl TerminalWindow {
             && let Some(s) = self.session.as_ref()
             && let Some(id) = s
                 .link
-                .send_intent_ssh(intent.clone(), crate::launch::remote_to_wire(remote))
+                // The plain program goes with it: what the daemon records
+                // and saves as the pane's program (a resurrected pane's
+                // "was running" line), never the marks.
+                .send_intent_ssh(
+                    plain_intent(intent.clone(), remote),
+                    crate::launch::remote_to_wire(remote),
+                )
         {
             return Some(id);
         }
@@ -1496,6 +1502,36 @@ impl TerminalWindow {
             .ssh
             .clone()
             .map(Box::new)
+    }
+
+    /// The connection a pane started again from saved state makes (a
+    /// window record or a layout file): the facts of the connection a
+    /// plugin contributed as the profile it names or, for a program of its
+    /// own, as that exact plain program, as the plugin gives them now.
+    /// Always without command marks: those are sent only when the plugin
+    /// asks at that moment. `None` for any other pane.
+    pub(super) fn restored_remote(
+        &self,
+        profile: Option<&str>,
+        command: &[std::ffi::OsString],
+    ) -> Option<Box<crate::remote_launch::RemoteLaunch>> {
+        let profiles = &self.plugin.contributions.profiles;
+        let found = if command.is_empty() {
+            let id = profile?;
+            profiles.iter().find(|p| p.id == id)?.ssh.as_ref()?
+        } else {
+            profiles.iter().filter_map(|p| p.ssh.as_ref()).find(|r| {
+                let plain = r.plain_argv();
+                plain.len() == command.len()
+                    && plain
+                        .iter()
+                        .zip(command)
+                        .all(|(a, b)| b.as_os_str() == std::ffi::OsStr::new(a))
+            })?
+        };
+        let mut r = found.clone();
+        r.marks = crate::remote_launch::RemoteMarks::Plain;
+        Some(Box::new(r))
     }
 
     /// The panes of the window's tabs, in tab order.

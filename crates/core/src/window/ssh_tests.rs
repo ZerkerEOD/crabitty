@@ -600,7 +600,8 @@ fn session_window(link: &FakeLink) -> (TerminalWindow, TestHost, Bridge) {
 /// bit sent the plugin's plain program (the daemon would keep no fact),
 /// or a daemon without the bit, or a session on another computer, sent
 /// `IntentSsh` (an older daemon closes the connection on it; a far one
-/// would run this computer's ssh alias there).
+/// would run this computer's ssh alias there), or `IntentSsh` without the
+/// plain program (the daemon would save no program for the pane).
 #[test]
 fn a_session_window_sends_the_connection_only_to_its_own_daemon_with_the_bit() {
     use crabitty_session_proto::features::{OFFERED, REMOTE_MARKS};
@@ -618,7 +619,14 @@ fn a_session_window_sends_the_connection_only_to_its_own_daemon_with_the_bit() {
         let sent = link.with(|s| s.ssh.clone());
         if ssh {
             assert_eq!(sent.len(), 1, "{alias:?} {features:#x}");
-            assert!(matches!(sent[0].1, Intent::NewTab(_)));
+            // The plain program goes with it: what the daemon saves as
+            // the pane's program, never the marks.
+            match &sent[0].1 {
+                Intent::NewTab(l) => {
+                    assert_eq!(l.argv.as_deref(), Some(plain_argv.as_slice()));
+                }
+                other => panic!("{other:?}"),
+            }
             assert_eq!(sent[0].2.alias, "web");
             assert_eq!(
                 sent[0].2.marks,
@@ -634,4 +642,142 @@ fn a_session_window_sends_the_connection_only_to_its_own_daemon_with_the_bit() {
             }
         }
     }
+}
+
+/// Broken, this shows a pane started again from saved state (a window
+/// record or a layout file that names a profile the plugin contributed,
+/// or a layout file's plain program of one of its connections) sending
+/// the command marks, starting without the connection's fact, or an
+/// unrelated pane given one.
+#[test]
+fn a_restored_connection_starts_plain_with_its_fact() {
+    use super::restored::{Rebuild, RebuildPane};
+    let id = format!("{SOURCE}/web");
+    let mut r = rig(None);
+    let mut c = Contributions::default();
+    c.profiles.push(ProfileContribution {
+        id: id.clone(),
+        title: "SSH: web".into(),
+        argv: vec!["ssh".into(), "--".into(), "web".into()],
+        cwd: None,
+        env: Vec::new(),
+        theme: None,
+        keywords: String::new(),
+        ssh: Some(connection(RemoteMarks::Posix)),
+    });
+    let profiles = c
+        .profiles
+        .iter()
+        .filter_map(crate::profile::from_plugin)
+        .collect();
+    r.w.process.set_plugin_profiles(profiles);
+    r.w.plugin.contributions = Arc::new(c);
+
+    // The two ways saved state names a connection; never with marks.
+    let plain: Vec<std::ffi::OsString> = connection(RemoteMarks::Posix)
+        .plain_argv()
+        .into_iter()
+        .map(Into::into)
+        .collect();
+    let mut want = connection(RemoteMarks::Posix);
+    want.marks = RemoteMarks::Plain;
+    assert_eq!(r.w.restored_remote(Some(&id), &[]).as_deref(), Some(&want));
+    assert_eq!(r.w.restored_remote(None, &plain).as_deref(), Some(&want));
+    assert_eq!(r.w.restored_remote(Some(&id), &["vim".into()]), None);
+    assert_eq!(r.w.restored_remote(Some("other/x"), &[]), None);
+    let other: Vec<std::ffi::OsString> = vec!["ssh".into(), "--".into(), "db".into()];
+    assert_eq!(r.w.restored_remote(None, &other), None);
+
+    // A window rebuilt from a record that names the profile.
+    let inputs: Arc<Mutex<Vec<PaneInput>>> = Arc::default();
+    let (asked, keep) = (r.asked.clone(), inputs.clone());
+    let config = Config::default();
+    r.w.set_pane_spawner(Box::new(move |req| {
+        asked.lock().unwrap().push(req.clone());
+        let remote = req.remote.as_deref().cloned();
+        let (mut p, input) = pane_with(&config, remote.clone(), None);
+        p.set_launch(PaneLaunch {
+            program: "ssh".into(),
+            profile: req.profile.clone(),
+            remote,
+            ..PaneLaunch::default()
+        });
+        keep.lock().unwrap().push(input);
+        Ok(p)
+    }));
+    let pane = PaneId::next();
+    r.w.rebuild(
+        &mut r.shell,
+        Rebuild {
+            layout: crate::session_layout::SessionLayout::new(pane, crate::layout::TabId::next()),
+            panes: vec![RebuildPane {
+                id: pane,
+                start: crate::window_restore::PaneStart {
+                    profile: Some(id.clone()),
+                    ..crate::window_restore::PaneStart::default()
+                },
+                program: None,
+                text: Vec::new(),
+            }],
+            name: None,
+        },
+    );
+    let req = r.asked.lock().unwrap().last().cloned().expect("asked for");
+    assert!(req.command.is_empty());
+    assert_eq!(req.remote.as_deref(), Some(&want));
+    // What it runs is the plain program.
+    let pc = crate::env::pane_command(
+        &req.config,
+        &crate::LaunchOptions {
+            remote: req.remote.clone(),
+            ..crate::LaunchOptions::default()
+        },
+        &[],
+    );
+    let mut argv = vec![pc.command.program.to_string_lossy().into_owned()];
+    argv.extend(
+        pc.command
+            .args
+            .iter()
+            .map(|a| a.to_string_lossy().into_owned()),
+    );
+    assert!(!crate::env::holds_marks(&argv), "{argv:?}");
+    assert!(
+        argv.ends_with(&["--".to_owned(), "web".to_owned()]),
+        "{argv:?}"
+    );
+    assert!(!argv.iter().any(|a| a == "-t"), "{argv:?}");
+    // Its mode, and the fact on its commands.
+    assert_eq!(
+        r.bridge.modes().last(),
+        Some(&(pane, ViaMarks::FallbackEnter))
+    );
+    let mut input = inputs.lock().unwrap().pop().expect("its input");
+    input.feed(command("make").as_bytes());
+    r.wake(Duration::ZERO);
+    let b = r.begins();
+    let mine = b.iter().find(|s| s.pane == pane).expect("its command");
+    let via = mine.facts.via.as_ref().expect("the fact");
+    assert_eq!(via.launch, want);
+    assert_eq!(via.marks, ViaMarks::FallbackEnter);
+    // A layout file written from it names the profile, never the marks.
+    let open = r.w.open_window(true);
+    let saved = crate::instance::layouts::saved(
+        &[open],
+        &crabitty_ipc::SaveLayout {
+            window: None,
+            with_commands: true,
+        },
+    )
+    .expect("written");
+    let crabitty_ipc::LayoutSaved::Text(t) = saved else {
+        panic!("a text");
+    };
+    assert!(t.text.contains(&id), "{}", t.text);
+    let word = crate::remote_marks::posix_command();
+    assert!(
+        !t.text.contains(word.get(..64).unwrap_or(word)),
+        "{}",
+        t.text
+    );
 }

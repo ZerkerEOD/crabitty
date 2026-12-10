@@ -268,10 +268,14 @@ impl TerminalWindow {
                 .profile_config(start.profile.as_deref())
                 .or_else(|_| self.profile_config(None))
                 .unwrap_or_else(|_| (None, self.config.clone()));
+            let command = program.map(|p| p.argv().to_vec()).unwrap_or_default();
+            // A connection a plugin contributed starts again with its
+            // facts and without command marks.
+            let remote = self.restored_remote(profile.as_deref(), &command);
             let req = PaneRequest {
                 profile,
                 config,
-                command: program.map(|p| p.argv().to_vec()).unwrap_or_default(),
+                command,
                 working_directory: start.folder,
                 size: sizes
                     .get(&id)
@@ -279,7 +283,7 @@ impl TerminalWindow {
                     .unwrap_or_else(|| self.new_tab_size()),
                 notes: start.notes,
                 restored_text: text,
-                remote: None,
+                remote,
             };
             let pane = match self.spawn(&req) {
                 Ok(p) => p,
