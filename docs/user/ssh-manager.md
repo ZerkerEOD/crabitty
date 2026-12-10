@@ -101,8 +101,8 @@ A connection goes without command marks, as a plain `ssh`, when:
 
 ### When the host does not accept them
 
-If a connection with command marks ends within three seconds with an error, before any mark has
-come, the pane stays open and says "The host did not accept the command marks. Press Enter to
+If the command on the host ends with an error within three seconds, before any mark has come,
+the pane stays open and says "The host did not accept the command marks. Press Enter to
 connect without command marks or another key to close." Enter connects to the host again in the
 same place without them.
 
@@ -111,8 +111,11 @@ form shows **Off**. Choose **As the group** or **On** to try again. A host set t
 **Windows (PowerShell)** keeps its setting, and you are told once: "Command marks did not work on
 web1. Set Command marks to Off for it to connect without them."
 
-The same happens when such a connection fails quickly for another reason, for example when the
-host is down or refuses your key: the terminal cannot tell the two apart.
+This is not done when ssh itself fails: a host that is down, a name that is not found, a key or
+password that is refused, or a connection you give up at the password prompt ends as any ssh
+does, and the host's setting stays as it is. A device that refuses every command at login
+(some network equipment does) looks like that too, so set **Command marks** to **Off** for it
+yourself.
 
 ### Panes started again
 

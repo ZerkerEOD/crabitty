@@ -1662,14 +1662,24 @@ impl ViaPane {
     /// Whether the program's end at `now` with `code` or `signal` is the
     /// fast failure of command marks the host did not accept: a launch
     /// with marks started here (not [`Self::handed`]), an end within
-    /// [`FAST_FAILURE`] of the start, a status other than 0 (an exit code
-    /// or a signal), and no mark seen. Each condition alone is not one.
+    /// [`FAST_FAILURE`] of the start, the exit status of the command on
+    /// the host (not 0, and not [`SSH_OWN_FAILURE`]), and no mark seen.
+    /// Each condition alone is not one.
+    ///
+    /// `ssh` ends with the status of the remote command, or with 255 when
+    /// it failed itself (ssh(1), "EXIT STATUS"): a host that is down, a
+    /// name that does not resolve, a key or password that was refused, a
+    /// connection the person gave up at the password prompt. None of
+    /// those says anything about the marks, and neither does a signal
+    /// that ended `ssh` here: the host is not set to connect without them
+    /// for it.
     #[must_use]
     pub fn fast_failure(&self, now: Instant, code: Option<i32>, signal: Option<i32>) -> bool {
         self.launch.marks != crate::remote_launch::RemoteMarks::Plain
             && !self.handed
             && now.saturating_duration_since(self.opened) < FAST_FAILURE
-            && (code.is_some_and(|c| c != 0) || signal.is_some())
+            && signal.is_none()
+            && code.is_some_and(|c| c != 0 && c != SSH_OWN_FAILURE)
             && !self.mark_seen
     }
 
@@ -1682,6 +1692,10 @@ impl ViaPane {
         l
     }
 }
+
+/// The exit status `ssh` ends with when it failed itself, whatever the
+/// host would have run (ssh(1), "EXIT STATUS").
+pub const SSH_OWN_FAILURE: i32 = 255;
 
 /// What a pane's end banner says when the host did not accept the command
 /// marks (a fast failure, [`ViaPane::fast_failure`]), before the action.
@@ -2797,24 +2811,37 @@ mod via_tests {
     /// Broken, this shows one of the conditions of a fast failure enough
     /// on its own (a person who logs out at once, a host without marks
     /// asked for, a slow failure, a host that did mark) to offer a plain
-    /// connection and tell the plugin that marks failed.
+    /// connection and tell the plugin that marks failed; or a host that
+    /// is down, a refused key or a connection given up at the password
+    /// prompt (ssh's own status 255, or a signal) taken for a host that
+    /// did not accept the marks, so that the host would be set to connect
+    /// without them for a reason that has nothing to do with them.
     #[test]
     fn a_fast_failure_needs_every_condition() {
         let t0 = Instant::now();
         let soon = t0 + Duration::from_millis(500);
         let v = via(RemoteMarks::Posix, t0);
-        assert!(v.fast_failure(soon, Some(255), None));
-        assert!(v.fast_failure(soon, None, Some(9)), "a signal");
+        // The command on the host failed: not found, not allowed, refused.
+        for code in [1, 126, 127] {
+            assert!(v.fast_failure(soon, Some(code), None), "{code}");
+        }
+        assert!(
+            !v.fast_failure(soon, Some(SSH_OWN_FAILURE), None),
+            "ssh failed itself: nothing is known about the marks"
+        );
+        assert!(!v.fast_failure(soon, None, Some(2)), "given up with Ctrl+C");
+        assert!(!v.fast_failure(soon, None, Some(9)), "a signal");
+        assert!(!v.fast_failure(soon, Some(127), Some(15)), "a signal");
         assert!(!v.fast_failure(soon, Some(0), None), "status 0");
         assert!(!v.fast_failure(soon, None, None), "no status known");
         assert!(
-            !v.fast_failure(t0 + FAST_FAILURE, Some(255), None),
+            !v.fast_failure(t0 + FAST_FAILURE, Some(127), None),
             "too late"
         );
-        assert!(!via(RemoteMarks::Plain, t0).fast_failure(soon, Some(255), None));
+        assert!(!via(RemoteMarks::Plain, t0).fast_failure(soon, Some(127), None));
         let mut marked = via(RemoteMarks::PowerShell, t0);
         marked.mark_seen = true;
-        assert!(!marked.fast_failure(soon, Some(255), None), "a mark came");
+        assert!(!marked.fast_failure(soon, Some(127), None), "a mark came");
         assert_eq!(v.plain().marks, RemoteMarks::Plain);
         assert_eq!(v.plain().alias, "web");
     }
@@ -2853,9 +2880,9 @@ mod via_tests {
         let launch = via(RemoteMarks::Posix, t0).launch;
         let marked = ViaPane::handed(launch.clone(), true, t0);
         assert_eq!(marked.mode(true), ViaMarks::Injected);
-        assert!(!marked.fast_failure(soon, Some(255), None));
+        assert!(!marked.fast_failure(soon, Some(127), None));
         let quiet = ViaPane::handed(launch, false, t0);
         assert_eq!(quiet.mode(true), ViaMarks::FallbackEnter);
-        assert!(!quiet.fast_failure(soon, Some(255), None));
+        assert!(!quiet.fast_failure(soon, Some(127), None));
     }
 }

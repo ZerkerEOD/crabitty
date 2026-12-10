@@ -96,7 +96,7 @@ Each marked computer in the search shows one of these:
 | "The SSH host key of web1 has changed, so it was not contacted." | Check the host before you connect to it. |
 | "No Crabitty there: web1 has no Crabitty session daemon, so it keeps no audit log." | Crabitty is not installed there. |
 | "Too old: Crabitty on web1 is too old to share its audit log; update it." | |
-| "Only an administrator connection can read the audit log of web1." | The connection may not read the log. This is also what you see when the audit log is switched off on that computer. |
+| "Only an administrator connection can read the audit log of web1." | The connection may not read the log. A computer that runs an older Crabitty also answers this way when its audit log is only switched off. |
 | "web1 could not be read." | Any other failure. |
 
 A computer is contacted only when you search and the search line has not changed for a moment.
@@ -142,7 +142,7 @@ read; put them anywhere in the line:
 | `via:` | `via:web1` | commands run over a connection the terminal opened to `web1` |
 | `group:` | `group:acme` | commands run over a connection the terminal opened to a host of group `acme` |
 | `on:here` | `on:here make` | reads only the log of this computer's windows |
-| `on:service` | `on:service make` | reads only the session daemon's log |
+| `on:service` | `on:service make` | reads only the session daemon's log (`on:sessions` means the same) |
 | `on:local` | `on:local make` | reads both logs of this computer |
 | `on:remote` | `on:remote make` | reads every marked computer |
 | `on:NAME` | `on:proxmox make` | reads the computer with that SSH alias, for this search only |
@@ -201,7 +201,7 @@ crabitty history hosts [--check] [--json]
 
 | Option | Meaning |
 |---|---|
-| `--on WHICH` | `here` (the windows' log), `service` (the session daemon's), `group:NAME`, `tag:NAME`, `env:NAME`, a host's alias, or `remote` for every marked computer. One group, tag, environment or list of hosts at a time. A group, tag or environment keeps only the commands this computer ran on its hosts and reads its marked computers. |
+| `--on WHICH` | `here` (the windows' log), `service` or `sessions` (the session daemon's), `group:NAME`, `tag:NAME`, `env:NAME`, a host's alias, or `remote` for every marked computer. One group, tag, environment or list of hosts at a time. A group, tag or environment keeps only the commands this computer ran on its hosts and reads its marked computers. |
 | `--remote` | Read marked computers too; say which with `--on`. |
 | `--local-only` | Contact nobody: a group, tag or environment then only narrows this computer's commands. |
 | `--no-local` | Leave this computer out. |

@@ -107,6 +107,11 @@ fn a_source_word_overrides_the_switches() {
     assert!(s.remote.is_empty());
     let s = resolve("ON:SERVICE", NEITHER, &Choice::Nothing);
     assert_eq!(s.local, vec![LocalSource::Service]);
+    // The command's and the agent tools' word for the same log: never a
+    // computer called "sessions".
+    let s = resolve("on:sessions", BOTH, &Choice::Group("acme".into()));
+    assert_eq!(s.local, vec![LocalSource::Service]);
+    assert!(s.remote.is_empty());
     let s = resolve("on:local", NEITHER, &Choice::Nothing);
     assert_eq!(s.local.len(), 2);
     let s = resolve("on:remote", NEITHER, &Choice::Nothing);

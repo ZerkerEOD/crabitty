@@ -251,7 +251,9 @@ fn take_on(w: &mut Words, v: &str) -> bool {
     }
     let s = match lower.as_str() {
         "here" => SourceWord::Here,
-        "service" => SourceWord::Service,
+        // "sessions" is the word the command and the agent tools offer for
+        // the session daemon's log.
+        "service" | "sessions" => SourceWord::Service,
         "local" => SourceWord::Local,
         "remote" => SourceWord::Remote,
         _ => SourceWord::Host(v.to_owned()),

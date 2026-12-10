@@ -438,12 +438,15 @@ fn refused(w: &TerminalWindow) -> bool {
 
 /// Broken, this shows the banner of a host that refused the marks not
 /// shown (or the pane closed under it), the plugin not told, or one of
-/// the three conditions alone taken for such a refusal: a launch without
-/// marks, a status of 0, a mark seen, an end after three seconds.
+/// the conditions alone taken for such a refusal: a launch without marks,
+/// a status of 0, a mark seen, an end after three seconds, or ssh failing
+/// itself (status 255: a host that is down, a refused key), which says
+/// nothing about the marks and must not set the host to connect without
+/// them.
 #[test]
 fn a_fast_failure_needs_all_its_conditions() {
     let mut r = rig(Some(connection(RemoteMarks::Posix)));
-    r.exit(255, Duration::from_millis(500));
+    r.exit(127, Duration::from_millis(500));
     assert!(refused(&r.w), "{:?}", r.w.banner());
     assert!(!r.shell.closed, "held");
     assert_eq!(
@@ -452,10 +455,11 @@ fn a_fast_failure_needs_all_its_conditions() {
     );
 
     for (what, remote, code, mark, after) in [
-        ("no marks asked", RemoteMarks::Plain, 255, false, 0),
+        ("no marks asked", RemoteMarks::Plain, 127, false, 0),
         ("status 0", RemoteMarks::Posix, 0, false, 0),
-        ("a mark came", RemoteMarks::Posix, 255, true, 0),
-        ("after three seconds", RemoteMarks::Posix, 255, false, 4),
+        ("a mark came", RemoteMarks::Posix, 127, true, 0),
+        ("after three seconds", RemoteMarks::Posix, 127, false, 4),
+        ("ssh failed itself", RemoteMarks::Posix, 255, false, 0),
     ] {
         let mut r = rig(Some(connection(remote)));
         if mark {
@@ -474,7 +478,7 @@ fn a_fast_failure_needs_all_its_conditions() {
 #[test]
 fn enter_connects_again_without_marks() {
     let mut r = rig(Some(connection(RemoteMarks::Posix)));
-    r.exit(255, Duration::ZERO);
+    r.exit(127, Duration::ZERO);
     assert!(refused(&r.w));
     r.key(Key::Named(NamedKey::Enter), "\r");
     let asked = r.asked.lock().unwrap().clone();
@@ -491,7 +495,7 @@ fn enter_connects_again_without_marks() {
     );
 
     let mut q = rig(Some(connection(RemoteMarks::Posix)));
-    q.exit(255, Duration::ZERO);
+    q.exit(127, Duration::ZERO);
     q.key(Key::Char('q'), "q");
     assert!(q.asked.lock().unwrap().is_empty());
     assert!(q.shell.closed, "another key closes");
