@@ -1220,3 +1220,141 @@ fn a_refused_connection_holds_and_respawns_without_marks() {
         "{seen:?}"
     );
 }
+
+/// Broken, this shows a respawned connection sending the command marks
+/// again (only a launch the plugin asks for at that moment may send them),
+/// or starting without its fact.
+#[test]
+fn a_respawned_connection_starts_plain_with_its_fact() {
+    use crabitty_session_proto::intent::{Intent, IntentOutcome};
+    use crabitty_session_proto::remote::SshMarks;
+    let td = TestDaemon::start_with(TestOptions {
+        scripted: true,
+        services: true,
+        config_toml: "shell.on_exit = \"hold\"\n".into(),
+        ..TestOptions::default()
+    })
+    .unwrap();
+    let c = td.connect();
+    session(&c, "again");
+    assert!(matches!(
+        open_ssh(&c, 1, connection(SshMarks::Posix)),
+        IntentOutcome::Applied { .. }
+    ));
+    let p = *td.scripts().started().last().unwrap();
+    // The marks worked: a prompt came, then the connection ended.
+    out(&td, p, &format!("{A}$ {B}"));
+    td.scripts().exit(p, 0);
+    c.expect(
+        "the held pane",
+        |m| matches!(m, ControlMsg::PaneMeta { meta, .. } if meta.hold_text.is_some()),
+    );
+    c.send(ControlMsg::Intent {
+        id: 9,
+        rev: 0,
+        intent: Intent::RespawnPane { pane: p },
+    });
+    c.expect("the respawn's answer", |m| {
+        matches!(
+            m,
+            ControlMsg::IntentResult {
+                id: 9,
+                outcome: IntentOutcome::Applied { .. }
+            }
+        )
+    });
+    eventually("the pane started again, plain", || {
+        td.scripts()
+            .request(p)
+            .remote
+            .is_some_and(|r| r.marks == crabitty_core::remote_launch::RemoteMarks::Plain)
+    });
+    let r = td.scripts().request(p).remote.unwrap();
+    assert_eq!(r.alias, "web");
+    assert_eq!(r.target.as_deref(), Some("me@web.example:22"));
+    assert_eq!(r.group.as_deref(), Some("Clients"));
+}
+
+/// Every file under `dir`, read whole.
+fn files_under(dir: &std::path::Path) -> Vec<(std::path::PathBuf, Vec<u8>)> {
+    let mut out = Vec::new();
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return out;
+    };
+    for e in rd.flatten() {
+        let path = e.path();
+        if path.is_dir() {
+            out.extend(files_under(&path));
+        } else if let Ok(bytes) = std::fs::read(&path) {
+            out.push((path, bytes));
+        }
+    }
+    out
+}
+
+/// Broken, this shows a saved session holding the command marks of a
+/// connection (a 6 KiB word in its layout file), or a resurrected session
+/// starting its connection again: with the marks (only a launch the plugin
+/// asks for at that moment may send them), or at all (a resurrection
+/// starts shells only, and says what ran before).
+#[test]
+fn a_resurrected_connection_is_a_shell_that_says_what_ran() {
+    use crabitty_session_proto::intent::IntentOutcome;
+    use crabitty_session_proto::remote::SshMarks;
+    let root = private_root().unwrap();
+    let opts = TestOptions {
+        scripted: true,
+        services: true,
+        config_toml: "sessiond.resurrect = \"ask\"\n".into(),
+        root: Some(root.clone()),
+        ..TestOptions::default()
+    };
+    let p = {
+        let td = TestDaemon::start_with(opts.clone()).unwrap();
+        let c = td.connect();
+        session(&c, "far");
+        assert!(matches!(
+            open_ssh(&c, 1, connection(SshMarks::Posix)),
+            IntentOutcome::Applied { .. }
+        ));
+        let p = *td.scripts().started().last().unwrap();
+        out(&td, p, &format!("{A}$ {B}"));
+        let state = td.state_dir();
+        td.stop();
+        let word = crabitty_core::remote_marks::posix_command().as_bytes();
+        let saved = files_under(&state);
+        assert!(!saved.is_empty());
+        for (path, bytes) in &saved {
+            assert!(
+                !bytes.windows(word.len()).any(|w| w == word),
+                "{} holds the command marks",
+                path.display()
+            );
+        }
+        p
+    };
+    let td = TestDaemon::start_with(opts).unwrap();
+    let c = td.connect();
+    c.send(ControlMsg::Resurrect {
+        target: SessionTarget::Name("far".into()),
+    });
+    c.expect("Created", |m| matches!(m, ControlMsg::Created { .. }));
+    assert!(td.scripts().started().contains(&p));
+    let r = td.scripts().request(p);
+    assert!(r.remote.is_none(), "{:?}", r.remote);
+    assert_eq!(r.launch.argv, None);
+    let h = td.handle().panes().get(p).unwrap();
+    let text: Vec<String> = {
+        let pane = h.pane();
+        let t = pane.lock();
+        (0..t.size().rows)
+            .filter_map(|r| Some(t.grid().active_row(r)?.text()))
+            .collect()
+    };
+    assert!(
+        text.iter().any(|l| l.contains("was running: ssh -- web")),
+        "{text:?}"
+    );
+    drop(td);
+    let _ = std::fs::remove_dir_all(&root);
+}
