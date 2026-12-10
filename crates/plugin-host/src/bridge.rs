@@ -494,6 +494,34 @@ impl PluginBridge for PluginHost {
             chan,
             reason,
             why: why.to_owned(),
+            kind: None,
+        });
+    }
+
+    fn channel_failed_kind(
+        &mut self,
+        chan: u64,
+        reason: crabitty_core::plugins::ChannelEnd,
+        why: &str,
+        kind: Option<crabitty_core::plugins::ReachKind>,
+    ) {
+        self.send(HostMsg::ChannelFailed {
+            chan,
+            reason,
+            why: why.to_owned(),
+            kind,
+        });
+    }
+
+    fn pane_via(&mut self, via: crabitty_core::plugins::PaneVia) {
+        self.send(HostMsg::PaneVia(via));
+    }
+
+    fn ssh_marks_failed(&mut self, plugin: &str, pane: crabitty_core::layout::PaneId, alias: &str) {
+        self.send(HostMsg::SshMarksFailed {
+            plugin: plugin.to_owned(),
+            pane: pane.0,
+            alias: alias.to_owned(),
         });
     }
 

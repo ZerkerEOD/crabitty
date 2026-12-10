@@ -574,9 +574,11 @@ impl HostCalls for ServiceHostCalls {
         match dispatch(&mut ctx, name, args) {
             Some(r) => Some(r),
             // API 1.1 (`plugin_rpc::remote::names::HOST_1_1`), then API
-            // 1.3 (`plugin_rpc::views::names::HOST`, `capture::names::HOST`).
+            // 1.3 (`plugin_rpc::views::names::HOST`, `capture::names::HOST`),
+            // then API 1.6 (`plugin_rpc::hosts::names::HOST`).
             None => crate::remote::dispatch(&mut ctx, name, args)
-                .or_else(|| crate::calls_1_3::dispatch(&mut ctx, name, args)),
+                .or_else(|| crate::calls_1_3::dispatch(&mut ctx, name, args))
+                .or_else(|| crate::calls_1_6::dispatch(&mut ctx, name, args)),
         }
     }
 }

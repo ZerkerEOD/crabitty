@@ -216,6 +216,7 @@ fn contributions() -> Contributions {
             env: Vec::new(),
             theme: None,
             keywords: String::new(),
+            ssh: None,
         }],
         plugins: vec![PluginSummary {
             id: ID.into(),

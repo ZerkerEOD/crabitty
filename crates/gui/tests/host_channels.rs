@@ -337,6 +337,7 @@ impl Gui {
             host: host.map(str::to_owned),
             plugin: plugin.into(),
             name: name.into(),
+            quiet: None,
         });
     }
 

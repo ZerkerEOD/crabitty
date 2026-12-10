@@ -1053,6 +1053,10 @@ impl TerminalWindow {
                     None => false,
                 }
             }
+            // r9: b fills this
+            r @ PluginRequest::OpenSsh { .. } => {
+                self.plugin_request(host, r.ssh_as_plain_open(), now)
+            }
             PluginRequest::Focus(pane) => {
                 if self.panes.contains_key(&pane) {
                     self.notification_activated(host, pane);

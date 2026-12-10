@@ -21,8 +21,9 @@
 //!    crates). [`remote`] adds the API 1.1 shapes (remote sessions);
 //!    [`views`] and [`capture`] add those of API 1.3 (views in a tab,
 //!    capture of command output, channels to a host), [`place`] that of
-//!    API 1.4 and [`procs`] those of API 1.5 (folders listed with times,
-//!    running programs by name).
+//!    API 1.4, [`procs`] those of API 1.5 (folders listed with times,
+//!    running programs by name) and [`hosts`] those of API 1.6 (shares,
+//!    quiet channels to a host, ssh panes).
 //!
 //! [`conn`] carries frames over the inherited channel, [`client`] is the
 //! plugin side. `WIRE.md` next to this crate's manifest is the normative
@@ -42,6 +43,7 @@ pub mod client;
 pub mod conn;
 #[doc(hidden)]
 pub mod fuzz;
+pub mod hosts;
 pub mod place;
 pub mod procs;
 pub mod remote;

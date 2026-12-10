@@ -186,6 +186,7 @@ impl PluginCtx {
             host,
             serving: plugin.to_owned(),
             name: name.to_owned(),
+            quiet: None,
         });
         if sent.is_err() {
             crate::env::lock(&self.shared.ext.channels).remove(&chan);
@@ -513,7 +514,9 @@ mod tests {
                     host: h,
                     serving,
                     name,
+                    quiet,
                 }) => {
+                    assert_eq!(quiet, None, "an ordinary open");
                     assert_eq!(
                         (plugin.as_str(), generation, sent, h, serving.as_str()),
                         (

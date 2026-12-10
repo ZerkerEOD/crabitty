@@ -267,6 +267,31 @@ Rules the host checks (a manifest that breaks one does not load):
 decision" for the calling program; a call from a process the daemon could not place below the
 named pane's shell arrives with `verified = false` and must never be held.
 
+## `[[share]]` (API 1.6)
+
+A file one plugin publishes for another. Both plugins must come with the terminal; for any other
+plugin the declaration loads but every read is refused.
+
+```toml
+[[share]]                       # this plugin publishes shared/search-hosts in its data folder
+name = "search-hosts"
+
+[[share]]                       # this plugin reads that file of another plugin (shares.read)
+name = "search-hosts"
+plugin = "dev.example.ssh-manager"
+```
+
+Rules the host checks (a manifest that breaks one does not load):
+- At most 4 entries. `name` is 1 to 32 bytes of `a-z`, `0-9` and `-`, not starting with `-`, and
+  not a name Windows keeps for a device (`nul`, `com1` and the like).
+- `plugin`, when given, is another plugin's id (not this plugin's own); the same `name` and
+  `plugin` may not be declared twice.
+
+The publisher writes the file itself, as `shared/<name>` under its own data folder (write it
+whole and rename it into place, so a reader never sees half of it). A reader gets the bytes as
+they are, at most 256 KiB, only while the publisher is installed and switched on; a link, a
+folder or a larger file is refused. Treat what you read as hostile input.
+
 ## Profiles
 
 Profiles are not declared: a plugin contributes them at run time with `profiles.set-profiles`; the

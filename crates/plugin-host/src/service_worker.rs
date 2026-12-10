@@ -397,6 +397,33 @@ impl Guest for ServiceGuest {
         self.unit("on-capture-events", r).map(|()| had)
     }
 
+    // API 1.6 (`plugin_rpc::hosts::names::GUEST`): `failed` means "not
+    // provided".
+    fn on_pane_via(
+        &mut self,
+        vias: &[crabitty_plugin_rpc::hosts::PaneVia],
+    ) -> Result<bool, Failure> {
+        let r = self.call(
+            crabitty_plugin_rpc::hosts::names::ON_PANE_VIA,
+            "on-pane-via",
+            &(vias.to_vec(),).to_bytes(),
+            SERVICE_CALL_TIMEOUT,
+        )?;
+        let had = r.is_some();
+        self.unit("on-pane-via", r).map(|()| had)
+    }
+
+    fn on_ssh_marks_failed(&mut self, pane: u64, alias: &str) -> Result<bool, Failure> {
+        let r = self.call(
+            crabitty_plugin_rpc::hosts::names::ON_SSH_MARKS_FAILED,
+            "on-ssh-marks-failed",
+            &(pane, alias.to_owned()).to_bytes(),
+            SERVICE_CALL_TIMEOUT,
+        )?;
+        let had = r.is_some();
+        self.unit("on-ssh-marks-failed", r).map(|()| had)
+    }
+
     // API 1.3 (`plugin_rpc::views::names::GUEST`): `failed` means the
     // plugin does not answer views.
     fn view_call(

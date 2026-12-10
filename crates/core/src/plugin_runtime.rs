@@ -333,7 +333,8 @@ impl ProcessState {
                         PluginRequest::Confirm { window, .. }
                         | PluginRequest::TextPrompt { window, .. }
                         | PluginRequest::Pick { window, .. }
-                        | PluginRequest::OpenPane { window, .. } => pick(*window),
+                        | PluginRequest::OpenPane { window, .. }
+                        | PluginRequest::OpenSsh { window, .. } => pick(*window),
                         PluginRequest::ShowPanel(m) => pick(m.window),
                         PluginRequest::OpenView { window, .. } => pick(*window),
                         // The window that asked; none when it closed.
@@ -392,7 +393,12 @@ const MAX_HOST_MESSAGE: usize = 64 * 1024;
 enum Deliver {
     Open(ChannelOpen),
     Data(u64, Vec<u8>),
-    End(u64, ChannelEnd, Option<String>),
+    End(
+        u64,
+        ChannelEnd,
+        Option<String>,
+        Option<crate::plugins::ReachKind>,
+    ),
 }
 
 /// Longest sentence handed to the host for a channel to a host
@@ -454,6 +460,7 @@ impl ProcessState {
                         host,
                         plugin,
                         name,
+                        quiet,
                         ..
                     } => {
                         if h.chans.contains_key(&chan) {
@@ -466,9 +473,12 @@ impl ProcessState {
                             .clone()
                             .or_else(crate::instance::session_connector);
                         let waker: Arc<dyn Waker> = Arc::new(FanOut(rt.wakers.clone()));
-                        let link = match connector {
-                            Some(c) => c.open_channel(host.as_deref(), &plugin, &name, waker),
-                            None => Err("sessions are not available in this build".into()),
+                        let link = match (connector, quiet, host.as_deref()) {
+                            (Some(c), Some(ms), Some(alias)) => {
+                                c.open_channel_quiet(alias, &plugin, &name, ms, waker)
+                            }
+                            (Some(c), _, host) => c.open_channel(host, &plugin, &name, waker),
+                            (None, ..) => Err("sessions are not available in this build".into()),
                         };
                         match link {
                             Ok(link) => {
@@ -556,12 +566,16 @@ impl ProcessState {
                             out.push(Deliver::Data(id, b));
                         }
                         ChannelUpdate::Data(_) => h.dropped += 1,
-                        ChannelUpdate::Closed { cause, reason } => {
+                        ChannelUpdate::Closed {
+                            cause,
+                            reason,
+                            kind,
+                        } => {
                             let opened = c.opened;
                             let why = (!opened || cause == ChannelCloseCause::LinkEnded)
                                 .then(|| failure_sentence(&reason));
                             h.chans.remove(&id);
-                            out.push(Deliver::End(id, cause.plugin_end(opened), why));
+                            out.push(Deliver::End(id, cause.plugin_end(opened), why, kind));
                             break;
                         }
                     }
@@ -583,8 +597,16 @@ impl ProcessState {
                             }
                         }
                         Deliver::Data(chan, bytes) => b.channel_data(chan, bytes),
-                        Deliver::End(chan, end, Some(why)) => b.channel_failed(chan, end, &why),
-                        Deliver::End(chan, end, None) => b.channel_ended(chan, end),
+                        Deliver::End(chan, end, Some(why), None) => {
+                            b.channel_failed(chan, end, &why);
+                        }
+                        Deliver::End(chan, end, why, Some(kind)) => b.channel_failed_kind(
+                            chan,
+                            end,
+                            why.as_deref().unwrap_or_default(),
+                            Some(kind),
+                        ),
+                        Deliver::End(chan, end, None, None) => b.channel_ended(chan, end),
                     }
                 }
                 unwanted

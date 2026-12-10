@@ -212,10 +212,18 @@ impl GrantSet {
 
     /// `pane.open` for a profile (`exe` = `None`) or explicit argv whose
     /// executable basename is `exe`.
+    /// A Windows program's basename carries `.exe` (`wsl.exe`), which the
+    /// manifest leaves out (`pane.open:wsl`): either form matches.
     pub fn pane_open(&self, exe: Option<&str>) -> Check {
+        let bare = exe.map(|e| match e.len().checked_sub(4) {
+            Some(n) if e.is_char_boundary(n) && e[n..].eq_ignore_ascii_case(".exe") => &e[..n],
+            _ => e,
+        });
         let ok = self.find(|c| match (c, exe) {
             (Capability::PaneOpen { .. }, None) => true,
-            (Capability::PaneOpen { executables }, Some(e)) => executables.iter().any(|x| x == e),
+            (Capability::PaneOpen { executables }, Some(e)) => executables
+                .iter()
+                .any(|x| x == e || Some(x.as_str()) == bare),
             _ => false,
         });
         if ok {
@@ -498,5 +506,20 @@ mod tests {
             g.pane_open(Some("sh")),
             Check::Denied("pane.open:sh".into())
         );
+    }
+
+    /// Broken, this shows the SSH Manager's WSL connection (`wsl.exe -d …
+    /// -- ssh -- <alias>`, granted as `pane.open:wsl`) refused on Windows,
+    /// or the `.exe` rule widened to another program's name.
+    #[test]
+    fn pane_open_takes_a_windows_program_by_its_name_without_exe() {
+        let m = manifest(&["pane.open:ssh,wsl"], "component");
+        let g = GrantSet::compute(&m, TrustLevel::Bundled, &[]);
+        for ok in ["wsl", "wsl.exe", "WSL.EXE", "ssh.exe"] {
+            assert_eq!(g.pane_open(Some(ok)), Check::Granted, "{ok}");
+        }
+        for bad in ["sh.exe", "wsl.exe.exe", "wslexe", ".exe", "wsl.ex"] {
+            assert!(matches!(g.pane_open(Some(bad)), Check::Denied(_)), "{bad}");
+        }
     }
 }

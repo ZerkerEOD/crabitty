@@ -594,6 +594,19 @@ impl DaemonPlugins {
                         .map(crabitty_core::layout::PaneId);
                     opened.push((plugin, token, r));
                 }
+                // r9: b fills this
+                PluginRequest::OpenSsh {
+                    plugin,
+                    token,
+                    launch,
+                    window,
+                    ..
+                } => {
+                    let r = clients
+                        .open_pane(window.map(|w| w.0), None, Some(launch.plain_argv()), None)
+                        .map(crabitty_core::layout::PaneId);
+                    opened.push((plugin, token, r));
+                }
                 PluginRequest::SendText {
                     plugin,
                     pane,

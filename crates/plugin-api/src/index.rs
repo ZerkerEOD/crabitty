@@ -26,8 +26,9 @@ pub const INDEX_MAGIC: [u8; 8] = *b"HTPLGIDX";
 /// Layout version; bumped whenever [`ManifestIndex`] or [`Manifest`]
 /// changes shape (4: the manifest's `[[views]]` and `part_of`; 5: a
 /// choice setting's labels and a served channel's `peers`; 6: a service's
-/// macOS executable).
-pub const INDEX_VERSION: u32 = 6;
+/// macOS executable; 7: the manifest's `[[share]]` and a profile's ssh
+/// facts).
+pub const INDEX_VERSION: u32 = 7;
 /// Largest index file read (64 plugins at the manifest maximum plus
 /// dynamic entries fit comfortably).
 pub const MAX_INDEX_BYTES: u64 = 16 << 20;
@@ -86,6 +87,38 @@ pub struct CachedProfile {
     pub keywords: String,
     /// Theme.
     pub theme: Option<String>,
+    /// The ssh facts of a profile contributed with `profiles2` (API 1.6):
+    /// `argv` is then the plain connection the host built.
+    pub ssh: Option<CachedSsh>,
+}
+
+/// What a contributed profile connects to (`profiles2`, API 1.6), checked
+/// and cleaned by the host when the plugin set it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CachedSsh {
+    /// The ssh alias.
+    pub alias: String,
+    /// The WSL distribution it connects from.
+    pub wsl_distro: Option<String>,
+    /// What is sent to the host.
+    pub marks: CachedMarks,
+    /// `user@hostname:port`.
+    pub target: Option<String>,
+    /// The jump hosts.
+    pub jump: Option<String>,
+    /// The plugin's group of the host.
+    pub group: Option<String>,
+}
+
+/// What a profile's connection sends to the host (`terminal3.ssh-marks`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum CachedMarks {
+    /// Nothing.
+    Plain,
+    /// Marks for a POSIX login shell.
+    Posix,
+    /// Marks for a Windows server's PowerShell.
+    PowerShell,
 }
 
 /// One installed plugin.
@@ -255,12 +288,64 @@ mod tests {
         );
     }
 
+    /// Broken, this shows an index written before `[[share]]` and a
+    /// profile's ssh facts (version 6) decoded with the new shape (wrong
+    /// fields, or a failure the user sees) instead of being ignored and
+    /// rebuilt; or the shares and the ssh facts lost on the way through
+    /// the index.
+    #[test]
+    fn index_version_7_rejects_6() {
+        assert_eq!(INDEX_VERSION, 7);
+        let text = format!(
+            "{}\n[[share]]\nname = \"search-hosts\"\n",
+            crate::manifest::tests::HELLO
+        );
+        let manifest = Manifest::parse(text.as_bytes()).unwrap();
+        let idx = ManifestIndex {
+            api_version: crate::API_VERSION.into(),
+            entries: vec![IndexEntry {
+                manifest: manifest.clone(),
+                trust: TrustLevel::Bundled,
+                enabled: true,
+                dir: PathBuf::from("/x"),
+                manifest_stamp: FileStamp::default(),
+                entry_sha256: [1; 32],
+                palette: vec![],
+                profiles: vec![CachedProfile {
+                    name: "web".into(),
+                    argv: vec!["ssh".into(), "--".into(), "web".into()],
+                    cwd: None,
+                    env: vec![],
+                    keywords: String::new(),
+                    theme: None,
+                    ssh: Some(CachedSsh {
+                        alias: "web".into(),
+                        wsl_distro: None,
+                        marks: CachedMarks::Posix,
+                        target: Some("me@web.example:22".into()),
+                        jump: None,
+                        group: Some("Clients".into()),
+                    }),
+                }],
+            }],
+        };
+        let mut bytes = idx.encode().unwrap();
+        assert_eq!(bytes[8..12], 7u32.to_le_bytes());
+        let back = ManifestIndex::decode(&bytes).unwrap();
+        assert_eq!(back, idx);
+        assert!(back.entries[0].manifest.publishes_share("search-hosts"));
+        bytes[8..12].copy_from_slice(&6u32.to_le_bytes());
+        assert!(matches!(
+            ManifestIndex::decode(&bytes),
+            Err(IndexError::Stale("another version"))
+        ));
+    }
+
     /// An index written before a service could name its macOS executable
     /// (version 5) is stale: ignored and rebuilt, never decoded with the new
     /// shape.
     #[test]
     fn index_version_6_rejects_5() {
-        assert_eq!(INDEX_VERSION, 6);
         let manifest = Manifest::parse(crate::manifest::tests::HELLO.as_bytes()).unwrap();
         let idx = ManifestIndex {
             api_version: crate::API_VERSION.into(),
@@ -276,7 +361,7 @@ mod tests {
             }],
         };
         let mut bytes = idx.encode().unwrap();
-        assert_eq!(bytes[8..12], 6u32.to_le_bytes());
+        assert_eq!(bytes[8..12], INDEX_VERSION.to_le_bytes());
         bytes[8..12].copy_from_slice(&5u32.to_le_bytes());
         assert!(matches!(
             ManifestIndex::decode(&bytes),

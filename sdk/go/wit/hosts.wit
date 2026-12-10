@@ -1,0 +1,232 @@
+package crabitty:plugin@1.0.0-draft.1;
+
+/// Files one plugin publishes for another (API 1.6). A plugin that comes
+/// with the terminal writes a file into `shared/<name>` of its own data
+/// folder and declares `[[share]] name = "<name>"`; another plugin that
+/// comes with the terminal declares `[[share]] plugin = "<publisher>",
+/// name = "<name>"` and reads it here. The host reads the file; the reader
+/// never sees the publisher's folder. Plugins that do not come with the
+/// terminal can neither publish nor read a share.
+interface shares {
+    use types.{error};
+
+    /// The file `shared/<name>` of plugin `plugin`'s data folder, as it is
+    /// (at most 256 KiB). What it holds was written by another plugin and
+    /// is untrusted: parse it as hostile input. Refusals:
+    /// `denied` when this plugin does not come with the terminal, when
+    /// its manifest has no `[[share]]` with this `plugin` and `name`, or
+    /// when the publisher does not come with the terminal or declares no
+    /// `[[share]]` with this `name`; `unsupported("unavailable")` when the
+    /// publisher is not installed or is switched off; `gone` when the file
+    /// does not exist (yet); `invalid` when the name is not one (`[a-z0-9-]`,
+    /// 1 to 32 bytes), or when the file is a link, a folder or larger than
+    /// 256 KiB; `other` when it could not be read. Capability: the
+    /// `[[share]]` declarations of both plugins.
+    read: func(plugin: string, name: string) -> result<list<u8>, error>;
+}
+
+/// Channels to a host that never ask for anything (API 1.6): a contact
+/// that either works without a password, a passphrase or a question about
+/// the host's key, or fails at once, and why a channel to a host closed as
+/// a kind. The channel is used like one from `channels3.open-host`:
+/// `channels.send`, `channels.close`, and the events of
+/// `channels-guest.on-channel`.
+interface channels4 {
+    use types.{error};
+
+    /// Why a channel to a host closed or could not be opened.
+    enum reach-kind {
+        /// The host did not answer, refused the connection, its name is
+        /// not known, or the time ran out.
+        offline,
+        /// The host wants a password or another sign-in that the terminal
+        /// does not give without asking.
+        needs-sign-in,
+        /// The host's key is not known yet.
+        host-key-unknown,
+        /// The host's key is not the one known for it.
+        host-key-changed,
+        /// The terminal's program is not installed on the host.
+        no-program,
+        /// The terminal on the host is too old for the channel.
+        too-old,
+        /// The session daemon there does not run the plugin that serves
+        /// the channel.
+        no-plugin,
+        /// The session daemon there refused the channel.
+        refused,
+        /// Anything else.
+        other,
+    }
+
+    /// Opens channel `name` of the daemon plugin `plugin` on the host with
+    /// this ssh alias, as `channels3.open-host` does, but without any
+    /// question: no password, passphrase or host key window is shown, and
+    /// a host that does not answer within `timeout-ms` (held to 1000 to
+    /// 30000) is given up. A connection to the host that is already open
+    /// may be used. The channel can be used at once; `channels-guest`
+    /// reports `opened` when the daemon accepted it and `closed` when it
+    /// did not (why: `close-kind`). It counts against the 16 channels of
+    /// `channels.open` and `channels3.open-host` together (`limited`
+    /// beyond); an alias that is not one is `invalid`. In the session
+    /// daemon: `unsupported`. Capability: a `[[channel]]` entry with this
+    /// `name` and `plugin = "<plugin>"` in this plugin's manifest; only for
+    /// plugins that come with the terminal (`denied` for any other).
+    open-host-quiet: func(host: string, plugin: string, name: string, timeout-ms: u32) -> result<u64, error>;
+
+    /// Why a channel this plugin opened to a host closed or could not be
+    /// opened, as a kind, when the host knows one. Kept until the plugin
+    /// asks or the instance ends: at most 16 are kept; asking forgets it.
+    /// Call it when `channels-guest` reports `closed`. Capability: the
+    /// channel is one this plugin opened; another plugin's channel answers
+    /// `none`.
+    close-kind: func(chan: u64) -> option<reach-kind>;
+}
+
+/// Panes that connect with ssh to a host by its alias (API 1.6). The
+/// terminal builds the program and its arguments itself, so it knows what
+/// a pane is connected to without trusting what the host says.
+interface terminal3 {
+    use types.{error, pane-id, window-id};
+    use terminal.{placement};
+
+    /// What the connection sends to the host's shell so that each command
+    /// typed there is told apart.
+    enum ssh-marks {
+        /// Nothing: a plain login.
+        plain,
+        /// Command marks for a POSIX login shell (bash, zsh, fish); any
+        /// other shell gets a plain login.
+        posix,
+        /// Command marks for a Windows server's PowerShell.
+        powershell,
+    }
+
+    /// One connection.
+    record ssh-launch {
+        /// The ssh alias (at most 255 bytes, `[user@]host` of letters,
+        /// digits, `.`, `_`, `-`, or a bracketed IPv6 address).
+        alias: string,
+        /// Connect from inside this WSL distribution (Windows only).
+        wsl-distro: option<string>,
+        /// What is sent to the host.
+        marks: ssh-marks,
+        /// Where the alias leads, as `user@hostname:port` (what
+        /// `ssh -G` printed), at most 300 bytes.
+        target: option<string>,
+        /// The jump hosts, at most 300 bytes.
+        jump: option<string>,
+        /// The group the host belongs to in the plugin, at most 64 bytes.
+        group: option<string>,
+    }
+
+    /// A pane to open.
+    record ssh-open {
+        launch: ssh-launch,
+        placement: placement,
+        /// Target window; the most recently focused one otherwise.
+        window: option<window-id>,
+    }
+
+    /// Opens a tab, split or window that connects to `launch.alias` with
+    /// ssh. The terminal builds the program and its arguments; a plugin
+    /// never passes them. The texts are cleaned of control characters.
+    /// Marks other than `plain` are honoured only for plugins that come
+    /// with the terminal (any other plugin gets a plain login). Refusals:
+    /// `invalid` for an alias that is not one, a WSL distribution name that
+    /// is not one, or a text over its bound; `denied` without the
+    /// capability. Capability: `pane.open:ssh`, and `pane.open:wsl` with a
+    /// WSL distribution.
+    open-ssh: func(request: ssh-open) -> result<pane-id, error>;
+}
+
+/// Delivery of what happens to the ssh panes this plugin opened
+/// (API 1.6). Optional: the SDKs provide an empty default. Its types are
+/// those of `types` only, so a component exporting it links on hosts
+/// without `terminal3`.
+interface terminal3-guest {
+    use types.{pane-id};
+
+    /// A pane this plugin opened with `terminal3.open-ssh` and marks
+    /// ended within seconds with an error and without a single command
+    /// mark: the host most likely could not take them. Offer to connect
+    /// again without marks. The alias is the one the plugin gave.
+    on-ssh-marks-failed: func(pane: pane-id, alias: string);
+}
+
+/// What the terminal knows about the connection of a pane (API 1.6), for
+/// plugins that capture command output. Optional export: the SDKs provide
+/// an empty default. Its types are its own (or those of `types`), so a
+/// component exporting it links on hosts without it.
+///
+/// Delivered for every pane opened with `terminal3.open-ssh` (or from a
+/// profile with ssh facts, `profiles2`) when it opens, for every such pane
+/// that exists when capture starts, and again when its `marks` change.
+/// Everything here is known to the terminal itself (it started the ssh),
+/// not told by the host.
+interface capture2-guest {
+    use types.{pane-id};
+
+    /// One pane's connection.
+    record pane-via {
+        /// The run (`capture.run-details.run`).
+        run: string,
+        pane: pane-id,
+        /// The ssh alias the pane connected to.
+        alias: string,
+        /// `wsl:<distribution>` when it connected from inside WSL.
+        env: option<string>,
+        /// `user@hostname:port`, at most 300 bytes.
+        target: option<string>,
+        /// The jump hosts, at most 300 bytes.
+        jump: option<string>,
+        /// The group, at most 64 bytes.
+        group: option<string>,
+        /// `injected` (command marks were sent), `plain` (none were sent)
+        /// or `fallback-enter` (the marks did not work; entries are cut at
+        /// each Enter).
+        marks: string,
+        /// The id of the plugin that opened the pane.
+        source: string,
+    }
+
+    /// At most 256 at once. Capability: `terminal.capture` (a plugin
+    /// without it is never called).
+    on-pane-via: func(vias: list<pane-via>);
+}
+
+/// Profiles with ssh facts (API 1.6): `profiles` plus, beside a profile,
+/// the connection the host builds the program for, so a tab opened from
+/// the new-tab menu is the same kind of pane as one from
+/// `terminal3.open-ssh`.
+interface profiles2 {
+    use types.{error, key-value};
+    use terminal3.{ssh-launch};
+
+    /// One contributed profile.
+    record profile2 {
+        /// 1 to 64 characters, no `/`, no control characters.
+        name: string,
+        /// Program and arguments, never run through a shell. Ignored when
+        /// `ssh` is given (the host builds them). Otherwise the
+        /// executable's basename must be on the manifest's
+        /// `pane.open:<names>` list.
+        argv: list<string>,
+        /// Starting directory; inherited otherwise.
+        cwd: option<string>,
+        /// Extra environment (names `[A-Z0-9_]`, at most 32 entries).
+        env: list<key-value>,
+        /// Keywords for the palette (tags, groups).
+        keywords: string,
+        /// A theme name for tabs of this profile.
+        theme: option<string>,
+        /// The connection, checked as `terminal3.open-ssh` checks it.
+        ssh: option<ssh-launch>,
+    }
+
+    /// Replaces every profile this plugin contributes (at most 1000), as
+    /// `profiles.set-profiles` does. Capability: `profiles`, and for each
+    /// profile `pane.open:<executable>` for its argv, or `pane.open:ssh`
+    /// (and `pane.open:wsl` with a WSL distribution) for its ssh facts.
+    set-profiles: func(profiles: list<profile2>) -> result<_, error>;
+}

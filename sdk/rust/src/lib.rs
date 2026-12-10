@@ -60,6 +60,15 @@
 //! ([`sessions::place`]): here, or the ids of its session and pane in the
 //! session daemon that runs it.
 //!
+//! API 1.6 (WIT world `plugin-ext6`): files one plugin that comes with the
+//! terminal publishes for another (`host::shares`), channels to a host
+//! that never ask the person anything and why one closed as a kind
+//! (`host::channels4`), panes that connect with ssh, built by the terminal
+//! (`host::terminal3`, with [`Plugin::on_ssh_marks_failed`]), profiles
+//! with ssh facts (`host::profiles2`), and what the terminal knows about
+//! the connection of a pane ([`Plugin::on_pane_via`]). Defaults in
+//! [`Plugin`] do nothing.
+//!
 //! Tests: build the component, then drive it from `cargo test` with the
 //! test kit in `crates/plugin-testkit` (the real host with fake panes and
 //! UI; `docs/plugins/testing.md`).
@@ -84,13 +93,14 @@
 mod generated {
     wit_bindgen::generate!({
         path: "../../crates/plugin-api/wit",
-        // API 1.4 (`plugin` plus the remote-sessions interfaces of 1.1,
+        // API 1.6 (`plugin` plus the remote-sessions interfaces of 1.1,
         // the windows interfaces of 1.2, the views, capture and host
-        // channels of 1.3, and where a pane runs of 1.4). A component
-        // imports only the interfaces it calls, and the 1.1, 1.2 and 1.3
-        // exports carry their own types, so a plugin that uses only 1.0
-        // interfaces still runs on a host serving the 1.0 `plugin` world.
-        world: "plugin-ext4",
+        // channels of 1.3, where a pane runs of 1.4, and the shares, quiet
+        // channels and ssh panes of 1.6). A component imports only the
+        // interfaces it calls, and the later exports carry their own
+        // types, so a plugin that uses only 1.0 interfaces still runs on
+        // a host serving the 1.0 `plugin` world.
+        world: "plugin-ext6",
         pub_export_macro: true,
         default_bindings_module: "crabitty_plugin_sdk::bindings",
     });
@@ -121,8 +131,9 @@ pub mod bindings {
             /// See [`crate::bindings`].
             pub mod plugin {
                 pub use crate::generated::exports::crabitty::plugin::{
-                    capture_guest, channels_guest, events2_guest, guest, hooks_guest, links,
-                    terminal2_guest, views_guest, windows_guest,
+                    capture_guest, capture2_guest, channels_guest, events2_guest, guest,
+                    hooks_guest, links, terminal2_guest, terminal3_guest, views_guest,
+                    windows_guest,
                 };
 
                 /// The `notify-channel` export functions; its `Delivery`
@@ -164,15 +175,16 @@ use generated::exports::crabitty::plugin::notify_channel as nc;
 use generated::exports::crabitty::plugin::terminal2_guest as tg;
 use generated::exports::crabitty::plugin::windows_guest as wg;
 use generated::exports::crabitty::plugin::{capture_guest as capg, views_guest as vg};
+use generated::exports::crabitty::plugin::{capture2_guest as cap2g, terminal3_guest as t3g};
 
 /// The generated host interfaces as wit-bindgen produced them (each
 /// function's doc comment names the capability it needs). The modules at
 /// the crate root wrap these with the SDK's [`Error`] and builders.
 pub mod host {
     pub use crate::generated::crabitty::plugin::{
-        capture, channels, channels3, clipboard, events, events2, files, hooks, log, net, palette,
-        profiles, secrets, sessions, sessions2, sessions3, settings, storage, terminal, terminal2,
-        timers, ui, views, windows,
+        capture, channels, channels3, channels4, clipboard, events, events2, files, hooks, log,
+        net, palette, profiles, profiles2, secrets, sessions, sessions2, sessions3, settings,
+        shares, storage, terminal, terminal2, terminal3, timers, ui, views, windows,
     };
 }
 
@@ -193,6 +205,9 @@ pub mod captured {
         CaptureEvent, CommandBegin, CommandEnd, Elevation, EndState, FullscreenSpan, LostOutput,
         OutputCut, OutputData, PaneResize, SliceBegin, SliceFinish,
     };
+    /// What the terminal knows about the connection of a pane (API 1.6,
+    /// WIT interface `capture2-guest`).
+    pub use crate::generated::exports::crabitty::plugin::capture2_guest::PaneVia;
 }
 pub use generated::crabitty::plugin::types;
 pub use generated::export;
@@ -347,6 +362,18 @@ pub trait Plugin {
     fn on_capture_events(events: Vec<captured::CaptureEvent>) {
         let _ = events;
     }
+    /// API 1.6: what the terminal knows about the connection of ssh
+    /// panes, at most 256 at once. Arrives only with the capability
+    /// `terminal.capture`, while capture is on.
+    fn on_pane_via(vias: Vec<captured::PaneVia>) {
+        let _ = vias;
+    }
+    /// API 1.6: a pane this plugin opened with `terminal3.open-ssh` and
+    /// command marks ended at once without one; offer to connect again
+    /// without marks.
+    fn on_ssh_marks_failed(pane: u64, alias: String) {
+        let _ = (pane, alias);
+    }
 }
 
 impl<T: Plugin> vg::Guest for T {
@@ -390,6 +417,18 @@ impl<T: Plugin> vg::Guest for T {
 impl<T: Plugin> capg::Guest for T {
     fn on_capture_events(events: Vec<captured::CaptureEvent>) {
         T::on_capture_events(events);
+    }
+}
+
+impl<T: Plugin> cap2g::Guest for T {
+    fn on_pane_via(vias: Vec<captured::PaneVia>) {
+        T::on_pane_via(vias);
+    }
+}
+
+impl<T: Plugin> t3g::Guest for T {
+    fn on_ssh_marks_failed(pane: u64, alias: String) {
+        T::on_ssh_marks_failed(pane, alias);
     }
 }
 

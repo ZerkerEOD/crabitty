@@ -1563,6 +1563,25 @@ pub trait SessionConnector: Send + Sync {
         Err("channels to a host are not available in this build".into())
     }
 
+    /// [`open_channel`](Self::open_channel) to the host with this SSH
+    /// alias without any question to the person (`channels4.open-host-quiet`,
+    /// plugin API 1.6): no password, passphrase or host key window, and
+    /// given up after `timeout_ms` (1000 to 30000) without `Opened`; why it
+    /// closed comes with a kind ([`ChannelUpdate::Closed`]). Default: an
+    /// ordinary [`open_channel`](Self::open_channel).
+    fn open_channel_quiet(
+        &self,
+        host: &str,
+        plugin: &str,
+        name: &str,
+        timeout_ms: u32,
+        waker: Arc<dyn Waker>,
+    ) -> Result<Box<dyn ChannelLink>, String> {
+        // r9: q fills this
+        let _ = timeout_ms;
+        self.open_channel(Some(host), plugin, name, waker)
+    }
+
     /// Updates this account's own session daemon on this machine to the
     /// program installed now, by a hand-over: its sessions and their
     /// programs keep running. The connector runs this program's own
@@ -1597,6 +1616,9 @@ pub enum ChannelUpdate {
         cause: ChannelCloseCause,
         /// Why, as one cleaned sentence for the plugin's log.
         reason: String,
+        /// Why, as a kind (`channels4.close-kind`), when the connector
+        /// knows one.
+        kind: Option<crate::plugins::ReachKind>,
     },
 }
 

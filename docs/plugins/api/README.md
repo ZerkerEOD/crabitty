@@ -120,6 +120,31 @@ interface is open to them.
 - Imports (the host provides): [`types`](types.md), [`fs2`](fs2.md), [`processes`](processes.md), [`net-connect`](net-connect.md), [`fs`](fs.md), [`process`](process.md), [`log`](log.md), [`terminal`](terminal.md), [`profiles`](profiles.md), [`events`](events.md), [`ui`](ui.md), [`palette`](palette.md), [`storage`](storage.md), [`files`](files.md), [`secrets`](secrets.md), [`net`](net.md), [`clipboard`](clipboard.md), [`timers`](timers.md), [`settings`](settings.md), [`events2`](events2.md), [`hooks`](hooks.md), [`channels`](channels.md), [`sessions`](sessions.md), [`terminal2`](terminal2.md), [`windows`](windows.md), [`sessions2`](sessions2.md), [`views`](views.md), [`capture`](capture.md), [`channels3`](channels3.md), [`sessions3`](sessions3.md)
 - Exports (the plugin provides): [`guest`](guest.md), [`links`](links.md), [`events2-guest`](events2-guest.md), [`hooks-guest`](hooks-guest.md), [`channels-guest`](channels-guest.md), [`notify-channel`](notify-channel.md), [`terminal2-guest`](terminal2-guest.md), [`windows-guest`](windows-guest.md), [`views-guest`](views-guest.md), [`capture-guest`](capture-guest.md)
 
+## World `plugin-ext6`
+
+API 1.6: `plugin-ext4` plus files one plugin publishes for another
+(`shares`), channels to a host that never ask for anything and why a
+channel to a host closed (`channels4`), panes that connect with ssh
+(`terminal3`, with its event in `terminal3-guest`), profiles with ssh
+facts (`profiles2`), and what the terminal knows about the connection
+of a pane (`capture2-guest`). Each new import is gated by a capability
+or a manifest declaration; each new export has an SDK default and the
+types of its own or of `types`, so a component built for this world
+still links on a host that serves an older world: it imports only what
+it calls. The SDKs build for this world; the older worlds stay exactly
+as they were.
+
+- Imports (the host provides): [`types`](types.md), [`shares`](shares.md), [`channels4`](channels4.md), [`terminal`](terminal.md), [`terminal3`](terminal3.md), [`profiles2`](profiles2.md), [`sessions3`](sessions3.md), [`views`](views.md), [`capture`](capture.md), [`channels3`](channels3.md), [`windows`](windows.md), [`sessions2`](sessions2.md), [`events2`](events2.md), [`hooks`](hooks.md), [`channels`](channels.md), [`sessions`](sessions.md), [`terminal2`](terminal2.md), [`log`](log.md), [`profiles`](profiles.md), [`events`](events.md), [`ui`](ui.md), [`palette`](palette.md), [`storage`](storage.md), [`files`](files.md), [`secrets`](secrets.md), [`net`](net.md), [`clipboard`](clipboard.md), [`timers`](timers.md), [`settings`](settings.md)
+- Exports (the plugin provides): [`capture2-guest`](capture2-guest.md), [`terminal3-guest`](terminal3-guest.md), [`views-guest`](views-guest.md), [`capture-guest`](capture-guest.md), [`windows-guest`](windows-guest.md), [`events2-guest`](events2-guest.md), [`hooks-guest`](hooks-guest.md), [`channels-guest`](channels-guest.md), [`notify-channel`](notify-channel.md), [`terminal2-guest`](terminal2-guest.md), [`guest`](guest.md), [`links`](links.md)
+
+## World `service-ext6`
+
+API 1.6 for service-tier plugins: `service-ext5` plus everything
+`plugin-ext6` adds.
+
+- Imports (the host provides): [`types`](types.md), [`fs2`](fs2.md), [`processes`](processes.md), [`net-connect`](net-connect.md), [`fs`](fs.md), [`process`](process.md), [`log`](log.md), [`terminal`](terminal.md), [`profiles`](profiles.md), [`events`](events.md), [`ui`](ui.md), [`palette`](palette.md), [`storage`](storage.md), [`files`](files.md), [`secrets`](secrets.md), [`net`](net.md), [`clipboard`](clipboard.md), [`timers`](timers.md), [`settings`](settings.md), [`events2`](events2.md), [`hooks`](hooks.md), [`channels`](channels.md), [`sessions`](sessions.md), [`terminal2`](terminal2.md), [`windows`](windows.md), [`sessions2`](sessions2.md), [`views`](views.md), [`capture`](capture.md), [`channels3`](channels3.md), [`sessions3`](sessions3.md), [`shares`](shares.md), [`channels4`](channels4.md), [`terminal3`](terminal3.md), [`profiles2`](profiles2.md)
+- Exports (the plugin provides): [`guest`](guest.md), [`links`](links.md), [`events2-guest`](events2-guest.md), [`hooks-guest`](hooks-guest.md), [`channels-guest`](channels-guest.md), [`notify-channel`](notify-channel.md), [`terminal2-guest`](terminal2-guest.md), [`windows-guest`](windows-guest.md), [`views-guest`](views-guest.md), [`capture-guest`](capture-guest.md), [`capture2-guest`](capture2-guest.md), [`terminal3-guest`](terminal3-guest.md)
+
 ## Interfaces
 
 | Interface | Summary |
@@ -131,6 +156,10 @@ interface is open to them.
 | [`capture`](capture.md) | Capture of command output (API 1.3): the output of every command in every pane this host runs, cut and bounded by the host, delivered in order through `capture-guest.on-capture-events`. |
 | [`capture-guest`](capture-guest.md) | Delivery of captured output. |
 | [`channels3`](channels3.md) | Plugin channels to a host without an attached session (API 1.3): to the local session daemon or to a host by its ssh alias, on a connection that attaches no session. |
+| [`shares`](shares.md) | Files one plugin publishes for another (API 1.6). |
+| [`channels4`](channels4.md) | Channels to a host that never ask for anything (API 1.6): a contact that either works without a password, a passphrase or a question about the host's key, or fails at once, and why a channel to a host closed as a kind. |
+| [`terminal3-guest`](terminal3-guest.md) | Delivery of what happens to the ssh panes this plugin opened (API 1.6). |
+| [`capture2-guest`](capture2-guest.md) | What the terminal knows about the connection of a pane (API 1.6), for plugins that capture command output. |
 | [`events2`](events2.md) | The event bus of the session daemon and the GUI (remote-sessions spec 12 and 16.2): the same events that notification rules see, as the stable JSON envelope of spec 12.1. |
 | [`events2-guest`](events2-guest.md) | Delivery of bus events. |
 | [`hooks`](hooks.md) | Replies to hook calls (remote-sessions spec 16.3). |
@@ -151,6 +180,8 @@ interface is open to them.
 | [`settings`](settings.md) | This plugin's settings (declared in the manifest's `[settings]`; stored in the user's config file under `[plugin."<id>"]`; edited on the settings screen). |
 | [`terminal`](terminal.md) | Panes, tabs and windows: what is open, reading and writing a pane, opening new tabs and splits (spec 6.4). |
 | [`events`](events.md) | Events from the terminal (spec 6.5). |
+| [`terminal3`](terminal3.md) | Panes that connect with ssh to a host by its alias (API 1.6). |
+| [`profiles2`](profiles2.md) | Profiles with ssh facts (API 1.6): `profiles` plus, beside a profile, the connection the host builds the program for, so a tab opened from the new-tab menu is the same kind of pane as one from `terminal3.open-ssh`. |
 | [`sessions`](sessions.md) | Sessions of the session daemon (remote-sessions spec 5 and 16.2). |
 | [`profiles`](profiles.md) | Profiles this plugin contributes (the SSH manager's hosts). |
 | [`terminal2`](terminal2.md) | Terminal additions of API 1.1 (plugins spec 12.2.1, remote-sessions spec 16.2): switching the recording of a pane on and off, and the event kinds that could not be added to `events` without changing its types (spec 6.10: new event kinds come as a new interface and a new export). |
