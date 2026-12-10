@@ -8,7 +8,7 @@
 mod common;
 
 use common::*;
-use crabitty_plugin_audit_log::clock::{LocalTime, ManualClock};
+use crabitty_plugin_audit_log::clock::{Clock, LocalTime, ManualClock};
 use crabitty_plugin_audit_log::describe::{GapReason, SSH_MANAGER};
 use crabitty_plugin_audit_log::frames;
 use crabitty_plugin_audit_log::keys::KeyState;
