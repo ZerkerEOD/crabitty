@@ -287,6 +287,7 @@ impl Startup {
             warning,
             program,
             jobs_token: pc.jobs_token,
+            remote: pc.remote,
         });
         pane.set_started_with(&launch.command);
         Ok(pane)

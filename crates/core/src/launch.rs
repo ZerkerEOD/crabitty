@@ -90,6 +90,14 @@ pub struct LaunchOptions {
     /// when no instance runs; not for a person to type. (Boxed: few starts
     /// have one.)
     pub layout: Option<Box<LayoutStart>>,
+    /// A connection a plugin asked for (plugin API 1.6, `terminal3.open-ssh`
+    /// and contributed profiles with ssh facts): the pane's program is ssh,
+    /// built by [`crate::env::pane_command_with`] from these checked facts
+    /// (never from `command`, which is then not used), and the pane keeps
+    /// them as its fact ([`crate::PaneLaunch::remote`]). Not a command-line
+    /// option: set by the window, never parsed. (Boxed: few starts have
+    /// one.)
+    pub remote: Option<Box<crate::remote_launch::RemoteLaunch>>,
 }
 
 /// A layout file to open at the start (window-restore spec 7.3): what
@@ -309,6 +317,62 @@ impl LaunchOptions {
             || self.startup_trace.is_some()
             || self.exit_after.is_some()
     }
+}
+
+/// A connection's facts as a window tells its own session daemon
+/// (`IntentSsh`, feature `REMOTE_MARKS`). Only facts: the daemon builds the
+/// program itself.
+#[must_use]
+pub fn remote_to_wire(
+    r: &crate::remote_launch::RemoteLaunch,
+) -> crabitty_session_proto::remote::RemoteSpawn {
+    use crate::remote_launch::{RemoteEnv, RemoteMarks};
+    use crabitty_session_proto::remote::{RemoteSpawn, SshMarks};
+    RemoteSpawn {
+        alias: r.alias.clone(),
+        wsl_distro: match &r.env {
+            RemoteEnv::Native => None,
+            RemoteEnv::Wsl { distro } => Some(distro.clone()),
+        },
+        marks: match r.marks {
+            RemoteMarks::Plain => SshMarks::Plain,
+            RemoteMarks::Posix => SshMarks::Posix,
+            RemoteMarks::PowerShell => SshMarks::PowerShell,
+        },
+        target: r.target.clone(),
+        jump: r.jump.clone(),
+        group: r.group.clone(),
+        source: r.source.clone(),
+    }
+}
+
+/// A connection's facts as the session daemon receives them, checked again
+/// as a plugin's are ([`RemoteLaunch::new`](crate::remote_launch::RemoteLaunch::new)):
+/// the alias and the distribution by their rules, the three texts cleaned
+/// and bounded. `Err` is one sentence.
+pub fn remote_from_wire(
+    w: &crabitty_session_proto::remote::RemoteSpawn,
+) -> Result<crate::remote_launch::RemoteLaunch, String> {
+    use crate::remote_launch::{RemoteEnv, RemoteLaunch, RemoteMarks};
+    use crabitty_session_proto::remote::SshMarks;
+    let env = match &w.wsl_distro {
+        None => RemoteEnv::Native,
+        Some(d) => RemoteEnv::Wsl { distro: d.clone() },
+    };
+    let marks = match w.marks {
+        SshMarks::Plain => RemoteMarks::Plain,
+        SshMarks::Posix => RemoteMarks::Posix,
+        SshMarks::PowerShell => RemoteMarks::PowerShell,
+    };
+    RemoteLaunch::new(
+        &w.alias,
+        env,
+        marks,
+        w.target.as_deref(),
+        w.jump.as_deref(),
+        w.group.as_deref(),
+        &w.source,
+    )
 }
 
 /// Longest `--profile` value, in bytes (the IPC cap).

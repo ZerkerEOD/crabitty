@@ -1152,6 +1152,8 @@ impl PaneSource for MessageSource {
 pub struct PaneInputHandle {
     source: Arc<dyn PaneSource>,
     shared: Arc<Shared>,
+    /// The pane has a connection's fact ([`PaneLaunch::remote`]).
+    via: bool,
 }
 
 impl std::fmt::Debug for PaneInputHandle {
@@ -1163,6 +1165,9 @@ impl std::fmt::Debug for PaneInputHandle {
 impl PaneInputHandle {
     /// Queues input bytes for the program ([`PaneSource::write`]).
     pub fn write(&self, bytes: Vec<u8>) {
+        if self.via && bytes.contains(&b'\r') {
+            self.shared.tap.enter_typed();
+        }
         self.source.write(bytes);
     }
 
@@ -1224,6 +1229,10 @@ pub struct PaneLaunch {
     /// (`docs/specs/background-tasks.md` 7.2); `None`: the pane reports no
     /// jobs. Its `Debug` form hides the value.
     pub jobs_token: Option<crate::jobs::JobsToken>,
+    /// The connection the terminal started in this pane because a plugin
+    /// asked for it (`env::PaneCommand::remote`): known from the launch,
+    /// never learnt from output. `None` for every other pane.
+    pub remote: Option<crate::remote_launch::RemoteLaunch>,
 }
 
 impl PaneLaunch {
@@ -1523,6 +1532,11 @@ impl Pane {
 
     /// Queues input bytes.
     pub fn write(&self, bytes: Vec<u8>) {
+        // A pane connected by the terminal: an Enter typed is where its
+        // capture cuts while no marks come (the boundary only).
+        if self.launch.remote.is_some() && bytes.contains(&b'\r') {
+            self.shared.tap.enter_typed();
+        }
         self.source.write(bytes);
     }
 
@@ -1534,6 +1548,7 @@ impl Pane {
         PaneInputHandle {
             source: self.source.clone(),
             shared: self.shared.clone(),
+            via: self.launch.remote.is_some(),
         }
     }
 
@@ -1794,6 +1809,9 @@ impl Pane {
     /// Records how the pane was started (custom spawners; the core's own
     /// spawn paths set it).
     pub fn set_launch(&mut self, launch: PaneLaunch) {
+        // The capture of a pane with a connection's fact keeps what lies
+        // between commands (`crate::capture`).
+        self.shared.tap.set_via(launch.remote.is_some());
         self.launch = launch;
     }
 
@@ -1851,6 +1869,16 @@ impl Pane {
     /// captured for that mark.
     pub fn bind_capture(&self, row: crabitty_vt_core::grid::RowId, capture: u64) -> bool {
         self.shared.tap.bind_capture(row, capture)
+    }
+
+    /// Whether this pane's capture keeps the output of panes without
+    /// marks (`capture.capture-options.unmarked` in force); `None` while
+    /// capture is off.
+    pub fn capture_unmarked(&self) -> Option<bool> {
+        self.shared
+            .tap
+            .capture_handle()
+            .map(|c| c.hub().options().unmarked)
     }
 
     /// The plugin output taps (lines and recording) of this pane.
