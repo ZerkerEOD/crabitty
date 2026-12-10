@@ -191,6 +191,7 @@ fn hits() -> ViewAnswer {
         next: None,
         note: None,
         pending: false,
+        selected: None,
     }))
 }
 

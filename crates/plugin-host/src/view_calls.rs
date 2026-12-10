@@ -234,7 +234,7 @@ pub(crate) fn component_call(
     Ok(Some(match request {
         cv::ViewRequest::Search { query, next, max } => {
             let mut r = g
-                .call_search(s, view, query, next.as_deref(), *max)?
+                .call_search(&mut *s, view, query, next.as_deref(), *max)?
                 .map(hits_of_wit);
             if let (Ok(h), None, Some(g2)) = (r.as_mut(), next, g2) {
                 h.selected = g2
