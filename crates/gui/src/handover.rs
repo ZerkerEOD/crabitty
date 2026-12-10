@@ -1028,10 +1028,10 @@ impl HandoverChannel for Channel {
             None => line.send(&Msg::Pane(msg), &[]),
         };
         sent?;
-        match remote {
-            Some(m) => line.send(&m, &[]),
-            None => Ok(()),
+        if let Some(m) = remote {
+            line.send(&m, &[])?;
         }
+        Ok(())
     }
 
     fn end(&mut self) -> Result<Bound, HandoverError> {
